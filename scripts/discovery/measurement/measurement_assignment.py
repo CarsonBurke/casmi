@@ -1,5 +1,3 @@
-"""Conditional permutation likelihoods and exact repeated-acquisition supports."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,8 +11,6 @@ from numba import njit
 
 @dataclass(frozen=True)
 class Loss:
-    """Nats per row of each square batch member. The two parts sum to individual."""
-
     individual: torch.Tensor
     assignment: torch.Tensor
     distinct: torch.Tensor
@@ -22,7 +18,6 @@ class Loss:
 
 @lru_cache(maxsize=8)
 def _layers(width):
-    """Subset transitions. Row r chooses one column from the current subset of size r+1."""
     previous = {(): 0}
     layers = []
     for count in range(1, width + 1):
@@ -34,12 +29,6 @@ def _layers(width):
 
 
 def loss(logits: torch.Tensor) -> Loss:
-    """All permutations in O(n 2**n) operations.
-
-    Input shape (batch, n, n) with the genuine assignment on the diagonal.
-    Consumers must already have verified a balanced support of distinct targets.
-    Half precision inputs use FP32 for the subtraction and subset reductions.
-    """
     if (
         logits.ndim != 3
         or logits.shape[1] != logits.shape[2]
@@ -65,7 +54,6 @@ def _groups(table):
 
 
 def partitions(group):
-    """Each rectangular output holds all groups of one exact cardinality."""
     if group.ndim != 1 or group.dtype.kind not in "iu":
         raise ValueError("expected integer group indices")
     order = np.argsort(group, kind="stable")
@@ -76,7 +64,6 @@ def partitions(group):
 
 
 def pairs(formula, component):
-    """One unordered comparison per same-formula pair outside linked components."""
     if formula.ndim != 2 or component.shape != (len(formula),):
         raise ValueError("misaligned identity axes")
     chunks = [np.empty((2, 0), np.int64)]
@@ -115,11 +102,6 @@ class Context:
 
 
 def contexts(a, b, offsets, library, domain, adduct, ce):
-    """Compare carrier contexts, then measured CE, then the complete scan multiset.
-
-    A bundle ID of -1 is ineligible. Preserve setting order within a scan,
-    ignore acquisition ordering across a bundle and retain scan multiplicity.
-    """
     n = len(offsets) - 1
     if (
         offsets[0] != 0

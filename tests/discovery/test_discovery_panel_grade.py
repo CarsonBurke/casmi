@@ -1,5 +1,3 @@
-"""Adversarial synthetic cases for the private prospective judge."""
-
 import json
 from types import SimpleNamespace
 

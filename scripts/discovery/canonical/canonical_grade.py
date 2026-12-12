@@ -1,9 +1,3 @@
-"""Evaluate prescribed V5 traversals and a two-drawing probability ratio.
-
-Mask, exposure and route are external diagnostics. All representations use the
-same positions, folds, training rows, fallback and matched probability support.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -24,14 +18,13 @@ from scripts.discovery import uniform_grade as paired
 
 ROOT = Path("data/tmp/discovery_canonical_20261211")
 UNIFORM = "f5fac7d74c7af97d65100ec5e306edfad50f1833feab610f8df05a2b0355aaad"
-PAIRED = "82908a2058666a50d3607fbc1c8d208ce40a0653f0d06023795de644350878b3"
+PAIRED = "f0ad640afe329266726b22b8cc1a70151b5aa91575ac69e3ce53993069b66004"
 DRAWINGS = (*paired.SPELLINGS, "canonical")
 MIX = ("uniform", "canonical", "mixture")
 PRIMARY = "libraries/canonical/joint - libraries/direct"
 
 
 def validate(ref, previous, earlier_change, triples, change):
-    """Check each common spelling and the equivalence relation across all three."""
     paired.validate(ref, *previous, earlier_change)
     n = len(ref["length"])
     require(
@@ -84,7 +77,6 @@ def validate(ref, previous, earlier_change, triples, change):
 
 
 def read(sha):
-    """Verify the full producer, old controls and sealed triple before outcome access."""
     from scripts.discovery import canonical, uniform
 
     checked(Path(paired.__file__), PAIRED)
@@ -118,7 +110,6 @@ def read(sha):
 
 
 def mixture(uniform, canonical):
-    """Integrate probabilities before taking a ratio. Preserve identical values exactly."""
     live = uniform["length"] > 0
     require(np.array_equal(live, canonical["length"] > 0), "mixture support mismatch")
     out = {}
@@ -143,7 +134,6 @@ def sum_column(menu, v, valid):
 
 
 def build(menu, triples):
-    """The base price and historical O/U controls are unchanged."""
     old, common, new = triples
     earlier, single = paired.build(menu, old, common)
     valid = old["length"] > 0
@@ -195,7 +185,6 @@ def comparisons():
 
 
 def answer_cells(menu, truth, valid, change, cells):
-    """Post-prediction subsets keep unsupported and absent targets out of both spellings."""
     supported = np.logical_or.reduceat(truth & valid, menu.start)
     result = cells.copy()
     for i, reference in enumerate(paired.SPELLINGS):
@@ -207,7 +196,6 @@ def answer_cells(menu, truth, valid, change, cells):
 
 
 def evaluate(menu, truth, masks, family, axes, active, cells, control, keys, order, singles):
-    """Same historical price checks and emission order as the paired judge."""
     results, fits = {}, {}
     for split in paired.SPLITS:
         direct, ranked, fit = paired.fit(
@@ -340,7 +328,7 @@ def run(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="Signed triple receipt digest")
     sha = parser.parse_args().sha
     require(re.fullmatch("[0-9a-f]{64}", sha), "invalid receipt digest")

@@ -1,7 +1,3 @@
-"""`casmi.omni.mine`: a round's lists (hard rows by margin, uniform rows per origin stratum weighted for the mass
-they stand for, the per-group budget, near marks, the origin probe), the margins they read, the universe table, the
-scoring table and the store's appends, on hand-built tables."""
-
 from __future__ import annotations
 
 import json
@@ -71,8 +67,6 @@ def test_round_lists_take_hard_rows_by_margin_then_uniform_rows_weighted_per_str
 
 
 def test_a_hard_row_of_a_sampled_stratum_keeps_its_sampling_weight():
-    """Two-phase sampling: a hard row drawn from the generated sample stands for b = N / s rows, as it did before
-    the cut, and the stratum's rest carries the remainder."""
     budget = np.array([0, 0, 0, 2])
     t, stats = round_lists(budget, POOL, GROUPS_T, mg(c11=4.0, c5=1.0), TRUTHS, hard_share=0.5)
     assert t["row"].to_list()[0] == 401 and np.isclose(t["logw"][0], math.log(B_GEN))
@@ -83,8 +77,6 @@ def test_a_hard_row_of_a_sampled_stratum_keeps_its_sampling_weight():
 
 
 def test_hard_rows_beyond_the_margins_cut_the_budget_to_uniform_rows():
-    """With fewer scored rows than the hard share, the rest of the budget is uniform, every stratum's rows standing
-    for its mass; when the uniform rows run short, the group says so and the list is shorter."""
     t, stats = round_lists(np.array([0, 0, 0, 12]), POOL, GROUPS_T, mg(c3=0.5), TRUTHS, hard_share=0.5)
     assert t["row"].to_list()[0] == 200 and t.height == 12 and stats["groups_short_uniform"] == 0
     logw = dict(zip(t["row"].to_list(), t["logw"].to_list(), strict=True))
@@ -144,8 +136,6 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
 
 
 def test_slice_rows_are_catalogue_rows_of_the_uniform_stratum_and_hard_rows_by_margin():
-    """`widen`'s rows (src "slice") are uniform draws over the same catalogue: hard by margin like any row, and
-    otherwise in the catalogue stratum beside the draw's uniform rows."""
     extra = pl.DataFrame({"cand": [13, 14, 15], "group": [3] * 3, "src": ["slice"] * 3, "kind": [MINED] * 3,
                           "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72], "krow": [-1] * 3,
                           "featurised": [True] * 3, "drawn": [False] * 3})
@@ -217,9 +207,6 @@ def test_tanimoto_max_over_uint64_words():
 
 
 def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_lacks(setup, tmp_path, monkeypatch):  # noqa: F811
-    """A prow whose SMILES the store holds (a kgroups list row, a pool candidate, an earlier append) maps to that
-    row; the rest are appended after the last row, with their records, two prows of one SMILES sharing one; the map
-    is cumulative; a record a dead call committed but never mapped is found again, not appended twice."""
     from test_e2s_kpack import chunks_of
 
     from casmi.e2s.kpack import PackedStore, append_store, pack_store
@@ -264,8 +251,6 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
 
 
 def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(setup, tmp_path, monkeypatch):  # noqa: F811
-    """The pool and universe phases run after `append_store` commits; a build that dies there reruns only them, the
-    partial pack kept (not copied or appended again), and lands the store a clean build would."""
     import casmi.e2s.kgroups as kgroups
     import casmi.e2s.kpack as kpack
     import casmi.molstore as molstore
@@ -316,8 +301,6 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
 
 
 def _old_store(store, tmp_path):
-    """A store `store` built before group order (rows 0, 1 kgroups'; 2-4 sampled, in the cache's order), with its
-    pool, universe, a list, an edge count, a link to kgroups' file, and a table built over it."""
     from casmi.e2s.kpack import pack_store
     from casmi.e2s.ktrain import keys_of
 
@@ -347,10 +330,6 @@ def _old_store(store, tmp_path):
 
 
 def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tables(setup, tmp_path):  # noqa: F811
-    """After `reorder`, the sampled rows follow (group, cand) with kgroups' rows in place, every record moved with
-    its row; each row-keyed file the store holds (pool, universe, list, edge count: keys re-sorted, record naming
-    the new rows id) and a table built over it name the same records as before; a link to kgroups' file is not
-    written through; store.json records both rows ids. A second reorder changes nothing."""
     from casmi.e2s.kpack import PackedStore, rows_id
     from casmi.e2s.ktrain import keys_of
     from casmi.omni.mine import reorder
@@ -396,9 +375,6 @@ def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tabl
 
 
 def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, tmp_path, monkeypatch):  # noqa: F811
-    """A reorder that died between its swap's renames, or inside a table's renames (journal written), finishes on a
-    rerun without re-applying anything; a table at another rows id, or a degraded one (linked files), is refused
-    before the store is touched; an edge count recorded over the old rows id is refused by training."""
     from casmi.e2s.kpack import PackedStore, rows_id
     from casmi.omni import mine
     from casmi.omni.train import stale_rows
@@ -515,8 +491,6 @@ def test_round_lists_refuse_a_reach_era_store():
 
 
 class _EditRoster:
-    """A roster's table and served one-edit routes: bags 0 and 1 are member 10's (one bag a member is routed), bag 2
-    member 11's, bag 3 another group's member. Window rows [0, 100)."""
     path = Path("fake-roster")
     table = pl.DataFrame({"qid": [0, 1, 2, 3], "pop": ["train"] * 4, "mol_id": [10, 10, 11, 12],
                           "formula": ["C6H6O"] * 3 + ["C7H8O"], "kgroup": [3, 3, 3, 4], "tgroup": [5, 5, 5, 6],
@@ -560,9 +534,6 @@ def _edit_run(monkeypatch, k, chunk=4096, other=False):
 
 
 def test_edit_sample_reads_the_members_served_edit_products_in_their_formula(monkeypatch):
-    """The generated stratum: one training bag a member, its products in the group's formula that are neither its
-    truth nor a database row of its window, one per (group, compound); then the key and skeleton filters, and the
-    stratum's size as its distinct compounds times the sample's survival."""
     roster, t, sizes, counts = _edit_run(monkeypatch, 8)
     assert sorted(roster.routed) == [0, 2]
     assert counts["edit_products"] == 6 and counts["edit_blocked"] == 1 and counts["edit_keyed_out"] == 3
@@ -577,7 +548,6 @@ def test_edit_sample_sizes_its_stratum_by_the_survival_of_a_smaller_sample(monke
 
 
 def test_edit_sample_routes_a_groups_bags_in_one_chunk(monkeypatch):
-    """Chunks end only at a group's end: a compound both members reach is still one row with chunks of one bag."""
     roster, t, sizes, counts = _edit_run(monkeypatch, 8, chunk=1, other=True)
     assert roster.calls == [[0, 2], [3]]
     assert counts["edit_products"] == 6 and sizes == {3: 2}

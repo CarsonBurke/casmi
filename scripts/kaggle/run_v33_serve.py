@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Dedicated Kaggle Serving Runner for ``JointForwardPairformerV33`` (v33-joint).
-
-Unified single-model serving pipeline (NO stale Forward-v8 checkpoint or detached v32 ranker):
-  1. Input sanitization & deduplication (abs CE, uncut isotope window, <= pmz+2.0 MS2 peaks).
-  2. Matched ``sigma_ppm`` precursor calibration (``--ppm-sigma-floor 2.0`` / ``--pin-ppm-cal``).
-  3. Stage-1 Whole-DB retrieval + Curated-Missing + ``reflib_v2`` C1 inject & 6-ch C1 features + Pass-1 ADM.
-  4. Live Pass-1 ``Forward-v10`` scoring (using ``JointForwardPairformerV33.forward_model``) over an
-     on-the-fly ``MolStore`` (zero RDKit on cached rows) + compact ``PackedSpectra``.
-  5. Pass-2 C3 generators (``move_regio``, ``Beam-2Step``, ``BRICS``, ``guided``) + ``IsoRefine``
-     (outside ``max_candidates`` cap, ``s_c1 >= 0.98`` skip).
-  6. Pure-similarity ``M=8`` template retrieval from ``reflib_v2`` + ``reflib_v2_v10_sketches``
-     (mmap-backed ``q_unif`` sketches, ZERO ``eval_exclusions`` at serve).
-  7. Context tokens (24-dim ``ctx_feat`` with Rule-5 hard lock ``np_likeness=0`` on ``is_c3==1``) +
-     static physics (12-dim ``cand_phys_extra`` with 6-dim Spec2FP bit agreement).
-  8. Unified ``JointForwardPairformerV33`` ``eval()`` + ``torch.no_grad()`` scoring (``identical_numerics=True``,
-     S9 T4-safe AMP + OOM bisection), writing atomic ``submission.csv`` (``molecule_id,smiles``).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -241,11 +223,6 @@ def catalogue_input_hashes(
     curated_missing: Path,
     reflib_v2: Path,
 ) -> dict[str, str]:
-    """Bind row ordinals to the exact query, library and catalogue identity tables.
-
-    This verifies the source row spaces. The external judge owns alias closure
-    and the decision which rows to withhold. No answers enter this process.
-    """
     paths = {
         "test_pq": test_pq,
         "reference_exclusions": reference_exclusions,
@@ -261,7 +238,6 @@ def catalogue_input_hashes(
 
 
 def _read_catalogue_exclusions(path: Path, expected: dict[str, str]) -> tuple[dict[str, np.ndarray], str]:
-    """Read global numeric masks only. The loaders check bounds against the original row counts."""
     raw = path.read_bytes()
     payload = json.loads(raw, object_pairs_hook=_unique_fields)
     columns = ("isomer_rows", "curated_prior_rows", "curated_missing_rows")
@@ -279,7 +255,6 @@ def _read_catalogue_exclusions(path: Path, expected: dict[str, str]) -> tuple[di
 
 
 def _require_masked_assets(args: argparse.Namespace) -> None:
-    """Optional inference assets must not disappear silently from the masked comparison."""
     required = {
         "--spec2fp-ckpt": args.spec2fp_ckpt,
         "--brics-index": args.brics_index,
@@ -296,7 +271,6 @@ def _require_masked_assets(args: argparse.Namespace) -> None:
 
 
 def _check_requested_assets(args: argparse.Namespace) -> None:
-    """An omitted optional feature is distinct from an explicitly requested but missing one."""
     for name in (
         "joint_ckpt", "spec2fp_ckpt", "curated_prior", "curated_missing", "brics_index",
         "isorefine_ckpt", "isorefine_trunk_ckpt", "a1_priors",

@@ -1,5 +1,3 @@
-"""Physical source isolation and paired contrasts, without access to grading tables."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Completed PoE fits resume exactly; stale or interrupted work cannot be mistaken for a fit."""
-
 import json
 
 import numpy as np

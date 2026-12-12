@@ -1,5 +1,3 @@
-"""Physical units on one weak centroid shared by two synthetic graphs."""
-
 import hashlib
 import json
 import math

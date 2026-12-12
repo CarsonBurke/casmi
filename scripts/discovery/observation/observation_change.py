@@ -1,5 +1,3 @@
-"""Attribute catalogue assignment gaps to the encoded spectrum coordinates."""
-
 import argparse
 
 import numpy as np
@@ -12,7 +10,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def common_change(x, y):
-    """x−y on their intersection only. Features are nonnegative and sparse."""
     return x.multiply(y.sign()) - y.multiply(x.sign())
 
 
@@ -22,7 +19,6 @@ def score(model, basis, signal, dual, latent):
 
 
 def attribution(scorer, x, y, common):
-    """Allocate half of the interaction to each of the two groups."""
     sx, sy = scorer(x), scorer(y)
     first = scorer(y + common) - sy
     second = sx - scorer(x - common)
@@ -31,7 +27,6 @@ def attribution(scorer, x, y, common):
 
 @torch.enable_grad()
 def integrated(scorer, x, y, mass):
-    """Integrate in the low-dimensional signal, pull back at changed bins only."""
     nodes, weight = np.polynomial.legendre.leggauss(16)
     delta = x - y
     delta.eliminate_zeros()
@@ -63,13 +58,11 @@ def summarize(group, sx, sy, shared):
 
 
 def pooled_shift(a, b):
-    """Amount moved from upper to lower at a common pair-specific fraction."""
     total = a.sum(1) + b.sum(1)
     return (a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]) / torch.where(total > 0, total, 1)
 
 
 def raw_neighborhood(owner_ids):
-    """Use just the two labelled TRAIN owners inside their authenticated blocks."""
     targets = panel_targets.load()
     indices = targets.indices(owner_ids)
     require((targets.fold[indices] == 0).all(), "outside receiving TRAIN role")
@@ -198,7 +191,7 @@ def run(*, boundary=False):
 
 if __name__ == "__main__":
     torch.set_float32_matmul_precision("highest")
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--boundary", action="store_true", help="Inspect adjacent bins on the worked example")
     args = parser.parse_args()
     with usage.Scope() as scope:

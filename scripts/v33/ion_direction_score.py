@@ -1,13 +1,3 @@
-"""One measured observation, two stored candidate graphs, no reference labels.
-
-    scorer = IonDirectionScorer.load()
-    signed = scorer.score_pairs(store, rows, spectra, scan_ids)["local_query"]
-
-Positive favors the first candidate. The signed mean is for comparison within
-each pair. It is not a calibrated probability or a score on the full slate.
-Run this module via cpujob to verify the one-sided adapter on training diagnostics.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +26,6 @@ MODELS = ("local", "paths", "local_query", "paths_query")
 
 
 def single_inputs(sp, ids):
-    """Use an empty second ragged slot. Only these scan IDs are read."""
     obs = observations(sp, ids)
     offsets = np.repeat(obs.off, 2)[1:]
     same = obs.mz[1:] >= obs.mz[:-1]
@@ -59,8 +48,6 @@ def contracts():
 
 
 class IonDirectionScorer:
-    """Bounded CPU inference on molstore rows. An empty observation gives an exact tie."""
-
     def __init__(self, models):
         self.models = models
 

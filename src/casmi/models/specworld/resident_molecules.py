@@ -1,5 +1,3 @@
-"""Exact device staging for a selected cohort of native SpecWorld molecule rows."""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +59,6 @@ def _offsets(store, rows):
 
 
 def build_geometry(path: Path, store, rows, wl_radii: int, workers: int) -> None:
-    """Persist only values absent from the original pack, in selected native row order."""
     rows = np.asarray(rows, dtype=np.int64)
     if (not len(rows) or (rows[1:] <= rows[:-1]).any() or rows[0] < 0 or rows[-1] >= len(store)):
         raise ValueError("resident geometry needs sorted distinct native rows")
@@ -160,7 +157,6 @@ def _allocate_native(name, length, device):
 
 
 def upload_molecules(path: Path, store, rows, wl_radii: int, device: torch.device) -> ResidentMolecules:
-    """Stream the existing native columns and their derived sidecar into indexed columns."""
     derived = _open_geometry(path, _binding(store, wl_radii), rows)
     offsets = _offsets(store, rows)
     wide = np.diff(offsets["atom_off"]) > 64
@@ -216,8 +212,6 @@ def upload_molecules(path: Path, store, rows, wl_radii: int, device: torch.devic
 
 @dataclass(frozen=True)
 class ResidentMolecules:
-    """Native row groups share ordinals, with a zero sentinel in each flat column."""
-
     atoms: PackedRows
     bonds: PackedRows
     codes: PackedRows
@@ -236,7 +230,6 @@ class ResidentMolecules:
         return table.offsets[safe], (table.offsets[safe + 1] - table.offsets[safe]).masked_fill(rows < 0, 0)
 
     def batch(self, rows, formula_id, source, atom_width, fragment_width, formula_width):
-        """Assemble the original dense kernel input entirely by indexing on the device."""
         axis = torch.arange(atom_width, device=rows.device)
         atom_mask, (atom, wl) = self.atoms.bucket(rows, axis)
         first_code, _ = self._lengths(self.codes, rows)

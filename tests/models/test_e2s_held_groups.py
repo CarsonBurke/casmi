@@ -1,5 +1,3 @@
-"""`casmi.e2s.ktrain.held_groups`: S2 is read as written, never drawn again from another list source's lists."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +21,6 @@ def _s2(d, groups) -> None:
 
 @pytest.fixture
 def sources(tmp_path):
-    """ksel's S2 drawn from a 20-group list source; a source listing every eligible group (those 20 and 30 more)."""
     old = np.arange(0, 100, 5)
     every = np.union1d(old, np.setdiff1d(np.arange(100), old)[:30])
     held = draw_held(np.random.default_rng(SelConfig().seed), old, 4)

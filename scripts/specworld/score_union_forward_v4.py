@@ -1,23 +1,3 @@
-"""Count and score a signed V4 candidate shard with native Forward-v4.0 or Physics-v5.
-
-The input JSON names a fold and digest references for slate, drawing_map,
-checkpoint and fit_proof. It also names the packed_graph accepted by the Physics
-reader. The verified fold fixes its recipient observations, spectrum geometry
-and peak features. Both modes require mlq and gpuscope.
-
-The slate contains sorted (qid, metric_key, isomer_row) offers. The drawing map
-carries (isomer_row, metric_key, packed_row) from the same issued catalogue
-generation. Use shards of at most MAX_PAIRS physical candidate/scan instances.
-The count mode emits a separate monoisotopic receipt for that exact input JSON.
-The score mode requires that receipt and emits right_forward_v4_0 on the same
-keys. The paired input format additionally names a producer and a signed
-ordered query_owners parquet (qid only) for the complete shard. Its right
-and recipient-conditioned wrong cells share one native count universe per
-producer. Missing partners have null wrong scores. Full-V4 checkpoints use
-fold 4 plus an explicit checkpoint_scope. The signed plateau scope is paired.
-Signed external study scopes use only the archived right acquisitions.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -213,8 +193,6 @@ def _count_rows(law, device, vocabulary):
 
 
 class NativeSession:
-    """Keep one producer/fold's physical source, model and largest live shapes resident."""
-
     def __init__(self):
         self.source = self.fold_key = self.fold_files = None
         self.graph_generation = self.store_spec = self.store = self.mol_source = self.rows_identity = None
@@ -498,7 +476,6 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
 
 
 def _check_sealed_part(request: Path, counted: Path, scored: Path) -> tuple[str, int, str]:
-    """Reopen an existing part only when its complete outputs still match the signed input."""
     spec = json.loads(request.read_text())
     count = json.loads(check_unsealed(counted / "manifest.json").read_text())
     paired = spec["format"] == PAIRED_REQUEST
@@ -523,7 +500,6 @@ def _check_sealed_part(request: Path, counted: Path, scored: Path) -> tuple[str,
 
 
 def run_session(data: Path, plan: Path, out: Path, *, resume: bool = False) -> dict:
-    """Count then score each signed shard in one bounded warm process."""
     plan, out = map(check_unsealed, (plan, out))
     spec = json.loads(plan.read_text())
     if spec["format"] != SESSION or not spec["requests"] or (out.exists() and not resume):
@@ -568,7 +544,7 @@ def run_session(data: Path, plan: Path, out: Path, *, resume: bool = False) -> d
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--request", type=Path)

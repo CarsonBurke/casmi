@@ -1,5 +1,3 @@
-"""Learn joint physical scores and the conditional contribution of the retrieval energy."""
-
 from __future__ import annotations
 
 import argparse
@@ -147,7 +145,7 @@ def run(trial, sources, *, profile):
 
 
 def main(trial):
-    parser = argparse.ArgumentParser(description=trial.__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

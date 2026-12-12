@@ -1,5 +1,3 @@
-"""Decompose signed exposed scores without touching either atom reader."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 
@@ -28,7 +26,6 @@ def arms(tape):
 
 
 def prefix(price, valid, group, target, before, anchor):
-    """Rank truth directly and also permute only within each old group of rank slots."""
     found = target >= 0
     rows = np.flatnonzero(found)
     label = target[rows, None]

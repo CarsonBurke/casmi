@@ -1,5 +1,3 @@
-"""One paired TRAIN contrast per independently fitted network on the complete catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,7 @@ ARMS = (CONTROL, *NEW)
 FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 ISSUE = "27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee"
 REFERENCE = "9b8033f2e94e316d5ad26a84d610c7377f05fa234181e365e50f396b7f80e6ae"
-GRADER = "578d98454011a4452ba10368a39a52e948be1930498e7a158afefff42f4642c4"
+GRADER = "cd42c7b51a534ca042581d651d765749f208306343024383fe6ef978561570d9"
 AXES = (
     "catalogue",
     "original",
@@ -93,7 +91,6 @@ def scores(pin, fit):
 
 
 def check_payload(root, reference, order, counts):
-    """Authenticate every control byte, including ties, lower ranks and displaced queries."""
     old = tuple(reference["arms"])
     require(old == ("catalogue", "pair", "rot_catalogue", CONTROL), "changed control order")
     for name, block, axis in (("order", order, 0), ("counts", counts, 2)):
@@ -113,7 +110,6 @@ def check_payload(root, reference, order, counts):
 
 
 def summarize(arms, family, metrics, *, bootstrap=True):
-    """Run each cluster draw once, preserving dependence across all contrasts."""
     require(arms[0] == CONTROL and len(arms) > 1 and len(set(arms)) == len(arms), "unexpected arms")
     pairs = tuple((arm, CONTROL) for arm in arms[1:])
     deltas = rotation_grade.contrast(arms, pairs, family, metrics, bootstrap=bootstrap)
@@ -127,7 +123,6 @@ def summarize(arms, family, metrics, *, bootstrap=True):
 
 
 def transitions(states, labels, value, arms):
-    """Fixed-denominator changes, rows control, columns treatment, including unchanged states."""
     n = len(labels)
     require(
         states.shape == value.shape == (len(value), len(arms))
@@ -204,7 +199,6 @@ def rank_transitions(arms, answers, credit):
 
 
 def training_slices(receiver, fitted, sizes, scans):
-    """Group only on full elemental inventory identity, with multiplicities preserved."""
     require(
         len(fitted) == len(sizes) and (sizes > 0).all() and (scans > 0).all() and len(scans) == len(receiver),
         "wrong training support",
@@ -239,7 +233,6 @@ def objective_slices(c, credit):
 
 
 def opportunity(answers, counts, near, credit):
-    """Isolate the effect of correcting one similarity class while holding all other ranks fixed."""
     missing = answers < 0
     require((near[missing] == 0).all() and (near >= 0).all() and (near <= counts).all(), "wrong rivals")
     far = counts - near
@@ -364,7 +357,7 @@ def run(pin, fit):
 def main():
     from scripts.discovery import challenge_issue as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

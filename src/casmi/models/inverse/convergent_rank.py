@@ -1,5 +1,3 @@
-"""Integrate independent edit paths without letting symmetric sites or aliases vote twice."""
-
 import numpy as np
 from numba import njit
 
@@ -26,7 +24,6 @@ def best(classes, widths, prices, physical):
 
 @njit(cache=True, nogil=True)
 def representatives(path, request, equation, identity, score, physical, legal, n):
-    """Return subset log normalizers, reciprocal volume, and peer contact identifiers."""
     pairs = np.zeros(len(n) + 1, np.int64)
     for i, k in enumerate(n):
         pairs[i + 1] = pairs[i] + k * (k - 1) // 2
@@ -74,7 +71,6 @@ def representatives(path, request, equation, identity, score, physical, legal, n
 
 
 def contributions(candidates, proposals, fallback):
-    """All equations of a query have unique addresses, including shared physical parents."""
     n = candidates["counts"][:, -1]
     pairs, key, mass, total = representatives(
         candidates["path"],

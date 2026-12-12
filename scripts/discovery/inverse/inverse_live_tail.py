@@ -1,5 +1,3 @@
-"""Draw an outcome-independent sample of development search proposals outside the retained lists."""
-
 import json
 
 import numpy as np

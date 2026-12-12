@@ -1,5 +1,3 @@
-"""Open only complete raw physical comparisons on the two development panels."""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""Encode only within-owner equality, preferring public rows over generated proposals."""
-
 import json
 
 import numpy as np

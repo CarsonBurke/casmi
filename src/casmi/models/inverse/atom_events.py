@@ -1,5 +1,3 @@
-"""Differentiable sums over connected fragments, retaining both sides of each cut."""
-
 import torch
 import triton
 import triton.language as tl

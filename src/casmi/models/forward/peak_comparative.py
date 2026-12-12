@@ -1,37 +1,3 @@
-"""Unified Prior-Free Evidence Network ``E`` (``log L(bag | s)``) with Per-Peak Comparative Residual
-and Δm Peak-Pair Bias (v31-full Part 4b).
-
-Breaks the scalar bottleneck of pointwise forward scoring (`ForwardPhysicsV5` / `Forward-v8`) and
-unifies all prior-free spectral evidence channels at the peak and candidate levels:
-
-1. **Strictly prior-free (R1)**: zero DB flags, zero `pc_lit`, zero `synonyms`, zero `n_cids`, zero
-   `is_c3`, zero molecular identity. Only observed spectrum peak physics, per-peak `Forward-v8`
-   log-densities / responsibilities, optional clean-library reference-spectrum peak alignment
-   (C1 / analogs / SpecDelta unified at peak level), optional Spec2FP bit-posterior agreement &
-   precursor physics (`log_p_ppm`, `log_p_iso`), and the symmetric relation `I(formula_k == formula_j)`.
-2. **Within-slate rival-relative peak features**: exact O(K) leave-one-out max rival margin on every
-   peak `L[k, p] - max_{j != k} L[j, p]`, mean rival delta, same-formula rival margin
-   `L[k, p] - max_{j != k, f_j == f_k} L[j, p]`, unexplained-peak residual `1 - E[k, p]`,
-   explained-probability rival margin, and predicted-vs-observed intensity delta.
-3. **Reference-Spectrum Peak Alignment Channel (optional, backward-compatible)**:
-   For the top-R (`R <= 8`) clean-library reference spectra (C1/analog hits), aligns reference peaks
-   to the query bag's `P <= 128` peaks along two physical channels:
-   - conserved match `|m_q - m_ref| <= tol`
-   - mass-shifted match `|m_q - m_ref - (M_cand - M_ref)| <= tol`
-   weighted by `Tani(cand_k, ref_r)` and reference spectral similarity, plus `ref_max_tani_match`
-   and `c1_peak_match`, with automatic within-slate rival margins.
-4. **Spec2FP Bit-Posterior Agreement & Precursor Physics (optional, backward-compatible)**:
-   Candidate-level `log_p_ppm`, `log_p_iso`, Bernoulli bit-posterior log-likelihood, precision,
-   recall, probabilistic Tanimoto, high-confidence bit-miss contradiction penalty, and cosine,
-   plus within-slate & same-formula rival margins.
-5. **Δm Peak-Pair Attention Bias (`P x P`)**: log-spaced RBF encoding of `|m_p - m_q|` + 22 exact
-   neutral-loss / isotope-spacing detectors (`0.0` cross-scan, `1.00335` 13C, `2.01565` H2,
-   `18.01056` H2O, `27.99491` CO, `43.98983` CO2, `162.05282` hexose, etc.) computed once per bag.
-6. **Anchored zero-init residual**: ``log L(bag | s) = w_0 * ll_fwd + delta_ll_comp``, initialized
-   with `w_0 = 1.0` and `delta_ll_comp = 0.0` identically so it starts from the `Forward-v8` floor.
-7. **Permutation equivariant in candidate order, T4 FP16 / Ampere+ BF16 safe, and SwapGuard-clean.**
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -96,8 +62,6 @@ DEFAULT_FRAG_DECOY_MAX_PEAKS: int = 64
 
 @dataclass(frozen=True)
 class PeakComparativeConfig:
-    """Configuration for ``PeakComparativeResidual`` / Unified Prior-Free Evidence Network ``E``."""
-
     d_model: int = 64
     n_heads: int = 4
     d_ff: int = 128
@@ -164,15 +128,6 @@ def _loo_max_and_mean(
     x: torch.Tensor,
     valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact O(K) leave-one-out max and valid mean along candidate dim 1.
-
-    Args:
-        x: ``(B, K, C)`` float32 tensor.
-        valid: ``(B, K)`` bool tensor.
-
-    Returns:
-        ``(loo_max (B, K, C), mean_all (B, 1, C))`` in float32.
-    """
     B, K, C = x.shape
     v = valid[:, :, None]
     n_valid = valid.sum(dim=1, keepdim=True).unsqueeze(-1)
@@ -199,10 +154,6 @@ def _loo_same_formula_max(
     valid: torch.Tensor,
     same_formula: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Leave-one-out max over same-formula rivals ``{j != k : same_formula[b, k, j] & valid[b, j]}``.
-
-    Returns ``(sf_max (B, K, C), has_sf_rival (B, K, 1))``.
-    """
     B, K, C = x.shape
     eye = torch.eye(K, device=x.device, dtype=torch.bool).unsqueeze(0)
     sf_other = same_formula.bool() & (~eye) & valid[:, None, :] & valid[:, :, None]
@@ -240,11 +191,6 @@ def compute_comparative_peak_features(
     peak_valid: torch.Tensor,
     same_formula: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute strictly prior-free rival-relative per-(candidate, peak) features in FP32.
-
-    Returns:
-        ``(cp_feat (B, K, P, 11), cand_summary (B, K, 4))`` in FP32.
-    """
     with torch.autocast(peak_ll.device.type, enabled=False):
         L = torch.nan_to_num(peak_ll.float(), nan=-20.0, posinf=15.0, neginf=-20.0).clamp(-20.0, 15.0)
         E = torch.nan_to_num(peak_explained.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
@@ -307,18 +253,6 @@ def compute_comparative_ref_peak_features(
     cand_valid: torch.Tensor,
     peak_valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute rival-relative reference-spectrum peak alignment features in FP32.
-
-    Args:
-        ref_peak_feat: optional ``(B, K, P, 4)`` tensor of
-            ``[ref_conserved_support, ref_shifted_support, ref_max_tani_match, c1_peak_match]``.
-        peak_w_safe: ``(B, P)`` grass-safe peak weights.
-        cand_valid: ``(B, K)`` bool candidate mask.
-        peak_valid: ``(B, P)`` bool peak mask.
-
-    Returns:
-        ``(ref_cp (B, K, P, 7), ref_summary (B, K, 3))`` in FP32.
-    """
     B, K = cand_valid.shape
     P = peak_valid.shape[1]
     dev = cand_valid.device
@@ -369,27 +303,6 @@ def compute_comparative_cand_phys_features(
     cand_phys_dim: int = CAND_PHYS_DIM,
     center_s_ret: bool = False,
 ) -> torch.Tensor:
-    """Compute rival-relative candidate-level precursor, Spec2FP, retrieval, C1 & Forward absence features in FP32.
-
-    Args:
-        cand_phys_feat: optional ``(B, K, D)`` tensor (``D=8`` v31, ``D=10``/``D=13`` legacy v32, ``D=16`` v32):
-            - cols 0..7: ``[log_p_ppm, log_p_iso, s2fp_bit_ll, s2fp_prec, s2fp_rec, s2fp_tani, s2fp_miss, s2fp_cos]``
-            - col 8 (v32): ``s_ret`` (Spec2FP retrieval score)
-            - col 9 (v32): ``c1_log_lr`` (calibrated C1 log-LR, defaults to 0.0 when absent)
-            - col 10 (v32): ``c1_sim_max`` (strictly spectrum-conditioned max C1 cosine, clamped ``[0, 1]``)
-            - col 11 (v32): ``c1_frag_max`` (strictly spectrum-conditioned max C1 fragment cosine, clamped ``[0, 1]``)
-            - col 12 (v32): ``log1p(max(0, c1_n_matched)) / 4.0`` (clamped ``[0, 3]``)
-            - col 13 (v32): ``fwd_ll_obs`` (Forward-v8 observed peak log-likelihood, ``clamp(-200, 50) / 20.0``)
-            - col 14 (v32): ``fwd_unmatched_mass`` (Forward-v8 unmatched detectable mass, ``clamp(0, 50) / 5.0``)
-            - col 15 (v32): ``fwd_smooth_log_m`` (Forward-v8 smooth log-matched mass, ``clamp(-20, 20) / 5.0``)
-        cand_valid: ``(B, K)`` bool candidate mask.
-        same_formula: ``(B, K, K)`` symmetric bool matrix ``I(formula_k == formula_j)``.
-        cand_phys_dim: target raw feature width (8 for v31, 10/13 legacy v32, 16 for v32). Shorter inputs are
-            right-padded with 0.0; wider inputs are sliced to ``cand_phys_dim``.
-
-    Returns:
-        ``(B, K, 3 * cand_phys_dim)`` FP32 tensor (raw scaled + all-rival LOO margin + same-formula LOO margin).
-    """
     B, K = cand_valid.shape
     D = int(cand_phys_dim)
     dev = cand_valid.device
@@ -468,15 +381,6 @@ def compute_ref_peak_alignment(
     ppm_tol: float = 15.0,
     min_shift_da: float = 0.05,
 ) -> np.ndarray:
-    """Align top-R clean-library reference spectra to a query bag's ``P`` peaks for ``K`` candidates.
-
-    Computes 4 strictly prior-free physical peak-alignment channels ``(K, P, 4)``:
-      0. ``ref_conserved_support[k, p]``: similarity × Tanimoto weighted conserved match ``|m_q - m_ref| <= tol``.
-      1. ``ref_shifted_support[k, p]``: similarity × Tanimoto weighted shifted match
-         ``|m_q - (m_ref + M_cand[k] - M_ref[r])| <= tol`` (when ``|M_cand - M_ref| >= min_shift_da``).
-      2. ``ref_max_tani_match[k, p]``: ``max_r (Tani(k, r) * sim_r * I(ref_r matches peak p))``.
-      3. ``c1_peak_match[k, p]``: ``max_{r: is_c1(k, r)} (sim_r * matched_w_{r, p})``.
-    """
     q_mz = np.asarray(query_peak_mz, dtype=np.float64)
     c_mass = np.asarray(cand_neutral_mass, dtype=np.float64)
     K = int(c_mass.shape[0])
@@ -497,7 +401,6 @@ def compute_ref_peak_alignment(
     tol = np.maximum(float(tol_da), float(ppm_tol) * 1e-6 * q_mz)
 
     def _match_weights_sorted(ref_mz_s: np.ndarray, ref_w_s: np.ndarray, target_mz: np.ndarray, tol_arr: np.ndarray) -> np.ndarray:
-        """For each target m/z, return max weight of reference peaks within ``tol_arr`` (0 if none)."""
         if ref_mz_s.size == 0:
             return np.zeros_like(target_mz, dtype=np.float32)
         pos = np.searchsorted(ref_mz_s, target_mz)
@@ -585,10 +488,6 @@ def compute_spec2fp_bit_agreement(
     high_conf_thresh: float = 0.7,
     eps: float = 1e-5,
 ) -> np.ndarray:
-    """Compute 6 strictly prior-free Spec2FP bit-posterior agreement features ``(K, 6)``:
-
-    ``[s2fp_bit_ll, s2fp_prec, s2fp_rec, s2fp_tani_exp, s2fp_top_miss, s2fp_cos]``.
-    """
     p = np.clip(np.asarray(query_bit_probs, dtype=np.float32).reshape(-1), eps, 1.0 - eps)
     b = np.clip(np.asarray(cand_bits, dtype=np.float32), 0.0, 1.0)
     K, D = b.shape
@@ -622,8 +521,6 @@ def compute_spec2fp_bit_agreement(
 
 
 class DeltaMPairBias(nn.Module):
-    """Pairwise ``Δm = m_p - m_q`` attention bias ``(B, H, P, P)`` with log-RBF + exact NL detectors."""
-
     def __init__(self, n_heads: int, *, rbf_bins: int = 24, nl_tol_da: float = 0.015) -> None:
         super().__init__()
         self.n_heads = int(n_heads)
@@ -647,7 +544,6 @@ class DeltaMPairBias(nn.Module):
         nn.init.zeros_(self.fc2.bias)
 
     def forward(self, peak_mz: torch.Tensor, peak_valid: torch.Tensor) -> torch.Tensor:
-        """Compute ``(B, H, P, P)`` attention bias in FP32."""
         with torch.autocast(peak_mz.device.type, enabled=False):
             mz = torch.nan_to_num(peak_mz.float(), nan=0.0, posinf=0.0, neginf=0.0)
             dm = mz[:, :, None] - mz[:, None, :]
@@ -672,7 +568,6 @@ _CUDA_FLEX_CAP_CACHE: dict[int, bool] = {}
 
 @torch._dynamo.assume_constant_result
 def _cuda_supports_flex_attention(device: torch.device) -> bool:
-    """Return True when ``device`` is an Ampere+ CUDA GPU (SM >= 8.0) suitable for Triton ``flex_attention``."""
     if device.type != "cuda":
         return False
     idx = int(device.index if device.index is not None else torch.cuda.current_device())
@@ -685,7 +580,6 @@ def _cuda_supports_flex_attention(device: torch.device) -> bool:
 
 
 def _effective_attn_dtype(x: torch.Tensor) -> torch.dtype:
-    """Return the dtype that ``nn.Linear`` (QKV projection) produces under the current autocast context."""
     dev_type = x.device.type
     if torch.is_autocast_enabled(dev_type):
         return torch.get_autocast_dtype(dev_type)
@@ -693,7 +587,6 @@ def _effective_attn_dtype(x: torch.Tensor) -> torch.dtype:
 
 
 def _build_key_pad_bias(key_valid: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Build compact ``(B, 1, 1, L)`` additive key-padding bias with all-masked-row safety."""
     mask_val = -1e4 if dtype == torch.float16 else -1e9
     L = key_valid.shape[-1]
     any_valid = key_valid.any(dim=-1, keepdim=True)
@@ -716,7 +609,6 @@ def _safe_sdpa(
     dropout_p: float,
     training: bool,
 ) -> torch.Tensor:
-    """FP16/BF16-safe scaled dot-product attention with additive bias and all-masked-row guard."""
     pad_bias = _build_key_pad_bias(key_valid, q.dtype)
     total_bias = attn_bias.to(q.dtype) + pad_bias
     return F.scaled_dot_product_attention(
@@ -729,8 +621,6 @@ def _safe_sdpa(
 
 
 class _AxialSelfAttention(nn.Module):
-    """Pre-LN Multi-Head Self-Attention with additive attention bias + FFN."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float = 0.1) -> None:
         super().__init__()
         self.d_model = d_model
@@ -772,15 +662,6 @@ class _AxialSelfAttention(nn.Module):
         total_bias: torch.Tensor,
         valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Grouped axial self-attention on ``x (B, G, L, D)`` with compact ``total_bias (B, H, L, L)``.
-
-        Never materializes the ``G``-expanded ``(B*G, H, L, L)`` bias tensor:
-          - Compiled Ampere+ CUDA (SM >= 8.0, power-of-2 ``head_dim >= 16``): fused Triton
-            ``flex_attention`` with ``score_mod`` reading ``total_bias[b // G, h, q, kv]`` directly.
-          - Eager CUDA (e.g. Kaggle T4 FP16 serving) or non-Flex CUDA: per-bag 4D
-            ``EFFICIENT_ATTENTION`` with zero-copy stride-0 ``total_bias[bi:bi+1].expand(G, H, L, L)``.
-          - CPU: 5D broadcast ``F.scaled_dot_product_attention`` with ``total_bias.unsqueeze(1)``.
-        """
         B, G, L, D = x.shape
         H = self.n_heads
         Dh = self.head_dim
@@ -851,8 +732,6 @@ class _AxialSelfAttention(nn.Module):
 
 
 class AxialComparativeBlock(nn.Module):
-    """One axial layer: Peak-axis attention (with Δm bias) -> Candidate-axis attention (with same-formula bias)."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float = 0.1) -> None:
         super().__init__()
         self.peak_attn = _AxialSelfAttention(d_model, n_heads, d_ff, dropout=dropout)
@@ -895,13 +774,6 @@ class AxialComparativeBlock(nn.Module):
 
 
 class MolMotifPooler(nn.Module):
-    """Lightweight multi-head attention pooler turning ``MolGraphormer`` atom embeddings
-    ``h_atoms (N, L, d_in)`` into ``M`` compact motif/substructure tokens ``(N, M, d_motif)``.
-
-    Permutation-invariant over atoms, safe on all-masked/unparsable graphs (outputs exact 0.0),
-    and usable both frozen (offline/serving motif-bank extraction) and trainable end-to-end.
-    """
-
     def __init__(
         self,
         d_in: int = 512,
@@ -929,7 +801,6 @@ class MolMotifPooler(nn.Module):
         self.out_norm = nn.LayerNorm(self.d_motif)
 
     def forward(self, h_atoms: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-        """Pool ``h_atoms (N, L, d_in)`` with ``valid_mask (N, L)`` -> ``(N, M, d_motif)``."""
         N, L, _ = h_atoms.shape
         if N == 0:
             return h_atoms.new_zeros((0, self.n_motifs, self.d_motif))
@@ -963,17 +834,6 @@ class MolMotifPooler(nn.Module):
 
 
 class PeakMotifCrossAttention(nn.Module):
-    """Zero-initialized gated Peak <-> Motif cross-attention residual with within-slate rival-relative score.
-
-    Given peak states ``h (B, K, P, d_model)`` and candidate motif tokens ``cand_motif_emb (B, K, M, D_motif)``:
-      1. Projects ``cand_motif_emb`` -> ``(B, K, M, d_model)``.
-      2. Runs per-candidate multi-head cross-attention ``[B*K, P, d_model] -> [B*K, M, d_model]``.
-      3. Computes per-peak motif-compatibility score ``S[b, k, p]`` from cross-attention logits and its
-         exact O(K) within-slate rival margins ``S[k, p] - max_{j != k} S[j, p]`` and same-formula margin.
-      4. Injects both context and rival-relative score features via a strictly zero-initialized gate
-         ``tanh(res_gate)`` so at initialization the branch is an exact identity (output delta == 0.0).
-    """
-
     def __init__(
         self,
         d_model: int,
@@ -1108,7 +968,6 @@ def load_frozen_mol_encoder(
     *,
     device: torch.device | str = "cpu",
 ) -> nn.Module:
-    """Load frozen ``MolGraphormer`` 12M SSL trunk from ``best.pt`` (eval mode, ``requires_grad=False``)."""
     from casmi.molencoder import MolGraphormer, MolGraphormerConfig
 
     resolved = _resolve_molencoder_ckpt(ckpt_path)
@@ -1140,7 +999,6 @@ def extract_mol_motif_tokens(
     dtype: torch.dtype = torch.float16,
     pooler_grad: bool = False,
 ) -> torch.Tensor:
-    """Run frozen ``MolGraphormer`` trunk + ``MolMotifPooler`` -> ``(N, M, D_motif)`` motif tokens."""
     from casmi.molencoder import build_gpu_pair_matrices
 
     dev = next(encoder.parameters()).device
@@ -1171,7 +1029,6 @@ def extract_mol_motif_tokens(
 
 
 def _resolve_graph_cache() -> Any | None:
-    """Return the shared ``graph_drawn_a9_b3`` cache if available (skipped when ``CASMI_CACHE_ROOT`` is overridden)."""
     import os
 
     if os.environ.get("CASMI_CACHE_ROOT"):
@@ -1208,7 +1065,6 @@ def _scatter_cached_graphs(
     max_vals: np.ndarray,
     max_atoms: int,
 ) -> None:
-    """Copy and clip cached ``graph_drawn_a9_b3`` records into pre-allocated CSR arrays."""
     from numba import njit
 
     @njit(cache=True)
@@ -1290,11 +1146,6 @@ def _featurize_smiles_csr(
     *,
     max_atoms: int = 96,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Convert SMILES into clipped ``graph_drawn_a9_b3`` CSR arrays for ``MolGraphormer``.
-
-    Reads precomputed records from the shared ``graph_drawn_a9_b3`` store when available and falls
-    back to RDKit ``drawn_graph`` only for uncached SMILES (bit-identical output).
-    """
     from rdkit import Chem, RDLogger
 
     from casmi.molencoder.model import ATOM_FEAT_DIMS
@@ -1439,12 +1290,6 @@ def extract_motif_bank_for_smiles(
     dtype: torch.dtype = torch.float16,
     cache_path: Path | str | None = None,
 ) -> torch.Tensor:
-    """Extract cached ``(N_unique, M, D_motif)`` FP16 motif-token bank for unique candidate SMILES.
-
-    Runs frozen ``MolGraphormer 12M SSL`` ONCE per unique SMILES in length-bucketed static-shape batches
-    (small ``n_atoms <= 47`` -> ``max_len=48, max_bonds=64``; large ``48..96`` -> ``max_len=97, max_bonds=128``).
-    Unparsable or empty SMILES receive exact zeros.
-    """
     n_in = len(unique_smiles)
     if n_in == 0:
         return torch.zeros((0, n_motifs, d_motif), dtype=dtype)
@@ -1564,11 +1409,6 @@ def infer_bag_pol_pmz(
     bag_pol: torch.Tensor | None = None,
     bag_pmz: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Infer ``(pol (B,) int64 in {0, 1}, pmz (B,) float32 > 0)`` strictly from pure spectrum peaks.
-
-    ``pol == 0`` denotes positive mode (``peak_feat[..., 8] >= 0``), ``pol == 1`` denotes negative mode.
-    ``pmz`` is recovered from ``peak_mz / peak_feat[..., 1]`` where valid, falling back to ``max(peak_mz)``.
-    """
     pv = peak_valid > 0.5 if peak_valid.is_floating_point() else peak_valid.bool()
     mz = torch.nan_to_num(peak_mz.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(min=0.0)
     pf = torch.nan_to_num(peak_feat.float(), nan=0.0, posinf=0.0, neginf=0.0)
@@ -1602,21 +1442,6 @@ def infer_bag_pol_pmz(
 
 
 class DecoySubtractedFragHead(nn.Module):
-    """Standalone Linear ``(polarity, n_pmz_bins)`` Decoy-Subtracted Scalar Fragment Head.
-
-    Strictly prior-free by construction (Rule 5):
-      - Reads ONLY pure spectrum query peaks ``Q = (peak_mz, peak_feat, peak_w_safe, peak_valid)``
-        (normalized with ``mz / pmz`` and ``(pmz - mz) / pmz``; ZERO ``peak_ll``, ZERO candidate features)
-        and candidate basis-invariant fragment-identity tokens ``F_k (M=8, D=64)``.
-      - Computes ``delta_frag(b, k) = s_frag(Q_b, F_k) - mean_{d in D(pol_b, pmz_bin)} s_frag(Q_dec[d], F_k)``
-        in FP32 so ANY spectrum-independent bias ``f(F_k)`` cancels identically to ``0.0`` (``< 1e-5``).
-      - Maintains a persistent deterministic ``(2, n_pmz_bins, N_eval)`` decoy spectrum bank in buffers
-        for Rule-4 deterministic, chunk-size-invariant eval/serve, plus a non-persistent training reservoir
-        of up to ``reservoir_size`` clean spectra per bin sampled with ``N_train`` decoys/step.
-      - Fail-closed: returns exact ``0.0`` for any bin with zero valid decoys, invalid candidates, or
-        all-zero fragment tokens. 100% ``torch.compile``-clean (``graph_count=1, graph_break_count=0``).
-    """
-
     def __init__(
         self,
         *,
@@ -1803,7 +1628,6 @@ class DecoySubtractedFragHead(nn.Module):
         seed: int = 20261211,
         preserve_missing_pol: bool = False,
     ) -> dict[str, Any]:
-        """Populate ``(polarity, n_pmz_bins)`` training reservoir and deterministic eval decoy bank from clean bags."""
         dev = self.pmz_edges.device
         by_pol: list[list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]]] = [[], []]
         for bag in bags:
@@ -1957,7 +1781,6 @@ class DecoySubtractedFragHead(nn.Module):
         seed: int = 20261211,
         preserve_missing_pol: bool = False,
     ) -> dict[str, Any]:
-        """Populate decoy bank directly from a collated tensor batch."""
         B = int(batch["peak_mz"].shape[0])
         mz_np = batch["peak_mz"].detach().cpu().numpy()
         pf_np = batch["peak_feat"].detach().cpu().numpy()
@@ -1976,7 +1799,6 @@ class DecoySubtractedFragHead(nn.Module):
         peak_w_safe: torch.Tensor,
         peak_valid: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Cap query peaks to the exact same top-``decoy_max_peaks`` by ``peak_w_safe`` used for decoys."""
         P = int(peak_mz.shape[1])
         if P <= self.decoy_max_peaks:
             return peak_mz, peak_feat, peak_w_safe, peak_valid
@@ -2003,7 +1825,6 @@ class DecoySubtractedFragHead(nn.Module):
         peak_valid: torch.Tensor,
         pmz: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Strictly scale-free spectrum-only peak encoder returning ``(q_h (..., H, P, dh), w_norm (..., P))`` in FP32."""
         pv = peak_valid > 0.5 if peak_valid.is_floating_point() else peak_valid.bool()
         mz = torch.nan_to_num(peak_mz.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(0.0, 5000.0)
         pmz_s = pmz.float().clamp(min=10.0, max=5000.0).unsqueeze(-1)
@@ -2036,11 +1857,6 @@ class DecoySubtractedFragHead(nn.Module):
         safe_fv: torch.Tensor,
         cand_frag_tokens: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Compute bounded raw compatibility scalar ``s_frag(Q, F_k)`` of shape ``(B, K)`` in FP32.
-
-        Bounding via ``raw_score_clip * tanh(raw / raw_score_clip)`` happens strictly BEFORE
-        decoy subtraction so subtraction remains exact and linear.
-        """
         del cand_frag_tokens
         B, K, H, _, dh = k_h.shape
         scale = dh**-0.5
@@ -2071,7 +1887,6 @@ class DecoySubtractedFragHead(nn.Module):
         bag_pol: torch.Tensor | None = None,
         bag_pmz: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Compute decoy-subtracted ``delta_frag (B, K)`` in FP32."""
         if cand_frag_tokens.ndim != 4:
             raise ValueError(
                 f"cand_frag_tokens must have shape (B, K, M, D_frag), got {tuple(cand_frag_tokens.shape)}"
@@ -2152,12 +1967,6 @@ class DecoySubtractedFragHead(nn.Module):
 
 
 class PeakComparativeResidual(nn.Module):
-    """Unified Prior-Free Evidence Network ``E`` (``log L(bag | s) = w_0 * ll_fwd + delta_ll_comp``).
-
-    Backward-compatible with Forward-only mode (``ref_peak_feat=None``, ``cand_phys_feat=None``).
-    At initialization, ``w_0 == 1.0`` and ``delta_ll_comp == 0.0`` identically.
-    """
-
     def __init__(self, cfg: PeakComparativeConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg if cfg is not None else PeakComparativeConfig()
@@ -2221,7 +2030,6 @@ class PeakComparativeResidual(nn.Module):
 
     @property
     def fwd_scale(self) -> torch.Tensor:
-        """Positive scalar anchor weight ``w_0`` on ``ll_fwd`` (1.0 at init)."""
         if self.cfg.learn_fwd_scale:
             return F.softplus(self.raw_w0.float())
         return torch.ones((), device=self.raw_w0.device, dtype=torch.float32)
@@ -2247,7 +2055,6 @@ class PeakComparativeResidual(nn.Module):
         bag_pol: torch.Tensor | None = None,
         bag_pmz: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return ``delta_ll_comp (B, K)`` in FP32 (zero for invalid candidates)."""
         if cand_motif_emb is not None and self.motif_branch is None:
             raise ValueError("cand_motif_emb was provided, but cfg.use_motif_branch is False")
         if cand_frag_tokens is not None and self.frag_head is None:
@@ -2382,21 +2189,12 @@ class PeakComparativeResidual(nn.Module):
         ll_fwd: torch.Tensor,
         **kwargs: Any,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute anchored unified prior-free log-likelihood ``(w_0 * ll_fwd + delta, delta)``."""
         delta = self(**kwargs)
         log_l = self.fwd_scale * ll_fwd.float() + delta
         return log_l, delta
 
 
 def zero_init_untrained_pretrain_cols(model: PeakComparativeResidual) -> dict[str, int]:
-    """Zero-initialize input columns untouched during ``t204`` pretraining before fine-tuning.
-
-    During ``t204`` pretraining, ``ref_peak_feat`` is ``None`` (0s) and ``cand_phys_feat[..., :8]``
-    (``log_p_ppm``, ``log_p_iso``, ``s2fp_*``) are all ``0.0``, so those linear input columns remain at
-    random Kaiming initialization. Zeroing ONLY those columns in ``in_proj[0].weight`` and
-    ``head_fc1.weight`` (while leaving ``head_norm.weight`` intact so gradients flow immediately on step 1)
-    prevents Epoch-1 random-init shock when warm-starting 5-fold fine-tuning on full-channel slates.
-    """
     c = model.cfg
     counts = {"in_proj_ref_cp": 0, "head_fc1_ref_summary": 0, "head_fc1_phys08": 0}
     with torch.no_grad():
@@ -2429,7 +2227,6 @@ def compute_cross_scan_support(
     abs_tol_da: float = 0.01,
     ppm_tol: float = 15.0,
 ) -> list[np.ndarray]:
-    """For each peak in each scan of a bag, return the fraction of scans in the bag containing a matching m/z."""
     n_scans = len(scan_mzs)
     if n_scans == 0:
         return []
@@ -2474,7 +2271,6 @@ def pack_bag_per_peak(
     cand_motif_emb: np.ndarray | None = None,
     cand_frag_tokens: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Pack per-peak ``ForwardPhysicsV5`` outputs (and optional ref-peak / cand-phys arrays) for one query bag."""
     cand_indices = np.asarray(cand_indices, dtype=np.int64)
     formula_ids = np.asarray(formula_ids, dtype=np.int64)
     ll_fwd_f32 = np.asarray(ll_fwd, dtype=np.float32)
@@ -2712,17 +2508,6 @@ def collate_bag_batch(
     pad_b: int | None = None,
     pin_memory: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Pad a list of packed bag dicts to ``(B_out, K_max, P_max)`` tensors (with optional ref-peak & cand-phys).
-
-    Supports static-shape right-padding via ``pad_b``, ``pad_k``, ``pad_p`` (for zero-recompile
-    ``torch.compile`` training/eval) and optional pinned host memory for async CUDA H2D copies.
-
-    Supports v31 8-col, legacy v32 10/13-col, and v32 16-col ``cand_phys_feat`` cleanly: if ``s_ret`` (col 8),
-    ``c1_log_lr`` (col 9), ``c1_sim_max`` (col 10), ``c1_frag_max`` (col 11), ``c1_n_matched`` /
-    ``c1_n_matched_peaks`` (col 12, ``log1p(max(0, arr)) / 4.0``), ``fwd_ll_obs`` (col 13),
-    ``fwd_unmatched_mass`` (col 14), or ``fwd_smooth_log_m`` (col 15) are passed as top-level bag arrays (or
-    ``cand_phys_dim=16``), they are mapped cleanly into ``cand_phys_feat`` (defaulting missing keys to 0.0).
-    """
     B_raw = len(bags)
     B = max(B_raw, int(pad_b)) if (pad_b is not None and int(pad_b) > 0) else B_raw
     K_raw_max = max(1, max(int(b["peak_ll"].shape[0]) for b in bags))
@@ -2910,8 +2695,6 @@ def listwise_comparative_loss(
     same_formula: torch.Tensor | None = None,
     sf_ce_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Graph-break-free listwise softmax CE on ``(fwd_scale * ll_fwd + delta_ll_comp) / temperature``,
-    with optional same-formula-restricted listwise CE auxiliary loss ``sf_ce_weight * L_sf_ce``."""
     cv = cand_valid.bool()
     K = int(delta_ll_comp.shape[1])
     scores = (fwd_scale * ll_fwd.float() + delta_ll_comp.float()) / float(temperature)
@@ -2950,18 +2733,6 @@ def swapguard_permute_batch(
     permute_formula: bool = True,
     permute_query_spectra: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """SwapGuard: randomly permute all per-candidate spectrum evidence within each bag.
-
-    Permutes ``peak_ll``, ``peak_explained``, ``peak_llr``, ``peak_matched``, ``ll_fwd``,
-    and (when present) ``ref_peak_feat`` and ``cand_phys_feat`` across valid candidates.
-    Candidate-only tensors (e.g. ``cand_motif_emb``, ``cand_frag_tokens``) are NEVER permuted,
-    so any spectrum-free structure prior is exposed rather than masked.
-    Setting ``permute_formula=False`` additionally verifies R2 (no shortcut via formula-group size).
-    Setting ``permute_query_spectra=True`` additionally deranges query spectra
-    ``(peak_mz, peak_feat, peak_adduct, peak_w_safe, peak_valid)`` across bags so pure-spectrum
-    heads like ``DecoySubtractedFragHead`` are tested against mismatched spectra while keeping
-    candidate-only ``cand_frag_tokens`` strictly unpermuted.
-    """
     out = {k: v.clone() for k, v in batch.items()}
     B, K = batch["cand_valid"].shape
     dev = batch["cand_valid"].device
@@ -3006,7 +2777,6 @@ def swapguard_permute_batch(
 
 
 def _binary_auroc_exact(y_true: np.ndarray, scores: np.ndarray) -> float:
-    """Exact rank-based binary AUROC with tie midranks (returns 0.5 when degenerate)."""
     y = np.asarray(y_true, dtype=np.bool_).reshape(-1)
     s = np.asarray(scores, dtype=np.float64).reshape(-1)
     n_pos = int(y.sum())
@@ -3064,14 +2834,6 @@ def compute_permuted_spectrum_auroc_gate(
     batch_size: int | None = None,
     raise_on_fail: bool = False,
 ) -> dict[str, Any]:
-    """Rule-5 standing gate: permute spectrum-side tensors across candidates while keeping
-    candidate-only tensors (e.g. ``cand_motif_emb``), ``same_formula``, ``cand_valid``, and
-    ``target`` intact, and verify per-cell ``delta_ll_E`` AUROC ``<= max_auroc`` (default 0.52).
-
-    Any spectrum-free prior leak (via formula-group size, candidate-only motifs, or candidate
-    index shortcuts) keeps ``delta_ll_E`` correlated with ``target`` after spectrum permutation
-    and is caught immediately.
-    """
     B = int(batch["cand_valid"].shape[0])
     if cell_ids is None:
         cells = ["ALL"] * B
@@ -3200,16 +2962,6 @@ def swapguard_same_precursor_permute_batch(
     bucket_ids: Sequence[str] | None = None,
     pmz_tol_da: float = 5.0,
 ) -> tuple[dict[str, torch.Tensor], np.ndarray, np.ndarray]:
-    """SwapGuard Same-Precursor Permutation: permute candidate-indexed spectrum evidence within each bag
-    AND derange query spectra ``(peak_mz, peak_feat, peak_adduct, peak_w_safe, peak_valid)`` strictly
-    between DIFFERENT bags inside the SAME ``(polarity, bucket/pmz)`` group!
-
-    Leaves candidate-only tensors (``cand_frag_tokens``, ``cand_motif_emb``), ``same_formula``,
-    ``cand_valid``, and ``target`` strictly UNPERMUTED so any gated prior leak
-    ``f(F) * psi(pmz_Q - mass(F))`` stays activated and is immediately exposed.
-
-    Returns ``(permuted_batch, matched_mask (B,) bool, abs_dpmz (B,) float64)``.
-    """
     out = swapguard_permute_batch(
         batch, generator=generator, permute_formula=False, permute_query_spectra=False
     )
@@ -3311,14 +3063,6 @@ def compute_same_precursor_swap_auroc_gate(
     batch_size: int | None = None,
     raise_on_fail: bool = False,
 ) -> dict[str, Any]:
-    """Rule-5 Same-Precursor Swap AUROC Gate: swaps query spectra strictly between DIFFERENT bags
-    inside the same ``(polarity, pmz/formula bucket)`` while keeping candidate-only tensors
-    (``cand_frag_tokens``, ``cand_motif_emb``), ``same_formula``, ``cand_valid``, and ``target``
-    intact, verifying per-cell AUROC ``<= max_auroc`` (default 0.52).
-
-    Specifically catches gated mass-matched prior leaks ``f(F) * psi(pmz_Q - mass(F))`` that a
-    random cross-mass swap would hide.
-    """
     B = int(batch["cand_valid"].shape[0])
     if cell_ids is None:
         cells = ["ALL"] * B

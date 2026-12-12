@@ -1,5 +1,3 @@
-"""Check the frozen raw selection against the measured spectral arrays and serving packer."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Blind raw projections of different training losses on the same physical architecture."""
-
 from __future__ import annotations
 
 from functools import lru_cache

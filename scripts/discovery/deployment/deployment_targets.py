@@ -1,5 +1,3 @@
-"""Authenticated supervision for the single pre-issued production menu."""
-
 from scripts.discovery import deployment_answers
 
 SHA = "b143c1223e6e217a28cec086bf37caf85cc748e160a88e736b658747cae40be1"

@@ -1,5 +1,3 @@
-"""Build receiver-independent FIT bridge handles and expose measured route support."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter

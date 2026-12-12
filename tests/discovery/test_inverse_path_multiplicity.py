@@ -1,5 +1,3 @@
-"""Joint route pricing on explicit asymmetric bridge masks and two ring series."""
-
 from collections import Counter
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Synthetic legality witnesses. No chemistry lookups or query data."""
-
 import numpy as np
 import pytest
 

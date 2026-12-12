@@ -1,5 +1,3 @@
-"""Price the newly admitted structures without rescoring either complete roster."""
-
 from __future__ import annotations
 
 import json

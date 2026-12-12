@@ -1,5 +1,3 @@
-"""Seal paired canonical and corpus-drawing epochs on one guarded scan schedule."""
-
 from __future__ import annotations
 
 import argparse
@@ -110,7 +108,6 @@ def verify_fit(data, audit):
 
 @njit(cache=True, nogil=True)
 def window_width(sorted_mz, span):
-    """Count the most observations falling in an interval of the given width."""
     largest = 0
     lo = 0
     for hi in range(len(sorted_mz)):
@@ -156,7 +153,6 @@ def formula_bounds(raw_mass, raw_formula, raw_off, rep_mass, rep_formula, rep_of
 
 @njit(cache=True, nogil=True)
 def extra_edge_bound(mz, off, scans, owners, extra_off, extra_ids, masses, formulas, charge, carrier, carrier_h):
-    """Overcount only matches to added neutral rows, including width and precursor slack."""
     bounds = np.empty(len(scans), dtype=np.int64)
     for i in range(len(scans)):
         lo, hi = extra_off[owners[i]], extra_off[owners[i] + 1]
@@ -189,7 +185,6 @@ def extra_edge_bound(mz, off, scans, owners, extra_off, extra_ids, masses, formu
 
 
 def common_layout(parent, epoch_path, owners, unique, representatives, raw, rep, spectra):
-    """Retain owner and scan placement and widen only capacities the alternate can reach."""
     scans = parent.roster[:, 1]
     if np.any(spectra.off[scans] >= spectra.off[scans + 1]):
         raise ValueError("an admitted acquisition has no observed peaks")
@@ -231,7 +226,6 @@ def copy_fields(source, target):
 
 
 def write_epochs(path, parent, epoch_path, shapes, hits, scan_off, bucket, owners, raw, spectra):
-    """Write both lanes as PathIon epochs; physical spectra remain in the same slots."""
     original = read(epoch_path / "manifest.json")
     lanes = ("canonical", "corpus")
     direct = all(old.layout() == new.layout() for old, new in zip(parent.shapes, shapes, strict=True))
@@ -312,7 +306,6 @@ def array_sha(values):
 
 
 def open_drawing_fit(path: Path, audit: Path):
-    """Load both immutable arms and cross-check the shared physical schedule."""
     proof = read(path / "admission.json")
     parent_manifest = Path(proof["parent_path"])
     if (proof["format"] != FORMAT or receipt.file_digest(audit) != proof["audit"]
@@ -360,7 +353,7 @@ def stage(data, audit, out):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--data", type=Path, default=Path("data"))
     cli.add_argument("--audit", type=Path, default=GUARD)
     cli.add_argument("--out", type=Path, required=True)

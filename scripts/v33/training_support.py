@@ -1,5 +1,3 @@
-"""Write validated full-support slates once, retaining a separate all-owner ledger."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,8 +17,6 @@ class Quarantine:
 
 
 class SupportWriter:
-    """Filter only at the output boundary. The caller checks all issued rows before write()."""
-
     def __init__(self, destination: Path, binding: dict | None, quarantine: Quarantine | None):
         self.root = destination / "train"
         self.root.mkdir()
@@ -46,7 +42,6 @@ class SupportWriter:
             self.shards[name] = _sha(path)
 
     def finish(self, reach: pl.DataFrame, manifest: dict) -> tuple[pl.DataFrame, dict]:
-        """Prove all nonempty owners were checked, even for shards with no eligible rows."""
         owners = set(map(str, reach["owner_id"]))
         require(len(owners) == len(reach) and self.blocked <= owners, "incomplete quarantine ledger")
         support = reach.filter(pl.col("n_candidates") > 0)

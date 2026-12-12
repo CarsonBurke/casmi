@@ -1,12 +1,3 @@
-"""Width-invariant 3-engine Stage-3 C3 placement calibrator (`active-v7`).
-
-Drop-in replacement for `WidePlacement` inside `casmi.aligned.c3_issuance.issue(...)`.
-Fixes K=48/64 mean/std dilution by using top-referenced score gaps `(sc - top1) / std`
-and reciprocal ranks `1 / (1 + rank)` alongside separate orthogonal writer channels
-(`v5_canon`, `v4_canon`, `v5_pmi`), blind DB canonical gaps (`v5_gap`, `v4_gap`),
-and multi-engine consensus (`n_eng`, per-engine draw counts & inverse ranks).
-"""
-
 from __future__ import annotations
 
 import json
@@ -71,7 +62,6 @@ def feature_arrays(
     requests: pl.DataFrame,
     readers: tuple[str, ...],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute exact width-invariant candidate & query feature matrices (100% blind)."""
     cand_names, query_names = feature_names(readers)
     channels = ("v5_canon", "v4_canon", "v5_pmi", *readers)
     rows = rows.with_columns(
@@ -157,8 +147,6 @@ def model_config(
 
 
 class V7Placement:
-    """Aggregate-only width-invariant 3-engine C3 placement (no query bank serialized)."""
-
     def __init__(self, config: dict):
         if config.get("format") != FORMAT:
             raise ValueError(f"invalid v7 placement format: {config.get('format')}")
@@ -197,7 +185,6 @@ class V7Placement:
         return p, cost, log_z
 
     def plan(self, candidates: pl.DataFrame, requests: pl.DataFrame) -> pl.DataFrame:
-        """Exact `c3_issuance.issue`-compatible placement plan on admitted queries."""
         if candidates.select(KEYS).is_duplicated().any() or requests["qid"].is_duplicated().any():
             raise ValueError("v7 C3 plan requires unique query/key pairs")
         query = requests.sort("qid")

@@ -1,5 +1,3 @@
-"""One frozen observation reader with matched FIT constants and measured exposures."""
-
 from __future__ import annotations
 
 import torch

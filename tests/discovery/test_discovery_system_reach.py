@@ -1,5 +1,3 @@
-"""The auditor must not silently convert a drawing discrepancy into a canonical miss."""
-
 import numpy as np
 import polars as pl
 import pytest

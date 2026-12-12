@@ -1,5 +1,3 @@
-"""Count unresolved Forward graph symmetries on the signed development slots."""
-
 import json
 from pathlib import Path
 
@@ -49,7 +47,6 @@ def tally(groups):
 
 
 def split(groups, signature):
-    """Partition by exact equality, dropping singleton buckets permanently."""
     out = []
     for group in groups:
         buckets = {}
@@ -69,7 +66,6 @@ def graph_edges(col, row, n):
 
 
 def distance_edges(edges):
-    """Only for stable ties. Forward caps distances above 16 at unreachable."""
     result = []
     for src in range(len(edges)):
         dist = [17] * len(edges)

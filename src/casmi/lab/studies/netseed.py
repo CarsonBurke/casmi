@@ -1,32 +1,3 @@
-"""Does the network of query spectra give seeds for unknown structures? (docs/ideas/query-networks.md)
-
-Two spectra of a compound and its analogue share fragments, directly or shifted by the precursor difference.
-Modified cosine (Watrous et al., PNAS 2012) scores both: peaks are sqrt-intensity weighted and unit-normalised,
-a peak of one spectrum matches a peak of the other at the same m/z or at the m/z moved by the precursor m/z
-difference (within `TOL_DA`), each peak is used once (pairs taken greedily by product, as matchms does), and the
-score is the sum of the products of the matched pairs. A link is a pair of spectra of one polarity with a score
-of at least a threshold and at least `MIN_MATCHED` matched pairs (the GNPS networking rule).
-
-Spectra are read as the library search reads them (`casmi.analogs._clean`: peaks below precursor - 1.6, 1 % noise
-cut, centroided at 0.05 Da), high resolution only, of the query's polarity, every collision energy and adduct;
-a query with several spectra links through its best spectrum pair. The precursor difference that shifts peaks
-is the measured m/z difference; the difference that names an edit is the adduct-corrected neutral mass
-difference.
-
-Search is exact without scoring every pair. All library peaks are sorted once by m/z and once by neutral loss;
-a query spectrum accumulates, per library spectrum, the sum over its peaks of the largest product any match of
-that peak offers (`_bound`). No assignment can score above that sum, so only library spectra whose bound reaches
-the floor are scored, and the best link below the floor is found by walking the bound downwards until it falls
-under the best score seen.
-
-    python -m casmi.studies.netseed test --out OUT     # visible test queries against each other and the library
-    python -m casmi.studies.netseed eval --out OUT     # evaluation queries likewise, own structures excluded
-    python -m casmi.studies.netseed seeds --out OUT    # how close linked neighbours are to the truth
-    python -m casmi.studies.netseed report --out OUT
-
-Every stage writes its tables under OUT and is skipped when they exist.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -78,10 +49,6 @@ _SLACK = 1e-3
 
 @dataclass(frozen=True)
 class Peaks:
-    """Cleaned spectra, packed: spectrum i's peaks are `mz[off[i]:off[i + 1]]`, ascending, with unit-norm sqrt
-    intensities `w`. `row` is the spectrum's row in its store, `owner` what it is a spectrum of (a query or a
-    library structure) and `mass` its adduct-corrected neutral mass (NaN for an adduct that does not parse)."""
-
     mz: np.ndarray
     w: np.ndarray
     off: np.ndarray
@@ -103,7 +70,6 @@ class Peaks:
 
 
 def weights(intensity: np.ndarray) -> np.ndarray:
-    """Unit-norm sqrt intensities of one spectrum."""
     w = np.sqrt(intensity.astype(np.float64))
     norm = np.sqrt((w * w).sum())
     return (w / norm if norm > 0 else w).astype(np.float32)
@@ -111,7 +77,6 @@ def weights(intensity: np.ndarray) -> np.ndarray:
 
 def pack(spectra: list[np.ndarray], precursor: np.ndarray, mass: np.ndarray, positive: np.ndarray, row: np.ndarray,
          owner: np.ndarray) -> Peaks:
-    """`Peaks` of (n, 2) m/z-intensity arrays sorted by m/z."""
     lens = np.array([len(s) for s in spectra], np.int64)
     mz = np.concatenate([s[:, 0] for s in spectra]).astype(np.float32) if len(spectra) else np.zeros(0, np.float32)
     w = np.concatenate([weights(s[:, 1]) for s in spectra]) if len(spectra) else np.zeros(0, np.float32)
@@ -121,7 +86,6 @@ def pack(spectra: list[np.ndarray], precursor: np.ndarray, mass: np.ndarray, pos
 
 
 def neutral_masses(store: SpectrumStore, rows: np.ndarray) -> np.ndarray:
-    """Adduct-corrected neutral mass of each store row's precursor; NaN where the adduct does not parse."""
     names = store.meta["adduct"].to_numpy()[rows]
     adducts = {a: parse_adduct(a) for a in set(names.tolist())}
     return np.array([adducts[a].neutral_mass(mz) if adducts[a] is not None else np.nan
@@ -130,8 +94,6 @@ def neutral_masses(store: SpectrumStore, rows: np.ndarray) -> np.ndarray:
 
 def load_peaks(store: SpectrumStore, rows: np.ndarray, owner: np.ndarray, workers: int, cache_dir: Path | None = None
                ) -> Peaks:
-    """`Peaks` of store rows, cleaned as the library search cleans them. With `cache_dir` the cleaned peaks are
-    kept there (for the rows they were made of) and read back."""
     rows = np.asarray(rows, np.int64)
     meta = (store.precursor_mz[rows], neutral_masses(store, rows), store.meta["mode"].to_numpy()[rows] == "positive",
             rows, owner)
@@ -149,8 +111,6 @@ def load_peaks(store: SpectrumStore, rows: np.ndarray, owner: np.ndarray, worker
 
 @njit(cache=True, nogil=True)
 def _matches(mz_a, mz_b, shift, tol, out_a, out_b, n):
-    """Appends to `out_*` from position `n` the pairs (i, j) with |mz_a[i] - shift - mz_b[j]| <= tol and returns
-    the count; pairs beyond the arrays' length are counted, not written."""
     lo = 0
     for i in range(len(mz_a)):
         t = np.float64(mz_a[i]) - shift
@@ -168,9 +128,6 @@ def _matches(mz_a, mz_b, shift, tol, out_a, out_b, n):
 
 @njit(cache=True, nogil=True)
 def modified_cosine(mz_a, w_a, mz_b, w_b, shift, tol):
-    """(score, matched pairs) of two spectra with ascending m/z and unit-norm weights, `shift` the precursor m/z
-    of a minus that of b. A peak of a matches a peak of b at its own m/z or at its m/z less `shift`; pairs are
-    taken greedily by descending product, each peak once. With |shift| <= tol this is the cosine."""
     size = 2 * (len(mz_a) + len(mz_b)) + 1
     while True:
         ia = np.empty(size, np.int64)
@@ -198,9 +155,6 @@ def modified_cosine(mz_a, w_a, mz_b, w_b, shift, tol):
 
 @dataclass(frozen=True)
 class Index:
-    """A library's peaks sorted by m/z (`frag_*`) and by neutral loss, precursor m/z less m/z (`loss_*`), each
-    with its spectrum and weight."""
-
     frag_mz: np.ndarray
     frag_spec: np.ndarray
     frag_w: np.ndarray
@@ -218,8 +172,6 @@ def build_index(lib: Peaks) -> Index:
 
 @njit(cache=True, nogil=True)
 def _accumulate(values, w, sorted_mz, sorted_spec, sorted_w, tol, acc, stamp, best):
-    """Adds to `acc[s]`, per query peak i, what its best match so far in library spectrum s gains: `best[s]` is
-    the largest product of peak `stamp[s]` with a peak of s."""
     for i in range(len(values)):
         lo = np.searchsorted(sorted_mz, np.float32(values[i] - tol))
         for k in range(lo, len(sorted_mz)):
@@ -238,8 +190,6 @@ def _accumulate(values, w, sorted_mz, sorted_spec, sorted_w, tol, acc, stamp, be
 
 @njit(cache=True, nogil=True)
 def _bound(mz, w, precursor, frag_mz, frag_spec, frag_w, loss_mz, loss_spec, loss_w, n_lib, tol):
-    """Per library spectrum, an upper bound of its modified cosine with the query spectrum: the sum over the
-    query's peaks of the largest product among the peak's direct and shifted matches."""
     acc = np.zeros(n_lib, np.float32)
     stamp = np.full(n_lib, -1, np.int32)
     best = np.zeros(n_lib, np.float32)
@@ -251,10 +201,6 @@ def _bound(mz, w, precursor, frag_mz, frag_spec, frag_w, loss_mz, loss_spec, los
 @njit(cache=True, nogil=True)
 def _search(q, q_mz, q_w, q_off, q_prec, l_mz, l_w, l_off, l_prec, l_owner, excluded,
             frag_mz, frag_spec, frag_w, loss_mz, loss_spec, loss_w, tol, floor, min_matched, max_walk):
-    """Links of query spectrum `q`: (library spectra, scores, matched pairs) of every library spectrum scoring at
-    least `floor` with at least `min_matched` pairs, then (best score with enough pairs, its library spectrum,
-    its pairs, best score with any number of pairs, library spectra scored, whether the walk below the floor was
-    cut short). Library spectra owned by one of `excluded` are never linked."""
     a_mz, a_w = q_mz[q_off[q]:q_off[q + 1]], q_w[q_off[q]:q_off[q + 1]]
     n_lib = len(l_prec)
     acc = _bound(a_mz, a_w, q_prec[q], frag_mz, frag_spec, frag_w, loss_mz, loss_spec, loss_w, n_lib, tol)
@@ -306,8 +252,6 @@ BEST = {"q": pl.Int64, "best": pl.Float64, "best_l": pl.Int64, "best_matched": p
 def search(query: Peaks, lib: Peaks, excluded: list[np.ndarray] | None = None, threads: int = 8, tol: float = TOL_DA,
            floor: float = FLOOR, min_matched: int = MIN_MATCHED, max_walk: int = MAX_WALK
            ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(LINKS, BEST) of every query spectrum against the library spectra of its polarity; `q` and `l` are
-    positions in `query` and `lib`. `excluded[q]` are the library owners query spectrum q is never linked to."""
     links, best = [pl.DataFrame(schema=LINKS)], [pl.DataFrame(schema=BEST)]
     no_one = np.zeros(0, np.int64)
     for positive in (True, False):
@@ -336,7 +280,6 @@ def search(query: Peaks, lib: Peaks, excluded: list[np.ndarray] | None = None, t
 
 
 def tailoring(delta: pl.Expr) -> pl.Expr:
-    """The tailoring difference whose mass |delta| is, within `SAME_MASS_DA`; null for any other difference."""
     out = pl.lit(None, pl.String)
     for name, mass in TAILORING_MASS.items():
         out = pl.when((delta.abs() - mass).abs() <= SAME_MASS_DA).then(pl.lit(name)).otherwise(out)
@@ -344,8 +287,6 @@ def tailoring(delta: pl.Expr) -> pl.Expr:
 
 
 def annotated(links: pl.DataFrame, best: pl.DataFrame, query: Peaks, lib: Peaks) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The tables of `search` with what the two spectra are: `query` and `neighbour` (owners), their store rows,
-    the neutral mass difference `delta` (query less neighbour) and whether it is no difference."""
     def named(frame: pl.DataFrame, q: str, at: str) -> pl.DataFrame:
         pos = np.maximum(frame[at].to_numpy(), 0)
         linked = pl.Series(frame[at].to_numpy() >= 0)
@@ -359,7 +300,6 @@ def annotated(links: pl.DataFrame, best: pl.DataFrame, query: Peaks, lib: Peaks)
 
 
 def stage(out: Path, name: str, query: Peaks, lib: Peaks, excluded: list[np.ndarray] | None, threads: int) -> None:
-    """`search` written as OUT/links_NAME.parquet and OUT/best_NAME.parquet, with the throughput printed."""
     t0 = time.perf_counter()
     links, best = annotated(*search(query, lib, excluded, threads), query, lib)
     seconds = time.perf_counter() - t0
@@ -372,28 +312,21 @@ def stage(out: Path, name: str, query: Peaks, lib: Peaks, excluded: list[np.ndar
 
 
 def query_peaks(queries: pl.DataFrame, store: SpectrumStore, workers: int) -> Peaks:
-    """The spectra of `queries` (qid, spectra), owned by their qid."""
     qs = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).drop_nulls("spectra")
     rows = qs["spectra"].to_numpy().astype(np.int64)
     return load_peaks(store, rows, qs["qid"].to_numpy().astype(np.int64), workers)
 
 
 def library_peaks(store: SpectrumStore, usable: np.ndarray, workers: int, cache_dir: Path) -> Peaks:
-    """The usable high-resolution library spectra, owned by their structure's mol id."""
     rows = np.flatnonzero(usable & store.high_res)
     return load_peaks(store, rows, store.mol_id[rows].astype(np.int64), workers, cache_dir)
 
 
 def own_spectra(peaks: Peaks) -> list[np.ndarray]:
-    """Per spectrum, its own owner: what a query is never linked to among queries."""
     return [np.array([o], np.int64) for o in peaks.owner.tolist()]
 
 
 def test(args: argparse.Namespace) -> None:
-    """The visible test queries against each other and against the reference library. The visible test is a
-    placeholder of enveda-180 training spectra (docs/DESIGN.md): the library holds every query's spectra under its
-    structure (`--visible-truth`). As for a hidden query, no test structure stays on the library side, by key or
-    tautomer (`own_structures`)."""
     store = SpectrumStore(ROOT / "data/test/spectra_store")
     queries = read_queries(ROOT / "data/test/queries.parquet")
     query = query_peaks(queries, store, args.workers)
@@ -419,8 +352,6 @@ def _keys(smiles: list[str]) -> list[str | None]:
 
 
 def own_structures(queries: pl.DataFrame, structures: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """(qid, mol_id): the library structures that are a query's own, by its `key` or, among the structures of
-    its formula, by the tautomer-canonical `metric_key` (the guard of `casmi.studies.mmp_reach`)."""
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
@@ -438,9 +369,6 @@ def own_structures(queries: pl.DataFrame, structures: pl.DataFrame, workers: int
 
 
 def evaluation(args: argparse.Namespace) -> None:
-    """Evaluation queries against each other and against the library the models trained on: the reference
-    library without the held-out structures and spectra and without mirrors of C1 query spectra
-    (`casmi.eval.library.eval_library`), and per query without its own structure (`own_structures`)."""
     reference = reference_store()
     queries = read_queries(ROOT / "data/splits/queries.parquet")
     query = query_peaks(queries, reference, args.workers)
@@ -469,8 +397,6 @@ def _staged(path: Path, build) -> pl.DataFrame:
 
 
 def neighbours(links: pl.DataFrame, k: int = K_NEIGHBOURS) -> pl.DataFrame:
-    """Per query its `k` best linked neighbours (query, neighbour, score, matched, delta, rows of the best
-    spectrum pair, rank from 1), a neighbour scored by its best spectrum pair."""
     return (links.sort(["query", "score", "neighbour", "q_row", "l_row"], descending=[False, True, False, False, False])
             .unique(["query", "neighbour"], keep="first", maintain_order=True)
             .with_columns(rank=pl.int_range(1, pl.len() + 1).over("query")).filter(pl.col("rank") <= k)
@@ -479,8 +405,6 @@ def neighbours(links: pl.DataFrame, k: int = K_NEIGHBOURS) -> pl.DataFrame:
 
 @cache
 def _cuts(smiles: str) -> tuple[tuple, ...]:
-    """`casmi.studies.mmp_reach`'s single cuts of a structure: (core, substituent, core atoms, substituent
-    atoms, core without its mark) each."""
     from casmi.studies.mmp_reach import _single
 
     return tuple((r[1], r[2], r[3], r[4], r[7]) for r in _single((0, smiles))[1])
@@ -495,10 +419,6 @@ def _set_vocabulary(subs: frozenset[str]) -> None:
 
 
 def exchange(truth: str, seed: str) -> tuple[bool, bool]:
-    """(one exchange, one move) from `seed` to `truth` as `mmp_reach.one_exchange` reads them between a molecule
-    and a world molecule, cores compared as strings: a cut of the truth whose core is at least half of it and
-    whose substituent is in the vocabulary, and the seed carries that core with another substituent on the same
-    mark (exchange; either may be a hydrogen), or carries the unmarked core with a group on another atom (move)."""
     from casmi.studies.mmp_reach import HYDROGEN
 
     theirs = _cuts(seed)
@@ -526,8 +446,6 @@ def _exchanges(pairs: list[tuple[str, str]]) -> list[tuple[bool, bool]]:
 
 
 def exchanges(pairs: pl.DataFrame, vocabulary: frozenset[str], workers: int) -> pl.DataFrame:
-    """`pairs` (truth SMILES `a`, seed SMILES `b`), sorted so that a molecule's pairs are adjacent (workers keep
-    what they parsed), with `one` and `moved` (`exchange`)."""
     import multiprocessing as mp
 
     pairs = pairs.sort("a", "b")
@@ -539,9 +457,6 @@ def exchanges(pairs: pl.DataFrame, vocabulary: frozenset[str], workers: int) -> 
 
 
 def relations(pairs: pl.DataFrame, vocabulary: frozenset[str], workers: int) -> pl.DataFrame:
-    """`pairs` (truth SMILES `a`, seed SMILES `b`) with `tanimoto` (Morgan), `n_diff` (`casmi.e2s.coupling`,
-    across formulas: unmatched atoms counted; an upper bound found within a time budget, so looser on a loaded
-    machine), and `one`, `moved` (`exchange`)."""
     from casmi.e2s.coupling import couple_pairs
 
     pairs = exchanges(pairs, vocabulary, workers)
@@ -554,7 +469,6 @@ def relations(pairs: pl.DataFrame, vocabulary: frozenset[str], workers: int) -> 
 
 
 def formula_difference(a: pl.Series, b: pl.Series) -> pl.Series:
-    """The tailoring difference between two formula columns, "same" for one formula, null for any other."""
     names = {tuple(formula_vector(parse_formula(f)).tolist()): name for f, name in TAILORING.items()}
     out = []
     for fa, fb in zip(a.to_list(), b.to_list(), strict=True):
@@ -568,8 +482,6 @@ def formula_difference(a: pl.Series, b: pl.Series) -> pl.Series:
 
 
 def seeds(args: argparse.Namespace) -> None:
-    """Each evaluation query's linked neighbours (library structures, and other evaluation queries by their true
-    structure) and the top 20 same-formula rows of its served shortlist, related to its true structure."""
     queries = read_queries(ROOT / "data/splits/queries.parquet").select(
         pl.col("qid").cast(pl.Int64), "pool", "cls", a="smiles", formula="formula", mass="mass")
     structures = reference_structures(["mol_id", "smiles", "formula", "mass"]).cast({"mol_id": pl.Int64})
@@ -611,9 +523,6 @@ def _markdown(frame: pl.DataFrame) -> str:
 
 
 def connectivity(links: pl.DataFrame, best: pl.DataFrame, owners: pl.DataFrame, by: list[str]) -> pl.DataFrame:
-    """Per group of `owners` (query, and the `by` columns): queries, quantiles of a query's best link score (at
-    least `MIN_MATCHED` pairs; 0 for none) and, per threshold, the share of queries with a link, with a link at
-    the same neutral mass and with one at another mass."""
     per = owners.join(best.group_by("query").agg(best=pl.col("best").max()), on="query", how="left").with_columns(
         pl.col("best").fill_null(0.0))
     for t in THRESHOLDS:
@@ -628,9 +537,6 @@ def connectivity(links: pl.DataFrame, best: pl.DataFrame, owners: pl.DataFrame, 
 
 
 def differences(links: pl.DataFrame, threshold: float, symmetric: bool) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Of the linked (query, neighbour) pairs at `threshold` (each unordered pair once when `symmetric`): the
-    counts by kind of neutral mass difference (same mass, each tailoring difference, other, unknown adduct),
-    the commonest other differences, rounded to 0.01 Da, and the counts by size of the difference."""
     pairs = neighbours(links.filter(pl.col("score") >= threshold), k=1 << 30)
     if symmetric:
         pairs = pairs.filter(pl.col("query") < pl.col("neighbour"))
@@ -649,8 +555,6 @@ def differences(links: pl.DataFrame, threshold: float, symmetric: bool) -> tuple
 
 
 def chance_tailoring(masses: np.ndarray) -> float:
-    """Share of all pairs of `masses` at different mass whose difference is a tailoring difference: what the
-    tailoring share of linked pairs is to be read against."""
     d = np.abs(masses[:, None] - masses[None])[np.triu_indices(len(masses), 1)]
     d = d[d > SAME_MASS_DA]
     table = np.array(list(TAILORING_MASS.values()))
@@ -658,7 +562,6 @@ def chance_tailoring(masses: np.ndarray) -> float:
 
 
 def components(links: pl.DataFrame, threshold: float, n: int) -> tuple[int, int, int]:
-    """(components of two or more queries, queries in them, the largest) of the query network at `threshold`."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
@@ -674,8 +577,6 @@ CRITERIA = {"tanimoto": pl.col("tanimoto").max() >= NEAR_TANIMOTO, "edits": pl.c
 
 
 def near(seeds: pl.DataFrame, k: int, threshold: float | None = None) -> pl.DataFrame:
-    """Per query with a seed (at `threshold`, for links): whether one of its `k` best seeds is near the truth
-    by each of `CRITERIA`. Seeds are re-ranked, so a filtered table reads as its own source."""
     if threshold is not None:
         seeds = seeds.filter(pl.col("score") >= threshold)
         seeds = seeds.sort(["qid", "score", "rank"], descending=[False, True, False])
@@ -687,9 +588,6 @@ def near(seeds: pl.DataFrame, k: int, threshold: float | None = None) -> pl.Data
 
 def seed_tables(queries: pl.DataFrame, sources: dict[str, pl.DataFrame], shortlist: pl.DataFrame, threshold: float,
                 k: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(reach, gain) per cell of `queries` (qid, cell). Reach: per source, the share of queries with a link and,
-    over all queries, with a near seed among the `k` best by each criterion. Gain: the share of queries (and
-    their number) where a source has a near seed and the shortlist's top `K_NEIGHBOURS` same-formula rows do not."""
     have = near(shortlist, K_NEIGHBOURS)
     base = queries.join(have, on="qid", how="left").with_columns(pl.col(*CRITERIA).fill_null(False))
     reach = [base.group_by("cell", maintain_order=True).agg(
@@ -711,8 +609,6 @@ def seed_tables(queries: pl.DataFrame, sources: dict[str, pl.DataFrame], shortli
 
 
 def link_precision(seeds: pl.DataFrame, threshold: float) -> pl.DataFrame:
-    """Per cell, what the best linked neighbour at `threshold` is to the truth: near by each criterion, of the
-    truth's formula, a tailoring difference away, and whether the measured mass difference is the structures'."""
     top = (seeds.filter(pl.col("score") >= threshold).sort(["qid", "score", "rank"], descending=[False, True, False])
            .unique("qid", keep="first", maintain_order=True))
     return top.group_by("cell").agg(
@@ -785,7 +681,7 @@ def report(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=("test", "eval", "seeds", "report"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=12, help="processes that clean spectra and relate structures")

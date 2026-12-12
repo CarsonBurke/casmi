@@ -1,5 +1,3 @@
-"""Score a blinded held slice with the clean W1 forward model and five readout heads."""
-
 from __future__ import annotations
 
 import argparse
@@ -240,7 +238,7 @@ def execute(args) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=PHASES)
     for name in ("data", "work", "rankers", "checkpoint"):
         parser.add_argument(f"--{name}", type=Path, required=name != "checkpoint")

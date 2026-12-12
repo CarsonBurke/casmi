@@ -1,5 +1,3 @@
-"""Run via python -I. Open the independent comparison tapes only after CSV closure."""
-
 from __future__ import annotations
 
 import hashlib
@@ -91,7 +89,6 @@ def execute(root, work, pins_addon):
 
 
 def prices(x, frozen, menu):
-    """Check every active offer, both membership boundaries, and the conditional proof."""
     import numpy as np
 
     from scripts.discovery import runtime as rt

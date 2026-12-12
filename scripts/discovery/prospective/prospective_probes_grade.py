@@ -1,5 +1,3 @@
-"""Assess presigned directional interventions on the two exposed cohorts only."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ ARM = tuple(a for a in issue.ARMS if a != "alone")
 
 
 def mean(values, families):
-    """Descriptive cluster-robust standard error conditional on acquired prices."""
     if not len(values):
         return dict(n=0)
     raw = float(values.mean())
@@ -35,7 +32,6 @@ def mean(values, families):
 
 
 def slope(prior, change, ok, target, family):
-    """Derivative of mean log probability at zero dose, evaluated on retained targets."""
     rows = np.arange(len(target))
     require(ok[rows, target].all() and prior.shape == change.shape == ok.shape, "invalid conditional set")
     support = np.where(ok, prior, -np.inf)
@@ -61,7 +57,6 @@ def slope(prior, change, ok, target, family):
 
 
 def rival(prior, change, support, target, family):
-    """Best fixed rival by baseline, omitting the actual target."""
     candidates = support.copy()
     candidates[np.arange(len(target)), target] = False
     rows = np.flatnonzero(candidates.any(axis=1))
@@ -197,7 +192,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=PINS)
     role = parser.parse_args().role
     path = issue.ROOT / (role + "_grade.json")

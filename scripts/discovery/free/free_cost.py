@@ -1,8 +1,3 @@
-"""Count active, repeated and schedulable V5 decoder positions on the signed pair.
-
-No molecule decoding, lookup or grading. All branch counts use exact token bytes.
-"""
-
 from __future__ import annotations
 
 import json
@@ -18,14 +13,13 @@ PINS = {
     "native": "635d7bbd07de2c321f628cd583182854e5feba7d1c3a491b7f81cb06b1421930",
     "free": "1c778006788e1f08bf8561d90f54e77a66bf3919d454931da5ccb0daa4f6dd3b",
 }
-RESOLVER = "cb7559389f1750f4ac28877dac4951ff02b11e4f16b49767bc2786c039329b90"
+RESOLVER = "a13ba5b80aca9e88b3a68b3c7e4b68a4fc81a89cb9e3a60e83b69b97cb4ffcf7"
 PAD, BOS, EOS = 0, 1, 2
 CHUNK, WIDTH, BATCH = 23, 32, 32
 KV_BYTES = 16384
 
 
 def positions(ids, done):
-    """One charged output for the first EOS. Only PAD indicates skipped work."""
     body = ids[..., 1:]
     check((ids[..., 0] == BOS).all() and not (body == BOS).any(), "invalid BOS")
     eos = body == EOS
@@ -43,7 +37,6 @@ def positions(ids, done):
 
 
 def rounds(values):
-    """Recover the original slab, round, owner, draw order, zeroing unobserved lanes."""
     check(values.shape[1] % WIDTH == 0, "partial draw group")
     rows = np.pad(values, ((0, -len(values) % BATCH), (0, 0)))
     return (
@@ -54,7 +47,6 @@ def rounds(values):
 
 
 def ledger(live, stops):
-    """Separate inter-sequence skew from check rounding and padded-lane tails."""
     observed = stops.max((1, 2))
     real_max = live.max((1, 2))
     n = (live > 0).sum((1, 2))
@@ -80,12 +72,6 @@ def ledger(live, stops):
 
 
 def compact(live, checks, *, owners):
-    """Counterfactual online schedule in 128-lane bins using only prior EOS.
-
-    After each check, shrink a launch if enough slots finished. Keep owner groups
-    intact in the owner mode. Charge a conservative copy of every surviving self
-    KV on each shrink, including prefix tokens through the preceding check.
-    """
     rows = live.max(2) if owners else live.reshape(len(live), -1)
     width = live.shape[2] if owners else 1
     capacity = np.zeros(len(live), np.int64)
@@ -100,12 +86,6 @@ def compact(live, checks, *, owners):
 
 
 def branches(tokens, lengths, groups, done):
-    """Count distinct model inputs by exact sorted adjacent common prefixes.
-
-    Tokens omit BOS and carry an EOS tail even after the observed stop. Groups
-    must include owner and condition. At L active outputs the model consumes BOS
-    and the first L−1 generated symbols. The final sampled token is not an input.
-    """
     tokens = np.ascontiguousarray(tokens)
     words = tokens.view(f"V{tokens.shape[-1]}").ravel()
     order = np.lexsort((words, groups))

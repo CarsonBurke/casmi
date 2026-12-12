@@ -1,12 +1,3 @@
-"""Development-only reciprocal audit for the 35964 derangements.
-
-Run by path under cpujob with CASMI_SRC=$P/src and PYTHONPATH=$P:$P/src:$PWD
-where P is the absolute 15e36b13b tree. The CLI reads only the registered
-development shards and runs fixed metadata controls. A future reader can
-pass audit() an in-memory callback that returns four aligned logit rows per
-head, with priors cleared. No answers go into its bags.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +39,6 @@ class Offers:
 
 
 def common(x: Offers, y: Offers) -> tuple[tuple[str, ...], tuple[Bag, ...]]:
-    """Align exact common graphs before identifying either answer. Never insert a candidate."""
     if set(x.bag.scan_ids) & set(y.bag.scan_ids):
         raise ValueError("Reused scan")
     li = {k: i for i, k in enumerate(x.keys)}
@@ -78,7 +68,6 @@ def common(x: Offers, y: Offers) -> tuple[tuple[str, ...], tuple[Bag, ...]]:
 
 
 def contrast(scores: np.ndarray, ids: np.ndarray, a: int, b: int) -> dict[str, float]:
-    """Separate the A-minus-B score intercept, acquisition effect and source effect."""
     s = np.asarray(scores, dtype=np.float64)
     n = len(ids)
     if s.shape != (4, n) or not np.isfinite(s).all():
@@ -131,7 +120,6 @@ class _Edges(_Recorder):
 
 
 def _alignment(left: Offers, right: Offers, a: str, b: str, m: dict, n: dict) -> dict[str, int]:
-    """Overlapping diagnostics on a pair already known to contain both answer keys."""
     d = {(left.keys.index(k), right.keys.index(k)) for k in (a, b)}
     values = {
         "answer_row_differs": any(left.bag.cand_mc_rows[i] != right.bag.cand_mc_rows[j] for i, j in d),
@@ -145,7 +133,6 @@ def _alignment(left: Offers, right: Offers, a: str, b: str, m: dict, n: dict) ->
 
 
 def audit(bags: Sequence[Bag], meta: Sequence[dict], reader: Reader = controls) -> dict:
-    """Collapse repeats, then use disjoint owners in lexical order. Never select on scores."""
     offers = {
         b.owner_id: Offers.blind(b, m["metric_keys"], m["formulas"]) for b, m in zip(bags, meta, strict=True)
     }

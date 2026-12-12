@@ -1,5 +1,3 @@
-"""Exact RR frontier for an H price penalty, conditional on the correct formula."""
-
 from dataclasses import dataclass
 
 import numpy as np

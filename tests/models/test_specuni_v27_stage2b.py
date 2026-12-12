@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v27 Stage-2b centering, leak-free cross-bag SwapGuard, and v27 config transfer."""
-
 from __future__ import annotations
 
 import torch

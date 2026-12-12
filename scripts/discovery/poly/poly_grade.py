@@ -1,5 +1,3 @@
-"""Paired assay of normalized percolation emissions, after receiving the sealed scores."""
-
 import sys
 
 import numpy as np

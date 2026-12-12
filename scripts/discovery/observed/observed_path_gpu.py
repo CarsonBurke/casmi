@@ -1,5 +1,3 @@
-"""Run the mounted product model first. Open the independent reference after its output closes."""
-
 import csv
 import hashlib
 import io

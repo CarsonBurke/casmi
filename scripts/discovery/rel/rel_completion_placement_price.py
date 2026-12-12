@@ -1,5 +1,3 @@
-"""One out-of-fold Structure price and its five terms on every held placement context."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -74,7 +72,6 @@ def restore(rows, doc):
 
 
 def axis(plan, route, rows, a, b):
-    """Compact each candidate and receiver once per intersected (route, tile)."""
     wanted = np.flatnonzero((plan["rows"] >= a) & (plan["rows"] < b))
     sid = plan["rows"][wanted] - a
     owner = np.repeat(plan["owners"], np.diff(plan["ptr"]))[wanted]
@@ -222,7 +219,7 @@ def run(pin, prior):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--bits", default=PROFILE)
     p.add_argument("--previous")
     args = p.parse_args()

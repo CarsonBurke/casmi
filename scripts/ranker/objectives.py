@@ -1,23 +1,3 @@
-"""Key-level ranking objectives for LightGBM (custom `objective` callables).
-
-The issued list and the official scorer read a query's candidates one slot per metric key, the key at its best-scored
-drawing (`casmi.metric.grouped_rr`): a truth spelled several ways (tautomers with distinct standard InChIKeys) counts
-once, at its best spelling, and so does a rival. LightGBM's lambdarank instead labels every true drawing positive and
-treats every drawing as its own item. These objectives work on *active* rows: per (query, key), the drawing the
-current model scores highest; other drawings get no gradient. A key is true when any of its drawings is (a non-true
-drawing that shares the truth's metric key is the truth to the scorer), so a training query has one true key.
-
-  key_ndcg     LambdaRank's pairwise lambdas (positive against each active rival), |delta NDCG| weighted, with
-               LightGBM's truncation and normalisation (rank_objective.hpp: delta / (.01 + |score gap|), then the
-               query's lambdas scaled by log2(1 + sum) / sum): isolates the drawing/key handling from the metric.
-               With every row its own key (`ListMeta.build(..., per_row=True)`) it is LightGBM's lambdarank.
-  key_mrr      the same with |delta RR@25| (the competition's metric) in place of |delta NDCG|.
-  key_softmax  listwise cross-entropy of the true key over the active rows (softmax over keys at their best drawing);
-               several true rows (per_row) share the target uniformly.
-
-Every query's gradient and Hessian are scaled by its training weight (LightGBM's convention for weighted lambdarank).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -51,7 +31,6 @@ class ListMeta:
 
 @nb.njit(cache=True)
 def _active(s: np.ndarray, key: np.ndarray, a: int, b: int) -> np.ndarray:
-    """Rows a..b-1 that are their key's best-scored drawing (first on ties), as offsets from a."""
     n = b - a
     order = np.argsort(key[a:b], kind="mergesort")
     out = np.empty(n, np.int64)
@@ -72,8 +51,6 @@ def _active(s: np.ndarray, key: np.ndarray, a: int, b: int) -> np.ndarray:
 
 @nb.njit(cache=True)
 def _gain(rank: int, kind: int) -> float:
-    """The metric's value at 1-based `rank`: 0 NDCG's discount 1/log2(1+r) (LightGBM truncates the pairs, not the
-    discount), 1 RR@25 (1/r, 0 past the cut-off: the competition's metric)."""
     if kind == 0:
         return 1.0 / np.log2(1.0 + rank)
     if rank > TRUNCATION:
@@ -83,10 +60,6 @@ def _gain(rank: int, kind: int) -> float:
 
 @nb.njit(parallel=True, cache=True)
 def _lambda(s, key, pos, weight, starts, kind):
-    """LightGBM 4.x's lambdarank (rank_objective.hpp, GetGradientsForOneQuery) over the active rows: every
-    (positive, negative) pair with one side in the top TRUNCATION, |delta gain| scaled by the inverse ideal gain,
-    divided by (.01 + |score gap|), the query's lambdas then scaled by log2(1 + S) / S with S = 2 * sum of pair
-    lambdas (LightGBM's sum_lambdas accumulates 2 * |p_lambda|)."""
     grad = np.zeros(len(s))
     hess = np.zeros(len(s))
     for qi in nb.prange(len(starts) - 1):

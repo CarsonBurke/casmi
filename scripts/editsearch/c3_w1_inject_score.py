@@ -1,5 +1,3 @@
-"""Project cached W1 graph prefixes and score the two arms under one admitted Stage 3 reader."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +22,6 @@ PRECISION = "native unchunked K128 changed injection bags; no library sidecar or
 
 
 def project_rows(base_store, beam_store, base: pl.DataFrame, extra: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray]:
-    """Reuse a graph only if its physical drawing, formula and every packed byte agree."""
     from scripts.iso_unified.pack_w1 import same_record
 
     identity = ("ik14", "key", "formula")
@@ -141,7 +138,6 @@ def pack(stage: Path, out: Path) -> dict:
 
 
 def admit(checkpoint: Path, approval: Path, report: Path) -> dict:
-    """Reuse the independently rebound, acquisition-permuted nomination gate."""
     import math
 
     from casmi.isoformer.checkpoints import checkpoint_digest
@@ -292,7 +288,7 @@ def open_scores(out: Path, stage: Path, bags: pl.DataFrame,
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     tasks = p.add_subparsers(dest="phase", required=True)
     prep = tasks.add_parser("pack")
     score = tasks.add_parser("score")

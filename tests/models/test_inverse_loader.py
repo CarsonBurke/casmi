@@ -1,4 +1,3 @@
-"""Source loading preserves the deterministic recipe."""
 from types import SimpleNamespace
 
 import numpy as np

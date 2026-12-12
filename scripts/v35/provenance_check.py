@@ -1,5 +1,3 @@
-"""Exact scan and drawing controls for mixed versus uniform FoldA packing. No target scores."""
-
 import json
 from pathlib import Path
 
@@ -43,7 +41,6 @@ def add_deltas(acc, delta):
 
 
 def residual(x, assignment):
-    """Shared measured weights at each ion, and log(p_pred) as available in the stored grid."""
     w = np.bincount(assignment, weights=x[:, 7].clip(0, 1)) / np.bincount(assignment)
     w = w.astype(np.float32)[assignment]
     support = (x[:, 0] > 0) & (x[:, 6] == 0) & (x[:, 4] > 0) & (w > 0)

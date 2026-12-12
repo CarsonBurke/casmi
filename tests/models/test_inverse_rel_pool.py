@@ -1,5 +1,3 @@
-"""Numerical and symmetry contracts for pooling four rooted site IDs."""
-
 import pytest
 import torch
 import torch.utils._triton

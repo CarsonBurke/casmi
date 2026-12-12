@@ -1,37 +1,3 @@
-"""S's host half: the lattice rows of a batch's instances (`docs/history/omni-model-2026-11-15.md`, "The network";
-target design, section 3), enumerated in the collator. Torch-free, so collator workers import no model code.
-
-A lattice row of instance (molecule c, spectrum x) is a subformula u of c's formula M (0 <= u <= M elementwise) that
-  (a) no fragment row of c reaches: u != f + s H - l H2O for every fragment formula f of c (its formula rows), every
-      H shift s of `H_SHIFTS` and water loss l < N_LOSS (the items a formula row carries; any such u >= 0 is a valid
-      item of f, so reach does not depend on the column), and
-  (b) annotates a peak of x: its plain ion (H shift 0, no water loss) in the proton column or, where x has one, the
-      carrier column is a valid item under `casmi.e2s.gpumatch.item_table` (n_H >= 0, m > 1, m within the precursor
-      cap) and its m/z lies in the matching window of one of x's peaks, both computed as the device computes them.
-Every H and H2O variant of u is a lattice subformula of its own, so a lattice row carries only those two columns.
-These are an instance's selected rows. Its unselected lattice is every other u <= M that no fragment row reaches
-and whose plain item is valid in a column (`item_table`'s validity, without the window): the subformulas that could
-emit an item yet explain no peak. Its sampled rows are a uniform draw without replacement of min(sample, unseen) of
-them, so their scores times unseen / rest estimate its mass in the normaliser without bias (exactly when every one
-is drawn). The rows of an instance are its selected ones in mass order (the matching's order), ties by lattice
-index, then its sampled ones in the same order; the instances' rows are contiguous in instance order (a CSR: per
-instance its counts).
-
-The mass of u is `mass(u)` below (a sum over `ELEMENTS` in order); the ion m/z of column k is
-(mass(u) + delta_k) - charge * ELECTRON with delta_0 = sign(charge) M_H and delta_1 the carrier's mass, which is
-`item_table`'s expression at shift 0 and no loss, bit for bit (adding 0.0 is exact).
-
-Cost. Annotation depends on (M, x) only, so the instances of a formula group's list (one formula, many molecules)
-share it; reach depends on c only. Per distinct formula the heavy part of the lattice (every non-H element's count
-up to M's) is tabulated once, bucketed by its mass residue modulo M_H, with the terms of `mass` (so a candidate's
-canonical mass is a few additions, bit for bit `mass(u)`: the terms in element order, zero terms adding nothing). A
-peak's candidates are the combinations whose residue lies within its window over M_H of the target's (the buckets
-the span covers, about 2 w / M_H of them), each with at most one H count. A spectrum's peaks come in m/z order, so per column
-an insertion keeps the hits distinct and in (mass, index) order at little more than their count (any peak order is
-still exact, only slower). Per molecule its reach is stamped with the molecule's generation in a table over M's
-lattice that `Lattice` keeps across calls (nothing to unmark).
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -47,7 +13,6 @@ GEN_MAX = np.iinfo(np.int32).max
 
 @njit(cache=True)
 def mass(u, masses):
-    """mass(u): the canonical float64 mass of a composition (a sum over the elements in order)."""
     m = 0.0
     for e in range(u.shape[0]):
         m += u[e] * masses[e]
@@ -55,8 +20,6 @@ def mass(u, masses):
 
 
 def box_counts(M: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Per formula (..., E) its lattice box prod_e (M_e + 1) and heavy combinations prod_{e != H} (M_e + 1) (each
-    int64): its share of `contracts.OmniShape.lattice_box` and `lattice_combos`."""
     fac = np.asarray(M, np.int64) + 1
     combos = np.prod(np.delete(fac, I_H, axis=-1), axis=-1)
     return combos * fac[..., I_H], combos
@@ -64,7 +27,6 @@ def box_counts(M: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 @njit(cache=True)
 def _grow(a, n):
-    """`a` with room for at least n entries along its first axis (doubling; entries kept)."""
     if n <= a.shape[0]:
         return a
     out = np.empty((max(n, 2 * a.shape[0]),) + a.shape[1:], a.dtype)
@@ -74,8 +36,6 @@ def _grow(a, n):
 
 @njit(cache=True)
 def _heavy(M):
-    """M's heavy part: its non-H elements present (in element order), their mixed-radix strides (the first the
-    slowest digit; H is the last, fastest digit of a lattice index), and the number of combinations."""
     heavy = np.empty(M.shape[0], np.int64)
     n = 0
     for e in range(M.shape[0]):
@@ -93,11 +53,6 @@ def _heavy(M):
 
 @njit(cache=True)
 def _tables(M, heavy, n_combo, masses, mh):
-    """M's heavy combinations: per combination (by index) its digits (n_combo, heavy) int16; and, grouped by mass
-    residue modulo M_H into n_combo buckets of width 1 / n_combo (bucket b's at [b_off[b], b_off[b + 1])), the
-    residues, the combination indices, the heavy masses (the H count's estimate) and the terms of `mass`: the sum of
-    the elements before H (`pre`) and each heavy element's term after H (`post`); then the heavy masses and terms
-    by combination index."""
     nhv = heavy.shape[0]
     n_post = 0
     for i in range(nhv):
@@ -151,7 +106,6 @@ def _tables(M, heavy, n_combo, masses, mh):
 
 @njit(cache=True)
 def _insert(bm, bL, n, mu, L):
-    """Insert (mu, L) into the (mass, index)-sorted bm / bL [:n] (room for one more) unless there; the new n."""
     p = n
     while p > 0 and (bm[p - 1] > mu or (bm[p - 1] == mu and bL[p - 1] > L)):
         p -= 1
@@ -167,8 +121,6 @@ def _insert(bm, bL, n, mu, L):
 
 @njit(cache=True)
 def _column(nh, b_off, rs, sc, shm, spre, spost, mz, q, delta, dh, cap, mh, h_mass, tol_ppm, tol_abs, bm, bL):
-    """One column's hits over the peaks `mz` (lattice index c nh + j, mass mu), distinct and in (mass, index) order
-    in bm / bL (grown as needed): (bm, bL, count)."""
     n = 0
     n_post = spost.shape[1]
     nb = b_off.shape[0] - 1
@@ -212,8 +164,6 @@ def _column(nh, b_off, rs, sc, shm, spre, spost, mz, q, delta, dh, cap, mh, h_ma
 @njit(cache=True)
 def _annotate(nh, b_off, rs, sc, shm, spre, spost, mz, charge, carrier_mass, carrier_h, pmz, masses, mh, tol_ppm, tol_abs,
               b0m, b0L, b1m, b1L, out_L, out_m, o):
-    """The distinct lattice indices of M annotating a peak of one spectrum (peaks `mz`), in (mass, index) order,
-    written from `o` into out_L / out_m (grown as needed): (b0m, b0L, b1m, b1L, out_L, out_m, count)."""
     q = float(charge)
     sign = 1.0 if charge > 0 else -1.0 if charge < 0 else 0.0
     cap = pmz + max(tol_ppm * 1e-6 * pmz, tol_abs)
@@ -242,8 +192,6 @@ def _annotate(nh, b_off, rs, sc, shm, spre, spost, mz, charge, carrier_mass, car
 
 @njit(cache=True)
 def _ion(c, j, pre_c, post_c, h_mass, delta, q):
-    """The plain ion m/z of u = (combination c, j H) in one column, as the device computes it: mass(u) from c's
-    terms (`_tables`, bit for bit) plus the column's delta, less the charge's electrons."""
     mu = pre_c[c] + j * h_mass
     for k in range(post_c.shape[1]):
         mu += post_c[c, k]
@@ -252,9 +200,6 @@ def _ion(c, j, pre_c, post_c, h_mass, delta, q):
 
 @njit(cache=True)
 def _interval(c, nh, jmin, hm_c, pre_c, post_c, h_mass, mh, delta, q, cap):
-    """The H counts j of combination c whose plain item is valid in one column (j >= jmin, m > 1, m <= cap): an
-    interval (lo, hi), empty if lo > hi, as the ion rises with j. Estimated from the heavy mass (a margin of a
-    whole H decides), else decided by the exact tests."""
     if jmin > nh - 1:
         return 1, 0
     est = (cap + q * ELECTRON - delta - hm_c) / mh
@@ -282,7 +227,6 @@ def _interval(c, nh, jmin, hm_c, pre_c, post_c, h_mass, mh, delta, q, cap):
 
 @njit(cache=True)
 def _union_len(a0, a1, b0, b1):
-    """|[a0, a1] u [b0, b1]| (either may be empty)."""
     la, lb = max(0, a1 - a0 + 1), max(0, b1 - b0 + 1)
     if la == 0 or lb == 0:
         return la + lb
@@ -296,7 +240,6 @@ def _union_has(a0, a1, b0, b1, j):
 
 @njit(cache=True)
 def _union_kth(a0, a1, b0, b1, k):
-    """The k-th (from 0) element of [a0, a1] u [b0, b1] in ascending order (k < `_union_len`)."""
     if a1 < a0 or (b1 >= b0 and b0 < a0):
         a0, a1, b0, b1 = b0, b1, a0, a1
     if b1 < b0 or b0 > a1 + 1:
@@ -306,7 +249,6 @@ def _union_kth(a0, a1, b0, b1, k):
 
 @njit(cache=True)
 def _rand(state):
-    """splitmix64: the next 64 random bits of `state` (a (1,) uint64 array)."""
     state[0] += np.uint64(0x9E3779B97F4A7C15)
     z = state[0]
     z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
@@ -316,14 +258,11 @@ def _rand(state):
 
 @njit(cache=True)
 def _below(state, n):
-    """A uniform integer in [0, n) (53 random bits; n < 2^53)."""
     return min(int(float(_rand(state) >> np.uint64(11)) * (1.0 / 9007199254740992.0) * n), n - 1)
 
 
 @njit(cache=True)
 def pair_seeds(a, b):
-    """Per pair (a[t], b[t]) of int64 keys a uint64 seed (splitmix64 of both): a read's deterministic draw, seeded
-    by (molecule key, spectrum key)."""
     out = np.empty(a.shape[0], np.uint64)
     st = np.zeros(1, np.uint64)
     for t in range(a.shape[0]):
@@ -338,14 +277,6 @@ def pair_seeds(a, b):
 def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, formulas, sp_off, sp_mz, sp_charge,
              sp_carrier_mass, sp_carrier_h, sp_pmz, masses, mh, tol_ppm, tol_abs, h_shifts, n_loss, n_sample, seeds,
              cap, out_n, out_rest, out_unseen, out_rows, out_mass, stamp, sel, gen, sgen):
-    """Every instance's lattice rows (module docstring). Instances are visited in `order` (by formula, molecule,
-    spectrum); `inst_fid` each one's formula (a row of `fid_formula`). Writes per instance its selected count into
-    `out_n`, its sampled count (min(n_sample, unseen)) into `out_rest` and its unselected lattice's size into
-    `out_unseen`; and, if cap >= 0 and the total is at most `cap`, the rows (compositions, masses) into `out_rows` /
-    `out_mass` in instance order: per instance its selected rows in (mass, index) order, then its sampled ones
-    (drawn from `seeds[t]`) in (mass, index) order. `stamp` / `sel` and `gen` / `sgen`: the reach table (per
-    molecule) and the instance table (selected and drawn, per instance) with their generations, kept across calls.
-    Returns (total, stamp, sel, gen, sgen)."""
     n_inst = inst_mol.shape[0]
     Ee = formulas.shape[1]
     write = cap >= 0
@@ -620,13 +551,6 @@ def _lattice(inst_mol, inst_spec, inst_fid, order, fid_formula, formula_off, for
 
 
 class Lattice:
-    """The lattice rows of instances of a `casmi.e2s.kpack.PackedStore` and `PackedSpectra` (module docstring):
-    per instance its selected rows, then `sample` sampled ones at most (the batch shape's
-    `contracts.OmniShape.lattice_sample`: no default here, so a collator cannot drift from its shape).
-    `__call__` writes them into a batch's fields; `counts` gives each instance's row count alone (the packer's
-    cost; the same pass, so always `__call__`'s). Not thread-safe: it keeps its reach and instance tables across
-    calls (one per collator worker)."""
-
     def __init__(self, store, spectra, sample: int, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS):
         self.formula_off = np.asarray(store.formula_off, np.int64)
         self.formulas = np.asarray(store.formula_counts())
@@ -653,8 +577,6 @@ class Lattice:
         return total
 
     def sizes(self, i_mol: np.ndarray, i_spec: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Per instance (store row i_mol[t], spectrum i_spec[t]) its selected rows, sampled rows
-        (min(sample, unseen)) and unselected lattice size (each int64)."""
         k = len(i_mol)
         n, rest, unseen = np.zeros(k, np.int64), np.zeros(k, np.int64), np.zeros(k, np.int64)
         self._run(i_mol, i_spec, np.zeros(k, np.uint64), -1, n, rest, unseen, np.zeros((0, E), np.int16),
@@ -662,18 +584,10 @@ class Lattice:
         return n, rest, unseen
 
     def counts(self, i_mol: np.ndarray, i_spec: np.ndarray) -> np.ndarray:
-        """Per instance its lattice rows, selected and sampled (int64): what a batch's capacity must hold."""
         n, rest, _ = self.sizes(i_mol, i_spec)
         return n + rest
 
     def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, seeds: np.ndarray, v: dict[str, np.ndarray]) -> int:
-        """Fills a batch's lattice fields whole (`v`, the buffer's views: i_lattice, i_lattice_rest, i_lattice_unseen
-        (spectra,), lattice (cap, E), lattice_mass (cap,)): per instance its counts (0 for the padding instances
-        past len(i_mol)) and its rows, instance by instance, each its selected rows in mass order then its sampled
-        ones (a uniform draw without replacement from its unselected lattice, from its seed `seeds[t]`: fresh in
-        training, `pair_seeds` of its keys in reads), and 0 in the padding rows past them (the collator's buffer is
-        uninitialised: padding must hold numbers). Returns the total. Raises `casmi.e2s.kpack.BatchOverflow` if the
-        rows exceed the capacity."""
         from casmi.e2s.kpack import BatchOverflow
 
         k = len(i_mol)

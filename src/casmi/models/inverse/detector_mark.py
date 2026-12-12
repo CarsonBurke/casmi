@@ -1,5 +1,3 @@
-"""Quartile-conditioned emission model with exchangeable ties."""
-
 import torch
 from torch import nn
 
@@ -10,7 +8,6 @@ ADDUCTS = 24
 
 
 def assignments(intensity):
-    """Each column sums to one. Each row of each sample sums to 1/4 of the scan size."""
     n = intensity.shape[1]
     if n % LEVELS:
         raise ValueError("expected complete quartiles")

@@ -1,5 +1,3 @@
-"""Read the rooted fragment vocabulary without loading any development archives."""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +35,6 @@ def identity(root, pin):
 
 
 def fragments(root, pin):
-    """Index keys by exact composition. Witness equality matters only for singletons."""
     doc = identity(root, pin)
     raw = verified(Path(root) / "fragments.npz", doc["fragments"])
     with np.load(io.BytesIO(raw), allow_pickle=False) as f:
@@ -73,7 +70,6 @@ def fragments(root, pin):
 
 
 def bits(root, pin):
-    """Yield one MSB-first tile at a time in rooted-fragment address order."""
     doc = identity(root, pin)
     n = doc["rows"]
     with (Path(root) / "bits.zst").open("rb") as f:

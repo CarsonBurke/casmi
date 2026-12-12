@@ -1,5 +1,3 @@
-"""Index prior connectivity programs once, then compile new TRAIN topologies."""
-
 import json
 
 import numpy as np

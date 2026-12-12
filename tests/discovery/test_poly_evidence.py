@@ -1,6 +1,3 @@
-"""Check the interpretation and alignment of site evidence on a two-atom tree."""
-
-
 import pytest
 import torch
 import torch.utils._triton  # noqa: F401

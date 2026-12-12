@@ -1,27 +1,3 @@
-"""Reach of the writer: does it write a held-out query's structure, and at what rank (invoke through mlq).
-
-    python -m casmi.aligned.reach --run runs/aligned/NAME --set eval|s1 --out DIR [--formula-only] [--draws 1024]
-    python -m casmi.aligned.reach --run runs/aligned/NAME --set holdout [--holdout FILE] --out DIR   # a hold-out's read
-
-Per query, under its true formula: `draws` formula-constrained samples at temperature 1 from the query's memory (its
-first `config.spectra` spectra; with `--formula-only` the formula token alone, the control that reads what the
-structure prior reaches without spectra). A structure's score is the log of the summed probability of its distinct
-sampled spellings. Its rank is its place among the distinct valid structures (RDKit parses it, its formula is the
-query's) by score; the truth's is found by metric key, computed only for structures sharing the truth's skeleton.
-Tautomers of one metric key above the truth each take a rank, so ranks are slightly pessimistic.
-
-An invocation decodes for `--minutes` and keeps its queries' records (OUT/parts: NNN.parquet, and NNN.json, the
-checkpoint step, hold-out and draws it was read under, which every later invocation must share); the same command
-resumes, and the last one writes the outputs.
-
-Reach@k is the share of queries whose truth has rank <= k, per pool and class; a query the pack has no spectrum for
-counts as unreached in the spectral arm.
-
-Outputs (OUT): rows.parquet (per query: qid, pool, cls, rank (null: not written), complete, valid, distinct, and the
-`KEEP` best structures with scores), report.json (reach per cell, decode seconds, CPU); for the evaluation queries
-also `casmi.aligned.reads`' tables, and those into the run's TensorBoard (`reads.board`: reach/, reach_outside_w1/ ...).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,9 +35,6 @@ def _init(tokens: tuple[str, ...]) -> None:
 
 
 def structures(ids: np.ndarray, scores: np.ndarray, done: np.ndarray, formula: str) -> tuple[list[tuple[float, str]], int, int]:
-    """A query's samples (`Decoder.read`) as its distinct valid structures, best first: (score, canonical SMILES) of
-    each one RDKit parses with the formula `formula`, the score the log of the summed probability of its distinct
-    sampled spellings. And the counts of distinct ended spellings and of the valid ones. Needs `_init`."""
     from casmi.chem import parse_formula
     from casmi.denovo.chemistry import _canonical_formula
 
@@ -82,8 +55,6 @@ def structures(ids: np.ndarray, scores: np.ndarray, done: np.ndarray, formula: s
 
 
 def rank_truth(task: tuple) -> dict:
-    """One query's samples to its record. task: qid, ids (draws, L) uint8, scores (draws,), done (draws,), formula,
-    truth SMILES, truth metric key."""
     from casmi.chem import metric_key
     from casmi.structure.skeleton import skeleton_digest
 
@@ -98,8 +69,6 @@ def rank_truth(task: tuple) -> dict:
 
 
 def sample(ws: DecodeWorkspace, heavy: torch.Tensor, rounds: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """`rounds` widths of samples under heavy-atom counts `heavy` from the workspace's current memory: token ids,
-    log probabilities, and whether each sequence ended. A round stops once every sequence has ended."""
     ws.capture(heavy)
     ids, scores, done = [], [], []
     for _ in range(rounds):
@@ -115,13 +84,6 @@ def sample(ws: DecodeWorkspace, heavy: torch.Tensor, rounds: int) -> tuple[np.nd
 
 
 class Decoder:
-    """A writer's formula-constrained samples, a query at a time on one decode workspace (one compiled graph for
-    every query; the sampling stream is seeded once, so a run's samples follow from its queries' order).
-
-    `read` yields, for each query of `todo` in order, (query, token ids (draws, L) uint8, log probabilities (draws,),
-    ended (draws,)): `draws` rounded up to whole widths of samples at temperature 1 under the query's formula, from
-    its memory. Autocast is the device's (`casmi.device.amp_dtype`); call under `torch.inference_mode`."""
-
     def __init__(self, model: Writer, vocab: Vocab, width: int = 512, formula_only: bool = False, *,
                  fp32: bool = False):
         self.model, self.vocab, self.width, self.formula_only = model, vocab, width, formula_only
@@ -135,8 +97,6 @@ class Decoder:
 
     def read(self, formula: np.ndarray, evidence: Callable[[np.ndarray], dict[str, np.ndarray]] | None, draws: int,
              todo: np.ndarray) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
-        """formula: (n, E) element counts, a query a row; evidence(queries): the `EVIDENCE` arrays of those queries
-        (unused when the decoder reads the formula alone)."""
         model = self.model
         counts = torch.as_tensor(formula, device=self.device)
         heavy = model.heavy(counts)
@@ -272,7 +232,7 @@ def run(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--set", choices=("eval", "s1", "holdout"), required=True)
     ap.add_argument("--holdout", type=Path, default=None, help="--set holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")

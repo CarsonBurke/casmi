@@ -1,5 +1,3 @@
-"""Exact comparison of issued physical explanations without atom-index aliases."""
-
 from __future__ import annotations
 
 import numba as nb
@@ -16,7 +14,6 @@ LEVELS = ("prefix", "broad", "precise", "ticks", "formula", "joint", "multiplici
 
 @nb.njit(cache=True, inline="always")
 def context(first, ring, h, primary, parent):
-    """Keep H and carrier state, the cut family and unordered bond types."""
     if primary:
         kind = 0
         left, right = np.int64(first[h[1], 4]), 0
@@ -121,7 +118,6 @@ def exact(x, *, multiset=False):
 
 
 def signatures(data, prefix, counts):
-    """No digests. Compare the sorted raw byte strings themselves."""
     return (
         exact(data[:prefix, :1]),
         exact(data[:, :1]),

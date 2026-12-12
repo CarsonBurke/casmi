@@ -1,5 +1,3 @@
-"""Reapply the independent, complete historical recipe on production-only visible addresses."""
-
 from __future__ import annotations
 
 import csv
@@ -30,7 +28,6 @@ from scripts.discovery.refit_model_data import digest, require
 
 
 def prior(key):
-    """Read exactly the two query-independent public and query-dependent visible tapes."""
     sweep = observed_early_issue
     signature = observed_early_release.SWEEP
     require(digest(sweep.ROOT / "receipt.json") == signature, "unverified public prices")

@@ -1,5 +1,3 @@
-"""Verify a pulled Kaggle rehearsal against a pinned local Discovery build."""
-
 from __future__ import annotations
 
 import argparse
@@ -100,7 +98,7 @@ def check(release, hosted, pin, csv_pin, sample):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("release", type=Path)
     parser.add_argument("hosted", type=Path)
     parser.add_argument("pin")

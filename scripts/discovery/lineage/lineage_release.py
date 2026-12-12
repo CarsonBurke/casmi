@@ -1,10 +1,3 @@
-"""Resolve the final owner-eligibility maps for preparing a new training run.
-
-This module executes in training custody. A downstream pipeline has to rebuild
-the simulator, synthetic labels, spelling selectors and all donor indexes. Only
-fresh eligible donor stores may be exported to inference.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,8 +18,6 @@ TOPOLOGY = "ee7e0af94987a8c5822655e0657bfa9ab553cbde8d094ecb34f678b6f35ea9e5"
 
 @dataclass(frozen=True)
 class TrainingScope:
-    """Positive eligibility arrays aligned to the bound upstream tables."""
-
     measured: np.ndarray
     donor: np.ndarray
     teacher: np.ndarray

@@ -1,10 +1,3 @@
-"""Cost physical K1/K2 support of omitted occurrences on the signed visible 400.
-
-Only presence is projected, per physical occurrence and event family. A
-collision here does not imply two learned scores are identical. We do not
-read scores or outcomes and issue no candidate-level response for fitting.
-"""
-
 from __future__ import annotations
 
 import json
@@ -79,7 +72,6 @@ def measurements():
 
 
 def drawings(panel):
-    """Read only the native deployment geometry, ignoring all output prices."""
     r = reference.old
     root = r.base.ROOT / "reference"
     last = r.load(r.ROOT / "authority.json", reference.AUTHORITY)
@@ -165,7 +157,6 @@ def masks(v, second, plan, x):
 
 
 def collisions(matrix):
-    """Count indistinguishable unordered pairs with no hash collisions."""
     x = np.ascontiguousarray(matrix)
     packed = x.view(np.dtype((np.void, x.shape[1]))).ravel()
     sizes = np.unique(packed, return_counts=True)[1].astype(np.int64)

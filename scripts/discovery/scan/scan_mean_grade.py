@@ -1,5 +1,3 @@
-"""Factor the effects of peak alignment at fixed network weights and fixed choices."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,11 +27,6 @@ REPLAY = ("complete", "erased", "reverse", "cross", "repeat", "complete_joint", 
 
 
 def attribution(none, quality, assignments, both):
-    """Average the two orders of revealing the responses for each owner.
-
-    Keep the positive and negative terms separate so the original historical
-    bootstrap handles the 85/15 mixture and all contrasts on the same draws.
-    """
     return {
         "quality": ((both + quality) / 2, (none + assignments) / 2, 1),
         "assignments": ((both + assignments) / 2, (none + quality) / 2, 1),
@@ -72,7 +65,6 @@ def effects(p, suffix, mixed):
 
 
 def replay(old_tape, tape, target, lexical, single):
-    """Check nondeterminism against previous scores and equality on single-scan controls."""
     out = {}
     for key in (*REPLAY, "single", "single_joint"):
         if key.startswith("single"):
@@ -143,7 +135,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

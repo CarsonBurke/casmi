@@ -1,5 +1,3 @@
-"""Read the active amplitude curves from a frozen response trial without answer access."""
-
 import argparse
 import json
 
@@ -48,7 +46,7 @@ def curves(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     with usage.Scope() as scope:
         report = curves(parser.parse_args().fit)

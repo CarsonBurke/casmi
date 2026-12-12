@@ -1,5 +1,3 @@
-"""Cache observed amplitude ordering within each frozen 128-draw quadrature."""
-
 from pathlib import Path
 
 import numpy as np

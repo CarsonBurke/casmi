@@ -1,8 +1,3 @@
-"""Authenticated development and separate visible-only queries for the balanced writer.
-
-A fresh deployment reuses the live Structure state and measured vectors directly.
-"""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""Isolated C-only check of the DB-entropy rounding hypothesis on the signed visible sweep."""
-
 import json
 import runpy
 from pathlib import Path

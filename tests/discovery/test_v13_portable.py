@@ -1,5 +1,3 @@
-"""The v13 hook accepts only aligned energy changes and paid extra candidates."""
-
 from pathlib import Path
 
 import numpy as np

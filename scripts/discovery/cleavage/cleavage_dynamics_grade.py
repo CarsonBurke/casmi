@@ -1,5 +1,3 @@
-"""Grade the optimizer contrast on two fixed development searches, including every raw miss."""
-
 from __future__ import annotations
 
 import argparse
@@ -127,7 +125,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=event.ROLES)
     parser.add_argument("--fit", required=True)
     parser.add_argument("--pin", required=True)

@@ -1,5 +1,3 @@
-"""Replace the two projections of a frozen scan reader independently."""
-
 from __future__ import annotations
 
 import sys
@@ -69,7 +67,6 @@ def binding(fit, role):
 
 
 def group_means(peaks, embedding):
-    """Equal-weight means in FP32, using only active anchor rows in each group."""
     with torch.autocast(peaks.device.type, enabled=False):
         active = peaks[..., 2] > 0
         key = peaks[..., 5]
@@ -82,7 +79,6 @@ def group_means(peaks, embedding):
 
 
 def interventions(net, args, context):
-    """One rate calculation for each assignment, reused across foreground alternatives."""
     p, peaks, env, second, neighbors = args
     aligned = net.encode(context.to(peaks.dtype))
     scan, owner = group_means(peaks, aligned)

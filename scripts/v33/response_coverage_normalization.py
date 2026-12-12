@@ -1,5 +1,3 @@
-"""Split the archived uniform shared contribution into dilution, recentering and tail."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ ATTR = "6179be665666915135db5fe203f5edf165a9e48f32f48b922d21c70d982d9920"
 
 
 def split(model, obs, g, bounds, code):
-    """All rows are eligible. Use the original denominator definition including usable unmatched peaks."""
     require((code <= 1).all(), "unexpected unfiltered rows")
     original = code == 0
     base_bounds = np.r_[0, np.cumsum(original)][bounds]

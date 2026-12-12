@@ -1,5 +1,3 @@
-"""Free physical increments on novel exchanges without any score-side metadata."""
-
 import argparse
 from time import perf_counter
 
@@ -57,7 +55,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("inputs")
     args = p.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Three exact physical scorers share a parent CSR and public donor graph decompression."""
-
 import argparse
 from time import perf_counter
 
@@ -17,7 +15,7 @@ from scripts.discovery.refit_model_data import digest, require
 
 ROOT = io.ROOT.with_name("discovery_race_donors_20261212")
 ROLES = io.audit.ROLES
-WRITER = "ea365da4220dde546fc6fc46d3c19ab8be9e3fe6d6b9f4ec190bc1c6f088d722"
+WRITER = "88181ffd842303fa8428ede39b0dbb9ab0df72d22494f255cf6c2dbaa973d52e"
 CONTROL = "135bd5c5611a4c02174cbfad4b8ca97bc9206de0d6aaa6c31898d77d484188c8"
 
 

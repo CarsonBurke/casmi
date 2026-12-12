@@ -1,5 +1,3 @@
-"""Restore masked guided support from independently selected 20-seed sets."""
-
 import argparse
 import json
 import time

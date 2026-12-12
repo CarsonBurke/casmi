@@ -1,5 +1,3 @@
-"""Training-only reciprocal intensity supervision."""
-
 import json
 from types import SimpleNamespace
 

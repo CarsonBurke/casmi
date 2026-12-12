@@ -1,11 +1,3 @@
-"""Stream one inverse projection over all inventories selected from raw measurements.
-
-Each owner receives one contiguous score sequence, grouped by physical formula
-and then by representative. No path multiplicity, formula label or candidate
-rank enters the encoder. The same scorer accepts an already verified checkpoint
-and a packed stream on a production host.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -45,8 +37,6 @@ TILE = round_grade_issue.stream.TILE
 
 
 class Retiring:
-    """Release only the completed local compressed ranges. A mounted reader is left alone."""
-
     def __init__(self, reader, bits):
         self.reader = reader
         self.bits = bits
@@ -86,15 +76,11 @@ class Retiring:
 
 @dataclass(frozen=True, slots=True)
 class Span:
-    """Each copy specifies row in the dense score block, local column, output and width."""
-
     owners: np.ndarray
     copies: tuple
 
 
 class Layout:
-    """Map a deduplicated physical bank into sparse owner x formula output."""
-
     def __init__(self, bank):
         routes = bank.search.routes
         n = len(bank.ids)
@@ -149,7 +135,6 @@ class Layout:
         self._plans = {}
 
     def positions(self, i):
-        """All owner-local slots, in stable physical inventory order, even for an empty menu."""
         begin, end = self.route_off[i : i + 2]
         rows = self.routes[begin:end]
         width = self.ends[begin:end] - self.starts[begin:end]
@@ -190,7 +175,6 @@ class Layout:
 
 
 def restore():
-    """Authenticate the original multi-treatment file, materialize just the single Structure arm."""
     root = adaptive_fit.ROOT / "fit"
     decl = adaptive_fit.declaration(root)
     doc = read_receipt(root / "fit.json", rel_issue.STRUCTURE)
@@ -228,7 +212,6 @@ def restore():
 
 
 def encode(model, sparse, layout):
-    """Apply the live projection independently to every owner with visible support."""
     ptr, ids, values = sparse
     n = len(layout.offsets) - 1
     require(
@@ -455,7 +438,7 @@ def tape(role, search, pin):
 def main():
     from scripts.discovery import observed_bank, observed_bank_io
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("profile", "issue"))
     p.add_argument("role", choices=ROLES)
     p.add_argument("--search", required=True)

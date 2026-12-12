@@ -1,5 +1,3 @@
-"""Independent accounting for the locked bridge responses. Zero is a miss in every population."""
-
 from __future__ import annotations
 
 import math
@@ -13,7 +11,6 @@ UNITS = np.array([0, *(UNIT // r for r in range(1, 26))], dtype=np.int64)
 
 
 def first_rank(routes, winning):
-    """Read in issue order, never compress a miss, never let another owner's route count here."""
     require(routes.shape == (len(winning), 25), "wrong rank shape")
     require(routes.dtype == np.int64 and routes.min() >= -1, "invalid route")
     require(not (np.diff((routes == -1).astype(np.int8), axis=1) < 0).any(), "gapped list")
@@ -26,7 +23,6 @@ def first_rank(routes, winning):
 
 
 def merged_groups(family, repeated):
-    """Transitive union of the original groups and every repeated structural token."""
     parent = list(range(len(family)))
 
     def root(i):
@@ -44,7 +40,6 @@ def merged_groups(family, repeated):
 
 
 def exact_sign(contrasts):
-    """Exact two-sided sign-flip probability for integer family Hit@25 differences."""
     threshold = abs(int(sum(contrasts)))
     counts = {0: 1}
     for value in map(int, contrasts):
@@ -60,7 +55,6 @@ def exact_sign(contrasts):
 
 
 def rr_sign(contrasts):
-    """Use exact rational arithmetic for RR ties even for sampled sign patterns."""
     weight = contrasts[contrasts != 0]
     threshold = abs(weight.sum())
     if len(weight) <= 16:
@@ -77,7 +71,6 @@ def rr_sign(contrasts):
 
 
 def paired(left, right, families):
-    """Sum within connected families, including zero-difference owners in all denominators."""
     _, group, counts = np.unique(families, return_inverse=True, return_counts=True)
     delta = np.stack(((left > 0).astype(np.int64) - (right > 0), UNITS[left] - UNITS[right]), axis=1)
     totals = np.zeros((len(counts), 2), dtype=np.int64)
@@ -115,7 +108,6 @@ def summaries(ranks, mask):
 
 
 def structural_distance(query, train, block=24):
-    """Independent all-pairs nearest check, integer threshold including .65 ties."""
     require(query.dtype == train.dtype == np.uint64 and len(train) > 0, "wrong fingerprint bank")
     a, b = (np.bitwise_count(bits).sum(axis=1, dtype=np.int32) for bits in (query, train))
     require(a.min() > 0 and b.min() > 0, "empty fingerprint")

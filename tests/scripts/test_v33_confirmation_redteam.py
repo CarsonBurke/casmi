@@ -1,5 +1,3 @@
-"""Check dev-only alias sensitivity against the trainer's rival audit on synthetic data."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -11,7 +9,6 @@ from scripts.v33 import dev_bias_aliases as audit
 
 
 def test_valid_formula_evidence_survives_the_same_formula_swap():
-    """A pooled swap failure alone does not identify a label leak."""
     import torch
 
     from casmi.v33.joint_forward_pairformer import audit_joint_same_formula_swap

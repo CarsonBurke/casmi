@@ -1,5 +1,3 @@
-"""Real baseline profile, including prior gate and frozen chemistry parity. No answers."""
-
 from __future__ import annotations
 
 import json

@@ -1,8 +1,3 @@
-"""Read the counted W1, H1 and NP500 candidate slates in bounded physical tiles.
-
-A tile is an execution unit only. Scores and peak context bind to the signed
-bag, candidate row and physical spectrum rather than the tile position.
-"""
 from __future__ import annotations
 
 import argparse
@@ -77,13 +72,6 @@ class EvalInput:
         return self.edges[lo:hi]
 
     def batch(self, i: int, out: np.ndarray | None = None) -> EvalBatch:
-        """Return CPU buffer and the exact compact global ordinals for valid instances.
-
-        For valid instance j, cell_index[j] indexes rows' cell_index and
-        i_spec[j] gives its immutable packed spectrum row. The packed
-        spectrum off array recovers the kept peak ordinals, including peaks
-        without an ion match. Padded instances never appear in these arrays.
-        """
         bi = int(self.bucket[i])
         lo, hi = self.read.instances(i)
         buf = self.colls[bi](self.read, i, out=out)["buf"]
@@ -188,7 +176,6 @@ def _topk_inputs(data: Path, panel: str, bindings: dict):
 
 
 def _cells(rows, bags, kept, path_counts, cands, eval_pairs, max_inst) -> odata.QueryCells:
-    """Partition only oversize tiles and retain the full physical cartesian product."""
     if bags["bag_id"].n_unique() != bags.height or rows.select(KEY).n_unique() != rows.height:
         raise ValueError("evaluation bag or candidate repeats a signed key")
     if rows["key"].null_count() or rows["row"].lt(0).any():
@@ -238,7 +225,6 @@ def open_eval(
     panel: str, *, data: Path = Path("data"), cands: int = 8, max_units: int = 8,
     eval_pairs: int = 240_000, max_inst: int = 512,
 ) -> EvalInput:
-    """Prepare immutable count-backed inference batches. Does not use CUDA."""
     if panel not in PANELS:
         raise ValueError(f"unknown evaluation panel: {panel}")
     bindings: dict[str, dict] = {}
@@ -271,8 +257,6 @@ def open_eval(
 
 @dataclass
 class StagedEval:
-    """Prepacked buffers with the same physical instance ABI as EvalInput."""
-
     panel: str
     rows: pl.DataFrame
     bags: pl.DataFrame
@@ -303,7 +287,6 @@ class StagedEval:
 
 
 def open_staged(path: Path) -> StagedEval:
-    """Open a completed CPU stage. Validates its seal without reading every compressed byte."""
     manifest = _read(path / "manifest.json")
     if manifest["format"] != "path-ion-eval-input-v1" or manifest["codec"] != list(STEP_CODEC):
         raise ValueError(f"{path} is not a compatible PathIon evaluation stage")
@@ -393,7 +376,7 @@ def _stage_panel(out: Path, src: EvalInput, config: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--panel", choices=PANELS, action="append", required=True)

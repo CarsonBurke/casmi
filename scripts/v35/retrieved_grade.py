@@ -1,10 +1,3 @@
-"""Paired internal evaluation of fixed out-of-fold TRAIN predictions.
-
-The caller authenticates training roles, canonical key uniqueness, exclusions
-and held-component fits. The evaluator consumes only arrays on that same axis.
-No empty or missed question leaves the unconditional means.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +12,6 @@ MIN_COMPONENTS = 20
 
 
 def _measure(start, target, owner, score, outside):
-    """Rank candidates only. Outside is the binary log odds of missing the slate."""
     nonempty = np.diff(start) > 0
     present = target >= 0
     n = len(target)
@@ -59,7 +51,6 @@ def _measure(start, target, owner, score, outside):
 
 
 def _calibration(probability, missing):
-    """Fixed deciles of predicted probability, including p=1 in the last bin."""
     bucket = np.minimum(9, (10 * probability).astype(int))
     size = np.bincount(bucket, minlength=10)
     predicted = np.bincount(bucket, weights=probability, minlength=10)
@@ -105,7 +96,6 @@ def _summary(width, present, components, measured, keep):
 
 
 def _contrasts(components, present, measured, draws):
-    """Resample whole components jointly and reweight each denominator per draw."""
     _, groups = np.unique(components, return_inverse=True)
     n = int(groups.max()) + 1
     pairs = PAIRS + (("full", "tied_within"),) if "tied_within" in measured else PAIRS
@@ -140,16 +130,6 @@ def _contrasts(components, present, measured, draws):
 
 
 def grade(start, target, components, arms, *, full_width=None, full_present=None, masks=None, draws=4096):
-    """Grade unique-key slates with n+1 offsets and local targets (-1 for outside).
-
-    arms maps each named reader to (flat candidate logits, binary outside logits).
-    The conditional loss denominator is the number of retained answers. All
-    other metrics average over every question, including fixed empty slates.
-    Larger ranking credits and smaller losses are better. Pointwise paired
-    intervals condition on fixed predictions and require 20 components in the
-    denominator. Optional slices are descriptive. Omit both prefilter arrays
-    when the original support is unobserved.
-    """
     start, target, components = map(np.asarray, (start, target, components))
     require(
         start.ndim == 1

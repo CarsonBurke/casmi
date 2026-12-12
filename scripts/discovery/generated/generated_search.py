@@ -1,5 +1,3 @@
-"""Physical donor projections for compact training queries. No learned parameters or labels."""
-
 from __future__ import annotations
 
 import hashlib
@@ -68,7 +66,6 @@ def hashes():
 
 
 def digest(vector):
-    """Bind shapes, dtype and all signed coordinates. Object arrays are never admissible."""
     values = np.asarray(vector)
     require(values.dtype.kind in "biuUS", "unsupported axis")
     h = hashlib.sha256()
@@ -106,7 +103,6 @@ def projections(ordinals, train_keep, source_ids, disjoint, family):
 
 
 def bank(table, labels, keep):
-    """Subset labels as well as records, preserving original incidence order and local IDs."""
     owners, _ = incidences(table)
     require(len(labels) == len(owners), "unaligned incidence")
     active = keep[owners]
@@ -132,7 +128,6 @@ def queries():
 
 
 def anonymous(raw, owner, ids):
-    """Bind ordinal to a group-local physical row; no real query identifier leaves this process."""
     require(np.all(ids[1:] > ids[:-1]), "unsorted group")
     which = np.isin(owner, ids)
     selected = raw.filter(pl.Series(which))
@@ -171,7 +166,6 @@ def worker(root):
 
 
 def prepare(root, banks, transform, keep, active, query):
-    """Serialize only retained records, recomputing owner-level chemistry after each veto."""
     query.write_ipc(root / "query.arrow")
     if keep.any():
         project_signal(*transform, keep, root / "signal.npz")

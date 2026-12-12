@@ -1,5 +1,3 @@
-"""Signed leader peer coverage and deletion controls."""
-
 from types import SimpleNamespace
 
 import numpy as np

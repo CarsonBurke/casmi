@@ -1,12 +1,3 @@
-"""Authenticated candidate-only features for the fixed development slate.
-
-Direct scores are higher-is-better. The prior controls are flat (zero),
-catalogue (catalogue curation only), log_pi (curation or generation route),
-balanced (equal mass per available channel) and source (Direct intercepts
-for writer-only and shared support). They condition on spectral selection.
-The separate proposal, channel_term and Direct scores read spectra.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,12 +34,10 @@ def sha(data):
 
 
 def array_sha(x):
-    """Hash the canonical C-order bytes directly when the array is contiguous."""
     return sha(np.ascontiguousarray(x))
 
 
 def balanced(start, generated, log_pi):
-    """Normalize inside catalogue and generated groups, sharing mass equally across present groups."""
     n = np.diff(np.r_[start, len(log_pi)])
     index = np.repeat(2 * np.arange(len(start)), n) + generated
     z = np.full(2 * len(n), -np.inf)
@@ -58,7 +47,6 @@ def balanced(start, generated, log_pi):
 
 
 def validate(data, n=OWNERS, m=SLOTS):
-    """Fail closed on missing, extra, malformed or internally inconsistent observations."""
     expected = {
         "start": (np.int64, (n,)),
         "owner": (np.int64, (m,)),
@@ -111,7 +99,6 @@ def validate(data, n=OWNERS, m=SLOTS):
 
 
 def receipt(receipt_sha, root=ROOT):
-    """Check the projection metadata even when the caller already has the arrays."""
     raw = (root / "receipt.json").read_bytes()
     require(sha(raw) == receipt_sha, "changed prior receipt")
     meta = json.loads(raw)
@@ -131,7 +118,6 @@ def receipt(receipt_sha, root=ROOT):
 
 
 def load_with_receipt(receipt_sha, root=ROOT):
-    """Return the same authenticated metadata used to verify the read-only arrays."""
     meta = receipt(receipt_sha, root)
     payload = (root / "prior.npz").read_bytes()
     require(sha(payload) == meta["predictions"], "changed prior observations")
@@ -146,5 +132,4 @@ def load_with_receipt(receipt_sha, root=ROOT):
 
 
 def load(receipt_sha, root=ROOT):
-    """Read only the pinned receipt and its closed prediction schema, in original Direct slot order."""
     return load_with_receipt(receipt_sha, root)[1]

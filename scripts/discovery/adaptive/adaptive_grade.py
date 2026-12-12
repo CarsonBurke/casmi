@@ -1,5 +1,3 @@
-"""Paired TRAIN comparisons against the separately issued tower control."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,7 @@ PAIRS = tuple((name, CONTROL) for name in NEW)
 PROJECTIONS = {k: "recurrence" if k in ("recurrence", "adaptive") else "original" for k in NEW}
 LATENT = {k: 1024 if k in ("structure", "adaptive") else 256 for k in NEW}
 REFERENCE = "138cfb968b4b0a8c81efad0b43373eab776f394aa2980e1fa96436f577a97f28"
-GRADER = "0879615b772fd3ad0a5c63f9bf0744ac8f563e043102ead4fb64982b7c43536f"
+GRADER = "d95b50d1a67429a68a18bea3f4cc00a75c88964e733f1d39499c5f2be0fc9f12"
 
 
 def check_issue(fit, current, previous, inputs):
@@ -303,7 +301,7 @@ def run(pin, fit):
 def main():
     from scripts.discovery import adaptive_issue as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

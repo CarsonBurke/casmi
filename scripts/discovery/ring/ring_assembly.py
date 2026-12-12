@@ -1,5 +1,3 @@
-"""Ring products from two measured bridge parts. Input graphs are exact donor drawings."""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -13,13 +11,11 @@ from scripts.discovery.far_proposer_grammar import SITE, require
 
 @lru_cache(maxsize=8192)
 def sites(raw):
-    """Secondary sites can include the bridge root when it has a remaining hydrogen."""
     _, labels, _, _ = decode(raw)
     return tuple(np.flatnonzero((labels >> 4) & 15).tolist())
 
 
 def ring_identity(a, x, b, y):
-    """Canonicalize the complete graph independently of its assembly history."""
     i, al, ae, ak = decode(a)
     j, bl, be, bk = decode(b)
     require(x in sites(a) and y in sites(b), "missing hydrogen")

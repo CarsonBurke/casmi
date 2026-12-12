@@ -1,5 +1,3 @@
-"""Stage exactly one signed 40125 inverse for the frozen 38755 Structure reader."""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +36,6 @@ RUNTIME = "f069c662e3f5712ff08c0c4aaa1e25f0f768ac41fe98d02d0fe2b25cc0ffa530"
 
 
 def _parent():
-    """Tie the portable executable to the original standalone fit and the actual residual."""
     control = observed_runtime.read_receipt(
         observed_runtime.ROOT / "receipt.json", deployment_menu_score.RUNTIME
     )
@@ -68,7 +65,6 @@ def _parent():
 
 
 def _publish(path, dest, digest, size):
-    """Reflink, authenticate, then atomically admit without replacing an existing file."""
     with TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp) / "inverse.pt"
         disk.clone(path, stage, keep_times=True)
@@ -83,7 +79,6 @@ def _publish(path, dest, digest, size):
 
 
 def install(stage, arm):
-    """Install one deployment-only state. Return its checksum and portable ancestry."""
     require(type(arm) is str and arm in release.ARMS, "expected one production inverse")
     stage = Path(stage).absolute()
     require(
@@ -119,7 +114,6 @@ def install(stage, arm):
 
 
 def _fixture():
-    """Only the signed FIT release. Release the dense role storage before restoring weights."""
     inputs = fit_projection.load()
     x = inputs.spectra
     observations = np.linspace(0, len(x) - 1, 32, dtype=int)

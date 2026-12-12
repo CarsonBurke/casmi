@@ -1,5 +1,3 @@
-"""Fit the unchanged Structure model under partial molecular observations."""
-
 from __future__ import annotations
 
 import argparse
@@ -68,8 +66,6 @@ def make(arm):
 
 
 class Coordinates(torch.nn.Module):
-    """One structural view per update, shared or independent across rows."""
-
     def __init__(self, shared):
         super().__init__()
         self.shared = shared
@@ -202,7 +198,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

@@ -1,5 +1,3 @@
-"""Audit the drawing behind each retained Direct observation. No outcome columns or fits."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ PRIMARY = "13562279ace9e6666f2afa445b57a385feb6e2dc5a47bbf8593527153c3af322"
 
 
 def representatives(tab, primary, written):
-    """Select by score then raw key. A shared key belongs to its search drawing."""
     slots = tab.select("slot", "uid", "mk")
     require(not slots.select("uid", "mk").is_duplicated().any(), "duplicate retained key")
     require(np.array_equal(tab["slot"].to_numpy(), np.arange(len(tab))), "bad slot order")
@@ -147,7 +144,6 @@ def _read(store, names):
 
 
 def graphs_and_bits(names):
-    """Read each graph once, retaining small copied slices, never the mapped source pages."""
     store = graph_cache()
     manifest = json.loads((store.root / "database.json").read_bytes())
     meta = json.loads((DB / "meta.json").read_bytes())
@@ -181,7 +177,6 @@ def graphs_and_bits(names):
 
 
 def check_mols(names, graphs):
-    """Compare the molecules used for physical evidence against independent graph records."""
     store = mol_cache()
     col = _columns(store)
     available, missing = {}, set()
@@ -214,7 +209,6 @@ def check_mols(names, graphs):
 
 
 def masks(rows, writer, bits):
-    """Rebuild the signed Direct mask from its original lookup path. No cache fills."""
     path = checked(ROOT / "v32_full_run_20261211/fp_cache_eval_1012_v13cond.npz", inverse.FP)
     names = rows["inverse"].to_list()
     search = rows["search"].is_not_null().to_numpy()
@@ -245,7 +239,6 @@ def masks(rows, writer, bits):
 
 
 def replay(rows, matrix, obs):
-    """Reproduce all seven archived inverse terms and the pair tables in exact slot order."""
     path = checked(ROOT / "v32_full_slates_20261211/spec2fp_query_cache_1012q.npz", inverse.ENC)
     with np.load(path, allow_pickle=False) as z:
         enc = dict(z)
@@ -322,7 +315,6 @@ def aliases(pairs, graphs, formulas, bits):
 
 
 def cleared_aliases(aliased):
-    """Check the counterfactual rank source only on keys with multiple retained raw search offers."""
     path = ROOT / "v32_full_run_20261211/part5_v32_zeroshot_dropalt_export/v32_zs_dropalt_oof_scores.parquet"
     cols = ["uid", "metric_key"]
     terms = pl.read_parquet(checked(path, PRIMARY), columns=cols + ["ll_E", "c1_term"])
@@ -336,7 +328,6 @@ def cleared_aliases(aliased):
 
 
 def verify_grid(d, owner, mol_rows, formula_id, generated):
-    """Test every slot and every occurrence, not just the set of scan and molecule pairs."""
     require(np.array_equal(owner, d["owner"]), "owner mismatch")
     require(np.array_equal(np.r_[0, np.flatnonzero(np.diff(owner)) + 1], d["start"]), "ragged boundaries")
     require(np.array_equal(generated, d["generated"]), "origin mismatch")
@@ -362,7 +353,6 @@ def verify_grid(d, owner, mol_rows, formula_id, generated):
 
 
 def verify_reuse(d):
-    """Compare archived physical rows to the corresponding full-grid occurrence."""
     root = slate_inputs.TRANSFER
     meta = json.loads(checked(root / "receipt.json", slate_inputs.TRANSFER_SHA).read_bytes())
 
@@ -382,7 +372,6 @@ def verify_reuse(d):
 
 
 def formula_repair(raw, formulae):
-    """Only replace an empty field backed by an exact uncharged molecular graph."""
     out = raw.astype(object).copy()
     for i in np.flatnonzero(raw == ""):
         text, charge = formulae[i]
@@ -404,7 +393,6 @@ def _pair_table(owner, obs):
 
 
 def collision_pairs(owner, formula, obs):
-    """Select only exact fingerprint ties within formula, in the archived Direct pair order."""
     starts, num, den = _pair_table(owner, obs)
     left, right = calibration_geometry._edges(starts, np.flatnonzero(num == den))
     same = formula[left] == formula[right]
@@ -446,7 +434,6 @@ def neighborhoods(owner, old, fixed, obs, flags):
 
 
 def collisions(physical, graphs, direct, owner, left, right):
-    """Can the graph presented to Forward distinguish the inverse's exact mask collisions?"""
     ix = np.unique(np.r_[left, right])
     certs = {}
     for i in ix:
@@ -551,7 +538,7 @@ def run():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     with Scope() as scope:

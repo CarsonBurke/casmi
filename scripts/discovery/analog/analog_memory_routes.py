@@ -1,5 +1,3 @@
-"""Enumerate neutral formula changes supported by actual survey acquisitions."""
-
 from __future__ import annotations
 
 import json
@@ -19,12 +17,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def edits(reference, search):
-    """Return all parent × rule possibilities, in raw order, before topology.
-
-    .owner is the uncompressed owner ordinal, .column the exact slot in
-    reference.sid, and .rule the row of local_transduction.RULES. Ordering
-    is owner, column, rule. No scoring or filtering against a catalogue.
-    """
     require(
         search.sha256 == anchors.contract(reference.role)["search"]
         and np.array_equal(reference.ids, search.ids)
@@ -38,7 +30,6 @@ def edits(reference, search):
 
 
 def represented(reference, search, inventory, limit=16384):
-    """Match the wide single-edit condition in bounded slices of formula branches."""
     require(
         len(search) == len(reference.ids)
         and np.array_equal(reference.ids, search.ids)

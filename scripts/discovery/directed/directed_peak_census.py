@@ -1,5 +1,3 @@
-"""Storage bound for peak-local state; no answer or candidate identities opened."""
-
 import json
 from pathlib import Path
 

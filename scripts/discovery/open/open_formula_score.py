@@ -1,10 +1,3 @@
-"""Append measured-window V5 formula routes to a LiveWriter's native schedule.
-
-Supply an already authenticated LiveWriter and a reusable FormulaIndex. This
-adapter never reads weights, answer tables or cached proposals. The caller
-allocates separate draws for extras and preserves the native route budgets.
-"""
-
 from __future__ import annotations
 
 from functools import cached_property
@@ -50,13 +43,6 @@ def _finite(values):
 
 
 class JointScore:
-    """One query inside the caller's inference and V5 autocast contexts.
-
-    Native routes use the original full head and FP32 reduction. Additional
-    routes use a fixed P(C,H) table plus conditional log probabilities for
-    the remaining elements. Both extra-route searches use the same score.
-    """
-
     def __init__(self, writer: live.LiveWriter, source):
         self.writer = writer
         self.device = writer.device
@@ -75,7 +61,6 @@ class JointScore:
         return self.writer.model.encode_blind_for_formula(dummy, self.evidence, blind_mass=self.mass)
 
     def joint_lp(self, rows):
-        """Native FP32 scoring for a full bank block. No target clipping."""
         counts = torch.as_tensor(_counts(rows), device=self.device)
         n = len(counts)
         if not n:
@@ -86,7 +71,6 @@ class JointScore:
         return _finite(-losses.view(n, -1).sum(-1))
 
     def native(self):
-        """Retain original bank indices for ties and repeat the last available route."""
         bank = self.writer.bank
         ids = live._window(bank.formula_mass, self.measured)
         counts = _counts(bank.formula_counts[ids])
@@ -114,7 +98,6 @@ class JointScore:
         return pairs
 
     def _logits(self, counts, begin):
-        """FormulaBlock with preprojected cross-attention and a selected output suffix."""
         n, length = counts.shape
         bos = counts.new_full((n, 1), CAP)
         inp = torch.cat((bos, counts[:, :-1]), dim=1)
@@ -135,7 +118,6 @@ class JointScore:
 
     @cached_property
     def prefix_lp(self):
-        """Full table of log P(C,H) from two causal positions per carbon value."""
         counts = torch.zeros((CAP, 2), dtype=torch.long, device=self.device)
         counts[:, 0] = torch.arange(CAP, device=self.device)
         lp = self._logits(counts, 0).log_softmax(-1).double()
@@ -171,7 +153,6 @@ def _in_bank(bank, counts):
 
 
 def plans(writer: live.LiveWriter, rows, index: FormulaIndex | None, *, extra, score_batch, bounded):
-    """Share the acquisition and donor search with an optional token sampler."""
     if type(extra) is not int or extra < 0 or type(score_batch) is not int or score_batch <= 0:
         raise ValueError("expected a nonnegative extra count and positive score batch")
     if extra and not isinstance(index, FormulaIndex):
@@ -212,6 +193,5 @@ def plans(writer: live.LiveWriter, rows, index: FormulaIndex | None, *, extra, s
 def score_stream(
     writer: live.LiveWriter, rows, index: FormulaIndex, *, extra, score_batch=128, bounded=False
 ):
-    """Yield (molecule_id, Menu) in raw acquisition order. No token sampling."""
     for uid, _, _, menu in plans(writer, rows, index, extra=extra, score_batch=score_batch, bounded=bounded):
         yield uid, menu

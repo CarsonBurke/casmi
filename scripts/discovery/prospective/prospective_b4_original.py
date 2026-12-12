@@ -1,10 +1,3 @@
-"""Complete mandatory B4 screening with the untruncated original acquisition lists.
-
-Every cross-owner hard contact involving a changed original is vetoed on
-both sides, irrespective of the owners' prior eligibility. Only the union
-projected to the public owner namespace leaves custody.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,7 +68,6 @@ def previous():
 
 
 def projections(batch, index, known, mass, mode):
-    """Emit changed lists and every missing acquisition, with a common blocked sentinel."""
     raw = stream.read(batch)
     counts = stream.positives(*raw)
     available = index >= 0
@@ -95,7 +87,6 @@ def projections(batch, index, known, mass, mode):
 
 
 def extra(path, library):
-    """Append public observation vectors to disk once. No full anonymous copy."""
     receipt = json.loads(prior.custody.bound(stream.ROOT / "bounded.json", BOUNDED))
     require(receipt["producer"] == sha(stream.__file__), "changed stream")
     index, known = stream.locations()
@@ -212,7 +203,6 @@ def _many(rows, q, r, ids, precursor, bits, blocked, hits):
 
 
 def directions(stored, additional, active):
-    """For each ordered pair type, try the shorter-list predicate in both directions."""
     return (
         ("changed", additional, active, [("official", stored, None), ("mixed", additional, None)]),
         ("official", stored, None, [("changed", additional, active)]),

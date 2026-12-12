@@ -1,9 +1,3 @@
-"""Count observed support and attention dimensions on fold-1 training scans only.
-
-Run via python -m scripts.v33.profile_measured_first under cpujob. No model
-weights, candidate scores, raw test spectra or identity metrics are involved.
-"""
-
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -20,7 +14,6 @@ from scripts.v33.profile_weak_ions import POSITIONS
 
 
 def measure(bag, spectra, fixed, pc):
-    """Count exact selected coordinates, weighing losses on the untruncated scan axis."""
     if bag.fold_id != 1:
         raise ValueError("Expected only training fold 1")
     scans = np.asarray(bag.scan_ids[: fixed.max_scans_per_bag], dtype=np.int64)

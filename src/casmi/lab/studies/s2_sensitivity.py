@@ -1,30 +1,3 @@
-"""How much stage 2's headline moves when its forward inputs carry scoring jitter, and whether averaging
-fits on jittered inputs (a bagged stage 2) is steadier and better.
-
-Re-scoring one forward checkpoint changed `fwd_ll` by bf16 rounding alone (median |delta| 0.001) and the
-stage-2 headline by 0.0075 (ABLATIONS.md, "Stage-2 sensitivity to its inputs"); one pair says little
-about the spread. Here stage 2 (`casmi.rank.fit_oof`, as `casmi.rank --rerank`) is fitted `--fits` times;
-fit 0 on the inputs as they are, fit k on the forward columns plus jitter drawn from the observed
-re-scoring differences (`--jitter-from A B`: two score tables of the same checkpoint), independently per
-column and fit. Reported: each fit's headline, their spread, and the headline of the fits' mean score
-(per candidate, out of fold, as is and with truths cleared).
-
-A bag can be split across processes: `--only K...` fits just those, consuming the same RNG index
-draws as a full run. Realized jitter also depends on the delta table's join order; each model fit binds
-its realized draws and refuses partial resume if they differ. `--fits-dir` keeps each fit's out-of-fold
-scores and each fit's reusable inference ensemble (`models/fitK/`), and reuses scores already there;
-a last call with every fit present writes the summary and `--out`. Receipt-matching scores-only caches
-are reused with missing inference artifacts reported; they never trigger an automatic refit. Older
-source receipts remain incompatible: this does not migrate frozen historical caches.
-The fits directory's receipt (`casmi.receipt`: every input's content, the fold map, the settings that change
-a fit, the code) must match the current one, so a bag never mixes fits of different definitions; `--fits`
-and `--only` only select work and may change. Folds come from `--fold-map`, else from the `--rerank` table
-(`casmi.rank.ranked_folds`); `--out` carries them and a receipt, as `casmi.rank`'s does.
-
-    python -m casmi.studies.s2_sensitivity --rerank data/eval_v2/ranked_v3_frag_hn_nosid.parquet \\
-        --scores ... --jitter-from data/eval_v2/scores/fwd_v2.parquet data/eval_v2/scores/fwd_v2_pk.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -66,7 +39,6 @@ JITTERED = ("fwd_ll", "fwd_readout", "comb_readout")
 
 
 def rescoring_deltas(a: Path, b: Path) -> np.ndarray:
-    """`fwd_ll` differences between two score tables of the same checkpoint, where both are scored."""
     d = (pl.read_parquet(a, columns=[*KEYS, "fwd_ll"])
          .join(pl.read_parquet(b, columns=[*KEYS, "fwd_ll"]), on=KEYS, suffix="_b")
          .select(pl.col("fwd_ll_b") - pl.col("fwd_ll")).to_series().drop_nulls().drop_nans())
@@ -75,7 +47,6 @@ def rescoring_deltas(a: Path, b: Path) -> np.ndarray:
 
 def headline(full: pl.DataFrame, short: np.ndarray, oof: np.ndarray, oof_non_np: np.ndarray,
              queries: pl.DataFrame, bounds: dict[str, float] | None = None) -> float:
-    """Stage 2's headline on `full` (or its `shortlist_view`, with that view's `bounds`)."""
     cands = above_stage1(full, short, oof, oof_non_np, bounds)
     return report(contenders(cands, ["rank_score", "rank_score_non_np"]), queries, "rank_score", OBSCURITY)[1]
 
@@ -89,7 +60,6 @@ def _scores(oof: np.ndarray, non_np: np.ndarray, rows: int) -> tuple[np.ndarray,
 
 
 def load_fit(path: Path, rows: int) -> tuple[np.ndarray, np.ndarray]:
-    """Read a complete score pair; corrupt/partial scores never participate in a bag."""
     try:
         with np.load(path, allow_pickle=False) as saved:
             if set(saved.files) != {"oof", "oof_non_np"}:
@@ -100,7 +70,6 @@ def load_fit(path: Path, rows: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def save_fit(path: Path, oof: np.ndarray, non_np: np.ndarray, rows: int) -> None:
-    """Publish both validated score arrays atomically after fitting has exported its weights."""
     _scores(oof, non_np, rows)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     staged = Path(name)

@@ -1,19 +1,3 @@
-"""Part 2: Train & Benchmark `SpecEmbed-ANN v1` (Tanimoto-Supervised Spectral Analog Retriever).
-
-Single GPU job (`--priority 2 --memory 12G --vram 12G --cpus 4 --time-limit 20m`):
-  1. Loads strictly V4-clean `switch-pack/packed` + `data/e2s/kmine2/spectra` (`235k` owners / `1.57M` scans),
-     Morgan2-2048 fingerprints (`data/cache/rdkit-2026.03.3/morgan2-2048`), and `36 MiB`
-     `data/cache/specuni_tanimoto_hard_v4_k24/`.
-  2. Trains `SpecEmbedEncoder` (`~4.0M` params, `d=256`, `4L` Transformer + 2-slot PMA, `SpecDenoise ABC`)
-     with `torch.compile` + BF16 + fused SDPA + Tanimoto-Supervised InfoNCE + Cosine Regression + Listwise KL.
-  3. Saves EMA checkpoint to `runs/analogs/specembed_ann_v1/best.pt`.
-  4. Benchmarks head-to-head vs `FlashEntropySearch` (`FlashHybrid`) + Union (`SpecEmbed` top-32 + `Flash` top-16 -> top-25)
-     on `H1` (`154q`), `NP500` (`500q`), and `W1` (`2,736q`) across:
-       (a) All queries, (b) `>500 Da` heavy NPs, (c) cross-adduct (`[M+Na]+` vs `[M+H]+`), (d) cross-polarity (`[M-H]-` vs `[M+H]+`).
-  5. Measures GPU retrieval wall time for `400` queries against `404k` library embeddings (`target < 100 ms`).
-  6. Runs SwapGuard permuted-spectrum control and Part 1 `C1PeakFormer` test-set hit counts on GPU.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -90,7 +74,6 @@ def _tokenize_csr_denoise_abc(
     aug_flags: np.ndarray,
     aug_seed: np.int64,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Numba-parallel `SpecDenoise ABC` + top-K peak selection directly from mmap CSR arrays."""
     b = len(scan_ids)
     p_mz = np.zeros((b, max_peaks), dtype=np.float32)
     p_nl = np.zeros((b, max_peaks), dtype=np.float32)
@@ -203,7 +186,6 @@ def _tokenize_csr_denoise_abc(
 
 
 def _lookup_morgan_packed(smiles_list: list[str], root: Path = ROOT) -> tuple[np.ndarray, np.ndarray]:
-    """Load precomputed `(N, 32) uint64` Morgan2-2048 fingerprints + `(N,) int32` popcounts (ZERO RDKit)."""
     morgan_root = root / "data/cache/rdkit-2026.03.3/morgan2-2048"
     mc = FingerprintCache(morgan_root, _morgan_chunk, val_dtype=None)
     idx_arr, _, off_arr = mc.arrays()
@@ -234,8 +216,6 @@ def _lookup_morgan_packed(smiles_list: list[str], root: Path = ROOT) -> tuple[np
 
 
 class _V4TrainData:
-    """Strictly V4-clean 235k-owner dataset with cross-pol/cross-adduct/cross-CE & hard-Tanimoto sampling."""
-
     def __init__(self, root: Path = ROOT) -> None:
         t0 = time.monotonic()
         packed_dir = root / "data/tmp/iso_unified_20261124/switch-pack/packed"
@@ -382,7 +362,6 @@ class _V4TrainData:
 
     @torch.no_grad()
     def mine_anymass_analogs_gpu(self, device: torch.device, k: int = 16, min_tan: float = 0.50) -> None:
-        """Mine exact top-K ANY-MASS Morgan2-2048 structural analogs across all 235k V4-clean owners on GPU (~3s)."""
         t0 = time.monotonic()
         n = self.n_owners
         bit_masks = (torch.ones(64, device=device, dtype=torch.int64) << torch.arange(64, device=device, dtype=torch.int64))
@@ -431,7 +410,6 @@ class _V4TrainData:
         b_hard: int = 128,
         max_peaks: int = 96,
     ) -> dict[str, np.ndarray]:
-        """Sample `b_anchor` View-A + `b_anchor` View-B (same-mol cross-ion) + `b_hard` ANY-MASS analogs + `b_hard` same-formula hard rivals."""
         anchors = rng.choice(self.n_owners, size=b_anchor, replace=False, p=self.sample_probs)
         scans_q = np.empty(b_anchor, dtype=np.int64)
         scans_p = np.empty(b_anchor, dtype=np.int64)
@@ -542,7 +520,6 @@ def _gpu_tanimoto_matrix(
     mol_id: torch.Tensor,
     bit_masks: torch.Tensor,
 ) -> torch.Tensor:
-    """Exact pairwise Morgan2-2048 Tanimoto matrix on GPU in <0.05ms (`(N, N)` float32)."""
     bits = ((fp_u64.unsqueeze(-1) & bit_masks) != 0).reshape(fp_u64.shape[0], 2048).to(torch.float32)
     inter = bits @ bits.T
     p = pop.to(torch.float32)
@@ -560,7 +537,6 @@ def _compute_loss(
     mol_id: torch.Tensor,
     b_anchor: int,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Tanimoto-Supervised InfoNCE + Tail-Weighted Cosine Regression + Listwise Tanimoto-KL."""
     n = z.shape[0]
     sim = z @ z.T
 
@@ -605,7 +581,6 @@ def _encode_store_rows(
     max_peaks: int = 96,
     batch_size: int = 4096,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Encode arbitrary rows of a `SpectrumStore` into `(z_all, gate_all)` on CPU (float16 / float32)."""
     n = len(rows)
     d = model.cfg.d_model if hasattr(model, "cfg") else 256
     z_out = torch.empty((n, d), dtype=torch.float16)
@@ -670,7 +645,6 @@ def _build_library_index(
     max_scans_per_key: int = 8,
     exclude_rows: np.ndarray | None = None,
 ) -> dict:
-    """Encode all high-res library keys -> `(z_key, key_arr, smiles_arr, has_pos, has_neg, lib_set_per_key)`."""
     t0 = time.monotonic()
     adducts = (store.path / "adducts.txt").read_text().splitlines()
     add_off_lut, add_pol_lut = adduct_neutral_offset_lut(adducts)
@@ -753,7 +727,6 @@ def _tanimoto_to_list(
     lib_fp: np.ndarray,
     lib_pop: np.ndarray,
 ) -> np.ndarray:
-    """Exact Morgan2-2048 Tanimoto between one query and a list of library indices."""
     if not cand_idxs or q_pop <= 0:
         return np.zeros(len(cand_idxs), dtype=np.float32)
     c_fp = lib_fp[cand_idxs]
@@ -776,7 +749,6 @@ def _eval_panel_retrieval(
     exclude_own_key_for_c1: bool = False,
     swapguard: bool = False,
 ) -> dict:
-    """Head-to-head Recall@25 evaluation of SpecEmbed-ANN vs FlashEntropySearch vs Union on one panel."""
     adducts = (q_store.path / "adducts.txt").read_text().splitlines()
     add_off_lut, add_pol_lut = adduct_neutral_offset_lut(adducts)
 
@@ -932,7 +904,6 @@ def _eval_panel_retrieval(
 
 
 def _score_test_c1_peakformer_gpu(device: torch.device) -> list[dict]:
-    """Run fast GPU C1PeakFormer hit-count check on 400q competition/test for corpus vs library_gnps (Part 1)."""
     ck = torch.load(RUNS / "c1_matcher/peakformer_v1/best.pt", map_location="cpu", weights_only=False)
     pf_cfg = C1PeakFormerConfig(**ck["cfg"])
     pf_model = C1PeakFormer(pf_cfg).to(device)

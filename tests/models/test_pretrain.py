@@ -1,5 +1,3 @@
-"""Masked-atom LeJEPA pretraining (casmi.inverse.pretrain)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

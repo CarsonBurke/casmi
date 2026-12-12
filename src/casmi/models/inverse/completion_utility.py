@@ -1,5 +1,3 @@
-"""Marginal value of letting an opposing structure pass a retained competing truth."""
-
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
@@ -8,7 +6,6 @@ from casmi import metric
 
 
 def steps(own, correct, rivals):
-    """Thresholds on an additive price shift and exact RR@25 / first losses."""
     if not np.isfinite(own).all() or not np.isfinite(rivals).all() or not 0 <= correct < len(own):
         raise ValueError("unpriced crossing")
     y = own[correct]
@@ -47,7 +44,6 @@ def events(db, h, dt, ht):
 
 
 def evaluate(features, rows, fit, test, c3, prevalence, reward="rr"):
-    """Return held shifts only. No parameters from this exposed diagnostic are exported."""
     if (
         not 0 < prevalence < 1
         or np.any(fit & test)

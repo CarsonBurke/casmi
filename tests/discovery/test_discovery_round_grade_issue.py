@@ -1,5 +1,3 @@
-"""No training or real answers. Verify the one-pass comparison against direct scores."""
-
 from __future__ import annotations
 
 from dataclasses import replace

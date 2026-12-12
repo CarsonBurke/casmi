@@ -1,5 +1,3 @@
-"""Post-issue join from released neutral identities to canonical physical rows."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ KEYS = {
 
 
 def assignments(keys, skeleton, formula, ids, words, certs, composition):
-    """Zero or one representative per supplied formula, retain all cross-composition aliases."""
     n = len(keys)
     require(
         len(skeleton) == len(formula) == n

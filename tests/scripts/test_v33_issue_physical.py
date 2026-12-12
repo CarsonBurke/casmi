@@ -1,5 +1,3 @@
-"""Contract checks for inference-only physical calibration and the live CPU route."""
-
 import ast
 import hashlib
 import json
@@ -23,7 +21,6 @@ def fixture_arrays():
 
 @pytest.fixture()
 def parameters(monkeypatch):
-    """Bind a small locally generated archive instead of any stored spectra."""
     names, _, _ = pc.features(*fixture_arrays())
     rng = np.random.default_rng(36744)
     scale = rng.uniform(0.1, 2, len(names)).tolist()

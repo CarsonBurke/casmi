@@ -1,5 +1,3 @@
-"""Fixed-shortlist evaluation rejects feature coverage leaks and uses paired query deltas."""
-
 import numpy as np
 import polars as pl
 import pytest

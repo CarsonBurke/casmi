@@ -1,5 +1,3 @@
-"""External evaluation of frozen confidence logits. No fitting or threshold search."""
-
 from __future__ import annotations
 
 import argparse
@@ -44,11 +42,6 @@ def intervals(delta, groups):
 
 
 def reference(logits):
-    """Expected error and recovery rates conditional on who the favorite names.
-
-    Reorient each measured scan's evidence toward its own answer. Under an
-    independent favorite the same distribution would apply in either group.
-    """
     signed = np.asarray(logits) * np.array([1, -1])
     return {
         k: {
@@ -89,7 +82,6 @@ def measured(spec):
 
 
 def policies(margins, gap):
-    """Pure policy. Only the last arm receives Direct's own nonnegative gap."""
     require(np.isfinite(gap).all() and (gap > 0).all(), "expected strict incumbent order")
     return {
         **{k: v + Z for k, v in margins.items()},
@@ -129,7 +121,6 @@ def diagnostics(scores, first, second):
 
 
 def grade_slots(fixed, take, decisions, single, reference_rows):
-    """Use the original 845 denominator for RR, and only occupied pairs for confidence."""
     pairs = fixed["pairs"][take]
     idx, a, b = pairs.T
     first, second = fixed["truth"][a], fixed["truth"][b]
@@ -251,6 +242,6 @@ def run(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--receipt", required=True)
     run(parser.parse_args().receipt)

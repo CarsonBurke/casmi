@@ -1,5 +1,3 @@
-"""Learn how one product ion corroborates another across a whole structure search."""
-
 import math
 
 import torch
@@ -13,7 +11,6 @@ def rotate(x, cos, sin):
 
 
 def propagate(weights, hidden):
-    """A shared ion-to-ion map, with separate payloads for every molecule."""
     b, k, p, c = hidden.shape
     heads = weights.size(1)
     values = hidden.view(b, k, p, heads, -1).permute(0, 3, 2, 1, 4).flatten(3)
@@ -39,8 +36,6 @@ class ReactionGraph(nn.Module):
 
 
 class Transport(nn.Module):
-    """Deposit event evidence, transport it along spectral edges, then adjudicate."""
-
     def __init__(self):
         super().__init__()
         self.graph = ReactionGraph()
@@ -72,6 +67,5 @@ class Transport(nn.Module):
 
 
 def decision(scores, valid, reject):
-    """Append the outside option. Equal per-item energies leave rejection at even odds."""
     count = valid.sum(1).clamp_min(1)
     return torch.cat((scores.masked_fill(~valid, -1e6), (reject + count.float().log())[:, None]), 1)

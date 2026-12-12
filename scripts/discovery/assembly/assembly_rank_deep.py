@@ -1,5 +1,3 @@
-"""One frozen expansion. Old molecules keep their exact scores. Distal ballots start at rank 26."""
-
 import hashlib
 import json
 import math
@@ -64,7 +62,6 @@ def tiebreak(name):
 
 
 def suffix(existing, streams, codes):
-    """Reserve all prior positions even when empty. Coalesce after per-family rank assignment."""
     require(len(streams) == 3, "incorrect family axis")
     blocked = {codes[name] for name in existing}
     by_code, by_name = {}, {}
@@ -91,7 +88,6 @@ def suffix(existing, streams, codes):
 
 
 def allocate(old, added, logits):
-    """Assert exact old physical calibration and the complete incumbent ordering."""
     head = old["proposals"]
     require(not set(head).intersection(added), "double counted proposal")
     if head:

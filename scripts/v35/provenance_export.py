@@ -1,5 +1,3 @@
-"""One role at a time. Evaluate all multiway entries using a single provenance-blind ordering."""
-
 import argparse
 import hashlib
 import json
@@ -22,7 +20,6 @@ from scripts.v35.provenance import HISTORICAL, ROOT, SCHEMA
 
 
 def plan(d):
-    """Use only cell width, scan and drawing to schedule the physical model."""
     multi = np.diff(d["start"])[d["owner"]] > 2
     pos = np.flatnonzero(multi)
     ids = d["scans"][d["owner"][pos]]
@@ -33,7 +30,6 @@ def plan(d):
 
 
 def scatter(d, archive, pos, fresh, out):
-    """Only binary slates reuse the original two-column evidence."""
     off = d["ion_off"]
     before = d["original"]
     binary = np.flatnonzero(np.diff(d["start"]) == 2)
@@ -175,7 +171,7 @@ def run(proof):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     cmd = parser.add_subparsers(dest="command", required=True)
     cmd.add_parser("proof")
     cmd.add_parser("issue").add_argument("proof")

@@ -1,5 +1,3 @@
-"""Descriptive replay on three exposed development panels for the production fit."""
-
 import sys
 from itertools import islice
 

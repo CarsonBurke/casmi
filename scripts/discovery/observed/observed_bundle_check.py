@@ -1,5 +1,3 @@
-"""Cold, offline, answer-free raw menu conformance. This verifier is excluded from the package."""
-
 import csv
 import hashlib
 import io

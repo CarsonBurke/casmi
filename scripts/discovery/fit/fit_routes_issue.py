@@ -1,5 +1,3 @@
-"""Issue the measured-role training projection. Only verified FIT scan/owner pairs are eligible."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def profile(rows):
-    """Collect precursor observations without retaining peaks or answer-dependent columns."""
     counts, pmz, carrier = [], [], []
     vocabulary = None
     for span, batch in routes.blocks(rows):

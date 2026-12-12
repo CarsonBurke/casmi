@@ -1,5 +1,3 @@
-"""Verify scan-aware challenge scores against the original five role contracts."""
-
 import numpy as np
 import polars as pl
 from threadpoolctl import threadpool_limits
@@ -15,7 +13,6 @@ source, contest = issue.source, grade.contest
 
 
 def oxygen_group(owners):
-    """Include unreached W1 truths and resolve aliases on the signed owner axis."""
     from scripts.discovery import v13_scalar_audit as audit
 
     family = audit.hist.ROOT.parent / "ranker_20261121/queries.parquet"

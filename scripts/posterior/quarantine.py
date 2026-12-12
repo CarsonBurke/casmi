@@ -1,10 +1,3 @@
-"""Find owner-level masked training exposures before candidate reduction.
-
-Run under cpujob as python -m scripts.posterior.quarantine. The resulting
-receipt contains indices only for selection. No training identity or donor
-metadata enters a candidate tensor.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +19,6 @@ DONOR_POOLS = ("brics_analog_seeds_by_uid", "brics_spec2fp_seeds_by_uid")
 
 
 def owner_closure(meta: dict, exposed: set[str]) -> set[str]:
-    """Include every training view of affected owners, including transitive aliases."""
     owners = {
         u: {mk, meta["truth_ik14_by_uid"][u], meta["uid_to_family"][u].split(":")[-1]}
         for u, mk in meta["truth_key_by_uid"].items()
@@ -42,7 +34,6 @@ def owner_closure(meta: dict, exposed: set[str]) -> set[str]:
 
 
 def training_order(source: Path, root: Path) -> tuple[list[str], np.ndarray]:
-    """Recover and check exact row order, without trusting emitted is_true."""
     panel = pl.read_parquet(source / prep.PANEL, columns=["truth_key", "truth_ik14", "family", "smiles"])
     audit = {}
     frame = prep.train_rows(source, panel, audit)
@@ -56,7 +47,6 @@ def training_order(source: Path, root: Path) -> tuple[list[str], np.ndarray]:
 
 
 def candidate_exposures(source: Path, meta: dict, masked: list[str]) -> tuple[int, list[dict]]:
-    """Check catalogue candidates on every precursor, including all discarded drawings."""
     candidates = pl.read_parquet(
         source / prep.SPLIT / prep.TRAIN / "assembled_candidates.parquet",
         columns=[*prep.KEY, "smiles", "ik14", "is_alt_precursor_hyp", "is_c3", "is_true", "route"],

@@ -1,5 +1,3 @@
-"""Construction and grading of connected repair actions, using tiny graph arrays."""
-
 import numpy as np
 import pytest
 

@@ -1,32 +1,3 @@
-"""Generated candidates of one formula in the order a budget cuts them.
-
-`Generator.products` makes a list: every exchange of a substituent of the seeds that gives the formula is scored
-before any product is made (the transformation rate of the substituent taken off into the one put on, `Rates`,
-over the seed's rank + 1, summed over the seeds that share the core), and products are made best exchange first
-until the list holds its count or the exchanges examined reach the work budget (`EXCHANGES` a product the list
-may hold). The budget is a number of exchanges, not a time: a list is the same on any machine under any load.
-
-Measured with the seeds a spectrum retrieves (eval C3, `data/tmp/reach_20261111/predictions.md`, M2): the truth
-is within the first 25 products about twice as often under the rate order as seed by seed; by 300 products the
-orders are within a few points. With seeds picked by the truth (M1) the rates add little: they sort the products
-of unrelated seeds down, which retrieved lists are mostly made of.
-
-A product is the seed's atoms its cut keeps and the substituent's, joined by one single bond (`product_graph`),
-named by canonical certificates (`casmi.structure.certify`): one product per molecule as drawn (two tautomers of
-one compound are two products), its skeleton digest (every drawing and tautomer of one metric key shares it) and
-its identity digest. All of that is compiled code over arrays (`_make`): the vocabulary, rates and substituent
-graphs are arrays once a process (`_Tables`), a seed's cuts are numbers (`SeedGraphs` stores them so; a seed made
-from a SMILES is coded once), and a list is scored with array operations. Python runs per list and per seed,
-and per product only where RDKit must: a seed or substituent with a hydrogen atom of its own or an isotope label,
-a graph the certificate search refuses, and the metric key of a product whose skeleton the caller names (a
-truth's: the key cannot tell apart what the skeleton does not, so every other product needs none).
-
-Nothing here reads a truth. Imports `casmi.generate.cuts`, `casmi.generate.exchange`, `casmi.structure.certify`,
-the skeleton digest of `casmi.structure.skeleton`, RDKit, polars, pyarrow, numba and numpy: shippable. Files
-(`Generator.FILES`): the vocabulary (`exchange.load_vocabulary`, with `share`), the rate tables (`Rates.load`)
-and the vocabulary's substituent graphs (`write_substituents`).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -70,13 +41,10 @@ class Product(NamedTuple):
 
     @property
     def smiles(self) -> str | None:
-        """The product as `couple` writes it (RDKit, a quarter of a millisecond: for the few that need it)."""
         return couple(self.core, (self.sub,))
 
 
 class Rates:
-    """How often the world's cores that carry substituent a also carry b at the same mark: rate(a -> b)."""
-
     def __init__(self, a: Iterable[str], b: Iterable[str], rate: np.ndarray):
         a, b = pl.Series("a", a, dtype=pl.String), pl.Series("b", b, dtype=pl.String)
         subs = pl.concat([a, b]).unique(maintain_order=True)
@@ -93,12 +61,10 @@ class Rates:
 
     @classmethod
     def load(cls, path: Path) -> Rates:
-        """A table (a, b, rate): `data/tmp/reach_20261111/scripts/rates.py`'s, `vocab_wide.py`'s."""
         table = pl.read_parquet(path)
         return cls(table["a"], table["b"], table["rate"].to_numpy())
 
     def of(self, old: list[str], new: list[str]) -> np.ndarray:
-        """rate(old[i] -> new[i]); 0 for a pair the world does not show."""
         ids = self.ids
         code = self._code(np.fromiter((ids.get(s, -1) for s in old), np.int64, len(old)),
                           np.fromiter((ids.get(s, -1) for s in new), np.int64, len(new)))
@@ -107,7 +73,6 @@ class Rates:
 
 
 def cuts(smiles: str) -> tuple[str | None, SeedCuts]:
-    """A seed's metric key and its single cuts; (None, ()) for a structure `cuts.standardise` rejects."""
     seed = seed_of(smiles)
     return (None, ()) if seed is None else (seed.key, seed.cuts)
 
@@ -119,8 +84,6 @@ _BOND_SINGLE = 1
 
 
 def graph_arrays(mol: Chem.Mol, skip: Container[int] = ()) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """A molecule's atoms but `skip` as arrays: identity labels (`certify.atom_label`), atomic numbers, bonds
-    (k, 2) between the atoms kept (renumbered in order) and bond labels (single 1, double 2, triple 3, aromatic 4)."""
     atoms = [a for a in mol.GetAtoms() if a.GetIdx() not in skip]
     place = {a.GetIdx(): n for n, a in enumerate(atoms)}
     label = atom_label([a.GetAtomicNum() for a in atoms], [a.GetFormalCharge() for a in atoms], [a.GetTotalNumHs() for a in atoms],
@@ -136,18 +99,12 @@ def _smiles_digest(smiles: str) -> int:
 
 
 def digests(mol: Chem.Mol) -> tuple[int, int]:
-    """(identity digest, skeleton digest) of a molecule as drawn, as `ranked` gives them a product: a structure
-    is compared with products by these. Its identity digest is its drawing's (the certificate's; RDKit's
-    canonical SMILES, hashed, where that is refused, as for a product); its skeleton digest is `skeleton_of`."""
     label, element, ends, bond = graph_arrays(mol)
     cert, ident, _, _ = certificates(label, element, ends, bond)
     return int(ident) if len(cert) else _smiles_digest(Chem.MolToSmiles(mol)), skeleton_of(mol)
 
 
 def database_identities(smiles: str) -> tuple[int, int]:
-    """A database structure's identity digests (`digests`) as drawn and as its metric's canonical tautomer, stereo
-    and hydrogen atoms of its own removed as the metric removes them: a product (drawn stereo-free, hydrogens
-    implicit) is that structure's compound when its identity digest is either. (0, 0): RDKit cannot read it."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return 0, 0
@@ -162,7 +119,6 @@ def database_identities(smiles: str) -> tuple[int, int]:
 
 @njit(cache=True)
 def _keeps(n: int, ends: np.ndarray, attach: np.ndarray, lost: np.ndarray) -> np.ndarray:
-    """Per cut, the seed's atoms its core keeps: all but those reached from `lost` without crossing to `attach`."""
     off, nbr, _ = csr_of(n, ends, np.zeros(len(ends), np.int64))
     keep = np.ones((len(attach), n), np.bool_)
     stack = np.empty(n, np.int64)
@@ -187,8 +143,6 @@ def _keeps(n: int, ends: np.ndarray, attach: np.ndarray, lost: np.ndarray) -> np
 def _assemble(label: np.ndarray, element: np.ndarray, ends: np.ndarray, bond: np.ndarray, keep: np.ndarray, attach: int,
               hydrogens: int, s_label: np.ndarray, s_element: np.ndarray, s_ends: np.ndarray, s_bond: np.ndarray,
               s_end: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """The product's arrays: the seed atoms the cut keeps (in seed order), then the substituent's, joined by one
-    single bond from `attach` to `s_end` (none for a hydrogen, `s_end` < 0); `attach` gains `hydrogens` H."""
     n = len(label)
     place = np.full(n, -1, np.int64)
     k = 0
@@ -223,24 +177,17 @@ def _assemble(label: np.ndarray, element: np.ndarray, ends: np.ndarray, bond: np
 
 @njit(cache=True)
 def _product(label, element, ends, bond, keep, attach, hydrogens, s_label, s_element, s_ends, s_bond, s_end):  # noqa: ANN001, ANN202
-    """`_certificates` of `_assemble`'s product."""
     a, b, c, d = _assemble(label, element, ends, bond, keep, attach, hydrogens, s_label, s_element, s_ends, s_bond, s_end)
     return certificates(a, b, c, d)
 
 
 def product_graph(seed: Seed, site: int, sub: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """A product's arrays (`graph_arrays`' form) from its seed, the seed's cut (`Product.site`) and the substituent
-    put on: the seed's atoms the cut keeps, in seed order, then the substituent's but its mark, in its order."""
     return _assemble(seed.label, seed.element, seed.ends, seed.bond, seed.keep[site], int(seed.attach[site]),
                      int(sub == HYDROGEN) - int(seed.lost[site] < 0), *substituent(sub))
 
 
 @dataclass(eq=False)
 class Seed:
-    """A seed: its metric key, its single cuts (`SeedCuts`, as `cuts` writes them) and its graph (`graph_arrays`
-    of the standardised structure the cuts are made from), with per cut the core atom the substituent was on
-    (`attach`) and the first atom of that substituent (`lost`; -1: the cut is at a hydrogen). `stored`: the
-    `SeedGraphs` row it was read from, whose numbers code its cuts (`code`)."""
     key: str | None
     cuts: SeedCuts
     label: np.ndarray
@@ -253,12 +200,10 @@ class Seed:
 
     @cached_property
     def plain(self) -> bool:
-        """No hydrogen atom of its own and no isotope label: its products' arrays are what RDKit draws of them."""
         return _plain(self.label, self.element)
 
     @cached_property
     def keep(self) -> np.ndarray:
-        """(cuts, atoms): the atoms each cut's core keeps."""
         return _keeps(len(self.label), self.ends, self.attach, self.lost)
 
     @cached_property
@@ -266,7 +211,6 @@ class Seed:
         return {}
 
     def code(self, tables: _Tables) -> _Code:
-        """Its cuts as `tables`' numbers (`_Code`): read from the store it came from, else coded once."""
         if self.stored is not None:
             return self.stored[0].code(self.stored[1], tables)
         found = self._codes.get(id(tables))
@@ -276,7 +220,6 @@ class Seed:
 
 
 def seed_of_mol(key: str | None, mol: Chem.Mol) -> Seed:
-    """The `Seed` of a standardised structure (`cuts.standardise`'s, parsed)."""
     bonds, hydrogens = sites(mol)
     found: dict = {}
     for b in bonds:
@@ -294,7 +237,6 @@ def seed_of_mol(key: str | None, mol: Chem.Mol) -> Seed:
 
 @lru_cache(maxsize=8192)
 def seed_of(smiles: str) -> Seed | None:
-    """The `Seed` of a SMILES; None for a structure `cuts.standardise` rejects."""
     std = standardise(smiles)
     mol = Chem.MolFromSmiles(std[0]) if std is not None else None
     return None if mol is None else seed_of_mol(std[1], mol)
@@ -312,10 +254,6 @@ _NO_ATOMS = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros((0, 2), np.i
 
 @cache
 def substituent(sub: str) -> tuple | None:
-    """(labels, atomic numbers, bonds, bond labels, the atom on the mark) of a substituent without its mark
-    (`graph_arrays`); no atoms for a hydrogen; None for one `couple` cannot put on or that is not one piece
-    (its products are no molecule `ranked` writes). `_plain` of it says whether its products may be made as
-    arrays (`_Identity`)."""
     if sub == HYDROGEN:
         return _NO_ATOMS
     mol = Chem.MolFromSmiles(sub)
@@ -328,24 +266,12 @@ def substituent(sub: str) -> tuple | None:
 
 @dataclass(frozen=True)
 class Order:
-    """What an exchange a -> b of a seed is scored by: a rate, and what the seed list itself says of b.
-
-    rates    of a seed with no flag (a database structure)
-    library  of a seed flagged as a library structure, where its table differs (`vocab_wide.py`: counted over
-             the library's structures alone)
-    prior    substituent -> the share of the counted structures that carry it. Given, a rate has the excess of
-             b added: the share of the seeds given that carry b less b's prior, not below 0. A share against a
-             share, so in the rate's unit; hydrogen and methyl, which every seed list carries, get about nothing.
-    Measured (eval C3, `predictions.md`, vocabulary test): truths no database holds within the first 300
-    products for .771 with all three against .660 without the excess and .445 under the 2017 world's tables."""
     rates: Rates
     library: Rates | None = None
     prior: Mapping[str, float] | None = None
 
     @classmethod
     def load(cls, vocabulary: Path, rates: Path, library: Path | None = None) -> Order:
-        """The tables `vocab_eval.py` measured: `vocabulary` (`exchange.load_vocabulary`'s, with `share`: the
-        prior of each substituent) and the rate tables (a, b, rate) of a database seed and of a library seed."""
         table = pl.read_parquet(vocabulary, columns=["sub", "share"])
         return cls(Rates.load(rates), None if library is None else Rates.load(library), dict(zip(table["sub"].to_list(), table["share"].to_list(), strict=True)))
 
@@ -360,14 +286,11 @@ SUB_SCHEMA = {"sub": pl.String, "label": pl.List(pl.Int64), "ends": pl.List(pl.I
 
 
 def substituent_table(subs: Iterable[str]) -> pl.DataFrame:
-    """`SUB_SCHEMA` rows of the substituents `substituent` makes graphs of (refused ones are left out)."""
     rows = [(s, part[0].tolist(), part[2].ravel().tolist(), part[3].tolist(), part[4]) for s in subs if (part := substituent(s)) is not None]
     return pl.DataFrame(rows, schema=SUB_SCHEMA, orient="row")
 
 
 def write_substituents(tables: Path) -> int:
-    """`tables`/substituents.parquet: the graph of every substituent of `tables`/vocabulary.parquet (RDKit, once:
-    a process reads them, `Generator.load`); the number written."""
     subs = pl.read_parquet(tables / "vocabulary.parquet", columns=["sub"])["sub"].unique().sort().to_list()
     table = substituent_table(subs)
     table.write_parquet(tables / f"{SUBSTITUENTS}.tmp")
@@ -376,19 +299,12 @@ def write_substituents(tables: Path) -> int:
 
 
 def _csr(parts: Sequence[np.ndarray], dtype: type, width: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """(offsets, values) of arrays one after another; `width`: rows of that many values each."""
     sizes = [len(p) for p in parts]
     values = np.concatenate([np.asarray(p, dtype).reshape(-1, width) if width else np.asarray(p, dtype) for p in parts]) if parts else np.zeros((0, width) if width else 0, dtype)
     return np.r_[0, np.cumsum(sizes, dtype=np.int64)].astype(np.int64), values
 
 
 class _Tables:
-    """A vocabulary and an `Order` as arrays: substituents by id (their place in the vocabulary's sorted strings,
-    so ids compare as the strings do); the vocabulary's formulas (Hill's form: `cuts.complement` writes the
-    formula left so) as counts of the elements they have, keyed in a mixed radix, each with its entries
-    (substituent, heavy atoms, count, in the vocabulary's order); per rate table each substituent's id in it;
-    the prior; and the substituents' graphs (`substituent`, or `table`: `substituent_table`'s)."""
-
     def __init__(self, vocab: Vocabulary, order: Order, table: pl.DataFrame | None = None):
         self.subs = sorted({sub for entries in vocab.values() for sub, _, _ in entries})
         self.id = {sub: n for n, sub in enumerate(self.subs)}
@@ -417,8 +333,6 @@ class _Tables:
         self.held = (vocab, order)
 
     def _graphs(self, table: pl.DataFrame | None) -> tuple:
-        """The kernel's substituent arrays, by id: (offsets, labels, elements, bond offsets, bonds, bond labels,
-        the atom on the mark, made, plain)."""
         parts: dict[str, tuple] = {}
         if table is None:
             parts = {s: part for s in self.subs if (part := substituent(s)) is not None}
@@ -435,7 +349,6 @@ class _Tables:
         return (off, label, label & 0xFF, boff, ends, bond, np.array([g[4] for g in got], np.int64), ok, plain)
 
     def formula(self, formula: str) -> tuple[np.ndarray, int]:
-        """A formula as (its counts of the alphabet's elements, the id of what it has of other elements)."""
         found = self._formulas.get(formula)
         if found is None:
             vec, other = np.zeros(len(self.alphabet), np.int64), []
@@ -454,7 +367,6 @@ _TABLES: dict[tuple[int, int], _Tables] = {}
 
 
 def _tables(vocab: Vocabulary, order: Order, table: pl.DataFrame | None = None) -> _Tables:
-    """`_Tables` of a vocabulary and an order, once a process (keyed by the objects)."""
     key = (id(vocab), id(order))
     found = _TABLES.get(key)
     if found is None or found.held[0] is not vocab or found.held[1] is not order:
@@ -464,10 +376,6 @@ def _tables(vocab: Vocabulary, order: Order, table: pl.DataFrame | None = None) 
 
 @dataclass
 class _Code:
-    """A seed's cuts as `_Tables` numbers: per cut its core (`space`'s number: a rank among one `SeedGraphs`'
-    cores, which orders as the strings do, or None: the strings are needed), the first cut of the seed with that
-    core (`site`: cuts of one core make one product), the substituent taken off (vocabulary id; per rate table its
-    id), the core's heavy atoms and its formula (`_Tables.formula`)."""
     space: int | None
     core: np.ndarray
     site: np.ndarray
@@ -479,15 +387,12 @@ class _Code:
 
 
 def _ranges(off: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The flat indices of the entries of these rows of a list column (offsets `off`), row after row, and each
-    row's number of entries."""
     lo = off[rows].astype(np.int64)
     sizes = off[rows + 1].astype(np.int64) - lo
     return np.arange(int(sizes.sum()), dtype=np.int64) + np.repeat(lo - (np.cumsum(sizes) - sizes), sizes), sizes
 
 
 def _first(core: np.ndarray) -> np.ndarray:
-    """Per cut, the first cut with its core."""
     if not len(core):
         return np.zeros(0, np.int64)
     _, first, inverse = np.unique(core, return_index=True, return_inverse=True)
@@ -495,7 +400,6 @@ def _first(core: np.ndarray) -> np.ndarray:
 
 
 def _code_of(cuts: SeedCuts, tables: _Tables) -> _Code:
-    """`_Code` of cuts given as strings (a seed made from a SMILES)."""
     cores = [c for c, _, _, _ in cuts]
     places: dict[str, int] = {}
     site = np.array([places.setdefault(c, i) for i, c in enumerate(cores)], np.int64)
@@ -508,17 +412,6 @@ def _code_of(cuts: SeedCuts, tables: _Tables) -> _Code:
 
 @dataclass
 class SeedSet:
-    """A list's seeds coded for one generator (`Generator.seeds`): what every formula's list of them reads.
-
-    seeds     as given (a SMILES made a `Seed`; None: one `cuts.standardise` rejects), by rank
-    library   per rank: a library structure, scored by the library's rates
-    cut_*     per cut of the seeds that count (a structure given again, by metric key, counts once and keeps its
-              rank empty): its seed's rank, the site its product is made at, its core (a number, equal for one
-              core string across seeds), the core's place among the list's cores in string order, the
-              substituent taken off (vocabulary id; per rate table), the core's heavy atoms and formula
-    excess    per vocabulary substituent, the share of the counted seeds carrying it over its prior (None: no
-              prior)
-    kernel    the seeds' graphs for `_make`, by rank"""
     seeds: list[Seed | None]
     library: np.ndarray
     cut_seed: np.ndarray
@@ -535,7 +428,6 @@ class SeedSet:
 
 
 def _cat_codes(codes: Sequence[_Code], width: int, rates: int) -> _Code:
-    """`_Code`s one after another (one space if all have it, else None)."""
     def cat(name: str) -> np.ndarray:
         return np.concatenate([getattr(c, name) for c in codes]).astype(np.int64) if codes else np.zeros(0, np.int64)
 
@@ -577,8 +469,6 @@ def _seed_set(seeds: Sequence[Seed | None], library: Sequence[bool], tables: _Ta
 
 
 def _kernel_seeds(seeds: Sequence[Seed | None]) -> tuple:
-    """The seeds' graphs as `_make` reads them, by rank (no atoms for None): atom offsets, labels, elements,
-    bond offsets, bonds, bond labels, cut offsets, attach, lost, keep offsets, keep (per cut its atoms), plain."""
     got = [s for s in seeds]
     off, label = _csr([s.label if s else np.zeros(0) for s in got], np.int64)
     _, element = _csr([s.element if s else np.zeros(0) for s in got], np.int64)
@@ -592,7 +482,6 @@ def _kernel_seeds(seeds: Sequence[Seed | None]) -> tuple:
 
 
 def _rates(table: Rates, local: np.ndarray, old: np.ndarray, new: np.ndarray) -> np.ndarray:
-    """`Rates.of` by ids: `old` the table's own ids, `new` vocabulary ids (`local` maps them to the table's)."""
     if not len(table.code):
         return np.zeros(len(new), np.float32)
     code = table._code(old, local[new])
@@ -602,9 +491,6 @@ def _rates(table: Rates, local: np.ndarray, old: np.ndarray, new: np.ndarray) ->
 
 @njit(cache=True)
 def _scores(core: np.ndarray, sub: np.ndarray, rank: np.ndarray, rate: np.ndarray, order: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per (core, substituent), in `order` ((core, substituent, rank) ascending): its first exchange, its score
-    (the sum over its seeds, rank ascending, of the seed's best rate, at least 0, over rank + 1) and its
-    best-placed seed."""
     n = len(order)
     first = np.empty(n, np.int64)
     score = np.empty(n, np.float64)
@@ -628,9 +514,6 @@ def _scores(core: np.ndarray, sub: np.ndarray, rank: np.ndarray, rate: np.ndarra
 
 @dataclass
 class Exchanges:
-    """A list's exchanges best first (`Generator.exchanges`): per exchange the best-placed seed (rank), the site
-    its product is made at, the substituent put on (vocabulary id), its score, its vocabulary count, and the cut
-    of the seed set it is (for its core)."""
     seed: np.ndarray
     site: np.ndarray
     sub: np.ndarray
@@ -643,9 +526,6 @@ class Exchanges:
 
 
 def _exchanges(seeds: SeedSet, formula: str, tables: _Tables) -> Exchanges:
-    """Every exchange of a substituent of the counted seeds that gives `formula` (a Hill formula), scored and
-    ordered: by score, then the best-placed seed, the commonest substituent, the core and the substituent in
-    string order. A product keeps at least half of its heavy atoms in the core (`cuts.emitted`'s rule)."""
     vec, out = tables.formula(formula)
     need = vec[None, :] - seeds.cut_vec
     ok = (seeds.cut_out == out) & (need >= 0).all(1) & (need < tables.radix).all(1)
@@ -681,14 +561,12 @@ _FRESH, _GIVEN, _SKIP, _KEEP, _DROP = 0, 1, 2, 3, 4
 
 @njit(cache=True)
 def _member(values: np.ndarray, x: np.uint64) -> bool:
-    """Whether `x` is in the ascending array `values`."""
     at = np.searchsorted(values, x)
     return at < len(values) and values[at] == x
 
 
 @njit(cache=True)
 def _insert(seen: np.ndarray, x: np.uint64) -> bool:
-    """Adds `x` to the open-addressed set `seen` (a power of two slots, then one flag for 0); whether it was new."""
     if x == 0:
         new = seen[-1] == 0
         seen[-1] = 1
@@ -707,15 +585,6 @@ def _insert(seen: np.ndarray, x: np.uint64) -> bool:
 def _make(ex_seed, ex_site, ex_sub, at, stop, want, s_off, s_label, s_element, s_boff, s_ends, s_bond, s_coff, s_attach,  # noqa: ANN001, ANN201, PLR0913
           s_lost, s_koff, s_keep, s_plain, u_off, u_label, u_element, u_boff, u_ends, u_bond, u_end, u_ok, u_plain, hydrogen,
           known, blocked, masks, seen, out_ex, out_skel, out_ident, state, pending):
-    """Products of exchanges `at` .. `stop` - 1 in turn until the list holds `want`: each made from its seed's and
-    substituent's arrays and named by its certificates, passed over if no substituent graph is made, if a
-    product before it is the same molecule as drawn (`seen`), or (`masks`) if its skeleton is in `blocked`;
-    else written to `out_*` (its exchange, skeleton and identity digests). `state`: the list's length, products
-    checked by the masks, dropped by them, and how to take exchange `at` (`_FRESH`, or after a stop: `_GIVEN`
-    its digests in `pending`, `_SKIP` it, `_KEEP` or `_DROP` it once keyed). Returns (the exchange it stopped at,
-    why): `_FULL`, `_END` (`stop` reached), `_RDKIT` (the exchange needs RDKit: a seed or substituent that is
-    not plain, or a graph the search refuses) or `_KEY` (its skeleton is in `known`: the caller decides on its
-    metric key; its digests are in `pending`)."""
     while at < stop:
         if state[0] >= want:
             return at, _FULL
@@ -765,17 +634,6 @@ def _make(ex_seed, ex_site, ex_sub, at, stop, want, s_off, s_label, s_element, s
 
 @dataclass
 class Products:
-    """A list (`Generator.products`), its products in list order as arrays: per product the best-placed seed
-    (index into `seeds.seeds`), the site its product is made at (`product_graph`), the substituent put on (id
-    into `subs`), its exchange's place among all scored (`depth`), its vocabulary count, its exchange's score,
-    skeleton and identity digests; `keys` the metric keys of the products with a named skeleton (by place).
-
-    made      the list's length when the truth was first made (it is not in the list); None: not made
-    drawing   the truth as then coupled
-    short     the work budget ended the list before it held its count, exchanges left
-    examined  exchanges examined; checked, dropped: products the masks checked and dropped (`blocked`, and
-              `skip` where there are masks); rdkit: products made through RDKit (not plain, refused, or a
-              metric key no name gave)"""
     seeds: SeedSet
     subs: Sequence[str]
     seed: np.ndarray
@@ -809,14 +667,12 @@ class Products:
 
 
 def _rdkit(seed: Seed, site: int, sub: str) -> tuple[str | None, Chem.Mol | None]:
-    """A product as `couple` writes it and RDKit reads it (None: it makes no single molecule)."""
     smiles = couple(seed.cuts[site][0], (sub,))
     return smiles, Chem.MolFromSmiles(smiles) if smiles is not None and "." not in smiles else None
 
 
 def _products(seeds: SeedSet, formula: str, count: int, tables: _Tables, exchanges: int | None, known: np.ndarray,
               named: Mapping[int, str], truth: str | None, skip: Set[str], blocked: np.ndarray | None) -> Products:
-    """`Generator.products` on a coded seed set."""
     ex = _exchanges(seeds, formula, tables)
     stop = len(ex) if exchanges is None else min(len(ex), exchanges)
     size = 1 << max(4, int(2 * stop + 1).bit_length())
@@ -879,8 +735,6 @@ def _products(seeds: SeedSet, formula: str, count: int, tables: _Tables, exchang
 
 @dataclass(frozen=True)
 class Generator:
-    """The generator serving and the training rows both make lists with: a vocabulary, an `Order`, and the
-    substituents' graphs. One path, so the rows a model trains on are the lists it is served."""
     vocab: Vocabulary
     order: Order
     substituents: pl.DataFrame | None = None
@@ -889,8 +743,6 @@ class Generator:
 
     @classmethod
     def load(cls, tables: Path) -> Generator:
-        """`tables`/vocabulary.parquet (with `share`), rates.parquet, rates_lib.parquet (`Order.load`'s) and
-        substituents.parquet (`write_substituents`)."""
         vocabulary, rates, library, substituents = (tables / name for name in cls.FILES)
         return cls(load_vocabulary(vocabulary), Order.load(vocabulary, rates, library), pl.read_parquet(substituents))
 
@@ -899,28 +751,14 @@ class Generator:
         return _tables(self.vocab, self.order, self.substituents)
 
     def seeds(self, seeds: Sequence[str | Seed | None], library: Sequence[bool] = ()) -> SeedSet:
-        """Seeds (SMILES, or `Seed`s made earlier; best first; `library` per seed: a library structure, not a
-        database row) coded once for every formula's list of them."""
         return _seed_set([seed_of(s) if isinstance(s, str) else s for s in seeds], library, self.tables)
 
     def exchanges(self, seeds: SeedSet | Sequence[str | Seed | None], formula: str, library: Sequence[bool] = ()) -> Exchanges:
-        """The list's exchanges best first (`_exchanges`)."""
         return _exchanges(seeds if isinstance(seeds, SeedSet) else self.seeds(seeds, library), formula, self.tables)
 
     def products(self, seeds: SeedSet | Sequence[str | Seed | None], formula: str, count: int, *, exchanges: int | None = -1,
                  known: Iterable[int] = (), named: Mapping[int, str] | None = None, truth: str | None = None, skip: Set[str] = frozenset(),
                  blocked: np.ndarray | None = None, library: Sequence[bool] = ()) -> Products:
-        """A list of the products of `seeds` with `formula` (a Hill formula, `exchange.normal`): best exchange
-        first, one per molecule as drawn, the first `count`, from at most `exchanges` exchanges (default
-        `EXCHANGES` * count; None: all). A seed counts once: a structure given again (one metric key) is passed
-        over and keeps its rank empty, and the cuts of a symmetric seed that give one exchange twice count as one.
-        Two products that are tautomers of each other are two products.
-
-        known    skeleton digests of the structures the caller compares products with by metric key: a product
-                 of one carries its key (`named`: identity digest -> key, where the caller knows it; else
-                 `metric_key`) and is passed over if it has none or it is in `skip`; one whose key is `truth`
-                 is passed over and its place kept (`Products.made`)
-        blocked  ascending skeleton digests: a product of one is passed over (`Products.checked`, `dropped`)"""
         tables = self.tables
         made = seeds if isinstance(seeds, SeedSet) else self.seeds(seeds, library)
         limit = EXCHANGES * count if exchanges == -1 else exchanges
@@ -930,7 +768,6 @@ class Generator:
 
 def ranked(seeds: Sequence[str | Seed | None], formula: str, vocab: Vocabulary, order: Rates | Order, known: Iterable[int] = (),
            skip: Set[str] = frozenset(), library: Sequence[bool] = ()) -> Iterator[Product]:
-    """Every product of `seeds` with `formula`, best exchange first (`Generator.products` with no budget)."""
     generator = Generator(vocab, order if isinstance(order, Order) else Order(order))
     made = generator.seeds(seeds, library)
     return iter(generator.products(made, formula, len(generator.exchanges(made, formula)), exchanges=None, known=known, skip=skip))
@@ -938,7 +775,6 @@ def ranked(seeds: Sequence[str | Seed | None], formula: str, vocab: Vocabulary, 
 
 def ordered(seeds: Sequence[str | Seed | None], formula: str, vocab: Vocabulary, order: Rates | Order,
             library: Sequence[bool] = ()) -> list[tuple[tuple[str, str], list]]:
-    """`ranked`'s exchanges, best first: ((core, substituent put on), [score, best-placed seed, vocabulary count])."""
     generator = Generator(vocab, order if isinstance(order, Order) else Order(order))
     made = generator.seeds(seeds, library)
     ex, subs = generator.exchanges(made, formula), generator.tables.subs
@@ -947,7 +783,6 @@ def ordered(seeds: Sequence[str | Seed | None], formula: str, vocab: Vocabulary,
 
 
 def smiles_hash(smiles: str) -> int:
-    """The 64-bit name of a stored SMILES in `SeedGraphs` (blake2b; `write_structures` checks they are distinct)."""
     return int.from_bytes(hashlib.blake2b(smiles.encode(), digest_size=8).digest(), "little")
 
 
@@ -955,8 +790,6 @@ CODED = ("core", "sub", "formula")
 
 
 def encode_structures(table: pa.Table) -> pa.Table:
-    """structures.arrow's table: the cut columns as lists of dictionary indices into their sorted distinct
-    strings (a core's index is its place in string order: `SeedSet.cut_order`), sorted by hash, one chunk."""
     table = table.sort_by("hash").combine_chunks()
     for name in CODED:
         column = pa.concat_arrays(table[name].chunks) if table[name].num_chunks else pa.array([], table.schema.field(name).type)
@@ -971,15 +804,12 @@ def encode_structures(table: pa.Table) -> pa.Table:
 
 
 def _string_buffers(strings: pa.Array) -> tuple[np.ndarray, memoryview]:
-    """A string array's offsets and bytes (`pa.StringArray`'s buffers, its slice offset applied)."""
     _, off, data = strings.buffers()
     offsets = np.frombuffer(off, np.int32)[strings.offset:strings.offset + len(strings) + 1]
     return offsets, memoryview(data)
 
 
 class _StoredCuts(Sequence):
-    """A stored seed's cuts as strings (`SeedCuts`), read when first asked for."""
-
     def __init__(self, graphs: SeedGraphs, at: int):
         self.graphs, self.at = graphs, at
 
@@ -1008,9 +838,6 @@ class _StoredCuts(Sequence):
 
 
 class SeedGraphs:
-    """`casmi.generate.reach graphs`' structures.arrow (in `path`, `encode_structures`' form), memory-mapped:
-    `Seed`s by their stored SMILES without RDKit, their cuts as numbers for a generator's tables (`code`)."""
-
     FILES: ClassVar[tuple[str, ...]] = ("structures.arrow",)
 
     def __init__(self, path: Path):
@@ -1031,7 +858,6 @@ class SeedGraphs:
         self._translations: dict[int, tuple] = {}
 
     def __reduce__(self) -> tuple:
-        """Pickled as its path: a worker maps the file once (`_open_graphs`), not a copy of it per task."""
         return _open_graphs, (self.path,)
 
     def _flat(self, name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -1039,11 +865,9 @@ class SeedGraphs:
         return column.offsets.to_numpy(), column.values.to_numpy()
 
     def find(self, smiles: str) -> int:
-        """The structure's row, -1 if it is not here."""
         return int(self.find_hashes(np.array([smiles_hash(smiles)], np.uint64))[0])
 
     def find_hashes(self, hashes: np.ndarray) -> np.ndarray:
-        """The rows of structures by their `smiles_hash`, -1 where not here."""
         at = np.minimum(np.searchsorted(self.hash, hashes), max(len(self.hash) - 1, 0))
         return np.where((self.hash[at] == hashes) if len(self.hash) else False, at, -1).astype(np.int64)
 
@@ -1056,7 +880,6 @@ class SeedGraphs:
         return int(off[at]), int(off[at + 1])
 
     def _names(self, name: str, lo: int, hi: int) -> list[str]:
-        """The strings of column `name`'s cuts `lo` .. `hi` - 1 (indices into the flat cut lists)."""
         off, data = self._text[name]
         codes = self.coded[name][1][lo:hi]
         return [str(data[a:b], "utf-8") for a, b in zip(off[codes].tolist(), off[codes + 1].tolist(), strict=True)]
@@ -1067,7 +890,6 @@ class SeedGraphs:
                          self._names("formula", lo, hi), strict=True))
 
     def cut(self, at: int, i: int) -> tuple[str, str, int, str]:
-        """Cut `i` of row `at` (`cuts(at)[i]`, read alone)."""
         lo = self.cut_range(at)[0] + i
         return (*self._names("core", lo, lo + 1), *self._names("sub", lo, lo + 1), int(self._get("atoms", at)[i]),
                 *self._names("formula", lo, lo + 1))
@@ -1086,7 +908,6 @@ class SeedGraphs:
         return self._string("std", at)
 
     def seed(self, at: int) -> Seed | None:
-        """The `Seed` of row `at` (None: rejected)."""
         key = self.key(at)
         if key is None:
             return None
@@ -1096,8 +917,6 @@ class SeedGraphs:
                     (self, at))
 
     def _translation(self, tables: _Tables, formulas: np.ndarray) -> tuple:
-        """Per distinct substituent taken off its vocabulary id and per rate table its id (once per tables); per
-        distinct core formula `_Tables.formula`, made when a row first asks for it (`formulas`: their ids)."""
         found = self._translations.get(id(tables))
         if found is None or found[0] is not tables:
             subs = pl.Series("sub", self.coded["sub"][2].cast(pa.large_string()))
@@ -1113,12 +932,9 @@ class SeedGraphs:
         return found
 
     def code(self, at: int, tables: _Tables) -> _Code:
-        """`_Code` of row `at`'s cuts, from its stored numbers."""
         return self.codes(np.array([at], np.int64), tables)[0]
 
     def codes(self, rows: np.ndarray, tables: _Tables) -> tuple[_Code, np.ndarray]:
-        """The `_Code`s of these rows' cuts one after another (a site is the row's own cut), and per row its
-        number of cuts."""
         at, sizes = _ranges(self.coded["core"][0], rows)
         core = self.coded["core"][1][at].astype(np.int64)
         sub, formula = self.coded["sub"][1][at], self.coded["formula"][1][at]
@@ -1131,5 +947,4 @@ class SeedGraphs:
 
 @cache
 def _open_graphs(path: Path) -> SeedGraphs:
-    """A process's `SeedGraphs` of `path` (what an unpickled one is)."""
     return SeedGraphs(path)

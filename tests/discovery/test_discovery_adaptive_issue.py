@@ -1,5 +1,3 @@
-"""Every competing inverse retains its own scores and declared measurement axes."""
-
 from types import SimpleNamespace
 
 import numpy as np

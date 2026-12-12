@@ -1,10 +1,3 @@
-"""Single-model projections on the original held development observations.
-
-The native dot product and its two coordinate blocks are kept separately.
-Only the model-independent normalized molecular bit prefix can be shared.
-No scoring code reads answer fields, role labels or legacy prices.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +19,8 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_challenge_live_20261212")
 FIT = "1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a"
-LOADER = "120be83f725ec5d7309c204fd3572e27295f45458624374027c2fbda70dd0019"
-PHYSICAL = "8826bc0383d954faf147500898900a96403feae1283ac088bcc20aea1eb9481e"
+LOADER = "421441942505cda100fe711f25f23ee7f58006cd3ec3210c53df46b2a86c62d5"
+PHYSICAL = "d9a2262ea67ea8e8d6bcd54d16e8f64429202e5447a87f722e2572ea86554cc7"
 AXES = ("native", "fingerprint", "vector")
 ARMS = ("risk", "exchange", "acquisition", "tower", "joint")
 N = 123177
@@ -46,7 +39,6 @@ def read():
 
 @torch.inference_mode()
 def scores(models, p, restore, *, chunk=4096):
-    """Project each unique feature vector once per model and gather only observed pairs."""
     p.validate()
     n = len(p.owner)
     require(

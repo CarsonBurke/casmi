@@ -1,17 +1,3 @@
-"""Unit tests for SpecUni v25-FreshTrunk-d256-ZeroCE-PF3 (`d_cross=384` Stage-1 -> `d_cross=256` Stage-2a/2b).
-
-Verifies:
-  1. Cross-`d_cross` transfer (`d_cross=48` Stage-1 -> `d_cross=32` Stage-2a) via
-     `load_head1_from_specuni_ckpt(..., include_latent_ce=True)` transfers `forward_v5.*` and
-     `latent_ce_est.*` bit-identically while keeping all other `d_cross=32` modules fresh.
-  2. Real checkpoint transfer (`runs/specuni/v23_scale384_stage1/ema_stage2a.pt` -> fresh
-     `d_cross=256` `v21`-config `SpecUni`) transfers `217/217` `forward_v5.*` tensors and
-     `10/10` `latent_ce_est.*` tensors bit-identically (`torch.equal`) with `freeze_head1()`.
-  3. Stage-2a step with `freeze_head1()` preserves bit-identical `forward_v5` (model + EMA),
-     flows finite nonzero gradients into `latent_ce_est`, `atom_peak`, `peak_duel`, `cross_layers`,
-     `duel_head`, and `mass_cal`, and passes bit-identical `CE <= 0.0` vs `CE = NaN` parity.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -120,7 +106,6 @@ def _tiny_store_and_spectra() -> tuple[PackedStore, PackedSpectra]:
 
 
 def test_cross_dcross_head1_and_latent_ce_transfer_and_freeze(tmp_path):
-    """Transfer Head-1 + LatentCEEstimator from d_cross=48 Stage-1 into d_cross=32 Stage-2a."""
     torch.manual_seed(25)
     store, spectra = _tiny_store_and_spectra()
     rows = np.where(store.status == 0)[0][:4].tolist()
@@ -196,7 +181,6 @@ def test_cross_dcross_head1_and_latent_ce_transfer_and_freeze(tmp_path):
 
 
 def test_real_v23_stage1_to_d256_transfer():
-    """Verify exact 217/217 forward_v5 + 10/10 latent_ce_est bit-identical transfer from v23_scale384_stage1."""
     ckpt = ROOT / "runs/specuni/v23_scale384_stage1/ema_stage2a.pt"
     if not ckpt.is_file():
         pytest.skip("v23_scale384_stage1 checkpoint not present")

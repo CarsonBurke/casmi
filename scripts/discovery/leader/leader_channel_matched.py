@@ -1,5 +1,3 @@
-"""Estimate channel evidence only from within-library discordant pairs."""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +49,6 @@ def objective(beta, design, blocks, center):
 
 
 def anchored(names, beta, design):
-    """Restore the probability level on the training fold without a domain lookup at serving."""
     z = design @ beta
     expected = expit(design[:, 0]).sum()
     radius = 1 + np.max(np.abs(z - design[:, 0]))

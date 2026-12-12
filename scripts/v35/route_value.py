@@ -1,14 +1,3 @@
-"""Choose predicted search actions before expansion under a hard integer cost limit.
-
-Forecasts name anonymous, unique metric keys. A new key's name is a local
-placeholder in one hypothesized outcome. The policy never consumes the realized
-outcome, answer indices or graded ranks. Calibration and provenance of supplied
-beliefs must be established separately on comparable searches.
-
-Masses are rational or decimal probabilities. Float literals use their shortest
-decimal representation. Exact normalization and marginal consistency are required.
-"""
-
 from __future__ import annotations
 
 import json
@@ -93,11 +82,6 @@ def _cost(value):
 
 
 def _credit(scores):
-    """Uniform tie credit per possible answer, matching casmi.metric.place.
-
-    The tolerance depends on the answer's score. Near ties need not be transitive.
-    Bisect on the actual difference, avoiding rounding of a shifted threshold.
-    """
     ordered = sorted(s for s in scores.values() if s is not None)
     result = {}
     for key, s in scores.items():
@@ -133,7 +117,6 @@ def _slate(slate, known=frozenset()):
 
 
 def values(query: Query) -> tuple[Fraction, tuple[Value, ...]]:
-    """Return baseline RR and action values, including the zero-cost no-op at index zero."""
     if type(query) is not Query or type(query.actions) is not tuple:
         raise ValueError("expected prediction-only query")
     prior, missing, seen = _slate(query.visible)
@@ -170,12 +153,6 @@ def values(query: Query) -> tuple[Fraction, tuple[Value, ...]]:
 
 
 def _optimize(menus, budgets):
-    """Exact multiple-choice knapsack. Keep only nondominated cost/reward states.
-
-    Use a common integer unit for reward. Packed action indices allow recovery
-    without a dense question × budget table. Never combine two actions for one
-    question. Equal reward favors lower spend, then lower actions from the end.
-    """
     free = tuple(max(range(len(m)), key=lambda j, m=m: (m[j].delta, -m[j].cost)) for m in menus)
     free_cost = sum(m[j].cost for m, j in zip(menus, free, strict=True))
     free_gain = sum(m[j].delta for m, j in zip(menus, free, strict=True))
@@ -221,12 +198,6 @@ def _optimize(menus, budgets):
 
 
 def allocate(queries: tuple[Query, ...], budgets: tuple[int, ...]) -> tuple[Selection, ...]:
-    """Return one optimal hard-budget selection per requested cap, in caller order.
-
-    One question contributes one unit of evaluation weight. Actions in a menu
-    are exclusive. Costs must be fixed, additive and known before expansion.
-    An action must not change another question's expected ranking.
-    """
     if type(queries) is not tuple or not queries or type(budgets) is not tuple or not budgets:
         raise ValueError("expected nonempty tuples of queries and budgets")
     caps = tuple(map(_cost, budgets))
@@ -239,7 +210,6 @@ def allocate(queries: tuple[Query, ...], budgets: tuple[int, ...]) -> tuple[Sele
 
 
 def _example(i, size):
-    """Two invented outcomes with different quality and conditional answer probabilities."""
     missing = Fraction(1 + i % 9, 10)
     success = Fraction(1 + (i // 9) % 9, 10)
     known = 1 - missing
@@ -264,7 +234,6 @@ def _example(i, size):
 
 
 def demonstration():
-    """Synthetic size and cost comparison. No asset access or labels."""
     widths = [2] * 1200 + [4] * 1000 + [6] * 672 + [7] * 126
     queries = tuple(_example(i, widths[241 * i % len(widths)]) for i in range(len(widths)))
     limit = 2828

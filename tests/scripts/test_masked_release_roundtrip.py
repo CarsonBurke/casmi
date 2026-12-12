@@ -1,5 +1,3 @@
-"""Exercise the raw judge through actual files, metric keys and family bootstrap."""
-
 import hashlib
 import json
 

@@ -1,5 +1,3 @@
-"""Strict other-fold analog evidence over the original 15-way listed competition."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

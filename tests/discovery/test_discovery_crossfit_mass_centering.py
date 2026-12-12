@@ -1,5 +1,3 @@
-"""Check the fused counterfactual against a direct matrix construction."""
-
 import numpy as np
 import pytest
 

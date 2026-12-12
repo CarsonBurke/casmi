@@ -1,5 +1,3 @@
-"""CPU-staged library support, bound to native edges at contraction time."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
@@ -22,14 +20,6 @@ _ELEMENT_MASS = torch.tensor(ELEMENT_MASSES, dtype=torch.float32)
 
 
 class NativeRoutePlan(NamedTuple):
-    """Retained-peak keys and formula CSR for a single finalized native batch.
-
-    Each supported peak owns an instance peak ID and references its candidate's
-    CSR span. Each formula row owns its contiguous drawn fragment slots, in
-    native fragment order. All emitted columns and isotopes of a formula share
-    those slots. Lattice rows and unsupported peaks carry no route evidence.
-    """
-
     selected: torch.Tensor
     peak: torch.Tensor
     candidate: torch.Tensor
@@ -70,7 +60,6 @@ def _pack_formula_routes(
     molecules, bags, candidates, f_start, u_start, slot0, local_formula, lo, hi,
     site_core, site_modified, site_valid,
 ):
-    """Count and stably group native fragment slots using one molecule's scratch."""
     width = site_valid.shape[-1]
     n_molecules = len(f_start) - 1
     max_formulas = 0
@@ -155,7 +144,6 @@ def stage_native_routes(
     v: dict[str, torch.Tensor], shape: OmniShape, pre: PrecomputedBagCPU, evidence: LibraryEvidence,
     *, instance_edges: np.ndarray | None = None,
 ) -> NativeRoutePlan:
-    """Stage the signed route relation from this batch's final augmented peak layout."""
     valid = evidence.mcs_valid
     if valid is None:
         raise ValueError("native library route staging requires signed site masks")
@@ -248,7 +236,6 @@ def assert_route_layout(
     plan: NativeRoutePlan, inst_peak: torch.Tensor, cand_mol: torch.Tensor,
     peak_valid: torch.Tensor, cand_valid: torch.Tensor,
 ) -> None:
-    """Reject use against a different retained/candidate layout before contraction."""
     if not plan.active_count:
         return
     _, c, p = inst_peak.shape
@@ -263,7 +250,6 @@ def assert_route_layout(
 def _contract_cpu(
     dead: torch.Tensor, table_row: torch.Tensor, pi: torch.Tensor, plan: NativeRoutePlan,
 ) -> torch.Tensor:
-    """Sequential reference for the independent native edge spans."""
     outputs = []
     for p, a, z in zip(plan.peak, plan.start, plan.end, strict=True):
         left = torch.searchsorted(dead, p)
@@ -280,7 +266,6 @@ def staged_site_features(
     dead: torch.Tensor, table_row: torch.Tensor, pi: torch.Tensor, plan: NativeRoutePlan,
     *, bags: int, candidates: int, peaks: int, live_pi: bool,
 ) -> torch.Tensor:
-    """Use fixed CPU spans and exact emitted keys, with live item probabilities."""
     if not plan.active_count:
         return pi.new_zeros((bags, candidates, 4))
     p = pi.float() if live_pi else pi.detach().float()

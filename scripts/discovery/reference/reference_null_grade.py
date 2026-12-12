@@ -1,5 +1,3 @@
-"""Paired family reader of the pre-signed physical expansion."""
-
 import json
 from types import SimpleNamespace
 

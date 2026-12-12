@@ -1,5 +1,3 @@
-"""One physical parent-axis projection for all direct and shifted products."""
-
 from __future__ import annotations
 
 import hashlib

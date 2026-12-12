@@ -1,5 +1,3 @@
-"""Close the full admission tape, checking every owner and every producer link. No grades."""
-
 import argparse
 import json
 

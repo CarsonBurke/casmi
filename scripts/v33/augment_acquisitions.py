@@ -1,11 +1,3 @@
-"""Reassemble additional measured fold-1 acquisitions with the original training roster.
-
-The registered inputs are ready for verify under cpujob. Export under mlq
-with --arm control or --arm augmented. Use pack with the same arm after
-export or --arm vanilla for a complete, pre-existing training_slates export.
-Every route keeps the full accounting roster and quarantines before fitting.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +41,6 @@ def _original():
 
 
 def _accounting(panel, scans):
-    """Count observable availability. No copy independence is assumed here."""
     groups = scans.group_by("mol_id").agg(
         pl.len().alias("n"),
         (pl.col("precursor_mz").max() - pl.col("precursor_mz").min() > 0.05).alias("multi_pmz"),
@@ -66,7 +57,6 @@ def _accounting(panel, scans):
 
 
 def _eligible(panel):
-    """Provenance join to actual store rows, never by formula, mass or alias alone."""
     bound = train._split()["inputs_sha256"]
     for path in (STORE.parent / "structures.parquet", EPOCH / "scan_meta.parquet", EXTERNAL.resolve()):
         train._check_hash(path, bound[str(path)])
@@ -290,7 +280,6 @@ def export(arm, *, a1_context=None, fresh_observations=False):
 
 
 def _scan_libraries(panel, split):
-    """Recover exact sources for exchange matching, without changing serving inputs."""
     epoch = EPOCH / "scan_meta.parquet"
     train._check_hash(epoch, split["inputs_sha256"][str(epoch)])
     required = panel["scan_ids"].explode(empty_as_null=False)
@@ -323,7 +312,6 @@ def _scan_libraries(panel, split):
 
 
 def verify_fit(path: Path, table: dict) -> dict:
-    """Independently check that the fit is exactly the admissible nonempty support."""
     from scripts.v33.augment_acquisitions_plan import GUARD, excluded
 
     require(table.get("guard_sha256") == GUARD, "missing training quarantine, use augment_acquisitions pack")
@@ -390,7 +378,7 @@ def pack(arm):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     subcommands = p.add_subparsers(dest="stage", required=True)
     for stage in ("census", "verify"):
         subcommands.add_parser(stage)

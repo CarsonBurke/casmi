@@ -1,5 +1,3 @@
-"""Within-checkpoint interventions. Only measured TRAIN drawings can compete here."""
-
 from __future__ import annotations
 
 from copy import copy
@@ -31,7 +29,6 @@ def norm(tensor):
 
 
 def projected(model, index, weight, paired, diagonal):
-    """Change only E[x_i x_j] for distinct i,j; keep all learned weights fixed."""
     base = refit.Inverse.project(model, index, weight)
     reference = copy(model)
     reference.scan_arm = "paired"
@@ -106,7 +103,6 @@ def quantiles(stats, use):
 
 
 def process_model(model, table, rows, lengths, left, right, tan, families):
-    """Reuse each measurement projection on both endpoints and on every treatment."""
     count = len(lengths)
     device = rows.scans.device
     pair_owners, positions = np.unique(np.stack((left, right)), return_inverse=True)

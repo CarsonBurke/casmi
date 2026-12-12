@@ -1,16 +1,3 @@
-"""Stage or verify the CPU V35 bridge on top of a frozen V34 RawReader.
-
-From the source tree run
-    python -m scripts.v35.live_stage stage V34_PACKAGE V35_FIT NEW_DIRECTORY
-
-Keep manifest_sha256 separately. In an isolated interpreter use
-    python -I -B NEW_DIRECTORY/live_stage.py load NEW_DIRECTORY SHA256 --cache EXTERNAL_CACHE
-
-For inference, load(directory, identity) returns a LiveReader. Supply the
-roster and any incumbent through its score or score_packed interface. Model
-dependencies are installed separately. No scores or development data ship.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -31,11 +18,11 @@ SCHEMA = "casmi.v35.live.cpu.v1"
 ARMS = ["unary", "pooled", "full", "context"]
 
 BRIDGE = {
-    "casmi/v35/grid.py": "a043a4093ac6cc20f0b416a3851b53c484cc3a15519e255d4da8e896efc992c7",
+    "casmi/v35/grid.py": "7bb24f208e658c836f393a6a7a9746cfc5b375e526830fa2bac177798da71633",
     "casmi/v35/ranking.py": "3e873d677730720ff6a1c50a9e3570e1172d2437ed66b9274d7d5d8aef1f41a2",
-    "scripts/v35/live_model.py": "eb8f36a842737c76097549fd7e8253931966fb3144e98915582e9fa0c88092c0",
-    "scripts/v35/live_reader.py": "6a3c52eeafa6e70d5fd5ff6d970f1fbd0bf297f6c176babf09819499b501c75f",
-    "scripts/v35/submit_contract.py": "53f0d8d50eda633f193ddf4f0531d59a641acb5ccecdaee18836b51aa2230618",
+    "scripts/v35/live_model.py": "319515d4f078fc42205dcbc9aecb42ceb9e8a456fc650051d2aa9b604324841b",
+    "scripts/v35/live_reader.py": "2a4b4cc387f09acc8a5c4d18609e2806b303ea7844d5b20437ec788bd2e7b2d4",
+    "scripts/v35/submit_contract.py": "6a9a5cd7807bc5517e528920c4fb05f7fba633485936c610a2662e56b143bbb1",
 }
 SIGNED = ("casmi/v35/choice.py", "scripts/v35/features.py", "scripts/v35/choice_plan.py")
 INIT = ("casmi/v35/__init__.py", "scripts/v35/__init__.py")
@@ -78,7 +65,6 @@ def _paths(root):
 
 
 def _manifest(base, fit):
-    """Keep V34's on-disk ABI while giving the combined runtime its own identity."""
     _require(
         base["schema"] == "casmi.v34.raw-reader.v1"
         and base["files"].get("assets/forward.pt") == FORWARD
@@ -130,7 +116,6 @@ def _encoded(manifest):
 
 
 def verify(directory, identity):
-    """Authenticate all files before importing any model code."""
     root = Path(directory)
     actual = _read(root / MANIFEST, identity)
     expected = _manifest(_read(root / PARENT, V34), _read(root / RECEIPT, FIT))
@@ -143,7 +128,6 @@ def verify(directory, identity):
 
 
 def stage(v34_package, fit_dir, directory, *, source=None):
-    """Build a new directory by sharing the original reader's disk extents."""
     from casmi.disk import clone
     from casmi.lab.layout import source_path
 
@@ -188,7 +172,6 @@ def _local_modules(root):
 
 
 def load(directory, identity, *, cache=None):
-    """Once per isolated interpreter, initialize the frozen CPU readers."""
     verify(directory, identity)
     root = Path(directory).resolve()
     if cache is not None:
@@ -216,7 +199,7 @@ def load(directory, identity, *, cache=None):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     actions = cli.add_subparsers(dest="action", required=True)
     builder = actions.add_parser("stage")
     builder.add_argument("v34_package", type=Path)

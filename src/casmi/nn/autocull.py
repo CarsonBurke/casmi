@@ -1,10 +1,3 @@
-"""Conservative, framework-agnostic early-cull decision hook.
-
-Call at coherent evaluation boundaries with already-smoothed, comparable metrics.
-The hook never terminates work; the training framework owns pruning, checkpointing,
-and process exit semantics.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -44,8 +37,6 @@ class CullDecision:
 
 
 class AutoCullHook:
-    """Cull after no configured signal materially improves for a full window."""
-
     _STATE_VERSION = 1
 
     def __init__(

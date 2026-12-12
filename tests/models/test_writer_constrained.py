@@ -1,5 +1,3 @@
-"""Unit tests for FormulaConstrainedGrammar (`casmi.writer.constrained`) and GuidedDecodeWorkspace integration."""
-
 from __future__ import annotations
 
 import time
@@ -93,7 +91,6 @@ def test_constrained_replays_varied_chemistry_zero_false_vetoes():
 
 
 def test_h_lookahead_blocks_excess_unsaturation_immediately():
-    """For cyclohexane C6H12 after C1CCCC (5 C, 1 open ring), =, #, c, and ring-2 must be masked."""
     vocab = _vocab(["C1CCCCC1"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 30, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
@@ -115,8 +112,6 @@ def test_h_lookahead_blocks_excess_unsaturation_immediately():
 
 
 def test_h_lookahead_blocks_excess_sealed_hydrogens_immediately():
-    """For C4H4 (target_h=4), after CC (atom 1 sealed with 3 H, atom 2 has 3 H), advancing with C
-    would seal atom 2 with 2 H -> sealed_h = 5 > 4, so single-bonded C must be masked!"""
     vocab = _vocab(["C1=CC=C1"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 30, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
@@ -137,7 +132,6 @@ def test_h_lookahead_blocks_excess_sealed_hydrogens_immediately():
 
 
 def test_sealing_blocks_dangling_aromatic_branch():
-    """Closing a branch on an aromatic atom with only 1 aromatic bond (e.g. `c1c(c`) must mask `)`."""
     vocab = _vocab(["c1ccccc1"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 30, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
@@ -157,7 +151,6 @@ def test_sealing_blocks_dangling_aromatic_branch():
 
 
 def test_charge_lookahead_enforces_neutrality():
-    """On C6H6N2O2 (neutral), placing [N+] when no negative-chargeable atoms remain must be masked."""
     vocab = _vocab(["[O-][N+](=O)c1ccccc1"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 30, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
@@ -170,7 +163,6 @@ def test_charge_lookahead_enforces_neutrality():
 
 
 def test_length_lookahead_prevents_overrun():
-    """When remaining slots barely fit remaining heavy atoms + EOS, opening a branch or ring must be masked."""
     vocab = _vocab(["CCCCCC"])
     grammar = FormulaConstrainedGrammar(vocab, 1, 6, "cpu")
     atoms = torch.as_tensor(vocab.atoms())
@@ -189,7 +181,6 @@ def test_length_lookahead_prevents_overrun():
 
 
 def test_guided_decode_workspace_constrained_cpu_end_to_end():
-    """GuidedDecodeWorkspace(strict_smiles='constrained') produces exact-formula valid SMILES on CPU."""
     vocab = Vocab.build(set("()=-#12CO"))
     cfg = GeneratorConfig(vocab=len(vocab.tokens), d=32, heads=2, dec_layers=1, max_len=16, cond_tokens=2, relatives=0)
     model = Generator(cfg)

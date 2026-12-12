@@ -1,5 +1,3 @@
-"""The live spectral ledger cannot preserve a hidden acquisition as a donor."""
-
 import json
 
 import polars as pl
@@ -75,7 +73,6 @@ def test_live_pack_refuses_an_edited_hybrid_ledger(tmp_path):
 
 
 def test_library_query_map_allow_subset_for_chunked_e2e(tmp_path):
-    """Chunked E2E slates pass signed subset rosters without dropping LibrarySidecar RAG."""
     import numpy as np
 
     from casmi.isoformer.serve import library_query_map
@@ -121,8 +118,6 @@ def test_library_query_map_allow_subset_for_chunked_e2e(tmp_path):
 
 
 def test_r4_p1_2_build_live_library_reads_train_ik14s_and_excludes_raw_enol_donor(tmp_path):
-    """R4-P1-2: `build_live_library` reads `train_ik14s` from `structures.parquet` and excludes a keto-keyed
-    donor whose `train_ik14s` matches a raw enol exclusion key BEFORE RAG donor ranking & packing."""
     from unittest import mock
 
     query_dir = tmp_path / "q"

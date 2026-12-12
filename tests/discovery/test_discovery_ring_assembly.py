@@ -1,5 +1,3 @@
-"""Small graph closure checks for single- and double-link assembly."""
-
 from itertools import combinations_with_replacement
 
 import numpy as np

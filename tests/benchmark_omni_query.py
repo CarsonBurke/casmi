@@ -1,14 +1,3 @@
-"""Q's step cost on a realistic batch; run through mlq only (GPU). Disposable random weights: no quality evidence.
-
-The batch is real: kgroups members' queries (each member's spectra from the corpus spectrum store, every peak the store
-keeps, capped at --max-peaks with the strongest kept, as `PackedSpectra.build` cuts), members drawn at random until
---slots spectrum slots, the size of ktrain's combined step (1,216 slots). Reports per configuration (bf16 autocast /
-fp32; train fwd+bwd compiled / inference forward compiled and captured): median ms over --reps after warm-up, peak
-memory; and the position jitter of each output: the same queries packed in another order, max |difference|.
-
-  python tests/benchmark_omni_query.py --out data/tmp/omni_query_20261115/bench.json [--max-peaks 128]
-"""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""The two measurement branches must add to the exact issued outcome contrast."""
-
 from types import SimpleNamespace
 
 import numpy as np

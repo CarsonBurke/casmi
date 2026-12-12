@@ -1,5 +1,3 @@
-"""Complementary single-cut observations on training targets and identical-support rivals."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -25,7 +23,6 @@ MASS_WINDOW = 0.0002
 
 @njit(cache=True)
 def directed(atom, bond):
-    """At edge e endpoint a, hash the neighborhood on a's side, excluding e."""
     fields = np.empty((len(bond), 2, 3), np.uint64)
     sums = np.empty(len(atom), np.uint64)
     for i, w in enumerate(bond):
@@ -101,7 +98,6 @@ def project(start, stop, ids, offset, graph, k1, hashes, split):
 
 @njit(cache=True)
 def hit(scan, side, other, z, peaks):
-    """Detect a product and the loss equated to the opposite side by the same H shift."""
     off, mz, amplitude, precursor = peaks
     p = precursor[scan]
     tol = max(0.003, p * 1.0e-5)

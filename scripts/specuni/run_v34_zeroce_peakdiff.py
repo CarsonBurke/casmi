@@ -1,16 +1,3 @@
-"""100.000% V4 + Opaque-H2 Alias-Clean `SpecUni v34-ZeroCE-PeakDiff` driver.
-
-Upgrades `SpecUni v33-AliasClean` (frozen `Forward-v6b-v2-AliasClean`, 217/217 tensors `torch.equal`)
-on fail-closed `epoch_v2` (306,710 clean owners, `h2_alias_closure_leak_check == 0`) to directly
-attack the `0%-CE` and `1-scan` C2 blind spot:
-  - 50% whole-bag CE-dropout (`bag_ce_drop_prob=0.50`, `ce_drop_prob=0.50`)
-  - 40% single-scan bag-dropout (`single_scan_drop_prob=0.40`)
-  - Cross-instrument power-law intensity warp (`intensity_warp_prob=0.70`, `gamma in [0.6, 1.6]`)
-  - Hard same-formula regioisomer negative mining (`tanimoto_hard_frac=0.65`, `cross_formula_prob=0.15`)
-  - Active `PeakResidualDuelBlock` (per-peak LOO differentials + absent-peak disproof)
-  - Full-strength SwapGuard regularization from step 1 (`s3_perm_weight=0.45`, `perm_ramp_start=0`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -94,7 +81,6 @@ def verify_v34_alias_clean_inputs(
     expected_h2_mask_sha256: str = PINNED_H2_MASK_SHA256,
     expected_epoch_v2_owners: int = 306710,
 ) -> dict:
-    """Fail-closed verification of Forward-v6b-v2, epoch_v2, Tanimoto hard index, and v33 init ckpt."""
     base_receipt = verify_v33_alias_clean_inputs(
         v5_run_dir,
         v5_ckpt_name,
@@ -148,7 +134,6 @@ def _compute_panel_slices(
     sc_zeroce_df: pl.DataFrame | None = None,
     w1_per_q_df: pl.DataFrame | None = None,
 ) -> dict:
-    """Compute MRR25 across overall, 1-scan, multi-scan, ce_absent, and 1-scan & ce_absent slices."""
     sp = PackedSpectra.load(sp_dir)
     ce = np.asarray(sp.ce, dtype=np.float32)
     n_scans = []
@@ -276,8 +261,6 @@ def _build_train_cli(args: argparse.Namespace, out_dir: Path, *, total_steps: in
 
 
 class _GpuPowerSampler:
-    """Lightweight background nvidia-smi power/util/VRAM sampler for micro-benchmark verification."""
-
     def __init__(self, interval_s: float = 0.25) -> None:
         self.interval_s = interval_s
         self._stop = threading.Event()
@@ -329,7 +312,6 @@ class _GpuPowerSampler:
 
 
 def run_v34_bench(args: argparse.Namespace, receipt: dict) -> dict:
-    """Run a 64-step micro-benchmark and report warm RTX 5090 power (W), step/s, and VRAM."""
     bench_dir = args.out_work / f"bench_{args.bench_steps}steps_b{args.batch_bags}"
     bench_dir.mkdir(parents=True, exist_ok=True)
     sampler = _GpuPowerSampler(interval_s=0.25)
@@ -379,7 +361,6 @@ def run_v34_gate(
     allow_diagnostic_export: bool = False,
     input_receipt: dict | None = None,
 ) -> dict:
-    """Decisive Gate 1 + Gate 2 verification vs SpecUni v33-AliasClean."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)

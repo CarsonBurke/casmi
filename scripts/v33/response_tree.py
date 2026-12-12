@@ -1,9 +1,3 @@
-"""Fit and freeze a component-disjoint scan classifier, then issue signed margins.
-
-Run fit first. Issue requires its fit.json SHA-256. Neither step reads ion
-co-detection labels or baseline predictions. Grading is a separate command.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -156,7 +150,7 @@ def issue(frozen):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("fit")
     commands.add_parser("issue").add_argument("--frozen", required=True)

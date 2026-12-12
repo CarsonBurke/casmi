@@ -1,5 +1,3 @@
-"""Conditional insertion into an immutable global search order."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,7 +19,6 @@ class Proposals:
 
     @classmethod
     def build(cls, menu, physical):
-        """Features anchored at the strongest existing structure for each head."""
         x = menu.x["global"]
         new = x[:, 2] == 1
         owner = menu.owner
@@ -64,7 +61,6 @@ def _learn(fun, width, bounds):
 
 
 def conditional(x, g, owner, y):
-    """Learn identity only on train owners where a new structure is the answer."""
     _, start, n = np.unique(owner, return_index=True, return_counts=True)
     require(
         len(start) > 0 and (np.diff(owner) >= 0).all() and (np.add.reduceat(y.astype(int), start) == 1).all(),
@@ -84,7 +80,6 @@ def conditional(x, g, owner, y):
 
 
 def binary(x, offset, y):
-    """A source offset on queries offering any new keys, with a free intercept."""
     require(y.any() and (~y).any() and np.isfinite(offset).all(), "inestimable binary target")
 
     def objective(b):
@@ -98,7 +93,6 @@ def binary(x, offset, y):
 
 
 def source_terms(p, g, outside):
-    """Preserve the outside logit as part of the competition for new keys."""
     old = np.logaddexp(outside, np.logaddexp.reduceat(np.where(p.new, -np.inf, g), p.start))
     new = np.where(p.new, g, -np.inf)
     return old, np.maximum.reduceat(new, p.start), np.logaddexp.reduceat(new, p.start)
@@ -115,7 +109,6 @@ def fit(p, g, outside, train, truth):
 
 
 def issue(p, g, outside, beta, odds):
-    """The conditional distribution sums to exactly the specified source mass."""
     old, best, original = source_terms(p, g, outside)
     discovery = best + p.source @ odds
     h = g + p.within @ beta

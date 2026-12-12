@@ -1,5 +1,3 @@
-"""Bounded physical stream, shared between both disjoint Structure replicas."""
-
 from __future__ import annotations
 
 import os
@@ -25,7 +23,6 @@ CHUNK = 16
 
 @njit(cache=True, nogil=True)
 def segments(span, perm, n):
-    """Each program consumes up to CHUNK drawings with one route, owner and formula."""
     out = np.empty((n, 4), np.int32)
     q = -1
     k = -1
@@ -118,7 +115,6 @@ def plan(tiles, block, subset, routes):
 
 
 def feed(tiles, catalogue, subset, routes, windows, workers):
-    """One compressed extent per selected physical block, ordered decode and source retirement."""
     bank = observed_bank.index(observed_bank.ROOT, PRESENCE)
     pending = deque()
     banned = tiles["banned"]

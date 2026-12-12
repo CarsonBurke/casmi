@@ -1,5 +1,3 @@
-"""Restore the measured instrument domain for FoldA without touching the signed zero-domain control."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,11 +18,10 @@ from scripts.v34.slate_physics_check import PROJECTION, check_slots
 ROOT = slate_inputs.ROOT / "physics_domains"
 SCHEMA = "casmi.v34.slate-physics-domains.v1"
 PARENT = "075fa0502e8a64a499602301036db073e3c2f71b09fa47f66bfd8be1ee54a1d6"
-MAPPER = "4476aecdd6ee9e94c60d658b75911eb0a5d0fe47581a4256ebf035b72dd17654"
+MAPPER = "2662d480b2b906cf91fb4ad50fb35238c7e05efb20993ad576d0d7589bd5417a"
 
 
 def load(sha, projection_sha=PROJECTION):
-    """Read fully materialized, authenticated physical evidence in the original 36947 order."""
     meta = tape.receipt(ROOT, sha)
     require(
         meta["parent"] == PARENT
@@ -45,7 +42,6 @@ def load(sha, projection_sha=PROJECTION):
 
 
 def patch(d, changed, fresh, out):
-    """Scatter fresh graph-major scores into the original scan-major coordinate system."""
     rows, ids, off = d["rows"], d["scan_ids"], d["off"]
     affected = np.flatnonzero(changed[ids])
     dst = affected[np.lexsort((ids[affected], rows[affected]))]
@@ -195,7 +191,7 @@ def run(args):
 if __name__ == "__main__":
     from casmi.usage import Scope, process
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("proof")
     for cmd in ("issue", "verify"):

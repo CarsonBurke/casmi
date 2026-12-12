@@ -1,5 +1,3 @@
-"""Measure acquisition precision and feasible declarations without a label ppm cut."""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +56,6 @@ def metadata(role):
 
 
 def resolve(mz, ad, q, vocab, truth, valid):
-    """The closest chemical hypothesis diagnoses feasibility, never a training target."""
     declared = np.zeros(len(mz))
     nearest = np.full(len(mz), np.inf)
     channel = np.full(len(mz), -1, np.int8)

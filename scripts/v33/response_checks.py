@@ -1,5 +1,3 @@
-"""Training-only pair checks. All pair arrays preserve the original left/right order."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -14,7 +12,6 @@ from scripts.discovery.lineage_core import _popcount
 
 
 def endpoints(pairs):
-    """Bind both sides by explicit keys in pair-row order."""
     for key in ("formula", "component"):
         require(pairs.group_by(key).agg(pl.col("fold").n_unique())["fold"].max() == 1, f"shared {key}")
     columns = []
@@ -74,7 +71,6 @@ def _tanimoto(a, b, total):
 
 @njit(cache=True, parallel=True)
 def _transfer(test, fit, qa, qb):
-    """No pair matrix. Each of the four endpoint comparisons is used twice."""
     out = np.zeros((len(test), 3))
     for i in prange(len(test)):
         left, right, linked = 0.0, 0.0, 0.0
@@ -109,7 +105,6 @@ def seen_in_fit(values, held, unknown=0):
 
 
 def copies(pmz, neg, mz, intensity, offsets, held):
-    """Check each held measurement against raw fit scans and against its own competitor."""
     chosen = np.flatnonzero(np.repeat(held, 2))
     train = np.flatnonzero(np.repeat(~held, 2))
     bank = SimpleNamespace(precursor_mz=pmz, is_neg=neg, peak_off=offsets, peak_mz=mz, peak_in=intensity)
@@ -140,7 +135,6 @@ def copies(pmz, neg, mz, intensity, offsets, held):
 
 
 def by_order(values, mask):
-    """How often a smaller value identifies X across both acquisitions, half credit for exact ties."""
     x, y = np.asarray(values).reshape(-1, 2)[mask].T
     require(np.isfinite(x).all() and np.isfinite(y).all(), "invalid order feature")
     return {"x_smaller": float(np.mean((x < y) + 0.5 * (x == y))), "ties": int(np.sum(x == y))}

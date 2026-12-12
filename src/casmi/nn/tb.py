@@ -1,34 +1,3 @@
-"""TensorBoard tags: every tag is exactly `section/name`.
-
-TensorBoard groups a run's charts by the part of a tag before its first "/" and shows nothing deeper, so a tag nested
-further (`read/s1/all/own/rr/e180`) only buries its chart under a long name in an oversized section. `flat_tag` maps a
-nested tag, the path of the value in its record, to one section and a name that joins the rest with "_"
-(`read/s1_all_own_rr_e180`), and drops the bookkeeping leaves that would otherwise flood a section. The trainers write
-through `SummaryWriter`, which applies it, and `rewrite` (`scripts/tb_flatten.py`) applies the same function to event
-files written before it existed, so old and new runs carry the same tags.
-
-The sections:
-
-- outside read/, a tag already `section/name` keeps its name;
-- a deeper `val/` tag goes under `val_<family>` (`val/ranking/npC2/mrr25` -> `val_ranking/npC2_mrr25`): val/ holds
-  every trainer's headline numbers and stays that;
-- a read (`read/`, `casmi.e2s.ktrain.read_scalars`) splits by what it measures: `read` the absolute numbers,
-  `read_vs_ref` and `read_vs_base` the paired differences against the reference and base, `nll` the likelihood guards,
-  `gates` the model's gate means, `probe` the probes and `read_diag` the numerical and data checks (a difference against
-  anything else, such as `np_conformed/vs_own`, stays in `read`);
-- any other deeper tag keeps its first component as the section (`profile/fast_v3_steady/beam/wall_seconds` ->
-  `profile/fast_v3_steady_beam_wall_seconds`);
-- a text summary (`<tag>/text_summary`, the suffix torch adds) keeps the suffix as its name and joins the tag into the
-  section;
-- a tag without a section goes under `misc`.
-
-Dropped, from reads only: the sample counts behind a statistic (`n` of a paired difference or a gate mean, the probes'
-class counts `n0`/`n1`, the guards' `n`, `clusters` and `spectra`, S2's `members`), the guards' configured tolerance
-`tol`, and a paired difference's `z`, which is exactly its `mean / se` (`casmi.e2s.kread.verdict`). The counts are
-flat lines or step with the read's kind, never the thing being watched, and each read's `queries` stays as its
-count; reads.jsonl keeps everything.
-"""
-
 from __future__ import annotations
 
 import shutil
@@ -47,7 +16,6 @@ REFERENCES = ("ref", "base")
 
 
 def _read_tag(parts: list[str]) -> str | None:
-    """A read's tag, from its path under read/."""
     if parts[-1] in READ_DROPPED:
         return None
     for i, part in enumerate(parts):
@@ -62,7 +30,6 @@ def _read_tag(parts: list[str]) -> str | None:
 
 
 def flat_tag(tag: str) -> str | None:
-    """`tag` as `section/name` (module docstring), or None for a tag left out of TensorBoard."""
     parts = [p for p in tag.split("/") if p]
     assert parts, f"empty tag {tag!r}"
     if len(parts) > 1 and parts[-1] == TEXT:
@@ -78,9 +45,6 @@ def flat_tag(tag: str) -> str | None:
 
 
 class SummaryWriter(_TorchWriter):
-    """torch's writer with every tag through `flat_tag`: a dropped tag is not written, and two tags that would land
-    on one name raise rather than interleave."""
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._sources: dict[str, str] = {}
@@ -92,8 +56,6 @@ class SummaryWriter(_TorchWriter):
         return flat
 
     def add_scalar(self, tag, scalar_value, global_step=None, *args, description: str | None = None, **kwargs) -> None:
-        """torch's, and with `description` the value as a tensor summary that carries it (TensorBoard shows it with
-        the chart; a simple value has no metadata)."""
         if (flat := self._flat(tag)) is None:
             return
         if description is None:
@@ -116,9 +78,6 @@ def is_events(path: Path) -> bool:
 
 
 def rewrite(src: Path, dst: Path) -> None:
-    """Writes `src`'s event files to `dst` (one per source file, same names) with every summary value's tag through
-    `flat_tag`: steps, wall times, every other event and every non-tag field kept; values whose tag is dropped are left
-    out, and an event left with none is too. Any other file is copied as is."""
     from tensorboard.backend.event_processing.event_file_loader import RawEventFileLoader
     from tensorboard.compat.proto import event_pb2, summary_pb2
     from tensorboard.summary.writer.record_writer import RecordWriter

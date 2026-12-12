@@ -1,5 +1,3 @@
-"""FIT-only matched races. Only the rate table differs between the two arms."""
-
 import argparse
 import json
 from functools import partial
@@ -139,7 +137,7 @@ def evaluate(spec, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("profile", "train", "issue", "grade"))
     parser.add_argument("arm", choices=ARMS)
     parser.add_argument("pin", nargs="?")

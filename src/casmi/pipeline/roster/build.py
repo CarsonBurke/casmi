@@ -1,14 +1,3 @@
-"""Build the served roster (`casmi.roster`): queries and windows for every population, role bits, library-only
-structures, writer tables, one-edit products. Each stage reads registered stores only; per-row chemistry runs on the
-rows that need it (writes, library-only structures, edit products), through the shared caches.
-
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build core --out data/roster/v2 --workers 4
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build writes --out data/roster/v2 --workers 4
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build edits --out data/roster/v2 --workers 4
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build truths --out data/roster/v2 --workers 4
-    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build provenance --out data/roster/v2 --workers 4
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -74,7 +63,6 @@ ANALOGUE = 0.70
 
 
 def serving_reference() -> tuple[np.ndarray, np.ndarray]:
-    """Bench's panel serving reference: (usable corpus store rows, withheld owners), checked against its manifest."""
     manifest = json.loads((SERVING_REFERENCE / "manifest.json").read_text())
     for name, digest in manifest["outputs"].items():
         if receipt.file_digest(SERVING_REFERENCE / name)["sha256"] != digest["sha256"]:
@@ -86,7 +74,6 @@ def serving_reference() -> tuple[np.ndarray, np.ndarray]:
 
 
 def _stable_ids(local: pl.Series) -> np.ndarray:
-    """A uint64 per id string that no library version changes (polars' hash may)."""
     return np.fromiter((int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "little")
                         for s in local.to_list()), np.uint64, len(local))
 
@@ -96,10 +83,6 @@ def _lists(frame: pl.DataFrame, column: str) -> pl.DataFrame:
 
 
 def eval_removed(meta: pl.DataFrame, legacy_mols: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Corpus scans no training bag keeps while the internal eval is read: its C1 query scans and the mirror copies
-    (`casmi.data.mirrors`) of every scan it holds (C1 query scans, every scan of its C2/C3 truths and validation
-    structures), under any owner except those held structures themselves, whose bags stay whole and are flagged
-    `legacy_heldout` instead."""
     from casmi.data.mirrors import Mirrors
 
     legacy = np.isin(meta["mol_id"].to_numpy(), legacy_mols)
@@ -112,16 +95,11 @@ def eval_removed(meta: pl.DataFrame, legacy_mols: np.ndarray) -> tuple[np.ndarra
 
 
 def confirmation() -> pl.DataFrame:
-    """The confirmation panels' keys and formulas (`CONFIRMATION`)."""
     return pl.concat([pl.read_parquet(p, columns=["key", "formula"]) for p in CONFIRMATION]).drop_nulls().unique()
 
 
 def train_bags(meta: pl.DataFrame, owners: pl.DataFrame, held_spectra: np.ndarray, external: pl.DataFrame,
                removed: np.ndarray) -> pl.DataFrame:
-    """Training bags: owner x lib x domain over high-resolution corpus scans, both polarities together as a test
-    molecule's are (`casmi.data.test_set`: one molecule_id, every adduct and mode), minus scans the series guard
-    holds, scans the internal eval holds (`eval_removed`), and every scan of an owner whose key or formula is the
-    confirmation panels' (`CONFIRMATION`)."""
     forbidden = owners.filter(pl.col("key").is_in(external["key"].unique().implode())
                               | pl.col("formula").is_in(external["formula"].unique().implode()))["mol_id"]
     keep = pl.Series(~held_spectra & ~removed) & meta["high_res"] & ~meta["mol_id"].is_in(forbidden.implode())
@@ -144,9 +122,6 @@ def panel_bags(arm: str, meta: pl.DataFrame) -> pl.DataFrame:
 
 
 def eval_bags() -> pl.DataFrame:
-    """The internal eval's 2,750 bags with the window mass of the served pool (`data/eval_v2g/pool.parquet`), so
-    both describe one retrieval. That mass is `eval_masses` for pub; for 24% of e180 and 54% of np queries it is
-    not today's `query_masses` of the same scans (median 0.5 ppm apart), so it is copied, not recomputed."""
     q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "mol_id", "cls", "pool", "spectra"])
     served = pl.scan_parquet(EVAL_POOL).select("qid", "query_mass").unique("qid").collect()
     return q.join(served.rename({"query_mass": "served_mass"}), on="qid", how="left").with_columns(
@@ -154,8 +129,6 @@ def eval_bags() -> pl.DataFrame:
 
 
 def test_bags(out: Path, owners: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The local Kaggle rehearsal through the served conversion (`casmi.data.test_set.convert`), with its truth
-    keys and the corpus owner of each key (its scans copy Enveda-180 training records)."""
     from casmi.data.test_set import convert
 
     convert(TEST, out / "test")
@@ -170,8 +143,6 @@ def test_bags(out: Path, owners: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFra
 
 
 def test_copies(out: Path) -> pl.DataFrame:
-    """Per rehearsal scan, the reference-library rows that copy it (`casmi.data.mirrors.copies_in`'s rule, run per
-    scan's pairs): the Enveda-180 records the rehearsal was cut from."""
     from casmi.data.mirrors import LIBRARY_STORE, is_copy, pairs_with
     from casmi.spectra import SpectrumStore
 
@@ -189,7 +160,6 @@ def _masses(bags: pl.DataFrame, meta: pl.DataFrame) -> np.ndarray:
 
 
 def _per_bag(bags: pl.DataFrame, meta: pl.DataFrame, agg: list[pl.Expr]) -> pl.DataFrame:
-    """Aggregates of each bag's scans' meta columns, in bag order."""
     rows = meta.with_row_index("row")
     per = (bags.select("qid", "scans").explode("scans").join(rows, left_on="scans", right_on="row", how="left")
            .group_by("qid").agg(agg))
@@ -198,11 +168,6 @@ def _per_bag(bags: pl.DataFrame, meta: pl.DataFrame, agg: list[pl.Expr]) -> pl.D
 
 def library_presence(q: pl.DataFrame, served: dict[str, np.ndarray], copies: pl.DataFrame
                      ) -> tuple[np.ndarray, np.ndarray]:
-    """Per bag, its owner's reference-library scans outside the bag: not its scans, not a mirror copy of one
-    (`Mirrors.group`), for the rehearsal not the records its scans copy. Returns (served, any): `served` counts only
-    the library rows its population's serving reads (`served[pop]`, a library store row mask; a population without
-    one reads the whole library), nonzero meaning serving finds the truth in the library (C1); `any` counts every
-    library row, the exposure the population's own masks remove."""
     from casmi.data.mirrors import LIBRARY_STORE, Mirrors
 
     group = Mirrors.open().group
@@ -395,7 +360,6 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
 
 
 def _identity_fill(roles: np.ndarray, ident: np.ndarray, chunk: int = 1 << 24) -> None:
-    """Every row of an identity carries its representative's bits and the representative its duplicates'."""
     for lo in range(0, len(ident), chunk):
         r = np.arange(lo, min(lo + chunk, len(ident)))
         rep = ident[r].astype(np.int64)
@@ -409,7 +373,6 @@ def _identity_fill(roles: np.ndarray, ident: np.ndarray, chunk: int = 1 << 24) -
 
 
 def _prior_mask(ik14: np.ndarray, prior: np.ndarray, chunk: int = 1 << 23) -> np.ndarray:
-    """Rows whose InChIKey14 is one of `prior`'s key ids (`aligned.pack.key_ids`, sorted), in chunks."""
     out = np.zeros(len(ik14), bool)
     for lo in range(0, len(ik14), chunk):
         part = np.asarray(ik14[lo:lo + chunk], "S14")
@@ -491,9 +454,6 @@ def build_roles(q: pl.DataFrame, served: dict[str, np.ndarray], workers: int) ->
 
 
 def build_library(q: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, dict]:
-    """Library structures no database row shares an InChIKey14 with (served `build_candidates`' library-only rows),
-    sorted by mass, each with its isomer identity under the metric where one exists (a tautomer the database draws
-    under another InChIKey) and its sid."""
     import duckdb
 
     from casmi.data.library import reference_structures
@@ -553,8 +513,6 @@ def build_core(out: Path, workers: int) -> dict:
 
 
 def edit_seeds() -> pl.DataFrame:
-    """Served generation's seeds (`generate.pipeline.find_seeds`): COCONUT/LOTUS database rows, with their provenance
-    and catalogue identity (`IsomerStore.rows_by_key`), sorted by mass; `seed` is the row index."""
     import duckdb
 
     con = duckdb.connect()
@@ -576,7 +534,6 @@ PRODUCT_CHUNK = 2_000_000
 
 
 def _stamp(directory: Path, inputs: dict) -> None:
-    """Make `directory` hold work of `inputs` only: emptied (its parts are another input's) when its stamp differs."""
     stamp = directory / "inputs.json"
     if directory.exists() and (not stamp.exists() or json.loads(stamp.read_text()) != inputs):
         for f in directory.iterdir():
@@ -586,23 +543,11 @@ def _stamp(directory: Path, inputs: dict) -> None:
 
 
 def _heap(strings: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    """UTF-8 bytes of `strings` end to end and each one's end offset."""
     data = [x.encode() for x in strings]
     return np.frombuffer(b"".join(data), np.uint8), np.cumsum([len(x) for x in data], dtype=np.int64)
 
 
 def build_edits(out: Path, workers: int) -> dict:
-    """Every one-edit product any bag's served generation makes, as a route table over seeds: a bag's products are
-    those of the seeds `seed_ranges` gives it, per edit, so nothing per bag is stored. Tasks are the distinct
-    (seed SMILES, edit) pairs some bag reaches, through the cross-run `EDIT_CACHE`; products' identities through
-    `IDENTITY_CACHE`. A product's catalogue identity is its database key's (served `merge_generated` joins
-    products to the database's candidates by ik14), read with the formula the database records for that key.
-
-    Outputs (edits/): seeds.parquet; route_off.npy + route_product.npy (the route table, CSR over (edit, seed));
-    per product, memory-mapped and indexed by product id: product_ik14 (S14, empty: RDKit gives none),
-    product_mono, product_group (its formula's isomer group, -1 none), product_cat_row (-1: no database row of
-    the key in the store), product_in_db, and product_smiles (UTF-8 heap) + product_smiles_end; c3_excluded.parquet.
-    Resumable: route parts per edit and identity parts per product range, each stamped with its inputs."""
     import duckdb
     from numpy.lib.format import open_memmap
 
@@ -758,9 +703,6 @@ def build_edits(out: Path, workers: int) -> dict:
 
 
 def c3_exclusions(out: Path, seeds: pl.DataFrame, workers: int) -> int:
-    """Eval's C3 simulation (`generate.pipeline.c3_seed_exclusions`): per eval C3 bag, the seeds that exist only
-    because its truth is known (its own records under another key, its derivatives by a detach edit), which served
-    generation dropped. Written as edits/c3_excluded.parquet (qid, seed)."""
     from casmi.generate.edits import EDITS
     from casmi.generate.pipeline import c3_seed_exclusions
 
@@ -789,13 +731,6 @@ def _key_ids(keys: pl.Series) -> np.ndarray:
 
 
 def c2_exposure(q: pl.DataFrame, out: Path) -> pl.DataFrame:
-    """Per query, what the served c2 (`runs/aligned/c2/best.pt`, trained on all of `data/aligned/wpack2`'s training
-    spectra with no hold-out) saw of its truth, the strongest of: `scan` (one of the bag's own scans, or a mirror
-    copy of one, trained it: never so in serving), `spectra` (another acquisition of the truth's key trained it: a
-    served C1 truth's normal state), `structure` (the truth in its structure prior, `C2_PRIOR`), `analogue` (a
-    training molecule at Morgan r2 Tanimoto >= .70), `unseen`; `scans_trained`, how many of the bag's scans (the
-    rehearsal: the library records they copy) trained it; and `nn`, the truth's largest Tanimoto to a training
-    molecule of another key."""
     from casmi.aligned.pack import key_ids
     from casmi.chem import morgan_fingerprints
     from casmi.data.mirrors import Mirrors
@@ -868,18 +803,12 @@ def _max_tanimoto_kernel(a, b, out):
 
 
 def _max_tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Per row of `a`, its largest Morgan Tanimoto to a row of `b`."""
     out = np.zeros(len(a), np.float32)
     _max_tanimoto_kernel(np.ascontiguousarray(a, np.uint64), np.ascontiguousarray(b, np.uint64), out)
     return out
 
 
 def write_sources(q: pl.DataFrame, out: Path) -> list[tuple[str, pl.DataFrame, dict]]:
-    """The served c2's writes that exist, as (source, rows (qid, smiles, metric_key, sampled (log-probability), rank,
-    sid?),
-    description). `qid` is the roster's. A hardneg bag pools one owner's scans across up to four acquisitions; its
-    writes go to the roster bag of the first of its scans a roster bag holds, and `cond_scans` keeps the scans the
-    writer read (null: the roster bag's own scans)."""
     local = q.select("qid", "pop", "local")
     sources = []
     ev = (pl.read_parquet(EVAL / "rows.parquet", columns=["qid", "source", "issued_smiles", "issued_sid", "metric_key",
@@ -925,8 +854,6 @@ def write_sources(q: pl.DataFrame, out: Path) -> list[tuple[str, pl.DataFrame, d
 
 
 def build_writes(out: Path, workers: int) -> dict:
-    """The served c2's existing writes on every population, one table, joined to the catalogue by metric
-    identity (`IsomerStore.matches`: same formula and skeleton, then metric key)."""
     from casmi.aligned.pack import key_ids
     from casmi.e2s.isomers import metric_keys_of
     from casmi.structure.digests import sids
@@ -1012,9 +939,6 @@ SKELETON_CHUNK = 1_000_000
 
 
 def same_formula_pairs(r, qids) -> pl.DataFrame:
-    """(qid, product): the edit products in each bag's truth formula that its window's seeds reach (any seed: a pair
-    is a label lookup, so an eval C3 bag's dropped seeds may stay), products RDKit gives no InChIKey left out. Every
-    product that is the truth under the metric is among them: a tautomer keeps its formula."""
     x = r._edits
     qids = np.asarray(qids, np.int64)
     q = r.table[qids]
@@ -1039,12 +963,6 @@ def same_formula_pairs(r, qids) -> pl.DataFrame:
 
 
 def build_truths(out: Path, workers: int) -> dict:
-    """Which edit products are their bag's truth under the metric (`edits/truth_products.parquet`, (qid, product)),
-    as served `eval.candidates.label_truth` reads a generated row: the stereo-free tautomer-canonical InChIKey14
-    (`casmi.chem.metric_key`) of the product equal to the truth's. Only products of the truth's formula and skeleton
-    (stereo-free element graph, `casmi.structure.digests.skeletons`) can be, so only those are canonicalised. Catches
-    what the catalogue row misses: a tautomer under another InChIKey14, and the truth's own key where the database
-    lacks it (`product_cat_row` -1). Resumable: pairs per bag range, skeletons per product range, each stamped."""
     import duckdb
 
     from casmi.e2s.isomers import metric_keys_of
@@ -1136,7 +1054,6 @@ WRITE_FIELDS = ("write_source", "write_rank", "write_logp", "write_generator")
 
 
 def _ik14(smiles: list[str]) -> list[str | None]:
-    """Standard InChIKey14: served generation's and the library-only rule's identity outside the catalogue."""
     from rdkit import Chem
 
     out = []
@@ -1147,8 +1064,6 @@ def _ik14(smiles: list[str]) -> list[str | None]:
 
 
 def _stored_keys(store: IsomerStore, rows: np.ndarray) -> np.ndarray:
-    """The store's stored metric key per row (S14), empty where it stores none: a row sharing formula and skeleton
-    with no other row, whose catalogue row alone is its identity."""
     out = np.zeros(len(rows), "S14")
     if len(store.key_rows) == 0:
         return out
@@ -1160,14 +1075,6 @@ def _stored_keys(store: IsomerStore, rows: np.ndarray) -> np.ndarray:
 
 def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | None, generated: pl.DataFrame | None,
                    edits: str | None) -> pl.DataFrame:
-    """One panel bag's candidates as serving assembles them, one row per identity, with every origin that puts it
-    there (`origins`, ORIGIN_* bits) and the provenance of each. A catalogue identity is its representative row; any
-    other is its standard InChIKey14, as served generation and the library-only rule dedupe (a write RDKit gives no
-    key, its SMILES). An edit product carries its best route (`generated`, this bag's `Roster.generated_many` rows)
-    and `edit_generator` (`edits`, the edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
-    `Roster.library()` with `ik14` added; `writes` this bag's guard-clean writes (None: none); `edits` None leaves
-    the edit columns null. `metric_key`: a library entry's and a write's (an edit product's is not computed).
-    `is_truth`: each origin's own label (an edit product's from `Roster.generated_many`, by metric key)."""
     q = r.table.row(qid, named=True)
     store = r.store
     cat = r.catalogue(qid, "window")
@@ -1232,8 +1139,6 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
 
 
 def panel_writes(r) -> tuple[dict[int, pl.DataFrame], dict[str, dict]]:
-    """Every writer's guard-clean writes on the panels, per bag (with `generator`, writer@checkpoint sha), and per
-    writer what was dropped: writes on a bag whose exposure is not in `CLEAN_EXPOSURE` (unknown counts as exposed)."""
     kept, dropped = [], {}
     for name, desc in r.writers().items():
         w = r.writes(name).join(r.table.select("qid", "pop"), on="qid").filter(pl.col("pop").is_in(PANEL_POPS))
@@ -1245,8 +1150,6 @@ def panel_writes(r) -> tuple[dict[int, pl.DataFrame], dict[str, dict]]:
 
 
 def _truth_metric_keys(q: pl.DataFrame, workers: int) -> dict[int, str]:
-    """Per bag, its truth's metric key (the corpus key is a standard InChIKey14, which the metric's tautomer rule
-    can merge), falling back to the corpus key."""
     from casmi.e2s.isomers import metric_keys_of
 
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "smiles"])
@@ -1258,12 +1161,6 @@ def _truth_metric_keys(q: pl.DataFrame, workers: int) -> dict[int, str]:
 
 
 def build_provenance(out: Path, workers: int) -> dict:
-    """Frozen per-candidate provenance for the held panels' bags (`provenance/{enveda,np}.parquet`, one row per
-    (bag, identity); `provenance/queries.parquet`, per bag), for a recall@K read by origin. Edit columns are filled
-    once the edits stage has published (else null, and the manifest's `complete` is false), under the edits lock so
-    no edits run rewrites them mid-read; writes are kept only from a writer whose exposure on the bag is guard-clean
-    (`CLEAN_EXPOSURE`): a write of a model that trained on the bag's own scans says nothing about guarded recall.
-    `provenance/manifest.json` hashes every input read and every output."""
     import contextlib
 
     from casmi.roster import Roster
@@ -1339,14 +1236,12 @@ def _build_provenance(r, out: Path, workers: int, published: bool) -> dict:
 
 
 def bag_provenance_empty() -> pl.DataFrame:
-    """An empty frame of `bag_provenance`'s schema (a population with no bags)."""
     return pl.DataFrame(schema=PROVENANCE_SCHEMA).with_columns(
         origin=pl.lit(None, pl.Enum(ORIGINS)), in_window=pl.lit(None, pl.Boolean),
         in_truth_formula=pl.lit(None, pl.Boolean))
 
 
 def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
-    """Record a stage and rewrite the manifest whole."""
     stages = out / "stages"
     stages.mkdir(exist_ok=True)
     receipt.write(stages / f"{stage}.json", report | {"scope": scope, "source": receipt.source_digests()})
@@ -1369,7 +1264,7 @@ def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("core", "writes", "edits", "truths", "provenance"))
     ap.add_argument("--out", type=Path, default=DATA / "roster/v2")
     ap.add_argument("--workers", type=int, default=4)

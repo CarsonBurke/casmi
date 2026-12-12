@@ -1,18 +1,3 @@
-"""Stage the next-gen `active-v7` Kaggle serving bundle with zero-copy reflinks & configurable engine pointers.
-
-Bundles:
-  - Stripped BF16 3-engine C3 writers (`357.4 MiB` total):
-      * `analog_v5_24k/best_bf16.pt` (`116.8 MiB`, `FormulaHead` + bit-exact `float64` `adduct_line`)
-      * `analog_v4_24k/best_bf16.pt` (`113.3 MiB`)
-      * `core_decorator_v2/best_bf16.pt` (`127.2 MiB`)
-  - Width-invariant 3-engine `V7Placement` calibrator (`k16_3eng` / `equal_48` / `top_64`, `omni_only` or `verifier`)
-  - Inherited audited `AnalogBank`, `router`, `teacher`, and `FormulaIndex` from `package-v4-r5`
-  - Configurable `engines.json` pointing to E2E (`E2E v10-Cascade` -> hot-swap `E2E v10.1`),
-    Forward (`Forward-v4-cascade` / `v4.4-exact-dag` -> hot-swap `Forward-v4.5-hybrid-dag`),
-    TreeCross (`TreeCross-v7b`), and optional Kaggle-safe `Stage2-v5.2` LightGBM bundle (zero `pc_sids`)
-  - Complete SHA-256 manifest (`casmi-c3-v7.json`) verified on exit.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -75,7 +60,6 @@ V7_SCRIPT_DEPS = (
 
 
 def _transitive_local_scripts(seed_relpaths: tuple[str, ...]) -> list[str]:
-    """Compute the exact transitive closure of `scripts.*` / `kaggle.*` modules needed for isolated Kaggle execution."""
     seen: set[str] = set()
     queue = list(seed_relpaths)
     while queue:
@@ -357,7 +341,7 @@ def stage_v7(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--v6-pkg", type=Path, default=DEFAULT_V6_PKG)
     ap.add_argument("--bf16-dir", type=Path, default=DEFAULT_BF16_DIR)

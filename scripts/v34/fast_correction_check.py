@@ -1,5 +1,3 @@
-"""Post-Forward CPU proof on the signed, instrument-corrected, unlabelled Direct projection."""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +82,6 @@ def _check(values, expected, owners, mask):
 
 
 def graph_major(args, owners, published):
-    """Reorder the identical signed bytes to the physical grid's runtime layout."""
     issuer, ids, rows, off, obs, g, slot_off, slot_instance = args
     take = np.lexsort((ids, rows))
     inverse = np.empty_like(take)
@@ -155,7 +152,7 @@ def run(layout, args, owners, expected):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--layout", choices=("scan", "graph", "both"), default="both")
     layout = parser.parse_args().layout
     with Scope() as scope:

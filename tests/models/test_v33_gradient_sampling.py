@@ -1,5 +1,3 @@
-"""Enumerate every possible single-tail draw on a fixed slate."""
-
 from dataclasses import replace
 
 import pytest
@@ -64,7 +62,6 @@ def test_weights_follow_per_bag_support_and_default_selection():
 
 
 def _draws(size):
-    """Return generators whose first randperm puts every tail row first once."""
     seen = set()
     for i in range(64):
         first = int(torch.randperm(size, generator=torch.Generator().manual_seed(i))[0])

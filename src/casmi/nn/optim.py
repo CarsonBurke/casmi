@@ -1,20 +1,3 @@
-"""Muon and NorMuon for hidden weight matrices, CUDA-graph capturable.
-
-  Muon (Keller Jordan): Nesterov momentum orthogonalised by 5 quintic Newton-Schulz iterations.
-  NorMuon, after the modded-nanogpt optimiser:
-    Polar Express (Amsel et al. 2025, arXiv:2505.16932) replaces Newton-Schulz's fixed coefficients
-    with per-iteration ones optimised for the polar factor, so the same 5 iterations land closer to
-    the orthogonal update.
-    NorMuon (arXiv:2510.05491) keeps an Adafactor-like second moment per output neuron of the
-    orthogonalised update and equalises the neurons' step sizes, preserving the update's overall norm.
-    Cautious weight decay (arXiv:2510.12402) decays only the coordinates the update is also pushing
-    toward zero (update and parameter of the same sign), so decay never fights the gradient.
-
-For hidden weight matrices only (PyTorch layout: out x in); embeddings, heads and vectors go to AdamW.
-The learning rate is a device tensor (set it with `group["lr"].fill_(...)`), so a captured step
-follows the schedule; nothing in a step synchronises with the host.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -47,24 +30,20 @@ def _orthogonalise(g: torch.Tensor, coefficients, polar: bool) -> torch.Tensor:
 
 
 def newton_schulz(g: torch.Tensor) -> torch.Tensor:
-    """Muon's approximate orthogonalisation of `g` (..., m, n), in bfloat16 (singular values ~0.7-1.2)."""
     return _orthogonalise(g, NEWTON_SCHULZ, polar=False)
 
 
 def polar_express(g: torch.Tensor) -> torch.Tensor:
-    """Approximate polar factor U V^T of `g` (..., m, n), in bfloat16."""
     return _orthogonalise(g, POLAR_EXPRESS, polar=True)
 
 
 def _muon_update(p, buf, grad, lr, momentum: float, scale: float, weight_decay: float) -> None:
-    """Muon step for a stack of same-shape weights (k, out, in)."""
     buf.lerp_(grad, 1 - momentum)
     g = grad.lerp(buf, momentum)
     p.sub_(lr * scale * newton_schulz(g).to(p.dtype) + lr * weight_decay * p)
 
 
 def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, scale: float, weight_decay: float) -> None:
-    """NorMuon step for a stack of same-shape weights (k, out, in)."""
     buf.lerp_(grad, 1 - momentum)
     g = grad.lerp(buf, momentum)
     v = polar_express(g).float()
@@ -81,36 +60,6 @@ def _compiled(update, tuned: bool = False):
 
 
 class Muon(torch.optim.Optimizer):
-    """Single-device Muon (`normuon=False`) or NorMuon (`normuon=True`) for 2-D weights.
-
-    Same-shape weights are updated as one stack; state (momentum, NorMuon's second moment) lives with
-    the first weight of each shape. The step is scaled by sqrt(max(1, out / in)) as in torch.optim.Muon
-    and modded-nanogpt. A group's `blocks` (default 1) splits each of its weights into that many equal row blocks,
-    orthogonalised and scaled each on its own, as separate matrices: for fused projections (a (3d, d) qkv is
-    Q, K and V, as modded-nanogpt orthogonalises them, where one block would take a sqrt(3) scale). `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
-    NorMuon it is cautious. Only the learning rate may change between steps (a group's other settings are
-    constants of its compiled update: changing them recompiles it).
-
-    A shape's stack is the group's weights of that shape that have a gradient. Its membership must not change
-    between steps: the state rows belong to positions in the stack, so a weight without a gradient on one step
-    (a head its loss skips) would shift every later weight onto another's momentum. `step` raises if it changes.
-
-    `stacked=True` stores each shape's weights, and their gradients, as rows of one standing (k, out, in) tensor
-    from construction on: every weight's `.data` and `.grad` become views of its shape's stacks, so a step updates
-    the stack in place instead of gathering the weights and gradients into new stacks and copying the weights back
-    (three passes over every hidden weight per step). The update is bitwise the same. Every weight of a group is in
-    its shape's stack, with a gradient (zeros until written) that must stay that view: write gradients in place
-    (`backward` accumulating, or `.grad.copy_`), and `zero_grad` zeroes the stacks. `step` raises if a weight's
-    `.grad` was replaced or dropped. Unlike the gathering step, a weight is stepped whether or not its loss wrote a
-    gradient (a zero gradient still moves it by momentum and weight decay), so a frozen weight (`requires_grad`
-    False) is refused, and so is a group added after construction. Build it after the model is on its device and
-    before anything holds a weight's old storage. A group's `blocks` applies to its standing stacks as to gathered ones (a (k, out, in) stack is
-    stepped as its (k * blocks, out / blocks, in) view).
-
-    `autotune=True` runs the update with autotuned matmuls (`_compiled(..., tuned=True)`): faster at the writer's shapes,
-    equal to rounding, not bitwise.
-    """
-
     def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, weight_decay: float = 0.0,
                  normuon: bool = False, beta2: float = 0.95, blocks: int = 1, stacked: bool = False,
                  autotune: bool = False):
@@ -147,8 +96,6 @@ class Muon(torch.optim.Optimizer):
                     self._standing.append(standing)
 
     def zero_grad(self, set_to_none: bool = True) -> None:
-        """As `torch.optim.Optimizer.zero_grad`; with `stacked`, the gradient stacks are zeroed whatever
-        `set_to_none` (the weights' `.grad` views stay)."""
         if not self._standing:
             return super().zero_grad(set_to_none)
         with torch.no_grad():
@@ -169,7 +116,6 @@ class Muon(torch.optim.Optimizer):
             self._update(group, shape, weights, state, grads)
 
     def _update(self, group, shape: torch.Size, weights: torch.Tensor, state: dict, grads: torch.Tensor) -> None:
-        """One shape's update, in place on its (k, out, in) weight stack and its state."""
         rows = shape[0] // group["blocks"]
         scale = max(1.0, rows / shape[1]) ** 0.5
         w, buf, g = (t.view(-1, rows, shape[1]) for t in (weights, state["momentum_buffer"], grads))

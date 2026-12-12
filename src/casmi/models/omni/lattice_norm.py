@@ -1,46 +1,3 @@
-"""S's exact unseen-lattice normaliser (`contracts.LatticeNorm`): per instance, every unseen lattice row's plain
-items summed into the energy softmax's normaliser and the likelihood's item normaliser, enumerated on the device and
-never materialised. Owner: the S builder.
-
-The rows. An instance (molecule c with formula M, spectrum x) holds the box u <= M (`casmi.omni.lattice`'s lattice:
-heavy combination, the mixed-radix index over M's non-H elements with the first element slowest, times the H count
-j, the fastest digit). Its unseen rows are the box less the rows a fragment row of c reaches (`lattice`'s (a): every
-formula row f of c, H shift s of `H_SHIFTS` and water loss l < N_LOSS with l <= f_O) and less its selected rows (the
-lattice rows it ships, `contracts.lattice_index`'s lattice_seen), each with weight 1. A row's plain item in column k
-(0 the proton, 1 the carrier) is valid as `gpumatch.item_table` has it (n_H + dh_k >= 0, 1 < m <= the precursor cap);
-a row with none emits nothing. `kinetics.NormaliserRows` over the same rows, materialised, is the oracle.
-
-What values a row: `structure.LatticeHead`, psi(c) * e(u, a), read through its five class-block terms (alpha and
-kappa of the two plain items, E) and its shared ones (eta, w). The head's first layer is additive in per-element
-features, so its pre-activation is a per-(instance, heavy combination) table `hv` (`lattice_hv`: the combination's
-features times the layer's heavy columns) plus a per-instance function of j alone (`V`, six rows against
-phi(j) = 1, log1p(j), j > 0, log1p(M_H - j), M_H - j > 0, j); and everything after the GELU is linear up to the
-kinetic logit's soft cap, so the structure part of a row's (item, energy) logits is GELU(pre) times one per-instance
-(d_psi, 8) matrix `ap` plus `bp`, which carries psi, the head's last layers and the acquisition's u1, u2 and r. The
-rest of the raw logit is the precursor-ratio terms (`kinetics.hat` of tau and tau', and the precursor bin), added
-per item. The tables are torch (autograd carries their gradients to the head, psi and the acquisition); the kernel
-sees only them.
-
-The kernel (`_lattice_kernel`). Programs are (instance, run of heavy combinations) pairs, about `ROWS` padded rows
-each, in tiles of BC combinations x BJ H counts, on a persistent grid; the instance's per-combination geometry
-(`_combo_kernel`: its valid and at-precursor H intervals per column, its isotope sums, its precursor ratio at j = 0)
-is tabulated once a step. MODE 0 (the kinetic pass) sums exp(c) per (item, energy) column, which needs no running
-maximum (|c| <= 30); MODE 1 (the detected pass) takes the full z and accumulates lane-wise, online, the
-log-sum-exp of the detected log shares (`kinetics.Emission._detected` with `isotope_shares` and `sub_rows`' column
-rule) and its gradient in z; MODES 2 and 3 are the backward, recomputing the forward per row, MODE 3 of both
-passes at once. A program's results are per-program partials, reduced per instance over its program span by
-`_span_kernel` (deterministic, atomic-free), and a heavy combination's pre-activation gradient is owned by one
-program. `lattice_normalise` is the hook's whole use: both passes, the merge between them (`merge`) and one
-backward pass (MODE 3, the kinetic sums' gradient arriving through the merged z); `lattice_kinetic` and
-`lattice_detected` are the passes alone.
-
-Precision. Validity and the at-precursor test are float64 and exact but for the order of the heavy mass's terms (the
-host's canonical `lattice.mass` adds H between C and N; here the heavy terms are summed first): the two can disagree
-only for an item within a float64 ulp of the precursor cap or window, which no real row is. Everything else is
-float32 as in the oracle; `sub_rows`' column decision (whose float64 centroids select a satellite's columns) is
-float32 here, so it can differ only for a row within float32 rounding of a 1e-3 threshold.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -95,9 +52,6 @@ HV_BLOCK = 128
 
 
 class Tile(NamedTuple):
-    """A pass's tiling: bc heavy combinations x bj H counts a tile, its warps, and the float32 arithmetic of its
-    logits' dot and of the backward's."""
-
     bc: int
     bj: int
     warps: int
@@ -112,7 +66,6 @@ GRID_PER_SM = 8
 
 
 def _program_tile() -> tuple[int, int]:
-    """The programs' combination multiple and H-count padding: every pass's tile fits whole."""
     return max(t.bc for t in TILES.values()), max(t.bj for t in TILES.values())
 ISO32 = np.zeros((E, 8), np.float32)
 ISO32[:, :6] = ISOTOPES
@@ -127,7 +80,6 @@ NEG = tl.constexpr(-1e30)
 
 
 def full_precision(fn):
-    """`fn` with autocast off (the op's float32 and float64 arithmetic is its own, whatever region calls it)."""
     @functools.wraps(fn)
     def run(*args, **kwargs):
         with torch.autocast("cuda", enabled=False), torch.autocast("cpu", enabled=False):
@@ -139,10 +91,6 @@ CONSTANTS = ("masses", "iso", "shifts", "block_rows", "feat_cols")
 
 
 def constants() -> dict[str, torch.Tensor]:
-    """The op's constant tables, for a module to hold as buffers (a host constant copied in a step breaks CUDA
-    graph capture): the element masses (float64), the isotope sums' table (E, 8) float32 (`ISO32`), the H shifts,
-    the head's block rows the plain items read (`BLOCK_ROWS`) and its first layer's heavy feature columns
-    (`FEAT_COLS`)."""
     return {"masses": torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64), "iso": torch.as_tensor(ISO32),
             "shifts": torch.as_tensor(H_SHIFTS, dtype=torch.int64),
             "block_rows": torch.as_tensor(BLOCK_ROWS, dtype=torch.int64),
@@ -150,24 +98,11 @@ def constants() -> dict[str, torch.Tensor]:
 
 
 def program_capacity(box: int, combos: int, spectra: int) -> int:
-    """Programs a batch of `box` rows and `combos` heavy combinations over `spectra` instances can need: each but an
-    instance's last covers at least ROWS / 2 padded rows, and padding adds under a tile's H counts a combination."""
     _, bj = _program_tile()
     return 2 * (box + (bj - 1) * combos) // ROWS + spectra
 
 
 class LatticeBox(NamedTuple):
-    """One batch's unseen-lattice geometry (no gradient), built by `lattice_box`. Per instance (S): `ii` int32 (H
-    counts nh, instance-combination offset, its programs' span [start, end)), `il` int64 (box offsets in the
-    selected and the reach masks), `ifl` float32 (h mass / pmz, charge sign, carrier H, has a carrier, the
-    precursor's R1, R1SQ, R2, the carrier's (H-less) R1, R1SQ, R2), `im` int32 (its formula, then its mixed-radix
-    strides), `imass` float64 (the molecule's mass), `mol`, `hscale` (H mass over the molecule's), `ok`
-    (enumerated: real and within the capacities), `M` and `stride` (int64), `ncombo`. Per program (P): `prog` int32
-    (instance or S, first and end combination), `prog_inst` int64, `nprog` (1,) int32 the real ones. Per instance
-    combination (NC): `gc` int32 (instance or S, local combination), `ci` int32 (valid and at-precursor H intervals
-    per column), `cf` float32 (precursor ratio at j = 0 per column, the heavy part's isotope sums, its sums with the
-    carrier). `reach`, `sel` uint8 masks. `overflow` () int64 real instances dropped."""
-
     ii: torch.Tensor
     il: torch.Tensor
     ifl: torch.Tensor
@@ -191,8 +126,6 @@ class LatticeBox(NamedTuple):
 
 
 def _radix(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per formula (n, E) int64: mixed-radix strides over its non-H elements (the first the slowest; any value for
-    H and absent elements, whose digit is 0), its heavy combinations and H counts."""
     heavy = torch.arange(E, device=M.device) != I_H
     fac = torch.where(heavy, M + 1, 1)
     rc = torch.flip(torch.cumprod(torch.flip(fac, [1]), 1), [1])
@@ -208,12 +141,6 @@ def _cumoff(n: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 @full_precision
 def lattice_box(batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], index: dict[str, torch.Tensor],
                 tables: dict[str, torch.Tensor], mols: int, box_cap: int, combo_cap: int) -> LatticeBox:
-    """The batch's `LatticeBox`. `batch` the expanded batch (`gpumatch.expand`'s two dicts merged: formula_vec,
-    inst_mol_formula, spec_*, adduct_id), `v` the host fields (i_mol, m_formulas, lattice), `index` with
-    `lattice_index`'s (lattice_inst, lattice_seen) and `structure_index`'s (formula_mol), `tables` on the device:
-    rung 2's `adduct_tables` (carrier float64, has_carrier, delta float64) and `constants()`, `mols` the molecule
-    capacity, `box_cap` and `combo_cap` `OmniShape.lattice_box` and `lattice_combos`. Autocast off: the isotope
-    sums are float32 as the oracle's."""
     S = batch["spec_valid"].shape[0]
     dev = batch["spec_valid"].device
     real = batch["spec_valid"] & (torch.arange(S, device=dev) < S - 1)
@@ -312,14 +239,11 @@ def lattice_box(batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], inde
 
 @triton.jit
 def _ion(hm, j, delta, qe):
-    """A row's plain ion m/z: (heavy mass + j H + the column's delta) less the charge's electrons, float64."""
     return ((hm + j.to(tl.float64) * HMASS) + delta) - qe
 
 
 @triton.jit
 def _first(hm, est, lo_bound, hi_bound, delta, qe, ref, STRICT: tl.constexpr):
-    """The least j in [lo_bound, hi_bound + 1] with ion(j) > ref (STRICT) or >= ref, from an estimate off by at
-    most one either way (the ion rises with j)."""
     j = tl.minimum(tl.maximum(est, lo_bound), hi_bound + 1)
     for _ in tl.static_range(2):
         prev = _ion(hm, j - 1, delta, qe)
@@ -334,7 +258,6 @@ def _first(hm, est, lo_bound, hi_bound, delta, qe, ref, STRICT: tl.constexpr):
 
 @triton.jit
 def _last(hm, est, lo_bound, hi_bound, delta, qe, ref):
-    """The greatest j in [lo_bound - 1, hi_bound] with ion(j) <= ref."""
     j = tl.minimum(tl.maximum(est, lo_bound - 1), hi_bound)
     for _ in tl.static_range(2):
         j = tl.where((j >= lo_bound) & ~(_ion(hm, j, delta, qe) <= ref), j - 1, j)
@@ -354,10 +277,6 @@ def _estimate(x, hm, nh, ROUND_UP: tl.constexpr):
 @triton.jit
 def _combo_kernel(GI, GC, IM, IST, ICAR, PF, PI, MASS, ISO, CI, CF, NG, S,
                   E_: tl.constexpr, IH: tl.constexpr, B: tl.constexpr):
-    """Per instance combination g (instance GI[g], or S; local combination GC[g]): its heavy digits' mass and isotope
-    sums (with and without the carrier), its plain items' valid H intervals and at-precursor intervals per column
-    (exact float64 tests), and its precursor ratio at j = 0. Real combinations come first: a block whose first is
-    padding is left unwritten."""
     if tl.load(GI + tl.program_id(0) * B) >= S:
         return
     g = tl.program_id(0) * B + tl.arange(0, B)
@@ -425,10 +344,6 @@ def _combo_kernel(GI, GC, IM, IST, ICAR, PF, PI, MASS, ISO, CI, CF, NG, S,
 def lattice_combos(gi: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, ist: torch.Tensor, icar: torch.Tensor,
                    pf: torch.Tensor, pi: torch.Tensor, mass: torch.Tensor, iso: torch.Tensor
                    ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per instance combination (`_combo_kernel`): ci (NC, 8) int32 (lo_0, hi_0, lo_1, hi_1 the valid H counts
-    per column; alo_0, ahi_0, alo_1, ahi_1 the at-precursor ones) and cf (NC, 16) float32 (precursor ratios at
-    j = 0 per column; heavy isotope sums; heavy isotope sums with the carrier, clamped). Padding rows: empty ones
-    (on the GPU, those past the last real block unwritten)."""
     NG = gi.shape[0]
     ci = torch.empty(NG, 8, dtype=torch.int32, device=gi.device)
     cf = torch.empty(NG, 16, dtype=torch.float32, device=gi.device)
@@ -439,7 +354,6 @@ def lattice_combos(gi: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, ist: to
 
 
 def _digits(c: torch.Tensor, M: torch.Tensor, stride: torch.Tensor) -> torch.Tensor:
-    """(n, E) int64 heavy digits of local combinations `c` under per-row formulas and strides (H column 0)."""
     heavy = torch.arange(E, device=c.device) != I_H
     return torch.where(heavy, torch.div(c[:, None], stride, rounding_mode="floor") % (M + 1), 0)
 
@@ -497,8 +411,6 @@ def _lattice_combos_cpu(gi, gc, im, ist, icar, pf, pi, mass, iso):
 @triton.jit
 def _features(GC, IM, IMASS, MASS, g, S, E_: tl.constexpr, IH: tl.constexpr, NH_: tl.constexpr,
               NHP_: tl.constexpr):
-    """Instance combinations g's heavy features ((len(g), 4 NHP_) in `FEAT_COLS`' order, 0 past them and for
-    padding rows) and whether each is real."""
     i = tl.load(GC + g * 2)
     m = i < S
     i = tl.where(m, i, 0)
@@ -522,10 +434,6 @@ def _features(GC, IM, IMASS, MASS, g, S, E_: tl.constexpr, IH: tl.constexpr, NH_
 def _hv_kernel(WX, GC, IM, IMASS, MASS, HV, DHV, DWX, NG, S, GRID, D: tl.constexpr, E_: tl.constexpr,
                IH: tl.constexpr, NH_: tl.constexpr, NHP_: tl.constexpr, NF_: tl.constexpr, B: tl.constexpr,
                BACKWARD: tl.constexpr):
-    """The pre-activation table's heavy part, per instance combination its features times the head's heavy
-    columns (HV (NG, D)); or BACKWARD, per program the features' transposed product with DHV (DWX (GRID, NFP_,
-    D)). Persistent over blocks of B instance combinations; real ones come first, so a block whose first is
-    padding ends the walk."""
     NFP_: tl.constexpr = 4 * NHP_
     pid = tl.program_id(0)
     dd = tl.arange(0, D)
@@ -565,10 +473,6 @@ def _hv_grid(gc: torch.Tensor) -> int:
 @triton_op("casmi::lattice_hv", mutates_args={})
 def lattice_hv(wx: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, imass: torch.Tensor, mass: torch.Tensor
                ) -> torch.Tensor:
-    """(NG, D) per instance combination (`LatticeBox.gc`) its heavy features (`FEAT_COLS`, of its instance's
-    formula `im` and molecule mass `imass`) times `wx` (NF, D), the head's first layer's heavy columns: the
-    pre-activation's per-combination part. Padding rows: 0 (on the GPU, those past the last real block
-    unwritten)."""
     hv = wx.new_empty((gc.shape[0], wx.shape[1]))
     if gc.shape[0]:
         _hv_launch(wx, gc, im, imass, mass, hv, hv, hv, _hv_grid(gc), False)
@@ -578,8 +482,6 @@ def lattice_hv(wx: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, imass: torc
 @triton_op("casmi::lattice_hv_backward", mutates_args={})
 def lattice_hv_backward(dhv: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, imass: torch.Tensor,
                         mass: torch.Tensor) -> torch.Tensor:
-    """`lattice_hv`'s gradient into wx (NF, D) from its output's `dhv` (rows of padding combinations unread):
-    per program partials, summed in a fixed order."""
     D = dhv.shape[1]
     if not gc.shape[0]:
         return dhv.new_zeros((NF, D))
@@ -590,7 +492,6 @@ def lattice_hv_backward(dhv: torch.Tensor, gc: torch.Tensor, im: torch.Tensor, i
 
 
 def _features_cpu(gc: torch.Tensor, im: torch.Tensor, imass: torch.Tensor, mass: torch.Tensor) -> torch.Tensor:
-    """`_features` in torch: (NG, NF)."""
     S = im.shape[0]
     m = gc[:, 0] < S
     i = torch.where(m, gc[:, 0], 0).long()
@@ -628,7 +529,6 @@ lattice_hv.register_autograd(_hv_backward, setup_context=_hv_setup)
 
 @triton.jit
 def _weights(r1, r1sq, r2):
-    """`isotopes.weights`: W1, W2 from the R1, R1SQ, R2 sums (the pair term's cancellation rule included)."""
     pairs = 0.5 * (r1 * r1 - r1sq)
     pairs = tl.where(tl.abs(pairs) <= 1e-12 * (r1 * r1 + r1sq), 0.0, pairs)
     return r1, r2 + pairs
@@ -645,8 +545,6 @@ def _centroids(r1, s1, r1sq, s1r1, r2, s2):
 
 @triton.jit
 def _apart(CF, gidx, cv, hp, hc):
-    """`sub_rows`' satellites +1, +2 whose proton-column centroid is apart from the carrier's (where both are
-    material): then the carrier column's alone. hp, hc the H counts of the proton and carrier ions (clamped)."""
     base = CF + gidx * 16
     p1, p2, w1, w2 = _centroids(tl.load(base + 2, mask=cv, other=0.0) + hp * TH_R1,
                                 tl.load(base + 3, mask=cv, other=0.0) + hp * TH_S1,
@@ -665,8 +563,6 @@ def _apart(CF, gidx, cv, hp, hc):
 
 @triton.jit
 def _shares(r1, r1sq, r2, pr1, pr1sq, pr2, t1, t2):
-    """`isotopes.order_log_shares`' terms of an item ion with sums (r1, r1sq, r2) under a precursor with
-    (pr1, pr1sq, pr2): i0, i1, i2, their total and the clamped weights f1, f2, l1, l2."""
     f1, f2 = _weights(r1, r1sq, r2)
     l1, l2 = _weights(pr1 - r1, pr1sq - r1sq, pr2 - r2)
     f1 = tl.maximum(f1, 0.0)
@@ -681,8 +577,6 @@ def _shares(r1, r1sq, r2, pr1, pr1sq, pr2, t1, t2):
 
 @triton.jit
 def _det(logp, share, lf, inv_sd):
-    """An order's detected log mass (`kinetics.Emission._detected`: log q + log sigmoid(y), y = (log q - floor) /
-    sd), y, and sigma(-y) (d det / d log q = 1 + sigma(-y) / sd)."""
     q = logp + share
     y = (q - lf) * inv_sd
     t = tl.exp(-tl.abs(y))
@@ -691,7 +585,6 @@ def _det(logp, share, lf, inv_sd):
 
 @triton.jit
 def _lse_item(x, mask):
-    """Per row the log-sum-exp of x's columns under `mask` (four of them, all finite)."""
     m = tl.max(tl.where(mask, x, NEG), 1)
     s = tl.sum(tl.where(mask, tl.exp(x - m[:, None]), 0.0), 1)
     return m + tl.log(s)
@@ -699,7 +592,6 @@ def _lse_item(x, mask):
 
 @triton.jit
 def _share_grads(a0, a1, a2, i0, i1, i2, tot, f1, f2, l1, l2):
-    """d/dt1 and d/dt2 of sum_o a_o share_o (share_o = log(max(i_o, floor)) - log(total))."""
     asum = a0 + a1 + a2
     r0 = tl.where(i0 >= LOG_FLOOR, a0 / i0, 0.0)
     r1 = tl.where(i1 >= LOG_FLOOR, a1 / tl.where(i1 > 0, i1, 1.0), 0.0)
@@ -715,12 +607,6 @@ def _lattice_kernel(
     W: tl.constexpr, PW: tl.constexpr, D: tl.constexpr, BC_: tl.constexpr, BJ_: tl.constexpr, MODE: tl.constexpr,
     DOT: tl.constexpr, DOTB: tl.constexpr,
 ):
-    """One kernel, four passes (module docstring). MODE 0: per program the (item, energy) columns' sum of exp(c)
-    (OUT (P, 8)) and the largest |raw| and the largest capped logit c (AUX (P, 2)). MODE 1: per program the log of
-    its detected mass under Z and that log mass's gradient in x = c - z + log pi per column (OUT (P, 9), -inf and
-    0 for none). MODE 2: the gradient of the instances' MODE 0 sums from G (S, 8); MODE 3 that and of their
-    detected log masses, from LSE (S, 2) per instance the log mass's gradient and the log mass (`lattice_backward`):
-    per program partials (OUT (P, PW); `_unpack`) and per instance combination the pre-activation's (DHV)."""
     BR: tl.constexpr = BC_ * BJ_
     pid = tl.program_id(0)
     n = tl.load(NPROG)
@@ -994,10 +880,6 @@ def _lattice_kernel(
 
 @triton.jit
 def _span_kernel(X, II, OUT, S, F, OP: tl.constexpr, BF: tl.constexpr):
-    """Per instance (axis 0) and block of BF columns (axis 1), over its programs' rows of X (P, F) in order
-    (`LatticeBox.ii`'s span): OP 0 their sum, 1 their largest (NEG for none), 2 their log-sum-exp (-inf for none);
-    OP 3 (one block) column 0's log-sum-exp L (-inf for none) and the other columns' sum weighted by exp(x_0 - L)
-    (per-program normalised gradients of log masses x_0: the total's; 0 for none)."""
     i = tl.program_id(0)
     f = tl.program_id(1) * BF + tl.arange(0, BF)
     on = f < F
@@ -1035,7 +917,6 @@ def _span_kernel(X, II, OUT, S, F, OP: tl.constexpr, BF: tl.constexpr):
 
 
 def _span(x: torch.Tensor, ii: torch.Tensor, op: int) -> torch.Tensor:
-    """`_span_kernel` over per-program rows x (P,) or (P, F): per instance (S,) or (S, F)."""
     S = ii.shape[0]
     F = x.shape[1] if x.dim() == 2 else 1
     out = x.new_empty((S, F) if x.dim() == 2 else (S,))
@@ -1047,7 +928,6 @@ def _span(x: torch.Tensor, ii: torch.Tensor, op: int) -> torch.Tensor:
 
 
 def _width(D: int) -> int:
-    """A backward program's partials: ap's (D, 8), V's (8, D), and the row sums (`_unpack`)."""
     return 16 * D + 64
 
 
@@ -1069,8 +949,6 @@ def lattice_kinetic(hv: torch.Tensor, v: torch.Tensor, ap: torch.Tensor, bp: tor
                     prog: torch.Tensor, nprog: torch.Tensor, ii: torch.Tensor, il: torch.Tensor, ifl: torch.Tensor,
                     ci: torch.Tensor, cf: torch.Tensor, reach: torch.Tensor, sel: torch.Tensor
                     ) -> tuple[torch.Tensor, torch.Tensor]:
-    """MODE 0, per instance: (S, 8) the sum of exp(c) per (item, energy) column and (S, 2) the largest |raw
-    logit| and capped logit (NEG for none)."""
     P = prog.shape[0]
     part = hv.new_empty((P, 8))
     aux = hv.new_empty((P, 2))
@@ -1083,20 +961,16 @@ def lattice_detected(hv: torch.Tensor, v: torch.Tensor, ap: torch.Tensor, bp: to
                      z: torch.Tensor, prog: torch.Tensor, nprog: torch.Tensor, ii: torch.Tensor, il: torch.Tensor,
                      ifl: torch.Tensor, ci: torch.Tensor, cf: torch.Tensor, reach: torch.Tensor, sel: torch.Tensor
                      ) -> torch.Tensor:
-    """MODE 1, per instance (S,): the log of its rows' detected mass under `z` (-inf for none)."""
     return _detected(hv, v, ap, bp, inst, z, (prog, nprog, ii, il, ifl, ci, cf, reach, sel))[:, 0].contiguous()
 
 
 def _detected(hv, v, ap, bp, inst, z, geo) -> torch.Tensor:
-    """MODE 1 per instance (S, 9): its detected log mass under z (-inf for none), then that log mass's gradient
-    in x = c - z + log pi per (item, energy) column (0 for none)."""
     part = hv.new_empty((geo[0].shape[0], 9))
     _launch(1, hv, v, ap, bp, inst, z, inst, inst, part, part, part, geo)
     return _span(part, geo[2], 3)
 
 
 def _log_mass(s8: torch.Tensor) -> torch.Tensor:
-    """The log kinetic mass per energy (S, 4) of the (item, energy) columns' sums (S, 8), -inf for none."""
     s4 = s8[:, :4] + s8[:, 4:]
     return torch.where(s4 > 0, torch.log(s4.clamp(min=1e-38)), -torch.inf)
 
@@ -1106,9 +980,6 @@ def lattice_normalise(hv: torch.Tensor, v: torch.Tensor, ap: torch.Tensor, bp: t
                       z: torch.Tensor, prog: torch.Tensor, nprog: torch.Tensor, ii: torch.Tensor, il: torch.Tensor,
                       ifl: torch.Tensor, ci: torch.Tensor, cf: torch.Tensor, reach: torch.Tensor, sel: torch.Tensor
                       ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Both passes and the merge between them (`merge`): per instance z merged with its unseen rows' kinetic mass
-    (S, 4) and their detected log mass under it (S,); then (no gradient) MODE 0's sums (S, 8) and aux (S, 2) and
-    the detected log mass's gradient in the merged z (S, 4), which the one backward pass reads."""
     geo = (prog, nprog, ii, il, ifl, ci, cf, reach, sel)
     P = prog.shape[0]
     part = hv.new_empty((P, 8))
@@ -1125,10 +996,6 @@ def lattice_backward(hv: torch.Tensor, v: torch.Tensor, ap: torch.Tensor, bp: to
                      z: torch.Tensor, grad: torch.Tensor, lse: torch.Tensor, prog: torch.Tensor, nprog: torch.Tensor,
                      ii: torch.Tensor, il: torch.Tensor, ifl: torch.Tensor, ci: torch.Tensor, cf: torch.Tensor,
                      reach: torch.Tensor, sel: torch.Tensor, detected: bool) -> tuple[torch.Tensor, torch.Tensor]:
-    """MODES 2 and 3: per instance the partials (S, `_width(D)`; `_unpack`) and per instance combination the
-    pre-activation gradient (NC, D; padding rows unwritten), of the kinetic sums from their gradient `grad` (S, 8),
-    and if `detected` of the detected log masses under `z` too, from `lse` (S, 2) per instance the log mass's
-    gradient and the log mass (finite: 0 and 0 for an instance without one)."""
     P, D = prog.shape[0], hv.shape[1]
     part = hv.new_empty((P, _width(D)))
     dhv = torch.empty_like(hv)
@@ -1141,8 +1008,6 @@ SCALARS = ("pb", "pbs", "lf", "ld", "t1", "t2")
 
 
 def _unpack(tot: torch.Tensor, D: int):
-    """The tables' gradients from a backward's per-instance partials (`_lattice_kernel`'s layout): V's, ap's, bp's,
-    inst's (its geometric columns: the rest reach it through the tables) and z's."""
     S = tot.shape[0]
     dapc = tot[:, : 8 * D].view(S, D, 8)
     dv = tot[:, 8 * D : 16 * D].view(S, 8, D)
@@ -1178,7 +1043,6 @@ def _detected_setup(ctx, inputs, output):
 
 
 def _finite(grad: torch.Tensor, lse: torch.Tensor) -> torch.Tensor:
-    """MODE 3's per-instance (S, 2): a detected log mass's gradient and the log mass, 0 and 0 where it is -inf."""
     fin = torch.isfinite(lse)
     return torch.stack([torch.where(fin, grad, 0.0), torch.where(fin, lse, 0.0)], 1)
 
@@ -1198,9 +1062,6 @@ def _normalise_setup(ctx, inputs, output):
 
 
 def _normalise_backward(ctx, gzm, gdet, _s8, _aux, _ddet):
-    """One pass for both outputs. With G = gzm + gdet ddet (the merged z's whole gradient, through the detected
-    mass too) and zm = logaddexp(z, log s4) where s4 > 0: the sums' gradient G exp(kin - zm) / s4 (the clamp's
-    region aside), z's G exp(z - zm) (G where there is no kinetic mass), and the detected mass's own under zm."""
     hv, v, ap, bp, inst, z, *geo, zm, det, s8, ddet = ctx.saved_tensors
     gzm = torch.zeros_like(zm) if gzm is None else gzm
     gdet = torch.zeros_like(det) if gdet is None else gdet
@@ -1222,9 +1083,6 @@ lattice_normalise.register_autograd(_normalise_backward, setup_context=_normalis
 
 
 def _rows(box: LatticeBox, on: torch.Tensor | None = None):
-    """Every box row of the enumerated instances (of those `on` alone, (S,) bool, if given; CPU or small batches):
-    instance, local combination, H count, its instance combination, and whether it is unseen (unreached,
-    unselected)."""
     nh = box.ii[:, 0].long()
     n = torch.where(box.ok if on is None else box.ok & on, box.ncombo * nh, 0)
     total = int(n.sum())
@@ -1238,9 +1096,6 @@ def _rows(box: LatticeBox, on: torch.Tensor | None = None):
 
 
 def _reference(box: LatticeBox, hv, V, ap, bp, inst, z=None):
-    """The two passes in torch over materialised rows (`_rows`), the kernel's arithmetic (its CPU path and a
-    cross-check): kinetic (S, 4), absmax and per instance the largest capped logit (S,) (-inf for none), or
-    detected (S,) under `z`."""
     S = inst.shape[0]
     rs, cb, j, g, keep = _rows(box)
     ci, cf, ifl = box.ci[g].long(), box.cf[g], box.ifl[rs]
@@ -1321,10 +1176,6 @@ def _reference(box: LatticeBox, hv, V, ap, bp, inst, z=None):
 
 def unseen_rows(box: LatticeBox, on: torch.Tensor | None = None, items: bool = True
                 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Every unseen row (of the instances `on` alone, if given): its instance (n,) and composition (n, E) int64, in
-    (instance, combination, H count) order. `items`: only those with a valid plain item by the op's intervals (the
-    host lattice's unselected rows); else all of them, for an oracle that applies its own validity (one
-    independent of the intervals it verifies)."""
     rs, cb, j, g, keep = _rows(box, on)
     ci = box.ci[g].long()
     on = keep & (((j >= ci[:, 0]) & (j <= ci[:, 1])) | ((j >= ci[:, 2]) & (j <= ci[:, 3]))) if items else keep
@@ -1335,12 +1186,6 @@ def unseen_rows(box: LatticeBox, on: torch.Tensor | None = None, items: bool = T
 
 
 class ExactLatticeNorm:
-    """`contracts.LatticeNorm` over one batch: holds the lattice head and its molecule factors (`psi`, per
-    molecule), the batch's `LatticeBox`, and after `kinetic` the unseen rows' largest |raw logit| (`absmax`, ()) and
-    per instance their largest capped logit (`unseen_max`, (S,), -inf for none: the monitor against the selected
-    rows' log-sum-exp), and the instances the capacities dropped (`overflow`). CUDA tensors run the fused kernel; CPU
-    ones `_reference`."""
-
     def __init__(self, head, psi: torch.Tensor, box: LatticeBox):
         self.head, self.psi, self.box = head, psi, box
         self.absmax = psi.new_zeros(())
@@ -1350,8 +1195,6 @@ class ExactLatticeNorm:
 
     @full_precision
     def tables(self, inst: torch.Tensor, cls: torch.Tensor):
-        """The kernel's differentiable tables (module docstring): hv (instance combinations, D; `lattice_hv`), V (S, 8, D),
-        ap (S, D, 16: the (item, energy) columns at even positions), bp (S, 8)."""
         if self._tables is not None and self._tables[0] is inst and self._tables[1] is cls:
             return self._tables[2]
         head, box = self.head, self.box
@@ -1411,8 +1254,6 @@ class ExactLatticeNorm:
     @full_precision
     def normalise(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, z: torch.Tensor
                   ) -> tuple[torch.Tensor, torch.Tensor]:
-        """`kinetic`, `merge` and `detected` in one op with one backward pass: the merged energy normaliser (S,
-        N_ENERGIES) and the detected log mass under it (S,); sets the monitors as `kinetic` does."""
         hv, V, ap, bp = self.tables(inst, cls)
         box = self.box
         z = z.float()
@@ -1429,12 +1270,6 @@ FLAG_NATS = 0.05
 
 
 class ExactCheck(NamedTuple):
-    """`exact_check`'s result, per instance (S): the oracle's log kinetic mass (S, N_ENERGIES) and log detected mass
-    (S,) (-inf for none, and for instances not checked), `gap` the largest |exact - used| over the instance's
-    outputs in nats (inf where one side is finite and the other not; 0 unchecked), the unseen lattice's shares of
-    the energy normaliser (S, N_ENERGIES) and, given the items' log mass, of the item normaliser (S,) (NaN
-    unchecked), and `flagged` () int64 the instances with a gap over FLAG_NATS."""
-
     kinetic: torch.Tensor
     detected: torch.Tensor
     gap: torch.Tensor
@@ -1444,7 +1279,6 @@ class ExactCheck(NamedTuple):
 
 
 def _canonical_mass(u: torch.Tensor) -> torch.Tensor:
-    """`lattice.mass` of compositions (n, E): float64, the terms in element order."""
     masses = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=u.device)
     m = torch.zeros(u.shape[0], dtype=torch.float64, device=u.device)
     for e in range(E):
@@ -1453,7 +1287,6 @@ def _canonical_mass(u: torch.Tensor) -> torch.Tensor:
 
 
 def _none(x: torch.Tensor) -> torch.Tensor:
-    """-inf for `NormaliserRows`' -1e30 (its value where an instance's rows hold no valid item)."""
     return torch.where(x > -1e29, x, -torch.inf)
 
 
@@ -1467,15 +1300,6 @@ def _gap(exact: torch.Tensor, used: torch.Tensor) -> torch.Tensor:
 def exact_check(norm: ExactLatticeNorm, em, batch: dict[str, torch.Tensor], inst: torch.Tensor, cls: torch.Tensor,
                 z: torch.Tensor, kinetic: torch.Tensor, detected: torch.Tensor, on: torch.Tensor,
                 log_items: torch.Tensor | None = None, chunk_rows: int = 1 << 21) -> ExactCheck:
-    """The read-time check (and the op's verifier on real batches): for the instances `on` (S,) bool, their
-    unseen rows materialised in chunks of at most about `chunk_rows` box rows (an instance whose box is larger
-    alone; every unreached unselected row, the oracle's own `item_table` deciding validity, so the op's intervals
-    are checked too) and scored by the oracle, `kinetics.NormaliserRows` (each at log weight 0), against what the
-    op gave:
-    `kinetic` (S, N_ENERGIES) and `detected` (S,) the norm's outputs under the same acquisition terms `inst`,
-    classes `cls` and energy normaliser `z` (the one `detected` read: the items' and the lattice's). `em` the
-    kinetics emission (`kinetics.Emission`), `batch` the expanded batch; `log_items` (S,), if given, the item
-    normaliser's log mass without the lattice, for the unseen share of the item normaliser."""
     box, head = norm.box, norm.head
     S = inst.shape[0]
     dev = inst.device

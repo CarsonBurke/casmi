@@ -1,5 +1,3 @@
-"""Conditional discrimination among alternatives with identical measured peak coverage."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,7 +8,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def questions(m, slots, signature, fit_sid, clear, heavy):
-    """Hold the exact support fixed. Exclude the answer from every rival mask."""
     n, k = m.sid.shape
     require(
         fit_sid.ndim == 1
@@ -50,7 +47,6 @@ def questions(m, slots, signature, fit_sid, clear, heavy):
 
 
 def summarize(i, t, mask, values, family, pairs, *, draws=8192):
-    """The restricted NLL counts each owner once, with its truth and all eligible rivals."""
     n = int(len(i))
     if not n:
         return dict(n=0)

@@ -1,5 +1,3 @@
-"""Directional derivatives of fixed-slate V34 scores at common ion support."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ EPS = 0.001
 
 
 def direction(start, off, obs, pairs, pmz):
-    """Prepare the tangent of each log midpoint path on the eligible ions."""
     require(
         pairs.shape == (len(start) - 1, 2)
         and pairs.dtype.kind == "i"
@@ -95,7 +92,6 @@ def direction(start, off, obs, pairs, pmz):
 
 
 def gradients(model, start, off, obs, g, pairs, pmz, eps=EPS):
-    """Re-evaluate the complete readout, including its dependence on all rivals."""
     stats, perturb = direction(start, off, obs, pairs, pmz)
     owner = np.repeat(np.arange(len(g)), np.diff(off))
     require(np.array_equal(obs[:, 14:], g[owner, 1::-1]), "different scores before intervention")

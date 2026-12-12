@@ -1,5 +1,3 @@
-"""Score only the registered nonlinear comparisons against the signed v8 controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,7 +17,7 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_grade_20261211")
-JUDGE = "dde380bab6b0c3735d06e31e3c3a2eec7a360f51a3057677e2fe084de54470df"
+JUDGE = "70f998b7adb8a010be4a9a2bd1750356ecfa69dd818b25d0df5c6e4253b79b0c"
 ARMS = ("conditional", "one_product", "all_products", "reliability", "isomers")
 PAIRS = (
     *((arm, "conditional") for arm in ARMS[1:]),
@@ -31,8 +29,6 @@ PRIMARY = "libraries/isomers - libraries/conditional"
 
 
 class Native:
-    """Accept only the registered arms, trained on the 29 original prices and their interactions."""
-
     def __init__(self, model):
         require(
             model.PRIMARY == "isomers"
@@ -163,7 +159,7 @@ def run(model, model_sha):
 def main():
     from scripts.discovery import rank_interaction
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--model-sha", required=True)
     args = parser.parse_args()
     require(not ROOT.exists() and not ROOT.is_symlink(), "already issued")

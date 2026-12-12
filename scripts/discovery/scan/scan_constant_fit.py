@@ -1,5 +1,3 @@
-"""Fit population intercepts using only signed FIT acquisition statistics."""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +54,6 @@ def models():
 
 
 def response(nets, peaks, context):
-    """The two checkpoints see identical acquisition rows and identical coincidences."""
     active = peaks[..., 2] > 0
     require(
         torch.equal(active, context[..., 0] > 0)

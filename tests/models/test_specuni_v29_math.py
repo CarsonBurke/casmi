@@ -1,25 +1,3 @@
-"""Unit tests for SpecUni v29 clean Head-1 math (`clean_head1_math=True`) and 0.0 ULP legacy parity.
-
-Verifies:
-  1. Strict backward compatibility: `clean_head1_math` defaults to `False`, existing `v28` checkpoint schema
-     matches strictly, and `clean_head1_math=False` reproduces pre-change legacy math (`all_bits` +
-     `slot_max_logit`) at 0.0 ULP.
-  2. Bug 1 (`all_bits` -> `iv` before `match_likelihood`): under `clean_head1_math=True`, `run_head1_forward`
-     matches exact `combine_energies_and_observe(..., iv)` + `match_likelihood(log_p_det)` at 0.0 ULP on
-     stepped-CE, Zero-CE quadrature, and `censored_floor=True` spectra; chunked eval and unchunked train
-     branches match at 0.0 ULP; and `score_head1_delta_ppm_only` TTA cache matches at 0.0 ULP.
-  3. Bug 2 (`slot_max_logit` cross-bag/perm leak + padding/dead-slot pollution + WL cap overflow): under
-     `clean_head1_math=True`, `bq=1` vs `bq=4` AND `perm_b=0` vs `perm_b=2` (shared candidates across bags)
-     have zero cross-bag leak in `e_obs`, `top_e`, `s_duel`, and `score`, zero padding-pair sensitivity,
-     and zero dead-energy-slot sensitivity (while legacy exhibits the leak on the exact same batch).
-  4. Bug 3 (`freeze_head1()` + `duel_frag_proj` gradients): when `latent_ce_est is None` and `freeze_head1()`
-     is active, legacy yields `None` grads on `duel_frag_proj`, while `clean_head1_math=True` keeps
-     `forward_v5` strictly frozen (0.0 weight diff after SGD step) and delivers finite, non-zero gradients
-     to all `duel_frag_proj` parameters (both `use_attn_pooling=True` and `False`).
-  5. Zero-CE (`CE=0.0` vs `CE=NaN`) exact 0.0 ULP parity under `clean_head1_math=True` across all outputs,
-     plus finite gradients in full Stage-1 unfrozen training with `perm_b > 0`.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -111,7 +89,6 @@ def _tiny_cfg(**overrides) -> SpecUniConfig:
 
 
 def _tiny_store_and_multi_spectra(ce_zero_mode: str = "mixed") -> tuple[PackedStore, PackedSpectra, list[int]]:
-    """Build a small 4-scan PackedSpectra with stepped-CE, single-CE, and Zero-CE scans on real switch-pack mols."""
     global _CACHED_PACKED_STORE
     packed_dir = ROOT / "data/tmp/iso_unified_20261124/switch-pack/packed"
     if not packed_dir.is_dir():
@@ -176,7 +153,6 @@ def _tiny_store_and_multi_spectra(ce_zero_mode: str = "mixed") -> tuple[PackedSt
 
 
 def _make_4_bags(rows: list[int], *, shared_mol: bool = True) -> list[dict]:
-    """Build 4 bags (2 scans each); when `shared_mol=True`, bags share candidate molecules."""
     return [
         {"id": 0, "qid": 0, "rows": [rows[0], rows[1], rows[2]], "formula_ids": [0, 0, 1], "spectra": [0, 1], "truth_idx": 0, "bag_has_truth": True},
         {"id": 1, "qid": 1, "rows": [rows[0] if shared_mol else rows[3], rows[4], rows[5]], "formula_ids": [0, 0, 1], "spectra": [2, 3], "truth_idx": 0, "bag_has_truth": True},
@@ -186,7 +162,6 @@ def _make_4_bags(rows: list[int], *, shared_mol: bool = True) -> list[dict]:
 
 
 def _amplify_model_weights(model: SpecUni) -> None:
-    """Give non-zero duel_mlp / cross_score_head / film / energy_cond weights so all heads are strongly sensitive."""
     with torch.no_grad():
         for name, p in model.named_parameters():
             if name.endswith("duel_mlp.5.weight") or name.endswith("cross_score_head.weight"):
@@ -198,7 +173,6 @@ def _amplify_model_weights(model: SpecUni) -> None:
 
 
 def test_legacy_default_false_and_zero_ulp_parity():
-    """`clean_head1_math` defaults to False, v28 checkpoint schema matches strictly, and legacy math is 0.0 ULP exact."""
     assert SpecUniConfig().clean_head1_math is False
 
     v28_ckpt = ROOT / "runs/specuni/v28_scratch_v26_sev2_pf3/ema_stage2b.pt"
@@ -272,7 +246,6 @@ def test_legacy_default_false_and_zero_ulp_parity():
 
 @pytest.mark.parametrize("censored_floor", [False, True])
 def test_bug1_clean_iv_matches_forward_v5_exact(censored_floor: bool):
-    """Under `clean_head1_math=True`, Head-1 `spec_ll`/`bilateral_ll` match exact `iv` combine_energies at 0.0 ULP."""
     torch.manual_seed(2902)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags = _make_4_bags(rows, shared_mol=False)
@@ -353,7 +326,6 @@ def test_bug1_clean_iv_matches_forward_v5_exact(censored_floor: bool):
 @pytest.mark.slow(reason="packs and verifies bq=4+perm2 vs 4x bq=1 invariance on real switch-pack molecules")
 @pytest.mark.parametrize("grad_mode", [False, True])
 def test_bug2_bq1_vs_bq4_and_perm_invariance(grad_mode: bool):
-    """Under `clean_head1_math=True`, bq=1 == bq=4 with shared candidates and `perm_b=2` (zero cross-bag/WL leak)."""
     torch.manual_seed(2903)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags_shared = _make_4_bags(rows, shared_mol=True)
@@ -436,7 +408,6 @@ def test_bug2_bq1_vs_bq4_and_perm_invariance(grad_mode: bool):
 
 
 def test_bug2_padding_and_dead_energy_slot_invariance():
-    """Under `clean_head1_math=True`, padding pairs and dead energy slots have 0.0 ULP effect on `e_obs`/`top_e`."""
     torch.manual_seed(2906)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     cfg_clean = _tiny_cfg(clean_head1_math=True, use_latent_ce=False, use_attn_pooling=True)
@@ -511,7 +482,6 @@ def test_bug2_padding_and_dead_energy_slot_invariance():
 
 @pytest.mark.parametrize("use_attn_pooling", [True, False])
 def test_bug3_freeze_head1_duel_frag_proj_gradients(use_attn_pooling: bool):
-    """Under `freeze_head1()` with `latent_ce_est is None`, `clean_head1_math=True` trains `duel_frag_proj` while keeping `forward_v5` frozen."""
     torch.manual_seed(2904)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags = _make_4_bags(rows, shared_mol=False)[:2]
@@ -564,7 +534,6 @@ def test_bug3_freeze_head1_duel_frag_proj_gradients(use_attn_pooling: bool):
 
 
 def test_clean_zeroce_zero_ulp_parity():
-    """Under `clean_head1_math=True`, CE=0.0 == CE=NaN at exact 0.0 ULP across all `SpecUniOut` & TTA outputs."""
     torch.manual_seed(2905)
     store, sp_nan, rows = _tiny_store_and_multi_spectra("nan")
     _, sp_zero, _ = _tiny_store_and_multi_spectra("zero")
@@ -598,7 +567,6 @@ def test_clean_zeroce_zero_ulp_parity():
 
 
 def test_clean_unfrozen_stage1_backward_finite():
-    """Full unfrozen Stage-1 training step with `clean_head1_math=True` and `perm_b=1` has 100% finite grads."""
     torch.manual_seed(2907)
     store, sp_mix, rows = _tiny_store_and_multi_spectra("mixed")
     cfg_tr = _tiny_cfg(clean_head1_math=True, use_latent_ce=True, use_zeroce_multice_head1=False)
@@ -634,7 +602,6 @@ def test_clean_unfrozen_stage1_backward_finite():
 
 
 def test_clean_branch2_presorted_false_and_autocast_parity():
-    """Branch 2 (`presorted=False`, forced chunking) matches Branch 1 & Branch 3, and autocast bf16 stays FP32."""
     torch.manual_seed(2908)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags = _make_4_bags(rows, shared_mol=True)[:1]
@@ -707,7 +674,6 @@ def test_clean_branch2_presorted_false_and_autocast_parity():
 
 
 def test_clean_row_emb_grad_isolation():
-    """Differentiating `e_obs`/`top_e` alone must NOT backprop into `latent_ce_est` or `forward_v5.obs`."""
     torch.manual_seed(2909)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags = _make_4_bags(rows, shared_mol=False)[:2]
@@ -739,9 +705,6 @@ def test_clean_row_emb_grad_isolation():
 
 
 def test_bug3_freeze_head1_with_latent_ce_and_eval_in_enable_grad():
-    """Exact v29 Stage-2a config (`clean_head1_math=True`, `use_latent_ce=True`, `freeze_head1()`):
-    keeps `forward_v5` frozen, trains `duel_frag_proj` + `latent_ce_est`, and works under `eval()` in `enable_grad()`.
-    """
     torch.manual_seed(2910)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     bags = _make_4_bags(rows, shared_mol=False)[:2]
@@ -796,7 +759,6 @@ def test_bug3_freeze_head1_with_latent_ce_and_eval_in_enable_grad():
 
 
 def test_wl_cap_duplicate_cands_and_zero_scan_bag():
-    """`compute_wl_for_unified_batch` handles heavy candidate duplication (`sum(slot_nf) >> 1.5*frags`) and 0-scan bags."""
     torch.manual_seed(2911)
     store, spectra, rows = _tiny_store_and_multi_spectra("mixed")
     cfg = _tiny_cfg(clean_head1_math=True, use_latent_ce=True, use_attn_pooling=True)

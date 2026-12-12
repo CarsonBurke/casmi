@@ -1,5 +1,3 @@
-"""Issue calibrated scores on the frozen 41019 Duplex orders, before grade."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ PAIRS = tuple(
 
 
 def submit(p, z, arm):
-    """A full database competition and a conditional replacement inside the database channel."""
     old = p.db[:, :128]
     good = np.isfinite(old)
     require(
@@ -189,7 +186,7 @@ def restore(role, doc):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     args = parser.parse_args()
     with usage.Scope() as scope:

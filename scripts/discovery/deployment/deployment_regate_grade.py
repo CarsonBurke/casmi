@@ -1,5 +1,3 @@
-"""Open exposed controls after joint re-gating and fixed physical prices have been sealed."""
-
 from __future__ import annotations
 
 import argparse
@@ -64,12 +62,6 @@ def attach(role, pin):
 
 
 def bounds(menu, slot, indices, delta):
-    """Exact attainable RR interval, holding old costs on shared positions fixed.
-
-    Unavailable movements have no assigned score. A newly reached answer
-    can rank anywhere among its issued rivals. Old answers compete against
-    known positions and receive all unknown candidates above or below.
-    """
     n, width = menu.sid.shape
     known = indices >= 0
     require(
@@ -107,11 +99,6 @@ def bounds(menu, slot, indices, delta):
 
 
 def cost(g, truth, score, term, integrated=None):
-    """Formula and structure NLL. Vary only beta in anchor + beta*term.
-
-    For the integrated head the marginal formula mass depends on beta via
-    its own posterior. The conditional structure probabilities stay native.
-    """
     p = pg.probabilities(g, score)
     loss = pg.loss(p, truth)
     if term is None:
@@ -133,7 +120,6 @@ def cost(g, truth, score, term, integrated=None):
 
 
 def describe(rows, reference, truth, nll, slope, mask, offered):
-    """Report every missing owner, conditioning only the explicit likelihood terms."""
     match = rows["match"]
     old = reference["match"]
     added = mask & match & ~old
@@ -174,7 +160,6 @@ def combine(role, labels, values):
 
 
 def channels(g, truth, score, menu, coefficient, masks):
-    """Local pressure of each native contraction with the chemistry and all other prices fixed."""
     probability = pg.probabilities(g, score)
     fp, latent = (v[g.pos].astype(float) for v in menu.contractions)
     native = menu.native[g.pos].astype(float)
@@ -304,7 +289,7 @@ def run(role, pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=gate.ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

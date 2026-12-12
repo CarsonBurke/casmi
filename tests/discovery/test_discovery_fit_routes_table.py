@@ -1,5 +1,3 @@
-"""Virtual acquisition rows, restored training derivatives and mass sign checks."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Independent compact-control issuer. Only measured fit partitions and frozen class weights."""
-
 from __future__ import annotations
 
 import json

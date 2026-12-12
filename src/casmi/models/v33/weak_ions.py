@@ -1,11 +1,3 @@
-"""All-positive Forward discovery for a single slate, with bounded workspaces.
-
-Logits are normalized before summing ion lanes. GPU tiles collapse duplicate
-(instance, mass-bin) entries before transfer. Only sorted, occupied bins survive
-a Forward chunk, using eight bytes per entry. No discovery state is reusable
-between slates, parameter updates or acquisition policies.
-"""
-
 from __future__ import annotations
 
 import math
@@ -31,8 +23,6 @@ _Row = tuple[np.ndarray, np.ndarray]
 
 @dataclass(frozen=True)
 class PositiveBins:
-    """One sorted (int32 bin, float32 probability) row per global scan instance."""
-
     by_instance: dict[int, _Row]
 
     @classmethod
@@ -53,13 +43,6 @@ def positive_ion_bins(
     *,
     lanes_per_tile: int = LANES_PER_TILE,
 ) -> PositiveBins:
-    """Sum every finite positive lane per candidate and scan, including coincidences.
-
-    Normalize in the same FP32 arithmetic as the live Forward. Use double
-    precision in the stable segmented sum, then round to the packer's FP32
-    probability once after merging tile boundaries. No clipping up to a
-    synthetic lower bound. Underflowed FP32 bins are not positive predictions.
-    """
     logits = out["row_log_p_det"]
     valid = out["row_item_valid"]
     ion_mz = out["row_ion_mz"]
@@ -110,7 +93,6 @@ def positive_ion_bins(
 
 
 def _gather(rows: list[tuple[int, _Row]], ids: np.ndarray, n: int) -> np.ndarray:
-    """Only materialize a candidate-by-bin tile or the requested final columns."""
     matrix = np.zeros((n, ids.size), dtype=np.float32)
     for i, (bins, probs) in rows:
         pos = np.minimum(np.searchsorted(bins, ids), bins.size - 1)
@@ -119,7 +101,6 @@ def _gather(rows: list[tuple[int, _Row]], ids: np.ndarray, n: int) -> np.ndarray
 
 
 def _union_max(rows: list[tuple[int, _Row]]) -> tuple[np.ndarray, np.ndarray]:
-    """One maximum per occupied bin, never a candidate-by-union matrix."""
     if not rows:
         return np.empty(0, np.int32), np.empty(0, np.float32)
     length = 1 + max(int(bins[-1]) for _, (bins, _) in rows)
@@ -168,16 +149,6 @@ def select_positive_bins(
     *,
     cells_per_tile: int = CELLS_PER_TILE,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the exact top disagreement bins of this scan, in canonical order.
-
-    For any group of candidates, every probability, median and standard
-    deviation lies in [0, p_max]. Thus every disagreement (including a
-    within-formula maximum) is bounded by p_max * (1 + abs(tiebreak)).
-    Traverse bins in descending p_max. Once the next upper bound is strictly
-    below the kth score, all remaining bins lose, even after tie breaking.
-    Per-scan top K contains every possible global top K winner. No lower
-    intensity cut or probabilistic subsampling participates in the decision.
-    """
     n = len(valid)
     rows, ids, maxima = _scan_population(pool, instances, valid, present, pmz, cfg)
     order = np.argsort(-maxima, kind="stable")
@@ -217,8 +188,6 @@ def select_positive_bins(
 
 @dataclass(frozen=True)
 class AbsenceContext:
-    """Acquisition features shared by selection and final absent-edge scoring."""
-
     pmz: float
     ce: float
     has_ce: float
@@ -255,13 +224,6 @@ def _absence_ranges(
     *,
     cells_per_tile: int = 65_536,
 ) -> np.ndarray:
-    """Exact pairwise span in estimated log P(no observed ion | candidate).
-
-    The detection MLP need not be monotone. Read every positive candidate
-    probability and one zero iff any valid candidate has no ion at this bin.
-    No fitting, no gradient through the discrete decision, and no candidate
-    identity, target, priors or global cross-slate state enter this calculation.
-    """
     device = next(head.parameters()).device
     count = ids.size
     features_t = torch.as_tensor(features, device=device)
@@ -330,11 +292,6 @@ def select_occupancy_bins(
     context: AbsenceContext,
     head: torch.nn.Module,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Contrast the same learned absence evidence across all actual rivals.
-
-    This ranks preliminary ion bins. Selected edges are still rematched to
-    the full Forward using the original higher-resolution mass tolerance.
-    """
     rows, ids, maxima = _scan_population(pool, instances, valid, present, context.pmz, cfg)
     if not len(ids):
         return ids, np.empty((len(valid), 0), dtype=np.float32), maxima

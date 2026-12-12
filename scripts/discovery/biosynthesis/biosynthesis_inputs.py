@@ -1,5 +1,3 @@
-"""Seal FIT-only counterfactuals and disjoint unlabeled deployment projections."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ def checked(path, pin):
 
 
 def nearest(groups, scores, target):
-    """Retain exactly the true slot and up to three real same-composition runners."""
     rows = np.flatnonzero(target < scores.shape[1])
     slot = target[rows]
     candidate = groups[rows]
@@ -91,7 +88,6 @@ def training():
 
 
 def real_sites(wanted):
-    """Resolve each distinct shelf row once from earlier sealed site stores."""
     from scripts.discovery import deployment_regate_geometry, selection_chemistry_data
 
     seen = np.zeros(len(wanted), bool)
@@ -163,6 +159,6 @@ def publish(name):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("name", choices=["fit", "held"])
     publish(parser.parse_args().name)

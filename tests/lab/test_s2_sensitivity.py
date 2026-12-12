@@ -1,9 +1,3 @@
-"""Stage 2's sensitivity study (`casmi.studies.s2_sensitivity`) on a tiny synthetic pool: the re-scoring
-deltas, the jitter each fit sees (and that a split bag sees the same), the headline and the bagged output.
-
-Stage 2's fit (`casmi.rank.fit_oof`) is replaced by a recorder that scores each candidate by its (jittered)
-`fwd_ll`, so what is tested is the study's own bookkeeping, not LightGBM."""
-
 import json
 import sys
 from pathlib import Path
@@ -39,8 +33,6 @@ def test_jittered_columns_are_the_forward_scores():
 
 
 def _tables(tmp_path, seed: int = 0) -> dict[str, str]:
-    """Pool (sorted by qid, ik14), stage-1 ranked table, a forward score table, two re-scorings of it and the
-    queries; every query's truth is among its candidates."""
     rng = np.random.default_rng(seed)
     n = N_Q * N_C
     qid = np.repeat(np.arange(N_Q, dtype=np.uint32), N_C)
@@ -67,8 +59,6 @@ def _tables(tmp_path, seed: int = 0) -> dict[str, str]:
 
 
 class _Recorder:
-    """Stands in for `fit_oof`: keeps each call's candidates and options, and scores by `fwd_ll`."""
-
     def __init__(self):
         self.calls: list[tuple[pl.DataFrame, dict]] = []
 
@@ -223,8 +213,6 @@ def _headline_inputs(seed: int = 0):
     (True, False, (1 - NON_NP_SHARE) + NON_NP_SHARE * 0.5),
 ])
 def test_headline_is_the_class_mix_weighted_mrr_of_stage2(first, first_non_np, want):
-    """Every class present in the headline pools sums to its share, so a truth ranked first by stage 2 in
-    every query scores 1, second 1/2; the cleared score enters at `NON_NP_SHARE`."""
     full, short, truth, queries = _headline_inputs()
     n = short.sum()
     rank_ix = np.tile(np.arange(TOP), N_Q)

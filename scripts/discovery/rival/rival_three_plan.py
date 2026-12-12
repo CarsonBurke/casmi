@@ -1,5 +1,3 @@
-"""Answer-free native K3 axis census for the union of sixteen blind catalogue masks."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +34,6 @@ def binding():
 
 
 def union(index, h, doc):
-    """Use alias classes and prices only, even though the same sealed file holds labels."""
     with np.load(checked(bank.ROOT / "bank.npz", doc["bank"])) as f:
         classes, native = f["_classes"], f["_native"]
     require(
@@ -82,7 +79,6 @@ def pack(graph, rows):
 
 
 def compact(pool, left, right, source=None):
-    """Compact in extension order. The native tail also numbers from one."""
     old = plan.native("fit", pool)
     if source is None:
         source = physical.render.read(bank.receipt(BANK)["render"], "render")

@@ -1,5 +1,3 @@
-"""Compare scan-specific and bundle-level formation rates on sealed raw menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ def comparisons(keys):
 
 
 def describe(mask, rows, losses):
-    """Keep repeat as the common control, separately count scan vs bundle decisions."""
     result = previous.describe(mask, rows, losses, "repeat")
     scan = rows["scan"]
     bundle = rows["bundle"]
@@ -135,7 +132,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(previous.CONTROL))

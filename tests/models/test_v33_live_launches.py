@@ -1,5 +1,3 @@
-"""Host metadata and gradient support on mixed-size, partially supervised batches."""
-
 from dataclasses import replace
 
 import numpy as np

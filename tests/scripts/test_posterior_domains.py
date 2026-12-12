@@ -1,5 +1,3 @@
-"""Adversarial controls for the leave-domain selector, using no archival outcomes."""
-
 import numpy as np
 import polars as pl
 import pytest

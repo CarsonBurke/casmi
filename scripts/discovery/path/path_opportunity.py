@@ -1,5 +1,3 @@
-"""Fixed next-break competition and foreground activity on the signed two-boundary reader."""
-
 from __future__ import annotations
 
 import json
@@ -103,12 +101,10 @@ def contract():
 
 
 def pressure(rate, group, cardinality):
-    """Partner hazards for all eligible routes, excluding self."""
     return (cleavage.pool(group, rate, cardinality)[group] - rate).clamp_min(0.0)
 
 
 def normalize(rate, candidate, remaining, size, *, random=False):
-    """Attenuation to integrate over alternative next breaks and its exact partition."""
     if random:
         h = (1.0 + remaining).reciprocal()
     else:
@@ -117,7 +113,6 @@ def normalize(rate, candidate, remaining, size, *, random=False):
 
 
 def marginals(single, pair, i, j, weight, scans):
-    """Same efficiency, separate efficiencies, a second-step nuisance, or one per-bond multiplier."""
     scale = scans.clamp_min(1).rsqrt()[:, None]
     only, edge, both = [], [], []
     outcomes = {}
@@ -147,7 +142,6 @@ def marginals(single, pair, i, j, weight, scans):
 
 
 def credit(scores):
-    """Three-player Shapley allocation from the seven non-empty coalition scores."""
     grand = scores[7]
     shares = []
     for i, j, k in ((1, 2, 4), (2, 4, 1), (4, 1, 2)):

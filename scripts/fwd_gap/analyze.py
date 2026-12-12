@@ -1,4 +1,3 @@
-"""Exact signed pair strata and algebraic likelihood counterfactuals."""
 from __future__ import annotations
 
 import argparse
@@ -200,7 +199,7 @@ def summarize(frame):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--data", type=Path, default=Path("data"))
     cli.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()

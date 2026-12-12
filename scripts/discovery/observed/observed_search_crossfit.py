@@ -1,5 +1,3 @@
-"""Four disjoint-family product likelihoods and aligned held predictions."""
-
 from __future__ import annotations
 
 import json
@@ -60,7 +58,6 @@ def proof():
 
 
 def reorder(folds, counts):
-    """Group owners and variable-length rows into contiguous held-out intervals."""
     require(
         folds.ndim == 1
         and counts.shape == folds.shape
@@ -89,7 +86,6 @@ def likelihood(offset, counts, target):
 
 
 def design(x, grid):
-    """Identical product descriptors to the full fit, omitting unused priors."""
     counts = fit.upload(x.counts, torch.int64)
     owner = torch.repeat_interleave(
         torch.arange(len(counts), device="cuda"), counts, output_size=len(x.visible)
@@ -213,7 +209,6 @@ def receipt(pin):
 
 
 def load(pin):
-    """One length-30 coefficient vector per excluded nested family fold."""
     rows = receipt(pin)["folds"]
     weights = {int(k): np.asarray(v["coefficients"], np.float64) for k, v in rows.items()}
     for w in weights.values():
@@ -223,7 +218,6 @@ def load(pin):
 
 
 def declared(pin, x):
-    """Read the signed held increments only on their exact declared FIT axis."""
     doc = receipt(pin)
     path = ROOT / "fit" / "increment.npy"
     require(

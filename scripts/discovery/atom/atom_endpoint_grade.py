@@ -1,5 +1,3 @@
-"""Paired intervention contrasts on sealed endpoint tapes, with full denominator."""
-
 import argparse
 import json
 

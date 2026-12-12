@@ -1,68 +1,3 @@
-"""Formula-group training data for the fragment-kinetics trainer (`docs/history/fragment-kinetics-trainer-2026-11-12.md`,
-sections 2 and 3), packed so that the loader only slices arrays (`casmi.e2s.kpack`).
-
-    python -m casmi.e2s.kgroups --out data/tmp/e2s_20261109/kg
-
-Members are fwd-v2's training molecules (`training_spectra`: its eligible spectra, nothing E2S holds out)
-whose formula the isomer store holds and which may anchor a list (`Anchors.trainable`). They are cut into groups
-of at most `max_members` molecules of one formula (a formula's molecules in a fixed random order, in balanced
-chunks), so a group's truths are real rivals to each other. Each member is in L or R by its Bemis-Murcko scaffold
-(R: about `r_share` of scaffolds; an acyclic molecule is its own scaffold): the likelihood trains on L, ranking
-queries come from R.
-
-`rank_groups` of the groups that have at least two members, one of them in R (eligible), also get one shared
-candidate list, and with `all_eligible` every eligible group does: the `rank_groups` drawn first and listed exactly
-as a build without it lists them, from the build's random stream, then the rest from a stream of their own
-(`list_tiers`, `tier_streams`). The rest's records follow the first tier's in packed/, so the first tier's packed
-rows are a build's without the rest too: S2 (ksel draws it from those lists), its reads and every edge count keyed
-by those rows stay valid. A list holds at most `cands` rows: the members' truths, then per member in turn its
-nearest database isomers, reach rows (`casmi.generate.reach`, the version it exports: the generator's products for
-the member as owner) that are a database compound, other reach rows, natural-product members of the formula and
-uniform isomers, by quota. A row that is a member under the metric (same key) or repeats a row already listed is
-skipped; a keyless reach row whose skeleton a member or another row of the group shares is dropped (it could be
-that compound), not keyed.
-
-Source parity (section 3): "generated" must not only ever label negatives.
-- A member of a novel owner (reach's `known` false: its world cut at its `r`, serving's C3) whose truth the
-  generator wrote within serving's budget (reach's `made` < ROWS) is presented in the list as that generated row (`made_smiles`, coupled as every generated row is) at the rate that makes the
-  share of drawn truths among the list truths serving's share (`generated_truth_share`); its database form is
-  then not in the list. Its reach rows are its main rows only: a truth the database lacks is no seed.
-- A reach row that is a database compound is presented as drawn (generated) with probability `DB_DRAWN`, as the
-  database row otherwise, in reach's order either way; one form a list. Its store row names it in both forms, so
-  a drawn copy is never dropped as ambiguous.
-- Every other member's reach rows are its main rows and its self rows (the owner as its only seed: serving's
-  list of a truth the database holds).
-`drawn` marks the rows in the generated form: a probe separating drawn truths from drawn negatives reads it.
-
-A list whose featurisable truths are fewer than two or none in R is left out (counted).
-
-Identity (`uid`): a database row is its store row (also drawn); else a keyed row is its metric key, else its identity
-digest as drawn (reach's `ident`: two tautomers are two rows, as serving lists them). Skeletons are of one
-definition throughout (`casmi.structure.skeleton.SKELETON`, which the store, its masks and reach's rows record and
-`IsomerStore` and `Reach.check` check): a database row's is the store's `skel`, a member truth's its store row's,
-or, without one, its structure's (`casmi.structure.digests.skeletons`, by its id in the drawn-graph store).
-
-Masks: the isomer store's (no held-out structure, no blocked row) on the database rows,
-no row with a key of the evaluation shortlist (A3) or a held-out key, database rows on a blocked skeleton (the
-masks' set, `IsomerStore.blocked_skeletons`) dropped and counted, and no drawn row on a blocked skeleton (counted:
-reach left them out). The reach tables must be of this store build, split, masks and skeleton definition
-(`Reach.check`). Reach rows the owner's novelty took out of its
-world (`deleted`) are left out as serving leaves them out.
-
-Tautomers: every row is read as drawn; nothing here works per row on tautomers (the design doc's decision).
-
-Writes to OUT:
-    members.parquet   mol_id, group, formula, split ("L" | "R"), e180, row (in packed/: its database form, what
-                      the likelihood reads), list_row (in packed/: the form its list presents), drawn (list_row is
-                      the generated row), spectra
-    cands.parquet     group, row (in packed/), kind (KINDS), owner (the member whose quota drew it; the truth's
-                      own mol_id for a truth), key (empty where unknown and not needed), drawn
-    packed/           `kpack.pack_store` of every member truth and candidate, formulas sorted by mass
-    spectra/          `kpack.PackedSpectra` of every member spectrum
-    smiles.parquet    row (in packed/), smiles: each record's SMILES, what its packed record was made from
-    build.json        counts, leak checks, configuration
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -102,7 +37,6 @@ CAND_SCHEMA = {"group": pl.Int64, "kind": pl.UInt8, "owner": pl.Int64, "key": pl
 
 
 def member(sorted_keys: np.ndarray, x: np.ndarray) -> np.ndarray:
-    """Whether each of `x` is in `sorted_keys` (ascending, unique): `np.isin` without sorting the large side each call."""
     if not len(sorted_keys):
         return np.zeros(len(x), bool)
     at = np.minimum(np.searchsorted(sorted_keys, x), len(sorted_keys) - 1)
@@ -110,7 +44,6 @@ def member(sorted_keys: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 
 def a3_keys() -> tuple[np.ndarray, np.ndarray]:
-    """The evaluation shortlist's keys (ik14 as S14): every row's, and its non-truth rows'."""
     a3 = pl.read_parquet(A3_SHORT, columns=["ik14", "is_true"])
     every = np.unique(a3["ik14"].cast(pl.Binary).to_numpy().astype("S14"))
     wrong = np.unique(a3.filter(~pl.col("is_true"))["ik14"].cast(pl.Binary).to_numpy().astype("S14"))
@@ -118,8 +51,6 @@ def a3_keys() -> tuple[np.ndarray, np.ndarray]:
 
 
 def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
-    """fwd-v2's own training spectra (`casmi.forward.train.main`; `fwd_cfg` its training config), less any
-    structure E2S holds out, by mol id."""
     from casmi.training import eligible_spectra, group_by_mol
 
     corpus = MolStore(ROOT / fwd_cfg.molstore)
@@ -134,10 +65,6 @@ def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
 
 
 def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
-    """The shared molecule cache's (`mol_cache`) row of every distinct SMILES of `smiles` (columns smiles, idx),
-    featurising and appending those it lacks on `workers` processes (`casmi.structure.featurise.ensure`: one parse
-    each, the drawn store fed from it). Open the cache's `MolStore` after this, so its view covers the appended
-    rows."""
     cache, distinct = mol_cache(), smiles.unique()
     found = cache.found(distinct)
     cached = len(found)
@@ -152,14 +79,11 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
 
 
 def committed_before(cache: CSRCache, when: float) -> int:
-    """How many rows `cache` had committed at time `when` (seconds since the epoch): the first row of the first
-    index part written after it. Rows are only appended, so a store packed then can only hold those."""
     later = [int(p.stem) for p in (cache.root / "index").glob("*.parquet") if p.stat().st_mtime > when]
     return min(later) if later else len(cache)
 
 
 def _canonical(smiles: str) -> bool:
-    """Whether `smiles` is RDKit's own writing of itself: what `cuts.couple` and the products write."""
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles(smiles)
@@ -167,20 +91,6 @@ def _canonical(smiles: str) -> bool:
 
 
 def recover_smiles(out: Path, sample: int = 5000, workers: int = 8, seed: int = 0, log=print) -> tuple[pl.DataFrame, dict]:
-    """The SMILES of every packed record of a build at `out` written before `build` kept them (smiles.parquet):
-    (row, smiles) in record order, and a report.
-
-    Packing copies a record's mol_cache row, so its graph arrays (`kpack.source_rows`, against the rows the cache
-    had committed when packed/ was written) name its SMILES, or a few spellings the arrays cannot tell apart (an
-    aromatic and a Kekulé form, a form with and one without stereo). Those are decided by how the build wrote each
-    record: a member truth is its store row's SMILES or else its corpus SMILES (`build`'s `truth_smiles`); a
-    database candidate is a SMILES of the store's rows of its formula with its key; a drawing (a drawn candidate
-    or a truth listed as drawn) is RDKit's writing (`cuts.couple`) of a stereo-free form (`cuts` cuts the
-    stereo-free tautomer), so a spelling with stereo or one RDKit would rewrite is none.
-    Records are distinct SMILES, so a cache row decided for one is no other's. Checked on a uniform `sample`: the
-    metric key of the SMILES recovered equals the corpus key of a member truth and the key a drawn candidate was
-    listed with (reach's metric key), and a truth listed as drawn has its truth's key; a database candidate's key
-    (the database's InChIKey) must be a stored row's of its SMILES."""
     from casmi.e2s.kpack import source_rows
     from casmi.eval.candidates import metric_keys
 
@@ -298,7 +208,6 @@ class GroupConfig:
 
 
 def chunk_formulas(mols: np.ndarray, formula: np.ndarray, max_members: int, rng: np.random.Generator) -> np.ndarray:
-    """Group id per molecule: each formula's molecules in random order, in ceil(n / max_members) balanced chunks."""
     group = np.empty(len(mols), np.int64)
     order = np.lexsort((rng.random(len(mols)), formula))
     f = formula[order]
@@ -314,23 +223,15 @@ def chunk_formulas(mols: np.ndarray, formula: np.ndarray, max_members: int, rng:
 
 
 def list_tiers(eligible: np.ndarray, rank_groups: int, all_eligible: bool, rng: np.random.Generator) -> list[np.ndarray]:
-    """The groups that get a list, in tiers (each sorted): `rank_groups` of `eligible` at random (the build's one
-    draw for them, consuming `rng` alike either way), then with `all_eligible` the rest."""
     first = np.sort(rng.choice(eligible, min(rank_groups, len(eligible)), replace=False))
     return [first, np.setdiff1d(eligible, first)] if all_eligible else [first]
 
 
 def tier_streams(rng: np.random.Generator, seed: int, tiers: int) -> list[np.random.Generator]:
-    """Each tier's random stream: the build's `rng` for the first, so its draws are a one-tier build's; tier t's
-    own (seed, t) after, so no later tier moves an earlier one's."""
     return [rng, *(np.random.default_rng((seed, t)) for t in range(1, tiers))]
 
 
 def draw_truths(reachable: np.ndarray, tier: np.ndarray, rngs: list[np.random.Generator], target: float) -> tuple[np.ndarray, list[float]]:
-    """Which members' truths are listed as drawn (source parity): per tier t (`tier`: per member, -1 unlisted),
-    each of its `reachable` members with the probability that makes `target` the share of drawn truths among the
-    tier's list truths, one uniform per member from the tier's stream. Returns the flags and each tier's
-    probability."""
     drawn, p = np.zeros(len(tier), bool), []
     for t, r in enumerate(rngs):
         in_t = tier == t
@@ -340,9 +241,6 @@ def draw_truths(reachable: np.ndarray, tier: np.ndarray, rngs: list[np.random.Ge
 
 
 def generated_truth_share(owners: pl.DataFrame, budget: int = ROWS) -> float:
-    """The share of served queries holding their truth in the list that hold it as a generated row only: class C3
-    (the database lacks the truth) at the rate the generator writes a novel training owner's key within `budget`
-    rows (reach's owners: `made`, `known`, `unblocked`, `status`), beside C1 and C2 (the database holds it)."""
     novel = owners.filter(pl.col("status").is_null() & ~pl.col("unblocked") & ~pl.col("known"))
     made = float((novel["made"].cast(pl.Int64).fill_null(budget) < budget).mean())
     c3 = CLASS_MIX["C3"] * made
@@ -350,11 +248,6 @@ def generated_truth_share(owners: pl.DataFrame, budget: int = ROWS) -> float:
 
 
 class Reach:
-    """Sealed reach tables (`casmi.generate.reach`, its VERSION unless `version` pins the making they were sealed
-    under: the tables' layout is one across versions) of a set of owners: their rows not `deleted` (main
-    rows, then self rows: seed -1) as columns, their seeds' stored SMILES, whether the generator wrote their own
-    key within ROWS rows (`made`, `made_smiles`)."""
-
     COLUMNS = ("mol_id", "order", "key", "skel", "ident", "seed", "site", "sub", "db_row")
 
     def __init__(self, path: Path, owners: np.ndarray, version: int = VERSION):
@@ -379,15 +272,12 @@ class Reach:
         self.owners = pl.read_parquet(path / "owners.parquet", columns=["mol_id", "known", "unblocked", "status", "made", "made_smiles"])
 
     def check(self, inputs: dict) -> None:
-        """Raises unless the rows were made from these inputs (`store_inputs`): their `db_row` index, and their
-        `skel` is of the definition of, one store build, split and set of masks."""
         made = json.loads((self.path / "manifest.json").read_text())["inputs"]
         differ = sorted(k for k, v in inputs.items() if json.loads(json.dumps(made.get(k))) != json.loads(json.dumps(v)))
         if differ:
             raise ValueError(f"{self.path}: reach rows made from other inputs ({', '.join(differ)})")
 
     def rows(self, mol: int, self_rows: bool = True) -> pl.DataFrame:
-        """The owner's rows (empty if none): its main rows by `order`, then (`self_rows`) its self rows."""
         i = int(np.searchsorted(self.mols, mol))
         if i == len(self.mols) or self.mols[i] != mol:
             return self.t.clear()
@@ -395,31 +285,22 @@ class Reach:
         return self.t.slice(int(self.off[i]), n)
 
     def made(self, mols: np.ndarray) -> tuple[np.ndarray, list[str | None]]:
-        """Per owner of `mols`, the rows the generator wrote before its own key (-1: not within ROWS, or no
-        owner) and its drawing then."""
         t = pl.DataFrame({"mol_id": np.asarray(mols).astype(np.uint32)}).join(self.owners, on="mol_id", how="left", maintain_order="left")
         made = t["made"].cast(pl.Int64).fill_null(-1).to_numpy()
         return np.where(made < ROWS, made, -1), t["made_smiles"].to_list()
 
 
 def store_inputs(store: IsomerStore, splits: Path) -> dict:
-    """What reach rows must have been made from to be read with this store and split (`reach._inputs`' keys)."""
     return {"build": store.meta["build"], "splits": split_identity(splits), "masks": file_digest(store.exclusions),
             "blocked_skeletons": file_digest(store.exclusions.with_name("skels.npy")), "skeleton": store.skeleton_definition}
 
 
 def uid() -> pl.Expr:
-    """A row's compound: its database row (in either form: reach's db_row is the store row with the drawing's
-    graph, whose key is the store's InChIKey, not the metric key), else its metric key, else its drawing."""
     return (pl.when(pl.col("db_row") >= 0).then(pl.format("db:{}", pl.col("db_row")))
             .when(pl.col("key") != "").then(pl.col("key")).otherwise(pl.format("id:{}", pl.col("ident"))))
 
 
 def drop_ambiguous(c: pl.DataFrame, mem: pl.DataFrame) -> pl.DataFrame:
-    """Rows of `c` (group, skel, key, db_row, ident) less the unidentified ones (no key, no database row) whose
-    (group, skeleton) a member (`mem`: group, skel) or another compound (`uid`) of the group also has: such a row
-    could be that compound, since tautomers share a skeleton. Copies of one compound are not rivals of each other
-    (`select` keeps one)."""
     seen = c.select("group", "skel", uid=uid()).unique()
     shared = (pl.concat([seen.select("group", "skel"), mem.select("group", "skel").unique()])
               .group_by("group", "skel").len().filter(pl.col("len") > 1).select("group", "skel", shared=pl.lit(True)))
@@ -428,12 +309,6 @@ def drop_ambiguous(c: pl.DataFrame, mem: pl.DataFrame) -> pl.DataFrame:
 
 
 def select(c: pl.DataFrame, mem: pl.DataFrame, size: np.ndarray, cands: int) -> pl.DataFrame:
-    """Pass 2 of `build`: from the over-full rows `c` (`CAND_SCHEMA`, in drawing order), drop every row with a
-    member's metric key (`mem`: group, key; database identities of members are excluded in pass 1) and every
-    repeat of a compound (`uid`) within a group, then keep per member (`owner`) each source's share of its quota
-    (`QUOTA`, at least one) and fill the rest of the quota with uniform isomers. `size`: members per group; a
-    member's quota is (cands - size) // size. Of a compound drawn for several members, the copy kept is one within
-    its member's source cap where there is one, so a repeat does not take a later member's row."""
     c = c.join(mem.select("group", "key"), on=["group", "key"], how="anti", maintain_order="left")
     n = size[c["group"].to_numpy()]
     quota = (cands - n) // n
@@ -453,9 +328,6 @@ def select(c: pl.DataFrame, mem: pl.DataFrame, size: np.ndarray, cands: int) -> 
 
 
 class Candidates:
-    """Pass 1's rows (`CAND_SCHEMA`) as they are drawn. A database row carries the store's InChIKey (`ik14`) and
-    the store's skeleton of it (`skel`); a drawn row, reach's key, skeleton and identity."""
-
     def __init__(self, ik14: np.ndarray, skel: np.ndarray):
         self.ik14, self.skel = ik14, skel
         self.cols: dict[str, list] = {name: [] for name in CAND_SCHEMA}
@@ -466,7 +338,6 @@ class Candidates:
             self.cols[name] += list(v)
 
     def add_db(self, g: int, kind: int, owner: int, rows: np.ndarray) -> None:
-        """Database rows of the store, as database rows."""
         skel = np.asarray(self.skel[rows], np.uint64)
         n = len(rows)
         self._add(g, kind, owner, key=self.ik14[rows].astype("U14").tolist(), skel=skel.tolist(), ident=[0] * n,
@@ -474,9 +345,6 @@ class Candidates:
 
     def add_reach(self, g: int, owner: int, rr: pl.DataFrame, owns: np.ndarray, want_db: int, want_gen: int,
                   rng: np.random.Generator) -> None:
-        """A member's reach rows (`Reach.rows`): the first `want_db` that are a database compound but no member's
-        (`owns`), in reach's order, each listed as drawn with probability `DB_DRAWN` and else as the database row;
-        then `want_gen` of the others at random, drawn."""
         db = rr.filter((pl.col("db_row") >= 0) & ~pl.col("db_row").is_in(pl.Series(owns, dtype=pl.Int64).implode())).head(want_db)
         drawn = rng.random(db.height) < DB_DRAWN
         rows = db["db_row"].to_numpy()
@@ -495,8 +363,6 @@ class Candidates:
 
 
 def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, float], counts: dict) -> None:
-    """`build`'s cost by stage, wall seconds on `cfg.workers` processes, with the records' featurising and packing
-    timed on a random `cfg.profile` of those not in the shared cache (one process, µs per row); writes profile.json."""
     from casmi.e2s.kpack import pack_store
 
     cached = mol_cache().found(smiles)
@@ -525,8 +391,6 @@ def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, fl
 
 
 def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: int = VERSION) -> None:
-    """`reach_version`: the making the reach tables in `reach_dir` must be of (`Reach`); an older one rebuilds a
-    build made on them (data/e2s/kgroups: v6, the splits root's tables)."""
     t0 = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     stages: dict[str, float] = {}
@@ -749,7 +613,7 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: i
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--recover-smiles", action="store_true",
                     help="write smiles.parquet of a build made before builds wrote it (`recover_smiles`), and nothing else")

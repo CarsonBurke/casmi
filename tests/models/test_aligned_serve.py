@@ -1,5 +1,3 @@
-"""The writer in a served ranking on small fixtures: the fusion, the queries' spectra and the stage around them (CPU)."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,7 +14,6 @@ from casmi.spectra import AdductVocab
 
 
 def ranking() -> pl.DataFrame:
-    """Two queries. Query 0: formula A at places 1, 3, 4 and B at 2, 5; query 1: one group of two and a singleton."""
     return pl.DataFrame({"qid": pl.Series([0, 0, 0, 0, 0, 1, 1, 1], dtype=pl.UInt32),
                          "ik14": ["a1", "b1", "a2", "a3", "b2", "c1", "c2", "d1"],
                          "formula": ["A", "B", "A", "A", "B", "C", "C", "D"],
@@ -246,8 +243,6 @@ def test_a_drawn_store_counts_its_rows_and_reads_its_drawings_from_the_shared_st
 
 
 def written_rows() -> pl.DataFrame:
-    """Query 0 (written under A): a1, a shortlist row, then three structures and b2, a row beyond the shortlist;
-    query 1: one structure."""
     return pl.DataFrame({"qid": [0, 0, 0, 0, 0, 1], "ik14": ["a1", "w1", "w2", "b2", "w3", "w4"], "smiles": ["A1", "W1", "W2", "B2", "W3", "W4"],
                          "sampled": [-1.0, -2.0, -3.0, -4.0, -20.0, -0.5], "place": [1, 2, 3, 5, 7, 1], "distinct": [9, 9, 9, 9, 9, 1],
                          "writer": [-5.0, -3.0, -1.0, -2.0, None, -5.0], "prior": [-9.0, -4.0, -7.0, -2.5, None, -6.0],
@@ -256,7 +251,6 @@ def written_rows() -> pl.DataFrame:
 
 
 def group_rows(b: list[float]) -> pl.DataFrame:
-    """Query 0's formula A rows with a likelihood and the fused score `b`; query 1 has no group."""
     return pl.DataFrame({"qid": [0, 0, 0], "ik14": ["a1", "a2", "a3"], "writer": [-6.0, -4.0, None], "b": b}, schema_overrides={"qid": pl.UInt32})
 
 

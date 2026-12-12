@@ -1,10 +1,3 @@
-"""Opt-in Writer issuance with a compact disposition ledger and independent replay.
-
-Use issue --draw-root DIR --release NEW --native-sha256 ... --free-sha256 ...
-on an authorized paired V5 tape. Verify with verify --draw-root DIR --release NEW
---sha256 ... using the issued resolution digest. The ordinary writer is unchanged.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -41,8 +34,8 @@ class State(IntEnum):
 SCHEMA = {"ordinal": pl.UInt32, "state": pl.UInt8, "formula": pl.String, "key": pl.String}
 FORMAT = "casmi.discovery.free-ledger.v1"
 ANCHORS = {
-    resolve_fast: "79bcb48507df2282f858540337db2bed5b2388044485a87e00cbb9e6189fd613",
-    audit: "5ecc5eae4da46bad83f4f45bc70e079c57e356f7a06fb5d2ed677714f90747b1",
+    resolve_fast: "288740a68ff012394014ba1afe0d03866b8cf2c7e50f131a617b2c9dfb20335d",
+    audit: "8c48cdb648f4226c1912f5a7e38d0d8f6ee8999f870e30ea8f5de88d86e86df1",
     r: audit.RESOLVER,
 }
 
@@ -58,7 +51,6 @@ def source():
 
 
 def axis(literals):
-    """Lexical ordinals make replay independent of scheduling and decoder iteration order."""
     names = sorted(literals)
     digest = hashlib.sha256()
     for s in names:
@@ -69,8 +61,6 @@ def axis(literals):
 
 
 class Capture:
-    """Observe the frozen resolver through its two call interfaces, without wrapping a worker."""
-
     def __init__(self, pool, store):
         self.pool = pool
         self.store = store
@@ -124,7 +114,6 @@ class Capture:
 
 
 def capture(arms, vocab, roster, pool, n_workers, store):
-    """The drop-in operation for a caller that already has verified paired tapes."""
     check(set(arms) == set(r.ARMS), "incomplete pair")
     fronts, targets = resolve_fast.prepare(arms, vocab)
     observer = Capture(pool, store)
@@ -139,7 +128,6 @@ def capture(arms, vocab, roster, pool, n_workers, store):
 
 
 def streams(arms, vocab, frames, n):
-    """Decode directly from finite completed trajectories, independently of issuer preparation."""
     decoder = audit.Decoder(list(vocab.tokens))
     requests = defaultdict(set)
     result = {}
@@ -168,7 +156,6 @@ def streams(arms, vocab, frames, n):
 
 
 def dispositions(table, stats, index, requests, store):
-    """Bind each key to its own exact spelling. Never fill misses during verification."""
     names, digest = axis(index)
     check(stats["axis"] == digest and stats["literals"] == len(names), "changed literal axis")
     check(
@@ -225,7 +212,6 @@ def dispositions(table, stats, index, requests, store):
 
 
 def verify(arms, vocab, roster, frames, table, stats, store):
-    """Refuse any earlier unaccounted draw, even with a correct and backed top K."""
     names = roster["molecule_id"].to_list()
     check(len(set(names)) == len(names), "repeated owner")
     views, index, requested = streams(arms, vocab, frames, len(names))
@@ -244,7 +230,6 @@ def verify(arms, vocab, roster, frames, table, stats, store):
 
 
 def raw_inputs(root, pins):
-    """Read the frozen V5 paired protocol from a caller-selected, signed input directory."""
     check(set(pins) == set(r.ARMS) and not root.is_symlink(), "bad input pair")
     vocab, roster = r.inputs()
     arms = {}
@@ -281,7 +266,6 @@ def raw_inputs(root, pins):
 
 
 def save(out, pins, outputs, ledger, stats, code):
-    """Commit the ledger, both arm tables and their common manifest together."""
     check(not out.exists() and not out.is_symlink(), "release exists")
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)
@@ -321,7 +305,7 @@ def load(out, sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     for action in ("issue", "verify"):
         cmd = commands.add_parser(action)

@@ -1,15 +1,3 @@
-"""Authenticated native graph state aligned to physical menu positions.
-
-No element, charge or hydrogen saturation beyond the drawn store. Atom features:
-casmi.chem.ELEMENTS index (masses in ELEMENT_MASSES), degree capped at 6,
-attached H, formal charge + 16, aromatic, ring count capped at 3, minimum
-ring size capped at 9 or 0 outside rings, hybridization (other, sp, sp2, sp3,
-sp3d or sp3d2), total valence capped at 6. Each undirected edge appears once,
-in native orientation. Bond code = order (single 1, double 2, triple 3,
-aromatic 4) + 4 * conjugated + 8 * ring. Padded atoms have valid=False and
-zero features. Padded edges have both endpoints and code zero.
-"""
-
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,10 +29,6 @@ class GraphBatch(NamedTuple):
     bond: torch.Tensor
 
     def mask_atoms(self, mask):
-        """Erase all nine atom fields together. For elemental supervision also
-        suppress global formula, molecule mass and any derived atom features.
-        The graph still reveals connectivity and bond order by design.
-        """
         return self._replace(atom=self.atom.masked_fill(mask[..., None], 0))
 
 
@@ -72,7 +56,6 @@ class GraphTable:
         return self.atom_off[ids + 1] - self.atom_off[ids]
 
     def gather(self, positions, L):
-        """Map flattened menu positions (−1 padding) to [N,L,9] atoms and [N,2L] edges."""
         if L <= 0:
             raise ValueError("empty graph bucket")
         ids = self._ids(positions)
@@ -90,7 +73,6 @@ class GraphTable:
 
 
 def load(role, pin, menu, device="cuda"):
-    """Hash and transfer immutable columns in one bounded, authenticated pass."""
     from scripts.discovery import path_archive, path_device
 
     require(role in PINS and role == menu.role and pin == PINS[role], "wrong graph release")

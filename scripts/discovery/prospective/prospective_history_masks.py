@@ -1,5 +1,3 @@
-"""Public post-grade stratification for the 845. Never an inference or fitting input."""
-
 import hashlib
 import json
 from io import BytesIO

@@ -1,25 +1,3 @@
-"""Reach of the graph writer: does it write a query's structure, and at what rank among its own samples (mlq GPU).
-
-    python -m casmi.one.reach --run runs/one/NAME --out DIR [--holdout FILE] [--draws 1024] [--steps 96] [--limit N]
-
-The queries are the series-held-out cell's (`casmi.aligned.holdout.queries`: the hold-out's absent structures with
-their pack spectra, pools z_np, z_other, z_mate), read as `casmi.aligned.reach --set holdout` reads them for the
-SMILES writer, so the two writers' rows pair query by query. Per query, under its true formula (its heavy atoms are
-the nodes) and the net charge its adduct implies (`net_charge`): `draws` samples at temperature 1
-(`casmi.one.diffusion.sample`, `steps` chunks) from its first 9 spectra; with `--formula-only` from the null
-condition (the chemistry prior's reach).
-
-A sample is a structure if RDKit sanitises its graph (`casmi.e2s.graphs.to_mol`) and its hydrogens and charge add up
-to the formula's and the net charge; distinct structures are distinct canonical SMILES (tautomers of one metric key
-each take a rank, as in the SMILES writer's read). A structure's score is its sample count (the Monte Carlo
-estimate of its probability under the writer; ties by the log-sum-exp of its samples' schedule log-probabilities).
-The truth's rank: the first structure with its skeleton and metric key.
-
-An invocation samples for `--minutes` and keeps its queries' records (OUT/parts); the same command resumes. Outputs:
-rows.parquet (per query: qid, pool, rank, samples, valid, distinct, and the `KEEP` best structures with counts),
-report.json (reach@k per pool, validity, GPU seconds per query, CPU).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,21 +21,15 @@ ADDUCT_CHARGE = {"[M]+": 1, "[M]-": -1}
 
 
 def net_charge(adduct_names: list[str], adduct_ids: np.ndarray) -> np.ndarray:
-    """The molecule's net charge implied by each query's adduct (its first spectrum's): +-1 where the ion is the
-    molecule itself, else 0."""
     table = np.array([ADDUCT_CHARGE.get(n, 0) for n in adduct_names], np.int64)
     return table[np.asarray(adduct_ids, np.int64)]
 
 
 def heavy_atoms(formula: np.ndarray) -> np.ndarray:
-    """A formula's heavy atoms as element indices (the nodes a structure of it has), in element order."""
     return np.repeat(np.arange(len(ELEMENTS)), np.where(np.array(ELEMENTS) == "H", 0, formula)).astype(np.int64)
 
 
 def structure(element: np.ndarray, node: np.ndarray, edge: np.ndarray, hydrogens: int, charge: int) -> str | None:
-    """A sampled graph (one structure's atoms: element (n,), node classes (n,), bond classes (n, n)) as its canonical
-    SMILES, or None when it is not a molecule of the formula: its hydrogens or charge do not add up, or RDKit refuses
-    it (valence, kekulisation)."""
     from rdkit import Chem
 
     from casmi.e2s.graphs import MolTensors, to_mol
@@ -73,8 +45,6 @@ def structure(element: np.ndarray, node: np.ndarray, edge: np.ndarray, hydrogens
 
 
 def rank_query(task: tuple) -> dict:
-    """One query's samples to its record. task: qid, element (n,), nodes (D, n) u8, edges (D, n, n) u8, logq (D,),
-    hydrogens, net charge, truth SMILES, truth metric key."""
     from casmi.chem import metric_key
     from casmi.structure.skeleton import skeleton_digest
 
@@ -217,7 +187,7 @@ def main() -> None:
     from casmi.aligned.holdout import NOVEL_Z
     from casmi.aligned.pack import OUT as PACK
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--checkpoint", default="best.pt")
     ap.add_argument("--out", type=Path, required=True)

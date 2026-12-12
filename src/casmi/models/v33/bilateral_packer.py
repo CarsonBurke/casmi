@@ -1,32 +1,3 @@
-"""Bilateral Slate-Union Peak Grid Packer for ``E-v33-full`` (``BilateralPairformerV33``).
-
-Constructs the symmetric bilateral peak axis ``P = P_obs(<=max_obs) ∪ P_pred_absent(<=max_absent)``
-(default ``64 + 64 = 128``, configurable e.g. ``128 + 64 = 192``) and aligned reference-template
-tensors ``(M<=8, P_tmpl)`` from a bag's unmerged scans, candidates' Forward-v10 per-peak predictions
-and 6-ch posterior attributions, and query-retrieved clean-library reference templates.
-
-Core physical & epistemic invariants:
-1. **Unmerged multi-scan / multi-CE representation with per-scan quota**: ``P_obs`` allocates a
-   fair water-filling quota across non-empty scans so one dense/noisy scan never crowds out
-   other CEs. Every peak carries its scan's ``(ce_norm, has_ce, adduct_id, instrument_id)``.
-2. **Exact physical definition of absent**:
-   - Acquisition window: ``scan_low_mz <= bin_mz < precursor_mz - 1.0`` where default
-     ``scan_low_mz = max(50.0, min_raw_peak_mz - 5.0)``.
-   - Tested against the **RAW pre-denoising peak list** (above ``noise_floor``), observed peaks,
-     and optional ``suppressed_mz`` (peaks removed by ringing / mass-defect / grass-tau filters)
-     so denoiser-suppressed peaks are NEVER falsely marked absent.
-   - Evaluated **per scan/CE** as ``(scan_idx, mz_bin)`` so a peak absent at 10 eV but present at
-     40 eV is distinct from absent everywhere.
-3. **Disagreement-ranked symmetric slate-union**: ``P_pred_absent`` ranks candidate-predicted
-   absent bins by **disagreement across valid candidates** (``max_c p_pred - median_c p_pred``
-   with optional within-same-formula disagreement and exact permutation-invariant ``std``
-   tie-break), NOT raw ``max`` or ``sum``, surfacing single-rival smoking-gun absent peaks instead
-   of majority-shared background fragments.
-4. **Exact candidate-permutation equivariance**: Quantizing predicted m/z onto a fixed grid
-   ``bin_id = round(mz / bin_width_da)`` and sorting candidate rows before exact float64 statistics
-   guarantees bit-identical ``P_obs`` and ``P_pred_absent`` columns regardless of candidate order.
-"""
-
 from __future__ import annotations
 
 import math
@@ -69,8 +40,6 @@ COMMON_TEMPLATE_EDIT_OFFSETS_DA: tuple[float, ...] = (
 
 @dataclass(frozen=True)
 class BilateralPackConfig:
-    """Configuration for ``build_bilateral_peak_grid``."""
-
     max_obs_peaks: int = DEFAULT_MAX_OBS_PEAKS
     max_absent_peaks: int = DEFAULT_MAX_ABSENT_PEAKS
     absent_min_p_pred: float = 0.02
@@ -114,30 +83,6 @@ class BilateralPackConfig:
 
 @dataclass
 class ScanPeaks:
-    """Unmerged single-scan / single-CE observation & candidate predictions for one scan of a bag.
-
-    Observed arrays are aligned along ``P_s`` denoised query peaks:
-      - ``mz (P_s,)``, ``intensity (P_s,)`` (raw or grass-safe normalized intensities).
-      - ``obs_peak_ll (C, P_s)``, ``obs_peak_explained (C, P_s)``, ``obs_peak_llr (C, P_s)``,
-        ``obs_peak_matched (C, P_s)``, ``obs_p_pred (C, P_s)``.
-      - Optional ``obs_attrib (C, P_s, 6)`` (Forward-v10 6-ch posterior attribution).
-      - Optional ``obs_sketch (C, P_s, D_sketch)`` (posterior-weighted fragment + complement sketch).
-
-    Raw / denoiser-suppressed peak lists for exact physical absence testing:
-      - ``raw_mz (P_raw,)`` & optional ``raw_intensity (P_raw,)`` (pre-denoising peaks).
-      - ``suppressed_mz (P_sup,)`` (peaks removed by ringing / mass-defect / grass filters).
-      - ``scan_low_mz`` (defaults to ``max(50.0, min(raw_mz or mz) - 5.0)``).
-      - ``noise_floor`` (raw peaks with intensity ``> noise_floor`` count as present).
-
-    Predicted candidate spectrum pool for ``P_pred_absent`` (provide EITHER pre-binned grid OR ragged):
-      - Pre-binned grid: ``pred_bin_mz (B_s,)``, ``pred_p_pred (C, B_s)``, optional
-        ``pred_attrib (C, B_s, 6)``, optional ``pred_sketch (C, B_s, D_sketch)``.
-      - Ragged per-candidate: ``pred_ragged_mz`` (list of length ``C`` of 1D arrays),
-        ``pred_ragged_p`` (list of length ``C`` of 1D arrays), optional ``pred_ragged_attrib``
-        (list of length ``C`` of ``(N_c, 6)`` arrays), optional ``pred_ragged_sketch``
-        (list of length ``C`` of ``(N_c, D_sketch)`` arrays).
-    """
-
     mz: np.ndarray
     intensity: np.ndarray
     precursor_mz: float
@@ -170,8 +115,6 @@ class ScanPeaks:
 
 @dataclass
 class TemplateSpectrum:
-    """One query-retrieved clean-library reference template ``(S_m, G_m)``."""
-
     mz: np.ndarray
     intensity: np.ndarray
     precursor_mz: float
@@ -181,7 +124,6 @@ class TemplateSpectrum:
 
 
 def _normalize_scan_intensities(intensity: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(i_rel_max [0, 1], w_norm sum=1)`` in float32."""
     raw = np.nan_to_num(np.asarray(intensity, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     raw = np.maximum(raw, 0.0)
     if raw.size == 0:
@@ -199,7 +141,6 @@ def _scan_precursor_mask_and_survival(
     ppm_tol: float = 50.0,
     min_da: float = 0.05,
 ) -> tuple[np.ndarray, float]:
-    """Return ``(is_precursor_ppm (P_s,) bool, precursor_survival_frac float in [0, 1])`` using ppm proximity."""
     mz = np.asarray(sc.mz, dtype=np.float64)
     raw = np.maximum(np.nan_to_num(np.asarray(sc.intensity, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0), 0.0)
     if mz.size == 0:
@@ -220,13 +161,6 @@ def _select_obs_peaks_per_scan_quota(
     precursor_ppm_tol: float = 50.0,
     precursor_min_da: float = 0.05,
 ) -> tuple[list[tuple[int, np.ndarray]], list[float], list[np.ndarray]]:
-    """Select up to ``max_obs_peaks`` observed peaks across unmerged scans using fair water-filling quota.
-
-    When ``separate_precursor_peak=True``, separates surviving precursor peaks (within ppm proximity
-    ``max(precursor_min_da, precursor_ppm_tol * 1e-6 * pmz)``) out of ``P_obs`` into a per-scan
-    ``precursor_survival`` scalar and renormalizes fragment peak weights strictly over fragment peaks
-    (falling back to all peaks only if a scan has zero fragment peaks).
-    """
     n_scans = len(scans)
     if n_scans == 0 or max_obs_peaks <= 0:
         return [], [], []
@@ -319,7 +253,6 @@ def _has_match_within_tol(
     tol_da: float,
     ppm_tol: float,
 ) -> np.ndarray:
-    """Vectorized O(Q log R) test of whether each ``query_mz`` has any peak in ``sorted_ref_mz`` within tol."""
     if sorted_ref_mz.size == 0 or query_mz.size == 0:
         return np.zeros(query_mz.shape, dtype=np.bool_)
     tol = np.maximum(float(tol_da), float(ppm_tol) * 1e-6 * np.abs(query_mz))
@@ -340,10 +273,6 @@ def _bin_scan_predicted_pool(
     bin_width_da: float,
     sketch_dim: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Convert either pre-binned or ragged predicted peaks for one scan into exact candidate-order-invariant bins.
-
-    Returns ``(bin_ids (B,), bin_mz (B,), p_pred (C, B), attrib (C, B, 6), sketch (C, B, D_sketch))``.
-    """
     if sc.pred_bin_mz is not None and sc.pred_p_pred is not None:
         raw_mz = np.asarray(sc.pred_bin_mz, dtype=np.float64)
         p_in = np.asarray(sc.pred_p_pred, dtype=np.float32)
@@ -482,13 +411,6 @@ def _exact_perm_invariant_disagreement(
     use_sf_disagreement: bool,
     std_tiebreak: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute strictly candidate-permutation-invariant disagreement scores across valid candidates.
-
-    Sorting ``p_pred`` along the candidate axis in float64 guarantees exact bit-for-bit invariance
-    to candidate ordering even for floating-point summation in ``std``.
-
-    Returns ``(score (B,), p_max (B,), p_std (B,))``.
-    """
     valid_idx = np.flatnonzero(cand_valid)
     B = int(p_pred.shape[1])
     if valid_idx.size == 0 or B == 0:
@@ -531,7 +453,6 @@ def _exact_perm_invariant_disagreement(
 
 
 def _canonical_scan_fracs(ce_vals: Sequence[float], pmz_vals: Sequence[float]) -> np.ndarray:
-    """Scan-order-invariant physical scan rank in ``[0, 1]`` sorted by ``(ce, pmz)`` with tie averaging."""
     n = len(pmz_vals)
     if n <= 1:
         return np.zeros(n, dtype=np.float32)
@@ -562,12 +483,6 @@ def pack_templates(
     tol_da: float = 0.015,
     ppm_tol: float = 20.0,
 ) -> dict[str, np.ndarray]:
-    """Pack up to ``M`` query-retrieved reference templates into aligned arrays ``(M, P_tmpl, ...)``.
-
-    Zero label leakage: depends strictly on query spectrum ``Q`` and retrieved templates ``(S_m, G_m)``.
-    When ``query_obs_scan_pmz`` is provided, shifted-peak matching uses each peak's own scan precursor
-    ``(q_pmz_i - q_mz_i) ≈ (t_pmz - mz_k)`` for exact per-scan neutral-loss alignment & scan-order invariance.
-    """
     M = int(max_templates)
     Pt = int(max_tmpl_peaks)
     Ds = int(sketch_dim)
@@ -683,15 +598,6 @@ def build_bilateral_peak_grid(
     target: int = -1,
     cfg: BilateralPackConfig | None = None,
 ) -> dict[str, Any]:
-    """Build the complete bilateral ``(C, P <= max_obs + max_absent)`` grid for one bag.
-
-    Guarantees:
-      - Exact candidate-permutation equivariance (permuting candidate order produces identical
-        ``P_obs`` and ``P_pred_absent`` columns and permuted per-candidate rows).
-      - Fair per-scan water-filling quota on ``P_obs``.
-      - Disagreement-ranked, acquisition-windowed, raw-peak-checked ``P_pred_absent`` evaluated
-        per ``(scan_idx, mz_bin)``.
-    """
     c_cfg = cfg if cfg is not None else BilateralPackConfig()
     ll_fwd_arr = np.asarray(ll_fwd, dtype=np.float32)
     C = int(ll_fwd_arr.shape[0])
@@ -1070,7 +976,6 @@ def build_bilateral_peak_grid(
 
 
 def assign_p_bucket(p_actual: int, p_buckets: Sequence[int]) -> int:
-    """Return the smallest static ``P_pad`` bucket ``>= p_actual`` (or the largest bucket)."""
     for bp in p_buckets:
         if p_actual <= int(bp):
             return int(bp)
@@ -1105,7 +1010,6 @@ def collate_v33_bags(
     max_tmpl_peaks: int = DEFAULT_MAX_TMPL_PEAKS,
     pin_memory: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Collate packed v33 bags into padded batch tensors ready for ``BilateralPairformerV33``."""
     B = len(bags)
     if B == 0:
         raise ValueError("Cannot collate empty bag sequence")

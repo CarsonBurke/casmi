@@ -1,5 +1,3 @@
-"""Separate the direct Forward anchor shift from the change in learned residual."""
-
 from __future__ import annotations
 
 import argparse
@@ -96,7 +94,7 @@ def run(v8, v10):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("v8")
     parser.add_argument("v10")
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Read one authorized energy cohort. Role zero opens only after a signed freeze."""
-
 from __future__ import annotations
 
 import argparse

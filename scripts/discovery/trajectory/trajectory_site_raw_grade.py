@@ -1,5 +1,3 @@
-"""Development outcomes on both actual searches after every treatment was issued."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,6 @@ PIN = "0d3c923a707328bd192a6cb9627705f79ad49b1deb07a9b169fae284bc048a8c"
 
 
 def nominations(menu, score):
-    """Leader and runner-up on its own formula and identity of the top 25."""
     valid = menu.sid >= 0
     x = np.where(valid, score, -np.inf)
     top = np.argsort(-x, kind="stable", axis=1)
@@ -141,7 +138,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=event.ROLES)
     args = parser.parse_args()
     run = event.trial("trajectory_site_issue")

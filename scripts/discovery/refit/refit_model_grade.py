@@ -1,5 +1,3 @@
-"""Frozen inverse models on TRAIN's family fold zero. No downstream ranker."""
-
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +45,6 @@ def models_from_bytes(payload, expected, device):
 
 
 def load(plan, device):
-    """Reverify the authenticated producer before opening any receiver input."""
     root = data.ROOT / "fit"
     declaration = trainer.declaration(root)
     raw = (root / "fit.json").read_bytes()
@@ -72,7 +69,6 @@ def load(plan, device):
 
 
 def rotate(keys, groups):
-    """A cycle in lexical key order within each formula. Singletons have no placebo."""
     order = np.lexsort((keys, groups))
     change = np.r_[True, np.diff(groups[order]) != 0]
     starts = np.flatnonzero(change)
@@ -84,7 +80,6 @@ def rotate(keys, groups):
 
 
 def counts(scores, target, same):
-    """Use the same target-relative tolerance as casmi.metric.place."""
     ref = scores.gather(1, target[:, None])
     tied = (scores - ref).abs() <= metric.TIE_RTOL * ref.abs().clamp_min(1)
     better = (scores > ref) & ~tied
@@ -105,7 +100,6 @@ def credit(above, tied):
 
 
 def curve(delta, family):
-    """Cluster sandwich for an equally weighted owner mean with fixed models."""
     _, code = np.unique(family, return_inverse=True)
     n = int(code.max()) + 1
     mean = delta.mean()
@@ -160,7 +154,6 @@ def summarize(grades, widths, close, family):
 
 
 def close_pairs(packed, groups):
-    """Test each unordered, same-composition Morgan2 pair once using exact counts."""
     order = np.argsort(groups)
     first = np.flatnonzero(np.r_[True, np.diff(groups[order]) != 0])
     starts = np.repeat(first, np.diff(np.r_[first, len(order)]))
@@ -181,7 +174,6 @@ def close_pairs(packed, groups):
 
 @torch.inference_mode()
 def assess(models, table, keys, groups, families):
-    """Separate the two encoders. Sort the candidate bank independently of the spectra."""
     device = table.packed.device
     order = np.argsort(keys)
     address = np.argsort(order)

@@ -1,5 +1,3 @@
-"""Compare posterior decision utilities on restored raw FIT physical competitions."""
-
 from __future__ import annotations
 
 import sys
@@ -48,7 +46,6 @@ def objective(z, target, active, arm):
 
 
 def check(table):
-    """Before capture check real FIT logit spans against a separate precision and solver."""
     source = table.prior[:BATCH]
     ref = source.cpu().double().requires_grad_()
     z = source.detach().requires_grad_()

@@ -1,5 +1,3 @@
-"""Windowed projection and complete, sorted K3 physical incidence for signed prefixes."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

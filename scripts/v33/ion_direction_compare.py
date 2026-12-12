@@ -1,5 +1,3 @@
-"""Direct paired intervals for the final one-spectrum scores. No fitting or acquisition labels."""
-
 from __future__ import annotations
 
 import json

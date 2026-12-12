@@ -1,5 +1,3 @@
-"""FIT ancestry of the exposed 845 only. No sealed assignment, outcome or private roster."""
-
 from __future__ import annotations
 
 import json

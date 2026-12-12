@@ -1,5 +1,3 @@
-"""Paired incumbent audit after blind series-to-slot matching."""
-
 import json
 
 import numpy as np

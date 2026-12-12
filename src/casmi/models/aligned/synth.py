@@ -1,62 +1,3 @@
-"""Synthesised evidence for the writer's prior rows: the forward model's fragment ions of every structure.
-
-The writer (`casmi.aligned.writer`) learns to read evidence from the ~263k molecules that have spectra; its 8.38M
-prior rows are structure-only. The fragment-based forward model (`casmi.forward.model`, fwd-v2) is a distribution over
-ion items (fragment formula, hydrogen shift, water losses, carrier) given a structure and its acquisition conditions,
-and does not read observed peaks, so it can write ions for every prior row. This store holds, per prior row and per
-drawn condition, the `K` most probable ions; the loader samples peaks from them, adds noise and annotates online.
-
-    python -m casmi.aligned.synth build [--out data/aligned/synth2] [--conditions 2] [--top 64] [--sample N]
-    python -m casmi.aligned.synth conditions [--out ...]   # a store's conditions drawn again: adds cond_energies.npy
-    python -m casmi.aligned.synth real [--n 20000]
-
-`build`. Row j is pack prior row j (`data/aligned/wpack2/prior_*`: the non-`excluded` rows of
-`data/denovo/corpus/corpus.parquet`, then the catalogued query truths). Its structure is the database row of its
-key (`casmi.aligned.pack.prior_keys`), as drawn there: the drawn
-graph `casmi.structure.graph.graph_cache()` holds at the isomer-store row. Fragment records
-(`casmi.molstore.record_from_graph`, numba, no RDKit) are made in the loader workers, collated and dropped: they
-average 29 KB a structure and are not persisted. A structure is simulated when it has a drawn graph whose formula is
-the prior row's and a usable record. Conditions: the (adduct, collision energies) of one real timsTOF spectrum,
-drawn jointly: an Enveda-180 training spectrum of the pack (the strata the loader's noise templates come from), or
-with probability `--np-share` (default 0) an enveda-np-examples spectrum; redrawn
-until the structure can form the adduct (no more water losses than oxygens); the precursor from the formula and the
-adduct; the model conditioned as library `enveda-180`, domain `timstof`.
-
-Ions: the model's item distribution over the structure's valid items (gate-free: the noise share is left out), each
-spectrum's `TOP_ITEMS` most probable items at their exact m/z, items within max(`MERGE_PPM`, `MERGE_ABS`) of their
-neighbour merged (mass summed, m/z the mass-weighted mean), the `K` heaviest kept. The distribution is over
-intensity ** `intensity_power` (0.5: the likelihood weighs peaks so), the scale of the pack's `p_w`.
-
-Files (OUT), n rows by C conditions by K ions:
-  ion_mz.npy    float32 (n, C, K)  exact ion m/z by descending probability, 0 where absent
-  ion_logp.npy  float16 (n, C, K)  log probability mass of the ion, -inf where absent
-  cond_adduct.npy int16 (n, C), cond_energies.npy float32 (n, C, `MAX_CE_VALUES`) (collision energies in the
-                corpus's order, NaN none or unknown), cond_ce.npy float32 (n, C) (the first), cond_pmz.npy
-                float64 (n, C)     the conditions (adduct ids of `casmi.spectra.SpectrumStore().adducts`)
-                                   `cond_pmz` is the exact ion m/z: the loader gives it a measured precursor's error
-  adduct_line.npy float64 (adducts, 2)  each adduct id's ion m/z as a line in the neutral mass (`adduct_lines`)
-  ok.npy        bool (n,)          False: not simulated, its ion rows are absent
-  present.npy   bool (n, C)        the row has at least one ion under the condition (False wherever `ok` is)
-  c_ion_mz.npy, c_ion_logp.npy (m, K), c_at.npy int64 (n, C)
-                                   the present conditions' ions alone, in row order, and each condition's place in
-                                   them (-1 absent): what the loader reads (`compact`)
-  state.npy     uint8 (n,)         0 pending, `OK`, `TRUNCATED` (simulated from fragments of at most 2 cuts), or why
-                                   not (`FAILURES`); the resume record
-  rows.npy      int64 (n,)         with `--sample` only: the prior rows held (else row j is prior row j)
-  build.json    counts, the model and conditioning, the condition mix, CPU and GPU seconds, memory, distributions
-
-A build runs for `--minutes` (a GPU job stays within the queue's 15 minutes), then closes the store: rows are
-simulated in random order, so the rows done are a uniform sample of the prior, usable as they stand (`ok`, `present`).
-The same command resumes: rows whose state is 0 are simulated.
-
-`real`. Validation spectra (held out of fwd-v2's training) simulated under their own conditions from the corpus
-record store, and the entropy similarity of the kept ions (intensity p ** (1 / `intensity_power`)) to the measured
-spectrum, by library: the fidelity of what `build` writes. Also, against the measured spectrum as the pack holds it
-(its 64 heaviest peaks, annotated under the molecule's formula): the share of the annotated peaks (count, weight)
-within `COVER_PPM` of a kept ion, and the share of the kept ions' mass on a measured peak; the ions present per
-spectrum and the cumulative mass by rank.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -116,9 +57,6 @@ I_H, I_O = ELEMENT_INDEX["H"], ELEMENT_INDEX["O"]
 
 def draw_conditions(pools: list[np.ndarray], share: list[float], water: np.ndarray, n_o: np.ndarray, per: int,
                     rng: np.random.Generator) -> np.ndarray:
-    """(len(n_o), per) reference spectra: each draw takes pool i with probability `share[i]` and one of its
-    spectra (`pools[i]`: ids) uniformly, redrawn until the structure can form its adduct: `water` (per reference
-    spectrum id, the adduct's water losses) at most the structure's oxygens `n_o`."""
     assert all(len(p) and water[p].min() == 0 for p, s in zip(pools, share, strict=True) if s > 0), \
         "every pool drawn from needs an adduct without water loss"
     sizes = np.array([len(p) for p in pools])
@@ -139,21 +77,16 @@ def draw_conditions(pools: list[np.ndarray], share: list[float], water: np.ndarr
 
 
 def adduct_lines(adducts: AdductVocab) -> np.ndarray:
-    """(adducts, 2): each adduct id's ion m/z as a line in the neutral monoisotopic mass, (at mass 0, slope)
-    (`casmi.chem.Adduct.ion_mz`, which is linear)."""
     parsed = [parse_adduct(n) for n in adducts.names]
     at0 = np.array([a.ion_mz(0.0) for a in parsed])
     return np.stack([at0, np.array([a.ion_mz(1.0) for a in parsed]) - at0], 1)
 
 
 def precursor_mz(lines: np.ndarray, adduct_id: np.ndarray, mass: np.ndarray) -> np.ndarray:
-    """Ion m/z of neutral monoisotopic `mass` under each adduct id (`adduct_lines`)."""
     return lines[adduct_id, 0] + lines[adduct_id, 1] * mass
 
 
 class Gathered:
-    """`table[index[i]]` as `self[i]`: a per-spectrum column of the reference spectra's rows, not materialised."""
-
     def __init__(self, table: np.ndarray, index: np.ndarray):
         self.table, self.index = table, index
 
@@ -162,9 +95,6 @@ class Gathered:
 
 
 class Conditions:
-    """Spectra that are conditions only, in the fields `casmi.forward.data.Collator` reads of a `SpectrumStore`.
-    Each holds one placeholder peak at its precursor: the item distribution does not depend on the peaks."""
-
     def __init__(self, adducts: AdductVocab, adduct_id: np.ndarray, precursor: np.ndarray, ce, lib_id: np.ndarray,
                  domain_id: np.ndarray):
         self.adducts, self.adduct_id, self.precursor_mz, self.ce = adducts, adduct_id, precursor, ce
@@ -178,15 +108,11 @@ class Conditions:
 
 
 def carrier_hydrogens(adducts: AdductVocab) -> np.ndarray:
-    """Hydrogens of each adduct's own carrier (`Collator.carrier_h`)."""
     carriers = [adduct_carrier(n)[1] for n in adducts.names]
     return np.array([c.get("H", 0) if c else 0 for c in carriers], np.int64)
 
 
 def item_offsets(adducts: AdductVocab) -> np.ndarray:
-    """(adducts, ITEMS) float64: an item's m/z less its fragment formula's neutral mass
-    (`casmi.forward.data.item_table`'s arithmetic), NaN for the carrier items of an adduct without a carrier. Which
-    items exist for a formula (hydrogens, oxygens, the precursor bound) is the model's `item_valid`."""
     out = np.full((len(adducts), ITEMS), np.nan)
     for a in range(len(adducts)):
         charge = int(adducts.charge[a])
@@ -201,14 +127,6 @@ def item_offsets(adducts: AdductVocab) -> np.ndarray:
 def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_spec: int, top_items: int, k: int,
                 ppm: float = MERGE_PPM, tol_abs: float = MERGE_ABS
                 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Each spectrum's `k` heaviest ions from item rows: `logp` (rows, items) item log-weights (-inf: no such item),
-    `mz` (rows, items) their m/z, `row_spec` each row's spectrum (rows of spectra >= `n_spec` are padding).
-
-    Per spectrum: the weights normalised over its items; its `top_items` heaviest items sorted by m/z and merged in
-    runs whose neighbours lie within max(ppm, tol_abs) (a run's mass the sum, its m/z the mass-weighted mean); the
-    `k` heaviest runs. Returns m/z (n_spec, k) float64 (0 absent), log mass (n_spec, k) (-inf absent), both by
-    descending mass, the mass of the `top_items` items (n_spec,), and the mass of the heaviest r runs for r in
-    `RANKS` (n_spec, len(RANKS)): what a larger `k` would hold."""
     assert k <= top_items
     spec = row_spec[:, None].expand_as(logp)
     keep = torch.isfinite(logp) & (spec < n_spec)
@@ -243,8 +161,6 @@ def select_ions(logp: torch.Tensor, mz: torch.Tensor, row_spec: torch.Tensor, n_
 
 
 class RecordStore:
-    """One record as the store of one molecule (index 0): what `Collator` reads of a `MolStore`."""
-
     def __init__(self, record: MolRecord):
         self.record = record
         self.atom_off = (0, len(record.atom_feat))
@@ -264,14 +180,12 @@ class RecordStore:
 
 
 def record_cost(record: MolRecord, n_spec: int) -> np.ndarray:
-    """`casmi.forward.data.item_costs` of one record with `n_spec` condition-only spectra (one peak each)."""
     frags, formulas = len(record.frag_lo), len(record.formula_mass)
     return np.array([1, len(record.atom_feat) + 1, frags, len(record.bonds), formulas, n_spec, n_spec * formulas,
                      n_spec * frags, n_spec], np.int64)
 
 
 def graph_formula(atoms: np.ndarray) -> np.ndarray:
-    """Element counts (`casmi.chem.ELEMENTS` order) of a drawn graph's atoms (`casmi.structure.graph`)."""
     from casmi.structure.graph import HS
 
     counts = np.bincount(atoms[:, 0], minlength=len(ELEMENT_MASSES)).astype(np.int64)
@@ -281,8 +195,6 @@ def graph_formula(atoms: np.ndarray) -> np.ndarray:
 
 def graph_record(atoms: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, formula: np.ndarray
                  ) -> tuple[MolRecord | None, int]:
-    """A drawn graph's fragment record and its state (`OK`, `TRUNCATED`), or None and why not: no atoms, a formula
-    other than `formula`, or a record that overflows at two cuts."""
     from casmi.structure.graph import HS, clipped
 
     if not len(atoms):
@@ -296,10 +208,6 @@ def graph_record(atoms: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, fo
 
 
 class GraphRecords:
-    """Unit i's record from the drawn-graph store's row `graph_row[i]`, checked against `formula[formula_row[i]]`.
-    The store's columns are opened by the first call (`fit_shape`'s, in the parent: the workers inherit the maps)
-    and are never pickled."""
-
     def __init__(self, root: Path, graph_row: np.ndarray, formula: np.ndarray, formula_row: np.ndarray):
         self.root, self.graph_row, self.formula, self.formula_row = Path(root), graph_row, formula, formula_row
         self._cols = None
@@ -324,8 +232,6 @@ class GraphRecords:
 
 
 class StoreRecords:
-    """Unit i's record read from a `MolStore` at `mol[i]`."""
-
     def __init__(self, path: Path, mol: np.ndarray):
         self.path, self.mol = Path(path), mol
         self._store = None
@@ -348,16 +254,6 @@ class StoreRecords:
 
 
 class PackedRecords(IterableDataset):
-    """Batches of `collator.shape` over units in order. Unit i is one structure (`source([i])`: its record and
-    state) with the consecutive spectra `spec_lo[i] : spec_lo[i] + spec_n[i]` of the collator's conditions. A worker
-    takes every `num_workers`-th chunk of `CHUNK` units, makes their records, and packs them greedily into batches,
-    carrying the units that do not fill a batch into its next chunk; records are dropped once collated.
-
-    Yields {"buf", "n_spectra"} of `Collator` plus `owner` (each spectrum's id), `state` (each spectrum's
-    structure's, `OK` or `TRUNCATED`), `row_mass` (item_rows,) float64 (each item row's formula mass), `failed`
-    ((n, 2) int64: first spectrum and state of the units not simulated since the last batch) and `usage`
-    (`casmi.usage.process()`); a final {"buf": None, ...} carries failures no batch followed."""
-
     def __init__(self, source, spec_lo: np.ndarray, spec_n: np.ndarray, collator: Collator, chunk: int = CHUNK):
         self.source, self.spec_lo, self.spec_n, self.collator, self.chunk = source, spec_lo, spec_n, collator, chunk
 
@@ -425,8 +321,6 @@ class PackedRecords(IterableDataset):
 
 
 def fit_shape(source, spec_n: np.ndarray, cfg, pair_budget: int, sample: int = 2048) -> BatchShape:
-    """The static batch shape for these units (`casmi.forward.train.fit_batch_shape` on the costs of `sample` evenly
-    spaced ones), every dimension at least what the largest record the store admits needs alone."""
     from casmi.forward.train import fit_batch_shape
 
     units = np.unique(np.linspace(0, len(spec_n) - 1, min(sample, len(spec_n))).astype(np.int64))
@@ -444,11 +338,6 @@ def fit_shape(source, spec_n: np.ndarray, cfg, pair_budget: int, sample: int = 2
 
 
 class Simulation:
-    """The forward model over a `PackedRecords` stream. Iterating yields per batch (owner spectrum ids, their
-    structures' states, ion m/z (n, k) float32, ion log mass (n, k) float32, failures (n, 2)); a batch of failures
-    alone has empty arrays. `gpu_s` is the time the device was busy (forward pass and ion selection, synchronised
-    by the read-back), `cpu` the workers' readings, `mass_at_rank()` the mean share of a spectrum's item mass in
-    its heaviest r merged ions, r in `RANKS`."""
     WORK = ("molecules", "graph_tokens", "fragments", "fragment_attention_cells", "ion_pairs", "item_rows")
 
     def __init__(self, model, cfg, dataset: PackedRecords, adducts: AdductVocab, workers: int, top_items: int, k: int):
@@ -498,7 +387,6 @@ class Simulation:
 
 
 def load(ckpt: Path):
-    """fwd-v2 on the GPU and its training configuration; refuses a model whose item distribution reads the peaks."""
     from casmi.cuda_graph import use_expandable_segments
     from casmi.forward.score import load_model
 
@@ -509,8 +397,6 @@ def load(ckpt: Path):
 
 
 def prior_graph_rows(pack: Path, rows: np.ndarray | None = None) -> np.ndarray:
-    """The drawn-graph store row of every pack prior row (`casmi.aligned.pack.prior_keys`): the isomer-store row of
-    the database row of its key; -1 without one."""
     from casmi.aligned.pack import prior_keys
 
     keys = prior_keys(pack)
@@ -524,8 +410,6 @@ def prior_graph_rows(pack: Path, rows: np.ndarray | None = None) -> np.ndarray:
 
 
 def reference_pools(spectra: SpectrumStore, pack: Path) -> dict[str, np.ndarray]:
-    """Reference spectra (corpus ids) whose conditions are drawn, by pool: the pack's Enveda-180 training spectra,
-    and every enveda-np-examples spectrum; singly charged, adduct known."""
     rows = pl.read_parquet(pack / "spectra.parquet", columns=["spec_id", "role"])
     train = rows.filter((pl.col("role") & ROLE_TRAIN) > 0)["spec_id"].to_numpy()
     single = (spectra.adduct_id >= 0) & (np.abs(spectra.adducts.charge)[np.maximum(spectra.adduct_id, 0)] == 1) \
@@ -540,9 +424,6 @@ def summary(x: np.ndarray) -> dict:
 
 
 def ion_statistics(logp: np.ndarray, k: int) -> dict:
-    """Of spectra's kept ions (`logp` (n, k), descending, -inf absent): the histogram of ions present, the
-    cumulative mass at ranks 8, 16, 32, 64 (mean and quantiles), and how many ions weigh at least a share of the
-    heaviest (the weight is on the scale of the pack's `p_w`, sqrt of relative intensity)."""
     p = np.exp(logp.astype(np.float64))
     cum = np.cumsum(p, 1)
     rel = p / np.maximum(p[:, :1], 1e-300)
@@ -553,7 +434,6 @@ def ion_statistics(logp: np.ndarray, k: int) -> dict:
 
 
 def open_arrays(out: Path, n: int, conditions: int, top: int) -> dict[str, np.memmap]:
-    """The store's arrays, created (ions absent, rows pending) or reopened."""
     specs = {"ion_mz": (np.float32, (n, conditions, top)), "ion_logp": (np.float16, (n, conditions, top)),
              "state": (np.uint8, (n,))}
     arrays = {}
@@ -575,11 +455,6 @@ def open_arrays(out: Path, n: int, conditions: int, top: int) -> dict[str, np.me
 
 
 class Results:
-    """A run's results held in memory and written in one ascending pass (`flush`). Rows are simulated in random order
-    and a page of the arrays holds 16-32 conditions, so writing each batch through the map lets the kernel write
-    every page back many times over (on btrfs each a new extent: job 20905 left 932k extents in `ion_mz.npy` and
-    slowed from 4.6k to 0.5k structures/s); one pass a run writes each page once. Held: 384 B a condition."""
-
     def __init__(self, arrays: dict[str, np.ndarray], conditions: int):
         self.arrays, self.C = arrays, conditions
         self.owner, self.state, self.mz, self.logp, self.failed = [], [], [], [], []
@@ -594,8 +469,6 @@ class Results:
         self.held += len(owner)
 
     def flush(self) -> None:
-        """Ions by ascending row, then the states: a row is done with its last condition (a batch may split a
-        row's), and a failure's rows are absent whatever was written for them."""
         C, a = self.C, self.arrays
         n, k = a["state"].shape[0], a["ion_mz"].shape[-1]
         owner = np.concatenate(self.owner) if self.owner else np.zeros(0, np.int64)
@@ -620,16 +493,12 @@ class Results:
 
 
 def save_whole(path: Path, x: np.ndarray) -> None:
-    """`np.save` under another name, then renamed: a reader that mapped the old file keeps it whole."""
     with open(path.with_suffix(".new"), "wb") as f:
         np.save(f, x)
     os.replace(path.with_suffix(".new"), path)
 
 
 def compact(out: Path, arrays: dict[str, np.ndarray], present: np.ndarray) -> None:
-    """The present (row, condition) pairs' ions alone, in row order: what a trainer reads. The full arrays are sparse
-    until the build ends (random rows of 6.4 GB: a loader page-faults on every draw, job 20929 fell to 3.7
-    steps/s); these hold only what exists and are small enough to stay in the page cache."""
     n, C = present.shape
     K = arrays["ion_mz"].shape[-1]
     at = np.full(n * C, -1, np.int64)
@@ -647,9 +516,6 @@ def compact(out: Path, arrays: dict[str, np.ndarray], present: np.ndarray) -> No
 
 
 def conditions(args, spectra: SpectrumStore, formula: np.ndarray, rows: np.ndarray) -> tuple:
-    """The conditions of `rows`, drawn once from the seed (a resumed build draws the same), saved to the store, or
-    checked against it where it holds them: (pools, share, pick, cond_adduct, cond_ce, cond_pmz); `pick` the
-    reference spectra (corpus ids, (n, C))."""
     out, adducts = args.out, spectra.adducts
     pools = reference_pools(spectra, args.pack)
     share = [1.0 - args.np_share, args.np_share]
@@ -779,10 +645,6 @@ COVER_PPM = 20.0
 
 def coverage(peak_mz: np.ndarray, peak_w: np.ndarray, annotated: np.ndarray, off: np.ndarray, ion_mz: np.ndarray,
              ion_p: np.ndarray, ppm: float = COVER_PPM) -> dict[str, np.ndarray]:
-    """Per spectrum s (measured peaks `off[s]:off[s + 1]` with weights and whether annotated; simulated ions
-    `ion_mz[s]`, 0 absent, with masses `ion_p[s]`): its annotated peaks, the share of them (count, weight) within
-    `ppm` of a simulated ion (NaN without annotated peaks), and the share of the simulated mass within `ppm` of any
-    measured peak."""
     n = len(off) - 1
     out = {k: np.full(n, np.nan) for k in ("annotated", "count", "weight", "ion_mass")}
     for s in range(n):
@@ -808,8 +670,6 @@ def coverage(peak_mz: np.ndarray, peak_w: np.ndarray, annotated: np.ndarray, off
 
 
 def measured_annotations(spectra: SpectrumStore, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """The pack's view of corpus spectra `ids` (`casmi.aligned.pack.build`): the m/z and weight of each one's
-    `PEAKS` heaviest peaks, whether a subformula of its molecule's formula fits, and the peak offsets."""
     from casmi.aligned.annotate import ALTS, annotate_spectra
     from casmi.aligned.pack import PEAKS, STRUCTURES, top_peaks
     from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
@@ -898,7 +758,7 @@ def real(args) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "conditions", "real"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--pack", type=Path, default=PACK)

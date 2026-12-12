@@ -1,5 +1,3 @@
-"""Synthetic independent likelihood, native pre-mean axes and score calibration."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -33,7 +31,6 @@ def acquisitions(layout):
 
 
 def covariance(scans, model):
-    """Literal Gaussian covariance, including singular exact copies."""
     return np.array(
         [
             [
@@ -182,7 +179,6 @@ def test_live_scan_major_block_with_aliases_empty_owner_and_interleaved_slots():
 
 
 def sample(rng, n=1024):
-    """Generate explicit independent effects, without using the pooling covariance."""
     batches = {}
     for name, layout in LAYOUTS.items():
         k = 6

@@ -1,5 +1,3 @@
-"""Uniform independent identification inside complete measured-isomer blocks."""
-
 import json
 import math
 from time import perf_counter
@@ -21,7 +19,6 @@ BATCH = contest.BATCH
 
 
 def blocks(order, formula, slot):
-    """A shuffled formula's consecutive elements go to different blocks in turn."""
     rows = order[formula[order].argsort(stable=True)]
     sizes = torch.unique_consecutive(formula[rows], return_counts=True)[1]
     count = sizes.repeat_interleave(sizes, output_size=len(rows))

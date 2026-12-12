@@ -1,26 +1,3 @@
-"""100% Native Zero-LightGBM SpecWorld Arm (`ProposalTape` -> `PurePhysicsJudge` -> `OpenSupportKeyPosterior`).
-
-Cuts upstream of legacy `w1.py` / LightGBM `s2` / `ranked.parquet` / `Arm1` / `Arm2` channel heuristics:
-  - ZERO `lightgbm` imports or boosters anywhere in the pipeline,
-  - ZERO legacy `s2`, `rank_score`, `release`, `slot_fill`, `f0_missing`, or `pc_sids` inputs,
-  - Stage 1 (`ProposalTape` + `IsomerBucketStore` + `NativeDBRetriever`): native `FormulaHead` (±20 ppm)
-    + full formula-bucket DB retrieval directly over memory-mapped `data/e2s/isomers` + `structures.parquet`
-    + `SpecEmbed-ANN v3` clean spectral analog-Tanimoto (Numba popcount) + optional pure-neural `Stage1-Unified v5`
-    + independent `C1BagGraphMatcher v4` exact-match offers + open-support gated native C3 written offers
-    (`GraphCompletionDecoder v3` + 4-way writers), deduplicated onto canonical `metric_key`s before judging.
-  - Stage 2 (`PurePhysicsJudge` / `JudgeRegistry`): pluggable common-scale pure-physics neural judge
-    (`SpecUni v29 NoRAG` + `Forward-v5-LCE` + `Forward-v6b-LCE` + `Forward-v4.5` + `E2E-v2 stepped-CE`
-    + `TreeCross-v3 NoRAG` + `Stage1-Unified v5`, with drop-in plugin slots for `SpecUni v30` and `URA v2.1`),
-    using strictly DB-anchored per-query standardization (`0.0 ULP` DB invariance under written appends,
-    `0.0` cohort-SD drift, ZERO `f0_missing` crush).
-  - Stage 3 (`OpenSupportKeyPosterior`): ONE calibrated exact-key Bayesian posterior
-    `P(k = truth | S, slate)` combining common-scale pure-physics log-likelihood, calibrated chemical
-    log-prior (zero `pc_sids`), `SpecEmbed-ANN v3` clean analog-Tanimoto, `FormulaHead` log-prob,
-    independent `C1BagGraphMatcher v4` log-odds, and explicit open-support outside-slate states
-    (`P_omitted`, `P_absent_covered`, `P_absent_unwritten`) fit strictly via 5-fold family-grouped CV
-    on V4+H2-clean W1, issuing Top-25 canonical `metric_key`s directly.
-"""
-
 from __future__ import annotations
 
 import json
@@ -228,7 +205,6 @@ def resolve_metric_keys_zero_lgbm(
     *,
     workers: int = 1,
 ) -> dict[str, str]:
-    """Resolve unique SMILES -> tautomer-canonical `metric_key` without importing legacy `replay`/`fusion`/`lightgbm`."""
     out = {} if cache is None else cache
     missing = sorted({s for s in smiles if s and s not in out})
     if not missing:
@@ -248,14 +224,12 @@ def resolve_metric_keys_zero_lgbm(
 
 
 def assert_no_lightgbm_loaded(context: str = "specworld-native-arm") -> None:
-    """Fail closed if `lightgbm` was imported into the native arm process."""
     mod = sys.modules.get("lightgbm")
     if mod is not None:
         raise RuntimeError(f"[{context}] lightgbm is loaded in sys.modules; Native SpecWorld Arm requires ZERO lightgbm")
 
 
 def assert_zero_lgbm_columns(cols: Sequence[str], *, context: str = "specworld-native-arm") -> None:
-    """Reject forbidden legacy LightGBM/stage-2/Arm1/Arm2 or `pc_sids` columns."""
     bad = sorted(set(cols) & FORBIDDEN_LEGACY_COLS)
     if bad:
         raise ValueError(f"[{context}] forbidden legacy/LightGBM columns detected: {bad}")
@@ -281,10 +255,6 @@ def batch_analog_tanimoto_u64(
     analog_cos: np.ndarray,
     n_analogs: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute `(max_tan, cos_weighted_tan, softmax_tan_t10)` for `(N, 32)` uint64 candidate FPs vs `(K, 32)` analogs.
-
-    Zero RDKit; runs at ~1.3 ms/q over 5,000 isomers x 16 analogs on 1 CPU thread.
-    """
     n = cand_fps.shape[0]
     k = min(int(n_analogs), analog_fps.shape[0])
     out_max = np.zeros(n, dtype=np.float32)
@@ -362,7 +332,6 @@ def _score_bucket_fast_prior(
     cur_arr: np.ndarray,
     db_rows: np.ndarray,
 ) -> np.ndarray:
-    """Compute fast algebraic chemical log-prior across all isomers in a formula bucket (ZERO LightGBM, ZERO pc_sids)."""
     n = len(flags)
     out = np.empty(n, dtype=np.float32)
     n_db = len(lit_arr)
@@ -400,8 +369,6 @@ def _score_bucket_fast_prior(
 
 
 class IsomerBucketStore:
-    """Memory-mapped zero-RDKit access to `data/e2s/isomers` + clean `structures.parquet` chemical priors."""
-
     def __init__(self, data_dir: Path) -> None:
         iso_dir = check_unsealed(data_dir / "e2s/isomers")
         self.iso_dir = iso_dir
@@ -461,7 +428,6 @@ class IsomerBucketStore:
         return self._formula_to_gid
 
     def load_clean_db_priors(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Load clean DB prior arrays (ZERO `pc_sids`!) aligned 1:1 with `data/db/structures.parquet` rows."""
         if self._log_lit is not None:
             return self._log_lit, self._log_syn, self._log_pat, self._n_curated  # type: ignore[return-value]
         st = pl.read_parquet(
@@ -520,7 +486,6 @@ class IsomerBucketStore:
         w_fh: float = 0.85,
         max_bucket_scan: int = 100_000,
     ) -> pl.DataFrame:
-        """100% Zero-LightGBM DB candidate retrieval directly from `IsomerBucketStore` formula buckets."""
         log_lit, log_syn, log_pat, n_cur = self.load_clean_db_priors()
         self._ensure_formula_map(formulas)
 
@@ -628,8 +593,6 @@ class IsomerBucketStore:
 
 @dataclass
 class ProposalTape:
-    """Canonical-key unified candidate slate owning DB, C1, Edit, and Written offers (ZERO LightGBM)."""
-
     rows: pl.DataFrame
     key_map: dict[str, str] = field(default_factory=dict)
 
@@ -640,11 +603,6 @@ class ProposalTape:
         *,
         workers: int = 1,
     ) -> ProposalTape:
-        """Deduplicate mixed DB/C1/Edit/Written offer rows onto unique canonical `(qid, metric_key)` rows.
-
-        Preserves exact multi-route provenance (`is_db`, `is_c1`, `is_edit`, `is_written`, `n_routes`)
-        and aggregates route-blind physics/analog/prior columns deterministically.
-        """
         km = {} if key_map is None else key_map
         if "ik14" not in raw_df.columns:
             if "metric_key" in raw_df.columns:
@@ -720,8 +678,6 @@ class ProposalTape:
 
 @dataclass(frozen=True)
 class PhysicsEngineSpec:
-    """Declarative specification for one pure-physics neural scoring engine."""
-
     name: str
     col: str
     weight: float
@@ -749,8 +705,6 @@ PLUGIN_SLOT_URA_V21 = PhysicsEngineSpec("ura_v21", "ura_v21_lik", 0.18, True, Tr
 
 
 class JudgeRegistry:
-    """Pluggable registry of SwapGuard-clean pure-physics neural judges with common-scale DB-anchored scoring."""
-
     def __init__(self, engines: Sequence[PhysicsEngineSpec] = DEFAULT_PHYSICS_ENGINES) -> None:
         self._engines: list[PhysicsEngineSpec] = list(engines)
 
@@ -772,7 +726,6 @@ class JudgeRegistry:
         src_col: str | None = None,
         join_key: str = "ik14",
     ) -> pl.DataFrame:
-        """Attach an external judge parquet (e.g. `SpecUni v30` or `URA v2.1`) onto a `ProposalTape` table."""
         src = src_col or spec.col
         p = check_unsealed(parquet_path)
         ext = pl.read_parquet(p, columns=["qid", join_key, src]).with_columns(
@@ -795,14 +748,6 @@ def db_anchored_zscore_per_query(
     sd_floor: float = 0.25,
     missing_fill: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Standardize `values` per query strictly against `(mu_db, max(sd_db, sd_floor))` of `is_db` rows.
-
-    Guarantees:
-      1. Exact `0.0 ULP` invariance of DB scores when written/C3 candidates are added or removed.
-      2. Exact common scale for written/edit candidates vs DB candidates (ZERO `f0_missing` distortion).
-      3. Exact `0.0` batch/cohort-SD drift (100% per-query invariant).
-    Returns `(z_values, is_finite_mask)`.
-    """
     n = len(values)
     z_out = np.full(n, float(missing_fill), dtype=np.float64)
     fin = np.isfinite(values)
@@ -841,7 +786,6 @@ def db_anchored_zscore_per_query(
 
 
 def _gap_to_group_max(values: np.ndarray, groups: np.ndarray, *, anchor_mask: np.ndarray | None = None, clamp_lo: float = -8.0) -> np.ndarray:
-    """Compute `value - max(anchor_values in group)` cleanly (0 at group max, <=0 below)."""
     n = len(values)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
@@ -870,7 +814,6 @@ def _zscore_within_group(
     anchor_mask: np.ndarray | None = None,
     sd_floor: float = 0.25,
 ) -> np.ndarray:
-    """Within-(qid, formula) standardization (robust to singletons; DB-anchored when `anchor_mask` provided)."""
     n = len(values)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
@@ -915,7 +858,6 @@ def _db_anchored_centered_tta(
     tta_col: str,
     stock_col: str,
 ) -> np.ndarray | None:
-    """Zero-bias DB-anchored centered TTA upgrade (`base + (tta - stock) - mean_db(tta - stock)`)."""
     has_b = base_col in df.columns
     has_t = tta_col in df.columns
     if not has_b and not has_t:
@@ -956,11 +898,6 @@ def compute_common_scale_physics(
     *,
     sd_floor: float = 0.25,
 ) -> dict[str, np.ndarray]:
-    """Evaluate all active pure-physics engines in `registry` on ONE DB-anchored common scale.
-
-    Applies zero-bias DB-anchored centered TTA upgrades (`e2e_tta_score`, `tc_tta_rag`, `fwd45_tta_ll`,
-    `fwd40_bilat`) when present, and computes both query-wide and within-formula DB-anchored physics contrasts.
-    """
     n = df.height
     qids = df["qid"].to_numpy().astype(np.int64)
     is_db = df["is_db"].fill_null(False).to_numpy().astype(np.bool_) if "is_db" in df.columns else np.ones(n, dtype=np.bool_)
@@ -1151,7 +1088,6 @@ def build_native_feature_matrices(
     *,
     c1_gate_thr: float = 0.35,
 ) -> dict[str, np.ndarray]:
-    """Extract all 100% Zero-LightGBM features for DB, Non-DB, and Open-Support outside-slate models."""
     assert_zero_lgbm_columns(df.columns, context="build_native_feature_matrices")
     n = df.height
     qids = df["qid"].to_numpy().astype(np.int64)
@@ -1463,7 +1399,6 @@ def _listwise_softmax_nll_grad(
     group_weights: np.ndarray,
     l2: float,
 ) -> tuple[float, np.ndarray]:
-    """Board-weighted multi-positive listwise cross-entropy NLL and exact analytic gradient."""
     u = X @ w
     loss = 0.0
     grad = np.zeros_like(w)
@@ -1523,7 +1458,6 @@ def _fit_temperature_1d(
     tau_hi: float = 2.50,
     prior_l2: float = 0.50,
 ) -> float:
-    """Fit calibrated softmax temperature `tau` via 1D convex NLL with mild log-tau regularization."""
     if len(group_beg) == 0:
         return 1.0
 
@@ -1573,16 +1507,6 @@ def _compute_query_state_matrices(
     u_nd: np.ndarray,
     feat_map: Mapping[str, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    """Compute per-query feature matrices `(uq, X_omi, X_abs, X_cov, aux)`.
-
-    Invariance guarantees:
-      - `X_omi` uses ONLY `K_DB` rows (`0.0 ULP` invariant under any non-DB appends).
-      - `X_abs` compares Top-1 scored non-DB `h1` vs Top-1 DB `d1` using ONLY scored non-DB rows
-        (`has_core_phys > 0.5`), so adding an unsupported/unscored writer changes `X_abs` by `0.0 ULP`.
-      - All `c2` terms in `X_abs` are gated by `c2_rel(S)` so OOD H1 is never falsely alarmed as C3.
-      - `X_cov` models `P(truth in K_nonDB | absent, S, K_nonDB)` purely from route-agnostic physics
-        of scored non-DB candidates (`n_scored_nondb == 0 -> P_cov = 0.0`).
-    """
     n = len(qids)
     order = np.argsort(qids, kind="mergesort")
     q_ord = qids[order]
@@ -1753,17 +1677,6 @@ def _compute_query_state_matrices(
 
 @dataclass(frozen=True)
 class OpenSupportKeyPosterior:
-    """Calibrated 4-State Bayesian Open-Support Exact-Key Posterior & Direct Top-25 Issuer (100% ZERO LightGBM).
-
-    Exact generative decomposition summing strictly to `1.0`:
-      - `P_in_db(S)           = (1 - P_absent(S)) * (1 - P_omitted(S))`  (0.0 when `K_DB` is empty)
-      - `P_omitted_mass(S)    = (1 - P_absent(S)) * P_omitted(S)`        (1 - P_absent when `K_DB` is empty)
-      - `P_absent_cov(S)      = P_absent(S) * P_cov(S, K_nonDB)`         (learned route-agnostic physics coverage!)
-      - `P_absent_unwritten(S)= P_absent(S) * (1 - P_cov(S, K_nonDB))`
-      - `P(k | S) = P_in_db(S) * softmax(u_db(k) / tau_db)` for `k in K_DB`
-      - `P(k | S) = P_absent_cov(S) * softmax(u_nondb(k) / tau_nondb)` for `k in K_nonDB_only`
-    """
-
     version: str = "specworld-native-zero-lgbm-v4-bayesian"
     db_feature_names: tuple[str, ...] = DB_POSTERIOR_FEATURES
     nondb_feature_names: tuple[str, ...] = NONDB_POSTERIOR_FEATURES
@@ -1887,7 +1800,6 @@ class OpenSupportKeyPosterior:
         seed: int = 20261205,
         enforce_no_lightgbm: bool = True,
     ) -> OpenSupportKeyPosterior:
-        """Fit calibrated 4-state Bayesian Open-Support Posterior strictly on training-fold queries."""
         if enforce_no_lightgbm:
             assert_no_lightgbm_loaded("OpenSupportKeyPosterior.fit")
         assert_zero_lgbm_columns(tape_df.columns, context="OpenSupportKeyPosterior.fit")
@@ -2229,14 +2141,6 @@ class OpenSupportKeyPosterior:
         c3_prior_shift: float = 0.0,
         enforce_no_lightgbm: bool = True,
     ) -> tuple[np.ndarray, pl.DataFrame]:
-        """Compute exact 4-state Bayesian Open-Support posterior `P(k = truth | S, slate)` for every canonical key.
-
-        Guarantees:
-          - Exact 4-state conservation: `p_in_db + p_omitted_mass + p_absent_cov + p_absent_unwritten == 1.0`.
-          - Strict disjoint support: `sum(key_prob[is_db]) == p_in_db`, `sum(key_prob[~is_db]) == p_absent_cov`.
-          - Exact `0.0 ULP` DB-score & posterior invariance when adding unsupported/unscored writers.
-          - Empty DB slate (`has_db=False`): `p_in_db == 0.0` and `p_omitted_mass = 1 - p_absent > 0` cleanly separated.
-        """
         if enforce_no_lightgbm:
             assert_no_lightgbm_loaded("OpenSupportKeyPosterior.score_posterior")
         assert_zero_lgbm_columns(tape_df.columns, context="OpenSupportKeyPosterior.score_posterior")
@@ -2385,7 +2289,6 @@ class OpenSupportKeyPosterior:
         c3_prior_shift: float = 0.0,
         enforce_no_lightgbm: bool = True,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray]:
-        """Direct canonical-key Top-25 issuance sorted strictly by `P(k = truth | S, slate)`."""
         key_prob, q_states = self.score_posterior(
             tape.rows, registry=registry, c3_prior_shift=c3_prior_shift, enforce_no_lightgbm=enforce_no_lightgbm
         )
@@ -2424,7 +2327,6 @@ def _average_standardized_linear(
     mus: Sequence[Sequence[float]],
     sds: Sequence[Sequence[float]],
 ) -> tuple[tuple[float, ...], float, tuple[float, ...], tuple[float, ...]]:
-    """Exact affine average of standardized linear logits: mean_k(w_k @ (x - mu_k)/sd_k + b_k)."""
     w_effs = []
     b_effs = []
     for w, b, mu, sd in zip(ws, bs, mus, sds, strict=True):
@@ -2451,7 +2353,6 @@ def _average_standardized_linear(
 
 
 def average_posteriors(models: Sequence[OpenSupportKeyPosterior]) -> OpenSupportKeyPosterior:
-    """Exact affine average of fold-fitted `OpenSupportKeyPosterior` logits into one deployment artifact."""
     if not models:
         raise ValueError("Cannot average empty model sequence")
     m0 = models[0]
@@ -2511,7 +2412,6 @@ def score_pure_physics_swapguard(
     *,
     w_db_phys: Mapping[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate strictly candidate-symmetric pure-physics judge scores on SwapGuard `(right, perm)` tables."""
     r_p = compute_common_scale_physics(right_df, registry)
     p_p = compute_common_scale_physics(perm_df, registry)
     if w_db_phys is None:

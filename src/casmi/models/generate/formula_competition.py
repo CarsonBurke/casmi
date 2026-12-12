@@ -1,5 +1,3 @@
-"""Measure whether each observed ion distinguishes a formula from its full mass window."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -13,12 +11,6 @@ WIDTH = len(FIELDS)
 
 @njit(cache=True, parallel=True)
 def competition(evidence, peak_off, candidate_off, query_views, arms, weights, lengths):
-    """Compare every candidate to its strongest rival at every physical peak.
-
-    The output has one feature block each for full, matched and foreign
-    views. An ion contributes only when its best signal exceeds the local
-    noise density. Strength and vetoes use linear observed intensity.
-    """
     output = np.zeros((len(peak_off) - 1, 3 * WIDTH), dtype=np.float64)
     for q in prange(len(candidate_off) - 1):
         lo, hi = candidate_off[q], candidate_off[q + 1]

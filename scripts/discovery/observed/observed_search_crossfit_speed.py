@@ -1,5 +1,3 @@
-"""Measured exact-kernel comparison at fixed physical exposures."""
-
 from __future__ import annotations
 
 import json

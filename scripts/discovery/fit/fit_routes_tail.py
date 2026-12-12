@@ -1,5 +1,3 @@
-"""Unchanged-price alternate drawings after the issued joint menu, with no label access."""
-
 from __future__ import annotations
 
 import json

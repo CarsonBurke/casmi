@@ -1,5 +1,3 @@
-"""All retained Direct candidates × their acquisitions, independent of labels and ranking."""
-
 from __future__ import annotations
 
 import hashlib
@@ -54,7 +52,6 @@ def transfer_spectra(meta):
 
 
 def load(receipt_sha, root=ROOT):
-    """Only inference inputs, no fitted predictions, labels or eligibility masks."""
     receipt = json.loads(checked(root / "receipt.json", receipt_sha).read_bytes())
     if receipt["schema"] != SCHEMA or receipt["transfer"] != TRANSFER_SHA:
         raise ValueError("wrong projection")
@@ -70,7 +67,6 @@ def load(receipt_sha, root=ROOT):
 
 
 def formula_groups(formula):
-    """Do not infer unreported formulas or equate two unknowns."""
     formula = np.asarray(formula)
     groups = np.unique(formula, return_inverse=True)[1].astype(np.int64)
     missing = formula == ""
@@ -79,7 +75,6 @@ def formula_groups(formula):
 
 
 def schedule(owner, mol_rows, scan_owner, n_owner):
-    """Assign all scans before deduplication. Keep an inverse for every slot and scan."""
     owner, mol_rows, scan_owner = (np.asarray(v, np.int64) for v in (owner, mol_rows, scan_owner))
     if owner.shape != mol_rows.shape or any(
         (v < 0).any() or (v >= n_owner).any() for v in (owner, scan_owner)
@@ -101,7 +96,6 @@ def schedule(owner, mol_rows, scan_owner, n_owner):
 
 
 def reuse(grid, old_ids, old_rows):
-    """First occurrence of each archived scan and graph as a flat vote × side index."""
     old = np.column_stack((np.repeat(old_ids, 2), old_rows.ravel())).astype(np.int64)
     unique, first = np.unique(old, axis=0, return_index=True)
     keys = np.column_stack((grid["scan_ids"], grid["rows"])).astype(np.int64)
@@ -115,7 +109,6 @@ def reuse(grid, old_ids, old_rows):
 
 
 def aggregate(d, values, *, per_peak=False, supported_only=False):
-    """One mean per scan then one mean per slot. Empty peaks contribute zero, absent slots NaN."""
     values = np.asarray(values, np.float64)
     n = len(d["scan_ids"])
     if values.shape != (d["off"][-1] if per_peak else n,) or not np.isfinite(values).all():

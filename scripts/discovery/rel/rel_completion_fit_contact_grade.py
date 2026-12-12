@@ -1,5 +1,3 @@
-"""Read all sealed FIT halves together. No calibration or experiment selection."""
-
 import argparse
 
 import numpy as np
@@ -19,7 +17,6 @@ Z = norm.ppf(1 - ALPHA / (2 * CONTRASTS))
 
 
 def parent_credit(z, hit):
-    """Credit the first legal precursor. Integrate ties without input-order preference."""
     require(z.shape == hit.shape and (hit.any(1)).all() and np.isfinite(z[hit]).all(), "missing parent")
     z = z.astype(np.float64)
     first = np.where(hit, z, -np.inf).max(1, keepdims=True)
@@ -107,7 +104,6 @@ def auc(positive, negative):
 
 
 def paired(x, family, part=None, p=None):
-    """Paired influences of weighted conditional means grouped on indivisible families."""
     if part is None:
         influence = (x - x.mean()) / len(x)
         d = x.mean()
@@ -204,7 +200,7 @@ def describe(d):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("pin")
     pin = p.parse_args().pin
     with usage.Scope() as scope:

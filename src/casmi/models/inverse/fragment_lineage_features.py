@@ -1,10 +1,3 @@
-"""Interpret the *new* loss between two measured assignments.
-
-For a given path the charged carrier cancels. Inventory of the released
-neutral equals the difference of retained inventories, corrected for both
-H transfers. The signed error on that loss cancels common precursor error.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -47,7 +40,6 @@ FIELDS = cleavage_features.SIDE_FIELDS[16:] + (
 
 @torch.no_grad()
 def reference(primary, peaks, second, links):
-    """Torch oracle. Keep physical unaltered marks before graph propagation."""
     b, sides, marks, _, width, _ = primary
     k = second.batch
     n = len(b.hit)

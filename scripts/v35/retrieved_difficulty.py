@@ -1,10 +1,3 @@
-"""Label-blind ambiguity on complete retrieved choices, with optional later coverage strata.
-
-The issuer must authenticate the exact raw FoldA field and the entire retrieved
-support before calling measure. Neither score units nor completeness can be
-inferred from values. Use unavailable when either is unverified.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +10,6 @@ from scripts.v35.difficulty import ambiguity_at_four
 
 
 def unavailable(reason: str) -> dict:
-    """Record a missing comparison without manufacturing any numerical results."""
     require(isinstance(reason, str) and reason.strip(), "missing reason for unavailable comparison")
     return {"status": "unavailable", "reference": "37221", "reason": reason.strip()}
 
@@ -31,7 +23,6 @@ class Read:
 
 
 def measure(start, raw, *, checkpoint: str, quantity: str, unit: str, aggregation: str) -> Read:
-    """Read raw ll_fwd before accessing the presence or position of any target."""
     require(
         checkpoint == FORWARD
         and quantity == "ll_fwd"
@@ -99,7 +90,6 @@ def _summarize(read, mask):
 
 
 def report(read: Read, target=None) -> dict:
-    """Split only already measured rows. target is the local slot or -1 if absent."""
     result = dict(
         status="measured",
         reference="37221",

@@ -1,8 +1,3 @@
-"""Fit exclusive-sign predictors on the training-only paired ion study.
-
-Run via cpujob. No inference function receives the alternate spectrum.
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,8 +34,6 @@ ARMS = {
 
 
 class Direction(nn.Module):
-    """Antisymmetric log odds conditional on only one scan recording the ion."""
-
     def __init__(self, width: int):
         super().__init__()
         self.score = nn.Sequential(
@@ -120,7 +113,6 @@ def checked_inputs():
 
 
 def frozen(x, q, labels, weights, train, test):
-    """Matched counts replay plus frozen full logits for comparison."""
     model = primary.Differential(len(EVIDENCE))
     with np.load(primary.PARAMETERS) as ckpt:
         model.load_state_dict({k: torch.from_numpy(ckpt["full." + k]) for k in model.state_dict()})

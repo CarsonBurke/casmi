@@ -1,9 +1,3 @@
-"""A lossless, one-word resident encoding of each native directed edge.
-
-Decode only the selected mini-batch. The regular scatter, feature expansion,
-path geometry and model operate on the exact original words.
-"""
-
 from __future__ import annotations
 
 import torch

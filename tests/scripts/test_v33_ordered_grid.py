@@ -1,5 +1,3 @@
-"""Numerical agreement and shape contracts for ordered compact scoring."""
-
 from dataclasses import asdict, replace
 
 import pytest

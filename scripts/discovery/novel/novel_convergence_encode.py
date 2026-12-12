@@ -1,5 +1,3 @@
-"""Resolve catalogue visibility, then project active fresh products on their exact graph stream."""
-
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +40,6 @@ def binding():
 
 
 def archived(doc, links, raw, position):
-    """Reuse earlier projected Structure prices only for verified matches of query and graph."""
     menu, values, record, owner = historical.prices.load(historical.COSTS)
     for role, meta in doc["roles"].items():
         reference = record["roles"][role]

@@ -1,10 +1,3 @@
-"""Aggregate-only prospective plan for one paired physical correction comparison.
-
-The current checkpoints are ineligible. Nothing here evaluates, exports cases,
-opens a protected roster or grants authorization to score. Use --check SHA256
-to verify the registered manifest and role and lineage fingerprints.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -70,7 +63,6 @@ def role(frame):
 
 
 def partition(frame, selected, fit):
-    """Audit every scan. Excluded relatives are disallowed in either role."""
     require(
         len(selected) == selected["family"].n_unique() == selected["mol_id"].n_unique(), "held duplicates"
     )
@@ -257,7 +249,7 @@ def report():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--check", metavar="SHA256")
     args = parser.parse_args()
     with usage.Scope() as scope:

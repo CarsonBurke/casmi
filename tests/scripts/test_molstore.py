@@ -56,7 +56,6 @@ SMILES = [
 
 
 def _record(store: MolStore, i: int) -> list[bytes]:
-    """Molecule i's record, every column's bytes (stored or computed, `MolStore.record`), and its row lengths."""
     rec = store.record(i)
     out = [store.status[i : i + 1].tobytes()]
     for group, cols in GROUPS.items():
@@ -90,8 +89,6 @@ def test_unique_formulas_signed_wide_and_empty():
 
 
 def test_shared_store_records_match_built_store(tmp_path):
-    """Records in the shared store are byte-identical to a store built for the same SMILES at a path; a
-    second, overlapping request builds only the molecules not yet present and keeps the others' rows."""
     build_store(SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
     first_store, first = candidate_store(SMILES[:5], workers=2)
@@ -107,8 +104,6 @@ def test_shared_store_records_match_built_store(tmp_path):
 
 
 def test_shared_store_recovers_from_interrupted_append(tmp_path):
-    """Bytes of rows that were never committed (in every column and offsets file) are dropped by the next
-    append, so its records follow the committed ones exactly."""
     cache = CSRCache(tmp_path, _record_columns, GROUPS)
     cache.rows(pl.Series(SMILES[:3]), workers=2, chunk=1, commit_rows=1)
     names = [*COLUMNS, *(g for g in GROUPS if g is not None)]
@@ -137,7 +132,6 @@ GRAPH_SMILES = [*SMILES, "C" * 70 + "O", "C12C3C4C1C5C2C3C45", "c1cc[n+](C)cc1",
 
 
 def _decode(record: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(atom_feat, bonds, bond_feat) of a molgraph byte record (`casmi.molgraph.encode`)."""
     n, m = int(record[0]), int(record[1]) + 256 * int(record[2])
     at = HEADER + n * N_ATOM_FEAT
     return (record[HEADER:at].astype(np.int8).reshape(n, N_ATOM_FEAT), record[at:at + 2 * m].astype(np.int16).reshape(m, 2),
@@ -145,9 +139,6 @@ def _decode(record: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def test_record_from_graph_is_process_smiles():
-    """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
-    RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
-    `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
     assert _featuriser_digest() == "8bfe9e55ecc3", "the featuriser changed: check record_from_graph still matches"
     assert store_digest() == "b370d7adc364", "the store this featuriser reads moved"
     statuses = set()
@@ -164,9 +155,6 @@ def test_record_from_graph_is_process_smiles():
 
 
 def test_graph_filled_cache_records_match_built_store(tmp_path):
-    """Records the shared store makes from drawn graphs (`GraphRecordCache`) are byte-identical to the ones
-    `process_smiles` makes; the graph store parses what it lacks (once) and is used only once its database rows
-    are in (`database.json`)."""
     from casmi.molstore import GraphRecordCache
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
@@ -185,9 +173,6 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
 
 
 def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path):
-    """`featurise.records`' chunks, appended to a packed store (`kpack.append_records`), give the store packing
-    `process_smiles`' records byte for byte: from the drawn graphs once the graph store has its database rows, by
-    `process_smiles` before. The shared record store is neither read nor grown; the graph store keeps what it parsed."""
     from casmi.e2s.kpack import append_records, pack_store
     from casmi.molstore import GraphRecordCache
     from casmi.structure.featurise import records
@@ -216,7 +201,6 @@ MORE = ["CCO", "c1ccccc1O", "CC(C)(C)OC(=O)N1CCC(CC1)C(=O)O"]
 
 
 def _full_store(root: Path, smiles: list[str]) -> CSRCache:
-    """A shared store as it is before compaction: every record column (`GROUPS`)."""
     cache = CSRCache(root, _record_columns, GROUPS)
     cache.rows(pl.Series(smiles), workers=1, chunk=4, commit_rows=4)
     return cache
@@ -224,7 +208,6 @@ def _full_store(root: Path, smiles: list[str]) -> CSRCache:
 
 @pytest.fixture(scope="module")
 def ref(tmp_path_factory):
-    """`build_store`'s records of GRAPH_SMILES then MORE, row for row."""
     root = tmp_path_factory.mktemp("ref")
     build_store(GRAPH_SMILES + MORE, root / "ref", workers=1)
     return MolStore(root / "ref")
@@ -232,7 +215,6 @@ def ref(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def compacted(tmp_path_factory):
-    """A full shared store of GRAPH_SMILES (rows in SMILES order), verified and swapped."""
     root = tmp_path_factory.mktemp("shared")
     smiles = sorted(GRAPH_SMILES)
     _full_store(root / "store", smiles)
@@ -260,8 +242,6 @@ def test_compaction_keeps_every_record_and_refuses_old_readers(compacted, ref):
 
 
 def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(compacted, ref, tmp_path):
-    """Appends to a compacted store hold their graph columns only and read back the full records; packing,
-    appending and gathering its records give the full store's packs byte for byte."""
     root, smiles = compacted
     graphs = DrawnCache(tmp_path / "graphs")
     cache = GraphRecordCache(root / "store", graphs)
@@ -314,9 +294,6 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
 @pytest.mark.parametrize("piece", [1, 1 << 20])
 @pytest.mark.parametrize("computed", [True, False])
 def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, computed):
-    """`graphtable.molstore_window`: its row k reads as the source's row rows[k] (record, fill, gather_into), any
-    order and repeats included, in the source's layout (a computed store's graph columns, a full store's every
-    column) held in memory; a pickled copy (a collator's) reads the same."""
     import pickle
 
     from casmi.e2s.graphtable import molstore_window, pinned_bytes, window_bytes
@@ -379,8 +356,6 @@ def test_a_csr_window_copies_rows_in_pieces_of_bytes():
 
 
 def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_computed_record(compacted, ref):
-    """`read_ahead` computes a batch into the held records, which `record` serves; rows whose formula ranges are too
-    wide for the compiled key (all of them, with the key's limit at 1) are computed as `computed_record` does."""
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
     rows = np.arange(len(smiles))
@@ -399,9 +374,6 @@ def test_a_computed_store_reads_ahead_and_computes_wide_formula_ranges_as_comput
 
 
 def test_read_ahead_holds_copies_and_a_failed_batch_fails_only_its_bad_row(compacted, ref, monkeypatch):
-    """A held record owns its arrays (a view would keep its batch alive past eviction, unaccounted). A batch that
-    fails leaves its rows to be computed alone when read: each good one is served, the bad one raises its own
-    error."""
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
     rows = np.arange(len(smiles))
@@ -430,8 +402,6 @@ def test_read_ahead_holds_copies_and_a_failed_batch_fails_only_its_bad_row(compa
 
 
 def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded_before(compacted, ref, monkeypatch):
-    """A loader's worker shares the grant (one thread each), and the first `read_ahead` computes a record before any
-    thread does: a fork while the thread runs finds numba's compiler lock free."""
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
     seen = []
@@ -454,8 +424,6 @@ def test_a_forked_reader_reads_ahead_on_one_thread_with_the_compiled_pass_loaded
 
 
 def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
-    """The read-ahead thread holds its store only while computing a batch: a store dropped is freed, held records
-    and all, and its thread ends."""
     import gc
     import threading
     import weakref
@@ -480,8 +448,6 @@ def test_a_dropped_store_is_freed_and_its_read_ahead_thread_ends(compacted):
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_read_ahead_thread_that_dies_fails_its_batches_and_is_started_again(compacted, ref, monkeypatch):
-    """A thread killed by a BaseException fails its batch and every queued one: their rows are computed alone when
-    read (no reader waits forever), released for the next `read_ahead`, which starts a thread again."""
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
     store.record(0)
@@ -510,7 +476,6 @@ def test_a_read_ahead_thread_that_dies_fails_its_batches_and_is_started_again(co
 
 
 def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, monkeypatch):
-    """Blocks read on `threads` threads, but no more computes run at once than the job's CPU grant."""
     import threading
     import time
 
@@ -539,8 +504,6 @@ def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, mo
 
 
 def _same_files(want: Path, got: Path) -> None:
-    """The records' files byte for byte; where each pack says its rows came from (`kpack.source_of`: packs of two
-    stores) aside."""
     import json
 
     from casmi.e2s.kpack import SOURCE_ROWS
@@ -626,8 +589,6 @@ class _Stop(Exception):
 
 
 def _stop_at(monkeypatch, k: int, after: bool) -> list:
-    """Stops just before (or just after) the k-th rename (a durable write's, a move's or an exchange's), as a kill
-    would; the calls made so far."""
     calls, replace, exchange = [], os.replace, compact._exchange
 
     def at(real):
@@ -648,8 +609,6 @@ def _stop_at(monkeypatch, k: int, after: bool) -> list:
 
 @pytest.mark.slow(reason="a store copied, swapped or rolled back, and rerun twice per rename, about 60 times")
 def test_a_swap_or_rollback_stopped_at_any_rename_finishes_on_a_rerun(tmp_path, monkeypatch):
-    """Stopped at each of its renames in turn, with rows appended before the rerun, a swap gives the records of the
-    full store, and a rollback its files byte for byte."""
     smiles = sorted(GRAPH_SMILES[:8])
     graphs = DrawnCache(tmp_path / "graphs")
     want = _full_store(tmp_path / "want", smiles)

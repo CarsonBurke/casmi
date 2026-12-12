@@ -1,5 +1,3 @@
-"""Fixed-gate profile numerical definitions and no missingness-leak export contract."""
-
 import numpy as np
 import polars as pl
 import pytest

@@ -1,5 +1,3 @@
-"""Optional portable connectivity check, using the validated raw FIT inventory recovery verbatim."""
-
 from __future__ import annotations
 
 import ast
@@ -8,8 +6,8 @@ import io
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-RAW = "4c7899859987352b177d7f150106f6d0542a4e254ed1a3e9904f505eafd7c563"
-INVENTORY = "72e4c78ed349ff349a5a4700c960e9caa654a2e2c49e906e0157557770dacd52"
+RAW = "084778a1dd4ac3390891081d0be77ce54f7c8046903961762b312d39cb5b9ba0"
+INVENTORY = "854fa75833dd6490ad79c7c691ca462e35e1a2ca9feff579f6d29d7ca952af58"
 MODULE = "scripts/discovery/observed_native_inventory.py"
 PATHS = "scripts/discovery/observed_geometry_paths.py"
 
@@ -45,7 +43,6 @@ from scripts.discovery.observed_bundle import require
 
 
 def bind(source):
-    """Only the native projection step may recover one-way, connectivity-certified ring flags."""
     with ZipFile(io.BytesIO(source)) as z:
         files = {name: z.read(name) for name in z.namelist()}
     before = b"    first, _ = bridge.graph._part(rows, np.full(n, -1, np.int32), cols, None, False)"

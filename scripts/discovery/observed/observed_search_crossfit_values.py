@@ -1,5 +1,3 @@
-"""Constant-memory access to a signed OOF product tape for a fixed FIT inventory."""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +18,6 @@ def _digest(path):
 
 
 def load_values(active_pin, route_pin, n_rows):
-    """n_rows is the number of physical owner-formula edges, including empty inventories."""
     if not all(
         isinstance(pin, str) and len(pin) == 64 and all(c in "0123456789abcdef" for c in pin)
         for pin in (active_pin, route_pin)

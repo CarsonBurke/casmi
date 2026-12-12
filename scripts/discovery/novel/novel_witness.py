@@ -1,9 +1,3 @@
-"""Post-grade, exposed-development coverage ceiling for the local transducer.
-
-No per-target data leaves this module. Blind issue imports only local_transduction,
-never this reverse audit. All collisions get exact round-trip drawing checks.
-"""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -68,7 +62,6 @@ def target_graphs(columns):
 
 @njit(cache=True, nogil=True)
 def _scan(identities, wanted, offsets, order):
-    """The 20-bit index is only an accelerator. Equality of an entire digest permits a graph read."""
     rows = []
     for i, ident in enumerate(identities):
         key = np.int64(ident & np.uint64(len(offsets) - 2))
@@ -96,7 +89,6 @@ def reverse(target):
 
 
 def forward(visible, identities, flags, grid, columns, banned, case, group):
-    """Allow one vote per distinct physical parent and rule after exact bidirectional verification."""
     allowed = {}
     if group is not None:
         target, rows, keys, rules = group

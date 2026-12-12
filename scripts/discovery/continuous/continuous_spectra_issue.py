@@ -1,5 +1,3 @@
-"""Issue two immutable TRAIN views. Share six channels with the original pooled encoder."""
-
 from __future__ import annotations
 
 import json

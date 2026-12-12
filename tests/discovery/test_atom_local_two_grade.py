@@ -1,5 +1,3 @@
-"""Prefix interventions leave the unselected ranks and denominator unchanged."""
-
 import numpy as np
 
 from scripts.discovery import atom_local_two_grade as grade

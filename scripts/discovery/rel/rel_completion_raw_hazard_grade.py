@@ -1,5 +1,3 @@
-"""Grade sealed de novo physical competition, preserving the authenticated catalogue comparison."""
-
 import json
 
 import numpy as np
@@ -23,7 +21,6 @@ GRADE = dict(
 
 
 def decisions(db, target, logits, hit):
-    """Ignore unavailable prices, including unadmitted aliases of a correct database key."""
     n, m = db.shape
     require(len(target) == n and hit.shape == logits.shape and len(hit) == n, "unaligned hit slots")
     counts = np.zeros((n, 2), np.int64)

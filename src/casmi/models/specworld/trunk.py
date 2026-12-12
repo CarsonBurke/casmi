@@ -1,5 +1,3 @@
-"""Shared molecular and spectral encoders for SpecWorld."""
-
 from __future__ import annotations
 
 import math
@@ -54,8 +52,6 @@ class _AttentionBlock(nn.Module):
 
 
 class MolTrunk(nn.Module):
-    """Encode each cached graph independently of spectrum, rival order and provenance."""
-
     def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, atom_dim: int = N_ATOM_FEAT):
         super().__init__()
         self.cfg = cfg
@@ -70,7 +66,6 @@ class MolTrunk(nn.Module):
         self.slot_global = nn.Linear(d, cfg.d_slot, bias=False)
 
     def encode_slots(self, h_atom, h_mol, valid, cand_valid):
-        """Project an aligned graph state into the retrieval contract."""
         b, k, a = valid.shape
         flat = valid.reshape(b * k, a)
         safe = flat | (~flat.any(-1, keepdim=True) & (torch.arange(a, device=flat.device)[None, :] == 0))
@@ -122,7 +117,6 @@ class MolTrunk(nn.Module):
 
 
 def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor, compatible: torch.Tensor):
-    """Align by nearest centroid at each hypothesis without a P-by-P_a mass matrix."""
     mz, intensity = batch.analog_peak_mz, batch.analog_peak_int
     tol = (batch.peak_mz * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
     valid = batch.analog_valid[..., None] & torch.isfinite(mz) & (mz > 0) & (intensity > 0)
@@ -147,8 +141,6 @@ def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor, compatible: torch.Te
 
 
 class SpecAnalogTrunk(nn.Module):
-    """Encode ragged multi-scan evidence with mass-relative attention and analog cues."""
-
     def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, n_adducts: int = 128):
         super().__init__()
         self.cfg = cfg

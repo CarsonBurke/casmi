@@ -1,6 +1,3 @@
-"""scripts/host/cpujob, a foreground front for mlq, against a fake `mlq` on PATH. The faults it guards against fail
-quietly: output or an exit code lost, a job left running after Ctrl-C, a job run outside mlq when mlqd is down, or a
-caller's environment, pool sizes or niceness not reaching the job."""
 import importlib.machinery
 import importlib.util
 import json
@@ -81,8 +78,6 @@ elif verb == "cancel":
 
 @pytest.fixture
 def mlq(tmp_path):
-    """The fake's state directory, and the environment that puts it first on PATH (no MLQ_*: the tests may run in
-    an mlq job, where cpujob would exec straight through)."""
     (tmp_path / "bin").mkdir()
     (fake := tmp_path / "bin/mlq").write_text(FAKE)
     fake.chmod(0o755)
@@ -234,7 +229,6 @@ def test_a_name_may_come_before_the_double_dash_and_a_missing_command_exits_127(
 
 @pytest.mark.parametrize("text", ["3000", "6", "1.5"])
 def test_a_cap_without_its_unit_is_refused(text):
-    """A bare number once meant 3000M to its caller and queued a 3000G job that never started."""
     import argparse
 
     with pytest.raises(argparse.ArgumentTypeError, match="6G or 1500M"):
@@ -250,7 +244,6 @@ def test_a_cap_above_the_hosts_memory_is_refused():
 
 
 def test_more_threads_than_the_hosts_limit_are_refused_without_the_leads_approval(mlq):
-    """The lead's rule of 2026-11-23 (an 8-process pool and a 6-worker serve thrashed the host together)."""
     state, env = mlq
     out = run(env, "--mem", "1G", "--threads", "8", "--", "true")
     assert out.returncode == 2 and "--lead-approved" in out.stderr and not calls(state, "submit")

@@ -1,5 +1,3 @@
-"""Production-only physical spine tests, including hidden fine-target alignment faults."""
-
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace

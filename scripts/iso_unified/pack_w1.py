@@ -1,5 +1,3 @@
-"""Project the signed W1 union across its existing kinetic stores into one counted table."""
-
 from __future__ import annotations
 
 import argparse
@@ -74,7 +72,6 @@ def load_slates(root: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict, dict]:
 
 
 def bind_source(path: Path, name: str, slate: pl.DataFrame, queries: pl.DataFrame, binding: dict) -> pl.DataFrame:
-    """Validate the original packed row of every nominee and the exact physical acquisition bag."""
     source_query = signed(path / "queries.parquet", binding[f"{name}_queries"])
     source_table = signed(path / "table.parquet", binding[f"{name}_table"])
     table = pl.scan_parquet(source_table).select(*KEY, "row", "ok", "formula").collect()
@@ -100,7 +97,6 @@ def byte_equal(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def same_record(a: PackedStore, i: int, b: PackedStore, j: int) -> bool:
-    """Compare every stored graph, formula, kinetic fragment and pair-code byte."""
     if a.status[i] != b.status[j]:
         return False
     for group, cols in PAYLOAD.items():
@@ -147,7 +143,6 @@ def row_projection(slate: pl.DataFrame, stores: dict[str, PackedStore]) -> tuple
 
 def extend_projection(slate: pl.DataFrame, stores: dict[str, PackedStore], prior: pl.DataFrame,
                       mapping: pl.DataFrame, n_prefix: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Keep every existing packed ordinal and consider old byte-identical aliases for each new draw."""
     new = slate.select(*PHYSICAL, *IDENTITY).unique().join(mapping, on=PHYSICAL, how="anti")
     known = (prior.select(*PHYSICAL, *IDENTITY).unique().join(new.select(IDENTITY).unique(), on=IDENTITY, how="semi"))
     projected, picked = row_projection(pl.concat([new, known]), stores)
@@ -167,7 +162,6 @@ def extend_projection(slate: pl.DataFrame, stores: dict[str, PackedStore], prior
 
 def gather_graphs(out: Path, picked: pl.DataFrame, stores: dict[str, PackedStore], row_id: str,
                   prefix: PackedStore | None = None) -> int:
-    """Write only selected native CSR bytes, appending to a reflinked prefix when supplied."""
     if prefix is None:
         out.mkdir()
     else:
@@ -239,7 +233,6 @@ def same_acquisition(first: PackedSpectra, second: PackedSpectra, i: int, name: 
 
 def gather_spectra(out: Path, needed: dict[str, np.ndarray], stores: dict[str, PackedSpectra],
                    physical_count: int) -> tuple[PackedSpectra, int]:
-    """Merge packed spectra at the original corpus ordinals, requiring equal duplicated acquisitions."""
     names = [name for name in SOURCES if len(needed[name])]
     if not names:
         raise ValueError("the nominated W1 slates have no packed spectra")
@@ -333,7 +326,6 @@ def file_stamps(path: Path) -> dict:
 
 
 def physical_union(base: pl.DataFrame, extra: pl.DataFrame) -> pl.DataFrame:
-    """Backing rows can exceed K128 per query while each consumer stays capped."""
     if (extra.select(KEY).is_duplicated().any() or extra.select("qid", "mkey").is_duplicated().any()
             or (extra.group_by("qid").len()["len"].max() or 0) > 128):
         raise ValueError("the second W1 roster is not an exact-key unique K128 slate")
@@ -482,7 +474,7 @@ def build(data: Path, out: Path, *, extra: tuple[Path, Path] | None = None, pref
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()

@@ -1,9 +1,3 @@
-"""Physical catalogue evidence shared by the fit and blind incidence reporter.
-
-The formula table contains masses and counts only. The product-ion witness is
-a necessary elemental constraint on candidate formulas, not a fragment model.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,8 +44,6 @@ def catalogue():
 
 @dataclass(frozen=True)
 class Physical:
-    """Ordered scans and their CSR storage. A corpus scan may be backed by a sparse index."""
-
     rows: np.ndarray
     pmz: np.ndarray
     adducts: pl.Series
@@ -77,7 +69,6 @@ def measured_masses(pmz, adducts):
 
 @njit(cache=True)
 def strongest(mz, weight, start, stop, parent):
-    """Stable top-k in one pass, with the precursor region removed."""
     where = np.empty(K, np.int64)
     n = 0
     for p in range(start, stop):
@@ -238,7 +229,6 @@ def transform(db, data: Physical):
 
 
 def effects(features, y):
-    """Fixed ridge logistic fit, then convert once to raw feature units for blind inference."""
     prevalence = float(y.mean())
     check(0 < prevalence < 1 and len(y) == len(features), "invalid event support")
     width = features.shape[1]

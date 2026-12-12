@@ -1,5 +1,3 @@
-"""Re-expand exactly one retired, signed catalogue payload. Never read answer rows."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,8 +6,8 @@ from scripts.discovery import refit_catalogue as original
 from scripts.discovery import refit_catalogue_build as builder
 
 ROOT = Path("data/tmp/discovery_catalogue_replay_20261211")
-PUBLISHER = "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd"
-CONSUMER = "f96816eac965443b37078b539a6173e562078739d560380d90e7ae9102eced90"
+PUBLISHER = "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5"
+CONSUMER = "c8b966a8a9d6d412c3f98f4e8acd8cd823d75e8d94a1a1a79b8ac294fb648a25"
 METADATA = frozenset(("dev", "ino", "ctime", "mtime"))
 
 

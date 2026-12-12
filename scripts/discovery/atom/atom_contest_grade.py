@@ -1,5 +1,3 @@
-"""Frozen 15-way conditional reranking with all non-selected positions protected."""
-
 import sys
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Attach raw outcomes to sealed writer prefixes. No path to competition labels."""
-
 import json
 
 import numpy as np
@@ -58,7 +56,6 @@ def target(role, start, rows):
 
 
 def addresses(menu, doc, ptr, sk, truth, keys):
-    """Sparse exact key queries use actual exported strings, never slot or proposal order."""
     require(len(truth) == len(keys) == len(ptr) - 1 and truth.all() and sk.all(), "unknown skeleton")
     observed = sk[menu["slots"]]
     candidates = np.flatnonzero(observed == np.repeat(truth, np.diff(ptr)))

@@ -1,5 +1,3 @@
-"""Compile the complete answer-free 40452 parent nomination axes for inverse transport."""
-
 from __future__ import annotations
 
 import argparse
@@ -50,7 +48,6 @@ def binding():
 
 
 def index(rows, grid, owners, routing):
-    """Assign every original occurrence to an owner, legal displacement and physical donor."""
     who = rows["who"]
     require(
         len(who)

@@ -1,10 +1,3 @@
-"""Join exact neutral-transition signatures across native and raw TRAIN FIT.
-
-Calculations are scoped to one physical owner. All its carrier profiles use
-the same measured same-scan differences. Only unseen directed mass groups
-are evaluated, once. Addresses below base refer to the original FIT archive.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +84,6 @@ def _check_carrier(values, owner, code):
 
 @njit(cache=True, nogil=True)
 def _join(old, fresh, start):
-    """Map each requested signature to original level or negative new level."""
     cap = 8
     while cap < len(old) * 2:
         cap *= 2
@@ -302,7 +294,7 @@ def _issue(a, b, pool, scope):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=("profile", "issue"))
     args = p.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,3 @@
-"""Nominate a live S2o roster and read it through a shared counted Omni pack."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,14 +22,12 @@ READERS = ("omni_total", "joint_mean", "anb_wmean", "lib_sim_max", "fwd_ll")
 
 
 def configure_fp16() -> None:
-    """Keep the separate IsoFormer process's reductions reproducible before CUDA initializes."""
     os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     use_expandable_segments()
     torch.use_deterministic_algorithms(True)
 
 
 def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit: int = 128) -> pl.DataFrame:
-    """Select distinct metric keys with the SetRank best-reader/RRF rule on live evidence."""
     from casmi.chem import metric_keys, skeletons
 
     if proposals.select(KEYS).is_duplicated().any() or packed.select(KEYS).is_duplicated().any():
@@ -63,7 +59,6 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
 
 def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, workers: int, *,
                          drawings: pl.DataFrame | None = None) -> None:
-    """Pack only nominated graphs and remap their existing kinetic counts to the new record IDs."""
     from casmi import compile_cache
     from casmi.cache import generation_of
     from casmi.e2s.kpack import pack_store
@@ -234,7 +229,7 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     for name in ("pack", "proposals", "output", "release"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     for name in ("query-store", "reference-root", "hybrid-hits", "hybrid-queries", "hybrid-manifest",

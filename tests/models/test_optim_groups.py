@@ -1,7 +1,3 @@
-"""modded-nanogpt's optimiser split, default off: parameters marked `scalar` in their own AdamW group, `adam_io`
-moving the inverse model's input/output projections from Muon to AdamW, and the inverse trainer's WSD schedule.
-Off, every group is as before. CPU only."""
-
 import pytest
 import torch
 

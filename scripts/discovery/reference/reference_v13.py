@@ -1,5 +1,3 @@
-"""Measure all same-polarity scans of eligible catalogue keys after a whole-identity copy veto."""
-
 import json
 from types import SimpleNamespace
 

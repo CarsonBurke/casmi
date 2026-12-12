@@ -1,5 +1,3 @@
-"""Generated chemistry uses the same carrier and direction measurements as the catalogue."""
-
 import numpy as np
 import pytest
 

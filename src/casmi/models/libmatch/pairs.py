@@ -1,19 +1,3 @@
-"""Per-candidate summaries of query-scan x reference pairs: the features of the pair-feature control and of the
-presence / count / rule baselines.
-
-For each candidate of a list (`casmi.libmatch.lists.Lists`), the pairs are the list's first `s_max` scans (in the
-order given) x `k` references drawn per candidate (`draw_refs`: without replacement, cycling when the candidate has
-fewer, so every candidate is read through the same number of draws and the reference count never enters).
-
-Per pair, on the full stored spectra (`casmi.data.library.reference_store`):
-  ef  entropy similarity at 10 ppm / .01 Da; an opposite-polarity reference is shifted by two proton masses
-  ec  the same at .3 Da (nominal-mass references)
-  ff  ef on fragments only (below precursor - 1.6 of each spectrum)
-  es  ff with the reference's fragments shifted by the precursor difference (adduct / loss alignment)
-  nm  query fragments matched at the fine tolerance
-and the pair's acquisition: same polarity, same adduct, collision energies (same unit), domains, precision flag.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -31,7 +15,6 @@ FEATURES = (
 
 
 def draw_refs(r_off: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
-    """[n_candidates, k] positions into r_rows: a random order of each candidate's references, cycled to k."""
     n = np.diff(r_off)
     u = rng.random(r_off[-1])
     cand = np.repeat(np.arange(len(n)), n)
@@ -56,7 +39,6 @@ def _matched(ma, mb, tol_da, tol_ppm):
 @njit(parallel=True, cache=True)
 def candidate_features(q_off, q_rows, c_off, r_rows, draws, s_max, mz, it, off, mode, adduct, domain, prec, ce_unit,
                        ce_mid, accurate, npk):
-    """[n_candidates, len(FEATURES)] float32 (NaN where undefined)."""
     n_lists = len(q_off) - 1
     n_c = c_off[-1]
     k = draws.shape[1]

@@ -1,5 +1,3 @@
-"""Numerical exposure of frozen Direct and reassigned Direct slots on development only."""
-
 import json
 from pathlib import Path
 
@@ -64,7 +62,6 @@ def load():
 
 
 def sensitivity(c, proposed, rr, radius, slots=None):
-    """Return lower/upper grades and movable truth ranks in the action's own ordering."""
     low, high = rr.copy(), rr.copy()
     width = np.zeros(len(rr), dtype=int)
     order = np.lexsort((c.key, c.owner)) if slots is None else slots.index

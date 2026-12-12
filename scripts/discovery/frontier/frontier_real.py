@@ -1,5 +1,3 @@
-"""Inventory-conditioned, family-excluded TRAIN diagnostic. No candidate seeds."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ class Role:
 
 
 def split(plan, targets, *, train_hi=7, query_hi=7):
-    """Graph labels stay in their own projection. Return only formula and owner index."""
     require(plan.sha256 == PLAN and targets.sha256 == TARGETS, "wrong TRAIN plan")
     pack = refit_structure.load(FORMULAS)
     require(np.array_equal(pack.owners, targets.owners), "unaligned targets")
@@ -112,7 +109,7 @@ def profile(fit, targets):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("count", "inventory", "profile"))
     args = parser.parse_args()
     plan, targets = panel_nested.Plan(), panel_targets.load()

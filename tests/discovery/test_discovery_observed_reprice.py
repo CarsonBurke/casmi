@@ -1,5 +1,3 @@
-"""Small independent counterexamples for applying the signed native coefficient twice."""
-
 import numpy as np
 import pytest
 

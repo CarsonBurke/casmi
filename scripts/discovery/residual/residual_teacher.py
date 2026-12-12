@@ -1,5 +1,3 @@
-"""Build two family-disjoint physical first-pass predictions on the mixed FIT axis."""
-
 import argparse
 import json
 import math

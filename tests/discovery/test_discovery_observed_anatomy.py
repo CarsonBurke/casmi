@@ -1,5 +1,3 @@
-"""Exact count controls used for the exposed source audit."""
-
 from itertools import combinations, permutations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Every crossed rival on the locked Global -> Direct path, including rank tails."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ COLUMNS = ("reweight", "common_inverse", "route_inverse", "physical", "net_inver
 
 
 def crossings(start, owner, truth, old, new):
-    """Signed change in the number of positions in front of a present answer."""
     require((np.add.reduceat(truth.astype(int), start) <= 1).all(), "duplicate answer")
     true_row = np.maximum.reduceat(np.where(truth, np.arange(len(truth)), -1), start)[owner]
     eligible = (true_row >= 0) & ~truth
@@ -32,7 +29,6 @@ def crossings(start, owner, truth, old, new):
 
 
 def evidence(rows, answer, scores, change):
-    """Truth-minus-rival logits. The route inverse includes both novel and shared interactions."""
     a = answer[rows]
     delta = change[a] - change[rows]
     inherited = delta[:, :6].sum(axis=1)

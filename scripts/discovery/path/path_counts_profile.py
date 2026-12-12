@@ -1,5 +1,3 @@
-"""Measure one mounted supplement and check conservation on signed owner positions."""
-
 from __future__ import annotations
 
 import argparse
@@ -78,7 +76,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=(*path_counts_issue.ROLES, "history", "prospective", "raw"))
     role = parser.parse_args().role
     configure()

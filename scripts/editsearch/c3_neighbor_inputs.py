@@ -1,4 +1,3 @@
-"""Freeze archived DB and spectral neighbor slates without reading truth drawings."""
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""FIT row masks for sensitivity to tie order within the orbit selector."""
-
 from typing import NamedTuple
 
 import numpy as np
@@ -19,9 +17,6 @@ class Masks(NamedTuple):
 
 
 def load():
-    """True means affected. observed = stored signature changes, multiplicity = stored class-count changes.
-
-    ambiguous includes either issue under any competing priority tie."""
     spec = read_receipt(store.ROOT / "ties.json", PIN)
     require(
         spec["release"] == store.PIN and not spec["allow_evaluation"] and not spec["allow_promotion"],

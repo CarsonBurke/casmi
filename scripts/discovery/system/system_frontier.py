@@ -1,12 +1,3 @@
-"""Class-mixture sensitivity of an already aggregated insertion comparison.
-
-Changing member share holds both within-class RR changes and recovery rates
-fixed. It assumes stable acquisition, mask, proposal and ordering behavior
-inside each class. Applying a result to a public score target further needs
-a matched baseline, representative natural absences and evidence of transfer.
-Neither the masked development group nor this arithmetic supplies those checks.
-"""
-
 from __future__ import annotations
 
 import math
@@ -61,7 +52,6 @@ def _reach(row):
 
 
 def _positive(masked, member):
-    """Strict sign on the closed unit interval, excluding the threshold itself."""
     if min(masked, member) > 0:
         return "all"
     if max(masked, member) <= 0:
@@ -89,18 +79,6 @@ def _regions(masked, member):
 
 
 def frontier(change, *, member_share=0.85, bounds=None):
-    """Accept one system_grade changes[contrast] mapping. No owner data needed.
-
-    Gain and loss mean strict improvement or deterioration for every allowed
-    pair of class deltas. Break-even gives the inclusive range of member
-    shares where a tie is possible. None denotes the empty set. Optional
-    bounds map the same two class names to [low, high] RR changes. They form
-    a rectangular stress test, with no joint confidence guarantee.
-
-    Nested rank-one ceilings count newly issued hits only, holding all other
-    answers fixed. Each uses the whole class as its RR denominator. They
-    overlap and cannot be summed. A zero miss count has no recovery fraction.
-    """
     w = _value(member_share, 0)
     m, a = (_value(change[k]["delta"]) for k in (MEMBER, MASKED))
     if "exact" in change and not math.isclose(

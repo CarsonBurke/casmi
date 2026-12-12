@@ -1,5 +1,3 @@
-"""inverse2's split-only arm of bench's guard-clean inverse preparation."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,8 +8,6 @@ from scripts.inverse2.refit import prepare_arm
 
 @pytest.fixture
 def toy_split(tmp_path, monkeypatch):
-    """Nine scans of six owners: owners 0, 1 and 4 and scan 7 are held by the standard split; owner 3 and scan 3
-    are protected by the guards; scans 0, 2, 4 and 6 are the legacy validation scans."""
     owner_at = np.array([0, 0, 1, 2, 3, 3, 4, 5, 5])
     split = dict(legacy_owners=np.array([0, 1, 4]), legacy_scans=np.array([7]), val=np.array([0, 2, 4, 6]),
                  owners=np.array([3]), scans=np.isin(np.arange(9), [3]), owner_at=owner_at)

@@ -1,5 +1,3 @@
-"""Rehearse the isolated Duplex kernel and retain one shared measured acquisition."""
-
 from __future__ import annotations
 
 import argparse

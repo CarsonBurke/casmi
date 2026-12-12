@@ -1,5 +1,3 @@
-"""Bond-cleavage fragment enumeration against its definition, by brute force over atom subsets."""
-
 from __future__ import annotations
 
 import itertools
@@ -20,7 +18,6 @@ def edges(smiles: str) -> tuple[int, np.ndarray, np.ndarray]:
 
 
 def brute_force(n: int, bu: np.ndarray, bv: np.ndarray, k: int) -> set[tuple[int, int]]:
-    """(atom mask, boundary size) of every connected atom subset whose boundary has at most k bonds."""
     out = set()
     for mask in range(1, 1 << n):
         inside = [(mask >> a) & 1 for a in range(n)]
@@ -57,8 +54,6 @@ def test_enumeration_matches_definition(smiles, k):
 
 
 def is_edge_cut(n: int, bu: np.ndarray, bv: np.ndarray, removed: set[int]) -> bool:
-    """Whether `removed` is exactly the set of bonds crossing some atom subset: the boundary of a union of
-    the components left after removing it (tried for every union)."""
     parent = list(range(n))
 
     def find(a: int) -> int:

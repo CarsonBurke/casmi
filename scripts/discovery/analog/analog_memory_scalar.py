@@ -1,5 +1,3 @@
-"""Acquire one fitted scalar reader on the existing authenticated C and W geometry."""
-
 import os
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

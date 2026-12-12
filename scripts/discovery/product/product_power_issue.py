@@ -1,5 +1,3 @@
-"""Unchanged physical offers and acquisition interventions for power allocation."""
-
 from __future__ import annotations
 
 import sys

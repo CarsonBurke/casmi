@@ -1,5 +1,3 @@
-"""Generate a v13-compatible module. Ship only pure geometry, graph access, and retrieval."""
-
 import ast
 from pathlib import Path
 

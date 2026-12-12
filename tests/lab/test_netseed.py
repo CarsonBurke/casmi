@@ -17,7 +17,6 @@ def _peaks(spectra, precursors, owners=None, positive=None):
 
 
 def _reference(mz_a, w_a, mz_b, w_b, shift, tol):
-    """The definition, by brute force: every pair matching directly or shifted, taken greedily by product."""
     pairs = sorted(((float(w_a[i]) * float(w_b[j]), i, j) for i in range(len(mz_a)) for j in range(len(mz_b))
                     if abs(float(mz_a[i]) - float(mz_b[j])) <= tol or abs(float(mz_a[i]) - shift - float(mz_b[j])) <= tol),
                    key=lambda p: -p[0])

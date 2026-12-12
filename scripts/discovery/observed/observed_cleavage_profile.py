@@ -1,5 +1,3 @@
-"""Frozen historical adapter parity, then a full raw inference sample without outcomes."""
-
 from time import perf_counter
 
 import numpy as np

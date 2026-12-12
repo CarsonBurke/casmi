@@ -1,5 +1,3 @@
-"""Bind the archived native connectivity check to the generated drawing tile as well."""
-
 import hashlib
 import io
 import json
@@ -46,7 +44,6 @@ def read(path, pin):
 
 
 def bind(source):
-    """Produce a new deterministic archive only when the original guard and tile agree."""
     output = io.BytesIO()
     with ZipFile(io.BytesIO(source)) as src, ZipFile(output, "w") as dst:
         require(

@@ -1,5 +1,3 @@
-"""Run fixed-budget catalogue training trials with a shared schedule and isolated publication."""
-
 from __future__ import annotations
 
 import argparse
@@ -145,7 +143,7 @@ def fit(trial, plan, root, pin, sources):
 
 
 def main(trial):
-    parser = argparse.ArgumentParser(description=trial.__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

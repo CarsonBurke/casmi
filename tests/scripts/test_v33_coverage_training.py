@@ -1,5 +1,3 @@
-"""Coverage selection from signed synthetic observations through training and source audit."""
-
 from __future__ import annotations
 
 import json

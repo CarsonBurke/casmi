@@ -1,5 +1,3 @@
-"""Observed precursor geometry and opt-in scoring, including signed catalogue witnesses."""
-
 from dataclasses import replace
 
 import numpy as np

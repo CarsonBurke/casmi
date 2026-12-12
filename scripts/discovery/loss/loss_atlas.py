@@ -1,9 +1,3 @@
-"""Account for every development point lost at retrieval, pruning or ranking.
-
-No fitted models, sampling of rival sets or post-hoc changes to the denominator.
-Rival deletions explain errors with the answer known. They are not predictions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +24,6 @@ STAGES = ("missing", "filtered", "shortlist", *RIVALS)
 
 
 def allocate(counts):
-    """Share exact RR loss over all orders of adding the four groups of incorrect keys."""
     k = counts.shape[2]
     require(counts.shape[0] == 2 and k == 4 and np.min(counts) >= 0, "invalid rival counts")
     include = (np.arange(2**k)[:, None] >> np.arange(k)) & 1
@@ -46,7 +39,6 @@ def allocate(counts):
 
 
 def account(start, truth, generated, formulas, scores, proposed, available):
-    """All candidate columns are per distinct canonical key, ordered by question."""
     n = len(start)
     owner = np.repeat(np.arange(n), np.diff(np.r_[start, len(truth)]))
     ntruth = np.add.reduceat(truth.astype(int), start)

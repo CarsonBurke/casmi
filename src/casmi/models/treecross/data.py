@@ -1,18 +1,3 @@
-"""Zero-rebuild, leak-safe multi-scan donor-centered data engine & GPU fragment assembly for TreeCrossFormer.
-
-Reuses the prebuilt `inverse_store` parts on disk (`mols0`, `mols1`, `spectra`) directly via mmap with
-`RELEASE_EVERY=16` (`casmi.cache.release_random`), so peak host anonymous RSS stays low (~3.5 GiB) and ZERO
-RDKit parsing or store rebuild is required.
-
-Exclusion contract (verified at startup and written into checkpoint `fit_exclusion_receipt`):
-  Blocks every `metric_key` in:
-    1. `casmi.holdout.held_out_keys(data/splits)`
-    2. `data/bench/series-guard/v2/held-corpus.parquet`
-    3. `NP500`, `H1-K128`, and `W1` truth keys
-    4. `s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy` (includes scaffold vetoes & novel-z twins)
-  both as training truth owners AND as same-formula DB decoys.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -53,7 +38,6 @@ DEFAULT_V4_COPY_SCANS = ROOT / "data/tmp/omni_np_v4_20261125/corpus/blocked-copy
 
 
 def build_blocked_keys(root: Path = ROOT) -> tuple[set[str], dict]:
-    """Collect strict union of all held-out `metric_key`s across splits, series-guard-v2, NP500, H1, and W1."""
     blocked: set[str] = set()
     sources: dict[str, int] = {}
     splits_dir = root / "data/splits"
@@ -87,7 +71,6 @@ def _str_hashes(keys: pl.Series) -> np.ndarray:
 
 
 def _scan_energy_features(mz: np.ndarray, w: np.ndarray, pmz: float) -> np.ndarray:
-    """4 density-invariant spectral shape features: `[norm_entropy, max_w, low_mz_frac, mean_rel_loss]`."""
     out = np.zeros(4, dtype=np.float32)
     if len(w) == 0:
         return out
@@ -120,7 +103,6 @@ def _pack_graph_records_host(
     a_max: int,
     row_len: int = 136,
 ) -> dict[str, np.ndarray]:
-    """Pack `N_mol` unique batch molecules into `GraphEncoder` + `mol_bond_adj (N_mol, a_max, a_max)` arrays."""
     N = len(atoms)
     sizes = 1 + atoms.astype(np.int64)
     max_rows = max(1, N)
@@ -199,8 +181,6 @@ def _pack_graph_records_host(
 
 @dataclass
 class CorpusIndex:
-    """In-memory compact index over clean multi-owner + single-owner same-formula groups, spectra, and leak-safe decoys."""
-
     grp_owner_off: np.ndarray
     grp_owners: np.ndarray
     grp_decoy_off: np.ndarray
@@ -253,7 +233,6 @@ def _mass_balanced_weights(
     masses: np.ndarray,
     bin_probs: tuple[float, float, float, float] | None,
 ) -> np.ndarray:
-    """Reweight groups across `<400`, `400-550`, `550-650`, `>=650` Da while preserving relative weights inside each bin."""
     w = np.maximum(np.asarray(raw_w, dtype=np.float64), 1e-12)
     if len(w) == 0:
         return w
@@ -284,7 +263,6 @@ def _mine_tanimoto_hard_decoys(
     so_decoys: np.ndarray,
     k_hard: int = 12,
 ) -> np.ndarray:
-    """Fast Numba top-K full-FP_DIM count-Tanimoto (Ruzicka) `mols1` DB decoy ranking per clean owner."""
     from numba import njit, prange
 
     fp_dim = int(FP_DIM)
@@ -483,7 +461,6 @@ def build_corpus_index(
     use_clean_series_guard: bool = True,
     v4_copy_scans_path: Path | None = DEFAULT_V4_COPY_SCANS,
 ) -> CorpusIndex:
-    """Build airtight leak-safe multi-owner + single-owner formula index from existing disk tables (~3 s on CPU)."""
     blocked, blk_rec = build_blocked_keys(root)
     sp_excl = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
 
@@ -858,11 +835,6 @@ def _split_disjoint_views(
     *,
     mode: str = "auto",
 ) -> tuple[np.ndarray, np.ndarray, bool, int]:
-    """Split a molecule's scan pool into two disjoint view pools.
-
-    Returns `(pool_a, pool_b, is_disjoint, kind)` where `kind`:
-      0 = single scan (not disjoint), 1 = cross-domain, 2 = cross-polarity, 3 = random disjoint scans.
-    """
     n = len(avail_p)
     if n < 2:
         return avail_p, avail_p, False, 0
@@ -898,13 +870,6 @@ def _sample_exchangeable_formula_caps(
     min_per_formula: int = 1,
     max_per_formula: int | None = None,
 ) -> tuple[int, list[int]]:
-    """Draw strictly exchangeable feasible slot capacities `(true_cap, wrong_caps)` under shared bounds.
-
-    Every formula (true and each wrong formula) receives a uniformly permuted part of a random
-    bounded composition of `T = min(total_slots, n_f * ub)` into `n_f = 1 + n_wrong` parts in
-    `[min_per_formula, ub]`. Raises `ValueError` on infeasible inputs so callers can never silently
-    violate slot budgets or favor the true formula.
-    """
     n_wrong_i = int(n_wrong)
     total_i = int(total_slots)
     lb = int(min_per_formula)
@@ -969,8 +934,6 @@ def _sample_exchangeable_formula_caps(
 
 
 class TreeCrossBatchDataset(IterableDataset):
-    """Infinite donor-centered + single-owner multi-scan batch generator (runs in DataLoader worker with zero GPU usage)."""
-
     def __init__(
         self,
         index: CorpusIndex,
@@ -1093,7 +1056,6 @@ class TreeCrossBatchDataset(IterableDataset):
         step_i = 0
 
         def _sample_xf_neighbors(true_fvec: np.ndarray, n_need: int, min_pool: int = 1) -> list[int]:
-            """Find `n_need` distinct mass-matched wrong-formula unified group IDs with pool size >= `min_pool`."""
             if not use_xf or n_need <= 0 or xf_pool_sz is None:
                 return []
             mass = float(true_fvec.astype(np.float64) @ em_vec)
@@ -1116,7 +1078,6 @@ class TreeCrossBatchDataset(IterableDataset):
             n_want: int,
             seen_h: set[int],
         ) -> list[tuple[int, int, int]]:
-            """Sample up to `n_want` distinct clean `(src, row, hash)` candidates from unified formula group `ug`."""
             pool: list[tuple[int, int, int]] = []
             loc = int(idx.xf_local_id[ug])
             if bool(idx.xf_is_mo[ug]):
@@ -2014,8 +1975,6 @@ class TreeCrossBatchDataset(IterableDataset):
 
 
 class GpuMoleculeStore:
-    """Compact device-resident store holding ALL active clean MO + SO corpus + decoy molecules (~5.4 GiB VRAM, 0 disk seeks)."""
-
     def __init__(
         self,
         index: CorpusIndex,
@@ -2203,8 +2162,6 @@ class GpuMoleculeStore:
 
 
 class GpuFragmentAssembler:
-    """Device-resident molecule gather + annotation expand + Triton `fragment_match` (< 1.5 ms/step on GPU)."""
-
     def __init__(
         self,
         device: torch.device,

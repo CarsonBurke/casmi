@@ -1,5 +1,3 @@
-"""Per-candidate spectral support under each feasible hydrogen-transfer channel."""
-
 from __future__ import annotations
 
 import math
@@ -31,7 +29,6 @@ NAMES = (
 
 @njit(cache=True)
 def _events(slot, peaks, channel, offset, hits, isotopes, second, best):
-    """Score each channel against the same measured peak. Summed channels can overlap."""
     for r in range(offset[slot], offset[slot + 1]):
         hit = hits[r]
         p = hit[0]

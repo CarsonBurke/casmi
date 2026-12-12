@@ -1,5 +1,3 @@
-"""Small CPU controls for the weight reader and artificial pair contrasts."""
-
 import pytest
 import torch
 

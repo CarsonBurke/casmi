@@ -1,8 +1,3 @@
-"""Evaluation, Early Kill Gate, paired 5,000-draw family-bootstrap CIs, and v8-unify parquet export for SpecUni v1.
-
-NEVER touches sealed H2 (`data/splits/h2_frozen_20261127/`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,11 +22,6 @@ from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _mayb
 
 
 def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
-    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25, no truth, or non-finite truth).
-
-    Fail-closed non-finite handling: any `null`, `NaN`, or `+/-inf` score is strictly ranked below all finite scores
-    and a non-finite truth score always receives `RR = 0.0` (never beats a finite rival).
-    """
     sc = pl.col(sc_col).cast(pl.Float64)
     is_fin = sc.is_not_null() & sc.is_finite()
     sc_safe = pl.when(is_fin).then(sc).otherwise(pl.lit(float("-inf")))
@@ -66,13 +56,6 @@ def build_acquisition_matched_derangement(
     truth_keys: list[str] | None = None,
     seed: int = 20261205,
 ) -> tuple[list[list[int]], np.ndarray]:
-    """Build a strict 1-to-1 per-stratum acquisition-matched disjoint-scan derangement (NEVER circular shift).
-
-    Within each `(domain_id, adduct_id)` stratum of size >= 2, pairs queries via a strict 1-to-1 bijection
-    (zero donor reuse, `donor != i`, disjoint scan sets, distinct `truth_key` when provided).
-    Singletons or queries with no valid in-stratum 1-to-1 mate are NEVER swapped across strata; instead,
-    `matched_mask[i] = False` so callers exclude unmatched queries cleanly.
-    """
     n = len(spectra_lists)
     if n < 2:
         raise ValueError(f"Need >= 2 queries for a derangement, got {n}")
@@ -150,7 +133,6 @@ def paired_family_bootstrap(
     draws: int = 5000,
     seed: int = 20261129,
 ) -> dict:
-    """Paired 5,000-draw family-cluster bootstrap 95% CI of `(mrr_new - mrr_ref)`."""
     diff = np.asarray(mrr_new, dtype=np.float64) - np.asarray(mrr_ref, dtype=np.float64)
     fams = np.asarray(families)
     uniq, inv = np.unique(fams, return_inverse=True)
@@ -184,7 +166,6 @@ def select_diverse_scans(
     spectra: PackedSpectra,
     s_max: int,
 ) -> list[int]:
-    """Select up to `s_max` valid kept scans maximizing `(adduct, CE)` coverage and peak count."""
     if s_max <= 0:
         return []
     n_kept = len(spectra.kept)
@@ -244,7 +225,6 @@ def build_panel_bags_meta(
     id_col: str = "qid",
     s_max: int = 12,
 ) -> list[dict]:
-    """Group candidate rows and query scans into per-bag metadata dicts (reusable across ensemble models)."""
     if "formula" in cdf.columns:
         f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
         c_work = cdf.join(f_vocab, on="formula", how="left")
@@ -286,7 +266,6 @@ def build_panel_bags_meta(
 
 
 def _estimate_prepacked_bytes(obj: object) -> int:
-    """Return total tensor/ndarray bytes held by a prepacked chunk item."""
     if obj is None:
         return 0
     if isinstance(obj, torch.Tensor):
@@ -309,7 +288,6 @@ def split_eval_bags_by_frags(
     max_bags: int,
     max_frags: int = 160_000,
 ) -> list[list[dict]]:
-    """Group eval bags into chunks capped at `<= max_bags` AND `<= max_frags`, splitting oversized singleton bags too."""
     if frag_off is None:
         return [bags[i0 : i0 + max_bags] for i0 in range(0, len(bags), max_bags)]
     chunks: list[list[dict]] = []
@@ -372,7 +350,6 @@ def split_eval_bags_by_frags(
 
 
 def _load_c1_store_fail_closed(c1_cache_dir: Path | None, name: str, *, min_prob: float) -> C1CandidateStore | None:
-    """Load offline C1 cache file; fail closed with FileNotFoundError if `c1_cache_dir` is set and file is missing."""
     if c1_cache_dir is None:
         return None
     fp = Path(c1_cache_dir) / name
@@ -411,7 +388,6 @@ def score_specuni_panel(
     mask_zero_ce: bool = False,
     overflow_stats: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi.specuni.data import FastBagPacker
@@ -781,14 +757,6 @@ def score_specuni_panel_multi(
     mask_zero_ce: bool = False,
     overflow_stats: dict[str, int] | None = None,
 ) -> list[pl.DataFrame]:
-    """Chunk-outer, models-inner FP16 scoring for `M` models sharing `(denoise_mode, p_max, a_max, adducts)`.
-
-    Packs each chunk ONCE on a background thread with pinned memory, prefetches H2D on a dedicated
-    CUDA transfer stream, runs all model-independent GPU prep (`expand`, `peak_feat`, `mol_graph_aux`,
-    `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, `MolGraphormer` SPD/arom,
-    and `LibrarySidecar` H2D) ONCE via `prepare_shared_chunk_gpu`, and evaluates each model sequentially
-    on that resident chunk (0.0 ULP parity, zero 900 MB CPU prepacked cache, T4-safe VRAM).
-    """
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi.specuni.data import FastBagPacker
@@ -1004,7 +972,6 @@ def score_specuni_panel_multi(
         return cand_cpu, bag_cpu
 
     def _build_lib_evs(chunk: list[dict], meta_cpu: dict, lib_base_cpu) -> dict[int, object]:
-        """Move `LibraryEvidence` ONCE per distinct `c1_store` identity used by models in this group."""
         if lib_base_cpu is None or not any_want_rag:
             return {}
         by_c1: dict[int, object] = {}
@@ -1247,7 +1214,6 @@ def _eval_swapguard(
     use_tta: bool = False,
     denoise_mode: str = "raw",
 ) -> dict:
-    """Official NP500-table & NP500-table_perm (kin2 top-64) SwapGuard gate."""
     arch = ROOT / "data/tmp/verifier_20261122/np500"
     scored = {}
     for name in ("table", "table_perm"):
@@ -1308,7 +1274,6 @@ def _eval_swapguard(
 
 
 def _resolve_panel_sidecar(sidecar_root: Path, panel: str, sc_suffix: str) -> Path:
-    """Resolve panel sidecar path supporting both flat (`{np500,h1,w1}`) and v4-flash (`{np500-k128,h1-k128,w1}-{r25,r4}`) layouts."""
     flat_dir = sidecar_root / panel
     if (flat_dir / "manifest.json").is_file():
         return flat_dir
@@ -1329,12 +1294,6 @@ def _eval_rag_swapguard(
     perm_sidecar_dir: Path | None = None,
     perm_c1_store: C1CandidateStore | None = None,
 ) -> dict:
-    """RAG SwapGuard stress-test on NP500-k128 with REAL candidate-by-shifted-donor `pair` AND real `C1` on BOTH arms.
-
-    Fail-closed: requires a real shifted-spectrum `perm_sidecar_dir` (and `perm_c1_store` when `c1_store` is active)
-    built on the exact circularly shifted spectra `ch_p` so candidate-by-donor structural `pair` features AND `C1`
-    probabilities are authentically computed for both arms (never grafting right-arm `pair` onto shifted donors).
-    """
     from casmi.specuni.data import FastBagPacker
     from casmi.specuni.denoise import DenoiseConfig
     from casmi.specuni.train import _apply_c1_gate_exact_eligible

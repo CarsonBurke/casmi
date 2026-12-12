@@ -1,5 +1,3 @@
-"""Check ownership, objective and cold checkpoint controls on small CPU fixtures."""
-
 from types import SimpleNamespace
 
 import numpy as np

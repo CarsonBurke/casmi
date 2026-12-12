@@ -1,5 +1,3 @@
-"""Project signed component inventories, with a linear spanning-tree fallback on native graph words."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -57,7 +55,6 @@ def empty():
 
 @njit(cache=True, nogil=True)
 def topology(lo, hi, ao, bo, bond, keep, count, changed):
-    """Lowlinks on actual native connectivity, including metal/dative cyclic edges."""
     adj = np.empty((128, 8), np.int32)
     degree = np.empty(128, np.int32)
     entered = np.empty_like(degree)

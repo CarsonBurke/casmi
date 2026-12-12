@@ -1,5 +1,3 @@
-"""Fresh C and W on the signed 3-way slate, using the unchanged joint competition."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -204,7 +202,7 @@ def sealed(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("render", "writer_geometry", "writer_effects", "prices"))
     parser.add_argument("pins", nargs="+")
     parser.add_argument("--role", choices=io.ROLES)

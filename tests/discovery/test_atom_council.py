@@ -1,5 +1,3 @@
-"""Owner isolation and exact preservation of the v13 tail."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,8 +1,3 @@
-"""Negative controls for the two stored v32 C3 interventions.
-
-Compare exact proposal sets and Pass 1 archive features, never a learned replay.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +22,6 @@ FEATURES = [
 
 
 def digest_rows(rows: pl.DataFrame) -> pl.DataFrame:
-    """Sorted tuples, compared directly. No hash collisions or dependence on row order."""
     c = pl.col
     route = c("route")
     p1 = ~route.is_in(P2)

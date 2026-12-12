@@ -1,26 +1,3 @@
-"""LightGBM tree-ensemble prediction on the GPU, bit for bit equal to `lightgbm.Booster.predict`'s raw score.
-
-`casmi.rank.predict` scores each pool row by five fold boosters of 600 trees: about 20,000 node visits a row, 1.1e11
-for the 5.6M-row test pool. LightGBM walks them on the CPU (Kaggle's 4 vCPUs: 725 s, and 817 s for the guided pool,
-of the T4 run's 3.3 h). Here one Triton program walks a block of rows through every tree, with the trees' node arrays
-read from cache and the rows' features gathered as each node needs them; the work is gathers and compares, seconds on
-a T4.
-
-Equality with LightGBM (`Tree::Predict` and `GBDT::PredictRaw`, v4):
-  - features reach the trees as doubles, a value with |v| <= kZeroThreshold (1e-35) as 0 (the C API keeps a row's
-    nonzero entries only, as (index, value) pairs over a zero-filled row; kZeroThreshold is the float 1e-35f,
-    1.0000000180025095e-35 as a double, and it is a split threshold too);
-  - a numerical node sends NaN to 0 unless its missing type is NaN; a missing value (NaN for missing type NaN, zero
-    for missing type Zero) goes to the default child, any other value left when value <= threshold (thresholds parsed
-    from the model file's text, which LightGBM reads to the nearest double, as Python does);
-  - a categorical node sends NaN and negative values right, and an integer category (truncated) left when its bit is
-    set in the node's bitset;
-  - the raw score is 0.0 plus each tree's leaf value in tree order, in double.
-That is `Booster.predict`'s output itself for an objective whose output transform is the identity (`raw_output`:
-lambdarank, the rankers' objective, and the regressions); for the others (binary's sigmoid, poisson's exp, ...) it is
-the `raw_score=True` output. Linear trees and multiclass models are refused rather than approximated.
-"""
-
 from __future__ import annotations
 
 import re
@@ -37,10 +14,6 @@ MISSING_NONE, MISSING_ZERO, MISSING_NAN = 0, 1, 2
 
 @dataclass
 class Forest:
-    """A booster's trees as padded arrays (trees, nodes): split feature, threshold, decision type, children (a leaf as
-    ~leaf, LightGBM's encoding), leaf values (trees, leaves), each tree's depth, and the categorical bitsets (one
-    concatenated uint32 array, a node's words at `cat_lo[threshold]` .. `cat_lo[threshold + 1]`, offsets absolute)."""
-
     feature: np.ndarray
     threshold: np.ndarray
     decision: np.ndarray
@@ -59,7 +32,6 @@ class Forest:
 
     @property
     def raw_output(self) -> bool:
-        """Whether `Booster.predict` returns the raw score (the objective has no output transform)."""
         return self.objective.split()[0] in RAW_OUTPUT if self.objective else False
 
 
@@ -68,18 +40,14 @@ def _array(block: dict[str, str], key: str, dtype) -> np.ndarray:
 
 
 def load(path: Path | str) -> Forest:
-    """The trees of a LightGBM text model file."""
     return parse(Path(path).read_text(), str(path))
 
 
 def from_booster(booster) -> Forest:
-    """The trees of an in-memory `lightgbm.Booster` (its model text: thresholds and leaf values at full precision, so
-    a saved and reloaded model scores the same)."""
     return parse(booster.model_to_string(), "booster")
 
 
 def parse(text: str, path: str = "model") -> Forest:
-    """The trees of a LightGBM model's text."""
     head, _, body = text.partition("\nTree=")
     header = dict(line.split("=", 1) for line in head.splitlines() if "=" in line)
     if header.get("num_class", "1") != "1" or header.get("num_tree_per_iteration", "1") != "1":
@@ -136,7 +104,6 @@ def parse(text: str, path: str = "model") -> Forest:
 
 
 def rungs(forest: Forest, ladder=None) -> np.ndarray:
-    """A ladder of tree counts (increasing, positive, at most the forest's trees; None: all of them) as int32."""
     ends = np.array([forest.trees] if ladder is None else list(ladder), np.int64)
     if not len(ends) or ends[0] < 1 or (np.diff(ends) <= 0).any() or ends[-1] > forest.trees:
         raise ValueError(f"ladder: increasing tree counts in 1..{forest.trees}, got {ends.tolist()}")
@@ -144,9 +111,6 @@ def rungs(forest: Forest, ladder=None) -> np.ndarray:
 
 
 def predict_numpy(forest: Forest, x: np.ndarray, ladder=None) -> np.ndarray:
-    """The reference walk in numpy (rows vectorised, trees in order): LightGBM's raw score, for tests. With `ladder`,
-    (len(ladder), rows): the score at each tree count, summed as `casmi.rank.predict_ladder` sums it (each rung's trees
-    from 0.0, then added to the running total)."""
     ends = rungs(forest, ladder)
     x = np.asarray(x, np.float64)
     x = np.where(np.abs(x) <= K_ZERO_THRESHOLD, 0.0, x)
@@ -253,8 +217,6 @@ def _kernel():
 
 
 class DeviceForest:
-    """A `Forest` on the GPU."""
-
     def __init__(self, forest: Forest, device):
         import torch
 
@@ -268,13 +230,9 @@ class DeviceForest:
         self._ends = {}
 
     def predict(self, x, block: int = 128):
-        """Raw scores (float64 tensor) of `x`, a (rows, features) float32 or float64 tensor on the device."""
         return self.predict_ladder(x, None, block=block)[0]
 
     def predict_ladder(self, x, ladder=None, index=None, block: int = 128):
-        """(len(ladder), rows) raw scores (float64 tensor) of the rows of `x` (a (rows, features) float32 or float64
-        tensor on the device; with `index`, an int32 or int64 tensor, the rows x[index]) at each tree count of
-        `ladder` (None: all trees), bit for bit `casmi.rank.predict_ladder`'s increments (`predict_numpy`)."""
         import torch
         import triton
 
@@ -297,9 +255,6 @@ class DeviceForest:
 
 def predict_folds(models: list, x: np.ndarray, device=None,
                   chunk: int = 1 << 20) -> np.ndarray:
-    """(models, rows) raw scores of each model (a `DeviceForest`, a `Forest`, or a model file's path) on the rows of
-    `x` (rows, features), equal to `np.stack([lgb.Booster(model_file=p).predict(x, raw_score=True) for p in paths])`.
-    The rows go to the device `chunk` at a time. Pass `DeviceForest`s to score many matrices with one upload."""
     import torch
 
     forests = device_forests(models, device)
@@ -313,7 +268,6 @@ def predict_folds(models: list, x: np.ndarray, device=None,
 
 
 def device_forests(models: list[DeviceForest | Forest | Path], device=None) -> list[DeviceForest]:
-    """Each model (a `DeviceForest`, a `Forest`, a model file's path or a `lightgbm.Booster`) on the device."""
     import torch
 
     device = device or torch.device("cuda")
@@ -332,10 +286,6 @@ def device_forests(models: list[DeviceForest | Forest | Path], device=None) -> l
 
 def predict_held_out(models: list, x: np.ndarray, fold: np.ndarray, ladder=None, device=None,
                      chunk: int = 1 << 20) -> np.ndarray:
-    """Each row of `x` (rows, features) scored by the model of its fold (`fold`, per row, in 0..len(models)-1):
-    (len(ladder), rows) float64 at each tree count of `ladder`, or (rows,) with all trees when it is None. Equal, bit
-    for bit, to `casmi.rank.predict_ladder(models[f], x[fold == f], ladder)` (and to `Booster.predict(raw_score=True)`
-    without a ladder). The rows go to the device `chunk` at a time; each fold reads its rows in place."""
     import torch
 
     forests = device_forests(models, device)

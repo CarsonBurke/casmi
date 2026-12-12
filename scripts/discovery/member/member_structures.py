@@ -1,9 +1,3 @@
-"""Account for member rank errors with literal top answers and measured fragment support.
-
-Run as python -m scripts.discovery.member_structures under cpujob. The signed
-development issues are frozen before the graph or spectrum comparison.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +24,6 @@ ARMS = ("direct", "v13")
 
 
 def issue(rows, truth, *, expected=None):
-    """Preserve the highest ranked literal of a canonical key, then judge support and rank."""
     menu = {}
     for row in rows:
         if row["mk"]:

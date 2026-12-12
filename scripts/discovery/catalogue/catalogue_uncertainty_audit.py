@@ -1,9 +1,3 @@
-"""Exact finite-population stress tests for three sampled catalogue normalizers.
-
-Only synthetic logits enter. Rows are distinct count states, columns are
-groups of exchangeable logits. The first column is always the exact mass.
-"""
-
 from __future__ import annotations
 
 import itertools
@@ -28,7 +22,6 @@ class Population(NamedTuple):
 
 @lru_cache(maxsize=64)
 def distribution(tail, strong, head=8, draws=32):
-    """Enumerate the joint law of exact-head overlap and tail strata."""
     if not 0 <= strong <= tail or head < 0 or draws < 0:
         raise ValueError("invalid finite population")
     n = min(draws, tail + head)
@@ -46,12 +39,6 @@ def distribution(tail, strong, head=8, draws=32):
 
 
 def normalizers(exact, weights, size, counts):
-    """Return each normalizer and derivatives per observed logit in each count state.
-
-    Shapes are (states, rules) and (states, rules, 1 + tail strata).
-    An empty sampled stratum has zero gradient. An exhaustive singleton
-    incurs zero uncertainty. A non-exhaustive singleton cannot estimate it.
-    """
     counts = np.asarray(counts)
     weights = np.asarray(weights, dtype=float)
     if (
@@ -86,7 +73,6 @@ def normalizers(exact, weights, size, counts):
 
 
 def summarize(case, *, head=8, draws=32):
-    """Average over subsets, retaining individual gradient error including omissions."""
     m, h, strong_total, weak_total = case
     if not 0 < h < m:
         raise ValueError("both strata required")

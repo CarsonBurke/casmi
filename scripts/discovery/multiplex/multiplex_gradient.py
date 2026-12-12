@@ -1,5 +1,3 @@
-"""Schur complement measurement of transfer from uncertain chemistry."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ def normalized(matrix):
 
 
 def directions(x):
-    """One row per acquisition in all conditions, with fractional label multiplicity."""
     mean = np.empty((len(x.ions), x.bits.shape[1] * 8), np.float32)
     for start in range(0, len(mean), 256):
         stop = min(len(mean), start + 256)
@@ -51,7 +48,6 @@ def kernel(x):
 
 
 def scramble(carrier, size, mass):
-    """A stable permutation among nearest-mass donors, determined without labels."""
     ids = np.arange(len(carrier))
     order = np.lexsort((ids, mass, size, carrier))
     divisions = np.flatnonzero((np.diff(carrier[order]) != 0) | (np.diff(size[order]) != 0)) + 1
@@ -84,7 +80,6 @@ def apply(system, rhs):
 
 
 def coefficients(k, single, extra, pairs, size, ridge):
-    """Compute prediction-difference weights before observing any structural targets."""
     require(len(single) and len(extra) and len(pairs) and ridge > 0, "empty assay")
     test = np.unique(pairs)
     all_ids = np.r_[single, extra, test]
@@ -105,7 +100,6 @@ def coefficients(k, single, extra, pairs, size, ridge):
 
 
 def predictions(k, single, extra, pairs, size, y, perm, ridge=RIDGE):
-    """Only the requested donor columns enter fitting or multiplication."""
     centroid, common, mean = y
     base, single_w, weak, single_repeat, repeat = coefficients(k, single, extra, pairs, size, ridge)
     target = centroid[single]

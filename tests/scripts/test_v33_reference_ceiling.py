@@ -1,5 +1,3 @@
-"""Tiny performance-independent checks for the two directions of analogue retrieval."""
-
 from types import SimpleNamespace
 
 import numpy as np

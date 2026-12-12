@@ -1,5 +1,3 @@
-"""Freeze admission decisions with original shared physical values for sensitivity analysis."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ COMPARISONS = strict.COMPARISONS
 
 
 def splice(effects, take, owner, slot, projected, sid, audit):
-    """Authorize fresh positions only. Replayed controls are retained exclusively as evidence."""
     p, q = inputs.selected(sid, take, slot.shape[1])
     require(
         np.array_equal(owner, p)
@@ -55,12 +52,6 @@ def splice(effects, take, owner, slot, projected, sid, audit):
 
 
 def movement(groups, nominal, mix, fresh, eps):
-    """Bound changes to group and owner partition shifts under independent ±eps channels.
-
-    If only fresh logits move by at most t, log Z changes by at most
-    log(1 + P(fresh) expm1(t)). The upper excursion dominates the lower one
-    by convexity. Native logits have t=eps, integrated logits t=2eps.
-    """
     row, col = np.nonzero(groups >= 0)
     _, inv = np.unique(np.stack((row, groups[row, col]), axis=1), axis=0, return_inverse=True)
     inv = inv.ravel()
@@ -82,7 +73,6 @@ def movement(groups, nominal, mix, fresh, eps):
 
 
 def bounds(groups, scores, target, fresh, eps, *, nominal=None, mix=None):
-    """Outer bounds on RR, first and paid credit. Each missing answer always earns zero."""
     n, k = groups.shape
     valid = groups >= 0
     hit = target < k

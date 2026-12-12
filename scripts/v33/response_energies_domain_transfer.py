@@ -1,5 +1,3 @@
-"""Remap corrected, distinct graph-scan scores to the 9,212 legacy signed comparison votes."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ SCHEMA = "casmi.v34.physics-transfer-domains.v1"
 
 
 def remap(d, old, slots, source):
-    """Restore candidate order and local observed-ion positions, including repeated votes."""
     ids = old["scan_ids"]
     length = np.diff(old["off"])
     require(

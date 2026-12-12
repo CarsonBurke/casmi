@@ -1,5 +1,3 @@
-"""Issue exact native geometry and measured event codes, without reading labels."""
-
 from __future__ import annotations
 
 import json

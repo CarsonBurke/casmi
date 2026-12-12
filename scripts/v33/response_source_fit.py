@@ -1,5 +1,3 @@
-"""Freeze two V34 readers on equal numbers of paired examples, without prior or Forward inputs."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +46,6 @@ def inputs():
 
 
 def compact(off, fit, held):
-    """Omit ignored rows entirely. Retain fixed diagnosis order regardless of fit selection."""
     require(
         fit.dtype == held.dtype == np.bool_ and fit.shape == held.shape and not (fit & held).any(),
         "role overlap",
@@ -69,7 +66,6 @@ def compact(off, fit, held):
 
 
 def load_inputs(device, raw, sim, fit, held):
-    """Compact graphs and scans before tensorization, and select all targets strictly from fit."""
     take, off, active, train, diagnose = compact(raw["off"], fit, held)
 
     def put(array):
@@ -185,7 +181,7 @@ def run(root=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--verify-inputs", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(grant())

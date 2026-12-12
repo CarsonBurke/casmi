@@ -1,5 +1,3 @@
-"""Present generated W proposals to the shared physical reader before spelling."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,11 +7,6 @@ from scripts.discovery.observed_bundle import require
 
 
 def menu(result):
-    """Convert the physical formula table into slot order, preserving spent positions.
-
-    Gain is raw corroboration. Only the downstream joint reader knows which formulas
-    have catalogue offers and can therefore retain the corresponding excess.
-    """
     index = result["index"]
     live = index > 0
     require(
@@ -44,7 +37,6 @@ def menu(result):
 
 
 def propose(root, pins, grid, search, scorer, inventory, workers):
-    """One reconstruction per physical parent edit across all supported measurements."""
     require(np.array_equal(search.banned, inventory.banned), "different W proposal and lookup inventories")
     assets = analog_parent.open_assets(root, pins, inventory, parent=root / "ancestors")
     return menu(analog_parent.issue(assets, grid, search, scorer, workers=workers))

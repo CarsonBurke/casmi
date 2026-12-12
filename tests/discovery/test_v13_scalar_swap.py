@@ -1,5 +1,3 @@
-"""Representative fixtures for literal scalar/v13 substitutions."""
-
 import numpy as np
 
 from scripts.discovery import v13_scalar_swap as swap

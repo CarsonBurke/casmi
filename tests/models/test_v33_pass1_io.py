@@ -1,5 +1,3 @@
-"""Sparse reads preserve proposal Forward ordering, error handling and scores."""
-
 import threading
 
 import numpy as np

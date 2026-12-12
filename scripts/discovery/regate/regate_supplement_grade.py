@@ -1,5 +1,3 @@
-"""Read the locked supplemental responses on the two exposed competitions only."""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +87,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=trial.source.ROLES)
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

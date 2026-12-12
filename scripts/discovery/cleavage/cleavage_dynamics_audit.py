@@ -1,5 +1,3 @@
-"""Audit the optimizer's displacement, with the initialization and decay accounted for."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ PARENT = "e26ff494cc581d145b9c49cca6fcf9d608655fc7a374b18f9646a71efad4495d"
 
 
 def directions(delta):
-    """Use squared singular values to measure concentration of the learned change."""
     energy = torch.linalg.svdvals(delta.double()).square()
     share = energy / energy.sum().clamp_min(1e-30)
     return dict(

@@ -1,5 +1,3 @@
-"""Masses, formulas, adducts and the metric's structure identity key."""
-
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -55,7 +53,6 @@ _FORMULA_CHARGE = re.compile(r"[+-]\d*$")
 
 
 def parse_formula(formula: str) -> dict[str, int]:
-    """Parse a Hill-style formula such as 'C6H12O6'; a trailing charge ('+', '-2', '+3') is ignored."""
     counts: dict[str, int] = {}
     body = _FORMULA_CHARGE.sub("", formula)
     pos = 0
@@ -88,8 +85,6 @@ def hill(counts: dict[str, int]) -> str:
 
 @dataclass(frozen=True)
 class Adduct:
-    """An ion type `[nM + delta]^charge`; `delta` is a neutral-atom formula delta (may be negative)."""
-
     name: str
     n_mol: int
     delta: tuple[tuple[str, int], ...]
@@ -116,10 +111,6 @@ _TERM = re.compile(r"([+-])(\d*)([A-Za-z][A-Za-z0-9]*)")
 
 @lru_cache(maxsize=4096)
 def parse_adduct(name: str) -> Adduct | None:
-    """Parse adduct strings like '[M+H]+', '[M-2H2O+H]+', '[2M+Na]+', '[M+CH2O2-H]-', '[M]+'.
-
-    Returns None for strings that do not follow the bracket grammar or contain non-formula terms.
-    """
     m = _ADDUCT.match(name.strip())
     if not m:
         return None
@@ -142,12 +133,6 @@ def parse_adduct(name: str) -> Adduct | None:
 
 
 def adduct_carrier(name: str) -> tuple[int, dict[str, int] | None]:
-    """Decompose a single-molecule adduct into (water losses, carrier delta).
-
-    The carrier delta is the adduct's net neutral-atom delta once water losses are removed. It is
-    None when that equals plain (de)protonation (+H for cations, -H for anions), which fragment ions
-    always have available as their default charge carrier.
-    """
     m = _ADDUCT.match(name.strip())
     if not m:
         raise ValueError(f"cannot parse adduct {name!r}")
@@ -172,11 +157,6 @@ ADDUCT_KINDS = ("protonated", "sodium", "ammonium", "other_carrier", "water", "u
 
 @lru_cache(maxsize=4096)
 def adduct_kind(name: str | None) -> str:
-    """The ion chemistry an adduct puts on its fragments (`ADDUCT_KINDS`): plain (de)protonation; a sodium,
-    ammonium or other retained carrier (K, Cl, formate, acetate); a protonated precursor that already lost water;
-    or unknown (missing, multimer, multiply charged or unparseable). Every served spectral reader reads protonated
-    precursors at about three times the within-shortlist accuracy of the others
-    (docs/experiments/2026-11-28_serve-errors_failure-mode-ranking.md), so a ranker blending them needs this."""
     if not name:
         return "unknown"
     ad = parse_adduct(name)
@@ -196,8 +176,6 @@ ADDUCT_MIX = ("ad_protonated", "ad_sodium", "ad_ammonium", "ad_other_carrier", "
 
 
 def adduct_mix(scans: pl.DataFrame, key: str = "qid", adduct: str = "adduct") -> pl.DataFrame:
-    """Per query (`key`), the share of its scans of each adduct kind (`adduct_kind`) and of negative mode: one row a
-    query, columns `ADDUCT_MIX` (Float32). Unknown scans count in the denominator, so the shares can sum below one."""
     kinds = {n: adduct_kind(n) for n in scans[adduct].drop_nulls().unique().to_list()}
     negative = {n for n in kinds if (p := parse_adduct(n)) is not None and p.charge < 0}
     kind = pl.col(adduct).replace_strict(kinds, default="unknown", return_dtype=pl.String).fill_null("unknown")
@@ -225,17 +203,11 @@ _TAUTOMER = rdMolStandardize.TautomerEnumerator()
 
 
 def metric_key(smiles: str) -> str | None:
-    """Competition identity: stereo-free, tautomer-canonical InChIKey14.
-
-    Remove stereochemistry before canonicalization: a stereocentre can otherwise constrain
-    tautomer enumeration and produce different connectivity keys for equivalent answers.
-    """
     mol = Chem.MolFromSmiles(smiles)
     return metric_key_mol(mol) if mol is not None else None
 
 
 def metric_key_mol(mol: Chem.Mol) -> str | None:
-    """The metric key of a parsed molecule. Removes stereochemistry from the input."""
     Chem.RemoveStereochemistry(mol)
     try:
         return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
@@ -244,9 +216,6 @@ def metric_key_mol(mol: Chem.Mol) -> str | None:
 
 
 def truth_tautomers(smiles: str) -> list[Chem.Mol]:
-    """The truth and every tautomer the metric key's enumerator reaches from it, all stereo removed (the truth
-    first): drawings of the truth's key, though not every drawing of it (the enumeration is not symmetric and stops at
-    its transform limit; `TruthMatch` decides identity). Empty where RDKit cannot read it."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if mol is None:
         return []
@@ -258,16 +227,6 @@ def truth_tautomers(smiles: str) -> list[Chem.Mol]:
 
 
 class TruthMatch:
-    """Whether a structure is a query's truth: the one hit test for every reach, rank and exclusion that compares
-    structures with a truth. A structure is the truth exactly when its `metric_key` is the truth's (stereo-free,
-    tautomer-canonical), never by SMILES or full InChIKey: a product written without stereo is the truth drawn with
-    it, and a tautomer of the truth is the truth.
-
-    A key costs 13-36 ms: a search prefilters by what every drawing of the truth shares, its heavy-atom skeleton
-    (`casmi.generate.switch.skeleton_hash`), not by an enumeration of the truth's tautomers (RDKit's enumeration is
-    not symmetric and stops at its transform limit: a drawing it misses can still carry the truth's key). Keys are
-    cached per instance."""
-
     def __init__(self, truth: str):
         self.key = metric_key(truth) if truth else None
         self._keys: dict[str, str | None] = {}
@@ -293,14 +252,6 @@ def _value_task(task: tuple[type[StructureValues], int, list[str]]) -> tuple[int
 
 
 class StructureValues(CSRCache):
-    """One fixed-size value (`DTYPE`) of every SMILES any run has asked for, by the SMILES exactly as given: a
-    function of a structure computed once project-wide (`column` of a chunk of SMILES). Keying by structure (a
-    canonical SMILES) would be exact only if the value were a function of the structure, which RDKit does not promise
-    for the metric key where enumeration stops at its limits: which tautomers it reaches follows the input's atom
-    order (no case was found in 2,089 such molecules respelled once). Lookups binary-search the memory-mapped key
-    index, so a query costs its own size, not the store's. Missing values are computed outside the lock in small
-    tasks and committed every `COMMIT_ROWS`, so a long job keeps its progress and never blocks another run."""
-
     NAME: str
     DTYPE: np.dtype
     COLUMN = "value"
@@ -312,7 +263,6 @@ class StructureValues(CSRCache):
 
     @staticmethod
     def column(smiles: list[str]) -> np.ndarray:
-        """The values of `smiles` (none null), computed."""
         raise NotImplementedError
 
     @classmethod
@@ -321,8 +271,6 @@ class StructureValues(CSRCache):
 
     def values(self, smiles: Sequence[str | None], workers: int = 1, chunk: int | None = None, *,
                counts: dict[str, int] | None = None, require_cached: bool = False) -> np.ndarray:
-        """The value of each entry of `smiles` (zero, which is b"" for bytes, for a null), computing the missing
-        ones with `workers` processes, `chunk` SMILES a task, and caching them."""
         given = pl.Series("smiles", smiles, dtype=pl.String)
         want = given.drop_nulls().unique()
         held = self.held(want)
@@ -339,7 +287,6 @@ class StructureValues(CSRCache):
         return values
 
     def held(self, smiles: pl.Series) -> pl.DataFrame:
-        """(smiles, `COLUMN`) of the distinct `smiles` the store holds, nothing computed."""
         found = self.found(smiles)
         rows = found["row"].to_numpy()
         order = np.argsort(rows)
@@ -352,9 +299,6 @@ class StructureValues(CSRCache):
         return pl.DataFrame({"smiles": smiles, self.COLUMN: values}, schema={"smiles": pl.String, self.COLUMN: kind})
 
     def _compute(self, smiles: list[str], workers: int, chunk: int) -> np.ndarray:
-        """Values of `smiles` (none cached), added to the cache every `COMMIT_ROWS`. Tasks are scheduled dynamically
-        and collected in completion order: a value's cost can span orders of magnitude (a metric key's three), and an
-        in-order window would leave workers idle behind a slow task."""
         out = np.empty(len(smiles), self.DTYPE)
         if not smiles:
             return out
@@ -382,14 +326,6 @@ class StructureValues(CSRCache):
 
 
 class MetricKeys(StructureValues):
-    """`metric_key` of every SMILES any run has keyed (S14, b"" where it gives none), by the SMILES exactly as given.
-
-    A key costs about .4-.6 ms of CPU per tautomer RDKit enumerates (98% of `metric_key`): 1.5 ms at the median, a
-    mean of 13 ms for mined and 30 ms for generated decoys, up to a second for peptide-like and polycarbonyl ones that
-    reach the enumerator's limits (the 5% that do take over half the CPU; `scripts/keyfast/profile.py`,
-    data/tmp/cpufast_20261121). Where a key only has to be compared with others', key the rows whose skeleton could
-    share one (`keys_sharing`)."""
-
     NAME = "metric_keys_s14"
     DTYPE = KEY
     COLUMN = "key"
@@ -400,10 +336,6 @@ class MetricKeys(StructureValues):
 
     def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64, *,
              counts: dict[str, int] | None = None, require_cached: bool = False) -> np.ndarray:
-        """The metric key of each entry of `smiles` (S14; b"" where RDKit gives none, or for a null), computing the
-        missing ones with `workers` processes, `chunk` SMILES a task, and caching them. Optional `counts`
-        records hits and misses for distinct non-null spellings at lookup time, including cached empty keys.
-        With `require_cached`, any miss fails before computing a key."""
         return self.values(smiles, workers, chunk, counts=counts, require_cached=require_cached)
 
 
@@ -414,10 +346,6 @@ def _skeleton_column(smiles: list[str]) -> np.ndarray:
 
 
 class Skeletons(StructureValues):
-    """`casmi.structure.skeleton.skeleton_digest` of every SMILES any run has asked for (u64, 0 where RDKit cannot
-    read it), by the SMILES exactly as given: two structures can share a metric key only if they share it, at about
-    .1 ms a structure against the key's 13-30 ms. One store per skeleton definition (`SKELETON` in its name)."""
-
     DTYPE = np.dtype(np.uint64)
     COLUMN = "skeleton"
     CHUNK = 4096
@@ -433,28 +361,21 @@ class Skeletons(StructureValues):
 
 
 def skeletons(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
-    """The skeleton digest of each SMILES (u64; 0 where RDKit cannot read it, or for a null), through the store every
-    run shares (`Skeletons`)."""
     return Skeletons().values(smiles, workers)
 
 
 def _held_keys(smiles: pl.Series) -> np.ndarray:
-    """The metric key of each of `smiles` the shared store holds (S14), b"" for the others and for nulls; nothing
-    computed."""
     held = MetricKeys().held(smiles.drop_nulls().unique())
     return smiles.to_frame().join(held, on="smiles", how="left", maintain_order="left")["key"].fill_null(b"").to_numpy().astype(KEY)
 
 
 def _key_rows(smiles: pl.Series, keys: np.ndarray, rows: np.ndarray, workers: int) -> np.ndarray:
-    """`keys` with `rows` keyed through `metric_keys` (the rows the store already answered are not asked again)."""
     rows = rows[keys[rows] == b""]
     keys[rows] = metric_keys(smiles.gather(rows), workers)
     return keys
 
 
 def _texts(smiles: pl.Series, groups) -> pl.DataFrame:
-    """(i, group, comp, rings) of `smiles`: `casmi.structure.composition` read from the text (comp 0, rings -1:
-    unknown, which matches anything); group 0 for all where `groups` is None."""
     from casmi.structure.composition import composition_rings
 
     comp, rings = composition_rings(smiles)
@@ -463,8 +384,6 @@ def _texts(smiles: pl.Series, groups) -> pl.DataFrame:
 
 
 def _may_match(rows: pl.DataFrame, targets: pl.DataFrame) -> pl.DataFrame:
-    """The `rows` (`_texts`) whose composition and ring count can be a target's of their group: either unknown, or
-    equal."""
     t = targets.select("group", "comp", "rings").unique()
     loose = t.filter(pl.col("comp") == 0).select("group").unique()
     t = t.filter(pl.col("comp") != 0)
@@ -481,20 +400,6 @@ def _may_match(rows: pl.DataFrame, targets: pl.DataFrame) -> pl.DataFrame:
 def keys_sharing(smiles: Sequence[str | None], targets: Sequence[str | None], workers: int = 1, *,
                  groups: Sequence | np.ndarray | None = None,
                  target_groups: Sequence | np.ndarray | None = None) -> np.ndarray:
-    """The metric key (S14, as `metric_keys`) of each of `smiles` that could share one with a target, b"" where none
-    can: a key the shared store holds (`MetricKeys`) is read, whatever the row; of the rest, only a row whose skeleton
-    is a target's (within its group where `groups`, one per row, and `target_groups`, one per target, are given) is
-    keyed. Two structures of one key share a skeleton (`casmi.structure.skeleton`), so a row left b"" has a key equal
-    to no target's, and wherever keys are compared with the targets' (a negative mask, a withheld or held-out
-    structure, a query's truth or analogs) this answers as `metric_keys` does, while computing keys only for the rows
-    that can match: typically a percent or less of a candidate pool (omni-full, d343f66 and c3f132b: 20k of 1.25M
-    structures against an empty store). A target without a key (b"") matches nothing: compare non-empty keys only,
-    as with `metric_keys`.
-
-    Three stages, each a necessary condition of the next: composition and ring count read from the SMILES text
-    (`casmi.structure.composition`, a numba scan, after kaggle fa8e6557), then the skeleton (from its shared store,
-    `skeletons`, drawn only for the rows the text leaves and the targets), then the key (new keys go to
-    `MetricKeys`)."""
     if (groups is None) != (target_groups is None):
         raise ValueError("give groups for both the rows and the targets, or for neither")
     smiles = pl.Series("smiles", smiles, dtype=pl.String)
@@ -516,11 +421,6 @@ def keys_sharing(smiles: Sequence[str | None], targets: Sequence[str | None], wo
 
 
 def key_duplicates(smiles: Sequence[str | None], groups: Sequence | np.ndarray, workers: int = 1) -> np.ndarray:
-    """Whether each row's metric key is held by an earlier row of its group (`groups`, one per row; rows in the given
-    order): the rows to drop to deduplicate each group by key. A row without a key (b"") duplicates nothing. Keys read
-    from the shared store where it holds them; of the rest, only the rows whose composition, ring count and then
-    skeleton another row of their group shares are keyed (as in `keys_sharing`): a row alone on its skeleton in its
-    group can hold no other row's key."""
     smiles = pl.Series("smiles", smiles, dtype=pl.String)
     keys = _held_keys(smiles)
     frame = _texts(smiles, groups)
@@ -544,8 +444,6 @@ def key_duplicates(smiles: Sequence[str | None], groups: Sequence | np.ndarray, 
 
 
 def metric_keys(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
-    """`metric_key` of each SMILES, as S14 (b"" where RDKit gives none, or for a null), through the store every
-    run shares (`MetricKeys`): a structure is keyed once, project-wide."""
     return MetricKeys().keys(smiles, workers)
 
 
@@ -554,8 +452,6 @@ _UNCHARGER = rdMolStandardize.Uncharger()
 
 
 def tautomer_enumerator(max_tautomers: int | None = None) -> rdMolStandardize.TautomerEnumerator:
-    """The metric key's tautomer enumerator, or one that stops at `max_tautomers` tautomers and transforms (RDKit's
-    default is 1,000 of each). The metric key itself always uses the full one."""
     if max_tautomers is None:
         return _TAUTOMER
     capped = rdMolStandardize.TautomerEnumerator()
@@ -565,11 +461,6 @@ def tautomer_enumerator(max_tautomers: int | None = None) -> rdMolStandardize.Ta
 
 
 def canonical_drawing(mol: Chem.Mol, tautomers: rdMolStandardize.TautomerEnumerator | None = None) -> Chem.Mol:
-    """One drawing for every source's structure: RDKit's normalisations (one form of each charge-separable group:
-    a nitro group as [N+](=O)[O-], a sulfoxide as [S+][O-], ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
-    hydroxypyridine). Libraries and databases draw one compound differently (5% of training molecules the isomer
-    store holds); a comparison of structures from two sources spells both through this. The molecule as given where
-    either step fails. `tautomers`: the enumerator (`tautomer_enumerator`; the full one by default)."""
     try:
         return (tautomers or _TAUTOMER).Canonicalize(_NORMALIZER.normalize(mol))
     except (ValueError, RuntimeError):
@@ -577,8 +468,6 @@ def canonical_drawing(mol: Chem.Mol, tautomers: rdMolStandardize.TautomerEnumera
 
 
 def structure_smiles(smiles: str | None) -> str | None:
-    """The structure `smiles` spells as RDKit's canonical SMILES (stereo kept): one string for every spelling of it.
-    None where RDKit cannot read it."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     return Chem.MolToSmiles(mol) if mol is not None else None
 
@@ -589,10 +478,6 @@ def _enumerator(max_tautomers: int | None) -> rdMolStandardize.TautomerEnumerato
 
 
 def drawing_smiles(smiles: str | None, max_tautomers: int | None = None) -> str | None:
-    """`canonical_drawing` of the structure `smiles` spells, under `tautomer_enumerator(max_tautomers)`, as canonical
-    SMILES (stereo kept). Drawn from the structure's canonical SMILES (`structure_smiles`), so the drawing is a
-    function of the structure: where enumeration stops at its limits, which tautomers RDKit reaches follows the
-    input's atom order. None where RDKit cannot read it."""
     given = Chem.MolFromSmiles(smiles) if smiles else None
     if given is None:
         return None
@@ -616,18 +501,6 @@ def _drawing_columns(max_tautomers: int | None, smiles: list[str]) -> tuple[dict
 
 
 class CanonicalDrawings(CSRCache):
-    """`drawing_smiles` (one `max_tautomers`) of every structure any run has drawn, by the structure's canonical
-    SMILES, so no structure is drawn twice by any line however it was spelled. The drawing is made from that
-    canonical SMILES, so it is a function of the key, as `MetricKeys`' keys are of theirs. One store per
-    enumerator cap (`canonical_drawings`, `canonical_drawings_t256`, ...): a capped enumeration can stop at another
-    tautomer than the full one (3 of 1,000 crossover proposals at 256).
-
-    A drawing costs what its tautomer canonicalisation costs: about 3 ms for most structures, 15 ms a crossover
-    proposal on average at a cap of 256 and 40 ms uncapped, up to a second for peptide-like joins (ABLATIONS
-    2026-11-21, spelling cost). Missing drawings are computed outside the lock in small tasks, collected as they
-    finish, and committed every `COMMIT_ROWS` with a progress line on stderr, so a stopped run keeps its progress
-    and never blocks another."""
-
     COMMIT_ROWS = 1 << 15
     KEY_CHUNK = 4096
 
@@ -638,8 +511,6 @@ class CanonicalDrawings(CSRCache):
         self.max_tautomers = max_tautomers
 
     def drawings(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> list[str | None]:
-        """The drawing of each entry of `smiles` (None where RDKit cannot read it, or for a null), computing the
-        missing ones with `workers` processes, `chunk` structures a task, and caching them."""
         keys = pl.Series("smiles", self._structures(list(smiles), workers), dtype=pl.String)
         want = keys.drop_nulls().unique()
         held = self.held(want)
@@ -649,7 +520,6 @@ class CanonicalDrawings(CSRCache):
         return keys.to_frame().join(table, on="smiles", how="left", maintain_order="left")["drawing"].to_list()
 
     def held(self, smiles: pl.Series) -> pl.DataFrame:
-        """(smiles, drawing) of the distinct canonical `smiles` the store holds, nothing computed."""
         found = self.found(smiles)
         rows = found["row"].to_numpy()
         cols = self.columns() if len(rows) else {}
@@ -670,9 +540,6 @@ class CanonicalDrawings(CSRCache):
         return out
 
     def _compute(self, smiles: list[str], workers: int, chunk: int) -> list[str | None]:
-        """Drawings of the canonical `smiles` (none cached), added to the store every `COMMIT_ROWS`. Tasks are
-        collected in completion order: a drawing's cost spans three orders of magnitude, and an in-order window would
-        leave workers idle behind a slow task."""
         out: list[str | None] = [None] * len(smiles)
         if not smiles:
             return out
@@ -712,16 +579,9 @@ class CanonicalDrawings(CSRCache):
 
 
 def canonical_drawings(smiles: Sequence[str | None], max_tautomers: int | None = None, workers: int = 1) -> list[str | None]:
-    """`drawing_smiles` of each SMILES through the store every run shares (`CanonicalDrawings`): a structure is drawn
-    once, project-wide."""
     return CanonicalDrawings(max_tautomers).drawings(smiles, workers)
 
 def neutral_drawings(mol: Chem.Mol) -> Iterator[Chem.Mol]:
-    """Other drawings of a charged `mol` of its metric key, fewest charged atoms first, one at a time: RDKit's
-    uncharger (a protonation-state change it makes, a zwitterion's [NH+] and [O-] as the neutral amine and acid, is
-    kept only if the key holds) and its resonance forms (the charges elsewhere, or none). A charge-separated
-    drawing (an ylide [CH-][N+], [nH+] beside a carboxylate) is one compound drawn so; a vocabulary without those
-    charged atoms can spell another form of it. Nothing for an uncharged `mol` or where every form changes the key."""
     def charged(m: Chem.Mol) -> int:
         return sum(a.GetFormalCharge() != 0 for a in m.GetAtoms())
 
@@ -745,12 +605,6 @@ def neutral_drawings(mol: Chem.Mol) -> Iterator[Chem.Mol]:
 
 
 def scorer_key(smiles: str) -> str | None:
-    """The key the competition's scorer gives a submitted SMILES (docs/history/casmi-mean-reciprocal-rank.ipynb,
-    `canonicalize_smiles_to_ik14`): InChIKey14 of the tautomer-canonical structure as drawn, stereo kept.
-
-    It differs from `metric_key` where a drawn stereocentre steers the tautomer canonicalization (139 of 189,612
-    drawings of W1's visible-test shortlist). Whatever must agree with the served file's own deduplication (the
-    frozen W1 `top_answers` uses this key) uses this one."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -761,8 +615,6 @@ def scorer_key(smiles: str) -> str | None:
 
 
 def mol_formula_and_mass(mol: Chem.Mol) -> tuple[str, float]:
-    """Neutral formula (Hill, as RDKit writes it, including a trailing charge) and monoisotopic mass
-    of the molecule as drawn (a permanently charged structure keeps its charge in the mass)."""
     formula = CalcMolFormula(mol)
     counts = parse_formula(formula)
     mass = formula_mass(counts) - Chem.GetFormalCharge(mol) * ELECTRON
@@ -776,8 +628,6 @@ MORGAN_RADIUS = 2
 
 
 def _morgan_bits_chunk(smiles: list[str | None]) -> tuple[np.ndarray, None, np.ndarray]:
-    """On-bit indices of Morgan bit fingerprints, concatenated, and per-molecule counts (0 when
-    unparsable): the CSR form `FingerprintCache` stores."""
     RDLogger.DisableLog("rdApp.*")
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
     parts = []
@@ -789,7 +639,6 @@ def _morgan_bits_chunk(smiles: list[str | None]) -> tuple[np.ndarray, None, np.n
 
 
 def pack_morgan(idx: np.ndarray, off: np.ndarray, rows: np.ndarray) -> np.ndarray:
-    """Packed fingerprints (len(rows), MORGAN_BITS / 64) uint64 of CSR rows of on-bit indices."""
     starts = off[rows]
     lens = off[rows + 1] - starts
     out_start = np.cumsum(lens) - lens
@@ -805,12 +654,10 @@ def _morgan_chunk(smiles: list[str | None]) -> np.ndarray:
 
 
 def morgan_cache() -> FingerprintCache:
-    """Morgan bit fingerprints of candidate structures, cached across runs."""
     return FingerprintCache(CACHE / f"morgan{MORGAN_RADIUS}-{MORGAN_BITS}", _morgan_bits_chunk, val_dtype=None)
 
 
 def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) -> np.ndarray:
-    """Packed Morgan bit fingerprints, (n, MORGAN_BITS / 64) uint64; unparsable molecules get zero rows."""
     if workers <= 1 or len(smiles) <= chunk:
         return _morgan_chunk(smiles)
     parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]
@@ -819,7 +666,6 @@ def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) 
 
 
 def _tanimoto_numba_fn():
-    """Lazy-compiled Numba popcount Tanimoto kernel (15x faster than 3D NumPy broadcast, bit-equal)."""
     from numba import njit
 
     @njit(cache=True)
@@ -863,7 +709,6 @@ _TANIMOTO_U64 = None
 
 
 def _validate_smiles_inchikey_chunk(smiles: list[str]) -> list[bool]:
-    """Torch-free worker: verify each SMILES parses in RDKit and yields a non-empty InChIKey."""
     from rdkit import RDLogger
 
     RDLogger.DisableLog("rdApp.*")
@@ -881,7 +726,6 @@ def _validate_smiles_inchikey_chunk(smiles: list[str]) -> list[bool]:
 
 
 def tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """(len(a), len(b)) Tanimoto similarities between packed fingerprints (zero when both are empty)."""
     global _TANIMOTO_U64
     if a.ndim == 2 and b.ndim == 2 and a.dtype == np.uint64 and b.dtype == np.uint64 and a.shape[0] > 0 and b.shape[0] > 0:
         if _TANIMOTO_U64 is None:

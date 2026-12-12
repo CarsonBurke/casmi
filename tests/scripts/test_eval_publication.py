@@ -1,5 +1,3 @@
-"""The publication path and paired grade must agree on every development owner."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace

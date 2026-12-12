@@ -1,5 +1,3 @@
-"""Strict numerical parity tests for SpecUni make-fast optimizations (forward + backward)."""
-
 from __future__ import annotations
 
 import copy
@@ -263,7 +261,6 @@ def test_build_gpu_mol_graph_aux_zero_sync_parity() -> None:
 
 
 def test_scan_bias_bilinear_gather_parity() -> None:
-    """Zero-atomic M @ sb @ M.T must match gather(1, pair_idx) in both forward and backward."""
     torch.manual_seed(10)
     B, H, S, P = 3, 4, 6, 32
     sb_ref = torch.randn(B, H, S, S, requires_grad=True)
@@ -286,7 +283,6 @@ def test_scan_bias_bilinear_gather_parity() -> None:
 
 
 def test_cleaved_bond_packed_bmm_parity() -> None:
-    """Single packed bmm in _cleaved_bond_features must match 5-bmm reference in forward and backward."""
     torch.manual_seed(11)
     cfg = SpecUniConfig(
         d_mol=16, mol_layers=1, mol_heads=2, mol_ffn_mult=2, d_pair=16, frag_layers=1, frag_heads=2,
@@ -363,7 +359,6 @@ def test_cleaved_bond_packed_bmm_parity() -> None:
 
 
 def test_duel_head_presorted_and_direct_k_parity() -> None:
-    """SpecUniDuelHead presorted=True & K<=chunk_k direct path must match presorted=False chunked path."""
     torch.manual_seed(12)
     cfg = SpecUniConfig(
         d_mol=16, mol_layers=1, mol_heads=2, mol_ffn_mult=2, d_pair=16, frag_layers=1, frag_heads=2,

@@ -1,16 +1,3 @@
-"""Fixed-gate forward likelihood profiles on every row of the frozen A3 shortlist.
-
-The cached densities are relative to uniform mass density. Their query-constant
-log-range offset cancels in PoE's relative transforms, including the gate residual.
-The residual is a disagreement diagnostic, not an identified causal gate effect:
-it also includes the difference between eps=.25 and the fitted per-spectrum gate.
-
-An unsupported row must not become a candidate-dependent missingness indicator.
-Supported features are query-centred and unsupported rows get the neutral value
-zero. This preserves supported-row ordering and relative transforms. Raw scores
-and a stricter whole-query neutralisation control are saved separately.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,12 +21,6 @@ COLUMNS = ("gf_ll_02", "gf_ll_08", "gf_ll_25", "gf_ll_50", "gf_ll_80",
 
 @njit(parallel=True, cache=True)
 def profile(dens, w, poff, qoff, npk):
-    """Stable five-gate likelihoods, slope, posterior share, and eps=.25 hiw LL.
-
-    Weights are normalised independently in each spectrum in the cache; their sum
-    is the query's spectrum count. Squared weights retain that total weight.
-    Missing candidates (npk=0) return NaN in the raw diagnostic only.
-    """
     out = np.full((len(poff), 8), np.nan)
     for i in prange(len(poff)):
         if npk[i] == 0:
@@ -68,7 +49,6 @@ def profile(dens, w, poff, qoff, npk):
 
 
 def prepare(short: pl.DataFrame, cands: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
-    """Validate peak joins and bounds before calling a bounds-unchecked kernel."""
     keys = ["qid", "ik14"]
     for name, frame, key in (("shortlist", short, keys), ("candidate peaks", cands, keys),
                              ("query peaks", queries, ["qid"])):
@@ -87,12 +67,6 @@ def prepare(short: pl.DataFrame, cands: pl.DataFrame, queries: pl.DataFrame) -> 
 
 
 def neutralize(raw: pl.DataFrame, supported: pl.Series, *, strict: bool = False) -> tuple[pl.DataFrame, list[int]]:
-    """Query-centre supported scores and fill unsupported rows with the neutral mean.
-
-    The strict control zeros whole queries with any unsupported row. Neither export
-    retains nulls or a row-level missingness column. Query centring preserves all
-    comparisons between supported rows, including across formula groups.
-    """
     t = raw.with_columns(supported.alias("_supported"))
     bad = t.filter(~pl.col("_supported"))["qid"].unique().sort().to_list()
     features = []
@@ -109,12 +83,6 @@ def neutralize(raw: pl.DataFrame, supported: pl.Series, *, strict: bool = False)
 
 
 def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame) -> dict:
-    """Unweighted same-formula RR@25, expected over ties, conditional on truth present.
-
-    Frozen is_true labels and ik14 rows match PoE's evaluation substrate. If truths
-    span formula groups, use the best-scored truth's group with the largest RR.
-    Singleton groups are included. Top-1 is also expected over ties.
-    """
     g = ["qid", "formula"]
     present = t.filter(pl.col("is_true").any().over(g))
     result = {}
@@ -143,7 +111,6 @@ def sha256(path: Path) -> str:
 
 
 def revise_export(path: Path, shortlist: Path) -> None:
-    """Cheap re-export from saved raw scores without recomputing cached densities."""
     started = time.monotonic()
     raw = pl.read_parquet(path.with_stem(path.stem + "_raw"))
     report_path = path.with_suffix(".json")
@@ -177,7 +144,7 @@ def revise_export(path: Path, shortlist: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--shortlist", type=Path, default=SHORT)
     ap.add_argument("--peaks", type=Path, default=PEAKS)
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/refactor_20261106/fwd_gate_profile.parquet")

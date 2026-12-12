@@ -1,5 +1,3 @@
-"""Administrative sample for the writer displacement experiment. No labels go to the scorer."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +16,6 @@ MISSING = 446
 
 
 def sample(owners, represented, count=PRESENT):
-    """Stable under changes to the physical order. Output indices follow increasing owner ID."""
     require(
         owners.ndim == 1
         and owners.dtype.kind in "iu"

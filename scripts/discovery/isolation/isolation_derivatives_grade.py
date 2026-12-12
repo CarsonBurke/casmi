@@ -1,5 +1,3 @@
-"""First-report retrieval credited once per future molecule at equal seed budgets."""
-
 import json
 
 import numpy as np

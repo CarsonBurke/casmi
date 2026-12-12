@@ -1,11 +1,3 @@
-"""Cumulative paired development intervals with one bootstrap draw per chemistry family.
-
-Each grade extends a common max-t envelope. The input to the envelope is a
-contrast, never scores that could be pooled across different proposal policies.
-The register stores no query scores or labels. Its intervals are conditional on
-the observed predictions and menu, and cannot confer holdout status.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -85,7 +77,6 @@ class Design:
         return cls(digest(encode(ids)), families, member, draws)
 
     def measure(self, contrasts: dict[str, np.ndarray]):
-        """Recompute each stratum mean in each resample, including varying stratum sizes."""
         require(bool(contrasts), "empty menu")
         x = np.column_stack(list(contrasts.values())).astype(np.float64, copy=False)
         require(
@@ -154,7 +145,6 @@ def _checksum(parent, maxima):
 
 
 def _history(db, seal):
-    """Detect changes, missing records and a stale head even on a reread."""
     head = db.execute("SELECT seal, n, tail, maxima FROM state").fetchall()
     require(len(head) == 1 and head[0][0] == seal, "different cumulative screen design")
     _, n, expected, blob = head[0]
@@ -174,7 +164,6 @@ def _save_head(db, seal, count, tail, maximum):
 
 
 def initialize(path, initial, seal=PREFIX_SHA):
-    """Called by the seed builder only. Never resume from a missing history."""
     with path.open("xb"):
         pass
     with closing(sqlite3.connect(path)) as db, db:
@@ -185,7 +174,6 @@ def initialize(path, initial, seal=PREFIX_SHA):
 
 
 def _journal(path, initial, *, key=None, body=None, maxima=None, seal=PREFIX_SHA, verify=None):
-    """Serialize compare-and-append. Concurrent grades cannot lose earlier maxima."""
     require(path.is_file() and path.stat().st_size > 0, "missing cumulative history")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -248,7 +236,6 @@ def _check_publications(records, heads, publications, contrasts):
 
 
 def record(data, ids, member, kind, control, trial, contrasts, *, publications=(), evaluator=None):
-    """Register only after the issuing grader has verified the pair's receipts."""
     root = data / ROOT
     design, prefix, initial = load_design(root / PREFIX)
     require(

@@ -1,10 +1,3 @@
-"""Infer acquisition drift and jointly conserved recurring products and losses.
-
-Ion masses include the signed electron correction. Each scan supplies a robust
-affine error curve without consulting any candidate. Each root then constrains
-both sides of every recurring assignment and the placement of any isotope.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -53,7 +46,6 @@ WIDTH = len(CHANNELS)
 
 
 def chno():
-    """Recurrence-free fixed control of low-mass, valence-admissible anchors."""
     c, h, n, o = np.indices((27, 62, 9, 11), dtype=np.int32).reshape(4, -1)
     m = c * base.MASSES[0] + h * base.MASSES[1] + n * base.MASSES[2] + o * base.MASSES[3]
     return np.unique(m[(m >= 15) & (m < 320) & (2 * c - h + n >= -3)])
@@ -74,7 +66,6 @@ def _words(atoms):
 
 
 def references(atlas):
-    """Indexed polarity-specific atlas, with a fifth recurrence-free anchor class."""
     control = chno()
     counts = atlas["support"]
     if counts.shape != (len(atlas["mass"]), source.FOLDS + 1) or np.any(counts[:, 0] < source.SUPPORT):
@@ -114,7 +105,6 @@ def _sigma(x):
 
 @njit(cache=True)
 def _estimate(x, power, pmz, ref, kind, fold):
-    """Robust posterior in mDa units with one candidate assignment per peak."""
     mass, lookup, reliability, _, _, _ = ref
     z = np.empty((len(x), 3))
     n = 0
@@ -248,7 +238,6 @@ def _visit(
     element,
     best,
 ):
-    """Resolve all isotope placements. Closure requires both observed sides to sum exactly."""
     mass, lookup, rel, atoms, parts, valence = ref
     radius = 6 / inv + abs(mu)
     d = x - unit * retained
@@ -423,7 +412,6 @@ def _project(ref, fold, channels, formula, mass, off, owner, ad, pmz, po, mz, in
 
 
 def project(batch, grid, counts, group, ref, fold=None):
-    """Return both drift signs on exactly the supplied owner-to-formula axis."""
     n = len(batch.owners)
     counts = np.asarray(counts, np.int64)
     if fold is None:

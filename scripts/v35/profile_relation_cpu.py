@@ -1,5 +1,3 @@
-"""Synthetic, single-thread CPU profiles for the V35 dense relation path."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,6 @@ from scripts.v35 import relation_issue, train
 
 
 def example(scans, width, peaks, *, repeated):
-    """Generate a padded workload with tied rows and one global-only acquisition."""
     rng = np.random.default_rng(43)
     widths = np.full(scans, width, "i8")
     widths[1::11] -= 1
@@ -215,7 +212,7 @@ def sweep():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["pilot", "trace", "bench", "sweep"])
     options = parser.parse_args()
     torch.set_num_threads(1)

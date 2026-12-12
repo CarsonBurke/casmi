@@ -1,5 +1,3 @@
-"""Visible-only Compass exercise. The release builder embeds these functions verbatim."""
-
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +11,6 @@ from pathlib import Path
 
 
 def prepare_runtime(root, assets, runtime, unpack):
-    """Isolate the same signed PyTorch site and offline native wheels as live inference."""
     import zipfile
 
     def manifest(folder, expected):
@@ -41,7 +38,6 @@ def prepare_runtime(root, assets, runtime, unpack):
 
 
 def fixture(root, raw, runtime, capture):
-    """Use the exact final Compass call site with a mixed menu and a short-list control."""
     import importlib.metadata
     import textwrap
 
@@ -176,7 +172,6 @@ def report(text):
 
 
 def exercise(root, raw, runtime, release):
-    """Stage the signed hook in a private source directory. Only the copied launcher is patched."""
     env = globals()
     package = root / "src/casmi"
     package.mkdir(parents=True)
@@ -228,7 +223,6 @@ def exercise(root, raw, runtime, release):
 
 
 def visible(directory):
-    """Only the authenticated non-rerun branch may enter here."""
     env = globals()
     find = env["find"]
     start = time.monotonic()

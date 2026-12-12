@@ -1,5 +1,3 @@
-"""Measure cancellation in the previously sealed Stage-A score components."""
-
 from __future__ import annotations
 
 import json

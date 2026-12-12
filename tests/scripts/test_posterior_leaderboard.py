@@ -1,5 +1,3 @@
-"""Selection, cluster pairing, release completeness and alias failure cases."""
-
 import json
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Cardinality-only bounds on shared inventory, averaged over pairs of recipients."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +9,6 @@ FIRST = "5592abe4e2a60f0abadab911c6443c8030e9e3f1388108ef76bbe18edde24365"
 
 
 def overlap(a, b, universe):
-    """Mean number shared for two uniformly and independently selected recipients."""
     pairs = sum(v["n"] for v in a.values()) * sum(v["n"] for v in b.values())
     require(pairs > 0 and all(v["n"] > 0 for v in (*a.values(), *b.values())), "empty exposure")
     result = {}

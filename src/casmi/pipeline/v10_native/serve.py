@@ -1,28 +1,3 @@
-"""`v10-Native`: Zero-LightGBM, 100%-Coverage Stage-2 Serving Engine.
-
-Architecture:
-  1. `sanitize_v10_slots`: Enforces zero `pc_sids` and explicitly strips ALL legacy
-     Stage-2 LightGBM (`s2`, `stage2_score`, `s`), legacy `e0` (`e2e_*`, `tc_*`), and
-     standalone `Forward-v4/v5` (`fwd*`) columns so downstream code is mathematically
-     invariant to them.
-  2. `select_v10_native_slate`: Selects up to `K` (`K=64`) unique `metric_key` candidates
-     per query across ALL three channels (DB shortlist `member`, guided edits
-     `hyp & ~written`, and C3 writer hypotheses `written`) using channel-balanced quotas
-     with greedy backfill and zero `s2` dependency.
-  3. `pack_v10_native_candidates`: Ensures 100.0% of unique SMILES in the selected slate
-     are packed into a `PackedStore` (reusing `casmi.molstore.mol_cache()` so RDKit runs
-     at most once ever per structure) for fused FP16 `SpecUni` scoring.
-  4. `score_v10_native_specuni`: Scores 100.0% of the slate in one T4-safe (`< 4 GiB`
-     peak FP16 VRAM) sequential pass across the configured `SpecUni` ensemble (default:
-     `v7_arch_c1_unified_v3` + `v15_clean_ce_rag6ep` + `v17_warm_phys_rag6ep` +
-     `v6_rag6ep`), reading BOTH `specuni_rag` (with native `C1NeuralMatcher v3` readout)
-     and Head-4 `specuni_p_absent`.
-  5. `allocate_v10_native_slots`: Allocates the exact top-25 distinct `metric_key` slots
-     per query using a low-DOF, shift-invariant within-channel logit (`z(specuni_rag)` +
-     reliability-gated `c2` + `f0` + optional `a` on hypotheses) combined with a calibrated
-     `p_absent` cross-channel posterior `(1 - pi(q)) * p^M_i` vs `pi(q) * p^H_j`.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -124,13 +99,6 @@ LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class V10NativeDecisionParams:
-    """Low-DOF, shift-invariant decision parameters for `v10-Native` (ZERO `s2`/`e0`/`Fwd`).
-
-    All parameters operate on within-query / within-formula z-scores, log-gaps, and
-    calibrated probabilities, so scores are strictly invariant to affine shifts and
-    require zero LightGBM or legacy engine columns.
-    """
-
     w_c2_lo: float = 0.55
     w_c2_hi: float = 1.65
     alpha_q: float = 0.80
@@ -175,17 +143,6 @@ class V10NativeDecisionParams:
 
 @dataclass(frozen=True)
 class OrthogonalPhysicsConfig:
-    """Clean 100%-slate-coverage orthogonal physics super-consensus (`v10.5`).
-
-    Scores 100.0% of `v10-Native`'s materialized `K=96` slate (DB members + edits + written
-    hypotheses) with ZERO `s2`, ZERO `pc_sids`, ZERO `slot_fill`, and `0` NaNs:
-      - `E2E-TTA fast_v1` (reusing `v10-Native`'s packed store, spectra, & live LibrarySidecar v3)
-      - `TreeCross-TTA (norag)` (explicitly `library_sidecar=None`: faster & cleaner SwapGuard)
-      - `Forward-v4.0 TTA + bilat` (`score_forward_tta_live(..., with_bilat=True)`, `alpha_bilat=1.0`)
-    Fuses via shard-invariant within-`(qid, hyp)` unit-SD z-score consensus before
-    `allocate_v10_native_slots`.
-    """
-
     enabled: bool = False
     w_e2e: float = 0.30
     w_tc: float = 0.15
@@ -217,8 +174,6 @@ class OrthogonalPhysicsConfig:
 
 @dataclass(frozen=True)
 class OrthogonalPhysicsCheckpoints:
-    """Checkpoint paths for the orthogonal pure-physics engines (typically from `casmi-package-v7` + v11 overrides)."""
-
     e2e_ckpt: Path | None = None
     e2e_backbone_ckpt: Path | None = None
     e2e_backbone_sha: str | None = None
@@ -266,8 +221,6 @@ class OrthogonalPhysicsCheckpoints:
 
 @dataclass(frozen=True)
 class V10NativeConfig:
-    """Configuration for the `v10-Native` 100%-coverage Stage-2 serving engine."""
-
     top_k: int = 96
     k_member: int = 80
     k_written: int = 8
@@ -307,7 +260,6 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 
 
 def _log_softmax_per_group(values: np.ndarray, qids: np.ndarray, tau: float) -> np.ndarray:
-    """Compute numerically stable within-query `log_softmax(values / tau)`."""
     n = len(values)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
@@ -336,13 +288,6 @@ def sanitize_v10_slots(
     context: str = "v10-native-slots",
     keep_s2: bool = False,
 ) -> pl.DataFrame:
-    """Validate zero `pc_sids` and strip legacy Stage-2 LightGBM / `e0` / `Forward-v4/v5` columns.
-
-    By default (`keep_s2=False`), strips `s2` as well so pure `v10-Native` cannot read it.
-    When `keep_s2=True` (opt-in `v10.6` bounded member-only fusion with `w_s2 > 0`), preserves
-    ONLY pre-writer `s2` while STILL strictly forbidding `pc_sids` and stripping `s`,
-    `stage2_score`, `e2e_*`, `tc_*`, and `fwd*`.
-    """
     assert_no_forbidden_features(slots.columns, context=context)
     forbidden = (LEGACY_FORBIDDEN_SCORE_COLS - {"s2"}) if keep_s2 else LEGACY_FORBIDDEN_SCORE_COLS
     drop_cols = [c for c in slots.columns if c in forbidden]
@@ -377,7 +322,6 @@ def sanitize_v10_slots(
 
 
 def _proposal_rank_expr(df: pl.DataFrame) -> pl.Expr:
-    """Zero-`s2` proposal ordering expression for selecting the top-`K` candidate slate."""
     if "release" in df.columns:
         return pl.col("release").cast(pl.Float64).fill_nan(None)
     if "q" in df.columns:
@@ -388,7 +332,6 @@ def _proposal_rank_expr(df: pl.DataFrame) -> pl.Expr:
 
 
 def _surrogate_singleton_key(smiles: str) -> str:
-    """Deterministic 17-char `~`-prefixed key for a certified-unique singleton SMILES (never collides with 14-char InChIKey)."""
     return "~" + hashlib.blake2b(smiles.encode(), digest_size=8).hexdigest()
 
 
@@ -419,12 +362,6 @@ def _dedup_raw_by_skeleton_gate(
     *,
     workers: int,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Deduplicate `df` on `(qid, metric_key)` running `TautomerEnumerator` ONLY on `(qid, skeleton)` collisions.
-
-    Updates `km`, `valid_singletons`, and `checked_singletons` in place. Certified-unique singletons receive
-    deterministic `~`-prefixed surrogate keys during selection so discarded buffer/backfill rows never pay for
-    `TautomerEnumerator`.
-    """
     if df.is_empty():
         return df.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), km
 
@@ -499,14 +436,6 @@ def _resolve_selected_keys_for_c1(
     *,
     workers: int,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Upgrade temporary `~`-prefixed singleton keys on the FINAL selected slate.
-
-    - When `c1_ref_structures is None` (default): resolves exact 14-char `metric_key` for every selected row.
-    - When `c1_ref_structures` is supplied (production Stage B): pre-seeds `km` from `c1_ref_structures`,
-      resolves exact 14-char `metric_key` ONLY for rows that can match `c1_ref_structures` (by `ik14` or
-      exact `keys_sharing` composition+rings+skeleton), and keeps deterministic `~`-prefixed keys for
-      guaranteed-unique, guaranteed-non-library singletons.
-    """
     surr_mask = pl.col("metric_key").str.starts_with("~")
     surr_rows = selected.filter(surr_mask)
     if surr_rows.is_empty():
@@ -604,18 +533,6 @@ def select_v10_native_slate(
     keep_s2: bool = False,
     c1_ref_structures: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Select up to `k` unique `metric_key` candidates per query across ALL channels (ZERO `s2` by default).
-
-    Channel-balanced quotas preserve DB shortlist (`member`), guided edits (`hyp & ~written`),
-    and C3 writer hypotheses (`written`), with greedy backfill up to `k` unique `metric_key`s
-    per query (preferring remaining members, then edits, then writes).
-    When `member_rank_col="s2"`, ranks DB members (`~hyp`) by Stage-A `s2` (falling back to
-    `release` where `s2` is null/non-finite) while ranking edits/written by `release`, and strips
-    `s2` from the returned slate unless `keep_s2=True`.
-    Uses exact `(composition, rings, skeleton)` collision gating during selection/backfill so
-    `TautomerEnumerator` never touches discarded buffer/backfill rows; when `c1_ref_structures`
-    is supplied, also skips `TautomerEnumerator` on certified non-colliding, non-library singletons.
-    """
     if k < 1:
         raise ValueError(f"top_k must be >= 1, got {k}")
     if member_rank_col not in ("release", "s2"):
@@ -848,12 +765,6 @@ def pack_v10_native_candidates(
     workers: int = 4,
     log=None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Pack 100% of unique SMILES in `slate` into `packed_dir` using `casmi.molstore.mol_cache()`.
-
-    Every distinct SMILES is featurized at most once ever in the shared molecule cache and packed
-    into `packed_dir` (`PackedStore` layout). Returns `(slate_with_row, stats)` where rows with
-    unfeaturizable SMILES (`status == 2`) are dropped so 100.0% of returned rows are scorable.
-    """
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import pack_store
     from casmi.molstore import MolStore, mol_cache
@@ -917,11 +828,6 @@ def pack_v10_native_candidates(
 
 
 def _center_global_scale(arr: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
-    """Shift-center per query and divide by global std (preserves per-query Rank-1 confidence margins).
-
-    Uses exact IEEE-754 `math.fsum` for both per-query means and the global variance so 1-GPU and
-    multi-GPU shard reductions are 0.0 ULP invariant to row permutation.
-    """
     a = np.asarray(arr, dtype=np.float64)
     n = len(a)
     if n == 0:
@@ -957,16 +863,6 @@ def _apply_rag_delta_guard(
     cap: float | None = None,
     floor: float | None = None,
 ) -> np.ndarray:
-    """Bound a single model's query-centered RAG residual before ensemble combination.
-
-    Subtracts each query's median `rag - norag` baseline before clamping to `[floor, cap]`
-    so that:
-      1. Query-constant Stage-2b positive/negative offsets (e.g. `+10..+15` drift from
-         shift-invariant listwise training) NEVER get clipped back to `NoRAG`.
-      2. Nuclear C1/RAG false-positive spikes (`+10..+21` on 1-2 candidates) cannot pull
-         the query baseline upward (50% breakdown point, even on small-K queries).
-      3. Exact invariance to arbitrary per-query constant shifts `rag -> rag + c_q`.
-    """
     r = np.asarray(rag, dtype=np.float64)
     if cap is None and floor is None:
         return r
@@ -1015,7 +911,6 @@ def combine_specuni_ensemble(
     rag_delta_cap: float | None = None,
     rag_delta_floor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Combine per-model SpecUni outputs via shift-centered global-scale averaging (or legacy per-query z-score)."""
     n_models = len(per_rag)
     if n_models == 0:
         raise ValueError("combine_specuni_ensemble requires at least one model")
@@ -1091,7 +986,6 @@ _INFERENCE_CODE_DIGEST_CACHE: str | None = None
 
 
 def _inference_code_digest() -> str:
-    """Per-process content hash of SpecUni inference modules so code edits invalidate cached scores."""
     global _INFERENCE_CODE_DIGEST_CACHE
     if _INFERENCE_CODE_DIGEST_CACHE is not None:
         return _INFERENCE_CODE_DIGEST_CACHE
@@ -1118,7 +1012,6 @@ def _inference_code_digest() -> str:
 
 
 def _hash_dir_files(h: hashlib._Hash, root_dir: Path, label: str) -> None:
-    """Hash ALL regular files inside a packed/spectra directory (including compact `fragpart/*`)."""
     h.update(label.encode("ascii"))
     if not root_dir.is_dir():
         h.update(b"MISSING_DIR")
@@ -1140,7 +1033,6 @@ def _compute_panel_cache_digests(
     library_sidecar: LibrarySidecar | None,
     c1_store: C1CandidateStore | None,
 ) -> tuple[str, str, str]:
-    """Compute content-addressed `(slate_digest, sidecar_digest, c1_digest)` ignoring ephemeral UUIDs."""
     hs = hashlib.blake2b(digest_size=16)
     hs.update(id_col.encode("ascii"))
     _hash_ndarray(hs, "id", mat_cands[id_col].to_numpy().astype(np.int64, copy=False))
@@ -1193,7 +1085,6 @@ def _compute_panel_cache_digests(
 
 
 def _peek_specuni_info(ckpt_path: Path) -> tuple[tuple[str, int, int, tuple[str, ...]], bool]:
-    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) -> `(pack_sig, use_c1_readout)`."""
     from casmi.specuni.config import SpecUniConfig
 
     p = check_unsealed(Path(ckpt_path))
@@ -1204,13 +1095,11 @@ def _peek_specuni_info(ckpt_path: Path) -> tuple[tuple[str, int, int, tuple[str,
 
 
 def _peek_specuni_pack_sig(ckpt_path: Path) -> tuple[str, int, int, tuple[str, ...]]:
-    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) to group checkpoints by pack signature."""
     sig, _ = _peek_specuni_info(ckpt_path)
     return sig
 
 
 def _max_resident_specuni_models(device: torch.device) -> int:
-    """Safe cap on simultaneously resident SpecUni models (~115 MB weights/model) for chunk-outer sharing."""
     if device.type != "cuda":
         return 8
     try:
@@ -1251,18 +1140,6 @@ def score_v10_native_specuni(
     rag_delta_floor: float | None = None,
     model_cache_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
-
-    Supports `SpecUni-C1-Unified v3` (`c1_store` automatically passed to checkpoints with
-    `model.cfg.use_c1_readout=True`) alongside standard Stage-2b checkpoints, loading each
-    model sequentially with explicit GPU memory reclamation to cap peak FP16 VRAM < 5 GiB.
-    Groups checkpoints by `pack_sig = (denoise_mode, p_max, adducts)`, caches prepacked CPU
-    chunks ONLY for signatures shared by >= 2 models under a strict `max_prepack_bytes`
-    budget (< 1.2 GiB/shard at any panel size), and frees each signature's cache immediately
-    after its last model finishes.
-
-    Returns ``(specuni_rag, specuni_norag, specuni_fwd, specuni_p_absent, telemetry)``.
-    """
     assert_no_forbidden_features(mat_cands.columns, context="v10-native-specuni-cands")
     assert_no_forbidden_features(pack_queries.columns, context="v10-native-specuni-queries")
     paths = [Path(ckpt_paths)] if isinstance(ckpt_paths, (str, Path)) else [Path(p) for p in ckpt_paths]
@@ -1851,7 +1728,6 @@ def compute_fwd40_bilat(
     alpha_bilat: float = 1.0,
     eps: float = 1e-3,
 ) -> np.ndarray:
-    """Compute Forward-v4.0 bilateral score `tta_ll + alpha_bilat * log(clip(1 - unm_sum, eps, 1))`."""
     ll = np.asarray(tta_ll, dtype=np.float64)
     if unm_sum is None or float(alpha_bilat) == 0.0:
         return ll.copy()
@@ -1867,17 +1743,6 @@ def fuse_orthogonal_physics_consensus(
     specuni_col: str = "specuni_rag",
     group: Sequence[str] = ("qid", "hyp"),
 ) -> tuple[pl.DataFrame, dict]:
-    """Shard-invariant within-`(qid, hyp)` unit-SD z-score consensus (`v10.5`).
-
-    Computes:
-      raw_cons = z(specuni_col) + w_e2e * z(phys_e2e_tta) + w_tc * z(phys_tc_tta_norag) + w_fwd40 * z(phys_fwd40_bilat)
-      phys_consensus = z(raw_cons)   # re-standardized to exact unit SD within each `(qid, hyp)` group
-
-    Requires 100.0% finite coverage across every enabled orthogonal engine (zero partial-coverage
-    tail bias, 0 NaNs). Because every operation is per-`(qid, hyp)` with zero cross-query state,
-    running this in the parent after `combine_specuni_ensemble(..., mode="global_sd")` preserves
-    0.0 ULP bit-identical 2-shard vs 1-shard parity.
-    """
     n = scored_slate.height
     if n == 0:
         return scored_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("phys_consensus")), {
@@ -1943,7 +1808,6 @@ SPECUNI_TRUNK_NORAG_PREFIX: str = "specuni_trunk_norag_"
 
 
 def extract_per_trunk_norag_columns(scored_slate: pl.DataFrame) -> list[np.ndarray] | None:
-    """Extract retained per-trunk `specuni_trunk_norag_<idx>` arrays from `scored_slate` when >= 2 finite columns exist."""
     trunk_cols: list[tuple[int, str]] = []
     for col in scored_slate.columns:
         if col.startswith(SPECUNI_TRUNK_NORAG_PREFIX):
@@ -1968,7 +1832,6 @@ def fuse_v10_or_v11_consensus(
     specuni_col: str = "specuni_rag",
     group: Sequence[str] = ("qid", "hyp"),
 ) -> tuple[pl.DataFrame, dict]:
-    """Dispatch Tier-1 physics consensus (`v10_linear` for exact `v10.6` parity; `v11_b4` / `v11_hybrid50` for `v11`)."""
     mode = str(ortho_cfg.consensus_mode or "v10_linear")
     if mode == "v10_linear":
         return fuse_orthogonal_physics_consensus(scored_slate, ortho_cfg, specuni_col=specuni_col, group=group)
@@ -2011,12 +1874,6 @@ def score_v10_native_orthogonal_physics(
     fwd5_ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
     fwd5_ce_posteriors_out: dict[int, np.ndarray] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict]:
-    """Score 100.0% of `mat_slate` sequentially with the 3 clean orthogonal physics engines (`v10.5`).
-
-    Reuses `mat_dir` (`packed/`, `spectra/`, `table.parquet`, `queries.parquet`, and live v3
-    `LibrarySidecar` `lib_opts` when built) with ZERO redundant candidate packing, ZERO `s2`,
-    ZERO `pc_sids`, and explicit CUDA cache reclamation between engines so peak VRAM stays <= 3.5 GiB.
-    """
     assert_no_forbidden_features(mat_slate.columns, context="v10-native-ortho-slate")
     n_rows = mat_slate.height
     t0 = time.monotonic()
@@ -2510,17 +2367,6 @@ def allocate_v10_native_slots(
     workers: int = 4,
     preserve_specuni_cross_channel: bool = True,
 ) -> tuple[np.ndarray, pl.DataFrame, dict[str, str], dict]:
-    """Low-DOF, shift-invariant posterior + calibrated `p_absent` 25-slot allocator.
-
-    Requires 100.0% finite `specuni_rag` and `specuni_p_absent` coverage on `scored_slate`
-    (zero fallback to `s2`/`e0`/LightGBM). When `phys_consensus` (from `v10.5` 100%-coverage
-    orthogonal physics super-consensus) is present, uses `phys_consensus` for within-channel
-    ranking and the `c2` reliability gate while optionally keeping raw `specuni_rag` for the
-    cross-channel `pi(q)` comparison (`preserve_specuni_cross_channel=True`). Strictly enforces
-    zero `pc_sids`, zero NaNs, and zero duplicate `metric_key`s in the emitted top-25 per query.
-
-    Returns ``(final_scores, top25_df, key_map, diagnostics)``.
-    """
     p = params if params is not None else V10NativeDecisionParams()
     if float(p.w_s2) < 0.0:
         raise ValueError(f"V10NativeDecisionParams.w_s2 must be >= 0.0, got {p.w_s2}")
@@ -2828,7 +2674,6 @@ def allocate_v10_native_slots(
 
 
 def _is_supported_formula(text: str | None) -> bool:
-    """Return True iff `text` is a non-empty formula whose elements all lie in `casmi.chem.ELEMENTS`."""
     if not text:
         return False
     from casmi.chem import ELEMENTS, parse_formula
@@ -2844,7 +2689,6 @@ def _is_supported_formula(text: str | None) -> bool:
 
 
 def _filter_valid_live_candidates(mat_slate: pl.DataFrame, *, workers: int = 4) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Drop rows whose formula is empty/unsupported or whose SMILES fail `morgan_cache` (`-1`)."""
     from casmi.chem import morgan_cache
 
     if mat_slate.is_empty():
@@ -2873,7 +2717,6 @@ def _filter_readable_pack_queries(
     spectra_dir: Path,
     query_store_dir: Path | None,
 ) -> pl.DataFrame:
-    """Filter `pack_queries` to `sel_qids` with >=1 readable, non-empty, kept scan."""
     kept = np.load(check_unsealed(spectra_dir) / "kept.npy").astype(bool, copy=False)
     valid_scan_mask = kept.copy()
     if query_store_dir is not None:
@@ -2909,7 +2752,6 @@ def _align_hybrid_queries_to_capped(
     q_sub: pl.DataFrame,
     out_path: Path,
 ) -> Path:
-    """Align `hybrid_queries` spectra lists to capped `q_sub` for active qids while keeping all non-shard qids."""
     if hybrid_queries is None:
         q_sub.write_parquet(out_path)
         return out_path
@@ -2927,14 +2769,6 @@ def _align_hybrid_queries_to_capped(
 
 
 def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
-    """Guarantee every packed row in `mat_slate` has a consistent, non-null molecular formula.
-
-    `pack_live_library` requires every candidate to bind a non-null `formula` and requires
-    every packed graph `row` (unique SMILES) to map to a single consistent `formula`.
-    Written/edit hypotheses absent from Stage-2 `ranked.parquet` often arrive with null
-    `formula`, so we first propagate any existing non-null formula by `row` and compute
-    RDKit `CalcMolFormula` once per remaining unique SMILES.
-    """
     from rdkit import Chem
     from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
@@ -3105,13 +2939,6 @@ def derive_c1_confirmed_keys(
     packed_dir: Path | None = None,
     require_graph_coverage: bool = True,
 ) -> set[tuple[int, str]] | None:
-    """Derive C1-confirmed `(qid, key)` pairs for `live_donors` exact-donor gating.
-
-    Always returns a `set` (NEVER `None`) when `gate_enabled=True` so zero-pair shards,
-    empty stores, and prebuilt stores all fail closed identically. When
-    `require_graph_coverage=True`, candidates lacking a valid packed graph row (or flagged
-    `c1_has_graph=False` by `C1BagGraphMatcher`) are denied exact confirmation.
-    """
     if not gate_enabled:
         return None
     confirmed: set[tuple[int, str]] = set()
@@ -3198,7 +3025,6 @@ def _filter_flash_hybrid_hits(
     exclude_keys: set[str] | None = None,
     top_k: int | None = None,
 ) -> pl.DataFrame:
-    """Filter flash-only hybrid hits and enforce donor `exclude_keys` BEFORE top-K ranking."""
     filt_h = raw_h.drop_nulls().filter(
         pl.col("qid").is_in(hq_qids) & pl.col("sim").is_finite() & (pl.col("sim") > 0.0)
     )
@@ -3268,7 +3094,6 @@ def _union_rag_cache_binding(
     out_top: int = 32,
     use_fp16: bool = True,
 ) -> dict[str, object]:
-    """Compute a fail-closed binding digest covering donor index, query scans, and exclusion keys."""
     from casmi import receipt
     from casmi.data.library import STORE_FILES
     from casmi.omni.startup import file_identity
@@ -3337,7 +3162,6 @@ def _try_reuse_union_rag_hits(
     expected_binding: Mapping[str, object],
     out_hits_path: Path,
 ) -> tuple[Path, dict] | None:
-    """Reuse cached Union RAG hits ONLY when donor index, query scans, and exclude_keys all match."""
     if union_rag_hits_in is None:
         return None
     hits_p = Path(union_rag_hits_in)
@@ -3429,20 +3253,6 @@ def serve_v10_native(
     pass2_anchored_new_only: bool = False,
     skip_post_allocation: bool = False,
 ) -> dict:
-    """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
-
-    1. Strips all legacy (`s2`, `s`, `e0`, `Forward-v4/v5`) columns & verifies zero `pc_sids`.
-    2. Selects up to `top_k` (`96`) unique `metric_key` candidates per query across ALL
-       channels (DB shortlist + guided edits + C3 writer hypotheses), or reuses `preselected_slate`.
-    3. Packs 100% of selected unique SMILES into a `PackedStore` (reusing `mol_cache()`),
-       dropping 0-readable-scan queries and unfeaturizable / unsupported-element candidates cleanly.
-    4. Optionally builds live Flash v3 `LibrarySidecar` (and live V4-clean `C1CandidateStore`
-       when `c1_ckpt` is provided) over the exact 100%-covered slate with unique per-`(qid, row)`
-       keys so stereoisomer/tautomer `(qid, ik14)` collisions never drop a candidate.
-    5. Runs fused FP16 `SpecUni` scoring across all checkpoints (`< 5 GiB` peak VRAM).
-    6. Allocates exact top-25 distinct `metric_key` slots per query via low-DOF posterior +
-       calibrated `p_absent` (or writes raw per-model shard arrays when `skip_allocation=True`).
-    """
     cfg = config if config is not None else V10NativeConfig()
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()

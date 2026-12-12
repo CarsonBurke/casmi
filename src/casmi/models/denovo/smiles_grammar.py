@@ -1,10 +1,3 @@
-"""Incremental connected-SMILES constraints for the Writer vocabulary.
-
-Aromatic and explicit bond orders are tracked separately so fused carbons and
-charged aromatic heteroatoms use the same local hydrogen convention as RDKit.
-Full aromaticity and chemical certification still happen on completed drawings.
-"""
-
 from functools import lru_cache
 
 import numpy as np
@@ -51,8 +44,6 @@ def _atom_table(vocab: Vocab) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 class SmilesGrammar:
-    """Capture-safe branch, ring and per-atom valence state for a draw batch."""
-
     def __init__(self, vocab: Vocab, batch: int, length: int, device):
         size = len(vocab.tokens)
 
@@ -165,7 +156,6 @@ class SmilesGrammar:
         return valid
 
     def _bond_update(self, left, right, order):
-        """Update one potential edge per row, with order zero as a no-op."""
         left = left.long()
         right = right.long()
         active = order > 0

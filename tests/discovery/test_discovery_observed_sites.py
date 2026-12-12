@@ -1,5 +1,3 @@
-"""Lossless portable native graph fixtures and selected-site guards."""
-
 import hashlib
 import json
 

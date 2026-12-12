@@ -1,5 +1,3 @@
-"""Measure detached physical calibration at fixed observation opportunity."""
-
 from __future__ import annotations
 
 import sys

@@ -1,4 +1,3 @@
-"""Pack measured spectral donors in IsoFormer's native evidence row spaces."""
 from __future__ import annotations
 
 import hashlib
@@ -155,7 +154,6 @@ def build_sidecar(
     peak_width: int | None = None,
     workers: int = 1,
 ) -> LibrarySidecar:
-    """Build one (possibly sharded) native slate projection from an admitted donor roster."""
     peak_width = _peak_width(width, peak_width)
     bags = _table(bags, ("bag_id", "spectra"), ("bag_id",)).sort("bag_id")
     candidates = _table(candidates, ("bag_id", "row", "key", "formula"), ("bag_id", "row")).sort("bag_id", "row")
@@ -263,7 +261,6 @@ def build_sidecar(
 
 
 def write_sidecar(out: Path, sidecar: LibrarySidecar, binding: dict) -> dict:
-    """Publish numeric columns and their digests together in a new output directory."""
     if sidecar.topology is not None:
         raise ValueError("write native library topology as a separate signed companion")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -305,7 +302,6 @@ def _live_drawings(rows: pl.DataFrame, proposals: pl.DataFrame) -> tuple[pl.Data
 
 
 def _physical_digest(store: SpectrumStore, rows: np.ndarray) -> dict:
-    """Bind the measured donor rows read by the packer, without hashing unused library peaks."""
     h = hashlib.sha256()
     rows = np.unique(np.asarray(rows, dtype="<i8"))
     counts = store.peak_off[rows + 1] - store.peak_off[rows]
@@ -347,12 +343,6 @@ def pack_live_library(
     donor_width: int = MAX_DONORS,
     peak_width: int | None = None,
 ) -> dict[str, Path | str]:
-    """Pack only evidence attached to selected live candidates and their counted scans.
-
-    The supplied donor ledger comes from the live spectral retrieval and copy guard.
-    Candidate drawings contribute structure features after the donor slots are fixed.
-    The returned paths and manifest digest are the shared scorer's library inputs.
-    """
     from casmi.isoformer.serve import KEY, MAX_CANDIDATES, select_slate
     from casmi.omni.startup import file_identity
 

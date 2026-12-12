@@ -1,5 +1,3 @@
-"""Entirely synthetic. Do not import an issuer or open any real report."""
-
 import hashlib
 
 import pytest

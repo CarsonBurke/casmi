@@ -1,22 +1,3 @@
-"""Fused, deterministic, atomic-free Triton autograd kernels for Forward-v5/v6/v7 EnergyHead.
-
-Eliminates `selective_ckpt` HBM/recompute overhead and intermediate `(P, D)` materializations
-while remaining 100% `torch.compile(fullgraph=True)`-safe and CUDA-graph-safe:
-
-1. `fused_film_gelu_multi_k`: fused presorted FiLM + exact-erf GELU across all `K` energies.
-   Reads `h_in` `(P, D)` once across `K`, keeps `scale/beta` per spectrum in registers,
-   and computes `(d_h_in, d_eff_scale, d_eff_beta)` in one backward pass with deterministic
-   split-spectrum partial reductions (zero float atomics, zero `(P, 2*D)` materialization).
-2. `fused_ln_gelu_out_cap`: fused LayerNorm + exact-erf GELU + `item_out` + `LOGIT_CAP * tanh`.
-   Saves only `(y, mean, rstd, capped)` (zero `(N, D)` intermediates); backward recomputes
-   `xhat -> pre -> hk, gelu'(pre)` in registers from `y` (already read for LN backward) and
-   accumulates `(d_ln_w, d_ln_b, d_out_w, d_out_b)` via fixed-grid deterministic partial buffers.
-3. `fused_segment_lse_nd`: 2-pass skew-proof blocked segmented online-LSE over presorted `idx`
-   for 2D `(M, C)` or 3D `(K, M, C)` finite FP32 inputs. Replaces `segment_amax + exp +
-   segment_sum + log` with a single read of `src` in forward and a single pointwise kernel in
-   backward (eliminating saved `exp_v`).
-"""
-
 from __future__ import annotations
 
 import torch
@@ -496,7 +477,6 @@ def fused_film_gelu_multi_k(
     *,
     presorted: bool = True,
 ) -> torch.Tensor:
-    """Fused presorted FiLM + exact-erf GELU: `(P, D), (S, K, D), (S, K, D), (P,) -> (K, P, D)`."""
     K = int(eff_scale.shape[1])
     D = int(h_in.shape[1])
     if presorted and h_in.is_cuda and D in (64, 128, 256, 512) and K in (1, 2, 3, 4):
@@ -978,7 +958,6 @@ def fused_ln_gelu_out_cap(
     *,
     use_bf16_out: bool = False,
 ) -> torch.Tensor:
-    """Fused LayerNorm + GELU + `item_out` + `logit_cap * tanh(raw / logit_cap)`."""
     D = int(y.shape[-1])
     items = int(out_w.shape[0])
     if y.is_cuda and D in (64, 128, 256, 512) and (1 <= items <= 64):
@@ -1340,7 +1319,6 @@ class _FusedSegmentLSE3D(torch.autograd.Function):
 def fused_segment_lse_nd(
     src: torch.Tensor, idx: torch.Tensor, size: int, *, presorted: bool = True
 ) -> torch.Tensor:
-    """Exact atomic-free presorted segment logsumexp for finite 2D `(M, C)` or 3D `(K, M, C)` FP32 tensors."""
     if not presorted:
         raise ValueError("fused_segment_lse_nd requires presorted=True")
     if src.dim() == 2:

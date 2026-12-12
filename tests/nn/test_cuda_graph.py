@@ -1,4 +1,3 @@
-"""CUDA graph dispatch and cross-stream input transfer correctness."""
 import gc
 
 import numpy as np
@@ -11,12 +10,6 @@ from casmi.cuda_graph import _REGION_BUDGETS, StaticBatch, capture, eager
 
 @pytest.mark.parametrize('deferred', [False, True])
 def test_capture_waits_for_dependency_without_adding_or_skipping_calls(monkeypatch, deferred):
-    """An early evaluation must not create its own pool before training captures.
-
-    Dispatch is tested with fake streams/graphs and an integer body, without a
-    model forward or any CUDA operation. The default eager/capture schedule is
-    covered as well as a pool that becomes available after several calls.
-    """
     from types import SimpleNamespace
 
     import casmi.cuda_graph as graphs
@@ -66,12 +59,6 @@ class ByteShape:
 
 @pytest.mark.gpu
 def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation():
-    """Pending allocation-stream writes cannot overwrite the first staged input.
-
-    Deleting tensors permits same-stream allocator reuse while their writes are
-    still pending. A new copy stream must wait for that allocation stream even
-    though its destination tensor has no initialized contents to preserve.
-    """
     size = 1 << 20
     device = torch.device('cuda')
     host = torch.full((size,), 73, dtype=torch.uint8).pin_memory()
@@ -102,7 +89,6 @@ class FloatShape:
 
 
 def _mlp_loss(net, x):
-    """A forward and backward whose activations dominate memory: the loss and its gradient norm."""
     loss = net(x).square().mean()
     grads = torch.autograd.grad(loss, list(net.parameters()))
     return torch.stack([loss.detach(), torch.linalg.vector_norm(torch.stack([g.norm() for g in grads]))])
@@ -110,9 +96,6 @@ def _mlp_loss(net, x):
 
 @pytest.mark.gpu
 def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
-    """Two shapes' graphs warmed (`prewarm`) before either captures into one pool replay what the eager body
-    computes, and hold under 1.3x the memory of the larger alone; in a pool each, the same two hold well over it
-    (the measure tells the two apart)."""
     import gc
 
     from casmi.cuda_graph import GraphedStep, prewarm
@@ -136,7 +119,6 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
                      pool=(lambda: handle) if shared else (lambda: None)) for r in rows]
 
     def reserved_after(steps):
-        """Memory reserved by the steps' captures (and their static batches), from a clean allocator."""
         torch.cuda.synchronize()
         gc.collect()
         torch.cuda.empty_cache()
@@ -175,8 +157,6 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
 
 @pytest.mark.gpu
 def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
-    """`step(None)` loads nothing: after capture, values written into `batch.views` in place on the current stream
-    (as score.py's `index_select(out=)` gathers) are what the replay reads, and `after_load` still sees each call."""
     from casmi.cuda_graph import GraphedStep
 
     device = torch.device('cuda')
@@ -201,8 +181,6 @@ def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
 
 
 def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
-    """`use_expandable_segments` before CUDA starts sets it; a later call (a second model loaded in the process)
-    passes when it is set, and fails only when CUDA started without it."""
     import os
 
     import torch
@@ -277,9 +255,6 @@ def _toy_classes():
 
 @pytest.fixture
 def host_dynamo(monkeypatch):
-    """Dynamo's accounting alone, on the host: the eager backend, and no device (Dynamo saves CUDA's RNG state around
-    each frame it compiles when a device is visible, which would initialise CUDA in a test without the gpu mark).
-    Dynamo's default limit, casmi's fail flag, a fresh cache and no declarations."""
     from casmi import cuda_graph
 
     compile = torch.compile
@@ -296,11 +271,6 @@ def host_dynamo(monkeypatch):
 
 @pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
 def test_each_compiled_region_runs_its_declared_shapes_then_fails_and_nothing_else_changes(host_dynamo):
-    """Each region counts its own specialisations (torch >= 2.11): instances of one class (kaggle v7: rebuilt Scorers
-    past Dynamo's per-code-object limit), a subclass inheriting the forward, and regions sharing a helper's
-    graph-break resume frame each run their declared shapes, together far past Dynamo's default of 8, and the first
-    shape past its own declaration fails at once, whatever the others left unused. An undeclared `torch.compile`
-    in the process fails past Dynamo's default of 8, as casmi sets at import."""
     cuda_graph = host_dynamo
     Toy, Sub, P, Q = _toy_classes()
     lengths = iter(range(3, 1000))
@@ -327,10 +297,6 @@ def test_each_compiled_region_runs_its_declared_shapes_then_fails_and_nothing_el
 
 
 def test_without_region_budgets_compiled_regions_share_the_summed_declaration(host_dynamo, monkeypatch):
-    """torch 2.10 (Kaggle's image) has no per-region budget: every `compiled` call runs under the sum of all
-    declarations (`_Budgeted`), so regions that keep to theirs run past Dynamo's default of 8, shared frames included,
-    and a shape no declaration covers fails at the latest once the sum is spent. The sum is scoped to those calls:
-    an undeclared compile keeps Dynamo's default of 8."""
     cuda_graph = host_dynamo
     monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
     Toy, Sub, P, Q = _toy_classes()
@@ -356,10 +322,6 @@ def test_without_region_budgets_compiled_regions_share_the_summed_declaration(ho
 
 @pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
 def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(host_dynamo):
-    """A site that compiles a new instance per call (`forward_scores`, `fast_decode`'s workspaces) takes over the
-    region its dead predecessor left: its shapes hit the entries there, as instances of a plain `torch.compile`
-    share one cache, so its rebuilds compile once (a region per rebuild would retrace each time, and fail at Dynamo's
-    256th compile of one code object). Instances alive together keep regions, and budgets, of their own."""
     import gc
 
     from torch._dynamo import eval_frame
@@ -394,11 +356,6 @@ def test_a_site_compiled_anew_at_every_call_reuses_its_region_and_its_entries(ho
 
 @pytest.mark.skipif(not _REGION_BUDGETS, reason="per-region recompile budgets need torch >= 2.11")
 def test_a_stand_in_compile_at_a_site_with_a_free_region_leaves_the_region_free(host_dynamo, monkeypatch):
-    """A test's stand-in for `torch.compile` (one returning the function itself) at a site whose region a real compile
-    left free is no Dynamo region: it runs as given and claims nothing, as at a site with no region yet, and the next
-    real compile there still takes over the free region and its entries. (A stand-in there once raised "torch.compile
-    no longer takes its region id", in tests/scripts/test_inverse_scoring_context.py after a GPU test had compiled scoring's
-    bodies, which depended on whether a visible GPU had run that test and on when its region's users were collected.)"""
     import gc
 
     from torch._dynamo import eval_frame
@@ -425,9 +382,6 @@ def test_a_stand_in_compile_at_a_site_with_a_free_region_leaves_the_region_free(
 
 
 def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_caller(host_dynamo, monkeypatch):
-    """torch 2.10: a `compiled` region called while Dynamo traces another (`fragset._flex` inside a compiled model)
-    is its source in the caller's graph, as the plain `torch.compile` it replaces is, not a graph break (an error
-    under the caller's fullgraph)."""
     cuda_graph = host_dynamo
     monkeypatch.setattr(cuda_graph, "_REGION_BUDGETS", False)
     inner = cuda_graph.compiled(lambda x: x.sin(), variants=2, fullgraph=True)
@@ -438,8 +392,6 @@ def test_without_region_budgets_a_compiled_function_inlines_into_a_compiled_call
 
 
 def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dynamo, monkeypatch):
-    """CASMI_RECOMPILE_FAIL=0 (`FAIL_PAST_LIMIT` off) degrades every region past its limit to eager, fullgraph ones
-    included, which Dynamo would fail whatever the flag."""
     cuda_graph = host_dynamo
     monkeypatch.setattr(cuda_graph, "FAIL_PAST_LIMIT", False)
     monkeypatch.setattr(torch._dynamo.config, "fail_on_recompile_limit_hit", False)
@@ -456,9 +408,6 @@ RAW_COMPILES = {
 
 
 def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
-    """Every `torch.compile` in src/casmi is `cuda_graph.compiled` (or `compile_static` over it), so every compiled
-    region declares its variants and fails past them rather than running eager; the few exceptions are listed.
-    (`nn.Module.compile` is not looked for: a method call is not told from `re.compile` by syntax.)"""
     import ast
     from pathlib import Path
 
@@ -483,8 +432,6 @@ def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
 
 
 def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
-    """casmi fails past a region's recompile limit by default (set at import); CASMI_RECOMPILE_FAIL=0, set before
-    casmi starts (a served kernel that must degrade, not fail), leaves Dynamo's eager fall back in place."""
     from casmi import cuda_graph
 
     assert cuda_graph.fail_past_limit({}) and cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "1"})
@@ -493,9 +440,6 @@ def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
 
 
 def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypatch):
-    """`pin_libdevice` (at import) fixes Triton's bundled libdevice before anything compiles, so the fused EMA's
-    `emulate_precision_casts` cannot switch later compiles to the toolkit's (FX cache keys record it); an explicit
-    TRITON_LIBDEVICE_PATH stays, and a CPU-only build sets nothing."""
     from pathlib import Path
 
     from casmi import cuda_graph
@@ -523,10 +467,6 @@ def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypat
 
 @pytest.mark.gpu
 def test_capture_collects_a_dead_cycle_that_holds_a_default_stream_graph():
-    """A dead cycle that holds a non-leaf tensor (as a compile's garbage holds a region's inputs) keeps its
-    parameters' AccumulateGrad nodes, made on the default stream, alive through side-stream warm-ups. `capture`
-    collects the cycle first, so the capture makes its own nodes and succeeds. The collector is off throughout, as
-    it may be between any two allocations."""
     torch.manual_seed(0)
     lin = torch.nn.Linear(8, 8).cuda()
     x = torch.randn(4, 8, device="cuda")

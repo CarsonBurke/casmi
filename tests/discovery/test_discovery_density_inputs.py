@@ -1,5 +1,3 @@
-"""The V5 adapter addresses only signed slots and exact literal spellings."""
-
 from __future__ import annotations
 
 import hashlib

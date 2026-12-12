@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v6 exact R-chunked inference in Forward-v5 physics."""
-
 from __future__ import annotations
 
 import torch
@@ -8,7 +6,6 @@ from casmi.forward.physics_v5 import ITEMS, ForwardPhysicsV5, PhysicsV5Config
 
 
 def test_combine_energies_r_chunking_exact_parity() -> None:
-    """Inference-only R-chunking in combine_energies_and_observe matches unchunked path bit-for-bit."""
     torch.manual_seed(0)
     cfg = PhysicsV5Config(censored_floor=True)
     model = ForwardPhysicsV5(cfg).eval()

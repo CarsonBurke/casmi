@@ -1,5 +1,3 @@
-"""Stage Compass by binding one joint policy to a verified guarded Triad provider."""
-
 import ast
 import base64
 import json

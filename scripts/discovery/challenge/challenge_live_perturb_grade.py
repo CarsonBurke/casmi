@@ -1,5 +1,3 @@
-"""Evaluate fixed input interventions after the precision control has passed."""
-
 import json
 
 import numpy as np

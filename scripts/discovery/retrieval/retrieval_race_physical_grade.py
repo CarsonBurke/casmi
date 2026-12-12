@@ -1,5 +1,3 @@
-"""Full fixed-writer and physical outcomes, including packing and slope sensitivity."""
-
 import argparse
 import json
 from types import SimpleNamespace
@@ -140,7 +138,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=io.ROLES)
     p.add_argument("pin")
     args = p.parse_args()

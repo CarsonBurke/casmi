@@ -1,5 +1,3 @@
-"""Publish complete FIT-only compositions, sharing existing projections by physical range."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,18 +26,17 @@ COMPARISONS = 360_990_403
 
 def sources():
     pins = {
-        "refit_catalogue_build.py": "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd",
+        "refit_catalogue_build.py": "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5",
         "refit_catalogue.py": replay.CONSUMER,
-        "catalogue_replay.py": "4da337e279da254d1fa93debebb0015b19f8169c6cc48953305e16dbf3ade97f",
-        "isomer_support.py": "11d9e5054c5e2f41164ad501dde86977f9e3d942895ec384d7f5927749ebd2d4",
-        "fit_projection.py": "a80ad14bb685d1cdc55e48d48ed3a245b6a8104e00e0d41cade8b858079e9482",
+        "catalogue_replay.py": "ecef802ad44b89d1a1f5da32ae3486b3edf8d7bc2f1e9d6e90e06c682d5b948a",
+        "isomer_support.py": "aace8dd9abda88ab5d2bbe31a7b81995ec3d878b76ec504082c10bcd976807ee",
+        "fit_projection.py": "4f284c09ec2a4cf55c9232055af6630bd646b67cd271acf28448374703d2c415",
     }
     require(all(sha(sibling(k)) == v for k, v in pins.items()), "changed bank source")
     return {**pins, "rel_bank_issue.py": sha(Path(__file__))}
 
 
 def _fit_formula():
-    """Read just the axes of the earlier complement. Never open its sampled addresses or bits."""
     proof = json.loads(fit._read(fit.ROOT / "receipt.json", fit.RECEIPT_SHA))
     files = proof.pop("files")
     require(proof == fit._header() and files["owners"] == fit.OWNERS_SHA, "other FIT role")
@@ -61,7 +58,6 @@ def _fit_formula():
 
 
 def _shared():
-    """The reusable matrix is indexed solely by physical representative prefix."""
     doc, projection = replay._proof()
     original._bits(replay.ROOT, projection, verify=False)
     layout = original._small(original.ROOT, "layout.npz", doc["header"]["assignments"])
@@ -70,7 +66,6 @@ def _shared():
 
 
 def partition(layout, shared):
-    """One base per formula in the old projection, -1 requests a fresh contiguous range."""
     starts = shared["rep_start"]
     pos = np.minimum(np.searchsorted(starts, layout["rep_start"]), len(starts) - 1)
     reuse = starts[pos] == layout["rep_start"]
@@ -139,7 +134,7 @@ def issue():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("profile", "issue"))
     with usage.Scope() as scope:
         if parser.parse_args().action == "profile":

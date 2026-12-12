@@ -1,5 +1,3 @@
-"""Post-lock inverse search. Enumerate only routes compatible with the exact answer skeleton."""
-
 from __future__ import annotations
 
 import json
@@ -43,12 +41,10 @@ NONE = np.iinfo(np.int64).max
 
 
 def local(mask):
-    """Invert the exact physical subset. A removed drawing is never mapped to a surviving row."""
     return np.where(mask, np.cumsum(mask, dtype=np.int64) - 1, -1)
 
 
 def unrestricted_mixed(witness, flags, splits):
-    """Topology only. The original, independent judge checks mass windows and all legal witnesses."""
     for split in splits:
         for k in (0, 1):
             (left, other), (right, partner_atom) = split[k], split[1 - k]
@@ -81,7 +77,6 @@ def unrestricted_pure(spec, ends, widths, splits, size):
 
 
 def witnesses(panel, groups, table, extra, bits, matrix, spec, tables, actions, arms):
-    """Local IDs reconstructed independently from each global dictionary and its owner mask."""
     mixed = Witness(extra, tables)
     measured = RingBound(table)
     owner, part = incidences(table)
@@ -146,7 +141,6 @@ def witnesses(panel, groups, table, extra, bits, matrix, spec, tables, actions, 
 
 
 def rank(scores, ids, winners):
-    """Exact one-based rank before graph coalescing, counting ties by route ID."""
     hit = np.flatnonzero(np.isin(ids, list(winners)))
     require(set(ids[hit]) == winners, "missing route inside legal window")
     score = np.max(scores[hit])
@@ -176,7 +170,6 @@ def before_ring(scores, pairs, size, off, points, cut, first_code):
 
 
 def site_index(all_parts, active):
-    """Compact numerical view of exactly the site's graph distance, label and position."""
     points = []
     sizes = np.zeros(len(all_parts), np.int64)
     for i in np.flatnonzero(active):

@@ -1,5 +1,3 @@
-"""Issue and cache exact DB keys for every possible generated overlap."""
-
 import json
 
 from casmi import chem, usage

@@ -1,5 +1,3 @@
-"""Fit conditional calibration once, then price only the unlabeled response arrays."""
-
 from __future__ import annotations
 
 import argparse

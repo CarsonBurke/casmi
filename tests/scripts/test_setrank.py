@@ -1,6 +1,3 @@
-"""scripts/ranker/setrank.py: the set ranker's lists, encoding, loss and model invariances, and that it learns a
-planted signal (small CPU fixtures; the lab trains on CUDA)."""
-
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -16,8 +13,6 @@ CPU = torch.device("cpu")
 
 
 def fixture(lists=6, size=40, features=5, seed=0, signal=True):
-    """`lists` lists of `size` rows: per row its list, formula (4 per list), metric key (rows 0 and 1 of each list
-    share one: two drawings), label (one true row) and features; with `signal` feature 0 is highest at the truth."""
     rng = np.random.default_rng(seed)
     list_id = np.repeat(np.arange(lists), size)
     formula = np.array([f"F{i % 4}" for i in range(len(list_id))])
@@ -98,7 +93,6 @@ def test_model_is_permutation_equivariant_and_ignores_padding(layers):
 
 
 def test_list_context_is_read_only_with_attention():
-    """The same row scores differently next to different rivals with attention, identically without."""
     torch.manual_seed(0)
     list_id, formula, key, label, x = fixture(lists=2, size=30)
     x[30] = x[0]

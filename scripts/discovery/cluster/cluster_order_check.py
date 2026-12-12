@@ -1,5 +1,3 @@
-"""Independent forward separator replay against 42022 native bond bytes."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

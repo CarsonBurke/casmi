@@ -1,5 +1,3 @@
-"""Exercise only tiny synthetic owners, including a repeated drawing and source-neutral roles."""
-
 from dataclasses import replace
 
 import numpy as np

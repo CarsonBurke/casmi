@@ -1,6 +1,3 @@
-"""The fast paths of data loading give what the plain ones give: per-table caches, read-ahead and the
-loaders' wait timing."""
-
 from __future__ import annotations
 
 import os

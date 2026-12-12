@@ -1,5 +1,3 @@
-"""Apply a low-rank precision matrix to repeated evidence from related products."""
-
 import torch
 import triton
 import triton.language as tl
@@ -52,7 +50,6 @@ class SmallSolve(torch.autograd.Function):
 
 
 def reweight(features, probability, exposure, diagonal=False):
-    """features B,H,K,P. probability B,K. exposure B,H,P. Compute in FP32 or FP64."""
     mass = probability[:, None, :, None]
     root = exposure.clamp_min(1e-16).sqrt()
     centered = features - (mass * features).sum(2, keepdim=True)

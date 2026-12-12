@@ -1,9 +1,3 @@
-"""Invert the elemental incidence across 64 live precursor formulas at a time.
-
-Only the order of work changes. Products are visited in the original increasing
-mixed-radix order for every parent, preserving the order of first witnesses.
-"""
-
 from __future__ import annotations
 
 import numpy as np

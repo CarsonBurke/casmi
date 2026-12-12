@@ -1,5 +1,3 @@
-"""Allocate cleavage posterior across its isomer pairs. One projected fit role at a time."""
-
 from __future__ import annotations
 
 import sys

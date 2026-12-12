@@ -1,11 +1,3 @@
-"""Transfer discriminative ion updates across complementary training families.
-
-Every row of the additional projection is a prediction of a structural
-difference at fixed formula. The query receives two bases, one built from the
-existing 640-token histogram and one from continuous ion tuples. Both bases
-are constant after publication. They share the trainable structure head.
-"""
-
 from __future__ import annotations
 
 import math
@@ -36,13 +28,6 @@ def active(arm: str) -> tuple[bool, bool]:
 
 
 def ion_moments(ions: Tensor) -> Tensor:
-    """Return 16 signed moments per integer mass, separately for fragment and loss.
-
-    Padding contributes zero. Negative losses have their own sign. Raw m/z and
-    neutral loss are paired before aggregation. Fixed-point addition makes mass
-    collisions independent of the scheduling of parallel reductions. No row
-    contains more than 96 terms of magnitude ≤1 per cell, so int32 is exact.
-    """
     if ions.ndim != 3 or ions.shape[1] > 96 or ions.shape[2] != 16:
         raise ValueError("expected up to 96 physical ion tuples")
     mz, loss, _, power, _, _, _, sign, present = ions[:, :, :9].unbind(-1)
@@ -85,20 +70,17 @@ def ion_moments(ions: Tensor) -> Tensor:
 
 
 def pooled(index: Tensor, value: Tensor) -> Tensor:
-    """One extra column absorbs padding and never enters the spectrum."""
     destination = value.new_zeros((len(index), refit.WIDTH + 16))
     return destination.scatter_(1, index.long(), value)[:, : refit.WIDTH]
 
 
 def sketch(width: int, rank: int, device) -> Tensor:
-    """A fixed sign sketch shared by all folds. No learned global statistics."""
     gen = np.random.default_rng(20261212)
     signs = gen.integers(0, 2, (width, rank), dtype=np.int8)
     return torch.as_tensor(signs, device=device).float().mul_(2).sub_(1).div_(math.sqrt(rank))
 
 
 def centered(target: Tensor, group: Tensor) -> Tensor:
-    """Subtract composition means locally to one donor fold, including exact singleton zeros."""
     order = torch.argsort(group, stable=True)
     _, inverse, count = torch.unique_consecutive(group[order], return_inverse=True, return_counts=True)
     sorted_target = target[order]
@@ -124,7 +106,6 @@ def apply(x: Tensor, basis: Tensor) -> Tensor:
 
 @torch.no_grad()
 def crossfit(rows, targets, read, *, width, chunk=CHUNK, dtype=torch.float32):
-    """Use three complementary donor fits and keep no owner information in the released matrix."""
     if len(rows) != len(targets) or len(rows) < 2 or chunk < 1:
         raise ValueError("need disjoint complementary partitions")
     device = targets[0].device
@@ -188,7 +169,6 @@ class Source:
 
 
 def extend_model(net: nn.Module, basis=None):
-    """Preserve every existing parameter and initialize the correction to zero."""
     if net.mass.size(0) != refit.WIDTH:
         raise ValueError("changed mass vocabulary")
     zeros = net.mass.new_zeros((EXTRA, net.mass.size(1)))

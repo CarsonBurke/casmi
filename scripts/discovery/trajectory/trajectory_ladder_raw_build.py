@@ -1,5 +1,3 @@
-"""Map overlapping measured composition inventories through exact ladder incidence."""
-
 from __future__ import annotations
 
 import argparse
@@ -71,7 +69,6 @@ class Axis:
 
 
 def project(panel, layout, grid, values, *, expected=None):
-    """Label-free input for the offline and live measured projections."""
     r = panel.routes
     row = layout.routes
     group = r.group[row]
@@ -139,7 +136,6 @@ def load(grid, live, role):
 
 
 def visible(sid, axes):
-    """Join roles on physical draws alone, preserving their own exclusions."""
     v = source = offset = hit = 0
     entries = []
     proof = []
@@ -171,7 +167,6 @@ def visible(sid, axes):
 
 
 def cache(sid):
-    """One negative pointer per already indexed drawing. Positive slots become local below."""
     fields, _ = inputs.load("receiver", schedule.PIN)
     prior = op.Inventory(fields["cut_off"], fields["code"], fields["signature"])
     bank, _ = catalogue_replay.open_bank(catalogue_replay.RECEIPT_SHA)
@@ -309,7 +304,7 @@ class Projection:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile",))
     parser.parse_args()
     with usage.Scope() as scope:

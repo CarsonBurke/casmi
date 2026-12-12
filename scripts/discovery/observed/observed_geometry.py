@@ -1,10 +1,3 @@
-"""CPU inputs for candidate-independent scans, direction-specific transitions and native paths.
-
-Amounts and addresses have distinct axes. Keep the full panel scan words indexed by physical
-owner. Keep directional transition aliases in virtual cut order. The primary count is stored
-once per drawing edge. Graph addresses are local to a drawing until scatter into a GPU batch.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,7 +15,6 @@ from scripts.discovery.observed_bundle import require
 
 
 def scans(batch, observed, values, *, pool=None):
-    """No training file lookup. Verify the inverse map to each original physical occurrence."""
     observed = np.asarray(observed)
     require(
         observed.ndim == 1
@@ -82,7 +74,6 @@ def scans(batch, observed, values, *, pool=None):
 
 
 def precursor(base, groups, batch, observed, grid, coefficients):
-    """Optional fixed-offer signed acquisition correction, after any composition offset."""
     require(
         base.dtype == np.float64
         and base.shape == groups.shape
@@ -96,7 +87,6 @@ def precursor(base, groups, batch, observed, grid, coefficients):
 
 
 def counts(virtual):
-    """Integer multiplicity in original drawing order, shared between the two directions."""
     sid, whole, off, cuts = virtual.sid, virtual.whole, virtual.cut_off, virtual.cuts
     require(
         len(sid) == len(whole) == len(off) - 1
@@ -124,7 +114,6 @@ class Transitions:
 
 
 def transitions(virtual, *, pool=None):
-    """Collapse duplicate signatures across every carrier profile of each physical owner."""
     owners = virtual.owner
     rows = virtual.index
     original = virtual.source.values
@@ -168,7 +157,6 @@ def transitions(virtual, *, pool=None):
 
 
 def topology(cols, first, second):
-    """Evaluate native paths on one graph block while its raw columns are still present."""
     n = len(first.whole)
     padded = np.zeros((n + 1, 24), np.uint8)
     padded[1:] = first.whole
@@ -186,8 +174,6 @@ class Graph:
 
 
 class Geometry:
-    """Assemble exact per-drawing native edges, following the tile order of the two-boundary store."""
-
     def __init__(self, count):
         self.index = np.zeros((count, 3), np.int32)
         self.words = [np.empty((0, 2), np.uint32)]

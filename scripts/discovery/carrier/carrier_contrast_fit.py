@@ -1,5 +1,3 @@
-"""Learn physical charge assignments by reversing sides and exchanging real isomer contacts."""
-
 import argparse
 from pathlib import Path
 from time import perf_counter
@@ -198,7 +196,7 @@ def run(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "train"))
     mode = parser.parse_args().mode
     with usage.Scope() as scope:

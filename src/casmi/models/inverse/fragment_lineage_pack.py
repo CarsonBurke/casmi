@@ -1,5 +1,3 @@
-"""Transport a sparse charged ancestry graph to packed assignment addresses."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -95,8 +93,6 @@ def _expand(
 
 
 class Store:
-    """The device uses the same virtual IDs and hit budgets as the two readers."""
-
     def __init__(self, first, second, width, prefix, pairs, step, cap):
         self.n = (len(first) - 1) // width
         if (
@@ -120,7 +116,6 @@ class Store:
         self.order = torch.arange(cap, device=first.device, dtype=torch.int32)
 
     def reference(self, ids, n1, n2):
-        """Simple CPU reconstruction from the group-local concatenation."""
         device = ids.device
         primary, secondary = self.primary.cpu(), self.secondary.cpu()
         prefix, pairs = self.prefix.cpu(), self.pairs.cpu()

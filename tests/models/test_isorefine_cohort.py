@@ -1,5 +1,3 @@
-"""CPU fixtures for IsoRefine's opt-in acquisition-owned random draws and termination."""
-
 from __future__ import annotations
 
 import inspect
@@ -87,7 +85,6 @@ def test_early_stop_freezes_unfinished_lanes_without_stopping_other_queries():
 
 @torch.no_grad()
 def _sample(rows, graph_chunk=2):
-    """Exercise the graph body and completion policy with fixed logits in place of inference."""
     vocab = Vocab.build(set("()=-#12CO"))
     width, length = 8, 17
 
@@ -159,7 +156,6 @@ def test_legacy_backend_and_invalid_policy():
 
 
 def test_runner_binds_draws_after_size_sort_and_partial_chunk(monkeypatch):
-    """Stub the encoder and inspect the exact draws delivered to the graph by decode_bags."""
     from casmi.c3gen import isorefine_serve as iso
 
     def context(*args, **kwargs):

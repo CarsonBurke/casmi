@@ -1,5 +1,3 @@
-"""Publish the guarded plateau-selection families outside V4 fit and source calibration."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,6 @@ def project(
     scans: pl.DataFrame,
     copy_veto_rows: np.ndarray,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Keep signed selection owners whose families appear in neither fit nor calibration."""
     witnessed = (
         reserve.join(scaffolds.cast({"mol_id": reserve.schema["mol_id"]}), on="mol_id",
                      how="left", validate="1:1")
@@ -144,7 +141,7 @@ def build(data: Path, stage: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()

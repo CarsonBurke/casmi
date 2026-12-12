@@ -1,5 +1,3 @@
-"""Index measured-parent mass changes. The proposed formula need not exist elsewhere."""
-
 from __future__ import annotations
 
 from typing import NamedTuple

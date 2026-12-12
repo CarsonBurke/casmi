@@ -1,5 +1,3 @@
-"""Spectral support for whole drawings, evaluated on the same donors for every candidate."""
-
 from __future__ import annotations
 
 import math
@@ -105,14 +103,12 @@ def _score(query, ids, pool, donors, dcounts, rows, evidence, values, controls):
 
 
 def words(bits):
-    """All four descriptor families use their native, unmodified packed bit order."""
     if bits.ndim != 2 or bits.shape[1] != WIDTH or bits.dtype != np.uint8 or not bits.flags.c_contiguous:
         raise ValueError("expected contiguous, catalogue-aligned packed descriptors")
     return bits.view(np.uint64)
 
 
 def score_block(queries, ids, pool, donors, counts, rows, evidence, values, controls=None):
-    """Write rows of the output in place. The pool is one contiguous descriptor window."""
     if controls is None:
         controls = np.empty(0, np.int32)
     if (

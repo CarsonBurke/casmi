@@ -1,5 +1,3 @@
-"""Raw seed edits, scoring only distinct drawings on the original Structure channels."""
-
 import numpy as np
 from numba import njit
 

@@ -1,5 +1,3 @@
-"""Train zero-exposure Forward-v4-cascade (BF16 inter-fragment cascade + NorMuon/AdamW)."""
-
 from __future__ import annotations
 
 import argparse
@@ -66,8 +64,6 @@ class OptCfg:
 
 
 class CascadeUpdate(GraphedStep):
-    """Graphed training step supporting multi-optimizer (NorMuon + AdamW) + EMA + PeakNoise + optional scan weights."""
-
     def __init__(self, model, kernel, opts, ema, batch, shape, average, pool, *, weighted: bool = False):
         super().__init__(batch, 3, pool)
         self.model, self.kernel, self.opts, self.ema = model, kernel, opts, ema
@@ -118,7 +114,6 @@ class CascadeUpdate(GraphedStep):
 
 
 def verify_optimizers(opts, ema, step: int) -> dict[str, int]:
-    """Verify every AdamW counter, Muon momentum buffer, and EMA counter reached `step`."""
     adam_steps = []
     muon_params = 0
     for opt in opts:
@@ -176,7 +171,6 @@ def build_scan_weights(
     minor_weight: float = 1.0,
     weight_cap: float = 2.5,
 ) -> tuple[np.ndarray, dict]:
-    """Deterministic per-scan calibration weights (mean-normalized to 1.0) keyed strictly by physical scan_id."""
     n = len(roster)
     if heavy_weight <= 0 or minor_weight <= 0 or weight_cap <= 0:
         raise ValueError("heavy_weight, minor_weight, and weight_cap must be strictly positive")
@@ -503,7 +497,6 @@ def run(
 
 def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMAT,
                      audit_reader=None) -> tuple[dict, dict]:
-    """Verify a completed Forward-v4-cascade endpoint bound to the exact V4 zero-exposure audit."""
     from scripts.path_ion_full.audit import open_audit
 
     finish = json.loads((run_dir / "result.json").read_text())
@@ -561,7 +554,7 @@ def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMA
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--audit", type=Path, default=Path("data/tmp/path_ion_full_20261126/audit.json"))
     p.add_argument("--epoch", type=Path, default=Path("data/tmp/path_ion_full_20261126/epoch"))
     p.add_argument("--features", type=Path, default=Path("data/tmp/forward_v3_20261126/fit-peak-features"))

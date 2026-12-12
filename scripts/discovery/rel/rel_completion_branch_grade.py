@@ -1,5 +1,3 @@
-"""Where correct edits are lost as they compete against all other retrieved donors."""
-
 import numpy as np
 from scipy.special import logsumexp
 
@@ -27,7 +25,6 @@ def expand(head, counts):
 
 
 def reconcile(h, q, active, counts, hit, lp):
-    """Compare every legal control price, including competitors that are not answers."""
     keys = np.column_stack((h["owner"][q["row"][active]], h["sid"][q["row"][active]], q["rule"][active]))
     look = {tuple(k): i for i, k in enumerate(keys)}
     require(len(look) == len(keys), "duplicate positive operator")
@@ -155,7 +152,6 @@ def credit(logp, correct):
 
 
 def compete(logp, code, owner, same_parent, same_formula, hit, correct, prior, sites):
-    """Freeze every other question and give the correct alternatives their full question mass."""
     truth = hit >= 0
     higher = np.flatnonzero(metric.place(logp, logp[correct])[0])
     winner = np.argmax(logp) if len(higher) else correct

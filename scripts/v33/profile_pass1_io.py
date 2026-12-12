@@ -1,5 +1,3 @@
-"""Counterbalanced CPU-only Pass-1 packing on the registered fold-1 shard."""
-
 from __future__ import annotations
 
 import gc
@@ -28,7 +26,6 @@ def instances(bags):
 
 
 def fingerprint(hosts, spectra, mc, sid):
-    """Hash actual payloads only. Unused storage in ragged capacities is uninitialized."""
     h = hashlib.sha256()
     h.update(mc)
     h.update(sid)

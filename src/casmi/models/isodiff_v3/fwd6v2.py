@@ -1,29 +1,3 @@
-"""IsoDiff-v3-Fwd6v2: Direct Peak-Level Pairwise/Setwise Isomer Differentiator on
-100% H2-Alias-Clean Frozen `Forward-v6b-v2-AliasClean`.
-
-Key architectural & systems upgrades over legacy `IsoDiff-v3 (Fwd5 + Fwd4.5)`:
-  1. 100% H2-Alias-Clean Single Backbone & Corpus (Fail-Closed Provenance):
-     - Strictly requires frozen `Forward-v6b-v2-AliasClean` (`ema_best.pt`, verified SHA-256
-       and `audit.{h2_alias_closure_leak_check,h2_mask_leak_check,v4_leak_check} == 0`).
-     - Explicitly refuses `forward_v6_libopen2_epoch_v1` and verifies `epoch_v2` `build_report.json`.
-     - Drops legacy `Forward-v4.5` (eliminating both its H2-alias exposure AND its `-0.0695`
-       Zero-CE cliff on `H1` Orbitrap, while halving backbone latency & VRAM).
-  2. Direct Peak-Level Competitive Leave-One-Out (`j != i`) Differentials:
-     - Observed peaks: `gain - mean_{j!=i}(gain)`, `gain - max_{j!=i}(gain)` (uniqueness margin),
-       `resp - mean_{j!=i}(resp)`, `resp - max_{j!=i}(resp)`, and sub-ppm mass-defect advantage
-       `|dmz_ppm(i)| - min_{j!=i}|dmz_ppm(j)|`.
-     - Absent peaks: `P_k(i) - min_{j!=i} P_k(j)` and `P_k(i) - mean_{j!=i} P_k(j)` gated by
-       candidate-symmetric scan explanation strength.
-     - 2-layer Peak-x-Candidate Axial Cross-Attention (`d_model=96, n_heads=4`) + exact
-       antisymmetric pairwise Graph-Diff x Differential-Peak cross-attention (`A = -A^T`).
-     - Multi-CE breakdown trajectory (via Anchored Latent-CE `q_ge`) + Dual-Polarity self-consistency.
-     - ZERO static molecule-identity features -> SwapGuard PASS (`perm_mrr <= 0.100`) by construction.
-  3. Zero-Sync, `torch.compile`-Ready GPU Execution:
-     - Removes `torch.nonzero(pk_active)` host sync from forward pass (static-shape masked ops).
-     - Uses `compact_match` + `torch._assert_async` during training (zero `.item()` stalls).
-     - Supports arbitrary `K` (`K=8` training, `K=16` Stage-A finalist scoring).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -100,7 +74,6 @@ def verify_fwd6v2_provenance(
     *,
     expected_sha256: str = EXPECTED_FWD6V2_CKPT_SHA256,
 ) -> dict[str, Any]:
-    """Fail-closed provenance check for 100% H2-alias-clean Forward-v6b-v2 & epoch_v2 corpus."""
     ckpt_p = check_unsealed(Path(ckpt_path))
     if not ckpt_p.is_file():
         raise FileNotFoundError(f"[IsoDiff-v3-Fwd6v2] Missing Forward-v6b-v2 checkpoint: {ckpt_p}")
@@ -163,11 +136,6 @@ def _expand_h2_alias_closure(
     h2_drop: np.ndarray,
     seed_blocked: set[str] | None = None,
 ) -> set[str]:
-    """Canonical-first fixed-point BFS alias closure over stored `key`, `train_ik14s`, and canonical `metric_keys(smiles)`.
-
-    Indexing ALL rows' canonical SMILES keys BEFORE building `key_to_rows` guarantees that any
-    multi-hop tautomer chain linked solely through canonical keys is 100% closed.
-    """
     n = len(keys_col)
     row_keys: list[tuple[str, ...]] = []
     key_to_rows: dict[str, list[int]] = {}
@@ -212,13 +180,6 @@ def build_h2_alias_blocked_keys(
     workers: int = 4,
     include_canonical_smiles: bool = True,
 ) -> set[str]:
-    """Build pinned, canonical-first fixed-point opaque H2 alias closure + V4 blocked key set without reading sealed H2.
-
-    Verifies pinned SHA-256 of BOTH `library_open_v2/structures.parquet` AND
-    `splits/h2_embargo_mask_library_open_v2.npy`, pre-canonicalizes all SMILES before building
-    the reverse index, and runs a fixed-point alias closure over stored `key`, `train_ik14s`,
-    and canonical `metric_keys(smiles)`.
-    """
     lib_dir = check_unsealed(data_root / "library_open_v2")
     st_path = lib_dir / "structures.parquet"
     mask_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.npy")
@@ -281,7 +242,6 @@ def load_verified_fwd6v2(
     epoch_v2_dir: Path | None = None,
     expected_sha256: str = EXPECTED_FWD6V2_CKPT_SHA256,
 ) -> tuple[ForwardPhysicsV5, dict[str, Any]]:
-    """Fail-closed load of frozen 100% H2-alias-clean Forward-v6b-v2-AliasClean."""
     prov = verify_fwd6v2_provenance(ckpt_path, epoch_v2_dir, expected_sha256=expected_sha256)
     model = load_forward_v5(ckpt_path, device)
     model.eval().requires_grad_(False)
@@ -289,7 +249,6 @@ def load_verified_fwd6v2(
 
 
 def _loo_mean(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
-    """Mean over all valid `j != i` along `dim`. Exact 0 where <=1 valid candidate."""
     m = mask.unsqueeze(-1) if x.ndim == mask.ndim + 1 else mask
     mf = m.to(x.dtype)
     xm = torch.where(m, x, torch.zeros_like(x))
@@ -302,7 +261,6 @@ def _loo_mean(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
 
 
 def _loo_max(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
-    """Max over all valid `j != i` along `dim` (top-2 trick, O(K), exact permutation-equivariant!)."""
     K = x.shape[dim]
     if K <= 1:
         return torch.zeros_like(x)
@@ -321,16 +279,10 @@ def _loo_max(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
 
 
 def _loo_min(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
-    """Min over all valid `j != i` along `dim`."""
     return -_loo_max(-x, mask, dim=dim)
 
 
 class Fwd6v2LatentCEExtractor(nn.Module):
-    """Frozen Forward-v6b-v2-AliasClean (+ Trunk-Once Anchored Latent-CE) evidence extractor.
-
-    Zero `Forward-v4.5` overhead and zero `.item()` host syncs during training.
-    """
-
     def __init__(
         self,
         forward_v6: ForwardPhysicsV5,
@@ -837,15 +789,6 @@ class IsoDiffV3Fwd6v2Config:
 
 
 class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
-    """Zero-sync, torch.compile-ready Direct Peak-Level Pairwise/Setwise Isomer Differentiator.
-
-    Strict invariants:
-      - Exact Antisymmetry: A(i, j | S) == -A(j, i | S) (< 1e-6)
-      - Candidate-Permutation Equivariance: delta(pi(C), S) == pi(delta(C, S)) (< 1e-5)
-      - Zero-Spectrum & Identical-Prediction Vanishing: delta == 0.0 identically
-      - Zero static molecule-identity features (purely spectrum-conditioned differentials).
-    """
-
     def __init__(self, cfg: IsoDiffV3Fwd6v2Config):
         super().__init__()
         self.cfg = cfg
@@ -1362,8 +1305,6 @@ class IsoDiffV3Fwd6v2Arbitrator(nn.Module):
 
 
 class IsoDiffV3Fwd6v2(nn.Module):
-    """End-to-end frozen Forward-v6b-v2-AliasClean + trainable IsoDiffV3Fwd6v2Arbitrator."""
-
     def __init__(self, forward_v6: ForwardPhysicsV5, cfg: IsoDiffV3Fwd6v2Config):
         super().__init__()
         self.cfg = cfg
@@ -1610,7 +1551,6 @@ def isodiff_v3_fwd6v2_loss(
     use_recip: torch.Tensor,
     label_smoothing: float = 0.03,
 ) -> dict[str, torch.Tensor]:
-    """Pure-physics differential listwise + pairwise + reciprocal + foreign-null loss."""
     B_o, K = valid.shape
     dev = valid.device
     has_pos = (positive & valid).any(dim=1)

@@ -1,5 +1,3 @@
-"""Frozen count-conditioned likelihoods and controlled chemical interventions."""
-
 from __future__ import annotations
 
 import sys

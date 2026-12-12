@@ -1,5 +1,3 @@
-"""Unit tests for IsoFormer Stage 3 v5 (`IntensityPhysics` + `LibraryDonorReadout` direct logit & aux CE)."""
-
 from __future__ import annotations
 
 import math
@@ -57,8 +55,6 @@ def _make_evidence(
 
 
 def test_intensity_physics_unexplained_peak_and_double_count_invariants():
-    """Verify unexplained peaks never get high p_expl, multi-peak double-counting clamps missing_mass >= 0,
-    and JSD / TV / Bhattacharyya are exact and finite."""
     bb, bag = _toy_inputs(B_q=2, K=5, P=8, seed=19)
     Pu = bb.gate.shape[0]
     bb = bb._replace(peak_evidence_offset=torch.full((Pu,), 14.0))
@@ -96,7 +92,6 @@ def test_intensity_physics_unexplained_peak_and_double_count_invariants():
 
 
 def test_leave_one_out_and_rank_k_equivariance_and_tail_decoy_immunity():
-    """Verify leave-one-out max and continuous ctx rank are K-equivariant (even under ties) and tail-decoy immune."""
     B, K, P = 2, 6, 4
     val = torch.tensor(
         [
@@ -130,7 +125,6 @@ def test_leave_one_out_and_rank_k_equivariance_and_tail_decoy_immunity():
 
 
 def test_v5_zero_init_step0_parity_and_gradients():
-    """Enabling intensity_physics + library_direct_logit gives exact step-0 parity with Stage 3 v3/v4 and clean grads."""
     bb, bag = _toy_inputs(B_q=2, K=6, P=8, seed=31)
     Pu = bb.gate.shape[0]
     bb = bb._replace(peak_evidence_offset=torch.full((Pu,), 10.0))
@@ -213,7 +207,6 @@ def test_v5_zero_init_step0_parity_and_gradients():
 
 
 def test_library_direct_logit_s1_no_self_key_leak_and_post_dropout_aux_masking():
-    """Query-wide s1 must be invariant to same_metric_key, and library_aux_loss must return 0 when post-dropout empty."""
     B, K, P = 2, 5, 6
     ev = _make_evidence(B=B, K=K, P=P, R_peak=2, R_donor=5, flash=True, seed=7)
     mod = LibraryDonorReadout(d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True).eval()
@@ -237,7 +230,6 @@ def test_library_direct_logit_s1_no_self_key_leak_and_post_dropout_aux_masking()
 
 
 def test_stage3_v5_legacy_receipt_omits_disabled_flags():
-    """Disabled Stage 3 v5 flags must be omitted from signed receipts to preserve exact legacy compatibility."""
     from casmi.isoformer import train_s3
 
     c0 = train_s3.Stage3TrainConfig()
@@ -265,7 +257,6 @@ def test_stage3_v5_legacy_receipt_omits_disabled_flags():
 
 
 def test_stage3_soft_ll_attenuation_unstarves_close_isomers_without_waking_wrong_formula():
-    """Soft ll attenuation boosts gradient on close in-sample isomers while keeping wrong-formula rivals suppressed."""
     from casmi.isoformer.loss import stage3_bag_loss
 
     ll = torch.tensor([[0.0, -4.0, -40.0]])

@@ -1,4 +1,3 @@
-"""One paired jitter index/outer fold on frozen W1 dependencies (CPU through mlq)."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +13,6 @@ import polars as pl
 
 
 def paired_jitter(deltas, keys, source, channel, fit):
-    """Keyed draws: adding a feature cannot change any existing perturbation."""
     if fit == 0:
         return np.zeros(len(keys))
     if not len(deltas) or not np.isfinite(deltas).all():
@@ -26,11 +24,6 @@ def paired_jitter(deltas, keys, source, channel, fit):
 
 def fit_outer(rank, candidates, queries, fixed_folds, outer, popularity, *, rounds=600,
               max_neg=2000, non_np_share=.22, hard_neg=500, hard_by='joint_mean', params=None):
-    """Single-fold port of archived fit_oof; same features, weights, samples and tree recipe.
-
-    One booster learns both original and cleared training copies. It predicts both
-    worlds; those are not separate boosters or independently trained models.
-    """
     from casmi.eval.report import query_weights
     params = {**rank.PARAMS, **(params or {}), 'seed': 0}
     names = rank.features(candidates.head(0))[1]
@@ -92,7 +85,6 @@ def fit_outer(rank, candidates, queries, fixed_folds, outer, popularity, *, roun
 
 
 def merge_outer(rank, full, short, oof, cleared, qids):
-    """Exclude non-outer sentinels before computing the finite shortlist lift."""
     selected_full = full['qid'].is_in(pl.Series(qids).implode()).to_numpy()
     selected_short = full.filter(pl.Series(short))['qid'].is_in(pl.Series(qids).implode()).to_numpy()
     if not np.isfinite(oof[selected_short]).all() or not np.isfinite(cleared[selected_short]).all():
@@ -102,13 +94,6 @@ def merge_outer(rank, full, short, oof, cleared, qids):
 
 
 def exact_query_metrics(candidates: pl.DataFrame, score: str, suffix: str) -> pl.DataFrame:
-    """Historical calibration's random-tie expected RR, truncated at rank 25.
-
-    Other metric-equivalent truth rows never displace the best truth. Missing
-    truths score zero. All-negative-infinity lists retain the historical random
-    tie convention and are flagged explicitly rather than silently called useful.
-    Midrank is diagnostic only; reciprocal midrank is not expected reciprocal rank.
-    """
     if not candidates['qid'].is_sorted():
         raise ValueError('query metric input must be sorted by qid')
     qids = candidates['qid'].to_numpy()
@@ -209,7 +194,7 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--system', choices=['w1', 'ctl_replace', 'query_replace', 'ctl_add', 'query_add'], required=True)
     parser.add_argument('--outer', type=int, choices=range(5), required=True)

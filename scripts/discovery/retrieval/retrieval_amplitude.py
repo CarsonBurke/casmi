@@ -1,5 +1,3 @@
-"""Allocate an expanded spectral map to native and compressed acquisition amplitudes."""
-
 import sys
 from pathlib import Path
 
@@ -37,7 +35,6 @@ def declaration(root):
 
 
 def compress(weights):
-    """A zero (including erased or padded entries) remains exactly zero."""
     values = weights.float()
     power = values.square().sum(dim=1, keepdim=True)
     total = values.sum(dim=1, keepdim=True)

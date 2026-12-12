@@ -1,5 +1,3 @@
-"""A separate inventory must recover measured ticks and intentional sign interventions."""
-
 import numpy as np
 import pytest
 from test_discovery_fit_routes_table import fixture

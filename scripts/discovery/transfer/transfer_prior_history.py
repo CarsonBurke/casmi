@@ -1,5 +1,3 @@
-"""Project public evidence onto the globally censored historical candidate menus."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ def mapping():
 
 
 def matches(keys, words):
-    """Stream the existing 14-byte index. Return (query key position, source position)."""
     require(
         keys.dtype == words.dtype == np.dtype("S14")
         and keys.ndim == words.ndim == 1
@@ -49,7 +46,6 @@ def matches(keys, words):
 
 
 def resolve(words, literal, key_rows, metric_keys, ident, blocked):
-    """Exact literal or stored metric-key witnesses only. Reject any ambiguous representative."""
     keys, index = np.unique(words, return_inverse=True)
     index = index.ravel()
     require(

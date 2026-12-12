@@ -1,5 +1,3 @@
-"""One batch of distinct live v13 competitors. Staged as a private package module."""
-
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -36,7 +34,6 @@ class Prefix:
 
 
 def prefix(slots, scores, workers=1):
-    """Preserve the v13 first-seen distinct order, including its ik14 tie break."""
     scores = np.asarray(scores, dtype=np.float64)
     if scores.shape != (len(slots),) or not np.isfinite(scores).all():
         raise ValueError("invalid native scores")
@@ -95,7 +92,6 @@ def prefix(slots, scores, workers=1):
 
 
 def measurements(raw_test, queries_path, qids):
-    """Use pre-hardening scans by molecule ID. Abstain on malformed or unsupported owners."""
     from .scans import _RAW, CHARGES, VOCAB, Measurements, acquisitions
 
     axis = read_queries(queries_path).select(pl.col("qid").cast(pl.Int64), "molecule_id")
@@ -155,7 +151,6 @@ def restore(path, device):
 
 @torch.inference_mode()
 def predict(model, table, physical, positions, anchor, *, dtype, level=0.01):
-    """Return intact and weak-conditional updates, with the incoming prior removed once."""
     from .atom_quadrature import VIEWS, Quadrature
     from .endpoint import Spectrum
 

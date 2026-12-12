@@ -1,5 +1,3 @@
-"""Conditional occupancy and joint decision controls."""
-
 from types import SimpleNamespace
 
 import numpy as np

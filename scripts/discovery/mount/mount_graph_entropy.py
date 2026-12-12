@@ -1,5 +1,3 @@
-"""Bound a reversible transfer of the private residual. No model loading or external I/O."""
-
 from __future__ import annotations
 
 import hashlib

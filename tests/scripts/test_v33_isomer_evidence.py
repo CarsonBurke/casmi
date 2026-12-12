@@ -1,5 +1,3 @@
-"""Test the historical confusion census entirely on synthetic identities and peaks."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,11 +1,3 @@
-"""A conditional energy for complete menus of molecular graphs.
-
-Atoms carry four nested neighborhoods. Learned summaries of a scan set assign
-mass to these neighborhoods at a common atom or to an uninformative background.
-Pair evidence is the log ratio of sharing a site to explaining two summaries
-independently. The search projection provides the unary energy of each graph.
-"""
-
 from __future__ import annotations
 
 import math
@@ -30,11 +22,6 @@ def _mix(x: Tensor) -> Tensor:
 
 
 def rooted(sites: Tensor) -> Tensor:
-    """Bond-aware color refinement. Never include atom order or a global graph ID.
-
-    Hash only the emitted codes into disjoint learned dictionaries. Keep the
-    wider colors for propagation so a vocabulary collision need not cascade.
-    """
     if sites.dtype != torch.uint8 or sites.shape[-1] != 8 or not 0 < sites.size(-2) <= 63:
         raise ValueError("expected packed uint8 sites [...,S,8]")
     graph = sites.reshape(-1, sites.size(-2), 8).int()
@@ -54,7 +41,6 @@ def rooted(sites: Tensor) -> Tensor:
 
 
 def _rotate(values: Tensor, valid: Tensor, shift: Tensor) -> Tensor:
-    """Rotate each row's live entries independently, regardless of holes in padding."""
     ordinal = valid.long().cumsum(-1) - 1
     slots = (~valid).int().argsort(dim=-1, stable=True)
     count = valid.long().sum(-1, keepdim=True).clamp_min(1)
@@ -63,13 +49,11 @@ def _rotate(values: Tensor, valid: Tensor, shift: Tensor) -> Tensor:
 
 
 def misalign_sites(codes: Tensor) -> Tensor:
-    """Preserve every radius histogram and break the correspondence between radii."""
     valid = codes[..., 0] > 0
     return torch.stack((codes[..., 0], *(_rotate(codes[..., d], valid, d) for d in range(1, 4))), -1)
 
 
 def misalign_scans(ions: Tensor, valid: Tensor) -> Tensor:
-    """Move the joint (scan ID, CE) tuple to another ion. Keep every mass-loss pair."""
     shift = valid.sum(-1, keepdim=True) // 2
     other = ions.clone()
     for j in (5, 8, 10, 11, 12, 13, 14, 15):
@@ -78,8 +62,6 @@ def misalign_scans(ions: Tensor, valid: Tensor) -> Tensor:
 
 
 class IonEncoder(nn.Module):
-    """Observed ions communicate within their own scan, then compete for summary slots."""
-
     def __init__(self):
         super().__init__()
         self.register_buffer("freq", torch.exp2(torch.arange(-8, 8).float()))
@@ -142,8 +124,6 @@ class IonEncoder(nn.Module):
 
 
 class Reader(nn.Module):
-    """Normalize distinct answers and the event that the search missed the truth."""
-
     def __init__(self, *, prior: bool = False):
         super().__init__()
         self.prior = prior

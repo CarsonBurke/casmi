@@ -1,5 +1,3 @@
-"""Blind ring writer. One staged physical input, signed fit measurements, no panel imports."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ SIGNAL_SHA = "f34dd6a9f8ae006e5c486096a25a662dd100b6b2461b57f0b23b512b2fe7406f"
 
 @lru_cache(maxsize=8192)
 def _positions(raw):
-    """Return secondary attachment and distance to primary. No loss of site isomers."""
     root, labels, ends, _ = decode(raw)
     adjacent = [[] for _ in labels]
     for a, b in ends.tolist():
@@ -65,7 +62,6 @@ def secondary(a, b):
 
 
 def _by_bound(scores, pairs, batch=64):
-    """Descending score then ascending route id, sorting only necessary prefixes and ties."""
     start = 0
     while start < len(scores):
         if start + batch >= len(scores):
@@ -81,7 +77,6 @@ def _by_bound(scores, pairs, batch=64):
 
 
 def ordered_rings(scores, pairs, drawings, limit=25):
-    """Exact best-first search. A completed route never exceeds its primary pair's score."""
     pending, unique = [], {}
     n = len(drawings)
     expanded = 0

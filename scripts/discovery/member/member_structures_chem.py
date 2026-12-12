@@ -1,9 +1,3 @@
-"""Read-only chemistry for a pair of archived drawings and one measured bag.
-
-Keep canonical identity in the external judge. These graph signatures describe
-the drawings, without stereo, and never override the competition metric key.
-"""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +35,6 @@ def _columns(store):
 
 
 def load_drawings(names):
-    """Sparse graph and Morgan lookup. Database graph rows coincide with the pinned isomer rows."""
     store = graph_cache()
     manifest = json.loads((store.root / "database.json").read_bytes())
     meta = json.loads((ISOMERS / "meta.json").read_bytes())
@@ -70,14 +63,12 @@ def load_drawings(names):
 
 
 def merge_morgan(bits, names, packed):
-    """Both readers must agree on packbits' MSB-first order within each byte."""
     for name, row in zip(names, packed, strict=True):
         b = int.from_bytes(row.tobytes(), "little")
         require(bits.setdefault(name, b) == b, "Morgan stores disagree")
 
 
 def neighbourhoods(graph: Graph):
-    """Three successive multisets retaining multiplicity. No fingerprint folding."""
     atoms, ends, features = graph
     neighbours = [[] for _ in atoms]
     for (u, v), (kind, _, _) in zip(ends.tolist(), features.tolist(), strict=True):
@@ -95,7 +86,6 @@ def neighbourhoods(graph: Graph):
 
 
 def _moves(graph: Graph):
-    """Index the exact marked-component certificates by the original oriented edge."""
     _, edges, features = graph
     eligible = (features[:, 0] == 1) & (features[:, 2] == 0)
     roots = [(u, v) for a, b in edges[eligible].tolist() for u, v in ((a, b), (b, a))]
@@ -103,7 +93,6 @@ def _moves(graph: Graph):
 
 
 def _fragment(graph: Graph, cut):
-    """Formula of the marked component as attached, without an added capping H."""
     atoms, edges, _ = graph
     root, stop = cut
     group = {root}
@@ -121,7 +110,6 @@ def _fragment(graph: Graph, cut):
 
 
 def relocation(x: Graph, y: Graph):
-    """Pick the smallest moved group among exact one-end witnesses, independent of atom order."""
     a, b = _moves(x), _moves(y)
     options = []
     for code in a.keys() & b.keys():
@@ -188,7 +176,6 @@ def load_fragments(names):
 
 
 def collisions(a: Fragments, b: Fragments):
-    """Separate formula presence, path multiplicity and the complete teacher path vector."""
     result = {}
     limit = min(a.max_cuts, b.max_cuts)
     for k in range(1, limit + 1):
@@ -216,7 +203,6 @@ def _support(f: Fragments, mz, adduct):
 
 
 def observed(a: Fragments, b: Fragments, scans):
-    """Pool evidence by any qualifying observed peak per owner, never counting scans as owners."""
     if min(a.max_cuts, b.max_cuts) < 3:
         return {}
     totals = Counter()

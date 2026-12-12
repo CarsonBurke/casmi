@@ -1,5 +1,3 @@
-"""Physical event corrections on the exact evidence menu. No scoring labels."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -32,7 +30,6 @@ class PhysicalTable:
 
 
 def adapter(bridge, *, sites=None):
-    """Use the original signed batch assembly without its unrelated training priors."""
     from casmi.inverse import cleavage_pack
     from scripts.discovery import rel_reader_data
 
@@ -50,7 +47,6 @@ def adapter(bridge, *, sites=None):
 
 
 def restore(raw, bridge, effects):
-    """Undo a virtual owner axis before any posterior adjustment or grouping."""
     require(
         effects.dtype == np.float32
         and effects.shape == (len(READERS), *bridge.index.shape)
@@ -87,7 +83,6 @@ def increments(nets, raw, bridge):
 
 
 def bases(raw, signed):
-    """Anchor the correction to original FP64 evidence plus its signed residual."""
     live = raw.index != 0
     require(raw.scores.dtype == np.float64 and np.array_equal(raw.groups >= 0, live), "changed menu support")
     expected = raw.scores[None] + signed.delta
@@ -101,7 +96,6 @@ def bases(raw, signed):
 
 
 def applied(base, groups, correction):
-    """Transport over retained formulas, using the pre-cleavage log mass as the reference."""
     require(
         base.shape == groups.shape
         and base.dtype == np.float64

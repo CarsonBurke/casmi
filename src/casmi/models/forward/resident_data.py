@@ -1,5 +1,3 @@
-"""Prepare the immutable compact inputs used by the guarded forward fit."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,8 +16,6 @@ from casmi.spectra import SpectrumStore
 
 
 class SpectrumRows:
-    """One compact chunk, retaining the original spectrum and condition values."""
-
     def __init__(self, spectra: SpectrumStore, ids: np.ndarray):
         self.spectra, self.ids, self.adducts = spectra, ids, spectra.adducts
         for label in ("adduct_id", "lib_id", "domain_id", "ce", "precursor_mz"):
@@ -137,7 +133,7 @@ class ResidentInputs:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--seal-only", action="store_true")

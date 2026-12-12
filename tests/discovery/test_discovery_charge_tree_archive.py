@@ -1,5 +1,3 @@
-"""Physical drawing projections preserve local direction and assert correct intervals."""
-
 import numpy as np
 import pytest
 

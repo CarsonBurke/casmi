@@ -1,22 +1,3 @@
-"""Decoupled 4-engine (dual-writer v4+v5), domain-shift-invariant rank consensus & prior features for Stage2-v5.3.
-
-Three strictly isolated feature arms (ZERO `pc_sids` across all arms — enforced at runtime):
-  - ``noprov``: Pure 4-engine physics + acquisition context + 2-cut support (ZERO DB/catalogue/popularity).
-    Core physics consensus (`core_phys_mean_pct`, `core_phys_min_pct`, `core_phys_std_pct`, `core_phys_mean_z`)
-    is computed strictly over the 3 core spectral physics engines (`E2E`, `Forward`, `TreeCross`), keeping
-    `Writer` completely isolated so writer missingness or domain shifts cannot hijack physics or starve
-    `Forward` / `TreeCross`. `phys_max_z` is removed.
-    With ``swap_clean=True`` (used on NP500 SwapGuard), replaces structural-prior-bearing ``writer_canon``
-    and ``tc_bi`` with formula-prior-subtracted ``writer_pmi`` ONLY.
-  - ``nopop``: ``noprov`` + curated DB membership flags + ``is_known_db``/``is_novel_only`` + intrinsic
-    ``np_likeness`` + formula structure/DB aggregates (ZERO raw PubChem popularity or organism counts).
-  - ``capped_prior``: ``nopop`` + monotone (+1) log-capped Kaggle-present popularity priors (`pc_literature`,
-    `pc_synonyms`, `pc_patents`, `pc_n_cids`, `organisms`), their within-query/formula gaps & percentiles,
-    and capped formula-level synonym/literature aggregates.
-
-Uses ``PanelFeatureCache`` to precompute static per-panel arrays once across all 5 folds.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -139,8 +120,6 @@ class SpreadFloors:
 
 @dataclass(frozen=True)
 class PanelFeatureCache:
-    """Static per-panel arrays shared across all 5 outer folds (zero fold-dependent state)."""
-
     n_rows: int
     n_q: int
     q_idx: np.ndarray
@@ -236,7 +215,6 @@ def fit_spread_floors(
     include_s1: bool = False,
     cache: PanelFeatureCache | None = None,
 ) -> SpreadFloors:
-    """Compute per-engine median positive within-query std strictly over training queries."""
     if cache is None:
         cache = PanelFeatureCache.from_panel(rows, queries)
     cols = ENGINE_STD_COLS + (S1_STD_COLS if include_s1 else ()) + tuple(cache.graph)
@@ -266,10 +244,6 @@ def _standardize(vals: np.ndarray, q_idx: np.ndarray, n_q: int, floor: float) ->
 
 
 def _query_pct(vals: np.ndarray, q_idx: np.ndarray) -> np.ndarray:
-    """Domain-shift-invariant within-query average-tie percentile rank in (0, 1]; NaNs remain NaN.
-
-    Invariant to row ordering (ties receive the exact same average rank).
-    """
     good = np.isfinite(vals)
     if not np.any(good):
         return np.full_like(vals, np.nan, dtype=np.float64)
@@ -349,7 +323,6 @@ def _query_top_and_entropy(vals: np.ndarray, q_idx: np.ndarray, n_q: int) -> tup
 
 
 def clear_np_db_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
-    """Return a copy of X with NP-DB / seed-generation annotations cleared (preserving PubChem & physics)."""
     Xc = X.copy()
     idx = {n: i for i, n in enumerate(spec.names)}
     for col in NP_DB_CLEAR_COLS:
@@ -363,7 +336,6 @@ def clear_np_db_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
 def drop_writer_features(
     X: np.ndarray, spec: FeatureSpec, *, graph: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return a copy of X with all Writer channels masked (matching an all-NaN writer query identically)."""
     Xc = X.copy()
     zero_cols = set(WRITER_ZERO_MASK_COLS)
     for i, name in enumerate(spec.names):
@@ -378,7 +350,6 @@ def drop_writer_features(
 
 
 def masked_graph_features(cache: PanelFeatureCache, floors: SpreadFloors) -> np.ndarray | None:
-    """Standardize the graph recomputed with Writer absent for augmentation."""
     if not cache.graph:
         return None
     if cache.graph.keys() != cache.graph_writer_masked.keys():
@@ -400,7 +371,6 @@ def build_features(
     swap_clean: bool = False,
     cache: PanelFeatureCache | None = None,
 ) -> tuple[np.ndarray, FeatureSpec]:
-    """Build dense float32 feature matrix and exact monotone constraints for Stage2-v5.3."""
     if arm not in ARMS:
         raise ValueError(f"unknown Stage2-v5 arm {arm!r}; expected one of {ARMS}")
     if cache is None:

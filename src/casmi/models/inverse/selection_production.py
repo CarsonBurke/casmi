@@ -1,5 +1,3 @@
-"""Read the competition-only aggregate under the original catalogue and alias policy."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -13,11 +11,6 @@ TABLE = "2170819e070762e8f75ecf2fe386e1a5a63ba082425774d3752b2776ff96c35a"
 
 
 def read(root, inventory, banned):
-    """Read once from the directory containing receipt.json and density.npz.
-
-    Supply the physical search inventory, and its ordered alias exclusion vector.
-    The return value is a Density. Compute .dense() once per call to the serving driver.
-    """
     directory = Path(root)
     raw = (directory / "receipt.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != RECEIPT:

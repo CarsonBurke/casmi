@@ -1,5 +1,3 @@
-"""Issue only the two new checkpoints on retained and cache-supported unused slots."""
-
 import json
 from dataclasses import replace
 from time import perf_counter
@@ -17,7 +15,7 @@ from scripts.discovery import rotation_grade_issue as rotation
 ROOT = fixed.ROOT
 FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 TAIL = "50b75d4ea47991c78535992a0f7112e5d0118e9c59dc8abf03057173ce1f0f2d"
-LOADER = "aec9e4acfb9849f7d8ad29fd0c99f786da9f90a9b4916cf19aed9851fa50d829"
+LOADER = "8dc6aecbe28f9c059fdeb96fb7faf70d5cc3035b0acab39683122ab6e66594e0"
 NAMES = ("catalogue", "pair")
 
 
@@ -34,7 +32,6 @@ def load_tail():
 
 
 def merge(p, tail):
-    """Keep the model blind to original slots and restore both exact orders only on exit."""
     packed = np.concatenate((p.bits, tail["bits"]))
     unique, index = np.unique(packed.view(f"V{packed.shape[1]}").ravel(), return_inverse=True)
     draw = np.concatenate((p.drawing, tail["drawing"] + len(p.bits)))

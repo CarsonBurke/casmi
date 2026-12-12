@@ -1,15 +1,3 @@
-"""Leak-safe kmine2 data pipeline + dense PeakBag builder for IsoFormer.
-
-Leakage guarantees (verified programmatically + in tests):
-  - Loads `data/e2s/kmine2` via `ktrain.Groups.load(held_groups, groups, exclude=exclusion(("series-guard-v2",)))`,
-    which drops all `series-guard-v2` mols (including all 500 `np500` truths), 622 processed-copy reference scans
-    on non-held mols, 58 re-keyed drawn copies, and S2 groups.
-  - Holds out `n_val_groups` (default 500) disjoint formula groups from eligible `k >= 2` groups as internal
-    validation, filtering `lists_r0.parquet` strictly before `Lists.mined` so train and val share zero groups.
-  - Uses `OmniCollator` + `edges_m2.npz` with `solos=False` and `max_units <= 2` per batch (bounding `(B_q, K, P)`
-    VRAM cleanly with zero edge overflows).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -37,11 +25,6 @@ from casmi.omni.contracts import units as decode_units
 
 
 class PrecomputedBagCPU(NamedTuple):
-    """Peak-bag indices + optional subformula annotations precomputed on CPU inside DataLoader workers.
-
-    Eliminates 100% of GPU->CPU syncs, main-thread Python loops, and Numba `annotate` stalls during GPU steps.
-    """
-
     bag_up: torch.Tensor
     bag_valid: torch.Tensor
     bag_scan_idx: torch.Tensor
@@ -72,7 +55,6 @@ class PrecomputedBagCPU(NamedTuple):
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
-    """Return static 1D `(n_adducts,)` float64 scalar carrier mass array (NaN where adduct has no carrier)."""
     tabs = adduct_tables(backbone.cfg.adducts)
     c_arr = (tabs["carrier"].astype(np.float64) * ELEMENT_MASSES[None, :]).sum(axis=-1)
     c_arr[~tabs["has_carrier"]] = float("nan")
@@ -84,11 +66,6 @@ def denoise_packed_spectra_with_raw_peaks(
     raw_peaks: np.ndarray,
     denoise_mode: str,
 ) -> tuple[PackedSpectra, np.ndarray | None, np.ndarray, dict[str, float]]:
-    """Apply pure-physics SpecDenoise to `spectra`, adjusting `raw_peaks` so uncut scans stay uncut.
-
-    Also sanitizes `CE <= 0.0` sentinels to `NaN` in the denoised copy so every downstream consumer
-    treats `0.0` and `NaN` identically. Returns `(spectra_dn, orig_local_idx, raw_peaks_dn, stats)`.
-    """
     from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
 
     dcfg = DenoiseConfig.from_mode(denoise_mode)
@@ -112,11 +89,6 @@ def denoise_subset_spectra(
     unique_specs: np.ndarray,
     denoise_cfg,
 ) -> tuple[PackedSpectra, np.ndarray, np.ndarray]:
-    """Build a compact batch-local `PackedSpectra` for `unique_specs` with on-the-fly SpecDenoise (zero global RAM).
-
-    Returns `(mini_spectra, orig_local_idx, mini_raw_peaks)` where scan `i` in `mini_spectra` corresponds
-    to physical scan `unique_specs[i]`, with `CE <= 0.0` sanitized to `NaN`.
-    """
     from casmi.specuni.denoise import denoise_scan
 
     specs = np.asarray(unique_specs, dtype=np.int64)
@@ -187,7 +159,6 @@ def denoise_subset_spectra(
 
 
 def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> PrecomputedBagCPU:
-    """Asynchronously move all tensor fields of `PrecomputedBagCPU` to `device` (`non_blocking=True`)."""
     return PrecomputedBagCPU(
         bag_up=pre.bag_up.to(device, non_blocking=True),
         bag_valid=pre.bag_valid.to(device, non_blocking=True),
@@ -246,7 +217,6 @@ def load_kmine2_splits(
     edges_path: Path | None = None,
     raw_spectra_store: Path | None = None,
 ) -> SplitData:
-    """Load `kmine2` (applying `series-guard-v2` exclusion) or a pre-sealed `omni-np` groups dir and carve out `n_val_groups`."""
     excl = exclusion((SERIES,)) if (groups_dir / "smiles.parquet").exists() else None
     base_held = held_groups(sel_dir, groups_dir)
     g_all = Groups.load(base_held, groups_dir, excl)
@@ -280,7 +250,6 @@ def load_kmine2_splits(
 
 
 def _lists_from_df(g: Groups, key: np.ndarray, t: pl.DataFrame, vocab: np.ndarray) -> odata.Lists:
-    """In-memory twin of `odata.Lists.mined` accepting an already-filtered Polars DataFrame `t`."""
     n = len(t)
     t_key = t["key"].fill_null("").to_numpy().astype(str) if "key" in t.columns else np.full(n, "")
     tk = np.full(n, -1, np.int64)
@@ -351,12 +320,6 @@ def pack_unit_batches(
     n_buckets: int = 3,
     rebalance: bool = False,
 ) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
-    """Build one epoch of group units (`solos=False`, `U <= max_units`) and `n_buckets` tight `OmniShape`s
-    (plus per-batch `bucket_id`) so 75%+ of batches do not pay the outlier-unit padding cost.
-
-    When `rebalance=True`: rotates 40% of `e180` groups per epoch (`(group % 5)` in two rotating shards, so 100%
-    of `e180` groups appear across 2.5 epochs without drowning public/NP/heavy molecules!).
-    """
     g_use = g
     if rebalance and hasattr(g, "e180"):
         shard_a = (2 * epoch) % 5
@@ -385,7 +348,6 @@ def pack_unit_batches(
 def fit_unit_batches(us: odata.UnitStream, lists: odata.Lists, ct: CostTables, *, max_units: int, rank_pairs: int,
                      cands: int, members: int, n_buckets: int = 3, require_geometry: bool = False
                      ) -> tuple[odata.UnitStream, tuple[OmniShape, ...], np.ndarray]:
-    """Fit the shared physical batch buffers to a preselected unit stream."""
     i_mol, i_spec, item_off, _, _ = odata.unit_instances(us, lists)
     pairs_per_inst = ct.frags[i_mol].astype(np.int64)
     unit_pairs = np.add.reduceat(pairs_per_inst, item_off[:-1]) if len(us) else np.zeros(0, np.int64)
@@ -532,7 +494,6 @@ def precompute_peak_bag_cpu(
     fp_sidecar=None,
     mol_rows: np.ndarray | None = None,
 ) -> PrecomputedBagCPU:
-    """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
     lay = layout if layout is not None else shape.layout()[0]
     v = views(buf_cpu, lay)
     u = decode_units(v, shape)
@@ -809,11 +770,6 @@ def build_peak_bag(
     pre: PrecomputedBagCPU | None = None,
     ce_dropped: bool = False,
 ) -> tuple[PeakBag, Units]:
-    """Assemble the dense multi-scan `PeakBag` `(B_q, K, P)` from a collated `OmniShape` batch on device.
-
-    When `pre` (`PrecomputedBagCPU`, already moved to `dev` via `transfer_precomputed`) is provided, executes 100%
-    asynchronously on GPU with ZERO GPU->CPU syncs, ZERO Python loops, and ZERO main-thread Numba calls!
-    """
     dev = v["n"].device
     u = decode_units(v, shape)
     U, K_mem, C = shape.units, shape.members, shape.cands

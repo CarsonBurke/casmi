@@ -1,5 +1,3 @@
-"""Exact role-aware WL statistics for the complete physical catalogue competition."""
-
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Find information lost by pooled mass bins in the signed 96-ion FIT panel."""
-
 import json
 
 import numpy as np

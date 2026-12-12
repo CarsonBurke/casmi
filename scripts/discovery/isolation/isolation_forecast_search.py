@@ -1,5 +1,3 @@
-"""Measure distinct target coverage by an equal number of pre-cut seed expansions."""
-
 from pathlib import Path
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Freeze mixed product and generated ranks after physical projection and metric identity checks."""
-
 from time import perf_counter
 
 import numpy as np
@@ -34,7 +32,6 @@ def binding():
 
 
 def identities(sid, index, words, skel, shared):
-    """Assign catalogue precedence by resolved key, then collapse novel aliases per treatment."""
     active = index > 0
     resolution = []
     old, new = set(), set()

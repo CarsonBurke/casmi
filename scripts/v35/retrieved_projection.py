@@ -1,10 +1,3 @@
-"""Exact, sparse lookup on the uniform FoldA training grid.
-
-The caller authenticates the retrieved training subset and its original
-drawing strings. This join never replaces a missing drawing with a graph
-having an equivalent metric key. No candidate identities enter a predictor.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +37,6 @@ def _csr(off, n, length):
 
 
 def _packed(columns, n):
-    """Compact packed inputs in scan order. Preserve signed zeros and CE NaN payloads."""
     require(
         columns is not None
         and set(columns) == {*FIELDS, "off", "mz", "w"}
@@ -88,7 +80,6 @@ class _Grid:
 
 
 def _index(epoch, scans, packed, drawings, start, candidate, raw):
-    """Flatten (scan index, drawing index) on a bounded local integer axis."""
     n = len(scans)
     require(
         0 < n <= 27292
@@ -127,7 +118,6 @@ def _index(epoch, scans, packed, drawings, start, candidate, raw):
 
 
 def load_fit():
-    """Read only the signed fit role. No held tensor or selected ion matrix is needed."""
     import polars as pl
 
     from casmi.eval.transfer import checked
@@ -201,7 +191,6 @@ class Projection:
     counts: MappingProxyType
 
     def complete_raw(self):
-        """Allow a whole-roster score comparison only with exhaustive support."""
         require(self.complete.all() and self.supported.all(), "incomplete FoldA projection")
         return self.raw
 
@@ -228,13 +217,6 @@ def _ties(start, raw, complete):
 
 
 def project(grid, start, scan_ids, drawing, *, fold, epoch_sha, acquisitions, certified):
-    """One acquisition per CSR row, each retrieved drawing in original order.
-
-    The parent caller is responsible for certifying retrieval permission,
-    unmodified drawing strings and their order on the original source shards.
-    Supply compact acquisition arrays aligned to scan_ids using PackedSpectra
-    field names. Unknown scans, drawings, and absent pairs remain distinct.
-    """
     n = len(scan_ids)
     require(
         certified is True

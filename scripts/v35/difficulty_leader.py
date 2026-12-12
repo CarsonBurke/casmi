@@ -1,5 +1,3 @@
-"""Compare width-matched random rivals before and after excluding the maximum raw score."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ FIRST = "1bf92d3b9ef797b61a3b5cedcdf9011f95e06bdecd8925dcaa5020540a825303"
 
 
 def alternatives(width, raw):
-    """Exact chance of gap ≤1 for each intervention, with one exchangeable maximum."""
     require(
         width.ndim == raw.ndim == 1
         and (width >= 2).all()

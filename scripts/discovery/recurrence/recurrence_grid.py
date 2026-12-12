@@ -1,5 +1,3 @@
-"""Probe the shifted residual grid on signed observations, without candidate labels."""
-
 from __future__ import annotations
 
 import json
@@ -32,14 +30,12 @@ LEVEL = bf16(np.arange(-127, 128) / 127.0)
 
 
 def probe(mz, residual):
-    """Nearest of three modulo-one tick centers, without the window byte."""
     ticks = mz * residual * (5e-6 / UNIT)
     signed = ticks - np.rint(ticks)
     return np.where(signed >= FRACTION / 2, 1, np.where(signed <= -FRACTION / 2, 2, 0))
 
 
 def snap(mass, code, delta):
-    """Integer-shift counterfactual for the nearest compatible raw tick."""
     bins = mass * (5e-6 / UNIT / 127)
     original = np.rint(code * bins - delta)
     replayed = np.rint((original + delta) / bins)
@@ -49,7 +45,6 @@ def snap(mass, code, delta):
 
 
 def sensitivity(head):
-    """Log-rate Lipschitz constants for direct and loss residuals."""
     first = head.attributes.weight.double().abs() * head.scale.double().abs()
     final = head.intensity[1].weight.double().abs()
     combined = (1.1 * (final @ first))[0].detach().numpy()
@@ -107,7 +102,6 @@ def score(head, fields, family):
 
 
 def census(x, obs, fields, mz, phase, g0, g1):
-    """Give each distinct supported component-window one unit, splitting aliases."""
     g = obs["component"] - g0
     keys = g * 3 + phase
     count = np.bincount(keys, minlength=(g1 - g0) * 3)

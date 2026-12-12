@@ -1,5 +1,3 @@
-"""Judge-only exact limits for movement of the retained Direct score slots."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ ANCESTRY = "c9e8e16464c1b034bda0245e38ad2f77bb7847e15a6a9bb0455f37dc7dc01c6b"
 
 
 def rr_slots(start, score):
-    """All possible truth placements. The multiset of scores is invariant to any permutation."""
     if not np.isfinite(score).all() or start[0] != 0 or not (np.diff(np.r_[start, len(score)]) > 0).all():
         raise ValueError("invalid Direct geometry")
     out = np.empty(len(score), np.float64)
@@ -28,7 +25,6 @@ def rr_slots(start, score):
 
 
 def limits(start, values, truth, prior, move):
-    """Unreachable, excluded and immobile truths never move. Rival exchanges cannot affect those grades."""
     if np.any(np.add.reduceat(truth.astype(int), start) > 1):
         raise ValueError("non-unique metric key")
     active = np.logical_or.reduceat(move & truth, start)

@@ -1,5 +1,3 @@
-"""Reuse compiled circuit fragments when the ordered graph is identical."""
-
 import json
 
 import numpy as np

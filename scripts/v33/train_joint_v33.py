@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""Production End-to-End Joint Trainer for ``JointForwardPairformerV33``.
-
-Trains ``ForwardPhysicsV5`` (Forward-v10) LIVE inside ``BilateralPairformerV33`` with gradients
-flowing end-to-end from the listwise union-ranking loss through ``h_post(c, p)``, ``peak_ll``,
-``p_pred``, and 6-ch posterior attribution straight back into Forward's atom/bond GNN, cascade DAG,
-and local FG reactivity weights.
-
-Key Features:
-  - Hybrid ``K_grad / K_nograd`` training with bitwise-identical numerics (``identical_numerics=True``)
-    and label-blind dynamic ``K_grad`` selection (``top K_top`` + uniform random fill).
-  - Separate LR param groups: Forward GNN (``--fwd-gnn-lr``), Forward head (``--fwd-head-lr``),
-    Pairformer NorMuon (``--muon-lr``) + AdamW (``--pairformer-lr``).
-  - Per-step linear warmup + WSD / cosine decay, ``--grad-accum``, gradient clipping, BF16 AMP,
-    EMA (``--ema-decay``), and L2-SP anchor with separate GNN multiplier (``--l2sp-gnn-mult``).
-  - Exact detached-vs-joint apples-to-apples ablation via ``--freeze-forward`` and structure-prior
-    guard via ``--freeze-gnn-embed``.
-  - All mandatory owner-disjoint validation gates:
-      1. ``eval``: full-context, cleared-prior, pure Stream-A, and live Forward ranking metrics.
-      2. ``joint_sf_swap``: FULL JOINT (Forward + Pairformer) same-formula query-swap AUROC <= 0.52.
-      3. ``train_truth_rival_bias``: training-truth ``ik14`` rival bias <= 0.15 nats.
-      4. ``k_grad_probe_auc``: exact 0.0 bitwise parity & linear probe AUROC <= 0.52.
-  - ``--profile-serve-latency``: benchmarks ``eval()`` + ``torch.no_grad()`` serve latency on ``K_total``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -116,7 +92,6 @@ def _strip_compiled_prefix(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Te
 
 
 def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str, Any]) -> None:
-    """Warm-start both matched arms at the exact plain checkpoint predictions."""
     weights = checkpoint.get("ema_model_state_dict") or checkpoint.get("model_state_dict") or checkpoint
     sd = _strip_compiled_prefix(weights)
     cfg = checkpoint.get("joint_cfg")
@@ -270,12 +245,6 @@ def _validation_inputs(
     train_spectra: PackedSpectra,
     blind_split_sha256: str | None,
 ) -> tuple[list[JointBagSpec], PackedSpectra]:
-    """Resolve the measurement namespace before any validation or latency probe.
-
-    An export assigns compact, zero-based scan offsets from scratch. An offset
-    can exist in both stores while naming entirely different measurements.
-    Arm A is exceptional because its split binds a single shared store.
-    """
     path = args.val_spectra_store
     if not val_shards:
         if path:
@@ -306,7 +275,6 @@ def _validation_inputs(
 
 
 def load_forward_checkpoint(ckpt_path: str | Path, device: torch.device) -> ForwardPhysicsV5:
-    """Load a ``ForwardPhysicsV5`` checkpoint (flat or nested ``config.model`` + sibling ``config.json``) strictly."""
     ckpt_p = Path(ckpt_path)
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     if not isinstance(ck, Mapping):
@@ -354,7 +322,6 @@ def load_forward_checkpoint(ckpt_path: str | Path, device: torch.device) -> Forw
 
 
 def _read_forward_ckpt_metadata(ckpt_path: str | Path) -> dict[str, Any]:
-    """Read sibling config.json + checkpoint metadata dicts without loading weights onto GPU."""
     ckpt_p = Path(ckpt_path)
     meta: dict[str, Any] = {"ckpt_path": str(ckpt_p), "raw_cfg": {}, "ckpt_dict": {}}
     sib = ckpt_p.parent / "config.json"
@@ -371,7 +338,6 @@ def _read_forward_ckpt_metadata(ckpt_path: str | Path) -> dict[str, Any]:
 
 
 def _extract_oof_details(raw_cfg: Mapping[str, Any], *, source_label: str) -> dict[str, Any]:
-    """Extract excluded_folds, n_folds, eval_excluded_owners, and eval panel paths from a Forward config."""
     excluded_folds = _extract_excluded_folds_from_cfg(raw_cfg, source_label=source_label)
     oof_blocks: list[Mapping[str, Any]] = []
     if isinstance(raw_cfg.get("oof_exclusion"), Mapping):
@@ -407,7 +373,6 @@ def _extract_oof_details(raw_cfg: Mapping[str, Any], *, source_label: str) -> di
 
 
 def collect_forward_pretrain_truth_ik14s(forward_ckpt_path: str | Path) -> tuple[set[str], list[str]]:
-    """Collect Forward pretrain truth ik14s from checkpoint metadata or sibling files if present."""
     ckpt_p = Path(forward_ckpt_path)
     meta = _read_forward_ckpt_metadata(ckpt_p)
     found: set[str] = set()
@@ -453,7 +418,6 @@ def collect_forward_pretrain_truth_ik14s(forward_ckpt_path: str | Path) -> tuple
 
 
 def _resolve_isomers_dir(isomers_dir: str | Path | None, *, allow_unverified: bool = False) -> Path | None:
-    """Resolve ``isomers_dir`` fail-closed (never silently skip skeleton checks unless ``allow_unverified``)."""
     raw = "auto" if isomers_dir is None else str(isomers_dir).strip()
     if not raw or raw.lower() == "none":
         if allow_unverified:
@@ -500,20 +464,6 @@ def verify_joint_split_and_forward_ckpt_disjointness(
     val_panel_excluded_in_ckpt: bool = False,
     reach_truths: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed owner / ik14 / skeleton disjointness + Forward checkpoint fold/panel audit.
-
-    Enforces (fail-closed):
-      1. Every train and val bag MUST have non-empty ``owner_id`` and valid ``cand_ik14`` (no silent skips!).
-      2. ``train_owners ∩ val_owners == ∅`` AND ``train_truth_ik14 ∩ val_truth_ik14 == ∅``.
-      3. Mandatory skeleton disjointness via ``casmi.oof_folds`` (missing ``isomers_dir`` raises ``RuntimeError``
-         unless ``allow_unverified_forward_ckpt=True``).
-      4. Val-vs-Forward exclusion: val bags MUST be strictly held out from Forward's training set — either
-         every val fold is in Forward's ``excluded_folds``, OR every val truth ``ik14`` (and non-zero skeleton)
-         is verified to be inside Forward's ``exclude_eval_panels`` on disk (with ``eval_excluded_owners > 0``).
-         ALWAYS fails closed on val overlap!
-      5. Train-vs-Forward relationship: fails closed if train folds overlap Forward's training folds unless
-         ``allow_in_sample_forward_train=True`` (explicitly distinguishing OOF fold ckpts from full-data S1).
-    """
     train_owners: set[str] = set()
     train_ik14_list: list[bytes] = []
     train_bag_meta: list[tuple[int, bytes]] = []
@@ -768,7 +718,6 @@ def collect_train_truth_ik14s(
     extra_file: str | None = None,
     forward_ckpt_path: str | Path | None = None,
 ) -> tuple[set[str], dict[str, Any]]:
-    """Collect truth ik14s from joint train shards + explicit file + Forward pretrain checkpoint."""
     extra_ik14s: set[str] = set()
     pretrain_ik14s: set[str] = set()
     pretrain_sources: list[str] = []
@@ -804,7 +753,6 @@ def collect_train_truth_ik14s(
 def _count_optimizer_steps(
     work: dict[Path, list[int]], *, seed: int, epochs: int, batch_size: int, accum: int, max_cand_scans: int,
 ) -> int:
-    """Reproduce the actual shuffle on counts only, including variable batches and epoch tails."""
     if max_cand_scans <= 0:
         micro = sum(math.ceil(len(w) / batch_size) for w in work.values())
         return math.ceil(micro / accum) * epochs
@@ -823,7 +771,6 @@ def _count_optimizer_steps(
 
 
 def _clip_groups(model: JointForwardPairformerV33) -> list[list[torch.nn.Parameter]]:
-    """A shared clip scale lets even a detached head change the physical update."""
     heads = [model.pairformer.stream_b]
     outside = model.pairformer.outside_head
     if outside is not None and outside.detach:
@@ -835,13 +782,6 @@ def _clip_groups(model: JointForwardPairformerV33) -> list[list[torch.nn.Paramet
 
 
 class _BagGradientWindow:
-    """Accumulate microbatch means in proportion to the bags they represent.
-
-    The scan budget and shard boundaries can shorten any microbatch. Divide by
-    the nominal size on backward, then correct once when the window closes,
-    before adding any exchange gradient with its own denominator.
-    """
-
     def __init__(self, nominal_bags: int):
         self.nominal_bags = nominal_bags
         self.n_bags = self.micro_steps = 0
@@ -946,7 +886,6 @@ def _numerics_probe(model, val_bags, ms, spectra, *, batch_size, max_auroc, seed
 
 
 def _replay_numerics(model, val_bags, ms, spectra, checkpoint, args):
-    """Replay the checkpoint's fixed validation probe, optionally on both computation paths."""
     saved_args = checkpoint["training_args"]
     epoch = int(checkpoint["epoch"])
     seed = int(saved_args["seed"]) + epoch * 17
@@ -1008,8 +947,6 @@ def run_joint_validation_gates(
     l2sp_anchor: ForwardL2SPAnchor | None = None,
     amp_bf16: bool = True,
 ) -> dict[str, Any]:
-    """Run all mandatory owner-disjoint validation gates (using EMA weights when enabled)."""
-
     def _eval_all(m: JointForwardPairformerV33) -> dict[str, Any]:
         val_scores: dict[str, np.ndarray] = {}
         dev = m._device()
@@ -1068,7 +1005,6 @@ def profile_serve_latency(
     repeats: int = 5,
     use_bf16: bool = False,
 ) -> dict[str, Any]:
-    """Profile exact ``eval()`` + ``torch.no_grad()`` serve latency on ``K_total`` candidates."""
     was_train = model.training
     model.eval()
     dev = model._device()

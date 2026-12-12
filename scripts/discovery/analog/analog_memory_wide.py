@@ -1,5 +1,3 @@
-"""Issue independent donor support on the exact blind 39787 product positions."""
-
 from pathlib import Path
 from time import perf_counter
 

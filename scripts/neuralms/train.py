@@ -1,4 +1,3 @@
-"""Profile and train NeuralMS on the signed V4 measured corpus."""
 from __future__ import annotations
 
 import argparse
@@ -77,7 +76,6 @@ def batches_with_prefetch(stream):
 
 
 def compact_roles(batch):
-    """Index scored occurrences without computing masked rivals or null views."""
     width = batch.graph_index.shape[1]
     real = np.flatnonzero(batch.rank_valid)
     active_wrong = batch.wrong_valid & (batch.wrong_valid.sum(-1, keepdims=True) > 1)
@@ -102,7 +100,6 @@ def gpu_batch(batch, generator):
 
 
 def encoder_flops(atom_count, pair_count, d, layers):
-    """Forward and both adjoints of the transformer projection and attention matmuls."""
     return 6 * layers * (12 * d * d * atom_count + 2 * d * pair_count)
 
 
@@ -191,7 +188,7 @@ def train(args, scope):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--profile", action="store_true")
     p.add_argument("--steps", type=int, default=45078)

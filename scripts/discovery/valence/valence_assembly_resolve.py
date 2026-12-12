@@ -1,5 +1,3 @@
-"""Resolve only ambiguous identities on the two sealed FIT menus."""
-
 import argparse
 from time import perf_counter
 
@@ -36,7 +34,6 @@ def binding():
 
 
 def native_keys(tape, indices):
-    """Strip auxiliary ring flags and restore canonical native ordering before cache lookup."""
     offsets = np.r_[0, (tape["off"][indices + 1] - tape["off"][indices]).cumsum()]
     raw = np.empty(offsets[-1], np.int32)
     for i, address in enumerate(indices):
@@ -49,7 +46,6 @@ def native_keys(tape, indices):
 
 
 def parity(rows, tape):
-    """Check whether non-tied catalogue contacts received different graph descriptors."""
     first = rows.fixed
     valid = np.isfinite(rows.prices[:, first:])
     pos = ident.proof.positions(rows.native[:, 1:first], rows.native[:, first:], valid)

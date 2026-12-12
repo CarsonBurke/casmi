@@ -1,5 +1,3 @@
-"""Upper bounds on all monotone head-contrast merges. No policy can be selected."""
-
 import json
 
 import numpy as np
@@ -13,13 +11,11 @@ PIN = "8578c1c3d85356d30f7440f4409643af5b340143a1e4af58ed1e9fc4ae848013"
 
 
 def monotone(x, values):
-    """Return the exact maximal value of a monotone binary decision on both inputs."""
     y = np.unique(x[:, 1], return_inverse=True)[1]
     return oracle.monotone(-x[:, 0], -1 - y, values)
 
 
 def upper(outcomes, x, weights, depth):
-    """Maximize each slot increment separately, a relaxation after rank one."""
     width = depth * (depth + 1) // 2
     local = np.diff(outcomes[:, width : width + depth + 1], axis=1) * weights[:, None]
     return sum(monotone(x, row) for row in local.T)

@@ -1,5 +1,3 @@
-"""Project signed conditional reference mass onto every represented physical slot."""
-
 import argparse
 import json
 from pathlib import Path
@@ -105,11 +103,6 @@ def evidence(view, weights, widths, bank, layout):
 
 
 def prefix(old, new, key, updated, depth, late=False):
-    """Exact candidate set after nonnegative updates.
-
-    Every omitted unmodified identity still has at least depth better distinct
-    identities. An updated identity retains its best physical representative.
-    """
     if late:
         take = np.isin(new, old)
         new, key, updated = new[take], key[take], updated[take]

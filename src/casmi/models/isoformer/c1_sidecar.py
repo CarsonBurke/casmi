@@ -1,5 +1,3 @@
-"""V4-clean candidate-anchored C1NeuralMatcher feature sidecar and runtime lookup store."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,16 +20,6 @@ from casmi.spectra import LIB_ALIASES, SpectrumStore
 
 
 class C1CandidateStore:
-    """Fast `(bag_id, row) -> (5,)` float32 lookup for detached V4-clean C1NeuralMatcher features.
-
-    Feature layout (matches `casmi.isoformer.library.C1_FIELDS`):
-      0: `c1_logit` (raw bag logit, clamped [-15, 15])
-      1: `c1_prob` (calibrated posterior P(same_molecule | Q, R) in [0, 1])
-      2: `c1_n_matched_log` (`log1p(c1_max_n_matched) / 3.0`)
-      3: `c1_compat_pol_frac` (polarity-compatible scan match fraction in [0, 1])
-      4: `c1_has_match` (`1.0` iff `c1_max_n_matched >= 1` and `c1_prob > 0`, else `0.0`)
-    """
-
     def __init__(self, keys: np.ndarray, feats: np.ndarray) -> None:
         self.keys = np.ascontiguousarray(keys, dtype=np.int64)
         self.feats = np.ascontiguousarray(feats, dtype=np.float32)
@@ -150,7 +138,6 @@ class C1CandidateStore:
         )
 
     def assemble(self, bag_ids: np.ndarray, cand_rows: np.ndarray) -> torch.Tensor:
-        """Assemble `(B, K, 5)` float32 C1 feature tensor for `(bag_ids[b], cand_rows[b, k])`."""
         bag_ids = np.asarray(bag_ids, dtype=np.int64)
         cand_rows = np.asarray(cand_rows, dtype=np.int64)
         B, K = cand_rows.shape
@@ -167,12 +154,10 @@ class C1CandidateStore:
 
 
 def attach_c1_features(ev: LibraryEvidence, c1_feat: torch.Tensor | None) -> LibraryEvidence:
-    """Attach a `(B, K, 5)` C1 feature tensor to an existing `LibraryEvidence`."""
     return ev._replace(c1_feat=c1_feat)
 
 
 def load_c1_matcher(ckpt_path: Path, device: torch.device) -> torch.nn.Module:
-    """Load a trained `C1NeuralMatcher` or `C1PeakFormer` checkpoint onto `device` in eval mode."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg_d = ck["cfg"]
     if "p_max" in cfg_d:
@@ -188,8 +173,6 @@ def load_c1_matcher(ckpt_path: Path, device: torch.device) -> torch.nn.Module:
 
 @dataclass(frozen=True)
 class V4LibraryGuard:
-    """Signed V4-clean public library store, metadata, copy components, and embargo key sets."""
-
     store: SpectrumStore
     meta: pl.DataFrame
     components: np.ndarray
@@ -200,7 +183,6 @@ class V4LibraryGuard:
 
 
 def load_v4_library_guard(data_root: Path) -> V4LibraryGuard:
-    """Load the signed V4-clean public library store and embargo sets (ZERO NIST, ZERO H2)."""
     import sys
 
     repo_root = str(data_root.resolve().parent)
@@ -273,16 +255,6 @@ def build_s3_fit_c1_pairs(
     max_scans: int = 12,
     precursor_da: float = 0.02,
 ) -> pl.DataFrame:
-    """Build strictly V4-clean candidate-anchored C1 pairs for `lists-s3-strict` fit bags.
-
-    Enforces ALL V4 invariants:
-      - Reference spectra strictly from `fit_scans`, `high_res=True`, `n_peaks >= 2`.
-      - Reference keys strictly exclude `fit_blocked` (outer/synth/omni/s2/selection/W1/H1/NP500).
-      - Reference owners strictly exclude `held_owners`.
-      - Independent library: `ref_lib` excluded if it matches ANY scan's canonical library in the query bag.
-      - Full-bag copy-component exclusion: `components[lib_row]` excluded if it matches ANY scan's
-        copy component in the query bag (including `contained-copy-witnesses`).
-    """
     b_df = pl.read_parquet(s3_dir / "bags.parquet").filter(pl.col("split") == "fit")
     if blocked_fit_bags_path is not None and blocked_fit_bags_path.is_file():
         blk = pl.read_parquet(blocked_fit_bags_path)["bag_id"].implode()
@@ -384,11 +356,6 @@ def build_external_panel_c1_pairs(
     max_scans: int = 12,
     precursor_da: float = 0.02,
 ) -> pl.DataFrame:
-    """Build strictly V4-clean candidate-anchored C1 pairs for an external eval panel (NP500, H1, SwapGuard).
-
-    Strictly excludes ALL `eval_blocked` keys from the public reference library so zero-exposure panels
-    never see held-out molecules.
-    """
     spec_col = "spectra" if "spectra" in bags_df.columns else "scans"
     qmeta = qstore.meta.with_row_index("spec_row").select(
         query_row=pl.col("spec_row").cast(pl.Int64),
@@ -455,7 +422,6 @@ def score_and_cache_c1_pairs(
     *,
     m_max: int = DEFAULT_M_MAX,
 ) -> pl.DataFrame:
-    """Score V4-clean pairs with `C1NeuralMatcher` or `C1PeakFormer` and optionally write to parquet."""
     if isinstance(matcher, C1NeuralMatcher):
         df = score_candidate_pairs_neural(pairs, qstore, rstore, matcher, device, m_max=m_max)
     else:

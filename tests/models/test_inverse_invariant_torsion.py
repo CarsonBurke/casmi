@@ -1,5 +1,3 @@
-"""Synthetic permutations of the exact native RDKit v1 target."""
-
 from __future__ import annotations
 
 import pickle

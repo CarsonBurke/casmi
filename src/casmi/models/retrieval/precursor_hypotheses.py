@@ -1,15 +1,3 @@
-"""Stage-1 precursor-hypothesis union for whole-DB and curated-missing retrieval.
-
-Generates physically grounded alternative precursor hypotheses beyond the declared
-``(precursor_mz, adduct)`` so Stage-1 candidate slates recover:
-- permanent cations / radical ions (``[M]+`` / ``[M]-`` mislabeled as ``[M+H]+`` / ``[M-H]-``),
-- ``[M+H]+`` <-> ``[M+Na]+`` adduct swaps,
-- ``M-1`` (``13C``) and ``M-2`` (``37Cl`` / ``81Br`` or ``13C_2``) isotope-peak picks.
-
-Shared by both serving (``scripts/kaggle/run_v27_bayesian_serve.py``) and evaluation
-(``scripts/eval/eval_serving_matched_k256.py``) to preserve Rule 4 ``Serve == Eval`` parity.
-"""
-
 from __future__ import annotations
 
 import math
@@ -89,8 +77,6 @@ DEFAULT_ALT_HYP_LOG_PRIORS: dict[str, float] = {
 
 @dataclass(frozen=True)
 class PrecursorHypothesis:
-    """One precursor-mass / adduct hypothesis for Stage-1 retrieval."""
-
     hyp_type: str
     is_alt: bool
     neutral_mass: float
@@ -103,8 +89,6 @@ class PrecursorHypothesis:
 
 @dataclass(frozen=True)
 class PrecursorHypConfig:
-    """Configuration for Stage-1 precursor-hypothesis union."""
-
     enable_alt_hypotheses: bool = True
     k_radical_m: int = DEFAULT_ALT_HYP_BUDGETS["radical_M"]
     k_na_h_swap: int = DEFAULT_ALT_HYP_BUDGETS["na_h_swap"]
@@ -134,13 +118,6 @@ def observed_ion_log_ppm(
     ppm_offset: float,
     sigma_ppm: float,
 ) -> np.ndarray:
-    """Use the declared ion observation model for alternative explanations too.
-
-    Reassign the primary carrier only. A second carrier is independent evidence
-    about the same molecule, not another instance of the hypothesized mistake.
-    A heavy isotope shifts the whole ion by Δ, hence Δ/n for an n-mer before
-    the existing neutral-to-ion conversion. Never shift the measured m/z.
-    """
     if hyp_type not in PRECURSOR_HYP_TYPES or hyp_type == "declared":
         raise ValueError(f"Unknown alternative precursor type {hyp_type!r}")
     carrier = parse_adduct(hyp_adduct)
@@ -180,13 +157,6 @@ def generate_precursor_hypotheses(
     neutral_mass_clusters: Sequence[float] = (),
     cfg: PrecursorHypConfig | None = None,
 ) -> list[PrecursorHypothesis]:
-    """Generate ordered list of declared + plausible alternative precursor hypotheses.
-
-    Always emits one ``declared`` hypothesis per valid cluster in ``neutral_mass_clusters``
-    (falling back to ``neutral_mass``). When ``cfg.enable_alt_hypotheses`` is True, also
-    emits alternatives deduplicated against already-emitted masses. The
-    observed-ion policy preserves distinct channels at overlapping masses.
-    """
     c = cfg or PrecursorHypConfig()
     ad = str(adduct or "[M+H]+").strip()
 
@@ -335,7 +305,6 @@ def generate_precursor_hypotheses(
 
 
 def _elem_filter_mask(gf_slice: np.ndarray, elem_filter: str | None) -> np.ndarray:
-    """Return boolean mask over formula groups satisfying the physical element constraint."""
     n = gf_slice.shape[0]
     if elem_filter is None:
         return np.ones(n, dtype=np.bool_)
@@ -365,13 +334,6 @@ def _elem16_to_hill(counts: np.ndarray) -> str:
 
 
 class CuratedPriors(Mapping[bytes, tuple[bool, float]]):
-    """Immutable full-key lookup with a compact prefilter for entire mass windows.
-
-    Build only from visible priors. A zero bit rules out all keys with that
-    eight-byte prefix. A set bit never determines a hit, even for collisions.
-    At 24 bits the ~690k-key host catalogue needs 2 MiB of flags.
-    """
-
     _HEAD = np.dtype([("prefix", "<u8"), ("rest", "V6")])
 
     def __init__(self, priors: Mapping[str, tuple[bool, float]]):
@@ -404,7 +366,6 @@ class CuratedPriors(Mapping[bytes, tuple[bool, float]]):
 
 
 def curated_window(ik_map, iks, flags, rows):
-    """Return the sparse prior/NP union using the original compact row ordinals."""
     iks = np.asarray(iks)
     np_mask = (flags & 6) != 0
     if not ik_map:
@@ -425,7 +386,6 @@ def curated_window(ik_map, iks, flags, rows):
 
 
 def window_key_hints(rows: np.ndarray, kr, kv):
-    """One sparse-index search for all selected rows, including compacted catalogues."""
     if kr is None or kv is None or not kr.size:
         return {}
     positions = np.searchsorted(kr, rows)
@@ -456,13 +416,6 @@ def retrieve_alt_hypothesis_rows(
     seen_rows: set[int] | None = None,
     observed_bag: Any = None,
 ) -> list[dict[str, Any]]:
-    """Retrieve top ``hyp.max_candidates`` DB candidates for one alternative precursor hypothesis.
-
-    Uses declared-window-referenced ``s_ret`` statistics ``(mu, sd, max)`` when available
-    so weak alternative windows do not receive artificial z-score inflation, applies
-    element constraints before ``Spec2FP-v4`` scoring, and tags every returned candidate
-    with explicit hypothesis metadata.
-    """
     k_cap = int(hyp.max_candidates)
     if k_cap <= 0 or not math.isfinite(hyp.neutral_mass) or hyp.neutral_mass <= 1.0:
         return []
@@ -654,7 +607,6 @@ def retrieve_alt_hypothesis_rows(
 
 
 def tag_declared_candidate(cand: dict[str, Any], *, adduct: str, neutral_mass: float | None) -> dict[str, Any]:
-    """Attach default declared-hypothesis metadata if not already present."""
     if "precursor_hyp_type" not in cand:
         cand["precursor_hyp_type"] = "declared"
     if "is_alt_precursor_hyp" not in cand:

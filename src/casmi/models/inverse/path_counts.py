@@ -1,11 +1,3 @@
-"""Exact counts of retained inventories over all bridge and ring paths.
-
-Per drawing the order is directed bridges (i,orientation), unordered bridge
-pairs (i,j<i), then rings (series,i,j<i,orientation). Distinct chemical
-isomers with equal element counts are deliberately indistinguishable *here*.
-No observed hit, chosen drawing, charge or hydrogen transfer is consulted.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -146,7 +138,6 @@ def _layout(bridge, two):
 
 
 def build(bridge, two, *, workers=1, destination=None, overlap_draw=None):
-    """Build from source-aligned raw arrays, without any observed-hit expansion."""
     pin = getattr(two, "bridge", "")
     if pin and pin != getattr(bridge, "sha256", ""):
         raise ValueError("crossed inventory releases")

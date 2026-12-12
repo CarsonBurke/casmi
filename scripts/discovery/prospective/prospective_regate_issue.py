@@ -1,5 +1,3 @@
-"""Pre-issue conditional odds for the two exposed deployment-only diagnostics."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,7 @@ from scripts.discovery.prospective_frame import require, sha
 ROOT = Path("data/tmp/discovery_prospective_regate_20261212")
 READER = "2b34a41c1e5984f3f9fe93e099396ab161f9a64a8ce5f9ce5fedf6082c765884"
 SHIFT = "2fa957495010f877783619a5eae86c01984e4e5f70f14e2e87c9cea4bbf5237f"
-PORTABLE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
+PORTABLE = "1834ac3bc81c7e0ebc406f9ad86c2813a1c6a711fcfe984c87f6c739c6afe285"
 MODES = ("unchanged", "half", "cross")
 ROLES = ("history", "prospective")
 CONFIGS = (

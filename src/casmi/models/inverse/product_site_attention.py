@@ -1,5 +1,3 @@
-"""Read learned whole-fragment atom populations through oriented cut flows."""
-
 from __future__ import annotations
 
 import torch
@@ -13,7 +11,6 @@ HEADS = 16
 
 
 def _integrate(logits, tree, gradient=None):
-    """Use the charge-tree adjoint with all channels traversing each tree together."""
     n = len(logits)
     if gradient is None:
         out = logits.new_zeros((n, 2 * HEADS), dtype=torch.float32)

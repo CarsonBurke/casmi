@@ -1,5 +1,3 @@
-"""Frozen endpoint tests for the two new ion transfer inputs at fixed competitors."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,7 @@ from scripts.discovery.refit_model_data import require
 
 ARMS = ("structure", *issuer.NAMES)
 SLOTS = (challenge_grade.CONTROL, *issuer.NAMES)
-PRIOR = "7cbaf2512838c05522bc443dce46335416b8e54e85675416f261cdab4a8a8ffc"
+PRIOR = "af25421b71168f6df8b9f5de79daa4920ddd675dd1fed1847f223ae401736f79"
 
 
 def release(pin, fit):
@@ -39,9 +37,9 @@ def release(pin, fit):
         and lab.data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(join_grade.__file__)
-        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
+        == "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
         and lab.data.digest(previous.rel_reader_grade.__file__)
-        == "4cee1ab7a6e2d27c8ffcf45e6e6a42ca77e06629647ce9a2378e522e44398735"
+        == "6e7592fdc92cce7857096dce9a048c4ec07f3f7a75640d7efc5a7e587e331c87"
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,
         "changed comparison protocol",
     )
@@ -70,7 +68,6 @@ def release(pin, fit):
 
 
 def factors(scores):
-    """Published numerical helper has fixed positional labels. Rebind exactly those seven contrasts."""
     require(tuple(scores) == tuple(previous.DELTA), "wrong set of factorial contrasts")
     translate = dict(zip(previous.ARMS, ARMS, strict=True))
     return {
@@ -139,7 +136,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

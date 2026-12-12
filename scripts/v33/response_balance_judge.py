@@ -1,5 +1,3 @@
-"""Read-only diagnostic of eight pre-issued v10 response corrections."""
-
 from __future__ import annotations
 
 import json

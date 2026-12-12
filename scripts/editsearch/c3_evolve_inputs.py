@@ -1,5 +1,3 @@
-"""Read the sealed C3 query and seed pools for guarded fragment crossover."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,12 +28,10 @@ class SeedPools:
 
     @property
     def anchor(self) -> pl.DataFrame:
-        """The existing DB and unguided writer issuance control."""
         return self.seeds.filter(pl.col("source").is_in(ANCHOR_SOURCES))
 
     @property
     def parents(self) -> pl.DataFrame:
-        """Eligible rows from every source, retaining ranks within each lane."""
         return self.seeds.filter("seed_ok")
 
 
@@ -91,7 +87,6 @@ def _validate_pools(queries: pl.DataFrame, seeds: pl.DataFrame, guard: pl.DataFr
 
 
 def load_seed_pools(root: Path) -> SeedPools:
-    """Verify the archived C3 inputs and retain the full query denominator."""
     root = root.resolve()
     manifest_path = root / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -125,7 +120,6 @@ def load_seed_pools(root: Path) -> SeedPools:
 
 
 def audit_writer_analog(data: Path, pools: SeedPools, *, version: int = 1) -> dict:
-    """Check the writer's physical carrier bank and active slots against the signed C3 embargo."""
     run = data / "tmp/writer_analog_20261124"
     newer = version == 2
     store = run / ("analog_store_v3" if newer else "analog_store")
@@ -199,7 +193,7 @@ def audit_writer_analog(data: Path, pools: SeedPools, *, version: int = 1) -> di
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--audit-writer-analog", type=Path, metavar="DATA", help="Audit the existing writer-analog donor archive.")

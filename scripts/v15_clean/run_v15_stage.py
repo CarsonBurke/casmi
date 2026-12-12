@@ -1,16 +1,4 @@
 #!/usr/bin/env python3
-"""Standalone `v15-clean-5eng` Stage-B Kaggle 2xT4 serving runner.
-
-Invoked after proven Stage-A (`fsi-fix` `w1.py`):
-  1. Collects `slot_fill.parquet` (single-GPU or 2xT4 `part*/slot_fill.parquet`), builds clean
-     Stage-A slate (`DB<=64 + SA_edit<=16 + SA_wri<=16`) with ZERO `s2`/`pc_sids`/`in_library`.
-  2. Verifies pinned SHA-256 provenance of all 5 flagship engines + aux sensors + Issuer v3.2.
-  3. Shards queries evenly across visible GPUs (`--devices 0,1` on 2xT4) and runs all 5 engines
-     sequentially in FP16 with `torch.cuda.empty_cache()` between engines (`<= 6 GiB` peak VRAM).
-  4. Merges scored shards on CPU, runs `UnifiedExactKeyIssuer v3.2`, verifies `0` NaNs and `0`
-     duplicate `metric_key`s per query, and emits `submission.csv` + `v15_stage_receipt.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +14,6 @@ from typing import Any
 
 
 def _bootstrap_casmi_cache_root(argv: list[str] | None = None) -> str:
-    """Ensure `CASMI_CACHE_ROOT` is set to a writable path BEFORE any `casmi.*` import freezes `casmi.cache.CACHE`."""
     existing = os.environ.get("CASMI_CACHE_ROOT")
     if existing:
         return existing
@@ -72,7 +59,6 @@ from casmi.v15_clean.serve import (  # noqa: E402
 
 
 def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
-    """Locate single-GPU `slot_fill.parquet` or concat 2xT4 `part*/slot_fill.parquet` shards."""
     direct = writer_work / "slot_fill.parquet"
     if direct.is_file():
         return direct
@@ -89,7 +75,7 @@ def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--writer-work", type=Path, required=True, help="Stage-A writer_work dir containing slot_fill.parquet")
     ap.add_argument("--ranked", type=Path, default=None, help="Optional Stage-A ranked.parquet (only formula read; s2 ignored)")
     ap.add_argument("--queries", type=Path, required=True, help="Stage-A queries.parquet")

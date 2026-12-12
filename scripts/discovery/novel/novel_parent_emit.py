@@ -1,5 +1,3 @@
-"""Seal actual writer prefixes, all alias checks and both indexed mixtures before grading."""
-
 from dataclasses import dataclass, field
 from time import perf_counter
 
@@ -38,8 +36,6 @@ def binding():
 
 @dataclass
 class Registry:
-    """One text and one identity per requested physical drawing, even on refills."""
-
     raw: np.ndarray
     ptr: np.ndarray
     texts: dict = field(default_factory=dict)

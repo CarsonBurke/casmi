@@ -1,5 +1,3 @@
-"""Transport exact physical slots to virtual carrier hypotheses on a new menu."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -14,7 +12,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True, nogil=True)
 def _shared(index, old_index, old_slot, owner, same):
-    """One owner and physical drawing, with unchanged carrier and isotope."""
     out = np.full(index.shape, -1, np.int32)
     size = 1
     while size < 2 * old_index.shape[1]:
@@ -81,7 +78,6 @@ def _join(prior, old_off, old_hits, off, hits, labels):
 
 
 def _local(index, raw):
-    """Restrict validation and repeated isotope passes to the working set."""
     valid = index > 0
     order = index[valid]
     dense = np.zeros_like(index)
@@ -95,7 +91,6 @@ def _local(index, raw):
 
 
 def assign(raw, old, old_slot, start, stop):
-    """Keep physical addresses global. CSR offsets in the returned chunk are local."""
     part = slice(start, stop)
     physical = replace(raw, index=raw.index[part], values=raw.values[part])
     require(np.array_equal(physical.values, old.values[part]), "different source peaks")

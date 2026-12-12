@@ -1,5 +1,3 @@
-"""Isolated parity read using H1 replay contexts and the exact live eight-row v13 issue."""
-
 import hashlib
 import json
 import runpy
@@ -84,7 +82,6 @@ def compare(signed, live, price):
 
 
 def legacy(model, table, physical, positions, anchor):
-    """Unmodified signed seven-arm issuer with its native weak-control reader."""
     import ast
     from types import SimpleNamespace as Namespace
 
@@ -110,16 +107,16 @@ def legacy(model, table, physical, positions, anchor):
         contest=Namespace(NAMES=tuple(range(7))),
     )
     for file, pin, keys in (
-        ("atom_weak", "5398cc33a70435997920cf4c8fda1c908ad0924db6b1e1af23ff11d9c4f3cc4f", {"Reader"}),
-        ("atom_ion_issue", "635bde3a3d994c196a093080573cd58b3cfad5f2d1f2befd4f3d9ddee41af46d", {"encode"}),
+        ("atom_weak", "53f0c6b4be88a48d593c5ba992732f5057403bf9c347a5bc7b54fff99d3cc338", {"Reader"}),
+        ("atom_ion_issue", "34855fc2e22edd7c94d49c78aa2a39c2d74e3169efe6442bb6fa7693a02ac7de", {"encode"}),
         (
             "atom_council_issue",
-            "8372f55a132238f66336c7ea6cef63ffb92d8da205d0291771d933376a9b8a17",
+            "3c15bf61d510215efc461a4c735e217810321048703edf19fd7a9d2116bab928",
             {"validate_positions"},
         ),
         (
             "atom_challenge_issue",
-            "e6b5c120ee21e6bcd57b92344babc59f6bdb9ddaf4d8617d42ed2c8dd79ce667",
+            "f80576e5d1c12f27b7c7d3e03857aa29a24a1e0491a88475eb7e016986936583",
             {"responses", "panel_identity", "predict"},
         ),
     ):

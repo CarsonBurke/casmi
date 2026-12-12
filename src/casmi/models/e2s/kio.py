@@ -1,22 +1,3 @@
-"""How the fragment-kinetics loader reads its store (`casmi.e2s.kpack` packs, read by `casmi.e2s.ktrain`), and what
-its read-ahead buys.
-
-A trainer collates each step from memory-mapped columns (`kpack.RaggedCollator`). kgroups' pack is 38 GB, larger than
-the page cache this machine leaves a run, and the full arm reads 99.9 % of its rows (the rank stream reads every
-training list each epoch), so a step's rows are mostly page-cache misses, each a blocking page fault. Measured on
-2026-11-15: a cold combined step read 38-55 MB from disk for the 13.5 MB it needs, since every fault reads ahead
-around itself, while collating from the page cache takes 3.5-8.3 ms a step. So `ktrain.StepBatches` reads ahead by
-default: it advises the maps random (a fault reads its page alone) and asks the kernel for exactly the byte ranges of
-each worker's next step (`KCollator.read_ahead`, MADV_WILLNEED), so its reads are issued together, ahead of the
-collation that needs them. Here its `read_ahead=False` is the baseline it is measured against (`ARMS`).
-
-    python -m casmi.e2s.kio analyse          # read runs per step of ktrain's streams (`run_stats`; current layout
-                                             # and `ktrain_layout`, the group order `access_order` builds)
-    python -m casmi.e2s.kio verify           # the loader yields the baseline's steps, byte for byte (CPU)
-    python -m casmi.e2s.kio bench            # loader throughput and bytes read per step, baseline and read-ahead:
-                                             # cold, warm, after a read's loader work, cold under background load
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,8 +14,6 @@ from casmi.e2s.ktrain import KCollator, StepBatches, nll_instances, rank_instanc
 
 
 def access_order(n: int, *seqs: np.ndarray) -> np.ndarray:
-    """Physical order of `n` rows: the rows of `seqs`, concatenated, each at its first occurrence; then the rows no
-    sequence names, in id order. A permutation of range(n)."""
     cat = np.concatenate([np.asarray(s, np.int64) for s in seqs] + [np.arange(n, dtype=np.int64)])
     _, first = np.unique(cat, return_index=True)
     return cat[np.sort(first)]
@@ -47,15 +26,10 @@ def inverse(order: np.ndarray) -> np.ndarray:
 
 
 def row_bytes(store: PackedStore) -> np.ndarray:
-    """Bytes of each row's record (by id), all columns, as the store holds them (`PackedStore.row_bytes`)."""
     return store.row_bytes()
 
 
 def run_stats(order: np.ndarray, step: np.ndarray, rows: np.ndarray, nbytes: np.ndarray) -> dict:
-    """Read runs of steps under a layout (`order`: physical row -> id): step[i] reads row rows[i] (repeats allowed).
-    A run is a maximal range of consecutive physical rows one step reads, its bytes its rows' (each column's run is
-    that column's share). Per step: rows, runs, MB; per run: KB; and the share of bytes read in runs of at least
-    128 KB (the default read-ahead window) and 1 MB."""
     key = np.unique((np.asarray(step, np.int64) << 32) | inverse(order)[rows])
     s, p = key >> 32, key & 0xFFFFFFFF
     new = np.r_[True, (s[1:] != s[:-1]) | (p[1:] != p[:-1] + 1)]
@@ -69,13 +43,6 @@ def run_stats(order: np.ndarray, step: np.ndarray, rows: np.ndarray, nbytes: np.
 
 
 def ktrain_layout(g, reader, n: int) -> tuple[np.ndarray, dict]:
-    """A physical order of the `n` rows of kgroups' store grouped by how ktrain reads them (`casmi.e2s.ktrain`: `Groups` g, `Reader` reader) and its regions:
-      hot   what a likelihood-only (mle) run reads: per group in group order, its training members' database rows
-            (the NLL stream), then the rows of its lists the reads score (S2, memorisation), in cell order;
-      lists per training list group with a rank unit, in group order, its list in list order (the rank stream);
-      rest  rows nothing reads.
-    The NLL stream reads members in a random order each epoch, so within the hot region only the reads' lists
-    gain from the order; the region is contiguous so that a page cache holding it holds every NLL row."""
     m = np.flatnonzero(g.trains)
     cells = []
     for members, terms in ((reader.s2_m, reader.s2_terms), (reader.memo_m, reader.memo_terms)):
@@ -98,9 +65,6 @@ def ktrain_layout(g, reader, n: int) -> tuple[np.ndarray, dict]:
 
 
 def ktrain_reads(plan, g, reader) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """What each step reads from kgroups' store: name -> (step, row) per read (`run_stats`'s input). "nll": the NLL
-    batch of each step; "rank": the rank batch of each phase-A step (each unit's list); "comb": both, a phase-A step
-    of the full arm; "reads": each batch of the kgroups read set."""
     nll = plan.nll
     out = {"nll": (np.searchsorted(nll.ends, np.arange(len(nll.item)), "right"), nll.item)}
     if plan.rank is not None:
@@ -117,8 +81,6 @@ def ktrain_reads(plan, g, reader) -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
 
 def _ktrain_inputs(groups: Path, arm: str = "full", plan: bool = True, reader: bool = True):
-    """kgroups' Groups, store, spectra, cost tables, plan (default KConfig of `arm`; None without `plan`) and Reader
-    (CPU, with counts)."""
     import torch
 
     from casmi.e2s.ktrain import CostTables, Groups, KConfig, PackedSpectra, Reader, build_plan, held_groups
@@ -155,16 +117,12 @@ def analyse(groups: Path) -> dict:
 
 
 def _sample_steps(plan, n: int) -> dict[str, tuple[int, int, bool]]:
-    """`n` consecutive steps of each kind from the middle of its phase: name -> (first, end, with rank). "comb": the
-    full arm's phase A (an NLL and a rank batch a step); "nll": phase B (an NLL batch alone, as every mle step)."""
     boundary, steps = len(plan.comb_bucket), len(plan.nll.ends)
     mid = (boundary + steps) // 2 - n // 2
     return {"comb": (boundary // 2 - n // 2, boundary // 2 - n // 2 + n, True), "nll": (mid, mid + n, False)}
 
 
 def _counters() -> dict[str, float]:
-    """This process's children's CPU seconds (the loader's workers: forked and joined, so `os.times` sees them),
-    and system-wide disk reads (MB), major faults and CPU seconds by kind."""
     t = os.times()
     vm = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
     cpu = Path("/proc/stat").read_text().splitlines()[0].split()[1:]
@@ -176,19 +134,12 @@ def _counters() -> dict[str, float]:
 
 
 def _meminfo() -> tuple[int, int]:
-    """(MemAvailable bytes, pages swapped in so far)."""
     avail = int(next(x for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable")).split()[1])
     swpin = int(next(x for x in Path("/proc/vmstat").read_text().splitlines() if x.startswith("pswpin ")).split()[1])
     return avail * 1024, swpin
 
 
 class Load:
-    """Background load for a benchmark: `cpu` busy processes and an anonymous-memory hog sized to leave about
-    `leave_gb` GB available (never less than `floor_gb`: the machine is shared and systemd-oomd kills under
-    pressure). A watcher reads MemAvailable and swap-ins every second and kills the hog at once if available
-    memory falls under `release_gb` or more than `release_swapin_mb` MB a second are swapped in (`info` records
-    when). Stopped and freed on exit."""
-
     def __init__(self, cpu: int = 0, leave_gb: float = 0.0, floor_gb: float = 20.0, release_gb: float = 12.0,
                  release_swapin_mb: float = 100.0):
         self.cpu, self.leave_gb, self.floor_gb = cpu, leave_gb, floor_gb
@@ -247,8 +198,6 @@ class Load:
 
 
 def drop_cached(path: Path) -> None:
-    """Evicts a directory's files (recursively) from the page cache (POSIX_FADV_DONTNEED): a cold start, for a
-    benchmark. Only for files no running job reads."""
     for p in Path(path).rglob("*"):
         if p.is_file() and not p.is_symlink():
             fd = os.open(p, os.O_RDONLY)
@@ -259,7 +208,6 @@ def drop_cached(path: Path) -> None:
 
 
 def mapped_by(path: Path) -> list[int]:
-    """Processes (other than this one) that have files under `path` mapped."""
     root, me, out = str(Path(path).resolve()), os.getpid(), []
     for proc in Path("/proc").iterdir():
         if proc.name.isdigit() and int(proc.name) != me:
@@ -272,8 +220,6 @@ def mapped_by(path: Path) -> list[int]:
 
 
 def _read_pass(reader, workers: int) -> dict:
-    """A full read's loader work (`ktrain.Reader.__call__(full=True)`: S1, kgroups' read set and S1's own, every
-    batch collated as the read collates it), without the model: what a read evicts from the page cache."""
     from torch.utils.data import DataLoader
 
     from casmi.e2s.kpack import RaggedCollator
@@ -290,21 +236,16 @@ def _read_pass(reader, workers: int) -> dict:
 
 
 def step_rows(plan, g, s: int, with_rank: bool) -> np.ndarray:
-    """Store rows step `s` of `plan` collates (`KCollator`'s instances): its NLL items, and with the rank stream its
-    units' list rows."""
     rows = nll_instances(*plan.nll.batch(s))[0]
     return np.r_[rows, rank_instances(g, *plan.rank.batch(s))[0]] if with_rank else rows
 
 
 def step_spectra(plan, s: int, with_rank: bool) -> np.ndarray:
-    """Spectra step `s` of `plan` collates."""
     spec = plan.nll.batch(s)[2]
     return np.r_[spec, plan.rank.batch(s)[2]] if with_rank else spec
 
 
 class _Measured(StepBatches):
-    """`StepBatches` whose workers each write what they read (`_proc_io`) to `io_dir` when their steps are done."""
-
     io_dir: str = ""
 
     def __iter__(self):
@@ -321,7 +262,6 @@ ARMS = {"baseline": False, "read_ahead": True}
 
 
 def _proc_io() -> dict[str, float]:
-    """This process's bytes fetched from storage (page faults and read-ahead included), major faults, CPU."""
     io = dict(line.split(": ") for line in Path("/proc/self/io").read_text().splitlines())
     stat = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
     t = os.times()
@@ -335,18 +275,12 @@ def _collates(plan, store, spectra, g, with_rank: bool, zeroed: bool = False):
 
 
 class _ZeroedCollator(KCollator):
-    """Collates into a zeroed buffer: collation writes only up to its counts, so two collations of a batch compare
-    byte for byte only so."""
-
     def __call__(self, nll, rank=None, out=None):
         return super().__call__(nll, rank, np.zeros(self.nbytes, np.uint8))
 
 
 def _loader_pass(arm: str, plan, store, spectra, g, a: int, b: int, with_rank: bool, workers: int,
                  zeroed: bool = False, keep: bool = False):
-    """Steps [a, b) through arm `arm`'s loader (`workers` processes, as the trainer's): steps/s, and per step what
-    the workers read and spent (`_proc_io`, summed over workers) and the system's counters (`_counters`). With
-    `keep`, also the batches (step, shape, buffer bytes)."""
     from torch.utils.data import DataLoader
 
     with tempfile.TemporaryDirectory(dir="/dev/shm") as io_dir:
@@ -371,7 +305,6 @@ def _loader_pass(arm: str, plan, store, spectra, g, a: int, b: int, with_rank: b
 
 
 def needed_mb(plan, g, store, spectra, a: int, b: int, with_rank: bool) -> float:
-    """Mean bytes per step that steps [a, b) need from the store and spectra (records and peaks of their rows)."""
     nb = row_bytes(store)
     per_peak = spectra.mz.itemsize + spectra.w.itemsize + (spectra.feat[0].nbytes if spectra.feat is not None else 0)
     tot = 0
@@ -383,8 +316,6 @@ def needed_mb(plan, g, store, spectra, a: int, b: int, with_rank: bool) -> float
 
 
 def verify(groups: Path, n: int = 24, workers: int = 3) -> dict:
-    """The loader (read-ahead on, its default) yields the baseline's steps in the same order, byte for byte (zeroed buffers), for `n`
-    steps of each kind (`_sample_steps`), over `workers` workers."""
     _, g, store, spectra, _, plan, _ = _ktrain_inputs(groups, reader=False)
     out = {}
     for name, (a, _, with_rank) in _sample_steps(plan, n).items():
@@ -399,12 +330,6 @@ def verify(groups: Path, n: int = 24, workers: int = 3) -> dict:
 
 def bench(groups: Path, n: int = 150, workers: int = 4, repeats: int = 2, load_cpu: int = 0,
           leave_gb: float = 20.0) -> dict:
-    """Loader throughput and bytes read per step, baseline and read-ahead (`ARMS`), on the same `n` steps of each
-    kind (`_sample_steps`), on kgroups at `groups`, store and spectra memory-mapped as in a run. Per arm and kind:
-    `repeats` cold passes (store and spectra evicted from the page cache before each, which this refuses while
-    another process maps them; arms alternate), two warm passes (the second all cached: collation alone), a read's
-    loader work (`_read_pass`) then a pass ("after_read"), and with `load_cpu` a cold pass under
-    `Load(load_cpu, leave_gb)`."""
     import torch
 
     from casmi.e2s.ktrain import KConfig, Reader
@@ -448,7 +373,7 @@ def bench(groups: Path, n: int = 150, workers: int = 4, repeats: int = 2, load_c
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("analyse", "verify", "bench"))
     ap.add_argument("--groups", type=Path, default=Path(__file__).resolve().parents[4] / "data/e2s/kgroups")
     ap.add_argument("--steps", type=int, default=150)

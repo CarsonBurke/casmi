@@ -1,5 +1,3 @@
-"""Reuse projected earlier drawings and price only physical proposals of this policy."""
-
 import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -61,7 +59,6 @@ def _matches(current, ptr, archive_raw, archive_ptr, reuse):
 
 
 def reusable(raw, ptr, digest):
-    """Only exact drawing bits are reusable. Owner rows and scores stay inaccessible here."""
     doc = read_receipt(archive.issue.ROOT / "receipt.json", archive.PRODUCTS)
     with np.load(checked(archive.issue.ROOT / "menu.npz", doc["menu"]), allow_pickle=False) as f:
         lengths = f["length"]

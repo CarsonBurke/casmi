@@ -1,5 +1,3 @@
-"""Conditional evidence against uniform and posterior-weighted formula competitors."""
-
 from __future__ import annotations
 
 import torch
@@ -16,7 +14,6 @@ def decode(packed):
 
 
 def relative(groups, logits, channels, counts, environment):
-    """All references are local to a formula. Padding is its own inert group."""
     same = groups[:, :, None] == groups[:, None, :]
     n = same.sum(-1, keepdim=True).float()
     uniform = same.float() / n
@@ -83,7 +80,6 @@ class Reader(conditional_innovation.Reader):
 
 
 def weight(packed, targets):
-    """Case-control tilt on observed curated positives only."""
     flags = packed[..., 6].gather(1, targets.clamp_max(packed.size(1) - 1)[:, None])[:, 0]
     selected = (targets < packed.size(1)) & ((flags & 35) != 0)
     w = 1.0 + 7.0 * selected.float()

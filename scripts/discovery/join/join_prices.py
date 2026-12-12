@@ -1,5 +1,3 @@
-"""Price each requested owner and physical graph once and restore two separate policies."""
-
 from time import perf_counter
 
 import numpy as np
@@ -14,7 +12,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 
 def requests(menu, prior):
-    """Combine physical lookups without carrying an offer from one policy into the other."""
     require(
         np.array_equal(menu["owners"], prior["owners"])
         and np.array_equal(menu["group"], prior["group"])
@@ -116,7 +113,6 @@ def run(name, pin, database, assay):
 
 
 def fixed(name, pin):
-    """This arm's scores on the *unchanged* 38295 menu, in its original order."""
     root = issue.ROOT / name
     doc = read_receipt(root / "prices.json", pin)
     meta = read_receipt(root / "menus.json", doc["menu_pin"])

@@ -1,11 +1,3 @@
-"""Use internal transitions as measurements of directed bond activation.
-
-The transition probability is estimated *before* conditioning the predicted
-ion rates on that measurement. The expectation of posterior minus prior
-activation vanishes under the model. In particular, a transition with LR
-one changes neither the site states nor the molecular log score.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -18,7 +10,6 @@ ARMS = ("factor", "raw", "internal", "posterior", "rich")
 
 
 def activation(rate: Tensor, likelihood: Tensor) -> tuple[Tensor, Tensor]:
-    """Log evidence and centered posterior with an exact no-information limit."""
     prob = -torch.expm1(-rate)
     update = prob * (likelihood - 1)
     gain = torch.log1p(update)
@@ -27,8 +18,6 @@ def activation(rate: Tensor, likelihood: Tensor) -> tuple[Tensor, Tensor]:
 
 
 class Reader(scan_marks.Reader):
-    """Condition the shared precursors of charged K1 and K2 routes."""
-
     primary = path_primary.Reader.primary
 
     def __init__(self, arm: str):

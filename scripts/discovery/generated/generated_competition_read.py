@@ -1,5 +1,3 @@
-"""Post-lock grades for factual and shuffled spectra on one compact held source."""
-
 import hashlib
 from collections import Counter
 from itertools import chain
@@ -24,7 +22,6 @@ OUT = fit.ROOT / "grade.json"
 
 
 def formula(code):
-    """Exact elemental atom counts including implicit hydrogen, and formal charge."""
     words = np.frombuffer(code, "<u4")
     n = int(words[0])
     atoms = words[1 : 1 + n]
@@ -54,11 +51,6 @@ def target_graphs(graphs, roles, masks, table):
 
 
 def contact(targets, graphs, offers, masks, r, table):
-    """A post-lock upper bound on target overlap with generated training rivals.
-
-    Only existing skeleton rows for the exact menus are read. No additional
-    canonicalization or held-role pruning.
-    """
     rows = offers.filter(pl.Series(masks["fit"][masks["ordinals"]]))
     eligible = bank.drawings(rows)
     codes = {
@@ -108,11 +100,6 @@ def policies(prior, raw):
 
 
 def augmented(names, keys, common, raw, target, tkey, target_logit):
-    """Diagnostic choice. Replace all existing positive aliases by one measured answer.
-
-    No route-vote prior is defined for an insertion. Restore the same digest
-    tie order as an actual graph nomination, regardless of label position.
-    """
     keep = np.flatnonzero(np.asarray(keys, object) != tkey)
     candidates = [names[i] for i in keep] + [target]
     require(len(set(candidates)) == len(candidates), "truth failed canonical match")

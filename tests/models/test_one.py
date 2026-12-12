@@ -1,5 +1,3 @@
-"""The graph writer (`casmi.one`): representation, equivariance, the bound, sampling validity, decoding."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -113,8 +111,6 @@ def test_corrupt_hides_exactly_k_symmetrically():
 
 
 class Factorised(Denoiser):
-    """Logits that ignore the graph: an exactly factorised model, whose log-likelihood is known in closed form."""
-
     def __init__(self):
         super().__init__(SMALL)
         gen = torch.Generator().manual_seed(1)
@@ -152,9 +148,6 @@ def test_chunk_log_prob_is_exact_for_a_factorised_model(K):
 
 
 def test_loss_on_a_toy_falls_to_its_floor_and_the_trained_model_writes_the_molecule():
-    """One molecule's graph learnt from scratch. An exchangeable model's bound on a labelled graph cannot fall below
-    the log of the graph's labellings, prod_e n_e! / |Aut| (here 4! for C4NO, no symmetry): the bound falls to
-    near that floor, and most samples are the molecule."""
     import math
 
     torch.manual_seed(0)
@@ -188,7 +181,6 @@ def test_loss_on_a_toy_falls_to_its_floor_and_the_trained_model_writes_the_molec
 
 
 def test_samples_respect_the_valence_bound(model):
-    """An untrained model's samples: every atom's lower-bound valence is within its element's largest."""
     g = graphs()
     drawn, logq, _ = sample(model, g, condition(len(SMILES), SMALL.d), steps=7, generator=torch.Generator().manual_seed(0))
     real = g.real

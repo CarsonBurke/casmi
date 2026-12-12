@@ -1,10 +1,3 @@
-"""Ex-post RR25 limits on an immutable, one-slot-per-key ranking.
-
-One dimension uses all crossings, including the exact tolerance boundaries.
-Two dimensions use branch-and-bound on four compact projective triangles.
-Neither method exports a maximizing parameter or a modified ranking.
-"""
-
 from __future__ import annotations
 
 import heapq
@@ -19,8 +12,6 @@ from casmi.metric import TIE_RTOL, expected_rr
 
 @dataclass(frozen=True)
 class Ranks:
-    """Compact owner and negative indices, restricted to owners with a truth."""
-
     slot: np.ndarray
     q: np.ndarray
     target: np.ndarray
@@ -60,11 +51,6 @@ class Ranks:
 
 
 def intervals(r, base, direction, side):
-    """For each rival, return the open interval of strict superiority or inferiority.
-
-    side*(rival - answer) must exceed all three affine functions
-    eps, eps*answer and -eps*answer simultaneously.
-    """
     idx = r.target[r.q]
     y, x = base[idx], direction[idx]
     delta = side * (base[r.slot] - y)
@@ -91,13 +77,6 @@ def intervals(r, base, direction, side):
 
 
 def sweep(r, base, direction, weights):
-    """All real additive coefficients. Each column of weights is one objective.
-
-    At a crossing remove all closing strict intervals, score the point with
-    its ties, then add all opening intervals. Include zero and both rays.
-    The higher-dimensional oracle allowing a different coefficient on every
-    owner falls out of the same cumulative events.
-    """
     r.scores(base, direction)
     n = len(r.total)
     require(
@@ -164,14 +143,6 @@ class Vertex:
 
 
 class Plane:
-    """Bound RR over two additive corrections with unlimited signs and magnitudes.
-
-    Represent (a,b) by homogeneous coordinates (z,u,v), z>0, a=u/z, b=v/z.
-    All comparisons are linear tests in these coordinates including the tie
-    convention. A strict lower certificate on each finite vertex and a weak
-    one on each infinite vertex holds over every finite point of a triangle.
-    """
-
     def __init__(self, r, base, x, y, weights):
         r.scores(base, x, y)
         require(

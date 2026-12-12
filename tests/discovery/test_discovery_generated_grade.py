@@ -1,5 +1,3 @@
-"""Data-free audit of the compact generated competition, including the conditional read."""
-
 import numpy as np
 import pytest
 

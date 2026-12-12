@@ -1,5 +1,3 @@
-"""Score ragged extensions only. Preserve the single 39963 complete response."""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +53,6 @@ def binding():
 
 
 def context(v, owner, audit, device):
-    """Gather exactly the signed owner contexts with a two-level packed mapping."""
     cols = []
     base = 0
     for role in inputs.ROLES:

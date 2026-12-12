@@ -1,5 +1,3 @@
-"""Quantify information and excess confidence of a fixed Bernoulli residual."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ HEAD = "bc2505f86fd9a34e1d7404051f5cafea3b813482410d83350d93fd81916a0fad"
 
 
 def contributions(x, y, b):
-    """At scale zero the derivative determines whether any positive scale helps."""
     x = np.asarray(x, dtype=float)
     p = expit(np.asarray(b, dtype=float))
     slope = np.sum(x * (y - p), axis=1)
@@ -55,7 +52,6 @@ def contributions(x, y, b):
 
 
 def unrelated(x, y, b, slope):
-    """Exact off-diagonal mean, excluding matched x,y pairs even from the centroid."""
     n = len(x)
     require(n == len(y) and n > 1, "need at least two independent observations")
     offset = y.sum(0, dtype=float) - n * expit(b.astype(float))

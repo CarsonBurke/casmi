@@ -1,5 +1,3 @@
-"""Native packed positive-only HybridFragPhysics and its shared molecular states."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -15,8 +13,6 @@ from casmi.specworld.contracts import MolBatch, MolState
 
 
 class PackedConditionEncoder(ConditionEncoder):
-    """Keep the native acquisition prior and retain all observed CE ordinals."""
-
     def __init__(self, cfg: ForwardConfig):
         super().__init__(cfg)
         with torch.random.fork_rng(devices=[]):
@@ -35,12 +31,9 @@ class PackedConditionEncoder(ConditionEncoder):
 
 
 class PackedMolTrunk(MoleculeEncoder):
-    """Use the same native graph encoder for compact replay and shared MolState inference."""
-
     def forward_state(
         self, batch: MolBatch, encode_slots: Callable[..., torch.Tensor],
     ) -> MolState:
-        """Encode a SpecWorld slate using its supplied retrieval-slot head."""
         batch.validate()
         b, k, a = batch.atom_mask.shape
         if a < 1 or batch.atom_feat.shape[-1] != len(self.atom_emb):
@@ -83,13 +76,6 @@ class PackedMolTrunk(MoleculeEncoder):
 
 
 class PackedHybridFragPhysics(ForwardModel):
-    """V5 exact decision branch on the existing compact acquisition/cut tape.
-
-    Fitting uses the native oriented cut encoder, complement/isomer cascade,
-    affine item head and calibrated packed likelihood. The signed runner
-    supplies the fixed isotope matcher used during both fit and replay.
-    """
-
     molecule_encoder = PackedMolTrunk
     condition_encoder = PackedConditionEncoder
 

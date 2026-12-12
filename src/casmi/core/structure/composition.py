@@ -1,27 +1,3 @@
-"""A structure's heavy-atom composition and its skeleton's ring count, read from the SMILES text, with no parse.
-
-Both are functions of the skeleton (`casmi.structure.skeleton`: heavy atoms by element, bonds to a metal cut), so two
-structures of one metric key share them. They are a necessary condition only, a coarser one than the skeleton, at
-about a three-hundredth of its cost (a numba scan of the text: ~.3 us a structure against the skeleton's ~100 us), so
-a gate that keys only the structures whose skeleton is a target's (`casmi.chem.keys_sharing`) reads them first and
-draws skeletons only for the structures they leave.
-
-`composition_rings(smiles)` gives per SMILES:
-  composition  a 64-bit digest of the counts of its non-hydrogen atoms by atomic number (a dummy `*` is 0), as
-               RDKit counts them parsing the SMILES; 0: unknown (text outside the subset read: any character or
-               bracket atom it does not know), which matches every composition
-  rings        the cyclomatic number E - V + C of the skeleton graph; -1: unknown, which matches every count. In a
-               SMILES the chain and branch bonds form a spanning tree of each dot-separated part, so the ring-closure
-               bonds number E - V + C. Unknown where that does not hold of the skeleton: the text holds a hydrogen
-               atom of its own or an atom whose bonds the skeleton cuts (a metal, a dummy), or a ring-closure bond
-               spans a dot (`C1.C1` is ethane)
-
-Read: the organic subset (B C N O P S F Cl Br I, aromatic b c n o p s, `*`), bracket atoms (`[` isotope, an element
-symbol RDKit knows or aromatic b c n o p s se as te, then anything up to `]`), bond and branch symbols `-=#$:/\\.()`,
-and ring-closure labels (a digit, `%nn`, `%(n...)`). An element symbol followed by another lowercase letter is not
-read. A digest equal for two different compositions only lets a pair through to the skeleton: never a wrong answer.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -67,7 +43,6 @@ def _digit(c: int) -> bool:
 
 @njit(cache=True, inline="always")
 def _mix(h: np.uint64, v: np.uint64) -> np.uint64:
-    """splitmix64 of `h` xor `v`."""
     x = (h ^ v) + np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
@@ -204,7 +179,6 @@ def _scan(heap: np.ndarray, off: np.ndarray, one: np.ndarray, two: np.ndarray, a
 
 
 def composition_rings(smiles: pl.Series) -> tuple[np.ndarray, np.ndarray]:
-    """(composition (n,) u64, rings (n,) i32) of each of `smiles` (module docstring); a null is unknown (0, -1)."""
     arrow = smiles.cast(pl.String).rechunk().to_arrow().cast("large_string")
     _, offsets, data = arrow.buffers()
     off = np.frombuffer(offsets, np.int64, len(arrow) + 1, arrow.offset * 8)

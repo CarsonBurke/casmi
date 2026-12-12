@@ -1,11 +1,3 @@
-"""Conditional ion likelihood with a common opportunity denominator.
-
-The contribution of a detected ion is the sum of its possible origins. The
-normalizer includes *all* directed routes, including the ones with no marks.
-The positive mark factor is learned discriminatively, so this is a score,
-not a calibrated density of measured masses.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -18,7 +10,6 @@ ARMS = ("count", "reliability", "environment", "original")
 
 
 def exposure_features(peaks: Tensor) -> Tensor:
-    """Measured reliability inputs, independent of the candidate and its hit set."""
     mz, loss, pmz, fraction, power, _, _, pol, nce, nscan = peaks[..., :10].unbind(2)
     ce = peaks[..., 10:].sum(-1) / nce.clamp_min(1)
     return torch.stack(
@@ -57,7 +48,6 @@ class Exposure(nn.Module):
 
 
 def conditional(mass: Tensor, integral: Tensor, weight: Tensor, scans: Tensor) -> Tensor:
-    """Unit background plus route intensities, conditional on observing these marks."""
     evidence = mass.view(*integral.shape, weight.size(1)).log1p()
     marked = (evidence * weight[:, None, :]).sum(2)
     expected = integral.log1p() * weight.sum(1, keepdim=True)

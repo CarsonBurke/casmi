@@ -1,5 +1,3 @@
-"""Pair-local chemistry on a single measured spectrum. Candidate order is fixed on every query."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -51,11 +49,6 @@ WIDTH = len(NAMES)
 
 @njit(cache=True, nogil=True)
 def _series(mz, weight, precursor, available, out):
-    """Propagate only through compatible *observed* parent → child differences.
-
-    Last available row is the intact molecule. Parent acquisition metadata can
-    explain a direct loss, never an outgoing edge for a fictitious observation.
-    """
     n = len(mz)
     for k, loss in enumerate(LOSSES):
         start = 0
@@ -79,7 +72,6 @@ def _series(mz, weight, precursor, available, out):
 
 @njit(cache=True, nogil=True)
 def _join(mz, weight, charge, carrier, carrier_h, precursor, molecule, out):
-    """Match the same 64 ion lanes and inclusive tolerances as ion_direction_paths."""
     if not len(mz):
         return
     mass, fm, order, first, following, cuts, indices, lo, hi, ends, site, changed, motifs, stats = molecule
@@ -215,7 +207,6 @@ def descriptors(
     *,
     scans_per_pair: int = 1,
 ) -> np.ndarray:
-    """Evaluate ordered pairs on one scan at a time, reusing molecular geometry across repeats."""
     rows, scan_ids = np.asarray(rows), np.asarray(scan_ids)
     require(
         scans_per_pair in (1, 2)

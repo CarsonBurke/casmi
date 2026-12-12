@@ -1,5 +1,3 @@
-"""Small synthetic controls for interventions on a frozen single-acquisition reader."""
-
 import numpy as np
 import pytest
 import torch

@@ -58,7 +58,6 @@ def test_calibrator_leaves_no_useful_residual_at_zero_scale():
     assert nonnegative_listwise_weight(base, residual, y, np.array([2, 2])) == 0.
 
 
-
 def test_score_receipt_binds_the_actual_staged_acquisition_manifest(tmp_path):
     tape, score = tmp_path / "scores.parquet", tmp_path / "scores.json"
     tape.write_bytes(b"example")

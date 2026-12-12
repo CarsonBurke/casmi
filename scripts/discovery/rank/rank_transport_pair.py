@@ -1,9 +1,3 @@
-"""Apply the rank stress to a future validated control and trial.
-
-Use python -m scripts.discovery.rank_transport_pair CONTROL TRIAL.
-The cumulative screen registers the pair before the diagnostic sees outcomes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +16,6 @@ FRAME = "tmp/redteam_20261208/panel/w1_frame.parquet"
 
 
 def historical_ranks(data, exact):
-    """Read only both anchor tapes and the signed identifier lookup."""
     files = {k: transfer.checked(data / k, deltas.SOURCES[k]) for k in (INDICES, FRAME, SCORES)}
     lookup = pl.read_parquet(files[INDICES], columns=["mol_id"]).with_row_index("qid")
     rows = (
@@ -77,7 +70,7 @@ def compare(data, control, trial):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("control", type=Path)
     parser.add_argument("trial", type=Path)
     args = parser.parse_args()

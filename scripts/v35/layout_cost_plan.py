@@ -1,10 +1,3 @@
-"""Resource-only alternatives for the physical reader's graph-major packing.
-
-Treat raw (scan, drawing) requests as unique. Return one permutation per outer
-call. Integrating an inner permutation requires an inverse scatter before the
-graph-major reader and a separate rounding-parity check.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +17,6 @@ CENSUS = "23d95923a134f7c986b3b6c332e26087e1519d7a0f6da47873fa7377789ea176"
 
 
 def connected(owner, rows):
-    """Components of the owner–drawing graph, without expanding ownership cliques."""
     if owner.ndim != 1 or owner.shape != rows.shape or not len(owner):
         raise ValueError("bad owner and drawing keys")
     _, ordered, position = np.unique(owner, return_index=True, return_inverse=True)
@@ -38,12 +30,6 @@ def connected(owner, rows):
 
 
 def coalesce(owner, rows, cost, workers=2, limit=census.BUDGET):
-    """List of worker queues containing complete-owner outer calls as instance indices.
-
-    Keep connected components together unless they exceed the soft capacity.
-    Pack internally in original component order, balancing indivisible units by
-    actual expanded fragments. No held or label information enters the dispatch.
-    """
     if workers < 1 or cost.shape != owner.shape or (cost <= 0).any():
         raise ValueError("invalid worker budget or workload")
     position, labels, first = connected(owner, rows)
@@ -77,7 +63,6 @@ def coalesce(owner, rows, cost, workers=2, limit=census.BUDGET):
 
 
 def width_order(atoms):
-    """Store-key -> graph rank for use as a sorting key. Preserve store order within bins."""
     if atoms.ndim != 1 or (atoms <= 0).any():
         raise ValueError("invalid atom sizes")
     classes = np.frexp(atoms + 1)[1].clip(6)
@@ -85,7 +70,6 @@ def width_order(atoms):
 
 
 def grouped(g):
-    """Relabel dense graph IDs for sorting in the simulator, without changing chemistry."""
     rank = width_order(g.atoms)
     key = np.argsort(rank)
     result = replace(

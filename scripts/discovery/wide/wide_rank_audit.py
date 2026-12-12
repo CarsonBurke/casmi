@@ -1,5 +1,3 @@
-"""Recheck frozen held tapes and split their log loss into event and identity terms."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ EMPTY = ("AZCBNPLTVWNGJK", "FYOQOHQCGIMAPD")
 
 
 def decompose(start, retain, truth, raw, outside):
-    """Partition the categorical log loss without dropping tail or outside outcomes."""
     head = np.logaddexp.reduceat(np.where(retain, raw, -np.inf), start)
     tail = np.logaddexp.reduceat(np.where(retain, -np.inf, raw), start)
     by_event = np.column_stack((head, tail, outside))

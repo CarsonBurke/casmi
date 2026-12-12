@@ -1,14 +1,3 @@
-"""Focused unit tests for `SpecUni v32-DeepScale`:
-1. `detach_fwd_from_list=False` flows discriminative `L_list` gradients into Head-1 (`ll_fwd`),
-   while `detach_fwd_from_list=True` blocks them.
-2. Shift-invariant `ll_fwd_perm` SwapGuard loss (`fwd_perm_weight > 0`, `off_weight=0.0`) flows
-   anti-prior gradients into `ll_fwd_perm` and is 100% invariant to arbitrary constant shifts
-   (preserving generative log-likelihood calibration).
-3. Whole-bag `bag_ce_drop_prob` masks ALL scans of dropped bags consistently across Head-1 and
-   Head-2/3 during `model.train()`, and is a 0-ULP no-op during `model.eval()`.
-4. `su32_*` pure-physics columns are accepted by `Clean Slim-Stack Issuer v2.1` allowlist.
-"""
-
 from __future__ import annotations
 
 import torch

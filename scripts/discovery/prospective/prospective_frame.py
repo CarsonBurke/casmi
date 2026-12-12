@@ -1,5 +1,3 @@
-"""Bind raw competition scans before annotations. No key, formula or mass errors enter this projection."""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,12 +46,6 @@ def sha(path):
 
 
 def physical_digest(path):
-    """Hash only source and observed Parquet pages. Skip annotations and bind all rows.
-
-    The lengths delimit compressed dictionary + data pages. Projected columns
-    are bound to their names and physical row-group boundaries, never to their
-    offsets after molecular columns whose compressed sizes can change.
-    """
     pf = pq.ParquetFile(path)
     fields = ("ingest_lib", *OBSERVED)
     digest = hashlib.sha256(b"competition source projection v2")
@@ -86,7 +78,6 @@ def physical_digest(path):
 
 
 def projected(path, sources=tuple(EXPECTED), *, columns=OBSERVED):
-    """Use only source IDs and the ten fields present at deployment, in physical scan order."""
     pf = pq.ParquetFile(path)
     pos = 0
     keep = pa.array(sources)

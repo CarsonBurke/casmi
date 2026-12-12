@@ -1,5 +1,3 @@
-"""Build CPU indices once for a resident V35 slate dataset."""
-
 from __future__ import annotations
 
 import operator
@@ -25,7 +23,6 @@ def _axes(start, ion_off):
 
 
 def _pack(ids, width, peaks, budget):
-    """Take the longest feasible prefix of each suffix, using the actual maximum K."""
     batches = []
     tokens = slots = 0
     sizes = np.arange(1, min(len(ids), budget) + 1)
@@ -41,15 +38,6 @@ def _pack(ids, width, peaks, budget):
 
 
 def plan(start, ion_off, budget=2048) -> list[np.ndarray]:
-    """Minimize steps per width bucket, breaking ties by padded peak then slot cost.
-
-    The budget counts candidate slots including padding (batch size times max K).
-    Sorting by decreasing K admits a minimum-step packing. Given any feasible
-    packing, sort its batches by decreasing maximum K. Filling the same capacities
-    with the sorted owners never raises a maximum, and taking the longest feasible
-    prefix cannot require more steps. Also try prioritizing peak lengths when it
-    reduces padding at the same step count. Equal shapes keep their source order.
-    """
     start, ion_off = _axes(start, ion_off)
     budget = operator.index(budget)
     width = np.diff(start)
@@ -76,11 +64,6 @@ def plan(start, ion_off, budget=2048) -> list[np.ndarray]:
 
 
 def boundaries(start, ion_off, owners):
-    """Return global slot [B,K] and peak [B,K,P] indices with -1 for every padding cell.
-
-    Only visit these owners. K and P are local maxima with one masked peak column
-    for a batch without observed peaks. Owners retain the caller's order.
-    """
     start, ion_off = _axes(start, ion_off)
     owners = _vector(owners, "owners")
     if np.any((owners < 0) | (owners >= len(start) - 1)):

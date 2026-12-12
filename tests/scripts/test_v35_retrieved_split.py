@@ -1,5 +1,3 @@
-"""Only synthetic, preprojected TRAIN custody rows enter these split tests."""
-
 import hashlib
 
 import numpy as np

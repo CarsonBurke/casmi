@@ -1,19 +1,3 @@
-"""100.000% V4 + Opaque-H2 Alias-Clean `SpecUni v33-AliasClean` Stage-1 + Hardened Gate driver.
-
-Trains `SpecUni v33-AliasClean` (Stage-1, 10,000 steps, 6L cross / 4L duel, 65/35 libopen2/s3_fit,
-2x Orbitrap, bag_ce_drop_prob=0.25) on top of the 100% H2-alias-clean `Forward-v6b-v2-AliasClean`
-backbone (`runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt`), permanently removing the
-last inherited 1-owner / 25-scan embargo exposure from `SpecUni`.
-
-Fail-closed input verification asserts BEFORE training or gate eval:
-  - Backbone `config.json` has `audit.h2_alias_closure_leak_check == 0`,
-    `audit.h2_mask_leak_check == 0`, `audit.v4_leak_check == 0`,
-    `audit.owner_leak_check == 0`, `audit.copy_scan_leak_check == 0`.
-  - Backbone checkpoint SHA-256 matches the pinned clean build (when pinned).
-  - Tanimoto hard-rival index `meta.json` has `v4_leak_check == 0`,
-    `h2_mask_leak_check == 0`, `n_owners == 302540`, and pinned `h2_embargo_mask_sha256`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -80,7 +64,6 @@ def verify_v33_alias_clean_inputs(
     expected_ckpt_sha256: str | None = V6B_CLEAN_EMA_SHA256,
     expected_h2_mask_sha256: str = PINNED_H2_MASK_SHA256,
 ) -> dict:
-    """Fail-closed verification that backbone + Tanimoto hard index are 100.000% V4 + H2 alias-clean."""
     cfg_path = v5_run_dir / "config.json"
     ckpt_path = v5_run_dir / v5_ckpt_name
     tan_meta_path = tanimoto_hard_dir / "meta.json"
@@ -161,7 +144,6 @@ def verify_ckpt_provenance_binding(
     *,
     ck: dict | None = None,
 ) -> dict:
-    """Fail-closed provenance check binding a gated/resumed checkpoint to the verified alias-clean backbone."""
     if ck is None:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     model_sd = ck.get("model")
@@ -209,7 +191,6 @@ def verify_ckpt_provenance_binding(
 
 
 def verify_stage1_resume_provenance(s1_dir: Path, receipt: dict) -> None:
-    """Fail closed if stage1 would auto-resume from an unverified or mismatched ckpt_last.pt."""
     ckpt_last = s1_dir / "ckpt_last.pt"
     if not ckpt_last.is_file():
         return
@@ -232,7 +213,6 @@ def run_v33_gate(
     allow_diagnostic_export: bool = False,
     input_receipt: dict | None = None,
 ) -> dict:
-    """Hardened v33 pure-physics gate (cap120k + chunk_k=24, closed-Kuhn k64 & k128, registered table_perm export)."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)

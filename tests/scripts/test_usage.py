@@ -24,7 +24,6 @@ def _init(barrier) -> None:
 
 
 def _task(_: int) -> dict:
-    """Allocate HELD bytes and burn BUSY CPU seconds, holding the memory while the other worker holds its own."""
     held = np.ones(HELD // 8)
     start = time.process_time()
     while time.process_time() - start < BUSY:
@@ -89,8 +88,6 @@ if __name__ == "__main__":
 
 
 def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
-    """`scripts/chain_sf/rss.py` around `systemd-run --scope`: it watches the scope the command moved into (its
-    forkserver workers included), not its own cgroup, and keeps the last sample once that scope has gone."""
     command = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", sys.executable, "-c", _ALLOCATE]
     if shutil.which("systemd-run") is None or subprocess.run(
             ["systemd-run", "--user", "--scope", "-q", "true"], capture_output=True).returncode != 0:
@@ -107,8 +104,6 @@ def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
 
 
 def test_process_peak_is_the_childs_own_after_exec():
-    """A child exec'd from a parent holding HELD bytes reports its own small peak, not the parent's (ru_maxrss
-    survives execve; VmHWM does not)."""
     held = np.ones(HELD // 8)
     held[::512] += 1.0
     code = "import json; from casmi.usage import process; print(json.dumps(process()))"
@@ -118,8 +113,6 @@ def test_process_peak_is_the_childs_own_after_exec():
 
 
 def test_an_mlq_attempts_own_scope_is_dedicated_beside_a_sibling(tmp_path, monkeypatch):
-    """mlqd makes one scope per attempt, so a process of the job beside the measuring one (the `| tee` of snap_submit's
-    log) does not make it shared: 24146 read "SHARED cgroup" for its own tee (2026-11-23)."""
     from casmi.usage import dedicated
     scope = tmp_path / "mlq-77-19157-bee3b5e5.scope"
     scope.mkdir()

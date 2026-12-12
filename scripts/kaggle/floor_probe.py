@@ -1,23 +1,3 @@
-"""Size the floor probe: .510's answers only on queries whose spectra look floored, the rest blank (CPU only).
-
-A detection floor at tau (every peak below tau of the base peak dropped) leaves every scan's minimum relative
-intensity at or above tau, so a query whose every scan has min >= t (t <= tau) passes the mask whatever its
-chemistry. Unfloored acquisitions pass only when they are naturally sparse. The probe is then
-
-    probe = phi * R_f + (1 - phi) * p0 * R_0
-
-phi: the board's floored share (what the probe reads); p0, R_0: the natural pass rate and .510's mean RR inside the
-mask on unfloored queries (eval's, by pool; the corpus store holds each scan's strongest 512 peaks, so its scan
-minimum is at or above the raw one and p0 here is an upper bound on the raw-column pass rate the notebook would see);
-R_f: .510's RR on floored queries, eval's mean RR less the floor's cost (omni2: ~.02 at 1% on W1).
-
-For each mask rule (every scan's min >= .1% / .5% / 1%, and a peak-count rule, median peaks per scan <= 50) this
-reports p0 and R_0 by pool, and the probe's prediction, board SD (per-query moments / sqrt 133) and separations for
-phi in {0, .1, .25, .5, 1}, with the unfloored stratum at eval's pub mix and at the e180 mix.
-
-    python scripts/kaggle/floor_probe.py [--out FILE]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +18,6 @@ PEAK_RULE = 50
 
 
 def scan_stats(spectra: pl.Series) -> pl.DataFrame:
-    """Per query: the smallest and median scan minimum relative intensity, and median positive peaks per scan."""
     store = DATA / "corpus/spectra_store"
     off = np.load(store / "peak_off.npy", mmap_mode="r")
     inten = np.load(store / "intensity.npy", mmap_mode="r")
@@ -58,7 +37,6 @@ def scan_stats(spectra: pl.Series) -> pl.DataFrame:
 
 
 def board(rr: np.ndarray, kept: np.ndarray, phi: float) -> dict:
-    """phi of the board floored (every query kept, RR less the floor's cost), the rest the stratum's natural mask."""
     n = len(rr)
     rr_f = np.clip(rr - FLOOR_COST, 0, 1)
     values = np.concatenate([rr_f, rr * kept])
@@ -69,7 +47,7 @@ def board(rr: np.ndarray, kept: np.ndarray, phi: float) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=DATA / "tmp/kaggle_20261120/population/floor_probe.json")
     args = ap.parse_args()
     q = pl.read_parquet(DATA / "eval_lists/v1/queries.parquet", columns=["qid", "pool", "spectra"])

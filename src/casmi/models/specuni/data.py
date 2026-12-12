@@ -1,11 +1,3 @@
-"""Zero-RDKit V4 data adapters for SpecUni v1 (Stage 1 Ionize, Stage 2a Unified S3, Stage 2b Flash v3 RAG).
-
-Reuses sealed V4 packs with ZERO data rebuilds:
-  - Stage 1: `data/tmp/ionize_bayes_20261129/sidecar/` + `data/molstore/corpus/`
-  - Stage 2a: `data/tmp/iso_unified_20261124/lists-s3-strict/` + `data/e2s/kmine2/{packed,spectra}`
-  - Stage 2b: `data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r25`
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,7 +42,6 @@ def compute_domain_bag_weights(
     spectra: PackedSpectra,
     domain_weights: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, dict[str, dict[str, float]]]:
-    """Compute per-bag sampling weights normalized to mean 1.0, plus domain summary stats."""
     w_map = dict(DOMAIN_REBALANCE_WEIGHTS if domain_weights is None else domain_weights)
     dom_ids = np.asarray(spectra.domain_id, dtype=np.int64)
     n_sp = len(dom_ids)
@@ -96,7 +87,6 @@ def compute_adduct_bag_weights(
     adducts: list[str] | None = None,
     minor_weight: float = 2.0,
 ) -> tuple[np.ndarray, dict[str, dict[str, float]]]:
-    """Compute per-bag sampling weights upweighting non-[M+H]+/non-[M-H]- minor adducts, normalized to mean 1.0."""
     add_ids = np.asarray(spectra.adduct_id, dtype=np.int64) if (spectra is not None and spectra.adduct_id is not None) else None
     n_sp = len(add_ids) if add_ids is not None else 0
     add_names = list(adducts) if adducts else []
@@ -139,7 +129,6 @@ def compute_adduct_bag_weights(
 
 
 def sample_weighted_epoch_order(weights: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Low-variance residual resampling of bag indices for one epoch given mean-1.0 weights."""
     w = np.asarray(weights, dtype=np.float64)
     n = len(w)
     if n == 0:
@@ -156,7 +145,6 @@ def sample_weighted_epoch_order(weights: np.ndarray, rng: np.random.Generator) -
 
 
 def extract_physchem_batch_from_raw(raw_cpu: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
-    """Zero-RDKit Numba extraction of 54 physchem descriptors for all unique molecules in `raw`."""
     out = np.zeros((n_mols, N_PHYSCHEM), dtype=np.float32)
     na = raw_cpu["m_atoms"].numpy().astype(np.int64)[:n_mols]
     nb = raw_cpu["m_bonds"].numpy().astype(np.int64)[:n_mols]
@@ -181,7 +169,6 @@ def pack_corpus_mols_for_graphormer(
     row_len: int = 136,
     a_max: int = 80,
 ) -> dict[str, torch.Tensor]:
-    """Pack `N` molecules from `data/molstore/corpus` into `MoleculeEncoder` tensors (for Stage 1)."""
     mol_ids = np.asarray(mol_ids, dtype=np.int64)
     N = len(mol_ids)
     atoms = (graphs.atom_off[mol_ids + 1] - graphs.atom_off[mol_ids]).astype(np.int64)
@@ -238,7 +225,6 @@ def build_gpu_mol_graph_aux(
     shape,
     a_max: int = 80,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build `(mol_bond_adj (M, A, A), mol_is_hetero (M, A), mol_n_frags (M,))` on GPU from packed `raw`."""
     dev = raw["n"].device
     M = int(shape.mols)
     na = raw["m_atoms"].long()[:M]
@@ -288,7 +274,6 @@ def compute_wl_for_unified_batch(
     f_cap: int | None = None,
     u_cap: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute `(u_atom_cand (B_q, C, A_max, 4), row_wl_u (R, 16))` directly from packed `raw` on GPU."""
     dev = raw["n"].device
     M = int(shape.mols)
     R = int(shape.item_rows)
@@ -374,7 +359,6 @@ def precompute_form_atoms_gpu(
     *,
     a_max: int = 80,
 ) -> torch.Tensor:
-    """Unpack model-independent per-formula fragment atom bitmasks `(U, a_max)` ONCE on GPU."""
     dev = raw["frag_lo"].device
     if "formula_mol" in physical:
         U = int(physical["formula_mol"].shape[0])
@@ -423,14 +407,6 @@ def build_head2_frags_from_head1(
     use_real_frag_atoms: bool = False,
     precomputed_form_atoms: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Derive `(frag_code (B_q, C, P), frag_stat (B_q, C, P, 3), frag_atoms (B_q, C, P, A_max))`
-    directly on GPU from Head 1's matched `supported`, `dmz_ppm`, `log_p_det_peak` & molecule bitmasks.
-
-    Zero duplicate fragment matching pass!
-    When `use_real_frag_atoms=True` (SpecUni v7-arch Upgrade 0), projects the actual Head-1 matched
-    fragment atom bitmasks (`raw["frag_lo"]` / `raw["frag_hi"]`, probability-weighted by `ew`) onto
-    `(B_q, C, P, A_max)` instead of marking all heavy atoms of the molecule.
-    """
     B_q, C, P = grid_peak_idx.shape
     dev = grid_peak_idx.device
     Q = fwd_ev["supported"].shape[0]
@@ -499,11 +475,6 @@ def water_fill_peak_budgets(
     bag_s_valid: torch.Tensor,
     p_max: int,
 ) -> torch.Tensor:
-    """Exact discrete water-filling of `p_max` peak slots across valid scans in each bag.
-
-    Guarantees `0 <= take[b, s] <= n_pk_bs[b, s]` and `take[b].sum() == min(n_pk_bs[b].sum(), p_max)`
-    with zero wasted padding slots whenever total peaks >= `p_max`.
-    """
     n_pk_masked = torch.where(bag_s_valid, n_pk_bs.clamp(min=0), torch.zeros_like(n_pk_bs))
     B_q, s_max = n_pk_masked.shape
     if p_max <= 0 or B_q == 0 or s_max == 0:
@@ -549,11 +520,6 @@ def build_spec_bag_tensors_gpu(
     p_max: int = 160,
     s_max: int = 12,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """Assemble dense `(B_q, P)` spectrum bag tensors on GPU directly from `raw`'s unique spectra.
-
-    Returns `(spec_batch, bag_peak_to_uspec_local (B_q, P, 2))` where the second tensor gives
-    `(scan_pos_in_bag, local_peak_idx)` so `grid_peak_idx (B_q, C, P)` maps cleanly into Head 1's `(Q,)`!
-    """
     dev = raw["n"].device
     B_q = bag_scans.shape[0]
     s_max = int(bag_s_valid.shape[1])
@@ -670,8 +636,6 @@ def build_spec_bag_tensors_gpu(
 
 
 class FastBagPacker:
-    """Zero-overhead bag packer that caches `store.column_copies` ONCE and packs `right + perm` into ONE RaggedShape."""
-
     def __init__(
         self,
         store: PackedStore,
@@ -728,7 +692,6 @@ class FastBagPacker:
         self._pf = 0 if self.denoise_cfg is not None else (14 if spectra.feat is not None else 0)
 
     def _denoise_batch_spectra(self, specs_u: np.ndarray) -> tuple[PackedSpectra, np.ndarray]:
-        """Denoise ONLY the unique scans in this batch (zero extra global RAM, bit-identical to denoise_packed_spectra)."""
         from casmi.specuni.denoise import denoise_scan
 
         sp = self.spectra
@@ -795,7 +758,6 @@ class FastBagPacker:
         perm_b: int = 0,
         pin: bool = False,
     ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
-        """Pack `bags` (plus optional `perm_b` real circularly-shifted perm bags) into ONE single RaggedShape."""
         from dataclasses import replace
 
         from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, first_unique
@@ -1087,13 +1049,6 @@ class FastBagPacker:
 
 
 def assemble_perm_library_evidence(lib_r, b_p: int):
-    """Concatenate `B_r` right `LibraryEvidence` with `b_p` SwapGuard perm bags.
-
-    On 50% of perm bags (`i % 2 == 0`), pairs shifted bag `j = (i + 1) % B_r`'s `peak`/`donor`
-    with bag `i`'s candidates (`pair[i]`, `same_key=False`, `same_metric_key=False`) so
-    `r_cross_swapguard_loss` actively crushes any candidate-popularity leak from `pair` Tanimoto.
-    On the other 50% (`i % 2 == 1`), zeroes `peak_valid` and `donor_valid` (exact `library=None` parity).
-    """
     from casmi.isoformer.library import LibraryEvidence
 
     b_r = int(lib_r.peak.shape[0])
@@ -1154,22 +1109,12 @@ def pack_bags_to_raw(
     adduct_map: np.ndarray | None = None,
     perm_b: int = 0,
 ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
-    """Convenience wrapper around `FastBagPacker`."""
     return FastBagPacker(store, spectra, adduct_map=adduct_map).pack(
         bags, c_max=c_max, s_max=s_max, hits=hits, perm_b=perm_b
     )
 
 
 def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
-    """Create strictly foreign wrong-spectrum bags by pairing each bag's candidates with a non-matching bag's scans.
-
-    Prefers acquisition-matched foreign spectra (matching single-scan vs multi-scan and adduct/polarity when
-    available), falling back to any non-colliding foreign bag. Excludes any donor bag whose:
-      1. `recip_group` matches the target bag (same reciprocal isomer pair),
-      2. truth `row` appears anywhere in the target bag's candidate `rows`, OR
-      3. true owner `truth_kh` / `truth_key` appears anywhere in the target bag's `cand_khs` / `cand_keys`
-         (including absent bags and stereoisomer/tautomer alternate drawings).
-    """
     B = len(bags)
     if B < 2:
         return []
@@ -1236,7 +1181,6 @@ def apply_single_scan_bag_dropout(
     prob: float,
     rng: np.random.Generator,
 ) -> list[dict]:
-    """Training-only single-scan bag-dropout: with probability `prob`, reduce multi-scan bags to 1 random scan."""
     p = float(prob)
     if p <= 0.0 or not bags:
         return bags
@@ -1263,11 +1207,6 @@ def _apply_intensity_warp_gpu(
     gamma_lo: float = 0.6,
     gamma_hi: float = 1.6,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
-    """Training-only per-unique-scan power-law intensity warp `w -> normalize(w^gamma)` (zero host syncs).
-
-    Applied consistently to `raw['p_w']` (feeding Head-1 `peak_w` & `gpu_peak_features`) AND
-    `spec_batch['w']` / `spec_batch['s_prec_iso']` (feeding Head-2 & Head-3 `PeakResidualDuelBlock`).
-    """
     if prob <= 0.0 or int(shape.uspectra) <= 0:
         return raw, spec_batch
     dev = raw["p_w"].device
@@ -1343,17 +1282,6 @@ def _sample_ce_drop_mask(
     bag_ce_drop_p: float,
     device: torch.device,
 ) -> torch.Tensor:
-    """Sample consistent per-unique-scan CE=NaN dropout mask without double-OR inflation.
-
-    When `bag_ce_drop_p > 0`, draws ONE mutually-exclusive regime per right bag `u ~ U(0, 1)`:
-      - `u < bag_ce_drop_p`: full-bag `0%-CE` dropout (all scans in bag dropped)
-      - `bag_ce_drop_p <= u < min(1.0, bag_ce_drop_p + ce_drop_p)`: partial-scan CE dropout
-        (each scan in bag independently dropped with prob 0.50)
-      - `u >= bag_ce_drop_p + ce_drop_p`: native CE preserved (0 scans dropped)
-    Example: `bag_ce_drop_p=0.35, ce_drop_p=0.15` -> 35% full-bag 0%-CE, 15% partial-scan,
-    50% native CE preserved => exact 42.5% expected per-scan CE drop (never 75%!).
-    When `bag_ce_drop_p == 0`, falls back to legacy per-scan `rand < ce_drop_p`.
-    """
     if Su_n <= 0:
         return torch.zeros(0, dtype=torch.bool, device=device)
     if bag_ce_drop_p <= 0.0 or B_r <= 0:
@@ -1394,7 +1322,6 @@ def _apply_spec_bag_ce_dropout(
     *,
     head1_only: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Apply per-unique-scan CE=NaN dropout to dense spec_batch unless head1_only=True."""
     if drop_u is None or head1_only:
         return spec_batch
     out = dict(spec_batch)
@@ -1413,8 +1340,6 @@ def _apply_spec_bag_ce_dropout(
 
 @dataclass
 class SharedChunkContext:
-    """100% model-independent GPU tensors for one chunk, computed ONCE and shared across all `M` ensemble models."""
-
     batch: dict[str, torch.Tensor]
     physical: dict[str, torch.Tensor]
     mol_bond_adj: torch.Tensor
@@ -1455,9 +1380,6 @@ def prepare_shared_chunk_gpu(
     need_nl_static: bool = True,
     overflow_stats: dict[str, int] | None = None,
 ) -> SharedChunkContext:
-    """Compute all model-independent GPU tensors for one chunk ONCE (`expand`, `peak_feat`, `mol_graph_aux`,
-    `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, and optional `MolGraphormer` SPD/arom).
-    """
     from casmi.forward.kinetics import peak_features as gpu_peak_features
     from casmi.kernels.match_lik import compact_match_exact
 
@@ -1625,14 +1547,6 @@ def run_unified_step_from_raw(
     shared_ctx: SharedChunkContext | None = None,
     overflow_stats: dict[str, int] | None = None,
 ):
-    """Single-pass GPU forward over `B_tot = B_r + B_p` bags (ZERO GPU syncs, ZERO duplicate trunks/heads!).
-
-    When `FastBagPacker.pack(..., perm_b=B_p)` packs `B_r` right bags + `B_p` real shifted-spectrum perm bags
-    into ONE `RaggedShape`, this function runs MoleculeEncoder, FragmentCascade, IonizeSubHead, Head 1,
-    MultiScanBagEncoder, Head 2, Head 3, and Head 4 ONCE and slices `[:B_r]` (right) and `[B_r:]` (perm).
-    When `shared_ctx` is provided (from `prepare_shared_chunk_gpu`), reuses all model-independent GPU tensors
-    across multiple ensemble models with 0.0 ULP exact parity.
-    """
     from casmi.forward.kinetics import peak_features as gpu_peak_features
     from casmi.specuni.model import SpecUniOut
 

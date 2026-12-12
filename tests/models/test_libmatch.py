@@ -1,5 +1,3 @@
-"""Reference reader (casmi.libmatch): alignment channels, draws, batch masking, model invariances, sub-lists."""
-
 import numpy as np
 import polars as pl
 import torch
@@ -118,7 +116,6 @@ def test_take_and_subset_copy_and_neighbours():
 
 
 def test_llr_recovers_gaussian_ratio_per_condition():
-    """Truth scores N(mu_c, 1), non-truth N(0, 1): the true LLR is mu_c * s - mu_c^2 / 2, whatever the base rate."""
     import numpy as np
     import polars as pl
 

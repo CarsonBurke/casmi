@@ -1,5 +1,3 @@
-"""Grade the frozen isomer exchange and separate ion dependence from a learned graph prior."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +67,6 @@ def summarize(family, source, use, values, names, metrics):
 
 
 def paired_margin(sid, target, source, truth, logits):
-    """Difference of recipient-to-donor log odds at the *same* physical positions."""
     n, k = sid.shape
     donor = truth[source]
     matched = (donor[:, None] == sid) & (donor[:, None] >= 0)
@@ -115,7 +112,6 @@ def direction(menu, labels, assignment, logits):
 
 
 def response(logits, live):
-    """Remove the per-owner offset before measuring sensitivity of relative prices."""
     natural = np.where(live, logits["joint"], 0.0).astype(float)
     moved = np.where(live, logits["swap"], 0.0).astype(float)
     diff = natural - moved

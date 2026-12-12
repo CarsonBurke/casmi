@@ -1,5 +1,3 @@
-"""Check route mass accessibility under the nominated composition, without archived roster masses."""
-
 import numpy as np
 import polars as pl
 
@@ -14,7 +12,7 @@ routes = lookup.routes
 if __name__ == "__main__":
     with usage.Scope() as scope:
         require(
-            digest(edits.__file__) == "a084b6dbe322f69fa4c9130a7d6eb4fdf0b7e3240809de05fd8b87c7bdb8cc5f",
+            digest(edits.__file__) == "49390da4739e3fe48db64aa6b270996d66af66dc6221d72db5668eba2bb54d9f",
             "changed edits",
         )
         seeds = pl.read_parquet(routes.path("seeds.parquet"), columns=["mono"])["mono"].to_numpy()

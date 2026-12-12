@@ -1,9 +1,3 @@
-"""Custody and reader for signed historical, pre-truncation retrieval support.
-
-Only fold-one input shards and physically released fit projections qualify.
-The archived analog, template and label-dependent routing fields are excluded.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -83,7 +77,6 @@ def far_id(owner):
 
 
 def components():
-    """Read only the physically separate V35 training-role projection."""
     p = (
         pl.read_parquet(
             checked(PAIR, PINS[PAIR]),
@@ -193,7 +186,6 @@ def source():
 
 
 def quarantine(questions, raw):
-    """Check every DB row before support filtering, including other queries' masked owners."""
     masked = questions.filter(pl.col("regime") == "C3")["aliases"].explode(empty_as_null=False)
     require(raw["is_c3"].is_in([0, 1]).fill_null(False).all(), "unknown proposal type")
     collision = pl.any_horizontal(pl.col(k).is_in(masked.implode()) for k in KEYS)
@@ -261,7 +253,6 @@ def edge_table(a, b):
 
 
 def catalogue():
-    """Signed, public raw↔metric edges, plus blocked training-catalogue drawings."""
     home = TMP / "v33_training_slates_20261211"
     plan = json.loads(checked(home / "plan.json", PLAN).read_bytes())
     meta = json.loads(
@@ -309,7 +300,6 @@ def public_edges(pub, allowed):
 
 
 def expand(edges, initial):
-    """Close raw keys, alternative spellings and recorded canonical keys in both directions."""
     require(all(k and len(k) == 14 for k in initial), "invalid alias root")
     seen = set(initial)
     frontier = initial
@@ -323,7 +313,6 @@ def expand(edges, initial):
 
 
 def top128(raw):
-    """Exact legacy admission before any supervision, never injecting an answer."""
     from scripts.v33.build_joint_bags_from_slates import select_topk_candidates
 
     slim = raw.select("query_id", "metric_key", "s_ret", "is_c3", "formula").with_row_index("row")
@@ -334,7 +323,6 @@ def top128(raw):
 
 
 def accounting(q, raw):
-    """Left join. Empty lists and misses count on the same question denominator."""
     keys = q.select("query_id", "owner_id", "truth_key")
     rows = raw.join(keys, on=["query_id", "owner_id"], how="left", validate="m:1", maintain_order="left")
     require(not rows["truth_key"].null_count(), "unbound proposal")
@@ -373,7 +361,6 @@ def summarize(q):
 
 
 def extract(q, manifest):
-    """Release nothing from unqualified questions. Count historical support before filtering."""
     names = list(manifest["slates"])
     pieces = []
     accounting_rows = []
@@ -400,7 +387,6 @@ def extract(q, manifest):
 
 
 def release_questions(q, raw, masked):
-    """Reject entire exposed questions, even when the exposing row would later disappear."""
     hidden = q.filter(pl.col("regime") == "C3")["aliases"].explode(empty_as_null=False)
     blocked = quarantine(q, raw)
     db = raw.filter(pl.col("is_c3") == 0)
@@ -424,7 +410,6 @@ def release_questions(q, raw, masked):
 
 
 def certify(raw, denied, formulas):
-    """The same global whitelist applies to every query. There is no target-dependent override."""
     named = pl.all_horizontal(pl.col(k).str.contains("^[A-Z]{14}$").fill_null(False) for k in KEYS)
     ok = named & (pl.col("issued_key") == pl.col("metric_key"))
     domain = pl.col("formula").is_in(formulas).fill_null(False)
@@ -449,7 +434,6 @@ def certify(raw, denied, formulas):
 
 
 def contacts(questions, rows):
-    """Foreign identity or formula as a candidate is an embargo on that training query."""
     links = []
     for source, dest in [(k, "aliases") for k in KEYS] + [("formula", "truth_formula")]:
         left = rows.select("owner_id", pl.col(source).alias("key")).unique()
@@ -557,7 +541,6 @@ def reader(questions, rows, start, target):
 
 
 def load(sha, root=ROOT):
-    """Read only frozen fit artefacts. Only x goes into a model. Other fields govern custody and grading."""
     meta = json.loads(checked(root / "receipt.json", sha).read_bytes())
     require(
         meta["schema"] == SCHEMA

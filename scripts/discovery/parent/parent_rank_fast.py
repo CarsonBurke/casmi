@@ -1,10 +1,3 @@
-"""Exact bridge and ring enumeration for one fixed donor projection.
-
-Build a ParentIndex per projected Parts, then consume its spaces in bridge,
-ring order for each query. The projection and its contributor arrays must stay
-fixed. Only the mass index and frequency terms survive a query.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -18,7 +11,6 @@ from scripts.discovery.parent_rank import Features, Parts, Space, _valid
 
 @njit(cache=True)
 def _sweep(keys, starts, centres):
-    """Union inclusive windows in original (left row, precursor, right row) order."""
     count = len(centres)
     if not count:
         return np.empty((0, 3), np.int64), 0
@@ -62,8 +54,6 @@ def _sweep(keys, starts, centres):
 
 
 class MassIndex:
-    """Offsets address projected rows, independently of the observation grid."""
-
     def __init__(self, mass: np.ndarray):
         if mass.ndim != 1 or not np.isfinite(mass).all() or (mass[1:] < mass[:-1]).any():
             raise ValueError("expected finite sorted mass array")
@@ -85,7 +75,6 @@ class ParentIndex:
         self.frequency = 0.35 * np.minimum(5.0, bank.logcount)
 
     def spaces(self, evidence) -> Iterator[Space]:
-        """Yield bridge then ring, sharing the donor and ion reduction only within this query."""
         bank = self.bank
         centres, peaks, cosine = evidence
         if not np.isfinite(centres).all() or (centres[1:] < centres[:-1]).any():

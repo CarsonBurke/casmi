@@ -1,4 +1,3 @@
-"""Bind exact-library evidence to independently acquired physical reference rows."""
 from __future__ import annotations
 
 import math
@@ -21,12 +20,6 @@ def eligible_reference_rows(
     references: pl.DataFrame, role_rows: Sequence[int] | np.ndarray | pl.Series, held_keys: Sequence[str] | pl.Series,
     *, lane: Lane, blocked_rows: Sequence[int] | np.ndarray | pl.Series = (), w1_held_keys: Sequence[str] | pl.Series = (),
 ) -> pl.DataFrame:
-    """Apply one signed acquisition role before scoring or joining candidate keys.
-
-    The caller supplies the measured physical rows for exactly this role and
-    the complete held-key union. W1 inference can explicitly permit members
-    of that union after separate qualification. Physical vetoes still apply.
-    """
     if lane not in ("fit", "selection", "w1"):
         raise ValueError("reference lane must be fit, selection or w1")
     if len(w1_held_keys) and lane != "w1":
@@ -47,11 +40,6 @@ def eligible_reference_rows(
 
 
 def copy_components(exact_groups: np.ndarray, processed_pairs: np.ndarray) -> np.ndarray:
-    """Close processed-copy witnesses over the registered exact-copy components.
-
-    Witnesses are ordered pairs of physical rows in the same store as the
-    exact-copy map. Connected-components work only on their incident roots.
-    """
     exact = np.asarray(exact_groups)
     pairs = np.asarray(processed_pairs)
     if exact.ndim != 1 or exact.dtype.kind not in "iu":
@@ -81,12 +69,6 @@ def c1_pairs(
     bags: pl.DataFrame, candidates: pl.DataFrame, acquisitions: pl.DataFrame, references: pl.DataFrame,
     components: np.ndarray, *, precursor_da: float = .02, cross_adduct: bool = False,
 ) -> pl.DataFrame:
-    """Return candidate-key matches to admitted independent, high-res references.
-
-    The native acquisitions and qualified references address the same store.
-    Keep all compatible acquisitions, with the full bag used for copy
-    exclusion. Candidate and bag truth metadata play no role in pairing.
-    """
     if not (math.isfinite(precursor_da) and precursor_da > 0):
         raise ValueError("precursor tolerance must be positive and finite")
     queries = (bags.select("bag_id", "spectra").explode("spectra", empty_as_null=False)

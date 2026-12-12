@@ -1,5 +1,3 @@
-"""Joint activation on the signed cross-formula, entire-drawing geometry."""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Check exact reached FIT residual targets during initial real updates."""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +57,7 @@ class Profile:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sources", required=True)
     profile = Profile()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Exercise the physical release and Kaggle adapter, using only synthetic inputs."""
-
 from __future__ import annotations
 
 import csv

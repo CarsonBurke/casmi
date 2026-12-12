@@ -1,5 +1,3 @@
-"""Judge-only attribution of owners lost by the older acquisition screen."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ POWER = "728549bacbdf9538fb5bfc8e7d2a00cc07063bc9de93717d03ed7ce54ad631e4"
 
 
 def accounting(scan_owner, conditions, count):
-    """Allocate each owner's exclusion over all possible criterion orderings."""
     n = len(conditions)
     required = np.array(list(conditions.values()), bool)
     valid = np.zeros((1 << n, count), bool)

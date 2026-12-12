@@ -1,5 +1,3 @@
-"""Reinstall the released physical anchor, bind peak effects and seal held scores."""
-
 from __future__ import annotations
 
 import argparse
@@ -168,7 +166,7 @@ def restore(role, doc):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     args = parser.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""A precursor intervention must alter retrieval before the Forward/Pass-2 boundary."""
-
 from __future__ import annotations
 
 import hashlib

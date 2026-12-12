@@ -1,5 +1,3 @@
-"""Production-only graph suffix. Reuse original 128-slot coordinate records without reading labels."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -19,7 +17,6 @@ PIN = "a45598adbd320d9789877ead6b1652f79c71cfe46cf433ec631f3b239fd4ade0"
 
 
 def mapping(doc, prior):
-    """The new graph index adds exactly one supplemental slot. Ignore that final column."""
     ordered = inventory.ROOT.parent / "ordered"
     recipe = build.read_receipt(ordered / "receipt.json", graphs.inputs.ORDER)
     with np.load(checked(ordered / "menu.npz", recipe["sha256"]), allow_pickle=False) as raw:

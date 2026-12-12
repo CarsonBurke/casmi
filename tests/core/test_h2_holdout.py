@@ -1,5 +1,3 @@
-"""Verification tests for the frozen H2 zero-exposure holdout suite (`data/splits/h2_frozen_20261127/`)."""
-
 from __future__ import annotations
 
 import hashlib

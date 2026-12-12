@@ -1,5 +1,3 @@
-"""Apply the vector-pair kernel to the full directed assignment reader."""
-
 from __future__ import annotations
 
 import torch.nn.functional as F

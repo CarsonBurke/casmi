@@ -1,5 +1,3 @@
-"""Fit a three-location likelihood using the blind precursor competitions."""
-
 from __future__ import annotations
 
 import sys

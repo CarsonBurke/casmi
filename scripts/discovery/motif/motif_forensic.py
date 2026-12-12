@@ -1,5 +1,3 @@
-"""Check the auxiliary objective on post-issue targets, keeping the deployed order fixed."""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +27,6 @@ ARMS = ("structure", *motif_fit.ARMS)
 
 
 def sources(physical, off, bank, support):
-    """Reuse a census iff interval, cardinality and each physical ID agree."""
     require((np.diff(physical) > 0).all() and (np.diff(bank.rep_start) > 0).all(), "unordered roster")
     starts = physical[off[:-1]]
     idx = np.searchsorted(bank.rep_start, starts).clip(max=len(bank.rep_start) - 1)
@@ -78,7 +75,6 @@ def inventory(x, bits):
 
 
 def measure(logits, y, p, prior):
-    """The directional contrast fixes target length for both member and centroid."""
     norm = np.linalg.norm(logits, axis=1).astype(float)
     require((norm > 0).all(), "zero query norm")
     scale = 40.0 / norm / np.sqrt(y.sum(1))

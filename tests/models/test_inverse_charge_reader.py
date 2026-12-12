@@ -1,5 +1,3 @@
-"""Full path differentiation, transport conditioning and mass controls."""
-
 import numpy as np
 import pytest
 import torch

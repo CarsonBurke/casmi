@@ -1,18 +1,3 @@
-"""Definitive `v12-Grand` Fit & Selection incorporating ALL 4 Forensic Smoking-Gun Fixes:
-  1. 100% RAG-free cross-channel novelty & `P(C3 | S)` (`rag_free_novelty=True`, 0.0 ULP immune
-     to live `quarantine=False` `library_open_v2` RAG decoys, while keeping full RAG within-channel).
-  2. Exact live `K=96` (`64/16/16`) slate coverage on W1 (ZERO legacy `lists_s3` fallback parquets!).
-  3. True within-formula `Arm1WithinFormulaModel.fit(..., cross_formula_member=False)` preserving
-     full `w_c2` & within-formula `w_phys` on hard non-library `C2` and `C1`.
-  4. Exact `Forward-v5 Anchored Latent-CE` (`with_latent_ce=True`) parity with live `serve.py`.
-
-Strict compliance: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`, strict 5-fold
-family-grouped OOF CV on W1, zero-shot H1/NP500/SwapGuard/BMG, plus explicit forensic gates on:
-  - `W1 C2 (non-lib)`
-  - `W1 C1 (non-lib)`
-  - `W1 C3 (top_mem_in_lib=True)`
-  - All `v8-release` (`0.526` LB) DB/board slices (`W1 C1`, `W1 C2`, `W1 EnvNP`, `NP500`, `H1`, `BMG`).
-"""
 from __future__ import annotations
 
 import argparse
@@ -146,8 +131,6 @@ def _fit_arm1_true_wf(
     *,
     hyp_phys_wf: float = 0.80,
 ) -> Arm1WithinFormulaModel:
-    """Smoking Gun #3 fix: fit `Arm1WithinFormulaModel` DIRECTLY with `cross_formula_member=False`
-    (never fitting `cf` first, which halved `w_c2` 1.925 -> 1.061 and crushed non-lib C2/C1!)."""
     a1 = Arm1WithinFormulaModel.fit(
         tr_slots,
         tr_truth,
@@ -233,11 +216,6 @@ def _compute_forensic_masks(
     km: dict[str, str],
     workers: int,
 ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
-    """Build exact forensic masks on W1:
-      - `c2_disjoint`: W1 C2 queries with `is_disjoint == True` (n=907, held-out non-train structures)
-      - `c1_disjoint`: W1 C1 queries with `is_disjoint == True` (n=67, hard non-train C1 where `cf` crashed!)
-      - `c3_top_mem_in_lib`: W1 C3 queries whose top-ranked DB member IS in `library_open_v2` (n=520, Smoking-Gun #1!)
-    """
     cls = w1_owners["cls"].to_numpy()
     is_disj = w1_owners["is_disjoint"].fill_null(False).to_numpy().astype(bool)
 
@@ -272,7 +250,6 @@ def _forensic_slice_scores(w1_rr: np.ndarray, masks: dict[str, np.ndarray]) -> d
 
 
 def _hyp_at_1_rate(top_df: pl.DataFrame, slots_df: pl.DataFrame, km: dict[str, str]) -> float:
-    """Fraction of queries whose rank-1 issued SMILES is a hypothesis (written/edit, non-member)."""
     if top_df.is_empty():
         return 0.0
     m_keys = (
@@ -293,7 +270,7 @@ def _hyp_at_1_rate(top_df: pl.DataFrame, slots_df: pl.DataFrame, km: dict[str, s
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_grand_20261204/offline_final_4fixes")

@@ -1,9 +1,3 @@
-"""Complete-slate scoring for a supplied roster of packed V34 acquisitions.
-
-Scans never span Forward blocks. Repeated drawings share Forward evidence
-and are restored to the caller's original slots after projection.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -33,7 +27,6 @@ def indices(values, upper):
 
 
 def restore(grid, ids, rows, stride):
-    """Invert graph-major deduplication. Verify both axes before encoding integer keys."""
     if isinstance(stride, bool) or not isinstance(stride, (int, np.integer)) or stride < 1:
         raise ValueError("Oversized graph index")
     stride = int(stride)
@@ -64,8 +57,6 @@ def restore(grid, ids, rows, stride):
 
 
 class Block(NamedTuple):
-    """Each input slot owns a contiguous run of acquisition votes."""
-
     slots: np.ndarray
     off: np.ndarray
     ids: np.ndarray
@@ -88,7 +79,6 @@ class Block(NamedTuple):
 
 
 def blocks(groups, owners, rows, limit=BLOCK_LIMIT):
-    """Partition by acquisition × slot cost. An indivisible owner may exceed the limit."""
     sizes = np.fromiter(map(len, groups), dtype=np.int64)
     offsets = np.r_[0, sizes.cumsum()]
     scans = np.concatenate(groups)
@@ -113,7 +103,6 @@ def blocks(groups, owners, rows, limit=BLOCK_LIMIT):
 
 
 def plan(store, spectra, scan_groups, slot_owner, slot_rows):
-    """Check the complete roster before scoring, leaving absent acquisitions unsupported."""
     n = len(spectra.kept)
     groups = [indices(group, n) for group in scan_groups]
     owners = indices(slot_owner, len(groups))
@@ -128,7 +117,6 @@ def plan(store, spectra, scan_groups, slot_owner, slot_rows):
 
 
 def _parts(order, boundaries, workers):
-    """Distribute whole scans by exact pair count, largest jobs first."""
     sizes = np.diff(boundaries)
     pairs = sizes * (sizes - 1) // 2
     if len(sizes) < 2 or pairs.sum() < _MIN_EDGES:
@@ -141,11 +129,6 @@ def _parts(order, boundaries, workers):
 
 
 def potentials(projector, issuer, ids, rows, off, obs, scores, *, workers=None):
-    """Run the pinned basis on disjoint acquisitions and one full ordered readout.
-
-    Arithmetic within a scan never crosses a partition. Scatter before the
-    final matrix-vector products so their reduction order stays unchanged.
-    """
     workers = min(grant(), _MAX_WORKERS if workers is None else workers)
     parts = []
     if workers > 1 and len(ids) * (len(ids) - 1) // 2 >= _MIN_EDGES:

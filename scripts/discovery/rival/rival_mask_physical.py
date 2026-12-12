@@ -1,5 +1,3 @@
-"""Reuse K1 and K2 operators on the authenticated compact native graph table."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor

@@ -1,5 +1,3 @@
-"""Count conditioning removes exactly the constant in each channel."""
-
 import numpy as np
 import pytest
 import torch

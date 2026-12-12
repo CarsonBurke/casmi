@@ -1,5 +1,3 @@
-"""Fit the posterior over mutually supporting paths on complete presented menus."""
-
 from __future__ import annotations
 
 import sys

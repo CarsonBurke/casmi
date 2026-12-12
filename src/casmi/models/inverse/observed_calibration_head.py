@@ -1,5 +1,3 @@
-"""Additive, candidate-local mass consistency increments for the observed score."""
-
 from __future__ import annotations
 
 import torch
@@ -33,7 +31,6 @@ ARMS = (*HEADS, "reverse")
 
 
 def matrix(values):
-    """Scale log-likelihood and power fractions separately before the unit prior."""
     if values.ndim != 2 or values.shape[1] != physical.WIDTH:
         raise ValueError("other calibration measurements")
     product, loss, pair, np_, nl, nb = values[:, 11:].unbind(1)
@@ -61,7 +58,6 @@ def select(x, arm):
 
 
 def prices(response, coefficients):
-    """Return one increment per measured root. No prior or product term is included."""
     if response.ndim != 3 or response.shape[1:] != (2, physical.WIDTH):
         raise ValueError("wrong correction axes")
     out = []

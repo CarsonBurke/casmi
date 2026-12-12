@@ -1,10 +1,3 @@
-"""How many challengers can cover the hidden error? Print a conditional stress table as JSON.
-
-Only historical v7 public aggregates enter the optimization. The signed Direct
-archive measures how the same slot budgets behave on historical development.
-No label-dependent deployments, predictions, or newly graded models.
-"""
-
 from __future__ import annotations
 
 import json
@@ -50,8 +43,6 @@ def solve(*args, **kwargs):
 
 @dataclass(frozen=True)
 class Population:
-    """All nonnegative rank × channel masses with lo <= moments <= hi."""
-
     lo: np.ndarray
     hi: np.ndarray
 
@@ -71,7 +62,6 @@ class Population:
         return [self.minimum(credit), -self.minimum(-credit)]
 
     def tail_means(self):
-        """Range of conditional RR at ranks 2–25, scaling by 1/tail mass."""
         require(self.minimum((~HEAD).astype(float)) > 0, "no guaranteed tail mass")
         if np.array_equal(self.lo, self.hi):
             reach, rr, head, _ = self.lo
@@ -90,7 +80,6 @@ class Population:
         return means
 
     def full_tv(self, laws):
-        """Distance over head, the 24 tail ranks and one explicit miss bin."""
         laws = np.asarray(laws)
         n = len(laws)
         require(n and laws.shape == (n, MAX_RANK) and np.all(laws >= 0), "invalid rank laws")
@@ -119,12 +108,6 @@ class Population:
         return {"min_tv": float(out.fun), "one_witness": weights.tolist()}
 
     def required(self, target, spoil):
-        """Worst recovery requirement with all 24 rivals and worst displacement.
-
-        Maximize (target - (RR - spoil*cost) @ x) / ((1-RR) @ x) over
-        consistent x. Scale x by the inverse denominator to make this linear.
-        A result over one means the conservative profile cannot certify the target.
-        """
         require(0 <= spoil <= 1 and 0 <= target <= 1, "invalid recovery profile")
         require(self.minimum(1 - RR) > 0, "no guaranteed tail error")
         a, b = self.constraints
@@ -138,12 +121,6 @@ class Population:
         return max(0.0, float(-result.fun))
 
     def game(self, k, recovery=1.0, spoil=0.0):
-        """Maximize worst expected score for a fixed budget of k rival slots.
-
-        p is the vector of marginal inclusion probabilities. For fixed p,
-        minimizing c(p) @ x subject to A x <= b, x >= 0 has dual
-        max -b @ z for -A.T z <= c(p), z >= 0. Optimize p and z together.
-        """
         require(1 <= k <= K and int(k) == k, "invalid budget")
         require(0 <= recovery <= 1 and 0 <= spoil <= 1, "invalid capabilities")
         a, b = self.constraints
@@ -168,16 +145,10 @@ class Population:
 
 
 def defense(spoil):
-    """Charge each spoiled head at the maximum possible swap distance."""
     return RR - (1 - 1 / MAX_RANK) * spoil * HEAD
 
 
 def menu(p, offset):
-    """Realize the exact budget with marginal p when offset is uniform in [0,1).
-
-    Each rank owns a contiguous interval of length p[j] <= 1. A unit lattice
-    with random phase visits it with probability p[j] and at most once.
-    """
     p = np.asarray(p)
     k = round(p.sum())
     require(p.shape == (K,) and np.all((p >= 0) & (p <= 1)), "invalid margins")
@@ -186,7 +157,6 @@ def menu(p, offset):
 
 
 def direct_mass(fixed):
-    """Resolve ties conditionally, assigning no mass beyond rank 25 or on misses."""
     start, truth, weight = (fixed[key] for key in ("start", "truth", "weight"))
     require((np.add.reduceat(truth, start) <= 1).all(), "multiple Direct truths")
     require(np.isclose(weight.sum(), 1) and (weight >= 0).all(), "bad owner weights")
@@ -203,7 +173,6 @@ def direct_mass(fixed):
 
 
 def scenarios(probes, channel):
-    """Stress reported reach intervals, without assuming independent probes."""
     head, generated = probes["H"], float(channel["publicScore"])
     point = probes["envelope"]["reach"]
     inferred = head + (probes["S"] - head) / RR[1:MAX_RANK].mean()

@@ -1,9 +1,3 @@
-"""Portable current-main forward scores and gate-free W1 peak export in one GPU pass.
-
-Call this API inside a queued GPU job. Chemistry uses the shared content-bound cache; inference is
-compiled in native BF16, or FP16 on GPUs without native BF16. No archived study paths are read.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -77,7 +71,6 @@ def _table_hash(table: pl.DataFrame) -> str:
 
 
 def validate_inputs(cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra) -> list[int]:
-    """Validate only caller-owned inputs, retaining arbitrary integer qids and their encounter order."""
     if not set([*KEYS, "smiles"]) <= set(cands.columns):
         raise ValueError("candidates require qid, ik14 and smiles")
     if (
@@ -207,7 +200,6 @@ def _reuse(path: Path, bindings: dict) -> pl.DataFrame | None:
 
 
 def acquisition_plan(cands, mol_rows, supported, query_spectra, lengths, max_peaks, spectra_per_mol):
-    """Use precisely the current score_items candidate/unit order; offsets never sort the inputs."""
     counts = np.zeros(cands.height, np.int64)
     acquisitions = np.zeros(cands.height, np.int64)
     templates = {}
@@ -304,7 +296,6 @@ class PeakPlan:
 
 
 def lease_parts(parts: int, lease: tuple[int, int]) -> range:
-    """Lease k of n takes the k-th contiguous slice of the parts (in packing order)."""
     k, n = lease
     if not 0 <= k < n:
         raise ValueError(f"lease {k} of {n}")
@@ -312,14 +303,6 @@ def lease_parts(parts: int, lease: tuple[int, int]) -> range:
 
 
 def host_inputs(path, cands, qids, queries, spectra, cfg, records, workers, *, shuffle_seed=None, lease=None):
-    """The scorer's exact host collation and checked physical layout, independent of checkpoint weights.
-
-    `shuffle_seed` packs the collation units in a seeded random order rather than physical (query) order. The shape
-    is fitted on the physical order first (`BatchShape.fit` draws its own permutation), so it is unchanged; only
-    which units share a block moves. Physical order packs alike neighbours, so every dimension takes turns binding
-    and blocks run part full: shuffled, the donor roster's 1,178 blocks become 768. Outputs are placed by each
-    unit's base and spectrum position, so they do not depend on the order. `lease` (k, n) yields only the k-th of
-    n contiguous slices of the parts (`lease_parts`)."""
     store, mol_rows = records
     if (mol_rows.shape != (len(cands),) or mol_rows.dtype.kind not in "iu"
             or (mol_rows < 0).any() or (mol_rows >= len(store)).any()):
@@ -406,8 +389,6 @@ def _staged_inputs(root, path, header, n_candidates, cfg):
 
 
 class _ScoreAndPeaks(PeakExport):
-    """Explicit tensor-body admission retains main's host checks under fullgraph compilation."""
-
     def __init__(self, model):
         super().__init__(model)
         hook = getattr(model, "_static_forward", None)
@@ -456,7 +437,6 @@ def _fsync_directory(path: Path) -> None:
 
 
 def _write_durably(path: Path, record: dict) -> None:
-    """Replace a JSON record atomically: written and synced beside it, renamed over it, the directory synced."""
     temporary = path.with_name(f".{path.name}.tmp")
     with temporary.open("w") as stream:
         stream.write(json.dumps(record, indent=2))
@@ -492,26 +472,6 @@ def forward_scores_with_peaks(
     lease: tuple[int, int] | None = None,
     expected: dict | None = None,
 ) -> pl.DataFrame | None:
-    """Return input-ordered current-main scalar scores and publish a complete W1 peak cache.
-
-    Unsupported molecules have null scores and null candidate offsets/counts. Zero-observed-peak
-    queries retain the model's scalar scores but an empty query layout (their readout is null).
-    Existing complete exports may be reused only with identical inputs/code/runtime and payloads.
-    Incomplete `.partial` directories are deliberately refused, never silently replaced, and resumed only by the
-    next lease of the export that left them.
-    `records` can provide a pre-bound molecule store. `staged` instead consumes prepared native batches
-    and layouts without opening the source spectrum or molecule stores.
-
-    `shuffle_seed` packs units in a seeded order (`host_inputs`; for `staged`, the order the slice was packed in);
-    `loader_workers` (live collation only) overrides the loader's default of min(workers, 2); `lease` (k, n) splits
-    the export over n calls, each scoring the k-th slice of the parts, collated live or read from a staged pack of
-    that slice alone (`stage_slice`). Lease 0 starts the `.partial` export, lease k > 0 resumes the one lease k - 1 left (same
-    bindings, protocol and part count, leases in order), and only lease n - 1 validates and publishes; the others
-    return None. Every lease marks itself running in `started.json` before anything else, so one that died part way
-    is never mistaken for finished: only a retry of that same lease resumes it, clearing what it had written (each
-    position records the lease that wrote it, `written.npy`) and keeping the earlier leases' slices. `expected`
-    ({"parts", "recipe"}), if given, is the caller's expected packing, checked before any scoring.
-    """
     started = time.monotonic()
     ckpt, peaks = Path(ckpt), Path(peaks)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:

@@ -1,17 +1,3 @@
-"""Atom-indexed monotonic core-decoration grammar & non-oracle core bank for Ceiling Rewrite #1 (`analog_v5_edit`).
-
-Instead of rewriting a 60–110 token natural-product scaffold from `BOS` (where autoregressive error compounds
-exponentially with length), we lock a feasible preserved donor core `C` (canonical RDKit heavy atoms `0..N_c-1`,
-`N_c <= 64`) and decode ONLY the short monotonic edit program under exact `remaining = F_q - atoms(C)` conservation:
-
-    <bos> <@a1> [bond1] <R1_SMILES> <@a2> [bond2] <R2_SMILES> ... <eos>
-
-where `0 <= a1 <= a2 <= ... <= ak < N_c`, `[bond]` is omitted for single bonds (`=` double, `#` triple), and each
-`R_j` is canonical SMILES rooted at its attachment atom (atom 0). This covers 1-site swaps, 2-site relocations, and
-3–6 site poly-decorations simultaneously with zero `C(N_c, 2)` site-guessing at input time and exact `free_valence[a]`
-masking at decode time.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,8 +19,6 @@ STR_BOND = {"": Chem.BondType.SINGLE, "=": Chem.BondType.DOUBLE, "#": Chem.BondT
 
 
 class DecVocab:
-    """Extended vocabulary: base SMILES `Vocab` (`0..V_base-1`) + `<@0>..<@63>` core atom anchors."""
-
     def __init__(self, base: Vocab, max_core: int = MAX_CORE_ATOMS):
         self.base = base
         self.base_size = len(base.tokens)
@@ -59,13 +43,11 @@ class DecVocab:
         return tok_id - self.base_size
 
     def atoms(self) -> np.ndarray:
-        """`(len(tokens), len(HEAVY))` int8 heavy-atom counts per token (anchors contribute 0 atoms)."""
         base_a = self.base.atoms()
         extra = np.zeros((self.max_core, base_a.shape[1]), dtype=base_a.dtype)
         return np.vstack([base_a, extra])
 
     def encode_program(self, items: list[tuple[int, str, str]]) -> np.ndarray | None:
-        """Encode sorted `[(atom_idx, bond_str, r_smi), ...]` into uint8 token ids `[BOS, ..., EOS]`."""
         ids = [self.bos]
         for a_idx, b_str, r_smi in items:
             if a_idx >= self.max_core:
@@ -85,7 +67,6 @@ class DecVocab:
         return np.asarray(ids, dtype=np.uint8)
 
     def decode_program(self, token_ids: np.ndarray | list[int]) -> list[tuple[int, str, str]] | None:
-        """Decode `[BOS, <@a1>, [bond], <R1>, ..., EOS]` back into `[(atom_idx, bond_str, r_smi), ...]`."""
         items: list[tuple[int, str, str]] = []
         cur_a = -1
         cur_b = ""
@@ -127,7 +108,6 @@ class DecVocab:
 
 
 def canonical_core_mol(mol: Chem.Mol) -> Chem.Mol | None:
-    """Return a clean sanitized Mol whose atom indices `0..N_c-1` are in deterministic RDKit canonical order."""
     if mol is None or mol.GetNumHeavyAtoms() == 0 or mol.GetNumHeavyAtoms() > MAX_CORE_ATOMS:
         return None
     smi = Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
@@ -156,12 +136,6 @@ def rdbe_of(counts: np.ndarray) -> float:
 
 
 def core_graph_arrays(core_mol: Chem.Mol, max_atoms: int = MAX_CORE_ATOMS) -> dict[str, np.ndarray]:
-    """Encode a canonical core Mol (`N_c <= max_atoms`) into compact fixed-size graph tensors:
-      - `atom_z`: `(max_atoms,)` uint8 atomic number (0 = pad)
-      - `atom_feat`: `(max_atoms, 5)` int8 `[in_ring, is_aromatic, degree, free_valence, total_h]`
-      - `adj`: `(max_atoms, max_atoms)` uint8 (0=pad/far, 1=self, 2=single, 3=double, 4=triple, 5=aromatic, 6=2-hop, 7=3-hop)
-      - `core_formula`: `(N_ELEMENTS,)` int16
-    """
     n = core_mol.GetNumAtoms()
     assert n <= max_atoms
     atom_z = np.zeros(max_atoms, dtype=np.uint8)
@@ -205,7 +179,6 @@ def core_graph_arrays(core_mol: Chem.Mol, max_atoms: int = MAX_CORE_ATOMS) -> di
 
 
 def apply_edit_program(core_mol: Chem.Mol, items: list[tuple[int, str, str]]) -> Chem.Mol | None:
-    """Deterministically reconstruct full molecule by attaching each `(atom_idx, bond_str, r_smi)` to `core_mol`."""
     if core_mol is None:
         return None
     n_c = core_mol.GetNumAtoms()
@@ -255,8 +228,6 @@ def apply_edit_program(core_mol: Chem.Mol, items: list[tuple[int, str, str]]) ->
 
 
 def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int, str, str]] | None:
-    """Find a pure single-anchor tree decoration of `core_mol` that reproduces `target_mol`, returning canonical
-    monotonic `[(core_atom_idx, bond_str, r_smi), ...]`. Verifies exact `metric_key` round-trip."""
     if target_mol is None or core_mol is None:
         return None
     n_c = core_mol.GetNumAtoms()
@@ -372,7 +343,6 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
 
 
 def _peel_leaves(mol: Chem.Mol, rounds: int = 1, min_nh: int = 6) -> Chem.Mol | None:
-    """Iteratively remove non-ring degree-1 leaf atoms for `rounds` passes, returning largest fragment."""
     cur = mol
     for _ in range(rounds):
         rw = Chem.RWMol(cur)
@@ -397,10 +367,6 @@ def sample_self_cores(
     min_frac: float = 0.40,
     deep_cuts: bool = False,
 ) -> list[Chem.Mol]:
-    """Derive leak-free self-training cores directly from a training molecule `mol`:
-    Murcko scaffold, leaf-stripped core, random partial-stripped core, and exocyclic cuts.
-    With `deep_cuts=True` (`CoreDecorator-v2`), adds 2-layer leaf peeling, full inter-ring/exocyclic
-    1-cuts, and deeper 2..6-bond multi-cuts stratified across `rem = 4..24` (`med_rem ~ 12–16`)."""
     n_h = mol.GetNumHeavyAtoms()
     max_target_nh = MAX_CORE_ATOMS + (44 if deep_cuts else 40)
     if n_h < 10 or n_h > max_target_nh:
@@ -519,8 +485,6 @@ def extract_non_oracle_cores(
     min_frac: float = 0.40,
     deep_strip: bool = False,
 ) -> list[tuple[str, Chem.Mol, int, int]]:
-    """Extract and rank strictly NON-ORACLE feasible cores (`(canon_smi, core_mol, donor_votes, best_donor_rank)`)
-    from `(donor_rank, smiles)` list, filtered by exact `(atoms <= f_q, RDBE <= RDBE(f_q), nh >= min_frac * nh_q)`."""
     nh_q = int(f_q[list(HEAVY_IDX)].sum())
     rdbe_q = rdbe_of(f_q)
     min_nh = max(6, int(min_frac * nh_q))
@@ -605,9 +569,6 @@ def extract_two_tier_cores(
     close_frac: float = 0.40,
     deep_frac: float = 0.35,
 ) -> list[tuple[str, Chem.Mol, int, int]]:
-    """2-tier strictly non-oracle core bank (`max_cores // 2` close cores + `max_cores - close` deep cores,
-    deduplicated): preserves high-precision close donor cores (`min_frac=0.40, deep_strip=False`) so smaller
-    2-layer-peeled deep cores (`min_frac=0.35, deep_strip=True`) never evict them out of top-K."""
     close_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=close_frac, deep_strip=False)
     deep_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=deep_frac, deep_strip=True)
     n_close = max_cores // 2

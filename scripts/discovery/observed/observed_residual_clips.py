@@ -1,5 +1,3 @@
-"""Locate signed mass censoring by compatible carrier without accessing outcomes."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ REFERENCE = {
 
 @njit(cache=True)
 def census(index, channel, owners, n, k1_off, k1, k2_off, k2):
-    """Count routes, slots, and distinct observed peaks without dense per-route addresses."""
     routes = np.zeros((2, 2, 4), np.int64)
     slots = np.zeros((index.size, 4), np.int32)
     distinct = np.zeros_like(slots)

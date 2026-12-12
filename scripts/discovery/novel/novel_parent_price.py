@@ -1,5 +1,3 @@
-"""One Structure price per requested parent. A joint, signed physical stream across roles."""
-
 import mmap
 from time import perf_counter
 

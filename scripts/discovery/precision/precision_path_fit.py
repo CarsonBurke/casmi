@@ -1,5 +1,3 @@
-"""Fit scan-conditioned continuous mass response on signed raw FIT offers."""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Generated observations through a private molecular store and exact local CSV."""
-
 from types import SimpleNamespace
 
 import numpy as np

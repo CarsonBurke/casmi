@@ -1,11 +1,3 @@
-"""Weight a complete issued-answer W1 comparison using the archived public probes.
-
-The probes constrain the source and PubChem-presence mixture around the .510
-release. The same chemistry model can be used as a sensitivity analysis for
-another nearby release. The archive's latent zero-score rates inform the
-mixture likelihood. The new comparison supplies its own misses as zero RR.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +17,6 @@ RUN_JITTER = 0.002
 
 
 def paired_cells(panel: pl.DataFrame, ranks: pl.DataFrame) -> list[pl.DataFrame]:
-    """Bind both arms to every frozen W1 query, including misses."""
     if ranks.height != panel.height or ranks["qid"].n_unique() != panel.height:
         raise ValueError("paired ranks must cover the frozen W1 roster exactly once")
     joined = panel.join(ranks.select("qid", "control_rr", "candidate_rr"), on="qid", how="left", validate="1:1")
@@ -121,7 +112,7 @@ def forecast(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pairs", type=Path, help="Parquet with qid, control_rr and candidate_rr")
     parser.add_argument("--control-public", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True)

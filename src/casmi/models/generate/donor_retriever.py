@@ -1,20 +1,3 @@
-"""Self-supervised Conjugate-MS2 -> Free-Donor Cross-Modal Dual-Encoder Retriever.
-
-Maps a conjugate molecule's multi-scan MS/MS spectrum ``S`` directly into the chemical
-structure space of its free hydrolyzed / de-tailored donor halves:
-
-  - ``z_whole``: whole-molecule structure embedding (auxiliary dense grounding across all molecules)
-  - ``z_elec``:  electrophile / acyl / glycosyl donor structure ``E`` in ``M = E + N - H2O``
-  - ``z_nuc``:   nucleophile / aglycone / core / amine / alcohol structure ``N`` (and L1 cores)
-
-Because the right tower ``DonorMolEncoder`` encodes donor *structure* (cached Morgan2-2048
-fingerprints + exact formula counts + exact mass + reactive role bitmask) rather than donor
-MS/MS spectra, it retrieves and reranks ALL 1.94M donors in ``ModularNPIndex`` — including
-the ~80% of valid free NP cores & building blocks that have NO reference MS/MS spectrum.
-
-Zero NIST, zero third-party weights, zero ``pc_sids``, strictly V4-clean training.
-"""
-
 from __future__ import annotations
 
 import math
@@ -40,8 +23,6 @@ FP_N_BYTES = 256
 
 @dataclass(frozen=True)
 class DonorRetrieverConfig:
-    """Architecture configuration for ``ConjugateDonorRetriever`` (~5.0M params)."""
-
     d_model: int = 256
     n_layers: int = 4
     n_heads: int = 8
@@ -72,11 +53,6 @@ def pack_query_scans_for_retriever(
     *,
     max_peaks: int = 128,
 ) -> dict[str, np.ndarray]:
-    """Convert a query's ``QueryScan`` bag into fixed-length arrays for ``ConjugateSpecEncoder``.
-
-    Merges scans per polarity (positive ``+1`` and negative ``-1``) and balances peak budget
-    across both polarities when dual-polarity data are present.
-    """
     p_mz = np.zeros(max_peaks, dtype=np.float32)
     p_nl = np.zeros(max_peaks, dtype=np.float32)
     p_int = np.zeros(max_peaks, dtype=np.float32)
@@ -152,8 +128,6 @@ def pack_query_scans_for_retriever(
 
 
 class SinusoidalMassEncoder(nn.Module):
-    """Multi-scale sinusoidal encoder spanning 0.02 Da (mass defect) to 1000 Da."""
-
     def __init__(self, n_freq: int = 32, min_period: float = 0.02, max_period: float = 1000.0) -> None:
         super().__init__()
         freqs = torch.exp(
@@ -167,8 +141,6 @@ class SinusoidalMassEncoder(nn.Module):
 
 
 class _TransformerBlock(nn.Module):
-    """Pre-Norm Transformer block using fused SDPA (``bf16`` + ``torch.compile`` friendly)."""
-
     def __init__(self, d_model: int, n_heads: int, ffn_mult: int = 4, dropout: float = 0.05) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -197,8 +169,6 @@ class _TransformerBlock(nn.Module):
 
 
 class _MultiRolePMA(nn.Module):
-    """3-query Multi-Head Attention Pooling producing ``(whole, elec, nuc)`` embeddings."""
-
     def __init__(self, d_model: int, n_heads: int, dropout: float = 0.05) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -237,8 +207,6 @@ class _MultiRolePMA(nn.Module):
 
 
 class ConjugateSpecEncoder(nn.Module):
-    """Multi-scan PeakTransformer mapping conjugate MS/MS -> ``(z_whole, z_elec, z_nuc)``."""
-
     def __init__(self, cfg: DonorRetrieverConfig) -> None:
         super().__init__()
         self.cfg = cfg
@@ -320,8 +288,6 @@ class ConjugateSpecEncoder(nn.Module):
 
 
 class _ResMLPBlock(nn.Module):
-    """Pre-Norm Residual MLP block for the donor structure tower."""
-
     def __init__(self, d_hid: int, dropout: float = 0.05) -> None:
         super().__init__()
         self.norm = nn.LayerNorm(d_hid)
@@ -336,8 +302,6 @@ class _ResMLPBlock(nn.Module):
 
 
 class DonorMolEncoder(nn.Module):
-    """Fast structure encoder mapping packed Morgan2-2048 + formula + mass + roles -> ``R^d_model``."""
-
     def __init__(self, cfg: DonorRetrieverConfig) -> None:
         super().__init__()
         self.cfg = cfg
@@ -381,8 +345,6 @@ class DonorMolEncoder(nn.Module):
 
 
 class ConjugateDonorRetriever(nn.Module):
-    """Dual-encoder retrieving free hydrolyzed cores/electrophiles/nucleophiles from conjugate MS2."""
-
     def __init__(self, cfg: DonorRetrieverConfig) -> None:
         super().__init__()
         self.cfg = cfg
@@ -401,7 +363,6 @@ class ConjugateDonorRetriever(nn.Module):
         *,
         device: torch.device | str = "cpu",
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Encode one query's scans -> ``(z_whole, z_elec, z_nuc)`` float32 unit vectors ``(d_model,)``."""
         packed = pack_query_scans_for_retriever(scans, neutral_mass, max_peaks=self.cfg.max_peaks)
         dev = torch.device(device)
         z_w, z_e, z_n = self.spec_enc(
@@ -428,12 +389,6 @@ def multi_positive_infonce(
     *,
     valid_query_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Exact multi-positive InfoNCE over a shared candidate pool ``pool_m`` (no false negatives!).
-
-    Any candidate ``j`` in ``pool_ids`` equal to ``target_ids[i]`` is treated as a true positive,
-    while all distinct valid structures (``pool_ids >= 0``) serve as negatives. Padded pool
-    entries (``pool_ids < 0``) are masked out so static-shape ``torch.compile`` batches are exact.
-    """
     logits = (query_z.float() @ pool_m.float().T) * scale.float()
     valid_pool = pool_ids >= 0
     logits = logits.masked_fill(~valid_pool[None, :], -1e9)
@@ -457,7 +412,6 @@ def load_donor_retriever(
     device: torch.device | str = "cpu",
     use_ema: bool = True,
 ) -> ConjugateDonorRetriever:
-    """Load a trained ``ConjugateDonorRetriever`` checkpoint."""
     dev = torch.device(device)
     state = torch.load(Path(ckpt_path), map_location=dev, weights_only=False)
     cfg = DonorRetrieverConfig.from_dict(state["config"])
@@ -469,15 +423,6 @@ def load_donor_retriever(
 
 
 class DonorEmbeddingBank:
-    """Mass-sorted FP16 structure embedding bank aligned to ``ModularNPIndex`` donors.
-
-    Supports both:
-      1. ``retrieve_top_k(z, max_mass, ...)`` — exact contiguous slice matvec ``emb[:hi] @ z``
-         over all donors with ``mass <= max_mass`` (fast on both CPU and GPU).
-      2. ``score_key(z, key)`` / ``score_keys(z, keys)`` — O(1) / O(k) reranking of formula-exact
-         candidates in Lane 1 Path 1B and Lane 2 Partner Completion.
-    """
-
     def __init__(
         self,
         keys: Sequence[str],
@@ -517,7 +462,6 @@ class DonorEmbeddingBank:
         self.d_model = int(self.emb.shape[1]) if n > 0 else 256
 
     def excluded_row_indices(self, keys: set[str] | frozenset[str] | Sequence[str]) -> np.ndarray:
-        """Return sorted unique bank row indices whose key is in ``keys`` (handles duplicate keys cleanly)."""
         if not keys or not self.keys:
             return np.empty(0, dtype=np.int64)
         if isinstance(keys, frozenset) and self._global_excl_cache is not None and self._global_excl_cache[0] == keys:
@@ -542,7 +486,6 @@ class DonorEmbeddingBank:
 
     @classmethod
     def load(cls, bank_dir: Path | str) -> DonorEmbeddingBank:
-        """Load memory-mapped FP16 donor embedding bank from ``bank_dir``."""
         d = Path(bank_dir)
         keys = np.load(d / "keys.npy", allow_pickle=False).astype(str).tolist()
         masses = np.load(d / "masses.npy")
@@ -561,14 +504,12 @@ class DonorEmbeddingBank:
             np.save(d / "role_masks.npy", self.role_masks.astype(np.int32))
 
     def score_key(self, z_vec: np.ndarray, key: str) -> float:
-        """Cosine similarity between query vector ``z_vec`` and donor ``key`` (0.0 if absent)."""
         row = self.key_to_row.get(key)
         if row is None:
             return 0.0
         return float(np.dot(self.emb[row].astype(np.float32, copy=False), z_vec))
 
     def score_keys(self, z_vec: np.ndarray, keys: Sequence[str]) -> np.ndarray:
-        """Vectorized cosine similarity for a small list of candidate keys."""
         out = np.zeros(len(keys), dtype=np.float32)
         rows: list[int] = []
         pos: list[int] = []
@@ -594,11 +535,6 @@ class DonorEmbeddingBank:
         role_any_mask: int = 0,
         chunk_rows: int = 131072,
     ) -> list[tuple[str, float]]:
-        """Retrieve top-K donors with ``min_mass <= mass <= max_mass`` by exact cosine similarity.
-
-        Uses chunked float32 dot products over the contiguous mass slice ``[lo:hi]`` to keep
-        peak temporary RAM under ~128 MB even for a 2M-row bank on CPU.
-        """
         if len(self.keys) == 0 or max_mass <= min_mass or int(top_k) <= 0:
             return []
         lo = int(np.searchsorted(self.masses, min_mass, side="left"))

@@ -1,5 +1,3 @@
-"""Independent sealed judge for withheld keys on one signed local acquisition role."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,12 +23,12 @@ ROOT = Path("data/tmp/v35_nested_20261211")
 HELD = ROOT / "held"
 GRADE = HELD / "grade.json"
 DRAWS = 4096
-READER = "4dc7af0b247b14466999c78f7619b762a7df336d63747e4a4e64e28beaac805d"
+READER = "4669941b8e0fec204d243e181e73a34b67b0187acccccb9af8f57eaed02d49e5"
 GRID = "c803065d25ab3f39a9a60bb64c9da108f39ac8b944888fd40dfc5dd8a799a698"
 TEACHER = "a30278f8992c03fef54916429c0b1e9ef65429a1f2a12831f57ef0829bda6631"
 REFERENCE = "7f73562f57422fd15093b149816d5162fe1732cede22f211138aa780e13d9077"
 FIT = "f7d2c320bb655f6b061eadd9ac4592f54efba772af83e8b13263d9a8c451373a"
-ISSUER = "480054916638de8cb211214934107bfc5c532da597f9398d3ed9543b00b8f96c"
+ISSUER = "3b23f2be2f58e9bec33851de837371a90a9199adc1caae51b056d9973bfaced3"
 
 
 def widths(start):
@@ -54,7 +52,6 @@ def first_half(start):
 
 
 def visible(start):
-    """Construct canonical visibility independently of the issuer."""
     widths(start)
     _, position, permuted = hold.anonymous.arrangement(start, second=False)
     result = np.empty(start[-1], dtype=bool)
@@ -100,7 +97,6 @@ def validate(start, scores):
 
 
 def measure(start, truth, visible, full, seen, outside):
-    """All vectors are per scan. Conditional loss is zero on a withheld answer."""
     _check(start, visible, full, seen, outside)
     require(
         isinstance(truth, np.ndarray)
@@ -147,7 +143,6 @@ def event(hidden, risk, conditional):
 
 
 def auc(hidden, logits):
-    """Compare every withheld/visible pair by grouped counts with half credit at equality."""
     if not hidden.any() or hidden.all():
         return None
     _, group = np.unique(logits, return_inverse=True)
@@ -178,7 +173,6 @@ def estimates(columns, component, draws):
 
 
 def summarize(hidden, component, metric, risk, *, draws=DRAWS):
-    """Keep every question for decision value. Use a separate visible-only denominator."""
     scores = {k: describe(hidden, risk[k], metric[k]) for k in risk}
     common = metric["nested"]
     contrasts = {}
@@ -219,7 +213,6 @@ def summarize(hidden, component, metric, risk, *, draws=DRAWS):
 
 
 def slot_cost(width, seen_rr, full_rr, risk):
-    """Charge only newly exposed slots, independent of how scores were computed."""
     slots = width // 2
     gain = full_rr - seen_rr
     out = {}
@@ -274,7 +267,6 @@ def cohorts(start, truth, scores, component, *, clean_multi=None, draws=DRAWS):
 
 
 def lineage(sha):
-    """Authenticate source and weight files without importing the training runtime."""
     meta = json.loads(checked(HELD / "receipt.json", sha).read_bytes())
     require(
         meta["schema"] == "casmi.v35.nested.held.v1"
@@ -411,7 +403,7 @@ def grade(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("sha")
     args = parser.parse_args()
     with Scope() as scope:

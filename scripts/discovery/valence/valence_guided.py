@@ -1,5 +1,3 @@
-"""Second-pass parent proposals guided by active hypotheses. Uses no target addresses."""
-
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -46,7 +44,6 @@ def binding():
 
 
 def packed(path, sid, checksum):
-    """Authenticate while streaming in physical order. Never map the cold 23 GB working set."""
     start = np.load(path, allow_pickle=False, mmap_mode="r")
     require(
         start.shape[1:] == (32,)

@@ -1,5 +1,3 @@
-"""CPU parity of whole-owner packing against the original V5 conditional step."""
-
 from statistics import median
 from time import perf_counter, process_time
 
@@ -74,7 +72,6 @@ def fixture(length=70):
 
 
 def dense_round(workspace, heavy):
-    """The unmodified dense body at its original 23-token synchronization points."""
     inner = workspace.inner
     inner.rng.manual_seed(workspace.rng.initial_seed())
     inner.reset(heavy)

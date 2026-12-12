@@ -1,5 +1,3 @@
-"""Post-lock diagnostic. Change physical intensities only on each already frozen menu."""
-
 import numpy as np
 import polars as pl
 
@@ -50,7 +48,6 @@ def cross(responses, groups, weights, graphs):
 
 
 def attribution(a, b, c, d):
-    """Return two path averages. a,b share the factual menu and a,c the factual reader."""
     reader = 0.5 * ((a - b) + (c - d))
     menu = 0.5 * ((a - c) + (b - d))
     require(np.allclose(a - d, reader + menu, atol=1e-12, rtol=0), "factor mismatch")

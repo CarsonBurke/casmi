@@ -1,5 +1,3 @@
-"""Synthetic cutoff ties and independent, unpadded full-scan scoring."""
-
 import numpy as np
 import pytest
 import torch

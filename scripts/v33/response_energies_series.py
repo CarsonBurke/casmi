@@ -1,5 +1,3 @@
-"""Align the signed original and extra ion tapes with disjoint owner and channel groups."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ class Series:
 
 
 def arrange(table):
-    """Group exact channels, then duplicate each group over independent owner acquisitions."""
     pick = table["selected"].to_numpy()
     source = np.where(pick, pick.cumsum() - 1, pick.sum() + (~pick).cumsum() - 1)
     keys = ["pair", *data.CHANNEL]
@@ -66,7 +63,6 @@ def load(root, receipt, key):
 
 
 def original(table):
-    """Only index authenticated, approved rows. No owner table, labels or alternate targets."""
     anchors = table.filter("selected")
     ids, _ = data.arrays(anchors)
     scans = np.repeat(2 * anchors["pair"].to_numpy().astype(np.int64), 2) + np.arange(len(ids)) % 2
@@ -129,7 +125,6 @@ def addition(args, table):
 
 
 def take(old, new, ids):
-    """Interleave a bounded set of original and new queries. Never copy both entire tapes."""
     anchor = ids < len(old.g)
     local = np.where(anchor, ids, ids - len(old.g))
     counts = np.empty(len(ids), np.int64)
@@ -150,7 +145,6 @@ def take(old, new, ids):
 
 
 def extract(series, old, new, block=384):
-    """Verify exact odd symmetry and group isolation on one independent owner per chunk."""
     n = len(series.off) - 1
     for start in range(0, n, block):
         stop = min(start + block, n)

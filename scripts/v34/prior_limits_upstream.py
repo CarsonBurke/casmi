@@ -1,9 +1,3 @@
-"""Counterfactual Direct rank/gap bounds through all raw primary competitors.
-
-Only the two search-based features and empty-writer fallback move. Every
-canonical maximum includes all of its archived raw drawings.
-"""
-
 from __future__ import annotations
 
 import heapq
@@ -31,11 +25,6 @@ METHOD = downstream.PRIOR
 
 @njit(cache=True)
 def _features(active, start, key, owner_start, raw_start, intercept, catalogue, likelihood, cx, cy, rx, ry):
-    """Midpoint, lower and upper bounds for log rank, log gap and raw fallback.
-
-    One contiguous workspace per call. After the first few branch levels most
-    owners are certified constant and do not enter the inner rival loop.
-    """
     length = 0
     largest = 0
     for q in active:
@@ -220,18 +209,15 @@ def issue_packets(data, meta, ids):
 
 
 def raw_inputs(data):
-    """Bind a caller's existing prior arrays to the fixed primary projection."""
     return _raw_inputs(data, prior.receipt(METHOD))
 
 
 def load_search():
-    """Load prior and primary data once, retaining their matched metadata for the judge."""
     meta, data = prior.load_with_receipt(METHOD)
     return meta, data, *_raw_inputs(data, meta)
 
 
 def _raw_inputs(data, meta):
-    """Authenticate the full primary projection and bind every retained search slot."""
     from scripts.posterior import prepare
 
     ids, census, keys, _, _ = archive.choice_inputs.inputs()
@@ -301,7 +287,6 @@ def _raw_inputs(data, meta):
 
 
 def rr_bounds(truth, offsets, scores):
-    """Expected RR bounds over intervals of Direct scores, including canonical ties."""
     hits = np.flatnonzero(truth)
     require(
         len(hits) == len(offsets)

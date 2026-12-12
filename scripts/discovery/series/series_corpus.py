@@ -1,5 +1,3 @@
-"""Query-independent rooted chemical series, exclusively from admitted public graphs."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

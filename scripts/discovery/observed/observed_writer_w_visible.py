@@ -1,5 +1,3 @@
-"""Verify all physical addresses and Graph-to-Structure inputs against 40803."""
-
 import hashlib
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Projected B4 capacity. No assignment access or release of intermediate owner masks."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def aggregate():
 
 
 def ancestry(public, canonical, cert):
-    """A historical drawing is a denied virtual vertex, including its aliases."""
     ids = relation.static(public, canonical, cert, pl.Series([""] * len(public)))
     return ids[:N], np.isin(ids[:N], ids[N:])
 

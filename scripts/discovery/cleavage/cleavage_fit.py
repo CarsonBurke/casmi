@@ -1,5 +1,3 @@
-"""Fit shared bond-break rates and observation assignments on real search outcomes."""
-
 from __future__ import annotations
 
 import argparse
@@ -96,8 +94,6 @@ def contract():
 
 
 class Table:
-    """Authenticated inputs. The only outcome reader is run(), for FIT."""
-
     def __init__(self, role):
         source = binding(role)
         offsets = cleavage_base.load(role)
@@ -144,12 +140,6 @@ class Table:
 
 
 def schedule(cost, epochs, batch):
-    """Balance two ragged dimensions jointly without label or score access.
-
-    Deal costly outliers first. Within each subsequent stripe pick the
-    assignment that best cancels the two current load deviations. Random
-    tie breaks and stripe perturbations change the partners every epoch.
-    """
     n = len(cost)
     groups = (n + batch - 1) // batch
     rng = np.random.default_rng(37883)
@@ -183,7 +173,6 @@ def schedule(cost, epochs, batch):
 
 
 def objective(logits, targets, active):
-    """Order the offered keys only. An unreached key has no ranking gradient."""
     keep = active & (targets < logits.shape[1])
     chosen = torch.where(keep, targets, 0)
     nll = F.cross_entropy(logits, chosen, reduction="none")
@@ -326,7 +315,7 @@ def verify(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

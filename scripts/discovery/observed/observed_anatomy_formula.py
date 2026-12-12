@@ -1,5 +1,3 @@
-"""Conditional fingerprint evidence among the exact offered physical representatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +81,6 @@ class Inventory:
 
 
 def evaluate(x, y, p, b):
-    """Stable finite coordinates even for composition-constant bits."""
     valid = (p > 0) & (p < 1)
     residual = np.where(valid, x, 0.0)
     conditional = logit(np.where(valid, p, 0.5))

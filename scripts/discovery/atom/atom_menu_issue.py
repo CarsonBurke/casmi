@@ -1,5 +1,3 @@
-"""Bind raw atom-reader logits to all three answer-free decision axes before grading."""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +56,6 @@ def validate(menu, z, eligible):
 
 
 def publish(run, menus, predictions, proof, *, eligible=None):
-    """Publish once, with all ineligible predictions zero and no answer data."""
     if eligible is None:
         eligible = {k: m.valid for k, m in menus.items()}
     require(
@@ -89,7 +86,6 @@ def publish(run, menus, predictions, proof, *, eligible=None):
 
 
 def load(run, pin):
-    """Reconstruct every axis independently and verify all arms before exposing labels."""
     path = directory(run)
     doc = json.loads(checked(path / "receipt.json", pin).read_bytes())
     require(

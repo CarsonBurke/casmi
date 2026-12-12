@@ -1,5 +1,3 @@
-"""Packed cut chemistry, exact cascade containment, and candidate collation."""
-
 from __future__ import annotations
 
 from dataclasses import replace

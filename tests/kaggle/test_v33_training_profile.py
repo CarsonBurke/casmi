@@ -1,5 +1,3 @@
-"""Resource profile fixtures, no target labels or real checkpoint inputs."""
-
 import os
 from types import SimpleNamespace
 

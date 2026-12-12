@@ -1,5 +1,3 @@
-"""The first slot can be a positive even if the final owner has no supported answer."""
-
 import numpy as np
 
 from scripts.discovery import inverse_live_crossings as crossings

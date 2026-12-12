@@ -1,48 +1,3 @@
-"""Train the forward readout F with the trunk (`casmi.one.forward`, `casmi.one.trunk`), from scratch, on the
-likelihood alone; invoke through an mlq GPU allocation.
-
-    python -m casmi.one.ftrain --out runs/one/forward/NAME [--recipe JSON] [--minutes 11]
-
-Model. `FModel`: the trunk at t = 0 with no condition (T(G), query-free: its fragment states are what a structure's
-cache holds) and F on top. The trunk's evidence encoder is not trained here (F never reads a spectrum's peaks into
-the structure side).
-
-Data. kgroups' members (`casmi.e2s.ktrain.Groups`; S1's keys are kept out of kgroups at its build: its build.json
-`leak` counts, checked at start), S2's members left out (they train in no arm, so S2 is a held-out read), members
-the trunk cannot read (over 96 atoms, more than four hydrogens or a charge beyond +-1 on an atom) left out and
-counted. `member_frac` keeps a fixed nested subset (the same uniform draw for every fraction: 1/4 within 1/2 within
-1): the learning curve. A step is one batch of one atom bucket (`casmi.one.fdata.SHAPES`), the bucket drawn with
-probability proportional to its members, so every member weighs the same in expectation (its draws per step scale
-with the bucket's rows, its weight in the step's mean inversely); `rows` members drawn with replacement, each with up to `spectra_per_mol` of its spectra (a fixed function of the step: resumable).
-A share `lib_dropout` of the spectra train under library "unknown" (also a function of the step), the row F reads
-for every library without training spectra (`casmi.one.forward.Acquisition`); the competition test's spectra carry
-one (`casmi.data.test_set.PROXY_LIB`), whose own row would be its random initialisation.
-Records and peaks are read ahead into the page cache a batch before they are collated.
-
-Loss: the mean per-spectrum NLL of the batch's instances (each a member's spectrum), nats. bf16 autocast (the
-likelihood's sums in fp32, `casmi.one.forward`); each bucket's step compiled once (static shapes); NorMuon on the
-trunk blocks' matrices, AdamW on the rest (`casmi.training.make_optimizers`); an EMA of the weights for reads.
-
-Reads (on the EMA weights): "own" at `read_every` multiples and the end of each invocation; "full" at the end of
-the first invocation past each `full_every` multiple (0: none inside training) and at the last step, or as a job
-of its own on last.pt (`--read-full`: a chain's full reads need not sit inside its slices). Cells and their
-order of `casmi.e2s.ktrain.Reader` so `casmi.e2s.kread` and fwd-v2's base read (runs/e2s/ktrain/base) apply as they
-are, each cell's score its summed log-likelihood over its spectra:
-  s1    ksel's S1 lists (truth, slice and generated rows; not the window) under each query's own spectra (`s1_u`
-        (cells, 1)); each own term's log-likelihood (`s1_term_ll`, the per-spectrum read of E0).
-  s1 donor (full) S1 lists under each donor's spectra (kread's swap: what the structure alone earns).
-  s1 test lib (full) S1's own read with every spectrum labelled as the competition test's library (`s1_test_lib_u`):
-        the condition every hidden spectrum is read in, against the own read.
-  s2    (full) S2's lists under each member's spectra (S2's members train in no role; fwd-v2 trained on them, so its
-        S2 read is in-sample; 649 of 34,035 S2 rivals are other members' truths whose spectra train).
-  memo  (full) training members' lists under their spectra: the truth's margin against S2's measures memorisation.
-Selection (`best.pt`): S2's mean own RR at full reads (optimistic for best.pt itself); S1 is never selected on.
-reads/<step>.npz holds the raw read, reads.jsonl the summary, TensorBoard (OUT/tb) both.
-
-An invocation runs for `--minutes` of training, reads, and saves last.pt; the same command resumes it (weights,
-moments, average, step), so a run is a chain of 15-minute jobs.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -107,13 +62,10 @@ PREDATES = {"lib_dropout": 0.0}
 
 
 def restore(saved: dict) -> Recipe:
-    """A checkpoint's recipe, the fields its run predates at the values it ran under (`PREDATES`)."""
     return Recipe(**(PREDATES | saved["recipe"]))
 
 
 class FModel(nn.Module):
-    """T(G) at t = 0, unconditioned, and F reading it."""
-
     def __init__(self, tc: TrunkConfig, fc: ForwardConfig):
         super().__init__()
         self.trunk = Trunk(tc)
@@ -136,12 +88,10 @@ class FModel(nn.Module):
 
 
 def to_device(v: dict[str, np.ndarray], device) -> dict[str, torch.Tensor]:
-    """A batch on the device, a wire batch made whole there (`fdata.on_device`)."""
     return fdata.on_device({k: torch.as_tensor(x).to(device, non_blocking=True) for k, x in v.items()})
 
 
 def supported(store, rows: np.ndarray) -> np.ndarray:
-    """Per store row: whether the trunk can read it and a bucket holds it (vectorised over the atom columns)."""
     off = np.asarray(store.atom_off)
     a, b = off[rows], off[rows + 1]
     n = b - a
@@ -155,8 +105,6 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
 
 
 def check_holdout(recipe: Recipe) -> None:
-    """The hold-out table at the recipe's path is the one it names by content: a run binds a table, not a path
-    (f0's first slice read v2 at the same path, 2026-11-18)."""
     from casmi.receipt import file_digest
 
     got = file_digest(ROOT / recipe.holdout)["sha256"]
@@ -164,15 +112,11 @@ def check_holdout(recipe: Recipe) -> None:
 
 
 def full_due(step: int, last_full: int, recipe: Recipe) -> bool:
-    """Whether an invocation ending at `step` makes a full read: it crossed a `full_every` multiple since the last
-    one (never inside training with `full_every` 0), or it is the run's last step; never twice at one step."""
     crossed = recipe.full_every > 0 and step // recipe.full_every > last_full // recipe.full_every
     return (crossed or step >= recipe.steps) and last_full != step
 
 
 def held_out(mol_id: np.ndarray, holdout: Path) -> np.ndarray:
-    """Per member: whether its structure's key is any key of the hold-out table (`casmi.aligned.holdout`: the
-    novel-z structures, their twins and the prior rows near them), so no held-out structure's spectra train F."""
     keys = pl.read_parquet(holdout, columns=["key"])["key"].unique().implode()
     corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key"])
     held = corpus.filter(pl.col("key").is_in(keys))["mol_id"].to_numpy()
@@ -180,13 +124,10 @@ def held_out(mol_id: np.ndarray, holdout: Path) -> np.ndarray:
 
 
 def lib_drops(recipe: Recipe, n: int, count: int) -> np.ndarray:
-    """Batch n's (count,) spectra, in collation order: whether each trains as library "unknown" (a function of
-    (seed, n) alone, like `TrainStream.plan`)."""
     return np.random.default_rng([recipe.seed, 11, n]).random(count) < recipe.lib_dropout
 
 
 def seen_libraries(recipe: Recipe) -> np.ndarray:
-    """(N_LIBS,) bool: the libraries with spectra in the training pool, and "unknown" if dropout trains it."""
     from casmi.one.forward import N_LIBS, UNKNOWN_LIB
 
     s = TrainStream(recipe)
@@ -203,9 +144,6 @@ def buckets_of(store, rows: np.ndarray) -> np.ndarray:
 
 
 class TrainStream(torch.utils.data.IterableDataset):
-    """Training batches from batch `start` on (module docstring), each the `fdata.Batch` fields plus `bucket` and
-    `dropped` (members refused for lack of edge room)."""
-
     def __init__(self, recipe: Recipe, start: int = 0):
         self.recipe, self.start = recipe, start
         self._ready = False
@@ -234,7 +172,6 @@ class TrainStream(torch.utils.data.IterableDataset):
         self._ready = True
 
     def plan(self, n: int) -> tuple[int, np.ndarray, list[np.ndarray]]:
-        """Batch n's bucket, members and spectra: a function of (seed, n) alone."""
         rng = np.random.default_rng([self.recipe.seed, 7, n])
         k = int(rng.choice(len(self.shapes), p=self.bucket_p))
         members = self.by_bucket[k][rng.integers(len(self.by_bucket[k]), size=self.shapes[k].rows)]
@@ -282,9 +219,6 @@ class TrainStream(torch.utils.data.IterableDataset):
 
 @dataclass
 class ReadSet:
-    """One store's read instances: unique (row, spectrum) pairs sorted by row (`rows`, `specs`), and the chunks
-    (instance ranges of one bucket, whole rows) the workers collate."""
-
     name: str
     store_dir: Path
     rows: np.ndarray
@@ -321,10 +255,6 @@ def read_set(name: str, store_dir: Path, rows: np.ndarray, specs: np.ndarray) ->
 
 
 class ReadStream(torch.utils.data.IterableDataset):
-    """Collated batches of the read sets' chunks, round-robin over workers; a chunk that overflows a batch's edges
-    continues in another. Each batch also carries `inst` (spectra,) its instance per spectrum slot (-1: none) and
-    `set`."""
-
     def __init__(self, sets: list[ReadSet]):
         self.sets = sets
 
@@ -368,9 +298,6 @@ class ReadStream(torch.utils.data.IterableDataset):
 
 
 class Reads:
-    """S1, S2 and memo reads in `casmi.e2s.ktrain.Reader`'s cell order (module docstring). A read is "own" (S1 under
-    the queries' own spectra) or "full" (also S1 under the donors' spectra, S2 and memo)."""
-
     def __init__(self, workers: int, holdout: Path):
         from casmi.e2s.ktrain import Groups, group_terms, held_groups, s1_tables, s1_terms
 
@@ -408,7 +335,6 @@ class Reads:
         self.index = {k: base[k] for k in base.files}
 
     def _instances(self, model: FModel, compiled, device, names: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-        """Per read set: (log-likelihood, noise gate) of each instance. Results stay on the device until the end."""
         sets = [self.sets[n] for n in names]
         out = {n: (torch.full((len(rs.rows) + 1,), torch.nan, device=device), torch.full((len(rs.rows) + 1,), torch.nan, device=device))
                for n, rs in zip(names, sets, strict=True)}
@@ -470,13 +396,6 @@ class Reads:
 
 
 def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
-    """The read against fwd-v2's base read and writer c (`baselines`: per S1 query in `kread.S1`'s order), each
-    comparison paired on the same queries, rows and spectra.
-
-    S1: fwd-v2 never trained on S1's structures. S2: kgroups' members are fwd-v2's training molecules, so fwd-v2's S2
-    read is in-sample (an upper reference), while F never saw S2's members; some of S2's (649 of 34,035) and S1's
-    (1,423 slice rows) rivals are other training members' truths (a rival's spectra trained, never as a rival).
-    Memo margins leave out members in the hold-out (they train in no role here)."""
     from casmi.e2s.kread import S1, group_reads, margins, paired, paired_sel, s2_reads, split
 
     index = reads.index
@@ -508,7 +427,6 @@ def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
                  "vs_fwd_in_sample": paired(s2["own_rr"], s2b["own_rr"]), "swap_rr": float(np.nanmean(s2["swap_rr"])),
                  "base_swap_rr": float(np.nanmean(s2b["swap_rr"])), "members": int(keep.sum())}
     def kept_margins(name: str) -> np.ndarray:
-        """`kread.margins` (truth minus best rival, per spectrum), members of the hold-out left out."""
         df = group_reads(index, raw, name)
         df = df.filter(~pl.col("m").is_in(pl.Series(np.flatnonzero(reads.group_held[name])).implode()))
         return margins(df)
@@ -532,8 +450,6 @@ def read_fn(model: FModel, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor
 
 
 def warm_up(model: FModel, recipe: Recipe, train_step, device, board) -> None:
-    """One real batch of each bucket forward and backward (no update: the gradients are zeroed), so every training
-    graph is compiled before the clock matters and each bucket's step time and peak memory are on record."""
     stream = TrainStream(recipe)
     stream._prepare()
     seen: dict[int, dict] = {}
@@ -566,7 +482,7 @@ def warm_up(model: FModel, recipe: Recipe, train_step, device, board) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--recipe", default="{}")
     ap.add_argument("--minutes", type=float, default=11.0, help="training minutes (the read and save come after)")

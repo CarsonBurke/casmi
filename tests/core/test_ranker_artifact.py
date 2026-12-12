@@ -1,5 +1,3 @@
-"""Inference artifacts survive interrupted fitting without mixing folds or accepting partial exports."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,8 +9,6 @@ from casmi import ranker_artifact as artifact
 
 
 class Booster:
-    """A serialisable predictor; these tests exercise publication, not model training."""
-
     def __init__(self, model_file=None, *, value=1.0, features=("a", "b")):
         self.value, self.features = value, list(features)
         if model_file is not None:

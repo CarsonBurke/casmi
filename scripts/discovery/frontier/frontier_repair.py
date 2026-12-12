@@ -1,10 +1,3 @@
-"""Structural reach of a blind connected repair policy, on frozen masked W1 proposals only.
-
-Run as python -m scripts.discovery.frontier_repair under cpujob. The proposer sees
-only archived ranked drawings. The grader asks whether a target decomposition
-was available, never which target to give the proposer. No synthetic score.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +26,6 @@ DATA = Path("data")
 
 @njit(cache=True)
 def _component(start, off, nbr, edge, cut, second, seen, queue):
-    """Breadth-first component of the graph after deleting one or two edges."""
     seen[start] = True
     queue[0] = start
     size = 1
@@ -57,7 +49,6 @@ def _atom_label(atom, hs):
 
 @njit(cache=True)
 def _part(vertices, atoms, ends, kinds, capped, exact):
-    """Canonical labelled certificates of an induced piece and its element graph."""
     n = len(vertices)
     index = np.full(len(atoms), -1, np.int64)
     element = np.empty(n, np.int64)
@@ -95,12 +86,6 @@ def _part(vertices, atoms, ends, kinds, capped, exact):
 
 @njit(cache=True)
 def _separations(atoms, ends, kinds, ring):
-    """The only minimal two-edge separators consist of two non-bridges.
-
-    In a connected molecule a bridge is precisely an edge outside all rings.
-    For a pair of ring bonds, disconnecting the endpoints of either therefore
-    implies exactly two connected induced subgraphs, with both edges crossing.
-    """
     n, m = len(atoms), len(ends)
     off, nbr, edges = csr_of(n, ends, np.arange(m))
     seen = np.zeros(n, np.bool_)
@@ -168,7 +153,6 @@ def drawing(atoms, ends, feats):
 
 
 def graph_arrays(smiles):
-    """One lookup per distinct drawing. Only the shared drawn store may parse a new SMILES."""
     store = graph_cache()
     unique = sorted(set(smiles))
     rows = store.rows(pl.Series(unique, dtype=pl.String), workers=1)
@@ -204,7 +188,6 @@ class Frontier:
 
 
 def propose(starts: list[Start], graphs: dict[str, Drawing]) -> Frontier:
-    """Freeze a hole policy without labels. One reciprocal rank vote per key per core."""
     formulas, skeletons = set(), set()
     exact = defaultdict(set)
     votes = defaultdict(dict)
@@ -231,7 +214,6 @@ def propose(starts: list[Start], graphs: dict[str, Drawing]) -> Frontier:
 
 
 def judge(frontier: Frontier, target: Drawing):
-    """Presence of a legal decomposition witness, independent of how a decoder would score the products."""
     same = bridge = both = False
     half = three = selected = selected_three = False
     relaxed_half = relaxed_three = False
@@ -273,7 +255,6 @@ def judge(frontier: Frontier, target: Drawing):
 
 
 def census():
-    """Load the frozen archives and rank the projected fields, with no label access by the policy."""
     panel = population(DATA).with_row_index("qid_raw")
     writer, _, routes = bind(RELEASE, panel)
     mask = panel.filter("masked_c3")

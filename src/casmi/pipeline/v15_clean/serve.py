@@ -1,34 +1,3 @@
-"""Clean 5-Engine Equal-Evidence Flagship (`v15-clean-5eng`) live FP16 serving engine.
-
-Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A candidates
-(`DB + SA_edit + SA_wri`) with 5 clean live FP16 engines + lightweight aux sensors:
-  1. Forward-v6b-v2-AliasClean (`fwd6_lce_bilat`, `fwd6_explained`)
-  2. SpecUni v33-AliasClean (`su33_score`, `su33_ll_fwd`, `su33_r_cross`, `su33_s_duel`;
-     `cap120k + chunk_k=24` + intact Top-32 heavy duel)
-  3. SpecDelta v2 (`sdelta_score`) + SpecEmbed-v3 open-library analogs (`ana_lib_max`,
-     `ana_lib_cos_tan`, `ana_uni_max`)
-  4. E2E-v10.2 + E2E-v2 Equal-Evidence (`max_scans=16`, `coalesce_sawri` -> `e2e_score`,
-     `e2e_v2_score`, `e2e_v10_eq_score`, `e2e_v2_eq_score`)
-  5. C1BagGraphMatcher v5 (`c1_prob`, `c1_max_n_matched`, `c1_verified`) against pinned
-     `library_open_v2`
-  6. Aux: Stage1-Unified v5 (`s1u_v5`) + FormulaHead (`fh_logp`, `fh_prob`, `fh_rank`, `abs_ppm`)
-
-Strict invariants & scope:
-  - Stage-A (`w1.py` + `writer_work`) generates the exact Stage-A candidate shortlist (using
-    Stage-A's `s` score, matching offline `mlq 33648`). Stage-B's 5 physics engines and
-    `UnifiedExactKeyIssuer v3.2` drop and never read `s2`, `pc_sids`, `in_library`, or
-    `release` as model features; live Stage-B scores `Forward-v6b-v2` and equal-evidence `E2E`
-    directly without legacy `v6b-v1`/`E2E-legacy` passes (validated by 10/10 Top-1 H1 parity).
-  - On Kaggle live test inference, `library_open_v2` is the competition-allowed NIST-free open
-    reference library (`embargo_mode: "kaggle_live_open_library"`, zero competition test leakage);
-    offline H1/H2 evaluations pass explicit `--exclude-keys-global` or `--h2-embargo-mask`
-    (`embargo_mode: "offline_embargoed"` / `"h2_alias_closure_verified"`).
-  - ZERO NIST, ZERO third-party weights, ZERO sealed `H2` inspection.
-  - Sequential per-engine execution with `torch.cuda.empty_cache()` so peak FP16 VRAM stays
-    well below `14.5 GiB` per Tesla T4.
-  - Explicit checkpoint SHA-256 & Pass-2 provenance recorded in `v15_stage_receipt.json`.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -135,7 +104,6 @@ MAX_RANK = 25
 
 
 def _decode_ik14(val: Any) -> str:
-    """Safely decode bytes/np.bytes_/str InChIKey-14 without producing \"b'...\" corruption."""
     if val is None:
         return ""
     if isinstance(val, (bytes, bytearray, np.bytes_)):
@@ -148,8 +116,6 @@ def _decode_ik14(val: Any) -> str:
 
 @dataclass(frozen=True)
 class V15ServingConfig:
-    """Paths and hyperparameters for Clean 5-Engine Flagship (`v15-clean-5eng`) live serving."""
-
     fwd6b_v2_ckpt: Path
     specuni_v33_ckpt: Path
     specdelta_v2_ckpt: Path
@@ -205,14 +171,6 @@ def load_h2_embargo_alias_closure_keys(
     workers: int = 4,
     verify_pinned_sha256: bool = True,
 ) -> tuple[set[str], str]:
-    """Fail-closed loader for the pinned opaque H2 embargo mask (`library_open_v2`) 2-pass alias closure.
-
-    Verifies pinned SHA-256 digests of BOTH `mask_path` (`PINNED_H2_EMBARGO_MASK_SHA256`) and
-    `c1_corpus_dir/structures.parquet` (`PINNED_LIB2_STRUCTURES_SHA256`), computes the full
-    tautomer-canonical `casmi.chem.metric_keys()` + `train_ik14s` alias closure of masked owners,
-    and runs a 2nd pass over surviving unmasked rows so any surviving row whose canonical
-    `metric_key(smiles)` or `train_ik14s` hits the closure also has its stored `key` blocked.
-    """
     mp = Path(mask_path)
     if not mp.is_file():
         raise FileNotFoundError(f"[h2_embargo] Missing H2 embargo mask: {mp}")
@@ -291,14 +249,12 @@ def load_h2_embargo_alias_closure_keys(
 
 
 def assert_no_forbidden_v15_cols(cols: Sequence[str], *, context: str = "v15_clean") -> None:
-    """Fail-closed guard: NEVER allow legacy `s2`, `pc_sids`, or `in_library` into Issuer v3.2."""
     bad = sorted(c for c in cols if c.lower() in FORBIDDEN_V15_COLS)
     if bad:
         raise ValueError(f"[{context}] FAIL-CLOSED: forbidden legacy/leak column(s) present: {bad}")
 
 
 def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
-    """Verify existence & pinned SHA-256 digests of all active `v15/v16/v17` checkpoints."""
     su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
     su_key = (
         "specuni_v36"
@@ -386,11 +342,6 @@ def _select_stagea_top_k(
     k_edit: int = 16,
     k_wri: int = 16,
 ) -> pl.DataFrame:
-    """Select clean Stage-A candidate slate (`DB<=k_db`, `SA_edit<=k_edit`, `SA_wri<=k_wri`) without `s2`.
-
-    Deduplicates by canonical `(qid, metric_key)` (keeping the highest upstream rank per key)
-    within each route BEFORE applying route caps so upstream duplicates never displace unique keys.
-    """
     df = slots.with_columns(
         pl.col("qid").cast(pl.Int64),
         pl.col("ik14").cast(pl.String),
@@ -466,7 +417,6 @@ def prepare_v15_stagea_slate(
     k_wri: int = 16,
     workers: int = 4,
 ) -> pl.DataFrame:
-    """Prepare a clean Stage-A slate with canonical `metric_key` and clean DB priors (ZERO `s2`/`pc_sids`/`in_library`)."""
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
@@ -582,7 +532,6 @@ def prepare_v15_stagea_slate(
 
 
 def _clear_cuda(device: torch.device) -> float:
-    """Synchronize, read peak VRAM (GiB), clear cache, and reset peak stats."""
     if device.type != "cuda":
         return 0.0
     torch.cuda.synchronize(device)
@@ -599,7 +548,6 @@ def _split_heavy_by_frags_store(
     *,
     max_frags_per_unit: int = 120_000,
 ) -> tuple[pl.DataFrame, list[pl.DataFrame]]:
-    """Split queries whose candidate fragment sum exceeds `max_frags_per_unit` into bounded chunks."""
     rows_arr = cdf["row"].to_numpy().astype(np.int64)
     n_frags = (frag_off[rows_arr + 1] - frag_off[rows_arr]).astype(np.int64)
     qids = cdf["qid"].to_numpy().astype(np.int64)
@@ -643,12 +591,6 @@ def _compute_heavy_qid_beta_duel(
     dmode: str = "none",
     s_max: int | None = None,
 ) -> tuple[float, dict[int, float] | None]:
-    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`.
-
-    Prefers the exact `specuni_regime_id` emitted by `score_specuni_panel` (computed from the exact
-    post-denoise, capped-`s_max` kept scans packed into `SpecUni.forward`), falling back to
-    `denoise_packed_spectra` + `select_diverse_scans` when `specuni_regime_id` is absent.
-    """
     beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
     beta_regime = getattr(model, "beta_regime", None)
     if beta_regime is None:
@@ -700,15 +642,6 @@ def _apply_intact_top32_duel(
     max_frags_per_unit: int = 120_000,
     overflow_stats: dict[str, int],
 ) -> pl.DataFrame:
-    """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
-
-    Matches `scripts/specworld/score_equal_stagea_physics.py:894-985` exactly:
-    selects Top-`top_k` finalists per heavy query strictly by exact chunk-independent
-    `score_no_duel = specuni_score - beta_duel[regime_id] * specuni_s_duel` (deterministic tie-break
-    by `ik14` ascending), runs ONE intact forward pass per heavy query, and sets non-finalists outside
-    Top-`top_k` to `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
-    chunk-dependent duel scores.
-    """
     if not heavy_qids:
         return scored_df
     hset = set(int(q) for q in heavy_qids)
@@ -773,7 +706,6 @@ def _apply_intact_top32_duel(
 
 
 def _resolve_specuni_col_prefix(ckpt_path: Path, configured_prefix: str = "auto") -> str:
-    """Resolve SpecUni output column prefix (`su36_`, `su35p1_`, `su35_`, `su34_`, or `su33_`)."""
     if configured_prefix and configured_prefix != "auto":
         return str(configured_prefix)
     low = str(ckpt_path).lower()
@@ -803,7 +735,6 @@ def _score_specuni_v33_live(
     top_k_duel: int = 32,
     col_prefix: str = "auto",
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `SpecUni v33/v34` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
     pref = _resolve_specuni_col_prefix(ckpt_path, col_prefix)
     t0 = time.monotonic()
     if device.type == "cuda":
@@ -948,7 +879,6 @@ def _topk_cosine_cpu(
     blocked: np.ndarray | None,
     top_n: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact cosine top-`top_n` retrieval on CPU in memory-bounded chunks."""
     nq = z_q.shape[0]
     n_lib = emb.shape[0]
     k = min(int(top_n), n_lib)
@@ -978,7 +908,6 @@ def _topk_cosine_cpu(
 
 
 def _pack_morgan_u64_from_smiles(smiles_list: Sequence[str]) -> dict[str, np.ndarray]:
-    """Compute big-endian uint64[32] Morgan r=2 2048-bit fingerprints once per distinct SMILES."""
     from rdkit import Chem, RDLogger
     from rdkit.Chem import rdFingerprintGenerator
 
@@ -1005,11 +934,6 @@ def _batch_tanimoto_u64(
     *,
     valid_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized Morgan Tanimoto max and cosine-weighted max between candidates and retrieved analogs.
-
-    When `valid_mask` (`(C, M)` bool) is provided, invalid/self-matched pairs are zeroed BEFORE
-    taking the per-candidate maximum.
-    """
     if cand_fps.shape[0] == 0 or ref_fps.shape[0] == 0:
         z = np.zeros(cand_fps.shape[0], dtype=np.float32)
         return z, z
@@ -1046,7 +970,6 @@ def _score_specdelta_v2_and_se3_live(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `SpecDelta v2` + `SpecEmbed-v3` analog-Tanimoto (`ana_lib_max`, `ana_lib_cos_tan`, `ana_uni_max`)."""
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1385,7 +1308,6 @@ def _score_e2e_equal_live(
     workers: int = 4,
     use_fp16: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `E2E-v10.2` and `E2E-v2` in FP16 (`max_scans=16`) across all Stage-A rows."""
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1615,7 +1537,6 @@ def _score_s1u_v5_live(
     use_fp16: bool = True,
     workers: int = 4,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `Stage1-Unified v5` (`s1u_v5`) in T4-safe FP16 across all Stage-A candidates."""
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1711,7 +1632,6 @@ def _score_formula_head_live(
     spectra_store: SpectrumStore,
     device: torch.device,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score pure spectrum-conditioned FormulaHead (`fh_logp`, `fh_prob`, `fh_rank`, `abs_ppm`)."""
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1812,12 +1732,6 @@ def _score_isodiff_v3_live(
     use_fp16: bool = True,
     _scorer_override: Any = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score live Forward-v6b-v2 Top-`top_k` finalists with `IsoDiff-v3-Fwd6v2` in FP16.
-
-    Matches `scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py` exactly:
-      - Uses `GatheredStore(ms, uniq_mc)` + `build_full_spectra(store, unique_scans)`
-      - Emits uncentered `isodiff_v3_score = fwd6v2_lce_bilat + isodiff_v3_delta`
-    """
     from casmi.specduel.infer import build_full_spectra
 
     t0 = time.monotonic()
@@ -1991,11 +1905,6 @@ def blend_c1_calibrated_logits(
     weight_secondary: float = 0.5,
     eps: float = 1e-7,
 ) -> np.ndarray:
-    """Exact calibrated logit-space blend of two C1 matchers (`v6 + v7` -> Arm 4 parity).
-
-    Rows where both matchers report `<= 0.0` (unscored) stay strictly `0.0`; scored rows
-    blend calibrated logits `logit(clip(p, eps, 1 - eps))` with `(1 - w) * l1 + w * l2`.
-    """
     pa = np.asarray(p_primary, dtype=np.float64)
     pb = np.asarray(p_secondary, dtype=np.float64)
     w = float(weight_secondary)
@@ -2012,7 +1921,6 @@ def blend_c1_calibrated_logits(
 
 
 def _blend_optional_c1_float(a: np.ndarray, b: np.ndarray, *, weight_secondary: float = 0.5) -> np.ndarray:
-    """Blend optional C1 float arrays (e.g. marg_logit/max_pair_logit), preserving NaN where both unscored."""
     aa = np.asarray(a, dtype=np.float64)
     bb = np.asarray(b, dtype=np.float64)
     w = float(weight_secondary)
@@ -2039,13 +1947,6 @@ def blend_late_issuer_log_posteriors(
     metric_keys: Sequence[str] | None = None,
     weight_secondary: float = 0.5,
 ) -> np.ndarray:
-    """Exact per-query canonical-`metric_key`-deduplicated, `log_softmax`-normalized 50/50 posterior mixture.
-
-    For each query `q` and each member `m`, deduplicates rows by canonical `metric_key`
-    (`max(log_p)` among valid rows `> -1e8`), normalizes via exact `log_softmax`
-    (`lp - logsumexp(lp)`) so `sum_k P_m(k | q) == 1.0` strictly per query (100% invariant
-    to arbitrary per-query additive offsets), then computes `log((1 - w) * P_1 + w * P_2)`.
-    """
     return blend_multi_issuer_log_posteriors(
         [np.asarray(log_p_primary, dtype=np.float64), np.asarray(log_p_secondary, dtype=np.float64)],
         [1.0 - float(weight_secondary), float(weight_secondary)],
@@ -2062,7 +1963,6 @@ def blend_multi_issuer_log_posteriors(
     metric_keys: Sequence[str] | None = None,
     mode: str = "linear_prob",
 ) -> np.ndarray:
-    """Per-query canonical-`metric_key`-deduplicated `log_softmax` late posterior ensemble."""
     n = len(log_ps[0])
     ws = np.asarray(weights, dtype=np.float64)
     ws = ws / ws.sum()
@@ -2145,7 +2045,6 @@ def _attach_c1_scores_to_slate(
     *,
     col_prefix: str = "c1_",
 ) -> pl.DataFrame:
-    """Join ALL `C1JointModel` columns from `score_c1_matcher_live` via canonical `metric_key` then `ik14`."""
     target_cols = [f"{col_prefix}{s}" for s in RICH_C1_SUFFIXES]
     if c1_df.height > 0:
         c1_key_col = "key" if "key" in c1_df.columns else ("__c1_key" if "__c1_key" in c1_df.columns else "ik14")
@@ -2217,7 +2116,6 @@ def score_v15_shard_live(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Run all 5 Clean Flagship engines + aux sensors in FP16 on one GPU shard."""
     t_total = time.monotonic()
     assert_no_forbidden_v15_cols(slate.columns, context="score_v15_shard_live:in")
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -2560,7 +2458,6 @@ def issue_v15_top25_and_submission(
     secondary_issuer_weight: float = 0.5,
     require_c1_blend: bool = False,
 ) -> dict[str, Any]:
-    """Run CPU `UnifiedExactKeyIssuer` (or `v17 Arm 9A` 2-way late posterior ensemble) and emit `submission.csv` + receipt."""
     t0 = time.monotonic()
     assert_no_forbidden_v15_cols(scored_df.columns, context="issue_v15_top25:in")
 

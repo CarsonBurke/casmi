@@ -1,5 +1,3 @@
-"""Check every model-facing raw-memory observation, pointer and padding coordinate."""
-
 from __future__ import annotations
 
 import numpy as np

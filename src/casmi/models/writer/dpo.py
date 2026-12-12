@@ -1,14 +1,3 @@
-"""Truth-anchored on-policy rollout DPO for `analog_v5_24k` (`C3-Writer-DPO`).
-
-Directly targets the `-18.49 nats` teacher-forced `log q` collapse on hard natural products
-without verifier Goodhart risk:
-  - `y_w` is ALWAYS the exact V4-train ground truth (0% Goodhart risk).
-  - `y_l` are the highest-`log q` on-policy `FormulaConstrainedGrammar` wrong-structure rollouts
-    from frozen `analog_v5_24k` on strictly V4-zero-exposure training molecules.
-  - Loss = `L_dpo(y_w > y_l; beta) + sft_weight * NLL(y_w) + pos_weight * relu(ref_w - s_w) / len_w`,
-    anchored to reference `analog_v5_24k` with frozen encoder + `FormulaHead`.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -44,7 +33,6 @@ def assert_zero_exposure(
     train_keys: Iterable[str],
     forbidden_sources: dict[str, Iterable[str]],
 ) -> dict[str, int]:
-    """Assert strictly zero key overlap between `train_keys` and every forbidden/held-out key set."""
     tset = {str(k) for k in train_keys if k}
     counts: dict[str, int] = {}
     for name, keys in forbidden_sources.items():
@@ -60,7 +48,6 @@ def assert_zero_exposure(
 
 
 def collect_v4_forbidden_keys(data_root: Path, pack: WriterPack, an_store_dir: Path) -> dict[str, set[str]]:
-    """Gather all V4-embargoed and held-out evaluation keys (never touching sealed H2)."""
     sources: dict[str, set[str]] = {}
     fb_path = an_store_dir / "forbidden_keys.npy"
     if fb_path.is_file():
@@ -90,7 +77,6 @@ def select_v4_train_cohort(
     dev_frac: float = 0.10,
     seed: int = 20261130,
 ) -> dict:
-    """Select strictly V4-clean training molecules enriched for heavy/NP chemistry with `s_role == 1` scans."""
     rng = np.random.default_rng(seed)
     mols = pl.read_parquet(pack.path / "molecules.parquet")
     n_mols = mols.height
@@ -220,25 +206,6 @@ def dpo_nll_loss(
     sft_weight: float = 0.5,
     pos_weight: float = 1.0,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Truth-anchored on-policy DPO + NLL anchor + DPO-Positive guard.
-
-    Parameters
-    ----------
-    scores:
-        Current policy EOS-inclusive sequence log-probability `[N]` (sum over tokens).
-    ref_scores:
-        Frozen reference policy sequence log-probability `[N]`.
-    target_counts:
-        Number of non-pad target tokens `[N]`.
-    is_truth:
-        Boolean mask `[N]`, True for the ground-truth row of each query, False for on-policy decoys.
-    owner:
-        Query index `[N]` in `0..groups-1`.
-    valid:
-        Boolean mask `[N]` for non-padding rows in the packed minibatch.
-    groups:
-        Number of queries in the minibatch.
-    """
     sc = scores.float()
     ref = ref_scores.float()
     rel = sc - ref
@@ -290,7 +257,6 @@ def pad_canonical_sequences(
     vocab: writer.Vocab,
     max_len: int,
 ) -> np.ndarray:
-    """Wrap raw token arrays (without BOS/EOS) as `[BOS, ...tokens..., EOS, PAD...]`."""
     out = np.full((len(seqs), max_len), vocab.pad, dtype=np.int16)
     for i, tok in enumerate(seqs):
         t = np.asarray(tok, dtype=np.int64)
@@ -310,7 +276,6 @@ def pad_canonical_sequences(
 
 @lru_cache(maxsize=8)
 def _grammar_numba_tables(vocab: writer.Vocab) -> dict:
-    """Precompute and cache read-only numpy tables for Numba-accelerated `compute_grammar_valid_masks`."""
     tables = _constrained_tables(vocab)
     v_size = len(vocab.tokens)
     token_atoms = np.ascontiguousarray(vocab.atoms(), dtype=np.int32)
@@ -912,7 +877,6 @@ def _compute_grammar_valid_masks_torch(
     formula: torch.Tensor,
     vocab: writer.Vocab,
 ) -> torch.Tensor:
-    """Reference PyTorch implementation of `compute_grammar_valid_masks` (used for parity testing)."""
     bsz, seq_len = tokens.shape
     v_size = len(vocab.tokens)
     device = tokens.device
@@ -961,29 +925,6 @@ def compute_grammar_valid_masks(
     *,
     device: torch.device | str | None = None,
 ) -> torch.Tensor:
-    """Compute exact `FormulaConstrainedGrammar` valid-token masks `M_valid(t)` for teacher-forced sequences.
-
-    Uses a cached parallel Numba kernel with 100% bit-exact parity against `FormulaConstrainedGrammar`,
-    eliminating per-step Python loops and GPU->CPU syncs. Accepts either CPU/CUDA `torch.Tensor` or
-    `np.ndarray` inputs (passing CPU arrays avoids any D2H synchronization).
-
-    Parameters
-    ----------
-    tokens:
-        Padded canonical token sequences `[B, L]` starting with `vocab.bos` and ending with `vocab.eos` + `vocab.pad`.
-    formula:
-        Full element-count matrix `[B, N_ELEMENTS]` (aligned with `casmi.chem.ELEMENTS`).
-    vocab:
-        Writer token vocabulary.
-    device:
-        Optional output device (defaults to `tokens.device` when `tokens` is a Tensor, else CPU).
-
-    Returns
-    -------
-    torch.Tensor
-        Boolean mask `[B, L - 1, V]` where `valid_mask[b, t, v]` is True iff token `v` is strictly
-        grammar-, formula-, H-budget-, charge-, and length-valid when predicting `tokens[b, t + 1]`.
-    """
     if isinstance(tokens, torch.Tensor):
         out_dev = tokens.device if device is None else torch.device(device)
         tok_np = np.ascontiguousarray(tokens.detach().cpu().numpy(), dtype=np.int64)
@@ -1056,17 +997,6 @@ def grammar_smoothed_target_probs(
     ref_logits: torch.Tensor | None = None,
     ref_temp: float = 1.5,
 ) -> torch.Tensor:
-    """Build target probability distribution with `eps` smoothing mass strictly over grammar-valid tokens.
-
-    For every non-pad position:
-      - Invalid tokens (`~valid_mask`) receive exactly `0.0` probability.
-      - When `ref_logits` is None: smoothing mass `eps` is uniform over `M_valid(t)`:
-        `q[v] = (1 - eps) * 1[v == target] + (eps / |M_valid|) * 1[v in M_valid]`.
-      - When `ref_logits` is provided: smoothing mass `eps` follows the tempered reference distribution
-        restricted strictly to `M_valid(t)`:
-        `q[v] = (1 - eps) * 1[v == target] + eps * softmax(ref_logits / ref_temp, masked to M_valid)[v]`.
-      - Total probability sums to `1.0`.
-    """
     if not (0.0 <= eps <= 1.0):
         raise ValueError(f"eps must be in [0, 1], got {eps}")
     if ref_temp <= 0.0:
@@ -1105,7 +1035,6 @@ def grammar_smoothed_nll_loss(
     ref_logits: torch.Tensor | None = None,
     ref_temp: float = 1.5,
 ) -> torch.Tensor:
-    """Token-averaged cross-entropy with label smoothing restricted strictly to `valid_mask` tokens."""
     non_pad = targets != pad_id
     denom = non_pad.sum().float().clamp_min(1.0)
     target_probs = grammar_smoothed_target_probs(

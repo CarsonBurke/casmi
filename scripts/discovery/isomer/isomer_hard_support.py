@@ -1,9 +1,3 @@
-"""TRAIN teacher (0,) hard proposals and uniform tail, sharing the original 38043 bits.
-
-Per-group candidates occupy [off[g], off[g+1]). The first hard_count[g]
-have unit inclusion probability. log_weight indexes individual candidates.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,8 +69,6 @@ def _validate(base, arrays):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BitRows:
-    """A packed candidate matrix with bounded gathers from two authenticated maps."""
-
     original: np.ndarray
     added: np.ndarray
     route: np.ndarray
@@ -170,5 +162,4 @@ def _open(root, pin, base):
 
 
 def load() -> Support:
-    """Confirm old and new payloads before allowing a model to gather a single row."""
     return _open(ROOT, RECEIPT_SHA, uniform.load())

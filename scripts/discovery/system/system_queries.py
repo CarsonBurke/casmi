@@ -1,5 +1,3 @@
-"""Publish the W1 measurement file separately from the acquisition-veto sidecar."""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,7 +26,6 @@ def order_digest(owner_ids):
 
 
 def roster(raw, names, queries):
-    """Intersect signed W1 identifiers with the signed raw roster, without reading class columns."""
     from scripts.v33.masked_policy import opaque
 
     ids = raw["molecule_id"].unique(maintain_order=True)
@@ -58,7 +55,6 @@ def roster(raw, names, queries):
 
 
 def verify(raw, scans, metadata, read):
-    """Verify every selected measurement against the original indexed arrays, including energies."""
     rows = scans["scan"].to_numpy()
     require(
         scans["scan"].equals(metadata["scan"])
@@ -92,7 +88,6 @@ def verify(raw, scans, metadata, read):
 
 
 def domains(raw, libraries):
-    """One union over all scans per owner, using the original far-panel naming rule."""
     from scripts.discovery.far_proposer_source import family
 
     require(len(raw) == len(libraries) and all(libraries), "missing source")

@@ -59,8 +59,6 @@ def test_serve_matches_linear_coef(tmp_path):
 
 
 def test_check_stage_refuses_weights_without_a_full_stage_and_a_release_of_another():
-    """Weights record the release stage they were fitted under; a release of any other stage is refused, and weights
-    whose record lacks it (or any of its keys) must be refit. Numbers compare as numbers, whatever their JSON type."""
     import pytest
 
     stage = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}

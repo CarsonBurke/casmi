@@ -1,5 +1,3 @@
-"""Adversarial checks on the development assignment audit."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,9 +1,3 @@
-"""Run correctness and both production profiles under one mlq lease.
-
-This avoids queue admission gaps between short correctness jobs and their
-dependent profiles. Each profile runs in a fresh process and CUDA allocator.
-"""
-
 from __future__ import annotations
 
 import hashlib

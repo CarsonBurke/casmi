@@ -1,5 +1,3 @@
-"""Expose measured edit anchors in native drawing order. No generated products needed."""
-
 from __future__ import annotations
 
 import hashlib
@@ -71,13 +69,6 @@ def inventory():
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Anchors:
-    """sid is exact graph_cache row or -1. site has native atom order and zero pad.
-
-    support sums reliable orientation-resolved pair affinities. ambiguous is
-    excluded orientation-tied mass. site stores how much support survives
-    a change on each raw atom. Contrast with mean for a uniform-site null.
-    """
-
     ids: np.ndarray
     sid: np.ndarray
     na: np.ndarray
@@ -97,11 +88,6 @@ class Anchors:
         return self.site.max(2) - self.site.sum(2) / np.maximum(self.na, 1)
 
     def proposals(self, owner, formula):
-        """Use arbitrary prospective compositions, including formulae with no indexed molecule.
-
-        group is -1. branch references the supplied formula row. Caller is
-        responsible for supplying only pre-outcome physical proposals.
-        """
         owner, formula = np.asarray(owner), np.asarray(formula)
         require(
             owner.ndim == 1

@@ -1,12 +1,3 @@
-"""Unit tests for IsoDiff-v3-Fwd6v2 (Direct Peak-Level Pairwise/Setwise Isomer Differentiator):
-  1. Exact algebraic antisymmetry: max|A + A^T| < 1e-6.
-  2. Candidate-permutation equivariance (both K=8 and K=16, including LOO competitive differentials).
-  3. Exact zero-spectrum vanishing (0.0) & identical-prediction vanishing (< 1e-6).
-  4. Leave-one-out competitive reductions (_loo_mean, _loo_max, _loo_min) exactness.
-  5. Fail-closed H2-alias-clean provenance checks (refuses epoch_v1, wrong SHA-256, non-zero audit).
-  6. Non-dormant finite gradients & zero host syncs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -235,7 +226,6 @@ def test_fail_closed_h2_provenance(tmp_path: Path):
 
 
 def test_peak_signal_readout_nonzero_and_masked():
-    """Regression test: peak_gain/resp/supp must be derived from match_likelihood's `peak_signal`."""
     import torch.nn.functional as F
 
     signal = torch.tensor([-2.0, -5.0, float("-inf"), -1.0])
@@ -255,7 +245,6 @@ def test_peak_signal_readout_nonzero_and_masked():
 
 
 def test_ragged_scatter_padding_zero_ulp_on_index0():
-    """Regression test (P1 #1): adding invalid/padded instances must cause 0.0 ULP change on cand 0 & peak 0."""
     from types import SimpleNamespace
 
     from casmi.isodiff_v3.fwd6v2 import IsoDiffV3Fwd6v2
@@ -354,7 +343,6 @@ def test_ragged_scatter_padding_zero_ulp_on_index0():
 
 
 def test_reject_frozen_backbone_keys_in_ckpt(tmp_path: Path):
-    """Regression test (P1 #3): load_isodiff_v3_fwd6v2 must refuse checkpoints containing extractor.forward_v6.* keys."""
     from dataclasses import asdict
 
     from casmi.isodiff_v3.infer_fwd6v2 import load_isodiff_v3_fwd6v2
@@ -394,7 +382,6 @@ def test_reject_frozen_backbone_keys_in_ckpt(tmp_path: Path):
 
 
 def test_pinned_h2_alias_closure_sha_fail_closed(tmp_path: Path):
-    """Regression test (P1 #2): build_h2_alias_blocked_keys fails closed on mismatched SHA-256."""
     import numpy as np
     import polars as pl
 
@@ -411,7 +398,6 @@ def test_pinned_h2_alias_closure_sha_fail_closed(tmp_path: Path):
 
 
 def test_canonical_first_3owner_tautomer_chain_closure():
-    """Regression test (P1 #3): 3-owner tautomer chain linked ONLY via canonical keys must be 100% blocked."""
     import numpy as np
 
     from casmi.isodiff_v3.fwd6v2 import _expand_h2_alias_closure
@@ -438,7 +424,6 @@ def _load_script_module(rel_path: str, mod_name: str):
 
 
 def test_reuse_from_rejects_stale_checkpoint_or_params():
-    """Regression test (P1 #2): --reuse-from must fail closed on stale ckpt SHA-256, max_scans, or fwd6 input digest."""
     mod = _load_script_module("scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py", "_eval_isodiff_v3_fwd6v2_test")
     _validate_reuse_report = mod._validate_reuse_report
 
@@ -482,7 +467,6 @@ def test_reuse_from_rejects_stale_checkpoint_or_params():
 
 
 def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
-    """Regression test (P1 #3): filtering H2-blocked wrong_scans donors rebuilds CSR without shifting neighbors."""
     import numpy as np
 
     mod = _load_script_module("scripts/isodiff_v3/train_isodiff_v3_fwd6v2.py", "_train_isodiff_v3_fwd6v2_test")
@@ -503,7 +487,6 @@ def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
 
 
 def test_clear_stale_provenance_fail_closed_and_unlinks(tmp_path: Path):
-    """Regression test: diagnostic/rerun eval must never leave a stale provenance.json visible."""
     mod = _load_script_module("scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py", "_eval_isodiff_v3_fwd6v2_prov_test")
     _clear_stale_provenance = mod._clear_stale_provenance
 

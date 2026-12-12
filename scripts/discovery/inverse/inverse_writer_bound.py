@@ -1,9 +1,3 @@
-"""Post-grade separation of catalogue status, teacher overlap and constructive reach.
-
-This reverse lookup can certify availability under the specified bridge grammar.
-Its argument is the exact target drawing. It is prohibited as a proposer input.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +42,6 @@ def marked_piece(labels, ends, feat, nodes, root):
 
 @njit(cache=True)
 def lookup(atoms, ends, feat, required):
-    """A matching exact piece necessarily has the same additive signature and port."""
     n = len(atoms)
     labels = np.empty(n, np.int64)
     mix = np.empty(n, np.int64)
@@ -129,7 +122,6 @@ def donor_pass(columns, rows, required, wanted):
 
 
 def active(cuts, witnesses):
-    """Return the largest guaranteed smaller piece for any two distinct sources."""
     return max(
         (
             int(k)
@@ -160,7 +152,6 @@ def metrics(cuts, counts, sizes):
 
 
 def grade_small(labels, fit, small, local):
-    """Reproduce exact availability and the locked rankings for contact strata."""
     data, scores = grade.projection()
     orders = grade.lock(data, scores)
     columns = grammar.model.store_columns()

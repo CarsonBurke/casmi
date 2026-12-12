@@ -1,9 +1,3 @@
-"""A signed pairwise correction to FoldA. All inputs refer to one acquisition at a time.
-
-No acquisition-side or graph identity field reaches the features or scorer.
-A positive margin favors the first graph. Swapping graph columns negates it.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -68,7 +62,6 @@ def _validate(obs, g, off):
 
 
 def features(obs, g, off):
-    """Build odd coordinates and support counts for a bounded chunk of independent scans."""
     _validate(obs, g, off)
     n = len(g)
     scan = np.repeat(np.arange(n), np.diff(off))
@@ -176,7 +169,6 @@ def arm_indices(names, arm):
 
 
 def train(names, x, y, weight):
-    """Take only fit rows. Labels are supplied independently of feature order."""
     require(
         x.shape == (len(y), len(names))
         and weight.shape == y.shape
@@ -213,7 +205,6 @@ def train(names, x, y, weight):
 
 
 def predict(model, names, x):
-    """Apply a frozen model without re-estimating any moments on its queries."""
     require(
         list(names) == model["columns"] and names[0] == "raw" and x.shape[1] == len(names), "wrong features"
     )
@@ -231,6 +222,5 @@ def predict(model, names, x):
 
 
 def score(model, obs, g, off):
-    """Return one trained X-minus-Y margin per observation."""
     names, x, _ = features(obs, g, off)
     return predict(model, names, x)["conditional"]

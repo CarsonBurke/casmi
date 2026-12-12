@@ -1,9 +1,3 @@
-"""Single Structure projection on binary drawings with full-precision reductions.
-
-No compilation or imports from the fitting tree are required. The signed
-runtime supplies the existing checkpoint, owner and candidate ordering.
-"""
-
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -27,7 +21,6 @@ def require(ok, message):
 
 @contextmanager
 def precision():
-    """Tensor instructions use FP16 operands and FP32 accumulators. Restore caller policy."""
     old = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
     try:
         torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
@@ -37,7 +30,6 @@ def precision():
 
 
 def lookup(query):
-    """One score per byte value at each physical byte position for each measured query."""
     byte = torch.arange(256, device=query.device)
     shift = torch.arange(7, -1, -1, device=query.device)
     terms = ((byte[:, None] >> shift) & 1).float()
@@ -77,8 +69,6 @@ def explicit(packed, owners, lut):
 
 
 class Affine:
-    """Floating weights for one linear map. Optional first-order roundoff compensation."""
-
     def __init__(self, layer, split):
         self.high = layer.weight.half().T
         self.low = ((layer.weight - self.high.T.float()) * 2048).half().T if split else None
@@ -96,8 +86,6 @@ class Affine:
 
 
 class Projector:
-    """Retain all nonlinearities, normalization parameters and decomposition coefficients."""
-
     def __init__(self, model, query, lut, *, split=False):
         require(not model.training and query.device.type == "cuda", "expected CUDA eval model")
         require(query.shape[1] == BITS + HIDDEN and query.dtype == torch.float32, "wrong inverse shape")

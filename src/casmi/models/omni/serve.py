@@ -1,35 +1,3 @@
-"""omni's serve call: a candidate table scored by one omni checkpoint, packed and read in one process, every input
-an argument (nothing read relative to the working directory). The molecule records are the shared molecule
-cache's, featurised into it where absent (`kgroups.records`, as `evaluate.prepare` takes them), and stay there for a
-later stage to find. A call's graph records are read from the cache once, in row order, into memory
-(`graphtable.molstore_window`), and each count and read batch gathers its records from that table
-(`kpack.GatheredStore`): no batch waits on a page fault of the store, and no copy of the records is written. A
-call over a built table's rows (`--pool`, `evaluate.pack`'s: np500's, W1's) gathers them in place from that table's
-own packed store (`Pool`), which holds a call's records in a few runs where the cache scatters them across its
-rows: no fill at all. A pool that is not exactly the call's falls back to the window, and the log says which path
-served the call.
-
-    python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
-        --work DIR --out C.parquet [--precision fp16] [--workers 2] [--shapes FAMILY.json] [--pool TABLE_DIR]
-
-The CLI is one call of `OmniServer`, the path held in a process (gen's beam holds one and calls it a round): the
-network on the GPU, its graphs compiled and captured once, its tables read in one shape family
-(`casmi.omni.shapes`: `--shapes`, default the cache's), so no call after the first compiles while the family holds
-its table.
-
-T: qid, ik14, smiles, one row per (qid, ik14). Q: qid, spectra (rows of the `SpectrumStore` at STORE). C: per row of
-T in its order, `casmi.omni.evaluate.channels` (qid, ik14, score, ll, r_cell, r_list, prior, spec_max, spec_mean,
-spec_min, n_spec), null where unscored (a structure without a record, a query without a readable spectrum).
-
-The table is built and read exactly as the W1 evaluation's (`casmi.omni.evaluate`): each query read through its
-readable spectra (`readable_spectra`: known singly charged adducts, high resolution as fwd-v2 trained), all of
-them; the spectra packed with fwd-v2's peak cut and intensity power (`FWD_V2_PACKING`, fixed here so the call needs
-no fwd-v2 checkpoint; a test holds them to it); the records the molecule cache's (`kgroups.records`,
-`evaluate.pack`); the network rebuilt from its checkpoint alone (`evaluate.network`) and read at `--precision`
-(`evaluate.TableReader`, as `evaluate.score` reads; fp16 by default, the evaluation's and the T4's). STORE's adduct vocabulary must be the network's,
-whose ids the emission reads: a store that orders them otherwise is refused, not misread.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,15 +19,12 @@ NAME = "omni"
 
 
 def readable_queries(queries: pl.DataFrame, spectra, qid_dtype) -> pl.DataFrame:
-    """(qid, spectra): each query's readable spectra (`evaluate.readable_spectra`), sorted; empty where none."""
     usable = ev.readable_spectra(spectra, FWD_V2_PACKING["high_res_only"])
     keep = [sorted(int(s) for s in sp if usable[s]) for sp in queries["spectra"].to_list()]
     return queries.select(pl.col("qid").cast(qid_dtype), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
 def check_vocabulary(ckpt: Path, spectra) -> tuple[str, ...]:
-    """The network's adduct vocabulary (its checkpoint memory-mapped, its weights unread), which `spectra`'s ids must
-    index: a store that orders them otherwise is refused, not misread."""
     adducts = tuple(torch.load(ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
     if tuple(spectra.adducts.names) != adducts:
         raise ValueError(f"{spectra.path if hasattr(spectra, 'path') else 'the store'}'s adduct vocabulary is not "
@@ -69,9 +34,6 @@ def check_vocabulary(ckpt: Path, spectra) -> tuple[str, ...]:
 
 def checked(t: pl.DataFrame, q: pl.DataFrame, spectra, names: tuple = ("the table", "the queries")
             ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(table, queries) as read: the table's (qid, ik14, smiles), the queries' readable spectra (`readable_queries`);
-    refuses a repeated (qid, ik14) or qid, a table query without its query, and spectra outside the store. `names`:
-    the two's, for the refusals."""
     t = t.select(*ev.KEYS, "smiles")
     if t.select(pl.struct(ev.KEYS).is_duplicated().any()).item():
         raise ValueError(f"{names[0]} repeats a (qid, ik14)")
@@ -87,15 +49,6 @@ def checked(t: pl.DataFrame, q: pl.DataFrame, spectra, names: tuple = ("the tabl
 
 
 class Pool:
-    """A built table (`evaluate.pack`'s directory: table.parquet's (qid, ik14) and packed `row`, its `packed/`
-    store) whose records a call reads in place of the molecule cache's (`OmniServer.score`'s `pool`): gathered a
-    batch at a time from its map (`kpack.GatheredStore` over its `PackedStore`), as the window's are gathered from
-    memory. Opening it refuses a compact store (another layout's columns), a table built over other row ids of its
-    store (`rows_id`, as `evaluate.load_table` refuses one), an empty table, a repeated (qid, ik14) (ik14 drops
-    stereo: no first match is taken) and a row outside the store. Its maps are read-only and file-backed: held
-    between calls, they pin no memory. `source`: each packed row's row of the cache it was copied from, where the
-    store says (`kpack.source_of`), else None."""
-
     SAMPLE = 64
     GRAPH_CHUNK = 1 << 14
 
@@ -122,20 +75,10 @@ class Pool:
 
     @staticmethod
     def stamp_of(path: Path) -> tuple:
-        """What a held pool is reopened on a change of: its table's and its store's files (an append or a
-        permute rewrites packed.json; a rebuild, table.parquet and build.json)."""
         return tuple((s.st_mtime_ns, s.st_size, s.st_ino) for s in
                      (Path(path, f).stat() for f in ("table.parquet", "build.json", "packed/packed.json")))
 
     def rows(self, t: pl.DataFrame, mols, rows: np.ndarray) -> tuple[np.ndarray, str]:
-        """(the pool's packed row of each of the call's records, how every record was checked), or ValueError
-        saying why the pool is not exactly the call's. The call's records are `ev.prepare`'s: `t`'s `row` indexes
-        `rows`, their rows of the cache `mols`. Each (qid, ik14) must be the pool's, and each record one pool row.
-        Then every record must be the cache's: where the pool says which cache row each of its rows was copied
-        from (`source`: the same cache, its rows' generation unchanged, `kpack.is_source`), that row ("source
-        rows"); else, or where that is another row, its graph arrays equal (`kpack.same_graphs`, "graphs"), which
-        with the same featuriser are its record. The featuriser is checked by `SAMPLE` records
-        spread over the call, byte for byte against the cache's, every packed column."""
         from casmi.cache import random_access, read_ahead
         from casmi.e2s.kpack import GatheredStore, is_source, same_graphs
 
@@ -176,13 +119,6 @@ class Pool:
 
 
 class OmniServer:
-    """omni's serve path held in one process: the network on the GPU, its read graphs compiled and captured once and
-    kept, and its shape family (`casmi.omni.shapes`), so each `score` after the first pays its tables' pack, count
-    and read and no compile, as long as the family holds them (a table that it does not hold grows it, compiling
-    the shapes it changed alone). What gen's beam calls once a round and the CLI (`serve`) once. `shapes`: the
-    family file (default the cache's for the network's read config); `workers`: the processes featurising records
-    and collating batches (`compile_cache.pool_size`)."""
-
     def __init__(self, ckpt: Path, store: Path, amp: torch.dtype = torch.float16, shapes: Path | None = None,
                  workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None,
                  table: bool = True):
@@ -216,7 +152,6 @@ class OmniServer:
         self.pools: dict[Path, Pool] = {}
 
     def pool_of(self, path: Path) -> Pool:
-        """The pool at `path` (`Pool`), held from the call that first named it until its files change."""
         path = Path(path).resolve()
         held = self.pools.get(path)
         if held is None or held.stamp != Pool.stamp_of(path):
@@ -225,10 +160,6 @@ class OmniServer:
         return held
 
     def records(self, p: ev.Prepared, pool: Path | None) -> tuple:
-        """Where a call's batches gather its records (`p`'s, `ev.prepare`'s) from: (store, bytes pinned, path,
-        why the pool was refused or None, how a pool's records were checked (`Pool.rows`) or None). The path is "pool" (`pool`'s packed store in place, where `Pool.rows`
-        finds it exactly the call's), else "window" (`graphtable.molstore_window`, `self.table`) or "map" (the
-        cache's own). Logged, so a call's log says which served it."""
         from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
         from casmi.e2s.kpack import GatheredStore
 
@@ -254,8 +185,6 @@ class OmniServer:
         return store, pinned, served, refused, None
 
     def count_graph(self, shape):
-        """The edge count at `shape` (`kpack.CountShape`): the held one while the family's count shape stands, so
-        a call replays its graph; a new one (compiled, captured) when the family grew."""
         from casmi.e2s.gpumatch import EdgeCount
 
         if self.counter is None or self.counter.shape != shape:
@@ -265,13 +194,6 @@ class OmniServer:
 
     def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path, pool: Path | None = None, *,
               counted_pack: Path | None = None) -> pl.DataFrame:
-        """`table`'s rows' channels (module docstring; T and Q as frames), in its order. Each batch's records are
-        gathered (`kpack.GatheredStore`) from the built table `pool`'s packed store, in place, where it is exactly
-        the call's (`Pool.rows`); else from the call's graph records read once, ascending, into memory
-        (`graphtable.molstore_window`; with `self.table` false, straight from the cache's map). The log and
-        `self.last["records"]` say which (pool, window or map), and `self.last["pool_refused"]` why a pool was not.
-        `work` holds the call's edge count alone, deleted once read. `self.last`: the call's seconds by stage, what
-        it compiled, and the window's bytes."""
         from casmi.e2s.ktrain import count_universe, keys_of
         from casmi.molstore import mol_cache
         from casmi.omni import data as odata
@@ -361,7 +283,6 @@ class OmniServer:
 
 def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.ndarray,
                         count: dict, adducts: tuple[str, ...], generation: str | None) -> None:
-    """Retain cache row identities, raw peaks and counts in the incumbent reader's row order."""
     from casmi.cache import generation_of
     from casmi.receipt import file_digest
 
@@ -383,9 +304,6 @@ def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.n
 
 def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
           workers: int, shapes: Path | None = None, pool: Path | None = None, counted_pack: Path | None = None) -> dict:
-    """`out`: `table`'s rows' channels under `ckpt` (module docstring), by one `OmniServer` call; `work` holds its
-    edge count; `pool`, a built table whose records the call may read (`OmniServer.score`). Every input is checked
-    before the network is built or anything packed."""
     from casmi.spectra import SpectrumStore
 
     t0 = time.monotonic()
@@ -407,7 +325,7 @@ def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--table", type=Path, required=True, help="qid, ik14, smiles")
     ap.add_argument("--queries", type=Path, required=True, help="qid, spectra (rows of --spectra)")
     ap.add_argument("--spectra", type=Path, required=True, dest="store", help="the queries' SpectrumStore directory")

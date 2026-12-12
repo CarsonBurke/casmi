@@ -1,5 +1,3 @@
-"""Check the two CSR address maps against signed data and time the captured packing path."""
-
 from __future__ import annotations
 
 import argparse
@@ -108,7 +106,7 @@ def profile(role):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("fit", "receiver"))
     args = parser.parse_args()
     configure()

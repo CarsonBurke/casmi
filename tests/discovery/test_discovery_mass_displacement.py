@@ -1,5 +1,3 @@
-"""Occurrence-level accounting before any grade read."""
-
 import numpy as np
 import pytest
 

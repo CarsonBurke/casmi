@@ -1,9 +1,3 @@
-"""Differential CLI test of the staged V34 reader. No scorer or evaluation imports.
-
-Freeze the reference once. Supply the reference file digest independently during
-comparison. All inputs are synthetic. The two packages never run in this process.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -143,7 +137,6 @@ def fixture(*, wide=False):
 
 
 def altered(obs, roster):
-    """Preserve row identity and measured values, perturb every forbidden field independently."""
     obs = obs.with_columns(smiles=pl.lit("ignored"), truth_key=pl.lit("absent"), source=pl.lit("synthetic"))
     n = np.arange(len(roster))
     return obs, roster.with_columns(
@@ -308,7 +301,7 @@ def main(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--package", type=Path, default=BASE_PACKAGE)
     parser.add_argument("--identity", default=BASE_SHA)
     parser.add_argument("--reference", type=Path, required=True)

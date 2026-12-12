@@ -1,5 +1,3 @@
-"""Four authenticated family-disjoint graph and public calibration roots."""
-
 from __future__ import annotations
 
 import argparse
@@ -264,7 +262,7 @@ def verify(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("plan", "fit"))
     p.add_argument("projection")
     p.add_argument("--pin")

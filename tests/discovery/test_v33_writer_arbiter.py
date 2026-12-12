@@ -1,5 +1,3 @@
-"""Validate the single-file, NumPy-only issue path against independent fixtures."""
-
 import json
 
 import numpy as np

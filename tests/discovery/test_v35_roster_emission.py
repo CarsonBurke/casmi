@@ -1,5 +1,3 @@
-"""Exercise the live Direct shortlist through the exact ranked CSV with synthetic evidence."""
-
 import csv
 from types import SimpleNamespace
 
@@ -57,8 +55,6 @@ def _observation(key_of, search, writer=()):
 
 
 class _Store:
-    """Physical row numbers are deliberately unrelated to Direct or owner order."""
-
     def __init__(self, scores):
         drawings = sorted(scores, reverse=True)
         self.rows = {s: i for i, s in enumerate(drawings)}
@@ -73,8 +69,6 @@ class _Store:
 
 
 class _Reader(LiveReader):
-    """Keep scan cleaning, slot scheduling, support and ranking. Replace only model inference."""
-
     def __init__(self):
         self.raw = RawReader.__new__(RawReader)
         self.raw.adducts = ["[M+H]+"]

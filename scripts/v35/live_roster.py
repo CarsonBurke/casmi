@@ -1,12 +1,3 @@
-"""Bind live inverse observations to the V35 reader and local CSV contract.
-
-The caller authenticates all inputs, including the raw acquisitions, full
-pre-cutoff v32 primary search with its original likelihoods, fitted issuers,
-and the literal SMILES index for this store generation. The index can be
-checked for conflicts here, but an arbitrary row permutation cannot be
-authenticated from the numerical store alone.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
@@ -27,8 +18,6 @@ from scripts.v35.live_reader import LiveReader, Result, _owner_ids
 
 @dataclass(frozen=True, slots=True)
 class Roster:
-    """Slots and result share one axis. Only nonempty owners enter the reader."""
-
     acquisition_ids: tuple[str, ...]
     owner_ids: tuple[str, ...]
     _slots: pl.DataFrame
@@ -38,13 +27,11 @@ class Roster:
 
     @property
     def slots(self) -> pl.DataFrame:
-        """Inspect a cheap clone without changing the scored literal spelling."""
         return self._slots.clone()
 
     def write_submission(
         self, path: Path, required_ids: Sequence[str], *, fallback_ids: Collection[str] = ()
     ) -> submit_contract.Submission:
-        """Name every missing, short or unsupported owner explicitly for issuance."""
         required = submit_contract._ids(required_ids, "required")
         if not set(self.acquisition_ids).issubset(required):
             raise ValueError("Acquisition outside the required roster")
@@ -156,16 +143,6 @@ def score(
     key_of: CachedMetricKeys,
     challenger: str = "full",
 ) -> Roster:
-    """Score every retained key once in first-seen acquisition order.
-
-    rows_of(tuple_of_distinct_smiles) must supply a verified spelling→row
-    mapping. For V34 parity construct ServeMolCache(use_heavy_3cut=False),
-    call ensure_smiles in rows_of, return its smi_to_row and pass cache.view
-    as store to open after binding.
-    A fixed store view also works. Owners with no proposals are missing at
-    issuance. Owners with no reader support keep Direct order. Both require
-    explicit fallback, as do short slates. A wholly empty roster fails.
-    """
     raw, acquired = _acquisitions(observations)
     slots = _slots(raw, inverse, writer, search, issuer)
     view, slots = _bind(slots, store, rows_of, key_of)

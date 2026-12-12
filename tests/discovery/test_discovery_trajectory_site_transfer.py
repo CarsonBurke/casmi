@@ -1,5 +1,3 @@
-"""Verify proper identity through split payload chunks and virtual owner aliases."""
-
 import numpy as np
 import pytest
 import torch

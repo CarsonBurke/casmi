@@ -1,5 +1,3 @@
-"""V5 control and extra-route checks on a tiny generated CPU-only Writer."""
-
 import numpy as np
 import pytest
 import torch

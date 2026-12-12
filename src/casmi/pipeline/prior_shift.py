@@ -1,34 +1,3 @@
-"""Test-time prior adaptation: transductive label-shift estimation over candidate prior patterns.
-
-The rankers read candidate-side prior evidence (database membership, popularity, generation provenance, how
-natural-product-typical its structural environments are), so their posteriors carry the training population's
-prior over *what kind of molecule the truth is*. On a target population with a different mix (label shift),
-Saerens, Latinne and Decaestecker (2002) re-estimate the class prior from unlabelled target posteriors by EM.
-Here the "class" of a query is the prior *pattern* of its true candidate, and the prior is log-linear in a few
-categorical factors read from candidate attributes only (`FACTORS`; never from truths):
-
-    q_t(c | x) ∝ p_s(c | x) · exp(θ · φ(c)),          null ("truth not shortlisted") ∝ p_s(null | x) · exp(θ_0)
-
-with p_s the calibrated source posterior and φ(c) the dummy coding of c's pattern. One-hot patterns make this
-the original EM's w_b = π_t(b) / π_s(b); main effects keep the parameter count small (12 tilts plus the null
-with the default factors) for about 400 test queries. θ maximises the target marginal likelihood (the EM fixed
-point) under a Gaussian prior toward no shift:
-
-    L(θ) = Σ_q log(Σ_p M_qp e^{θ·φ_p} + P_q0 e^{θ_0}) − Q log Z(θ) − ridge/2 |θ|²,
-    Z(θ) = Σ_p m_p e^{θ·φ_p} + m_0 e^{θ_0},
-
-where M_qp is query q's calibrated posterior mass on pattern p, P_q0 its null mass, and m the source's mean
-posterior mass per pattern (so Z normalises the density ratio to mean one on the source, and θ = 0 is the
-stationary point when target and source agree). The adapted ranking is the calibrated logit plus θ·φ(c).
-
-Calibration (`fit_calibration`) is bias-corrected temperature scaling (Alexandari et al. 2020) with a null
-candidate, fitted by weighted listwise likelihood on out-of-fold eval scores: logit = a·(s − max_q s) + γ·φ(c),
-null logit b0. At the optimum the source's posterior mass per factor level equals its truth frequency.
-
-Serving (`PriorShift.adapt`) reads only the shortlisted candidates' attributes and Stage-2 scores; it fits θ
-on all served queries at once with no labels.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -52,26 +21,22 @@ ENV_EDGES = (-0.5, 0.5)
 
 
 def _origin() -> pl.Expr:
-    """0 COCONUT/LOTUS member, 1 PubChem-only, 2 in no database but edit-generated, 3 guided-only or none."""
     f = lambda c: pl.col(c).fill_null(False)  # noqa: E731
     return (pl.when(f("in_coconut") | f("in_lotus")).then(0).when(f("in_pubchem")).then(1)
             .when(f("generated")).then(2).otherwise(3))
 
 
 def _popularity() -> pl.Expr:
-    """`casmi.eval.report.prior_score` bin (`POPULARITY_EDGES`)."""
     x = prior_score()
     return pl.sum_horizontal((x >= e).cast(pl.Int32) for e in POPULARITY_EDGES[1:])
 
 
 def _routes() -> pl.Expr:
-    """Generation routes (edit plus guided) reaching the candidate, binned by `ROUTE_EDGES`."""
     n = pl.col("n_routes").cast(pl.Int64).fill_null(0) + pl.col("guided_routes").cast(pl.Int64).fill_null(0)
     return pl.sum_horizontal((n >= e).cast(pl.Int32) for e in ROUTE_EDGES)
 
 
 def _environment() -> pl.Expr:
-    """Mean log NP/background frequency of the candidate's environments; no environments reads as neutral."""
     x = pl.col("env_ratio").cast(pl.Float64).fill_null(0.0).fill_nan(0.0)
     return pl.sum_horizontal((x >= e).cast(pl.Int32) for e in ENV_EDGES)
 
@@ -92,7 +57,6 @@ DEFAULT_FACTORS = ("origin", "popularity", "routes", "library", "environment")
 
 @dataclass(frozen=True)
 class Patterns:
-    """The prior patterns of `factors`: mixed-radix codes over their levels, and each pattern's dummy coding."""
     factors: tuple[str, ...]
 
     @property
@@ -108,7 +72,6 @@ class Patterns:
         return sum(k - 1 for k in self.sizes)
 
     def levels(self, codes: np.ndarray) -> np.ndarray:
-        """(n, factors) level indices of pattern `codes`."""
         out = np.empty((len(codes), len(self.factors)), np.int64)
         rest = np.asarray(codes, np.int64)
         for j, k in reversed(list(enumerate(self.sizes))):
@@ -116,7 +79,6 @@ class Patterns:
         return out
 
     def design(self) -> np.ndarray:
-        """(patterns, dims) dummy coding, level 0 of each factor the reference."""
         lv = self.levels(np.arange(self.count))
         cols = [(lv[:, j] == level) for j, k in enumerate(self.sizes) for level in range(1, k)]
         return np.column_stack(cols).astype(np.float64) if cols else np.zeros((self.count, 0))
@@ -128,7 +90,6 @@ class Patterns:
         return sorted({c for f in self.factors for c in FACTORS[f][2]})
 
     def codes(self, cands: pl.DataFrame) -> np.ndarray:
-        """Each candidate's pattern code, from its attributes only (missing columns read as unset)."""
         df = cands.with_columns(pl.lit(None, pl.Null).alias(c) for c in self.columns() if c not in cands.columns)
         code = pl.lit(0, pl.Int64)
         for f, k in zip(self.factors, self.sizes, strict=True):
@@ -137,7 +98,6 @@ class Patterns:
 
 
 def query_starts(qid: np.ndarray) -> np.ndarray:
-    """Start offsets of each query's rows (rows sorted by query), with the end appended."""
     qid = np.asarray(qid)
     if len(qid) and (np.diff(qid.astype(np.int64)) < 0).any():
         raise ValueError("rows must be sorted by query")
@@ -149,7 +109,6 @@ def _segment_max(x: np.ndarray, starts: np.ndarray) -> np.ndarray:
 
 
 def _softmax_parts(logits: np.ndarray, null: float, starts: np.ndarray):
-    """Per row posterior (with a null candidate of logit `null` in every query) and per query null posterior."""
     m = np.maximum(_segment_max(logits, starts), null)
     seg = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
     e = np.exp(logits - m[seg])
@@ -160,7 +119,6 @@ def _softmax_parts(logits: np.ndarray, null: float, starts: np.ndarray):
 
 @dataclass
 class Calibration:
-    """Bias-corrected temperature scaling with a null candidate, and the source's posterior pattern mass."""
     patterns: Patterns
     scale: float
     bias: np.ndarray
@@ -174,14 +132,12 @@ class Calibration:
         return self.scale * rel + (self.patterns.design() @ self.bias)[codes]
 
     def posterior(self, scores: np.ndarray, codes: np.ndarray, starts: np.ndarray):
-        """(row posterior, per-query null posterior, logits)."""
         logits = self.logits(scores, codes, starts)
         p, p0, _, _ = _softmax_parts(logits, self.null, starts)
         return p, p0, logits
 
 
 def pattern_mass(p: np.ndarray, codes: np.ndarray, starts: np.ndarray, n_patterns: int) -> np.ndarray:
-    """(queries, patterns): each query's posterior mass on each pattern."""
     nq = len(starts) - 1
     seg = np.repeat(np.arange(nq), np.diff(starts))
     return np.bincount(seg * n_patterns + codes, weights=p, minlength=nq * n_patterns).reshape(nq, n_patterns)
@@ -190,11 +146,6 @@ def pattern_mass(p: np.ndarray, codes: np.ndarray, starts: np.ndarray, n_pattern
 def fit_calibration(scores: np.ndarray, codes: np.ndarray, starts: np.ndarray, truth: np.ndarray,
                     weights: np.ndarray, patterns: Patterns, bias_ridge: float = 1e-3,
                     bias: bool = True) -> Calibration:
-    """Weighted listwise maximum likelihood of (log scale, pattern biases, null logit); `bias=False` fixes the
-    pattern biases at zero (temperature scaling with a null only, which leaves the score order as it is).
-
-    `truth` is per query the row offset of its true candidate (global row index), or -1 when the truth is not
-    among the rows (the null candidate is then the label). `weights` are per query (the source population)."""
     scores = np.asarray(scores, np.float64)
     nq = len(starts) - 1
     if len(truth) != nq or len(weights) != nq:
@@ -236,7 +187,6 @@ def fit_calibration(scores: np.ndarray, codes: np.ndarray, starts: np.ndarray, t
 
 
 def _lists(rows: np.ndarray, starts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Row indices of the lists `rows` (list indices) and their starts."""
     n = np.diff(starts)[rows]
     offsets = np.r_[0, np.cumsum(n)]
     return np.repeat(starts[rows] - offsets[:-1], n) + np.arange(offsets[-1]), offsets
@@ -244,11 +194,6 @@ def _lists(rows: np.ndarray, starts: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
 def cross_fit(scores: np.ndarray, codes: np.ndarray, starts: np.ndarray, truth: np.ndarray, weights: np.ndarray,
               folds: np.ndarray, patterns: Patterns, **kwargs):
-    """Calibrations fitted without each fold, and every list's held-out (logits, pattern mass, null mass).
-
-    A served test query is unseen by the calibration, so the source mass the tilt normalises by should be the
-    mean held-out posterior: the in-sample mass matches the source truth frequencies by construction (the
-    likelihood optimum), held-out posteriors do not, and the gap would read as a shift on any target."""
     logits = np.zeros(len(scores))
     mass, null = np.zeros((len(starts) - 1, patterns.count)), np.zeros(len(starts) - 1)
     cals = {}
@@ -267,7 +212,6 @@ def cross_fit(scores: np.ndarray, codes: np.ndarray, starts: np.ndarray, truth: 
 
 @dataclass
 class Shift:
-    """A fitted target tilt: θ over the pattern dummies, θ_0 for the null, and what it implies."""
     theta: np.ndarray
     theta_null: float
     target_mass: np.ndarray
@@ -277,8 +221,6 @@ class Shift:
 
 def fit_shift(mass: np.ndarray, null: np.ndarray, cal: Calibration, ridge: float,
               weights: np.ndarray | None = None) -> Shift:
-    """MAP tilt on target queries from their calibrated pattern masses `mass` (queries, patterns) and null
-    masses; Gaussian prior of precision `ridge` toward θ = 0 (the source prior)."""
     phi = cal.patterns.design()
     D = phi.shape[1]
     w = np.ones(len(mass)) if weights is None else np.asarray(weights, np.float64)
@@ -313,14 +255,11 @@ def fit_shift(mass: np.ndarray, null: np.ndarray, cal: Calibration, ridge: float
 
 
 def falls_back(shift: Shift, max_tilt: float = MAX_TILT) -> bool:
-    """Whether serving keeps the unadapted scores: the fit failed or a tilt exceeds `max_tilt` (an unidentified
-    level running away, as unregularised fits on a few hundred queries do)."""
     tilt = max(float(np.abs(shift.theta).max(initial=0.0)), abs(shift.theta_null))
     return not shift.info["converged"] or tilt > max_tilt
 
 
 def marginals(patterns: Patterns, mass: np.ndarray, null: float) -> dict[str, list[float]]:
-    """Per factor, the share of each level (over shortlisted truths), plus the null share."""
     lv = patterns.levels(np.arange(patterns.count))
     out = {f: [float(mass[lv[:, j] == level].sum()) for level in range(k)]
            for j, (f, k) in enumerate(zip(patterns.factors, patterns.sizes, strict=True))}
@@ -329,8 +268,6 @@ def marginals(patterns: Patterns, mass: np.ndarray, null: float) -> dict[str, li
 
 
 class PriorShift:
-    """A serving artifact: calibration of one Stage-2 combiner's scores and the adaptation's regulariser."""
-
     def __init__(self, manifest: dict):
         if not isinstance(manifest, dict) or (manifest.get("format"), manifest.get("version")) != (FORMAT, VERSION):
             raise ValueError("unsupported prior-shift artifact")
@@ -366,9 +303,6 @@ class PriorShift:
         return self.calibration.patterns.columns()
 
     def adapt(self, cands: pl.DataFrame, scores: np.ndarray) -> tuple[np.ndarray, Shift]:
-        """Adapted ranking scores (calibrated log-posterior plus the fitted tilt) for `cands`, the complete
-        Stage-2 shortlist of every served query, in any row order, with `scores` its Stage-2 scores. A fit that
-        fails to converge or exceeds `max_tilt` returns `scores` unchanged (`info["fallback"]`)."""
         scores = np.asarray(scores, np.float64)
         if len(scores) != cands.height or not np.isfinite(scores).all():
             raise ValueError("prior shift needs one finite Stage-2 score per candidate")
@@ -414,11 +348,6 @@ CLEARED = {"in_coconut": False, "in_lotus": False, "generated": False, "n_routes
 
 
 def instances(rows: pl.DataFrame, queries: pl.DataFrame, cleared_share: float) -> pl.DataFrame:
-    """Calibration instances: each query as is, and each query whose truth is a PubChem and COCONUT/LOTUS member
-    also with that truth's NP annotations cleared (score `s_c`), the two sharing the query's weight
-    (1 - share, share). `rows`: qid, is_true, s, s_c and the factor columns; `queries`: qid, weight and
-    optionally `member` (whether the query's truth is such a member, also when it is not among `rows`; by
-    default read from its shortlisted truth row)."""
     if "member" in queries.columns:
         q = queries.select("qid", "weight", pl.col("member").fill_null(False).alias("m"))
     else:
@@ -437,16 +366,12 @@ def instances(rows: pl.DataFrame, queries: pl.DataFrame, cleared_share: float) -
 
 
 def one_truth(inst: pl.DataFrame) -> pl.DataFrame:
-    """`inst` (sorted by instance, then score descending) with one true row per instance, its best-scored:
-    further true rows (equivalent spellings of the answer) are dropped, not counted as rivals."""
     if inst["s"].null_count() or inst["s"].is_nan().any():
         raise ValueError("calibration rows need finite scores")
     return inst.filter(~pl.col("is_true") | (pl.int_range(pl.len()).over("inst", "is_true") == 0))
 
 
 def list_arrays(inst: pl.DataFrame, patterns: Patterns):
-    """(scores, codes, starts, truth row per instance, weight per instance) of an `instances` table, with one
-    true row per instance (`one_truth`)."""
     inst = one_truth(inst)
     starts = query_starts(inst["inst"].to_numpy())
     truth_rows = np.flatnonzero(inst["is_true"].to_numpy())
@@ -462,7 +387,7 @@ def file_hash(path: Path) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["fit"])
     ap.add_argument("--rows", type=Path, required=True,
                     help="out-of-fold Stage-2 rows: qid, ik14, is_true, s, s_c and the factor columns")

@@ -1,17 +1,3 @@
-"""Combinatorial bond-cleavage fragments of a molecular graph.
-
-A fragment is a connected heavy-atom subset S whose boundary (bonds with exactly one endpoint in S)
-has at most K bonds. Every such S is produced by deleting exactly its boundary bonds, so enumerating
-bond subsets B with |B| <= K and keeping the components whose boundary equals B yields each fragment
-exactly once. Ring cleavages cost two cuts, chain cleavages one.
-
-A boundary is an edge cut, and edge cuts are exactly the bond sets whose cut-space labels
-(`cut_labels`) XOR to zero; sets that fail the test are skipped before their components are computed,
-so the work is proportional to the cuts rather than to all bond subsets (identical output).
-
-Atom sets are stored as 128-bit masks (two uint64 words), so molecules are limited to 128 heavy atoms.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -73,7 +59,6 @@ for _i in range(64):
 
 @njit(cache=True)
 def _adjacency(n, bu, bv):
-    """(n, 2) uint64: each atom's neighbours as a 128-bit mask."""
     adj = np.zeros((n, 2), np.uint64)
     for b in range(len(bu)):
         u, v = bu[b], bv[b]
@@ -84,7 +69,6 @@ def _adjacency(n, bu, bv):
 
 @njit(cache=True)
 def _flood(adj, s):
-    """The component of atom s, as two mask words, by breadth-first expansion of word-parallel frontiers."""
     c0 = ONE << np.uint64(s & 63) if s < 64 else np.uint64(0)
     c1 = np.uint64(0) if s < 64 else ONE << np.uint64(s & 63)
     f0, f1 = c0, c1
@@ -110,9 +94,6 @@ def _flood(adj, s):
 
 @njit(cache=True)
 def _cut_components(n, adj, bu, bv, cut, k, out_lo, out_hi, out_cuts, out_cut_idx, count):
-    """Appends the components left by deleting bonds cut[:k] whose boundary is all of them (k = 0: every
-    component). Only components holding an endpoint of a deleted bond can qualify, so only those are
-    flooded, from each endpoint in turn. Returns the new count and whether the output was full."""
     for t in range(k):
         u, v = bu[cut[t]], bv[cut[t]]
         adj[u, v >> 6] &= ~(ONE << np.uint64(v & 63))
@@ -160,10 +141,6 @@ def _splitmix64(x):
 
 @njit(cache=True)
 def cut_labels(n, bu, bv):
-    """64-bit label per bond such that the labels of every edge cut XOR to zero, and those of any other
-    bond set do with probability 2^-64. Over a spanning forest, each non-tree bond gets a pseudo-random
-    label and each tree bond the XOR of the labels of the non-tree bonds whose cycles pass through it
-    (for tree bond (parent, c): those with exactly one endpoint in c's subtree). Bridges get 0."""
     m = len(bu)
     deg = np.zeros(n + 1, np.int64)
     for b in range(m):
@@ -223,7 +200,6 @@ def _first_subset(cut, k):
 
 @njit(cache=True)
 def _next_subset(cut, k, m):
-    """Advances cut[:k] to the next k-subset of range(m) in lexicographic order; False after the last."""
     t = k - 1
     while t >= 0 and cut[t] == m - k + t:
         t -= 1
@@ -245,10 +221,6 @@ def _xor(label, cut, k):
 
 @njit(cache=True)
 def _bridge_component(cut, k, bu, side):
-    """The component bounded by exactly the bridges cut[:k] (k >= 2), as two mask words, or (0, 0) if there
-    is none. Each bridge splits the molecule in two sides (side[b, 0]: bu[b]'s, side[b, 1]: bv[b]'s);
-    the component is the intersection, over the bridges, of the side holding all the others, and exists
-    only if each bridge has the others on one side."""
     c0, c1 = ~np.uint64(0), ~np.uint64(0)
     for t in range(k):
         r = cut[t]
@@ -269,16 +241,6 @@ def _bridge_component(cut, k, bu, side):
 
 @njit(cache=True)
 def enumerate_fragments(n, bu, bv, max_k, max_fragments):
-    """Return (lo, hi, n_cuts, cut_bond_idx, overflowed) for all fragments with boundary size <= max_k:
-    by cut size, then by cut bonds in index order. Overflowed: there are more than max_fragments (the
-    first max_fragments are returned).
-
-    Bond sets whose cut-space labels do not XOR to zero cannot be a boundary and are skipped. A set of
-    bridges (label 0) bounds at most one fragment, given by the bridges' sides (`_bridge_component`);
-    any other set's fragments are found by flooding from its bonds' endpoints (`_cut_components`).
-
-    Cached callers in other modules (`casmi.inverse.fragments`) hold compiled copies of this function,
-    and numba does not invalidate them when this file changes: delete their cache files after editing."""
     m = len(bu)
     adj = _adjacency(n, bu, bv)
     label = cut_labels(n, bu, bv)
@@ -338,7 +300,6 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
 
 @njit(cache=True)
 def fragment_formulas(lo, hi, elements, hydrogens, n_elements, h_index):
-    """Element-count vectors (including H) of each fragment's neutral atom set."""
     nf = len(lo)
     n = len(elements)
     out = np.zeros((nf, n_elements), np.int16)
@@ -372,7 +333,6 @@ def fragment(graph: MolGraph, max_k: int = 3, max_fragments: int = 1 << 15) -> F
 
 
 def atom_mask(frags: Fragments, n_atoms: int) -> np.ndarray:
-    """(F, n_atoms) boolean membership matrix."""
     bits = np.arange(n_atoms)
     lo_bits = (frags.lo[:, None] >> np.minimum(bits, 63).astype(np.uint64)[None, :]) & np.uint64(1)
     hi_bits = (frags.hi[:, None] >> np.maximum(bits - 64, 0).astype(np.uint64)[None, :]) & np.uint64(1)

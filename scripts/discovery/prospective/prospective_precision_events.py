@@ -1,10 +1,3 @@
-"""Freeze the full 39743 tail events before measuring within-support residuals.
-
-Only test input measurements and their issued physical menus are accepted.
-Derived arrays remain bound to the entire projection and cannot be used for
-fitting or adaptive changes to the deployed scores.
-"""
-
 from __future__ import annotations
 
 import json

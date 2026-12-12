@@ -1,25 +1,3 @@
-"""One structural-family closure over every corpus molecule, and a fold per family.
-
-Two molecules are related when they share a metric identity (any `train_ik14s` alias), a heavy-atom skeleton or a
-Murcko scaffold, or have Morgan Tanimoto >= `TANIMOTO`. All four are answer-independent and computed once over the
-whole corpus.
-
-The transitive closure of all four cannot be the fold unit: single linkage at 0.65 chains 98,073 of the 274,194
-molecules (68 % of the NP-like ones) into one component, and still 22,365 at 0.85. So:
-
-  family   a component of the three label relations (identity, skeleton, scaffold). Never crosses folds.
-  fold     a partition of the families that cuts few neighbour edges: components of the full closure go whole to a
-           fold, except the giant one, which balanced label propagation splits along its sparse cuts.
-  buffer   `buffer` bit k marks a molecule outside fold k with a Morgan neighbour inside it.
-
-`fit_mask(held)` is the only way to choose what a component may be fitted on when the folds `held` are judged (or are
-the labels of a downstream fit): molecules in no held fold and in no held fold's buffer. A judged molecule then has
-no related molecule in the fit, which is the property the closure was for; what the buffer costs is ~1 % of the corpus
-per fold instead of a third of it.
-
-    uv run python -m casmi.crossfit.folds          # writes OUT/folds.parquet and OUT/folds.json
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +10,7 @@ from casmi.crossfit import FOLDS, OUT, ROOT
 
 CORPUS = ROOT / "data/corpus/structures.parquet"
 ANCHOR_FP = ROOT / "data/e2s/isomers/anchors/fp.npy"
-TANIMOTO = (13, 20)  # 0.65 as a ratio: T >= p/q  <=>  (p+q) * hamming <= (q-p) * (|a|+|b|)
+TANIMOTO = (13, 20)
 
 
 @njit(cache=True, inline="always")
@@ -45,8 +23,6 @@ def _pop(x):
 
 @njit(cache=True, parallel=True)
 def _neighbour_edges(bits, folded, count, stop, p, q, cap):
-    """Pairs (i < j in count order) with Tanimoto >= p/q. Rows are sorted by popcount, so the partners of i lie in
-    i+1:stop[i]; XOR-folded words give a lower bound on the Hamming distance that rejects most pairs in 4 words."""
     n = len(bits)
     out = np.full((n, cap), -1, np.int32)
     over = np.zeros(n, np.int64)
@@ -72,9 +48,6 @@ def _neighbour_edges(bits, folded, count, stop, p, q, cap):
 
 
 def neighbour_edges(bits: np.ndarray, threshold: tuple[int, int] = TANIMOTO) -> tuple[np.ndarray, np.ndarray]:
-    """Edges (a, b) between rows of packed fingerprints `bits` (n, words) whose Tanimoto is at least `threshold`.
-    The per-row partner buffer is grown until no row overflows. A row with no bit set (an unreadable structure) has
-    no neighbours: 0/0 is not a similarity."""
     p, q = threshold
     count = np.bitwise_count(bits).sum(axis=1, dtype=np.int64)
     order = np.argsort(count, kind="stable")
@@ -83,7 +56,7 @@ def neighbour_edges(bits: np.ndarray, threshold: tuple[int, int] = TANIMOTO) -> 
     if not len(b):
         return np.zeros(0, np.int64), np.zeros(0, np.int64)
     folded = np.bitwise_xor.reduce(b.reshape(len(b), 8, -1), axis=1)
-    stop = np.searchsorted(c, (q * c) // p, side="right")  # T >= p/q needs |b| <= |a| * q/p
+    stop = np.searchsorted(c, (q * c) // p, side="right")
     cap = 64
     while True:
         out, over = _neighbour_edges(b, folded, c, stop, p, q, cap)
@@ -95,7 +68,6 @@ def neighbour_edges(bits: np.ndarray, threshold: tuple[int, int] = TANIMOTO) -> 
 
 
 def components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Per row, the smallest row of its connected component under the edges (a, b)."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
@@ -107,7 +79,6 @@ def components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def label_edges(labels: np.ndarray, valid: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Edges joining every row to the first row with its label (rows where `valid` is False join nothing)."""
     rows = np.arange(len(labels)) if valid is None else np.flatnonzero(valid)
     _, start, inverse = np.unique(labels[rows], return_index=True, return_inverse=True)
     return rows, rows[start[inverse]]
@@ -127,13 +98,12 @@ def _scaffolds(smiles: list[str]) -> list[str]:
         Chem.RemoveStereochemistry(mol)
         try:
             out.append(Chem.MolToSmiles(MurckoScaffold.GetScaffoldForMol(mol)))
-        except Exception:  # noqa: BLE001  a structure RDKit cannot scaffold joins no scaffold family
+        except Exception:  # noqa: BLE001
             out.append("")
     return out
 
 
 def scaffolds(smiles: list[str], workers: int) -> np.ndarray:
-    """Murcko scaffold SMILES (stereo-free) per structure; "" for an acyclic or unreadable one."""
     import multiprocessing as mp
 
     chunks = [smiles[i:i + 4096] for i in range(0, len(smiles), 4096)]
@@ -142,9 +112,6 @@ def scaffolds(smiles: list[str], workers: int) -> np.ndarray:
 
 
 def assign(load: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarray:
-    """A fold per unit, balancing every column of `load` (units x dims, e.g. timsTOF, NP-like and all molecules):
-    heaviest unit first, each to the fold that leaves the squared normalised loads smallest. `start` (folds x dims)
-    is what is already placed."""
     scale = np.maximum(load.sum(0) + start.sum(0), 1.0)
     unit = load / scale
     total = start / scale
@@ -157,8 +124,6 @@ def assign(load: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarra
 
 
 def propagate(adjacency, weight: np.ndarray, folds: int, seed: int, balance: float = 2.0, sweeps: int = 80) -> np.ndarray:
-    """Balanced label propagation: each node takes the label holding most of its edge weight, less a penalty that
-    grows with the label's load, so the parts stay near equal while the cut follows the graph's sparse places."""
     from scipy.sparse import csr_matrix
 
     n = adjacency.shape[0]
@@ -180,7 +145,6 @@ def propagate(adjacency, weight: np.ndarray, folds: int, seed: int, balance: flo
 
 
 def buffers(fold: np.ndarray, a: np.ndarray, b: np.ndarray, folds: int = FOLDS) -> np.ndarray:
-    """Per molecule, a bit per fold it is not in but has a neighbour (edge a-b) in."""
     out = np.zeros(len(fold), np.uint8)
     cut = fold[a] != fold[b]
     np.bitwise_or.at(out, a[cut], (1 << fold[b[cut]]).astype(np.uint8))
@@ -189,20 +153,16 @@ def buffers(fold: np.ndarray, a: np.ndarray, b: np.ndarray, folds: int = FOLDS) 
 
 
 def fit_mask(fold: np.ndarray, buffer: np.ndarray, held: tuple[int, ...]) -> np.ndarray:
-    """The molecules a component may be fitted on when the folds `held` are judged or label a downstream fit."""
     bits = np.uint8(sum(1 << k for k in held))
     return ~np.isin(fold, held) & ((buffer & bits) == 0)
 
 
 def label_mask(fold: np.ndarray, buffer: np.ndarray, judged: int, labels: int) -> np.ndarray:
-    """The molecules of fold `labels` that may label a downstream fit whose output is judged on fold `judged`: those
-    outside the judged fold's buffer. Their upstream scores must come from `fit_mask(fold, buffer, (judged, labels))`."""
     assert judged != labels
     return (fold == labels) & (((buffer >> judged) & 1) == 0)
 
 
 def aliases(corpus: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Edges between corpus rows that share any identity alias (the metric key or a `train_ik14s` key)."""
     keys = corpus.select(pl.int_range(pl.len()).alias("row"), pl.concat_list("key", "train_ik14s").alias("k"))
     keys = keys.explode("k", empty_as_null=True).filter(pl.col("k").is_not_null() & (pl.col("k") != "")).unique()
     first = keys.group_by("k").agg(pl.col("row").min().alias("first"))
@@ -211,7 +171,6 @@ def aliases(corpus: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def relations(workers: int = 4) -> dict:
-    """The corpus's label relations (per-molecule labels) and neighbour edges; cached under OUT."""
     from casmi.chem import morgan_fingerprints
     from casmi.receipt import file_digest
     from casmi.structure.digests import skeletons
@@ -228,7 +187,7 @@ def relations(workers: int = 4) -> dict:
     smiles = corpus["smiles"].to_list()
     bits = np.array(np.load(ANCHOR_FP, mmap_mode="r"))
     assert bits.shape[0] == n
-    empty = np.flatnonzero(~bits.any(axis=1))  # the catalogue's structure model refused these (charged, > 96 atoms)
+    empty = np.flatnonzero(~bits.any(axis=1))
     bits[empty] = morgan_fingerprints([smiles[i] for i in empty.tolist()])
     skel = skeletons(smiles, workers, extend=False)
     scaf = scaffolds(smiles, workers)
@@ -263,7 +222,6 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     np_score = ValueStore(CACHE / "np_score_rdkit", {"np_score": pl.Float64}).get(corpus["smiles"])
     np_like = (corpus.select("smiles").join(np_score, on="smiles", how="left", maintain_order="left")["np_score"] > 0)
     np_like = np_like.fill_null(False).to_numpy()
-    # what the folds balance: timsTOF molecules (the test instrument), NP-like ones (its chemistry) and all of them
     per_mol = np.stack([judged, np_like, np.ones(n, bool)], axis=1).astype(np.float64)
     load = np.zeros((m, per_mol.shape[1]))
     np.add.at(load, inverse, per_mol)
@@ -298,7 +256,6 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     fam_fold[rest] = comp_fold[comp[rest]]
     fold = fam_fold[inverse]
     buffer = buffers(fold, a, b)
-    # bootstrap unit: a component of every relation among the molecules of one fold (cut edges removed)
     same = fold[a] == fold[b]
     cluster = components(n, np.r_[np.arange(n), a[same]], np.r_[family, b[same]])
     census = {

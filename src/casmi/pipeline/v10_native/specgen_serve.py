@@ -1,29 +1,3 @@
-"""Production strictly-blind `SpecGen v4` serving, 2-formula adaptive decoding, and `C3`-gating for `v11`.
-
-Zero oracle formula leakage, zero donor leakage, zero NIST, zero `pc_sids`, T4 FP16 / 5090 BF16 safe.
-
-Architecture:
-  1. `select_c3_gate_queries`: Selects the exact subset of queries that benefit from de novo
-     generation (always empty-DB `m_cnt == 0`, plus high-suspicion queries ranked by composite
-     `c3_score = -m1_su - w_margin * clip(m1_su - m2_su, 0, 3) + w_pabs * (p_absent - 0.5)`,
-     capped by `max_frac` so `1,000q` Kaggle `2xT4` decode stays `< 10 min`). Non-gated DB-present
-     queries keep their exact Pass-1 `SpecUni` `SetTransformer` scores (zero context perturbation).
-  2. `plan_blind_formula_targets`: Reads strictly blind `FormulaHead ±20ppm` predictions (fallback
-     legacy `f0` top-1 when absent). When `p_top1 < 0.75` and `p_top2 >= 0.10`, splits the query's
-     decode budget across Top-1 + Top-2 blind formulas (`iso` 256+256 = 0% extra GPU time, or
-     `expand` 512+256).
-  3. `retrieve_specgen_v4_donors_blind`: Encodes query spectra with `SpecEmbed-ANN v2` and retrieves
-     top-`K=4` strictly V4-clean donors from `SpecEmbedDonorStore` using ONLY the blind target
-     formula for `heavy_formula_dice` reranking (optional blind Flash/analog interleaving), enforcing
-     hard zero-leak exclusion (`exclude_keys` / `per_row_exclude_keys`).
-  4. `decode_specgen_v4_blind`: Runs T4 FP16 / 5090 BF16 `GuidedDecodeWorkspace` (`FormulaConstrainedGrammar`
-     v2) across configured temperatures (`T=1.0 U T=1.15`), canonicalizes & deduplicates unique
-     `metric_key` candidates per query with balanced Top-1/Top-2 representation, and emits a
-     `v10_native`-compatible `written` DataFrame.
-  5. `inject_c3_gated_written` & `merge_c3_pass2_scores`: Replaces legacy `v7` `written` cleanly on
-     `C3`-gated queries without touching Pass-1 `SetTransformer` scores on confident DB-present queries.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -93,7 +67,6 @@ def _file_sha256(path: Path) -> str:
 
 
 def inspect_specembed_checkpoint_meta(ckpt_path: Path) -> dict[str, object]:
-    """Read lightweight metadata (`arch`, `d_model`, `params`, `ckpt_sha256`) from a SpecEmbed checkpoint."""
     p = Path(ckpt_path)
     if not p.is_file():
         raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
@@ -125,7 +98,6 @@ def inspect_specembed_checkpoint_meta(ckpt_path: Path) -> dict[str, object]:
 
 
 def _read_recorded_cache_sha256(cache_meta_path: Path) -> str | None:
-    """Extract the recorded encoder checkpoint SHA-256 digest from a SpecEmbed cache `meta.json`."""
     if not cache_meta_path.is_file():
         return None
     try:
@@ -155,13 +127,6 @@ def validate_specgen_specembed_compatibility(
     expected_sha256: str | None = None,
     required_arch: str | None = None,
 ) -> dict[str, object]:
-    """Fail fast if a SpecEmbed encoder checkpoint does not match a SpecGen v4 `SpecEmbedDonorStore`.
-
-    Prevents silent mixing of 256-d `specembed_ann_v1` query embeddings with `specembed_ann_v2` donors
-    or mismatched checkpoint weights (checked via `arch`, `d_model`, `params`, and SHA-256 digest).
-    Always fails CLOSED if the donor bank lacks a recorded source embedding cache encoder SHA-256 digest
-    (never fails open on relocated legacy banks).
-    """
     dm_se = donor_meta.get("se_model") if isinstance(donor_meta.get("se_model"), Mapping) else {}
     exp_arch = (
         str(required_arch)
@@ -266,16 +231,6 @@ def validate_specgen_specembed_compatibility(
 
 @dataclass(frozen=True)
 class C3GateConfig:
-    """Shift-invariant `C3`-gate selecting queries where DB coverage is empty or weak.
-
-    Composite suspicion score per query:
-        `c3_score(q) = -m1_su - w_margin * clip(m1_su - m2_su, 0, margin_clip) + w_pabs * (p_absent - 0.5)`
-    where `m1_su` / `m2_su` are the top-1 / top-2 `specuni_rag` scores among DB members (`~hyp`).
-    Empty-DB queries (`m_cnt == 0`) are ALWAYS gated unconditionally; non-empty-DB queries passing
-    any threshold are ranked by `c3_score` descending and capped at `max_frac` of all queries so
-    Kaggle `2xT4` `1,000q` decode stays strictly `< 10 min`.
-    """
-
     enabled: bool = True
     always_empty_db: bool = True
     w_margin: float = 0.50
@@ -295,8 +250,6 @@ class C3GateConfig:
 
 @dataclass(frozen=True)
 class BlindFormulaPlanConfig:
-    """Strictly blind 2-formula adaptive budget split configuration."""
-
     p_top1_split: float = 0.75
     p_top2_min: float = 0.10
     draws_per_temp: int = 512
@@ -308,8 +261,6 @@ class BlindFormulaPlanConfig:
 
 @dataclass(frozen=True)
 class BlindFormulaTarget:
-    """One strictly blind `(qid, formula)` decode job planned from `FormulaHead` (or `f0` fallback)."""
-
     qid: int
     formula: str
     counts: np.ndarray
@@ -322,8 +273,6 @@ class BlindFormulaTarget:
 
 @dataclass(frozen=True)
 class SpecGenServeConfig:
-    """Production serving config for T4-safe strictly blind `SpecGen v4` decoding."""
-
     temperatures: tuple[float, ...] = (1.0, 1.15)
     width: int = 256
     q_batch: int = 4
@@ -346,7 +295,6 @@ class SpecGenServeConfig:
 
 
 def formula_to_counts_array(formula: str | None) -> np.ndarray | None:
-    """Parse a Hill formula string into `int16[N_ELEMENTS]`, returning `None` if unsupported/empty."""
     if not formula:
         return None
     try:
@@ -380,15 +328,6 @@ def select_c3_gate_queries(
     db_prob_col: str | None = None,
     c1_prob_col: str | None = None,
 ) -> tuple[list[int], pl.DataFrame, dict]:
-    """Select the exact subset of queries to decode & inject with `SpecGen v4`.
-
-    Deterministic, zero-oracle, shift-aware:
-      - Always selects queries with `0` DB members (`m_cnt == 0`) when `cfg.always_empty_db=True`.
-      - Computes composite `c3_score = -m1_su - w_margin * clip(m1_su - m2_su, 0, margin_clip) + w_pabs * (p_absent - 0.5)`
-        using `max(pabs_col, pi_col)` when `pi_col` (e.g. `pi_slate`) is present alongside `pabs_col`.
-      - Selects eligible non-empty-DB queries (`c3_score >= min_c3_score` or `p_absent >= high_p_absent`
-        or `m1_su <= low_m1_su`), capped at `max_frac` of total queries ranked by `c3_score` descending.
-    """
     c = cfg if cfg is not None else C3GateConfig()
     if all_qids is not None:
         q_universe = sorted({int(q) for q in all_qids})
@@ -598,16 +537,6 @@ def plan_blind_formula_targets(
     fallback_formulas: Mapping[int, str] | None = None,
     cfg: BlindFormulaPlanConfig | None = None,
 ) -> tuple[list[BlindFormulaTarget], dict]:
-    """Plan strictly blind `(qid, formula)` decode targets from `FormulaHead ±20ppm` posteriors.
-
-    Rules:
-      - Always selects blind Top-1 supported formula from `fh_df` (fallback `fallback_formulas[qid]`
-        when `fh_df` has no valid candidate for `qid`).
-      - If `split_mode != "top1_only"` and a valid Top-2 formula exists with `p_top1 < p_top1_split`
-        (default `0.75`) AND `p_top2 >= p_top2_min` (default `0.10`), schedules BOTH Top-1 and Top-2:
-          - `split_mode="iso"`: `draws // 2` on Top-1 + `draws - draws // 2` on Top-2 (0% extra time!)
-          - `split_mode="expand"`: `draws` on Top-1 + `draws // 2` on Top-2.
-    """
     c = cfg if cfg is not None else BlindFormulaPlanConfig()
     if c.split_mode not in ("iso", "expand", "top1_only"):
         raise ValueError(f"Unsupported split_mode={c.split_mode!r}; expected 'iso', 'expand', or 'top1_only'")
@@ -748,11 +677,6 @@ def retrieve_specgen_v4_donors_blind(
     se_ckpt_path: Path | None = None,
     expected_se_sha256: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Strictly blind GPU FP16 `SpecEmbed-ANN v2` donor retrieval + blind-formula `heavy_formula_dice` rerank.
-
-    ZERO oracle formula leakage: `target_formulas` must be strictly blind predicted formulas.
-    Enforces hard zero-leakage exclusion for both global `exclude_keys` and `per_row_exclude_keys`.
-    """
     t0 = time.monotonic()
     if se_model_meta is not None or se_ckpt_path is not None or expected_se_sha256 is not None:
         donor_meta = getattr(donor_store, "meta", None)
@@ -946,12 +870,6 @@ def _extract_candidates_from_draws(
     workers: int = 4,
     source_tag: str = "specgen_v4",
 ) -> tuple[pl.DataFrame, dict]:
-    """Deduplicate decoded token sequences across temperatures & Top-1/Top-2 formulas into a `written` DataFrame.
-
-    When a query has BOTH Top-1 and Top-2 blind formulas decoded (`is_split=True`), preserves balanced
-    representation proportional to `fh_prob` (guaranteeing at least `max(2, max_per_query // 4)` Top-2
-    candidates if valid draws exist) while ranking within each formula by `score_cond` descending.
-    """
     t0 = time.monotonic()
     n_targets = len(targets)
     if n_targets == 0:
@@ -1143,12 +1061,6 @@ def decode_specgen_v4_blind(
     se_ckpt_path: Path | None = None,
     expected_se_sha256: str | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Run strictly blind T4 FP16 / 5090 BF16 `SpecGen v4` decoding over planned `(qid, formula)` targets.
-
-    ZERO oracle formula leakage, ZERO donor leakage, ZERO NaNs.
-    Groups targets by `draws_per_temp` so one CUDA graph (`width=256, q_batch=4`) serves both
-    full 512-draw (`rounds=2`) and 2-formula split 256-draw (`rounds=1`) targets with zero recompiles.
-    """
     if se_model_meta is not None or se_ckpt_path is not None or expected_se_sha256 is not None:
         donor_meta = getattr(donor_store, "meta", None)
         if not isinstance(donor_meta, Mapping):
@@ -1430,19 +1342,6 @@ def inject_c3_gated_written(
     key_map: dict[str, str] | None = None,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, dict]:
-    """Inject `SpecGen v4` `written_df` into `base_slate` ONLY on `gated_qids`, deduplicating `metric_key`.
-
-    - On `gated_qids`: replaces legacy `v7` `written` rows with up to `k_written_with_db` (when the query
-      has DB members) or `k_written_empty_db` (when the query has `0` DB members) unique `metric_key`
-      candidates from `written_df` that do NOT already exist as `member`/`edit` candidates for that query
-      in `base_slate` OR `full_slots` (resolved by canonical tautomer `metric_key` before Pass-2 scoring).
-    - When `promote_matched_full_slots=True` (used on standalone allocation where unselected `full_slots`
-      DB rows would otherwise never be scored), any unselected `full_slots` DB row matched by a generated
-      tautomer's canonical `metric_key` is promoted into Pass 2 as the sole representative instead of
-      dropping both.
-    - On non-gated queries (`~gated`): keeps `member` and `edit` rows 100% untouched; optionally drops
-      legacy `v7` `written` rows (`drop_legacy_written_ungated=True`) to eliminate legacy false steals.
-    """
     gated_set = {int(q) for q in gated_qids}
     if base_slate.is_empty() and written_df.is_empty():
         return base_slate, {"n_gated": len(gated_set), "written_injected": 0, "db_promoted": 0, "legacy_dropped": 0}
@@ -1723,21 +1622,6 @@ def merge_c3_pass2_scores(
     drop_legacy_written_ungated: bool = True,
     anchor_pass1_nonwritten: bool = True,
 ) -> pl.DataFrame:
-    """Merge freshly scored Pass-2 `SpecUni` rows for `gated_qids` with Pass-1 rows.
-
-    Two modes:
-      - `anchor_pass1_nonwritten=True` (default, recommended):
-        Preserves 0.0 ULP bit-identical Pass-1 `member` and `edit` scores on ALL queries (both
-        ungated AND gated!), eliminating both Pass-2 subset `global_sd` scale inflation and
-        `SetTransformer` context-shift flips on tight `member`-vs-`member` ties. Only Pass-2's
-        newly scored `written` rows enter for `gated_qids`: on non-empty-DB queries (`m_cnt > 0`)
-        their `specuni_rag` / `specuni_norag` / `specuni_fwd` scores are affine-aligned onto
-        Pass-1's per-query DB-member `(mean, std)` anchor (`mu1 + (sd1 / sd2) * (s2 - mu2)`) and
-        assigned Pass-1's calibrated `specuni_p_absent`; on empty-DB queries (`m_cnt == 0`) Pass-2
-        scores pass through untouched.
-      - `anchor_pass1_nonwritten=False`:
-        Replaces all rows on `gated_qids` with Pass-2 scores while keeping ungated queries bit-identical.
-    """
     gated_set = sorted({int(q) for q in gated_qids})
     p1 = pass1_scored.with_columns(pl.col("qid").cast(pl.Int64))
     is_p1_w = pl.col("written").fill_null(False) if "written" in p1.columns else pl.lit(False)
@@ -1873,12 +1757,6 @@ def recompute_consensus_for_specgen_affected_queries(
     *,
     v11_pl_config: Path | str | None = None,
 ) -> tuple[pl.DataFrame, dict | None]:
-    """Preserve Pass-1 `phys_consensus` bit-identically on untouched queries; recompute ONLY affected queries.
-
-    Affected queries are those whose row membership changed after SpecGen Pass-2 (rows added or legacy
-    writes pruned) OR those missing finite `phys_consensus`. Automatically leverages retained
-    `specuni_trunk_norag_*` columns so `v11_b4` / `v11_hybrid50` keep exact multi-trunk consensus.
-    """
     from casmi.v10_native.serve import extract_per_trunk_norag_columns, fuse_v10_or_v11_consensus
 
     if not getattr(ortho_cfg, "enabled", False) or merged_scored.is_empty():
@@ -1976,11 +1854,6 @@ def build_specgen_acquired_from_store(
     *,
     peaks: int,
 ) -> tuple[object, list[np.ndarray]]:
-    """Build an in-memory `Acquired` pack and remapped per-query scan indices from a `SpectrumStore`.
-
-    Self-contained production helper (zero `scripts.*` imports) for Kaggle / `run_v10_stage.py`
-    blind `SpecGen v4` decoding.
-    """
     from casmi.aligned.pack import Acquired
 
     non_empty = [np.asarray(s, dtype=np.int64) for s in q_spectra if len(s)]
@@ -2007,13 +1880,11 @@ def project_kaggle_2xt4_minutes(
     gate_frac: float = 1.0,
     t4_scale: float = 2.5,
 ) -> float:
-    """Project Kaggle `2xT4` wall time (minutes) from RTX 5090 `ms/query` (`2.5x–3.0x` sharded scaling)."""
     eff_q = float(n_queries) * float(gate_frac)
     return round((eff_q * (float(ms_per_query_5090) / 1000.0) * float(t4_scale)) / 60.0, 2)
 
 
 def can_reuse_specgen_acquired(model_a, model_b) -> bool:
-    """Return True iff two writer models (`IsoRefine v2`, `SpecGen v4`) share identical `Acquired` pack inputs."""
     cfg_a = getattr(model_a, "config", None)
     cfg_b = getattr(model_b, "config", None)
     va = getattr(model_a, "vocab", None)
@@ -2039,7 +1910,6 @@ def load_specgen_v4_bundle(
     preloaded_trunk: SpecUniTrunkWrapper | None = None,
     preloaded_donor_store: SpecEmbedDonorStore | None = None,
 ) -> tuple[SpecGenWriterV4, SpecUniTrunkWrapper, SpecEmbedDonorStore, dict]:
-    """Load promoted `SpecGen v4` (`runs/specgen/v4_analog_maxrl/best.pt`), frozen `SpecUni` trunk, and donor store."""
     root = Path(repo_root)
     ckpt = check_unsealed(ckpt_path if ckpt_path is not None else (root / DEFAULT_SPECGEN_V4_CKPT))
     model, state = SpecGenWriterV4.from_checkpoint(ckpt, device=device)
@@ -2106,8 +1976,6 @@ _EMPTY_WRITTEN_SCHEMA: dict[str, pl.DataType] = {
 
 @dataclass(frozen=True)
 class IsoRefineServeConfig:
-    """Production serving config for T4-safe pure-FP16 `IsoRefine v2` Pass-2 C3 writing."""
-
     temperatures: tuple[float, ...] = (1.0, 1.15)
     draws_per_temp: int = 32
     width: int = 64
@@ -2127,8 +1995,6 @@ class IsoRefineServeConfig:
 
 @dataclass(frozen=True)
 class ModularNPServeConfig:
-    """Production serving config for `Modular NP v2` (`donor_retriever_v1`) Pass-2 C3 assembly."""
-
     max_candidates: int = 16
     top_retriever_donors: int = 128
     top_formulas: int = 3
@@ -2140,7 +2006,6 @@ class ModularNPServeConfig:
 
 
 def _canonical_stereo_free_smiles(smiles: str) -> str | None:
-    """Canonicalize SMILES stereo-free so heavy-atom ordering matches `IsoRefine v2` / `Atom-pLDDT`."""
     from rdkit import Chem, RDLogger
 
     RDLogger.DisableLog("rdApp.*")
@@ -2159,7 +2024,6 @@ def load_isorefine_v2_bundle(
     specuni_ckpt_path: Path | None = None,
     preloaded_trunk: SpecUniTrunkWrapper | None = None,
 ) -> tuple[object, SpecUniTrunkWrapper, dict]:
-    """Load promoted `IsoRefine v2` (`runs/isorefine/v2_cotrain_ls0/best.pt`) and frozen `SpecUni` trunk."""
     from casmi.writer.isorefine import IsoRefineWriter
 
     root = Path(repo_root)
@@ -2205,11 +2069,6 @@ def extract_isorefine_pass1_seeds(
     key_map: dict[str, str] | None = None,
     workers: int = 4,
 ) -> tuple[list[list[str]], list[list[float]], dict[int, set[str]]]:
-    """Select up to `k_seeds` same-formula Pass-1 DB candidates (+ optional SpecEmbed donors) per target.
-
-    Canonicalizes every seed stereo-free and computes canonical tautomer `metric_key`s so
-    `decode_isorefine_v2_blind` guarantees `0` seed repeats and `0` V4 leaks.
-    """
     km = key_map if key_map is not None else {}
     excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
     per_q_excl_norm: dict[int, frozenset[str]] = (
@@ -2368,14 +2227,6 @@ def decode_isorefine_v2_blind(
     exclude_keys: set[str] | frozenset[str] | None = None,
     key_map: dict[str, str] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Run T4-safe pure-FP16 `IsoRefine v2` decoding on Pass-1-seeded C3-gated targets.
-
-    Guarantees:
-      - Pure FP16 on CUDA (`cfg.force_fp16=True`) with `0` NaNs emitted,
-      - `<= cfg.max_written_extract` (`<= 32`) unique canonical `metric_key`s per query,
-      - `0` seed repeats (strictly excludes `seed_exclude_by_qid` + canonical seed keys),
-      - `0` V4 leaks (strictly excludes `exclude_keys`).
-    """
     from casmi.writer.isorefine import fill_isorefine_context_chunk
 
     c = cfg if cfg is not None else IsoRefineServeConfig()
@@ -2664,7 +2515,6 @@ def decode_isorefine_v2_blind(
 
 
 def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[object]:
-    """Convert `SpectrumStore` scan indices into `Modular NP v2` `QueryScan` objects."""
     from casmi.generate.modular_np import QueryScan
 
     scans: list[object] = []
@@ -2713,11 +2563,6 @@ def _retrieve_modular_np_donors_batched_torch(
     device: torch.device,
     chunk_rows: int = 262144,
 ) -> tuple[dict[int, list[tuple[str, float]]], dict[int, list[tuple[str, float]]]]:
-    """Batched chunked Top-K donor retrieval on PyTorch/CUDA with exclusion masking BEFORE Top-K selection.
-
-    Masks both global exclusions (`g_excl`) and per-query exclusions (`per_qid_exclude_keys`) out of the
-    similarity matrix prior to `torch.topk` so excluded donors can never crowd out eligible donors.
-    """
     n_q = len(active_qids)
     n_bank = len(donor_bank.keys)
     ret_e_by_q: dict[int, list[tuple[str, float]]] = {int(q): [] for q in active_qids}
@@ -2855,12 +2700,6 @@ def assemble_modular_np_v2_blind(
     source_tag: str = "modular_np_v2",
     key_map: dict[str, str] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Run blind `Modular NP v2` (`donor_retriever_v1`) conjugate-MS2 -> free-donor assembly on C3-gated queries.
-
-    Filters FormulaHead predictions to `±cfg.formula_ppm` (default `±20 ppm`), caps output at
-    `<= cfg.max_candidates` (`<= 16`) unique canonical `metric_key`s per query, and strictly
-    honors `exclude_keys` (`0` V4 leaks).
-    """
     from dataclasses import replace
 
     from casmi.chem import formula_mass
@@ -3147,14 +2986,6 @@ def union_pass2_written_candidates(
     key_map: dict[str, str] | None = None,
     workers: int = 4,
 ) -> tuple[pl.DataFrame, dict]:
-    """Tautomer-canonical union across Pass-2 C3 writers (`IsoRefine v2` + `Modular NP v2` + `SpecGen v4`).
-
-    Guarantees:
-      - `0` duplicate canonical `metric_key`s per query (including keto-enol tautomers),
-      - `0` seed repeats (excludes `seed_exclude_by_qid`),
-      - `0` V4 leaks (excludes `exclude_keys`),
-      - Deterministic `w_rank = 1..K` preserving per-writer order & priority across input DataFrames.
-    """
     km = key_map if key_map is not None else {}
     non_empty = [df for df in written_dfs if df is not None and not df.is_empty()]
     if not non_empty:

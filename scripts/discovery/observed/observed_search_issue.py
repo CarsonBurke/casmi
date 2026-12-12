@@ -1,5 +1,3 @@
-"""Issue separate authenticated FIT and raw projected chemistry responses."""
-
 from __future__ import annotations
 
 import argparse
@@ -78,7 +76,6 @@ def _fit(block, grid):
 
 
 def iter_fit(grid):
-    """Bound concurrent products and drain in authenticated physical order."""
     width = features.workers()
     with ThreadPoolExecutor(max_workers=width) as pool:
         pending = deque()
@@ -159,7 +156,7 @@ def raw(stage, grid, role):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=(*ROLES, "raw"))
     args = parser.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)

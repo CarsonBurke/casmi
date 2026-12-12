@@ -1,5 +1,3 @@
-"""Deployment-only geometry, offset and incidence correspondence."""
-
 from dataclasses import fields
 
 import numpy as np

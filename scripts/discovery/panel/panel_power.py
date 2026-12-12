@@ -1,11 +1,3 @@
-"""Plan new development comparisons from published aggregate paired uncertainties.
-
-No owner scores or public targets enter the calculation. A target is a positive
-paired change in mean RR@25. The success event is a strictly positive lower
-endpoint of a two-sided interval. Planning holds the menu and the variance
-profile fixed. Neither assumption makes a reused panel independent.
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +37,6 @@ def _errors(se):
 
 
 def plan(se, critical, families, residual=0.0):
-    """A fixed adverse shift consumes part of the effect, even with infinite data."""
     s = _errors(se)
     require(s.ndim == 1 and families > 0 and critical > 0 and residual >= 0, "invalid plan")
     s = s[s > 0]
@@ -72,7 +63,6 @@ def plan(se, critical, families, residual=0.0):
 
 
 def joint_bounds(se, critical):
-    """Bound simultaneous detection for each row without assuming independent endpoints."""
     s = _errors(se)
     require(s.ndim == 2 and s.shape[1] >= 2 and critical > 0, "missing paired endpoints")
     s = s[(s > 0).all(axis=1)]
@@ -91,7 +81,6 @@ def joint_bounds(se, critical):
 
 
 def mixture_se(member, masked, exact, weight):
-    """Recover cross-stratum covariance from three SEs on the same family draws."""
     a, b, c = _errors([member, masked, exact])
     require(0 <= weight <= 1, "invalid masked share")
     cov = (c**2 - (0.85 * a) ** 2 - (0.15 * b) ** 2) / (2 * 0.85 * 0.15)
@@ -101,13 +90,6 @@ def mixture_se(member, masked, exact, weight):
 
 
 def allocate(scales, critical, weights=WEIGHTS, *, required_endpoints=1):
-    """Minimize the worst projected variance with independent member and masked families.
-
-    For member share x, total families times variance at masked weight w is
-    ((1-w) A)^2 / x + (w B)^2 / (1-x). This is convex in w, so only the two
-    endpoints matter. Their envelope minimizes at a stationary point of one
-    curve or at the interior crossing. Round the two family quotas up separately.
-    """
     a, b = _errors(scales)
     low, high = weights
     require(
@@ -134,7 +116,6 @@ def allocate(scales, critical, weights=WEIGHTS, *, required_endpoints=1):
 
 
 def _posterior(board, history, design, future):
-    """Match the 118 journal entries to their fixed-slate multi-endpoint grades."""
     trials = board["candidates"]
     critical = board["joint_critical95"]
     families = board["n_families"]
@@ -233,7 +214,6 @@ def _historical(archive):
 
 
 def journal(history, families):
-    """Keep every issued comparison, including those with zero bootstrap variance."""
     groups = defaultdict(list)
     grades = {}
     for name, v in history["prefix"].items():

@@ -1,5 +1,3 @@
-"""Freeze catalogue prices without accessing the receiver answer ledger."""
-
 from scripts.discovery import catalogue_trial, isomer_fit, join_issue
 from scripts.discovery import retrieval_amplitude as trainer
 from scripts.discovery import round_grade_issue as kernel
@@ -50,4 +48,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

@@ -1,5 +1,3 @@
-"""Price the exposed TRAIN catalogue with four independent Structure networks."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -100,7 +98,6 @@ def binding(fit, bank, layout):
 
 
 def _parents(decl):
-    """Bind both donor fits by reference. No ancestor encodes any receiver input."""
     doc = read_receipt(fit_structure.ROOT / "fit.json", release.OOF)
     require(
         doc["profile"] is False
@@ -183,4 +180,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

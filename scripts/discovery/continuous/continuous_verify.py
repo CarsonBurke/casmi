@@ -1,5 +1,3 @@
-"""Read-only check of the two TRAIN roles against the original pooled measurements."""
-
 import json
 
 import numpy as np
@@ -22,7 +20,6 @@ def _energy(ptr, cols, values):
 
 @njit(cache=True)
 def _retention(op, oi, ov, nptr, ni):
-    """Match sorted supports only within each owner and each fine channel."""
     stats = np.zeros((len(op) - 1, 2, 5), np.float64)
     for r in range(len(op) - 1):
         left, right = op[r], nptr[r]

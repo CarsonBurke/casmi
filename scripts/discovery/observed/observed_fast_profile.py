@@ -1,5 +1,3 @@
-"""Interleave both tensor projections and the signed FP32 path on real physical windows."""
-
 from __future__ import annotations
 
 import json

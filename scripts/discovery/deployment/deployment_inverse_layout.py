@@ -1,5 +1,3 @@
-"""Project two already issued raw menus through a single physical representative stream."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ EXPECTED = {
 
 
 def inputs(role):
-    """Authenticate the original observations, prices and selected order without grading."""
     require(role in ROLES, "unauthorized diagnostic inventory")
     bank, layout, control, _ = observed_issue_rank.open_all(role, *observed_issue_release.PINS[role])
     require(
@@ -40,7 +37,6 @@ def inputs(role):
 
 @njit(cache=True)
 def _merge(a, x, b, y, out):
-    """Both packed ordinal and physical structure ID must agree across the two releases."""
     i = j = n = 0
     last_slot = last_row = -1
     while i < len(a) or j < len(b):
@@ -64,7 +60,6 @@ def _merge(a, x, b, y, out):
 
 
 def union(first, second):
-    """Retain only compressed-bank ordinals. Never join on formula or metric aliases."""
     a, b = first.bits, second.bits
     require(
         a.index.sha256 == b.index.sha256
@@ -92,11 +87,6 @@ class Copy(NamedTuple):
 
 
 def schedule(rows, selected, tile=TILE):
-    """Map stream pieces to original projection tiles, splitting at every physical gap.
-
-    A role may have omitted structures inside an otherwise shared formula.
-    No absent row gets a price even when its neighbors share the same tile.
-    """
     require(tile > 0 and len(rows) > 0, "empty physical stream")
     pieces = [[] for _ in range((len(rows) + tile - 1) // tile)]
     for role, x in selected.items():
@@ -127,7 +117,6 @@ def schedule(rows, selected, tile=TILE):
 
 
 def verified_plan(layout):
-    """Check exact, once-only coverage of the original role and every output channel."""
     plan = layout.tiles(0, layout.rows)
     outputs = []
     for start, stop, span in plan:

@@ -1,5 +1,3 @@
-"""Exhaustive ambiguity on synthetic variable-width retrieval only."""
-
 import json
 from itertools import combinations
 

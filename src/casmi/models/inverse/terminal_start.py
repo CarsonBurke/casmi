@@ -1,10 +1,3 @@
-"""Select attachment hypotheses to condition a graph completion.
-
-An end is a canonical certificate with an open attachment. Equivalent cuts
-of one drawing vote once per unique end. Scoring depends only on the drawing
-energies and the incidence relation between drawings and ends.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -15,13 +8,6 @@ POLICIES = ("support", "coverage", "first")
 
 
 def propose(drawings: Sequence[Sequence[bytes]], scores: np.ndarray) -> dict[str, tuple[bytes, ...]]:
-    """Return three full permutations with deterministic canonical tie breaks.
-
-    Support estimates the expected number of retained correct ends under a
-    latent uniform choice of end per drawing. Coverage greedily maximizes
-    the probability that at least one retained end belongs to the drawing.
-    First orders ends by the first supporting drawing in descending score.
-    """
     values = np.asarray(scores, dtype=np.float64)
     if values.shape != (len(drawings),) or not np.isfinite(values).all():
         raise ValueError("need one finite energy per drawing")

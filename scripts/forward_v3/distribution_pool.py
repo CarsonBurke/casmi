@@ -1,5 +1,3 @@
-"""Acquisition and slate pooling for fixed Forward-v3 distribution readouts."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,7 +8,6 @@ def mean_by(index, values, counts):
 
 
 def slate_mass(bags, scans, mass, cells, counts, n_scans):
-    """Standardize observed-support log mass against the frozen acquisition slate."""
     _, group, size = np.unique(bags.astype(np.int64) * n_scans + scans,
                                return_inverse=True, return_counts=True)
     log_mass = np.log(np.maximum(mass, 1e-8))
@@ -21,12 +18,6 @@ def slate_mass(bags, scans, mass, cells, counts, n_scans):
 
 
 def curve_agreement(spectra, scans, cells, counts, observed, predicted):
-    """Compare within-acquisition-family known single-energy fragmentation slopes.
-
-    The projected slope is the mean centered mass ratio times standardized energy.
-    Scaling within each group makes the error independent of its energy units.
-    Constant or missing energy contributes zero information.
-    """
     unique, inverse = np.unique(scans, return_inverse=True)
     ce = spectra.ce[unique]
     finite = np.isfinite(ce)

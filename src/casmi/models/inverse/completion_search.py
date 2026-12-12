@@ -1,16 +1,9 @@
-"""Finite exposure of a law on unordered, provenance-valid rooted-fragment pairs."""
-
 import numpy as np
 from numba import njit
 
 
 @njit(cache=True, nogil=True)
 def partition(pairs, off, order, source, freq, prices, n_sources):
-    """Sum legal pair weights with linear work in the participating inventories.
-
-    Each inventory has one complement. Subtract shared single-witness mass
-    before symmetrizing the triangle. Keep its legal diagonal exactly once.
-    """
     totals = np.zeros(n_sources, np.float64)
     counts = np.zeros(n_sources, np.int64)
     z, count = 0.0, 0
@@ -53,12 +46,6 @@ def partition(pairs, off, order, source, freq, prices, n_sources):
 
 
 def consolidate(route, address, probability):
-    """Collapse duplicate actions, then count distinct paths to each graph.
-
-    Every address has a lower bound independent of decomposition count (best
-    route) and a retained probability (sum over all distinct selected routes).
-    The full-search normalizer never depends on repetitions in the input tape.
-    """
     if route.shape != address.shape or route.shape != probability.shape or route.ndim != 1:
         raise ValueError("misaligned routes")
     _, take, inv = np.unique(route, return_index=True, return_inverse=True)

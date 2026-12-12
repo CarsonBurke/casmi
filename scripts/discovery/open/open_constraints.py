@@ -1,16 +1,3 @@
-"""Reversible formula constraints for an opt-in V5 composition search.
-
-Each input row survives in exactly one of two streams. Zero flags mean the
-row passes necessary tests under the stated assumptions. Flags are reasons
-to try the independent escape route, never proof of molecular nonexistence.
-
-Use Constraints(...).blocks(index, measured) to inspect every composition.
-Use select(index, rules, score, ordinary=k, escape=j) to allocate independent
-route budgets without a native menu. Supply native=score.native() to preserve
-the original slots ahead of both additions. The scorer needs only measured,
-prefix_lp and tail_lp from scripts.discovery.open_formula_score.JointScore.
-"""
-
 from __future__ import annotations
 
 import re
@@ -70,15 +57,6 @@ def _rows(counts) -> np.ndarray:
 
 
 class Constraints:
-    """Precompute requirements for the declared scans of a single query.
-
-    Adducts are observations that must all be explained, not alternative
-    interpretations of the same scan. Use a separate instance per hypothesis.
-    Empty adducts disable that check. A missing or unknown entry marks the
-    entire stream uncertain. The optional token table is V5's existing
-    heavy-atom matrix in HEAVY order, with at most one heavy atom per token.
-    """
-
     def __init__(
         self,
         adducts: Sequence[str | None] | None = (),
@@ -128,7 +106,6 @@ class Constraints:
                 raise ValueError("decoder must have room for BOS and EOS")
 
     def flags(self, counts) -> np.ndarray:
-        """Return one uint8 reason mask per nonempty formula, preserving order."""
         x = _rows(counts)
         total = x.sum(axis=1, dtype=np.int32)
         if np.any(total == 0):
@@ -154,26 +131,18 @@ class Constraints:
     def blocks(
         self, index: FormulaIndex, measured: float, *, chunk_size: int = 32768
     ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-        """Yield (counts, flags) for the entire window, including every exception."""
         if isinstance(index, _Lane):
             raise ValueError("use the full index to preserve both streams")
         for rows in index.writer_window(measured, chunk_size=chunk_size):
             yield rows, self.flags(rows)
 
     def lanes(self, index: FormulaIndex) -> tuple[FormulaIndex, FormulaIndex]:
-        """Return ordinary and escape views for separate or deferred scoring.
-
-        Both share the source index. Use query-specific adducts only for that
-        query. To score both lanes immediately use select for one traversal.
-        """
         if isinstance(index, _Lane):
             raise ValueError("cannot partition an already filtered stream")
         return _Lane(index, self, False), _Lane(index, self, True)
 
 
 class _Lane(FormulaIndex):
-    """Delegate interval enumeration to the source and inherit both rankers."""
-
     def __init__(self, index: FormulaIndex, rules: Constraints, escape: bool):
         self.source = index
         self.rules = rules
@@ -202,8 +171,6 @@ class Menu(NamedTuple):
 
 
 class _Winners:
-    """One lane's bounded top scores, shared across pages of a single traversal."""
-
     def __init__(self, slots: int):
         self.slots = slots
         self.eligible = self.scored = 0
@@ -248,12 +215,6 @@ def select(
     chunk_size: int = 32768,
     score_batch: int = 128,
 ) -> Menu:
-    """Select exact per-stream winners in a single pass, preserving native slots.
-
-    Both extra budgets are explicit and positive. Unfilled slots stay empty.
-    The returned routes comprise native, ordinary and then escape rows. The
-    eligible and scored pairs count ordinary and escape extras respectively.
-    """
     primary = _Winners(_positive(ordinary, "ordinary"))
     uncertain = _Winners(_positive(escape, "escape"))
     batch = _positive(score_batch, "score_batch")

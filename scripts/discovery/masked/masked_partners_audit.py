@@ -1,5 +1,3 @@
-"""Independent held-graph orientation, field, first-neighbor and composition checks."""
-
 from collections import Counter
 
 import numpy as np

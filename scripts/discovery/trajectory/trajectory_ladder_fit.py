@@ -1,5 +1,3 @@
-"""Fit directed signatures over the immutable OOF native Structure menus."""
-
 from __future__ import annotations
 
 import sys
@@ -64,8 +62,6 @@ def contract():
 
 
 class Table:
-    """Only native scores, drawings and measured FIT tuples enter the trainer."""
-
     def __init__(self, role):
         require(role == "fit", "training-only physical projection")
         proof = binding()

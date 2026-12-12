@@ -1,5 +1,3 @@
-"""Vectorized abundance and carrier law on arbitrary fixed elemental offers."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from casmi.inverse import universal_rank as rank
 
 
 def convention(x, vocab):
-    """An additive price for even/odd formula parity, once per owner."""
     if x.counts.ndim != 1 or (x.counts < 0).any() or x.counts.sum() != len(x.adduct):
         raise ValueError("invalid measurement counts")
     ad = x.adduct
@@ -27,7 +24,6 @@ def prior(vectors):
 
 
 def transport(charges, owner, vectors):
-    """The same count vector gets exactly the same charge prior for each owner."""
     if (
         charges.ndim != 2
         or charges.shape[1] != 2

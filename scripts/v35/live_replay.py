@@ -1,10 +1,3 @@
-"""Replay every Direct development slate from frozen FoldA evidence.
-
-Two layouts share the same measured grid, cached physical basis and neural
-weights. No Forward model is loaded. The published outputs are opened only
-after both layouts have issued their own scores.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,17 +26,17 @@ from scripts.v35 import issue, lineage, live_model, live_reader, provenance, sla
 
 REPORT = Path("data/tmp/v35_live_replay_20261211/report.json")
 PINS = {
-    live_reader: "6a3c52eeafa6e70d5fd5ff6d970f1fbd0bf297f6c176babf09819499b501c75f",
-    live_model: "eb8f36a842737c76097549fd7e8253931966fb3144e98915582e9fa0c88092c0",
-    grid: "a043a4093ac6cc20f0b416a3851b53c484cc3a15519e255d4da8e896efc992c7",
+    live_reader: "2a4b4cc387f09acc8a5c4d18609e2806b303ea7844d5b20437ec788bd2e7b2d4",
+    live_model: "319515d4f078fc42205dcbc9aecb42ceb9e8a456fc650051d2aa9b604324841b",
+    grid: "7bb24f208e658c836f393a6a7a9746cfc5b375e526830fa2bac177798da71633",
     ranking: "3e873d677730720ff6a1c50a9e3570e1172d2437ed66b9274d7d5d8aef1f41a2",
-    serving: "7f1a9cc59cf7fac1a2499fe31777301f7e4866e410175b956ddde30f5425051e",
-    physical_grid: "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0",
-    system_incumbent: "3550af19e15cef5c7df86ae7ccf4d1dcfb8cf4acd121c335a2168c6563a5e7e5",
-    lineage: "8e5d8b6eb166f8a11bd969aadf1d920f111874f0a5aa5a3aa304231f559db319",
-    provenance: "0bed6f5f077bc12b91664f45fb9dad832da0ef14a15a11d222700e8e2ccbde0a",
-    slates: "5c8c192a5ccd815bda77f09b68b8bb43eb6584667bbea2006ba6619172fd681b",
-    issue: "7b2159344ecbd4a5e8b7da24af4ffa9fca171d9373366835a1c3d23a64d3ed60",
+    serving: "86e75983a6604d63cd27114719dd73f12fedeffe6f66f9064ce2666a3bbde7ec",
+    physical_grid: "bf3734ce815b2d425e960b504c5ebd851088fff0cd20342c79e8f1e6b3ab60e0",
+    system_incumbent: "fc0255f723125c5744d83e46ea3a61d7d47a0ca73de3930b5a37a795578019bd",
+    lineage: "921aeb6f1c1332e7dc2dc7b1b2582573a50455a3324408fc0eb549f3cba40533",
+    provenance: "5c5c5bb764f40b8f0a6ca402f0ae3654cc6d69a04d0f7d2e0036d79829c7bfd7",
+    slates: "6050d975f7b180346eb0dfe60781a4d98c5fe001800e12d595f967140d15b0d6",
+    issue: "cd04a4f599615542117245294a14809d482777ae1ae76528f6a37baa3196f51b",
 }
 
 
@@ -119,14 +112,11 @@ def _nodes(slots):
 
 
 def _runs(off, positions):
-    """Gather every requested CSR run, including zero-length runs."""
     lengths = off[positions + 1] - off[positions]
     return np.r_[0, lengths.cumsum()], tape._ions(off, positions, lengths)
 
 
 class Archive:
-    """Read-only replacement for Forward and physical basis generation only."""
-
     _check_grid = staticmethod(slate_model._check_grid)
     readout = staticmethod(slate_model.readout)
     aggregate = staticmethod(slate_model.aggregate)
@@ -236,7 +226,6 @@ def _published(start):
 
 
 def compare(reference, actual, start, keys, direct, live_rank=None):
-    """Check weak order before exchange and exact literal top-25 order after it."""
     owner = np.repeat(np.arange(len(start) - 1), np.diff(start))
     n = len(owner)
     kept = np.arange(n) - start[owner] < 25
@@ -309,7 +298,7 @@ def run(device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--source-sha256", required=True)
     args = parser.parse_args()
     require(not REPORT.exists(), "existing replay")

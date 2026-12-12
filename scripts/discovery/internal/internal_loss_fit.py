@@ -1,5 +1,3 @@
-"""Train a shared likelihood of chemical routes and measured internal transitions."""
-
 from __future__ import annotations
 
 import sys

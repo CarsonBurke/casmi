@@ -1,10 +1,3 @@
-"""Static supervised inverse objectives and the shared SIGReg primitive.
-
-The legacy unweighted SIGReg path deliberately retains its operation/RNG order.
-Supervised SIGReg is a soft sketched regularizer, not a full-rank guarantee: the
-current linear projection heads and finite owned groups impose rank ceilings.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -25,8 +18,6 @@ SUPERVISED_STATS = [
 
 
 class SIGReg(nn.Module):
-    """Epps-Pulley sketches; unweighted pretraining or masked supervised features."""
-
     def __init__(self, slices: int, knots: int = 17):
         super().__init__()
         if slices < 1 or knots < 2:
@@ -51,13 +42,6 @@ class SIGReg(nn.Module):
     def weighted(
         self, z: torch.Tensor, weights: torch.Tensor, directions: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Standardize with weighted moments, then use weighted ECF means.
-
-        Weights are nonnegative data masks, not learned gates. Effective sample
-        count is W²/sum(w²); binary masks recover the valid slot count. Constant
-        valid features remain observations with positive discrepancy, rather than
-        being dropped. Exactly collapsed features can still be stationary points.
-        """
         with torch.autocast(z.device.type, enabled=False):
             features = z.float() if z.dtype in (torch.float16, torch.bfloat16) else z
             return self._weighted(features, weights, directions)
@@ -83,7 +67,6 @@ class SIGReg(nn.Module):
 
 
 def weighted_standardize(z: torch.Tensor, weights: torch.Tensor):
-    """Static masked standardization; invalid NaNs never enter arithmetic."""
     w = weights.to(dtype=z.dtype)
     valid = w > 0
     safe = torch.where(valid[:, None], z, torch.zeros_like(z))
@@ -109,13 +92,6 @@ def retrieval_masks(batch: dict[str, torch.Tensor], B: int, M: int):
 
 
 def adjusted_logits(logits: torch.Tensor, batch: dict[str, torch.Tensor], alpha: float = 0.0, topk: int = 0):
-    """Differentiable column correction before exclusions, with whole-row fallback.
-
-    Reference rows exclude the owning anchor for every role, invalid pairs and
-    metric equivalents. At alpha=1 nonempty hubs cancel arbitrary column shifts
-    in both value and gradient. Raw-fallback rows are explicitly outside that
-    invariance claim. Dummy columns do not participate in row admission.
-    """
     B, M = logits.shape
     C, _, _, counted, eligible = retrieval_masks(batch, B, M)
     if topk < 0:
@@ -143,7 +119,6 @@ def adjusted_logits(logits: torch.Tensor, batch: dict[str, torch.Tensor], alpha:
 
 
 def owned_formula_mask(batch: dict[str, torch.Tensor], B: int, C: int) -> torch.Tensor:
-    """Owned same-formula metric identities, one representative per identity."""
     formula = batch["mol_formula"][: B * C].view(B, C, -1)
     hashes = batch["mol_hash"][: B * C].view(B, C)
     slots = torch.arange(C, device=hashes.device)
@@ -243,7 +218,6 @@ def supervised_contrastive_loss(
 
 
 def negative_probability_mass(logits, batch):
-    """Parent-CE logit-gradient mass, not parameter-gradient/capacity attribution."""
     B, M = logits.shape
     C, target, positive, counted, eligible = retrieval_masks(batch, B, M)
     safe = torch.where(
@@ -268,7 +242,6 @@ def negative_probability_mass(logits, batch):
 
 
 def singular_participation(z, weights):
-    """Requested normalized singular participation, not covariance PR or entropy."""
     z = z.float() if z.dtype in (torch.float16, torch.bfloat16) else z
     _, safe, w, total = weighted_standardize(z, weights)
     centered = torch.where((w > 0)[:, None], safe - (safe * w[:, None]).sum(0) / total, 0)
@@ -277,8 +250,6 @@ def singular_participation(z, weights):
 
 
 def bit_frequencies(packed: torch.Tensor, chunk: int = 1 << 14) -> torch.Tensor:
-    """Each bit's frequency over the rows of a packed little-endian bit table, unpacked a chunk of rows at a time
-    (a quarter million rows unpacked whole are 2 GB of float32)."""
     shifts = torch.arange(8, dtype=torch.uint8, device=packed.device)
     total = torch.zeros(packed.shape[1] * 8, dtype=torch.float64, device=packed.device)
     for i in range(0, len(packed), chunk):
@@ -287,15 +258,6 @@ def bit_frequencies(packed: torch.Tensor, chunk: int = 1 << 14) -> torch.Tensor:
 
 
 class BitHead(nn.Module):
-    """An auxiliary head on the spectrum embedding: the switch fingerprint (`casmi.generate.switch.fingerprint`,
-    `bits` x 8 bits, packed little-endian as numpy's `packbits(..., bitorder="little")`) of each spectrum's structure,
-    looked up by the structure's metric-key hash (`target_hash`) in a table held on the device, so the step stays one
-    static graph. The probe of the encoder yardstick (`scripts/inverse2/yardstick`) reads the same embedding with this
-    architecture; here the loss reaches the encoder. Output weights start at zero and the bias at the table's bit
-    frequencies, so the head starts at the frequency prior and the encoder's first gradients are the prior's.
-
-    `hashes`: (n,) int64, ascending and distinct; `packed`: (n, bits / 8) uint8."""
-
     def __init__(self, hashes: torch.Tensor, packed: torch.Tensor, d_embed: int, hidden: int = 1024):
         super().__init__()
         if hashes.ndim != 1 or packed.shape[0] != len(hashes) or not bool((hashes[1:] > hashes[:-1]).all()):
@@ -311,20 +273,16 @@ class BitHead(nn.Module):
             self.net[-1].bias.copy_(torch.log(p / (1 - p)))
 
     def unpack(self, packed: torch.Tensor) -> torch.Tensor:
-        """(rows, bits) 0/1 uint8 of packed rows: bit b at byte b // 8, bit b % 8."""
         return ((packed[..., None] >> self.shifts) & 1).flatten(-2)
 
     def targets(self, target_hash: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """(bits per spectrum as float, whether its structure is in the table)."""
         at = torch.searchsorted(self.hashes, target_hash).clamp(max=len(self.hashes) - 1)
         return self.unpack(self.packed[at]).float(), self.hashes[at] == target_hash
 
     def covers(self, hashes: torch.Tensor) -> float:
-        """The share of `hashes` the table has bits for."""
         return float(self.targets(hashes)[1].float().mean()) if len(hashes) else 0.0
 
     def forward(self, spec: torch.Tensor, target_hash: torch.Tensor, counted: torch.Tensor) -> torch.Tensor:
-        """The mean binary cross-entropy over bits and over the counted spectra whose structure has bits (0 if none)."""
         y, found = self.targets(target_hash)
         with torch.autocast(spec.device.type, enabled=False):
             bce = F.binary_cross_entropy_with_logits(self.net(spec.float()), y, reduction="none").mean(1)

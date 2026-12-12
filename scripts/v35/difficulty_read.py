@@ -1,5 +1,3 @@
-"""Read the frozen unlabelled FoldA grids. Never open score grades or a development answer map."""
-
 from __future__ import annotations
 
 import hashlib

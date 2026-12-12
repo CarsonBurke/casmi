@@ -1,5 +1,3 @@
-"""Ordering and spacing changes at fixed physical score support."""
-
 import numpy as np
 import pytest
 

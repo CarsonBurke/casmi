@@ -1,5 +1,3 @@
-"""Retained competing FIT positions. Do not apply to an evaluation menu."""
-
 import numpy as np
 
 from scripts.discovery.refit_model_data import require
@@ -8,7 +6,6 @@ WIDTH = 15
 
 
 def positions(menu, labels):
-    """Ascending retained owners, stable descending live price, force answer into rank 15."""
     require(menu.role == "fit" and menu.valid.shape == menu.price.shape, "expected FIT prices")
     n, width = menu.valid.shape
     require(

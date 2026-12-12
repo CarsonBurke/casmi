@@ -1,5 +1,3 @@
-"""Signed TRAIN projections with reproducible-ion and acquisition contrasts."""
-
 import json
 from pathlib import Path
 

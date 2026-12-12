@@ -1,5 +1,3 @@
-"""Profile and verify mounted reconstruction on the signed catalogue without publishing."""
-
 from __future__ import annotations
 
 import argparse

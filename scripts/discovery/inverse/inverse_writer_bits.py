@@ -1,5 +1,3 @@
-"""Recover catalogue presence bits from the same immutable drawn graph vocabulary."""
-
 from __future__ import annotations
 
 import json
@@ -71,7 +69,6 @@ def stitch(x, y):
 
 @njit(cache=True, nogil=True)
 def certificates(keys, length, first, last, skeleton=False):
-    """One canonical row per decomposition. Skeleton mode runs only after exact dedup."""
     out = np.zeros((len(first), 44), np.int32)
     for i in range(len(first)):
         a, b = first[i], last[i]
@@ -96,7 +93,6 @@ def put(row, idx):
 
 @njit(cache=True)
 def project(labels, edges, order, row, counts, touched):
-    """Exact R2/R3/pair/torsion channels on supported neutral CHNO graphs."""
     n, m = len(labels), len(edges)
     atoms = np.zeros((n, 9), np.int8)
     features = np.zeros((m, 3), np.int8)
@@ -156,7 +152,6 @@ def payload(lex):
 
 
 def unique(codes):
-    """Codes are exact integer certificates, including their physical length."""
     view = codes.view(f"V{codes.shape[1] * 4}").ravel()
     _, take, rev = np.unique(view, return_index=True, return_inverse=True)
     return take, rev.ravel()

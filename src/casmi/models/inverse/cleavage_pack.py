@@ -1,10 +1,3 @@
-"""Graph-capturable batches of theoretical cuts and their measured ion events.
-
-Cuts are shared across every use of a drawing. Hits belong to one owner and
-one candidate. The two CSR arrays are flattened in query, menu, then source
-order. Only the chosen input rows change between CUDA graph replays.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -178,7 +171,6 @@ def _layout(bridge, sites):
 
 
 def reference(bridge, sites, ids: np.ndarray, max_cuts: int, max_hits: int) -> Batch:
-    """Independent CPU fixture and fidelity oracle for the two CSR address maps."""
     nc, nh = max_cuts, max_hits
     fields = (
         np.zeros((nc, 24), np.uint8),
@@ -224,8 +216,6 @@ def reference(bridge, sites, ids: np.ndarray, max_cuts: int, max_hits: int) -> B
 
 
 class Store:
-    """Resident incidence and root data. Only the NumPy cost schedule stays on host."""
-
     def __init__(self, bridge, sites: np.ndarray, device):
         expanded, self.cost = _layout(bridge, sites)
         self.width = int(bridge.index.shape[1])
@@ -266,7 +256,6 @@ class Store:
             self.hits = upload(bridge.hits)
 
     def batch(self, ids: Tensor, max_cuts: int, max_hits: int) -> Batch:
-        """Dense zero-padded outputs. Reject over-capacity batches on the device."""
         if ids.dtype != torch.int32 or ids.ndim != 1 or ids.device != self.device or not ids.is_contiguous():
             raise ValueError("expected contiguous int32 query IDs on the store device")
         c, h = int(max_cuts), int(max_hits)

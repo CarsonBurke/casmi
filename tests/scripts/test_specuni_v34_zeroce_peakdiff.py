@@ -1,5 +1,3 @@
-"""Unit tests for `SpecUni v34-ZeroCE-PeakDiff` augmentations and fail-closed H2-clean provenance."""
-
 from __future__ import annotations
 
 import hashlib

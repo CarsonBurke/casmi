@@ -1,28 +1,3 @@
-"""Reach ceiling of catalogue seed neighbourhoods on series-absent truths (novel_z v3 clean z), CPU only.
-
-For each clean z truth (no catalogue structure of its metric key; series-absent by construction, see
-`data/aligned/holdouts/novel_z.json`), seeds are drawn from the 91M catalogue (`data/e2s/isomers`, every row) by
-several selectors, and each seed's graph distance to the truth is measured with `casmi.e2s.coupling` (n_diff:
-differing bond entries plus hydrogen/charge entries under the best heavy-atom bijection found; an upper bound).
-One formula- and valence-preserving 2-switch changes 4 bond entries (plus the hydrogen counts it moves), so
-n_diff <= 4k is roughly "k switches".
-
-Selectors (all spectrum-clean on novel_z except where noted; seeds never read the truth unless named oracle):
-  oracle      same-formula top 20 by Morgan Tanimoto to the truth (an upper bound on seed picking)
-  oracle_sh   per formula shift (+-O, +-CH2, +-H2) top 20 by Tanimoto to the truth
-  az          same-formula top 20 by max Tanimoto to writer A's top 5 distinct draws (A trained under novel_z)
-  az_sh       the same per shift
-  lib         same-formula top 20 by max Tanimoto to the top 5 library analogues (held structures withheld)
-  random      20 uniform same-formula representatives (a floor)
-
-Also: the one-edit grammar reach (`casmi.generate.edits.EDITS` reversed on the truth, products looked up in the
-catalogue by metric key, then confirmed forward): the ceiling of served `edits` (NP seeds) and `guided` (any seed)
-generation; and writer A's 512-draw reach (archived).
-
-    systemd-run --user --scope -q --slice=agents.slice -p CPUWeight=idle -p MemoryMax=8G nice -n 10 \
-        .venv/bin/python scripts/editsearch/ceiling.py --out data/tmp/editsearch_20261121/ceiling --workers 6
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -71,7 +46,6 @@ def truths() -> pl.DataFrame:
 
 
 def top_rows(store: IsomerStore, vec: np.ndarray, refs: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-    """The `k` representative rows of `vec`'s formula with the highest max Tanimoto to `refs`, and those values."""
     g = store.groups_of(vec)[0]
     if g < 0:
         return np.zeros(0, np.int64), np.zeros(0)
@@ -152,9 +126,6 @@ def _forward_task(task: tuple[int, int, str, str]) -> tuple[int, int, str, list[
 
 
 def grammar(t: pl.DataFrame, store: IsomerStore, workers: int, family: float | None = None) -> pl.DataFrame:
-    """Per truth: the catalogue seeds from which one `EDITS` edit makes it (exact under the metric key). With
-    `family`, seeds at Morgan Tanimoto >= `family` to the truth are dropped before the forward check (a panel that
-    deletes the truth's family from the catalogue)."""
     with mp.get_context("forkserver").Pool(workers) as pool:
         rev = [r for part in pool.imap_unordered(_reverse_task, list(zip(t["qid"], t["smiles"], strict=True)), 4)
                for r in part]

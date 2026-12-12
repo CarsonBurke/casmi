@@ -1,31 +1,3 @@
-"""The judged roster: one bag per (molecule, instrument) with its real cells. Nothing here reads a model.
-
-A bag is what the competition calls a molecule: high-resolution scans of one structure on one instrument class, in
-the test's adducts. `scans` is the judged view, cut to the test's scans-per-molecule distribution by a hash of the
-molecule (`TEST_SPECTRA_COUNTS`); `all_scans` is what a fit on this molecule may read. Cells are facts:
-
-  absent    `casmi.crossfit.catalogue` holds no row with the structure's metric key (`truth_row < 0`); never
-            simulated. `store_dropped` marks the few whose key the raw database does hold but the store's structure
-            model refused (charged, > 96 heavy atoms): they are in no cell.
-  np        a natural product. Present: the truth's catalogue row is in COCONUT, LOTUS or NPAtlas (a fact). Absent:
-            RDKit NP-likeness >= 1 and a ring scaffold known in COCONUT/LOTUS (the absence audit's rule,
-            `inputs/absent_np_audit.parquet`). The bare score is not used: `np_score > 0` called 83 Enamine compounds
-            and 5,526 GNPS combinatorial-synthesis conjugates natural products. No genuine absent NP exists on timsTOF.
-  synth     every GNPS sub-library holding the molecule is a combinatorial-synthesis one (`SYNTHESIS`): amide, ester
-            and bile-acid conjugates made in bulk for reverse metabolomics. Their own stratum, ahead of `np`: the
-            NP rule calls 1,200 of the absent ones natural products, and they sit in a handful of huge families.
-  gnps_sub  the molecule's GNPS sub-libraries
-  domain    instrument class; the hidden test is timsTOF
-  mass_ok   the bag's measured mass is within `WINDOW_PPM` of the structure's (false: a mislabelled adduct or
-            precursor in a public library; never false on timsTOF)
-
-`query_mass` is the neutral mass a server would compute (median over the bag's scans of the adduct-corrected measured
-precursor), and `ppm` its error against the structure's mass: the only use of the answer here, kept for the
-mass-window ceiling.
-
-    uv run python -m casmi.crossfit.roster
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,18 +8,17 @@ import polars as pl
 from casmi.chem import TEST_ADDUCTS, parse_adduct
 from casmi.crossfit import OUT, ROOT, folds
 
-TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}  # of the visible test's 400 molecules
+TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}
 WINDOW_PPM = 10.0
 SYNTHESIS = (
     "GNPS-ALKYLAMINES-LIBRARY", "GNPS-ALKYLAMINES-BILE-ACIDS-LIBRARY", "GNPS-ION-MOBILITY-LIBRARY",
     "GNPS-N-ACYL-LIPIDS-MASSQL", "ECG-ACYL-AMIDES-C4-C24-LIBRARY", "ECG-ACYL-ESTERS-C4-C24-LIBRARY",
     "3-HYDROXY-ACYL-AMIDES-LIBRARY", "MULTIPLEX-SYNTHESIS-LIBRARY",
-)  # timsTOF bags: |ppm| median 2.0, 99.9 % 4.7, max 4.7
+)
 SEED = 20261212
 
 
 def _mix(x: pl.Expr, salt: int) -> pl.Expr:
-    """A 61-bit hash of an integer column (wrapping multiply): an answer-independent order."""
     return ((x.cast(pl.UInt64) + salt) * 0x9E3779B97F4A7C15 // 65536) % (1 << 61)
 
 
@@ -125,7 +96,6 @@ def build() -> pl.DataFrame:
 
 
 def cell(table: pl.DataFrame) -> pl.Series:
-    """The cell name of each bag: presence x {synthesis library, natural product, other} x instrument."""
     return table.select(
         pl.format("{}|{}|{}", pl.when("absent").then(pl.lit("absent")).otherwise(pl.lit("present")),
                   pl.when("synth").then(pl.lit("synth")).when("np").then(pl.lit("np")).otherwise(pl.lit("other")), "domain").alias("cell"))["cell"]
@@ -136,7 +106,6 @@ def load() -> pl.DataFrame:
 
 
 def judged(table: pl.DataFrame) -> pl.DataFrame:
-    """The bags that are in a cell."""
     return table.filter(~pl.col("store_dropped") & pl.col("mass_ok"))
 
 

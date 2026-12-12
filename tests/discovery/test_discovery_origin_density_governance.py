@@ -1,5 +1,3 @@
-"""Independent nested-fold and mass-accounting checks with no historical data."""
-
 import numpy as np
 from scipy.special import logsumexp
 

@@ -1,5 +1,3 @@
-"""Issue paired bridge densities on signed receiver sites and physical generated drawings."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +35,6 @@ def binding():
 
 
 def restore(menu, inputs, rows, values, tables):
-    """Reopen full arrays only for a graph with a truncated bit flagged in the site input."""
     bad = np.flatnonzero(values[:, 2] == -2)
     if len(bad):
         sid = np.full(len(inputs.unique), -1, np.int32)
@@ -130,7 +127,6 @@ def issue(profile):
 
 
 def load(pin):
-    """Return the signed drawing row table. Gather with rel_site_inputs.load('receiver').index."""
     doc = donor.publication.source.read_receipt(ROOT / "receipt.json", pin)
     require(doc["binding"] == binding(), "changed density")
     path = checked(ROOT / "chemistry.npz", doc["physical"])
@@ -153,7 +149,7 @@ def receiver(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     profile = parser.parse_args().mode == "profile"
     with usage.Scope() as scope:

@@ -1,8 +1,3 @@
-"""Graph-pointer `CoreDecorator` (`analog_v5_edit`, Ceiling Rewrite #1): warm-starts from `analog_v4_24k`'s lossless
-rotary spectrum encoder + `context_v2` analog encoder + 8-layer decoder, adds a 3-layer graph-biased `CoreEncoder`
-(`N_c <= 64` heavy atoms -> `192 + 64 = 256` memory tokens), and decodes monotonic atom-indexed edit programs
-`<bos> <@a1> [bond1] <R1> <@a2> ... <eos>` via an equivariant atom-pointer output head (`q(h) . k(core_mem)`)."""
-
 from __future__ import annotations
 
 import math
@@ -21,8 +16,6 @@ from casmi.transformer import ReLU2
 
 
 class CoreGraphBlock(nn.Module):
-    """Bidirectional Transformer block over core atoms `(B, N_c, d)` with discrete 2D graph-distance attention bias."""
-
     def __init__(self, d: int, heads: int, ffn_mult: int = 2, dropout: float = 0.0):
         super().__init__()
         self.heads = heads
@@ -59,8 +52,6 @@ class DecoratorConfig:
 
 
 class CoreDecorator(nn.Module):
-    """Wraps a `Writer` (`analog_v4_24k`) with a 2D graph `CoreEncoder` and equivariant atom-pointer edit head."""
-
     def __init__(self, writer: Writer, base_vocab: Vocab, dec_cfg: DecoratorConfig | None = None):
         super().__init__()
         self.writer = writer
@@ -103,7 +94,6 @@ class CoreDecorator(nn.Module):
         atom_feat: torch.Tensor,
         adj: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode locked core `(B, N_c)` -> `(core_mem (B, N_c, d), core_mask (B, N_c))`."""
         mask = atom_z > 0
         f_scale = atom_feat.float() * self._feat_scale
         delta_f = (formula_q - core_formula).float()
@@ -125,8 +115,6 @@ class CoreDecorator(nn.Module):
         atom_feat: torch.Tensor,
         adj: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Encode spectrum (192) + core graph (64) -> combined `memory` (256), `mask` (256), `core_mem` (64),
-        `core_mask` (64), and optional `ctx_mem`/`ctx_mask`."""
         w = self.writer
         c = w.config
         ev = {k: evidence[k] for k in evidence_fields(c)}
@@ -149,7 +137,6 @@ class CoreDecorator(nn.Module):
         return memory, mask, core_mem, core_mask, ctx_mem, ctx_mask
 
     def embed_edit_tokens(self, tokens: torch.Tensor, core_mem: torch.Tensor) -> torch.Tensor:
-        """Embed `(B, L)` edit-program tokens: base SMILES via `writer.token`, anchors `<@a>` via `anchor_in(core_mem[a])`."""
         is_anc = tokens >= self.base_vocab_size
         base_ids = torch.where(is_anc, 0, tokens).clamp(0, self.base_vocab_size - 1)
         base_e = self.writer.token(base_ids)
@@ -160,7 +147,6 @@ class CoreDecorator(nn.Module):
         return torch.where(is_anc[..., None], anc_e.to(base_e.dtype), base_e)
 
     def project_logits(self, h: torch.Tensor, core_mem: torch.Tensor, core_mask: torch.Tensor) -> torch.Tensor:
-        """`(B, L, d)` decoder states -> `(B, L, base_vocab + max_core)` logits (base SMILES + equivariant atom pointer)."""
         base_logits = self.writer.output(h)
         q = self.ptr_q(h).float()
         k = self.ptr_k(core_mem).float()
@@ -199,7 +185,6 @@ class CoreDecorator(nn.Module):
         atom_feat: torch.Tensor,
         adj: torch.Tensor,
     ) -> torch.Tensor:
-        """Teacher-forced logits `(B, L-1, V_total)` for edit program `edit_tokens[:, :-1]`."""
         tokens = edit_tokens.long()
         memory, mask, core_mem, core_mask, ctx_mem, ctx_mask = self.encode_all(
             formula_q, evidence, core_formula, atom_z, atom_feat, adj,
@@ -222,8 +207,6 @@ class CoreDecorator(nn.Module):
         temperature: float = 1.0,
         seed: int = 0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Exact formula + monotonic-anchor + `free_valence` + paren & ring-balanced sampling for `(B,)` query-core
-        pairs, returning `(ids (B, draws, L), logp (B, draws), done (B, draws))`."""
         device = formula_q.device
         B = formula_q.shape[0]
         N = B * draws

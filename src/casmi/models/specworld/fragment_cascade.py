@@ -1,4 +1,3 @@
-"""Cut chemistry and sparse parent/child messages over exact graph fragments."""
 from __future__ import annotations
 
 import torch
@@ -13,8 +12,6 @@ def _read(tokens, index):
 
 
 class CascadeMessages(nn.Module):
-    """Bidirectional fragmentation, complement and same-formula competition."""
-
     def __init__(self, width):
         super().__init__()
         self.norm = nn.LayerNorm(width)
@@ -51,8 +48,6 @@ class CascadeMessages(nn.Module):
 
 
 class CutCascadeEncoder(nn.Module):
-    """Encode directed native cut bonds once per endpoint role and pool their fragment contributions."""
-
     def __init__(self, atom_width, width):
         super().__init__()
         cut_width = min(width, 32)

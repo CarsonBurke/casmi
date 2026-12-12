@@ -175,7 +175,6 @@ def test_strict_resume_accepts_previous_disabled_defaults():
 
 
 def test_stage3_receipt_rejects_legacy_r_only_objective_change():
-    """Legacy signed receipts with r_only_weight > 0 applied it to S3 too, so resuming at s3_r_only_weight=0 must mismatch."""
     cfg_zero = train_s3.Stage3TrainConfig(r_only_weight=0.0, s3_r_only_weight=0.0, truth_gauge_weight=0.0)
     opt_zero = train_s3._stage3_optimizer_config(cfg_zero)
     assert "s3_r_only_weight" not in opt_zero

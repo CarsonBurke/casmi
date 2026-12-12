@@ -1,5 +1,3 @@
-"""Graph-forming operations admitted by calibrated parents. No outcome access."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 

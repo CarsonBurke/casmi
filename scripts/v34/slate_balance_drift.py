@@ -1,5 +1,3 @@
-"""Account for full-slate context effects on fixed X−Y nominations. No grade access."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def groups(names):
 
 
 def drift(old, full, terms):
-    """Split the squared shift by signed inner product, allowing cancellations."""
     require(
         old.shape == full.shape
         and old.ndim == 1
@@ -67,7 +64,6 @@ def drift(old, full, terms):
 
 
 def compare(old, full, terms, empty, off):
-    """Match historical zero votes, including all-empty duels, for both readers."""
     lengths = np.diff(off)
     require(
         off[0] == 0
@@ -151,7 +147,7 @@ def run(scores_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--scores-sha", required=True)
     args = parser.parse_args()
     with Scope() as scope:

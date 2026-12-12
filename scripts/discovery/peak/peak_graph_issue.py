@@ -1,5 +1,3 @@
-"""Replay a frozen peak reader on the two exposed raw products axes without labels."""
-
 import argparse
 import json
 
@@ -142,7 +140,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         report = run(parser.parse_args().pin)

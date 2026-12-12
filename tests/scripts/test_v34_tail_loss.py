@@ -1,5 +1,3 @@
-"""Synthetic full-slate checks independent of the race integral."""
-
 import itertools
 import math
 

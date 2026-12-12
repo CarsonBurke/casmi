@@ -1,5 +1,3 @@
-"""Synthetic checks for the V35 fit permutation and held acquisition judge."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Run the actual staged launcher hook on signed archived live8 native engine outputs."""
-
 import json
 import os
 import runpy

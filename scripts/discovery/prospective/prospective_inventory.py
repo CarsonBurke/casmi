@@ -1,5 +1,3 @@
-"""Answer-side control availability. No fresh receiver assignment or inferred candidate lists."""
-
 from __future__ import annotations
 
 import json
@@ -79,7 +77,6 @@ def group_ids(formulas):
 def witnesses(
     keys, groups, query_skeleton, physical_keys, physical_groups, physical_skeleton, representative, flags
 ):
-    """Conserve possible misses whenever an unkeyed skeleton relative remains."""
     n = len(keys)
     require(len(np.unique(keys)) == n and (keys != b"").all(), "duplicate or unknown metric identity")
     order = np.argsort(keys)

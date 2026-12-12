@@ -1,5 +1,3 @@
-"""Post-issuance handoff only. The label-free decision path never imports this module."""
-
 from __future__ import annotations
 
 import io
@@ -13,7 +11,6 @@ from casmi.v34 import receipt
 
 
 def _orient(margins, sign, strict, valid):
-    """Positive retains the incumbent. Keep all out-of-scope challenges as abstentions."""
     require(
         sign.shape == strict.shape == margins.shape
         and margins.ndim == 1
@@ -36,7 +33,6 @@ def _orient(margins, sign, strict, valid):
 
 
 def direct_margins(root: Path, output: Path, digest: str, arm: str):
-    """Read only orientation and eligibility after reconstructing the frozen producer."""
     margins = receipt.verify(root, output, digest, arm)
     folder = root / "v34_transfer_20261211"
     audit = json.loads(receipt.authenticated(folder / "forward.json", receipt.AUDIT))

@@ -1,5 +1,3 @@
-"""Measurement, invariance and gradient tests for the optional v33 fusion operator."""
-
 from __future__ import annotations
 
 from itertools import permutations

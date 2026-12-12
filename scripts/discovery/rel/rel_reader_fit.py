@@ -1,5 +1,3 @@
-"""Train conditional key posteriors against actual held-family Structure search results."""
-
 from __future__ import annotations
 
 import argparse
@@ -98,7 +96,6 @@ def plan_inputs():
 
 
 def schedule(n, epochs, batch):
-    """All queries exactly once per pass. Only the final, short batch has a masked tail."""
     rng = np.random.default_rng(37883)
     batches = (n + batch - 1) // batch
     order = np.zeros((epochs, batches * batch), np.int32)
@@ -124,7 +121,6 @@ def per_owner(arm, logits, miss, available, targets):
 
 
 def input_support(ions, valid):
-    """Mask cells never observed in a FIT tuple so initialization cannot rank unknown ions."""
     chem = ions[..., :2].round().long().remainder(2048)
     chem = chem + torch.arange(2, device=ions.device) * 2048
     adduct = ions[..., 6].long()
@@ -285,7 +281,7 @@ def load(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--sources")
     parser.add_argument("--pin")

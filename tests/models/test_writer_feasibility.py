@@ -1,5 +1,3 @@
-"""Synthetic grammar checks only. No corpus, releases or trained model."""
-
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -34,7 +32,6 @@ def after(prefix, formula, length=32, extra=(), syntax=True):
 
 
 def witness(texts):
-    """Replay each valid token at its *tightest* capacity, including EOS."""
     vocab = vocabulary(texts)
     atoms = torch.as_tensor(vocab.atoms(), dtype=torch.float32)
     grouped = defaultdict(list)
@@ -61,12 +58,6 @@ def witness(texts):
 
 
 def walks(limit, dots):
-    """Independently enumerate carbon walks of simple graphs, regardless of valence.
-
-    Construct complete branches with their first atom as one operation. Keep an
-    actual undirected edge set for ring closure, including endpoint reuse.
-    """
-
     def visit(text, n, head, stack, rings, edges):
         if len(text) + len(stack) + len(rings) > limit:
             return

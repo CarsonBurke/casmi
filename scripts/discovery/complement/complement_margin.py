@@ -1,5 +1,3 @@
-"""Conditional, after-lock decomposition of failed selections. Never emits candidate-level values."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ EPS = 1e-8
 
 @njit(cache=True)
 def count(triples, energy, ge, gm, go, gx, gb, me, mm, mo, mx, mb, link_mass, score, exact, selected):
-    """Count only atomically distinct derivations. Skip whole classes which cannot beat the witness."""
     higher, same, within, ties = 0, 0, 0, 0
     for r in range(len(energy)):
         if energy[r] < score - EPS:

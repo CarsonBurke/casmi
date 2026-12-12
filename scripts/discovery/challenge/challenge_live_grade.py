@@ -1,5 +1,3 @@
-"""Historical cross-projection judge. The scorer never sees the answer or roster."""
-
 import json
 
 import numpy as np
@@ -106,7 +104,6 @@ def nearest(owner, keys, truth):
 
 
 def inference(family, masked, rr, names, baseline):
-    """One family draw across both classes and every individual hypothesis."""
     _, g = np.unique(family, return_inverse=True)
     count = g.max() + 1
     random = np.random.default_rng(20261211)

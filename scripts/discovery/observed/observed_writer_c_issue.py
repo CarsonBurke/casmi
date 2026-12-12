@@ -1,5 +1,3 @@
-"""Issue balanced C on separately authenticated development and visible-only exposures."""
-
 from __future__ import annotations
 
 import argparse

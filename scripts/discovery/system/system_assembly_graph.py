@@ -1,5 +1,3 @@
-"""Authenticate four streams, reuse signed structure evidence and extend only the missing rows."""
-
 import argparse
 import json
 from pathlib import Path

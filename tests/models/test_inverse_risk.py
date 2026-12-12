@@ -1,5 +1,3 @@
-"""Checks of a gradient estimator against conditional finite-population sums."""
-
 import itertools
 import math
 

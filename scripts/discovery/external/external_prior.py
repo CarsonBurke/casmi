@@ -1,5 +1,3 @@
-"""Custodian metadata for independent post-corpus measurements. No model reads here."""
-
 from __future__ import annotations
 
 import hashlib

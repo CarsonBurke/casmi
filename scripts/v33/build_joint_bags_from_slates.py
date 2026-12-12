@@ -1,33 +1,4 @@
 #!/usr/bin/env python3
-"""Fast CPU Slate-to-``JointBagSpec`` Converter & Compact ``PackedSpectra`` Builder for ``JointForwardPairformerV33``.
-
-Converts ANY slate parquet or sharded directory (`eval_1012_v13cond`, `eval_1012`, `extra_2148`/`extra_2190`,
-`pretrain_slates_20261211`, `pretrain_slates_80k_20261211`) into:
-  1. Sharded ``JointBagSpec`` ``.pt`` files (`bags_shard_XXXX.pt`, or `train/bags_shard_XXXX.pt` +
-     `val/bags_shard_XXXX.pt` when `--val-skeleton-fold` is enabled), carrying parallel ``bag_meta``
-     for exact panel evaluation while remaining 100% compatible with ``scripts/v33/train_joint_v33.py``.
-  2. Matching compact ``PackedSpectra`` store (`<out-dir>/spectra/` mmap dir or `spectra.npz`) with
-     ZERO RDKit on the training/eval hot path (structures pre-resolved into shared ``mol_cache()``).
-  3. ``train_truth_ik14.txt`` (unique train-split truth ``ik14`` keys for rival-bias audits) and
-     ``meta.json`` (counts, leak-guard stats, skeleton-disjoint 0-overlap verification, timing, RSS).
-
-Key Guarantees:
-  - **C3 ``curated_missing`` leak guard**: strips any DB (`is_c3 == 0`) row matching truth's
-    `ik14` / `metric_key` / `truth_aliases` on C3-regime bags BEFORE emitting `JointBagSpec`.
-  - **Rule-5 hard lock**: `ctx_feat[:, 1]` (`np_likeness`) is strictly `0.0` on ALL `is_c3 == 1` rows.
-  - **100% Label-blind candidate selection & shuffling**: `--top-k` ranks strictly by label-blind
-    Pass-1/`s_ret` score (stratified across DB vs generated routes and top Pass-1 formula, NEVER
-    reading `is_true` or truth formula). When `drop_missed_truth=True` (default for `top_k > 0`),
-    bags whose truth fell outside the label-blind cut are DROPPED rather than force-included; every
-    emitted bag is then deterministically shuffled by `sha256(query_id)` (updating `target`).
-  - **Pure spectral-similarity template retrieval**: optional `--templates-store` + `--reflib-v2-dir`
-    calls `retrieve_top_templates_pure_sim` with `eval_exclusions` on eval and same-`ik14`/own-scan
-    exclusion on pretrain (zero hardcoded `|dM|` or `c1_share` quota).
-  - **Owner- & skeleton-disjoint val split**: `--val-skeleton-fold <0..3>` routes via canonical
-    `casmi.oof_folds` (`skeleton_disjoint_v1`) and asserts strictly `0` overlap on `owner_id`,
-    `truth_ik14`, and `skeleton_id`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -148,7 +119,6 @@ def _col_f32(g: pl.DataFrame, name: str, default: float = 0.0) -> np.ndarray:
 
 
 def _bag_shuffle_seed(bag_id: str) -> int:
-    """Stable deterministic 64-bit seed derived from `sha256(bag_id)`."""
     return int.from_bytes(hashlib.sha256(str(bag_id).encode("utf-8")).digest()[:8], "little")
 
 
@@ -156,7 +126,6 @@ def strip_c3_curated_missing_leaks(
     df: pl.DataFrame,
     q_info_by_id: Mapping[str, Mapping[str, Any]],
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Strip any DB (`is_c3 == 0`) candidate whose `ik14` or `metric_key` matches truth on a C3 bag."""
     if df.height == 0 or "is_c3" not in df.columns:
         return df, {"n_c3_leaked_rows_stripped": 0, "n_c3_leaked_bags": 0}
 
@@ -234,7 +203,6 @@ def strip_c3_curated_missing_leaks(
 
 
 def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) -> pl.DataFrame:
-    """Merge union-generator negatives into base slate BEFORE scoring/packing (dedup on `(query_id, metric_key)`)."""
     if extra_df.height == 0:
         return base_df
     q_set = set(base_df["query_id"].unique().to_list())
@@ -257,7 +225,6 @@ def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) ->
 
 
 def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
-    """Build exact 24-dim `ctx_feat` aligned with `BilateralPairformerConfig` + strict Rule-5 lock."""
     C = g.height
     ctx = np.zeros((C, CTX_DIM_V33), dtype=np.float32)
     if C == 0:
@@ -313,7 +280,6 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
 
 
 def _binary_auroc(y: np.ndarray, scores: np.ndarray) -> float:
-    """Exact tie-aware binary AUROC via rank averaging (returns 0.5 if single-class)."""
     yb = np.asarray(y, dtype=np.bool_).reshape(-1)
     sc = np.asarray(scores, dtype=np.float64).reshape(-1)
     n_pos = int(yb.sum())
@@ -344,17 +310,6 @@ def select_topk_candidates(
     gen_reserve_frac: float = 0.25,
     sf_reserve_frac: float = 0.50,
 ) -> pl.DataFrame:
-    """100% LABEL-BLIND deduplication and top-K candidate selection (NEVER reads `is_true` or truth formula!).
-
-    When `top_k <= 0`, keeps ALL unique `(query_id, metric_key)` candidates (for eval panels).
-    When `top_k > 0`, ranks strictly by label-blind Pass-1 score (`pass1_score` / `ll_fwd` / `s_ret`,
-    breaking ties by deterministic hash of `(query_id, metric_key)`):
-      - Reserves up to `gen_reserve_frac * top_k` top-scoring generated (`is_c3 == 1`) candidates.
-      - Reserves up to `sf_reserve_frac * top_k` top-scoring DB (`is_c3 == 0`) candidates sharing the
-        label-blind top-1 Pass-1 formula in the bag (NEVER keyed on truth's formula!).
-      - Fills all remaining slots up to `top_k` by descending label-blind score across all candidates.
-    NEVER force-includes a truth candidate that falls outside the label-blind cut!
-    """
     dedup = df.unique(subset=["query_id", "metric_key"], keep="first")
     k = int(top_k)
     if k <= 0 or dedup.height == 0:
@@ -437,17 +392,6 @@ def build_cand_phys_extra_12(
     s2fp_prob: np.ndarray | None = None,
     cand_fp_u8: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Build exact 12-dim static physics features that concatenate after the 4 live Forward scalars.
-
-    Layout (`cand_phys_dim = 4 + 12 = 16`):
-      - `0`: `clip(log_p_ppm, -20, 5)`
-      - `1`: `clip(log_p_iso, -20, 5)`
-      - `2..7`: 6-dim `compute_spec2fp_bit_agreement(s2fp_prob, cand_bits)` (zeros if caches omitted)
-      - `8`: `s_ret`
-      - `9`: `c1_log_lr`
-      - `10`: `clip(c1_sim_max or s_c1, 0, 1)`
-      - `11`: `clip(c1_frag_max, 0, 1)`
-    """
     C = g.height
     out = np.zeros((C, CAND_PHYS_EXTRA_DIM), dtype=np.float32)
     if C == 0:
@@ -466,8 +410,6 @@ def build_cand_phys_extra_12(
 
 
 class CompactSpectraAccumulator:
-    """Streaming builder for compact ``PackedSpectra`` matching ``serve_scorer._pack_scan_records``."""
-
     def __init__(
         self,
         adduct_vocab: Sequence[str] = CANONICAL_ADDUCT_VOCAB,
@@ -534,7 +476,6 @@ class CompactSpectraAccumulator:
         dedup_key: Any = None,
         lib_id: int = 0,
     ) -> int | None:
-        """Add one scan to the accumulator and return its compact `scan_id`, or `None` if invalid."""
         if dedup_key is not None and dedup_key in self._key_to_sid:
             return self._key_to_sid[dedup_key]
 
@@ -629,7 +570,6 @@ class CompactSpectraAccumulator:
 
 
 def save_packed_spectra(packed: PackedSpectra, out_dir: Path, fmt: str = "dir") -> Path:
-    """Save ``PackedSpectra`` as an mmap directory (`spectra/`) or single `.npz` (`spectra.npz`)."""
     if fmt == "npz":
         target = out_dir / "spectra.npz"
         tmp = out_dir / f".spectra.tmp.{os.getpid()}.npz"
@@ -643,8 +583,6 @@ def save_packed_spectra(packed: PackedSpectra, out_dir: Path, fmt: str = "dir") 
 
 
 class _BagShardWriter:
-    """Flushes `bags_shard_XXXX.pt` every `bags_per_shard` bags to keep RSS strictly bounded."""
-
     def __init__(self, out_dir: Path, bags_per_shard: int = 512) -> None:
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -746,7 +684,6 @@ def _scans_from_pretrain_query_row(
 
 
 def _build_reflib_ik14_set(reflib: Any) -> frozenset[bytes]:
-    """Build an O(1) lookup set of normalized 14-char ASCII `ik14` keys present in `reflib.mol_ik14`."""
     raw = getattr(reflib, "mol_ik14", None)
     if raw is None:
         return frozenset()
@@ -885,11 +822,6 @@ def resolve_skeleton_folds(
     isomers_dir: Path = DEFAULT_ISOMERS_DIR,
     n_folds: int = 4,
 ) -> tuple[dict[str, int], dict[str, str]]:
-    """Resolve canonical 4-fold `skeleton_disjoint_v1` fold IDs and skeleton keys per `query_id`.
-
-    Guarantees two queries sharing the same resolved skeleton key (or same `ik14`) ALWAYS receive
-    the exact same fold ID.
-    """
     qids = list(ik14_by_qid.keys())
     if not qids:
         return {}, {}
@@ -971,7 +903,6 @@ def _pack_one_bag(
     fp_u8_map: Mapping[str, np.ndarray] | None,
     templates_serialized: list[dict[str, Any]] | None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Convert one bag's candidate DataFrame into `(bag_dict, meta_dict)` with deterministic per-bag shuffle."""
     if g_raw.height == 0 or scan_ids_compact.size == 0:
         return None
 

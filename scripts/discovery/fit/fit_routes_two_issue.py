@@ -1,5 +1,3 @@
-"""Stream TRAIN-only K2 incidence. Use the same sparse virtual rows as K1."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,12 +28,6 @@ STEP = 128
 
 
 def prior_inputs(virtual):
-    """Read physical K2 and its signed K1 coordinates only.
-
-    The old model, its energies, the atom site table and old K1 events
-    play no role in this assignment. Both menus share the immutable FIT
-    owner and peak axes, which we verify before reusing any events.
-    """
     proof, columns, _, doc = path_archive.manifest("fit")
     menu_root = rel_issue.ROOT / "fit"
     require(menu_root.resolve() == menu_root.absolute(), "aliased FIT support")
@@ -66,8 +58,6 @@ def prior_inputs(virtual):
 
 
 class Stream:
-    """Hash the exact contiguous payload as it is written, without a second disk pass."""
-
     def __init__(self, root, stack, names):
         self.files = {k: stack.enter_context((root / k).open("xb")) for k in names}
         self.digest = {k: hashlib.sha256() for k in names}
@@ -99,7 +89,6 @@ class Stream:
 
 
 def draw(stage, v, prior, novel, stats):
-    """Interleave compatible signed drawings and newly projected K2 coordinates."""
     begin = perf_counter()
     rows = engine.coordinates(v, prior, novel)
     k = np.diff(v.cut_off)
@@ -132,7 +121,6 @@ def draw(stage, v, prior, novel, stats):
 
 
 def project(stage, v, inv, prior, reused, stats):
-    """Hash and write by ascending virtual row, regardless of worker completion order."""
     begin = perf_counter()
     require(
         reused.shape == v.index.shape
@@ -250,7 +238,7 @@ def publish(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True)
     with usage.Scope() as scope:
         publish(parser.parse_args().bridge, scope)

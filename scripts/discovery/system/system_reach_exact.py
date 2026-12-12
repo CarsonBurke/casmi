@@ -1,5 +1,3 @@
-"""Resolve only the originally unkeyed tail spellings on the 61 signed Direct misses."""
-
 import hashlib
 import json
 from collections import Counter
@@ -11,7 +9,6 @@ from scripts.discovery.system_reach import references, require
 
 
 def unknown(rows, store, *, limit=2682):
-    """Constrain the only cache-writing call to missing literals in the funded population."""
     names = rows["smiles"].unique().sort()
     found = store.held(names)
     missing = names.filter(~names.is_in(found["smiles"].implode()))

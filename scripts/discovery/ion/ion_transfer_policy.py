@@ -1,5 +1,3 @@
-"""Reconstruct a frozen numerical direct ranking, then nominate non-overlapping challenges."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ DATA = Path("data")
 
 
 def offers(starts, formula, generated, score, keys):
-    """The best two distinct slots per chemistry/channel touching the first 25. Never asks for truth."""
     pairs = []
     for i, (a, b) in enumerate(zip(starts, np.r_[starts[1:], len(score)], strict=True)):
         order = a + np.lexsort((keys[a:b], -score[a:b]))
@@ -48,7 +45,6 @@ def swapped(scores, pairs, flip):
 
 
 def direct():
-    """All keys including writer-only draws in the exact deployed slot order."""
     previous = json.loads(checked(loss_atlas.TARGET / "report_slices.json", ATLAS).read_bytes())
     receipt = json.loads(checked(choice.base.ROOT / "choice.json", attr.PRIMARY).read_bytes())
     for src, entry in zip(
@@ -136,7 +132,6 @@ def direct():
 
 
 def oracle(menu, truth, rows, score, duels, details):
-    """Judge-only limits for a perfect within-group ordering and perfect blind-pair corrections."""
     loss = details["pieces"][:, 3]
     base = details["rr"]
 

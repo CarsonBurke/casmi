@@ -1,5 +1,3 @@
-"""Time exact issuance of generated candidates in the masked training input distribution."""
-
 from __future__ import annotations
 
 import argparse
@@ -63,7 +61,7 @@ def _serial(store, data, lookup):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--tail", action="store_true")
     args = parser.parse_args()

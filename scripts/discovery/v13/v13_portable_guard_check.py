@@ -1,5 +1,3 @@
-"""Qualify the guarded stage using the same archived v13 issuance as 41726."""
-
 import io
 import json
 import os
@@ -17,7 +15,7 @@ parent = runpy.run_path(str(PARENT))
 digest = parent["digest"]
 require = parent["require"]
 verify = parent["verify"]
-require(digest(PARENT) == "e49645f3014a573272ed5ef57f8b7cf694c05c0a59e36e0fb11ea3e2633d2e4a", "parent")
+require(digest(PARENT) == "31afe8b5fdbd259d6df05fa65c333722df7da74f203e3ba8554172ad624e9d24", "parent")
 
 
 def integration(work):
@@ -58,7 +56,6 @@ def integration(work):
 
 
 def fixtures(work):
-    """Test actual embedded modules, harden(), same query lookup and split alignment."""
     import numpy as np
     import polars as pl
 

@@ -1,40 +1,3 @@
-"""End-to-end pipeline for `SpecUni v28-ScratchHead1-Physics` — breaking the `0.999` Head-1 `ll_fwd` monoculture.
-
-Every previous strong `SpecUni` model (`data10x_v1`, `data10x_v3`, `v19`, `v21`, `v23`, `v25`, `v26`)
-warm-started `forward_v5` from `runs/forward/v5-physics-v3/ema_fixed.pt` (`seed=2603`, `absence_weight=0.15`,
-`grass_tau=0.0005`), causing `ll_fwd` correlation `0.9991` (H1) / `0.9985` (NP500).
-
-`v28-ScratchHead1-Physics` builds a genuinely orthogonal, full-strength second `SpecUni` basin with
-ZERO `V5_CKPT` weights:
-  1. `stage1_fwd`: Train a brand-new `ForwardPhysicsV5` (`runs/forward/v5-scratch-v28/ema_fixed.pt`)
-     100% FROM SCRATCH (`seed=7777`, independent 12-epoch shuffle = 19.2M V4-clean scan views,
-     `absence_weight=0.35`, `grass_tau=0.003`, `domain_weights=timstof:0.55,orbitrap:1.35,qtof:1.65,itft:1.35`,
-     `frag_cascade_dag=False`, `no_ce_quadrature=True`, `learned_stepped_weights=True`, `ce_noise_summary=True`,
-     `energy_before_hidden=True`, `ce_param_temp=4.0`).
-  2. `stage1_specuni`: Adapt the scratch Head-1 jointly with `LatentCEEstimator` (`ce_drop_prob=0.45`,
-     `ce_aux_weight=0.10`) + `SpecDenoise ABC` + `use_bilat_unmatched=True` on `10xData`
-     (`4,000` steps `B=8, K=20, S=4`, `80%` V4Expanded `min_same_formula=0` / `20%` S3, `d_cross=256`,
-     `--v5-run-dir runs/forward/v5-scratch-v28`) -> `runs/specuni/v28_scratch_stage1/ema_stage2a.pt`.
-  3. `check_head1`: Score `v28_scratch_stage1` Head-1 `ll_fwd` on `H1-k128` & `NP500-k128` vs
-     `v26_physics_sev2_pf3` (reporting solo MRR, `0.5/0.5` Head-1 blend MRR, global Pearson `r`,
-     and within-query centered Pearson `r`).
-  4. `stage2a`: `8,000` steps `100%` S3 (proven generalization optimum in `v27`) with frozen scratch
-     Head-1 (`217/217` bit-identical `forward_v5` + `10/10` warm `latent_ce_est`) + winning `v26`
-     physics recipe (`use_bilat_unmatched=True`, `use_frag_tree_pair_bias=True`,
-     `use_peak_residual_duel=True`, `use_zeroce_multice_head1=False`, `ce_drop_prob=0.45`,
-     `SpecDenoise ABC`, `seed=7777`) -> `runs/specuni/v28_scratch_v26_stage2a/ema_stage2a.pt`.
-  5. `stage2b`: `6` epochs `SpecEmbed-ANN v2` 406k Stage-2b (`PF3 g8`, `--c1-min-prob 0.70`,
-     `--sg-perm-weight 0.0`, `--analog-zero-mean-weight 0.01`, reusing
-     `data/tmp/specuni_stage2b_sev2_406k_20261202/sidecars/` and `data/tmp/specuni_stage2b_pf3_cache/`)
-     -> `runs/specuni/v28_scratch_v26_sev2_pf3/ema_stage2b.pt`.
-  6. `eval`: Full 5-panel eager eval (`W1`, `NP500`, `H1`, `SwapGuard`, `TTA`), Zero-CE diagnostic
-     (`H1-ZeroCE`, `NP500-ZeroCE`), paired 5,000-draw family-cluster bootstraps, pairwise global &
-     within-query correlations (`ll_fwd`, `r_cross`, `s_duel`, `rag`, `score`), and 2/3/4-model blends
-     with `v26_physics_sev2_pf3`, `data10x_v1_sev2_pf3`, `v21_sev2_pf3`, and `v7_arch_sev2_pf3`.
-
-NEVER touches sealed `H2` (`data/splits/h2_frozen_20261127/`). ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -85,7 +48,6 @@ RUNS = ROOT / "runs"
 
 
 def _pairwise_corr_stats(dfa: pl.DataFrame, dfb: pl.DataFrame, col: str) -> dict | None:
-    """Compute both global and within-query centered Pearson correlation on matching `(bag_id, row)`."""
     if col not in dfa.columns or col not in dfb.columns:
         return None
     j = (
@@ -118,7 +80,6 @@ def _check_head1_orthogonality(
     out_dir: Path,
     device: torch.device,
 ) -> dict:
-    """Score Stage-1 scratch Head-1 vs reference `v26_physics_sev2_pf3` on H1-k128 and NP500-k128."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     panels = (
@@ -206,7 +167,6 @@ def _check_head1_orthogonality(
 
 
 def _diversity_and_blends_v28(eval_dir: Path, refs: dict[str, Path], c1_cache_dir: Path) -> dict:
-    """Compute equal-weight & z-scored blends across H1, NP500, and W1, paired bootstraps, and global+within-query corr."""
     from scripts.w1_autopsy.inputs import load as load_w1
     from scripts.w1_autopsy.report import rank as rank_w1
 
@@ -389,7 +349,6 @@ def _run_zeroce_diagnostic_v28(
     out_dir: Path,
     device: torch.device,
 ) -> dict:
-    """Evaluate H1-ZeroCE and NP500-ZeroCE (query CE=NaN) + 2-model `v28+v26` Zero-CE blend."""
     t_z0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     panels: dict[str, dict] = {}

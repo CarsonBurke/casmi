@@ -1,5 +1,3 @@
-"""Recover each censored pre-physical proposal, independent of which reader won."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -49,7 +47,6 @@ def binding():
 
 
 def priors(role, start, m, owner, rates, checks):
-    """C learned calibration. H retained availability. W signed writer partition."""
     p = cbase.old.prior
     require(p.order.selection.BRANCHES[6] == "expanded_retained_train", "unknown C support")
     k = layout.partial(role, "c", ("slots",))
@@ -70,7 +67,6 @@ def priors(role, start, m, owner, rates, checks):
 
 
 def disjoint(h, m):
-    """Sparse precomputed combinatorial correction applies only to offered formulas."""
     wide = frozen.wide
     report = read_receipt(wide.ROOT / "receipt.json", frozen.plans.QUARTETS)
     require(report["binding"] == wide.binding(), "different disjoint release")
@@ -91,7 +87,6 @@ def disjoint(h, m):
 
 
 def formula(role, owners, group):
-    """Evaluate each (opaque owner, element vector) only once and share across all mechanisms."""
     authority = read_receipt(wbase.projection.ROOT / "inputs.json", layout.SOURCES["w"][1])
     known = authority["known"]
     fresh = np.load(
@@ -125,7 +120,6 @@ def formula(role, owners, group):
 
 
 def verify(control, prior, before, gain, increments):
-    """Round-trip each old intervention before changing the absolute evidence model."""
     restored = []
     for idx, part in enumerate(np.split(before, 3, axis=1)):
         _, free, keep = policy.compete(

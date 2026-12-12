@@ -1,5 +1,3 @@
-"""Install the signed writer in an isolated interpreter with Kaggle's nested mount names."""
-
 from __future__ import annotations
 
 import argparse

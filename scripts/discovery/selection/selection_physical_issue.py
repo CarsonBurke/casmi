@@ -1,5 +1,3 @@
-"""Authenticate every owner-address comparison before reading any target slot."""
-
 from __future__ import annotations
 
 import json

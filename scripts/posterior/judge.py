@@ -1,5 +1,3 @@
-"""External score-file readback. Official ranking labels are joined only here."""
-
 import argparse
 import json
 from pathlib import Path
@@ -52,7 +50,6 @@ def cube_contrasts(study):
 
 
 def control_drift(root, receipt, current, rr, judge, ix):
-    """Quantify math/compilation drift of the common control on identical slots."""
     ref = root / "fit"
     checked(ref / "train.json", "2d419960563a33c5c3fa9ea5236fc6d5a679192b0ff3c87179a0f8c9252af976")
     verify_run(ref, receipt)
@@ -156,7 +153,7 @@ def judge(data: Path, root: Path, run: Path):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("root", type=Path)
     p.add_argument("run", type=Path)
     args = p.parse_args()

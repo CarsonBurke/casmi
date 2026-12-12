@@ -1,5 +1,3 @@
-"""Retrieval utilities for CASMI serving and evaluation."""
-
 from casmi.retrieval.spec2fp_window import (
     DEFAULT_SPEC2FP_V4_CKPT,
     QuerySpec2FPEncoding,

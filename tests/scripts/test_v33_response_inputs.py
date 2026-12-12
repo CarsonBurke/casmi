@@ -1,5 +1,3 @@
-"""Projection contract for independent paired-ion observations."""
-
 import hashlib
 import json
 

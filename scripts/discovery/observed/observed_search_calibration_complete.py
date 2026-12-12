@@ -1,5 +1,3 @@
-"""Read the exact v1 calibration payloads and issue standard v2 NPY axes."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +29,6 @@ def proof():
 
 
 def legacy(path, sha, shape, dtype):
-    """The v1 NPY writer emitted an np.int64() wrapper around the leading size."""
     require(path.absolute() == path.resolve() and data.digest(path) == sha, "wrong signed profile")
     expected = np.lib.format.header_data_from_array_1_0(np.empty((0, *shape[1:]), dtype))
     expected["shape"] = (np.int64(shape[0]), *shape[1:])

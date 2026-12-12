@@ -1,5 +1,3 @@
-"""Fixed hypothesis slots under literal shared graph agreement, without held outcome access."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

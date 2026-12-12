@@ -1,5 +1,3 @@
-"""Grade sealed novel competition and attribute RR loss to missing, within and cross-formula rivals."""
-
 import json
 
 import numpy as np
@@ -24,7 +22,6 @@ PARTS = ("no_formula", "no_structure", "within", "cross", "alias_formula", "cros
 
 
 def decompose(logits, truth, group, known):
-    """Attribute admitted keys to their physical formula, including alternate valid charge states."""
     require(
         logits.shape == truth.shape == group.shape
         and len(logits) == len(known)

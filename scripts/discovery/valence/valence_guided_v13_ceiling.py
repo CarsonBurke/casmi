@@ -1,5 +1,3 @@
-"""Aggregate-only post-grade reach for masks absent from all ship_raw positions."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

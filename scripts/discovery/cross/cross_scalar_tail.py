@@ -1,5 +1,3 @@
-"""Direct literal and canonical representative sensitivity for alternative W1 tautomers."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor

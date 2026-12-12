@@ -1,5 +1,3 @@
-"""Validate decomposed raw diagnostics on a measured position-axis fixture."""
-
 from types import SimpleNamespace
 
 import numpy as np

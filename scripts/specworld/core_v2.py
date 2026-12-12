@@ -1,5 +1,3 @@
-"""Competitive V4 lists and deranged spectral input for SpecWorld Core v2."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -26,7 +24,6 @@ from scripts.specworld.train_stage1 import Stage1, Stage1Data, molecule_batch, s
 
 
 def derangement(keys, formulas, mass, adduct, disjoint=None):
-    """Minimum mass-gap, compatible-acquisition assignment with strict key and formula vetoes."""
     safe = (keys[:, None] != keys[None, :]) & (formulas[:, None] != formulas[None, :])
     if disjoint is not None:
         safe &= disjoint
@@ -38,8 +35,6 @@ def derangement(keys, formulas, mass, adduct, disjoint=None):
 
 
 class CompetitiveData(Stage1Data):
-    """Preserve signed same-formula rivals and complete bags from safe measured owners."""
-
     def __init__(self, max_scans, max_peaks):
         super().__init__(max_scans, max_peaks)
         formula, local = np.unique(self.formulas, return_inverse=True)
@@ -102,7 +97,6 @@ class CompetitiveData(Stage1Data):
         return rows, donor, wrong_valid, views
 
     def schedule(self, batch_size, steps):
-        """Yield deterministic owner visits and their candidate/wrong-view indices."""
         if batch_size < 2 or len(self.owners) % batch_size == 1:
             raise ValueError("owner batching needs at least two owners in every batch")
         rng = np.random.default_rng(SEED)
@@ -139,8 +133,6 @@ class CompetitiveData(Stage1Data):
 
 
 class CompetitiveStage1(Stage1):
-    """Encode each query, donor graph and rival once, then cross the retrieval roles."""
-
     def encode_roles(self, atom, bond, atom_mask, candidate, analog, *inputs):
         mol = self.mol(molecule_batch(atom, bond, atom_mask, self.cfg))
         *spectra, adduct = inputs
@@ -160,8 +152,6 @@ class CompetitiveStage1(Stage1):
 
 
 class CosineCompetitiveStage1(CompetitiveStage1):
-    """Score unit directions while keeping the signed competitive and null roles fixed."""
-
     def __init__(self, cfg, n_adducts, perm_weight, *, covariance_only=False):
         super().__init__(cfg, n_adducts, perm_weight)
         self.cosine = CosineSlots()
@@ -186,8 +176,6 @@ class CosineCompetitiveStage1(CompetitiveStage1):
 
 
 class CenteredCompetitiveStage1(CompetitiveStage1):
-    """Score signed roles against a reference collected from earlier fit queries."""
-
     def __init__(self, cfg, n_adducts, perm_weight):
         super().__init__(cfg, n_adducts, perm_weight)
         self.cosine = CenteredSlotReadout(cfg.d_slot, cfg.k_slots)
@@ -215,7 +203,6 @@ class CenteredCompetitiveStage1(CompetitiveStage1):
 
 
 def null_rank_penalty(right, wrong, safe):
-    """Penalize truth contrast and right/null agreement despite null scale shrinkage."""
     count = safe.sum(-1, keepdim=True).clamp_min(1)
 
     def center(x):

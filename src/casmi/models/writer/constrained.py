@@ -1,27 +1,3 @@
-"""Incremental formula-, hydrogen-budget-, charge-, valence-, ring-, and branch-constrained SMILES decoding.
-
-Extends the local RDKit valence / branch / ring state of `casmi.denovo.smiles_grammar` with four
-mathematically sound, zero-false-veto, CUDA-graph-capture-safe lookahead constraints:
-
-1. **Exact atom-sealing tracking (`ref_count`)**: tracks how many active references (`current`,
-   open branch stack, open ring endpoints) can still attach bonds to each placed atom. Once
-   `ref_count[i]` drops to `0`, atom `i` is permanently sealed:
-   - Prevents sealing any locally invalid atom (e.g. dangling aromatic `c` with `< 2` aromatic
-     bonds), eliminating invalid aromatic branch/chain failures at the step they occur.
-   - Locks atom `i`'s final hydrogen count into `sealed_h`.
-2. **Sound hydrogen-budget lookahead (`[H_min, H_max]`)**:
-   - Lower bound `H_min = sealed_h + open_min_h + rem_min_h <= target_h` prevents committing
-     saturated atoms whose locked hydrogens already exceed `target_h` (`wrong_h_hi`).
-   - Upper bound `H_max = sealed_h + open_h_plus_d + rem_h_plus_d - 2 * min_future_edges - pending_extra >= target_h`
-     (derived directly from the vocabulary's RDKit valence table, including hypervalent P/S and
-     charged tokens) prevents excessive double/triple bonds, rings, or aromatic atoms that make
-     `target_h` unreachable (`wrong_h_lo`).
-3. **Sound net-charge lookahead**: keeps `net_charge` within the reachable range of remaining
-   heavy atoms and requires `net_charge == target_charge` (default `0`) at EOS.
-4. **Remaining sequence-length budget**: guarantees enough remaining token slots exist for all
-   unplaced heavy atoms, open branches, open rings, and EOS (`incomplete == 0%`).
-"""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -36,7 +12,6 @@ from casmi.denovo.tokens import HEAVY, HEAVY_INDEX, Vocab, token_element
 
 @lru_cache(maxsize=4)
 def _constrained_tables(vocab: Vocab) -> dict[str, np.ndarray]:
-    """Precompute exact per-token and per-element lookahead tables from RDKit valence rules."""
     aromatic, hydrogen, _ = _atom_table(vocab)
     hydrogen = hydrogen.copy()
     o_idx = np.arange(_ORDINARY_CAP + 1)[:, None]
@@ -103,8 +78,6 @@ def _constrained_tables(vocab: Vocab) -> dict[str, np.ndarray]:
 
 
 class FormulaConstrainedGrammar:
-    """CUDA-graph-capture-safe SMILES constraint engine with exact H-budget, charge, and length lookahead."""
-
     def __init__(self, vocab: Vocab, batch: int, length: int, device, *,
                  enable_h_lookahead: bool = True, enable_charge_lookahead: bool = True,
                  enable_length_lookahead: bool = True):
@@ -207,7 +180,6 @@ class FormulaConstrainedGrammar:
 
     @staticmethod
     def _extra_bond_deg(order: torch.Tensor) -> torch.Tensor:
-        """Extra heavy-bond degree sum (both endpoints) beyond a single/aromatic bond (order 1 or 4)."""
         ord_part = torch.where(order == 4, 1, order)
         return 2 * (ord_part - 1).clamp_min(0)
 
@@ -486,7 +458,6 @@ class FormulaConstrainedGrammar:
         return valid
 
     def _bond_update(self, left: torch.Tensor, right: torch.Tensor, order: torch.Tensor) -> None:
-        """Update one potential edge per row, with order zero as a no-op."""
         left = left.long()
         right = right.long()
         active = order > 0
@@ -520,7 +491,6 @@ class FormulaConstrainedGrammar:
             self.edge_bits[k] = self.edge_bits[k] | bit
 
     def _seal_if_unreferenced(self, atom_idx: torch.Tensor, dec: torch.Tensor) -> None:
-        """Decrement `ref_count[atom_idx]` where `dec` is True; seal atom if count reaches 0."""
         idx = (self.row, atom_idx)
         old_ref = self.ref_count[idx]
         new_ref = old_ref - dec.int()

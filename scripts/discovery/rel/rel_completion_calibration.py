@@ -1,5 +1,3 @@
-"""Issue family- and library-held allocation likelihoods before grading their interleavings."""
-
 from dataclasses import asdict
 from pathlib import Path
 
@@ -57,7 +55,6 @@ def archive():
 
 
 def rows(callback=None):
-    """Project only answer-blind menu characteristics. The callback is for a later sealed grade."""
     fresh, values, _ = prices.load(PRICES)
     earlier, original = source.issued("structure", search.caps.PRICES)
     geometry = rw.load(search_issue.REWIRE)["generated"]

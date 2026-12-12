@@ -1,5 +1,3 @@
-"""Unit checks of the restricted scoring axis and physical posterior controls."""
-
 from types import SimpleNamespace
 
 import numpy as np

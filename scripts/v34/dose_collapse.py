@@ -1,5 +1,3 @@
-"""Equal weight per collision setting for signed, single-channel scan evidence."""
-
 from dataclasses import dataclass
 from math import fsum
 
@@ -13,23 +11,12 @@ class DoseSeries:
     scores: np.ndarray
 
     def mean(self) -> np.ndarray:
-        """One signed score per input series, preserving independent columns."""
         totals = np.add.reduceat(self.scores, self.off[:-1], axis=0)
         counts = np.diff(self.off)
         return totals / (counts if totals.ndim == 1 else counts[:, None])
 
 
 def collapse_doses(ce: np.ndarray, scores: np.ndarray, off: np.ndarray) -> DoseSeries:
-    """Collapse scans within each nonempty owner/channel slice of response_energies_series.
-
-    Use scan_fusion's set of positive levels. A stepped measurement remains one
-    setting, distinct from its constituents and from a single shot at its mean.
-    Return zero-padded settings ordered by mean energy, then by the full tuple.
-
-    For each setting and each independent score column, average distinct signed
-    values. This makes even a partial replay idempotent. Without scan identities,
-    coincident equal scores from independent replicates also count only once.
-    """
     ce, scores, off = map(np.asarray, (ce, scores, off))
     if scores.ndim not in (1, 2) or not scores.size or scores.dtype.kind not in "iuf":
         raise ValueError("expected a nonempty scan vector or scan by score matrix")

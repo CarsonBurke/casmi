@@ -1,4 +1,3 @@
-"""Unit tests for Track E: Strictly Candidate-Symmetric Regime-Conditioned Engine Trust."""
 from __future__ import annotations
 
 import json
@@ -18,7 +17,6 @@ from casmi.v8_unify.decision import (
 
 
 def _make_synthetic_panel(n_queries: int = 40, k: int = 16, seed: int = 42) -> tuple[pl.DataFrame, np.ndarray]:
-    """Build a synthetic 2-regime panel with all acquisition & reliability observables."""
     rng = np.random.default_rng(seed)
     rows: list[dict] = []
     truth: list[bool] = []
@@ -129,8 +127,6 @@ def test_static_zero_ulp_parity() -> None:
 
 
 def test_all_regime_features_strictly_candidate_permutation_invariant() -> None:
-    """Permuting candidate order inside every query must leave ALL 26 regime features,
-    regime weights w_m(q), and PurePhysicsModel scores bit-aligned (< 1e-12)."""
     df, _ = _make_synthetic_panel(n_queries=12, k=16, seed=7)
     all_feats = tuple(sorted(SUPPORTED_REGIME_FEATURES))
     rng = np.random.default_rng(123)
@@ -173,8 +169,6 @@ def test_all_regime_features_strictly_candidate_permutation_invariant() -> None:
 
 
 def test_fit_regime_recovers_true_regime_trust_and_beats_static() -> None:
-    """On a 2-regime panel where SpecUni+TC win on heavy/Zero-CE and Fwd+E2E win on light/CE,
-    fit_regime must recover the right regime weights and beat static consensus out-of-sample."""
     df_tr, y_tr = _make_synthetic_panel(n_queries=80, k=16, seed=10)
     df_va, y_va = _make_synthetic_panel(n_queries=80, k=16, seed=99)
     feats = ("log_pmz", "ce_absent", "fwd5_expl_mean", "su_basin_std", "rag_activity", "c1_strong")
@@ -230,8 +224,6 @@ def test_fit_regime_recovers_true_regime_trust_and_beats_static() -> None:
 
 
 def test_swapguard_missing_columns_and_null_safety() -> None:
-    """When RAG/C1/acq columns are absent (SwapGuard NoRAG), regime model degrades smoothly
-    with zero NaNs and random-chance MRR on uninformative permuted scores."""
     rng = np.random.default_rng(2026)
     n_q, k = 100, 32
     rows = []
@@ -327,8 +319,6 @@ def test_basin_std_and_acquisition_extractor_and_forbidden_guard() -> None:
 
 
 def test_regime_model_end_to_end_bundle_json_and_partial_coverage() -> None:
-    """Verify regime-gated PurePhysicsModel handles partial engine coverage with zero NaNs
-    and preserves exact candidate-permutation invariance inside JSON-reloaded models."""
     df, y = _make_synthetic_panel(n_queries=24, k=12, seed=31)
     rng = np.random.default_rng(77)
     e2e_col = df["e2e_score"].to_numpy().copy()
@@ -358,12 +348,6 @@ def test_regime_model_end_to_end_bundle_json_and_partial_coverage() -> None:
 
 
 def test_redteam_regression_lce_centering_formula_parity_nan_safety() -> None:
-    """Regression tests for red-team P0/P1/P2 findings:
-    1. Centered fwd5_lce_bilat upgrade produces 0.000-sigma head/tail offset even under -20 nat shift.
-    2. agree_* and peak_fwd regime weights are identical under group=('qid',) vs ('qid', 'formula').
-    3. <2 SpecUni basins yield NaN -> neutral 0.0 su_basin_std (not -1.5).
-    4. Single-row NaN in q_* does not wipe the query's acquisition feature.
-    """
     from casmi.v8_unify.decision import add_bilat_forward_column
 
     df_lce = pl.DataFrame(

@@ -1,5 +1,3 @@
-"""Build inference-only Triad sources from signed weights and code, without touching producers."""
-
 import ast
 import hashlib
 import inspect

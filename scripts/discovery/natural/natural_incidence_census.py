@@ -1,5 +1,3 @@
-"""Training custody for a pre-mask incidence report. No held observations or retrieval events."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ def signed(path: Path) -> Path:
 
 
 def fold_projection(owners, scans, scan_ok, owner_ok, common):
-    """Intersect by recording row and require an exact owner match across releases."""
     index = scans["mol"].to_numpy()
     check(len(index) == len(scan_ok) and len(owners) == len(owner_ok), "incompatible role shapes")
     check(index.min() >= 0 and index.max() < len(owners), "invalid pack pointer")
@@ -121,7 +118,6 @@ def projection():
 
 
 def reference_closure(groups, left, right):
-    """Close through reference aliases. Both ends of every *catalogue* edge already prove presence."""
     check(left.shape == right.shape, "unaligned aliases")
     changed = (left != right) & (left != b"") & (right != b"")
     adjacency = defaultdict(set)
@@ -142,7 +138,6 @@ def reference_closure(groups, left, right):
 
 
 def clean_identities(groups, denied):
-    """Refuse every owner in a shared alias component or panel collision."""
     seen = {}
     keep = np.ones(len(groups), bool)
     for i, keys in enumerate(groups):
@@ -162,7 +157,6 @@ def matches(columns, wanted):
 
 
 def skeleton_uncertainty(smiles):
-    """Bound unrecorded tautomer aliases by a necessary condition on the drawn skeleton."""
     if not len(smiles):
         return np.zeros(0, bool), ""
     digests = DigestStore()

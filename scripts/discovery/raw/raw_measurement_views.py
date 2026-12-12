@@ -1,5 +1,3 @@
-"""Reconstruct approved physical spans and certify their archived measurements."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -17,7 +15,6 @@ POS, HIGH, FAR, TAIL, TOTAL, HIGH_I, FAR_I, TAIL_I, LEAD, EDIT, IGNORED = range(
 
 @njit(cache=True)
 def _audit(rows, mass, old_off, old_mz, old_power, off, mz, power, clean_off, clean_mz, clean_power):
-    """Require exact replay of archival cleaning. Keep only changed spans."""
     details = np.zeros((len(rows), 11), np.float64)
     start = np.full(len(rows), -1, np.int64)
     x = np.empty(len(mz), np.float64)
@@ -102,7 +99,6 @@ class Overlay:
 
 
 def collect(batch, axis, directory):
-    """Stage only modified and explicitly approved acquisitions in source order."""
     x_path = directory / "mass"
     y_path = directory / "power"
     location = np.full(len(batch), -1, np.int64)
@@ -168,7 +164,6 @@ def _gather(rows, lengths, off, oldx, oldy, loc, newx, newy):
 
 
 def gather(batch, overlay, owners):
-    """Correct full owners. Preserve external suffix and unchanged siblings byte-for-byte."""
     begin = batch.owner_offsets
     widths = begin[owners + 1] - begin[owners]
     offsets = np.r_[np.int64(0), np.cumsum(widths)]

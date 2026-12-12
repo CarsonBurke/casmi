@@ -1,5 +1,3 @@
-"""Signed physical coordinates without opening observation or target tables."""
-
 from __future__ import annotations
 
 import io
@@ -63,7 +61,6 @@ def supplement():
 
 
 def catalogue(role):
-    """Only the signed drawing roster and boundary tensors. No spectral assignments."""
     sid, header = ion_two_cut_reuse._axis(role)
     root = ion_bridge.ROOT / role
     one = _doc(root, header["binding"]["bridge"])
@@ -85,7 +82,6 @@ def _additional(producer, pin):
 
 
 def prior_raw(role):
-    """Reconstruct the already signed physical dictionary without raw spectra."""
     root = observed_bridge_issue.ROOT / role
     prior = _doc(root, observed_bridge_release.PINS[role])
     fields = ("sid", "sites", "whole", "cut_off", "cuts", "mask")

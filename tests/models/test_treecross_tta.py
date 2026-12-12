@@ -1,12 +1,3 @@
-"""Unit tests for shared-molecule TreeCross-TTA (`casmi.treecross.tta`).
-
-Verifies:
-1. Exact stock parity vs `TreeCrossFormer.forward(batch, return_h=True)`.
-2. Exact single-pass `model.mol` reuse across multiple physics views.
-3. Exact candidate-permutation invariance (`atol <= 1e-6`) across views and dead-scan veto.
-4. Zero-NaN safety in FP32 and BF16 across grass, CE, stepped-CE, and dead-scan inputs.
-"""
-
 from __future__ import annotations
 
 import math
@@ -75,7 +66,6 @@ def _make_tiny_tc(seed: int = 0):
 
 
 def test_treecross_stock_parity_and_single_mol_reuse():
-    """Stock view must match `model(batch, return_h=True)` and call `model.mol` exactly once."""
     model, batch = _make_tiny_tc(seed=3)
     ref = model(batch, return_h=True)
 
@@ -106,7 +96,6 @@ def test_treecross_stock_parity_and_single_mol_reuse():
 
 
 def test_treecross_candidate_permutation_invariance_and_dead_veto():
-    """Permuting candidates must give exact permuted scores (atol <= 1e-6) and identical dead-scan masks."""
     model, batch = _make_tiny_tc(seed=5)
     s1_mask = batch["scan_idx"][0] == 1
     batch["frag_code"][0, :, s1_mask] = 0
@@ -141,7 +130,6 @@ def test_treecross_candidate_permutation_invariance_and_dead_veto():
 
 
 def test_treecross_tta_bf16_zero_nan():
-    """Verify zero-NaN stability under BF16 autocast."""
     model, batch = _make_tiny_tc(seed=13)
     with torch.autocast("cpu", dtype=torch.bfloat16):
         mc = encode_treecross_molecules(model, batch)
@@ -155,7 +143,6 @@ def test_treecross_tta_bf16_zero_nan():
 
 
 def test_score_treecross_tta_prod_v1_parity_and_invariance():
-    """Verify disabled parity, single model.mol call, and exact permutation invariance for prod_v1."""
     model, batch = _make_tiny_tc(seed=17)
     ref = model(batch, return_h=True)
     sc_off, _, h_off = score_treecross_tta_prod_v1(model, batch, enabled=False, return_per_view_h=True)

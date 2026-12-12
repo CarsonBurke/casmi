@@ -1,5 +1,3 @@
-"""FIT 15-way reaction readout without candidate order, identity or prior price."""
-
 import json
 from time import perf_counter
 

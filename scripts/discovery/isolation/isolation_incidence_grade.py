@@ -1,5 +1,3 @@
-"""Paper-only prediction. No trained parameters or candidate prices leave the process."""
-
 import json
 
 import numpy as np

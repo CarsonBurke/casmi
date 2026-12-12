@@ -1,10 +1,3 @@
-"""Carrier-class ModiFinder peak-shift alignment and leak-free analog store for `writer-analog`.
-
-Four ion carrier classes separate protonated, sodiated, potassiated, and deprotonated fragments so ModiFinder's
-unshifted (`|m_q - m_r| <= tol`) and precursor-shifted (`|m_q - delta_M - m_r| <= tol`) matching never mixes
-incompatible charge carriers (e.g. [M+Na]+ vs [M+H]+, which differ by +21.98194 Da).
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +13,6 @@ TOL_DA_MIN = 0.005
 
 
 def carrier_of_adduct(name: str) -> int:
-    """Map an adduct string to its ion carrier class: 0=pos_H, 1=pos_Na, 2=pos_K, 3=neg_H."""
     if name.endswith("-"):
         return 3
     if "+Na" in name or "+2Na" in name:
@@ -31,13 +23,11 @@ def carrier_of_adduct(name: str) -> int:
 
 
 def adduct_carrier_table(adduct_names: list[str] | tuple[str, ...]) -> np.ndarray:
-    """(len(adduct_names),) int8 lookup table from adduct id to carrier class 0..3."""
     return np.array([carrier_of_adduct(n) for n in adduct_names], dtype=np.int8)
 
 
 @njit(cache=True, nogil=True)
 def _match_sorted(mz: float, arr_mz: np.ndarray, arr_w: np.ndarray, lo: int, hi: int, tol: float) -> tuple[float, float]:
-    """Best-intensity match in sorted `arr_mz[lo:hi]` within `+-tol` of `mz`. Returns `(w, signed_err / tol)`."""
     if hi <= lo:
         return 0.0, 0.0
     left, right = lo, hi
@@ -80,11 +70,6 @@ def fill_peak_analog(
     out_p_analog: np.ndarray,
     out_frac: np.ndarray,
 ) -> None:
-    """Fill `out_p_analog[ctx_i, :q_peaks, r, 4]` = `(direct_w, direct_err, shift_w, shift_err)` and
-    `out_frac[ctx_i, r, 2]` = `(frac_direct_w, frac_shift_w)` for `r in 0..K-1`, reading query peaks from row `ev_i`.
-
-    `a_mols[r] < 0` denotes an absent/padded analog slot. Matching runs strictly within the query peak's carrier class,
-    and `shift_match` fires whenever `|delta_M| > 2 * tol` (resolving isobaric edits down to ~10 mDa)."""
     K = len(a_mols)
     total_w = 0.0
     for j in range(q_peaks):
@@ -128,7 +113,6 @@ def fill_peak_analog(
 
 @njit(cache=True, nogil=True)
 def _has_match_sorted(mz: float, arr_mz: np.ndarray, lo: int, hi: int, tol: float) -> bool:
-    """Whether any sorted `arr_mz[lo:hi]` lies within `+-tol` of `mz`."""
     if hi <= lo:
         return False
     left, right = lo, hi
@@ -159,9 +143,6 @@ def fill_decoy_absent(
     cc_w: np.ndarray,
     out_absent: np.ndarray,
 ) -> None:
-    """Fill `out_absent[ctx_i, r]` = fraction of analog/seed `r`'s peak weight (across carrier classes acquired in the
-    query) that has neither a direct (`|m_q - m_a| <= tol`) nor shifted (`|m_q - (m_a + dm)| <= tol`) match in the
-    query spectrum. Captures contradicted/absent seed fragments that `frac_direct_w` alone misses."""
     if q_peaks <= 0:
         return
     q_cnt = np.zeros(N_CARRIERS, np.int32)
@@ -227,7 +208,6 @@ def calc_carrier_cos(
     cc_mz: np.ndarray,
     cc_w: np.ndarray,
 ) -> float:
-    """Exact carrier-matched direct cosine similarity between query `ev_i` and bank molecule `m` (`dm = 0` DB seed)."""
     if q_peaks <= 0 or m < 0:
         return 0.0
     q_norm = 0.0
@@ -274,7 +254,6 @@ def build_single_synth_cc(
     adduct_carrier: np.ndarray,
     top_k: int = 48,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Pack one `SynthStore` molecule's simulated conditions into a 1-molecule carrier CSR `(cc_off, cc_mz, cc_w)`."""
     cc_off = np.zeros(N_CARRIERS + 1, dtype=np.int64)
     mz_parts: list[np.ndarray] = []
     w_parts: list[np.ndarray] = []
@@ -315,9 +294,6 @@ def build_single_synth_cc(
 
 
 class SynthAnalogStore:
-    """Memory-mapped leak-free neighbor index (`iso_nb`, `lib_nb`) for `synth_v4_clean` built by
-    `scripts/aligned/build_synth_analog_index.py`."""
-
     def __init__(self, path: Path, expected_cohort_sha: str | None = None):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())
@@ -337,8 +313,6 @@ class SynthAnalogStore:
 
 
 class AnalogStore:
-    """Memory-mapped leak-free analog store (carrier-class peaks + clean training neighbors)."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())

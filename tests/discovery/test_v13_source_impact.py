@@ -1,5 +1,3 @@
-"""The v13 denominator is the sum of the top 25 probabilities within a source."""
-
 import numpy as np
 
 from scripts.discovery.v13_source_impact import order, rank, split

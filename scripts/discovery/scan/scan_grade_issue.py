@@ -1,5 +1,3 @@
-"""Issue scan-covariance and diagonal-control scores before reading any answers."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,10 +24,10 @@ ROOT = Path("data/tmp/discovery_scan_grade_20261211")
 ISSUE = ROOT / "issue"
 ARMS = ("paired", "diagonal")
 WIDTH = 2048
-PAIR_KERNEL = "845b69b6eb9b1c3db6e75330ca5a5e27b62aea207bd430cdae94ecdc876c4751"
+PAIR_KERNEL = "ad526fc5bc95b927a59ea2598f38ad07ebc2695c45b10730e36789b416ad1f50"
 FIT = "21e57120f2f7f62168377e6868dde86ccb18b5d7c4ae55700fc6c074e8bf423e"
 RECEIVER = "4a049a3116da025c279a278ad14e18997f9010db784140baebe2701b4e327021"
-READER = "8afb7d1cb7077648508cc9e7786aa1153469b91637ecb5eda0439f7556979ca7"
+READER = "fe5bea70ba926f818d9fbe03c13dcd9ff111a7dde1e28bfb595feda7b4c4b0b9"
 
 
 def load_models(payload, pin, device, *, factory):
@@ -113,7 +111,6 @@ def load(plan, fit):
 
 
 def receiver(x, owners, n):
-    """Use only signed physical multiplicity. scan_rows verifies each token and acquisition."""
     require(
         np.array_equal(x.owners, owners)
         and x.width == WIDTH
@@ -178,7 +175,6 @@ def binding(fit, bank, layout, x):
 
 
 def queries(models, table, rows, order, counts):
-    """Feed the arm-specific scan projection under the same owner permutation as the base."""
     require(
         tuple(models) == ARMS
         and all(m.policy == "catalogue" and m.scan_arm == a for a, m in models.items())
@@ -270,7 +266,7 @@ def tape(pin, fit):
 def main():
     from scripts.discovery import scan_rows
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

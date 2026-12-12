@@ -1,5 +1,3 @@
-"""Bind deployment-only measurements to fine-ion targets without rewriting their arrays."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +11,6 @@ from scripts.discovery.atom_measurement_store import digest, require
 
 
 def check(physical, formula, vocab):
-    """Report agreement with the existing assignment. Never change carrier or owner."""
     counts = np.diff(physical.owner_offsets)
     neutral = np.repeat(formula.astype(np.float64) @ chem.ELEMENT_MASSES, counts)
     predicted = np.empty_like(neutral)

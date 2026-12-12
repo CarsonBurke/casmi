@@ -1,10 +1,3 @@
-"""Estimate which paired gains survive a change in publicity and issued coverage.
-
-Only the retrospective scoring stage receives public outcomes. The paired
-estimator uses aligned RR tapes, never the absolute score of a known winner.
-The historical transfer multiplier is a sensitivity, not a fitted release rule.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +37,6 @@ SLICES = ("np250", "np_lowlit", "np_highlit", "heavy550_notwin", "pub", "e180")
 
 
 def modern_rr(frame: pl.DataFrame, panel: pl.DataFrame) -> np.ndarray:
-    """Reconstruct the t235 exact subset. Never drop rows based on their truth."""
     rows = frame.join(panel.select("uid", "truth_key"), on="uid", how="inner", validate="m:1")
     require(
         rows.height > 0 and not any(rows.null_count().row(0)) and rows["score"].is_finite().all(),
@@ -79,7 +71,6 @@ def exact_roster(panel, cells):
 
 
 def archive(data: Path):
-    """Cross-check every retained release against the precomputed cells before pairing."""
     panel, masks, _ = exact_roster(*roster(data))
     files = {k: checked(data / k, v) for k, v in SOURCES.items()}
     indices = pl.read_parquet(files["splits/queries.parquet"], columns=["mol_id"]).with_row_index("qid")
@@ -120,17 +111,10 @@ def archive(data: Path):
 
 
 def nearest_zero(low, high):
-    """Project zero onto a closed interval. Return no directional support if it straddles zero."""
     return np.maximum(low, 0) + np.minimum(high, 0)
 
 
 def paired_signal(families, masks, values, knockout, *, draws=4096):
-    """Public-blind signal for every pair i < j, expressed as i minus j.
-
-    Values are aligned RR columns over the exact cohort. Knockouts are C2 MRR at
-    all-candidate prior removal, NaN when unmeasured. Held-out public scores and
-    model names are intentionally absent from this interface.
-    """
     require(
         values.ndim == 2 and values.shape[1] >= 2 and np.all((values >= 0) & (values <= 1)), "invalid RR tape"
     )
@@ -211,7 +195,6 @@ def paired_signal(families, masks, values, knockout, *, draws=4096):
 
 
 def slopes(deltas: np.ndarray, family: np.ndarray, public: np.ndarray) -> np.ndarray:
-    """Retrospective through-origin fit. Never use a label from either evaluated lineage."""
     i, j = np.triu_indices(len(family), 1)
     truth = public[i] - public[j]
     labels = np.sort(np.column_stack([family[i], family[j]]), axis=1)
@@ -231,7 +214,6 @@ def slopes(deltas: np.ndarray, family: np.ndarray, public: np.ndarray) -> np.nda
 
 
 def utility(actual, predicted):
-    """Unordered decisions. Abstentions incur half the observed pair gap."""
     right = predicted * actual > 0
     wrong = predicted * actual < 0
     abstain = predicted == 0
@@ -367,12 +349,10 @@ def backtest(data: Path) -> dict:
 
 
 def _q_at_tie(full: float, cleared: float) -> float | None:
-    """Interior zero of (1-q) * full + q * cleared, if the direction reverses."""
     return float(full / (full - cleared)) if full * cleared < 0 else None
 
 
 def interventions(data: Path) -> dict:
-    """Four fully measured releases only. All public outcomes were previously visible."""
     archive_rows = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
     source = intervention_backtest(data)
     names = CONDITIONS["v13_cond_f00"]
@@ -447,7 +427,7 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
 if __name__ == "__main__":
     import argparse
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("CONTROL", "TRIAL"))
     mode.add_argument("--interventions", action="store_true")

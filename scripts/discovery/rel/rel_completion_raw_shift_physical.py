@@ -1,5 +1,3 @@
-"""Publish one exact H menu on the signed carrier axis, before opening outcomes."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -64,7 +62,6 @@ def representatives(raw, ptr, digest, order, back):
 
 
 def activate(selected, menu, z, m, base):
-    """Truncate physical exposure only after conditioning on the prior probability of each inventory."""
     slots = np.full(m.sid.shape, -1, np.int64)
     before = np.full((len(LAWS), *slots.shape), -np.inf)
     access = np.zeros(len(slots))

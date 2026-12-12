@@ -1,9 +1,3 @@
-"""Account for physical work when comparing two equal-size acquisition plans.
-
-This retrospective projection uses realized incidence counts for the union.
-Scores from the continuation and outcomes must never enter it.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,12 +6,6 @@ from numba import njit
 
 @njit(cache=True)
 def _exchange(deviation, price, cost):
-    """Minimize (lost utility - restored utility) / net resource relief.
-
-    At all feasible endpoint pairs the numerator is nonnegative because the
-    starting plan chose the largest marginal utilities. Dinkelbach's update
-    therefore has separable max/min at each strictly improving step.
-    """
     high = low = -1
     for i, d in enumerate(deviation):
         if d > 0 and (high < 0 or cost[i] > cost[high]):
@@ -105,17 +93,10 @@ def _counter(off, cumulative, reference, requested, profit):
 
 
 def spend(off, count, cumulative):
-    """Exact sum of each work axis over all prefixes."""
     return (cumulative[off[:-1] + count] - cumulative[off[:-1]]).sum(0)
 
 
 def project(off, reference, requested, profit, cost):
-    """Retreat only toward reference until *all* real resource bounds hold.
-
-    Each pair exchange is chosen on the mean outstanding expense direction.
-    A single step need not lower every cost. Total displacement from reference
-    decreases by two, and the reference is always feasible.
-    """
     if not (
         all(v.ndim == 1 and v.dtype.kind == "i" for v in (off, reference, requested))
         and len(off) > 0

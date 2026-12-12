@@ -1,9 +1,3 @@
-"""Issue one full, masked, raw development replay or grade two completed runs.
-
-The serving subprocess gets the shared catalogue masks, the raw acquisitions
-and frozen assets. Only the separate CPU comparison reads the answer roster.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +40,6 @@ def _registration():
 
 
 def validate(digest, report, ids, ckpt_sha, **options):
-    """Check producer metadata without reading predictions or labels."""
     _registration().validate(digest, report, ids, ckpt_sha, **options)
 
 
@@ -90,7 +83,6 @@ def command(
 
 
 def verify() -> dict:
-    """Read back the global masks through the production loaders, with no model."""
     from scripts.kaggle import run_v33_serve as runner
     from scripts.v33.masked_policy import verify_representatives
 
@@ -168,7 +160,6 @@ def issue(
 
 
 def score(panel: pl.DataFrame, support: pl.DataFrame, emitted: np.ndarray, empty: list[str]) -> dict:
-    """Use canonical issued keys for rank. Padding and unreached truths contribute zero."""
     contract.validate_support(support, panel["id"].to_list(), empty)
     return _score_validated(panel, support, emitted, empty)
 
@@ -228,7 +219,6 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
 
 
 def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFrame, added: int) -> None:
-    """The only allowed change to support is appending unseen canonical writer keys."""
     cols = ["id", "mk"]
     extra = offers.join(base, on=cols, how="anti", maintain_order="left")
     slot = pl.int_range(pl.len()).over("id").alias("_slot")
@@ -248,7 +238,6 @@ def verify_pair(
     c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False, precursor_treatment: bool = False,
     isorefine_treatment: bool = False, ion_treatment: bool = False,
 ) -> str:
-    """Check exactly one intervention and return its registered ledger label."""
     same_weights = c["checkpoint"] == t["checkpoint"]
     if same_weights:
         require(c.get("training_proof") == t.get("training_proof"), "changed training proof")
@@ -376,7 +365,7 @@ def compare(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     subs = parser.add_subparsers(dest="action", required=True)
     subs.add_parser("verify")
     run = subs.add_parser("issue")

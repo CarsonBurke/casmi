@@ -1,5 +1,3 @@
-"""Apply the historical compact-only learning rule to authenticated deployment vetoes."""
-
 import json
 from pathlib import Path
 
@@ -16,7 +14,7 @@ from scripts.discovery.far_proposer_grammar import require, sha
 ROOT = Path("data/tmp/discovery_system_assembly_20261211")
 PARAMS = ROOT / "fit.npz"
 PROOF = PARAMS.with_suffix(".json")
-CONTRACT = "5c30b16b8210532cf89129c7220f089e611a4cef02e2cad52856fea6f1ccf59a"
+CONTRACT = "857aaea1903277614a26fc6f90b50f9488a1e620c86e15fa91a086c759b121f6"
 MASKS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"
 QUERY = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 
@@ -28,7 +26,6 @@ def frozen_inputs():
 
 
 def training_design(old, ids):
-    """Replicate fit_one inputs and recover supervision eligibility even for previously absent sources."""
     cohort = trained.cohort
     owners, scans, idx, disjoint, training, deployment = cohort.cohorts()
     doc = json.loads(checked(cohort.sites.split.RECEIPT, cohort.sites.ROLES).read_bytes())
@@ -61,7 +58,6 @@ def training_design(old, ids):
 
 
 def solve(old, masks, base, design, rows, formula):
-    """Verify every old solution first. Never interpolate or fall back between masks."""
     for keep, expected in zip(old.eligible, old.weights, strict=True):
         actual, _ = trained.fit_one(design, rows, keep, formula)
         require(actual.tobytes() == expected.tobytes(), "historical replay mismatch")

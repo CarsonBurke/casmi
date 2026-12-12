@@ -1,7 +1,3 @@
-"""Unit tests for Forward-v5-10xData-ZeroCE: GPU SpecDenoise ABC parity, CE<=0.0 == CE=NaN bit-exactness,
-ForwardLatentCEEstimator + ce_aux gradient flow, 8-head d_pair=256 hybrid DAG cascade + chunked T4 SDPA,
-and drop-in serving / candidate-permutation-invariant delta_ppm TTA."""
-
 from __future__ import annotations
 
 import sys
@@ -70,7 +66,6 @@ def _v5_10x_cfg(**overrides) -> PhysicsV5Config:
 
 
 def test_spec_denoise_abc_matches_cpu_reference_and_fallback():
-    """GPU-native `spec_denoise_keep_mask` matches `casmi.specuni.denoise` bit-for-bit incl. <2 fallback & |z|==2."""
     dcfg = DenoiseConfig.from_mode("ABC")
     mz0 = np.array([120.081, 300.40, 301.20335, 150.50, 300.20], dtype=np.float64)
     w0 = np.array([0.3, 0.2, 0.15, 0.15, 0.2], dtype=np.float32)
@@ -104,7 +99,6 @@ def test_spec_denoise_abc_matches_cpu_reference_and_fallback():
 
 
 def test_ce_zero_negative_equals_nan_bit_exact_with_latent_ce():
-    """`CE=0.0` and `CE=-5.0` produce 0.0 ULP bit-identical ForwardPhysicsV5 outputs to `CE=NaN`."""
     torch.manual_seed(7)
     cfg = _v5_10x_cfg()
     model = ForwardPhysicsV5(cfg).eval()
@@ -137,7 +131,6 @@ def test_ce_zero_negative_equals_nan_bit_exact_with_latent_ce():
 
 
 def test_v5_10x_hybrid_8head_and_latent_ce_gradients_and_optimizer_routing():
-    """Full backward pass gives finite non-zero grads on 8-head hybrid cascade + LatentCE + obs quadrature."""
     torch.manual_seed(11)
     cfg = _v5_10x_cfg()
     model = ForwardPhysicsV5(cfg).train()
@@ -171,7 +164,6 @@ def test_v5_10x_hybrid_8head_and_latent_ce_gradients_and_optimizer_routing():
 
 
 def test_packed_dag_sdpa_large_run_chunking_exact_parity(monkeypatch):
-    """Query-chunked large-run `_packed_dag_sdpa` matches explicit full attention mask for H=8 hybrid DAG."""
     torch.manual_seed(19)
     N, H, hd = 520, 8, 16
     q = torch.randn(1, H, N, hd)
@@ -200,7 +192,6 @@ def test_packed_dag_sdpa_large_run_chunking_exact_parity(monkeypatch):
 
 
 def test_v5_packed_module_parity_and_ppm_tta_permutation_invariance(tmp_path):
-    """`_V5PackedModule` matches `forward_matched`, `delta_ppm` TTA is SwapGuard permutation-invariant, and ckpt detect works."""
     torch.manual_seed(23)
     cfg = _v5_10x_cfg()
     model = ForwardPhysicsV5(cfg).eval()

@@ -1,5 +1,3 @@
-"""Fold-routed graph, ion and public priors for TRAIN-only search competition."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,7 +26,6 @@ class Bank:
 
     @property
     def ions(self):
-        """Authenticated TRAIN observations in owner order, read-only."""
         return self._ions
 
     def _select(self, rows, arm):
@@ -45,12 +42,10 @@ class Bank:
         return route
 
     def coefficients(self, rows, arm="joint"):
-        """One native slope, 32 graph terms and, on joint only, 12 public terms."""
         route = self._select(rows, arm)
         return self._params[arm, "coeff"][route - 1]
 
     def outside(self, rows, arm="joint"):
-        """Null coefficients for complete retained menus only, never partial tiles."""
         route = self._select(rows, arm)
         return self._params[arm, "outside"][route - 1]
 
@@ -88,7 +83,6 @@ def unpack(state, stats, device):
 
 
 def load(pin, device="cuda"):
-    """Authenticate all four roots and the full historical Structure ancestry."""
     doc, folds, identities = fit.verify(pin)
     models = {}
     for k, stats in zip(fit.FOLDS, doc["fits"], strict=True):
@@ -124,11 +118,6 @@ def _slopes(w):
 
 @torch.inference_mode()
 def scalar_tables(bank, rows, ions=None, arm="joint", *, tensor=False):
-    """Return per-owner scalar responses in FIT order or a reindexed subset.
-
-    Each nonzero rooted code receives one scalar per owner. Sum distinct
-    graph codes once before adding the native and optional public terms.
-    """
     route = bank._select(rows, arm)
     if ions is not None:
         require(ions.shape == (len(rows), 96, 16) and ions.dtype == np.float32, "wrong physical ion shape")

@@ -1,5 +1,3 @@
-"""Post-issue upper bound and compact owner-exclusion diagnostic. Never imported by the proposer."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -43,7 +41,6 @@ SECOND = SITE << 1
 
 @njit(cache=True)
 def _separations(n, ends, ring):
-    """Enumerate minimal two-edge separators, in both primary/secondary orders."""
     off, nbr, edge = csr_of(n, ends, np.arange(len(ends), dtype=np.int64))
     indices = np.flatnonzero(ring)
     for k, e in enumerate(indices):
@@ -78,7 +75,6 @@ def _separations(n, ends, ring):
 
 @njit(cache=True)
 def _marked(elements, ends, keep, root, secondary):
-    """Certificates for a one-site dictionary join and a two-site compatibility check."""
     position = np.full(len(elements), -1, np.int64)
     labels = elements[keep] & 15
     for i, vertex in enumerate(keep):

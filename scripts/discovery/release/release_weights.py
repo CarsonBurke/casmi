@@ -1,5 +1,3 @@
-"""Cross two frozen Arm1 fits with their Forward menus on repaired historical tapes."""
-
 from __future__ import annotations
 
 import gc
@@ -28,7 +26,6 @@ def q_weight(arm, logit):
 
 
 def gate_limits(old, new):
-    """Query features have these bounds in query_c2_reliability_features."""
     box = np.array(list(product((-3, 3), (-2, 3), (-3, 4), (-4, 2))))
     z = gate_logit(new, box)
     w = q_weight(new, z)
@@ -38,7 +35,6 @@ def gate_limits(old, new):
 
 
 def decompose(arm, d):
-    """Exact member utility and the contribution of S2-q agreement via the gate."""
     require(arm.alpha_q == 1 and arm.additive_phys and not arm.cross_formula_member, "unexpected design")
     z = gate_logit(arm, d["R_c2"])
     w = q_weight(arm, z)
@@ -56,7 +52,6 @@ def decompose(arm, d):
 
 
 def batches(module, slots, owner, phys):
-    """Batch by coverage as in score_by_owner, keeping original row indices for the audit."""
     module.validate_required_physics_engines(slots, phys)
     listed = ~slots["written"].to_numpy()
     effective = module.add_bilat_forward_column(slots, group=["qid"])
@@ -126,7 +121,6 @@ def margin_summary(pairs, parent_u, dual_u, terms):
 
 
 def conflict(counts, rows, terms, truth, agreement):
-    """One comparison per owner among supported members of the answer's formula."""
     counts["eligible"] += 1
 
     def winner(v):
@@ -167,12 +161,6 @@ def conflict(counts, rows, terms, truth, agreement):
 
 
 def best_mix(delta):
-    """Can a convex mixture beat every rival? One row per truth-minus-rival difference.
-
-    Certify strict wins with an actual mixture. Certify strict impossibility
-    with a rival (or rival distribution) superior in every evidence channel.
-    Leave near ties unclassified.
-    """
     if (delta > 1e-8).all(axis=0).any():
         return "single"
     if (delta < -1e-8).all(axis=1).any():
@@ -201,7 +189,6 @@ def best_mix(delta):
 
 
 def geometry(counts, peers, correct, terms, coef, gate):
-    """Check true member attainability within its formula against every other member."""
     if len(peers) < 2:
         return
     require(np.max(abs(coef[peers] - coef[correct])) < 1e-12, "gate is not query-shared")

@@ -1,5 +1,3 @@
-"""Stage only new route measurements and new drawings for the broader parent search."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,7 +30,6 @@ def read():
 
 
 def stimulus(a, b, keys, old):
-    """Offsets into a compact sequence of identity once and transport for every requested key."""
     ptr = np.searchsorted(keys, np.arange(a, b + 1) * s.D)
     oldptr = np.searchsorted(old, np.arange(a, b + 1) * s.D)
     n = b - a
@@ -49,7 +46,6 @@ def stimulus(a, b, keys, old):
 
 
 def compact(oldptr, original, newptr, extra, select, fallback):
-    """Gather packed rows without duplicating the original five feature planes."""
     buf = np.concatenate((original, extra))
     ptr = np.r_[oldptr, newptr[1:] + len(original)]
     ix = np.where(select >= 0, select, fallback + len(oldptr) - 1)

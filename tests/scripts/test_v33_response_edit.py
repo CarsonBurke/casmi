@@ -1,5 +1,3 @@
-"""Tiny private stored graphs and isolated spectra only."""
-
 from types import SimpleNamespace
 
 import numpy as np

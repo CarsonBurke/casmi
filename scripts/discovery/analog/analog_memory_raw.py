@@ -1,5 +1,3 @@
-"""Transport the family-routed measured-memory channels to frozen, label-free raw menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -97,7 +95,6 @@ def binding(role):
 
 
 def historical(owners, ids):
-    """Embargo entire FIT owners touched by the global mask or any alias."""
     blocked = lineage.historical_rows(ids)
     keys = ("spec_orig_row", "spec_mol", "mol_ik14", "mol_metric_key", "lib_names", "spec_lib")
     stage = lineage._arrays(lineage.REF, {k: lineage.STAGE[k] for k in keys})
@@ -137,7 +134,6 @@ def historical(owners, ids):
 
 @njit(parallel=True, cache=True)
 def _veto(rows, ids, starts, pmz, native, clean, r, full, trimmed, reference):
-    """A mirrored scan disqualifies the complete donor before any drawing is read."""
     result = np.zeros(rows.shape, np.uint8)
     for i in prange(len(ids)):
         q = ids[i]
@@ -246,7 +242,6 @@ def neighbors(role, search, library, ids):
 
 
 def gather(bank, sid):
-    """Use unique signed addresses in physical order, across only touched descriptor blocks."""
     unique, inv = np.unique(sid[sid >= 0], return_inverse=True)
     pos = np.searchsorted(bank.sid, unique)
     require((pos < len(bank.sid)).all() and np.array_equal(bank.sid[pos], unique), "drawing outside bank")
@@ -405,7 +400,7 @@ def load(role, *, controls=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ROLES)
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()

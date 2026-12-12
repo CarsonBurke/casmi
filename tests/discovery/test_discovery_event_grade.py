@@ -1,5 +1,3 @@
-"""Validate a trial independent of any trained model or physical archive."""
-
 from types import SimpleNamespace
 
 import numpy as np

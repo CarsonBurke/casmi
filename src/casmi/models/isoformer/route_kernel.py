@@ -1,5 +1,3 @@
-"""Independent retained-peak contractions over the sorted native edge table."""
-
 import torch
 import triton
 import triton.language as tl
@@ -96,7 +94,6 @@ _route_span_sum.register_autograd(_route_span_backward, setup_context=_save_geom
 
 
 def contract_routes(dead, table_row, pi, peak, start, end, formula, fraction):
-    """Find each staged peak's exact emitted range without downloading its count."""
     left = torch.searchsorted(dead, peak)
     right = torch.searchsorted(dead, peak, right=True)
     return _route_span_sum(left, right, table_row, start, end, formula, fraction, pi)

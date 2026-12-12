@@ -1,5 +1,3 @@
-"""Recover low-amplitude repeated ions and signed changes without weakening the raw input."""
-
 import json
 from contextlib import ExitStack
 from heapq import heappush, heapreplace
@@ -23,7 +21,6 @@ RAW = refit_spectra.WIDTH
 
 
 def coefficients(batch, ions):
-    """Equal adduct probability, then equal scan probability for that adduct."""
     ce, _, _ = energy_moments_issue.coefficients(batch)
     order = np.lexsort((batch.adduct_id, batch.mol_id))
     a = batch.adduct_id[order]

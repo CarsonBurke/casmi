@@ -1,23 +1,3 @@
-"""Strict 5-Fold Family-Grouped OOF Evaluation for v13 Track A & Track B (100% CPU, ZERO GPU).
-
-Track A — Channel-Factored IsoDiff-v2 Arbitration + Calibrated Novelty (`v12-Grand` base):
-  - Baseline: `v8_release` (0.526 LB) & `v12_grand_base` (`grand_5m_rf_k96_c18`)
-  - Legacy pooled reference: `legacy_pooled_ep{1,3}_p55` (`within_channel=False, c1_min_prob=0.55`)
-  - Arm A1: `wc_ep{1,3}_p35` (`within_channel=True, c1_min_prob=0.35`, OOF `alpha`)
-  - Arm A2: `wc_cal_ep{1,3}_p35` (`within_channel=True, c1_min_prob=0.35` + calibrated OOF `iso_hyp_vs_mem_delta`)
-  - Arm A3: `hybrid_ep{1,3}_p35` (`within_channel=True, cross_channel_min_pi=0.50, cross_channel_min_gate=0.85, ce0_scale=0.33, c1_min_prob=0.35`, OOF `alpha`)
-  - Arm A4: `hybrid_cal_ep{1,3}_p35` (calibrated OOF `iso_hyp_vs_mem_delta` + hybrid gate)
-
-Track B — C1 Margin-Gated Acceptance (`min_prob=0.50, gap>=0.15, peaks>=3 | p>=0.80`) &
-          SpecEmbed-v2 ±max(20ppm, 0.01 Da) Top-5 (`cos >= 0.55`) Slate Injection Audit:
-  - B1: Exact TP/FP curve on `w1_gnps_xpol_c1_scores.parquet`, `tcv3_{w1_k96,h1,np500}.parquet`,
-        and `specuni_stage2b_pf3_cache/{w1,h1,np500}_c1_scores.parquet`
-  - B2: End-to-end 5-fold OOF CommonKey impact of `c1_margin_gate=True`
-  - B3: Real-panel `inject_specembed_c1_candidates` rescue & latency audit on W1 C1 missing truths
-
-Strict compliance: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`, V4 zero-exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -161,7 +141,6 @@ def _fit_commonkey_oof_and_full(
     c1_margin_min_peaks: int = 3,
     version: str = "v13-ck",
 ) -> tuple[CommonKeyBundle, dict[str, np.ndarray], dict[str, pl.DataFrame], dict[str, object]]:
-    """Fit `grand_5m_rf_k96_c18` CommonKey strictly 5-fold OOF on W1 + full fit for zero-shot H1/NP500."""
     phys = PurePhysicsModel(
         engine_cols=ENGINES_4,
         weights=WEIGHTS_4,
@@ -379,7 +358,6 @@ def _eval_isodiff_arm_oof(
     ce0_scale: float = 1.0,
     alpha_grid: tuple[float, ...] = ALPHA_GRID,
 ) -> tuple[dict, CommonKeyBundle, dict[str, np.ndarray], dict[str, str]]:
-    """5-fold family-grouped OOF alpha selection on W1 + zero-shot H1/NP500/SwapGuard."""
     w1_bw = compute_board_w1_weights(w1_owners, proto, cfg=bcfg)
     rr_by_alpha: dict[float, np.ndarray] = {}
     for a in alpha_grid:
@@ -479,7 +457,6 @@ def _evaluate_track_b_tp_fp_curve(
     km: dict[str, str],
     workers: int,
 ) -> tuple[dict[str, object], dict[str, str]]:
-    """Exact CPU TP/FP precision-recall audit for C1 margin-gating across W1, H1, and NP500."""
     w1_smis = w1_owners["truth_smiles"].drop_nulls().unique().to_list() if "truth_smiles" in w1_owners.columns else []
     if w1_smis:
         km = resolve_metric_keys(w1_smis, km, workers=workers)
@@ -595,7 +572,6 @@ def _evaluate_track_b_specembed_rescue(
     w1_st: SpectrumStore,
     lib_structs: pl.DataFrame,
 ) -> dict[str, object]:
-    """Audit exact `inject_specembed_c1_candidates` rescue on W1 C1 queries missing truth from K=96."""
     w1_tkey_col = "truth_key" if "truth_key" in w1_owners.columns else "key"
     c1_ow = w1_owners.filter(pl.col("cls") == "C1").select(
         pl.col("qid").cast(pl.Int64),
@@ -690,7 +666,7 @@ def _evaluate_track_b_specembed_rescue(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v13_c1_isodiff_gate_20261204")

@@ -1,5 +1,3 @@
-"""Freeze eight distinct guided offers per intervention before alias or label access."""
-
 import argparse
 import json
 

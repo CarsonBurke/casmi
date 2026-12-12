@@ -1,9 +1,3 @@
-"""Score independent, fully trained inverse models over a single physical catalogue stream.
-
-All arms take the original measured spectra. The stored tape has one row per new
-fit. The separate judge can reuse earlier decisions only on these same axes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +27,7 @@ ROOT = Path("data/tmp/discovery_challenge_grade_20261212")
 ISSUE = ROOT / "issue"
 ROTATION_FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 ROTATION_ISSUE = "27bcc3dbd13ce646869c12d533415c137e311db876208ee74f0098f640ded3ee"
-ROTATION_CODE = "aec9e4acfb9849f7d8ad29fd0c99f786da9f90a9b4916cf19aed9851fa50d829"
+ROTATION_CODE = "8dc6aecbe28f9c059fdeb96fb7faf70d5cc3035b0acab39683122ab6e66594e0"
 NAMES = ("risk", "exchange", "acquisition", "tower", "joint")
 open_bank = kernel.open_bank
 
@@ -46,7 +40,6 @@ def arms():
 
 
 def control(bank, layout):
-    """Verify the comparison population without reading scores or any answers."""
     require(data.digest(rotation.__file__) == ROTATION_CODE, "changed reference issuer")
     expected = rotation.binding(ROTATION_FIT, rotation.ROUND, rotation.ROUND_FIT, bank, layout)
     receipt = rotation.read_receipt(rotation.ISSUE / "scores.json", ROTATION_ISSUE)
@@ -89,7 +82,6 @@ def binding(fit, bank, layout):
 
 
 def load(plan, pin):
-    """Authenticate role, complete step count, source hashes and checkpoint before inference."""
     from scripts.discovery import challenge_fit as trainer
 
     root = trainer.ROOT / "fit"
@@ -125,7 +117,6 @@ def load(plan, pin):
 
 
 def tape(pin, fit):
-    """Check the entire row-major payload before handing the judge read-only scores."""
     proof = binding(fit, *open_bank())
     return kernel.open_prices(ISSUE, pin, proof), proof
 
@@ -158,7 +149,6 @@ def score(models, pairs, bank, layout, *, profile):
 
 
 def write(scores, report, scope):
-    """Seal each score exactly once in arm order, with a bounded host transfer window."""
     proof = report["binding"]
     require(
         tuple(proof["arms"]) == NAMES
@@ -185,7 +175,7 @@ def write(scores, report, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

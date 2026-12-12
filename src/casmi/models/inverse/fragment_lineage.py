@@ -1,18 +1,3 @@
-"""Conditional path evidence over the graph of measured charged assignments.
-
-A peak's unit measurement budget is divided among its assignments and a
-unit background. A daughter can have an invisible precursor (unit weight)
-or any compatible earlier assignment (its current posterior weight).
-The update is a mixture of these conditional likelihood ratios. All visible
-routes with ratio one therefore leave the independent likelihood unchanged.
-
-Two rounds expose each daughter to possible grandparents. Each round
-updates the original independent mass, so it never prices the same link
-twice in a path. Different daughters can share the same charged precursor.
-This is conditional evidence in a discriminatively trained reader, not an
-exact generative partition over entire fragmentation trees.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -35,21 +20,18 @@ WIDTH = 16
 
 
 def posterior(key: Tensor, mass: Tensor, total: Tensor, count=None):
-    """Allocation per physical measurement, including all independent alternatives."""
     if count is None:
         return mass / (1 + read(total, key))
     return read(total / ((1 + total) * count.clamp_min(1)), key)
 
 
 def route_ratio(links: Links, change: Tensor, sender: Tensor):
-    """Marginalize one unknown predecessor for each daughter, including hidden."""
     prior = read(sender, links.parent) * links.active
     normalizer = 1 + pool(links.child, prior, len(sender))
     return 1 + pool(links.child, prior * change, len(sender)) / normalizer
 
 
 def propagate(key, mass, total, links, change, count=None):
-    """One and two-step evidence, before any scan weighting or price offsets."""
     q = posterior(key, mass, total, count)
     revised = mass * route_ratio(links, change, q)
     first = pool(key, revised, len(total))
@@ -59,8 +41,6 @@ def propagate(key, mass, total, links, change, count=None):
 
 
 class Reader(cooperative_cleavage.Reader):
-    """Read joint endpoint chemistry, an exact neutral loss and two ion assignments."""
-
     first_events = withheld_ion.Reader.first_events
     second_events = withheld_ion.Reader.second_events
 

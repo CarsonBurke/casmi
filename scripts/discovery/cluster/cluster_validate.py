@@ -1,5 +1,3 @@
-"""Four acquisition draws, paired frozen detector comparison, FIT validation only."""
-
 import numpy as np
 import torch
 

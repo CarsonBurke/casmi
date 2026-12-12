@@ -1,5 +1,3 @@
-"""Synthetic checks of trained-context counterfactual machinery."""
-
 from dataclasses import replace
 
 import numpy as np

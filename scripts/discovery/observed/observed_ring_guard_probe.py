@@ -1,5 +1,3 @@
-"""Verify the portable graph repair only on public structural counterexamples, without observations."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +44,6 @@ def extract(work):
 
 
 def connectivity(n, edges):
-    """Reference deletion by breadth-first search over raw endpoint pairs."""
     out = np.zeros(len(edges), bool)
     neighbors = [[] for _ in range(n)]
     for i, (u, v) in enumerate(edges):

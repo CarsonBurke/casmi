@@ -1,5 +1,3 @@
-"""Count blind Writer V5 measurement losses before annotations or neural scoring."""
-
 from __future__ import annotations
 
 import json
@@ -121,7 +119,6 @@ class Peaks:
 
 
 def aligned(acq, ids, per_scan, total):
-    """Actual V5 packer with independently varied input and output bounds."""
     k = len(ids)
     caps, floors, _ = no_aug(k, per_scan)
     slots = np.full((1, total), ABSENT, np.uint8)
@@ -151,7 +148,6 @@ def aligned(acq, ids, per_scan, total):
 
 
 def supplement(native: Peaks, pool: Peaks, adduct, cutoff, total):
-    """Fill only vacancies with strictly sub-quota detections. Leave all native rows in place."""
     sw = native.sw.copy()
 
     def keys(rows):
@@ -211,7 +207,6 @@ def counts(sw):
 
 
 def peak_audit(sp, rows, cfg, src, ev):
-    """Re-align after each quota. The final token selection alone leaves clusters fixed."""
     sizes = np.diff(sp.peak_off)
     ceiling = int(sizes.max())
     full = Acquired.of(sp, np.arange(len(sizes)), src.vocab, peaks=ceiling) if ceiling > cfg.peaks else src

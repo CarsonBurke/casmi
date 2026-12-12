@@ -1,5 +1,3 @@
-"""Replay independent cooperative-cleavage controls on shared physical inputs, with no labels."""
-
 from __future__ import annotations
 
 import io

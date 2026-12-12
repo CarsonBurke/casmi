@@ -1,5 +1,3 @@
-"""CUDA interpreter for compiled, signed molecular connectivity circuits."""
-
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -75,7 +73,6 @@ class _Circuit(torch.autograd.Function):
 
 
 def polynomial(schedule, phase, mass, charge, keep, rates, hydrogen):
-    """Use only authenticated instruction ranges within compile-time allocation bounds."""
     b, n = mass.shape
     code, ranges, slots, saved = schedule
     if (

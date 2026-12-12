@@ -1,5 +1,3 @@
-"""Focused unit tests for SpecUni v2: v8-unify plugin integration, cached Stage-2b RAG parity, and SpecUni-TTA."""
-
 from __future__ import annotations
 
 import math
@@ -17,7 +15,6 @@ from casmi.v8_unify.plugins import build_plugin_manifest
 
 
 def test_v8_unify_specuni_plugin_manifest(tmp_path: Path) -> None:
-    """build_plugin_manifest maps rag->specuni_score on W1/H1/NP500 and norag->specuni_score on SwapGuard."""
     paths = {}
     for k in ("w1", "h1", "np500", "sg_right", "sg_perm"):
         p = tmp_path / f"{k}.parquet"
@@ -41,7 +38,6 @@ def test_v8_unify_specuni_plugin_manifest(tmp_path: Path) -> None:
 
 
 def test_pure_physics_specuni_only_and_zero_bias_blend() -> None:
-    """Verify standalone SpecUni PurePhysicsModel AND exact 0.000-sigma partial-coverage blend."""
     rng = np.random.default_rng(7)
     n = 40
     df = pl.DataFrame(
@@ -75,7 +71,6 @@ def test_pure_physics_specuni_only_and_zero_bias_blend() -> None:
 
 
 def test_specuni_forward_rag_from_base_and_bit_exact_norag() -> None:
-    """Enabling lib_readout preserves bit-exact norag, and forward_rag_from_base matches exact post_cand + head."""
     torch.manual_seed(0)
     cfg = SpecUniConfig(
         d_mol=32,
@@ -138,7 +133,6 @@ def test_specuni_forward_rag_from_base_and_bit_exact_norag() -> None:
 
 
 def test_specuni_tta_transforms_and_invariance() -> None:
-    """Verify soft-grass unit-mass renormalization and CE nuisance rules (stepped->NaN, NaN->30, single->+10)."""
     B_q, P, S = 2, 8, 2
     w = torch.tensor(
         [

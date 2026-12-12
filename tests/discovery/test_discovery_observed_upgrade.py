@@ -1,5 +1,3 @@
-"""Independent small checks of the deployment contracts."""
-
 import numpy as np
 import pytest
 import torch

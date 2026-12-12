@@ -1,6 +1,3 @@
-"""Where `casmi.chem.metric_key`'s time goes, per molecule: parse, stereo removal, tautomer enumeration (its size and
-status), canonicalization, InChIKey, and the whole call, in CPU ns of the worker (single-threaded RDKit)."""
-
 from __future__ import annotations
 
 import argparse

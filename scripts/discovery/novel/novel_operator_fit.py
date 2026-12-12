@@ -1,5 +1,3 @@
-"""Fit-only latent-operator learning and calibration under held family halves."""
-
 from time import perf_counter
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Privileged upper bounds on choosing among existing policies. Never fit or export prices."""
-
 from __future__ import annotations
 
 import json
@@ -19,9 +17,9 @@ from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_oracle_20261211")
 OLD = "3f87f92a4f910c348e08416008a3c356849d40b04c5747d4a1fe9e60f6ae84f8"
-JUDGE = "dde380bab6b0c3735d06e31e3c3a2eec7a360f51a3057677e2fe084de54470df"
-MODEL = "52072b10071528a2d69ece713cfc1b199716659dfbdf0906fd92fcb0cdbde8aa"
-IONS = "0a674d1a763bd156a84782d935e44c6fcb0fe6f2fae94e78c30f2d9ab62f08ab"
+JUDGE = "70f998b7adb8a010be4a9a2bd1750356ecfa69dd818b25d0df5c6e4253b79b0c"
+MODEL = "4d8ba3e5023dbd0e66f070a8df2e107035d614bf1e2c5566c955a3647b80e289"
+IONS = "7cd96babca7349a8d387cd270167ec457ed6d8cd9af560dc5b9329b5c6774e63"
 GROUPS = {
     "A": ("full", "unranked"),
     "B": ("conditional", "full", "without_origin"),
@@ -30,7 +28,6 @@ GROUPS = {
 
 
 def reconstruct(design, axis, active, fits):
-    """Read only archived coefficients. Use the original complete matrix product and fallback."""
     require(
         axis.shape == active.shape == design.start.shape
         and active.dtype == bool
@@ -56,7 +53,6 @@ def reconstruct(design, axis, active, fits):
 
 
 def privileged(rr, names, views, hit):
-    """Answers may choose the best *fixed* policy inside each declared stratum only."""
     weights, roles = metrics.contribution_masks(views)
     require(len(set(names)) == len(names) >= 2, "incomplete policy registry")
     matrix = np.column_stack([rr[k] for k in names])
@@ -118,7 +114,6 @@ def privileged(rr, names, views, hit):
 
 
 def read(split, views, hits, rr, orders, previous):
-    """Verify every original paid slot digest and expected credit before maximizing."""
     saved = previous["splits"][split]
     require(orders == saved["orders"] and set(rr) == set(GROUPS["C"]), "archived order drift")
     means = previous["paired"]["scores"]

@@ -1,10 +1,3 @@
-"""CPU verification of the single-query Direct search boundary on development inputs.
-
-Run in its own process. Only the test harness handles historical query
-coordinates. The live scorer receives original drawings, acquisition values,
-per-peak Forward arrays and aggregate likelihoods. No ranks or labels.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -213,7 +206,6 @@ def _rank(hits):
 
 
 def _hit_rows(hits, keys):
-    """Bind by raw metric key in the frame's current physical order."""
     row = {key: i for i, key in enumerate(keys)}
     require(len(row) == len(keys), "ambiguous physics row")
     return np.array([row[h.metric_key] for h in hits], dtype=int)

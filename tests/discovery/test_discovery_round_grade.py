@@ -1,5 +1,3 @@
-"""Compare accelerated multi-arm grade to the signed two-arm reference implementation."""
-
 from types import SimpleNamespace
 
 import numpy as np

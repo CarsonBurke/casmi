@@ -1,21 +1,3 @@
-"""The forward model on the inverse model's validation (shared-model plan, stages 0b and 0c).
-
-Each held-out validation spectrum (`casmi.inverse.train.isomer_candidates`: at most `--per-mol` per
-structure) ranks its true structure against the same candidate sets as the inverse validation
-(`ISOMER_SETS`: same-formula decoys, plus hard decoys, plus near-mass decoys), by the forward model's
-log-likelihood of the spectrum (`fwd_ll`) and its explained intensity. Candidates the forward model
-cannot featurise rank last. With `--inverse`, the inverse checkpoint scores the same candidates
-(retrieval plus cross head, as `val_sum_mrr`) and the report adds complementarity: the Spearman
-correlation of the two models' per-spectrum reciprocal ranks, the MRR of their rank average, and the
-oracle (the better of the two per spectrum).
-
-Both models must have been kept from the held-out data of these splits (`casmi.holdout.require_kept_from`), so
-the validation structures are new to them (checked).
-
-    uv run python -m casmi.studies.fwd_isomer --forward runs/forward/v2/best.pt \
-        --inverse runs/inverse/v3_frag/best.pt --out reports/fwd_isomer_v2.json
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -52,8 +34,6 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 def rank_average(a: np.ndarray, b: np.ndarray, among: np.ndarray, cand_spec: np.ndarray) -> np.ndarray:
-    """Minus the sum of each candidate's ranks by `a` and by `b` within its spectrum's candidates in
-    `among` (ties averaged): a score that ranks by the rank average (-inf outside `among`)."""
     ranks = (pl.DataFrame({"spec": cand_spec, "a": a, "b": b}).with_row_index("i").filter(pl.Series(among))
              .select("i", -(pl.col("a").rank("average", descending=True).over("spec")
                             + pl.col("b").rank("average", descending=True).over("spec"))))

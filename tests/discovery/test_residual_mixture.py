@@ -1,5 +1,3 @@
-"""Precision probes must preserve the measured support and owner ties."""
-
 import numpy as np
 import pytest
 import torch

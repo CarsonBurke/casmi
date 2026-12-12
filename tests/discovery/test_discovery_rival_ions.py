@@ -1,5 +1,3 @@
-"""Numerical and conservation checks for the candidate-by-observation kernel."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Label-shift adaptation over candidate prior patterns, on synthetic lists drawn from a known model."""
-
 import json
 
 import numpy as np
@@ -23,7 +21,6 @@ PATTERNS = Patterns(("origin", "library"))
 
 
 def candidates(rng, n_queries: int, n_cands: int = 30) -> pl.DataFrame:
-    """Candidate attributes: origin (member / PubChem / edit / none) and library membership, random per row."""
     n = n_queries * n_cands
     origin = rng.integers(0, 4, n)
     return pl.DataFrame({
@@ -38,8 +35,6 @@ MU = 2.5
 
 
 def draw(rng, cands: pl.DataFrame, prior: np.ndarray):
-    """Label shift by construction: each query's truth is drawn from the prior over its candidates' patterns,
-    then evidence is N(MU, 1) for the truth and N(0, 1) for the others, whatever the prior."""
     codes = PATTERNS.codes(cands)
     starts = query_starts(cands["qid"].to_numpy())
     evidence = rng.normal(0, 1.0, cands.height)

@@ -1,16 +1,3 @@
-"""Fit & evaluate `v11-Unify` (Modern v11 Physics Engines + C3-Safe Full-`slot_fill` `Arm1 + Arm2CrossChannelInterleave`).
-
-Strict compliance:
-  - ZERO sealed H2 access (every path guarded by `check_unsealed`),
-  - ZERO NIST, ZERO `pc_sids`, ZERO DB popularity priors (`assert_no_forbidden_features`),
-  - Low-DOF (`~25–35` params), L2-regularized, monotone-constrained fit strictly via
-    5-fold family-grouped OOF CV on `W1 ALL` (`2,736q`: `C1+C2+C3`),
-  - Zero-fit evaluation on `H1` (`154q`, `0%-CE` Orbitrap), `NP500` (`500q` overall +
-    `[M+Na]+` `n=174`, `has_negative=True` `n=136`, `ce_present=False` `n=320`, `ce_present=True` `n=180`),
-    and `SwapGuard` (`NP500-perm`: `perm <= 0.100, med_rho <= 0.250`),
-  - Exact 5,000-draw paired family-cluster bootstraps vs deployed `v8-release` (`0.526` LB) AND `v7-fix` (`0.518` LB).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -171,7 +158,6 @@ def _load_specuni_panel_df(
     *,
     v28_dir: Path | None = None,
 ) -> pl.DataFrame:
-    """Assemble `(qid, ik14, specuni_rag, specuni_norag, specuni_fwd, specuni_p_absent)` for panel."""
     if panel == "w1":
         k96_dir = cache_dir / "su7m_w1_k96"
         if (k96_dir / "per_model.npz").is_file() and (k96_dir / "cands_keys.parquet").is_file():
@@ -272,7 +258,6 @@ def _load_swapguard_specuni(
     specuni_tag: str = "6m",
     v28_dir: Path | None = None,
 ) -> pl.DataFrame:
-    """Load pure-physics SwapGuard SpecUni (`specuni_norag` [+ `specuni_fwd` if saved])."""
     sg_dir = check_unsealed(cache_dir / "su3m_sg/swapguard")
     pq_name = "np500_table_k64.parquet" if split == "right" else "np500_table_perm_k64.parquet"
     pm_name = "per_model_table.npz" if split == "right" else "per_model_table_perm.npz"
@@ -311,7 +296,6 @@ def _load_swapguard_specuni(
 
 
 def _v8_e0_plugins(panel: str) -> list[EnginePlugin]:
-    """Exact plugin list reproducing deployed `v8-release` (`e0_all3_fast_lean`, 0.526 LB)."""
     if panel == "h1":
         return [
             EnginePlugin(
@@ -380,7 +364,6 @@ def _v8_e0_plugins(panel: str) -> list[EnginePlugin]:
 
 
 def _v11_plugins(cache_dir: Path, panel: str) -> list[EnginePlugin]:
-    """Attach v11 engines (`TC-v3`, `Forward-v5`, `Forward-v4.5`, `E2E-v2`) onto panel (prefers W1 K=96 + E2E-v2 caches)."""
     fwd5_v8 = DATA / f"tmp/forward_v5_10x_zeroce_20261203/eval/v8_export/{panel}.parquet"
     if panel == "w1":
         tc_cands = tuple(p for p in (cache_dir / "tcv3_w1_k96.parquet", cache_dir / "tcv3_w1.parquet") if p.is_file())
@@ -527,7 +510,6 @@ def _attach_fh_and_specuni(
 
 
 def _build_truth_mask(slots: pl.DataFrame, owners: pl.DataFrame, key_map: dict[str, str], workers: int) -> tuple[np.ndarray, dict[str, str]]:
-    """Fast exact truth mask via `casmi.chem.keys_sharing` (avoids RDKit on 1M+ non-matching tail rows)."""
     from casmi.chem import keys_sharing
     from scripts.specworld.formula_picker_panels import W1_LEDGER
 
@@ -550,7 +532,6 @@ def _build_truth_mask(slots: pl.DataFrame, owners: pl.DataFrame, key_map: dict[s
 
 
 def _load_np500_strata(owners: pl.DataFrame) -> dict[str, np.ndarray]:
-    """Compute exact boolean masks for NP500 strata (`has_na`, `has_negative`, `ce_present`)."""
     qdf = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet")).with_columns(
         pl.col("qid").cast(pl.Int64)
     )
@@ -581,7 +562,6 @@ def _eval_swapguard(
     sg_right: pl.DataFrame,
     sg_perm: pl.DataFrame,
 ) -> dict:
-    """Evaluate exact NP500-table SwapGuard (right MRR, perm MRR <= 0.100, median_rho <= 0.250)."""
     sc_r = phys_model.score(sg_right, group=("qid",))
     sc_p = phys_model.score(sg_perm, group=("qid",))
 
@@ -625,7 +605,6 @@ def _eval_swapguard(
 
 
 def _c3_hyp_diagnostics(slots: pl.DataFrame, scores: np.ndarray, owners: pl.DataFrame, q_pi: pl.DataFrame) -> dict:
-    """Measure C3 hypothesis health: hyp@1(C3), hyp@5(C3), and pi quantiles."""
     c3_qids = set(owners.filter(pl.col("cls") == "C3")["qid"].to_list())
     sub = (
         slots.select("qid", "ik14", "hyp")
@@ -659,7 +638,6 @@ def _fit_one_bundle(
     sf_weights: slotfill.Weights,
     spec: ArmSpec,
 ) -> UnifiedBundle:
-    """Fit PurePhysics -> Arm1 -> Arm2 strictly on training rows."""
     if spec.fixed_phys_weights is not None:
         phys = PurePhysicsModel(
             engine_cols=spec.engine_cols,
@@ -889,7 +867,7 @@ def _fmt_boot(d: dict) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--cache-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/caches")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/fit_eval")
     ap.add_argument("--export-bundle", type=Path, default=None, help="Optional path to export winning bundle JSON")

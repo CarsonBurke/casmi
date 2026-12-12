@@ -1,5 +1,3 @@
-"""Grade sealed calibrated K2 analog corrections on existing exposed competitions."""
-
 from types import SimpleNamespace
 
 import numpy as np

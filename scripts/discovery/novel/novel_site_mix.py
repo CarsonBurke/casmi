@@ -1,5 +1,3 @@
-"""Issue complete held-family graph likelihoods from independently frozen conditionals."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter

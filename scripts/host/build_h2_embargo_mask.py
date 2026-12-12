@@ -1,14 +1,3 @@
-"""Build an opaque H2 zero-exposure embargo mask for `data/library_open_v2/structures.parquet`.
-
-Strictly blind: reads ONLY `key` and `smiles` from `data/splits/h2_frozen_20261127/queries.parquet`,
-never prints or logs any H2 key, SMILES, formula, scaffold, or per-query metadata, and emits ONLY
-a boolean drop mask (`True = embargoed/drop`) + aggregate counts and SHA-256 bindings.
-
-Closure criteria (union):
-  1. Exact 14-char connectivity/metric key match against any H2 query;
-  2. Exact Murcko scaffold match (for non-empty scaffolds, >=1 ring) against any H2 query;
-  3. Morgan2 (r=2, 2048-bit) Tanimoto >= 0.85 against any H2 query.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -56,7 +45,6 @@ def _murcko_smiles(smi: str) -> str:
 
 
 def _smiles_to_fp_bytes(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    """Return packed uint8[N, 256] Morgan2-2048 fingerprints and valid mask using casmi.cache."""
     mc = FingerprintCache(MORGAN_DIR, lambda chunk: None, val_dtype=None)
     idx_arr, _, off_arr = mc.arrays()
     found = mc.found(pl.Series("smiles", smiles_list, dtype=pl.String))

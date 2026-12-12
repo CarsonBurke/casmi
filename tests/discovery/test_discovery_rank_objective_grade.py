@@ -1,5 +1,3 @@
-"""No data access. Independent arithmetic and fake assignments for the objective grade."""
-
 from copy import deepcopy
 from types import SimpleNamespace
 

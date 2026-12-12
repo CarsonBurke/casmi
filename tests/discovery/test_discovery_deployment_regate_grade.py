@@ -1,5 +1,3 @@
-"""Check the observed gate comparison on exact ties, missing positions and replicated prices."""
-
 import itertools
 
 import numpy as np

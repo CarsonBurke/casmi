@@ -1,5 +1,3 @@
-"""A signed menu must reproduce the registered rule, even when every new key is legal."""
-
 import json
 from pathlib import Path
 
@@ -14,7 +12,6 @@ from scripts.v33.masked_policy import opaque
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
-    """Two artificial owners. Include a shared key, two new keys, one charged alias and holes."""
     uid = np.array(["q", "q:c3"])
     data = dict(
         uid=uid,
@@ -58,7 +55,6 @@ def release(tmp_path, monkeypatch):
 
 
 def publish_and_verify(tmp_path, data, menu, meta):
-    """Use the real writer, fresh digest and reader for every negative case."""
     path = tmp_path / "policy"
     digest = policy.publish(path, data["uid"], menu, meta)
     doc = json.loads(grade.verified_bytes(path / "receipt.json", digest), object_pairs_hook=grade.unique)

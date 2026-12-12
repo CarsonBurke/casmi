@@ -1,5 +1,3 @@
-"""Fit only the teacher. Issue the complete sampled support before any target read."""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,7 +73,6 @@ def draw_all(formulas, prior):
 
 
 def issue(train_rows, train_f, cosine_fn, query_f):
-    """No parameter accepts receiving structures, keys, owner IDs or labels."""
     keep, diff, stats = model.examples(train_rows, train_f)
     prior = model.fit(diff)
     similarities = cosine_fn(keep)

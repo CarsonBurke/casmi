@@ -1,5 +1,3 @@
-"""One-model writer decisions with paired live search and a common challenge list."""
-
 from __future__ import annotations
 
 import argparse
@@ -67,7 +65,6 @@ def control(pin, size):
 
 
 def exposures(bank, answers, labels, query):
-    """Audit common catalogue negatives and the additional exchanged products separately."""
     fixed = rotation_exposure.fixed.load()
     fixed.bits._mmap.madvise(mmap.MADV_DONTNEED)
     support = rotation_support.load(fixed)
@@ -106,7 +103,6 @@ def exposures(bank, answers, labels, query):
 
 
 def bit_contacts(answers, negatives):
-    """Check equal packed values byte for byte. A feature contact need not be an identity."""
     from scripts.discovery.counterjoin_issue import hashes
 
     a = hashes(answers.view(np.uint64))
@@ -144,7 +140,6 @@ def prior_menu(owners, family, missing, formula):
 
 
 def reuse(menu, k, field, previous, repeated):
-    """A prior physical index conveys a duplicate decision only within its exact inventory."""
     a, b = menu["off"][k : k + 2]
     start, end = previous["off"][k : k + 2]
     index = menu[field][a:b]
@@ -160,7 +155,6 @@ def reuse(menu, k, field, previous, repeated):
 
 
 def duplicates(menus, bank, query, audit, columns):
-    """One exact database comparison per fresh drawing in each family of proposal lists."""
     archive = DigestStore()
     archive.check()
     identity = archive.identity
@@ -203,7 +197,6 @@ def duplicates(menus, bank, query, audit, columns):
 
 
 def decide(db, answer, prices, hits, repeated):
-    """Return tie counts for five fixed policies and source evidence before revealing ranks."""
     ranks = grade.compare(db, answer, prices, hits, repeated)
     novel = prices[~repeated]
     correct = hits[~repeated]
@@ -363,7 +356,6 @@ def changes(later, earlier):
 
 
 def decompose(values, audit, before, after):
-    """Exact change of mean missing credit from added, removed and retained truth support."""
     left, right = audit[:, before, 2] > 0, audit[:, after, 2] > 0
     delta = values[:, after, 2] - values[:, before, 2]
     require(not delta[~(left | right)].any(), "credit without absent witness")
@@ -398,7 +390,6 @@ def intervals(point, draws):
 
 
 def paired(values, missing, family):
-    """Simultaneous family resampling on the same receiver axis for all comparisons."""
     x = values[..., 0]
     boot = grade.resample(x.reshape(len(x), -1), missing, family, draws=grade.DRAWS).reshape(
         grade.DRAWS, 2, *x.shape[1:]
@@ -531,7 +522,7 @@ def describe(rows, baseline, absent):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("fixed", "reference", *LIVE):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Test injective endpoint enrichment and graph separation at each local radius."""
-
 from types import SimpleNamespace
 
 import numpy as np

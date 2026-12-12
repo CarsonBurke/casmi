@@ -1,5 +1,3 @@
-"""Signed TRAIN-only competitor graph projection in ascending FIT slot order."""
-
 import hashlib
 import json
 from pathlib import Path

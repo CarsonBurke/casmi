@@ -1,8 +1,3 @@
-"""Opt-in inference pair reductions. Dense segments remain unqualified on neural GPU batches.
-
-Only CPU-validated descriptors produced with each actual collated buffer may reach
-``unsafe=True``. There is no GPU stamp claiming to prove arbitrary GPU tensor contents.
-"""
 from __future__ import annotations
 
 import os
@@ -23,7 +18,6 @@ def check_pair_lse_backend(name: str) -> str:
 
 
 def configure_strict_numerics(enabled: bool) -> None:
-    """Explicit process startup option; never change CUDA policy after initialization."""
     global _STRICT_STARTUP_ADMITTED
     if not enabled:
         return
@@ -47,7 +41,6 @@ def require_strict_numerics() -> None:
 
 
 def strict_numerics_admitted() -> bool:
-    """Whether this process explicitly admitted strict settings before CUDA startup."""
     return _STRICT_STARTUP_ADMITTED
 
 
@@ -91,7 +84,6 @@ def _check_segments(pair_row, order, lengths):
 
 @dataclass(frozen=True, init=False, slots=True)
 class ValidatedSegments:
-    """Internal CPU descriptor value; construct only by checking the actual pair-row vector."""
     order: np.ndarray
     lengths: np.ndarray
 
@@ -121,7 +113,6 @@ class ValidatedSegments:
 
 
 def validate_segment_fields(batch: dict) -> None:
-    """Check the actual CPU buffer before transferring it, including finite dummy pairs."""
     if not all(name in batch for name in ('pair_row', *SEGMENT_FIELDS)):
         raise ValueError('missing CPU-validated segment metadata')
     def array(value):
@@ -135,11 +126,6 @@ def validate_segment_fields(batch: dict) -> None:
 
 def dense_segment_lse(src: torch.Tensor, index: torch.Tensor, order: torch.Tensor,
                       lengths: torch.Tensor) -> torch.Tensor:
-    """Full FP32 LSE with dense, fixed-size lengths including empty and dummy groups.
-
-    CUDA callers must have validated these exact descriptors on the actual host buffer.
-    CPU is supported only for tiny math fixtures; never used as a neural scoring fallback.
-    """
     if torch.is_grad_enabled():
         raise RuntimeError('experimental segments do not support grad-enabled execution')
     if src.dtype != torch.float32 or src.ndim != 2:

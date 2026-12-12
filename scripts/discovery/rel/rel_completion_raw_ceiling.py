@@ -1,5 +1,3 @@
-"""Post-issuance opportunity audit. Never used as a source of candidates or inputs."""
-
 import json
 from collections import Counter
 
@@ -36,7 +34,6 @@ def read():
 
 
 def inherited(panel, truth):
-    """Pure archive, no inference. Reproduce its representative order and no-writes setting."""
     owners, _ = archive.owners()
     pop = judge.masked_policy.population(judge.DATA)
     qid = dict(

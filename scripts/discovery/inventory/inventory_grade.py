@@ -1,5 +1,3 @@
-"""Assess frozen precursor-density contrasts on existing exposed v13 offers."""
-
 import sys
 
 import numpy as np

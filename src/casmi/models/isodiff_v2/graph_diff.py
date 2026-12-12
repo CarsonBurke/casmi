@@ -1,16 +1,3 @@
-"""Pure GPU graph-array Pairwise Weisfeiler-Lehman (WL) structural difference masks (r = 0..3, zero RDKit).
-
-Unlike within-set uniqueness (which averages over all K-1 rivals and dilutes ortho/para regioisomer
-differences when distant scaffolds share the slate), pairwise multiset WL difference computes:
-
-    d_{i\\j}^{(r)}(a) = clamp((count_i(h_r(i, a)) - count_j(h_r(i, a))) / max(count_i(h_r(i, a)), 1), 0, 1)
-
-for every ordered pair (i, j) in Top-8 (K <= 8), isolating the EXACT atoms, bonds, and neighborhoods
-unique to finalist i relative to finalist j. Projecting d_{i\\j} against fragment interior, exterior
-(neutral loss), and cleaved-bond endpoint atom masks via batched contraction maps every observed peak
-and predicted-but-absent ion directly onto the structural difference between i and j.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -26,22 +13,6 @@ def compute_pairwise_wl_diff(
     atom_valid: torch.Tensor,
     cand_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute exact per-atom pairwise multiset WL difference d_{i\\j}^{(r)}(a) in [0, 1].
-
-    Properties:
-      - Strictly invariant to atom permutation and candidate permutation.
-      - Identically 0.0 on diagonal (i == j), invalid candidates, or padded atoms.
-      - Exact 1.0 when atom a's radius-r WL neighborhood in candidate i never appears in candidate j.
-      - Fractional excess (c_i - c_j) / c_i when candidate i has higher multiplicity than j.
-
-    Args:
-        atom_hashes: (B, K, A_cap, R) int64 WL hashes (0 for padded atoms).
-        atom_valid: (B, K, A_cap) bool real atom mask.
-        cand_valid: (B, K) bool real candidate mask.
-
-    Returns:
-        diff: (B, K, K, A_cap, R) float32 where diff[b, i, j, a, r] = d_{i\\j}^{(r)}(a).
-    """
     B, K, A_cap, R = atom_hashes.shape
     dev = atom_hashes.device
     valid_a = atom_valid & cand_valid[:, :, None]
@@ -83,21 +54,6 @@ def build_fragment_atom_masks(
     frag_cut_valid: torch.Tensor,
     atom_cap: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Decode 128-bit fragment atom masks and cut-bond endpoint masks into compact float32 arrays.
-
-    Args:
-        frag_lo: (F,) int64 low 64-bit atom mask.
-        frag_hi: (F,) int64 high 64-bit atom mask.
-        frag_cut_u: (F, K_cut) int64 local atom u of cut bond.
-        frag_cut_v: (F, K_cut) int64 local atom v of cut bond.
-        frag_cut_valid: (F, K_cut) bool valid cut bond mask.
-        atom_cap: A_cap <= 128.
-
-    Returns:
-        mask_in: (F, A_cap) float32 indicator (0/1) of atoms in fragment.
-        n_in: (F,) float32 heavy atom count in fragment.
-        mask_cut: (F, A_cap) float32 normalized weights on cleaved-bond endpoints (sums to 1 when cut exists).
-    """
     F_tot = frag_lo.shape[0]
     dev = frag_lo.device
     if F_tot == 0:
@@ -134,18 +90,6 @@ def project_pair_diff_from_masks(
     n_atoms: torch.Tensor,
     pair_diff: torch.Tensor,
 ) -> torch.Tensor:
-    """Project per-atom pairwise WL difference onto fragment interior, exterior, and cleaved-bond endpoints.
-
-    Args:
-        mask_in: (..., K, A_cap) float32 soft atom membership (unnormalized count weights per atom, sum == n_in).
-        n_in: (..., K) float32 expected number of atoms inside the fragment.
-        mask_cut: (..., K, A_cap) float32 normalized cleaved-bond endpoint weights (sum in [0, 1]).
-        n_atoms: (..., K) float32 total heavy atoms of candidate k.
-        pair_diff: (..., K, K, A_cap, R) float32 pairwise atom diff d_{i\\j}^{(r)}(a).
-
-    Returns:
-        feat: (..., K, K, 3 * R) float32 concatenating (u_in, u_out, u_cut) for candidate i relative to j.
-    """
     sum_in = torch.einsum("...ia,...ijar->...ijr", mask_in, pair_diff)
     has_in = (n_in > 0.5).unsqueeze(-1).unsqueeze(-1)
     u_in = torch.where(has_in, sum_in / n_in.clamp_min(1.0).unsqueeze(-1).unsqueeze(-1), torch.zeros_like(sum_in))

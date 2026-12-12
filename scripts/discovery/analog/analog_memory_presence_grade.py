@@ -1,5 +1,3 @@
-"""Grade only the locked physical alternatives, preserving original exposed cohorts."""
-
 from __future__ import annotations
 
 import hashlib
@@ -53,7 +51,6 @@ source = issue.issued.source
 
 
 def read_report(path, pin):
-    """Large per-subset outcome table. Small proof manifests retain their own stricter bound."""
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 8 * 2**20, "invalid report")
     raw = path.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == pin, "untrusted report")

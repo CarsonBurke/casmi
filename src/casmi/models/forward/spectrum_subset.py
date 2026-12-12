@@ -1,10 +1,3 @@
-"""Read-only dense spectrum subsets with explicit physical-position witnesses.
-
-This loader preserves selected source values, not training permission or source
-history. Callers own the original packet/ownership and numerical admission.
-Raw spec_id is provenance; it is never used as a SpectrumStore row position.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,12 +43,6 @@ def _sealed_bytes(path, expected, cap):
 
 
 def exact_cache_rows(path: Path, expected_sha256: str, smiles: Sequence[str], *, max_bytes=16 * 1024**2):
-    """Resolve exact spellings from a pinned SMALL map, preserving request duplicates.
-
-    Expected map columns are smiles:string and cache_row:int64. This does not
-    consult/extend a cache, normalize identities or prove its generation/permission;
-    the caller must bind that history separately to this map's expected byte seal.
-    """
     path = Path(path)
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("positive exact-map byte cap required")
@@ -85,15 +72,6 @@ def exact_cache_rows(path: Path, expected_sha256: str, smiles: Sequence[str], *,
 
 
 class SpectrumSubset:
-    """Selected values in basis order, exposing SpectrumStore's Collator/score API.
-
-    Arrays are copied, so worker transfer does not map/load the full source CE or
-    metadata table. Metadata decoding streams only intersecting Parquet row groups;
-    row-group granularity can still require scanning many unselected metadata rows.
-    Source file stamps detect concurrent changes; they are not historical witnesses.
-    Raw spec_id values are opaque provenance, including duplicates or nulls.
-    """
-
     def __init__(
         self,
         path: Path,

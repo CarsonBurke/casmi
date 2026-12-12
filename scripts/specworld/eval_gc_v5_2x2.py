@@ -1,26 +1,4 @@
 #!/usr/bin/env python3
-"""Decisive Cap- and Compute-Matched 2x2 Evaluation for `SpecWorld GC v5`:
-  Rows (Generator, matched canonical @24/@32 cap):
-    1. Legacy 4-Way Union (`IsoRefine v2 + SpecGen v4 + Modular NP v2 + GC v4`)
-    2. Unified `GC v5` (`GC v4 + Explicit Local Regio/FG Moves + Candidate-Local Fwd6b Search`)
-  Cols (Issuer / Verifier):
-    1. Baseline Hardened `v14` Issuer (`Top25DisplacementPolicy` / calibrated Pass-2 merge)
-    2. Independent 5-Fold Family-Grouped OOF Search-Calibrated Challenger Verifier
-
-Phases (strictly decoupled CPU / GPU):
-  --phase prep_local   (cpujob --mem 10G --threads 8): Numba 1-step local regio/FG moves across
-                       W1 C3/np (v4clean & masked), z_np (v4clean & masked), W1 DB-present,
-                       H1 (154q), NP500 (500q), and SwapGuard (500q).
-  --phase score_fwd6b  (mlq + gpuscope --mem 10G --vram 8): Candidate-local Forward-v6b LCE
-                       (0.0 ULP slate-independent, FP16) on right & acquisition-matched wrong
-                       spectra + 2-step guided beam expansion on W1 C3/np & z_np.
-  --phase eval_2x2     (cpujob --mem 12G --threads 4): Strict 5-fold family-grouped OOF verifier
-                       fit + full matched 2x2 evaluation across ALL slices + SwapGuard + 2xT4
-                       runtime/VRAM comparison.
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`, ZERO `in_library`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -92,7 +70,6 @@ def _top_db_seeds_from_slate(
     max_seeds: int = 4,
     qids_filter: set[int] | None = None,
 ) -> tuple[dict[int, list[str]], dict[int, set[str]]]:
-    """Extract top-K DB member seed SMILES and full DB member metric_key sets per query."""
     cols = set(df.columns)
     rk_col = rank_col if rank_col in cols else ("u_member" if "u_member" in cols else "fwd6_lce_bilat")
     mk_col = "metric_key" if "metric_key" in cols else "key"
@@ -218,7 +195,6 @@ def _count_r1_thefts(base_ranks: np.ndarray, new_ranks: np.ndarray) -> int:
 
 
 def _load_h2_only_embargo_keys() -> set[str]:
-    """Load SHA-256 digest-verified canonical H2-only embargo keys (including `train_ik14s` aliases)."""
     from scripts.specworld.build_specembed_v3_distill_index import load_verified_h2_library_embargo_mask
 
     mask_p = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.npy")
@@ -248,16 +224,6 @@ def _acquisition_matched_derangement(
     seed: int = 20261205,
     max_mass_jump_da: float = 150.0,
 ) -> tuple[dict[int, list[int]], int]:
-    """Build a strict 1-to-1 acquisition-matched wrong-spectrum derangement.
-
-    Invariants:
-      - Matches strictly within exact `(polarity, primary_adduct, has_ce, multi_scan)` strata
-        (NEVER crosses polarity, adduct, CE regime, or scan-count regime!).
-      - Strictly 1-to-1 bijection per stratum (ZERO donor reuse!).
-      - Local adjacent-mass swaps `(2k <-> 2k+1)` (and local 3-cycle on trailing 3 for odd `n >= 3`)
-        so NO mass-extreme wraparound occurs; pairs exceeding `max_mass_jump_da` or size-1 singletons
-        are excluded cleanly and counted in `n_excluded`.
-    """
     store = SpectrumStore(check_unsealed(store_path))
     pol_lut = _build_store_pol_lut(store)
     meta: list[tuple[int, int, int, int, int, float]] = []
@@ -644,7 +610,6 @@ def _build_unified_gcv5_pool(
     cfg: GCV5SearchConfig,
     global_exclude_keys: set[str] | frozenset[str] | None = None,
 ) -> pl.DataFrame:
-    """Merge existing GC v4/v3 rows in `base_slate` + `local_scored` under ONE canonical @24/@32 cap."""
     cols = set(base_slate.columns)
     gc_mask = pl.lit(False)
     if "source" in cols:
@@ -744,7 +709,6 @@ def _build_unified_gcv5_pool(
 
 
 def _extract_legacy_4way_pool(base_slate: pl.DataFrame, *, has_db_incumbents: bool, cfg: GCV5SearchConfig) -> pl.DataFrame:
-    """Extract Legacy 4-Way Union (IsoRefine+SpecGen+ModularNP+GC) capped at identical @24/@32 budget."""
     cols = set(base_slate.columns)
     p2_mask = pl.lit(False)
     if "is_pass2_c3" in cols:
@@ -798,7 +762,6 @@ def _baseline_v14_issue(
     *,
     k: int = 25,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Conservative v14-style baseline issuer (3-tier prefix-protected fixed thresholds on Fwd6b z-margin)."""
     x = build_challenger_feature_matrix(cand_df, incumbent_ctx)
     d_z = x[:, 0] if len(x) else np.empty(0)
     probs = 1.0 / (1.0 + np.exp(-np.clip(d_z, -10.0, 10.0)))
@@ -1390,7 +1353,7 @@ def run_eval_2x2(out_dir: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--phase", choices=["prep_local", "score_fwd6b", "eval_2x2"], required=True)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--workers", type=int, default=4)

@@ -1,9 +1,3 @@
-"""Historical-only closed retrospective diagnostic of the value of a source shift.
-
-No models, per-receiver scores or parameters are exported. Nothing in this
-module is a production score or an independently fresh evaluation.
-"""
-
 import numpy as np
 from scipy.special import logsumexp
 

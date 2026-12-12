@@ -1,9 +1,3 @@
-"""Counterfactual single proton carrier at a contradictory acquisition mode.
-
-The current signed development tape derives mode from carrier. The separately
-reported original mode requires a fresh input contract and is diagnostic only.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +18,6 @@ FLIP = {"[M+H]+": "[M-H]-", "[M-H]-": "[M+H]+"}
 
 
 def matched(scans):
-    """Match the trigger on source instrument and carrier without reading labels."""
     rows = (
         scans.filter(pl.col("adduct").is_in(list(FLIP)))
         .select("scan_id", "mol_id", "adduct", "domain", "precursor_mz", "mode")
@@ -75,7 +68,6 @@ def training():
 
 
 def original_modes():
-    """Only the assigned scan ordinal, observed metadata and opaque owner ID are needed."""
     from scripts.v33.masked_policy import PANEL, opaque
     from scripts.v33.masked_replay import INPUTS, PINS, N
 

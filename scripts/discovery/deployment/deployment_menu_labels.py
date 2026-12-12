@@ -1,5 +1,3 @@
-"""Attach training-only targets and report inventory losses after menu publication."""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +51,6 @@ class Labels:
 
 
 def reconcile(sid, group, truth, grid, skeleton, *, resolve=rank.witnesses):
-    """Check the visible inventory and resolve any other same-skeleton prefix by exact identity."""
     n, width = sid.shape
     target = truth.sid.copy()
     for canonical, other in source.branch.ALIASES:
@@ -91,7 +88,6 @@ def reconcile(sid, group, truth, grid, skeleton, *, resolve=rank.witnesses):
 
 
 def contacts(truth, fit):
-    """Account for candidate-negative exposure through every registered physical alias."""
     first, rest = rel_reader_grade.rotation_rows(fit)
     ids, off = truth.alias_sid, truth.alias_offsets
     require(
@@ -263,7 +259,7 @@ def load(label_pin, menu_pin, *, proposals=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--menu", required=True)
     parser.add_argument("--assignments", required=True)
     args = parser.parse_args()

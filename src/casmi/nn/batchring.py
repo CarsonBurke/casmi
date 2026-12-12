@@ -1,25 +1,3 @@
-"""Flat batch buffers (`casmi.batchbuf`) collated by worker processes into a fixed ring of shared host slots, pinned
-when the batches go to a CUDA device.
-
-A loader that hands each batch over in a fresh buffer pays for the buffer three times: the collating worker
-faults in its pages (under a cgroup at its memory limit, each fault reclaims first), the worker moves it into
-shared memory, and the main process copies it again into pinned memory for the transfer. For a large read batch
-(tens of MB) that costs some 40 times the collation itself and keeps `workers * prefetch` batches resident twice.
-Here every batch is written in place into one of `slots` buffers allocated once: no allocation, no copy, and a
-host footprint of `slots * nbytes`, whatever the queue depth.
-
-Workers claim batches in order from a shared counter, whichever worker is free next, so one slow batch holds up one
-worker, not every batch dealt to it. Batch j goes to slot j mod `slots` once its turn there comes: the consumer has
-released batch j - `slots`. Claims are in order and a claimed batch waits for nothing but its own turn, so the
-earliest batch not yet yielded is always being filled or about to be (no deadlock), and no two batches ever
-share a slot at once. The consumer takes batches in order, so the output order (and the items) do not depend on
-which worker filled what. The consumer releases batch j once the device work it queued on j has run, observed one
-batch late (when it asks for j + 2), so the wait never drains the device queue.
-
-Each run records a timeline per batch (`timeline`): who filled it, when it was claimed, got its slot, was filled
-and was taken, and the fill's CPU seconds.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -41,19 +19,6 @@ FORKING = threading.Lock()
 
 
 class BatchRing:
-    """Items 0..n-1, item j `sizes[j]` bytes, each written by `fill(j, buf)` into a zeroed uint8 view `buf` of
-    exactly that size, in a worker process; iterating yields (j, buf as a tensor) in order. The buffer is valid until
-    the next item is asked for after this one's successor (one item of grace, for device work still queued on it).
-    Workers take the next unclaimed item as they come free. `ahead(j)`, if
-    given, starts reading item j's inputs into the page cache (it must not block: it runs under the claim lock): it
-    runs for item j + `workers` as item j is claimed (and for each of the first `workers` items as it is), so
-    always before item j is claimed, and the read runs while about `workers` items before j are filled. With `device` a CUDA device the slots are page-locked, so a
-    `non_blocking` copy from a yielded buffer is a direct transfer, and a slot is reused only after the work queued
-    on the current stream at the time of the next request has finished.
-
-    `fill` and `ahead` reach the workers by fork: they may close over memory maps and large arrays, never over CUDA
-    state."""
-
     def __init__(self, sizes: np.ndarray, fill: Callable[[int, np.ndarray], None], workers: int,
                  device: torch.device, slots: int | None = None, ahead: Callable[[int], None] | None = None):
         if workers < 1:
@@ -68,12 +33,9 @@ class BatchRing:
         self._timeline = np.zeros((0, len(TIMELINE)))
 
     def timeline(self) -> dict[str, np.ndarray]:
-        """The last run's timeline (`TIMELINE`), one entry per item: zeros where an item was not reached."""
         return {k: self._timeline[:, i].copy() for i, k in enumerate(TIMELINE)}
 
     def _claims(self, w: int, counter) -> Iterator[int]:
-        """The items worker w claims, each with its read-ahead started (`ahead`) under the claim's lock, so item j's
-        read-ahead (started with item j - workers's claim) always precedes j's own claim."""
         n = len(self.sizes)
         while True:
             with counter.get_lock():
@@ -110,19 +72,9 @@ class BatchRing:
             raise SystemExit(1) from None
 
     def __iter__(self) -> Iterator[tuple[int, torch.Tensor]]:
-        """The items, the workers started (and the slots pinned) now, not at the first request: a ring made and
-        iterated ahead of its use (a lookahead) collates meanwhile. Closing the iterator (or dropping it) stops them."""
         return primed(self._run())
 
     def uploads(self) -> Iterator[tuple[int, torch.Tensor, torch.Tensor]]:
-        """(j, host buffer, device buffer) of every item, started now as `__iter__`. With a CUDA device, item j's
-        bytes are copied on a copy stream into one of two device buffers of the slot stride, and the current stream
-        waits for that copy only: the copy of item j + 1, issued when it is asked for (after the consumer queued
-        item j's work), runs beside item j's kernels. Buffer j mod 2 takes item j + 2 once the work queued on the
-        current stream by the time item j + 1 was asked for has run (a device-side wait), so all device work on
-        item j must be queued (on the current stream) before item j + 1 is asked for. A host slot goes back once its
-        copy has run, not the consumer's kernels: the host buffer is for the host to read, until the item after next
-        is asked for. On the CPU the device buffer is the host buffer."""
         return primed(self._uploads())
 
     def _uploads(self):
@@ -159,8 +111,6 @@ class BatchRing:
             items.close()
 
     def _run(self, stream: torch.cuda.Stream | None = None):
-        """The items (`__iter__`); a slot goes back once the work queued on `stream` (default: the current stream)
-        when the item after it was asked for has run."""
         n = len(self.sizes)
         if not n:
             yield None
@@ -185,8 +135,6 @@ class BatchRing:
                 raise RuntimeError(f"a batch ring worker failed: exit code {dead[0].exitcode}")
 
         def release(j: int, event: torch.cuda.Event | None) -> None:
-            """Item j's slot to the item `slots` after it, once `event` (the device work on it) has run. The turn's
-            lock is waited for as items are: a worker killed while it held the lock (the OOM killer) fails the ring."""
             if event is not None:
                 event.synchronize()
             while not cond.acquire(timeout=1.0):
@@ -247,7 +195,6 @@ class BatchRing:
 
 
 def primed(gen):
-    """A generator run to its first yield (its setup done), which it marks with None."""
     if next(gen) is not None:
         raise RuntimeError("a primed generator yields None first")
     return gen

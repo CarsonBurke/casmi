@@ -1,5 +1,3 @@
-"""Independent synthetic checks of the development reader's conditional cross-fits."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""After-lock graph factorization and paired grading. This module never enters the issuer."""
-
 from __future__ import annotations
 
 import json
@@ -72,8 +70,6 @@ def bitset(indices):
 
 @dataclass(frozen=True)
 class Side:
-    """An oriented bridge, outside atom mask and rooted heavy certificate."""
-
     outside: int
     inside: int
     skeleton: bytes
@@ -94,7 +90,6 @@ def sides(graph):
 
 
 def center(graph, left, right):
-    """Any positive gap between disjoint terminals of two bridges induces one connected subgraph."""
     atom, bonds, _ = graph
     keep = [i for i in range(len(atom)) if not (left.outside | right.outside) & (1 << i)]
     place = np.full(len(atom), -1, np.int64)
@@ -227,7 +222,6 @@ def audit_links(table, bits, tables, masks, panel, groups):
 
 
 def minimum(rows):
-    """All counts include the unsupported. The gap bins partition the same denominator."""
     d = np.array([g.smallest for g in rows], np.int64)
     return {
         "n": len(rows),

@@ -1,5 +1,3 @@
-"""Same-query offline preference objectives for the aligned writer."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +15,6 @@ CONTEXT_FIELDS = ("p_analog", "c_tok", "c_formula", "c_feat")
 
 
 def sequence_score(log_probability: torch.Tensor, target_count: torch.Tensor, mode: str) -> torch.Tensor:
-    """Convert the writer's canonical EOS-inclusive log probability into the registered score."""
     if mode == "sum":
         return log_probability.float()
     if mode == "mean":
@@ -27,7 +24,6 @@ def sequence_score(log_probability: torch.Tensor, target_count: torch.Tensor, mo
 
 def rwr_loss(scores: torch.Tensor, reward: torch.Tensor, owner: torch.Tensor, valid: torch.Tensor,
              groups: int, temperature: float) -> torch.Tensor:
-    """Query-balanced negative log likelihood under the within-query exponential reward weights."""
     reward = reward.float()
     maxima = reward.new_full((groups,), -torch.inf)
     maxima.scatter_reduce_(0, owner, reward.masked_fill(~valid, -torch.inf), reduce="amax")
@@ -40,7 +36,6 @@ def rwr_loss(scores: torch.Tensor, reward: torch.Tensor, owner: torch.Tensor, va
 
 def dpo_loss(scores: torch.Tensor, reference: torch.Tensor, reward: torch.Tensor, owner: torch.Tensor,
              valid: torch.Tensor, groups: int, beta: float, min_margin: float) -> torch.Tensor:
-    """Average strict preference pairs within each query, then average queries with a preference."""
     reward = reward.float()
     relative = scores.float() - reference.float()
     use = (owner[:, None] == owner[None, :]) & valid[:, None] & valid[None, :]
@@ -53,7 +48,6 @@ def dpo_loss(scores: torch.Tensor, reference: torch.Tensor, reward: torch.Tensor
 
 
 def shuffled_reward(reward: np.ndarray, owner: np.ndarray) -> np.ndarray:
-    """A deterministic placebo preserving every query's reward multiset."""
     result = reward.copy()
     rng = np.random.default_rng(0)
     ends = np.r_[0, np.flatnonzero(owner[1:] != owner[:-1]) + 1, len(owner)]
@@ -192,8 +186,6 @@ class BatchPlan:
 
 
 class QueryEncoder(nn.Module):
-    """Encode evidence once per query, with the native dense analog context API where present."""
-
     def __init__(self, model: writer.Writer, *, measured_slots: int | None = None):
         super().__init__()
         self.model = model
@@ -220,8 +212,6 @@ class QueryEncoder(nn.Module):
 
 
 class CanonicalReader(nn.Module):
-    """The sum of log probabilities and exact token count for each canonical drawing."""
-
     def __init__(self, model: writer.Writer, *, encoded: bool):
         super().__init__()
         self.encoder = QueryEncoder(model)

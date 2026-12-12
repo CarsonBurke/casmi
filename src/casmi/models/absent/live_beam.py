@@ -1,5 +1,3 @@
-"""Bounded C3 nomination from incumbent ABSENT predictions and guarded parents."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -46,7 +44,6 @@ class BeamPolicy:
             raise ValueError("invalid live beam threshold or budget")
 
     def trigger(self, p_absent: float | None) -> bool:
-        """Check the unchanged incumbent score before loading founder or spectral records."""
         return p_absent is not None and self.threshold <= p_absent <= 1
 
 
@@ -126,7 +123,6 @@ def _rank(closed: Sequence[_Drawing], bridges: Sequence[_Drawing]) -> list[_Draw
 
 
 def _key(groups: Sequence[tuple[Sequence[_Drawing], set[str], int]]) -> list[list[Nominee]]:
-    """Read exact keys for each active prefix window with one shared cache lookup per wave."""
     issued: list[list[Nominee]] = [[] for _ in groups]
     cursors = [0] * len(groups)
     while True:
@@ -241,7 +237,6 @@ def _complete(draft: _Draft, *, label: bool = False) -> list[_Drawing]:
 
 
 def nominate_batch(requests: Sequence[BeamRequest], *, policy: BeamPolicy) -> list[BeamResult]:
-    """Resolve one bounded wave of independent gated bags with bulk exact-key lookups."""
     if len(requests) > 64:
         raise ValueError("a live beam wave can hold at most 64 bags")
     prepared = [_prepare(q, policy) for q in requests]
@@ -270,6 +265,5 @@ def nominate_batch(requests: Sequence[BeamRequest], *, policy: BeamPolicy) -> li
 
 def nominate(p_absent: float | None, formula: str, observations: Sequence[tuple[str, np.ndarray]],
              founders: Sequence[Parent], incumbent_keys: Sequence[str], *, policy: BeamPolicy) -> BeamResult:
-    """Fill an intact shortlist from a frozen ABSENT probability and ordered guarded founders."""
     request = BeamRequest(p_absent, formula, observations, founders, incumbent_keys)
     return nominate_batch((request,), policy=policy)[0]

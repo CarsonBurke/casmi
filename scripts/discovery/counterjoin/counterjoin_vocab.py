@@ -1,5 +1,3 @@
-"""Build a complement-only bridge inventory from the signed physical fit addresses."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +42,6 @@ def addresses():
 
 
 def split(graph):
-    """Every eligible cut contributes exactly its two complementary marked halves."""
     n = len(graph[0])
     if n < 6:
         return []

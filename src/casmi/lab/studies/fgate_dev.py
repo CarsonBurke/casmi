@@ -1,17 +1,3 @@
-"""Checkpoint-selection manifest for forward models with e180 cells (CPU; queue through mlq).
-
-FCP's frozen np/pub C2/C3 development queries and rows (`data/tmp/fcp`) plus a seeded sample of e180 C2/C3
-queries from the retrieval-forward report set (`casmi.forward.rag_eval`, every e180 query's same-formula W1
-rows, metric keys, no truth insertion, W1 order as tie-break). e180 counts as first-class: the hidden test is
-largely obscure synthetic e180-like truths (docs/history/lb-forensics-2026-11-09.md). The sampled e180
-queries are used for selection, so standalone reports should also read e180 without them (`sample.parquet`).
-
-Batches are collated with the per-peak spectrum features (`casmi.forward.data.peak_features`), which models
-with the fwd-v2 gate ignore, so one manifest ranks both. The equal-cell macro covers all six cells.
-
-    mlq submit --memory SIZE -- .venv/bin/python -m casmi.studies.fgate_dev
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +39,6 @@ def e180_sample(per_cell: int, seed: int) -> pl.DataFrame:
 
 
 def audit(sample: pl.DataFrame, cfg: TrainConfig, spectra: SpectrumStore, workers: int) -> dict:
-    """The sampled truths are training-excluded, as molecules, acquisitions and metric-equivalent structures."""
     excluded = set(np.load(ROOT / cfg.splits / "train_excluded_mols.npy").tolist())
     excluded_spectra = set(np.load(ROOT / cfg.splits / "train_excluded_spectra.npy").tolist())
     if not set(sample["mol_id"]).issubset(excluded):
@@ -73,7 +58,7 @@ def audit(sample: pl.DataFrame, cfg: TrainConfig, spectra: SpectrumStore, worker
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/fgate_20261109/dev")
     ap.add_argument("--config", type=Path, default=ROOT / "runs/forward/v2/config.json")
     ap.add_argument("--e180-per-cell", type=int, default=80)

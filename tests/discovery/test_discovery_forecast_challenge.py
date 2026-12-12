@@ -1,5 +1,3 @@
-"""Synthetic algebra checks only. No release outcomes."""
-
 from itertools import product
 
 import numpy as np

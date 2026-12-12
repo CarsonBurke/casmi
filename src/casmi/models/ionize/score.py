@@ -1,11 +1,3 @@
-"""Leak-free within-molecule BagObservation extraction & exact Bayesian scoring.
-
-Strict zero-leak contract:
-- NEVER stores or reads raw `base_peak_intensity` as a feature; every BPI quantity is strictly a
-  within-molecule log-ratio `log(BPI_a / BPI_b)` (algebraically invariant to `BPI -> c * BPI`).
-- Naturally returns `0.0` on any channel absent from query `q` (zero degradation on single-scan queries).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -42,8 +34,6 @@ PREC_BPI_EPS_FRAC = 1e-3
 
 @dataclass(frozen=True)
 class ScanInput:
-    """Minimal per-scan metadata needed for within-molecule ionization & BPI-ratio extraction."""
-
     adduct: str
     mode: str
     bpi: float
@@ -106,8 +96,6 @@ class PrecBpiObs:
 
 @dataclass(frozen=True)
 class BagObservation:
-    """Strictly scale-invariant within-molecule observation extracted from a query's scans."""
-
     pol_obs: PolRatioObs | None = None
     adduct_obs: tuple[AdductRatioObs, ...] = ()
     ce_bpi_obs: tuple[CeDecayObs, ...] = ()
@@ -144,7 +132,6 @@ def is_valid_bpi(bpi: float, is_gnps: bool = False) -> bool:
 
 
 def _norm_mode(mode: str, adduct: str) -> int:
-    """Return 0 for positive, 1 for negative, -1 for unknown."""
     m = (mode or "").strip().lower()
     if m.startswith("pos") or m == "+":
         return 0
@@ -176,13 +163,6 @@ def _pick_matched_pair(
     scans_a: list[tuple[float, float, bool]],
     scans_b: list[tuple[float, float, bool]],
 ) -> tuple[tuple[float, float, bool], tuple[float, float, bool]]:
-    """Pick matched `(bpi, ce, is_step)` pair from two scan lists.
-
-    Priority:
-      1. Lowest common single CE (within 2 eV) -> minimal fragmentation confounding!
-      2. Both stepped CE (max BPI each)
-      3. Max-BPI scan from each list (CE difference handled explicitly by `g_pol(CE; M)`).
-    """
     sgl_a: dict[int, tuple[float, float, bool]] = {}
     for bpi, ce, st in scans_a:
         if not st and math.isfinite(ce):
@@ -209,7 +189,6 @@ def _pick_matched_pair(
 
 
 def extract_bag_observation(scans: list[ScanInput]) -> BagObservation:
-    """Extract all strictly within-molecule ratios & presence indicators from a query's scans."""
     if not scans:
         return BagObservation()
 
@@ -414,11 +393,6 @@ def score_bag(
     lib_prec_off: np.ndarray | None = None,
     lib_pres_off: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Score K candidates `(K, 33)` against `obs`, returning separate per-channel log-likelihood vectors.
-
-    Every vector is within-formula mean-centered (`ll - mean(ll)`) so it is a pure within-formula
-    Bayes factor (returns exact zeros when a channel is not observed in `obs`).
-    """
     k = params.shape[0]
     zeros = np.zeros(k, dtype=np.float64)
     if k == 0:

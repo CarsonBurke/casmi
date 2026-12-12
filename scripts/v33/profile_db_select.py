@@ -1,5 +1,3 @@
-"""CPU-only ABBA timing of masked DB windows on signed fold-1 training inputs."""
-
 from __future__ import annotations
 
 import argparse
@@ -88,7 +86,7 @@ def _compare(bags, variants, scorer=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()

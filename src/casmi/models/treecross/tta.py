@@ -1,22 +1,3 @@
-"""Shared-molecule Test-Time Adaptation (TTA) for frozen TreeCrossFormer checkpoints.
-
-Reuses the condition-independent molecule encoder (`model.mol`: GraphTower + CountFP)
-and exact Triton 2-cut fragment matching (`frag_code`, `frag_stat`, `frag_atoms`) ONCE
-per chunk, then evaluates compact physical nuisance views through `model.spec` +
-`model._score_cross`:
-
-1. Grass-safe peak filtering / reweighting (`soft`, `clip`, `power`) with exact
-   recomputed per-scan `s_energy` and normalized weights `w`.
-2. Collision-energy physics (`CE_eff` grid `{15, 30, 50}` eV on `CE=NaN` scans;
-   individual stepped energies `{E_0, E_1, E_2}` and `CE=NaN` fallback on stepped-CE).
-3. Candidate-permutation-invariant dead/ringing scan veto protecting `e_min` and
-   multi-scan pooling on H1 and NP500.
-
-Because TreeCross-v7b has `use_comparative=False` (pure pairwise cross-encoder) and
-all view-level pooling / dead-scan masks are symmetric in candidate order, exact
-candidate-permutation invariance holds by construction.
-"""
-
 from __future__ import annotations
 
 import math
@@ -35,8 +16,6 @@ from casmi.treecross.model import (
 
 @dataclass(frozen=True)
 class TreeCrossViewSpec:
-    """One physical test-time nuisance view for TreeCross-TTA."""
-
     name: str
     ce_mode: str = "stock"
     ce_value: float = 0.0
@@ -49,8 +28,6 @@ class TreeCrossViewSpec:
 
 
 class TreeCrossMolCache(NamedTuple):
-    """Condition-independent molecule embeddings cached ONCE per chunk."""
-
     z_mol: torch.Tensor
     mol_atoms: torch.Tensor
     mol_atom_valid: torch.Tensor
@@ -64,7 +41,6 @@ def encode_treecross_molecules(
     model: TreeCrossFormer,
     batch: dict[str, torch.Tensor],
 ) -> TreeCrossMolCache:
-    """Run `model.mol` ONCE per chunk."""
     N_mol = batch["g_len"].shape[0]
     z_mol, mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero = model.mol(batch, N_mol)
     if "mol_n_frags" in batch:
@@ -88,7 +64,6 @@ def _transform_ce_tensor(
     ce_mode: str,
     ce_value: float = 0.0,
 ) -> torch.Tensor:
-    """Transform `(..., MAX_CE_VALUES)` CE tensor according to `ce_mode`."""
     if ce_mode == "stock":
         return ce
     out = ce.float().clone()
@@ -131,13 +106,6 @@ def _recompute_scan_energy(
     *,
     grass_schema: bool = False,
 ) -> torch.Tensor:
-    """Vectorized GPU equivalent of `casmi.treecross.data._scan_energy_features` -> `(B_q, S, 4)`.
-
-    When `grass_schema=False` (default for `grass_tau == 0.0` checkpoints), matches
-    `data._scan_energy_features` `[norm_entropy, max_w, low_mz_frac, mean_rel_loss]`.
-    When `grass_schema=True` (`grass_tau > 0.0`), matches `model._recompute_scan_energy_dense`
-    `[f_prec, mean_rmz, std_rmz, w_ent]`.
-    """
     B_q, P = mz.shape
     S = s_valid.shape[1]
     dev = mz.device
@@ -187,7 +155,6 @@ def _transform_treecross_grass(
     grass_param: float = 0.01,
     grass_min_peaks: int = 8,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-scan grass filtering / reweighting on `(B_q, P)` TreeCross peak bags."""
     if grass_mode == "none":
         return w, peak_valid
     B_q, P = w.shape
@@ -237,11 +204,6 @@ def compute_treecross_dead_scan_mask(
     good_thresh: float = 0.25,
     cand_formula_id: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Candidate- and formula-permutation-invariant dead/ringing scan mask `(B_q, S)` bool (True = keep).
-
-    Uses exact 2-cut fragment hit OR subformula annotation match, taking the maximum
-    explained weight fraction across ALL valid candidates in the bag for each scan.
-    """
     w = batch["w"].float()
     pv = batch["peak_valid"].bool()
     si = batch["scan_idx"].long()
@@ -295,10 +257,6 @@ def evaluate_treecross_view(
     return_h: bool = False,
     return_expl: bool = False,
 ):
-    """Evaluate one `TreeCrossViewSpec` reusing `mcache` (`model.mol`) and `frag_code/stat/atoms`.
-
-    Returns `(score (B_q, C), bi_score (B_q, C), h_base (B_q, C, d_cross) | None)`.
-    """
     mz = batch["mz"]
     pmz = batch["pmz"]
     w = batch["w"]
@@ -413,7 +371,6 @@ def evaluate_treecross_view(
 
 
 def default_treecross_tta_views() -> tuple[TreeCrossViewSpec, ...]:
-    """Comprehensive diagnostic + production view grid for TreeCross-TTA."""
     return (
         TreeCrossViewSpec(name="stock"),
         TreeCrossViewSpec(name="grass_soft_01", grass_mode="soft", grass_param=0.01),
@@ -453,12 +410,6 @@ def score_treecross_tta_prod_v1(
     return_per_view_h: bool = False,
     return_per_view_expl: bool = False,
 ):
-    """Production shared-molecule TreeCross-TTA (`0.40 stock + 0.35 grass_clip_01_veto + 0.25 grass_soft_01`).
-
-    Reuses `model.mol` and Triton 2-cut fragment matches ONCE per chunk. When `return_per_view_h=True`,
-    returns weighted `(weight, h_base)` pairs so full-bag Flash v3 RAG can be applied per view and pooled
-    linearly with exact SwapGuard compliance. When `enabled=False`, runs exact stock scoring.
-    """
     mcache = encode_treecross_molecules(model, batch)
     if not enabled:
         res0 = evaluate_treecross_view(

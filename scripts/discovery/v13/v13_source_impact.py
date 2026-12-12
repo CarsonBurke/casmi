@@ -1,5 +1,3 @@
-"""Split a likelihood correction into calibrated source masses and within-source order."""
-
 from __future__ import annotations
 
 import json
@@ -12,7 +10,6 @@ SLOPES = (0.125, 0.25, 0.5)
 
 
 def rank(source, tie, score):
-    """Stable per-channel order and mass of its highest 25 uncollapsed rows."""
     order = np.lexsort((tie, -score, source))
     group = source[order]
     starts = np.r_[0, np.flatnonzero(np.diff(group)) + 1]
@@ -56,7 +53,6 @@ def split(old, native, owner, hyp, tie, slopes):
 
 
 def order(owner, tie, scores, symbol, valid):
-    """Collapse a metric alias once at its best score before counting positions."""
     sort = np.lexsort((tie, -scores, owner))
     sort = sort[valid[sort]]
     first = np.full(symbol.max() + 1, len(sort), np.int64)

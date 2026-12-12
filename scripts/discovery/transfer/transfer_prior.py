@@ -1,5 +1,3 @@
-"""Read a signed public catalogue projection for exactly one observation role."""
-
 from __future__ import annotations
 
 import hashlib

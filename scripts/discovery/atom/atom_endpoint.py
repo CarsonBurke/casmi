@@ -1,5 +1,3 @@
-"""Reader whose ion queries address feasible directed cleavage endpoints."""
-
 import json
 from time import perf_counter
 from typing import NamedTuple

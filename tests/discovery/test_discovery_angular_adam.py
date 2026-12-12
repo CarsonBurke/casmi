@@ -1,5 +1,3 @@
-"""Preserve the 40314 update on the factor reader and support additional graph maps."""
-
 import copy
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Immutable candidate menus. The issuer never opens the answer ledger."""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +20,6 @@ POPULATION = {"fit": (70902, 360990403, 8848807), "receiver": (18038, 88171434, 
 
 
 def top(row, k):
-    """Select the first k in stable descending score order, including exact boundary ties."""
     if len(row) <= k:
         return np.argsort(-row, kind="stable")
     cutoff = np.partition(row, len(row) - k)[-k]
@@ -32,7 +29,6 @@ def top(row, k):
 
 
 def select(prices, bank, layout, *, depth=DEPTH):
-    """Translate the source's query-major score addresses to physical representative ordinals."""
     n = len(bank.owners)
     require(
         depth > 0
@@ -55,8 +51,6 @@ def select(prices, bank, layout, *, depth=DEPTH):
 
 @dataclass(frozen=True, slots=True)
 class Packed:
-    """Lazy gather from the signed source. No second packed store."""
-
     bank: object
     sid: np.ndarray
 

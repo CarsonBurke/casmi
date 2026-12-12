@@ -1,5 +1,3 @@
-"""Literal synthetic event, answer, tie and action enumeration for the pre-search policy."""
-
 from dataclasses import replace
 from fractions import Fraction
 from itertools import product

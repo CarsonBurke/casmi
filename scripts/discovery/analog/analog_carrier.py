@@ -1,5 +1,3 @@
-"""Blind V5 donor controls for precursor chemistry. No decoder or outcome inputs."""
-
 from __future__ import annotations
 
 import hashlib
@@ -29,12 +27,6 @@ STANDARD = ("[M+H]+", "[M+Na]+", "[M+K]+", "[M-H]-")
 
 
 def controls(src, groups, adducts):
-    """Pack retrieval arguments. Every arm keeps native fragment m/z and carrier labels.
-
-    Nonstandard single monomers are mapped to the precursor expected if their
-    fragments carry the bank's conventional ion. Charge and cluster changes
-    need a separate hypothesis and never change the measured m/z here.
-    """
     names = adducts.names
     ids, pmz = src.s_adduct, src.s_pmz
     check(
@@ -106,7 +98,6 @@ def controls(src, groups, adducts):
 
 
 def nominate(packed, bank, threads=1):
-    """V5-compatible int32[N,16] ordinals and float32[N,16,2] similarities."""
     n = len(packed[-1])
     hits, similarities = query_batch(
         *packed,
@@ -154,7 +145,6 @@ def _digest(arrays):
 
 
 def replay(arms, bank, threads=1, *, expected=None):
-    """Reuse native answers only when the relevant packed arguments are identical."""
     native = arms["native"]
     results = {"native": nominate(native, bank, threads)}
     if expected:
@@ -179,7 +169,6 @@ def replay(arms, bank, threads=1, *, expected=None):
 
 
 def _load():
-    """Only approved projected measurements and numerical donor-bank assets."""
     manifest = bound(BUNDLE / "manifest.json", MANIFEST)
     custody = manifest["custody"]
     check(

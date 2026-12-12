@@ -1,5 +1,3 @@
-"""Split the centered location score before any raw outcomes are attached."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ PAIRS = tuple(p for arm in ARMS for p in ((arm, "erased"), ("conditional", arm))
 
 
 def split(values, scans, opportunities, measured):
-    """The three window gains average to a nonpositive Jensen term."""
     aligned, plus, minus, erased = (values[k] for k in PARENTS)
     require(
         aligned.ndim == 2
@@ -78,7 +75,6 @@ def projection(role, report):
 
 
 def exposure(axis, support, scans):
-    """Count any displacement to ensure a phase-invariant density measure."""
     require(
         len(axis) == len(scans) + 1
         and axis[0] == 0
@@ -145,7 +141,7 @@ def publish(run, fit, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("module")
     parser.add_argument("fit")
     parser.add_argument("pin")

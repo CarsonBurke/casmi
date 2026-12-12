@@ -1,5 +1,3 @@
-"""Independent checks of recurrence, acquisition direction and role isolation."""
-
 from dataclasses import replace
 
 import numpy as np

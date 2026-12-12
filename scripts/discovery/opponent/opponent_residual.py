@@ -1,5 +1,3 @@
-"""Falsification controls for source detection without consulting any answers."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 

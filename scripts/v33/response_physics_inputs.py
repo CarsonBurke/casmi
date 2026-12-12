@@ -1,5 +1,3 @@
-"""Target-free source and peak indices for the frozen development response study."""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +21,7 @@ from scripts.v33.ion_teacher_features import MAX_IONS, observations
 RESPONSE = Path("data/tmp/v34_response_20261211")
 RECEIPT = "cd481f515c62838fc2a66f3a9595e22c702eff4921e944a355501e788f38ddf2"
 MANIFEST = "6310865d6be7985119e646845733890dc006486130706c52ae696e1b6a95b979"
-FEATURES = "1771212dbd63db34c8f25e0b9f1e83a99579ca74f0ca6757f9a47e5ec56e1706"
+FEATURES = "c435e152801a3a6ef534995e547ba3df86f38be8135e63bb1d50b0164376c310"
 FRAGS = 120_000
 INSTANCES = 512
 
@@ -33,7 +31,6 @@ def digest(a):
 
 
 def peak_slots(sp, ids, peaks):
-    """Position in the complete scan, including duplicate m/z and stable top-k ties."""
     slots = np.empty(len(peaks.mz), np.int64)
     mz, weights, off = map(np.asarray, (sp.mz, sp.w, sp.off))
     for i, sid in enumerate(ids):
@@ -120,7 +117,6 @@ def inputs():
 
 
 def blocks(nf, *, fragments=FRAGS, instances=INSTANCES):
-    """Keep each ordered x,y graph pair together, with bounded fragment and instance work."""
     require(nf.ndim == 1 and len(nf) % 2 == 0 and instances >= 2 and fragments > 0, "bad paired sizes")
     starts = np.r_[0, np.cumsum(nf.reshape(-1, 2).sum(1))]
     i = 0

@@ -1,5 +1,3 @@
-"""Bind held formula-picking roles to physical query stores and separate the late labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def bound_json(inputs: Inputs, path: Path, expected: dict | str) -> dict:
 
 
 def verify_bags(labels: pl.DataFrame, bags: pl.DataFrame, expected: int) -> None:
-    """Check exact physical scan lists using independent signed bag roles."""
     paired = labels.select("bag_id", "spectra").join(
         bags.rename({"spectra": "physical"}), on="bag_id", how="left", validate="1:1",
     )
@@ -140,7 +137,6 @@ def clean_z_roles(data: Path, inputs: Inputs) -> tuple[pl.DataFrame, Path, dict]
 
 
 def physical_roster(roles: pl.DataFrame, metadata: pl.LazyFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Project original scan metadata while preserving one unique physical bag per query."""
     queries = roles.select(
         pl.col("qid", "bag_id").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)),
     ).sort("qid")
@@ -219,7 +215,6 @@ def build(data: Path, stage: Path, selected: tuple[str, ...]) -> tuple[dict, dic
 
 
 def open_score_panel(score: Path, panel: str) -> tuple[Path, Path]:
-    """Verify the predictor input without reading any held formula or metric-key labels."""
     manifest = json.loads((score / "manifest.json").read_text())
     if manifest["format"] != SCORE_FORMAT or panel not in manifest["panels"]:
         raise ValueError("unknown signed formula-picking input")
@@ -233,7 +228,7 @@ def open_score_panel(score: Path, panel: str) -> tuple[Path, Path]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path)
     parser.add_argument("--panels", choices=PANELS, nargs="+", default=PANELS)

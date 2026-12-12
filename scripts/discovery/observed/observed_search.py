@@ -1,10 +1,3 @@
-"""Production and replay input for the inverse. No molecular answer columns are loaded.
-
-All IDs are opaque. Use from_parquet for fresh measurements or load(role, pin)
-for an immutable projection. Formula branches reference the physical catalogue
-representatives via [start, start+size), removing the globally banned rows.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +84,6 @@ class Projection:
 
     @property
     def batch(self):
-        """Only usable monomer acquisitions, in order of nonempty owner rows."""
         if self.physical is not None:
             return self.physical
         if self.raw is None or self.binding is None:
@@ -158,7 +150,6 @@ class Projection:
 
 
 def read(path, vocab=None):
-    """Restrict to actual acquisition columns before materializing any rows."""
     vocab = inverse_live.adducts() if vocab is None else tuple(vocab)
     require(
         hashlib.sha256("\n".join(vocab).encode()).hexdigest() == panel_spectra.ADDUCTS_SHA,
@@ -368,7 +359,7 @@ def load(role, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=(*DATA, "prospective"))
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--sha")

@@ -1,37 +1,3 @@
-"""Which hidden-test compositions are consistent with every leaderboard score, and what do they predict?
-
-The headline (`casmi.eval.report`) fixes the test composition by hand: class mix 0.16 / 0.45 / 0.39 (a forum
-estimate), C2 obscurity 1 (chosen so the prior-only probe matches its LB score), and a non-NP share 0.22
-(chosen so the NP-first probe matches). Each knob was fitted to one probe, so nothing is left to validate
-it, and the pipeline submissions still land far below it (0.325 against about 0.40). Here the composition
-is a free mixture of eval sub-populations, scored against all LB results jointly:
-
-  C1      C1 queries (np and pub, pool-balanced)
-  C1n     the same with truths cleared of COCONUT/LOTUS membership (`*_clr`: popular non-members)
-  C2      C2 queries, importance-weighted at obscurity a (`casmi.eval.report.query_weights`)
-  C2n     the same, cleared
-  U       e180 C2 queries: unpopular synthetic non-members measured on the test instrument
-  C3      np and pub C3 queries at obscurity a (generation-reachable, eval novelty)
-  Z       nothing any system finds (novel beyond generation, or outside every database)
-
-For each composition (a grid over the simplex) and a, the predicted public-LB vector is the mixture mean
-of per-query reciprocal ranks (`casmi.studies.query_rr`, expected over tie breaks), and its sampling
-covariance is the mixture covariance over `--n-public` molecules. The likelihood of the observed LB
-vector is Gaussian with that covariance plus `--model-sd` of per-system model error (the eval's queries
-are only stand-ins for the test's). With a flat prior over the grid, the posterior gives each
-composition's weight, and with it the predicted score of every system, LB-scored or pending.
-
-What the outputs are: a system's predicted score is the posterior of its mixture mean (composition
-uncertainty only; sampling and model error shape the posterior but are not added back), and `--boot`'s
-paired difference adds eval-query resampling under that posterior. Neither includes the per-system model
-error the likelihood assumes, so P > 0 is not the probability of beating the reference on the test; a
-related pair shares part of that error, an unrelated one does not (ABLATIONS, October24 (b)). `--json`
-carries a receipt (`casmi.receipt`) of every input, setting and module the result depends on.
-
-    CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.lb_calibration --rr query_rr.parquet \
-        --extra e7_clr.parquet v2base_clr.parquet --lb prior=0.119 np_prior=0.169 e7=0.325 v2base=0.318
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,8 +17,6 @@ OBSCURITY = (0.0, 0.25, 0.5, 0.75, 1.0)
 
 
 def load(rr: Path, extra: list[Path], alias: list[str]) -> pl.DataFrame:
-    """The per-query table plus columns of `extra` tables (only those it lacks; extra tables cover a subset
-    of queries), and `new=old` column aliases (e.g. a ranker whose cleared scores another table holds)."""
     df = pl.read_parquet(rr)
     for e in extra:
         x = pl.read_parquet(e)
@@ -66,8 +30,6 @@ def load(rr: Path, extra: list[Path], alias: list[str]) -> pl.DataFrame:
 
 def component_values(df: pl.DataFrame, queries: pl.DataFrame, systems: list[str], a: float,
                      c1_pools: tuple[str, ...] = ("np", "pub")) -> list[tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
-    """Per component (None for Z): row indices into `df`, normalised weights (Q,) and reciprocal ranks (Q, S).
-    `c1_pools` restricts the C1 components (`np` alone: test-instrument queries against other libraries)."""
     w = query_weights(queries, df.select("qid", "truth_pop"), a, pools={"np": 0.5, "pub": 0.5})
     d = df.with_row_index("row").join(w, on="qid", how="left")
     clr = {s: (f"{s}_clr" if f"{s}_clr" in d.columns else s) for s in systems}
@@ -96,7 +58,6 @@ def component_values(df: pl.DataFrame, queries: pl.DataFrame, systems: list[str]
 
 
 def component_moments(values: list, n_s: int) -> tuple[np.ndarray, np.ndarray]:
-    """Per component: weighted mean (C, S) and second moment (C, S, S) of the systems' reciprocal ranks."""
     mean = np.zeros((len(COMPONENTS), n_s))
     second = np.zeros((len(COMPONENTS), n_s, n_s))
     for k, v in enumerate(values):
@@ -108,7 +69,6 @@ def component_moments(values: list, n_s: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def boot_means(values: list, counts: np.ndarray, n_s: int) -> np.ndarray:
-    """Component means (B, C, S) under bootstrap query multiplicities `counts` (B, rows of `df`)."""
     out = np.zeros((len(counts), len(COMPONENTS), n_s))
     for k, v in enumerate(values):
         if v is not None:

@@ -1,5 +1,3 @@
-"""Preserve the released reader's output, gradients and intervention contract."""
-
 import pytest
 import torch
 from test_inverse_path_reader import fixture

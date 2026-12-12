@@ -1,5 +1,3 @@
-"""Synthetic menu, objective and partition controls for redundant-source omission."""
-
 from dataclasses import replace
 
 import numpy as np

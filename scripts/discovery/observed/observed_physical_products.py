@@ -1,5 +1,3 @@
-"""Signed incremental projection for the monomer product-evidence gate."""
-
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +57,6 @@ def proof():
 
 
 def recover(old, new):
-    """Prefer *full* prices and consult old late prices only for otherwise novel exposures."""
     left = ext.alignment(old["full"], new)
     right = ext.alignment(old["late"], new)
     return np.where((left < 0) & (right >= 0), right + new.sid.shape[1], left).astype(np.int16)

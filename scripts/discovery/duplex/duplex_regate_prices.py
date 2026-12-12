@@ -1,5 +1,3 @@
-"""Lock unchanged operating point, fixed-menu intervention and diagnostics."""
-
 import argparse
 import json
 
@@ -135,7 +133,7 @@ def catalogue(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         io.publish(ROOT / "catalogue.json", scope, **run(parser.parse_args().pin))

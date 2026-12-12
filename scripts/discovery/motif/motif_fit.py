@@ -1,5 +1,3 @@
-"""Single-network training on local structural differences within FIT inventories."""
-
 from __future__ import annotations
 
 import sys

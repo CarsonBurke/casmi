@@ -1,10 +1,3 @@
-"""Project anonymous B4 measurements onto production-only K1 axes.
-
-Only approved observations and K1 chemistry enter. The active training mask
-is applied later by the authorized deployment plan. The prefix profile is
-retained on the data filesystem and reused by reflink on publication.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +82,6 @@ def fit():
 
 
 def _open(proof):
-    """No offsets, menu energies, assignments, gradients, or training decisions."""
     read = trajectory_site_deploy_inputs._doc
     doc = read(deployment_coordinates.ROOT, proof["coordinates"])
     menu = doc["binding"]["menu"]
@@ -144,7 +136,6 @@ POLICY_WIDTH = deployment_menu_projection.source.DEPTH
 
 
 def _observations(batch, start, stop):
-    """Two nested contiguous intervals, preserving exact signed occurrence order."""
     a, b = batch.owner_offsets[[start, stop]]
     lo, hi = batch.peak_off[[a, b]]
     view = SimpleNamespace(
@@ -160,7 +151,6 @@ def _observations(batch, start, stop):
 
 
 def _compact(code, values):
-    """Preserve both directions jointly. Exactly all-zero words share one level."""
     present = np.any(values.view(np.uint64).reshape(-1, 8), axis=1)
     rows = values[present]
     level = np.cumsum(present, dtype=np.int32)
@@ -238,7 +228,6 @@ def _geometry(b):
 
 
 def _primary(stage, b, pool):
-    """Use released chemistry columns only, independent of any paired acquisitions."""
     primary = path_primary_issue
     doc = path_archive._receipt(primary.ROOT, path_ladder_virtual.PRIMARY, primary.binding())
     spec = {k: ("u1", (v["cuts"],)) for k, v in doc["roles"].items()}
@@ -334,7 +323,7 @@ def run(pin, stage, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile", action="store_true")
     mode.add_argument("--prefix")

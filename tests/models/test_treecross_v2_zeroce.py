@@ -1,5 +1,3 @@
-"""Focused unit tests for TreeCross-v2-10xData-ZeroCE (SpecDenoise ABC + NL-PairBias + LatentCE + CE<=0 fix + SwapGuard)."""
-
 from dataclasses import replace
 
 import numpy as np

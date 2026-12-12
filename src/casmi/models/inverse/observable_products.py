@@ -1,10 +1,3 @@
-"""Learn the degree of independence of redundant routes to an elemental product.
-
-Count equivalent products across first and second cuts. The same rate
-correction must apply before posterior assignment and in the unobserved
-integral. The mark response may additionally depend on multiplicity.
-"""
-
 from __future__ import annotations
 
 import math
@@ -20,7 +13,6 @@ ARMS = ("root", "exponent", "resolved", "public")
 
 
 def mixed(mass, area, reliability, scans):
-    """Uncertain total activity shared across products. Mark states stay fixed."""
     scale = scans.clamp_min(1).rsqrt()[:, None]
     m = mass.view(*area.shape, -1)
     count = reliability.sum(-1, keepdim=True)

@@ -1,5 +1,3 @@
-"""One exposure per measured owner and compact catalogue address, independently masked by role."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -42,7 +40,6 @@ def binding():
 
 @njit(cache=True, nogil=True)
 def reduce_routes(offsets, parent, branch, evidence, start, width):
-    """Group contiguous shifts by query and source composition, preserving maximal evidence."""
     count = 0
     for i in range(len(offsets) - 1):
         for j in range(offsets[i], offsets[i + 1]):

@@ -1,5 +1,3 @@
-"""Restore calibrated novelty on the raw product roster, with no measured outcomes."""
-
 from __future__ import annotations
 
 from time import perf_counter

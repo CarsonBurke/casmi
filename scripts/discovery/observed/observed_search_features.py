@@ -1,5 +1,3 @@
-"""Summary of acquisition state and conserved ion evidence in physical formula order."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -94,7 +92,6 @@ def workers():
 
 
 def split_batches(batch, route_counts, work=2_000_000):
-    """Partition owner-complete ranges by product-branch pairs."""
     extent = np.diff(batch.peak_off[batch.owner_offsets])
     cumulative = np.r_[0, np.cumsum(extent * route_counts, dtype=np.int64)]
     left = 0
@@ -106,7 +103,6 @@ def split_batches(batch, route_counts, work=2_000_000):
 
 
 def incremental(panel, batch, grid, prior_counts):
-    """Project only acquisition changes. Untouched rows are loaded from their parent."""
     changed = panel.counts > prior_counts
     require((panel.counts >= prior_counts).all(), "non-monotone acquisition scope")
     active = np.flatnonzero(changed)
@@ -150,7 +146,6 @@ def incremental(panel, batch, grid, prior_counts):
 
 
 def merge(values, panel, delta, previous):
-    """Rebuild a role in signed incidence order, including owners with zero branches."""
     previous_counts = np.zeros_like(panel.counts) if previous is None else previous.counts
     require((panel.counts >= previous_counts).all(), "non-monotone release")
     changed = panel.counts > previous_counts

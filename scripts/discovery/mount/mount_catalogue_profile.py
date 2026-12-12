@@ -1,5 +1,3 @@
-"""Measure the real portable encoder and authenticate its largest signed ranges."""
-
 from pathlib import Path
 from time import perf_counter
 

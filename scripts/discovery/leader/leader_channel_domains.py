@@ -1,5 +1,3 @@
-"""Paired sensitivities of frozen modern odds on the matched development populations."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ CONTRASTS = [(f"{r}_{s}", f"{r}_base") for r in ("global", "direct") for s in AR
 
 
 def aggregate(group, cells, grades, contrasts, *, draws=8192):
-    """Use identical family counts for both sides and all matched populations."""
     names = list(grades)
     matrix = np.column_stack(list(grades.values()))
     require(len(group) == len(matrix) and np.all((matrix >= 0) & (matrix <= 1)), "bad owner scores")

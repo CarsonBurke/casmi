@@ -1,18 +1,3 @@
-"""Condition every ion of a raw offer on one coherent precursor channel.
-
-The virtual reader sees one row per distinct parent-channel profile on an
-owner's menu. Every retained slot maps to exactly one virtual position. Only
-the interpretation of the adduct changes in .values. The measured m/z, loss,
-precursor m/z, acquisition and power stay as measured.
-
-channel[v,p] holds search.channels(original_adduct) ordinal + 1, or zero
-when no parent channel fits. Bit 4 marks ambiguous assignments, bit 5 marks
-distinct admitted carriers. For unsupported peaks keep the observed tuple
-and its original matching convention. isotope[h] is the number of selected
-parent heavy atoms retained on the product by that event. Restore individual
-corrections to their original menus before any cross-candidate normalization.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -47,7 +32,6 @@ class Conditional:
         raise AttributeError(name)
 
     def restore(self, delta):
-        """Scatter scalar corrections on the trailing virtual axes. Original padding is zero."""
         require(tuple(delta.shape[-2:]) == self.position.shape, "wrong virtual score axis")
         live = self.position >= 0
         original = self.position[live]
@@ -305,7 +289,6 @@ def _events(index, values, raw, heavy, shift, element):
 
 
 def condition(raw, *, isotopes=True):
-    """Return a virtual-owner bridge object. .restore(delta) returns physical slot order."""
     bridge.match.validate(raw.index, raw.values, raw)
     owner, position, index, values, channel, heavy, shift, element = _profile(raw)
     active = heavy if isotopes else np.zeros_like(heavy)

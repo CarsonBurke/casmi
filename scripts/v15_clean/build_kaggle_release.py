@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""Stage the minimal private Kaggle delta dataset (`marvintmb/casmi-v15-clean-5eng`).
-
-Reuses the 6 already-uploaded Kaggle datasets (`casmi-assets`, `casmi-isomers-morgan2`,
-`casmi-torch-site`, `casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix`,
-`casmi-writer-c2-slotfill-safe-nr`, `casmi-package-v7`) and uploads ONLY:
-  - `src/casmi/` (latest merged `main` `ef3655d2a` + `v15_clean`, verified 0 missing transitive imports),
-  - `scripts/v15_clean/run_v15_stage.py`,
-  - `issuer_v32/` (`v32_5eng_coalesce_sawri/model/`, ~7 MB),
-  - 7 clean checkpoints (`fwd6b_v2/ema_best.pt`, `specuni_v33/ema_stage2a.pt`, `specdelta_v2/best.pt`,
-    `e2e_v2/best.pt`, `c1_v5/best.pt`, `s1u_v5/ema_final.pt`, `se3/best.pt`) — reusing
-    `E2E-v10.2`, `e2e_backbone`, `fh_writer`, and `fh_index` from `casmi-package-v7`,
-  - `se3_cache/` (`specembed_ann_v3_library_open_v2`, strict allowlist),
-  - `c1_corpus/` (`library_open_v2`, strict allowlist, ZERO NIST / ZERO H2 / ZERO pc_sids),
-  - `casmi-v15-release.json`, `casmi-release.json`, and `dataset-metadata.json` (`isPrivate: true`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -108,7 +92,6 @@ def _copy_src_tree(src_root: Path, dst_root: Path) -> int:
 
 
 def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
-    """AST-verify that every `casmi.*` import reachable from staged v15 scripts resolves under `staging/src`."""
     src_root = staging / "src"
     entry_files = [
         staging / "scripts/v15_clean/run_stage_a.py",
@@ -188,7 +171,6 @@ def build_v15_release(
     link_mode: str = "copy",
     skip_corpus: bool = False,
 ) -> dict[str, object]:
-    """Build and verify the `v15-clean-5eng` Kaggle delta release dataset."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -337,7 +319,7 @@ def build_v15_release(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=_DATA_ROOT / "data/kaggle/casmi-v15-clean-5eng")
     ap.add_argument("--fwd6b-v2", type=Path, default=_DATA_ROOT / "runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt")
     ap.add_argument(

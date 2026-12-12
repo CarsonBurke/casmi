@@ -1,9 +1,3 @@
-"""Read only columns that survive the signed event and edge substitution.
-
-The original independent plan and audit were built on unabridged inputs.
-Reconstruct their exact plan and compare every hash before returning.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -54,7 +48,6 @@ def _columns(cols, requested, workers):
 
 
 def _check(one, two, cuts, events):
-    """Validate native address extents before activating the compressed fields."""
     require(
         one.hit_off[0] == two.off[0] == one.cut_off[0] == one.cut_off[1] == 0
         and two.ring_off[0] == two.ring_off[1] == 0

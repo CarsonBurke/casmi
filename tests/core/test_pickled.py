@@ -1,6 +1,3 @@
-"""`casmi.structure.pickled` reads drawn graphs and fingerprints from RDKit's pickles equal to RDKit's own API, byte
-for byte, and hands RDKit what it does not cover."""
-
 import numpy as np
 import pytest
 from rdkit import Chem, RDLogger
@@ -46,7 +43,6 @@ def test_records_equal_rdkits_on_drawn_structures():
 
 
 def test_records_equal_rdkits_with_explicit_hydrogens():
-    """Hydrogen atoms enter Morgan's invariants and the atom pairs, not the torsion paths."""
     mols = [Chem.AddHs(Chem.MolFromSmiles(s)) for s in CASES[:60]]
     assert (_status(mols) == pickled.OK).all()
     _assert_equal(mols)
@@ -60,8 +56,6 @@ def test_what_the_reader_does_not_cover_is_made_by_rdkit(smiles):
 
 
 def test_an_atom_rdkit_rejects_is_rejected_by_rdkit():
-    """An explicit valence below the atom's bonds and hydrogens (RDKit's numPiElectrons invariant): the reader
-    hands it to RDKit, which raises as it would have."""
     mol = Chem.RWMol(Chem.MolFromSmiles("CC"))
     mol.GetAtomWithIdx(0).SetHybridization(Chem.HybridizationType.SP2)
     mol.GetAtomWithIdx(0).SetNumExplicitHs(2)
@@ -91,7 +85,6 @@ def test_graphs_are_made_only_where_asked():
 
 
 def test_another_rdkit_makes_every_record_with_rdkits_api(monkeypatch):
-    """The reader repeats one RDKit's rules (`RDKIT_VERSION`): under another its pickles are not read at all."""
     mols = [Chem.MolFromSmiles(s) for s in CASES[:10]]
     monkeypatch.setattr(pickled.rdkit, "__version__", "0.0.0")
     monkeypatch.setattr(pickled, "_chunk", None)
@@ -99,7 +92,6 @@ def test_another_rdkit_makes_every_record_with_rdkits_api(monkeypatch):
 
 
 def test_the_installed_rdkit_is_the_gated_one():
-    """An RDKit upgrade turns the reader off (`RDKIT_VERSION`); this fails so the gate is rerun and it is moved."""
     import rdkit
 
     assert rdkit.__version__ == pickled.RDKIT_VERSION

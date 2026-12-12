@@ -1,5 +1,3 @@
-"""F-world (`casmi.one.fworld`): world spectra drawn from F's items, and the verifier that scores them (CPU)."""
-
 from __future__ import annotations
 
 import math
@@ -50,7 +48,6 @@ def test_cosine_of_a_spectrum_with_itself_is_one_and_disjoint_zero():
 
 
 def test_verifier_is_the_world_likelihood(batch):  # noqa: F811
-    """With the constant gate, F's spectrum log-likelihood is sum_p w_p log((1 - eps) sum_i pi_i N(dmz) + eps / pmz)."""
     b, _ = batch
     m, t = Model(), tensors(b)
     eps = 0.2

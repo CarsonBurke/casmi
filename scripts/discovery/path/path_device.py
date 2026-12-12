@@ -1,10 +1,3 @@
-"""Materialize a signed physical archive in one pass, preserving the reader ABI.
-
-Each worker streams a bounded sequence of opaque bytes to private storage.
-The bytes hashed are exactly the bytes transferred. No addresses are used
-and no model operations are performed until all validation has succeeded.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -115,8 +108,6 @@ def _oracle(table, data):
 
 
 class Table(path_reader_fit.Table):
-    """Same batch(), cost, sentinel, cap, proof and prior as the original table."""
-
     def __init__(self, role, *, verify=False, stats=None):
         if role == "historical":
             super().__init__(role)

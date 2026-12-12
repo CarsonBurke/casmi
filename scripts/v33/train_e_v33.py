@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Modernized Sharded Streaming Trainer for ``E-v33-full`` (``BilateralPairformerV33``).
-
-Features:
-  - Streams multi-shard packs (e.g. ``25.5k + 80k = 105k`` owners) with bounded host RSS.
-  - 3-bucket static ``P_pad`` batching (e.g. ``48,96,128`` or ``64,128,192``) for fast ``torch.compile``.
-  - BF16 AMP, gradient clipping, NorMuon (2D Pairformer trunk) + AdamW (separated decay/no-decay),
-    per-step linear warmup + WSD / cosine decay, and EMA weights (``ema_decay=0.995``).
-  - Unified loss: full-union listwise CE + same-formula-only CE + Stream-A auxiliary pure-physics CE.
-  - Cross-fitted OOF Stream-B calibration mode (``--fit-stream-b-only``, Rule 3).
-  - Automatic Rule-5 validation gates:
-      1. Same-formula precursor-matched swap AUROC gate (``<= 0.52``) on Stream A ``delta_phys``.
-      2. Permuted-template control.
-      3. Absent-bin candidate-permutation leak control (Red-team Upgrade #5).
-      4. Cleared-prior evaluation alongside full-context and Stream-A metrics.
-  - Complete Rule-8 ablation CLI flags:
-      ``--context-mode {dual_stream,context_in_trunk,posthoc_pi_only}``, ``--no-templates``,
-      ``--no-absent-peaks``, ``--no-candidate-axis``, ``--no-gen-negatives``,
-      ``--optim {normuon,adamw}``, ``--max-obs-peaks``, ``--max-absent-peaks``,
-      ``--d-model``, ``--n-layers``, ``--seed``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +68,6 @@ def _strip_compiled_prefix(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Te
 
 
 def list_pack_shards(pack_paths: Sequence[str | Path]) -> list[Path]:
-    """Expand one or more ``.npz`` / ``.pt`` files or shard directories into a sorted list of shard paths."""
     shards: list[Path] = []
     for raw in pack_paths:
         p = Path(raw)
@@ -117,7 +95,6 @@ def load_shard_bags(shard_path: Path) -> list[dict[str, Any]]:
 
 
 def resolve_p_buckets(spec: str | None, max_peaks: int) -> tuple[int, ...]:
-    """Resolve 3 static ``P_pad`` buckets for ``torch.compile``."""
     mp = max(1, int(max_peaks))
     if spec and str(spec).strip().lower() not in ("", "auto"):
         vals = sorted({min(mp, max(1, int(tok.strip()))) for tok in str(spec).split(",") if tok.strip()})
@@ -131,7 +108,6 @@ def resolve_p_buckets(spec: str | None, max_peaks: int) -> tuple[int, ...]:
 
 
 def resolve_c_buckets(spec: str | None) -> tuple[int, ...] | None:
-    """Resolve optional static ``C_pad`` buckets for ``torch.compile`` (or ``None`` when disabled)."""
     if spec is None:
         return None
     s = str(spec).strip().lower()
@@ -153,7 +129,6 @@ def iter_bucketed_batches(
     shuffle: bool,
     rng: random.Random,
 ) -> list[tuple[int | None, int, list[Mapping[str, Any]]]]:
-    """Group bags into static ``(C_pad, P_pad)`` buckets and yield ``(pad_c, pad_p, bag_slice)`` batches."""
     by_bucket: dict[tuple[int | None, int], list[Mapping[str, Any]]] = defaultdict(list)
     for b in bags:
         p_raw = min(int(b["peak_ll"].shape[1]), int(max_peaks))
@@ -188,7 +163,6 @@ def train_one_step(
     ema: ModelEMA | None = None,
     ema_source_model: torch.nn.Module | None = None,
 ) -> dict[str, float]:
-    """Run one forward + backward + optimizer (+ optional EMA) step on a collated v33 batch."""
     model.train()
     opt_bundle.zero_grad(set_to_none=True)
     dev_type = batch["peak_ll"].device.type
@@ -266,11 +240,6 @@ def run_validation_gates(
     seed: int = 20261212,
     ema: ModelEMA | None = None,
 ) -> dict[str, Any]:
-    """Run all validation metrics + Rule-5 leak gates (using EMA weights when enabled).
-
-    Collates the full validation set strictly on CPU and slices mini-batches onto ``device`` inside
-    each gate so large validation panels (e.g. N=1012, C=608, P=192) never OOM GPU VRAM!
-    """
     del device
     c = model.cfg
     val_batch = collate_v33_bags(

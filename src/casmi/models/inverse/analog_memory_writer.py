@@ -1,10 +1,3 @@
-"""Marginalize parent explanations on the same measured likelihood as the inventory.
-
-C is the rooted-completion channel. W is the parent-reconstruction channel.
-All observed sources use one physical model. Scores here are log likelihoods;
-the reader never sees which graph came through a writer.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -13,7 +6,6 @@ from casmi.inverse.analog_memory_presence import Classes, _sum
 
 
 def corroboration(base, gain, preserved, free):
-    """Sum baseline and extra path volumes stably, including exactly zero extra evidence."""
     if gain.shape != base.shape or not np.isfinite(gain).all() or (gain < 0).any():
         raise ValueError("invalid extra parent volume")
     added = np.full(gain.shape, -np.inf)
@@ -24,15 +16,6 @@ def corroboration(base, gain, preserved, free):
 
 
 class Writer:
-    """A single posterior over D + C + W issued drawings.
-
-    All arrays share N measurements. D has J columns. C and W have K each.
-    The absent-route prior includes the probability of unavailable candidates.
-    Removing a candidate therefore never entitles alternatives to its mass.
-    -1 in alias blocks catalogue duplicates, unauthorized keys and padding.
-    Each surviving metric identity receives one price after formula evidence.
-    """
-
     def __init__(self, prior, measured, before, delta, alias, gain, represented):
         if prior.ndim != 2 or gain.ndim != 2:
             raise ValueError("malformed writer inputs")
@@ -72,7 +55,6 @@ class Writer:
         self.independent = gain > 0
 
     def prices(self, mode="paths", adjustment=None):
-        """All offers in D,C,W order. Formula updates are candidate-aligned log increments."""
         if mode not in ("db", "c", "w", "cw", "raw", "free", "paths", "missing", "external"):
             raise ValueError("unknown absence model")
         d = self.catalogue

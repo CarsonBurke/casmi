@@ -1,21 +1,3 @@
-"""Training lists from sources other than bench v3 dev, in the lab's feature space.
-
-A list source is (queries, the component checkpoints that scored their candidates, the guard they were scored
-under). Its lists enter training beside dev's only when every column the lab reads comes from a component that never
-trained on the source's truths. The panel is the first instance: bench's clean replay of a series panel
-(`scripts/bench/refit_panel_drive.py`, whole-source-v2 guard) supplies the stage-1 shortlist with its inverse,
-library and catalogue columns and the forward and readout scores. omni-kin2 (series guard v2) is scored on the
-panel's own spectra (`casmi.omni.evaluate build --shortlist --panel`, then `score`). The neighbour-only analogs are
-read against the panel's clean analog hits. is_true comes from the panel's answers. Nothing here knows the panel
-by name: a `Source` names its shards, the omni tables and the analog hits, and a cross-fit source (dev queries
-scored out of fold by refitted components) is another instance.
-
-    python scripts/ranker/lists.py assemble np-panel     # the candidate table and its query table
-    python scripts/ranker/lists.py prep np-panel         # X_full, X_train, X_aug in the base's feature names
-
-Outputs go to LAB/lists/<name>/. Qids continue past dev's, so arrays indexed by qid cover dev and the lists at once.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,13 +24,6 @@ ROLES = lab.DATA / "bench/series-guard/confirmation-v1/members.parquet"
 
 @dataclass(frozen=True)
 class Source:
-    """A set of training lists. `shards`: bench panel work directories, each with shortlist/ and the `view`
-    (with-f: forward and readout scored) under it; `omni`: per shard, the omni build whose scores/<net>_channels
-    hold the shard's rows; `hits`: the analog search the anb_* read (qid in the panel input's numbering, mol_id
-    in the library's); `panel`: the bench panel input (answers, input/queries); `arm`: its name in the
-    confirmation roles; `role`: the role whose queries train; `pool`: the lists' pool label in the lab;
-    `released`: the guard keys the source's reference mask released (a table with `key` and `attribution`, the
-    rows marked "release"), None when it was scored under the full guard."""
     name: str
     arm: str
     panel: Path
@@ -67,8 +42,6 @@ class Source:
 
 
 def np_panel(starts: tuple[int, ...] = (0,)) -> Source:
-    """The np series panel's development bags, scored by the whole-source-v2 clean stack; one shard per
-    128-query block of the panel's native numbering (the last block is 1920-2000)."""
     span = [(s, min(s + 128, 2000)) for s in starts]
     return Source(
         name="np-panel" if starts == (0,) else f"np-panel-{len(starts)}",
@@ -82,10 +55,6 @@ BLIND = lab.LAB / "panel_lists/blind"
 
 
 def np_panel_blind(starts: tuple[int, ...] = (0,)) -> Source:
-    """`np_panel` replayed label-blind (lead beb0a6b6): the serving reference releases the guard keys held only on
-    account of np-series dev truths (their neighbours and scaffold members; the truths stay withheld, the C2
-    condition), so every candidate's library, reference and analogue evidence is computed against one mask that
-    does not depend on which candidate is true (`panel_lists/blind/reference.py`)."""
     span = [(s, min(s + 128, 2000)) for s in starts]
     return Source(
         name="np-panel-blind" if starts == (0,) else f"np-panel-blind-{len(starts)}",
@@ -103,7 +72,6 @@ def digest(path: Path) -> dict:
 
 
 def roles(src: Source) -> pl.DataFrame:
-    """(qid: the panel input's numbering, key, formula, molecule_id, role) for every panel query."""
     from casmi.omni.evaluate import panel_answers
 
     a = panel_answers(src.panel).select("qid", "molecule_id", "key", "formula")
@@ -114,8 +82,6 @@ def roles(src: Source) -> pl.DataFrame:
 
 
 def shard_table(src: Source, shard: Path, omni: Path) -> tuple[pl.DataFrame, dict]:
-    """One shard's stage-2 table, as bench's rank-stage2 joins it (`incumbent_replay.rank_stage2`), with omni's
-    channels; and the checkpoints its columns came from."""
     view = shard / src.view
     chosen = pl.read_parquet(shard / "shortlist/shortlist.parquet")
     stage1 = pl.read_parquet(shard / "shortlist/stage1.parquet", columns=[*rank.KEYS, "score", "shortlist"])
@@ -138,9 +104,6 @@ def shard_table(src: Source, shard: Path, omni: Path) -> tuple[pl.DataFrame, dic
 
 
 def anb(t: pl.DataFrame, hits: Path) -> pl.DataFrame:
-    """The neighbour-only analog columns (`casmi.analogs.analog_features(withhold_own=True)`, as
-    data/tmp/omnifull_20261120/ana_nb.py on dev) of `t`'s rows (sorted by panel qid) against `hits`, after checking
-    that the same search without the withholding reproduces the shortlist's served ana_*."""
     from casmi.analogs import FEATURES, analog_features
     from casmi.data.library import reference_structures
 
@@ -161,8 +124,6 @@ def anb(t: pl.DataFrame, hits: Path) -> pl.DataFrame:
 
 
 def assemble(src: Source) -> None:
-    """LAB/lists/<name>/cands.parquet (the lab's candidate columns, `R.candidates`'s, for the source's training
-    queries; qid offset past dev's, `panel_qid` the source's own) and queries.parquet."""
     from casmi.eval.candidates import metric_keys
 
     t0 = time.time()
@@ -216,7 +177,6 @@ UNREAD = ("c2_", "lm_", "ana_self")
 
 
 def lab_columns() -> set[str]:
-    """The raw candidate columns the lab's features read: dev's candidate table's, less `UNREAD`."""
     names = json.loads((lab.LAB / "prep.json").read_text())["names"]
     dev = pl.read_parquet_schema(R.assemble(lab.NET)) | pl.read_parquet_schema(R.NEIGHBOUR_ANALOGS)
     assert not any(n.startswith(UNREAD) for n in names), "a lab feature reads a column lists.py leaves out"
@@ -224,14 +184,6 @@ def lab_columns() -> set[str]:
 
 
 def held(src: Source, t: pl.DataFrame) -> np.ndarray:
-    """Per row, whether nothing may train on its structure: dev's rule (`R.held_rows`: the held panels' guard keys
-    and the confirmation panel's, by metric key or standard ik14) less the source's own training truths, which
-    training on the source's lists exists to read. Only those exact keys are released: a neighbour or scaffold
-    member of one of them stays held, as on dev's lists. A released truth is held for nothing else, because the
-    confirmation roles were cut by cluster, so no dev-role truth shares a cluster, key or formula with a
-    confirmation-role member (checked 2026-11-22 for np-series dev against both series' confirmation roles and the
-    Enveda confirmation panel). A source scored under a released mask also releases those keys here: a rival the
-    reference did not withhold is not withheld from training either."""
     from casmi.data.held_panels import exclusion
 
     keys = pl.concat([exclusion(corpus=lab.DATA / "corpus").keys,
@@ -249,10 +201,6 @@ def held(src: Source, t: pl.DataFrame) -> np.ndarray:
 
 
 def dev_links(qs: pl.DataFrame) -> list[list[int]]:
-    """Per source query, the dev families in its family over dev and the source together (`lab.families` over the
-    union of their truths: the same truth formula or Morgan r2 2048 Tanimoto >= .7, connected components), so a
-    link through another source list counts. A fold may train on a source list only if none of these families is in
-    the fold, so no dev query is read out of fold beside a training list of its own family."""
     dq = pl.read_parquet(lab.LAB / "queries.parquet", columns=["smiles", "truth_formula", "family"])
     union = pl.concat([dq.select("smiles", formula="truth_formula"), qs.select("smiles", formula="truth_formula")])
     comp = lab.families(union)
@@ -264,9 +212,6 @@ def dev_links(qs: pl.DataFrame) -> list[list[int]]:
 
 
 def prep(src: Source) -> None:
-    """X_full (every row), X_train (the held-filtered lists, features recomputed without the held rows, as dev's
-    X_train) and X_aug (the member-truth training queries' cleared copies, `rank.clear_np`) in the base's feature
-    names, and the row and query tables beside them (`rows_full`, `rows_train`, and queries with `dev_families`)."""
     t0 = time.time()
     out = src.out
     names = json.loads((lab.LAB / "prep.json").read_text())["names"]
@@ -322,7 +267,7 @@ def prep(src: Source) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("assemble", "prep"))
     p.add_argument("source", choices=sorted(SOURCES))
     p.add_argument("--starts", type=int, nargs="+", default=[0], help="the panel shards' first native qids")

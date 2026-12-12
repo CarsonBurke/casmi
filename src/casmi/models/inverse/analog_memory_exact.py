@@ -1,10 +1,3 @@
-"""Acquisition-level comparisons for fixed, source-separated references.
-
-The library and measured bags each keep their own physical scan IDs. Exclude
-every row incompatible with source policy before passing it into an operation
-on spectral data. All same-key and different-key hypotheses share the guard.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -70,7 +63,6 @@ def compare(q, qi, r, ri):
 
 @njit(cache=True)
 def compare_source(rows, src, adduct, negative, starts, q, held, r):
-    """Aggregate best surviving independent source per query scan, never per pair."""
     lo, hi = starts[q], starts[q + 1]
     best = np.zeros(hi - lo, np.float64)
     fc = np.zeros(hi - lo, np.float64)

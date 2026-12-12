@@ -1,5 +1,3 @@
-"""Cross-policy correction references, exact CSR restoration and sparse graph reads."""
-
 from types import SimpleNamespace
 
 import numpy as np

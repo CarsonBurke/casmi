@@ -1,9 +1,3 @@
-"""Owner-quarantined repeat of grouped odds, locked to the original update schedule.
-
-Run as python -m scripts.posterior.repair train on the GPU queue. Grade via
-scripts.posterior.repair_grade under cpujob after the fit has been sealed.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -63,7 +57,6 @@ def settings(receipt: str, q: dict) -> dict:
 
 
 def verify_repair(run: Path, receipt: str) -> dict:
-    """A conventional groups release has 1,808 answers. Refuse it here."""
     q = checked_owners(run.parent, receipt)
     info = json.loads((run / "train.json").read_bytes())
     require(all(info.get(k) == v for k, v in settings(receipt, q).items()), "different repair recipe")
@@ -75,7 +68,6 @@ def verify_repair(run: Path, receipt: str) -> dict:
 
 
 def retained(n: int, dropped: list[int]) -> tuple[np.ndarray, np.ndarray]:
-    """Map every original permutation to clean row indices or one ignored sentinel."""
     require(bool(dropped) and sorted(set(dropped)) == dropped, "ambiguous exclusions")
     require(dropped[0] >= 0 and dropped[-1] < n and len(dropped) < n, "invalid exclusions")
     keep = np.ones(n, bool)
@@ -87,7 +79,6 @@ def retained(n: int, dropped: list[int]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def clean_tensor(a: np.ndarray, survivors: np.ndarray, *, target: bool = False) -> np.ndarray:
-    """Materialize the surviving rows and a benign ignored row before device transfer."""
     out = a[np.r_[survivors, survivors[:1]]]
     if target:
         out[-1] = -100
@@ -117,7 +108,6 @@ def training_inputs(root: Path, q: dict, device):
 
 
 def matched_batches(remap):
-    """Consume exactly the random draws of train.py, preserving every surviving slot."""
     import torch
 
     n = len(remap)
@@ -200,7 +190,7 @@ def train(root: Path):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("train",))
     parser.parse_args()
     import torch

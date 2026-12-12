@@ -1,9 +1,3 @@
-"""Probe a single frozen peak encoder while preserving every physical offer.
-
-Each intervention is scoped to one forward pass. The peak, loss and
-precursor channels can be perturbed independently before sinusoidal mapping.
-"""
-
 import json
 from contextlib import ExitStack
 from pathlib import Path
@@ -57,7 +51,6 @@ def binding():
 
 
 def quantize(x, axis):
-    """Match grid widths in refit_spectra_features, evaluating branches independently."""
     if axis == "pmz":
         scale = torch.where(x < 700, 10.0, 2.0)
     else:

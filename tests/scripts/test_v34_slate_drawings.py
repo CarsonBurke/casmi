@@ -1,5 +1,3 @@
-"""Small, unlabeled synthetic checks on the full-slate drawing audit."""
-
 import numpy as np
 import polars as pl
 import pytest

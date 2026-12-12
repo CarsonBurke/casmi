@@ -1,5 +1,3 @@
-"""Authenticate score axes before loading the independent Direct answers and exposure masks."""
-
 from __future__ import annotations
 
 import io
@@ -127,7 +125,6 @@ def ancestry(digest):
 
 
 def read_scores(path, digest, slots, supported):
-    """Each producer declares every score, in canonical Direct order, before judging."""
     meta = json.loads(authenticated(path, digest))
     require(
         meta["schema"] == SCHEMA
@@ -154,7 +151,6 @@ def read_scores(path, digest, slots, supported):
 
 
 def verify_raw(d, values, raw):
-    """Check sign, scale and assignment against the physical Forward channel."""
     ids = d["scan_ids"]
     require(values.shape == ids.shape and np.isfinite(values).all(), "invalid acquisition likelihoods")
     count = np.bincount(ids)
@@ -208,7 +204,6 @@ def _all_scans(meta, physics):
 
 
 def _neural(directory, meta, physics):
-    """Check the registered uniform-grid fit and its all-acquisition V35 issue."""
     fit = json.loads(authenticated(directory / "receipt.json", meta["fit"]))
     require(
         fit["schema"] == "casmi.v35.fit.v1"
@@ -239,7 +234,6 @@ def _neural(directory, meta, physics):
 
 
 def _hard(path, meta, physics):
-    """All five linear controls are embedded in a single immutable fit."""
     fit = json.loads(authenticated(path, meta["fit"]))
     require(
         fit["schema"] == "casmi.v35.hard-nominees.v1"

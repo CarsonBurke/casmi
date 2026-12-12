@@ -1,5 +1,3 @@
-"""Prove fresh raw projection parity and reuse those authenticated bytes for a GPU check."""
-
 from __future__ import annotations
 
 import argparse

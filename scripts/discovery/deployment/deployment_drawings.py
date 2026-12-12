@@ -1,10 +1,3 @@
-"""One authenticated drawing pass for deployment sites and both fragment orders.
-
-Copy existing coordinates only by physical ID from the FIT inventory. Stream
-novel IDs once in compressed graph order, sharing native atoms, bonds and
-MolStore words between all three views. No query, measurement or outcome path.
-"""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +39,6 @@ class Geometry:
 
 
 def fit_geometry():
-    """The signed address and geometry columns suffice. No incidence, scans, scores or labels."""
     sid, header = ion_two_cut_reuse._axis("fit")
     rows = len(sid)
     atom = rel_site_inputs.load("fit")
@@ -110,7 +102,6 @@ def prefix(stage, sid, stats):
 
 
 def project(cols, cache_row, frag):
-    """All arguments are local to the novel subset, with zero-based graph slots."""
     n = len(cache_row)
     source = np.arange(n, dtype=np.int32)
     sites = rel_sites.encode(cols, source)
@@ -170,7 +161,6 @@ def _move(x, off, rows, y, offset, slots):
 
 
 def copy_spans(x, off, rows, y, offset, slots):
-    """Copy whole ragged spans without materializing per-event gather vectors."""
     require(
         x.shape[1:] == y.shape[1:]
         and x.dtype == y.dtype
@@ -203,7 +193,6 @@ def _scatter(parts, n, layer, offsets, fields):
 
 
 def merge(warm, rows, novel=None, start=0):
-    """rows=-1 denotes a novel graph. Row zero is the genuine, all-zero pad."""
     n = len(rows)
     require(n and rows.min() >= -1 and rows.max() < len(warm.sites), "bad drawing source")
     found = np.flatnonzero(rows >= 0)
@@ -224,7 +213,6 @@ def merge(warm, rows, novel=None, start=0):
 
 
 def blocks(sid, rows, old, cache_row, frag):
-    """Read each required compressed graph tile once. Keep at most 2×workers in flight."""
     workers = min(4, grant())
     cold = np.flatnonzero(rows < 0)
 

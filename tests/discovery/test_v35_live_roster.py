@@ -1,5 +1,3 @@
-"""Synthetic handoff tests. Never discover a model, catalogue or acquisition file."""
-
 from types import SimpleNamespace
 
 import numpy as np

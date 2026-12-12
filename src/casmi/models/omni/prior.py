@@ -1,22 +1,3 @@
-"""The prior and the decision rule (`docs/history/omni-model-2026-11-15.md`, "Decision rule"; target design,
-section 7). Owner: the trainer (`casmi.omni.train` fits the scalar prior after its run).
-
-Two forms, `OmniConfig.prior`:
-  "none", "head"  rung 1's: no prior (the mle arm) or its structure-only prior head on the trunk's molecule state,
-                  read detached, with its own CE whose denominator leaves the unit's other members' truths out
-                  (`casmi.e2s.ktrain.Prior`, reused as is).
-  "scalar"        log prior = beta_class + gamma min(log1p(literature), cap): six scalars, no learned plausibility
-                  (an NP-likeness reward cost -.017 on e180 C2; popularity alone .81 on the np pool, .12 on the LB).
-                  Fitted with everything else frozen (`fit`, beta initialised at log(pi_class / n_class)). It is
-                  f(c) alone, so the donor-centred objective gives it no gradient: the joint run never trains it.
-                  No class prior is served: `train.fit_prior` fits it on S1 and on S2 after the run's last read and
-                  reports both as diagnostics only, calibrated to no LB composition (a class or popularity prior
-                  tuned toward the LB fits that population, not the problem).
-
-Decision rule: score(c) = lambda log prior(c) + tau sum_x rho_x log p(x | c, z) + R(c) + own-reference term, a
-softmax over metric keys (log-sum-exp over a key's rows).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +24,6 @@ CLASS_COLUMNS = ("ik14", "in_pubchem", "in_coconut", "in_lotus", "pc_literature"
 
 
 def _classes(frame: pl.DataFrame | pl.LazyFrame):
-    """A database frame's rows with their `PRIOR_CLASSES` index (`cls`) and literature count (`lit`)."""
     c = PRIOR_CLASSES.index
     return frame.with_columns(
         lit=pl.col("pc_literature").fill_null(0).cast(pl.Float32),
@@ -57,26 +37,15 @@ def class_index_dir(path: Path = STRUCTURES) -> Path:
 
 
 def _rules() -> str:
-    """A hash of what the index's values are computed by: the class names' order, the columns and `_classes`."""
     text = json.dumps([PRIOR_CLASSES, CLASS_COLUMNS]) + inspect.getsource(_classes)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _keyed(ik14: pl.Expr) -> pl.Expr:
-    """Keys the index holds: 14 ASCII characters (every InChIKey14; the scan matches no other key either, as the
-    index refuses a database holding one)."""
     return (ik14.str.len_bytes() == 14) & (ik14.str.len_chars() == 14)
 
 
 def build_class_index(path: Path = STRUCTURES) -> dict:
-    """The structure database's classes keyed by InChIKey14, sorted (`class_index_dir`: ik14.npy as S14, cls.npy,
-    lit.npy, and source.json naming the database file it was built from by size and mtime and the class rules by
-    `_rules`): what `molecule_classes` binary-searches in place of scanning the database (91M rows, ~8 s a call).
-    Null keys are left out (a join matches none); any other key that is not 14 ASCII characters refuses the build.
-    A key the database holds twice keeps its first row in file order, as any row (the scan's `unique`) is one of
-    them. Written to a fresh directory and renamed into place: a reader sees the old index or the new, whole.
-
-      python -m casmi.omni.prior index   # under cpujob"""
     keys, cls_, lit = [], [], []
     pf = pq.ParquetFile(path)
     for i in range(pf.num_row_groups):
@@ -116,8 +85,6 @@ def build_class_index(path: Path = STRUCTURES) -> dict:
 
 
 def _class_index(path: Path):
-    """`build_class_index`'s arrays (memory-mapped) when built from `path` as it is now under today's rules, else
-    None."""
     d = class_index_dir(path)
     try:
         rec = json.loads((d / "source.json").read_text())
@@ -130,10 +97,6 @@ def _class_index(path: Path):
 
 
 def molecule_classes(ik14: pl.Series, path: Path = STRUCTURES) -> tuple[np.ndarray, np.ndarray]:
-    """Per molecule (its InChIKey14) its `PRIOR_CLASSES` index and literature count, from the structure database:
-    COCONUT or LOTUS members "natural"; other PubChem rows "pubchem_lit" (literature > 0) or "pubchem"; rows not
-    in the database "generated_one" (no depth is recorded with them: "generated_deep" has no rows). Read from the
-    database's sorted key index (`build_class_index`) when it is current, else by a scan of the database."""
     index = _class_index(path)
     if index is not None:
         keys, cls_db, lit_db = index
@@ -155,8 +118,6 @@ def molecule_classes(ik14: pl.Series, path: Path = STRUCTURES) -> tuple[np.ndarr
 
 
 class ScalarPrior(nn.Module):
-    """beta_class + gamma min(log1p(lit), cap) per molecule (`m_class`, `m_lit`)."""
-
     def __init__(self, cap: float = 8.0):
         super().__init__()
         self.beta = nn.Parameter(torch.zeros(len(PRIOR_CLASSES)))
@@ -164,21 +125,11 @@ class ScalarPrior(nn.Module):
         self.cap = cap
 
     def forward(self, m_class: torch.Tensor, m_lit: torch.Tensor) -> torch.Tensor:
-        """(mols,) float32."""
         return self.beta[m_class.long()] + self.gamma * torch.clamp(torch.log1p(m_lit.float()), max=self.cap)
 
     @staticmethod
     def fit(m_class: np.ndarray, m_lit: np.ndarray, u: np.ndarray, query: np.ndarray, is_true: np.ndarray,
             weight: np.ndarray, cap: float = 8.0, ridge: float = 1e-3, held: dict[str, float] | None = None) -> dict:
-        """The decision rule's prior with the likelihood frozen: per cell (a candidate of a query's list) its class,
-        literature count and frozen score `u` (the read's own sum, R included); per query its `weight`. Fits tau,
-        gamma and the classes' beta by the queries' weighted listwise CE of the truth under
-        tau u + beta_class + gamma min(log1p(lit), cap) (L-BFGS, a `ridge` on beta about its start). beta starts
-        analytic, log(pi_class / n_class): pi the weighted truth share of the class, n its weighted mean rows per
-        list. "natural" holds its start (the softmax's shift); a class in `held` holds natural's start plus the
-        given offset (a class no truth of the population belongs to, S1's generated ones, whose free beta the CE
-        would drive to -inf); every other class is fitted. Queries without a truth score are left out. Returns the
-        fit: tau, gamma, beta and the start, the held classes, the CE before and after, and the queries used."""
         held = held or {}
         if stray := set(held) - (set(PRIOR_CLASSES) - {"natural"}):
             raise ValueError(f"held classes must be prior classes other than natural: {sorted(stray)}")
@@ -237,9 +188,6 @@ class ScalarPrior(nn.Module):
     @staticmethod
     def implied_share(fit: dict, m_class: np.ndarray, m_lit: np.ndarray, u: np.ndarray, query: np.ndarray,
                       weight: np.ndarray, rows: np.ndarray) -> float:
-        """A fit's implied truth share of `rows` (per cell, bool) on a population: per query the decision rule's
-        posterior (softmax of tau u + log prior over the query's cells) summed over those rows, then the
-        `weight`-weighted mean over the queries (cells with u NaN left out)."""
         ok = np.isfinite(u)
         q = np.asarray(query, np.int64)[ok]
         s = fit["tau"] * (u[ok] + ScalarPrior.score(fit, m_class[ok], m_lit[ok]))
@@ -253,7 +201,6 @@ class ScalarPrior(nn.Module):
         return float((w * mass).sum() / w.sum())
 
     def load_fit(self, fit: dict) -> None:
-        """A `fit`'s beta and gamma as this module's parameters (tau is the decision rule's)."""
         with torch.no_grad():
             self.beta.copy_(torch.tensor([fit["beta"][c] for c in PRIOR_CLASSES]))
             self.gamma.fill_(fit["gamma"])
@@ -261,15 +208,12 @@ class ScalarPrior(nn.Module):
 
     @staticmethod
     def score(fit: dict, m_class: np.ndarray, m_lit: np.ndarray) -> np.ndarray:
-        """A fit's log prior per molecule, in units of the frozen score (divided by tau: the rule u + prior)."""
         beta = np.array([fit["beta"][c] for c in PRIOR_CLASSES])
         p = beta[m_class.astype(np.int64)] + fit["gamma"] * np.minimum(np.log1p(m_lit.astype(np.float64)), fit["cap"])
         return p / fit["tau"]
 
 
 class DecisionRule(nn.Module):
-    """score = lambda log prior + tau u + R + own reference, per (query, row); lambda and tau fitted with the prior."""
-
     def __init__(self):
         super().__init__()
         self.lam = nn.Parameter(torch.ones(()))
@@ -277,7 +221,6 @@ class DecisionRule(nn.Module):
 
     def forward(self, log_prior: torch.Tensor, u: torch.Tensor, readout: torch.Tensor | None = None,
                 own_ref: torch.Tensor | None = None) -> torch.Tensor:
-        """`u` the rho-weighted summed log-likelihood; every input the same shape (rows of a list, or cells)."""
         score = self.lam * log_prior + self.tau * u
         if readout is not None:
             score = score + readout

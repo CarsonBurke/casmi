@@ -1,5 +1,3 @@
-"""Bind declared-only precursor retrieval to the observed serving run."""
-
 from __future__ import annotations
 
 
@@ -18,7 +16,6 @@ def check_precursor_policy(
     *,
     precursor_physics: str | None = None,
 ) -> None:
-    """Legacy products default to enabled. Declared-only needs positive evidence."""
     if (
         type(disabled) is not bool
         or (policy is not None and policy.get("disable_alt_hyps", False) is not disabled)

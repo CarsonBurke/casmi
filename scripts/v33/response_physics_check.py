@@ -1,5 +1,3 @@
-"""Recheck published likelihoods and scan–graph reuse, without labels or model forwards."""
-
 from __future__ import annotations
 
 import json

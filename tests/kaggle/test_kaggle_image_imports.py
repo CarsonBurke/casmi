@@ -1,13 +1,3 @@
-"""Every `casmi` module imports under the Kaggle image's packages, not only the project venv's.
-
-A module that imports here but not under the image breaks the kernel's served path at run time. Before 1ccc6571, for
-example, casmi.optim called torch.compile with a keyword the image's torch lacks, so every module that imported it
-failed (100 of 383). The image venv comes from scripts/kaggle/kaggle_env.sh, and the wheels the kernel installs come
-from the staged assets. The test runs scripts/kaggle/import_sweep.py on this tree's src, the sweep the pre-flight runs.
-It skips where the venv or the assets aren't built. A pass is recorded beside the venv per hash of (source, venv, wheels),
-so it costs about 14 CPU-s once per source change, in any tree, and nothing after.
-"""
-
 from __future__ import annotations
 
 import fcntl
@@ -34,7 +24,6 @@ def _digest(*parts: bytes) -> str:
 
 
 def _wheels_on_path(wheels: list[Path], python: Path) -> Path:
-    """The assets' wheels unpacked once, beside the venv (which stays the bare image, as kaggle_env.sh keeps it)."""
     target = VENV.parent / f"wheels-{_digest(*(w.name.encode() for w in wheels))}"
     if not target.is_dir():
         scratch = Path(tempfile.mkdtemp(prefix=f"{target.name}.", dir=VENV.parent))

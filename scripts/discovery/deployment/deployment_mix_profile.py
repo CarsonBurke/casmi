@@ -1,5 +1,3 @@
-"""Exact signed mixed resident geometry, static bytes and physical replay against both sources."""
-
 from __future__ import annotations
 
 import argparse
@@ -121,7 +119,7 @@ def run(path_pin, label_pin, device):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--path", required=True)
     parser.add_argument("--labels", required=True)
     parser.add_argument("--device", action="store_true")

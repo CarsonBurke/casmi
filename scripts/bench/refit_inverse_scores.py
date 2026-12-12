@@ -1,5 +1,3 @@
-"""Stage and read clean W1 inverse scores on signed physical donor rows."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +28,6 @@ _block_item = None
 
 
 def partition(queries: Path, roster: Path, maximum: int) -> list[dict]:
-    """Split the physical stream by actual candidate–spectrum pair counts."""
     scans = pl.scan_parquet(queries).select("qid", pl.col("spectra").list.len().alias("scans"))
     counts = (pl.scan_parquet(roster).group_by("qid", maintain_order=True).len()
               .join(scans, on="qid", how="left", maintain_order="left", validate="m:1").collect())
@@ -84,7 +81,6 @@ def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict, r
 
 
 def compact_block(dataset, block: int) -> dict:
-    """Read each selected record once in its own cache order, then run native collation."""
     lo, hi = dataset.blocks[block]
     candidates = dataset.order[lo:hi]
     fp_ids, local_fp = np.unique(dataset.fp_row[candidates], return_inverse=True)
@@ -196,7 +192,6 @@ def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: 
 
 
 def block_bounds(scans: np.ndarray, max_candidates: int, max_pairs: int) -> list[tuple[int, int]]:
-    """Bound pair features within a block while preserving complete scan lists for each candidate."""
     offsets = np.r_[0, np.cumsum(scans, dtype=np.int64)]
     blocks = []
     start = 0
@@ -439,7 +434,7 @@ def publish_read(a) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("plan", "pack", "read"))
     p.add_argument("--data", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)

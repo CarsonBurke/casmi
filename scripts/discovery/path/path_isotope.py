@@ -1,11 +1,3 @@
-"""Information limits for identifying a physical path from one measured mass.
-
-The hypotheses are the existing candidate / measured-peak assignments.
-The noise experiment is conditional on this list, with equal probability
-per directed path. It is not a fragmentation model or an identification
-score. All sums retain physical path multiplicity.
-"""
-
 from __future__ import annotations
 
 import math
@@ -112,12 +104,6 @@ def _key(primary, h, held, unit, adduct, full, first, ring):
 
 @njit(cache=True)
 def integral(keys, count, sigma, step, mass, label):
-    """Numerators of the correct probabilities under equal path priors.
-
-    Sort by unrounded mass. Exact duplicates are one support point, with
-    one unresolved choice among their associated physical paths. A known
-    retained count creates disjoint one-dimensional experiments.
-    """
     for t in range(count):
         x, y, z = keys[t, 0], keys[t, 1], keys[t, 2]
         mz = _mass(x, y, z, step)
@@ -184,7 +170,6 @@ def _tally(
 
 @njit(cache=True, nogil=True)
 def census(lo, hi, owner, index, values, channel, code, params, adducts, graph, one, two, maximum):
-    """A linked per-peak list avoids sorting the whole sparse event stream."""
     whole, co, cuts, ro, ring = graph
     off1, hits1, iso1 = one
     off2, hits2, iso2 = two

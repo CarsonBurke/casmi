@@ -1,5 +1,3 @@
-"""B4 production-only training statistics for quantitative side-ratio assignment."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -36,7 +34,6 @@ def measurements(x):
 
 
 def cross_moments(cell, owner, fold, marked, ratio, same):
-    """Four outcome frequencies and four response sums in all other component folds."""
     _, idx = np.unique(cell, return_inverse=True)
     _, group, n = np.unique(idx * (int(owner.max()) + 1) + owner, return_inverse=True, return_counts=True)
     w = same / n[group]

@@ -1,5 +1,3 @@
-"""Pair features and exact legal inference. No supervision, source labels or judge imports."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -27,7 +25,6 @@ OUTPUTS = ("old_bridge", "old_ring", "old_joint", "fit_bridge", "fit_ring", "fit
 
 
 def observed(scans, grid):
-    """Decompose the original evidence and add water-loss analogues without thresholds on support."""
     channels = np.zeros((4, len(grid)))
     direct, loss, dry, hydrated = channels
     for precursor, sign, mz, y in observations(scans):
@@ -47,7 +44,6 @@ def observed(scans, grid):
 
 @njit(cache=True)
 def _chemistry(data, offsets):
-    """Root environment and spare H. Only the projected part's own drawing is inspected."""
     flags = np.zeros((len(offsets), 5), np.int8)
     for i, start in enumerate(offsets):
         n = data[start]
@@ -81,7 +77,6 @@ class Parts:
         self.ids = np.arange(len(table))
 
     def project(self, keep, contacts):
-        """Fit projection keeps original owner coordinates only for elementwise cosine lookups."""
         active = keep[self.owner]
         projected = object.__new__(Parts)
         projected.owner = self.owner[active]
@@ -119,7 +114,6 @@ class Parts:
 
 @njit(cache=True)
 def _valid(scores, pairs, flags):
-    """A second link requires H on both sides and at least one site away from its root."""
     k = 0
     for idx, pair in enumerate(pairs):
         i, j = divmod(pair, len(flags))
@@ -150,7 +144,6 @@ class Space(NamedTuple):
 
 @njit(cache=True, inline="always")
 def _vector(out, pair, data):
-    """Bounded residual coordinates. The lighter side is always first by mass."""
     i, j = divmod(pair, len(data.mass))
     total = data.mass[i] + data.mass[j]
     error = 1e20
@@ -215,7 +208,6 @@ def matrix(pairs, data):
 
 @njit(cache=True)
 def rescore(space, weights):
-    """Stream scores over all legal pairs, with one scratch feature row."""
     row = np.empty(N_FEATURES)
     scores = space.base.copy()
     for i, pair in enumerate(space.pairs):

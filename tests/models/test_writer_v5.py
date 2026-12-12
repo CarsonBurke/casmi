@@ -1,10 +1,3 @@
-"""Unit tests for `analog_v5` upgrades:
-1. Autoregressive `FormulaHead` forward/backward + strict zero formula leakage (formula_q, p_n, p_alt, slot_kind=1).
-2. `score_formulas` parity with teacher-forced `FormulaHead` and invariance to dummy formula / `slot_kind=1` slots.
-3. Warm-start from `formula_head=False` checkpoint -> `formula_head=True` with `adduct_line` loading.
-4. `draw_aug(aug_rate=0.65)` cap=30 slice & backwards compatibility at default `aug_rate=0.5`.
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -105,9 +98,6 @@ def test_neutral_mass_from_pmz_exact():
 
 
 def test_formula_head_zero_leakage_and_backward():
-    """Verify `encode_blind_for_formula` leaks ZERO information from `formula_q`, `p_n`/`p_alt`/`p_err`/`p_kind`,
-    or `slot_kind=1` same-formula DB seeds, while still using `slot_kind=0` measured `clean_lib` analogs and
-    producing finite gradients through `formula_head` and shared encoder/context weights."""
     model, _ = _tiny_v5_writer(formula_head=True)
     with torch.no_grad():
         model.peak_analog_out.weight.normal_(std=0.2)
@@ -206,8 +196,6 @@ def test_score_formulas_matches_teacher_forced_and_invariance():
 
 
 def test_warm_start_v4_to_v5_formula_head():
-    """A `formula_head=False` checkpoint (like `analog_v4_24k/best.pt`) loads cleanly into `formula_head=True`
-    with only `(formula_unknown, formula_head, adduct_line)` missing, and `hidden_matrices()` includes `formula_head`."""
     m_v4, vocab = _tiny_v5_writer(formula_head=False)
     m_v5, _ = _tiny_v5_writer(formula_head=True)
     assert dataclasses.replace(m_v4.config, formula_head=True) == m_v5.config

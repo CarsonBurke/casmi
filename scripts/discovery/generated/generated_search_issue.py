@@ -1,5 +1,3 @@
-"""Generate only from physically projected measurements and eligible dictionary entries."""
-
 from __future__ import annotations
 
 import sys
@@ -28,7 +26,6 @@ PARTS = ("drawing", "mass", "atom", "partners", "owners")
 
 
 def parent(bank, scans, sim):
-    """Use only paid prefix widths. The legacy parent always takes 20 bridge and 5 ring."""
     evidence = bank.query(scans, sim)
     slots = bank.space(evidence, False)
     bridge = [v.smiles for v in beam(slots.base, slots.pairs, bank.drawings, bank.drawings, {}, depth=20)]

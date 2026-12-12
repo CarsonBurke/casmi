@@ -1,5 +1,3 @@
-"""External judge for source-mask training on fixed development observations."""
-
 from __future__ import annotations
 
 import json
@@ -34,10 +32,10 @@ from scripts.discovery import (
 PIN = "ca167e72a6cd71b6d768377784df023a71e19a33be02e142debab4f47b22949a"
 GRADE = "65767b5454664d21f0e9242ee1b06a4b123c4ebec91d83ed0401db34f85cd739"
 PINS = {
-    canonical_grade: "8baff788dada2264dcb5b0821c0d63711801886fb0f8457baa1d2082b060b148",
-    choice_attribution: "e533913aa9f6cb5b7d88632ce8e04558fe1e39968f9602f39bea0e88d42c50c8",
+    canonical_grade: "ffac6d8eba776f033fa1790675f8329705f1c2d5ac6ea9506275d2be335502c5",
+    choice_attribution: "1afef7252cb5c73e5ac925e1ca35a7fd8283dd570313fcc7c4418fc705fa08ae",
     choice.base: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
-    grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
+    grade: "98b2df2274445ff46a93f8112dc3b8cd4f313965911cf2a8c7cb38dede5e25c2",
     free_pricing: density_grade.POPULATION,
 }
 ROOT = Path("data/tmp/discovery_source_mask_20261211")
@@ -45,7 +43,6 @@ PRIMARY = f"{model.MASKED} - {model.NATIVE}"
 
 
 def prepare():
-    """Authenticate the numerical design and every omission before reading answers."""
     from scripts.v34 import slate_prior
 
     for module, sha in PINS.items():
@@ -100,7 +97,6 @@ def prepare():
 
 
 def fit_folds(menu, views, truth, family, axis, active, direct, native):
-    """Each fold sees one factual owner and only its own omissions after the family veto."""
     fits = {}
     state = {k: np.zeros((len(active), 2)) for k in model.ARMS}
     writer = np.logical_or.reduceat(truth & (menu.x[model.DIRECT][:, 2] == 1), menu.start)
@@ -145,7 +141,6 @@ def fit_folds(menu, views, truth, family, axis, active, direct, native):
 
 
 def mechanisms(menu, active, cells, truth, axis, fits, scores):
-    """Changes to the answer's margin against the *same* strongest clean N rival."""
     rival = inverse_mechanism.strongest_wrong(menu.start, menu.owner, truth, scores[model.NATIVE])
     answer = np.maximum.reduceat(np.where(truth, np.arange(len(truth)), -1), menu.start)
     x = menu.x[model.NATIVE]

@@ -1,10 +1,3 @@
-"""Trace truth support from physical windows through historical issuance.
-
-Only the 845-owner development mixture has a registered v33 raw replay.
-The extra historical 167 are a separate, overlapping counterfactual.
-Run from the project root under cpujob with python -m scripts.discovery.upstream_loss.
-"""
-
 from __future__ import annotations
 
 import json
@@ -75,7 +68,6 @@ def panel() -> pl.DataFrame:
 
 
 def stages(rows: pl.DataFrame, queries: pl.DataFrame, name: str) -> pl.DataFrame:
-    """Canonical identity defines support. Formula coverage ignores a charge suffix."""
     joined = rows.join(
         queries.select("uid", "truth_key", pl.col("formula").alias("target")),
         on="uid",
@@ -104,12 +96,6 @@ def stages(rows: pl.DataFrame, queries: pl.DataFrame, name: str) -> pl.DataFrame
 
 
 def constraints(rows: pl.DataFrame) -> pl.DataFrame:
-    """Intervene on fixed rows. The native generator order is moves, beam, BRICS, guided.
-
-    The archived v32 slate has 576 shared slots and a separate 32 for IsoRefine.
-    v33 defaults to 608 + 32. Holding all earlier acceptances fixed isolates
-    available room, not which additional keys the new generators would emit.
-    """
     c = pl.col
     db = rows.filter((c("route") == "db") & (c("is_alt_precursor_hyp") == 0))
     require(db["s_ret"].is_finite().all() and not db["s_ret"].null_count(), "invalid DB s_ret")
@@ -148,7 +134,6 @@ def constraints(rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def duplicate_support(rows: pl.DataFrame, panel: pl.DataFrame, name: str) -> pl.DataFrame:
-    """Compare the same 58 owners' stored proposals, keeping C3 and extra separate."""
     pairs = panel.filter(pl.col("repeated")).select("uid", "qid", "cell")
     data = rows.join(pairs, on="uid", validate="m:1")
     require(data["uid"].n_unique() == 116, "missing repeated arm")
@@ -206,7 +191,6 @@ def historical(p: pl.DataFrame) -> pl.DataFrame:
 
 
 def losses(df: pl.DataFrame) -> pl.DataFrame:
-    """Disjoint loss frontier. A miss with formula support does not imply a specific editor failed."""
     c = pl.col
     hidden = c("v13_cls") == "C3"
     return df.with_columns(

@@ -1,5 +1,3 @@
-"""Measure four independent inverses on exactly the same generated structures."""
-
 import argparse
 from pathlib import Path
 from time import perf_counter
@@ -172,7 +170,7 @@ def issued(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("score", "link"))
     parser.add_argument("--fit", required=True)
     for name in ("scores", "database", "both"):

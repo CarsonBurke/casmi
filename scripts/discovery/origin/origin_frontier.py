@@ -1,5 +1,3 @@
-"""Exact listing preference envelope among the incumbent's 25 metric answers."""
-
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +10,6 @@ ROOT = Path("data/tmp/discovery_origin_frontier_20261212")
 
 
 def curve(score, take, member, y):
-    """Visit paid crossings in increasing offset, applying stable ties before strict changes."""
     i = np.arange(len(y))
     t = np.clip(y - 1, 0, score.shape[1] - 1)
     live = c.credit(y) > 0

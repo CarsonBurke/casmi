@@ -1,5 +1,3 @@
-"""Exercise every real carrier and its physical restoration, with synthetic gradients."""
-
 from __future__ import annotations
 
 from time import perf_counter

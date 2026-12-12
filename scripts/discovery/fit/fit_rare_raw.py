@@ -1,5 +1,3 @@
-"""Bound unseen joint effects from six source masses without revisiting the raw catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,12 +22,6 @@ SENSITIVITY = 1e-5
 
 
 def marginals(logz, retained, complete):
-    """Residual lower/upper mass, measured in units of the stored total.
-
-    Both total and each of the six source masses are rounded separately. The
-    resulting box is enlarged by a predeclared tolerance on the streaming sum.
-    A non-full menu has no omitted competitors, even if the estimates differ.
-    """
     require(
         logz.shape == retained.shape == (len(complete), 7)
         and np.isfinite(logz[:, 0]).all()
@@ -50,12 +42,6 @@ def marginals(logz, retained, complete):
 
 
 def envelope(lower, upper, cutoff, shifts):
-    """Bound shifted omitted mass and largest omitted weight, one fold at a time.
-
-    Complementing every negatively shifted bit makes the product expansion
-    positive. The Fréchet bounds on each subset intersection then give valid
-    simultaneous bounds on the expansion without any independence assumption.
-    """
     require(
         shifts.shape == (64,)
         and lower.shape == upper.shape == (len(cutoff), 7)
@@ -201,7 +187,7 @@ def grade(pin):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("targets")
     args = cli.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Audit hosted scalar output against the pre-compression catalogue and raw precursor masses."""
-
 import csv
 import hashlib
 import mmap

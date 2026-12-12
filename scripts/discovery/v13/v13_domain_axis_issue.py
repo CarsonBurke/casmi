@@ -1,5 +1,3 @@
-"""Restore physical W1 molecular attributes and verify on prior axis overlaps."""
-
 import json
 import sys
 import time

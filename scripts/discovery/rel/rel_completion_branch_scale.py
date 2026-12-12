@@ -1,5 +1,3 @@
-"""Supplement the frozen conditional distribution with absolute energy for its one-choice lists."""
-
 import argparse
 import json
 from pathlib import Path
@@ -33,7 +31,6 @@ def binding(singletons):
 
 
 def partition(pin):
-    """Absolute log normalizer in the same order as prices.load(PRICES), −inf on empty rosters."""
     doc = json.loads(checked(ROOT / "receipt.json", pin).read_bytes())
     require(doc["binding"] == binding(doc["binding"]["singletons"]), "changed source scales")
     z = single.prices.partition(PRICES)
@@ -107,7 +104,7 @@ def issue(dst, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--singletons", required=True)
     args = parser.parse_args()
     require(not ROOT.exists(), "previous absolute price")

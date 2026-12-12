@@ -1,24 +1,3 @@
-"""Fragment-slot MLP with fused BF16 GEMM epilogues and deterministic table sums.
-
-The affine table contributions are already shared across slots by the caller.
-This module never expands them to separate (slots, hidden) tensors. Forward
-adds the three directed-bond rows in FP32, then the formula, molecule and cut
-count contributions in the reference order, rounds to the activation dtype,
-and evaluates exact (erf) GELU. Backward retains both the quantized preactivation
-and GELU output: the latter is needed for Linear2's weight adjoint. The BF16
-Linear2 input-adjoint GEMM fuses its GELU derivative and writes one BF16 adjoint,
-read directly by the first-layer GEMMs and
-four deterministic FP32 segmented reductions. In particular, it never writes
-a (slots, hidden) FP32 adjoint just to reduce it into the small tables.
-
-BF16 GEMM1 fuses the bias, table reads, casts and GELU; Linear2, weight-adjoint
-GEMMs, LayerNorm and the subsequent projection stay visible to Inductor/cuBLAS.
-FP32 keeps library GEMMs and the fused gather/GELU boundary. Recomputing
-GEMM1 would add more compute than the retained BF16 preactivation saves in
-bandwidth. No floating-point atomics or host reads are used. The index contents
-may change between CUDA-graph replays; their shapes and table sizes stay fixed.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -101,12 +80,6 @@ def _linear_gelu_grad(G, W, Z, OUT, S: tl.constexpr, K: tl.constexpr, D: tl.cons
 @triton.jit
 def _uniform_or_segmented(grad, perm, keys, offsets, out, partial, nnz, rows, D: tl.constexpr,
                           K: tl.constexpr, BF: tl.constexpr, BLOCK: tl.constexpr):
-    """A uniform sorted block needs one sum, not a segmented prefix scan.
-
-    Molecule/count groups and the dummy directed-bond row occupy many whole
-    blocks. Mixed blocks keep the general algorithm, so short formula groups
-    and arbitrary skew still work without serial loops per destination row.
-    """
     b = tl.program_id(0)
     lo = b * BLOCK
     first = tl.load(keys + lo)
@@ -164,12 +137,6 @@ def _gelu_grad(G, Z, DZ, ELEMENTS: tl.constexpr, B: tl.constexpr):
 
 @triton_op("casmi::fragment_table_sum", mutates_args={})
 def _table_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, dtype: torch.dtype) -> torch.Tensor:
-    """`segment_sum` with an independent output dtype; BF16 inputs still accumulate in FP32.
-
-    Reuse the existing load-balanced segmented algorithm: a serial program per
-    destination row is catastrophic for the padding/dummy rows. Keeping the
-    slot adjoint in BF16 halves its traffic without rounding any partial sums.
-    """
     keys, perm = torch.sort(idx.reshape(-1), stable=True)
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, features = keys.numel(), grad.shape[1]
@@ -296,35 +263,6 @@ def fragment_mlp(pooled: torch.Tensor, first_weight: torch.Tensor, first_bias: t
                  norm_weight: torch.Tensor, norm_bias: torch.Tensor, directed: torch.Tensor,
                  frag_formula: torch.Tensor, frag_mol: torch.Tensor, frag_cuts: torch.Tensor,
                  *, eps: float = 1e-5, fuse_first: bool = True) -> torch.Tensor:
-    """The fragment MLP after shared affine tables, returning `(slots, d_model)`.
-
-    `pooled` is contiguous `(slots, 3d)` BF16 (or FP32 outside autocast).
-    `first_weight` is the ORIGINAL `(2d, 7d)` parameter, or its `(2d, 3d)`
-    pooled-block view; slices need not be contiguous. Biases/norm parameters
-    retain their normal FP32 storage. The caller builds the four tables with
-    the original weights: `per_cut`, `per_mol`, `cuts_table` are contiguous
-    FP32; `per_form` is contiguous at activation precision, or FP32. No
-    parameter composition, altered GELU approximation, or changed cast order.
-
-    `directed` is contiguous `(slots, 3)` int32/int64, every index in range:
-    append the dummy zero row to `per_cut` first. Missing cuts each reference
-    that row; its adjoint is returned normally (concatenation drops it).
-    The three other indices are contiguous `(slots,)`, in range; padding
-    slots still participate and may all point at row zero. Empty destination
-    segments are supported. Indices may change in place on graph replay.
-
-    Use under the same BF16 autocast context as the original MLP; supports
-    arbitrary widths including d=256/384/512. Apply the unchanged `frag_proj`
-    to the result (d_pair=128/256), visible to the enclosing compiled graph.
-    CUDA-only, first-order autograd; no eager/CPU fallback. Shape/dtype checks
-    are host metadata only, so this compiles with fullgraph=True.
-
-    BF16 uses fused first-affine/GELU forward and Linear2-input/GELU backward
-    GEMMs with FP32 dot accumulators and the original BF16 rounding boundaries.
-    These GEMMs may round differently from cuBLAS (they are not bitwise
-    equivalent). `fuse_first=False` keeps the compiler's first GEMM and still
-    uses fused GELU backward. FP32 uses its own library-GEMM implementation.
-    """
     d = second_weight.shape[0]
     slots = pooled.shape[0]
     if pooled.device.type != "cuda" or pooled.dtype not in (torch.float32, torch.bfloat16):

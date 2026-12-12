@@ -1,5 +1,3 @@
-"""Read a guarded Forward-v3 endpoint on sealed physical candidate/scan tiles."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,15 +27,12 @@ LL = "forward_v3_ll"
 
 
 class LikelihoodTile(AugmentedForward):
-    """Keep only the outputs needed for the native likelihood and edge audit."""
-
     def _forward_tensor(self, views):
         out = super()._forward_tensor(views)
         return tuple(out[k] for k in ("spec_ll", "explained", "edges", "edge_overflow", "hit_overflow"))
 
 
 def physical_slots(local: np.ndarray, physical: np.ndarray) -> np.ndarray:
-    """Bind QueryReadCollator's local (query, spectrum) slots in slot order."""
     slots, first = np.unique(local, return_index=True)
     if not len(slots) or not np.array_equal(slots, np.arange(len(slots))):
         raise ValueError("held tile contains missing or out-of-bounds local spectrum slots")
@@ -48,8 +43,6 @@ def physical_slots(local: np.ndarray, physical: np.ndarray) -> np.ndarray:
 
 
 class PeakBuffer:
-    """Asynchronous sidecar uploads into a shape's capture-stable input view."""
-
     def __init__(self, shape, device: torch.device):
         self.output = torch.zeros((shape.upeaks, N_PEAK_FEATURES), dtype=torch.float32, device=device)
         self.host = [torch.empty_like(self.output, device="cpu", pin_memory=True) for _ in range(2)]
@@ -73,7 +66,6 @@ class PeakBuffer:
 
 
 def checked_endpoint(run: Path, audit: Path, *, fresh_only: bool = False) -> tuple[dict, dict]:
-    """An emitted checkpoint must finish every registered, zero-exposure pass."""
     finish = json.loads((run / "result.json").read_text())
     checkpoint_path = run / "ema_fixed.pt"
     if (finish["checkpoint"] != receipt.file_digest(checkpoint_path)
@@ -120,7 +112,6 @@ def checked_endpoint(run: Path, audit: Path, *, fresh_only: bool = False) -> tup
 
 def score_panel(net: ForwardModel, panel: StagedEval, sidecar, workers: int,
                 device: torch.device, *, isotope=None, spectrum_readout: bool = False) -> tuple[pl.DataFrame, dict]:
-    """Score every physical instance with the selected native match law."""
     native = torch.empty(len(panel.cell_index), device=device)
     signal = torch.empty_like(native)
     spectral = None
@@ -300,7 +291,7 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
 
 
 def main(endpoint_reader=checked_endpoint):
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--run", type=Path, required=True)
     cli.add_argument("--audit", type=Path, required=True)
     cli.add_argument("--inputs", type=Path, nargs="+", required=True)

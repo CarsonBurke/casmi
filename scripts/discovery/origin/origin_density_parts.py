@@ -1,5 +1,3 @@
-"""One frozen attribution of 37789's raw native likelihood, without any fit."""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +35,6 @@ PAIRS = [
 
 
 def project(menu, d, axis, family, active, base, coefficients):
-    """Use the counts and immutable slopes of this exact outer receiving fit."""
     require(set(coefficients) == set(map(str, np.unique(axis[active]))), "missing receiving partition")
     owner = menu.owner
     origin = d.origins["route"]
@@ -91,7 +88,6 @@ def mass_errors(owner, generated, scores):
 
 
 def readout(menu, keys, truth, target, origin, active, scores, group, cells, locked):
-    """Use canonical expected RR and count literal winners in paid order."""
     keep = active[menu.owner]
     n = np.diff(np.r_[menu.start, len(keys)])[active]
     local = n.cumsum() - n

@@ -1,11 +1,3 @@
-"""Serving half of the fitted 20 ppm C3 formula posterior.
-
-The source protocol is scripts/editsearch/c3_formula_predict.py. This reader
-uses only precursor and fragment observations, the native formula window,
-and the frozen fitted coefficients. The serialized fit inputs are receipts
-and weights, with no query labels or precomputed request output.
-"""
-
 from __future__ import annotations
 
 import json
@@ -203,7 +195,6 @@ def _predict_part(queries, scans, spectrum, masses, vectors, names, workers):
 
 def predict(queries: pl.DataFrame, spectra: Path, fitted: Path, features: Path, index: Path,
             *, workers: int | None = None) -> pl.DataFrame:
-    """Apply the frozen posterior to measured query scan ordinals."""
     q = queries.select("qid", "spectra").cast({"qid": pl.Int64, "spectra": pl.List(pl.Int64)})
     if q.null_count().sum_horizontal().item() or q["qid"].is_duplicated().any():
         raise ValueError("each C3 formula input needs one unique qid and scan list")

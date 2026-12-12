@@ -1,9 +1,3 @@
-"""Explain changes to held answers by the fitting status of their competitors.
-
-This post-grade oracle cannot be an inference policy. Only previously signed
-predictions enter and the true key must survive every counterfactual mask.
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +14,6 @@ GRADE = "852822f8f8800bc8cef87c92268add38cc55119c2e11d02f298921c09e052cbc"
 
 
 def positive_sets(fit):
-    """Separate actual positive gradients from catalogue hits censored by retrieval."""
     bank = fit.bits.bank
     truth = judge.rel_bank.sids(bank, judge.rel_bank.answers(bank))
     drawn = fit.sid == truth[:, None]
@@ -33,7 +26,6 @@ def positive_sets(fit):
 
 
 def audit(logits, target, seen, all_fit, native_first):
-    """Measure exact removal credit, and separately describe deterministic first identities."""
     n, width = logits.shape
     hit = target < width
     owners = np.arange(n)

@@ -1,5 +1,3 @@
-"""Asynchronous checkpoint writes: snapshots, order, schedule, what follows a write, failures."""
-
 import collections
 import json
 import threading
@@ -47,7 +45,6 @@ def test_saves_when_due_or_forced(tmp_path, monkeypatch):
 
 
 def test_then_runs_only_after_its_write_is_in_place(tmp_path, monkeypatch):
-    """What announces a checkpoint (a run's state file) never gets ahead of it, and runs only for a write."""
     import casmi.checkpoint as checkpoint
 
     release = threading.Event()
@@ -69,7 +66,6 @@ def test_then_runs_only_after_its_write_is_in_place(tmp_path, monkeypatch):
 
 
 def test_the_run_state_names_only_a_durable_checkpoint(tmp_path, monkeypatch):
-    """The trainer's announcement (`publish_run_state` as `then`) waits for its `last.pt`."""
     import casmi.checkpoint as checkpoint
 
     release = threading.Event()
@@ -86,7 +82,6 @@ def test_the_run_state_names_only_a_durable_checkpoint(tmp_path, monkeypatch):
 
 
 def test_a_new_write_waits_for_the_previous(tmp_path, monkeypatch):
-    """At most one snapshot waits besides the live state: `save` reaps the write before it."""
     import casmi.checkpoint as checkpoint
 
     release, started = threading.Event(), threading.Event()

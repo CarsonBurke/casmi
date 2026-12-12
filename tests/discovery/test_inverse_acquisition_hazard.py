@@ -1,5 +1,3 @@
-"""Check acquisition assignment, likelihood and differentiated inventory totals."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

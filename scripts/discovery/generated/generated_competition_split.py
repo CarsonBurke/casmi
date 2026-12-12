@@ -1,5 +1,3 @@
-"""Only projection metadata and training formulas are used to choose query ordinals."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +14,7 @@ from scripts.discovery.far_proposer_grammar import FIT, OWNER_SHA, require, sha
 ROOT = Path("data/tmp/discovery_generated_competition_20261211")
 PROOF = ROOT / "split.json"
 ARRAYS = PROOF.with_suffix(".npz")
-CUSTODY = "e7d3fa7be62247cfed542126080ad6f9b3383d116537c6958ce0f6a5ec5262d5"
+CUSTODY = "787e6de7360d5c66acca99b372dbf4cb5bd40791ba5911e605d8314f41c5b7a8"
 FOLD = 3
 BUDGET = 840
 

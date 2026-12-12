@@ -1,5 +1,3 @@
-"""Seal adaptive physical support before reading extra responses or outcomes."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +64,6 @@ def binding():
 
 
 def tape(name):
-    """Authenticate just the requested exposed sweep or the public axis."""
     root = sweep.ROOT
     receipt = root / "receipt.json"
     require(
@@ -97,7 +94,6 @@ def price_row(left, right, slot, start, native, coeff, mass, public, graph, prod
 
 
 def resolve(sid, certs, cache):
-    """Amortize the signed compressed-name scan and persistent-key lookup across owners."""
     missing = np.array(sorted(set(map(int, sid)) - cache.keys()), np.int32)
     if len(missing):
         start = perf_counter()
@@ -119,7 +115,6 @@ def resolve(sid, certs, cache):
 
 
 def certify(rows, ids, certs, cache):
-    """Keys are needed only where a skeleton collides in the owner's prefix."""
     size = np.array([rows[i].n for i in ids])
     sid = np.concatenate([rows[i].data["sid"] for i in ids])
     own = np.repeat(np.arange(len(ids)), size)

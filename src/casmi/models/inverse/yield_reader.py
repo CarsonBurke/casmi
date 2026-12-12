@@ -1,11 +1,3 @@
-"""Infer how much of an acquisition can be explained by a candidate.
-
-The unknown foreground odds multiply both the contribution of every measured
-path and the integral over every physically possible path. Marginalize them
-*after* accumulating a complete bundle. Independent maximization at each peak
-would let unrelated fragments evade the opportunity penalty.
-"""
-
 from __future__ import annotations
 
 import math
@@ -21,7 +13,6 @@ ARMS = ("latent", "repeat", "combined")
 
 @torch.no_grad()
 def coincidences(peaks: Tensor) -> Tensor:
-    """Smooth support from other measured ions. Local scan ID is used only for equality."""
     mz, loss, parent, fraction, _, scan, adduct, pol, nce, _ = peaks[..., :10].float().unbind(-1)
     valid = parent > 0
     ce = peaks[..., 10:].float().sum(-1) / nce.clamp_min(1)
@@ -79,7 +70,6 @@ def coincidences(peaks: Tensor) -> Tensor:
 
 
 def cache(peaks: Tensor, *, block=256) -> Tensor:
-    """One compact set of acquisition features, shared by every graph and fit."""
     out = torch.empty((*peaks.shape[:2], 16), device=peaks.device, dtype=torch.bfloat16)
     for first in range(0, len(peaks), block):
         out[first : first + block] = coincidences(peaks[first : first + block])
@@ -87,7 +77,6 @@ def cache(peaks: Tensor, *, block=256) -> Tensor:
 
 
 def integrate(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, alpha: Tensor) -> Tensor:
-    """Three-point Gaussian quadrature over bundle log yield with a unit background."""
     if alpha.shape != (*area.shape, 3):
         raise ValueError("one yield distribution per graph")
     signal = mass.reshape(*area.shape, -1)
@@ -105,8 +94,6 @@ def integrate(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, alpha: 
 
 
 class Yield(nn.Module):
-    """A candidate-independent acquisition state and a monotone opportunity response."""
-
     def __init__(self):
         super().__init__()
         self.read = nn.Sequential(nn.Linear(16, 16), nn.SiLU(), nn.Linear(16, 3))
@@ -124,8 +111,6 @@ class Yield(nn.Module):
 
 
 class Reader(path_fused.Reader):
-    """Competing primary, chain and cycle channels with shared measurement quality."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown yield model")

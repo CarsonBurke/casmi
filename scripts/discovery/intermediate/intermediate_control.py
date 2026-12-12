@@ -1,5 +1,3 @@
-"""Subtract same-parent weak-anchor spectra, independently restrict donor chemistry."""
-
 from time import perf_counter
 
 import numpy as np

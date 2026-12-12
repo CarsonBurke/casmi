@@ -1,5 +1,3 @@
-"""Project paired served writer scalars onto their exact catalogue drawings."""
-
 from __future__ import annotations
 
 import argparse

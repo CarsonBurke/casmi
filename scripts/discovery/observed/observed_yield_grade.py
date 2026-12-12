@@ -1,5 +1,3 @@
-"""Compare measured yield against the signed independent path reader on raw menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def references(effects, reference_index, old, index, parent, current):
-    """Fail before reading any labels on even one changed reference value."""
     require(tuple(effects) == tuple(old) == event.ROLES, "missing raw role")
     for role in event.ROLES:
         require(
@@ -148,7 +145,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("pin")
     parser.add_argument("role", choices=event.ROLES)

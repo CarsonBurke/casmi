@@ -1,5 +1,3 @@
-"""GPU-only nested family training and blind score issue for held FIT recipient halves."""
-
 import argparse
 import json
 from pathlib import Path
@@ -76,7 +74,6 @@ def train(batch, rows):
 
 
 def predict(visible, target, trained):
-    """Two ordered measurements. Only the omission intervention uses target addresses."""
     miss, usable, parent, intercept = trained
     query = law.features(visible[:, : law.K])[1]
     hidden = law.menu(visible, target)
@@ -182,6 +179,6 @@ def run(profile_pin=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile-pin")
     run(parser.parse_args().profile_pin)

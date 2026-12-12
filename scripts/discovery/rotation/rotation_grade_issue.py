@@ -1,5 +1,3 @@
-"""Issue only the rotating catalogue fits. Share sealed fixed-control rows at grade."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,14 +25,13 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_rotation_grade_20261211")
 ISSUE = ROOT / "issue"
-KERNEL = "6aff2e84ef99f70acb4933164de070062c2acc13082a224465a4e564444b609d"
+KERNEL = "48bc3bbfa982927dff1ef9c90a521bcf2ff6fd64b2f7399a2bfcdbf2c126ef13"
 ROUND = "509a509e3d9fc0d97db248a2d4faee249cb2399baaee77e1e33d345151aaf8e7"
 ROUND_FIT = "f2e57ab3a99f574c999d040202f4f24ec4ec59856cbc379d9ad6662c152a9109"
 open_bank = fixed.open_bank
 
 
 def roster(names, prior):
-    """Use each fixed control once, in the same order as its rotating counterpart."""
     require(
         prior
         and prior[0] == "catalogue"
@@ -130,8 +127,6 @@ def load(plan, pin):
 
 @dataclass(frozen=True)
 class Rows:
-    """A read-only logical stack with distinct physical ownership for each tape."""
-
     control: np.memmap
     current: np.memmap
     indices: tuple[int, ...]
@@ -213,7 +208,7 @@ def write(scores, report, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     parser.add_argument("--round", default=ROUND)

@@ -1,5 +1,3 @@
-"""Rotation of the same population-weighted catalogue objective."""
-
 from __future__ import annotations
 
 import argparse
@@ -82,8 +80,6 @@ def prepare(plan, root):
 
 
 class OriginalObservations:
-    """Pass through original all-acquisition evidence without loading alternatives."""
-
     def __init__(self, table):
         self.owners = table.owners
 
@@ -93,7 +89,6 @@ class OriginalObservations:
 
 
 def check_addresses(table):
-    """Check a representative of every epoch, including offsets beyond 32 bits."""
     low = (2**31 - 1) // table.bits.shape[1]
     high = (2**32 - 1) // table.bits.shape[1]
     n = len(table.bits) - 1
@@ -171,7 +166,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

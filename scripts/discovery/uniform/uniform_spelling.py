@@ -1,9 +1,3 @@
-"""Source-independent as-drawn SMILES traversal on the pinned V5 development inputs.
-
-Only the projected graph goes into the spelling rule. Opaque owner IDs, raw traversal
-and elemental vectors are retained for binding, support checks and comparison.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,8 +52,6 @@ def _base():
 
 @dataclass
 class Graphs:
-    """One record per distinct supported physical row, with local atom numbers."""
-
     atom: np.ndarray
     ends: np.ndarray
     order: np.ndarray
@@ -88,7 +80,6 @@ def _graph_rows():
 
 
 def _take(off, rows, *fields):
-    """Coalesced gather from sorted rows. Release sparse mapped pages between chunks."""
     sizes = off[rows + 1] - off[rows]
     offsets = np.r_[0, sizes.cumsum()].astype(np.int64)
     out = [np.empty((offsets[-1], *v.shape[1:]), v.dtype) for v in fields]
@@ -250,7 +241,6 @@ def _labels(atom, law):
 
 @njit(cache=True)
 def _write(cert, punct):
-    """Deterministic DFS and ring allocation. Return the traversal and a proof permutation."""
     n = cert[0]
     labels = cert[1 : n + 1]
     bonds = cert[1 + n :]
@@ -348,7 +338,6 @@ def _write(cert, punct):
 
 @njit(cache=True)
 def _verified(cert, seq, perm, punct, read):
-    """Read grammar from scratch and consume each canonical edge exactly once."""
     n = cert[0]
     if len(seq) < 3 or seq[0] != 1 or seq[-1] != 2 or len(perm) != n:
         return False
@@ -506,7 +495,6 @@ def _binding():
 
 
 def _validate(base, tokens, length, vocab):
-    """No new hypothesis and no lost heavy inventory. Copy the old formula unchanged on support."""
     live = length > 0
     require(
         length.dtype == np.int64
@@ -608,7 +596,6 @@ def _build(vocab, max_len):
 
 
 def inputs(vocab, max_len):
-    """Build once on the approved physical input. Downstream callers use load(sha)."""
     return _build(vocab, max_len)[0]
 
 
@@ -627,7 +614,6 @@ def _save(path, data, stats, binding):
 
 
 def load(sha):
-    """Authenticate the immutable token sidecar and reconstruct the matched owner and formula axes."""
     require(
         not ROOT.is_symlink()
         and ROOT.is_dir()
@@ -664,7 +650,7 @@ def publish():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("inventory", "publish"))
     mode = parser.parse_args().mode
     with usage.Scope() as scope:

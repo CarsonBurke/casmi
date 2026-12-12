@@ -1,9 +1,3 @@
-"""Post-grade bounds on the structural input and the two internal score channels.
-
-The query-dependent and global envelopes use labels and cannot select a policy.
-This reads released components, the sparse similarity ledger and static weights.
-"""
-
 import json
 import mmap
 from collections import defaultdict
@@ -39,11 +33,6 @@ def rr(higher):
 
 
 def _rank_events(first, last, keys, answer):
-    """Return the rank at x=0 and increments at and after each crossing.
-
-    Scores follow first*(1-x)+last*x. Fractions preserve the exact ties on
-    these frozen FP32 prices. Lexicographic keys break ties on this archive.
-    """
     changes = defaultdict(lambda: [0, 0])
     start = 0
     dominated = 0
@@ -68,7 +57,6 @@ def _rank_events(first, last, keys, answer):
 
 
 def envelope(offsets, keys, truth, weights, first, last):
-    """Oracle upper bounds at every achievable ratio including both endpoints."""
     total = defaultdict(lambda: [0.0, 0.0])
     value = oracle = 0.0
     solved = reachable = dominated = first_wins = end_wins = 0

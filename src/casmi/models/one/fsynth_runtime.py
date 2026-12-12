@@ -1,5 +1,3 @@
-"""Acquisition-only wire readers and registered fragment bindings for frozen F."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -43,7 +41,6 @@ def graph_readers(model, used, device, *, predict=predict_items):
 
 
 def prepare_fragments(pack, rows, path, workers):
-    """Resolve prior drawings once into the shared fragment store."""
     import hashlib
     import json
     import os

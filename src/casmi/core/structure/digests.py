@@ -1,35 +1,3 @@
-"""Skeleton and identity digests of drawn graphs, in batch, without RDKit (`casmi.structure.certify`), and their
-store by structure id.
-
-Input is a drawn graph as arrays: per atom its element index, total hydrogens and formal charge, per bond its two
-atoms and type 1-4 (`casmi.structure.graph`'s records and the pack's both hold these). For a graph,
-`batch_digests` gives what `casmi.generate.products` derives through RDKit:
-  skeleton  `skeleton_of`: the certificate digest of the heavy atoms (by atomic number) and their bonds, bonds to
-            a metal cut
-  identity  `digests(...)[0]` of the drawing with stereo and hydrogen atoms of its own removed (as
-            `database_identities` reads it): the certificate digest of atoms labelled by `atom_label` and bonds
-            by type, each hydrogen atom folded into its heavy neighbour's count
-and flags for the graphs whose digest these arrays cannot give, which the caller takes through RDKit
-(`rdkit_digests`) instead:
-  SKELETON_REFUSED  the skeleton's certificate search passed `certify.LEAVES`
-  IDENTITY_REFUSED  the identity's did
-  UNFOLDABLE        a hydrogen atom RDKit's RemoveHs keeps (charged, bonded to another hydrogen or to more or
-                    fewer than one atom), so the folded graph is not RemoveHs's
-The arrays hold neither radical electrons nor isotopes, and type a bond RDKit types otherwise (dative, ...) as
-single; graphs that have them are the caller's to route to RDKit.
-
-The store (`DigestStore`, `build`): per structure id of the drawn graph store (`casmi.structure.graph`; a
-database row's id is its isomer-store row) its skeleton and identity digests and how they were had (`route`).
-A tautomeric duplicate (`casmi.e2s.isomers` `ident`: a row whose representative is another) is another drawing,
-so its identity is its own; its skeleton is its representative's, copied (tautomers share a skeleton: the
-certificate's heavy-atom graph has no bond orders and no hydrogens).
-
-    python -m casmi.structure.digests build      # the database rows; NUMBA_NUM_THREADS sets the kernel's threads
-    python -m casmi.structure.digests extend     # every graph row past the store, streamed (`DigestStore.extend`)
-
-Other structures (a corpus truth the database lacks) get ids from `sids`, which appends them to both stores.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -65,8 +33,6 @@ KERNEL_FLAGS = SKELETON_REFUSED | IDENTITY_REFUSED | UNFOLDABLE
 @njit(cache=True)
 def row_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, ends: np.ndarray, kind: np.ndarray,
                 atomic: np.ndarray) -> tuple[np.uint64, np.uint64, int]:
-    """(skeleton digest, identity digest, flags) of one drawn graph: per atom (n,) its element index, hydrogens and
-    charge; per bond (m, 2) its atoms and (m,) its type; `atomic` the atomic number of each element index."""
     n, m = len(element), len(kind)
     place = np.full(n, -1, np.int64)
     hs = np.empty(n, np.int64)
@@ -130,7 +96,6 @@ CHUNK = 64
 def _batch_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, atom_off: np.ndarray,
                    ends: np.ndarray, kind: np.ndarray, bond_off: np.ndarray, rows: np.ndarray,
                    atomic: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The kernel of `batch_digests`."""
     r = len(rows)
     skeleton = np.zeros(r, np.uint64)
     ident = np.zeros(r, np.uint64)
@@ -146,15 +111,12 @@ def _batch_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarra
 def batch_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray, atom_off: np.ndarray,
                   ends: np.ndarray, kind: np.ndarray, bond_off: np.ndarray,
                   rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """`row_digests` of each of `rows` of CSR drawn graphs (atom columns over `atom_off`, bond columns over
-    `bond_off`): (skeleton (r,) u64, identity (r,) u64, flags (r,) u8)."""
     with numba.parallel_chunksize(CHUNK):
         return _batch_digests(element, hydrogens, charge, atom_off, ends, kind, bond_off,
                               np.asarray(rows, np.int64), ATOMIC_NUMBER)
 
 
 def graph_digests(columns: dict[str, np.ndarray], rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """`batch_digests` of `rows` of drawn graph store columns (`casmi.structure.graph`, `CSRCache.columns`)."""
     from casmi.structure.graph import CHARGE, HS
 
     atom = columns["atom"]
@@ -163,7 +125,6 @@ def graph_digests(columns: dict[str, np.ndarray], rows: np.ndarray) -> tuple[np.
 
 
 def _refused_skeleton(mol: Chem.Mol) -> int:
-    """`skeleton_of` a molecule whose skeleton certificate is refused, without searching again."""
     plain = Chem.RWMol(mol)
     for a in sorted((a.GetIdx() for a in plain.GetAtoms() if a.GetAtomicNum() == 1), reverse=True):
         plain.RemoveAtom(a)
@@ -171,19 +132,12 @@ def _refused_skeleton(mol: Chem.Mol) -> int:
 
 
 def _refused_identity(mol: Chem.Mol) -> int:
-    """`digests(mol)[0]` of a molecule whose identity certificate is refused, without searching again."""
     from casmi.generate.products import _smiles_digest
 
     return _smiles_digest(Chem.MolToSmiles(mol))
 
 
 def rdkit_digests(smiles: str, refused: int = 0) -> tuple[int, int]:
-    """(skeleton, identity) digests of a SMILES through RDKit, as `database_identities` reads it (stereo and hydrogen
-    atoms of its own removed). Where RDKit cannot read it as a molecule, (`skeleton_digest`, 0): the skeleton of what
-    it draws if it parses unsanitised, else 0. `refused`: the certificate searches already known to
-    pass `certify.LEAVES` on this molecule (`SKELETON_REFUSED`, `IDENTITY_REFUSED`), which are not run again.
-    A search refused for a graph without the molecule's radicals or isotopes may succeed on the molecule: give
-    `refused` only for the same graph."""
     from casmi.generate.products import graph_arrays
 
     mol = Chem.MolFromSmiles(smiles)
@@ -205,8 +159,6 @@ TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}
 
 
 def _code_digest() -> str:
-    """Identity of the digests: the kernel's, the fallback's and the certificate's code, and which bonds they cut
-    (`casmi.structure.inchi`)."""
     from casmi.generate.products import _smiles_digest, graph_arrays
     from casmi.molstore import _without_docstrings
 
@@ -217,7 +169,6 @@ def _code_digest() -> str:
 
 
 def _text_rows(heap: np.ndarray, off: np.ndarray, pattern: bytes) -> np.ndarray:
-    """Rows of a SMILES heap whose SMILES matches `pattern` (no match spans more than 16 bytes)."""
     hits, step, rx = [], 1 << 28, re.compile(pattern)
     for s in range(0, len(heap), step):
         chunk = np.asarray(heap[s:s + step + 16]).tobytes()
@@ -229,13 +180,6 @@ PART = 4096
 
 
 class DigestStore:
-    """Per structure id (`casmi.structure.graph` row) its `skeleton` and `identity` digests (u64) and `route` (u8:
-    0 the kernel's; else `SKELETON_REFUSED` ... `DUPLICATE` bits, the reasons RDKit gave a digest or the skeleton
-    was copied), memory-mapped. Ids are appended only, as the graph store's rows are: first the database's
-    (`build`), then structures of no database row (`extend`). `meta.json` (written last at every append: the
-    commit record) holds the committed `rows`, the graph store and isomer-store build the ids are of, and each
-    append's report."""
-
     ARRAYS = {"skeleton": np.uint64, "identity": np.uint64, "route": np.uint8}
 
     def __init__(self, root: Path | None = None):
@@ -270,17 +214,11 @@ class DigestStore:
         return self._array("route")
 
     def check(self) -> None:
-        """Raises unless every row's skeleton is of `SKELETON`. Stricter than `check_skeleton`'s `SAME_AS`: a
-        certificate-v1 digest store differs from v2 at the rows with a bond to a metal (1 of the 102.4M rows of
-        `digests_910c9be1810a`, an undrawn organotin), which `scripts/cpufast/skeleton_v2.py` re-digests into the
-        v2 store."""
         if self.meta.get("skeleton") != SKELETON:
             raise ValueError(f"{self.root} holds skeletons of definition {self.meta.get('skeleton')!r}, not "
                              f"{SKELETON!r}: carry it over with scripts/cpufast/skeleton_v2.py or rebuild it")
 
     def _append(self, arrays: dict[str, np.ndarray], report: dict, **meta) -> None:
-        """Commit `arrays` as the next ids (the caller holds the lock): bytes past the committed rows (an append
-        that died before its commit) are cut first."""
         from casmi.cache import _fsync_dir
 
         self.root.mkdir(parents=True, exist_ok=True)
@@ -299,11 +237,6 @@ class DigestStore:
         _fsync_dir(self.root)
 
     def extend(self, upto: int | None = None, chunk: int = 1 << 18, workers: int = 8) -> int:
-        """Digests of the graph store rows from this store's end up to `upto` (default: every row; structures of no
-        database row), RDKit read once each for what the graph lacks (radicals, isotopes, other bond types). Ids
-        are positions, so a row's digests follow every row below it. Streamed: each `chunk` of rows is read,
-        digested and committed before the next, so memory is the chunk's, not the backlog's, and an interrupted
-        extend resumes where its last commit ended. The rows added."""
         from casmi.cache import locked
         from casmi.structure.graph import graph_cache
 
@@ -329,7 +262,6 @@ class DigestStore:
             return hi - lo
 
     def _extend_chunk(self, cols: dict, index: pl.LazyFrame, first: int, last: int, pool) -> None:
-        """Digest and commit graph rows first..last-1 (the caller holds the lock); radicals read in `pool`."""
         assert len(self) == first, "a chunk starts at the committed end"
         wall = time.time()
         smiles = index.filter(pl.col("row").is_between(first, last - 1)).sort("row").collect()["smiles"].to_list()
@@ -346,7 +278,6 @@ class DigestStore:
 
 
 def _radicals(smiles: list[str]) -> np.ndarray:
-    """Whether each SMILES parses to a molecule with radical electrons (no molecule is kept)."""
     RDLogger.DisableLog("rdApp.*")
     out = np.zeros(len(smiles), bool)
     for i, x in enumerate(smiles):
@@ -357,11 +288,6 @@ def _radicals(smiles: list[str]) -> np.ndarray:
 
 def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, radical: np.ndarray,
                       heap: np.ndarray, off: np.ndarray, chunk: int = 1 << 22) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """(skeleton, identity, route, report) of `len(rep)` structures from id `first` of drawn graph store columns
-    `cols` (`CSRCache.columns`): `rep` is each one's representative, an index into these (`casmi.e2s.isomers`
-    `ident`; another than itself: a tautomeric duplicate), `radical` whether it has radical electrons, `heap`/`off`
-    its SMILES. The kernel gives what it can, RDKit (`rdkit_digests`) the rest without searching again for a
-    certificate the kernel found refused on the same graph; a duplicate's skeleton is its representative's."""
     from casmi.structure.graph import NONE
 
     n = len(rep)
@@ -411,7 +337,6 @@ def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, 
 
 
 def build() -> dict:
-    """The store's database ids (every isomer-store row) from the drawn graph store's, which must hold them."""
     from casmi.cache import locked
     from casmi.e2s.isomers import RADICAL as STORE_RADICAL
     from casmi.e2s.isomers import STORE
@@ -443,11 +368,6 @@ def build() -> dict:
 
 
 def sids(smiles: list[str], workers: int = 8) -> np.ndarray:
-    """The structure id of each SMILES (its drawn graph store row: a database structure's is its isomer-store
-    row), drawing those the graph store lacks and digesting through the largest id asked for
-    (`DigestStore.extend`). Rows other paths appended to the graph store past that id stay undigested: they are
-    paid by the first caller that needs one of them, not by this one. Rows below it are digested too, since an
-    id's digests sit at its position."""
     from casmi.structure.graph import graph_cache
 
     rows = graph_cache().rows(pl.Series(smiles, dtype=pl.String), workers)
@@ -459,10 +379,6 @@ def sids(smiles: list[str], workers: int = 8) -> np.ndarray:
 
 
 def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np.ndarray:
-    """The skeleton digest (`casmi.structure.skeleton`, uint64; 0: no skeleton) of each SMILES, by structure id.
-    `extend`: the stores draw and digest the structures they lack (`sids`), for good. Without it they are read
-    only: a structure they lack gets `skeleton_digest` computed here and kept nowhere (for structures one path
-    meets once, e.g. evaluation candidates, whose skeleton is only a prefilter)."""
     if not smiles:
         return np.zeros(0, np.uint64)
     if extend:
@@ -494,7 +410,6 @@ def _skeleton_digests(smiles: list[str]) -> np.ndarray:
 
 
 def _map_chunks(fn, items: list, workers: int, chunk: int = PART):
-    """`fn` over chunks of `items`, in order: in this process, or in `workers` forkserver processes."""
     chunks = [items[i:i + chunk] for i in range(0, len(items), chunk)]
     if workers < 2 or len(chunks) < 2:
         yield from map(fn, chunks)
@@ -506,7 +421,7 @@ def _map_chunks(fn, items: list, workers: int, chunk: int = PART):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["build", "extend"])
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()

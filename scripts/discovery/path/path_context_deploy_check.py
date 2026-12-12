@@ -1,5 +1,3 @@
-"""Independent physical address and direction checks. No target or training policy reads."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

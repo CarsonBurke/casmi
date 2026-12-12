@@ -1,15 +1,3 @@
-"""Unit tests for `SpecGen v2` (Fast Compiled + Hard CE eps=0.0 + 235k V4-Clean Real MS/MS + SpecDenoise ABC).
-
-Verifies:
-  1. `apply_spec_denoise_abc_torch` exact parity with `casmi.specuni.denoise.scan_keep_mask`
-     (Filters A, B, C, `|z| != 1` exemption, `min_peaks_keep=2` fallback, per-scan weight renormalization).
-  2. `eps=0.0` fused `compute_specgen_v2_loss` exact parity with `grammar_smoothed_nll_loss(..., eps=0.0)`
-     and `torch.compile` vs eager forward/loss/grad parity on `SpecGenWriter`.
-  3. Zero-copy `_gpu_buf_views` parity with `casmi.batchbuf.views`.
-  4. Strict V4 zero-exposure of the real MS/MS owner filter (`0` overlap with `z_np`, `NP500`, `H1`, `W1`,
-     `selection`, `wfsr_tuebingen_v2`, `strict_v4_blocked_keys`, `>= 230k` clean owners).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

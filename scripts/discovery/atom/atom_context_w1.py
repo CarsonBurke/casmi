@@ -1,5 +1,3 @@
-"""Assemble exact W1 literal graph names. Only fill missing or clipped drawings."""
-
 from contextlib import ExitStack
 
 import numpy as np

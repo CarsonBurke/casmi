@@ -1,5 +1,3 @@
-"""Publish the competition-only density using public flags under serving visibility."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +24,6 @@ def digest(path):
 
 
 def isolate():
-    """Restrict project data access to catalogue files, serving manifest and this new release."""
     data = Path("data").resolve()
     destination = ROOT.resolve()
     permitted = {

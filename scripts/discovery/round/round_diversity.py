@@ -1,5 +1,3 @@
-"""Post-issue comparison of fixed score means, with no endpoint-dependent routing."""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +34,6 @@ CUTOFF = metric.MAX_RANK
 
 
 def extend(rows):
-    """Shared prefix sums for all mixes. Round each issued score once."""
     require(len(rows) == len(grade.ARMS), "missing treatments")
     result = list(rows)
     accumulated = np.zeros(rows.shape[1:], dtype=np.float64)
@@ -49,7 +46,6 @@ def extend(rows):
 
 @njit(cache=True)
 def count(row, offsets, local):
-    """Return exact target-relative tie counts even below the paid set."""
     result = np.zeros((len(local), 2), np.int32)
     for i, target in enumerate(local):
         if target < 0:
@@ -68,8 +64,6 @@ def count(row, offsets, local):
 
 
 class SparseView:
-    """Serve original slot coordinates from a compact, already-graded ledger."""
-
     def __init__(self, addresses, values):
         self.addresses = addresses
         self.values = values

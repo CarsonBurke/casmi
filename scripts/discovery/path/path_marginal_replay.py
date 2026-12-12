@@ -1,5 +1,3 @@
-"""Verify portable K2 emission against both previously locked product menus, without labels."""
-
 from __future__ import annotations
 
 import json

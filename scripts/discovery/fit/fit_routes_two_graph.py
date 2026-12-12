@@ -1,5 +1,3 @@
-"""Derive K2 coordinates during the K1 pass over novel physical drawings."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,12 +9,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def native(cols, whole, cut_off, *, prefix: Prefix | None = None):
-    """Return (ring_off, ring, group, exposure) without a leading dummy.
-
-    One row per physical drawing in the same order in every argument.
-    A nonnegative prefix.row indexes adjacent bounds within the original
-    cache or staged suffix. Newly corrected graphs require a negative row.
-    """
     n = len(whole)
     require(
         whole.shape == (n, 24)

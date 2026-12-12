@@ -1,5 +1,3 @@
-"""Measure raw observation and Direct row binding without loading a model or any store."""
-
 import numpy as np
 import polars as pl
 import pytest

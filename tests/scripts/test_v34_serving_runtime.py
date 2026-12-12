@@ -1,5 +1,3 @@
-"""Exact synthetic checks for live, scan-parallel V34 projection."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +8,6 @@ from scripts.v34 import slate_model
 
 
 def sample(widths, lengths):
-    """A graph-first grid with varying peak counts and a scrambled issuer layout."""
     rng = np.random.default_rng(111)
     widths = np.asarray(widths)
     scans = np.repeat(np.arange(len(widths)), widths)

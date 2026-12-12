@@ -1,10 +1,3 @@
-"""Nested, complete-family training routes for one fixed teacher recipe.
-
-Each teacher key lists every excluded fold. In particular, cells (r, t)
-and (t, r) share weights only when the complete exclusions agree. Separate
-teacher recipes have separate plans and external pins.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,8 +41,6 @@ class Cell:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _Axes:
-    """Keep immutable bytes, returning fresh array headers even for private checks."""
-
     _pairs: bytes
     _owners: bytes
     _family: bytes
@@ -192,7 +183,6 @@ class Plan:
         return training.fit(expected_plan_sha256=pin, train=train, **declaration)
 
     def verify(self, models, *, expected_plans):
-        """Authenticate every model once and recheck the exclusion closure at consumption."""
         _require(set(models) == set(expected_plans) == set(self.teachers), "incomplete teacher bank")
         models = MappingProxyType(dict(models))
         for key in (*models, *expected_plans):
@@ -248,7 +238,6 @@ class Teachers:
 
 
 def counts(plan):
-    """Exercise real pair projection without materializing any persistent components."""
     n = {i: len(plan.rows(i)) for i in FOLDS}
     sizes = {}
     for k in plan.teachers:

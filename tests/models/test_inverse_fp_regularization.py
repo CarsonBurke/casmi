@@ -1,5 +1,3 @@
-"""Fingerprint policy tests; actual neural execution requires an explicit queued CUDA lease."""
-
 from __future__ import annotations
 
 import os
@@ -325,9 +323,6 @@ def test_ema_selection_epochs_schedule_and_guards():
 
 
 def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypatch):
-    """val_mix_mrr searches the cross head's weight, so a checkpoint ranks the same at any learned scale the grid
-    spans (here 16x apart: 16 grid steps), where the plain sum (val_mrr) moves with it; the weight moves with the
-    scale. Every metric is a finite float, as the JSON record requires."""
     from types import SimpleNamespace
 
     from casmi.inverse.train import DECOY, OWNER, IsomerEval
@@ -386,7 +381,6 @@ def test_unclipped_runs_validate_and_older_runs_resume_clipped():
 
 
 def test_gradient_norms_of_the_spectrum_encoders_children_and_layers_add_up():
-    """grad/spec stays, and its children's and layers' norms (expanded) make it up."""
     from casmi.inverse.model import InverseModel
     from casmi.training import GradNorms
 

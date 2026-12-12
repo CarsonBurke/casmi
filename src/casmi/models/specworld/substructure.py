@@ -1,5 +1,3 @@
-"""Bernoulli substructure readout on the shared SpecWorld spectrum trunk."""
-
 from __future__ import annotations
 
 import torch
@@ -15,13 +13,11 @@ EXPANDED_FINGERPRINT_BITS = MORGAN_BITS + FP_MORGAN + FP_PAIR
 
 
 def unpack_bits(packed: torch.Tensor) -> torch.Tensor:
-    """Read MSB-first bytes from the shared r2/2048 Morgan store."""
     shifts = torch.arange(7, -1, -1, device=packed.device, dtype=torch.uint8)
     return ((packed.unsqueeze(-1) >> shifts) & 1).flatten(-2)
 
 
 def acquisition_features(formula, spec, n_adducts):
-    """Fit-only calibration covariates with no peak identities or donor fingerprints."""
     pmz = spec.scan_pmz.float()
     live = pmz > 0
     count = live.sum(-1, keepdim=True).clamp_min(1)
@@ -38,12 +34,6 @@ def acquisition_features(formula, spec, n_adducts):
 
 
 class SubstructureTrunk(SpecAnalogTrunk):
-    """Predict bit logits alongside the normal SpecAnalogState.
-
-    A formula-only BCE head supplies the prior. The posterior has a residual
-    from measured peaks and masked-mean transfer of guarded donor structures.
-    """
-
     def __init__(self, cfg: SpecWorldConfig, *, n_adducts: int, bits: int = MORGAN_BITS, aligned_donors=False):
         super().__init__(cfg, n_adducts=n_adducts)
         self.n_adducts = n_adducts
@@ -70,7 +60,6 @@ class SubstructureTrunk(SpecAnalogTrunk):
         return donor, live
 
     def bit_context(self, query, support, valid, donor_bits):
-        """Cache the spectrum and donor contributions common to all formula hypotheses."""
         donor, live = self._donor_summary(support, valid, donor_bits)
         return query, self.donor_structure(donor), donor, self.transfer(query).float().sigmoid(), live
 
@@ -105,8 +94,6 @@ class SubstructureTrunk(SpecAnalogTrunk):
 
 
 class FrozenSubstructure(SpecAnalogTrunk):
-    """Measured-spectrum and formula Bernoulli posterior over signed fingerprint bits."""
-
     def __init__(self, cfg: SpecWorldConfig, n_adducts: int):
         super().__init__(cfg, n_adducts=n_adducts)
         d = cfg.d_model
@@ -116,7 +103,6 @@ class FrozenSubstructure(SpecAnalogTrunk):
         self.register_buffer("calibration", torch.tensor([1., 0.]))
 
     def encode(self, spec: SpecAnalogBatch, *, with_analog=False) -> tuple[SpecAnalogState, SpecAnalogState]:
-        """Return the query-only state and optional analog-context state from one query pass."""
         encoded = self._encode_query(spec)
         query = self._contextualize(spec, encoded, with_analog=False)
         has_analog = spec.analog_peak_mz is not None or spec.analog_atom_mask is not None
@@ -128,7 +114,6 @@ class FrozenSubstructure(SpecAnalogTrunk):
         return self.bit_predictor(context + self.formula(torch.log1p(formulas.float()))).float()
 
     def probabilities(self, query: SpecAnalogState, formulas: torch.Tensor) -> torch.Tensor:
-        """Read out one or many formula hypotheses per spectrum from the query-only state."""
         return (self.bit_logits(query, formulas) * self.calibration[0] + self.calibration[1]).sigmoid()
 
     def logits(self, spec: SpecAnalogBatch, formulas: torch.Tensor):

@@ -1,5 +1,3 @@
-"""Paired 48 versus 63 site historical decision. Grade only two authenticated score tapes."""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +79,7 @@ def run(pin, inputs, release, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--inputs", required=True)
     parser.add_argument("--release", required=True)
     parser.add_argument("--fit", required=True)

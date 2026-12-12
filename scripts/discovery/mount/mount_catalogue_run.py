@@ -1,5 +1,3 @@
-"""Two query-independent offline preparation entry points, each under 20 GB saved output."""
-
 from __future__ import annotations
 
 import hashlib

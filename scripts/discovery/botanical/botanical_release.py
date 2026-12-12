@@ -1,9 +1,3 @@
-"""Count additional plant standards behind a strict, public-only chemistry screen.
-
-Written rows are candidates for a separate custodian audit. Nothing here
-authorizes an entry for training, evaluation, release or retrieval.
-"""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +44,6 @@ ROOT = sources.ROOT / "admission"
 
 
 def measure(s: sources.Scan) -> str:
-    """Distinguish missing evidence from genuine absent signal. Never impute failed peaks."""
     if not s.qualified:
         return "unassigned"
     if not s.smiles or not re.fullmatch("[A-Z]{14}", s.key):
@@ -70,7 +63,6 @@ def measure(s: sources.Scan) -> str:
 
 
 def support(s: sources.Scan, identity: tuple[str, str, float]) -> str:
-    """Only physical single-charge, single-parent assignments at the panel's precision."""
     ik, formula, mass = identity
     if not ik or not formula or not mass or ik != s.key or "." in s.smiles:
         return "unverified_key"
@@ -107,7 +99,6 @@ def keys(names):
 
 
 def codes(names):
-    """Extend only missing structures in the same caches as the exposed reference arm."""
     cert, absent = external_prior_skeleton.certificates(names)
     if len(absent):
         cert[absent] = chem.Skeletons().values(names.gather(absent), workers=1, chunk=256)
@@ -133,7 +124,6 @@ def codes(names):
 
 
 def linked(aliases):
-    """Retain every spelling and transitive path through them before vetoing components."""
     index = defaultdict(list)
     for i, options in enumerate(aliases):
         for key in options:
@@ -144,7 +134,6 @@ def linked(aliases):
 
 
 def membership(names, aliases, cert, core, bits):
-    """Whole-library exclusions. Only live external rows need Morgan cross-comparisons."""
     table = public.owners()
     existing = table["smiles"]
     primary = chem._held_keys(existing)
@@ -199,7 +188,6 @@ def membership(names, aliases, cert, core, bits):
 
 
 def census(scans, mapping, mask, eligible):
-    """Distinct canonical identities with at least one measurement at each nested stage."""
     observed = {
         mapping[s.smiles]: s
         for i, s in enumerate(scans)
@@ -215,7 +203,6 @@ def census(scans, mapping, mask, eligible):
 
 
 def pending(rows, name, mapping, stage):
-    """Private to the admission check. Preserve all scans of each surviving owner in original order."""
     if not rows:
         return None
     owner = {}

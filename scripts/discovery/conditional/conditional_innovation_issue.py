@@ -1,5 +1,3 @@
-"""Emit raw physical increments before applying restored-menu conditional corrections."""
-
 from __future__ import annotations
 
 from functools import lru_cache

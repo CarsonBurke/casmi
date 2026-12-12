@@ -1,31 +1,3 @@
-"""Run a command, forward SIGTERM/SIGINT to it, and append its wall time, CPU and peak memory to a JSON-lines file.
-
-    rss.py LABEL OUT.jsonl -- CMD...
-
-The totals are the command's cgroup's (`casmi.usage.Scope`), so they count every process it starts, pool workers
-included. A command that begins with `systemd-run --scope` or `scripts/host/gpuscope` (the memory cap) runs in the transient scope it makes for
-itself: that scope is watched from the moment the command moves into it, and its last sample stands once it has
-gone (up to `INTERVAL` seconds stale). Any other command shares this wrapper's cgroup (under mlq without
-`systemd-run`, mlqd's: `dedicated` false, the totals are other jobs' too). `largest_waited_rss_gb` is the largest
-peak RSS of a single process this wrapper or its waited-for descendants reaped (`RUSAGE_CHILDREN`): the command's
-own process, not a forkserver pool's workers. Recorded on time-limit kills too (mlq sends SIGTERM).
-
-Under `scripts/host/gpuscope` the command first waits for GPU admission in this cgroup, for as long as it takes, so
-the scope is awaited without a deadline and the wait is recorded apart (`wait_s`; `wall_s` includes it). The scope's
-VRAM (nvidia-smi's per-process memory, summed over its processes, sampled every `VRAM_INTERVAL` seconds) is recorded
-as `vram_peak_gib`, and both peaks are printed against gpuscope's `--mem` and `--vram` declarations (`declared`).
-Under mlq's controlled admission gpuscope runs the command in place, in the attempt's own scope, so that scope is the
-one watched (VRAM included; until 2026-11-23 none was, and every such job read "VRAM peak 0% of it").
-
-`memory_full_s` is the time every process of the scope stalled on memory together (memory.pressure `full` total),
-and its share of the wall is printed. It is the cost of a cap the job's working set (anon plus the file pages it
-rereads) does not fit in: 24146 (omni w1support, 2026-11-23) held anon at 46% of its 8G and reclaimed page cache at
-MemoryHigh 1.67M times, stalled at memory full ~23%, and was told the reclaims cost nothing.
-
-`gpu_busy_share` is the mean, over the VRAM samples, of the scope's processes' SM % (nvidia-smi pmon: the share of
-each sample period a kernel of theirs ran): how much of its GPU lease the job used the card. Under BUSY_FLOOR, or with
-VRAM declared over OVER_DECLARED times the peak, the summary warns (`lease_warnings`).
-"""
 import json
 import math
 import os
@@ -53,8 +25,6 @@ MOVE_WAIT_S = 30.0
 
 
 def moved(child: subprocess.Popen, cmd: list[str]) -> Path | None:
-    """The scope `systemd-run --scope` moved the command into, or None if it is not such a command or did not leave
-    this cgroup in time (then this cgroup is measured)."""
     mine = cgroup()
     gpuscope = os.path.basename(cmd[0]) == "gpuscope"
     scoped = gpuscope or (os.path.basename(cmd[0]) == "systemd-run" and "--scope" in cmd)
@@ -82,8 +52,6 @@ GPUSCOPE_ENV = {"--mem": "CASMI_GPUSCOPE_MEM", "--vram": "CASMI_GPUSCOPE_VRAM"}
 
 
 def declared(cmd: list[str], environ=os.environ) -> dict:
-    """gpuscope's `--mem` and `--vram` declarations in GiB, if the command is gpuscope's: its flags, else the
-    environment's (snap_submit's way, which keeps them out of mlq's history key)."""
     if os.path.basename(cmd[0]) != "gpuscope" or "--" not in cmd:
         return {}
     opts = [part for a in cmd[1:cmd.index("--")] for part in (a.split("=", 1) if a.startswith("--") else [a])]
@@ -96,7 +64,6 @@ def declared(cmd: list[str], environ=os.environ) -> dict:
 
 
 def full_us(path: Path) -> int | None:
-    """The cgroup's memory.pressure `full` total: microseconds all its processes stalled on memory together."""
     try:
         line = next(x for x in (path / "memory.pressure").read_text().splitlines() if x.startswith("full"))
         return int(line.rsplit("total=", 1)[1])
@@ -105,7 +72,6 @@ def full_us(path: Path) -> int | None:
 
 
 def high_events(path: Path) -> int | None:
-    """The cgroup's memory.events `high`: times it was throttled at MemoryHigh."""
     try:
         return int(dict(line.split() for line in (path / "memory.events").read_text().splitlines())["high"])
     except (OSError, ValueError, KeyError):
@@ -113,7 +79,6 @@ def high_events(path: Path) -> int | None:
 
 
 def limit_gib(path: Path, name: str) -> float | None:
-    """The cgroup's memory.max or memory.high in GiB, None when unlimited or gone."""
     try:
         text = (path / name).read_text().strip()
         return None if text == "max" else int(text) / 2**30
@@ -122,15 +87,10 @@ def limit_gib(path: Path, name: str) -> float | None:
 
 
 def mine(by: dict[str, float], key: str) -> float:
-    """The sum over cgroup `key` and the cgroups under it."""
     return sum(v for k, v in by.items() if k == key or k.startswith(key + "/"))
 
 
 def watch_vram(path: Path, stop: threading.Event, peak: list, high: list, full: list, busy: list) -> None:
-    """Until `stop`: the largest sum of nvidia-smi's per-process memory over the processes in cgroup `path` into
-    `peak[0]`, the cgroup's memory.events `high` count (times it was throttled at MemoryHigh) into `high[0]`, its
-    memory-full stall since the watch began, in seconds, into `full[0]`, and its processes' SM % (nvidia-smi pmon)
-    summed over the samples into `busy[0]`, with the samples counted in `busy[1]`."""
     key = "/" + str(path.relative_to("/sys/fs/cgroup"))
     first, high0 = full_us(path), high_events(path)
     while True:
@@ -149,9 +109,6 @@ def watch_vram(path: Path, stop: threading.Event, peak: list, high: list, full: 
 
 
 def vram_claim(declared_gib: float | None, peak_gib: float | None) -> str:
-    """The VRAM declaration against the peak; with no cgroup watched (`peak_gib` None: the command shared this
-    wrapper's cgroup with other jobs), a warning that neither the peak nor the busy share was measured, not "0%"
-    (24414's summary read "VRAM peak 0% of it" and no busy share for a job its own cgroup was never watched for)."""
     if not declared_gib:
         return ""
     if peak_gib is None:
@@ -162,9 +119,6 @@ def vram_claim(declared_gib: float | None, peak_gib: float | None) -> str:
 
 
 def lease_warnings(declared_gib: float | None, peak_gib: float, busy_share: float | None) -> str:
-    """The loud part of a GPU job's summary: a lease the card spent mostly idle, or a VRAM declaration over
-    OVER_DECLARED times the peak. On 2026-11-23, 3.6 of 8.3 GPU lease-hours were jobs the card ran 6% of the time or
-    less, and inverse2-bagfast-v2 held 22 GiB declared for a 7 GiB peak: admission could not fix either."""
     out = ""
     if busy_share is not None and busy_share < BUSY_FLOOR:
         out += (f"; WARNING: the card ran this job's kernels {busy_share:.0%} of its lease (under "

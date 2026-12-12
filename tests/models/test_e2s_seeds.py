@@ -1,5 +1,3 @@
-"""Analog seeds at serving (`casmi.e2s.seeds`): a query's library analogs as SMILES, from the shipped files alone."""
-
 from __future__ import annotations
 
 import shutil
@@ -16,7 +14,6 @@ FRAGMENTS = [91.054, 119.049, 147.044]
 
 
 def spectrum_store(path, rows) -> SpectrumStore:
-    """A store of (mol_id, precursor, mz, intensity) positive spectra."""
     path.mkdir()
     pl.DataFrame({
         "spec_id": [f"s{i}" for i in range(len(rows))], "mol_id": [r[0] for r in rows], "lib": LIBS[0],

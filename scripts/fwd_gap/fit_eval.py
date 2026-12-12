@@ -1,5 +1,3 @@
-"""Read one guarded forward factorial on the archived native held slates."""
-
 from __future__ import annotations
 
 import argparse
@@ -281,7 +279,7 @@ def compare_arms(data, directories, out):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     subs = parser.add_subparsers(dest="command", required=True)
     for command in ("preflight", "score", "report", "compare"):
         sub = subs.add_parser(command)

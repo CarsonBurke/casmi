@@ -1,5 +1,3 @@
-"""Project newly admitted offers under identity and transported measurements."""
-
 from time import perf_counter
 from types import SimpleNamespace
 

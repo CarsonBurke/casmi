@@ -1,5 +1,3 @@
-"""Choose fixed physical switches using training targets only, without a pooled donor table."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

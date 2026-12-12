@@ -1,5 +1,3 @@
-"""Verify the fresh measured routes and nomination policy against 39174, 39250 and 39619."""
-
 from __future__ import annotations
 
 import hashlib

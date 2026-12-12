@@ -1,5 +1,3 @@
-"""Fixtures for prediction-only likelihood substitution, independent of any CASMI panel."""
-
 import numpy as np
 import pytest
 

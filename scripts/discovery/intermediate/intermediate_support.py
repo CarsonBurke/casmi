@@ -1,5 +1,3 @@
-"""Four-fold independent parent counts for observed intermediate comparisons."""
-
 import numpy as np
 from numba import njit
 
@@ -56,7 +54,6 @@ def inventory(x):
 
 @njit(cache=True)
 def compare(offset, peak, code, n, strict):
-    """Compare every candidate to slot zero within the same acquisition at the same peak."""
     out = np.zeros((len(offset), offset.shape[1] - 1, 6), np.int32)
     for i in range(len(offset)):
         for j in range(1, offset.shape[1] - 1):

@@ -1,5 +1,3 @@
-"""Balanced 40125 production trajectory with the complete Duplex spectrum encoder."""
-
 import argparse
 import json
 import sys
@@ -124,7 +122,7 @@ def run(profile, sources, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("plan", "profile", "fit"))
     parser.add_argument("--sources")
     args = parser.parse_args()

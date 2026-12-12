@@ -1,9 +1,3 @@
-"""Reference complete-graph projection of signed physical calibration margins.
-
-One observation per unique (acquisition, graph), one margin per unordered edge.
-No target, policy or paired measurement is passed to the scorer.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,7 +55,6 @@ def _layout(ids, rows, off, obs, g):
 
 
 def _edges(boundaries, positions=None):
-    """Upper triangles in group order, then row-major order within each group."""
     stop = np.repeat(boundaries[1:], np.diff(boundaries))
     rows = np.arange(len(stop))
     gap = stop - rows - 1
@@ -76,7 +69,6 @@ def _edges(boundaries, positions=None):
 
 
 def recover(left, right, margins, boundaries):
-    """Centered least-squares potential. Each unordered edge contributes at both ends."""
     n = boundaries[-1]
     size = np.diff(boundaries)
     count = np.repeat(size, size)
@@ -118,7 +110,6 @@ class EdgeCache:
             raise ValueError("stale calibration or grid")
 
     def project(self, keep=None):
-        """Recompute a new slate score from cached pair margins. Output follows selected row order."""
         left, right, b = self.left, self.right, self.boundaries
         if keep is None:
             return {k: recover(left, right, v, b) for k, v in self.margins.items()}
@@ -136,7 +127,6 @@ def reference(issuer, ids, rows, off, obs, global_scores):
 
 
 def diagnostics(cache, arm):
-    """Volume, cycle error, predicted order reversals and a concrete three-key witness."""
     left, right, b = cache.left, cache.right, cache.boundaries
     m = cache.margins[arm]
     n = np.diff(b)

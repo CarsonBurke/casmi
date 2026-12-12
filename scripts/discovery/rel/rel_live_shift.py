@@ -1,5 +1,3 @@
-"""Quantify empirical observation support across signed, outcome-free acquisition groups."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ CELLS = 2048
 
 
 def regime(scans):
-    """One exact adduct and ordered collision energy sequence per represented scan."""
     cols = np.ascontiguousarray(scans[:, [6, 8, 10, 11, 12, 13, 14, 15]], dtype="<f4")
     cols[cols == 0] = 0.0
     return cols.view("V32").ravel()

@@ -1,5 +1,3 @@
-"""Shared issuer for candidate-local physical event trials on raw and early-selected evidence."""
-
 from __future__ import annotations
 
 import json
@@ -75,7 +73,6 @@ def validate(x, mask):
 
 
 def merge(old, new, prior, active, index):
-    """Copy all shared scores literally, measuring rebatched controls separately."""
     require(
         active.shape == index.shape == prior.shape == new.shape[1:] == old.shape[1:]
         and old.shape == new.shape
@@ -109,7 +106,6 @@ def merge(old, new, prior, active, index):
 
 @torch.no_grad()
 def apply(trial, nets, virtual, parity=None):
-    """Only trial-specific interface: TRAIN, ARMS, Table(virtual), corrections(nets,table,ids,cap)."""
     start = perf_counter()
     table = trial.Table(virtual)
     require(

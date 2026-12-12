@@ -1,5 +1,3 @@
-"""Check normalized partitions, permutations, empty-site behavior and gradients."""
-
 import torch
 
 from casmi import usage

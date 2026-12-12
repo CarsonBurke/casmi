@@ -1,5 +1,3 @@
-"""Recording comparison against independent public stores. No chemical annotation reads."""
-
 from __future__ import annotations
 
 from time import process_time
@@ -96,7 +94,6 @@ def raw_axis():
 
 
 def views(mask, pmz, mode, *, cleaned):
-    """Read peak lists only, after fixing the physical row selection on metadata."""
     pf = pq.ParquetFile(raw.RAW)
     require(len(mask) == RAW_N and mask.dtype == bool and len(pmz) == len(mode) == RAW_N, "bad row selection")
     n = 0
@@ -134,7 +131,6 @@ def shifts(sign):
 
 
 def support(q, pmz, mode):
-    """Union of all admissible precursor windows, including unknown source modes."""
     maybe = np.zeros(len(pmz), bool)
     for sign in (-1, 1):
         masses = np.sort(q.pmz[q.mode * sign >= 0])

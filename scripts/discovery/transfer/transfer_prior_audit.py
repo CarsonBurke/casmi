@@ -1,5 +1,3 @@
-"""Post-release falsification of public-count evidence on fixed discovery menus."""
-
 import argparse
 import json
 
@@ -23,11 +21,6 @@ OUTCOMES = ("auc", "deranged", "rr25", "answer_nonzero", "other_nonzero", "other
 
 
 def stats(x, valid, target, donor):
-    """One owner contributes once to each mean. Ties are exchangeable.
-
-    Each column is a separate diagnostic. Comparing counts exactly is equivalent
-    to metric.place since the smallest nonzero step is 1/17 and all scores ≤15.
-    """
     n, k = valid.shape
     require(
         valid.dtype == bool
@@ -74,7 +67,6 @@ def stats(x, valid, target, donor):
 
 
 def summarize(rows, hit, compare, *, family=None):
-    """RR charges misses. Pair outcomes condition on having a measurable competitor."""
     require(
         len(hit) and hit.any() and compare.any() and not (compare & ~hit).any(),
         "empty or invalid comparison",
@@ -98,7 +90,6 @@ def summarize(rows, hit, compare, *, family=None):
 
 
 def reciprocal(sid, target, values, scores, *, formula=None):
-    """Find every mutual witness with both distinct measured answers on both menus."""
     n, k = sid.shape
     keep = np.flatnonzero(target < k)
     truth = sid[keep, target[keep]]
@@ -217,7 +208,7 @@ def historical():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=list(transfer_prior.SHAPES))
     name = parser.parse_args().role
     with usage.Scope() as scope:

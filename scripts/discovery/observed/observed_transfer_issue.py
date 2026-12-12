@@ -1,5 +1,3 @@
-"""Verify the frozen family fit and seal all raw scores before attaching any answers."""
-
 from __future__ import annotations
 
 import argparse
@@ -50,7 +48,6 @@ def binding():
 
 
 def sample(arrays, menus, step):
-    """Systematic sample of raw owners. Preserve every inventory in each sampled row."""
     ix = slice(None, None, step)
     block = {k: SimpleNamespace(**{f: getattr(m, f)[ix] for f in inputs.FIELDS}) for k, m in menus.items()}
     return arrays["ions"][ix], block
@@ -58,7 +55,6 @@ def sample(arrays, menus, step):
 
 @torch.inference_mode()
 def direct(models, arrays, menus, out, *, step):
-    """Independent, uncompressed original posterior on full menus, including padding."""
     bank, cells, params = models
     ids = np.flatnonzero(menus["native"].sid[:, 0] >= 0)[::step]
     ions = torch.as_tensor(arrays["ions"][ids], device=cells.device)
@@ -140,7 +136,6 @@ def issue(models, role, directory):
 
 
 def load(pin):
-    """Validate the entire closure before returning any role."""
     require(
         ROOT.resolve() == Path.cwd() / ROOT
         and {p.name for p in ROOT.iterdir()} == {"receipt.json", *(f"{k}.npz" for k in INPUTS)},
@@ -210,7 +205,7 @@ def run(profile, scope):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--profile", action="store_true")
     with usage.Scope() as allocation:
         run(p.parse_args().profile, allocation)

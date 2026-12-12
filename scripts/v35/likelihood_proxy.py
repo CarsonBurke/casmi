@@ -1,5 +1,3 @@
-"""Owner-held regressions from available evidence to archived likelihood, without answers."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +21,6 @@ def require(ok, reason):
 
 
 def shards(owner, known, keys):
-    """Hide each known key once. Randomly partition in canonical order, independent of scores."""
     out = np.full(len(owner), -1, dtype=int)
     rng = np.random.default_rng(412)
     ids = np.flatnonzero(known)
@@ -34,7 +31,6 @@ def shards(owner, known, keys):
 
 
 def _adapt(z, residual, visible, start):
-    """Fit two residual slopes per owner, with four standardized pseudo-observations."""
     local = z * visible[:, None]
     gram = np.add.reduceat(local[:, :, None] * local[:, None, :], start, axis=0)
     cross = np.add.reduceat(local[:, :, None] * residual[:, None, :], start, axis=0)
@@ -42,12 +38,6 @@ def _adapt(z, residual, visible, start):
 
 
 def predict(owner, x, values, visible):
-    """Use only visible responses. Each query's intercept comes from its own anchors.
-
-    Global slopes and scales are estimated out of fold. The optional local
-    adjustment uses just the held query's observed forward and retrieval
-    slopes to adapt to a particular spectrum and its likelihood scale.
-    """
     n = len(owner)
     require(n and owner[0] == 0 and np.isin(np.diff(owner), [0, 1]).all(), "owner order")
     require(
@@ -97,7 +87,6 @@ def predict(owner, x, values, visible):
 
 
 def hide(owner, x, values, known, split):
-    """All hidden shards are disjoint. Responses outside the observed mask can be NaN."""
     require(np.all((split < 0) | known), "hidden key without target")
     bank = {}
     for k in np.unique(split[split >= 0]):
@@ -111,7 +100,6 @@ def hide(owner, x, values, known, split):
 
 
 def pairs(owner, formula, known, split):
-    """Directed hidden-to-visible comparisons within each replicated slate."""
     ids = np.flatnonzero(known)
     groups = np.split(ids, 1 + np.flatnonzero(np.diff(owner[ids])))
     left = []
@@ -132,7 +120,6 @@ def _ratio(a, b):
 
 
 def _uncertainty(owner, err, ref, correct, total, draws=4096):
-    """Paired owner bootstrap of fixed out-of-fold predictions. No refit or label weighting."""
     data = np.column_stack([np.bincount(owner, w) for w in (err**2, ref**2, correct, total)])
     data = data[np.unique(owner)]
     if not len(data) or data[:, 1].sum() == 0 or data[:, 3].sum() == 0:
@@ -151,7 +138,6 @@ def _uncertainty(owner, err, ref, correct, total, draws=4096):
 
 
 def compare(owner, y, mean, pred, pair, masks, *, bootstrap=False):
-    """Error and tie-neutral order preservation, stratified on the hidden endpoint."""
     a, b, same = pair
     true_diff = y[a] - y[b]
     pred_diff = pred[a] - y[b]
@@ -199,12 +185,6 @@ def compare(owner, y, mean, pred, pair, masks, *, bootstrap=False):
 
 
 def top(owner, known, split, y, pred):
-    """Top-likelihood preservation with all keys in the same shard replaced at once.
-
-    Ties receive expected credit for picking any previously winning key.
-    Scores of visible keys stay fixed. A correct likelihood leader need not
-    be the correct molecule.
-    """
     start = np.r_[0, 1 + np.flatnonzero(np.diff(owner))]
     actual = known & (y == np.maximum.reduceat(np.where(known, y, -np.inf), start)[owner])
     total = saved = hidden = retained = 0

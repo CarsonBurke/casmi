@@ -1,10 +1,3 @@
-"""Conditional V5 sampling with whole-owner decoder compaction.
-
-Use PackedWorkspace in the paired decoder's workspace cache. Model calls
-shrink at the existing EOS checks. The sampler always sees 32 × 32 lanes,
-including the final slab's padded owners. This is an eager implementation.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -20,7 +13,6 @@ ALL = tuple(range(BATCH))
 
 
 def retained(owners: tuple[int, ...], finished: list[bool]) -> tuple[int, ...]:
-    """Select old packed offsets, retaining the first retired owners as bin fillers."""
     live = sum(not finished[q] for q in owners)
     padding = -live % BIN
     keep = []
@@ -34,7 +26,6 @@ def retained(owners: tuple[int, ...], finished: list[bool]) -> tuple[int, ...]:
 
 
 def lane_indices(owners: tuple[int, ...], device: torch.device) -> torch.Tensor:
-    """Map packed rows to the original owner-major multinomial and output slots."""
     owner = torch.tensor(owners, dtype=torch.long).to(device, non_blocking=True)
     return (owner[:, None] * WIDTH + torch.arange(WIDTH, device=device)).flatten()
 
@@ -103,8 +94,6 @@ class _PackedGuided(GuidedDecodeWorkspace):
 
 
 class PackedWorkspace(PairedWorkspace):
-    """Use the frozen per-round reseeding and output concatenation unchanged."""
-
     def __init__(self, model, vocab):
         super().__init__(model, vocab)
         self.trace: list[tuple[int, ...]] = []

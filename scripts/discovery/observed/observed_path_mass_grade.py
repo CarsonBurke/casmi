@@ -1,5 +1,3 @@
-"""Open both physical score tapes before diagnosing formula and isomer decisions."""
-
 import argparse
 import json
 
@@ -26,7 +24,6 @@ CONTROL = {
 
 
 def costs(menu, scores, slot, rows):
-    """Exact identity on every retained answer, not just in the mean."""
     idx = np.flatnonzero(slot < menu.sid.shape[1])
     col = slot[idx]
     valid = menu.sid[idx] >= 0
@@ -121,7 +118,6 @@ def scales(menu, scores, slot, rows):
 
 
 def cases(role, search_bank, menu, scores, slot, rows, losses):
-    """Retain development row indices only, for cross-formula reversals and large shifts."""
     routes = search_bank.routes
     products = search.adjustments(role, routes)["products"]
     vectors = catalogue._read("group_formula")
@@ -238,7 +234,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(CONTROL))
     role = parser.parse_args().role
     with usage.Scope() as scope:

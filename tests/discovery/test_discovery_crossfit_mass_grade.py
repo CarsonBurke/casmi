@@ -1,5 +1,3 @@
-"""Exposure, identity, signed controls and joint contrasts for supplied formula rankings."""
-
 from copy import deepcopy
 from types import SimpleNamespace
 

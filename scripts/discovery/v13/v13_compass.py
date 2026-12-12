@@ -1,5 +1,3 @@
-"""One neutral-prior price permutation on the original metric representatives."""
-
 import json
 
 import numpy as np
@@ -7,7 +5,6 @@ import polars as pl
 
 
 def membership(slots, head, scores):
-    """Read the FIRST original representative, regardless of a later alias's origin."""
     groups, first = np.unique(head.source, return_index=True)
     if not np.array_equal(groups, np.arange(head.anchor.size)):
         raise ValueError("missing metric representative")
@@ -24,7 +21,6 @@ def membership(slots, head, scores):
 
 
 def assign(slots, scores, head, weak, applied):
-    """Sort once for the assignment. Neither input is an already-reassigned price."""
     if weak.shape != head.anchor.shape or applied.shape != head.qids.shape or applied.dtype != np.bool_:
         raise ValueError("changed weak axis")
     if head.anchor.shape != (len(head.qids), 15) or not np.isfinite(weak).all():

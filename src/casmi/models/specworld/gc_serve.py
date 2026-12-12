@@ -1,19 +1,3 @@
-"""Production T4-FP16-safe live serving adapter for `SpecWorld GraphCompletionDecoder v2/v3`
-with `library_open_v2 + 404.6k V4+H2-clean DistillStore COCONUT+LOTUS` polarity-matched donors.
-
-Cleanly wires `runs/specworld/gc_real_distill_v3/best.pt` (or `v2`) into `v14-specworld-clean-issuer` Pass-2 C3:
-  - Strictly blind `FormulaHead ±20ppm` Top-2 formula planning (zero oracle formula peeking),
-  - Same-formula DB seed partial-core extraction (single-ring deletion, acyclic linker/amide/ester/
-    glycosidic cuts, peripheral leaf drops, Murcko scaffold) + cosine-gated (`>= 0.70`) proportional
-    breadth-first round-robin cross-formula `SpecEmbed-ANN v3` homologous-analog pruning (`library_open_v2`
-    + optional `404.6k DistillStore` polarity-matched with `-0.04` domain calibration),
-  - Decoupled `sample_graph_completion_gpu_only` (ZERO RDKit on GPU lease; exact binary graph dedupe)
-    + `finalize_graph_completion_cpu` (parallel `forkserver` RDKit render + Morgan2-2048 soft-Tanimoto
-    + canonical `metric_key` dedupe BEFORE per-query capping, strictly excluding existing DB members).
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -59,8 +43,6 @@ _MASS_BY_EIDX = np.asarray(ELEMENT_MASSES, dtype=np.float64)
 
 @dataclass(frozen=True)
 class GraphCompletionServeConfig:
-    """Runtime hyperparameters for live `GraphCompletionDecoder v2/v3/v4` Pass-2 C3 generation."""
-
     k_per_query: int = 24
     k_empty_db: int = 32
     max_donors: int = 12
@@ -89,8 +71,6 @@ class GraphCompletionServeConfig:
 
 @dataclass(frozen=True)
 class ResolvedGCServePolicy:
-    """Checkpoint-bound serving policy ensuring GC v4 checkpoints never silently serve v3 behavior."""
-
     ckpt_version: str
     donor_policy: str
     allow_core_rewrite: bool
@@ -124,11 +104,6 @@ _ALLOWED_CKPT_VERSIONS: dict[str, str] = {
 
 
 def detect_gc_checkpoint_version(ck: Mapping[str, Any]) -> str:
-    """Detect GraphCompletion checkpoint generation (`'v4'`, `'v3'`, or `'v2'`) strictly from explicit
-    `version` / `curriculum` / serving-flag metadata (NEVER from validation metrics!).
-
-    Fails closed (`ValueError`) on unsupported version strings or conflicting metadata fields.
-    """
     cfg_d = ck.get("config") or ck.get("cfg") or {}
     if not isinstance(cfg_d, Mapping):
         cfg_d = {}
@@ -180,7 +155,6 @@ def resolve_gc_serve_policy(
     ck: Mapping[str, Any],
     cfg: GraphCompletionServeConfig,
 ) -> ResolvedGCServePolicy:
-    """Bind donor builder, core-rewrite flags, and CFG schedule to checkpoint metadata (fail-closed on mismatch)."""
     mode = str(cfg.serve_mode).strip().lower()
     if mode not in ("auto", "v3", "v4", "v6"):
         raise ValueError(f"Unsupported GraphCompletionServeConfig.serve_mode: {cfg.serve_mode!r}")
@@ -240,7 +214,6 @@ def _split_jobs_across_cfg_scales(
     jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]],
     cfg_scales: tuple[float, ...],
 ) -> list[tuple[float, list[tuple[np.ndarray, np.ndarray, np.ndarray] | None], list[int]]]:
-    """Split each job's fixed draw budget evenly across `cfg_scales` (sum of draws across scales == original budget)."""
     k = len(cfg_scales)
     if k == 1:
         return [(float(cfg_scales[0]), [j[0] for j in jobs], [int(j[1]) for j in jobs])]
@@ -260,33 +233,20 @@ def _split_jobs_across_cfg_scales(
 
 
 def resolve_gc_query_cap(*, has_db_incumbents: bool, cfg: GraphCompletionServeConfig) -> int:
-    """Shared production per-query output cap (`k_per_query=24` with DB incumbents, `k_empty_db=32` when empty DB)."""
     return int(cfg.k_per_query) if has_db_incumbents else int(cfg.k_empty_db)
 
 
 def resolve_gc_amp_dtype(*, force_fp16: bool = True) -> torch.dtype:
-    """Shared production autocast dtype (`torch.float16` by default, matching live `gc_serve`)."""
     return torch.float16 if force_fp16 else torch.bfloat16
 
 
 def compute_gc_max_total_draws(n_heavy: int, *, cfg: GraphCompletionServeConfig) -> int:
-    """Compute an explicit atom-aware `max_total_draws` budget at the sampler boundary.
-
-    Pair-tensor memory scales as `O(draws * N^2)`, so scaling inversely with `N^2` guarantees
-    VRAM safety on 15 GiB T4 for large 64..96-atom natural products while batching small molecules efficiently.
-    """
     n = max(8, int(n_heavy))
     raw = int(cfg.draw_atom_sq_budget // (n * n))
     return max(int(cfg.min_total_draws), min(int(cfg.max_total_draws), raw))
 
 
 def graph_payload_dedup_signature(form: str, payload: tuple[Any, ...]) -> bytes:
-    """Collision-free dedup signature over ALL render-relevant graph state.
-
-    Includes formula, payload formula, atomic numbers, bond matrix, formal charges, atom valences,
-    residual explicit hydrogens (`rem_h`), `h_target`, `q_target`, and any extra render state
-    (e.g. atom isotopes) so distinct valid isomers (such as hypervalent `CH6OS2` graphs) NEVER collide.
-    """
     az, bm, chg, vals, rem_h, ht, qt, pf, _sc, *extra = payload
     az_a = np.ascontiguousarray(az, dtype=np.int16)
     bm_a = np.ascontiguousarray(bm, dtype=np.int8)
@@ -318,12 +278,6 @@ def _smiles_exclusion_keys(
     raw_key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> tuple[str, str, str]:
-    """Return `(canonical_metric_key[:14], rdkit_raw_ik14[:14], hint_raw_ik14[:14])` for strict exclusion.
-
-    Raw key hints (`raw_key_map`) are NEVER treated as canonical `metric_key`s and NEVER skip
-    canonical tautomerization (`metric_key(smi)`). Only an explicitly verified `canonical_key_map`
-    (e.g., from `MetricKeys`) can supply precomputed canonical keys.
-    """
     if _local_cache is not None and smi in _local_cache:
         return _local_cache[smi]
     mk14 = str((canonical_key_map or {}).get(smi) or "")[:14]
@@ -355,11 +309,6 @@ def filter_gc_excluded_smiles(
     key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[str]:
-    """Strip any SMILES matching `exclude_keys` (by canonical `metric_key`, RDKit raw `ik14`, or `raw_key_map`).
-
-    Legacy `key_map` is conservatively treated as `raw_key_map` so raw InChIKey hints can NEVER bypass
-    canonical `metric_key(smi)` matching; pass verified canonical keys only via `canonical_key_map`.
-    """
     if not exclude_keys or not smiles_list:
         return list(smiles_list)
     forbid = {str(k)[:14] for k in exclude_keys if k}
@@ -391,7 +340,6 @@ def filter_gc_excluded_cross_donors(
     key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[Any]:
-    """Strip any cross-formula donor matching `exclude_keys` BEFORE graph construction."""
     if not exclude_keys or not cross_donors:
         return list(cross_donors)
     forbid = {str(k)[:14] for k in exclude_keys if k}
@@ -458,7 +406,6 @@ def verify_specembed_library_cache_manifest(
     se_model_meta: Mapping[str, object] | None = None,
     library_structures_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed manifest verification for the `library_open_v2` SpecEmbed donor cache."""
     d = check_unsealed(cache_dir)
     validate_specembed_index_compatibility(d, se_ckpt_path=se_ckpt_path, se_model_meta=se_model_meta)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
@@ -511,7 +458,6 @@ def verify_distill_donor_cache_manifest(
     library_structures_path: Path | None = None,
     require_polarity: bool = True,
 ) -> dict[str, Any]:
-    """Fail-closed manifest, `polarity_manifest.json`, and H2/V4 embargo alignment verification for DistillStore cache."""
     d = check_unsealed(distill_cache_dir)
     validate_specembed_index_compatibility(d, se_ckpt_path=se_ckpt_path, se_model_meta=se_model_meta)
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
@@ -743,8 +689,6 @@ def _prune_cross_formula_donor(
     *,
     max_subs: int = 3,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Multi-scale formula-constrained pruning of a cross-formula `SpecEmbed-v3` analog into
-    strictly proper feasible cores (`len(sub) < n_target_heavy`)."""
     counts = parse_formula(target_formula)
     if not counts or set(counts).difference(ELEMENTS):
         return []
@@ -812,8 +756,6 @@ def _prune_cross_formula_donor(
 
 @dataclass(frozen=True)
 class GCPlannedJob:
-    """Single canonical donor/empty decode job emitted by the shared production planner."""
-
     fi: int
     quota: int
     formula: str
@@ -829,7 +771,6 @@ def plan_gc_formula_quotas(
     *,
     k_cap: int = 32,
 ) -> tuple[list[tuple[str, float]], list[int]]:
-    """Shared top-2 formula quota planner used identically by live `gc_serve` and `eval_graph_completion_v4`."""
     if not f_menu or int(k_cap) <= 0:
         return [], []
     cap = int(k_cap)
@@ -855,15 +796,6 @@ def build_partial_donors_v3_live(
     key_map: Mapping[str, str] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
-    """Cosine-gated (`sim >= cos_gate`) proportional multi-donor builder with breadth-first round-robin allocation.
-
-    Returns list of `(donor_subgraph, n_draws)` tuples (or `(sub, n_draws, provenance, source_smiles, source_channel)`
-    when `return_provenance=True`):
-      - Weak cross-formula analogs (`sim < cos_gate`) NEVER displace same-formula seed cores.
-      - Strong homologous cross-formula analogs (`sim >= cos_gate`) get proportional `cross_frac` (`0.40–0.60`,
-        floor `2` when `max_donors >= 3`), breadth-first round-robin across top-6 donors, and dynamic `n_draws`!
-      - When `exclude_keys` is provided, strips ALL matching seeds AND cross-formula donors BEFORE graph construction!
-    """
     if exclude_keys:
         ex_cache: dict[str, tuple[str, str, str]] = {}
         seed_smiles = filter_gc_excluded_smiles(
@@ -1059,11 +991,6 @@ def build_partial_donors_v4_live(
     key_map: Mapping[str, str] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
-    """`GC v4` live donor builder: preserves `v3`'s homologous multi-donor cores PLUS:
-      1. Adds up to 2 full same-formula regioisomer seeds (`m == n`, `e_rem == 0`) for Round-0 core rewrite.
-      2. Relaxes `cos_gate` to `fallback_cos_gate` when `< 2` cross-formula donors pass `cos_gate`.
-      3. Applies strict `exclude_keys` filtering BEFORE any graph construction.
-    """
     if exclude_keys:
         ex_cache: dict[str, tuple[str, str, str]] = {}
         seed_smiles = filter_gc_excluded_smiles(
@@ -1149,8 +1076,6 @@ def plan_gc_query_jobs(
     key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> tuple[list[tuple[str, float]], list[int], list[GCPlannedJob]]:
-    """Single shared production donor builder & draw-budget planner used identically by live
-    `gc_serve.py`, `eval_graph_completion_v4.py`, and the FP16 timing probe."""
     use_cfg = cfg if cfg is not None else GraphCompletionServeConfig()
     if k_cap is None:
         has_inc = bool(seed_smiles) if has_db_incumbents is None else bool(has_db_incumbents)
@@ -1244,7 +1169,6 @@ def build_partial_donors_live(
     cross_formula_smiles: list[str] | list[tuple[str, float, str]] | None = None,
     max_donors: int = 10,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Backward-compatible wrapper returning donor subgraphs only."""
     return [
         sub
         for sub, _ in build_partial_donors_v3_live(
@@ -1305,12 +1229,6 @@ def retrieve_specembed_cross_donors_live(
     use_fp16: bool = True,
     return_scores: bool = False,
 ) -> dict[int, list[Any]]:
-    """Retrieve Top-K cross-formula homologous analogs from `library_open_v2` + optional
-    `404.6k V4+H2-clean DistillStore COCONUT+LOTUS` (polarity-matched with `-0.04` domain calibration).
-
-    When `return_scores=True`, returns `{qid: [(smiles, calibrated_cos, src), ...]}`.
-    When `return_scores=False` (default), returns `{qid: [smiles, ...]}` for backward compatibility.
-    """
     if q_df.is_empty():
         return {}
     se_ckpt_p = check_unsealed(specembed_ckpt)
@@ -1511,11 +1429,6 @@ def sample_graph_completion_gpu_only(
     cfg: GraphCompletionServeConfig | None = None,
     force_fp16: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """PURE-GPU GraphCompletion sampling phase (`sample_complete_graphs`, ZERO RDKit rendering on GPU!).
-
-    Encodes each `(qid, formula)` query spectrum ONCE (reused across `fp_head` and ALL donor/empty jobs)
-    and enforces an explicit atom-aware `max_total_draws` cap at the sampler boundary.
-    """
     if cfg is None:
         cfg = GraphCompletionServeConfig()
     t0 = time.monotonic()
@@ -1703,7 +1616,6 @@ def finalize_graph_completion_cpu(
     key_map: dict[str, str] | None = None,
     workers: int = 4,
 ) -> tuple[pl.DataFrame, dict[str, str], dict[str, Any]]:
-    """PURE-CPU parallel RDKit rendering, Morgan2-2048 soft-Tanimoto scoring, and canonical `metric_key` dedupe."""
     t0 = time.monotonic()
     km = {} if key_map is None else dict(key_map)
     empty_df = pl.DataFrame(
@@ -1865,7 +1777,6 @@ def generate_graph_completion_v2_live(
     force_fp16: bool = True,
     workers: int = 4,
 ) -> tuple[pl.DataFrame, dict[str, str], dict[str, Any]]:
-    """Run `GraphCompletionDecoder v2/v3` strictly blind on `gated_qids` and return canonical deduped candidates."""
     t0 = time.monotonic()
     raw_bundle, gpu_tel = sample_graph_completion_gpu_only(
         gc_ckpt=gc_ckpt,

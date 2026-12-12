@@ -1,5 +1,3 @@
-"""Blind composition menus before any source omission or evaluation identity is disclosed."""
-
 from __future__ import annotations
 
 import argparse

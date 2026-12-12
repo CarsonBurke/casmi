@@ -1,5 +1,3 @@
-"""Fit conditional scales only on the authoritatively separated calibration families."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,7 @@ from scripts.discovery.prospective_frame import require, sha
 
 ROOT = physical.ROOT
 FIT = "d3a216f2252c1da08335eacfd3ad695088184ba3c2c6d88fbc3365fc9d7ff26f"
-PORTABLE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
+PORTABLE = "1834ac3bc81c7e0ebc406f9ad86c2813a1c6a711fcfe984c87f6c739c6afe285"
 MODELS = {"single": 1, "triple": 3}
 ARMS = ("unchanged", "no_public", "half", *MODELS)
 

@@ -1,5 +1,3 @@
-"""Exact physical inventory and observed-event encodings for mixed training."""
-
 from __future__ import annotations
 
 import hashlib

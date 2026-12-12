@@ -1,5 +1,3 @@
-"""Share production's mass-window database scan across domain settings."""
-
 import argparse
 import json
 import time

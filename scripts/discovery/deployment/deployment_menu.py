@@ -1,5 +1,3 @@
-"""Issue actual 128-way competition on permitted deployment-only measurements."""
-
 from __future__ import annotations
 
 import io
@@ -56,7 +54,6 @@ def validate(sid, prices, owners, depth=source.DEPTH):
 
 
 def select(bank, layout, values, skeleton, *, depth=source.DEPTH, resolve=rank.witnesses):
-    """Break exact ties by physical ID. Refill every repeated canonical key before sealing."""
     n = len(bank.ids)
     require(
         depth > 0 and values.shape == (layout.offsets[-1],) and values.dtype == np.float32,

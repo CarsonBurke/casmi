@@ -1,5 +1,3 @@
-"""Complete the first availability census from shared, exact-drawing scaffold stores."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ CENSUS = "e131cc68721d4d7aa1b7a3656acb5e71b4aa275d2388f8f6e194e4a963f3eb46"
 
 
 def cache_missing(smiles):
-    """Called by the shared value store once per uncached input drawing."""
     from scripts.bench.refit_rank_data import structure_chunk
 
     return [(core,) for core, _ in structure_chunk(smiles)]

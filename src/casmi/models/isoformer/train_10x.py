@@ -1,24 +1,3 @@
-"""IsoFormer-E2E v2 10xData + Zero-CE + SpecDenoise ABC Co-Trainer.
-
-Upgrades `IsoFormer-E2E` (`Omni-v5-Cascade` unfrozen `full` + `IsoFormer` axial comparative
-cross-encoder) from 1x data (~14.4k S3 bags) to:
-  1. `10x_s3` (60% of steps): Streaming `V4ExpandedBagSource` (`235k+` strictly V4-clean owners,
-     `1.58M` clean scans, Tanimoto-hard same-formula near-isomers, corpus-vs-corpus hard negatives,
-     10-ppm cross-formula rivals, 15% ABSENT bags), with 100%-coverage CountFP (`FpCacheSidecar`),
-     on-the-fly `SpecDenoise ABC`, `CE<=0.0` sanitization, `ce_drop_prob=0.45`, and source-level
-     `s3_r_iso_perm_loss` + `s3_con_perm_gauge_loss` + `s3_gauge` + `generative_bilateral_loss`.
-  2. `10x_donor` (20% of steps): Streaming 10xData Donor-Centred Same-Formula Units across `47,044`
-     V4-clean `k>=2` formula groups (`213k+` structures), giving exact algebraic cancellation of any
-     candidate prior `b(c)` via `isoformer_loss` + `offdiag_gauge` + `truth_gauge` + `contrastive_s2_loss`.
-  3. `s3_rag` (20% of steps): Signed V4-clean `lists-s3-strict` bags with `LibrarySidecar v3` +
-     `topology` + `route_events="live"` + on-the-fly `SpecDenoise ABC` (`orig_local_idx` bit-exact
-     peak alignment) + certified edits + `lib_aux_weight=0.30` + `s3_r_iso_perm_loss`.
-
-Saves drop-in compatible EMA checkpoint (`best.pt` + `ema_fixed.pt`) bound to
-`runs/omni/omni-np/v5-cascade/ema_5176.pt` so `casmi.isoformer.serve.score_packed`, `E2E-TTA`,
-and `casmi.v10_native.serve.score_v10_native_orthogonal_physics` run without caller changes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -180,7 +159,6 @@ class Train10xConfig:
 
 
 def _ladder(val: int, minimum: int) -> int:
-    """Coarse 1.5x/2x size ladder so `torch.compile` and `flex_attention` see at most ~3 shapes per dim."""
     v = max(minimum, int(val))
     p = minimum
     while p < v:
@@ -192,7 +170,6 @@ def _ladder(val: int, minimum: int) -> int:
 
 
 def filter_v4_source_by_fp_coverage(source: V4ExpandedBagSource, row_to_cache: np.ndarray) -> tuple[V4ExpandedBagSource, dict]:
-    """Filter `V4ExpandedBagSource` candidate pools to rows with valid CountFPs (0% FP-presence shortcut)."""
     n_rows = len(row_to_cache)
     fp_ok = row_to_cache >= 0
 
@@ -312,7 +289,6 @@ def _build_dynamic_shape(
     edge_mult: int = 10,
     max_edges_cap: int = 524_288,
 ) -> OmniShape:
-    """Select from 2 fixed tight bucket shapes (Small/Large) per `(units, members, cands)` to eliminate torch.compile recompiles."""
     mols, im = first_unique(i_mol)
     specs, isp = np.unique(i_spec, return_inverse=True)
     d = lambda off: (off[mols + 1] - off[mols]).astype(np.int64)  # noqa: E731
@@ -427,7 +403,6 @@ def _collate_dynamic_units(
     max_edges_cap: int = 1_048_576,
     kind: str = "10x_s3",
 ) -> _DynamicBatch:
-    """Collate dynamic multi-scan units (`members=1` S3-style OR `members>=2` donor-centred) with on-the-fly SpecDenoise."""
     U = units_cap
     K = members_cap
     C = cands_cap
@@ -576,8 +551,6 @@ def _collate_dynamic_units(
 
 
 class Mixed10xIterableDataset(IterableDataset):
-    """Infinite streaming dataset interleaving `10x_s3` (60%), `10x_donor` (20%), and `s3_rag` (20%)."""
-
     CYCLE: tuple[str, ...] = (
         "10x_s3", "10x_s3", "10x_s3", "10x_donor", "10x_s3",
         "s3_rag", "10x_s3", "10x_s3", "10x_donor", "s3_rag",
@@ -775,7 +748,6 @@ class Mixed10xIterableDataset(IterableDataset):
         )
 
     def _collate_s3_rag(self, b_idx: int, rng: np.random.Generator) -> _DynamicBatch:
-        """Collate one signed `lists-s3-strict` batch with on-the-fly SpecDenoise ABC + bit-exact LibrarySidecar alignment."""
         pack = self.s3_pack
         rs = pack.rs
         bk = int(pack.bucket[b_idx])
@@ -923,8 +895,6 @@ class Mixed10xIterableDataset(IterableDataset):
 
 
 class _DynPrefetcher:
-    """Overlap H2D non-blocking transfer with GPU compute for `_DynamicBatch`."""
-
     def __init__(self, loader: DataLoader, device: torch.device):
         self.loader = loader
         self.device = device
@@ -966,7 +936,6 @@ class _DynPrefetcher:
 
 
 def _load_warmstart_e2e(cfg: Train10xConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, torch.nn.Module, str]:
-    """Load base `Omni-v5-Cascade` + apply `E2E v10.2`'s converged `backbone_state` and `IsoFormer` weights."""
     bb_path = Path(cfg.backbone_ckpt)
     if not bb_path.is_absolute():
         bb_path = ROOT / bb_path

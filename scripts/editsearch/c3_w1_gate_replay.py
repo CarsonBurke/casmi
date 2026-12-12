@@ -1,5 +1,3 @@
-"""Replay preregistered W1 request policies from the signed pre-injection Stage 3 V2 tape."""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +31,6 @@ N_W1, N_ISSUED = 2750, 470
 
 
 def baseline_predictions(scores: pl.DataFrame, control: pl.DataFrame, bags: pl.DataFrame) -> pl.DataFrame:
-    """Each readable bag must expose one finite probability from the exact control coordinates."""
     if not scores.select(ID).equals(control.select(ID)) or scores.select(ID).is_duplicated().any():
         raise ValueError("baseline scores do not bind the exact original W1 candidate order")
     live = scores.join(bags.select("bag_id", readable=pl.col("spectra").list.len() > 0),
@@ -254,7 +251,7 @@ def replay(data: Path, gate: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     commands = cli.add_subparsers(dest="phase", required=True)
     baseline = commands.add_parser("stage")
     read = commands.add_parser("read")

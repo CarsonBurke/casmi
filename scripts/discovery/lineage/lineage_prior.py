@@ -1,5 +1,3 @@
-"""Trace formula-only rows, simulated owners and synthetic context through the V5 guard."""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,8 +36,6 @@ UNRESOLVED, OTHER = -2, -1
 
 
 class Scaffolds:
-    """Index cached chemistry once. 16-bit tags avoid a 2.56M string join."""
-
     def __init__(self, targets):
         self.store = ValueStore(
             CACHE / "murcko_stereo_free_v1",
@@ -78,7 +74,6 @@ class Scaffolds:
 
 
 def heavy(series):
-    """Hill formula without charge or hydrogen. Retain Hf, Hg, etc."""
     return series.str.replace(r"[+-][0-9]*$", "").str.replace(r"H[0-9]*([A-Z]|$)", "${1}")
 
 

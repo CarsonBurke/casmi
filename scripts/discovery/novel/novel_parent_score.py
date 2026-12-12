@@ -1,5 +1,3 @@
-"""Price each physical product by the identical Structure call used for earlier raw generation."""
-
 import argparse
 import mmap
 import os
@@ -91,7 +89,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     prices.refit_model.configure()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Construct an in-memory source delta. Packaging and selecting an arm are separate operations."""
-
 from __future__ import annotations
 
 import hashlib
@@ -10,8 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from casmi.lab.layout import source_path
 
 ROOT = Path(__file__).resolve().parents[3]
-NATIVE = "0e8cbd6eded1eef7ab115a8a745d903e7171da138df7b489f04d822ab2fc1ffc"
-INNOVATION = "3f1af38f7d224ec06b41c0e3d76c9b7df75a1cf95e5345a089f2afb81799955f"
+NATIVE = "1834ac3bc81c7e0ebc406f9ad86c2813a1c6a711fcfe984c87f6c739c6afe285"
+INNOVATION = "a46c3128f5d5ebb6b00da6f4d47fe816aaaf0d2583b60796551219694d4c2b4a"
 SERVICE = "scripts/discovery/observed_product_runtime.py"
 
 
@@ -24,7 +22,6 @@ def checked(name, digest):
 
 
 def bind(source, adapter):
-    """The only changed inference line consumes the complete output of the physical read."""
     with ZipFile(io.BytesIO(source)) as z:
         files = {k: z.read(k) for k in z.namelist()}
     additions = {

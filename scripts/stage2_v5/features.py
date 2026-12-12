@@ -1,5 +1,3 @@
-"""Thin backward-compatible re-export of `casmi.stage2_v5.features`."""
-
 from casmi.stage2_v5.features import (
     ACQ_CONTEXT_COLS,
     ARMS,

@@ -1,5 +1,3 @@
-"""Compare signed deployment and menu aggregates. No masks, owner rows or grades."""
-
 from __future__ import annotations
 
 import hashlib
@@ -163,7 +161,6 @@ def deployments(data):
 
 
 def summarize(rows):
-    """Recipient-weighted exposure, never pooled across vetoes."""
     require(rows and all(row["n"] > 0 for row in rows.values()), "empty deployment")
     total = sum(row["n"] for row in rows.values())
     means = {

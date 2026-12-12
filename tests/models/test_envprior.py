@@ -1,5 +1,3 @@
-"""The environment prior (`casmi.envprior`): leave-one-out counts and the substitution-pattern preference."""
-
 from __future__ import annotations
 
 import numpy as np

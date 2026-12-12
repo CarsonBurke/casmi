@@ -1,12 +1,3 @@
-"""One residual likelihood per measured product in the signed cut window.
-
-Condition on parent error e = direct + loss. Along the remaining axis
-an event can enter if direct lies in either [-r,r] or [e-r,e+r].
-The normalizer is the union, including the gap for disjoint intervals.
-Only the learned per-peak mixture is differentiable. Every residual,
-composition group and admissibility decision comes from measured data.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -24,7 +15,6 @@ class Support(NamedTuple):
 
 
 def _component(d: Tensor, e: Tensor, r: Tensor, center: Tensor, variance: Tensor):
-    """Density of Student t2, relative to uniform clutter on the same union."""
     low, high = e.clamp_max(0), e.clamp_min(0)
     a = low - r - center
     b = high + r - center
@@ -43,7 +33,6 @@ def _component(d: Tensor, e: Tensor, r: Tensor, center: Tensor, variance: Tensor
 
 
 def basis(direct: Tensor, loss: Tensor, mz: Tensor, parent: Tensor):
-    """Torch oracle in 1e-5 Da ticks, returning ratios centered at unity."""
     d, e = direct.double(), direct.double() + loss.double()
     mz, parent = mz.double(), parent.double()
     r = (5 * parent).clamp_min(2000.0)
@@ -76,7 +65,6 @@ def _dimensions(one, two, peaks, width):
 
 @torch.no_grad()
 def reference(one, two, peaks, width):
-    """All mass-equivalent hypotheses share an exact signed tick pair."""
     rows = _dimensions(one, two, peaks, width)
     candidate = torch.cat((one.candidate.index_select(0, one.edge), two.candidate))
     hits = torch.cat((one.hit, two.hit))
@@ -101,7 +89,6 @@ def reference(one, two, peaks, width):
 
 @torch.no_grad()
 def leaders(signature: Tensor):
-    """Exactly one representative of each distinct uncensored mass pair."""
     keys, order = signature.sort()
     head = keys >= 0
     head[1:] &= keys[1:] != keys[:-1]
@@ -110,7 +97,6 @@ def leaders(signature: Tensor):
 
 @torch.no_grad()
 def null_reference(s: Support):
-    """Uniform over distinct measured ion signatures, irrespective of paths."""
     lead = leaders(s.signature)
     key = s.site.clamp_min(0)
     count = s.features.new_zeros(s.rows).index_add_(0, key, lead.float())
@@ -120,12 +106,6 @@ def null_reference(s: Support):
 
 
 def relative_reference(s: Support, coefficients: Tensor, chemistry: bool):
-    """Exact response and derivatives under either background.
-
-    Coefficients are [P1..P4, q*P1..q*P4]. Each P is a normalized
-    component probability. The remaining probability is uniform. q is
-    the probability of chemically assigned rather than diffuse clutter.
-    """
     key = s.site.clamp_min(0)
     query = key // (s.width * 96) * 96 + key % 96
     p, q = coefficients.index_select(0, query).chunk(2, 1)

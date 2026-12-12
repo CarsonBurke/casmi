@@ -1,5 +1,3 @@
-"""Measured origin ratios, class invariance and exact chemistry replay."""
-
 import numpy as np
 import pytest
 import torch

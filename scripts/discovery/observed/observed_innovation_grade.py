@@ -1,5 +1,3 @@
-"""Expose conditional-retrieval outcomes only after closing all calibrated decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def orders(role, prices):
 
 
 def summary(rows, losses, mask):
-    """Raw cells unweighted. Retained NLL always conditions on the same address."""
     result = {}
     base = rows["angular"]
     supported = base["match"] & mask
@@ -80,11 +77,6 @@ def summary(rows, losses, mask):
 
 
 def pair_effects(m, scores, targets, classes, coeff, anchor):
-    """The pair and its support are chosen before applying any calibration.
-
-    Use the unmodified anchor to choose the nominal top-two same-formula
-    contest. One observation per retained owner whose answer is in that pair.
-    """
     i = np.flatnonzero(targets < m.sid.shape[1])
     t = targets[i]
     same = m.valid[i] & (m.groups[i] == m.groups[i, t, None])
@@ -237,7 +229,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("prices")
     parser.add_argument("role", choices=tuple(CONTROL))
     args = parser.parse_args()

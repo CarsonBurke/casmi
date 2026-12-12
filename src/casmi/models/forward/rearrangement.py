@@ -1,5 +1,3 @@
-"""Query-independent residual ion support and its mixture with bond-cut emission."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,8 +16,6 @@ from casmi.forward.data import H_SHIFTS, I_H, I_O, M_H, M_H2O, N_LOSS
 
 @dataclass(frozen=True)
 class Palette:
-    """Neutral product and loss counts, in the repository's element order."""
-
     products: np.ndarray
     losses: np.ndarray
 
@@ -58,7 +54,6 @@ def _acquisition(adduct_name: str) -> tuple[int, np.ndarray, np.ndarray] | None:
 
 @njit(cache=True)
 def _already_cut(ion, mass, cuts, cut_masses, carriers):
-    """Exact charged composition match after a necessary narrow mass lookup."""
     for carrier in carriers:
         delta = 0.0
         for i in range(len(ion)):
@@ -88,12 +83,6 @@ def _already_cut(ion, mass, cuts, cut_masses, carriers):
 
 def support(palette: Palette, precursor: np.ndarray, cuts: np.ndarray, cut_masses: np.ndarray,
             adduct_name: str) -> tuple[np.ndarray, np.ndarray]:
-    """Return palette term IDs and exact monoisotopic m/z, sorted by ascending m/z.
-
-    A loss is subtracted from the theoretical precursor ion. A product may retain the
-    adduct carrier or take the polarity's proton form. Every charged composition has
-    one slot, and any composition reachable in the cut items is assigned to that basis.
-    """
     acquisition = _acquisition(adduct_name)
     if acquisition is None:
         return np.empty(0, np.int32), np.empty(0, np.float64)
@@ -135,8 +124,6 @@ def _exclude_cuts(ions, masses, distinct, cuts, cut_masses, carriers):
 
 
 class RearrangementHead(nn.Module):
-    """Candidate graph and acquisition jointly control residual intensities and their mixture share."""
-
     def __init__(self, state_dim: int, terms: int, hidden: int = 128):
         super().__init__()
         self.proj = nn.Sequential(nn.Linear(2 * state_dim, hidden), nn.LayerNorm(hidden), nn.GELU())
@@ -153,11 +140,6 @@ class RearrangementHead(nn.Module):
 
 def mix(cut_logp: torch.Tensor, cut_spec: torch.Tensor, residual_logits: torch.Tensor, allowed: torch.Tensor,
         share_logit: torch.Tensor, cut_valid: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """Mass-normalised cut and residual weights, for the Gaussian scorer and simulator alike.
-
-    `cut_logp` has one row of items per cut formula and is already normalised across each spectrum.
-    `allowed` masks padded residual slots. With empty support the cut law is an exact identity.
-    """
     has = allowed.any(dim=-1)
     logits = residual_logits.masked_fill(~allowed, -torch.inf)
     safe = torch.where(has[:, None], logits, 0.0)

@@ -1,5 +1,3 @@
-"""Byte-level and pairing controls for the exposed transition audit."""
-
 from types import SimpleNamespace
 
 import numpy as np

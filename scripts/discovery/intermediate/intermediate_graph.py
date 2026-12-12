@@ -1,5 +1,3 @@
-"""Project observed K1 and K2 intact ions to rooted retained-component fingerprints."""
-
 import numpy as np
 from numba import njit
 
@@ -9,7 +7,6 @@ from scripts.discovery.reaction_memory import PROTON, H
 
 @njit(cache=True)
 def fingerprint(atom, bonds, a, b, c, d):
-    """Six-hop WL on the retained side, with dangling bond orders marked at the ports."""
     n = len(atom)
     mark = np.zeros(n, np.uint64)
     present = np.zeros(n, np.bool_)

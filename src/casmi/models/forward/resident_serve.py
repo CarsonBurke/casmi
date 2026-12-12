@@ -1,5 +1,3 @@
-"""Bounded resident graph pages for native Forward scoring."""
-
 from __future__ import annotations
 
 import time
@@ -23,7 +21,6 @@ _RECORD_BYTES = tuple((group, sum(np.dtype(dtype).itemsize * prod(dims) for dtyp
 
 
 def _pages(store: MolStore, mols: np.ndarray, ends: np.ndarray, budget: int):
-    """Split at the existing batch boundaries. Repeated rows conservatively count against the budget."""
     atoms = store.atom_off[mols + 1] - store.atom_off[mols]
     size = atoms ** 2 + len(RECORDS) * np.dtype(np.int64).itemsize
     for group, width in _RECORD_BYTES:
@@ -56,11 +53,6 @@ def _graph_page(store: MolStore, rows: np.ndarray, threads: int, budget: int):
 def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: np.ndarray, device, *,
                      max_peaks: int, intensity_power: float, workers: int,
                      max_record_bytes: int = 128 << 20, profile: dict | None = None):
-    """Yield native Forward views and owners in the original PackedItems order.
-
-    Each page gathers its distinct graphs in native formula order and expands the scheduled inputs on the GPU.
-    The matching search uses complete windows. An overfull batch splits without dropping any candidate-scan pairs.
-    """
     if not units:
         return
     if max_record_bytes < 1 or workers < 1:

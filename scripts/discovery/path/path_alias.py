@@ -1,5 +1,3 @@
-"""Secondary products that distinguish previously ambiguous measured ions."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True)
 def signatures(indices, k1_off, k1_hits, k2_off, k2_hits):
-    """Three exact sets for each distinct physical (owner, drawing) comparison."""
     out = np.zeros((len(indices), 3, 3), np.uint32)
     for i in range(len(indices)):
         slot = indices[i]
@@ -39,7 +36,6 @@ def signatures(indices, k1_off, k1_hits, k2_off, k2_hits):
 
 
 def separate(x, y):
-    """Distinguish identity of supported peaks from the type of the supporting product."""
     require(
         x.shape == y.shape
         and x.shape[1:] == (3, 3)
@@ -171,7 +167,7 @@ def load(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope:

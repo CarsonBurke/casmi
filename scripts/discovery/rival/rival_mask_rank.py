@@ -1,5 +1,3 @@
-"""Select the issued parent-local blind nominees, retaining original H path references."""
-
 import argparse
 import json
 
@@ -18,7 +16,6 @@ KEEP = 15
 
 @njit(cache=True)
 def ranked(parent, off, ptr, scores, keep):
-    """Ties break by deterministic physical move order, independently per parent."""
     idx = np.full((len(parent), keep), -1, np.int32)
     for i, u in enumerate(parent):
         if off[u + 1] - off[u] != ptr[i + 1] - ptr[i]:

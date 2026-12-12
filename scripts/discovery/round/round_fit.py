@@ -1,5 +1,3 @@
-"""Run the complete catalogue inverse comparisons with a fit-only device worker."""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +81,6 @@ def prepare(plan, root):
 
 
 def upload(sources, owners, width, device, original=None):
-    """Fill a fixed CSR-to-dense gather without uploading duplicate structures."""
     n = len(owners)
     offset = int(original is not None)
     index = torch.empty(((len(sources) + offset) * n, width), device=device, dtype=torch.int32)
@@ -144,7 +141,6 @@ class Observations:
 
 
 def train_arm(arm, table, observations, epochs):
-    """Keep every actual step on the frozen schedule, including the four warm steps."""
     torch.manual_seed(37883)
     model = round_models.make(arm).cuda()
     objective = round_models.objective(arm)
@@ -275,7 +271,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

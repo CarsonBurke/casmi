@@ -1,5 +1,3 @@
-"""Public, non-spectral registration evidence. No owner truth or supplier library."""
-
 from __future__ import annotations
 
 import argparse
@@ -234,7 +232,7 @@ def run(profile, tmp):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

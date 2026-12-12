@@ -1,11 +1,3 @@
-"""Resolve V5 and v32 production offers into one fresh Direct observation.
-
-The production search callback receives (clean_bag, window_scorer, encoding).
-Return its *full* primary roster, before any top-k cut. Alternate hypotheses
-are permitted on input but never supply scores or drawings. The caller binds
-the frozen v32 scores, Spec2FP-v4 weights, LiveWriter and Direct package.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -58,7 +50,6 @@ def _fp(x):
 
 
 def resolve(primary: Iterable[SearchHit], writer: Iterable[Proposal], projection, encoding) -> Observation:
-    """Bind only retained keys. A shared key always uses its winning search drawing."""
     best, raw_keys = {}, set()
     for hit in primary:
         if type(hit) is not SearchHit or not isinstance(hit.is_alt_precursor_hyp, (int, np.integer)):
@@ -94,7 +85,6 @@ def resolve(primary: Iterable[SearchHit], writer: Iterable[Proposal], projection
 
 
 def _anonymous(rows):
-    """Validate one group before generation, then strip identifiers from search."""
     from casmi.v33.live_writer import _OPTIONAL, _RAW
 
     output, ids = [], set()
@@ -130,8 +120,6 @@ def _anonymous(rows):
 
 
 class LiveInverse:
-    """One projection per frozen WindowScorer and one encoding per new query."""
-
     def __init__(self, scorer):
         self._scorer = scorer
         self._projection = direct.InverseProjection(
@@ -139,7 +127,6 @@ class LiveInverse:
         )
 
     def query(self, rows, *, writer, search) -> Observation:
-        """Read a raw group once, with independent native Writer and search preprocessing."""
         from casmi.v32.input import group_rows_to_bags
 
         raw = _anonymous(rows)

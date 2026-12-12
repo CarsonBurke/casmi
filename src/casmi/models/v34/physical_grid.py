@@ -1,9 +1,3 @@
-"""Measured-ion evidence shared across comparisons of one acquisition.
-
-One grid refers to one molecule store, packed spectra and Forward evaluation.
-No weights, alternative spectra or candidate priors enter a pair lookup.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -76,7 +70,6 @@ def _votes(ids, rows):
 
 
 def unique_instances(ids, rows):
-    """Canonical (scan, graph) working set, with no duplicate tail at odd widths."""
     ids = _ints(ids, "scan ids")
     if np.ndim(rows) == 2:
         ids, rows = _votes(ids, rows)
@@ -98,12 +91,6 @@ def _expand(off):
 
 
 def extract_forward(result, meta, *, scan_ids, rows, off, slots):
-    """Gather one real block from score_bag_candidates_differentiable on its own device.
-
-    Bind the molecule axis via HostPackedInstances, or attach inst_mc_rows
-    to the packer's metadata. The latter alone carries only acquisition ids.
-    slots gives original measured centroid ordinals, with offsets per instance.
-    """
     if hasattr(meta, "inst_to_mol"):
         packed_rows = meta.mols[meta.inst_to_mol]
         meta = meta.meta
@@ -153,8 +140,6 @@ def extract_forward(result, meta, *, scan_ids, rows, off, slots):
 
 @dataclass(frozen=True)
 class PhysicalGrid:
-    """Unpadded rows indexed by exact scan and store ids, in any input order."""
-
     scan_ids: np.ndarray
     rows: np.ndarray
     off: np.ndarray
@@ -206,7 +191,6 @@ class PhysicalGrid:
 
     @classmethod
     def from_pairs(cls, ids, rows, off, obs, global_scores):
-        """Recover a grid from a validated transfer tape. Reject inconsistent duplicates."""
         ids, rows = _votes(ids, rows)
         off = _offsets(off, len(ids), len(obs))
         if obs.shape != (off[-1], 2, 16) or global_scores.shape != (len(ids), 2, 4):
@@ -251,7 +235,6 @@ class PhysicalGrid:
         return np.r_[0, np.diff(self.off)[selected[:, 0]].cumsum()]
 
     def pairs(self, ids, rows, *, return_off=False):
-        """Rebuild the paired interface without another model or peak match."""
         selected = self._lookup(ids, rows)
         off = np.r_[0, np.diff(self.off)[selected[:, 0]].cumsum()]
         owner, ordinal = _expand(off)
@@ -262,11 +245,6 @@ class PhysicalGrid:
 
 
 def within_formula_pairs(scan_ids, rows, formula, *, max_votes=8192):
-    """Yield all candidate combinations from the caller's eligible rows, in input orientation.
-
-    Rows with a shared (scan, graph) key enter only once. Group descriptors
-    are linear in candidate count. Triangle indices are built one tile at a time.
-    """
     ids, rows = _ints(scan_ids, "scan ids"), _ints(rows, "rows")
     formula = np.asarray(formula)
     if max_votes < 1 or formula.shape != ids.shape or formula.dtype.kind not in "iuUS":
@@ -296,13 +274,6 @@ def within_formula_pairs(scan_ids, rows, formula, *, max_votes=8192):
 
 
 class PhysicalResponse:
-    """Frozen V34 physics arm sharing standardized observations and signed pair calls.
-
-    Context is the eight-channel query-only projection in the same selected
-    centroid order as the grid. Supply one row per acquisition or the original
-    repeated vote layout. Repeated context rows must agree exactly.
-    """
-
     @torch.no_grad()
     def __init__(
         self,
@@ -378,7 +349,6 @@ class PhysicalResponse:
 
     @torch.no_grad()
     def score(self, ids, rows) -> Response:
-        """Score each unique unordered competition once. Restore requested signs for every head."""
         if self.model.training:
             raise ValueError("Reader left eval mode")
         selected = self.grid._lookup(ids, rows)
@@ -410,7 +380,6 @@ class PhysicalResponse:
         return Response(margin * sign, *(t * sign[:, None] for t in ions))
 
     def within_formula(self, formula, *, max_votes=8192):
-        """Stream every unique match on an already selected grid with full attribution."""
         for ids, rows in within_formula_pairs(
             self.grid.scan_ids, self.grid.rows, formula, max_votes=max_votes
         ):

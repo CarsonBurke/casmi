@@ -1,5 +1,3 @@
-"""Independent direct-path verification of raw K2 event order in ordinary carriers."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,37 +1,3 @@
-"""F's synthesised spectra of chosen prior rows, written into a copy of a synthesised store (`casmi.aligned.synth`).
-
-    python -m casmi.one.fsynth --run runs/one/forward/f0 --rows ROWS.npy --source data/aligned/synth2 --out OUT
-    python -m casmi.one.fsynth --rows ROWS.npy --prepare-fragments PLAN.npz --workers 4
-    python -m casmi.one.fsynth --run runs/one/forward/f0/step4737 --rows ROWS.npy --fragment-plan PLAN.npz --out OUT
-
-What it is for. data/aligned/synth2 was written by fwd-v2, which trained on every pack spectrum, the held-out
-structures' included, so a hold-out masks the synthesised spectra of the prior rows near its structures
-(`casmi.aligned.holdout`, kind synth_near). F trained under a hold-out never saw those spectra (f0 holds every key of
-novel_z v3 out of every role, `casmi.one.ftrain.held_out`), so its ions for the near rows carry nothing of them: this
-writes those, and a relaxed hold-out (`casmi.aligned.holdout.relax`) lets the writer train on them.
-
-The copy. `--out` is `--source` cloned (`casmi.disk.clone`: btrfs shares its extents, so no data is copied until
-written; it fails where the filesystem cannot share), then the rows' ions are overwritten in place, in both the full
-arrays (`ion_mz`, `ion_logp`) and the compact ones the loader reads (`c_ion_*` at `c_at`). Every other row keeps the
-source's ions byte for byte. A row keeps the source's conditions (`cond_*`: adduct, collision energies, exact
-precursor), and only those the source has ions for (`present`), so the loader's compact layout is unchanged; a condition
-F gives no ion for, and every condition of a row F cannot read, is made absent (`present` False, `c_at` -1): such a row
-is drawn as formula-only.
-
-Ions. Per (row, condition): F's item distribution (`casmi.one.forward.Forward.items`, normalised over the
-structure's valid items; F reads no peak) conditioned as `casmi.aligned.synth` conditions fwd-v2 (library
-enveda-180, domain timstof), its `TOP_ITEMS` most probable items merged and the `K` heaviest kept
-(`casmi.aligned.synth.select_ions`, the source's K). F's item distribution is over sqrt-intensity peak weights, the
-scale of fwd-v2's (intensity ** 0.5) and of the pack's `p_w`. Structures are the source's: the drawn graph of the
-database row of the prior row's key (`casmi.aligned.synth.prior_graph_rows`), whose formula must be the row's.
-A prepared fragment plan binds those drawings to the shared MolStore on CPU. Synthesis reads the registered
-fragments in acquisition-only wire batches. The plain reader also supports drawn-graph arrays directly.
-
-Out, beside the copy's arrays: fsynth.json (counts by outcome, F's checkpoint and step, its hold-out binding, GPU
-seconds, the ions' mass at rank, and per condition the cosine of F's ions to the source's: how far the copy moved),
-fsynth_rows.parquet (row, state, conditions written, cosine to the source's ions by condition).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -62,8 +28,6 @@ EMPTY_PEAKS = (np.empty(0, np.float64), np.empty(0, np.float32),
 
 def condition(adducts, carrier_h: np.ndarray, adduct: int, energies: np.ndarray, pmz: float, lib: int,
               domain: int, *, peaks: bool = True) -> fdata.Spectrum:
-    """A spectrum that is an acquisition only: one placeholder peak at the precursor (F's items read no peak, as
-    `casmi.aligned.synth.Conditions`)."""
     from casmi.forward.data import peak_features
 
     if peaks:
@@ -79,8 +43,6 @@ def condition(adducts, carrier_h: np.ndarray, adduct: int, energies: np.ndarray,
 
 
 class Conditions:
-    """The source store's conditions of a row as `fdata.Spectrum`s: (conditions, spectra) of those it has ions for."""
-
     def __init__(self, source: Path, *, peaks: bool = True):
         from casmi.aligned.synth import carrier_hydrogens
         from casmi.data.domains import DOMAIN_INDEX
@@ -102,7 +64,6 @@ class Conditions:
 
 
 def jobs(units: np.ndarray, atoms: np.ndarray) -> list[tuple[int, np.ndarray]]:
-    """Units as (bucket, unit indices) chunks: by atom bucket (`fdata.SHAPES`), at most `CHUNK` a chunk."""
     bucket = np.searchsorted(np.array([s.atoms for s in fdata.SHAPES]), atoms, side="left")
     out = []
     for k in range(len(fdata.SHAPES)):
@@ -112,12 +73,6 @@ def jobs(units: np.ndarray, atoms: np.ndarray) -> list[tuple[int, np.ndarray]]:
 
 
 class Stream(torch.utils.data.IterableDataset):
-    """Plain `fdata.Batch`es of the units (prior row `rows[u]`, its drawn graph `graph[u]`, its formula
-    `formula[u]`) with every condition the source has ions for, round-robin over workers by chunk. Each batch's
-    fields plus `unit` and `cond` (per spectrum slot; -1 none) and `bucket`; a unit whose record is unusable or
-    whose graph's formula is not its row's is reported in `failed` ((n, 2): unit, state) of the next batch, or of a
-    final batch of no rows."""
-
     def __init__(self, source: Path, rows: np.ndarray, graph: np.ndarray, formula: np.ndarray,
                  work: list[tuple[int, np.ndarray]], *, layouts=None, fragment_plan=None, pack=None):
         self.source, self.fragment_plan, self.pack = source, fragment_plan, pack
@@ -185,8 +140,6 @@ class Stream(torch.utils.data.IterableDataset):
 
 @torch.no_grad()
 def ions(model, b: dict[str, torch.Tensor], top_items: int, k: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per spectrum slot of a batch on the device: F's `k` heaviest merged ions, m/z (S, k) float64 (0 absent) and
-    log mass (S, k) (-inf absent), by descending mass (`casmi.aligned.synth.select_ions`; padding slots absent)."""
     from casmi.one.fsynth_runtime import predict_items, select_items
 
     return select_items(*predict_items(model, b), b["spec_valid"], top_items, k)
@@ -194,8 +147,6 @@ def ions(model, b: dict[str, torch.Tensor], top_items: int, k: int) -> tuple[tor
 
 @njit(cache=True, nogil=True)
 def ion_cosine(mz_a, w_a, mz_b, w_b, tol):
-    """Per row: the cosine of two ion sets (m/z 0: absent), each ion of a paired with its nearest ion of b within
-    `tol` Da (greedy over the pairs closest first, one to one)."""
     n, k = mz_a.shape
     out = np.zeros(n)
     for i in range(n):
@@ -223,14 +174,10 @@ def ion_cosine(mz_a, w_a, mz_b, w_b, tol):
 
 
 def copy_store(source: Path, out: Path, fallback: bool = False) -> None:
-    """`source` copied to `out` sharing its extents (`casmi.disk.clone`: btrfs copies nothing until written; a
-    filesystem that cannot share them fails the copy rather than duplicating 10 GB, unless `fallback`)."""
     disk.clone(source, out, fallback=fallback)
 
 
 def write(out: Path, rows: np.ndarray, conds: np.ndarray, mz: np.ndarray, logp: np.ndarray, failed_rows: np.ndarray) -> dict:
-    """The new ions into the copy at `out`: (rows[i], conds[i]) gets mz[i], logp[i] in the full and compact arrays,
-    absent where it has no ion; every condition of `failed_rows` made absent. Returns the counts."""
     from casmi.one.fsynth_store import IonWriter
 
     writer = IonWriter(out)
@@ -392,7 +339,7 @@ def _resynth(run, rows, source, out, pack, workers, read_mode, fragment_plan):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, help="an F run (`casmi.one.ftrain`): its last.pt, EMA weights")
     ap.add_argument("--rows", type=Path, required=True, help="an .npy of prior rows")
     ap.add_argument("--source", type=Path, default=ROOT / "data/aligned/synth2")

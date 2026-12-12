@@ -1,9 +1,3 @@
-"""Paired, fixed-shortlist readouts for the November 6 architectural program.
-
-This consumer deliberately leaves the historical PoE fitting and baseline intact.
-Every feature table must cover the complete frozen shortlist with finite values.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -22,13 +16,11 @@ ROUTE_DROP = ["generated", "guided", "edit_kind", "guided_kind", "seed_", "n_rou
 
 
 def query_table() -> pl.DataFrame:
-    """Exactly the query order used when saving historical PoE reciprocal ranks."""
     return (pl.read_parquet(QUERIES).with_columns(pl.col("wh").fill_null(0.0))
             .join(pl.read_parquet(FOLDS), on="qid", how="inner", validate="1:1").sort("qid"))
 
 
 def validate_extra(path: Path, keys: pl.DataFrame | None = None) -> dict:
-    """Reject partial coverage, duplicate keys, collisions, missing and nonfinite evidence."""
     if keys is None:
         keys = pl.read_parquet(SHORT, columns=["qid", "ik14"])
     x = pl.read_parquet(path)
@@ -50,7 +42,6 @@ def validate_extra(path: Path, keys: pl.DataFrame | None = None) -> dict:
 
 
 def paired(q: pl.DataFrame, rr: np.ndarray, ref: np.ndarray) -> dict:
-    """Exactly 2,000 query-stratified paired draws, including cell-level intervals."""
     if rr.shape != (q.height,) or ref.shape != rr.shape or not np.isfinite(rr).all() or not np.isfinite(ref).all():
         raise ValueError("OOF reciprocal ranks do not match the frozen query order")
     if ((rr < 0) | (rr > 1)).any() or ((ref < 0) | (ref > 1)).any():
@@ -70,7 +61,7 @@ def paired(q: pl.DataFrame, rr: np.ndarray, ref: np.ndarray) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--oof", type=Path, required=True)
     ap.add_argument("--protocol", choices=["full", "route_free"], required=True)
     ap.add_argument("--out", type=Path, required=True)

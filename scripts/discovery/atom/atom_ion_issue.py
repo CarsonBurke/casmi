@@ -1,5 +1,3 @@
-"""Score all signed menus with one spectrum encoding per owner and quadrature view."""
-
 import argparse
 import json
 from time import perf_counter

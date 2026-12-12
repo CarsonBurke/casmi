@@ -1,5 +1,3 @@
-"""Sign restored calibrated and control prices on exposure-only product orders."""
-
 from __future__ import annotations
 
 import argparse
@@ -109,7 +107,6 @@ def menu(m, shift=None):
 
 
 def corrected(m, physical, calibration):
-    """Use signed fit constants verbatim. Preserve formula mass after the declared subtraction."""
     require(
         physical.dtype == np.float32
         and physical.shape == m.groups.shape
@@ -211,7 +208,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         issue(parser.parse_args().pin, scope)

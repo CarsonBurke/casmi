@@ -1,5 +1,3 @@
-"""Read-only model view of authenticated measured reference evidence."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,13 +35,6 @@ class Tokens:
 
 
 def view(x, pin):
-    """off[link[t]]:off[link[t]+1] addresses all admitted slots of token t.
-
-    An empty range means the measured donor did not occur in this owner's
-    search. Keep such spectra for an optional retrieval path. Integer fields
-    are addresses only. The numeric payload contains no prior, ranking, donor
-    identity, source, or role-conditioned flags.
-    """
     known = np.isfinite(x["energy"]) & (x["energy"] >= 0)
     channels = {**x, "known_energy": known, "energy": np.where(known, x["energy"], 0.0)}
     values = np.stack([channels[k] for k in FEATURES], axis=1).astype(np.float32)
@@ -84,6 +75,5 @@ def view(x, pin):
 
 
 def load(role, pin):
-    """Inference-only. The alternate tape uses native open-library reference row numbers."""
     x = alternate.load(pin) if role == "alternate" else issue.load(role, pin)
     return view(x, pin)

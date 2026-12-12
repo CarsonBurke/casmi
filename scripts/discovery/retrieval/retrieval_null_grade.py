@@ -1,5 +1,3 @@
-"""Read matched formula and source positions, then learn a family-held update at nominated ranks."""
-
 import argparse
 import json
 
@@ -188,7 +186,7 @@ def run(name, transfer):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--name", choices=issue.previous.PANELS, required=True)
     p.add_argument("--transfer")
     args = p.parse_args()

@@ -1,5 +1,3 @@
-"""Compare histogram diagnostics to direct enumeration on a tiny physical role."""
-
 from types import SimpleNamespace
 
 import numpy as np

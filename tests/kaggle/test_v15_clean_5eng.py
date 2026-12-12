@@ -1,5 +1,3 @@
-"""Unit & contract tests for `v15-clean-5eng` (Clean 5-Engine Flagship Kaggle serving)."""
-
 from __future__ import annotations
 
 import csv
@@ -113,7 +111,6 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
 
 
 def test_prepare_stagea_dedups_before_route_caps() -> None:
-    """Upstream duplicates (same canonical metric_key) must NOT displace unique candidates."""
     rows = [
         {"qid": 1, "ik14": "ETH_A", "smiles": "CCO", "written": False, "member": True, "generated": False, "f0": 100.0},
         {"qid": 1, "ik14": "ETH_B", "smiles": "OCC", "written": False, "member": True, "generated": False, "f0": 99.0},
@@ -130,7 +127,6 @@ def test_prepare_stagea_dedups_before_route_caps() -> None:
 
 
 def test_prepare_stagea_invariant_to_release_s2_in_library() -> None:
-    """Mutating forbidden legacy `release` / `s2` / `in_library` must cause 0.0 change in selected roster."""
     base_rows = [
         {
             "qid": 1,
@@ -377,7 +373,6 @@ def test_h2_embargo_mask_fails_closed_on_wrong_sha256(tmp_path: Path) -> None:
 
 
 def test_h2_embargo_fixed_point_alias_closure_chain(tmp_path: Path) -> None:
-    """Fixed-point closure blocks multi-hop alias chains (masked -> alias X -> owner2 -> alias Y -> owner3)."""
     mask_p = tmp_path / "mask.npy"
     np.save(mask_p, np.array([True, False, False, False], dtype=np.bool_))
     pl.DataFrame(
@@ -411,7 +406,6 @@ def test_run_v15_stage_parser_exists() -> None:
 
 @pytest.mark.slow(reason="spawns fresh Python subprocess importing run_v15_stage and casmi.cache")
 def test_p0_1_casmi_cache_root_set_before_import_under_readonly_tree(tmp_path: Path) -> None:
-    """P0 #1: `run_v15_stage.py` must set `CASMI_CACHE_ROOT` to `work_dir/casmi_cache` BEFORE `casmi.cache` imports."""
     work_dir = tmp_path / "writable_work"
     work_dir.mkdir()
     script_path = REPO_ROOT / "scripts/v15_clean/run_v15_stage.py"
@@ -438,7 +432,6 @@ def test_p0_1_casmi_cache_root_set_before_import_under_readonly_tree(tmp_path: P
 
 
 def test_p0_2_stage1_unified_adducts_loader_with_empty_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """P0 #2: `_load_adducts_vocab` must never crash when `ROOT / data/corpus/spectra_store/adducts.txt` is absent."""
     import casmi.stage1_unified.eval as s1u_eval
 
     empty_root = tmp_path / "empty_root"
@@ -457,7 +450,6 @@ def test_p0_2_stage1_unified_adducts_loader_with_empty_root(tmp_path: Path, monk
 
 
 def test_p0_3_stage1_unified_t4_safe_amp_dtype_and_fp16_bf16_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """P0 #3: `_amp_dtype` falls back to FP16 when BF16 is unsupported (Tesla T4 sm_75) and matches BF16 numerically."""
     import casmi.stage1_unified.eval as s1u_eval
 
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
@@ -476,7 +468,6 @@ def test_p0_3_stage1_unified_t4_safe_amp_dtype_and_fp16_bf16_parity(monkeypatch:
 
 
 def test_feature_parity_pmi_and_all_13_db_prior_cols(tmp_path: Path) -> None:
-    """Verify `pmi = q - prior` and all 13 DB prior columns (`structures.parquet` + `curated_flags.parquet`)."""
     assert len(CLEAN_DB_PRIOR_COLS) == 13
     for req in ("pc_n_cids", "coconut_organisms", "lotus_organisms", "in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas"):
         assert req in CLEAN_DB_PRIOR_COLS
@@ -531,7 +522,6 @@ def test_feature_parity_pmi_and_all_13_db_prior_cols(tmp_path: Path) -> None:
 
 
 def test_specdelta_self_masking_before_tanimoto_max() -> None:
-    """Self-match analog must be masked BEFORE taking Tanimoto max so it never leaks 1.0."""
     fps = _pack_morgan_u64_from_smiles(["CCO", "CCCCO"])
     cfps = np.stack([fps["CCO"]], axis=0)
     rfps = np.stack([fps["CCO"], fps["CCCCO"]], axis=0)
@@ -547,7 +537,6 @@ def test_specdelta_self_masking_before_tanimoto_max() -> None:
 
 
 def test_run_stage_a_skips_assets_models_and_mounts_isomers(tmp_path: Path) -> None:
-    """`run_stage_a.py` must skip stale `assets/data/models/*` when overlay has its own models, and mount isomers."""
     import scripts.v15_clean.run_stage_a as rsa
 
     assets = tmp_path / "assets"
@@ -580,7 +569,6 @@ def test_run_stage_a_skips_assets_models_and_mounts_isomers(tmp_path: Path) -> N
 
 
 def test_run_stage_a_harden_test_parquet_drops_bad_adducts(tmp_path: Path) -> None:
-    """`_harden_test_parquet` must drop null/unparseable adducts before `test_set.py` runs."""
     import scripts.v15_clean.run_stage_a as rsa
 
     raw_p = tmp_path / "test.parquet"
@@ -609,7 +597,6 @@ def test_run_stage_a_harden_test_parquet_drops_bad_adducts(tmp_path: Path) -> No
 
 
 def test_prepare_stagea_18_raw_aliases_do_not_displace_next_key() -> None:
-    """18 distinct raw ik14 aliases of 1 canonical key must NOT displace the next distinct key."""
     rows = [
         {
             "qid": 1,
@@ -639,7 +626,6 @@ def test_prepare_stagea_18_raw_aliases_do_not_displace_next_key() -> None:
 
 
 def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> None:
-    """P0 #2 regression: `_harden_test_parquet` handles missing columns, scalar CE -> list, null mol_id/bad pmz, broken peak lists, and null/dup spectrum_ids."""
     import scripts.v15_clean.run_stage_a as rsa
 
     raw_p = tmp_path / "fuzzy_test.parquet"
@@ -684,7 +670,6 @@ def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> 
 
 
 def test_run_stage_a_unpack_confined_tar_single_pass_and_fail_closed(tmp_path: Path) -> None:
-    """P1 #5 regression: single-pass streaming `_unpack_confined_tar` verifies SHA-256 and cleans up on mismatch."""
     import hashlib
     import io
     import tarfile
@@ -710,7 +695,6 @@ def test_run_stage_a_unpack_confined_tar_single_pass_and_fail_closed(tmp_path: P
 
 
 def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
-    """P1 #1 regression: `validate_and_publish_stage_b` allows up to max(5, 5% * n_test) fallback rows."""
     km = _load_kernel_module()
     n_test = 200
     sample_p = tmp_path / "sample.csv"
@@ -753,7 +737,6 @@ def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
 
 
 def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path: Path) -> None:
-    """Retainer 40e30aed P1s: Stage-A/B share hardened runtime env vars, and stage-wide Stage-A fallbacks fail closed while bounded per-query fallbacks pass."""
     import scripts.v15_clean.run_stage_a as rsa
 
     km = _load_kernel_module()
@@ -803,7 +786,6 @@ def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path:
 
 
 def test_v17_arm9a_pinned_sha256_and_cli_forwarding(tmp_path: Path) -> None:
-    """v17 Arm 9A: pinned SHA-256s for specuni_v35p1/c1_v7, prefix resolution, release validation, and full CLI forwarding."""
     import scripts.v15_clean.run_v15_stage as rvs
     from casmi.v15_clean.serve import PINNED_V15_CHECKPOINT_SHA256, _resolve_specuni_col_prefix
 
@@ -915,7 +897,6 @@ def test_v17_arm9a_pinned_sha256_and_cli_forwarding(tmp_path: Path) -> None:
 
 
 def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
-    """v17 Arm 9A: 0.0 ULP parity for ALL C1JointModel cols, fail-closed c1_blend_* guard, and offset-invariant simplex."""
     from casmi.specworld.clean_slim_issuer import CleanSlimIssuerConfig, extract_clean_slim_features
     from casmi.specworld.exact_key_issuer import (
         ExactKeyIssuerConfig,
@@ -1111,7 +1092,6 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
 
 
 def test_v17_c1_verified_matches_replay_and_w1_blend_sidecar() -> None:
-    """P1 #1: c1_verified == (max_n_matched >= 2) regardless of c1_prob, matching replay & archived W1 blend sidecar."""
     from casmi.v15_clean.serve import (
         _attach_c1_scores_to_slate,
         _blend_optional_c1_float,
@@ -1146,7 +1126,6 @@ def test_v17_c1_verified_matches_replay_and_w1_blend_sidecar() -> None:
 
 
 def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
-    """P1 #2: issuer-rejected keys (<= -5e5) stay rejected (-1e6) and empty-support members renormalize to full mass."""
     from casmi.v15_clean.serve import blend_late_issuer_log_posteriors
 
     qids = np.array([1, 1, 1, 1, 2, 2], dtype=np.int64)
@@ -1166,7 +1145,6 @@ def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
 
 
 def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
-    """P1: DB-roster & u_phys SwapGuard exclude <= -5e5 rejected rows so rejected truths get RR == 0.0."""
     from scripts.specworld.train_eval_clean_slim_issuer import _eval_swapguard_excluding_rejected
 
     q = pl.DataFrame({"qid": [1, 2], "truth_key": ["T1", "T2"]})
@@ -1189,7 +1167,6 @@ def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
 def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """v18 Arm C2: specuni_v36 SHA-256 pin, su36_ prefix, per-regime beta_duel subtraction in serve.py, and 0.0 ULP live-vs-offline parity."""
     from types import SimpleNamespace
 
     import torch
@@ -1419,7 +1396,6 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
 def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P1: bag with 1 kept zero-CE scan + 1 rejected positive-CE scan MUST use regime 3 (not 0) in BOTH live & offline."""
     from types import SimpleNamespace
 
     import torch
@@ -1493,7 +1469,6 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
 def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exact Kaggle v15.1/v15.2 crash repro: >128-atom unpackable SMILES, disconnected salt, and empty-spectra query."""
     from casmi.isoformer.serve import select_slate
     from casmi.omni import evaluate as omni_eval
     from casmi.spectra import SpectrumStore
@@ -1626,7 +1601,6 @@ def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
 
 
 def test_v15p3_defensive_hardening_guards() -> None:
-    """Verify P1/P2 fixes: empty q_arr guard, float64 high-res kernel, T4 batch_queries=4, max_frags threading."""
     import inspect
 
     from casmi.specuni.eval import score_specuni_panel

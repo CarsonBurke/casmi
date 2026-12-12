@@ -1,5 +1,3 @@
-"""Directed route addresses and paired reductions."""
-
 import numpy as np
 import pytest
 

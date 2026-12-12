@@ -1,9 +1,3 @@
-"""Read signed raw FIT K2 evidence and its exact virtual K1 input.
-
-The caller supplies a K2 pin. This fixes the K1, menu and spectral pins
-recursively. No source discovery by newest filename or implicit default.
-"""
-
 from __future__ import annotations
 
 import json
@@ -141,7 +135,6 @@ def _central(cut_off):
 
 
 def archive(pin, *, stage=None, stats=None):
-    """Parallel authentication and optional staging. Only verified data escapes."""
     started = perf_counter()
     doc, columns = manifest(pin)
     workers = min(grant(), 6)
@@ -197,7 +190,6 @@ def archive(pin, *, stage=None, stats=None):
 
 
 def _external(bridge, doc):
-    """Do not accept a crossed supplied object with a copied release name."""
     k1, spec = first._manifest(doc["binding"]["bridge"])
     fields = dict(physical=bridge.source.index, unique=bridge.sites)
     for name in (
@@ -231,7 +223,6 @@ def _external(bridge, doc):
 
 
 def load(pin, bridge=None):
-    """Return observed_two_channel.Inputs aligned with bridge or its signed source."""
     if bridge is None:
         return archive(pin).paths
     doc, columns = manifest(pin)

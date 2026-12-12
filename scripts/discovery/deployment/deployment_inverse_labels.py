@@ -1,5 +1,3 @@
-"""Authorized supplemental assignments for inverse training after independent menu lock."""
-
 from __future__ import annotations
 
 import json
@@ -81,7 +79,6 @@ def validate(bits, shape):
 
 
 def ensure_packed(smiles, cache, dest, counts):
-    """Use the exact 38350 store projection, extending missing SMILES once under its cache lock."""
     try:
         return refit_structure_build._packed(smiles, cache, dest, counts)
     except ValueError as exc:

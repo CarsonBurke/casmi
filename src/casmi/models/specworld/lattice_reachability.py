@@ -1,5 +1,3 @@
-"""A normalized cut-reachable route with a full-lattice escape distribution."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,15 +14,12 @@ H, OXYGEN = (ELEMENT_INDEX[element] for element in ("H", "O"))
 
 
 def digits(counts, upper):
-    """Use the geometry's certified precursor count box as a collision-free index."""
     strides = np.r_[1, np.cumprod(upper[:-1].astype(np.int64) + 1)]
     return counts.astype(np.int64) @ strides
 
 
 @dataclass(frozen=True)
 class CutDistribution:
-    """Finite graph-origin compositions and normalized mass for each carrier."""
-
     codes: np.ndarray
     log_mass: np.ndarray
     upper: np.ndarray
@@ -36,7 +31,6 @@ class CutDistribution:
 
 
 def cut_distribution(formulas, frag_formula, frag_cuts, upper, lower):
-    """Weight each reachable formula by its cheapest cut and its H/water pathways."""
     cost = np.full(len(formulas), np.iinfo(np.int16).max, np.int16)
     np.minimum.at(cost, frag_formula, frag_cuts)
     connected = cost < np.iinfo(np.int16).max
@@ -72,14 +66,11 @@ def cut_distribution(formulas, frag_formula, frag_cuts, upper, lower):
 
 
 def mix_reachability(escape_log_prob, cut_log_prob, route_logit):
-    """Combine separately normalized routes before isotope and peak densities."""
     return torch.logaddexp(F.logsigmoid(-route_logit) + escape_log_prob,
                            F.logsigmoid(route_logit) + cut_log_prob)
 
 
 class ReachableLatticePhysics(LatticePhysics):
-    """Each lattice node receives graph-origin mass or pays the escape probability."""
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cut_route = nn.Linear(self.cfg.d_model, 1)

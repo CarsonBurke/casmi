@@ -1,5 +1,3 @@
-"""Physical order, missing-support and repeated native score projection."""
-
 from types import SimpleNamespace as NS
 
 import numpy as np

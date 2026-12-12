@@ -1,5 +1,3 @@
-"""Matched molecular contests on existing exposed v13 archives. CPU only."""
-
 import argparse
 import json
 from collections import Counter

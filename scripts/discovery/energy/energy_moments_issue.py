@@ -1,5 +1,3 @@
-"""Make separate, immutable sparse CE trend views from approved TRAIN measurements."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ BINS = WIDTH // 2
 
 
 def coefficients(batch):
-    """Center within comparable strata. Exclude NaN-only, nonpositive and stepped scans."""
     ce = batch.ce
     lo = np.min(np.where(np.isnan(ce), np.inf, ce), axis=1)
     hi = np.max(np.where(np.isnan(ce), -np.inf, ce), axis=1)
@@ -277,7 +274,7 @@ def issue():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("issue", "verify"))
     args = parser.parse_args()
     with usage.Scope() as scope:

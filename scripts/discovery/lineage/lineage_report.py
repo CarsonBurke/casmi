@@ -1,5 +1,3 @@
-"""Judge-only evidence summary and checksummed role maps for a future V5 refit."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,14 +33,6 @@ def validate_roles(arrays, sizes):
 
 
 def read_guards(context_sha=CONTEXT, prior_sha=PRIOR):
-    """Eligibility only. Every True retains an originally allowed owner.
-
-    train, donor_near and donor_strict map pack/molecules.parquet positions.
-    teacher maps members.parquet, including False for non-spectral owners.
-    prior maps the packed prior, synth maps simulated positions in rows.npy.
-    Refit the teacher and regenerate dependent evidence and analog indexes
-    before using these maps. No role here is suitable as a ranking feature.
-    """
     context, interactions = load("context", context_sha)
     donor, _ = load("donors", context["donors"])
     measured, m = load("measured", donor["measured"])

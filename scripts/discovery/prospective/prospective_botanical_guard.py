@@ -1,5 +1,3 @@
-"""Independent contact diagnostics, with a deny-only receipt for candidate public deposits."""
-
 from __future__ import annotations
 
 import json

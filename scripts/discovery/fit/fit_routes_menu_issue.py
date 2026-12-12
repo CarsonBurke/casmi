@@ -1,5 +1,3 @@
-"""Recover physical and logical addresses from sealed sparse price winners."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,11 +20,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True, nogil=True)
 def align(address, row_ptr, groups, off, begin, removed):
-    """Find branch by binary search within the receiving owner's offered groups.
-
-    The compact fingerprint axis has no graph holes. The physical drawing
-    axis does. The logical price axis, unlike both, skips measured aliases.
-    """
     visible = np.diff(off)
     for pos in removed:
         visible[np.searchsorted(off, pos, "right") - 1] -= 1
@@ -191,7 +184,7 @@ def issue(pin, scope):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("pin")
     args = cli.parse_args()
     with usage.Scope() as resources:

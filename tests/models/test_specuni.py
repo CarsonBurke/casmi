@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v1 covering all mandatory architectural and safety invariants."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -240,7 +238,6 @@ def _make_synthetic_inputs(cfg: SpecUniConfig, B_q: int = 2, C: int = 5, P: int 
 
 
 def test_zero_domain_or_lib_in_chemistry():
-    """Chemistry trunk must contain ZERO domain_id, lib_id, or CountFP embeddings."""
     cfg = _tiny_cfg()
     model = SpecUni(cfg)
     assert model.forward_v5.cfg.library is False
@@ -254,7 +251,6 @@ def test_zero_domain_or_lib_in_chemistry():
 
 
 def test_duel_antisymmetry_and_permutation_equivariance():
-    """Head 3 A_neural must be strictly antisymmetric, zero-sum, and candidate-permutation equivariant."""
     torch.manual_seed(0)
     cfg = _tiny_cfg()
     model = SpecUni(cfg).eval()
@@ -299,7 +295,6 @@ def test_duel_antisymmetry_and_permutation_equivariance():
 
 
 def test_detach_firewall_blocks_head2_head3_grad_into_head1():
-    """Loss on Head 2 (r_cross) and Head 3 (s_duel) MUST NOT backprop into Head-1 physical tensors."""
     torch.manual_seed(1)
     cfg = _tiny_cfg()
     model = SpecUni(cfg).train()
@@ -319,7 +314,6 @@ def test_detach_firewall_blocks_head2_head3_grad_into_head1():
 
 
 def test_dead_scan_veto():
-    """Dead scan (<10% explained when another scan has >=25% explained) is vetoed; single scan is never vetoed."""
     B, P, S = 2, 8, 4
     w = torch.full((B, P), 0.25)
     pv = torch.ones((B, P), dtype=torch.bool)
@@ -341,7 +335,6 @@ def test_dead_scan_veto():
 
 
 def test_fp16_chunk32_inference_parity():
-    """Chunked K_chunk=2 vs full K=6 produces identical scores under autocast, with zero NaNs."""
     torch.manual_seed(2)
     cfg = _tiny_cfg()
     model = SpecUni(cfg).eval()
@@ -360,7 +353,6 @@ def test_fp16_chunk32_inference_parity():
 
 
 def test_losses_and_param_groups():
-    """Unified loss, L2-SP anchors, and backbone_lr_scale/cascade_lr_scale parameter groups work cleanly."""
     cfg = _tiny_cfg()
     model = SpecUni(cfg).train()
     anchors = build_l2sp_anchors(model)
@@ -390,7 +382,6 @@ def test_losses_and_param_groups():
 
 
 def test_zero_pc_sids_in_specuni():
-    """Verify zero references to disallowed pc_sids anywhere in src/casmi/models/specuni/."""
     specuni_dir = Path(__file__).resolve().parents[2] / "src/casmi/models/specuni"
     for p in specuni_dir.glob("*.py"):
         text = p.read_text()
@@ -398,7 +389,6 @@ def test_zero_pc_sids_in_specuni():
 
 
 def test_water_fill_peak_budgets_zero_wasted_padding():
-    """Water-filling uses 100% of p_max whenever sum(lens) >= p_max and preserves exact lens when <= p_max."""
     from casmi.specuni.data import water_fill_peak_budgets
 
     n_pk = torch.tensor(
@@ -428,7 +418,6 @@ def test_water_fill_peak_budgets_zero_wasted_padding():
 
 
 def test_select_diverse_scans_covers_adducts_and_ces():
-    """Diverse scan selection covers all adducts and (adduct, CE) buckets by peak count before taking duplicates."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -451,7 +440,6 @@ def test_select_diverse_scans_covers_adducts_and_ces():
 
 
 def test_score_specuni_panel_uses_rag_p_absent(monkeypatch, tmp_path: Path):
-    """When RAG is active, score_specuni_panel writes out_rg.p_absent to specuni_p_absent and preserves norag."""
     from types import SimpleNamespace
 
     import numpy as np

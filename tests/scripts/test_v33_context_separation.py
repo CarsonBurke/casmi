@@ -1,5 +1,3 @@
-"""Invariants of calibrated source mass and conditional within-formula choices."""
-
 from __future__ import annotations
 
 from dataclasses import asdict

@@ -1,5 +1,3 @@
-"""Independent literal all-owner x all-structure prices and Jacobians."""
-
 import pytest
 import torch
 

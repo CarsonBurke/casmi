@@ -1,5 +1,3 @@
-"""Candidate-set structural evidence from the Morgan slice of CountFP CSR."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -166,22 +164,6 @@ def panel_consensus(
     *,
     formula_ids: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Project each engine's posterior onto other candidates in the query.
-
-    ``logits`` is [candidate, engine] (higher is better). Fingerprint arrays
-    are CountFP CSR in candidate order. ``group_offsets`` partitions rows by
-    query. Formula IDs restrict neighbors to the candidate's formula, with
-    negative IDs denoting unknown formula. Empty Morgan fingerprints and
-    nonfinite engine scores are excluded from that engine's neighbor support.
-
-    The kernel normalizes each softmax on the eligible neighbors of the target
-    row, excluding the row itself. Each delta is the expected neighbor Tanimoto
-    under this posterior minus its expectation under the uniform distribution
-    on the same neighbors. Leave-one-engine-out and aggregate deltas average
-    over available engines. The remaining columns average normalized entropy
-    deficits and centered top-five neighbor Tanimoto across available engines.
-    Ties at the top-five boundary enter together. Empty supports return zero.
-    """
     logits = np.ascontiguousarray(logits, dtype=np.float64)
     n = len(logits)
     fp_idx = np.ascontiguousarray(fp_idx, dtype=np.uint16)
@@ -209,6 +191,5 @@ def centered_consensus(
     *,
     formula_ids: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute structural consensus for one query."""
     offsets = np.array([0, len(logits)], dtype=np.int64)
     return panel_consensus(logits, fp_idx, fp_off, offsets, formula_ids=formula_ids)

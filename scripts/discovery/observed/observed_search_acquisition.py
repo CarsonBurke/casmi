@@ -1,5 +1,3 @@
-"""Immutable transfer of precursor evidence at the current production decision boundary."""
-
 from __future__ import annotations
 
 import json
@@ -128,7 +126,6 @@ def shifts(role, menu, grid, weights):
 
 
 def readers(menu, base, effects, mixed):
-    """Prices after one prior, retaining absolute and difference channel semantics."""
     require(
         base.dtype == np.float64
         and mixed.dtype == np.float32

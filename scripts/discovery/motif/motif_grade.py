@@ -1,5 +1,3 @@
-"""Frozen, paired receiver audit with explicit unlabeled contact and chemistry controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -187,7 +185,7 @@ def run(pin, fit, ordered):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("issue", "fit", "order"):
         parser.add_argument("--" + name, required=True)
     opts = parser.parse_args()

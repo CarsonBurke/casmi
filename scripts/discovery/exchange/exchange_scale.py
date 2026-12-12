@@ -1,5 +1,3 @@
-"""Separate logit norms from query directions in the signed feature diagnostic."""
-
 import numpy as np
 
 from casmi import usage
@@ -13,8 +11,6 @@ GRADE = "c30d231439d757269ba76d3d13371d7c8649d0681d240c4eb1456c698d44084f"
 
 
 def dissect(x, base, bits, rows, cols):
-    """Symmetric two-factor attribution of BCE change for each held pair."""
-
     def norm(z):
         v = np.linalg.norm(z, axis=1, keepdims=True)
         require((v > 0).all() and np.isfinite(v).all(), "no query direction")

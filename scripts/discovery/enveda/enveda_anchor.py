@@ -1,10 +1,3 @@
-"""Read one previously graded Enveda-180 contrast from signed products positions.
-
-No raw measurements, protected or unpublished records, structure joins, teacher
-predictions, classifier calls, writer positions, or assay re-selection. A clear
-historical contact indicator does not certify any legacy training exposure.
-"""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +34,6 @@ def document(path, pin):
 
 
 def offers():
-    """Recover only the two existing physical responses and verify their decision hashes."""
     receipt = document(issued.ROOT / "receipt.json", report.PIN)["release"]
     require(
         receipt["producer"] == digest(issued.__file__)
@@ -123,7 +115,6 @@ def masks(labels, n):
 
 
 def authorized(owners, n):
-    """Open only the published slot number, family, and four fixed strata."""
     roots = old.event.ROOT
     a = document(roots / "path_reader_issue/prospective_grade.json", slots.GRADE[ROLE])
     b = document(roots / "cross_formula_issue/prospective_grade.json", report.REFERENCES[ROLE])
@@ -163,7 +154,6 @@ def authorized(owners, n):
 
 
 def account(row, select):
-    """Decompose loss with unchanged physical representatives and declared tie handling."""
     hit = row["match"][select]
     rr, within = row["rr"][select], row["within"][select]
     same = hit - within

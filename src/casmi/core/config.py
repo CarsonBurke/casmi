@@ -1,5 +1,3 @@
-"""Dataclass configs with nested `key=value` command-line overrides."""
-
 from __future__ import annotations
 
 import argparse
@@ -9,7 +7,6 @@ from pathlib import Path
 
 
 def apply_overrides(obj, overrides: dict, ignore_unknown: bool = False, prefix: str = "") -> None:
-    """Set (nested) dataclass fields from a dict; unknown keys raise unless `ignore_unknown`."""
     names = {f.name for f in fields(obj)}
     for k, v in overrides.items():
         if k not in names:
@@ -24,7 +21,6 @@ def apply_overrides(obj, overrides: dict, ignore_unknown: bool = False, prefix: 
 
 
 def parse_config[T](cfg: T, argv: list[str] | None = None) -> T:
-    """`--config file.json` and `--set a=1 model.b=2` (values parsed as JSON, else kept as strings)."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", type=Path, default=None)
     ap.add_argument("--set", nargs="*", default=[])

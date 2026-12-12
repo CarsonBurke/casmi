@@ -1,5 +1,3 @@
-"""Price conditional retrieval evidence only on complete restored raw supports."""
-
 from __future__ import annotations
 
 import argparse
@@ -75,7 +73,6 @@ def constants(doc):
 
 
 def menus(role, raw):
-    """Read only one exposed policy archive and verify the prior decomposition."""
     require(role in ORDER, "no other population")
     prior = native.ROOT / (role + "_issue.json")
     require(
@@ -134,7 +131,6 @@ def menus(role, raw):
 
 
 def audit(m, physical, output, calibration):
-    """Independently verify both pieces of the total energy contract."""
     a, b, width = calibration
     require(
         physical.shape == output.shape == m.scores.shape
@@ -285,7 +281,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("raw")
     args = parser.parse_args()

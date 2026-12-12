@@ -1,5 +1,3 @@
-"""Candidate-specific recurrent peak-to-site assignments."""
-
 import json
 from time import perf_counter
 

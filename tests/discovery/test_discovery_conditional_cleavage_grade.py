@@ -1,5 +1,3 @@
-"""Exact seven-channel transition support and carrier matching."""
-
 import numpy as np
 import pytest
 

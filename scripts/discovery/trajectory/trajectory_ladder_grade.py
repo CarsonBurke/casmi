@@ -1,5 +1,3 @@
-"""Frozen full-inventory grades and paired controls on identical offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,7 @@ def release(issued, fit):
         and data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and data.digest(join_grade.__file__)
-        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
+        == "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
         and data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,
         "changed judge or arithmetic",
     )
@@ -112,7 +110,6 @@ def contrasts(family, values):
 
 
 def late_credit(scores, target, valid):
-    """Each arm applied to precisely the original 128 positions. All other offers are zero."""
     n, k = valid.shape
     row = np.arange(n)
     select = target < k
@@ -134,7 +131,6 @@ def late_credit(scores, target, valid):
 
 
 def late(c, rows, full):
-    """Compare activation before/after pruning and isolate exact direct-peak aliases."""
     menu = rel_issue.load_receiver()
     label = rel_issue_grade.attach(menu)
     require(
@@ -239,7 +235,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

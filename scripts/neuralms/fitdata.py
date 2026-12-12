@@ -1,5 +1,3 @@
-"""Stream graph-only training batches from the signed Forward-v4 physical roles."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ CANDIDATE_FIELDS = ("group", "row", "key", "near", "near_proxy", "measured")
 
 
 def check_roles(owners, positives, negatives, scans, blocked_owners, blocked_keys, blocked_scans):
-    """Reject overlap in each physical role, including copy-closed scan IDs."""
     for values, blocked, role in (
         (owners, blocked_owners, "owner"),
         (positives, blocked_keys, "positive key"),
@@ -42,7 +39,6 @@ def check_roles(owners, positives, negatives, scans, blocked_owners, blocked_key
 
 
 def match_identity(path, expected, witness):
-    """Accept the audited device renumbering for a file with all other stat fields intact."""
     actual = receipt.file_identity(path)
     if actual == expected:
         return
@@ -64,7 +60,6 @@ class SignedFit(NamedTuple):
 
 
 def open_signed_fit() -> SignedFit:
-    """Open the V4 roster, graph layout, and acquisition-matched donor archive as a unit."""
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
     rebind = json.loads(REBIND.read_text())
     audit_path = signed(AUDIT, rebind["manifests"][str(AUDIT.resolve())])
@@ -183,7 +178,6 @@ def open_signed_fit() -> SignedFit:
 
 
 def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
-    """Select the first signed DiffFrag-compatible donor per scan in archive order."""
     scans, pair_owners = pairs["scan"], pairs["owner"]
     if (scans.ndim != 2 or scans.shape != pair_owners.shape or scans.shape[1] != 2
             or (scans < 0).any() or (scans >= len(raw)).any()):
@@ -207,7 +201,6 @@ def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
 
 
 def bag_rows(truth_row, truth_key, preferred, candidates, n_rivals):
-    """Select owner-specific neighbors, then same-formula proxies with distinct keys."""
     selected = {truth_key: truth_row}
     seen = {truth_row}
     for row, key in chain(preferred, candidates):
@@ -310,7 +303,6 @@ class FitData:
                         rank_valid, wrong_valid, *spectra)
 
     def batches(self, batch_size, rivals, steps):
-        """Draw one V4 scan per owner per epoch, packing graph sizes within shuffled windows."""
         if batch_size <= 0 or rivals < 0 or steps < 0:
             raise ValueError("invalid fit batch geometry")
         rng = np.random.default_rng(SEED)

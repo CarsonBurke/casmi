@@ -1,5 +1,3 @@
-"""Measure the information two-boundary products can add on the sealed top 15."""
-
 import argparse
 import json
 from types import SimpleNamespace

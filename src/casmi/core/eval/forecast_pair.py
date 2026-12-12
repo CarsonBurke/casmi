@@ -1,11 +1,3 @@
-"""Fixed-slate C2 transfer diagnostic for newly registered development pairs.
-
-The new pair's change never uses public outcomes. A separate retrospective
-stress uses a known v13 score and a DB-only intervention. The v13 decision
-layer trained on the replay owners, including supervised nulls. Neither
-diagnostic is a leaderboard interval. Inputs cannot change queries or weights.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +12,6 @@ from casmi.usage import process
 
 
 def _c2_deltas(design, c2, full, cleared, q):
-    """One paired family draw for both interventions, conditional on fixed q."""
     require(
         c2.shape == full.shape == cleared.shape == design.member.shape
         and c2.dtype == bool

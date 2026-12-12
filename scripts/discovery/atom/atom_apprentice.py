@@ -1,5 +1,3 @@
-"""Condition K3 competition on a strong cross-fitted K2 reader."""
-
 import json
 import sys
 from time import perf_counter

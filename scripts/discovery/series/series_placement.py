@@ -1,5 +1,3 @@
-"""Compete on actual available positions of the same capped substrate."""
-
 import json
 
 import numpy as np

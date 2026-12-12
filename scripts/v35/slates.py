@@ -1,5 +1,3 @@
-"""Authenticated all-scan V35 choice inputs and grading-compatible prediction export."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ SCANS, INSTANCES, PEAKS, SLOTS = 2053, 84107, 3245385, 34615
 
 
 def boundaries(ids, rows, off):
-    """Require scan-major, unique graph rows with identical ion counts inside each acquisition."""
     require(
         ids.ndim == 1
         and ids.size
@@ -48,7 +45,6 @@ def boundaries(ids, rows, off):
 
 
 def layout():
-    """Read the grid indices only. Do not load any acquisition metadata, roles or answers."""
     meta = receipt(grid.ROOT, PROJECTION)
     require(meta["schema"] == grid.SCHEMA and meta["allow_promotion"] is False, "unexpected Direct input")
 
@@ -70,7 +66,6 @@ def layout():
 
 
 def transfer():
-    """Four model-facing arrays only. Copy-on-write mappings are safe torch inputs."""
     start, off, _ = layout()
     meta = receipt(domains.ROOT, PHYSICS)
     require(
@@ -145,7 +140,6 @@ def assignment():
 
 
 def means(scores, off, order):
-    """All acquisitions receive equal weight, including acquisitions with no selected ions."""
     require(set(scores) == set(ARMS), "incomplete or unexpected neural menu")
     count = np.diff(off)
     out = {}
@@ -164,7 +158,6 @@ def means(scores, off, order):
 
 
 def issue(scores: dict[str, np.ndarray], fit_sha: str) -> str:
-    """Publish the four frozen score vectors together. Return the receipt SHA-256."""
     if ROOT.exists():
         raise FileExistsError(ROOT)
     fit = fit_receipt(fit_sha)
@@ -203,7 +196,6 @@ def issue(scores: dict[str, np.ndarray], fit_sha: str) -> str:
 
 
 def verify():
-    """Read-only control replay. The corrected raw control subtracts a scan-specific offset."""
     x = transfer()
     off, order, _ = assignment()
     lengths = np.diff(x["start"])

@@ -1,5 +1,3 @@
-"""Independently replay signed raw FIT K2 records on ordinary and rare channels."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,7 +16,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def sample(v, lengths):
-    """Coverage strata depend on the observed physical routing only."""
     a = v.source.values[:, :, 6]
     changing = np.any(v.values[:, :, 6] != a[v.owner], 1)
     heavy = np.any(v.heavy, 1)
@@ -97,7 +94,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     with usage.Scope() as scope:
         run(parser.parse_args().pin)

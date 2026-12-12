@@ -1,9 +1,3 @@
-"""Exposed answer diagnostic on the ranking and prefixes sealed by 39787/39817.
-
-Outside the signed paid prefix the candidate comparison is a private-slot
-diagnostic. It does not represent a re-emitted ranking.
-"""
-
 from __future__ import annotations
 
 import numpy as np

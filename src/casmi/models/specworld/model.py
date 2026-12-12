@@ -1,5 +1,3 @@
-"""Unified SpecWorld end-to-end model assembling Modules 1 + 2 + 3 + 4 into ONE forward graph."""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -36,8 +34,6 @@ DEFAULT_CONFIG = SpecWorldConfig()
 
 
 class EditorProtocol[**Conditions](Protocol):
-    """Sample detached proposals from shared states and decoder-specific conditions."""
-
     def __call__(
         self, spec: SpecAnalogState, seed_mol_state: MolState, seed_physics: PhysicsOut,
         /, *args: Conditions.args, **kwargs: Conditions.kwargs,
@@ -46,8 +42,6 @@ class EditorProtocol[**Conditions](Protocol):
 
 @dataclass(frozen=True)
 class WholeStructureInputs:
-    """Blind formula hypotheses and catalogue identities for one whole-graph pass."""
-
     target_formulas: Sequence[Sequence[str]]
     db_formulas: Sequence[Sequence[str]]
     incumbent_keys: Sequence[Collection[str]] | None = None
@@ -55,26 +49,21 @@ class WholeStructureInputs:
 
 @dataclass(frozen=True, kw_only=True)
 class AutoregressiveInputs(WholeStructureInputs):
-    """Shared substructure posterior and admitted donor atom memory for Module 4."""
-
     posterior: torch.Tensor
     analog_atoms: MolState | None = None
 
 
 @dataclass(frozen=True)
 class DiscreteStructureInputs(WholeStructureInputs):
-    """Additional held-safe evidence for the discrete whole-structure editor."""
-
     posterior: torch.Tensor | None = None
     donors: DiscreteDonors | None = None
 
 
 class NoOpEditor(nn.Module):
-    """Parameter-free placeholder for fits of Modules 1–3."""
+    ...
 
 
 def _gather_candidates_molbatch(batch: MolBatch, idx: torch.Tensor) -> MolBatch:
-    """Gather top-K candidates `(B, K_sel)` along candidate axis `K`."""
     b = idx.shape[0]
     b_idx = torch.arange(b, device=idx.device)[:, None]
     return replace(batch, **{f.name: value[b_idx, idx] for f in fields(batch)
@@ -98,7 +87,6 @@ def _gather_candidates_molstate(state: MolState, idx: torch.Tensor) -> MolState:
 
 
 def _merge_mol_states(left: MolState, right: MolState) -> MolState:
-    """Concatenate cached `C_DB` and newly encoded `C_Gen` `MolState`s along candidate axis `K`."""
     a = max(left.h_atom.shape[2], right.h_atom.shape[2])
 
     def _pad_a(x: torch.Tensor, dim: int, val: float | int | bool = 0) -> torch.Tensor:
@@ -139,8 +127,6 @@ def _merge_mol_states(left: MolState, right: MolState) -> MolState:
 
 
 class SpecWorld(nn.Module):
-    """Unified ~20M-param SpecWorld complex uniting Modules 1, 2, 3, and pluggable Module 4."""
-
     def __init__(
         self,
         cfg: SpecWorldConfig = DEFAULT_CONFIG,
@@ -169,11 +155,9 @@ class SpecWorld(nn.Module):
         )
 
     def encode_molecules(self, mol_batch: MolBatch) -> MolState:
-        """Module 1 molecule encoder (spectrum-independent, cacheable across whole formula slices)."""
         return self.mol_trunk(mol_batch)
 
     def enable_judge_confidence(self) -> None:
-        """Enable both native confidence targets for the sampled-rollout fit."""
         head = self.judge.confidence
         if head is not None and head.out_features == 2:
             return
@@ -197,7 +181,6 @@ class SpecWorld(nn.Module):
         *,
         analog_mol_batch: MolBatch | None = None,
     ) -> SpecAnalogState:
-        """Module 1 multi-scan spectrum + analog-shift encoder (optionally encoding analog graphs)."""
         return self.spec_trunk(self._attach_analog_atoms(spec_batch, analog_mol_batch))
 
     def _attach_analog_atoms(self, spec_batch: SpecAnalogBatch, analog_mol_batch: MolBatch | None) -> SpecAnalogBatch:
@@ -214,7 +197,6 @@ class SpecWorld(nn.Module):
         top_k: int | None = None,
         chunk_size: int = 512,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Whole-slice dot-product retrieval `Psi(M) · Phi(Q)` returning `(logits, top_k_indices)`."""
         logits = retrieve(mol_state, spec_state, chunk_size=chunk_size)
         k_use = mol_state.cand_valid.shape[1] if top_k is None else min(int(top_k), mol_state.cand_valid.shape[1])
         _, top_idx = logits.topk(k_use, dim=-1)
@@ -252,7 +234,6 @@ class SpecWorld(nn.Module):
         mol_state: MolState | None = None,
         use_source_prior: bool = True,
     ) -> tuple[MolState, PhysicsOut, JudgeOut]:
-        """Run Modules 2 (`HybridFragPhysics`) + 3 (`ComplexJudge`) on any candidate bag (`C_DB` or `{C_DB U C_Gen}`)."""
         if mol_state is None:
             mol_state = self.encode_molecules(mol_batch)
         if mol_batch.frag_mask is None or mol_batch.frag_mass is None or mol_batch.frag_valid is None:
@@ -279,10 +260,6 @@ class SpecWorld(nn.Module):
         max_frag_cells: int = 32_768,
         use_source_prior: bool = True,
     ) -> tuple[MolState, PhysicsOut, JudgeOut, torch.Tensor]:
-        """Bit-exact K-chunked inference through MolTrunk + HybridFragPhysics -> single ComplexJudge.
-
-        Bounds peak VRAM to < 2 GiB even on K=256, F=8192 heavy bags (critical for 16 GiB Kaggle T4).
-        """
         if mol_batch.frag_mask is None or mol_batch.frag_mass is None or mol_batch.frag_valid is None:
             raise ValueError("SpecWorld.score_bag_chunked requires 2-cut fragment tensors")
         b, k, f = mol_batch.frag_mass.shape
@@ -358,7 +335,6 @@ class SpecWorld(nn.Module):
         generator: torch.Generator | None = None,
         use_source_prior: bool = True,
     ) -> SpecWorldOut:
-        """Full unified SpecWorld pass: MolTrunk + SpecAnalogTrunk -> Retrieve -> Physics -> Judge -> [Editor -> Re-Judge]."""
         if generator_inputs is not None:
             from casmi.specworld.editor_graph import joint_formula_ids
 
@@ -494,11 +470,6 @@ def specworld_joint_loss(
     generator: torch.Generator | None = None,
     delete_db_truth: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Unified multi-task training objective for Modules 1 + 2 + 3 with 30% truth deletion & SwapGuard.
-
-    Strictly trains spectrum-only logits (`use_source_prior=False`): the 3-parameter source prior is
-    calibrated separately on a held V4 split against frozen spectrum scores.
-    """
     spec_state = model.encode_spectrum(spec_batch)
     mol_state = model.encode_molecules(mol_batch)
 

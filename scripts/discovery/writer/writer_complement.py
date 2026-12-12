@@ -1,9 +1,3 @@
-"""Replay distinct offer budgets on the fixed masked development problem.
-
-Run via cpujob as python -m scripts.discovery.writer_complement.
-The offer planner never receives a target key. This grades presence, not ranking.
-"""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +37,6 @@ def _collect(keys: Sequence[str]) -> list[str]:
 
 
 def plan(base: Sequence[str], streams: Sequence[Sequence[str]], residual: bool) -> list[str]:
-    """Take turns offering one novel key per stream, in native order."""
     seen = set(base) if residual else set()
     cursors = [iter(s) for s in streams]
     result = []
@@ -61,7 +54,6 @@ def plan(base: Sequence[str], streams: Sequence[Sequence[str]], residual: bool) 
 
 
 def qualify(physical: pl.DataFrame, declared: pl.DataFrame) -> pl.DataFrame:
-    """An absent V5 tape earns zero. A misbound tape is a protocol error."""
     joined = physical.join(declared, on="qid", how="inner", validate="1:1")
     require(joined["spectra"].equals(joined["spectra_right"]), "different acquisition order")
     return joined.drop("spectra_right")
@@ -244,7 +236,6 @@ def _draws(families: np.ndarray) -> np.ndarray:
 def evaluate(
     target: list[str], base: list[list[str]], offers: list[list[str]], budget: int, fixed_size: bool
 ):
-    """Filter overlap after truncation for native, before truncation for residual."""
     hit, used = [], []
     for y, old, add in zip(target, base, offers, strict=True):
         new = set(add[:budget]).difference(old)

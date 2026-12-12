@@ -1,5 +1,3 @@
-"""Two signed, complementary TRAIN acquisition views in catalogue fit order."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ def _header():
 
 
 def _validate(views, rows):
-    """An exact cover of the fit pairs, with one overlap per singleton."""
     owners, counts = np.unique(rows[:, 1], return_counts=True)
     require(len(views) == 2 and np.all(np.diff(rows[:, 0].astype(np.int64)) > 0), "invalid role order")
     observed = np.zeros(len(rows), np.int8)
@@ -101,7 +98,6 @@ def _open(root, pin, rows):
 
 
 def load_fit() -> tuple[sparse.Spectra, sparse.Spectra]:
-    """No receiver I/O. Each scan contributes to one view except singleton bags."""
     rows = fit.fit_rows()
     views = _open(ROOT, FIT, rows)
     require(sha(views[0].owners) == fit.OWNERS_SHA, "changed fit owner order")

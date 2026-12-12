@@ -1,5 +1,3 @@
-"""Fit local ratios of product mass density with symmetric chemical translations."""
-
 import json
 import math
 import sys

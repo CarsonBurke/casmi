@@ -1,5 +1,3 @@
-"""Compact digest probes admitted only after matching full native certificates."""
-
 import numpy as np
 from numba import njit
 
@@ -9,7 +7,6 @@ from casmi.inverse import local_transduction as edits
 
 @njit(cache=True, nogil=True)
 def index(keys, start, width):
-    """Use logical donor order as tie-breaker independently of storage and processing order."""
     cap = 2
     while cap * 2 < len(keys) * 3:
         cap *= 2
@@ -35,7 +32,6 @@ def index(keys, start, width):
 
 @njit(cache=True, nogil=True)
 def locate(keys, table, domain):
-    """Return the provisional product address of each nonzero incoming digest."""
     out = np.full(len(domain), -1, np.int32)
     cap = len(table)
     for i, val in enumerate(domain):

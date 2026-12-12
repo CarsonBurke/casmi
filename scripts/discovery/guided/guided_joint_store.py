@@ -1,5 +1,3 @@
-"""Immutable FIT-only K128+H8+guided8 positions on a 160-slot physical stride."""
-
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +27,6 @@ class View:
 
 @njit(cache=True, nogil=True)
 def resolve(k, count, classes, tie, truth, original, write):
-    """Compare only the live generated rows; the removed DB row never blocks an alias."""
     pos = np.full((len(k), WIDTH if write else 0), -1, np.int64)
     result = np.full(len(k), OUTSIDE, np.int64)
     source = np.empty(16, np.int32)
@@ -104,7 +101,6 @@ class Bank:
         )
 
     def view(self, intervention=0):
-        """Use 0 for intact or 1..15 for the one-based DB rank to remove, scalar or [N]."""
         position, target = self._run(intervention, True)
         return View(position, position >= 0, target)
 

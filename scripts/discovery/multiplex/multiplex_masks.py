@@ -1,5 +1,3 @@
-"""Close the transfer-only roster under all physical acquisition contacts."""
-
 from __future__ import annotations
 
 import json

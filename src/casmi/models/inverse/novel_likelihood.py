@@ -1,5 +1,3 @@
-"""Observed graph likelihoods over latent parent and edit mechanisms."""
-
 from __future__ import annotations
 
 import torch
@@ -13,7 +11,6 @@ STEPS = 24
 
 
 def masks(hit, site):
-    """True parent operations enter either a complete-data or a marginal likelihood."""
     uniform = hit.float() / hit.sum(-1, keepdim=True)
     conditional = site.masked_fill(~hit, -torch.inf)
     either = site.new_zeros(hit.shape).masked_fill(~hit, -torch.inf)
@@ -22,13 +19,11 @@ def masks(hit, site):
 
 
 def response(z, uniform, odds):
-    """Posterior over correct routes, also the gradient target for Fisher scoring."""
     posterior = (z[1:] + odds).softmax(-1)
     return torch.cat([uniform[None], posterior])
 
 
 def likelihood(z, live, uniform, odds):
-    """One negative log likelihood per owner, possibly over several trial steps."""
     total = z.masked_fill(~live, -torch.inf).logsumexp(-1)
     complete = (z[..., 0, :, :] * uniform).sum(-1, keepdim=False).unsqueeze(-2)
     event = (z[..., 1:, :, :] + odds).logsumexp(-1)
@@ -69,7 +64,6 @@ def gradient(x, z, live, uniform, odds, w):
 
 
 def train(x, live, hit, site, indexed):
-    """Damped Fisher scoring with the true marginal likelihood as acceptance rule."""
     x, scale = design(x, live)
     uniform, odds = masks(hit, site)
     w = weights(indexed)

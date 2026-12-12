@@ -1,5 +1,3 @@
-"""Intensity forward and adjoint against ordinary indexed reads."""
-
 import pytest
 import torch
 

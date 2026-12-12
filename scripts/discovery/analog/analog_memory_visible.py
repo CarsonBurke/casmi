@@ -1,5 +1,3 @@
-"""Unlabelled opportunities under the exact production-visible parent mask."""
-
 from pathlib import Path
 from time import perf_counter
 

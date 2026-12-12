@@ -1,5 +1,3 @@
-"""Post-grade attribution of exact nearest-rival margins on frozen TRAIN pairs."""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +38,6 @@ def selection(c):
 
 
 def reweight(y, channel, head, widths=isomer.CHANNELS):
-    """Intervene on precision alone. Keep every unit feature direction unchanged."""
     c = channel.shape[1]
     h = head.shape[1]
     widths = (*widths, *([(y.shape[-1] - sum(widths)) // h] * h))
@@ -91,7 +88,6 @@ def drawings(c):
 
 @torch.inference_mode()
 def project(model, table, owners, query, packed, slots):
-    """Score nearest pairs in context-free towers, retaining channel contrasts."""
     precision = []
     hook = None
     if getattr(model, "policy", "joint") == "contrast":
@@ -137,7 +133,6 @@ def stats(w):
 
 
 def compare(name, raw, parts, weights, query, use, family, record):
-    """Keep the production decisions, perturb only each component's two scores."""
     mask = use[query]
     baseline = win(raw)
     values = average(baseline, query)[use]
@@ -252,7 +247,7 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for key in ("fit", "issue", "grade"):
         parser.add_argument("--" + key, required=True)
     args = parser.parse_args()

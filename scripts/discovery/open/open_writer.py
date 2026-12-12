@@ -1,9 +1,3 @@
-"""Opt-in V5 decoding with independent native and additional proposal lists.
-
-An authenticated LiveWriter is required. No proposal blending, release assets
-or answer metadata. The caller owns ranking and any final submission cap.
-"""
-
 from __future__ import annotations
 
 from heapq import merge
@@ -115,12 +109,6 @@ def stream(
     score_batch=128,
     bounded=False,
 ):
-    """Yield (id, Issue) for raw grouped rows. Each list is capped separately at 16.
-
-    For example, draws=(128, 64) requests up to two extra formulas with those
-    additional trajectory budgets. Unfilled slots consume nothing. A selected
-    unwriteable slot has zero realized draws and its reason in Issue.skipped.
-    """
     if not isinstance(draws, (tuple, list)) or any(
         type(n) is not int or n <= 0 or n % live._WIDTH for n in draws
     ):

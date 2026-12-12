@@ -1,5 +1,3 @@
-"""Compare opportunity-weighted likelihoods to the aligned unmodified reader."""
-
 from __future__ import annotations
 
 import sys

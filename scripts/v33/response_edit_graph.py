@@ -1,10 +1,3 @@
-"""Exact comparison of local environments on two stored molecular graphs.
-
-Equal labels at a given radius have equal multisets of labeled neighbors
-from the previous radius. The comparison uses no hash and makes no arbitrary
-atom correspondence. The labels need not identify a global graph isomorphism.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,7 +8,6 @@ from casmi.forward.data import I_C, I_N, I_O
 
 @njit(cache=True, nogil=True)
 def _colors(keys, boundary):
-    """Intern short integer tuples jointly. Return the surplus share of each class."""
     ids = np.empty(len(keys), np.int32)
     reps = np.empty(len(keys), np.int32)
     counts = np.zeros((len(keys), 2), np.int32)
@@ -45,7 +37,6 @@ def _colors(keys, boundary):
 
 @njit(cache=True, nogil=True)
 def local_surplus(x, y):
-    """Two rounds of multiset refinement and a bond class from radius-one ends."""
     ax, bx, tx = x
     ay, by, ty = y
     n, m = len(ax) + len(ay), len(bx) + len(by)
@@ -87,7 +78,6 @@ def local_surplus(x, y):
 
 @njit(cache=True, nogil=True)
 def _group_atoms(atoms, bonds, types):
-    """Necessary local motifs, not an assertion that a reaction will occur."""
     groups = []
     for a in range(len(atoms)):
         el, h = atoms[a, 0], atoms[a, 2]
@@ -117,7 +107,6 @@ def _group_atoms(atoms, bonds, types):
 
 @njit(cache=True, nogil=True)
 def geometry(graph, site):
-    """Local donor to acceptor paths. Distances are on the parent before cleavage."""
     atoms, bonds, types = graph
     n = len(atoms)
     contacts = []
@@ -182,7 +171,6 @@ def _inside(lo, hi, atom):
 
 @njit(cache=True, nogil=True)
 def summarize(row, lo, hi, ends, cuts, site, changed, motifs):
-    """Orient each severed bond by the retained fragment mask."""
     groups, contacts, hetero, total = motifs
     row[:] = 0
     n = len(cuts)

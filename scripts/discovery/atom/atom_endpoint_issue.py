@@ -1,5 +1,3 @@
-"""Score endpoint assignments and frozen interventions on the same encoded inputs."""
-
 import argparse
 from pathlib import Path
 

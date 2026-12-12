@@ -1,5 +1,3 @@
-"""Materialize physical carrier provenance and immutable incidence on one measured menu."""
-
 from __future__ import annotations
 
 import argparse
@@ -293,7 +291,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--menu", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

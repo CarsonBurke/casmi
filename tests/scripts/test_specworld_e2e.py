@@ -1,5 +1,3 @@
-"""Unit tests for SpecWorld end-to-end integration (`data.py` + `model.py` + all 4 module contracts)."""
-
 from __future__ import annotations
 
 from dataclasses import replace

@@ -1,4 +1,3 @@
-"""Unit tests for C1NeuralMatcher: 3-coordinate alignment, permutation invariance, FP16 finiteness, and V4 embargo."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -77,7 +76,6 @@ def _write_mini_store(
 
 
 def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
-    """Verify direct, neutral-loss, and exact carrier-shift alignment + signed ppm coherence."""
     car, pol = build_adduct_carrier_table(["[M+H]+", "[M+Na]+", "[M-H]-"])
     assert np.isclose(car[1] - car[0], 21.981942, atol=1e-4)
     assert pol.tolist() == [1, 1, -1]
@@ -131,7 +129,6 @@ def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
 
 
 def test_unmatched_intense_peak_negative_evidence(tmp_path: Path):
-    """Verify unmatched top-10 fraction and max unmatched intensity flag missing diagnostic base peaks."""
     mh = 301.1500
     q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
     r_isomer = [(105.034, 0.4), (149.060, 0.5), (255.120, 1.0)]
@@ -153,7 +150,6 @@ def test_unmatched_intense_peak_negative_evidence(tmp_path: Path):
 
 
 def test_tanimoto_hard_neighbor_miner():
-    """Verify Numba popcount Tanimoto miner selects [0.55, 0.98] different-key neighbors and skips others."""
     fp = np.zeros((4, 32), dtype=np.uint64)
     fp[0, 0] = np.uint64(0xFF)
     fp[1, 0] = np.uint64(0xFF)
@@ -172,7 +168,6 @@ def test_tanimoto_hard_neighbor_miner():
 
 
 def test_permutation_invariance_and_zero_match_floor():
-    """Verify exact permutation invariance over peak-pair tokens and scan pairs, plus zero-match floor."""
     torch.manual_seed(42)
     cfg = C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0, t_max=8, m_max=6)
     model = C1NeuralMatcher(cfg).eval()
@@ -213,7 +208,6 @@ def test_permutation_invariance_and_zero_match_floor():
 
 
 def test_fp16_finiteness_and_param_budget():
-    """Verify FP16/BF16 finiteness on empty, partial, and full bags + compact parameter budget."""
     torch.manual_seed(7)
     model = C1NeuralMatcher(C1MatcherConfig()).eval()
     n_params = sum(p.numel() for p in model.parameters())
@@ -246,7 +240,6 @@ def test_fp16_finiteness_and_param_budget():
 
 
 def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
-    """End-to-end test: V4 embargo (copy component, same-lib, held-key) + score_candidate_pairs_neural."""
     mh = 301.1500
     mnh4 = mh + 17.02655
     q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0), (241.110, 0.6)]
@@ -296,7 +289,6 @@ def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
 
 
 def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(tmp_path: Path):
-    """Verify compat_pol_match_frac never penalizes [M+H]+ query for [M-H]- scans, and compat_add_match_frac isolates same-adduct."""
     assert BAG_STAT_DIM == 7
     nm = np.array([5, 0, 0, 0, 0], dtype=np.int32)
     same_pol = np.array([1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float32)
@@ -343,7 +335,6 @@ def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(
 
 
 def test_within_bag_relative_margin_fusion():
-    """Verify gate, soft, and excess margin fusion suppress close-isomer/tied FPs while keeping clear winners."""
     df = pl.DataFrame({
         "bag_id": [1, 1, 2, 2, 3, 3, 4, 5, 5],
         "ik14": ["WIN", "LOSE", "ISO1", "ISO2", "TIE1", "TIE2", "SOLO", "GOOD", "LOWPK"],
@@ -377,7 +368,6 @@ def test_within_bag_relative_margin_fusion():
 
 
 def test_build_live_c1_pairs_cross_polarity_neutral_mass_and_swapguard(tmp_path: Path):
-    """Fix #4: build_live_c1_pairs matches neutral mass across polarities by default and stays SwapGuard-clean."""
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
 
     mh = 301.1500

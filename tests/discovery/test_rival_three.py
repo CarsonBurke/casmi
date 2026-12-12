@@ -1,5 +1,3 @@
-"""Chunk and sentinel behavior of the blind-competition K3 loader."""
-
 import numpy as np
 import torch
 

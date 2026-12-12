@@ -1,5 +1,3 @@
-"""Replay route coverage on the signed 36937 lists without rebuilding chemistry."""
-
 import hashlib
 import json
 from pathlib import Path

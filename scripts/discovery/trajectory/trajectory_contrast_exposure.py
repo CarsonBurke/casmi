@@ -1,5 +1,3 @@
-"""Derive support classes from authenticated carrier-resolved incidences exactly once."""
-
 from __future__ import annotations
 
 import numpy as np

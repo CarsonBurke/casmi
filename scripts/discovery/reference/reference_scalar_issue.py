@@ -1,5 +1,3 @@
-"""Lock sparse measured and calibrated catalogue prices without opening outcomes."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace

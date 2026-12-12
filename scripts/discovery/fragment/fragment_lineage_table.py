@@ -1,5 +1,3 @@
-"""Bind immutable assignment ancestry to a verified physical event table."""
-
 from __future__ import annotations
 
 import numpy as np

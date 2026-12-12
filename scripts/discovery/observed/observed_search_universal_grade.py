@@ -1,5 +1,3 @@
-"""Authorized composition read after all proposal and product orders are frozen."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ model = issued.issue.rank.lattice
 
 
 def order_ranks(x, target):
-    """Compare only owner-local count vectors. No hydrogen, charge or tautomer repair."""
     rows = x["owner"]
     matches = np.all(x["atoms"] == target[rows], axis=1)
     n = len(target)

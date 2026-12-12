@@ -1,5 +1,3 @@
-"""All proposals and measurements are synthetic. No trained asset or holdout is opened."""
-
 from __future__ import annotations
 
 import hashlib
@@ -57,7 +55,6 @@ def _groups(n=4, scans=6):
 
 
 def synthetic(root, n=4, scans=6, **options):
-    """Publish a signed fixture. Empty owner 0, unsupported 1, two isomers thereafter."""
     group = _groups(n, scans)
     parents = {
         role: p.panel_ancestry.Parent(Path(role), Path(role + ".json"), f"{i + 1:064x}")

@@ -1,5 +1,3 @@
-"""Audit only signed emitted outputs on the public development exposures used by the earlier writer."""
-
 import argparse
 from time import perf_counter
 
@@ -222,7 +220,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("issued")
     args = parser.parse_args()
     with usage.Scope() as scope:

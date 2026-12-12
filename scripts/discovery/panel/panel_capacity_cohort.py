@@ -1,5 +1,3 @@
-"""Training-only projection of 36878 with copy, scaffold, skeleton and Morgan components."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,6 @@ LABEL_SHA = "ab15ddb44767b4fc8b7d43ac42462e07c3d847be0b8669a80f4b397345d76167"
 
 
 def _signed_tables():
-    """Filter all metadata at projection by the authorized physical IDs and recording rows."""
     census = json.loads(checked(ELIGIBLE / "census.json", CENSUS).read_bytes())
     route = json.loads(checked(ROUTE / "manifest.json", MANIFEST).read_bytes())
     check(not any(route["overlap"].values()) and not any(route["inherited_v4_overlap"].values()), "routes")
@@ -116,7 +113,6 @@ def _root(parent, i):
 
 @njit(cache=True)
 def _link(parent, bits, folded, count, stop, offset, step):
-    """Stream the count band. Folding by parity gives a lower bound on Hamming distance."""
     candidates = full = links = 0
     for i in range(offset, len(bits), step):
         candidates += stop[i] - i - 1
@@ -140,7 +136,6 @@ def _link(parent, bits, folded, count, stop, offset, step):
 
 
 def connected(keys, skeleton, bits):
-    """Close all family edges before any source, ambiguous-label or assay filtering."""
     n = len(keys)
     check(n > 0 and skeleton.shape == (n,) and skeleton.min() > 0, "unresolved skeleton")
     check(bits.shape == (n, 32) and bits.dtype == np.uint64, "invalid fingerprint layout")
@@ -182,7 +177,6 @@ def connected(keys, skeleton, bits):
 
 
 def build():
-    """Create a compact reusable projection of training role labels, without acquisitions."""
     check(not ROLES.exists(), "existing family projection")
     owners, scans, inherited = _signed_tables()
     names = owners["smiles"]

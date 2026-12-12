@@ -1,11 +1,3 @@
-"""Build full, train-only fold-1 slates with the shared stage-6 serving export.
-
-Run census, prepare and verify under cpujob, export under mlq, then pack under cpujob.
-The sealed Arm A split supplies an immutable training roster. No validation bags,
-locked predictions or old candidate lists enter serving. These data cannot be
-used to confirm Arm A. Keep the exported spectra and molecule store together.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +43,6 @@ def _split() -> dict:
 
 
 def _join_queries(owners: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
-    """Preserve the entire source roster independent of retrieval, including misses."""
     keys = ["family_id", "regime", "fold_id"]
     joined = queries.join(owners, left_on=["owner_id", *keys], right_on=["mol_id", *keys], validate="1:1")
     require(
@@ -115,7 +106,6 @@ def _source(split: dict) -> tuple[pl.DataFrame, Path]:
 
 
 def _mask_panel(panel: pl.DataFrame) -> pl.DataFrame:
-    """Global catalogue/library masks include all declared aliases, never inferred slot labels."""
     return panel.select(
         "id",
         "truth_key",
@@ -128,7 +118,6 @@ def _mask_panel(panel: pl.DataFrame) -> pl.DataFrame:
 
 
 def _raw(panel: pl.DataFrame) -> pl.DataFrame:
-    """Only opaque IDs and recorded measurements cross the label boundary."""
     return (
         panel.select(pl.col("id").alias("molecule_id"), *OBSERVATIONS)
         .explode(list(OBSERVATIONS), empty_as_null=False)
@@ -181,7 +170,6 @@ def _write(path: Path, payload: dict) -> None:
 
 
 def _observed(panel: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Match the scan eligibility of ServeSpectraPacker. Never discard a partial bag."""
     raw = _raw(panel)
     eligible = set()
     for uid, pmz, mz, it in raw.select(
@@ -219,7 +207,6 @@ def _reference_rows(panel, raw_path, library, blocked):
 
 
 def _seed(path: Path) -> None:
-    """Pass-1 uses only the verified foldA Forward. No pairformer scoring is permitted."""
     from casmi.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
 
     model, adducts, _ = build_joint_v33_from_forward_ckpt(FORWARD, device="cpu", min_k_total=640)
@@ -249,7 +236,6 @@ def _provenance(inputs: Path) -> dict:
 def _inputs(
     root: Path, scan_selection: str | None, disable_alt_hyps: bool = False, precursor_physics: str | None = None,
 ) -> Path:
-    """Opt-in arms reference the original signed measurements and masks read-only."""
     require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
     require(type(disable_alt_hyps) is bool, "unknown training precursor policy")
     check_physics(precursor_physics, disabled=disable_alt_hyps)
@@ -421,7 +407,6 @@ def _binding() -> dict:
 
 
 def verify(root: Path) -> dict:
-    """Verify deployed loaders and actual scan coverage without evaluating any model."""
     from casmi.retrieval.spec2fp_window import load_spec2fp_v4_checkpoint
     from casmi.v32.input import bag_to_serve_scans
     from casmi.v33.serve_pipeline import ServeSpectraPacker, build_joint_v33_from_forward_ckpt
@@ -505,7 +490,6 @@ def export(root: Path, *, a1_context: str | None = None, fresh_observations: boo
 def export_bound(
     root: Path, spec: Path, plan: dict, *, a1_context: str | None, fresh_observations: bool
 ) -> dict:
-    """Run one already-verified training plan through the same checkout and publication gate."""
     from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
 
     tree = Path(__file__).resolve().parents[2]
@@ -548,7 +532,6 @@ def _receipt(root: Path, plan: dict, spec: Path) -> tuple[dict, dict]:
 
 
 def _check_training_output(receipt: dict, report: dict, plan: dict, spec: Path, root: Path) -> None:
-    """Check settings and roster before publication and again when reading a completed export."""
     from scripts.kaggle.run_v33_serve import build_parser
 
     prov = receipt["provenance"]
@@ -590,7 +573,6 @@ def _check_training_output(receipt: dict, report: dict, plan: dict, spec: Path, 
 
 
 def _confirm_overlap(split: dict, train_keys) -> int:
-    """A one-way post-hoc identity audit. Never return held keys or alter the training population."""
     _check_hash(OWNERS, split["inputs_sha256"][str(OWNERS)])
     ids = [int(i) for i, role in split["roles"].items() if role.startswith("confirm:")]
     rows = (
@@ -605,7 +587,6 @@ def _confirm_overlap(split: dict, train_keys) -> int:
 
 
 def _label(bag, meta, row, blocked: set[str]):
-    """The trainer expects a single positive. Keep all drawings in their original order."""
     require(
         row["fold_id"] == 1
         and str(row["id"]) == bag.owner_id == meta["query_id"]
@@ -853,7 +834,6 @@ def pack(root: Path) -> dict:
 
 
 def publish_pack(arm: str | None, root: Path, split: dict, source: pl.DataFrame, spec: Path, plan: dict) -> dict:
-    """Publish one training pack after full validation, including the owners excluded from fit."""
     from scripts.v33.augment_acquisitions import _scan_libraries
     from scripts.v33.augment_acquisitions_plan import GUARD, excluded
 
@@ -885,7 +865,7 @@ def publish_pack(arm: str | None, root: Path, split: dict, source: pl.DataFrame,
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=["census", "prepare", "verify", "export", "pack"])
     p.add_argument("--root", type=Path, default=ROOT)
     p.add_argument(

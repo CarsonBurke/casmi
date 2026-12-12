@@ -1,5 +1,3 @@
-"""Joint radius-two and radius-three descriptors for legal edited graphs."""
-
 import numpy as np
 from numba import njit
 
@@ -22,7 +20,6 @@ def morgan_bit(row, value, early):
 
 @njit(cache=True)
 def morgan(z, charge, hs, ring, off, nbr, edge, order, out):
-    """Minimum (code,atom) per new bond set in each round. Equal atoms still update neighbors."""
     n = len(z)
     deg = np.diff(off)
     cur = np.empty(n, np.uint64)
@@ -107,7 +104,6 @@ def morgan(z, charge, hs, ring, off, nbr, edge, order, out):
 
 @njit(cache=True)
 def emit(labels, ends, order, adj, row, counts, touched):
-    """Exact native-order bit projection. A caller may share adjacency with cut measurements."""
     off, nbr, edge = adj
     n, m = len(labels), len(order)
     z = labels & 255

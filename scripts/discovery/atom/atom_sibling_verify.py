@@ -1,5 +1,3 @@
-"""Compare the joined GPU tables to the complete original and local signed axes."""
-
 import argparse
 from time import perf_counter
 

@@ -1,6 +1,3 @@
-"""`TransformerBlock(..., queries=k)`, the block's output for its first k tokens only, against the full
-block's, and per-parameter learning-rate scales in `casmi.training.make_optimizers`; CPU only."""
-
 import copy
 from types import SimpleNamespace
 
@@ -19,7 +16,6 @@ def _block(**kw) -> TransformerBlock:
 
 
 def _masks() -> dict[str, tuple[torch.Tensor | None, int]]:
-    """Masks by kind, with the query-axis dimension a `queries` call slices (None: the mask broadcasts)."""
     g = torch.Generator().manual_seed(1)
     lengths = torch.tensor([9, 6, 3])
     keys = torch.arange(N)[None] < lengths[:, None]
@@ -47,7 +43,6 @@ def test_queries_output_is_the_full_output_of_the_first_tokens(mask_kind, recipe
 
 
 def test_queries_still_attend_to_every_token():
-    """The later tokens are keys and values of the first ones: changing them changes the queries' output."""
     block = _block()
     x = torch.randn(B, N, D, dtype=torch.float64)
     y = x.clone()
@@ -88,7 +83,6 @@ def _cfg(optimizer: str = "muon"):
 
 
 def _groups(opts) -> dict[int, tuple[str, float, float]]:
-    """Parameter id -> (optimiser, base lr, weight decay) of its group."""
     out = {}
     for opt in opts:
         for g in opt.param_groups:
@@ -124,8 +118,6 @@ def test_lr_scale_scales_just_the_given_parameters(optimizer):
 
 
 def test_uniform_lr_scale_scales_every_group_and_the_step():
-    """Every parameter at factor k: each group's lr is k times the default, and (without weight decay) so is
-    the first step of every parameter, Muon's and AdamW's alike."""
     k = 0.5
     model = _Model()
     with torch.no_grad():

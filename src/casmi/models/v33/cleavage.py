@@ -1,11 +1,3 @@
-"""Propagate evidence between ions via alternative cuts of the candidate graph.
-
-Two ions can implicate the same site or directed bond without either being
-the parent of the other. The learned update sees products of one-ion cut
-posteriors. These are compatibility features, not supervision for a tree or
-an assumption that one joint fragmentation history explains the scan.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -19,12 +11,6 @@ from casmi.kernels.gather import segment_pool
 
 
 def oriented_cut_codes(indexed: Mapping[str, torch.Tensor]) -> torch.Tensor:
-    """Encode each cut's retained atom, lost atom and directed bond in one int32.
-
-    Packed bond ids are global and grouped by molecule. Recover local bond
-    positions from the first atom token's base offset. The same molecule
-    then uses the same sites across independent scans and Forward chunks.
-    """
     cut = indexed["frag_cut_bonds"]
     token = indexed["bond_tok"]
     if token.shape[0] == 0:
@@ -46,8 +32,6 @@ def oriented_cut_codes(indexed: Mapping[str, torch.Tensor]) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class CleavageQueries:
-    """Accumulate site probabilities alongside the existing matched-channel reduction."""
-
     codes: torch.Tensor
     peak: torch.Tensor
     edge_prob: torch.Tensor
@@ -55,11 +39,6 @@ class CleavageQueries:
     stable: bool = False
 
     def accumulate(self, edge: torch.Tensor, fragment: torch.Tensor, frag_prob: torch.Tensor) -> None:
-        """Each fragment distributes its conditional mass uniformly over its cuts.
-
-        Uncut fragments contribute zero. Leave that probability missing so a
-        tiny cut hypothesis cannot acquire unit support by renormalization.
-        """
         paths = self.codes[fragment]
         valid = paths != 0
         value = (self.edge_prob[edge] * frag_prob) / valid.sum(-1).clamp_min(1)
@@ -90,18 +69,6 @@ class CleavageInput:
 def site_messages(
     sites: torch.Tensor, source: torch.Tensor, independent_atoms: torch.Tensor | None = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Leave-one-out site and bond interactions and the ion's own marginal statistics.
-
-    For sides i,j send the sum over q != p of <S[p,i], S[q,j]> * source[q].
-    Keep directed bond agreement and reversal separately, invariant to which
-    endpoint was stored first. Contract through local graph positions instead
-    of materializing any peak-pair or fragment-pair tensor.
-
-    The null uses the exact mean of these messages under independent per-ion
-    atom permutations, moving every cut's endpoints together. This preserves
-    each ion's full alternative distribution up to atom relabeling. A specific
-    atom matches with probability 1/n and an ordered pair with 1/(n*(n-1)).
-    """
     n, p, width = sites.shape
     slots = width // 4
     left, right, forward, reverse = sites.chunk(4, dim=-1)
@@ -132,8 +99,6 @@ def site_messages(
 
 
 class CleavageExchange(nn.Module):
-    """One peak -> graph -> other peak update before bilateral competition."""
-
     def __init__(self, d_model: int, d_message: int = 8) -> None:
         super().__init__()
         self.source = nn.Linear(d_model, d_message)

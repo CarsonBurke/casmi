@@ -1,5 +1,3 @@
-"""Is the sign of new two-boundary evidence specific to the measured isomer?"""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,6 @@ def gather(slots, offsets):
 
 
 def repeated(slot, route, meta):
-    """A second assignment to a peak in the same scan is never a replication."""
     scan, adduct, polarity = meta.T
     require(
         np.isfinite(meta).all()
@@ -46,11 +43,6 @@ def repeated(slot, route, meta):
 
 
 def exclusive(slots, bridge, two):
-    """Count newly separated measured peaks, then replicated path support.
-
-    Axes are reciprocal pair, acquisition, truth vs rival and repeat vs singleton.
-    A matching peak on the opposing candidate or K1 side removes all its channels.
-    """
     require(
         slots.shape[1:] == (2, 2)
         and np.all(slots[:, :, 0] // bridge.index.shape[1] == slots[:, :, 1] // bridge.index.shape[1])
@@ -181,7 +173,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("grade", help="SHA256 of path_reader receiver grade")
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

@@ -1,5 +1,3 @@
-"""CASMI v33 Bilateral Pairformer (``E-v33-full``) architecture, packer, and training utilities."""
-
 from casmi.v33.bilateral_packer import (
     ATTRIB_CHANNEL_NAMES,
     ATTRIB_DIM,

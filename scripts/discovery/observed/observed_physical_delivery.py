@@ -1,5 +1,3 @@
-"""Private publication staging, entirely offline. The bulk and small revision are independent TARs."""
-
 from __future__ import annotations
 
 import fcntl
@@ -26,7 +24,6 @@ ALIGN = 4096
 
 
 def header(name, size, offset):
-    """Align each payload with PAX advisory comment records, including the >8GiB block bank."""
     entry = tarfile.TarInfo(name)
     entry.size = size
     entry.mode = 0o644
@@ -41,7 +38,6 @@ def header(name, size, offset):
 
 
 def member(out, source, name):
-    """Share all complete Btrfs pages. Never fall back to a large byte copy."""
     require(source.is_file() and not source.is_symlink(), "non-regular member")
     with source.open("rb", buffering=0) as f:
         size = os.fstat(f.fileno()).st_size
@@ -99,7 +95,6 @@ def expected(base, doc):
 
 
 def verify_archive(path, checks):
-    """Hash every archived payload against its producer, including all unqueried blocks."""
     with tarfile.open(path, "r:") as tf:
         seen = {}
         for info in tf:

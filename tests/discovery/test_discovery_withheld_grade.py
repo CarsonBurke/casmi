@@ -1,5 +1,3 @@
-"""Independent quadratic and constrained-action checks of the released objectives."""
-
 import pytest
 import torch
 from torch.nn import functional as F
@@ -95,7 +93,6 @@ def test_startup_only_receiver_gates_get_signal():
 
 
 def action_gradient(logits, target, tau):
-    """Explicit dense projection and derivative on a strict active face."""
     prob = logits.softmax(-1)
     d = torch.arange(1, 26, dtype=prob.dtype)
     gap = d.reciprocal() - F.pad(d[1:].reciprocal(), (0, 1))

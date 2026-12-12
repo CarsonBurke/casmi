@@ -1,5 +1,3 @@
-"""Issue only frozen catalogue energies on all retained search and writer slots."""
-
 import json
 from time import perf_counter
 

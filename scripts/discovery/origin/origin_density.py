@@ -1,5 +1,3 @@
-"""Density contrasts inside an origin, with doubly held Direct base scores."""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -22,12 +20,6 @@ class Design:
 
 
 def canonical_route(slots, primary, search):
-    """36301 groups a canonical key by all primary aliases, before scoring.
-
-    slots includes only retained keys. primary includes every primary alias.
-    A key with a catalogue alias remains a catalogue key even if its chosen
-    spelling came from the generator. Unmatched writer-only keys are generated.
-    """
     require(
         slots.columns == ["uid", "mk"]
         and primary.columns == ["uid", "mk", "is_c3"]
@@ -64,7 +56,6 @@ def _index(owner, origin):
 
 
 def grouped_features(owner, origin, valid, value, token):
-    """Center before either nonlinearity so no other origin sets the reference."""
     ix = _index(owner, origin)
     require(
         value.shape == token.shape == valid.shape == owner.shape
@@ -83,7 +74,6 @@ def grouped_features(owner, origin, valid, value, token):
 
 
 def design(menu, tape, generated):
-    """Read only fixed numeric observations from the authenticated density tape."""
     owner, start = menu.owner, menu.start
     n = len(owner)
     direct = menu.x["direct"]
@@ -140,12 +130,6 @@ def _direct(menu, mask, beta):
 
 
 def nest(menu, truth, family, inner, axis, active, d, historical=None):
-    """Recompute all inner Direct fits after the outer family exclusions.
-
-    historical is the signed outer Direct coefficient archive in real grading.
-    For fixtures it can be omitted. Every selected score comes from a fit
-    excluding the owner, its merged family, and the entire outer receiving set.
-    """
     owner = menu.owner
     count = np.diff(np.r_[menu.start, len(owner)])
     require(
@@ -222,7 +206,6 @@ def nest(menu, truth, family, inner, axis, active, d, historical=None):
 
 
 def preservation(owner, d, scores):
-    """Recompute full supported-plus-unsupported log mass by an independent reduction."""
     baseline = scores["direct"]
 
     def mass(positions, z):

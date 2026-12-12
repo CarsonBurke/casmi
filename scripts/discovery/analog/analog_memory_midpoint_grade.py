@@ -1,5 +1,3 @@
-"""Read already exposed outcomes on the exact, alias-resolved opportunity controls."""
-
 from __future__ import annotations
 
 import json

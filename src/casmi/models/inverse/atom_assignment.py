@@ -1,5 +1,3 @@
-"""Differentiable ion assignments, keeping parallel candidate addresses adjacent."""
-
 import torch
 import triton
 import triton.language as tl

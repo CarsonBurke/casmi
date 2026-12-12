@@ -1,5 +1,3 @@
-"""Control-by-control held and production-prefix decision assay for cyclic detectors."""
-
 import sys
 from types import SimpleNamespace
 

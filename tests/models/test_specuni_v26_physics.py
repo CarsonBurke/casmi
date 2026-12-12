@@ -1,16 +1,3 @@
-"""Unit tests for SpecUni v26-PhysicsUpgrade.
-
-Verifies:
-  1. 100% backward compatibility with existing checkpoints (default-False flags, strict state_dict load).
-  2. Full `d_cross=256` `v26` instantiation + bit-exact `forward_v5` (217) & `latent_ce_est` (10) transfer
-     from `runs/specuni/v23_scale384_stage1/ema_stage2a.pt`.
-  3. Frozen-Head-1 Stage-2a training forward+backward: bit-identical `forward_v5` lock, finite non-zero
-     gradients in ALL 3 new physics upgrades (`bilat_w_raw`/`bilat_bag_in`/`scan_bilat_in`,
-     `frag_tree_bias`, `peak_residual_duel`), and Stage-2b `forward_rag_from_base` exact `s_bilat` parity.
-  4. Exact candidate-permutation equivariance across all 3 upgrades + eval-only Multi-CE Zero-CE Head-1.
-  5. Zero NaNs in FP16/BF16 and bit-identical `CE=0.0` vs `CE=NaN` parity + exact known-CE bypass.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -126,7 +113,6 @@ def _tiny_store_and_spectra() -> tuple[PackedStore, PackedSpectra]:
 
 
 def test_v26_backward_compat_defaults_and_v21_strict_load():
-    """All v26 flags default to False and existing v21 checkpoint loads strictly bit-identically."""
     default_cfg = SpecUniConfig()
     assert default_cfg.use_bilat_unmatched is False
     assert default_cfg.use_zeroce_multice_head1 is False
@@ -153,7 +139,6 @@ def test_v26_backward_compat_defaults_and_v21_strict_load():
 
 
 def test_v26_full_d256_instantiation_and_v23_head1_transfer():
-    """Full d_cross=256 v26 instantiates cleanly and transfers 217/217 forward_v5 + 10/10 latent_ce_est."""
     cfg = SpecUniConfig(
         d_cross=256,
         cross_layers=4,
@@ -193,7 +178,6 @@ def test_v26_full_d256_instantiation_and_v23_head1_transfer():
 
 
 def test_v26_frozen_head1_grads_and_stage2b_parity():
-    """Verify bit-exact forward_v5 lock, finite nonzero grads in all v26 modules, and Stage-2b s_bilat parity."""
     torch.manual_seed(26)
     store, spectra = _tiny_store_and_spectra()
     rows = np.where(store.status == 0)[0][:4].tolist()
@@ -289,7 +273,6 @@ def test_v26_frozen_head1_grads_and_stage2b_parity():
 
 @pytest.mark.slow(reason="runs 6 CPU forward passes including 4-CE Zero-CE TTA and BF16")
 def test_v26_permutation_equivariance_zeroce_multice_and_bf16():
-    """Verify exact candidate-permutation equivariance, CE=0.0 vs NaN parity, known-CE bypass, and BF16/TTA safety."""
     torch.manual_seed(126)
     store, spectra = _tiny_store_and_spectra()
     rows = np.where(store.status == 0)[0][:4].tolist()

@@ -1,5 +1,3 @@
-"""Exact catalogue contacts for proposals. Digest matches always require certificate equality."""
-
 import numpy as np
 from numba import njit
 
@@ -61,7 +59,6 @@ def verify(raw, ptr, slots, ao, atom, bo, edges, state):
 
 
 def regions(sids, slots, exclusions, physical, n):
-    """Resolve presence independently on each role, before indexing per-owner slots."""
     if not (
         len(exclusions) == len(physical)
         and len(sids) == len(slots)
@@ -78,7 +75,6 @@ def regions(sids, slots, exclusions, physical, n):
 
 
 def support(cost, incidence, tier, request, evidence, rank, anchor, site, confidence):
-    """Separate the precursor likelihood from edit opportunity and parent provenance."""
     size = len(cost)
     total = np.bincount(request, minlength=len(evidence))
     branch = np.zeros(size)

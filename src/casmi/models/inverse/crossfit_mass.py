@@ -1,5 +1,3 @@
-"""Condition a sampled catalogue normalizer on distinct, independent rival identities."""
-
 from __future__ import annotations
 
 import torch
@@ -12,8 +10,6 @@ ARMS = ("uniform", "leaders", "uncertainty", "stratified")
 
 
 class _PrivateScore(torch.autograd.Function):
-    """Score owner-specific rivals without instantiating all cross-owner products."""
-
     @staticmethod
     def forward(ctx, query, fixed, learned):
         code = torch.cat((fixed, learned), dim=1).view(len(query), -1, query.shape[1])
@@ -32,7 +28,6 @@ class _PrivateScore(torch.autograd.Function):
 
 
 def scores(model, query, negative, shared, local):
-    """Encode all rows once. Gather only the in-formula scores for the log partition."""
     fixed, learned = model._structure_parts(negative)
     device = query.device.type
     dtype = torch.get_autocast_dtype(device) if torch.is_autocast_enabled(device) else query.dtype
@@ -45,7 +40,6 @@ def scores(model, query, negative, shared, local):
 
 
 def residual_mask(selected: Tensor, live: Tensor, prefix: Tensor, active: Tensor) -> Tensor:
-    """Discard overlap with the entire represented prefix, including unsampled stratum members."""
     overlap = (selected.unsqueeze(-1) == prefix.unsqueeze(1)).any(dim=-1)
     return live & ~(overlap & active[:, None])
 
@@ -61,11 +55,6 @@ def expanded(
     *,
     uncertainty: bool,
 ) -> Tensor:
-    """Full measured denominator plus exact or stratified rivals and a conditional uniform tail.
-
-    Conditional on k residual draws the Horvitz-Thompson multiplier is M/k.
-    For M=k=0 the sum is empty. When k=M no uncertainty adjustment applies.
-    """
     member = (composition[:, None] == composition[None, :]) & live[None, :]
     member.fill_diagonal_(True)
     within = measured.masked_fill(~member, -torch.inf)

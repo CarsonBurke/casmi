@@ -1,5 +1,3 @@
-"""Check every bit against the signed real 40135 profile, including physical descriptor reuse."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter, process_time

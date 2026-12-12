@@ -1,5 +1,3 @@
-"""Join physical graph tiles to a sparse search in compact output order, once per drawing."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,8 +14,6 @@ class Axis:
 
 
 class Tiles:
-    """Index only the owner ranges intersecting a physical tile, including sparse gaps."""
-
     def __init__(self, axis, *, n=stream.N, tile=stream.TILE):
         sid, layout, table = axis.sid, axis.layout, axis.table
         if not (
@@ -55,7 +51,6 @@ class Tiles:
 
 
 def project(axes, coeff, root, pins, *, workers, read=stream.stream, n=stream.N, tile=stream.TILE):
-    """Return raw graph terms by score position and public terms by absolute physical id."""
     live = np.zeros(n, bool)
     public = np.zeros(n, np.float32)
     contexts = {}

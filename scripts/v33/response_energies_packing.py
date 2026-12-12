@@ -1,5 +1,3 @@
-"""Compare a raw single-scan serving call against the corrected development input axis."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ CONFIG = Path("runs/forward_v10_oof2fold/full/foldA/stage1/config.json")
 
 
 def compare(sp, served, index, vote_ids):
-    """Independently track dropped scans and every channel available to both paths."""
     ids = np.array([a[0] if len(a) == 1 else -1 for a in index], dtype=np.int64)
     present = ids >= 0
     a, b = np.flatnonzero(present), ids[present]

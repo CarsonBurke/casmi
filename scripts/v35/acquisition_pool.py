@@ -1,10 +1,3 @@
-"""Joint likelihood of one V35 reader arm's pre-mean candidate contrasts.
-
-The experiment uses synthetic inputs only. No fitted parameters or priors
-are loaded. An authenticated caller would supply complete raw scan groups
-and the selected arm's scan-major output of live_model.score.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -16,8 +9,6 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Acquisition:
-    """Physical identity and nested conditions. Payload excludes row and spectrum IDs."""
-
     identity: str
     payload: bytes
     channel: tuple[int, int, int]
@@ -50,12 +41,6 @@ def _ids(a, size=None):
 
 
 def measurements(spectra, identities):
-    """Hash the retained physical bytes once per packed scan on the original sparse axis.
-
-    Use stable pre-packing IDs when available. Repeated IDs with inconsistent
-    measurements, or identical physical arrays with conflicting metadata, are
-    ambiguous and rejected within an owner. Grouping ignores library and order.
-    """
     n = len(spectra.kept)
     off = _ids(spectra.off, n + 1)
     mz = np.asarray(spectra.mz, dtype="<f8")
@@ -98,8 +83,6 @@ def measurements(spectra, identities):
 
 @dataclass(frozen=True, init=False, eq=False)
 class Design:
-    """Per-owner scan axis. An input alias maps to the same latent recording."""
-
     first: np.ndarray
     index: np.ndarray
     setting: np.ndarray
@@ -139,7 +122,6 @@ class Design:
             object.__setattr__(self, field, arr)
 
     def contrasts(self, scores):
-        """Preserve all candidates. Optional leading axes are independent owners."""
         if (
             not isinstance(scores, np.ndarray)
             or scores.dtype != np.float64
@@ -173,7 +155,6 @@ class Model:
             raise ValueError("Invalid covariance or signal")
 
     def precision(self, design):
-        """C⁻¹1 on unique scans by three nested rank-one updates, linear in scan count."""
         d, c = design.setting, design.channel
         count = np.bincount(d)
         within = 1 / (self.noise + self.dose * count)
@@ -185,7 +166,6 @@ class Model:
         return weights
 
     def likelihood(self, design, scores):
-        """Centered log likelihood and expected true vs rival log likelihood advantage."""
         x = design.contrasts(scores)
         precision = self.precision(design)
         result = (self.signal * precision) @ x
@@ -202,11 +182,6 @@ def _group_sum(x, index):
 
 
 def _moments(design, residual):
-    """Owner-normalized residual products by the most specific shared effect.
-
-    Squared group sums minus finer squared sums give ordered pair products
-    across the finer groups without materializing a scan-by-scan matrix.
-    """
     n, scans, width = residual.shape
     x = residual.transpose(1, 0, 2)
     by_dose = _group_sum(x, design.setting)
@@ -222,12 +197,6 @@ def _moments(design, residual):
 
 
 def fit(batches):
-    """Fit one reader arm on labeled batches of owners sharing a relative design.
-
-    Each entry is (design, float64[owners, scans, drawings], int64[owners]).
-    Every owner contributes once to each estimable moment. The caller supplies
-    training-only examples with a present answer and at least two drawings.
-    """
     from scipy.optimize import nnls
 
     batches = tuple(batches)
@@ -267,12 +236,6 @@ class BlockResult(NamedTuple):
 
 
 def score_block(model, scores, block, start, order, *, groups, slot_owner, slot_rows, scans):
-    """Consume one live_model.score arm after grid.project and before grid.means.
-
-    Pass the original scan groups and slot arrays to detect partial owners.
-    Assign the returned vectors at block.slots. Unsupported slots retain NaN.
-    Information is the expected log likelihood advantage over any fixed rival.
-    """
     owners = _ids(slot_owner)
     rows = _ids(slot_rows, len(owners))
     slots = _ids(block.slots)

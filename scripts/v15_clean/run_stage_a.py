@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""Hardened Stage-A (`fsi-fix` `w1.py`) runner for `v15-clean-5eng` Kaggle reruns.
-
-Adapts the proven `v14` Round-4 hardened Stage-A bootstrap:
-  1. Verifies attachment confinement & manifests for `casmi-assets`, `casmi-overlay`, `casmi-writer`,
-     and `casmi-torch-site`.
-  2. Installs confined `assets/wheels/*.whl` + `casmi-torch-site` runtime (`casmi-runtime.pth`).
-  3. Stages `overlay/src`, `writer/src`, and `assets`+`overlay` data symlinks into `TREE`.
-  4. Hardens `test.parquet`, runs `casmi.data.test_set` -> `TREE/data/test/{queries.parquet,spectra_store}`,
-     mounts inverse catalogue mirror, isomers (`casmi-isomers-morgan2`), and entropy reference.
-  5. Runs `writer/w1.py` writing ONLY to `TREE/writer/stage_a_submission.csv` and `TREE/writer/work`
-     (NEVER `WORK/submission.csv`).
-  6. Fail-closed checks `TREE/ledger.jsonl` for zero `fell_back`/`raised` events and verifies
-     `slot_fill.parquet` (or `part*/slot_fill.parquet`), `ranked.parquet`, `queries.parquet`,
-     and `spectra_store` before emitting `stage_a_receipt.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -100,8 +84,6 @@ def _verify_manifest(root: Path, what: str, *, streamed: frozenset[str] = frozen
 
 
 class _HashingReader:
-    """Single-pass streaming file wrapper that computes SHA-256 while tarfile reads."""
-
     def __init__(self, fh) -> None:
         self._fh = fh
         self._h = hashlib.sha256()
@@ -119,7 +101,6 @@ class _HashingReader:
 
 
 def _unpack_confined_tar(archive: Path, expected_sha256: str, out: Path, *, allow_root: Path) -> None:
-    """Single-pass streaming confined tar unpack + SHA-256 verification (avoids 3x gcsfuse reads)."""
     _assert_confined(archive, allow_root, context="unpack:archive")
     out.mkdir(parents=True, exist_ok=True)
     out_res = out.resolve()
@@ -224,7 +205,6 @@ def _stage_rerun_payloads(assets: Path, overlay: Path, writer: Path, tree: Path)
 
 
 def _mount_isomers(isomers_marker: Path | None, tree: Path) -> None:
-    """Mount attached `casmi-isomers.json` (`data/e2s/isomers`) cleanly via confined symlinks."""
     if isomers_marker is None or not isomers_marker.is_file():
         return
     iso_root = isomers_marker.parent
@@ -249,7 +229,6 @@ def _mount_isomers(isomers_marker: Path | None, tree: Path) -> None:
 
 
 def _harden_test_parquet(test: Path, out: Path, *, src_root: Path | None = None) -> Path:
-    """Port of `v13` battle-tested `harden()` for arbitrary hidden test.parquet edge cases."""
     import polars as pl
 
     added_sys_path = False
@@ -369,7 +348,7 @@ def _events(ledger: Path) -> list[dict]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--test", type=Path, required=True, help="Competition test.parquet")
     ap.add_argument("--sample", type=Path, required=True, help="Competition sample_submission.csv")
     ap.add_argument("--assets", type=Path, required=True, help="casmi-assets root directory")
@@ -386,7 +365,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _validate_stage_a_fallback_events(events: list[dict], *, n_test: int) -> tuple[list[dict], int]:
-    """Fail closed on any stage-wide Stage-A fallback/exception; allow only bounded per-query fallbacks."""
     fb_events = [e for e in events if e.get("event") in ("fell_back", "raised")]
     max_sa_fallbacks = max(5, int(0.05 * max(0, int(n_test))))
     total_affected = 0

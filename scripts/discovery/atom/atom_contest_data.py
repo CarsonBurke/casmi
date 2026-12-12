@@ -1,5 +1,3 @@
-"""Held-retriever and served-prefix address spaces, with no evaluation target access."""
-
 import numpy as np
 from scipy.special import logsumexp
 

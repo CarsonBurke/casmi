@@ -1,5 +1,3 @@
-"""Unit tests for `casmi.generate.modular_np` (Parts-Not-Wholes NP assembler)."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -208,7 +206,6 @@ def _write_minimal_assets(
     hyd_rows: list[dict],
     lib_rows: list[dict] | None = None,
 ) -> None:
-    """Create minimal on-disk assets for testing ``ModularNPIndex.load_default``."""
     dstore = root / "cache/specgen_v4_donor_store_v4clean"
     dstore.mkdir(parents=True, exist_ok=True)
     lib_dir = root / "library_open_v2"
@@ -711,7 +708,6 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
 
 
 def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
-    """Excluded donors ranked in top-K (even > top_k + 32) must NEVER crowd out eligible donors."""
     import torch
 
     from casmi.generate.donor_retriever import DonorEmbeddingBank

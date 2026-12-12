@@ -1,5 +1,3 @@
-"""Offline check that monotone source reads can reconstruct every compact row."""
-
 from pathlib import Path
 
 import numpy as np

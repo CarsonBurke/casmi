@@ -1,5 +1,3 @@
-"""Synthetic physical readout through literal issuance, without model assets."""
-
 from types import SimpleNamespace
 
 import numpy as np

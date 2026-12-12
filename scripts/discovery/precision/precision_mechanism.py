@@ -1,10 +1,3 @@
-"""Measure the signed effect of scan calibration on unambiguous FIT products.
-
-This is a CPU read of frozen weights. The previous exposure probe defines
-the cohort and rival. Exact charged posterior products are computed in
-float64, with both shifts and resolution separately disabled in place.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +23,6 @@ VERSIONS = ("zeroed", "shifts", "width", "joint")
 
 
 def displacement(values):
-    """Four counterfactuals holding mixture probabilities fixed."""
     u, v, width = values[:, 4:7].unbind(1)
     zero = torch.zeros_like(width)
     return (
@@ -222,7 +214,7 @@ def run(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     with usage.Scope() as scope:
         run(parser.parse_args().fit, scope)

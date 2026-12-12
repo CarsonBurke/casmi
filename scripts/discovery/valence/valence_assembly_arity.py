@@ -1,5 +1,3 @@
-"""Post-support counts. No labels or per-owner results are passed to generation."""
-
 from collections import Counter
 
 import numpy as np

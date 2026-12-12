@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v7-arch (Upgrades 0, 1, 2): backward parity, real frag_atoms, NL bias + triangle, attn pooling, equivariance, FP16."""
-
 from __future__ import annotations
 
 import torch
@@ -242,7 +240,6 @@ def _make_synthetic_batch(cfg: SpecUniConfig, B_q: int = 2, C: int = 4, P: int =
 
 
 def test_v6_backward_compatibility_bit_identical():
-    """All v7 flags default False -> identical state_dict keys and bit-identical outputs."""
     cfg_default = _tiny_cfg()
     assert cfg_default.use_real_frag_atoms is False
     assert cfg_default.use_nl_pair_bias is False
@@ -269,7 +266,6 @@ def test_v6_backward_compatibility_bit_identical():
 
 
 def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
-    """Upgrade 0: real frag_atoms is a proper subset of mol_a_ok and produces non-zero out_mean & _cleaved_bond_features."""
     A = 12
     raw = {
         "m_atoms": torch.tensor([8], dtype=torch.int64),
@@ -353,7 +349,6 @@ def test_upgrade0_real_frag_atoms_unlocks_out_mean_and_cleaved_bonds():
 
 
 def test_upgrade1_nl_pair_bias_zero_init_and_triangle_grad():
-    """Upgrade 1: NeutralLossPairBias is exact zero at init, resolves chemical losses, and flows gradients through triangle update."""
     nl = NeutralLossPairBias(n_heads=4, use_triangle=True)
     mz = torch.tensor([[100.0, 118.010565, 262.052823, 262.031694]], dtype=torch.float64)
     pmz = torch.full((1, 4), 280.063388, dtype=torch.float32)
@@ -379,7 +374,6 @@ def test_upgrade1_nl_pair_bias_zero_init_and_triangle_grad():
 
 
 def test_v7_arch_step0_parity_and_full_gradient_flow():
-    """All 3 upgrades active: exact step-0 parity (r_cross=0, s_duel=0, score=ll_fwd) + full grad flow."""
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
         use_nl_pair_bias=True,
@@ -438,7 +432,6 @@ def test_v7_arch_step0_parity_and_full_gradient_flow():
 
 
 def test_v7_arch_candidate_permutation_equivariance_and_antisymmetry():
-    """SwapGuard safety: permuting candidates permutes score, r_cross, s_duel identically; A_neural is exact antisymmetric."""
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
         use_nl_pair_bias=True,
@@ -486,7 +479,6 @@ def test_v7_arch_candidate_permutation_equivariance_and_antisymmetry():
 
 
 def test_v7_arch_fp16_finiteness():
-    """Verify FP16 autocast finiteness (Kaggle 2xT4 serving safety) for all 3 upgrades."""
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
         use_nl_pair_bias=True,

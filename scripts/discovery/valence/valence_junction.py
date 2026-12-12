@@ -1,5 +1,3 @@
-"""FIT only. Local open-bridge likelihood statistics, observed ions and menu evidence."""
-
 from pathlib import Path
 from time import perf_counter
 
@@ -69,7 +67,6 @@ def binding():
 
 @njit(cache=True)
 def signatures(raw, off, keys):
-    """WL features of the atom facing the cut. Hashes never represent identities."""
     out = np.zeros((len(off) - 1, 3), np.uint64)
     for k in keys:
         x = raw[off[k] : off[k + 1]]
@@ -111,7 +108,6 @@ def encode(table):
 
 
 def pair_features(shape, train, query):
-    """Every bond contributes two possible orientations. Retain neither molecule IDs nor vocabulary ranks."""
     base = len(shape)
     a, b = train.T
     u, v = query.T
@@ -131,7 +127,6 @@ def pair_features(shape, train, query):
 
 @njit(cache=True)
 def marks(ions, owners, target, h, electron):
-    """Net H shifts of up to two on each exposed branch, independent of precursor ionization."""
     out = np.zeros((len(target), 8), np.float32)
     for i in range(len(target)):
         for j in range(2):

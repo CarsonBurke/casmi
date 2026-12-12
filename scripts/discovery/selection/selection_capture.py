@@ -1,5 +1,3 @@
-"""Registry opportunity scoring on existing, sealed K2 decisions."""
-
 from __future__ import annotations
 
 import json

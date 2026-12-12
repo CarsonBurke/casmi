@@ -1,10 +1,3 @@
-"""Localize an archived Rule 4 gap from its saved raw inputs and overlap counts.
-
-Uses no checkpoint, labels, catalogue or stored scores. The raw scan comparison is
-a reconstruction using the exported fields and both real packers. It cannot
-recover missing metadata, original slot order or Pass-1 seed provenance.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -47,7 +40,6 @@ def _different(left, right):
 
 
 def scan_contrasts(rows, *, cap=4):
-    """Isolate sanitization from packing on the same ordered raw query rows."""
     if not rows or cap < 1:
         raise ValueError("Expected scans from one query and a positive cap")
     direct = [
@@ -111,7 +103,7 @@ def audit(inputs: Path, per_query: list[dict], *, cap=4):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, required=True, help="Directory containing gate2_summary.json")
     parser.add_argument("--scan-cap", type=int, default=4)
     args = parser.parse_args()

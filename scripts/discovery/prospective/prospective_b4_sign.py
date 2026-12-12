@@ -1,5 +1,3 @@
-"""Two-polarity quarantine for contradictory public mode/adduct declarations."""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +35,6 @@ def binding():
 
 
 def contradictory(mode, adduct):
-    """Unknown sign is conservative. A missing adduct by itself does not reverse a known mode."""
     pos = adduct.str.ends_with("+").fill_null(False).to_numpy()
     neg = adduct.str.ends_with("-").fill_null(False).to_numpy()
     require(len(mode) == len(pos), "misaligned assignments")
@@ -113,7 +110,6 @@ def donors(stored, owner, index, pmz, mode):
 
 @nb.njit(cache=True)
 def contacts(rows, q, r, index, mass):
-    """The donor index is deliberately unsplit. Every sign contradictor blocks either polarity."""
     result = np.zeros(len(rows), np.uint8)
     total = 0
     for i, k in enumerate(rows):

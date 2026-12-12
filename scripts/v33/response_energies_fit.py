@@ -1,5 +1,3 @@
-"""Fit and seal energy response calibrations, or grade one previously sealed study."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ def sources():
 
 
 def fit(series, z, folds):
-    """An owner pair has a fixed total weight regardless of the number of doses or channels."""
     require(set(folds) in ({1, 2, 3}, {1, 2, 3, 4}), "unexpected fitting folds")
     g = series.groups
     ids = g["pair"].to_numpy().astype(np.int64)
@@ -58,7 +55,6 @@ def fit(series, z, folds):
 
 
 def issue(series, z, models, fold):
-    """Emit paired margins only after scoring individual owner series independently."""
     target = series.groups["fold"].to_numpy() == fold
     target &= series.groups["selected"].to_numpy()
     query = np.repeat(target, 2)
@@ -86,7 +82,6 @@ def issue(series, z, models, fold):
 
 
 def difference(y, components):
-    """Mean paired difference and finite-cluster corrected linearized interval."""
     _, idx = np.unique(components, return_inverse=True)
     value = float(y.mean())
     totals = np.bincount(idx, weights=y - value)

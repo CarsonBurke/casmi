@@ -1,5 +1,3 @@
-"""Freeze inventory evidence from unrelated nominal masses before reading outcomes."""
-
 import json
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Adversarial, synthetic TRAIN components and directional candidate contacts."""
-
 import numpy as np
 import polars as pl
 import pytest

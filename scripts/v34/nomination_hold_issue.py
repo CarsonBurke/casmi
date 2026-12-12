@@ -1,5 +1,3 @@
-"""Issue anonymous, permutation-checked held predictions before any truth join."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ ARMS = ("raw", "pair", "complete", "nominee", "independent", "selection")
 
 
 def arrangement(start, second=False):
-    """Canonical source indices in anonymous order. No key or answer is needed to permute."""
     n = np.diff(start)
     require(start[0] == 0 and (n >= 2).all(), "invalid held list")
     seed = int(GRID_SHA[16:32] if second else GRID_SHA[:16], 16)
@@ -63,7 +60,6 @@ def score(fit, arrays):
 
 
 def compare(a, b, start):
-    """Require identical weak order even among nontop alternatives and exact ties."""
     shift = 0.0
     width = np.diff(start)
     for key in ARMS:
@@ -146,7 +142,7 @@ def issue(fit_path, fit_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit_path", type=Path)
     parser.add_argument("fit_sha")
     args = parser.parse_args()

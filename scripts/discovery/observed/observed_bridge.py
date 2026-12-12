@@ -1,11 +1,3 @@
-"""Physical bridge input on arbitrary observed menus using a portable graph package.
-
-build() needs only the query-independent graph package, a menu of physical
-catalogue ids (pad -1) and the 96 signed peak tuples. Index and event units
-are identical to scripts.discovery.ion_bridge. Every drawing keeps an entire
-native K1 inventory, even if no measured ion is assigned to it.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -89,7 +81,6 @@ class Inputs:
 
 
 def axes(sid):
-    """Map [policy,owner,slot] to physical and owner-local incidence tables."""
     sid = np.asarray(sid)
     require(
         sid.ndim == 3
@@ -123,7 +114,6 @@ def axes(sid):
 
 
 def drawings(root, physical, pin, *, cached=None):
-    """Read every distinct graph once. Optional cache holds authenticated K1 prefixes."""
     whole = np.zeros((len(physical), 24), np.uint8)
     off = np.zeros(len(physical) + 1, np.int32)
     sites = np.zeros((len(physical), rel_sites.SITES, rel_sites.WIDTH), np.uint8)
@@ -176,7 +166,6 @@ def incidence(merged, values, inventory):
 
 
 def build(root, sid, pin, values):
-    """[N,K] int menu + [N,96,16] float observations → packed model inputs."""
     sid = np.asarray(sid)
     physical, index, merged, gather = axes(sid[None])
     sites, inv = drawings(root, physical, pin)

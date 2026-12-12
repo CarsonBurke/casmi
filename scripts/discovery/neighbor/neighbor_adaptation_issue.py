@@ -1,5 +1,3 @@
-"""Transfer one local log-posterior gradient across a typed molecular environment kernel."""
-
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace

@@ -1,5 +1,3 @@
-"""One source competition for issued catalogue, completion and exchange positions."""
-
 from time import perf_counter
 
 import numpy as np

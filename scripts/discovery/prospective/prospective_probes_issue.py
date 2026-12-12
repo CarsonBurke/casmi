@@ -1,5 +1,3 @@
-"""Lock omitted-evidence contrasts for both already exposed raw menus before grading."""
-
 from __future__ import annotations
 
 import argparse
@@ -266,7 +264,7 @@ def read(pins, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=OPPORTUNITIES)
     args = parser.parse_args()
     with usage.Scope() as scope:

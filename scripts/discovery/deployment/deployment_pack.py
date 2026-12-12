@@ -1,5 +1,3 @@
-"""Detach approved acquisition spans, retaining traceability only in a custody sibling."""
-
 from __future__ import annotations
 
 import hashlib

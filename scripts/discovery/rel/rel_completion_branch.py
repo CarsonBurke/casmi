@@ -1,5 +1,3 @@
-"""Fit-only blind placement expansion. Reuse all existing physical donor/operator rosters."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -65,7 +63,6 @@ def sources(pin):
 
 
 def previous(layout):
-    """Lookup by physical parent and operation only, independently of query assignment."""
     sid = layout["sid"].astype(np.int64)
     key = sid * law.N_RULE + layout["rule"]
     order = np.argsort(key)
@@ -242,7 +239,7 @@ def run(pin, pilot):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("--profile-pin")
     args = parser.parse_args()

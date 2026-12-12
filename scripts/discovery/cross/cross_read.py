@@ -1,5 +1,3 @@
-"""Paired frozen reader analysis on the two already exposed populations."""
-
 import json
 import sys
 from types import SimpleNamespace

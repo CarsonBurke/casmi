@@ -1,5 +1,3 @@
-"""Publish the signed TRAIN-only structure targets from two existing CSR caches."""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +59,6 @@ def _formula(formulas):
 
 
 def _packed(names, source, target, counts):
-    """Read sparse rows in store order. Check sorted unique and complete support."""
     found = names.to_frame("smiles").join(
         source.found(names), on="smiles", how="left", validate="1:1", maintain_order="left"
     )
@@ -120,7 +117,6 @@ def _packed(names, source, target, counts):
 
 
 def _collisions(formula, bits):
-    """Refine only the surviving equality classes. No pair matrix."""
     groups = [range(len(bits))]
     result = {}
     started = 0

@@ -1,5 +1,3 @@
-"""Join only the two exposed 41161 acquisition and drawing axes. No judge or rank fields."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 

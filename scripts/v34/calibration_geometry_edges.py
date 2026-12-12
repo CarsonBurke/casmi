@@ -1,5 +1,3 @@
-"""Authenticate an issued full-slate edge tape and replay the prior pair margins."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,6 @@ from scripts.v34 import slate_physics as src
 
 
 def positions(boundaries, pairs):
-    """Address prior pairs directly, without materializing a dense incidence matrix."""
     source, dest = pairs.T
     lft, rgt = np.minimum(source, dest), np.maximum(source, dest)
     width = np.diff(boundaries)
@@ -120,7 +117,7 @@ def run(physics, model):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--physics-sha", required=True)
     parser.add_argument("--model-sha", required=True)
     args = parser.parse_args()

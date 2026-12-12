@@ -1,5 +1,3 @@
-"""Independent paired grade on every signed TRAIN catalogue position."""
-
 import argparse
 import json
 from pathlib import Path
@@ -47,9 +45,9 @@ def release(pin, fit):
         and lab.data.digest(challenge_grade.__file__) == adaptive_grade.GRADER
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(join_grade.__file__)
-        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
+        == "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
         and lab.data.digest(rel_reader_grade.__file__)
-        == "4cee1ab7a6e2d27c8ffcf45e6e6a42ca77e06629647ce9a2378e522e44398735"
+        == "6e7592fdc92cce7857096dce9a048c4ec07f3f7a75640d7efc5a7e587e331c87"
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER,
         "changed comparison protocol",
     )
@@ -79,7 +77,6 @@ def release(pin, fit):
 
 
 def named(cells, reference):
-    """The comparison helper has a fixed internal placeholder for column zero."""
     for item in cells.values():
         for key in ("scores", "ties"):
             if key in item:
@@ -179,7 +176,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

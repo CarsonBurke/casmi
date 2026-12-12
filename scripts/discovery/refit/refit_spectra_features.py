@@ -1,5 +1,3 @@
-"""Owner-local sparse inverse features. No trainable corpus statistics or structure labels."""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -45,7 +43,6 @@ def _fine(mass, first, second, width):
 
 @njit(cache=True)
 def _spectrum(state, precursor, adduct, charge, neutral, energy, mz, intensity):
-    """Equal total input power per scan, with attenuated intact-ion neighbourhood."""
     occupied, loc, weight = state
     positive = charge > 0
     z = abs(charge)
@@ -137,7 +134,6 @@ def _encode(groups, peak_off, mz, intensity, pmz, adduct, ce, ions):
 
 
 def encode(batch: TrainingBatch) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return CSR arrays in the TrainingBatch owner order."""
     ions = _adducts(batch._vocab)
     if not (
         len(batch.mz) == len(batch.intensity) == batch.peak_off[-1]

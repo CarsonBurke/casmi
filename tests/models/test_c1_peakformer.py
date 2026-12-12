@@ -1,5 +1,3 @@
-"""Unit tests for C1PeakFormer (SpecDenoise ABC, bi-directional peak-set cross-attention, within-bag competition)."""
-
 from __future__ import annotations
 
 from pathlib import Path

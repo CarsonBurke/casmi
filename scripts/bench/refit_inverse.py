@@ -1,5 +1,3 @@
-"""Prepare and run the fresh guarded W1 inverse recipe in resumable leases."""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +52,6 @@ def normalized_formula(formula: str | None) -> tuple[tuple[str, int], ...] | Non
 
 def split_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: np.ndarray,
                  owners: np.ndarray, scans: np.ndarray, owner_at: np.ndarray) -> dict:
-    """Keep the legacy train embargo and withhold protected owners and scans from selection."""
     bad_owners = np.isin(owner_at, owners)
     protected = scans | bad_owners
     return {
@@ -99,7 +96,6 @@ def protected_population(data: Path) -> tuple[pl.Series, set, set, np.ndarray, n
 
 
 def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
-    """Classify reachable multicycle drawings using the shared ranker Murcko cache."""
     import pyarrow.parquet as pq
 
     from casmi.cache import cached_values
@@ -467,7 +463,7 @@ def execute(prepared: Path, phase: str, out: Path | None = None, resume_workers:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="phase", required=True)
     prep = sub.add_parser("prepare")
     for arg in ("data", "recipe", "run", "out"):

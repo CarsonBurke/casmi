@@ -1,5 +1,3 @@
-"""Alternative measured priors on the same tagged physical source positions."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,7 +28,6 @@ def binding():
 
 
 def max_price(arrays, values):
-    """Vectorized maximal shift for a shared source, independent of the sparse span kernel."""
     parent = arrays["parent"]
     first = np.empty(len(parent), bool)
     first[0] = True

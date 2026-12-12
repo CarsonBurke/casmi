@@ -1,5 +1,3 @@
-"""Check whether prior-selected and all-pairs preferences agree with old-model rival selection."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ CONTROLS = {
 
 
 def exposures(span, hit, truth):
-    """Build an exhaustive equal-owner comparison to each legal alternative."""
     keep = span.length[span.index[truth]] > 1
     owner = hit[keep]
     correct = truth[keep]
@@ -50,7 +47,6 @@ def exposures(span, hit, truth):
 
 
 def best(q, scores):
-    """One strongest rival, in stable original geometric order on ties."""
     values = scores[q.other]
     peak = np.maximum.reduceat(values, q.index.starts)
     return np.minimum.reduceat(
@@ -77,7 +73,6 @@ def preference(gap):
 
 
 def effects(q, selectors, values):
-    """All rivals average to one vote per eligible owner, whatever the count."""
     result = {}
     for key, (old, new) in values.items():
         a = old[q.answer] - old[q.other]
@@ -206,7 +201,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(CONTROLS))
     args = parser.parse_args()
     with usage.Scope() as scope:

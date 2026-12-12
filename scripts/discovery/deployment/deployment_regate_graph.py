@@ -1,5 +1,3 @@
-"""One ordered graph stream for missing boundary records and native topology."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -22,7 +20,6 @@ PINS = {r: trajectory_site_fit.PINS[r] for r in depth.ROLES}
 
 
 def _subset(cols, ids):
-    """Preserve edge IDs local to a drawing while selecting a native sub-tile."""
     if len(ids) == len(cols["status"]):
         return cols
     out = {"status": cols["status"][ids]}
@@ -37,8 +34,6 @@ def _subset(cols, ids):
 
 
 class Physical:
-    """One sorted primary axis. Graph words and spans retain local incidence order."""
-
     def __init__(self, sid):
         require(len(sid) > 1 and sid[0] == -1 and (np.diff(sid) > 0).all(), "invalid dictionary")
         self.sid = sid
@@ -96,7 +91,6 @@ class Physical:
             self.add(dest, archive._reused(one, two, (v, k, arcs), self.ordinal[dest], rows))
 
     def _block(self, rows, cols):
-        """Identify boundary work before any graph transformation."""
         cached = self.source[rows]
         pieces = []
         fresh = None

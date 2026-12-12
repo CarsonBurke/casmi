@@ -1,5 +1,3 @@
-"""Metadata-only alternatives, then a separate measurement-only reference test."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -17,7 +15,6 @@ ARMS = ("repeat", "energy", "external", "single")
 
 
 def conditions(rows, sp):
-    """Use the same positive energy vector and ion vocabulary as ion_pairs.population."""
     ids = rows["scan_id"].to_numpy()
     require(sp.kept[ids].all(), "outside packed spectrum support")
     ce = sp.ce[ids]
@@ -32,7 +29,6 @@ def conditions(rows, sp):
 
 
 def choose(originals, available):
-    """One nomination per pair per condition. No peak values, roles or labels as tie breakers."""
     require(originals["mol_id"].is_unique().all(), "reused target owner")
     keys = ["pair", "side", "mol_id", "adduct", "charge"]
     index = originals.select(
@@ -76,7 +72,6 @@ def choose(originals, available):
 
 
 def observations(both, single, pairs):
-    """Long table for the grader. Original order fixes orientation for each independent vote."""
     chosen = []
     for r in both.iter_rows(named=True):
         for side, k in enumerate(("a", "b")):
@@ -107,7 +102,6 @@ def bank(root, sp):
 
 
 def similarity(data, q, references):
-    """Batch fragment entropy. Apply the production copy rule on every potentially matching edge."""
     scans = []
     for i in q:
         sl = slice(data.peak_off[i], data.peak_off[i + 1])
@@ -124,7 +118,6 @@ def similarity(data, q, references):
 
 
 def grade(rows, data):
-    """Original scan versus two alternative references; reverse direction for external singletons."""
     single = (rows["arm"] == "single").to_numpy()
     side = rows["side"].to_numpy()
     anchors = rows.select("s", "t").to_numpy()

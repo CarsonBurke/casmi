@@ -1,5 +1,3 @@
-"""A quarantined owner must vanish without changing surviving optimizer assignments."""
-
 import json
 
 import numpy as np

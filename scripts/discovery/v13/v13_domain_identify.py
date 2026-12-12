@@ -1,5 +1,3 @@
-"""Determine how native prediction parity identifies each held fold, before full walking."""
-
 import json
 
 import lightgbm as lgb

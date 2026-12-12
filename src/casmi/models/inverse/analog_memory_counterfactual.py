@@ -1,12 +1,3 @@
-"""Share all carrier-corrected hypothetical bridge masses across local products.
-
-Each parent bridge has two ordinary descendants, depending on the location
-of an edit with a fixed formula displacement. They are alternatives, not two
-observations. A hydrogen-changing bond-order edit has one exceptional split.
-Closing a ring removes every bridge on the cycle. Opening a ring may expose
-additional bridges that have no parent counterpart and are outside this assay.
-"""
-
 from __future__ import annotations
 
 import math
@@ -33,7 +24,6 @@ class Tables(NamedTuple):
 
 @njit(cache=True)
 def _sides(index, new, whole, off, cuts):
-    """One slot per orientation. u unchanged, u shifted, or ΔH split."""
     n = len(index)
     cap = 0
     for x in index:
@@ -113,7 +103,6 @@ def inside(mask, i):
 
 @njit(cache=True, inline="always")
 def branch(mask, cut, move):
-    """0 or 1 selects one side, 2 a split, 3 both descendants, -1 a vanished bridge."""
     rule, u, v = move[0], move[1], move[2]
     op = law.RULES[rule, 0]
     a = inside(mask, u)

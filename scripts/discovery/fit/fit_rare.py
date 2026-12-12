@@ -1,5 +1,3 @@
-"""Conditional categorical support accounting with six overlapping catalogue indicators."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ LIPID = 4
 
 
 def collapse(logits, live, flags, targets):
-    """Keep the exact summed likelihood of every membership pattern within an offer."""
     n, k = live.shape
     require(
         logits.shape == flags.shape == live.shape
@@ -62,7 +59,6 @@ def objective(base, target, d, precision, beta):
 
 
 def solve(base, target, arm):
-    """Damped Newton in at most six dimensions. Per-query offsets cancel exactly."""
     d, precision = design(arm)
     beta = np.zeros(len(precision))
     for _ in range(32):
@@ -84,7 +80,6 @@ def solve(base, target, arm):
 
 
 def support(logmass, target):
-    """Expected active membership, Bernoulli curvature and overlapping-source ownership."""
     p = np.exp(logmass - logmass.max(1, keepdims=True))
     p /= p.sum(1, keepdims=True)
     exposure = p @ BITS
@@ -101,7 +96,6 @@ def support(logmass, target):
 
 
 def calibrate(logits, live, flags, target, coeff):
-    """Only the six indicator coefficients may move. Never use the receiving fold."""
     original = np.asarray(coeff, dtype=np.float64)
     require(
         original.shape == (6,) and np.isfinite(original).all() and live[:, 0].all(),

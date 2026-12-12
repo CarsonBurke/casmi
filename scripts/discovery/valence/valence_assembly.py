@@ -1,9 +1,3 @@
-"""Factor FIT graphs into signed open terminals, multiport blocks and bare cyclic topology.
-
-The append-only posting table is a training object. Forward readers must first filter the
-indices to authorized donor families. Never use whole-table identifiers as priorities.
-"""
-
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,7 +23,6 @@ H = 1 << 13
 
 @njit(cache=True)
 def _groups(n, edges):
-    """Components retaining exactly the indicated bonds, indexed by first atom."""
     off, nbr, edge = certify.csr_of(n, edges, np.arange(len(edges)))
     queue = np.empty(n, np.int64)
     seen = np.zeros(n, np.bool_)
@@ -52,7 +45,6 @@ def _write(labels, ends, feat, nodes, root):
 
 @njit(cache=True, nogil=True)
 def decompose(atoms, ends, feat):
-    """Connected heavy-atom drawings only. Preserve oriented endpoints for every bridge."""
     n = len(atoms)
     labels = np.empty(n, np.int64)
     for a in range(n):

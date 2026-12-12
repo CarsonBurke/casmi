@@ -1,5 +1,3 @@
-"""Prepare a single measured reference transform, isolate the arms and bind both responses before grading."""
-
 from __future__ import annotations
 
 import json

@@ -1,15 +1,3 @@
-"""Honest Multi-Panel Standalone Evaluation & Score Export for SpecMaster-Physics v1.
-
-Evaluates:
-  1. H1-k128 (154q 0%-CE Orbitrap) + ZeroCE (CE=0.0 vs CE=NaN 0.0 ULP parity) + FP16 B=1 VRAM
-  2. NP500-k128 (500q QTOF) + ZeroCE parity + projected 2xT4 400q runtime
-  3. SwapGuard (NP500-k64 & NP500-k128): right_mrr, perm_mrr <= 0.100, med_rho <= 0.250, z_perm_true <= 0.050
-  4. W1 (2,736q strict: All, EnvNP, EnvNP_DB, C1, C2, C3, disjoint_1713)
-  5. Within-channel same-formula oracle-gap closure vs Forward-v6b and SpecUni v29/v30 NoRAG
-  6. Exports clean parquets for SpecMaster-ZeroLGBM-Issuer (`w1.parquet`, `h1.parquet`, `np500.parquet`,
-     `sg_right.parquet`, `sg_perm.parquet`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +30,6 @@ def expected_rr25_canonical(
     *,
     key_col: str = "ik14",
 ) -> float:
-    """Canonical-key expected RR@25 handling ties via expected rank (gt + 1 + gt + eq) / 2, NOT ordinal ties."""
     agg = df.group_by([q_col, key_col]).agg(
         pl.col(sc_col).max().alias("_sc"),
         pl.col(t_col).any().alias("_t"),
@@ -73,7 +60,6 @@ def same_formula_oracle_gap_closure(
     formula_col: str = "formula",
     key_col: str = "ik14",
 ) -> dict:
-    """Exact same-formula-only paired oracle denominator (holding other-formula positions fixed)."""
     if formula_col not in df.columns:
         return {"base_rr": None, "cand_rr": None, "oracle_sf_rr": None, "gap_closure_pct": None}
     agg = df.group_by([q_col, key_col]).agg(
@@ -119,7 +105,6 @@ def same_formula_oracle_gap_closure(
 
 
 def _build_matched_swapguard_perm(bags_df: pl.DataFrame) -> dict[int, list[int]]:
-    """Build strictly different-formula & different-mass SwapGuard permutation over official NP500 bags."""
     bids = bags_df["bag_id"].to_list()
     scans = bags_df["spectra"].to_list()
     forms = bags_df["truth_formula"].to_list() if "truth_formula" in bags_df.columns else [""] * len(bids)
@@ -156,7 +141,6 @@ def _score_panel(
     zero_ce_value: float = float("nan"),
     perm_spectra_map: dict[int, list[int]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Score all queries in a panel in FP16 with chunked-K memory safety (<= 5.5 GiB VRAM)."""
     mol_store = PackedStore(check_unsealed(packed_dir), sort_formulas=True)
     spectra = PackedSpectra.load(check_unsealed(spectra_dir))
     cfg = model.cfg

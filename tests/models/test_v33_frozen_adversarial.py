@@ -1,5 +1,3 @@
-"""Exercise the boundary between model-invariant grids and fresh training state."""
-
 from __future__ import annotations
 
 from contextlib import closing

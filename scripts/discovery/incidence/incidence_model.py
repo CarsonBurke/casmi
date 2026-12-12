@@ -1,5 +1,3 @@
-"""Batch estimators of a new writer answer using anonymous proposal statistics."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ EPS = 1e-9
 
 
 def witness(p, native_decay):
-    """Any same-key physical win, separately in native top and bottom quartiles."""
     require(native_decay.shape == p.new.shape, "unbound ranks")
     rank = np.rint(np.exp(-native_decay))
     require(
@@ -27,7 +24,6 @@ def witness(p, native_decay):
 
 
 def excess(events):
-    """Mean positive part of top-only minus tail-only mass under Dirichlet(1/2)."""
     top, tail = events.T
     a = (top & ~tail).sum() + 0.5
     b = (tail & ~top).sum() + 0.5
@@ -35,7 +31,6 @@ def excess(events):
 
 
 def count_posterior(sample, truth, target):
-    """Distribution of latent positive count conditional on held witness count."""
     require(
         sample.dtype == truth.dtype == target.dtype == bool
         and sample.shape == truth.shape
@@ -61,7 +56,6 @@ def count_posterior(sample, truth, target):
 
 
 def mixture(train_logits, target_logits):
-    """Maximum likelihood class fraction assuming invariant class densities."""
     source_rate = np.clip(expit(train_logits).mean(), EPS, 1 - EPS)
     a = expit(target_logits - logit(source_rate))
     b = 1 - a
@@ -79,7 +73,6 @@ def mixture(train_logits, target_logits):
 
 
 def match_rate(logits, rate):
-    """Unique common offset achieving the requested empirical mean probability."""
     require(np.isfinite(logits).all() and logits.size and np.isfinite(rate), "invalid calibration input")
     z = logit(np.clip(rate, EPS, 1 - EPS))
     delta = brentq(
@@ -89,7 +82,6 @@ def match_rate(logits, rate):
 
 
 def fit_batch(train_wins, train_logits, train_event, target_wins, target_logits):
-    """Train on one disjoint sample and predict an unlabeled batch, excluding empty menus."""
     for w, z in ((train_wins, train_logits), (target_wins, target_logits)):
         require(
             w.shape == (z.size, 2) and w.dtype == bool and z.ndim == 1 and z.size and np.isfinite(z).all(),

@@ -1,5 +1,3 @@
-"""Match three V5 traversals per drawing, reading each distinct sequence once."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def _binding():
 
 
 def _plan(a, other, canonical, *, group_batch=128, batch=64):
-    """Keep each comparison in a single padded batch. Map duplicates to their first occurrence."""
     require(group_batch > 0 and batch > 0, "invalid batches")
     table = np.stack([a["tokens"], other.tokens, canonical.tokens], 1)
     length = np.stack([a["length"], other.length, canonical.length], 1)
@@ -81,7 +78,6 @@ def _plan(a, other, canonical, *, group_batch=128, batch=64):
 
 
 def _score(model, arrays, plan, base):
-    """Share encoder memory by owner and formula and apply one decoder width per matched set."""
     import torch
 
     from casmi.aligned.writer import evidence_fields
@@ -184,7 +180,6 @@ def load(sha):
 
 
 def changed(sha):
-    """Per slot, did canonical differ from the original or the DFS spelling?"""
     return _read(sha)[1]
 
 
@@ -254,7 +249,7 @@ def issue(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("check", "issue"))
     parser.add_argument("--sha", required=True, help="Digest of the canonical spelling projection")
     args = parser.parse_args()

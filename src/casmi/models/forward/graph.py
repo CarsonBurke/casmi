@@ -1,9 +1,3 @@
-"""The forward model's train step as one CUDA graph (casmi.cuda_graph).
-
-The graph holds the whole step (forward, backward, gradient diagnostics, clipping, optimisers, EMA and
-loss accumulation). The schedule reaches it through the optimisers' device learning rates.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -13,14 +7,6 @@ from casmi.training import GradNorms
 
 
 class TrainStep(GraphedStep):
-    """One optimisation step on a batch buffer; after `warmup` eager steps, one CUDA graph replay.
-
-    Static results, read by the caller when it logs: `grad_norm` (before clipping), `diag` (gradient norm
-    per entry of `diag_names` before clipping, then the noise gate's mean / min / max over real spectra
-    and the largest |item logit| before the soft cap) and `totals` (summed negative log-likelihood and
-    spectra since the last `totals.zero_()`).
-    """
-
     def __init__(self, model: torch.nn.Module, fwd, opts: list[torch.optim.Optimizer], ema, batch: StaticBatch,
                  spectra_per_batch: float, max_grad_norm: float = 1.0, warmup: int = 3, *,
                  acquisition_augmentation: bool = False, initial_step: int = 0):

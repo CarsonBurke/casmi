@@ -1,5 +1,3 @@
-"""Check complementary supervision independently of batched training."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Registered held-library and family tests of posterior-weighted isomer comparisons."""
-
 from __future__ import annotations
 
 import json
@@ -42,12 +40,12 @@ PRIMARY = "libraries/field - libraries/direct"
 PINS = {
     free_pricing: density_grade.POPULATION,
     canonical: "478475a7bda3931959ae16e90fb38cefe9f820d389f3837933d09ab486a72beb",
-    canonical_grade: "8baff788dada2264dcb5b0821c0d63711801886fb0f8457baa1d2082b060b148",
-    uniform_grade: "82908a2058666a50d3607fbc1c8d208ce40a0653f0d06023795de644350878b3",
-    origin_density: "b12cc88c1983f8715069e3091fcb561aeb188aeba979513b1f2278bd312f5410",
-    origin_tilt: "34a3194defee03d57ba327cb55f28d85b41e1815c5d6afc1b75610d82e979d31",
-    choice_attribution: "e533913aa9f6cb5b7d88632ce8e04558fe1e39968f9602f39bea0e88d42c50c8",
-    grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
+    canonical_grade: "ffac6d8eba776f033fa1790675f8329705f1c2d5ac6ea9506275d2be335502c5",
+    uniform_grade: "f0ad640afe329266726b22b8cc1a70151b5aa91575ac69e3ce53993069b66004",
+    origin_density: "19887fe7f38e1ce0f0e680fb12675e7a7cfa1e1f1e1ed5216c9e1bf1f6b684df",
+    origin_tilt: "72bdbc8f43072d7ae8478e6bb72692c7657ad661ba3031a38f1bce99f3496544",
+    choice_attribution: "1afef7252cb5c73e5ac925e1ca35a7fd8283dd570313fcc7c4418fc705fa08ae",
+    grade: "98b2df2274445ff46a93f8112dc3b8cd4f313965911cf2a8c7cb38dede5e25c2",
 }
 
 

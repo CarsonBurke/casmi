@@ -1,5 +1,3 @@
-"""Training source, embargo, answer loss and empty support invariants."""
-
 import numpy as np
 import polars as pl
 import pytest
@@ -80,8 +78,6 @@ def test_denied_key_cannot_reenter_as_spelling_or_target():
 
 
 def test_tied_provenance_cannot_change_reserved_generated_slots():
-    """A same-key DB/generated tie at the cut cannot change the admitted 128."""
-
     def name(i):
         return "Z" * 12 + chr(65 + i // 26) + chr(65 + i % 26)
 

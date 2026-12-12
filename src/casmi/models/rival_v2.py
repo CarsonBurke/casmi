@@ -1,10 +1,3 @@
-"""Reference updates and cross-channel comparisons for fixed-support molecular ranking.
-
-The prior-free stream sees only the first eight observed columns of the
-canonical posterior pack. Neither the source partition nor catalogue metadata
-can influence it. Other streams consume detached evidence.
-"""
-
 from __future__ import annotations
 
 import math
@@ -17,7 +10,6 @@ from casmi.rival import RivalPosterior
 
 
 def _select_route(values, generated):
-    """Broadcast two per-query values back onto candidate positions."""
     return torch.where(generated, values[:, 1:2], values[:, :1])
 
 
@@ -27,15 +19,6 @@ def _log_normalizer(scores, masks):
 
 
 class ChannelComparison(nn.Module):
-    """Compare soft leaders in spectrum, retrieval and mass evidence on each route.
-
-    Rows of W are distributions over candidates. W @ Z gives their expected
-    evidence in *all* channels. Diagonals of W @ W.T measure concentration,
-    off-diagonals measure agreement between channels. This represents a
-    consensus of several measurements differently from equally strong but
-    incompatible explanations. Work and memory are linear in the slate size.
-    """
-
     def __init__(self, width: int):
         super().__init__()
         self.log_precision = nn.Parameter(torch.zeros(3))
@@ -62,15 +45,6 @@ class ChannelComparison(nn.Module):
 
 
 class RivalPosteriorV2(RivalPosterior):
-    """Factorial with the original source_open network as its nested control.
-
-    signed_reference replaces the unrestricted reference input with an
-    angular log likelihood. bayes_update conditions the context on the slate
-    without those inputs, then applies the reference change once. contrast
-    learns extra channel agreement corrections for the two route conditionals
-    and the three route probabilities (including no supported key).
-    """
-
     def __init__(self, width: int = 64):
         super().__init__(width)
         self.fragment_logit = nn.Parameter(torch.zeros(()))
@@ -78,14 +52,6 @@ class RivalPosteriorV2(RivalPosterior):
         self.comparison = ChannelComparison(width)
 
     def reference_score(self, u):
-        """Monotone in both cosines at fixed support, neutral without a match.
-
-        The angular term rewards a reduction in residual energy with one
-        pseudo-observation. Fitting amplitudes to selected peaks also has a
-        cost. Estimate its ratio to the angular term, starting at 1/4, so a
-        weak measured fit can constitute evidence against an assignment.
-        The calibrated strength is learned from the spectral objective alone.
-        """
         similarity = torch.lerp(u[..., 0], u[..., 1], self.fragment_logit.sigmoid())
         log_support = u[..., 2]
         remaining = torch.log1p(torch.expm1(log_support) * (1 - similarity.square()))

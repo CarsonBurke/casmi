@@ -1,5 +1,3 @@
-"""Reference deletions must also remove the partner priors from shared parts."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

@@ -1,5 +1,3 @@
-"""Extend only uncached stereo-free scaffolds for open-library suffix families."""
-
 from __future__ import annotations
 
 import argparse
@@ -15,7 +13,6 @@ from scripts.discovery import external_prior as base
 
 
 def murcko(smiles):
-    """As far_panel_chemistry.cache_missing, omitting the unused Hill formula."""
     from rdkit import Chem, RDLogger
     from rdkit.Chem.Scaffolds import MurckoScaffold
 

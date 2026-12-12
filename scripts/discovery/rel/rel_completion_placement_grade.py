@@ -1,5 +1,3 @@
-"""Grade only complete held FIT prices. All legal sites, with ties integrated by symmetry."""
-
 import numpy as np
 
 from casmi import usage
@@ -57,7 +55,6 @@ def roster(tape, index):
 
 
 def ranks(above, ties):
-    """Mean RR@25 and recall@K under a uniform shuffle of exact ties."""
     h = np.r_[0.0, (1.0 / np.arange(1, 26)).cumsum()]
     rr = (h[np.minimum(25, above + ties)] - h[np.minimum(25, above)]) / ties
     hits = [np.clip(k - above, 0, ties) / ties for k in K]
@@ -65,7 +62,6 @@ def ranks(above, ties):
 
 
 def retention(values, row, ptr, target, level=0.9):
-    """Smallest prefix attaining level, expanded to include ties at the boundary."""
     order = np.lexsort((-values, row))
     sorted_p = values[order]
     cdf = np.cumsum(sorted_p)

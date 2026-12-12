@@ -1,5 +1,3 @@
-"""Read prediction-only Direct support for the likelihood hiding assay."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,6 @@ def physical(meta, d):
 
 
 def targets(rows, prior):
-    """Engine, Part-5 and v8 use the winning raw key before metric-key collapse."""
     key = ["uid", "metric_key"]
     tmp = Path("data/tmp")
     primary = pl.read_parquet(checked(tmp / PRIMARY, slate_prior.PRIMARY), columns=[*key, "ll_E", "ll_E_raw"])
@@ -114,7 +111,6 @@ def inputs():
 
 
 def forward_check(p, x, fwd, masks):
-    """Uncalibrated analogous Forward sums. Separate numerical drift from failed support."""
     owner, start = p["owner"], p["start"]
     pred = x[:, lp.PHYSICAL.index("sum")]
     out = {}
@@ -166,7 +162,6 @@ def assay(p, x, y, split, masks, *, primary):
 
 
 def observed_range(owner, known, values):
-    """Rate of extrapolation beyond the owner's observed range on the actual missing slots."""
     start = np.r_[0, 1 + np.flatnonzero(np.diff(owner))]
     lo = np.minimum.reduceat(np.where(known[:, None], values, np.inf), start, axis=0)[owner]
     hi = np.maximum.reduceat(np.where(known[:, None], values, -np.inf), start, axis=0)[owner]

@@ -1,5 +1,3 @@
-"""Match the Structure fit while learning reciprocal assignments of measured fragments."""
-
 from __future__ import annotations
 
 import argparse
@@ -77,7 +75,6 @@ def make(arm):
 
 
 def schedule(rows, live, exchanges):
-    """One exchange per eligible visit, exhaust each owner's links before repeating."""
     index = exchanges.index
     degree = np.sum(index >= 0, axis=1)
     require(
@@ -267,7 +264,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

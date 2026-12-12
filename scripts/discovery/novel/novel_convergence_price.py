@@ -1,5 +1,3 @@
-"""Project only independent additional private placements on the immutable Structure query scale."""
-
 import argparse
 import mmap
 import os
@@ -93,7 +91,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("projection")
     input_pin = parser.parse_args().projection
     model.refit_model.configure()

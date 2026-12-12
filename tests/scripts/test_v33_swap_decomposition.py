@@ -1,5 +1,3 @@
-"""Counterexamples for interpreting a swap or a seen-rival association in isolation."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

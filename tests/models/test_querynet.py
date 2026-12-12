@@ -1,5 +1,3 @@
-"""Unit tests for QueryNet v1 pure-physics molecular networking."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -36,8 +34,6 @@ class _DummyAdducts:
 
 
 class _DummyStore:
-    """Minimal SpectrumStore-compatible object for fast unit testing."""
-
     def __init__(
         self,
         spectra: list[tuple[float, str, float, list[tuple[float, float]]]],
@@ -76,7 +72,6 @@ def test_transform_table_exact_and_non_overlapping() -> None:
 
 
 def test_bp_zero_sum_and_k_zero_identity() -> None:
-    """Verify exact zero-sum update and exact 0.0 identity when K == 0 (wrong formula or Tan <= 0.50)."""
     cands = pl.DataFrame(
         {
             "bag_id": [10, 10, 10, 20, 20],
@@ -134,7 +129,6 @@ def test_bp_zero_sum_and_k_zero_identity() -> None:
 
 
 def test_type_a_replicate_pooling_offset_invariant_and_zero_sum() -> None:
-    """Type A pools shared ik14 without penalizing negative score offsets, and is 0.0 on disjoint keys."""
     cands = pl.DataFrame(
         {
             "bag_id": [1, 1, 1, 2, 2, 2],
@@ -175,7 +169,6 @@ def test_type_a_replicate_pooling_offset_invariant_and_zero_sum() -> None:
 
 
 def test_type_b_physics_gates_high_mz_and_shifted() -> None:
-    """Verify Type B gate accepts true homologue and rejects low-m/z-only and unshifted decoys."""
     ch2 = float(TRANSFORM_MASSES[TRANSFORM_NAMES.index("CH2")])
     base_peaks = [
         (85.05, 0.4),
@@ -233,7 +226,6 @@ def test_type_b_physics_gates_high_mz_and_shifted() -> None:
 
 
 def test_swapguard_zero_fp_end_to_end() -> None:
-    """Permuting spectra across queries yields 0 modified queries under QueryNet v1."""
     ch2 = float(TRANSFORM_MASSES[TRANSFORM_NAMES.index("CH2")])
     base_peaks = [(85.05, 0.4), (105.07, 0.5), (135.08, 0.9), (163.10, 1.0), (191.12, 0.8), (225.14, 0.7), (255.15, 0.6)]
     hom_peaks = [(85.05, 0.4), (105.07, 0.5), (135.08, 0.9), (163.10, 1.0), (191.12 + ch2, 0.8), (225.14 + ch2, 0.7), (255.15 + ch2, 0.6)]

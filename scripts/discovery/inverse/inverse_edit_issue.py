@@ -1,5 +1,3 @@
-"""Blindly project displaced measurements through the frozen complementary FIT models."""
-
 import argparse
 import json
 from time import perf_counter
@@ -53,7 +51,6 @@ def maprows(x):
 
 
 def spectrum(models, route, base, begin, end, files):
-    """Route each owner's full set together through the same fold, including the identity."""
     query = torch.empty((base[end] - base[begin], refit.BITS + models[0].query.out_features), device="cuda")
     offset = begin
     for info in files:
@@ -89,7 +86,6 @@ def spectrum(models, route, base, begin, end, files):
 
 
 def cache_plan(x):
-    """Only route-specific drawings in multiple windows need their learned code retained."""
     draws = x["draw"]
     windows = x["owner"] // STEP
     route = x["route"][x["owner"]]

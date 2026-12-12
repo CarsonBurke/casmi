@@ -1,5 +1,3 @@
-"""Stream shared candidate fingerprints, topology and physical matches for full conditional issuance."""
-
 import argparse
 import json
 import os
@@ -270,6 +268,6 @@ def run(pilot):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile-pin")
     run(parser.parse_args().profile_pin)

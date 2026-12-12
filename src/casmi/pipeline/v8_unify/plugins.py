@@ -1,11 +1,3 @@
-"""Clean plugin manifest builders for dropping new engines into v8-unify.
-
-Supports zero-code-change attachment of ``Forward-TTA``, ``IonizeBayes``, ``Forward-v5``,
-``SpecDuel``, and freshly scored NP500-right top-64 tapes. Every plugin parquet must be
-uniquely keyed on ``(qid, ik14)``, pass ``check_unsealed`` (H2 sealed), and contain zero
-``pc_sids`` columns.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -40,22 +32,6 @@ def build_plugin_manifest(
     specuni: Mapping[str, Path] | None = None,
     s1u: Mapping[str, Path] | None = None,
 ) -> dict[str, list[EnginePlugin]]:
-    """Build per-panel ``EnginePlugin`` lists for ``fit_eval.py`` and live serving.
-
-    Supported zero-code-change plugin channels:
-      - ``e2e_tta``: upgrades ``e2e_score`` (+ ``e2e_p_absent``) using ``prod_v1`` or ``fast_v1``.
-      - ``treecross_tta``: upgrades ``tc_rag`` (+ ``tc_norag``) using shared-molecule TreeCross-TTA.
-      - ``forward_tta_v40``: upgrades ``fwd40_ll`` -> ``fwd40_tta_ll`` (+ optional ``fwd40_unm_sum``
-        for ``bilat_log``) directly inside ``fwd_family``.
-      - ``forward_tta_v45``: upgrades ``fwd45_ll`` -> ``fwd45_tta_ll`` directly inside ``fwd_family``.
-      - ``forward_tta``: combined TTA parquet exposing ``fwd40_tta_ll`` / ``fwd45_tta_ll`` / ``fwd_tta_ll``
-        (and optional ``unmatched_sum`` -> ``fwd40_unm_sum``).
-      - ``ionize_bayes``: clean orthogonal ionization/BPI channels (``ll_bpi_only``, ``ll_prec_surv``,
-        ``ll_pres_minor``, ``ll_pres_obs``) attached at the decision layer (``is_pure_physics=False``,
-        so it does not disturb ``PurePhysicsModel``'s SwapGuard simplex when panels omit BPI channels).
-      - ``forward_v5``, ``specduel``: pure-physics plugin engines ingested into ``PurePhysicsModel``
-        + ``Arm1WithinFormulaModel`` + ``Arm2CrossChannelInterleave``.
-    """
     out: dict[str, list[EnginePlugin]] = {"w1": [], "h1": [], "np500": [], "sg_right": [], "sg_perm": []}
 
     if np500_top64_dir is not None:

@@ -1,10 +1,3 @@
-"""Judge-only sensitivity to joint acquisition and membership shift.
-
-Every feature that identifies an acquisition cell is available before proposal.
-Validation membership enters only as a possible change of population composition.
-These routines never return rankings or select a forecast from release outcomes.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,7 +13,6 @@ from scripts.kaggle.protocol_panel import BANDS
 
 
 def cells(frame, coarse=False):
-    """Scan count and low-mass flag first. Never read responses or class here."""
     cols = ["scans", "band", "has_positive", "has_negative", "multi_pmz"]
     require(not any(frame.select(cols).null_count().row(0)), "missing acquisition metadata")
     scans = frame["scans"].to_numpy()
@@ -42,7 +34,6 @@ def moments(x, masked, mean, share):
 
 
 def balanced(x, masked, mean=3.75, share=0.15):
-    """KL projection onto all constraints in one step. No access to Y."""
     eq, upper = moments(x, masked, mean, share)
     design = np.column_stack([eq, upper])
 
@@ -81,7 +72,6 @@ def profile(w, x, masked, family):
 
 
 def overlap(x, source, target, family):
-    """Equal target-owner mass within support, then uniform source within each cell."""
     require(source.dtype == target.dtype == bool and source.any() and target.any(), "invalid roles")
     require(not np.intersect1d(family[source], family[target]).size, "shared family")
     _, cell = np.unique(x, axis=0, return_inverse=True)
@@ -95,7 +85,6 @@ def overlap(x, source, target, family):
 
 
 def conditional_auc(x, masked, family, generated):
-    """No fitted direction. Positive means more generated proposals on masked owners."""
     a, b = np.flatnonzero(masked), np.flatnonzero(~masked)
     _, cell = np.unique(x, axis=0, return_inverse=True)
     i, j = np.nonzero((cell[a, None] == cell[b]) & (family[a, None] != family[b]))
@@ -110,8 +99,6 @@ def conditional_auc(x, masked, family, generated):
 
 @dataclass
 class Population:
-    """A variable for each observed acquisition × validation-class cell."""
-
     x: np.ndarray
     masked: np.ndarray
     p: np.ndarray
@@ -135,7 +122,6 @@ class Population:
         return totals / np.bincount(self.cell)[:, None]
 
     def odds(self, gamma):
-        """Within mixed cells allow a ratio of class density ratios up to gamma."""
         if gamma is None:
             return np.empty((0, len(self.p)))
         require(np.isfinite(gamma) and gamma >= 1, "invalid odds tolerance")
@@ -149,11 +135,6 @@ class Population:
         return rows / self.p.min()
 
     def problem(self, *, gamma, cap, share, mean, missing=0.0, min_cap=False):
-        """Return linear constraints independent of all model responses.
-
-        Unobserved rows at 1, 3 and 16 scans suffice. Any other count is a
-        convex combination of these with no more mass on either median tail.
-        """
         require(0 <= missing <= 1 and (cap is None or cap >= 1), "invalid mass or density")
         grid = self.x[:, :2]
         m = self.masked
@@ -188,7 +169,6 @@ class Population:
         ), cost
 
     def envelope(self, y, minimum, maximum, **scenario):
-        """Each endpoint may choose a different distribution. Never export its weights."""
         constraints, missing = self.problem(**scenario)
         if solve(missing, constraints) is None:
             return None
@@ -202,7 +182,6 @@ class Population:
 
 
 def solve(cost, constraints):
-    """Feasibility failure is distinct from solver failure."""
     fit = linprog(cost, **constraints, method="highs")
     if fit.status == 2:
         return None

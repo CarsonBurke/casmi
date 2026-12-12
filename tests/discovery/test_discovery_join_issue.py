@@ -1,5 +1,3 @@
-"""An objective-only comparison cannot change the inventory or input dimensions."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

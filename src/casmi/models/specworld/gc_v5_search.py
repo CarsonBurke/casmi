@@ -1,32 +1,3 @@
-"""SpecWorld GC v5: Explicit Formula- & Valence-Preserving Local Regioisomer / FG-Shift Moves
-+ Candidate-Local Physics-Guided Search (`Forward-v6b` LCE, `0.0 ULP` slate-independent).
-
-Architectural rationale (`docs/experiments/2026-12-05_audit_stack-knockout-s2-dissection.md`):
-  1. `GC v4` (`gc_serve_v4_unified`, `split 0.5|0.0`) already owns `33/48` (`19/20` heavy) unique
-     masked `z_np` hits via wrong-core rewriting (`100%` FP16 valid, `0` leaks).
-  2. `38/50` (`76–78%`) of `W1 C3/np` truths hit by `IsoRefine v2` and missed by `GC v4` are
-     1-step formula- & valence-preserving regioisomer / functional-group shifts (`same formula,
-     same ring count, MCS >= 80%`) from top same-formula DB isomer seeds.
-  3. This module adds pure-Numba (ZERO RDKit in inner loops!) 1-step & 2-step local move kernels:
-       - Move Family 1 (`substituent_migration`): detach a pendant subtree (`1..6` heavy atoms,
-         e.g. `-OH`, `-OMe`, `-CH3`, `-F/-Cl/-Br`, `-NH2`, `-Ac`, `-COOH`, `-Et`, `-iPr`) across
-         an acyclic bridge bond and reattach to another core/ring/chain site (`hs[w] >= 1`).
-       - Move Family 2 (`carbonyl_shift` + `keto_hydroxyl_swap`): migrate a terminal `=O`/`=S`/`=CH2`
-         group to any valid `hs[w] >= 2` site, OR swap a `u=O` carbonyl with a `w-OH` hydroxyl.
-       - Move Family 3 (`pendant_swap` + `ring_preserving_2switch`): swap two distinct pendant
-         substituents on the core, plus connected 1-step valence-preserving 2-switches covering
-         ester/amide/ether linker inversions and `C=C`/`C=N` bond-order migrations.
-     All moves are deduplicated in integer array space via 64-bit `wl_hash` BEFORE RDKit
-     sanitization and canonical `metric_key` embargo filtering (`canonical_key_map` strictly
-     separate from `raw_key_map`).
-  4. Unified `gc_serve_v5_unified` merges `GC v4` draws + local moves under ONE canonical cap
-     (`gc_serve.resolve_gc_query_cap`: `24` DB-present / `32` empty-DB), prioritized strictly by
-     candidate-local `Forward-v6b` LCE with frozen/deterministic CE posteriors (`0.0 ULP`
-     slate-independent: adding or removing any proposal NEVER changes existing scores!).
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -82,8 +53,6 @@ _ELEM_I = ELEMENT_INDEX["I"]
 
 @dataclass(frozen=True)
 class GCV5SearchConfig:
-    """Configuration for `SpecWorld GC v5` local regioisomer/FG moves + candidate-local search."""
-
     k_per_query: int = 24
     k_empty_db: int = 32
     max_seeds_per_query: int = 4
@@ -106,8 +75,6 @@ class GCV5SearchConfig:
 
 @dataclass(frozen=True)
 class LocalMoveProposal:
-    """One exact-formula, valence-preserving local move candidate."""
-
     smiles: str
     metric_key: str
     ik14: str
@@ -126,7 +93,6 @@ def _is_halogen(e: int) -> bool:
 
 @njit(cache=True)
 def _bond_hygiene_ok(e1: int, e2: int) -> bool:
-    """Reject chemically implausible single/double heteroatom bonds (O-O peroxides, halogen-heteroatom)."""
     if e1 == _ELEM_O and e2 == _ELEM_O:
         return False
     if _is_halogen(e1) and e2 != _ELEM_C:
@@ -159,7 +125,6 @@ def _is_connected_nb(bonds: np.ndarray) -> bool:
 
 @njit(cache=True)
 def _ring_count_nb(bonds: np.ndarray) -> int:
-    """Cyclomatic number (E - V + 1) for a connected simple graph."""
     n = bonds.shape[0]
     edges = 0
     for i in range(n):
@@ -171,7 +136,6 @@ def _ring_count_nb(bonds: np.ndarray) -> int:
 
 @njit(cache=True)
 def _component_excluding_edge(bonds: np.ndarray, start: int, ban_u: int, ban_v: int) -> np.ndarray:
-    """Return boolean mask of vertices reachable from `start` without crossing `(ban_u, ban_v)`."""
     n = bonds.shape[0]
     seen = np.zeros(n, np.bool_)
     stack = np.empty(n, np.int32)
@@ -201,18 +165,6 @@ def _generate_local_moves_numba(
     include_general_2switches: bool,
     max_general_2switches: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Generate formula-, valence-, and connectivity-preserving 1-step local moves in pure Numba.
-
-    Move family codes:
-      0 = substituent_migration (pendant subtree detached from bridge & reattached to core site)
-      1 = carbonyl_shift (terminal =O/=S/=CH2 migrated to hs[w]>=2 site)
-      2 = keto_hydroxyl_swap (u=O + w-OH -> u-OH + w=O)
-      3 = pendant_swap (swap two disjoint pendant subtrees on core)
-      4 = fg_2switch_same_ring (ring-count-preserving connected 2-switch)
-      5 = fg_2switch_general (connected 2-switch changing ring count by <= 1)
-
-    Returns `(out_bonds (K, N, N), out_hs (K, N), out_family (K,), out_hashes (K,), count)`.
-    """
     n = len(element)
     out_bonds = np.empty((max_out, n, n), np.int8)
     out_hs = np.empty((max_out, n), np.int8)
@@ -560,7 +512,6 @@ _FAMILY_NAMES: tuple[str, ...] = (
 
 
 def _graph_formula(g: Graph) -> str:
-    """Exact Hill-order molecular formula directly from integer graph arrays (zero RDKit)."""
     counts: dict[str, int] = {}
     for e_idx in g.element.tolist():
         sym = ELEMENTS[int(e_idx)]
@@ -596,12 +547,6 @@ def generate_local_moves_from_seed(
     raw_key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[LocalMoveProposal]:
-    """Generate exact-formula, valence-preserving local regioisomer/FG-shift proposals from one seed.
-
-    - Inner enumeration runs 100% in Numba integer arrays (ZERO RDKit calls in inner loop).
-    - Deduplicates by 64-bit `wl_hash` before RDKit `to_smiles`.
-    - Strictly enforces canonical `metric_key` embargo (`canonical_key_map` separate from `raw_key_map`).
-    """
     g = from_smiles(seed_smiles)
     if g is None or len(g) < 3:
         return []
@@ -681,12 +626,6 @@ def generate_local_moves_for_query(
     raw_key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[LocalMoveProposal]:
-    """Generate canonical-embargoed 1-step local regioisomer/FG moves across a query's top DB seeds.
-
-    - `exclude_keys`: strict embargo applied to BOTH input seeds and output proposals (e.g. `v4_forbid`).
-    - `output_exclude_keys`: existing DB incumbent keys excluded ONLY from output proposals (so DB
-      incumbents CAN still serve as seeds while never being re-emitted as novel proposals!).
-    """
     use_cfg = cfg if cfg is not None else GCV5SearchConfig()
     ex_cache = _local_cache if _local_cache is not None else {}
 
@@ -752,7 +691,6 @@ def expand_step2_local_moves_for_query(
     raw_key_map: Mapping[str, str] | None = None,
     _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[LocalMoveProposal]:
-    """Expand top `Forward-v6b`-scored 1-step proposals by 1 focused local regioisomer/FG step."""
     use_cfg = cfg if cfg is not None else GCV5SearchConfig()
     if not use_cfg.enable_step2_beam or not parent_proposals:
         return []
@@ -818,7 +756,6 @@ def generate_local_moves_parallel(
     cfg: GCV5SearchConfig | None = None,
     workers: int = 4,
 ) -> dict[int, list[LocalMoveProposal]]:
-    """Parallel CPU generation of 1-step local moves across queries (respecting `compile_cache.grant()`)."""
     use_cfg = cfg if cfg is not None else GCV5SearchConfig()
     cfg_dict = use_cfg.to_dict()
     eff_workers = max(1, compile_cache.pool_size(workers))
@@ -861,13 +798,6 @@ def build_candidate_local_ce_posteriors(
     ce_grid_len: int = 8,
     stagea_ce_posteriors: Mapping[int, np.ndarray] | None = None,
 ) -> dict[int, np.ndarray]:
-    """Build strictly candidate-independent CE posteriors `{qid: (S_q, 1+G)}` for `Forward-v6b` LCE.
-
-    - If `stagea_ce_posteriors` has `qid`, uses that frozen Stage-A posterior directly.
-    - Otherwise (empty-DB or standalone search), assigns exact `[1, 0, ..., 0]` to scans with
-      reported `CE > 0` and uniform `[0, 1/G, ..., 1/G]` to zero-CE scans.
-    - Guarantees `0.0 ULP` slate-independence: adding/removing proposals NEVER changes any score!
-    """
     from casmi.v8_unify.serve_engines import _filter_valid_forward_scans
 
     q_scans_clean = _filter_valid_forward_scans(q_to_spectra, spectra_store)
@@ -906,10 +836,6 @@ def score_candidates_fwd6b_local(
     stagea_ce_posteriors: Mapping[int, np.ndarray] | None = None,
     preloaded_state: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Score candidate rows strictly candidate-locally with `Forward-v6b` LCE (`0.0 ULP` slate-independent).
-
-    Returns `(fwd6_lce_bilat, fwd6_stock_bilat, fwd6_explained, report)`.
-    """
     from casmi.forward.latent_ce import AnchoredLatentCEConfig
     from casmi.v8_unify.serve_engines import score_forward_v5_tta_live
 
@@ -955,13 +881,6 @@ def merge_and_cap_gc_v5_candidates(
     canonical_key_map: Mapping[str, str] | None = None,
     raw_key_map: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Unify `GC v4` wrong-core draws + `GC v5` local regio/FG moves under ONE canonical budget.
-
-    - Reuses `gc_serve.resolve_gc_query_cap` (`24` DB-present / `32` empty-DB).
-    - Deduplicates strictly by canonical `metric_key` BEFORE capping.
-    - Enforces canonical embargo (`canonical_key_map` strictly separate from `raw_key_map`).
-    - Prioritizes strictly by candidate-local `fwd6_lce_bilat` (falling back to `score` when absent).
-    """
     use_cfg = cfg if cfg is not None else GCV5SearchConfig()
     s_cfg = (
         serve_cfg
@@ -1049,7 +968,6 @@ def merge_and_cap_gc_v5_candidates(
 
 
 def verify_exact_formula_and_valence(smiles: str, expected_formula: str) -> bool:
-    """Independent RDKit verification that `smiles` is connected, neutral, sanitizable, and matches `expected_formula`."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or len(Chem.GetMolFrags(mol)) != 1:
         return False

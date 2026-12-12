@@ -1,10 +1,3 @@
-"""Use the released single-bag v32 E calibration on either peak reader.
-
-The original scorer's loader silently skips unknown configuration keys.
-The current main reader omits s_ret_recenter_to. Preserve the advertised
-checkpoint calibration once, before the reader clips the retrieval channel.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +11,7 @@ from torch.overrides import TorchFunctionMode
 CHECKPOINT = "f5341c45cfc62bba3d617cccec9095666a5356d610412d877f099055900806f0"
 PRIOR = "559f7d9160a07d771af5a833d1dd674e4e4c82f330369947f314b238a2d05ae4"
 PEAK_READERS = {
-    "68be26797aa8522578e369c9bdd744ed4d99d3b2c82e6626aaebe013830915dd",
+    "b33825973f97a579bbb963e4a301f05a9b84945a70b28017f89104e913614b73",
     "b97f0741df7993bdcb435537a463a2c8fc1c993e1344531c8bb67cffe7fc1a9c",
 }
 LOCATION = 4.76
@@ -30,12 +23,6 @@ def _sha(path):
 
 
 class GroupedCPUAttention(TorchFunctionMode):
-    """Limit the eager v32 CPU attention temporary, preserving full axes.
-
-    Only the independent groups are split. Every block retains the full
-    candidate (or peak) axis and the original compact broadcast mask.
-    """
-
     budget = 8 << 20
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
@@ -87,8 +74,6 @@ def _calibrated(bag):
 
 
 class AlignedEvidence:
-    """Drop-in evidence_ensemble for V32Search on one full proposal packet."""
-
     def __init__(self, ensemble):
         self._ensemble = ensemble
         self.cfg = cfg = ensemble.cfg
@@ -124,7 +109,6 @@ class AlignedEvidence:
 
 
 def load_aligned_pair(*, evidence_path, prior_path, device="cpu"):
-    """Load only the assessed v32 E and all-data drop-alt head, once per process."""
     from scripts.discovery.live_search import FACTORISED
 
     try:
@@ -142,13 +126,6 @@ def load_aligned_pair(*, evidence_path, prior_path, device="cpu"):
 
 
 def aligned_search(fps, *, key_of, evidence_path, prior_path, device="cpu", **assets):
-    """Build the search callback for LiveInverse.query on a fresh group.
-
-    Pass the remaining native run_v32_serving assets, including the retriever,
-    curated catalogue, Forward model and adducts. The reviewed raw projection
-    uses a fixed zero offset and 2 ppm scale. Do not fit these on one query.
-    This exported all-data prior cannot evaluate its own calibration panel.
-    """
     from scripts.discovery.live_search import V32Search
 
     if {"evidence_ensemble", "v32_params", "pin_ppm_cal", "ppm_sigma_floor"} & assets.keys():

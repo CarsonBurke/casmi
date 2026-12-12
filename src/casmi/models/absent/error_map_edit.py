@@ -1,21 +1,3 @@
-"""SpecUni Error-Map Guided 1-Edit Search (`error-map-search`, `edit-not-write`).
-
-Zero-training physics-guided discrete molecular editing:
-1. Extract per-atom error map `e(a) = e_abs(a) - lam * e_supp(a)` directly from frozen
-   `SpecUni v7-arch` (`use_real_frag_atoms=True`) Head-1 forward evidence:
-   - `e_abs(a)`: predicted-but-absent bright ions (`top_p`, `top_valid`, `top_row`)
-     projected onto real fragment atom bitmasks (`frag_lo`, `frag_hi`).
-   - `e_supp(a)`: observed peaks (`peak_w`, `supported`) projected onto matched
-     fragment atom bitmasks (`e_peak`, `e_row`, `ew`, `real_e`).
-2. Propose formula-neutral 1-edit 2-switches (`casmi.generate.switch`) restricted to
-   touch the top-K highest-error atoms `argmax_K e(a)` and ranked by site error score,
-   capped at `<= 64` unique candidates per query.
-3. Rescore proposed edits with frozen `SpecUni v7-arch` Head-1 `ll_fwd`.
-
-Strict compliance: ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, NEVER touches
-sealed H2 (`data/splits/h2_frozen_20261127/`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,8 +40,6 @@ MSG_AUDIT_PATH = Path("data/tmp/foundations_20261125/msg-structure-audit/read.pa
 
 @dataclass(frozen=True)
 class EditProposal:
-    """One formula-neutral 1-edit candidate proposed from a seed molecule."""
-
     smiles: str
     mkey: str
     seed_smiles: str
@@ -74,10 +54,6 @@ def compute_formula_atom_masks(
     physical: dict[str, torch.Tensor],
     a_max: int = 80,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Build per-formula real atom membership fraction `form_atoms (U, a_max)` and
-    per-formula molecule atom count `form_mol_atoms (U,)` directly on GPU from
-    `raw["frag_lo"]` / `raw["frag_hi"]`.
-    """
     dev = raw["frag_lo"].device
     if "formula_mol" in physical:
         U = int(physical["formula_mol"].shape[0])
@@ -139,14 +115,6 @@ def compute_per_atom_error_maps(
     lam: float = 1.0,
     exclude_intact: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Project Head-1 absent bright ions and supported observed peaks onto heavy atoms.
-
-    Returns `(e_comb, e_abs, e_supp, ll_fwd)`:
-    - `e_comb`: `(B_q, C, a_max)` float32 = `e_abs - lam * e_supp` (0 on padded atoms)
-    - `e_abs`: `(B_q, C, a_max)` float32 projected absent-ion probability mass per atom
-    - `e_supp`: `(B_q, C, a_max)` float32 projected supported-peak intensity mass per atom
-    - `ll_fwd`: `(B_q, C)` float32 Head-1 bilateral forward log-likelihood averaged per bag
-    """
     dev = raw["n"].device
     cand_mol = meta["cand_mol"]
     cand_valid = meta["cand_valid"]
@@ -232,13 +200,6 @@ def score_switch_sites(
     mode: str = "guided",
     rng: np.random.Generator | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Filter and score valid 2-switches `(K, 7)` using per-atom error `atom_error (A,)`.
-
-    Returns `(order_idx, scores)` sorted descending by priority.
-    - `mode == "guided"`: keep only switches touching at least one of the `top_k_atoms`
-      highest-error atoms, scored by mean `atom_error` over touched heavy endpoints.
-    - `mode == "uniform"`: keep all valid switches in uniform random order (apples-to-apples control).
-    """
     K = int(sw.shape[0])
     if K == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float32)
@@ -274,7 +235,6 @@ def score_switch_sites(
 
 
 def _fast_ik14(mol: Chem.Mol | None) -> str | None:
-    """Fast 14-char connectivity InChIKey without RDKit TautomerEnumerator stalls."""
     if mol is None:
         return None
     try:
@@ -295,7 +255,6 @@ def propose_edits_for_seed(
     rng: np.random.Generator | None = None,
     exclude_mkeys: set[str] | None = None,
 ) -> list[EditProposal]:
-    """Generate up to `max_candidates` formula-neutral 1-edit 2-switches from one seed."""
     g = from_smiles(seed_smiles)
     if g is None or len(g) == 0:
         return []
@@ -372,7 +331,6 @@ def propose_edits_for_query(
     mode: str = "guided",
     seed_rng: int = 20261201,
 ) -> list[EditProposal]:
-    """Propose up to `budget` unique formula-neutral 1-edit candidates across a query's seeds."""
     if not seeds or budget <= 0:
         return []
     rng = np.random.default_rng(seed_rng)
@@ -427,7 +385,6 @@ def run_head1_batch(
     lam: float = 1.0,
     need_error_maps: bool = True,
 ) -> dict[str, torch.Tensor]:
-    """Run ONLY SpecUni MoleculeEncoder + Head 1 Forward-v5-v3 on one packed batch (no Head 2/3/4)."""
     batch, physical = expand(raw, shape)
     if "peak_feat" not in batch:
         s_peaks = raw["s_peaks"].long()
@@ -490,7 +447,6 @@ def run_head1_batch(
 
 
 def _pack_smiles_to_store(smiles_list: Sequence[str], out_dir: Path) -> tuple[PackedStore, dict[str, int]]:
-    """Resolve unique SMILES via persistent `mol_cache()` and pack into `out_dir`."""
     uniq = list(dict.fromkeys(s for s in smiles_list if s))
     mc = mol_cache()
     n_workers = max(1, min(4, grant()))
@@ -517,11 +473,6 @@ def score_smiles_bags_head1(
     lam: float = 1.0,
     need_error_maps: bool = False,
 ) -> dict[int, dict[str, dict]]:
-    """Score arbitrary SMILES per query with frozen SpecUni Head-1 `ll_fwd` (and optional error maps).
-
-    Each item in `bags_smiles` has `{"qid": int, "spectra": list[int], "smiles": list[str]}`.
-    Returns `{qid: {smiles: {"ll_fwd": float, "e_abs": np.ndarray, "e_supp": np.ndarray}}}`.
-    """
     all_smiles: list[str] = []
     for b in bags_smiles:
         all_smiles.extend(b["smiles"])
@@ -579,7 +530,6 @@ def score_smiles_bags_head1(
 
 
 def load_znp_panel() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame, set[int]]:
-    """Load `z_np` 204q panel, `131` routed V5/MSG misses, DB seeds, Writer V5 offers, and `28` 1-edit witness qids."""
     truth = (
         pl.read_parquet(check_unsealed(C3_SEARCH_ROOT / "inputs/truths.parquet"))
         .filter(pl.col("pool") == "z_np")
@@ -649,7 +599,6 @@ def evaluate_znp(
     batch_queries: int = 2,
     chunk_k: int = 32,
 ) -> dict:
-    """Run Error-Map Guided vs Uniform Random 1-edit search on `z_np` (`131` routed misses)."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

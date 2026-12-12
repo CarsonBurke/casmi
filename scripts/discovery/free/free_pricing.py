@@ -1,5 +1,3 @@
-"""Evaluate the paired writer evidence on the signed Direct development support."""
-
 from __future__ import annotations
 
 import argparse
@@ -34,9 +32,9 @@ from scripts.posterior import domains
 RESOLUTION = "21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a"
 OUT = Path("data/tmp/discovery_free_pricing_20261211/receipt.json")
 SOURCES = {
-    free_resolve: "cb7559389f1750f4ac28877dac4951ff02b11e4f16b49767bc2786c039329b90",
-    free_grade: "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921",
-    c3_survival: "4ae26fb2f5b450241c9c0a472742d3558a9e3acffeb8c49f927dbb70584259d3",
+    free_resolve: "a13ba5b80aca9e88b3a68b3c7e4b68a4fc81a89cb9e3a60e83b69b97cb4ffcf7",
+    free_grade: "356b2e6d34ac26502f10a1d7f811262900b58f79666b5f31f2fd0e611e8089d1",
+    c3_survival: "f0d613c0fecae97f5cd33dec7e30af128404a22d62b865c82501ef5314bfa495",
 }
 PAIRS = [("both", "direct"), ("native", "direct"), ("free", "direct"), ("both", "native"), ("both", "free")]
 INTERACTIONS = (("both", "native", "free", "direct"),)
@@ -44,7 +42,6 @@ DRAWS = 8192
 
 
 def population(ids, keys, menu):
-    """Judge-only ledger. Bind the receiving axes and veto the entire exposed family."""
     root = choice.base.DATA
     panel, masks = roster(root)
     frame, qids = domains._design(root, panel, masks)
@@ -103,7 +100,6 @@ def population(ids, keys, menu):
 
 
 def summary(group, cells, rr, rank):
-    """Count literal top 1 and top 25 transitions, retaining every absent answer."""
     result = {}
     for cell, mask in cells.items():
         if not mask.any():
@@ -134,7 +130,6 @@ def summary(group, cells, rr, rank):
 
 
 def attribution(menu, truth, axis, fits, scores, active, cells):
-    """Freeze the strongest Direct challenger and take score differences after fitting."""
     start = menu.start
     n = len(menu.owner)
     first = menu.x["direct"].shape[1]
@@ -194,7 +189,6 @@ def attribution(menu, truth, axis, fits, scores, active, cells):
 
 
 def evaluate(menu, keys, target, truth, group, axis, active, cells, archive, split, issued=None):
-    """Fixed four-arm training, followed by score reconstruction and external controls."""
     rr, fits = choice_model.crossfit(menu, truth, group, axis, active, arms=features.METHODS)
     original = archive["fits"][split]
     require(set(fits) == set(original), "different axis availability")
@@ -281,7 +275,7 @@ def run(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, choices=[RESOLUTION])
     args = parser.parse_args()
     require(not OUT.exists() and not OUT.is_symlink(), "existing pricing report")

@@ -1,5 +1,3 @@
-"""Signed, layout-blind FIT orbit blocks with the held partition processed last."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace

@@ -1,5 +1,3 @@
-"""Exact catalogue joins, shared scoring, and label separation on miniature banks."""
-
 from types import SimpleNamespace
 
 import numpy as np

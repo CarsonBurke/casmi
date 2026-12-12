@@ -1,5 +1,3 @@
-"""Additional curated neighbours on the signed novel proposal order. Never imports a judge."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -231,7 +229,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile-receipt")
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

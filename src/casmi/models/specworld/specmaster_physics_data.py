@@ -1,18 +1,3 @@
-"""Full-Corpus V4+H2-Clean Same-Formula Isomer Slate Sampler & Zero-Sync Prefetcher for SpecMaster-Physics v1.
-
-Key invariants:
-1. STRICT Tautomer-Canonical `metric_key` V4+H2 Embargo (`v4_leak_check == 0`, `h2_mask_leak_check == 0`,
-   ZERO NIST, ZERO `pc_sids`, ZERO sealed `H2`, SHA-256 receipts logged on every build/load).
-2. 80% Full-Corpus `library_open_v2` (`~302k-306k` clean owners / `~1.75M-1.77M` real HR scans) with
-   reciprocal same-formula measured pairs `(A, B)` + hard big-endian uint64 Morgan2-2048 Tanimoto
-   same-formula rivals from `IsomerStore` & `COCONUT+LOTUS` NPs (NEVER `bitorder="little"`!).
-3. 20% V4+H2-Clean `s3_fit` (`lists-s3-strict`, unconditionally excluding `blocked-fit-bags.parquet`
-   and all H2-embargoed bags via tautomer-canonical `metric_key`).
-4. Zero `.item()` GPU syncs: dense `(B, P_max)` spectrum tensors + `SpecDenoise ABC` + `peak_scan_local`
-   are assembled on CPU inside an async `FIRST_COMPLETED` pinned-memory prefetcher.
-5. SwapGuard permuted-spectrum construction carries exact `orig_target_idx` on any skipped swap.
-"""
-
 from __future__ import annotations
 
 import concurrent.futures
@@ -62,7 +47,6 @@ def sha256_file(path: Path) -> str:
 
 
 def canonical_embargo_key(smiles: str) -> str:
-    """Tautomer-canonical 14-char metric_key (e.g., acetone & enol both -> CSCPPACGZOOCGX)."""
     mk = metric_key(smiles)
     if not mk:
         raise ValueError(f"Unable to compute tautomer-canonical metric_key for SMILES: {smiles!r}")
@@ -73,7 +57,6 @@ def filter_embargoed_smiles(
     smiles_list: list[str],
     forbidden_metric_keys: set[str],
 ) -> tuple[list[int], int]:
-    """Return `(kept_indices, n_dropped)` filtering strictly by tautomer-canonical `metric_key`."""
     kept: list[int] = []
     dropped = 0
     for idx, smi in enumerate(smiles_list):
@@ -86,7 +69,6 @@ def filter_embargoed_smiles(
 
 
 def pack_morgan_bits_big_endian(bits_bool: np.ndarray) -> np.ndarray:
-    """Pack `(N, 2048)` boolean Morgan bits into `(N, 32)` uint64 using BIG-ENDIAN bit order."""
     arr = np.asarray(bits_bool, dtype=np.uint8)
     if arr.ndim != 2 or arr.shape[1] != 2048:
         raise ValueError(f"Expected (N, 2048) bit array, got {arr.shape}")
@@ -104,7 +86,6 @@ def _popcnt64(x: np.uint64) -> np.int32:
 
 @njit(parallel=True, cache=True)
 def popcount_fp_u64(fp: np.ndarray) -> np.ndarray:
-    """Exact bit popcount for `(N, 32)` uint64 big-endian Morgan2-2048 fingerprints."""
     n = fp.shape[0]
     out = np.empty(n, dtype=np.int32)
     for i in prange(n):
@@ -130,7 +111,6 @@ def mine_topk_same_formula_tanimoto(
     k: int,
     max_scan_per_group: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact Numba-parallel Top-K highest-Tanimoto same-formula rivals per owner (deduped by key_hash)."""
     n_own = owner_mc_row.shape[0]
     out_rows = np.full((n_own, k), -1, dtype=np.int64)
     out_tan = np.zeros((n_own, k), dtype=np.float32)
@@ -248,13 +228,6 @@ def build_permuted_swap_bags(
     b_perm: int,
     rng: np.random.Generator | None = None,
 ) -> tuple[list[dict], np.ndarray]:
-    """Construct `b_perm` SwapGuard permuted-spectrum bags from `bags`.
-
-    Swaps each chosen bag's spectrum with a bag of a DIFFERENT formula/mass.
-    CRITICAL INVARIANT: if no different-formula donor exists in the batch, the swap is skipped
-    for that slot while preserving exact `orig_target_idx` alignment for every emitted perm bag
-    (and returning `is_swapped` mask so loss only penalizes genuinely swapped spectra!).
-    """
     n = len(bags)
     if b_perm <= 0 or n < 2:
         return [], np.zeros((0,), dtype=np.bool_)
@@ -308,15 +281,6 @@ def build_full_corpus_isomer_index(
     hard_k: int = 24,
     max_scan_per_group: int = 1024,
 ) -> dict[str, Any]:
-    """Build the compact, strictly V4+H2-clean full-corpus isomer index (ZERO RDKit, ZERO sealed H2).
-
-    Produces:
-      - `owners.npz`: `owner_mol_id`, `owner_mc_row`, `owner_kh`, `owner_formula_id`, `owner_mass`,
-        `owner_scan_off`, `owner_scans`, `owner_weight`, `hard_mc_rows (N, K)`, `hard_tan (N, K)`,
-        `recip_grp_off`, `recip_grp_owners`
-      - `s3_clean.npz`: `clean_bag_indices` (excluding `blocked-fit-bags.parquet` AND H2 embargo!)
-      - `manifest.json`: full SHA-256 receipts & zero-leak audit.
-    """
     t0 = time.monotonic()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -642,7 +606,6 @@ def build_full_corpus_isomer_index(
 
 
 def _water_fill_cpu(n_pk: np.ndarray, valid: np.ndarray, p_max: int) -> np.ndarray:
-    """Exact CPU water-filling of peak budgets across scans (zero GPU syncs!)."""
     B, S = n_pk.shape
     take = np.zeros((B, S), dtype=np.int64)
     for b in range(B):
@@ -675,7 +638,6 @@ def pack_dense_spec_bag_cpu(
     *,
     p_max: int = 160,
 ) -> dict[str, np.ndarray]:
-    """Assemble dense `(B, P_max)` spectrum tensors on CPU inside the async prefetcher (ZERO `.item()` GPU syncs!)."""
     B, s_max = bag_scans.shape
     s_peaks = raw_np["s_peaks"].astype(np.int64)
     Su = len(s_peaks)
@@ -764,8 +726,6 @@ def pack_dense_spec_bag_cpu(
 
 
 class FullCorpusIsomerBagSource:
-    """80% V4+H2-clean `library_open_v2` (306k owners / 1.77M HR scans) + 20% clean `s3_fit` bag source."""
-
     def __init__(
         self,
         index_dir: Path,
@@ -816,7 +776,6 @@ class FullCorpusIsomerBagSource:
         self._s3_bags: list[dict] | None = None
 
     def load_s3_bags(self) -> list[dict]:
-        """Lazily load V4+H2-clean `s3_fit` bags (20% training source)."""
         if self._s3_bags is not None:
             return self._s3_bags
         s3_dir = check_unsealed(self.data_root / "tmp/iso_unified_20261124/lists-s3-strict")
@@ -865,7 +824,6 @@ class FullCorpusIsomerBagSource:
         *,
         p_recip_pair: float = 0.65,
     ) -> list[dict]:
-        """Sample a batch of `batch_size` hard same-formula `library_open_v2` slates (with reciprocal pairs!)."""
         bags: list[dict] = []
         pair_counter = 0
         while len(bags) < batch_size:
@@ -952,7 +910,6 @@ class FullCorpusIsomerBagSource:
         fid: int,
         rng: np.random.Generator,
     ) -> list[int]:
-        """Construct a hard same-formula slate of up to `k_cands` unique `mol_cache` rows."""
         slate: list[int] = []
         seen: set[int] = set()
         r_a = int(self.owner_mc_row[oi])
@@ -1010,7 +967,6 @@ class FullCorpusIsomerBagSource:
         return slate
 
     def sample_s3_batch(self, batch_size: int, rng: np.random.Generator) -> list[dict]:
-        """Sample a batch of `batch_size` V4+H2-clean `s3_fit` real retriever bags."""
         s3_bags = self.load_s3_bags()
         n = len(s3_bags)
         picks = rng.integers(0, n, size=batch_size)
@@ -1045,8 +1001,6 @@ class FullCorpusIsomerBagSource:
 
 @dataclass
 class PackedSpecMasterBatch:
-    """CPU/GPU-ready batch with zero-sync dense spectrum tensors + ragged molecule/physics tensors."""
-
     raw: dict[str, torch.Tensor]
     shape: RaggedShape
     spec_bag: dict[str, torch.Tensor]
@@ -1077,7 +1031,6 @@ def pack_specmaster_bags(
     pin: bool = False,
     rng: np.random.Generator | None = None,
 ) -> PackedSpecMasterBatch:
-    """Pack a list of bags (+ optional SwapGuard perm bags) into ONE RaggedShape + zero-sync dense spec_bag."""
     b_right = len(bags)
     perm_bags, perm_swapped = build_permuted_swap_bags(bags, b_perm, rng=rng) if b_perm > 0 else ([], np.zeros(0, dtype=np.bool_))
     all_bags = list(bags) + perm_bags
@@ -1269,8 +1222,6 @@ def pack_specmaster_bags(
 
 
 class AsyncBatchPrefetcher:
-    """Multi-threaded `FIRST_COMPLETED` pinned-memory async prefetcher (< 3 ms loader wait!)."""
-
     def __init__(
         self,
         make_batch_fn,

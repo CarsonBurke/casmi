@@ -1,5 +1,3 @@
-"""Describe the rank barriers on the locked distal offers, with no alternative decisions."""
-
 import math
 from pathlib import Path
 
@@ -18,7 +16,6 @@ OUT = model.source.ROOT / "margin.json"
 
 
 def ranks(keys, observed, records):
-    """Count strict score leads and use the immutable digest tie-breaker for placements."""
     names, amounts, physical, head = records
     correct = [i for i, name in enumerate(names) if name in keys]
     require(correct and len(head) >= LIMIT and len(names) == len(amounts) == len(physical), "wrong placement")

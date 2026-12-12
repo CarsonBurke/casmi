@@ -1,5 +1,3 @@
-"""Score one generated terminal joined to one permitted measured side, with or without site exchange."""
-
 from __future__ import annotations
 
 import sys
@@ -53,7 +51,6 @@ def affinity(
     prior,
     oxygen,
 ):
-    """A genuinely new endpoint is required per route. The judge checks alternate bridges separately."""
     k = 0
     score = np.empty(len(codes))
     route = np.empty(len(codes), np.int64)

@@ -1,5 +1,3 @@
-"""Fresh training fixtures only. Never open a real owner table in unit tests."""
-
 import itertools
 from pathlib import Path
 from types import SimpleNamespace

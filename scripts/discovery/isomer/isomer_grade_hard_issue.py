@@ -1,10 +1,3 @@
-"""Replay two matched catalogue encoders differing only in training exposure.
-
-The published 38064 numerical kernel is byte-pinned. Its arm labels name
-two array positions internally. At this boundary both positions must hold
-the catalogue architecture.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +18,7 @@ from scripts.discovery import refit_model as base
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
-ISSUER = "1961f516a1095c8f05327467d9592a0f1245ccf10890fe582e558b49060ae9b8"
+ISSUER = "50ce214f70298bb373891eee9dee422d565ff693d74ceed049f952d57387293b"
 ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
 ARMS = ("stratified", "hard")
 ROOT = first.ROOT.parent / "hard-issue"
@@ -136,7 +129,7 @@ def tape(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

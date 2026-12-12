@@ -1,9 +1,3 @@
-"""Owner-macro measurements of additional scan evidence on two pinned, unlabeled inputs.
-
-Run via cpujob as python -m scripts.v33.scan_fusion_read. No score files, labels,
-ranked candidates, other owner sets or train/validation knobs are consumed.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +34,6 @@ def _cos(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def _reconstruct(sources: np.ndarray, target: np.ndarray) -> dict[str, float]:
-    """Alternating aligned m/z bins. Selection and projections occur on the fitting fold only."""
     active = (sources > 0).any(axis=0) | (target > 0)
     y, x = target[active], sources[:, active]
     best = max(_cos(row, y) for row in x)
@@ -72,7 +65,6 @@ def _reconstruct(sources: np.ndarray, target: np.ndarray) -> dict[str, float]:
 
 
 def _m1_tic(spectra, sid: int) -> tuple[float, float]:
-    """Fraction of full TIC in fragments with a possible M+1 parent and two local sidebands."""
     loc = slice(spectra.off[sid], spectra.off[sid + 1])
     mz, tic = spectra.mz[loc], np.square(spectra.w[loc].astype(np.float64))
     below = mz < spectra.precursor_mz[sid] - FRAG_MARGIN
@@ -85,7 +77,6 @@ def _m1_tic(spectra, sid: int) -> tuple[float, float]:
 
 
 def _m1_specific(spectra, sid: int) -> tuple[float, float]:
-    """Apply the archived fragment-isotope-eligibility peak criteria, all adducts."""
     loc = slice(spectra.off[sid], spectra.off[sid + 1])
     mz, tic = spectra.mz[loc], np.square(spectra.w[loc].astype(np.float64))
     anchors = np.flatnonzero((tic >= 0.05 * tic.max()) & (mz < spectra.precursor_mz[sid] - 3.0))
@@ -109,7 +100,6 @@ def _tv(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _fusion_observations(spectra, ids, ev: ScanEvidence) -> dict[str, list[float]]:
-    """Measure duplicate stress, extra step influence and a separate leave-one-out prediction."""
     obs = defaultdict(list)
     if len(ids) < 2:
         return obs

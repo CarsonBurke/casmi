@@ -1,5 +1,3 @@
-"""TRAIN-only equality and throughput verification. No model or score reads."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ def _run(name, raw, rows, strict, log):
 
 
 def profile():
-    """Bounded sequential consumer tiles. No answers or query addresses."""
     from scripts.discovery.refit_catalogue_build import addresses
 
     bank = refit_catalogue.load()

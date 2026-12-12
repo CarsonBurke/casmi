@@ -1,10 +1,3 @@
-"""Stage-by-stage timing on the signed receiver physical menu, without answers.
-
-Timing uses only CUDA events inside CUDA graphs. External events partition
-a replay at the actual torch operator calls, including the adjoints. The
-separate plain replay has no profiling events within it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +31,6 @@ def observed():
 
 
 def adjoint(table):
-    """Synthetic, zero-mean per-owner directional derivative. No target lookup."""
     x = torch.randn((path_reader_fit.BATCH, table.store.width), device="cuda")
     return (x - x.mean(1, keepdim=True)) / len(x)
 

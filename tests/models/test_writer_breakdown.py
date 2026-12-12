@@ -1,5 +1,3 @@
-"""Synthetic V5 response recovery, including real isotope annotation and CPU encoding."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

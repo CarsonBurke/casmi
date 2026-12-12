@@ -1,5 +1,3 @@
-"""Reconstruct frozen supervised offsets from the original honest FIT memory partitions."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def routes(menu, folds):
-    """Verify that neither an example nor its donor was used by its search model."""
     plan = rel_oof._plan()
     owners, route = rel_oof._axes(plan)
     axis = plan._a
@@ -75,7 +72,6 @@ def routes(menu, folds):
 
 
 def reconstruct(x, live, ions, coeff, outside):
-    """Independent FP64 dot and normalized entropy calculation on one bounded block."""
     raw = x.double()
     z = torch.einsum("bkd,d->bk", raw, coeff.double()).masked_fill(~live, -torch.inf)
     n = live.sum(1).double()
@@ -107,12 +103,6 @@ def reconstruct(x, live, ions, coeff, outside):
 
 
 def verify(x, live, ions, targets, weights, z, miss, training, *, block=2048):
-    """Replay NLL and the regularized objective including per-channel RMS scaling.
-
-    The conditional optimizer normalizes within-menu contrasts over all
-    positions of rows containing a hit. The binary optimizer has two
-    positions on every row. Only the second has nonzero covariates.
-    """
     coeff, outside = weights["coeff"], weights["outside"]
     order_ss = torch.zeros_like(coeff, dtype=torch.double)
     null_ss = torch.zeros_like(outside, dtype=torch.double)

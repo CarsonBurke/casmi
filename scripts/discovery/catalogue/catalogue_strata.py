@@ -1,5 +1,3 @@
-"""Exact FIT uncertainty for eight independent rank strata over thirty-one leaders."""
-
 from __future__ import annotations
 
 import json
@@ -17,11 +15,6 @@ DEPTHS = tuple(range(sum(WIDTHS) + 1))
 
 
 def partition(n, fraction, variation, *, widths=WIDTHS, draws=32, passes=24):
-    """Return exact relative variances for fixed logits. Each row is one inventory.
-
-    Column h contains the fraction of full mass outside h exact leaders
-    and the normalised squared population spread of that residual.
-    """
     n = np.asarray(n)
     depth = sum(widths)
     require(
@@ -79,7 +72,6 @@ def summary(v):
 
 
 def log_bound(variance, log_floor):
-    """Sharp upper bound on -E log X from X >= exp(log_floor), E X=1 and Var X."""
     variance, log_floor = np.broadcast_arrays(variance, log_floor)
     require(
         np.isfinite(variance).all()
@@ -100,7 +92,6 @@ def log_bound(variance, log_floor):
 
 
 def envelopes(n, fraction, variation, fixed_and_strata, target):
-    """Bound the log gaps for all three proposals without additional sampling."""
     uniform = variation[:, 0] * mass.variance_factor(n, 0)
     absent = fraction[:, -1].copy()
     begin = 0

@@ -163,8 +163,6 @@ SAMPLE = {"anisole": "COc1ccccc1", "o-cresol": "Cc1ccccc1O", "2-methoxypyridine"
 
 
 def study(out, world: tuple[str, ...], sample: dict[str, str]):
-    """`world` indexed under `out` as `index` writes it, and what `reach` finds for `sample` (name -> SMILES) with
-    a vocabulary of every substituent: the sample, its cuts and its exchanges, with names and the seeds' SMILES."""
     seeds = pl.DataFrame({"id": range(len(world)), "smiles": world}, schema_overrides={"id": pl.UInt32})
     mols, cuts = cut_tables(seeds, 2)
     (out / "world").mkdir()
@@ -188,7 +186,6 @@ def exchanges(tmp_path_factory):
 
 
 def found(matches: pl.DataFrame, name: str, kind: str, how: str = "form", min_cores: int = 1) -> set[tuple[str, str]]:
-    """(seed, substituent) of a molecule's exchanges of a kind."""
     rows = matches.filter((pl.col("name") == name) & (pl.col("kind") == kind) & (pl.col("how") == how)
                           & (pl.col("cores") >= min_cores))
     return set(rows.select("seed_smiles", "sub").iter_rows())
@@ -344,7 +341,6 @@ def test_an_index_with_shards_missing_or_added_is_refused(tmp_path):
 
 @pytest.fixture(scope="module")
 def run(tmp_path_factory, monkeypatch_module):
-    """`reach`, `pairs`, `cost` and `report` over a world of phenols and a sample of four."""
     out = tmp_path_factory.mktemp("run")
     world = ("Oc1ccccc1", "CCOc1ccccc1", "O=c1cccc[nH]1", "Cc1ccc(O)cc1", "CCCCO", "CCCCOC", "c1ccc2ccccc2c1")
     sample = {"anisole": ("target", "COc1ccccc1"), "2-methoxypyridine": ("target", "COc1ccccn1"),

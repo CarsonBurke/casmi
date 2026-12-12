@@ -1,5 +1,3 @@
-"""Frozen v13 vs two-Forward ranker. No fit, cache extensions or submissions."""
-
 from __future__ import annotations
 
 import gc
@@ -34,7 +32,6 @@ F5 = ("fwd5", "fwd_v5")
 
 
 def readers():
-    """Use the deployed modules, including their own load_bundle and arm methods."""
     for mod, path in ((slotfill, "absent/slotfill.py"), (fusion, "fusion.py")):
         require(Path(mod.__file__).read_bytes() == (build.DATA / "src/casmi" / path).read_bytes(), path)
     path = build.DATA / "src/casmi/pipeline/v8_unify/replay.py"
@@ -86,7 +83,7 @@ def acquire(name, *, corrected=False):
     require(name in ("h1", "np500"), "historical panels only")
     from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import _attach_fwd_lce_col
 
-    checked(Path(d1.__file__), "3e4c53b0b0aed75b7a7282e784f0defd882d715b39ee4fd04ab027b84a1dd159")
+    checked(Path(d1.__file__), "cb1ca325f3f3411a0a7daf7264cab4f1b516a0c8c3e12529da2b1dc340ca2d4f")
     if corrected:
         from scripts.kaggle import v13_replay
 
@@ -119,8 +116,6 @@ class Grade:
 
 
 class Judge:
-    """Side table for grading. No truth or canonical alias enters the reader."""
-
     def __init__(self, slots, owners, canonical):
         self.keys = slots.select("qid", "ik14").with_columns(pl.Series("key", canonical))
         self.targets = owners.select("qid", "truth_key").sort("qid")

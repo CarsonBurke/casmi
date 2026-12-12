@@ -1,9 +1,3 @@
-"""Release measured reference edges on the issued raw owner and physical slot axes.
-
-No candidate truth, assigned composition, labels, or prior rank is used to select
-references. The frozen evidence prefix is joined for downstream auditing only.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -68,7 +62,6 @@ def _binding():
 
 
 def diagnostic_order(x):
-    """Strongest fragment match per identity. No prior, count bonus or menu cutoff."""
     valid = np.flatnonzero(x["matched"] >= 4)
     fields = (x["reference"], x["qscan"], x["key"], -x["full"], -x["fragment"], x["owner"])
     order = valid[np.lexsort(tuple(v[valid] for v in fields))]
@@ -77,7 +70,6 @@ def diagnostic_order(x):
 
 
 def candidates(lib, tables):
-    """Cross-formula alias screen on donor identities, once across all three tapes."""
     s = lib.stage
     mol = np.unique(np.concatenate([s.spec_mol[t["reference"]] for t in tables.values()]))
     require(len(mol) > 0 and (s.mol_metric_key[mol] != b"").all(), "unkeyed donor")
@@ -108,7 +100,6 @@ def candidates(lib, tables):
 
 
 def bind(x, lookup, bank, layout, menu):
-    """Join a donor key to all and only its admitted physical representatives."""
     require(np.array_equal(menu.ids, bank.ids) and menu.policy == "evidence", "mismatched shortlist")
     pairs = np.rec.fromarrays([x["owner"], x["key"]], names="owner,key")
     unique, inverse = np.unique(pairs, return_inverse=True)
@@ -197,7 +188,6 @@ def issue(profile):
 
 
 def load(role, pin):
-    """Use link[t] to gather off[k]:off[k+1] positions for reference edge t."""
     require(role in ROLES and ROOT.resolve() == Path.cwd() / ROOT, "untrusted role")
     doc = json.loads(source._bound(ROOT / "receipt.json", pin).read_bytes())
     require(doc["binding"] == _binding() and set(doc["roles"]) == set(ROLES), "wrong reference policy")
@@ -212,7 +202,7 @@ def load(role, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("profile", "issue"))
     args = parser.parse_args()
     set_num_threads(min(grant(), config.NUMBA_NUM_THREADS))

@@ -1,5 +1,3 @@
-"""Recover the full authenticated calibrated FIT donor prefix before skeleton truncation."""
-
 from pathlib import Path
 
 import numpy as np

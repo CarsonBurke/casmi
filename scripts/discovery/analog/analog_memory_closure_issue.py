@@ -1,5 +1,3 @@
-"""Resolve three competing physical generation routes on one catalogue log scale."""
-
 from time import perf_counter
 
 import numpy as np
@@ -61,7 +59,6 @@ def inventory_size():
 
 
 def recovered(old, new, posterior, aliases, size):
-    """Offer the same molecule at most once, preserving all original source offsets."""
     c = old["logits"][plans.old.ARMS.index("completion"), :, :128]
     h = old["logits"][plans.old.ARMS.index("preserve"), :, 128:]
     w = new["logits"][wide.PRESERVE]

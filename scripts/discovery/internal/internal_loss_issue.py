@@ -1,5 +1,3 @@
-"""Issue matched internal transition and joint product evidence."""
-
 from __future__ import annotations
 
 import sys

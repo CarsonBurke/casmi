@@ -1,5 +1,3 @@
-"""Balanced contacts calibrated against every same-side H-transfer on FIT scaffolds."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,7 +13,6 @@ COLUMNS = ("independent", "rewired", "bridges", "mean_degree", "min_degree", "me
 
 @njit(cache=True)
 def assignments(keys, lengths):
-    """Each legal endpoint gets its exact occupied atom and neighbour labels."""
     ptr = np.zeros(len(keys) + 1, np.int64)
     for i in range(len(keys)):
         for node in keys[i, 1 : keys[i, 0] + 1]:
@@ -63,7 +60,6 @@ def counts(classes, ptr, cuts, weight):
 
 
 def fit(keys, lengths, cuts):
-    """The alternative prior and scaffold-matched null share exact hierarchical contexts."""
     owners = cuts[:, 0]
     weight = 1.0 / np.bincount(owners)[owners]
     contexts, ptr = assignments(keys, lengths)
@@ -107,7 +103,6 @@ def likelihood(a, b, tables):
 
 @njit(cache=True)
 def summarize(atoms, edges, order, tables, out):
-    """A disconnected drawing has no balanced full-set splice explanation."""
     off, nbr, bond = csr_of(len(atoms), edges, order)
     if not len(atoms):
         raise ValueError("missing graph")
@@ -147,7 +142,6 @@ def summarize(atoms, edges, order, tables, out):
 
 @njit(cache=True, nogil=True)
 def scores(rows, tables):
-    """Exact physical certificates in the generated ledger."""
     values = np.zeros((len(rows), len(COLUMNS)), np.float32)
     for j, row in enumerate(rows):
         n = row[0]
@@ -164,7 +158,6 @@ def scores(rows, tables):
 
 @njit(cache=True, nogil=True)
 def sites(rows, tables):
-    """Exact original atom sites. Redirect every marked contraction to the full graph reader."""
     values = np.zeros((len(rows), len(COLUMNS)), np.float32)
     for j, row in enumerate(rows):
         n = np.count_nonzero(row[:, 0])

@@ -1,9 +1,3 @@
-"""Bind live V5 Writer, measured and upstream supervision on public development queries.
-
-This is a judge-side measurement. The exclusion maps contain answer-derived decisions
-and belong in training custody. Never send them or this module to blind inference.
-"""
-
 from __future__ import annotations
 
 import json
@@ -127,11 +121,6 @@ def base_inputs():
 
 
 def measured_copy_owners(inputs, teacher, molecules, removed):
-    """The raw release already certified all writer training scans.
-
-    Check the extra teacher-only rows independently in the global raw guard and
-    on raw corpus peaks outside that library. Block whole owners for any hit.
-    """
     signed = inputs.roles["inputs"]
     scans = pl.read_parquet(
         inputs.bind(PACK + "spectra.parquet", _signed(signed, "wpack2_p128_guarded/spectra.parquet")),

@@ -1,12 +1,3 @@
-"""Source-tree relation inference on supplied V34 evidence and authenticated weights.
-
-Use score() on a projected grid, or LiveRelation on a complete raw or packed
-roster. The latter supplies the three V34 controls and relation_* slot means
-from one Forward call per nonempty block. No asset or historical grid lookup.
-The registered issuer's Python dependencies are required at runtime. This
-issues scores only. The staged reader and CSV contract exclude relation arms.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +15,6 @@ SCORES = tuple("relation_" + name for name in relational.ARMS)
 
 
 def load(weights_bytes: bytes, sha256: str, device: str | torch.device) -> dict[str, relational.Relation]:
-    """Load all three fitted arms from bytes pinned by the caller before decoding."""
     if type(weights_bytes) is not bytes or hashlib.sha256(weights_bytes).hexdigest() != sha256:
         raise ValueError("Wrong relation weights digest")
     try:
@@ -48,7 +38,6 @@ def load(weights_bytes: bytes, sha256: str, device: str | torch.device) -> dict[
 
 
 def score(models, data, device: str | torch.device) -> dict[str, np.ndarray]:
-    """Restore local, paired and recycled logits to the projected scan-major rows."""
     if tuple(models) != relational.ARMS or any(
         not isinstance(m, relational.Relation)
         or m.arm != arm
@@ -62,8 +51,6 @@ def score(models, data, device: str | torch.device) -> dict[str, np.ndarray]:
 
 
 class LiveRelation(live_reader.LiveReader):
-    """Use the live reader's raw observation packing and owner binding unchanged."""
-
     def __init__(self, raw, weights_bytes: bytes, sha256: str):
         self.raw = raw
         self.models = load(weights_bytes, sha256, raw.device)
@@ -103,11 +90,6 @@ class LiveRelation(live_reader.LiveReader):
         challenger="relation_recycled",
         limit=25,
     ) -> live_reader.Result:
-        """Score all arms. Supply aligned Direct scores and canonical keys to exchange ranks.
-
-        Use ranking.order for comparisons. Tied challengers inherit incumbent order.
-        Owners without scans retain that order. Repeats are allowed for score-only calls.
-        """
         groups = tuple(scan_groups)
         out, blocks = serving.plan(store, spectra, groups, slot_owner, slot_rows)
         owners = np.asarray(slot_owner, dtype=np.int64)

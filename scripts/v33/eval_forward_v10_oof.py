@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""Standalone GPU Evaluation of Forward-v10 2-Fold OOF (`foldA`, `foldB`, `ensemble_mean`) vs Forward-v8.
-
-Features:
-  1. Evaluates `foldA`, `foldB`, and `2-fold mean ensemble` on `eval_1012` (and/or `eval_1012_v13cond`)
-     against `Forward-v8` (from `--v8-scores-parquet` or freshly scored from `--v8-ckpt`).
-  2. Reports paired family-cluster bootstrap 95% CIs across all 7 Rule-1 cells
-     (`np250, np_lowlit, np_highlit, heavy550_notwin, pub, e180, c3`) + `cho_only` + `v13_C2`
-     (`all`, `sf`, `sf_no_c1`) + `overall_915q` + same-formula truth-wins rate & median same-formula
-     `ll_fwd` margin.
-  3. Supports `--check-oof-margin-pack <pretrain_slates_dir>` (e.g. 60 random shards balanced across
-     f0/f1 and f2/f3) to compute per-fold `foldA` vs `foldB` OOF same-formula truth-wins & median
-     margin separately, plus optional IS/OOS ratio parity check (`<= 1.2`).
-  4. Deduplicates unique `(mol_id, smiles, eff_cand_adduct)` before GPU inference via
-     `casmi.forward.serve_scorer.score_bags_forward_v5` while strictly preserving per-candidate
-     `cand_adducts` (NEVER overwriting with query-level `[M+H]+`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -86,11 +69,6 @@ REPORT_CELLS: tuple[str, ...] = (
 
 
 def extract_cand_adducts(df: pl.DataFrame) -> list[str | None] | None:
-    """Extract per-candidate adduct overrides WITHOUT overwriting normal rows with query-level `[M+H]+`.
-
-    Preserves `hyp_adduct` whenever `is_alt_precursor_hyp != 0` (or when a per-candidate
-    `cand_adduct` column is explicitly provided). Returns `None` if no candidate overrides exist.
-    """
     cols = set(df.columns)
     if "is_alt_precursor_hyp" in cols and "hyp_adduct" in cols:
         out: list[str | None] = []
@@ -178,7 +156,6 @@ def score_dedup_pairs_with_ckpt(
     use_domain_em: bool = True,
     chunk_queries: int = 480,
 ) -> np.ndarray:
-    """Score deduplicated `(q_key_col, smiles, eff_cand_adduct)` rows with one Forward checkpoint."""
     model, _cfg, adduct_vocab = load_native_forward_v5(ckpt_path, device=device)
     amp_dtype = torch.bfloat16 if device.type == "cuda" else None
     n_tot = uniq_df.height
@@ -243,7 +220,6 @@ def paired_family_bootstrap(
     n_boot: int = 2000,
     seed: int = 20261211,
 ) -> dict[str, Any]:
-    """Paired family-cluster bootstrap 95% CI for `mean(B) - mean(A)` over `uids`."""
     valid_u = [u for u in uids if u in val_a and u in val_b and math.isfinite(val_a[u]) and math.isfinite(val_b[u])]
     if not valid_u:
         return {"n": 0, "n_fam": 0, "mean_a": 0.0, "mean_b": 0.0, "delta": 0.0, "ci_lo": 0.0, "ci_hi": 0.0}
@@ -279,7 +255,6 @@ def compute_query_rr_and_sf_metrics(
     score_col: str,
     uids_all: Sequence[str] | None = None,
 ) -> dict[str, dict[str, float]]:
-    """Compute per-query `rr25`, `hit1`, `sf_win` (same-formula truth wins), and `sf_margin` (`ll_truth - max_sf_rival`)."""
     rr_map: dict[str, float] = {}
     h1_map: dict[str, float] = {}
     sf_win_map: dict[str, float] = {}
@@ -344,7 +319,6 @@ def build_eval_panel_cells(
     queries_path: Path = DEFAULT_QUERIES,
     v13_path: Path = DEFAULT_V13_REPLAY,
 ) -> dict[str, list[str]]:
-    """Build all 7 Rule-1 cells + `cho_only` + `v13_C2` (`all/sf/sf_no_c1`) + `overall_915q`."""
     uids = [str(u) for u in meta.get("uids_all", df_slate["query_id"].unique().to_list())]
     slices = meta.get("slices_uids", {})
     c3_slices = meta.get("c3_slices_uids", {})
@@ -440,7 +414,6 @@ def evaluate_score_columns_on_panel(
     n_boot: int = 2000,
     seed: int = 20261211,
 ) -> dict[str, Any]:
-    """Compare each candidate score column against `baseline_col` across all cells with family-cluster CIs."""
     uids_all = list(cells.get("all_1012", df["query_id"].unique().to_list()))
     base_m = compute_query_rr_and_sf_metrics(df, baseline_col, uids_all=uids_all)
 
@@ -495,7 +468,6 @@ def summarize_oof_fold_parity(
     oos_sub_metrics: Mapping[str, dict[str, float]] | None = None,
     max_is_oos_ratio: float = 1.2,
 ) -> dict[str, Any]:
-    """Summarize foldA vs foldB OOF same-formula truth-wins, median margin, and IS/OOS parity gate."""
     def _fold_stats(m: Mapping[str, dict[str, float]]) -> dict[str, Any]:
         rr = list(m["rr"].values())
         h1 = list(m["h1"].values())
@@ -561,7 +533,6 @@ def run_oof_margin_pack_check(
     max_peaks: int = 128,
     skip_oof_check: bool = False,
 ) -> dict[str, Any]:
-    """Sample `n_shards` balanced pretrain shards and check foldA/foldB OOF parity + IS/OOS ratio."""
     if not skip_oof_check:
         verify_oof_ckpt_excluded_folds(foldA_ckpt, {0, 1})
         verify_oof_ckpt_excluded_folds(foldB_ckpt, {2, 3})

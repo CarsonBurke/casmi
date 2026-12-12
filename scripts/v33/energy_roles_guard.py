@@ -1,5 +1,3 @@
-"""Guard alternate matched acquisitions before projecting separate fit and held rosters."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +37,6 @@ def empty(ids, pmz, off, mz, w):
 
 
 def inventory(frame, sp):
-    """One projection from the same signed acquisition rows. No other physical peaks enter the audit."""
     ids = np.ascontiguousarray(frame.select("s", "t").to_numpy()).ravel()
     require(len(np.unique(ids)) == len(ids) and sp.kept[ids].all(), "reused scan")
     ce = sp.ce[ids]
@@ -92,7 +89,6 @@ def exact_repeats(bank, priority, selected):
 
 @njit(cache=True)
 def occupancy(off, mz):
-    """One bit per 50 mDa bin modulo 4096. Collisions only add candidates."""
     bits = np.zeros((len(off) - 1, 64), np.uint64)
     for i in range(len(bits)):
         for k in range(off[i], off[i + 1]):
@@ -123,7 +119,6 @@ def viable(row, mass, weight, order):
 
 @njit(cache=True)
 def possible_bins(bits, refs, f_mz, f_p, g_mz, g_p):
-    """Conservative prefix of the same entropy upper bound as lib._possible_copies."""
     keep = np.zeros(len(refs), np.bool_)
     a, b = np.argsort(-f_p), np.argsort(-g_p)
     for i, r in enumerate(refs):
@@ -132,7 +127,6 @@ def possible_bins(bits, refs, f_mz, f_p, g_mz, g_p):
 
 
 def possible(bits, prepared, index, refs):
-    """Use the shared upper bound to avoid allocating an adduct tensor on impossible edges."""
     a, b = prepared.f_off[index : index + 2]
     c, d = prepared.g_off[index : index + 2]
     return possible_bins(
@@ -146,7 +140,6 @@ def possible(bits, prepared, index, refs):
 
 
 def copy_edges(bank, groups, priority, batch=1024):
-    """Use only earlier measurements of this pair or independent lower-priority folds."""
     n = len(groups)
     bits = occupancy(bank.peak_off, bank.peak_mz)
     start = groups.searchsorted(groups)

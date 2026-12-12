@@ -1,5 +1,3 @@
-"""Comprehensive unit tests for BondFrontierState and GraphCompletionDecoder."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -111,7 +109,6 @@ def _mol_to_kekule_arrays(smiles: str) -> tuple[str, np.ndarray, np.ndarray, np.
 
 
 def test_frontier_100_percent_validity_across_55_diverse_np_formulas():
-    """Verify 100% exact-formula connected RDKit-sanitizable validity under worst-case random logits."""
     rng = np.random.default_rng(20261204)
     n_valid = 0
     for formula in DIVERSE_NP_FORMULAS:
@@ -147,7 +144,6 @@ def test_frontier_100_percent_validity_across_55_diverse_np_formulas():
     ],
 )
 def test_empty_start_and_partial_donor_exact_roundtrip(smiles: str):
-    """Oracle logits reconstruct exact canonical SMILES & metric_key in BOTH empty-start and partial-donor modes."""
     form, elems, charges, hs, bonds = _mol_to_kekule_arrays(smiles)
     n = len(elems)
     want_key = metric_key(smiles)
@@ -218,7 +214,6 @@ def test_empty_start_and_partial_donor_exact_roundtrip(smiles: str):
 
 
 def test_frontier_rejects_infeasible_donor_and_checks_step_invariants():
-    """A benzene donor (DBE=4) cannot seed an alkane C10H22 (DBE=0); illegal steps raise ValueError."""
     _, benz_e, benz_q, _, benz_b = _mol_to_kekule_arrays("c1ccccc1")
     assert not BondFrontierState.can_seed("C10H22", benz_e, benz_b, benz_q)
     assert BondFrontierState.can_seed("C10H14", benz_e, benz_b, benz_q)
@@ -237,7 +232,6 @@ def test_frontier_rejects_infeasible_donor_and_checks_step_invariants():
 
 
 def test_kekulize_drawn_bonds_roundtrip():
-    """Verify aromatic code-4 bond matrix converts cleanly to Kekule 1/2 + aromatic mask."""
     mol = Chem.MolFromSmiles("c1ccc2c(c1)cc[nH]2")
     n = mol.GetNumAtoms()
     elems = np.array([a.GetAtomicNum() for a in mol.GetAtoms()], dtype=np.int16)
@@ -309,7 +303,6 @@ def _make_dummy_batch(b: int = 2, n: int = 12, p: int = 24, device: str = "cpu")
 
 
 def test_graph_completion_decoder_6block_192_forward_backward_and_fp16_parity():
-    """Verify default 6-block width-192 v2 architecture, Morgan2 head, mid-stack frag attn, and FP16 parity."""
     cfg = GraphCompletionConfig(d_model=192, d_pair=192, n_layers=6, n_heads=6, triangle_rank=32, spec_layers=2)
     model = GraphCompletionDecoder(cfg)
     assert len(model.blocks) == 6
@@ -382,7 +375,6 @@ def test_graph_completion_decoder_6block_192_forward_backward_and_fp16_parity():
 
 
 def test_sample_complete_empty_and_partial_modes_100_percent_valid():
-    """End-to-end multi-round sampling produces 100% valid exact-formula connected graphs in both modes."""
     cfg = GraphCompletionConfig(d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4)
     model = GraphCompletionDecoder(cfg).eval()
     (
@@ -422,8 +414,6 @@ def test_sample_complete_empty_and_partial_modes_100_percent_valid():
 
 
 def test_zero_target_valence_leak_identical_partial_features():
-    """Fix #1: Two distinct target completions (sulfonate S(V=6) vs thiol-triol S(V=2)) sharing the
-    same formula and observed partial graph MUST yield bit-identical model input features!"""
     f_a, e_a, q_a, h_a, b_a = _mol_to_kekule_arrays("CCCCS(=O)(=O)O")
     f_b, e_b, q_b, h_b, b_b = _mol_to_kekule_arrays("SCC(O)C(O)CO")
     assert f_a == f_b == "C4H10O3S"
@@ -466,7 +456,6 @@ def test_zero_target_valence_leak_identical_partial_features():
 
 
 def test_dynamic_hypervalent_sulfonate_and_phosphate_expansion():
-    """Fix #3a: BondFrontierState dynamically expands S(2->4->6) and P(3->5) preserving 100% validity."""
     st = BondFrontierState.from_formula("C4H10O3S")
     s_idx = int(np.flatnonzero(st.atoms == 16)[0])
     assert int(st.valences[s_idx]) == 2
@@ -505,7 +494,6 @@ def test_dynamic_hypervalent_sulfonate_and_phosphate_expansion():
 
 
 def test_signed_adduct_and_dustbin_soft_fragment_attention():
-    """Fix #2: Verify negative-mode [M-H]- & carrier [M+Na]+ exact mass alignment and dustbin suppression."""
     torch.manual_seed(0)
     attn = SoftFragmentCrossAttention(d_model=24, d_pair=16, n_heads=4).eval()
     with torch.no_grad():
@@ -562,7 +550,6 @@ def _mol_csr(smiles: str):
 
 
 def test_wl2_mcs_core_homologous_pair():
-    """WL-2 MCS extractor finds a large connected proper core between cross-formula homologous NPs."""
     t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")
     d = _mol_csr("O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12")
     core = extract_wl2_mcs_core(t[0], t[1], t[4], t[5], t[6], d[0], d[1], d[4], d[5], d[6])
@@ -571,7 +558,6 @@ def test_wl2_mcs_core_homologous_pair():
 
 
 def test_v3_curriculum_xform_mcs_and_low_keep_zero_leak():
-    """v3 curriculum supports `xform_mcs` (with boundary perturbation) and `low_keep` (10%-40%) cleanly."""
     t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")
     d = _mol_csr("O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12")
     core = extract_wl2_mcs_core(t[0], t[1], t[4], t[5], t[6], d[0], d[1], d[4], d[5], d[6])
@@ -594,7 +580,6 @@ def test_v3_curriculum_xform_mcs_and_low_keep_zero_leak():
 
 
 def test_sample_complete_graphs_cross_query_batched_parity():
-    """Cross-query batched `sample_complete_graphs` + `render_graph_payload` yields 100% valid graphs (incl. sulfonate!)."""
     torch.manual_seed(0)
     cfg = GraphCompletionConfig(d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4, fp_bits=64)
     model = GraphCompletionDecoder(cfg).eval()
@@ -631,7 +616,6 @@ def test_sample_complete_graphs_cross_query_batched_parity():
 
 
 def test_cosine_gated_donor_builder_v3():
-    """Verify cosine gate (`>=0.70`) blocks noisy cross-formula donors and boosts draw budget for strong homologs."""
     import sys
     from pathlib import Path
 
@@ -668,9 +652,6 @@ def test_cosine_gated_donor_builder_v3():
 
 
 def test_p1_fp16_autocast_padded_graphs_and_nonfinite_logit_guard() -> None:
-    """P1 regression: (1) full FP32-weight decoder under FP16/BF16 autocast AND explicit FP16 pair-block on
-    padded graphs produces finite, valid outputs (zero `-1e9` FP16 overflow!); (2) non-finite active logits
-    fail closed BEFORE frontier selection; (3) `summarize_fp16_graph_draws` counts `None` draws explicitly."""
     from casmi.specworld.discrete_generator import (
         GraphCompletionConfig,
         GraphCompletionDecoder,
@@ -785,8 +766,6 @@ def test_p1_fp16_autocast_padded_graphs_and_nonfinite_logit_guard() -> None:
 
 
 def test_p1_h2_embargo_mask_alignment_and_polarity_manifest_verification(tmp_path: Path) -> None:
-    """P1 regression: H2 mask verifies `library_structures_sha256` & length before masking; distill bank
-    verifies single `polarity_manifest_sha256` binding ordered keys + all6/pos/neg on load."""
     import hashlib
     import json
 
@@ -867,9 +846,6 @@ def test_p1_h2_embargo_mask_alignment_and_polarity_manifest_verification(tmp_pat
 
 
 def test_p1_strict_eval_donor_embargo_and_empty_roster_unresolved() -> None:
-    """P1 regression: (1) original `seed_smiles` AND `cross_formula_donors` are filtered against donor embargo
-    BEFORE graph construction; (2) blind queries with empty candidate rosters are marked unresolved and NEVER
-    inherit `truth_formula`."""
     from casmi.chem import metric_key
     from scripts.specworld.eval_graph_completion_v3 import (
         build_partial_donors_v3,
@@ -923,8 +899,6 @@ def test_p1_strict_eval_donor_embargo_and_empty_roster_unresolved() -> None:
 
 
 def test_p1_xform_neighbor_digest_binding_and_train_split_invariant(tmp_path: Path) -> None:
-    """P1 regression: `verify_xform_neighbor_store` binds ordered molecule + split digests and enforces
-    `split[nbr_idx] == 0` for all loaded training neighbors (fail closed on staleness or val leak)."""
     import hashlib
     import json
 
@@ -1028,8 +1002,6 @@ def test_p1_xform_neighbor_digest_binding_and_train_split_invariant(tmp_path: Pa
 
 
 def test_p2_oversized_decode_job_split_and_sampler_cap_enforcement() -> None:
-    """P2 regression: oversized single decode jobs are split to `<= max_draws_per_bucket` BEFORE allocation,
-    and `sample_complete_graphs(..., max_total_draws=...)` enforces the cap at the sampler boundary."""
     from casmi.specworld.discrete_generator import GraphCompletionConfig, GraphCompletionDecoder
     from scripts.specworld.eval_graph_completion_v3 import DECODE_BUCKETS, plan_bucket_decode_batches
 
@@ -1088,8 +1060,6 @@ def test_p2_oversized_decode_job_split_and_sampler_cap_enforcement() -> None:
 
 
 def test_v4_core_rewrite_ring_opening_bridge_break_and_regioisomer_shift():
-    """GC v4: `BondFrontierState.break_bond` unlocks donor single/double ring & bridge breaks (even at e_rem==0!),
-    reconstructing exact target regioisomer from a contaminated donor core with 100% invariant preservation."""
     truth_smi = "Cc1c(O)c(O)c(O)c2c1CN(C(CC(C)C)C(=O)O)C2=O"
     seed_smi = "Cc1c(O)c(O)c(O)c2c1C(=O)N(C(CC(C)C)C(=O)O)C2"
     f_t, e_t, q_t, h_t, b_t = _mol_to_kekule_arrays(truth_smi)
@@ -1137,8 +1107,6 @@ def test_v4_core_rewrite_ring_opening_bridge_break_and_regioisomer_shift():
 
 
 def test_v4_core_rewrite_100_percent_validity_stress_diverse_nps():
-    """GC v4: Aggressive unlocked core-rewrite (ring openings + bridge detaches + donor single breaks)
-    preserves 100.00% exact-formula connected zero-radical RDKit-sanitizable validity across diverse & heavy NPs."""
     from casmi.specworld.bond_frontier import advance_frontier_batch, try_core_rewrite_batch
 
     seed_smis = [
@@ -1218,8 +1186,6 @@ def test_v4_core_rewrite_100_percent_validity_stress_diverse_nps():
 
 
 def test_v4_incompatible_donor_alignment_and_wrong_core_synth():
-    """GC v4: `align_incompatible_donor_core` injects real donor wrong bonds & `wrong_core_synth` injects
-    regioisomer/wrong-ring edits with zero target-valence leak and finite `loss_wrong_bond` gradients."""
     from casmi.specworld.graph_completion_data import align_incompatible_donor_core
 
     t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")
@@ -1245,8 +1211,6 @@ def test_v4_incompatible_donor_alignment_and_wrong_core_synth():
 
 
 def test_v4_sample_complete_graphs_core_rewrite_and_cfg_fp16_zero_nans():
-    """GC v4: End-to-end `allow_core_rewrite=True` + `cfg_scale=0.8` produces 100% valid exact-formula graphs
-    and 0 NaNs even in pure FP16 with a 0-peak row and a contaminated donor core!"""
     torch.manual_seed(42)
     cfg = GraphCompletionConfig(
         d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4, fp_bits=64,
@@ -1292,8 +1256,6 @@ def test_v4_sample_complete_graphs_core_rewrite_and_cfg_fp16_zero_nans():
 
 
 def test_retainer_p1_batch_composition_independence_c3h6_vs_c8h18() -> None:
-    """Retainer P1 #1: Completed GCv4 draws freeze permanently on their own per-draw stopping horizon
-    so batch peers (e.g. an unrelated C8H18 job) NEVER trigger extra rewrites or alter scores."""
     from casmi.specworld.discrete_generator import GraphCompletionOutputs
 
     cfg = GraphCompletionConfig(
@@ -1397,8 +1359,6 @@ def test_retainer_p1_batch_composition_independence_c3h6_vs_c8h18() -> None:
 
 
 def test_retainer_p1_gc_serve_checkpoint_metadata_binding_v4_vs_v3(tmp_path: Path) -> None:
-    """Retainer P1 #2: `gc_serve.py` explicitly binds donor policy, core-rewrite, and 0.5|0.0 split-budget CFG
-    to checkpoint metadata (activating v4 for v4 checkpoints, keeping v3 checkpoints v3, and failing closed on mismatch)."""
     from unittest import mock
 
     import polars as pl
@@ -1514,9 +1474,6 @@ def test_retainer_p1_gc_serve_checkpoint_metadata_binding_v4_vs_v3(tmp_path: Pat
 
 
 def test_retainer_p2_bond_frontier_double_bridge_and_donor_pair_state_cleanup() -> None:
-    """Retainer P2 #4: On a 3-carbon C0-C1=C2 fixture:
-    (a) `allow_bridge=False` tests connectivity after the FULL proposed bond decrement (blocking double-bond bridge deletion in BOTH Numba and Python);
-    (b) releasing a detached neutral donor atom clears its entire incident `donor_pair_state` row & column."""
     from casmi.specworld.bond_frontier import try_core_rewrite_batch
 
     elems = np.array([6, 6, 6], dtype=np.int16)
@@ -1569,8 +1526,6 @@ def test_retainer_p2_bond_frontier_double_bridge_and_donor_pair_state_cleanup() 
 
 
 def test_retainer_p2_wrong_core_rejects_unchanged_pentane_hexane_and_disconnected_synth() -> None:
-    """Retainer P2 #5: Wrong-core donor admission rejects unchanged pentane->hexane, and synthetic
-    wrong-core edits reject disconnected cores and unchanged cores."""
     from casmi.specworld.graph_completion_data import (
         _is_connected_bmat,
         align_incompatible_donor_core,
@@ -1626,11 +1581,6 @@ def test_retainer_p2_wrong_core_rejects_unchanged_pentane_hexane_and_disconnecte
 
 
 def test_retainer_p1_p2_eval_v4_formula_guard_fp2_keying_provenance_and_full_copy_audit() -> None:
-    """Retainer P1 #3 & P2 #7:
-    (a) Guarded formula resolver never falls back to oracle `blind_formula` on empty roster;
-    (b) Formula #2 candidates are scored with `(qid, formula_2)`'s FP (never formula #1's FP!);
-    (c) Donor vs empty-start provenance is preserved and attributed cleanly;
-    (d) Forensic copy audit inspects ALL admitted donor jobs across both channels & misses, not just z_np hits."""
     from scripts.specworld.eval_graph_completion_v3 import resolve_query_formula_menu
     from scripts.specworld.eval_graph_completion_v4 import (
         audit_admitted_donor_jobs,
@@ -1775,8 +1725,6 @@ def test_retainer_p1_p2_eval_v4_formula_guard_fp2_keying_provenance_and_full_cop
 
 
 def test_retainer_p1_stochastic_batch_order_and_draw_cap_invariance() -> None:
-    """Retainer P1-1: Stochastic draws (`temp > 0`) MUST be 100% bit-identical across batch order
-    (`C6H14` alone vs prepended/appended with `C8H18`) AND across `max_total_draws` chunk caps!"""
     from casmi.specworld.discrete_generator import GraphCompletionOutputs
 
     cfg = GraphCompletionConfig(
@@ -1854,8 +1802,6 @@ def test_retainer_p1_stochastic_batch_order_and_draw_cap_invariance() -> None:
 
 
 def test_retainer_p1_checkpoint_version_explicit_only_and_conflict_fail_closed() -> None:
-    """Retainer P1-2: Explicit v2/v3 checkpoints with trainer-emitted `val_mean_v4` / `wrong_core_loss`
-    MUST resolve strictly to v2/v3 (NEVER v4!), and conflicting version/curriculum/flag metadata MUST raise ValueError."""
     from casmi.specworld.gc_serve import (
         GraphCompletionServeConfig,
         detect_gc_checkpoint_version,
@@ -1902,8 +1848,6 @@ def test_retainer_p1_checkpoint_version_explicit_only_and_conflict_fail_closed()
 
 
 def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
-    """Retainer P1-3: Legacy cached jobs without versioned prep receipts or missing audit fields MUST fail closed
-    (never bypass formula guard or default missing audit counters to 0)."""
     from casmi.specworld.gc_serve import GraphCompletionServeConfig
     from scripts.specworld.eval_graph_completion_v4 import (
         REQUIRED_REGIME_AUDIT_POOLS,
@@ -1980,8 +1924,6 @@ def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
 
 
 def test_retainer_p1_gc_serve_and_eval_v4_unified_donor_planner_parity(tmp_path: Path) -> None:
-    """Retainer P1-4: Live `gc_serve.py` and `eval_graph_completion_v4.py` (including the FP16 timing probe)
-    MUST share ONE identical donor builder & draw planner producing bit-identical job lists and draw budgets."""
     from unittest import mock
 
     import polars as pl
@@ -2099,9 +2041,6 @@ def test_retainer_p1_gc_serve_and_eval_v4_unified_donor_planner_parity(tmp_path:
 
 
 def test_retainer_r3_p1_raw_seed_mks_cannot_bypass_canonical_embargo() -> None:
-    """Retainer Round-3 P1-1: Raw InChIKey hints (`seed_mks`) MUST NEVER skip canonical tautomerization
-    (`metric_key`) during donor exclusion (acetone embargo rejects enol WITH or WITHOUT raw hint!), and
-    `v4clean` audit validation fails closed immediately on any embargo leak."""
     from rdkit import Chem
 
     from casmi.specworld.gc_serve import (
@@ -2157,10 +2096,6 @@ def test_retainer_r3_p1_raw_seed_mks_cannot_bypass_canonical_embargo() -> None:
 
 
 def test_retainer_r3_p1_prep_receipts_reject_formula_job_audit_and_retrieval_mismatches() -> None:
-    """Retainer Round-3 P1-2: Receipts MUST bind ordered `(qid, scan_ids)`, current guarded formulas,
-    planner config, exact serialized job payloads, and exact per-pool audit counts — rejecting the
-    `C2H6` receipt + `C3H8` donor job + zero-donor audit + `C4H10` runtime formula mismatch AND
-    positional retrieval joins."""
     from casmi.specworld.gc_serve import GraphCompletionServeConfig
     from scripts.specworld.eval_graph_completion_v4 import (
         build_prep_receipt,
@@ -2328,9 +2263,6 @@ def test_retainer_r3_p1_prep_receipts_reject_formula_job_audit_and_retrieval_mis
 
 
 def test_retainer_r3_p1_eval_v4_matches_live_cap_quotas_policy_and_fp16_dtype() -> None:
-    """Retainer Round-3 P1-3: `eval_graph_completion_v4.py` MUST match live `gc_serve.py` in per-query
-    DB-incumbent cap (`24` -> `[16, 8]` with DB incumbents; `32` -> `[21, 11]` when empty DB),
-    checkpoint-resolved v4 policy, and default `torch.float16` autocast dtype."""
     import argparse
     import inspect
 
@@ -2397,9 +2329,6 @@ def test_retainer_r3_p1_eval_v4_matches_live_cap_quotas_policy_and_fp16_dtype() 
 
 
 def test_retainer_r4_p1_prep_receipt_binds_quotas_and_db_incumbents() -> None:
-    """Retainer Round-4 P1-1: Prep receipt MUST bind resolved formula quotas AND DB-incumbent state,
-    rejecting stale `[19, 5]` quotas when the current planner returns `[16, 8]` and rejecting flips in
-    `has_db_incumbents`."""
     from casmi.specworld.gc_serve import GraphCompletionServeConfig
     from scripts.specworld.eval_graph_completion_v4 import (
         build_prep_receipt,
@@ -2501,8 +2430,6 @@ def test_retainer_r4_p1_prep_receipt_binds_quotas_and_db_incumbents() -> None:
 
 
 def test_retainer_r4_p1_render_and_rerank_handoffs_validate_identity_and_join_by_qid() -> None:
-    """Retainer Round-4 P1-2: Decode->render (`q_refs_by_qid`) and render->rerank (`dedup_by_qid`)
-    handoffs MUST validate ordered `(qid, scan_ids)` and join strictly by `qid` (rejecting positional lists)."""
     from scripts.specworld.eval_graph_completion_v4 import (
         build_arm_handoff_receipt,
         validate_arm_handoff_cache,
@@ -2556,10 +2483,6 @@ def test_retainer_r4_p1_render_and_rerank_handoffs_validate_identity_and_join_by
 
 
 def test_retainer_r4_p1_db_incumbents_independent_of_usable_donors_eval_and_probe() -> None:
-    """Retainer Round-4 P1-3: Actual DB-incumbent presence (`has_db_incumbents=True`) with ZERO
-    usable donor seeds (`seed_smiles=[]`, `seed_mks=[]`) MUST STILL resolve cap=24 (`[16, 8]`) in
-    BOTH quality eval (`_build_v4_jobs_worker`) AND timing probe (`build_timing_probe_items`),
-    matching `serve_pass2_v14.py:232`."""
     from casmi.specworld.gc_serve import GraphCompletionServeConfig
     from scripts.specworld.eval_graph_completion_v4 import (
         _build_v4_jobs_worker,
@@ -2634,7 +2557,6 @@ def test_retainer_r4_p1_db_incumbents_independent_of_usable_donors_eval_and_prob
 
 
 def test_gc_v6_checkpoint_version_policy_and_wrong_bond_weight() -> None:
-    """GC v6 checkpoints resolve to v6 core-rewrite + CFG policy and fail closed on v3 mode."""
     from casmi.specworld.gc_serve import (
         GraphCompletionServeConfig,
         detect_gc_checkpoint_version,
@@ -2680,7 +2602,6 @@ def test_gc_v6_checkpoint_version_policy_and_wrong_bond_weight() -> None:
 
 
 def test_gc_v6_same_form_neighbor_store_fail_closed(tmp_path: Path) -> None:
-    """verify_same_form_neighbor_store rejects stale digests, bad SHA-256, and split!=0 leaks."""
     import hashlib
     import json
 

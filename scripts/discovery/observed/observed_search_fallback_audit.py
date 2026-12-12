@@ -1,5 +1,3 @@
-"""Attribute unsupported structural losses without another inference pass."""
-
 from __future__ import annotations
 
 import json

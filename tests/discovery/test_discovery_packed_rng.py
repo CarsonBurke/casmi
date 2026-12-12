@@ -1,5 +1,3 @@
-"""Independent paired V5 stream checks. Only the GPU graph replay is emulated."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -17,8 +15,6 @@ ALL = tuple(range(Q))
 
 
 class _EagerGraph:
-    """Run the frozen dense sampler, including its own EOS checks and output copies."""
-
     def __init__(self, inner):
         self.inner = inner
 
@@ -101,8 +97,6 @@ def test_real_cached_writer_noncontiguous_survivors_keep_every_score_bit():
 
 
 class _Script:
-    """Cheap owner-dependent logits for many rounds with a controlled rare delay."""
-
     config = SimpleNamespace(heads=1, d=8, max_len=70)
     vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "c", "-"))
     token_atoms = torch.as_tensor(vocab.atoms(), dtype=torch.float32)

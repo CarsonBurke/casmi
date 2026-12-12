@@ -1,5 +1,3 @@
-"""Contrast the exact conditional objectives and their available derivatives."""
-
 from types import SimpleNamespace
 
 import numpy as np

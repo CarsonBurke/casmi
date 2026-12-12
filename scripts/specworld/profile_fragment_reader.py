@@ -1,9 +1,3 @@
-"""Profile compiled Arm A on full acquisitions of signed V4 legacy-rival bags.
-
-This uses the legacy rival archive to measure the native reader. It does
-not issue a training endpoint or measure the proposed mining pipeline.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +78,6 @@ class ProfileShape:
 
 
 def annotations_for(spectra, scan, formula, adducts, geometry):
-    """Compute subformula summaries once per distinct acquisition."""
     lo, hi = spectra.off[scan:scan + 2]
     mz = spectra.mz[lo:hi]
     found = geometry.match(formula, adducts[spectra.adduct_id[scan]], mz, spectra.precursor_mz[scan])
@@ -114,7 +107,6 @@ def objective(reader, shape, values, *, mining=None, expected_rivals=None):
 
 
 def catalogue_debug_positions(positions, ranks):
-    """Pick dense V7 ranks 1, 2 and 33, returning canonical key order."""
     order = np.argsort(ranks, axis=-1, kind="stable")
     if not (np.take_along_axis(ranks, order, axis=-1) == np.arange(1, 41)).all():
         raise ValueError("catalogue debug requires two heads and a tail from each complete V7 draw")
@@ -122,7 +114,6 @@ def catalogue_debug_positions(positions, ranks):
 
 
 def mixed_debug_positions(flags, starts, counts, bits):
-    """Return two exclusive rivals per active source in canonical key order."""
     picked = []
     for start, count in zip(starts, counts, strict=True):
         row = flags[start:start + count]
@@ -134,7 +125,6 @@ def mixed_debug_positions(flags, starts, counts, bits):
 
 
 def shared_slates(out, folder, store, native_owners, allowed):
-    """Stage a bounded debug slice from sealed proposals using the drawing cache."""
     roster = open_fold(Path("data"), folder, 0, development=True)
     stage = json.loads(check_unsealed(folder / "manifest.json").read_text())
     sources = stage["sources"]
@@ -492,7 +482,7 @@ def profile(source, out, steps):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     sub = cli.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("out", type=Path)

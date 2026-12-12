@@ -1,9 +1,3 @@
-"""Production product-ion likelihood for the physical catalogue ranking.
-
-Call adjustment(table.search, grid, weights(path)). Apply the returned increment
-once to every route's physical score, before top-k selection.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +23,6 @@ def weights(path):
 
 
 def prepare(panel, grid):
-    """All measured peaks. The product head reads only the first four context fields."""
     routes = panel.routes
     context = np.zeros((len(panel.ids), 10), np.float32)
     if not len(routes.owner):

@@ -1,10 +1,3 @@
-"""Library-match features: entropy similarity between query spectra and the reference spectra of each
-candidate structure that has spectra in the (non-withheld) training library.
-
-Per (qid, ik14): `lib_sim_max` (best pair), `lib_sim_mean` (mean over query spectra of the best
-same-polarity match), `lib_frag_max` (as max, precursor region removed), `lib_n` (reference spectra).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -38,8 +31,6 @@ def _pair_sims(qa, qb, mz_q, in_q, off_q, prec_q, mz_l, in_l, off_l, prec_l):
 
 def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, lstore: SpectrumStore,
                      usable: np.ndarray, withheld: pl.DataFrame | None = None) -> pl.DataFrame:
-    """`cands` needs qid, ik14, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`);
-    `usable` masks `lstore` spectra, and `withheld` (qid, spectrum) further masks them per query."""
     lmeta = lstore.meta.with_row_index("lidx").select("lidx", "mol_id", "high_res", "mode")
     lib = lmeta.filter(pl.Series(usable) & pl.col("high_res")).select("lidx", pl.col("mol_id").alias("lib_mol_id"), "mode")
     qmeta = qstore.meta.with_row_index("qidx").select("qidx", "mode")
@@ -80,9 +71,6 @@ MIRROR_SIM = 0.95
 
 
 def c1_mirrors(store: SpectrumStore, queries: pl.DataFrame, candidates: np.ndarray) -> np.ndarray:
-    """Spectrum indices among `candidates` (a mask) that mirror a C1 query spectrum: same structure and
-    mode, entropy similarity >= MIRROR_SIM. These are the query's own measurement deposited in another
-    public library; a test query, measured by Enveda, never has its measurement in the library."""
     meta = store.meta.with_row_index("idx").select("idx", "mol_id", "mode")
     q = (queries.filter(pl.col("cls") == "C1").select("mol_id", "spectra").explode("spectra", empty_as_null=False)
          .drop_nulls().rename({"spectra": "qidx"}).join(meta.rename({"idx": "qidx"}).drop("mol_id"), on="qidx"))
@@ -99,11 +87,6 @@ def c1_mirrors(store: SpectrumStore, queries: pl.DataFrame, candidates: np.ndarr
 
 def eval_library(store: SpectrumStore, queries: pl.DataFrame, withheld_spectra: np.ndarray,
                  withheld_mols: np.ndarray | None) -> np.ndarray:
-    """Mask of library spectra usable by eval-side features.
-
-    Removed: the withheld query spectra; mirrors of C1 query spectra (`c1_mirrors`; the splits also
-    withhold them, this keeps older splits honest); and, if given, every spectrum of `withheld_mols`.
-    """
     usable = np.ones(len(store), bool)
     usable[withheld_spectra] = False
     if withheld_mols is not None:
@@ -115,7 +98,6 @@ def eval_library(store: SpectrumStore, queries: pl.DataFrame, withheld_spectra: 
 
 
 def main() -> None:
-    """Library features for the eval pool, with the eval's withheld spectra and molecules removed."""
     import argparse
 
     ap = argparse.ArgumentParser()

@@ -1,5 +1,3 @@
-"""Isolated two-output mount, inventory, checkpoint and independent output contract check."""
-
 from __future__ import annotations
 
 import csv

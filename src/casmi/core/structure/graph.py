@@ -1,19 +1,3 @@
-"""The drawn graph of a structure, featurised as the shared molecule store and the inverse graph tower read it.
-
-One record a structure: its atoms in RDKit's parse order with `casmi.molstore.atom_features`'s nine features,
-except that hydrogens (column 2) and formal charge (column 3) are exact, not clipped (`clipped` gives the
-store's form); its bonds in RDKit's order and orientation (`frag_cut_bonds` of a store record indexes them)
-with `bond_features`'s three. The graph is the SMILES as drawn: no tautomer search; stereo does not enter any
-feature. From it the store's record follows without RDKit (`casmi.molstore.record_from_graph`), and so do the
-element, hydrogen, charge and bond arrays every certificate and fragment enumeration reads.
-
-`graph_cache` holds these records across runs, keyed by SMILES like every `casmi.cache` store. Its first rows are
-the isomer store's (`casmi.e2s.isomers`), in the store's order, so a database row's structure id is its store row
-(`build`, which records the store build it follows in `database.json`); other structures are appended after.
-
-    python -m casmi.structure.graph build --workers 8     # the database rows (one RDKit parse a row molgraph lacks)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -40,8 +24,6 @@ EMPTY = (np.zeros((0, N_ATOM_FEAT), np.int8), np.zeros((0, 2), np.uint8), np.zer
 
 
 def drawn_graph(mol: Chem.Mol | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(atoms (n, 9) int8, bonds (m, 2) uint8, bond features (m, 3) int8) of a parsed molecule; no atoms when it
-    did not parse, has none or more than `MAX_ATOMS`, or holds an element outside `casmi.chem.ELEMENTS`."""
     if mol is None or not 0 < mol.GetNumAtoms() <= MAX_ATOMS:
         return EMPTY
     ring = mol.GetRingInfo()
@@ -63,8 +45,6 @@ def drawn_graph(mol: Chem.Mol | None) -> tuple[np.ndarray, np.ndarray, np.ndarra
 
 
 def clipped(atoms: np.ndarray) -> np.ndarray:
-    """The store's atom features (`atom_features`) of a record's atoms: hydrogens at most 4, charge in -2..2
-    shifted to 0..4."""
     out = atoms.copy()
     out[:, HS] = np.minimum(atoms[:, HS], 4)
     out[:, CHARGE] = np.clip(atoms[:, CHARGE], -2, 2) + 2
@@ -77,7 +57,6 @@ GROUPS = {None: {"status": (np.uint8, ())}, "atom_off": {"atom": (np.int8, (N_AT
 
 
 def _columns(graphs: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[dict, dict]:
-    """`CSRCache` columns and row lengths of a chunk's records."""
     return ({"status": np.array([OK if len(a) else NONE for a, _, _ in graphs], np.uint8),
              "atom": np.concatenate([a for a, _, _ in graphs]), "bond": np.concatenate([b for _, b, _ in graphs]),
              "bond_feat": np.concatenate([f for _, _, f in graphs])},
@@ -92,8 +71,6 @@ SAME_RECORDS = {
 
 
 def _featuriser_digest() -> str:
-    """Identity of the record: its code (`drawn_graph` and the numba reader that makes its records from RDKit's
-    pickles, `casmi.structure.pickled`), the element and hybridisation tables and the layout."""
     from casmi.structure import pickled
 
     code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns, pickled)]
@@ -101,33 +78,26 @@ def _featuriser_digest() -> str:
 
 
 def store_digest() -> str:
-    """The digest naming the store: the featuriser's, or the one whose records it is shown to repeat."""
     digest = _featuriser_digest()
     return SAME_RECORDS.get(digest, digest)
 
 
 class DrawnCache(CSRCache):
-    """The drawn-graph store: its records are made by `casmi.structure.featurise` (`rows` is its `ensure`)."""
-
     def __init__(self, root: Path):
         super().__init__(root, None, GROUPS)
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        """Store row of every entry of `smiles`, appending the graphs it lacks (unless it is a mount)."""
         from casmi.structure import featurise
 
         return featurise.store_rows(self, "drawn", smiles, workers, chunk, commit_rows)
 
 
 def graph_cache(cache: Path | None = None) -> DrawnCache:
-    """Drawn graphs cached across runs (`drawn_graph`), keyed by SMILES; the name pins the record."""
     root = CACHE if cache is None else cache / CACHE.name
     return DrawnCache(root / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{store_digest()}")
 
 
 class HeapStrings:
-    """The SMILES of a heap (bytes) and its offsets as a read-only sequence, decoded when read."""
-
     def __init__(self, heap: np.ndarray, off: np.ndarray):
         self.heap, self.off = heap, off
 
@@ -140,7 +110,6 @@ class HeapStrings:
         return self.heap[self.off[i]:self.off[i + 1]].tobytes().decode()
 
     def series(self, lo: int = 0, hi: int | None = None) -> pl.Series:
-        """Rows lo:hi as a polars string column, without a Python string each."""
         hi = len(self) if hi is None else hi
         off = np.asarray(self.off[lo:hi + 1], np.int64)
         data = np.asarray(self.heap[off[0]:off[-1]])
@@ -151,8 +120,6 @@ _WORKER: dict = {}
 
 
 def _molgraph_record(data: np.ndarray, off: np.ndarray, row: int) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """The drawn graph a molgraph record holds (`casmi.molgraph.encode`), H and charge unclipped; None where a
-    clipped value may hide another (4 H on an atom, a charge of +-2), for RDKit to give."""
     rec = data[off[row]:off[row + 1]]
     n, m = int(rec[0]), int(rec[1]) + 256 * int(rec[2])
     if n == 0:
@@ -166,7 +133,6 @@ def _molgraph_record(data: np.ndarray, off: np.ndarray, row: int) -> tuple[np.nd
 
 
 def _database_chunk(task: tuple[str, str, int, int, np.ndarray]) -> tuple[dict, dict]:
-    """Store rows lo:hi: the molgraph record where `molgraph_rows` holds one (>= 0), else RDKit's."""
     store, molgraph, lo, hi, molgraph_rows = task
     if not _WORKER:
         from casmi.molgraph import graph_cache as molgraph_cache
@@ -185,8 +151,6 @@ def _database_chunk(task: tuple[str, str, int, int, np.ndarray]) -> tuple[dict, 
 
 
 def _molgraph_rows(smiles: HeapStrings, molgraph: CSRCache) -> np.ndarray:
-    """Per store row, the molgraph row of its exact SMILES (-1 none): joined on a 64-bit hash, every match then
-    compared as strings."""
     index = molgraph.index().select(pl.col("smiles").hash(seed=0).alias("h"), "row").collect()
     out = np.full(len(smiles), -1, np.int64)
     step = 1 << 23
@@ -206,7 +170,6 @@ def _molgraph_rows(smiles: HeapStrings, molgraph: CSRCache) -> np.ndarray:
 
 
 def build(workers: int, chunk: int = 1 << 13, verify: int = 100_000) -> dict:
-    """The graph store's database rows: the isomer store's rows, in its order, as its first rows."""
     from casmi.e2s.isomers import STORE
     from casmi.molgraph import graph_cache as molgraph_cache
 
@@ -241,7 +204,7 @@ def build(workers: int, chunk: int = 1 << 13, verify: int = 100_000) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["build"])
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()

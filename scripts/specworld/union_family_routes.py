@@ -1,5 +1,3 @@
-"""Close the signed V4 copy components under corpus Murcko scaffold families."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +22,6 @@ SCAFFOLD_SHA256 = "8026c25cd8a1abf0779109b38fd71958f909839813bc1b74233c179b672a4
 
 
 def assign(scans: pl.DataFrame, keys: pl.DataFrame, scaffolds: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Assign whole copy/scaffold components, balancing their physical scan counts."""
     owners = scans.group_by("mol_id", "metric_key").len(name="scans")
     roles = (
         keys.select("metric_key", group="component_key")
@@ -146,7 +143,7 @@ def build(data: Path, stage: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()

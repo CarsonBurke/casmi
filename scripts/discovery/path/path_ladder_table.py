@@ -1,10 +1,3 @@
-"""Attach unsigned-byte neutral-transition moments to the existing path ABI.
-
-The FIT archive is already indexed by expanded signed cut position. Evaluation
-projections obey that same contract on their respective menus. Counts and
-neighbors, priors and original batch tuple all retain their previous meaning.
-"""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -100,7 +93,6 @@ class Ladder:
         self.moments = moments
 
     def __call__(self, ids, b):
-        """Return uint8 [capacity,2,32] in b.cut order, with inactive rows zeroed."""
         require(
             ids.device == b.cut.device == self.alias.device
             and ids.ndim == 1

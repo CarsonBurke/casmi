@@ -1,5 +1,3 @@
-"""Verified menu, atom topology and ion inputs to the conditional reader."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -40,7 +38,6 @@ def upload(x):
 
 
 def topology(unique):
-    """One color refinement per distinct drawing. Keep only the resulting codes resident."""
     codes = torch.empty((*unique.shape[:2], 4), device="cuda", dtype=torch.int16)
     for i in range(0, len(codes), 65536):
         end = min(len(codes), i + 65536)

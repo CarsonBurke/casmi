@@ -1,5 +1,3 @@
-"""CPU parity & zero-redundancy tests for batched/shared-backbone IsoFormer evaluation."""
-
 from __future__ import annotations
 
 import json

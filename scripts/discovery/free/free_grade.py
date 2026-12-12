@@ -1,9 +1,3 @@
-"""Paired blind Writer V5 reach and rank on the fixed development roster.
-
-Resolve and interleave the two emissions before opening the answer ledger.
-Only aggregate statistics leave the judge. Promotion is disabled.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -47,7 +41,6 @@ def menus(routes, n):
 
 
 def prefix(ids, menu, tables, half=False):
-    """Authenticate the visible ordering and costs independently of answer identity."""
     suffix = "128" if half else ""
     cap = 8 if half else 16
     counts, offers, origins = (tables[name + suffix] for name in ("counts", "offers", "origins"))
@@ -103,7 +96,6 @@ def prefix(ids, menu, tables, half=False):
 
 
 def interleave(native, free):
-    """Take the first occurrence in the fixed alternating order. Never refill beyond K8."""
     require(native.shape == free.shape and native.ndim == 2 and native.shape[1] == 8, "wrong half budget")
     merged = np.full((len(native), 16), "", dtype="U14")
     for i, row in enumerate(np.stack((native, free), axis=-1).reshape(len(native), 16)):
@@ -113,8 +105,6 @@ def interleave(native, free):
 
 
 def matched_budget(tables):
-    """The two frontiers must agree on every mutually visible winning draw."""
-
     def frontiers(suffix):
         rows = {}
         z = tables["origins" + suffix].select("molecule_id", "score_cond", "draw", "route", "route_draw")
@@ -199,7 +189,6 @@ def ledger(uid):
 
 
 def lookup(uid, union, truth, proposals):
-    """Join on (owner, canonical key), including a single truth probe per owner."""
     matrix = np.column_stack([truth, *proposals.values()])
     owners, positions = np.nonzero(matrix != "")
     slots = pl.DataFrame({"uid": uid[owners], "mk": matrix[owners, positions]}).with_row_index("slot")
@@ -231,7 +220,6 @@ def lookup(uid, union, truth, proposals):
 
 
 def compatibility(formula, menu):
-    """Post-selection composition agreement, including unknowns as ineligible."""
     result = np.zeros((len(menu), 3), bool)
     for i, (actual, routes) in enumerate(zip(formula, menu, strict=True)):
         wanted = actual and composition(actual)
@@ -254,7 +242,6 @@ def changes(a, b):
 
 
 def results(proposals, menus, truth, formula, family, cells, direct_rr, hit, offers, *, draws=grade.DRAWS):
-    """Use all owners in each registered cell, regardless of success or eligibility."""
     rr = {k: grade.paid(matrix, truth) for k, matrix in proposals.items()}
     compat = {k: compatibility(formula, menu) for k, menu in menus.items()}
     arms = list(rr)
@@ -367,7 +354,7 @@ def analyze(issued):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="SHA-256 of the frozen paired resolution.json")
     args = parser.parse_args()
     require(re.fullmatch("[a-f0-9]{64}", args.sha), "invalid resolution digest")

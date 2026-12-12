@@ -1,25 +1,3 @@
-"""`casmi.omni.emission`'s kinetics form on `tests/scripts/test_e2s_kpack.py`'s toy packed batches.
-- Q's outputs enter as offsets on the acquisition's terms, slot by slot. A Q that echoes the emission's own gate
-  with zero offsets is exactly the Q-off model.
-- The (row, peak) edge table reproduces the likelihood it was read from: every spectrum's log-likelihood, rebuilt
-  from the table alone, equals the emission's, gradient included. Each edge's row, isotope order, column and ppm
-  error is checked against the item geometry, and its gate against the peak's.
-- With lattice rows (`merge_lattice`): each instance's formula and selected lattice rows merge into one mass order,
-  every selected row annotates a peak at a plain item (the host enumerator's promise, kept on the device), and a
-  sampled row is paid for in the normalisers alone: shipped there with weight 1 it changes no other edge's
-  predicted share from what it does as an item row (the normaliser is exact when everything is shipped); its weight
-  scales it; it explains no peak.
-- `OmniModel` runs the kinetics emission end to end, S's row head included (and its lattice head).
-- The fused row path (`casmi.kernels.kinetic_rows`) is the dense one: logits, the largest |logit|, the caps' depth
-  and every gradient, lattice rows' plain items included, with and without item prices, and under prices far past
-  the cap.
-- The energy normaliser is max-shifted: it is the float64 log-sum-exp at logits float32's exp() overflows, log FLOOR
-  for an instance without valid items, with finite gradients throughout.
-- Item prices (`contracts.ItemPrice`, the emission's `price` hook): a zero price is no price; a price on one table
-  row moves exactly the instances holding a row of it; a price on every item alike cancels, however large; priced by table row, a lattice row weighs in the normaliser
-  as a sampled row what it does as a matched one (the partition is priced as the items are); priced item rows over
-  unpriced normaliser rows are refused."""
-
 from __future__ import annotations
 
 import copy
@@ -54,10 +32,6 @@ def model_cfg(names) -> ForwardConfig:
 
 
 def collate(store, ps, shape, lat: Lattice | None, moved: int | None = None, unseen: int = 3) -> dict[str, torch.Tensor]:
-    """The case's batch in `shape` (from zeros), with its instances' lattice rows where `lat` is given: as the
-    enumerator ships them (selected, then sampled), or with `moved` its selected rows alone, of every instance with
-    more than `moved` of them the last `moved` shipped as its sampled rows instead, standing for `unseen`
-    unselected subformulas (weight unseen / moved): a controlled split of the same rows."""
     coll = RaggedCollator(store, ps, shape)
     buf = np.zeros(coll.nbytes, np.uint8)
     coll(*CASE, out=buf)
@@ -84,10 +58,6 @@ def collate(store, ps, shape, lat: Lattice | None, moved: int | None = None, uns
 
 @pytest.fixture(scope="module", params=[False, True], ids=["formulas", "lattice"])
 def case(request, packed):  # noqa: F811
-    """One batch of the case's instances, the structure table its formulas or (`lattice`) its formulas and lattice
-    rows, selected and sampled, as the enumerator ships them (`collate`): the emission (own gate, table on, its
-    parameters perturbed), the shape (edges counted over the emission's rows: `edge_rows`), the views and the
-    expanded batch."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     names = tuple(spectra.adducts.names)
@@ -129,7 +99,6 @@ def run(em, shape, v, batch, terms, q=None):
 
 
 def echo(em, batch, shape, **offsets) -> QueryOut:
-    """A Q that adds `offsets` (per slot) and carries the emission's own gate."""
     Su, Pu = shape.uspectra, shape.upeaks
     z = {"du1": torch.zeros(Su), "du2": torch.zeros(Su), "dr": torch.zeros(Su, 8), "floor_shift": torch.zeros(Su)}
     z |= offsets
@@ -150,8 +119,6 @@ def test_zero_offsets_and_the_own_gate_are_the_q_off_model(case):
 
 @pytest.mark.parametrize("field", ["du1", "du2", "dr", "floor_shift"])
 def test_an_offset_moves_its_own_slot_alone(case, field):
-    """An offset on one distinct spectrum slot changes the likelihood of exactly that slot's instances (Q is per
-    slot; the instances of other slots, the same molecule's included, do not move)."""
     em, shape, v, batch, _ = case
     terms = terms_of(shape)
     base = run(em, shape, v, batch, terms, echo(em, batch, shape)).spec_ll
@@ -166,10 +133,6 @@ def test_an_offset_moves_its_own_slot_alone(case, field):
 
 
 def table_likelihood(em, batch, t: EdgeTable, gate: torch.Tensor) -> torch.Tensor:
-    """Each instance's log-likelihood from the edge table and the per-peak gate (instance peaks,): per peak the
-    gate's mixture of the noise density and its edges' predicted shares times the measurement density (the edge's
-    dmz in the sigma of the measurement model at the peak's m/z), the peaks weighted. The emission's likelihood,
-    rebuilt from what a readout sees."""
     Q, S = batch["peak_mz"].shape[0], batch["spec_valid"].shape[0]
     real = torch.arange(t.peak.shape[0]) < t.n
     peak = torch.where(real, t.peak, 0)
@@ -205,11 +168,6 @@ def test_edge_table_rebuilds_the_likelihood_and_its_gradient(case):
 
 
 def test_edge_table_geometry(case):
-    """Per real edge: its table row is a formula of its instance's molecule or one of its instance's own lattice rows
-    (then at a plain item); at isotope order 0 the item m/z (`item_table` on the row's composition and mass, the
-    column, the instance's ion) is the peak's m/z less the edge's raw error (ppm plus the calibration offset);
-    orders 1 and 2 sit about 1 and 2 C13 shifts above; the gate is the peak's; the padding holds the sentinels (the
-    table row's is the table's size)."""
     em, shape, v, batch, _ = case
     t = run(em, shape, v, batch, terms_of(shape)).table
     n = int(t.n)
@@ -257,9 +215,6 @@ def lattice_case(case):
 
 
 def test_merge_lattice_puts_each_instance_s_rows_in_one_mass_order(case):
-    """`merge_lattice`: every instance's formula rows (`expand`'s) and its own selected lattice rows, nothing else,
-    real rows first in (instance, mass) order, the dummy row last; each row's H and O its composition's; the
-    sampled rows (and only they) its normaliser rows, with their weights."""
     em, shape, v, batch, ix = lattice_case(case)
     S, U, L = shape.spectra, shape.formulas, shape.lattice
     R = batch["row_mass"].shape[0]
@@ -289,8 +244,6 @@ def test_merge_lattice_puts_each_instance_s_rows_in_one_mass_order(case):
 
 
 def test_every_selected_lattice_row_annotates_a_peak_at_a_plain_item(case):
-    """The host enumerator (`casmi.omni.lattice`) selects a lattice row because its plain ion lies in a peak's
-    window; the device matching must find that edge for every selected lattice row, and none for a sampled one."""
     em, shape, v, batch, ix = lattice_case(case)
     t = run(em, shape, v, batch, terms_of(shape)).table
     n, U = int(t.n), shape.formulas
@@ -307,9 +260,6 @@ def edge_shares(t: EdgeTable, U: int) -> dict[tuple, float]:
 
 
 def test_a_sampled_row_weighs_in_the_normaliser_what_it_does_as_an_item_row(packed, case):  # noqa: F811
-    """Shipped as a sampled row of weight 1, a selected lattice row leaves every formula edge's predicted share
-    (and so the normalisers) as it is with the row matched; its instance alone loses that row's edges. A larger
-    weight lowers its instance's shares and likelihood alone. Its gradient reaches its own plain items' terms."""
     em, shape, v, batch, _ = lattice_case(case)
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
@@ -338,9 +288,6 @@ def test_a_sampled_row_weighs_in_the_normaliser_what_it_does_as_an_item_row(pack
 
 
 def test_a_normaliser_op_in_structure_out_replaces_the_sampled_rows(case):
-    """`StructureOut.norm` (S's exact unseen-lattice normaliser, `contracts.LatticeNorm`) reaches the kinetics
-    emission and stands in for the batch's sampled rows: the oracle (`NormaliserRows`) over those same rows, passed
-    there, gives the sampled path's likelihood and gradient exactly; a row set of its own moves the likelihood."""
     em, shape, v, batch, ix = lattice_case(case)
     terms = terms_of(shape)
     ref = run(em, shape, v, batch, terms)
@@ -373,9 +320,6 @@ def test_a_normaliser_op_in_structure_out_replaces_the_sampled_rows(case):
 
 
 def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
-    """S's row head (and lattice head) into the kinetics emission with its own gate: a finite loss whose gradient
-    reaches the row and lattice heads, the acquisition, the gate and the measurement model; a finite read, which a
-    change of every spectrum's library leaves bit for bit (no parameter is indexed by one)."""
     _, spectra = packed
     em, shape, v, batch, _ = case
     names = tuple(spectra.adducts.names)
@@ -409,9 +353,6 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
 
 @pytest.mark.gpu
 def test_compiled_graphed_emission_equals_the_cpu_reference(case):
-    """The emission compiled (fullgraph, static shapes), under bf16 autocast and captured in a CUDA graph, against the
-    eager CPU path (`gpumatch.match` and `mixture_likelihood`): likelihoods, edge table and the row terms' gradient;
-    two replays bitwise equal."""
     em, shape, v, batch, counted = case
     terms = terms_of(shape)
     ref = run(em, shape, v, batch, terms)
@@ -454,10 +395,6 @@ def test_compiled_graphed_emission_equals_the_cpu_reference(case):
 
 
 def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(case):
-    """`EmissionOut.logit_cap` and `gate_cap` (`casmi.forward.model.cap_stats`): the valid item logits' and the
-    emission's own gate's counts and |x| sums near and over their caps and their signed extremes, consistent with
-    logit_absmax (over every entry, so at least the valid extremes' |x|) and the over-cap counts; row terms
-    scaled up push a growing share of the logits past the cap, and the count of valid logits does not move."""
     from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, NOISE_GATE_BOUND
 
     em, shape, v, batch, _ = case
@@ -505,13 +442,6 @@ def test_native_energy_prices_require_formula_rows(case):
          "energy-price", "energy-price-past-overflow"],
 )
 def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
-    """`casmi.kernels.kinetic_rows` against `casmi.forward.kinetics.Emission`'s dense row path, both on CUDA: the
-    sorted sub-row logits, the largest |logit| before the cap, the valid logits' depth in it (`cap_stats`; row terms
-    scaled so some pass the cap), and a random readout's gradient in the row terms and every acquisition term. With
-    lattice rows, their item rows (a lattice row's plain items) without the sampled normaliser rows, which the fused
-    path does not take. Also compare random item, shared row and per-energy prices and their gradients. A shared
-    price is checked against the same price expanded in all items. A shift by 120 makes unshifted exp() overflow
-    float32."""
     from casmi.forward.model import CAP_STATS
 
     em, shape, v, batch, _ = case
@@ -610,9 +540,6 @@ def test_physics_mask_only_changes_bilateral_and_veto(case):
 
 
 def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range():
-    """Logits around +200 and -200 (an unshifted exp() gives inf and 0 in float32): z is the float64 log-sum-exp
-    over each instance's valid items, log FLOOR for an instance whose rows have none (instance 2) or that has no rows
-    (instance 3), and the gradient is finite and the softmax's."""
     from casmi.forward.kinetics import energy_normaliser
     from casmi.kernels.kinetic_rows import FLOOR, _partition
 
@@ -648,9 +575,6 @@ def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range()
 
 
 class TablePrice(nn.Module):
-    """An `ItemPrice` by structure table row: every item of a row of table row r priced P[r, item], a materialised
-    normaliser row alike (`norm`: False leaves those unpriced). Keeps the last batch it priced."""
-
     def __init__(self, P: torch.Tensor, norm: bool = True):
         super().__init__()
         self.P, self.norm, self.seen = P, norm, None
@@ -689,7 +613,6 @@ def test_invalid_row_price_shapes_are_refused(case):
 
 @pytest.mark.parametrize("width", [ITEMS, N_ENERGIES], ids=["item-price", "energy-price"])
 def test_a_price_on_every_item_alike_cancels_however_large(case, width):
-    """The same positive price on every candidate row cancels per energy, including normaliser rows."""
     em, shape, v, batch, _ = case
     got = []
     value = torch.linspace(120., 220., N_ENERGIES) if width == N_ENERGIES else torch.full((ITEMS,), 200.)
@@ -709,8 +632,6 @@ def test_a_price_on_every_item_alike_cancels_however_large(case, width):
 
 
 def test_a_price_on_one_table_row_moves_its_instances_alone(case):
-    """A price on table row r's items changes the likelihood of exactly the instances with a row of r (in their
-    item rows or their normaliser rows); the price's gradient reaches r and no table row the instances do not hold."""
     em, shape, v, batch, _ = case
     terms = terms_of(shape)
     S = int(v["n"][1])
@@ -742,9 +663,6 @@ def test_a_price_on_one_table_row_moves_its_instances_alone(case):
 
 @pytest.mark.parametrize("price_width", [ITEMS, 1], ids=["item", "row"])
 def test_a_priced_lattice_row_weighs_in_the_normaliser_what_it_does_as_an_item_row(packed, case, price_width):  # noqa: F811
-    """`test_a_sampled_row_weighs_in_the_normaliser_what_it_does_as_an_item_row` under prices by table row: a
-    lattice row shipped as a sampled row of weight 1 leaves every formula edge's predicted share as it is matched,
-    so the normaliser rows are priced as the item rows are (and the price is not merely added to one of them)."""
     em, shape, v, batch, _ = lattice_case(case)
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)

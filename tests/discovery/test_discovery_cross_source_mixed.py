@@ -1,5 +1,3 @@
-"""Attachment projection preserves exact individual roles."""
-
 import numpy as np
 import polars as pl
 from rdkit import Chem

@@ -1,5 +1,3 @@
-"""Joint physical placement, shared spelling and metric identity for C and W."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,7 +14,6 @@ __all__ = ["aliases", "drawings", "merge", "posterior", "select", "skeleton", "s
 
 @njit(cache=True, nogil=True)
 def skeletons(ao, atom, bo, bond):
-    """One necessary equality check, including metal disconnection, for all three sources."""
     out = np.zeros(len(ao) - 1, np.uint64)
     for i in range(len(out)):
         elements = local_contacts.Z[atom[ao[i] : ao[i + 1], 0].astype(np.int64)]
@@ -33,7 +30,6 @@ def skeleton(cols):
 
 
 def merge(c, w):
-    """Merge only selected certificates. Bytes equality protects against every digest collision."""
     require(c.index.shape == w.index.shape and c.index.ndim == 2, "unaligned writer sources")
     keys = {}
     indices = []
@@ -67,7 +63,6 @@ def merge(c, w):
 
 
 def aliases(sid, shared, result, resolve, workers, *, novel=None):
-    """Prefer active catalogue keys. Resolve only candidate collisions, independently per query."""
     index = result.index
     require(shared.shape == sid.shape and len(sid) == len(index), "incompatible catalogue coverage")
     if novel is None:
@@ -111,7 +106,6 @@ def aliases(sid, shared, result, resolve, workers, *, novel=None):
 
 
 def posterior(grid, menu, base, absolute, c, w, drawn, alias, effects, settings):
-    """Map formulas by full elemental vectors, including those outside the catalogue."""
     db = menu.sid >= 0
     require(np.array_equal(menu.groups >= 0, db), "wrong catalogue groups")
     valid = np.column_stack((db, drawn.index > 0))
@@ -139,7 +133,6 @@ def posterior(grid, menu, base, absolute, c, w, drawn, alias, effects, settings)
 
 
 def select(price, menu, names, fill, read):
-    """Stable order. Fill genuinely short lists only after scoring, excluding generated literals."""
     n, width = menu.sid.shape
     require(
         price.shape == (n, width + names.shape[1])

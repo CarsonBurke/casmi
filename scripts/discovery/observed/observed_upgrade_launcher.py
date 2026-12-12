@@ -1,5 +1,3 @@
-"""Resolve a signed reader plus two exact catalogue preparations in Kaggle input."""
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +16,6 @@ WEIGHTS = {"adducts.txt", "structure.pt", "transfer.pt", "wheels"}
 
 
 def roots(mount):
-    """Find only input roots. Avoid a recursive walk of competition or model contents."""
     for prefix in (
         "*",
         "datasets/*",
@@ -76,7 +73,6 @@ def paths(mount):
 
 
 def assemble(reader, presence, physical, residual, doc, root):
-    """Keep all leaves of the three immutable stores regular, under directory links."""
     root.mkdir()
     sources = {"presence": presence, **dict.fromkeys(PHYSICAL, physical), **dict.fromkeys(WEIGHTS, residual)}
     entries = {Path(k).parts[0] for k in doc["sizes"]} | {"manifest.json"}

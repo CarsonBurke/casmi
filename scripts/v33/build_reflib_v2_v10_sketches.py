@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Build persistent once-ever `reflib_v2` per-peak 32-dim `(frag_sketch_32, comp_sketch_32)` store.
-
-Default mode: ``--mode q_unif`` (Track 245 winner: 0.6816 AUC vs 0.6781 Forward-v8 posterior,
-100% fold-invariant, ZERO GPU, `< 15 min` on 8 CPU cores via `nogil=True` Numba kernels).
-Optional mode: ``--mode v10_post`` (GPU Forward-v10 posterior — single ckpt, 2-fold mean, or 2-fold OOF).
-
-Writes compact, memory-mappable `.npy` arrays directly via `open_memmap` (bounded `< 2 GiB` RSS):
-  - `spec_off.npy (N_spec+1,) int64`
-  - `peak_mz.npy (N_peaks,) float32`
-  - `peak_in.npy (N_peaks,) float16`
-  - `frag_sketch_32.npy (N_peaks, 32) float16`
-  - `comp_sketch_32.npy (N_peaks, 32) float16`
-  - `peak_matched.npy (N_peaks,) uint8`
-  - `peak_entropy.npy (N_peaks,) float16`
-  - `meta.json`
-
-Both `q_unif` and `v10_post` share the EXACT bit-for-bit identical 32-dim basis-invariant feature space
-(`r1+r2` WL CountSketch `[0..15]` + substructure provenance `[16..23]` + scale-free elemental `[24..31]`)
-as candidate `cand_sketch` in `scripts/v33/score_and_pack_v33_bilateral.py`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -115,7 +94,6 @@ def _select_top_peaks_sorted(
     in_raw: np.ndarray,
     max_peaks: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Keep top `max_peaks` finite positive-intensity peaks sorted by ascending m/z, max-normalized intensity."""
     mz = np.asarray(mz_raw, dtype=np.float64)
     inten = np.asarray(in_raw, dtype=np.float32)
     ok = np.isfinite(mz) & np.isfinite(inten) & (mz > 1.0) & (inten > 0.0)
@@ -138,7 +116,6 @@ def _select_top_peaks_sorted(
 
 
 def _parse_adduct_carrier_info(adduct_str: str, is_neg: bool) -> tuple[int, float, int]:
-    """Return `(charge, carrier_mass, carrier_h)` for `item_table` / `item_table_v10`."""
     norm = normalize_adduct_alias(adduct_str, ionization_mode="negative" if is_neg else "positive")
     try:
         parsed = parse_adduct(norm)
@@ -209,7 +186,6 @@ def _read_reflib_mol_smiles(reflib_dir: Path, n_mol: int) -> list[str]:
 
 
 def _q_unif_worker_shard(args: tuple[Any, ...]) -> tuple[int, int, int]:
-    """Process a disjoint chunk of `(m_id, mc_r, spec_ids)` in its own OS process (zero GIL)."""
     (
         worker_id,
         reflib_dir_s,
@@ -345,7 +321,6 @@ def build_sketch_store(
     limit_mols: int | None = None,
     skip_oof_check: bool = False,
 ) -> dict[str, Any]:
-    """Build the persistent mmap-friendly `reflib_v2` per-peak 32-dim `(frag_sketch_32, comp_sketch_32)` store."""
     t0 = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
     if mode not in ("q_unif", "v10_post"):

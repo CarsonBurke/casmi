@@ -1,5 +1,3 @@
-"""Blind batch adaptation of held discovery odds and external development scoring."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ ROOT = anchor.choice.base
 
 
 def issue(p, menu, prev, weights, train, held, witnesses, train_event):
-    """Query-matched coefficient replay. This function sees only training labels."""
     require(prev["train"] == train.sum() and prev["test"] == held.sum(), "changed fit size")
     require(not np.any(train & held), "held labels in train")
     coef = np.asarray(prev["weights"]["global"])

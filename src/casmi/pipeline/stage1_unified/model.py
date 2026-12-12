@@ -1,21 +1,3 @@
-"""Stage1-Unified v1: Multi-Query Attention-Pooled + ColBERT Multi-Vector Late-Interaction Stage-1 Retriever.
-
-Architecture:
-  - Spectrum tower (`UnifiedSpectrumEncoder`, 6L d=384 -> Q=4 slots x d_sub=128 = 512 dims):
-    Per-scan, physics-only (ZERO domain/lib/pc_sids), CE=NaN-hardened & neutral-mass-conditioned encoder.
-    Uses Q=4 learned multi-query attention pooling tokens prepended to P=92 strongest peaks (96 tokens total),
-    plus a learned scan-informativeness attention logit so multi-scan queries combine complementary CE views
-    via symmetric ColBERT late interaction without lossy max/mean collapse.
-  - Molecule tower (`CountFP` + 6L d=256 Graphormer + M=4 PMA atom attention pooling -> M=4 slots x d_sub=128 = 512 dims):
-    M=4 learned PMA query slots attend directly over the Graphormer's heavy-atom & global states (combining
-    CountFP + atom-level substructure views). Total storage per molecule is 4*128 = 512 fp16 values (1 KiB/mol,
-    identical to 1x512) and throughput stays >= 100k mols/s on RTX 5090.
-  - SwapGuard-clean objective (`compute_stage1_unified_loss`):
-    10-ppm hard-DB local ColBERT CE + CSLS column-hub-cancelled global ColBERT InfoNCE + direct differentiable
-    SwapGuard correlation (`PearsonCorr(s_true, s_perm)^2`), permuted-spectrum margin/variance, `E[z_spec]`
-    decorrelation, and mild slot-diversity regularization.
-"""
-
 from __future__ import annotations
 
 import math
@@ -103,11 +85,6 @@ def extract_mol_formula_features(
     g_mol: torch.Tensor,
     m_cap: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Extract exact physics molecular-formula features on GPU from packed GraphStore atom tokens.
-
-    100% deterministic, zero RDKit, zero extra storage, and `torch.compile(fullgraph=True)`-safe.
-    Returns `(f_mol [m_cap, 32], target_cont [m_cap, 17], target_bin [m_cap, 11], has_graph [m_cap])`.
-    """
     dev = g_feat.device
     feat = g_feat.reshape(-1, g_feat.shape[-1])
     is_atom = (g_kind.reshape(-1) == 2).float()
@@ -183,8 +160,6 @@ class Stage1UnifiedConfig:
 
 
 class UnifiedSpectrumEncoder(nn.Module):
-    """Per-scan, physics-only, CE=NaN-hardened multi-query attention-pooled spectrum encoder."""
-
     def __init__(self, cfg: Stage1UnifiedConfig):
         super().__init__()
         self.cfg = cfg
@@ -247,7 +222,6 @@ class UnifiedSpectrumEncoder(nn.Module):
         ce: torch.Tensor,
         energy: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Returns `(z_spec [B, Q, d_sub], z_spec_form [B, d_form] | None, form_pred_raw [B, 28] | None)`."""
         B = mz.shape[0]
         Q = self.cfg.n_spec_slots
         add_idx = torch.where(
@@ -355,22 +329,11 @@ class UnifiedSpectrumEncoder(nn.Module):
         ce: torch.Tensor,
         energy: torch.Tensor,
     ) -> torch.Tensor:
-        """Returns `(B, n_spec_slots, d_sub)` L2-normalized multi-query scan embeddings."""
         z_spec, _, _ = self.forward_with_formula(mz, w, valid, pmz, adduct, polarity, ce, energy)
         return z_spec
 
 
 class MoleculePMAPool(nn.Module):
-    """Multi-query attention pooling (PMA, M slots) over packed Graphormer atom & global token states.
-
-    v3 anti-collapse design:
-      - Orthogonalized slot queries `(M, d_mol)`
-      - Independent per-slot `v_proj` (`d_mol -> M * d_sub`, block-orthogonal init)
-      - Independent per-slot `glob_proj` (`d_mol -> M * d_sub`, block-orthogonal init) replacing shared `g_full`
-      - Per-slot affine LayerNorm (`slot_gamma`, `slot_beta`)
-      - Single fused BF16 `index_add_` over `(T, M * d_sub)` and `torch.compile(fullgraph=True)` compatible.
-    """
-
     def __init__(self, d_mol: int, n_slots: int, d_sub: int):
         super().__init__()
         self.d_mol = d_mol
@@ -400,7 +363,6 @@ class MoleculePMAPool(nn.Module):
         g_kind: torch.Tensor,
         g_mol: torch.Tensor,
     ) -> torch.Tensor:
-        """Returns `(M_cap, n_slots, d_sub)` raw (pre-normalization) slot embeddings."""
         M_cap = g_full.shape[0]
         S = self.n_slots
         d = self.d_mol
@@ -433,8 +395,6 @@ class MoleculePMAPool(nn.Module):
 
 
 class Stage1UnifiedModel(nn.Module):
-    """Multi-query attention-pooled per-scan spectrum tower + CountFP/PMA Graphormer molecule tower."""
-
     def __init__(self, cfg: Stage1UnifiedConfig):
         super().__init__()
         self.cfg = cfg
@@ -509,7 +469,6 @@ class Stage1UnifiedModel(nn.Module):
         g_mol_tok: torch.Tensor,
         glob: torch.Tensor,
     ):
-        """Static-shape Graphormer + PMA atom pooling pass (suitable for `torch.compile(fullgraph=True)`)."""
         pair = graph_pairs({"g_bond_pos": g_bond_pos, "g_bond": g_bond, "g_kind": g_kind, "g_mol": g_mol}).long()
         M_cap = g_mol_tok.shape[0]
         x_flat, g_full = self.graph(
@@ -545,7 +504,6 @@ class Stage1UnifiedModel(nn.Module):
         graph_fn=None,
         return_formula: bool = False,
     ):
-        """Returns `(n_mols, n_mol_slots, d_sub)` L2-normalized molecule slot embeddings (or tuple with formula outputs)."""
         M_cap = g_mol_tok.shape[0]
         glob_small = self.fp(fp_idx, fp_val, fp_row, n_mols)
         if n_mols < M_cap:
@@ -580,7 +538,6 @@ class Stage1UnifiedModel(nn.Module):
 
 
 def colbert_sim_local(z_spec: torch.Tensor, c_emb: torch.Tensor) -> torch.Tensor:
-    """Symmetric ColBERT MaxSim between `z_spec (B, Q, D)` and `c_emb (B, K, M, D)` -> `(B, K)`."""
     sim = torch.einsum("bqd,bkmd->bkqm", z_spec, c_emb)
     q2m = sim.amax(dim=-1).mean(dim=-1)
     m2q = sim.amax(dim=-2).mean(dim=-1)
@@ -588,7 +545,6 @@ def colbert_sim_local(z_spec: torch.Tensor, c_emb: torch.Tensor) -> torch.Tensor
 
 
 def colbert_sim_global(z_spec: torch.Tensor, z_mol: torch.Tensor) -> torch.Tensor:
-    """Symmetric ColBERT MaxSim between `z_spec (B, Q, D)` and `z_mol (N, M, D)` -> `(B, N)` via one GEMM."""
     B, Q, D = z_spec.shape
     N, M, _ = z_mol.shape
     sim = (z_spec.reshape(B * Q, D) @ z_mol.reshape(N * M, D).T).view(B, Q, N, M)
@@ -608,16 +564,6 @@ def score_scans_against_mols(
     z_mols_form: torch.Tensor | None = None,
     alpha_form: float = 0.0,
 ) -> torch.Tensor:
-    """Multi-scan ColBERT late-interaction scoring of `N_cand` molecules against `S` query scans.
-
-    Modes:
-      - `"colbert"` (default): symmetric multi-scan ColBERT! Each molecule slot `m` finds its best spectral
-        support across ALL `(S * Q)` scan slots (so low-CE & high-CE scans combine complementarily without
-        lossy max/mean collapse!), combined with per-scan ColBERT max/lse.
-      - `"max"`: per-scan ColBERT MaxSim, then max over scans.
-      - `"lse"`: per-scan ColBERT MaxSim, then smooth logsumexp over scans.
-      - `"mean"`: per-scan ColBERT MaxSim, then mean over scans.
-    """
     S = z_scans.shape[0]
     N_cand, M, D = z_mols.shape
     if S == 0:
@@ -669,7 +615,6 @@ def _masked_pearson_sq(a: torch.Tensor, b: torch.Tensor, valid: torch.Tensor) ->
 
 
 def slot_offdiag_abs_cos(z: torch.Tensor) -> torch.Tensor:
-    """Mean absolute off-diagonal cosine similarity between slots of the same item `(N, S, D)`."""
     S = z.shape[1]
     if S <= 1:
         return z.new_zeros(())
@@ -679,7 +624,6 @@ def slot_offdiag_abs_cos(z: torch.Tensor) -> torch.Tensor:
 
 
 def _slot_diversity_loss(z: torch.Tensor) -> torch.Tensor:
-    """Penalize off-diagonal cosine^2 between slots of the same item `(N, S, D)`."""
     S = z.shape[1]
     if S <= 1:
         return z.new_zeros(())
@@ -726,10 +670,6 @@ def compute_stage1_unified_loss(
     w_slot_div: float = 0.10,
     return_metrics: bool = True,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """10-ppm hard-DB local ColBERT CE + CSLS global ColBERT InfoNCE + direct SwapGuard decorrelation loss.
-
-    Zero host-device syncs during forward/backward when `return_metrics=False`.
-    """
     with torch.autocast(z_spec.device.type, enabled=False):
         zs = z_spec.float()
         zm = z_mol.float()

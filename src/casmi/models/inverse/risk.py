@@ -1,9 +1,3 @@
-"""Catalogue scores with a finite-population conditional gradient.
-
-The forward statistic is ordinary sampled cross entropy. Its custom
-backward estimates the exhaustive gradient using each rival's inclusion.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -16,7 +10,6 @@ DRAWS = 32
 
 
 def _terms(other, composition, negative_group, log_weight):
-    """Gather each formula's small sample before normalizing or saving gradients."""
     if not len(negative_group):
         return other, other.new_ones(other.shape)
     groups, order = torch.sort(negative_group)
@@ -34,8 +27,6 @@ def _terms(other, composition, negative_group, log_weight):
 
 
 class _Conditional(torch.autograd.Function):
-    """Stochastic first derivative with sampled NLL retained as a diagnostic."""
-
     @staticmethod
     def forward(ctx, logits, inclusion):
         n = len(logits)
@@ -61,7 +52,6 @@ class _Conditional(torch.autograd.Function):
 
 
 def expanded(scores, other, composition, live, negative_group, log_weight):
-    """One within-formula diagnostic per owner, including zero for each padded row."""
     if scores.dtype in (torch.float16, torch.bfloat16):
         scores = scores.float()
     sampled, inclusion = _terms(other.to(scores.dtype), composition, negative_group, log_weight)
@@ -85,7 +75,6 @@ def objective(
     *,
     kernel: str = "dense",
 ) -> Tensor:
-    """Keep the paired-rotation objective except for its stochastic catalogue gradient."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(dim=1)
     bce = (per_owner * live).sum()

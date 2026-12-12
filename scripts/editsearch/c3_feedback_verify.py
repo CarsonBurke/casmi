@@ -1,5 +1,3 @@
-"""Stage and score exact C3 feedback drawings using two admitted pointwise readers."""
-
 from __future__ import annotations
 
 import argparse
@@ -68,7 +66,6 @@ def snapshot(path: Path) -> dict:
 
 
 def validate_owners(q: pl.DataFrame, spectrum_meta: Path) -> None:
-    """Every acquisition ordinal must address the query owner in the signed corpus store."""
     owners = pl.read_parquet(spectrum_meta, columns=["mol_id"]).to_series().to_numpy()
     for owner, scans in q.select("mol_id", "spectra").iter_rows():
         if (owner is None or scans is None or len(scans) != len(set(scans))
@@ -103,7 +100,6 @@ def held_inputs(data: Path, ledger: Path) -> tuple[pl.DataFrame, pl.DataFrame, d
 
 
 def _w1_neighbor_source(data: Path, binding: dict, physical: Path) -> tuple[pl.DataFrame, dict[str, Path]]:
-    """Bind the observed formula, native acquisitions and inherited W1 quarantine without truth columns."""
     role, guard = binding["native"], binding["guard"]
     native = signed(data / W1_NATIVE / "eval.json", role["native_eval"])
     native_meta = read(native)
@@ -141,7 +137,6 @@ def _w1_neighbor_source(data: Path, binding: dict, physical: Path) -> tuple[pl.D
 
 
 def neighbor_inputs(data: Path, ledger: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Path]]:
-    """Bind a sealed beam drawing union to the two panel acquisition namespaces."""
     stamp = ledger / "draws.json"
     meta = read(stamp)
     if (meta.get("format") or meta.get("protocol") or meta.get("config", {}).get("format")) != NEIGHBOR_FORMAT:
@@ -612,7 +607,7 @@ def score(data: Path, runs: Path, src: Path, dest: Path, pair_budget: int) -> di
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="phase", required=True)
     for name in ("stage", "stage-fit", "stage-neighbor", "score"):
         cmd = sub.add_parser(name)

@@ -1,9 +1,3 @@
-"""Opt-in scoring of supplied Direct rosters with a wide cutoff tie.
-
-Construct WideLiveReader in place of LiveReader for score or score_packed.
-The original live_roster builder separately limits its input to 42 keys.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -18,7 +12,6 @@ DEFAULT_EXTRA_EDGES = serving.BLOCK_LIMIT * (wide_plan.SIGNED_WIDTH - 1) // 2
 
 
 def _wide_layout(groups, owner, rows, allowance):
-    """Price the additional V34 pairs on distinct, supported drawings only."""
     if owner.shape != rows.shape:
         raise ValueError("Unaligned slots and owners")
     counts = np.bincount(owner, minlength=len(groups))
@@ -63,7 +56,6 @@ def _incumbent(start, slots, rows, keys, direct, limit):
 
 @torch.no_grad()
 def _predict(models, data, device):
-    """Score complete padded scans and invert the batch order in one transfer."""
     live_model._check(data)
     if tuple(models) != ARMS or not all(
         isinstance(m, PeakCompetition) and m.arm == name and not m.training for name, m in models.items()
@@ -90,13 +82,6 @@ def _predict(models, data, device):
 
 
 class WideLiveReader(live_reader.LiveReader):
-    """Score all rivals of each active scan, rejecting over-budget calls whole.
-
-    max_extra_edges applies per call, beyond 42 distinct store rows per scan.
-    It does not raise either the 2,048-drawing V35 limit or the wide-owner
-    Forward block limit. With zero scans there is no charge or reader vote.
-    """
-
     def __init__(self, raw, weights_bytes: bytes, sha256: str, *, max_extra_edges=DEFAULT_EXTRA_EDGES):
         if type(max_extra_edges) is not int or max_extra_edges < 0:
             raise ValueError("Expected a nonnegative integer extra edge allowance")

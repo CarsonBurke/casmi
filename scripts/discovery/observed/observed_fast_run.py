@@ -1,9 +1,3 @@
-"""Opt-in, offline accelerator for the evidence.joint.cross launcher.
-
-Run with python -I. Use --pack FILE to prepare one self-contained kernel source.
-The mounted bundle stays unchanged. The measured .04 error guard is empirical.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -17,9 +11,9 @@ from tempfile import TemporaryDirectory
 
 PIN = "a3cb0b6978fe1f0d41323aaed539a3156ce8b0749395fd4df87c5a85d79c7f42"
 ADDONS = {
-    "observed_fast.py": "7324ad9a9d41af2e0fd918ab03c481f9326c22bea846042c54ff566d8a05e52d",
-    "observed_fast_order.py": "909edfb63b68e8bce0d544a2347895ed50ac4e31cc419a95017702e522e1caf2",
-    "observed_bundle_kaggle.py": "fcd245fdf2ab716bc0905924b040e7172dde61d835db4a47537f3120079f5d66",
+    "observed_fast.py": "2c7f6d1d7cb15d47215e5d3d65f015cee23f512342e4a33a60129c69725edb00",
+    "observed_fast_order.py": "27605cf67329992e3fffcda1bd1cff83229d2f96b2e5490c04e40eebed9cc028",
+    "observed_bundle_kaggle.py": "3ef38c8c77670395f42b7245e5dec4af4108c8de734da76fa448391abb641ff1",
 }
 EMBEDDED = {}
 
@@ -37,7 +31,6 @@ def sources():
 
 
 def pack(output):
-    """Embed only the two verified accelerator sources and the existing mount resolver."""
     if EMBEDDED:
         raise ValueError("already packaged")
     text = Path(__file__).read_text()
@@ -69,7 +62,6 @@ def install(root, test, work):
 
 
 def compatible(torch):
-    """Fall back before catalogue I/O on runtimes missing tensor-core FP32 output."""
     try:
         from scripts.discovery import observed_fast_order
     except ImportError:

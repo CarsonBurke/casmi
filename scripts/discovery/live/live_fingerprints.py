@@ -1,12 +1,3 @@
-"""Bind v32 literal drawings to Morgan bits before the evidence pass.
-
-with LiveFingerprints(scratch_dir) as fps:
-    search = V32Search.from_serving(fps, key_of=store.key_of, **assets)
-
-Only generated or injected drawings lacking a retrieved row need a private
-store. No read or write of the training cache or another deployment's files.
-"""
-
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -38,7 +29,6 @@ def _set(result, names, bits):
 
 
 def _indexed(db, pairs):
-    """Read the exact selected rows. The heap uses physical coordinates."""
     if db.fp_u64 is None or db.fp_u64.shape != (len(db.ik14), 32):
         raise ValueError("Missing or misaligned isomer fingerprints")
     names, rows = zip(*pairs, strict=True)
@@ -55,8 +45,6 @@ def _indexed(db, pairs):
 
 
 class LiveFingerprints:
-    """One sequential deployment, one retriever and a private native Morgan cache."""
-
     _COMMIT = 8192
 
     def __init__(self, scratch_dir: Path):
@@ -98,7 +86,6 @@ class LiveFingerprints:
             self._pending.update((s, result[s]) for s in missing)
 
     def for_candidates(self, candidates, *, retriever):
-        """Return packed bytes for a complete native v32 candidate packet."""
         with self._lock:
             if self._resources is None:
                 raise RuntimeError("Use LiveFingerprints inside its context")

@@ -1,5 +1,3 @@
-"""Portable lossless physical range codec for the four MSB-first presence channels."""
-
 from __future__ import annotations
 
 import sys

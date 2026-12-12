@@ -1,5 +1,3 @@
-"""The extra spectral coordinates must reach scoring, with no candidate-side change."""
-
 import pytest
 import torch
 from torch.nn import functional as F

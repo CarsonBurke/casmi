@@ -1,5 +1,3 @@
-"""Captured integral, derivative and observed-route checks against explicit enumeration."""
-
 from __future__ import annotations
 
 import json

@@ -1,15 +1,3 @@
-"""Streaming V4-clean 235k-owner multi-scan bag generator for SpecUni-10xData.
-
-Reuses existing precomputed `switch-pack/packed` (3.54M fragment graphs, ZERO RDKit!)
-and `data/e2s/kmine2/spectra` (1.90M kept scans) under strictest V4 zero-exposure closure
-(`casmi.treecross.bienc._build_strict_v4_blocked`: 77,019 blocked keys, 29,229 blocked owners,
-477,600 blocked copy scans + CLEAN_SERIES).
-
-Yields ~235k strictly V4-clean positive owners (~16.3x more structures than `lists-s3-strict`'s
-14.4k positive bags) with 1.58M clean scans, hard same-formula (corpus-vs-corpus + DB universe)
-and 10-ppm mass-matched cross-formula negatives, plus calibrated ABSENT bags for Head 4.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -41,7 +29,6 @@ def _popcnt64(x: np.uint64) -> np.int32:
 
 @njit(parallel=True, cache=True)
 def _popcount_fp_matrix(fp: np.ndarray) -> np.ndarray:
-    """Compute exact bit popcount for `(N, 32)` packed uint64 Morgan2-2048 fingerprints."""
     n = fp.shape[0]
     out = np.empty(n, dtype=np.int32)
     for i in prange(n):
@@ -66,7 +53,6 @@ def _mine_topk_tanimoto_same_formula(
     cand_pop: np.ndarray,
     k: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact Numba-parallel top-K highest-Tanimoto same-formula rivals per owner (deduped by key_hash & row)."""
     n_owners = owner_row.shape[0]
     out_rows = np.full((n_owners, k), -1, dtype=np.int32)
     out_tan = np.zeros((n_owners, k), dtype=np.float32)
@@ -179,12 +165,6 @@ def build_tanimoto_hard_index(
     packed_dir: Path | None = None,
     spectra: PackedSpectra | None = None,
 ) -> dict:
-    """Build & persist strictly V4-clean top-K Tanimoto same-formula rival index (~15s CPU, ZERO RDKit).
-
-    Uses ONLY precomputed `data/e2s/isomers/fp.npy` (`prow >= 0`) and
-    `data/cache/rdkit-2026.03.3/morgan2-2048` (`FingerprintCache`) under the exact same
-    `_build_strict_v4_blocked` closure as `V4ExpandedBagSource.load`.
-    """
     import polars as pl
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -439,12 +419,10 @@ def build_tanimoto_hard_index(
 
 
 def _hash_key64(key: str) -> int:
-    """Deterministic 64-bit signed integer hash of a metric_key for fast in-bag deduplication."""
     return int.from_bytes(hashlib.blake2b(key.encode("utf-8"), digest_size=8).digest(), "little", signed=True)
 
 
 def _hash_keys_array(keys: list[str]) -> np.ndarray:
-    """Vectorized-friendly conversion of string keys to int64 hashes."""
     out = np.empty(len(keys), dtype=np.int64)
     h = hashlib.blake2b
     ib = int.from_bytes
@@ -460,7 +438,6 @@ def compute_same_formula_weights(
     min_same_formula: int = 0,
     same_formula_weight_target: int = 0,
 ) -> np.ndarray:
-    """Apply same-formula-rich weighting and optional minimum isomer threshold, normalized to mean 1.0 over active owners."""
     w = np.asarray(base_weights, dtype=np.float64).copy()
     n_sf = np.asarray(owner_n_sf, dtype=np.int64)
     if same_formula_weight_target > 0:
@@ -479,7 +456,6 @@ def apply_min_mass_filter(
     *,
     min_mass: float = 0.0,
 ) -> np.ndarray:
-    """Zero out owners with neutral mass `< min_mass` and renormalize active weights to mean 1.0."""
     w = np.asarray(base_weights, dtype=np.float64).copy()
     if min_mass > 0.0:
         m = np.asarray(owner_mass, dtype=np.float64)
@@ -495,7 +471,6 @@ def _build_group_csr(
     rows: np.ndarray,
     key_hashes: np.ndarray,
 ) -> tuple[dict[int, int], np.ndarray, np.ndarray, np.ndarray]:
-    """Build compact CSR arrays indexed by `grp_to_idx[group]` for O(1) same-formula rival lookup."""
     if len(groups) == 0:
         return {}, np.zeros(1, dtype=np.int64), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int64)
     order = np.argsort(groups, kind="mergesort")
@@ -510,8 +485,6 @@ def _build_group_csr(
 
 
 class V4ExpandedBagSource:
-    """In-memory (~130 MB) streaming bag generator over 235k strictly V4-clean owners + 3.0M unblocked rivals."""
-
     def __init__(
         self,
         *,
@@ -588,7 +561,6 @@ class V4ExpandedBagSource:
         use_tanimoto_hard: bool = False,
         tanimoto_hard_dir: Path | None = None,
     ) -> V4ExpandedBagSource:
-        """Load strictly V4-clean 235k owners + 3.0M unblocked candidates from existing disk stores (~4s, ~130 MB)."""
         import pyarrow as pa
         import pyarrow.compute as pc
 
@@ -987,7 +959,6 @@ class V4ExpandedBagSource:
         cross_formula_prob: float = 0.50,
         tanimoto_hard_frac: float = 0.50,
     ) -> dict:
-        """Stream one V4-clean multi-scan bag ready for `FastBagPacker.pack(...)`."""
         oid = int(owner_idx)
         t_row = int(self.owner_row[oid])
         t_grp = int(self.owner_group[oid])
@@ -1142,7 +1113,6 @@ PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada6
 
 
 def _v4_blocked_closure_sha256(blocked_keys: frozenset[str] | set[str]) -> str:
-    """Deterministic SHA-256 digest of a blocked metric_key closure."""
     h = hashlib.sha256()
     for k in sorted(blocked_keys):
         h.update(k.encode("utf-8"))
@@ -1151,7 +1121,6 @@ def _v4_blocked_closure_sha256(blocked_keys: frozenset[str] | set[str]) -> str:
 
 
 def load_verified_h2_library_embargo_mask(root: Path = ROOT) -> tuple[np.ndarray, dict]:
-    """Load and pin-verify `h2_embargo_mask_library_open_v2.npy` against repo-pinned SHA-256 digests."""
     from casmi.specworld.data import check_unsealed
 
     data = Path(root) / "data"
@@ -1189,12 +1158,6 @@ def expand_h2_alias_closure(
     train_ik14s_col: list[list[str] | None] | None,
     initial_drop_mask: np.ndarray,
 ) -> tuple[frozenset[str], int]:
-    """Compute the full canonical fixed-point H2 alias closure across all rows.
-
-    Seeds `drop_set` from `key` + `train_ik14s` of masked rows, then iteratively expands through
-    any surviving row whose `key` or any alias in `train_ik14s` intersects `drop_set` until
-    convergence (fixed point).
-    """
     n_rows = len(keys)
     row_groups: list[tuple[str, ...]] = []
     drop_set: set[str] = set()
@@ -1233,10 +1196,6 @@ def expand_h2_alias_closure(
 
 
 def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
-    """Load strictly blind opaque H2 embargo keys (full canonical fixed-point `train_ik14s` closure).
-
-    Verifies pinned SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
-    """
     import polars as pl
 
     from casmi.specworld.data import check_unsealed
@@ -1261,7 +1220,6 @@ def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
 
 
 def load_v4_h2_blocked_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
-    """Return the complete strictly V4 + blind-opaque-H2 blocked metric_key closure (ZERO sealed H2 access)."""
     import polars as pl
 
     from casmi.specworld.data import check_unsealed
@@ -1316,7 +1274,6 @@ LIBOPEN2_DOMAIN_WEIGHTS: dict[str, float] = {
 
 
 def canonical_metric_keys_for_smiles(smiles: list[str], *, workers: int = 1) -> list[str]:
-    """Resolve tautomer-canonical `metric_key` (14-char) from persistent `metric_keys` cache."""
     from casmi.chem import metric_keys as _cached_metric_keys
 
     if not smiles:
@@ -1341,7 +1298,6 @@ def filter_rivals_by_canonical_metric_key(
     drawn_key_col: str | None = "ik14",
     workers: int = 1,
 ) -> tuple[object, np.ndarray]:
-    """Filter rival table fail-closed using tautomer-canonical `metric_key` (and drawn key if present) and hash it."""
     import polars as pl
 
     blk_list = sorted(blocked_keys)
@@ -1364,14 +1320,6 @@ def build_libopen2_tanimoto_hard_index(
     k: int = TANIMOTO_HARD_K,
     max_db_per_formula: int = 96,
 ) -> dict:
-    """Build & persist 100% tautomer-canonical V4+H2-clean Top-K big-endian Morgan2-2048 Tanimoto hard rival index.
-
-    Covers ALL clean `library_open_v2` owners (`status == 0`) against the combined same-formula pool of:
-      1. Clean `library_open_v2` owners (`v4=0, h2=0`),
-      2. Tautomer-canonical `metric_key` V4+H2-clean COCONUT+LOTUS NPs (`v4=0, h2=0`),
-      3. Tautomer-canonical `metric_key` V4+H2-clean `kmine2` DB rivals (`v4=0, h2=0`).
-    Uses ONLY precomputed big-endian Morgan2-2048 fingerprints (`morgan_cache()` + `isomers/fp.npy`, ZERO RDKit).
-    """
     import polars as pl
 
     from casmi.chem import morgan_cache, pack_morgan
@@ -1651,7 +1599,6 @@ def validate_tanimoto_hard_cache(
     live_blocked_kh: set[int],
     live_pool_mc_rows: set[int],
 ) -> None:
-    """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & live pool."""
     if (
         str(th_meta.get("version", "")) != LIBOPEN2_TANIMOTO_HARD_VERSION
         or int(th_meta.get("v4_leak_check", -1)) != 0
@@ -1675,17 +1622,6 @@ def validate_tanimoto_hard_cache(
 
 
 class LibOpen2RecipBagSource:
-    """Strictly V4+H2-clean `library_open_v2` (306.7k mols / 1.77M HR scans) streaming bag & reciprocal-pair source.
-
-    Features:
-      - 100% V4 + blind-opaque-H2 zero-exposure verified (`v4_leak_check == 0`, `h2_mask_leak_check == 0`).
-      - Zero-copy `GatheredStore(mol_cache(), unified_mc_rows)` covering all clean owners,
-        `~404.7k` V4+H2-clean COCONUT+LOTUS heavy-NP rivals, and V4+H2-clean kmine2 DB rivals (ZERO disk copies!).
-      - Heavy-NP rival complexity matching (`n_heavy` + mass window) eliminating `gnps-multiplex_ext` shortcuts.
-      - Reciprocal measured isomer pair generator `(A, B)` under `(S_A, S_B)` sharing ONE exact candidate pool `C_AB`
-        across `~27.4k` reciprocal formula groups (`~283k` clean owners, `~49.6k` same-(formula, adduct) groups).
-    """
-
     def __init__(
         self,
         *,
@@ -1799,7 +1735,6 @@ class LibOpen2RecipBagSource:
         use_tanimoto_hard: bool = False,
         tanimoto_hard_dir: Path | None = None,
     ) -> LibOpen2RecipBagSource:
-        """Build zero-copy `GatheredStore` over V4+H2-clean `library_open_v2` + COCONUT/LOTUS NPs + kmine2 DB."""
         import polars as pl
 
         from casmi.e2s.kpack import GatheredStore
@@ -2301,7 +2236,6 @@ class LibOpen2RecipBagSource:
         *,
         prefer_diff_fid: int | None = None,
     ) -> int:
-        """Sample mass-matched rivals with heavy-NP complexity matching (`|n_heavy - target_nh| <= tol_nh`)."""
         if n_want <= 0 or len(m_arr) == 0:
             return 0
         added = 0
@@ -2357,7 +2291,6 @@ class LibOpen2RecipBagSource:
         out_fids: list[int],
         out_khs: list[int],
     ) -> int:
-        """Interleave Top-24 big-endian Morgan2-2048 Tanimoto hard same-formula rivals for `owner_oids`."""
         if self.hard_rows is None or n_want <= 0 or not owner_oids:
             return 0
         cand_pairs: list[tuple[int, int]] = []
@@ -2475,7 +2408,6 @@ class LibOpen2RecipBagSource:
         cross_formula_prob: float = 0.40,
         tanimoto_hard_frac: float = 0.55,
     ) -> dict:
-        """Stream one V4+H2-clean `library_open_v2` multi-scan bag with Tanimoto-hard + heavy-NP rivals."""
         oid = int(owner_idx)
         t_row = int(self.owner_row[oid])
         t_fid = int(self.owner_fid[oid])
@@ -2542,7 +2474,6 @@ class LibOpen2RecipBagSource:
         recip_group_id: int = 1,
         tanimoto_hard_frac: float = 0.55,
     ) -> list[dict]:
-        """Sample a reciprocal measured-isomer pair `(bag_A, bag_B)` sharing ONE exact candidate pool `C_AB`."""
         oid_a = int(owner_idx)
         fid = int(self.owner_fid[oid_a])
         kh_a = int(self.owner_kh[oid_a])

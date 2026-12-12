@@ -1,5 +1,3 @@
-"""Direct acquisition input for the v31 compiled three-domain scoring path."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,8 +26,6 @@ THREADS = min(4, grant())
 
 
 class ProfiledStore(Heavy3CutMolStore):
-    """The packer prefetches one batch ahead. Record timings without device barriers."""
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.prefetch = []
@@ -43,7 +39,6 @@ class ProfiledStore(Heavy3CutMolStore):
 
 
 def scans(table, scan_owner, n):
-    """Apply the v31 acquisition rules before native filtering. Keep source scan ids."""
     groups = [[] for _ in range(n)]
     mapped = [[] for _ in range(n)]
     for i, (q, row) in enumerate(zip(scan_owner, table.iter_rows(named=True), strict=True)):

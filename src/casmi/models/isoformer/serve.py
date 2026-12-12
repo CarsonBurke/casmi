@@ -1,11 +1,3 @@
-"""Omni and IsoFormer on one packed shortlist and one backbone forward pass.
-
-The caller supplies a counted Omni table and, if needed, a view of that table's
-unique (qid, ik14) rows. Neither structures nor edge counts are rebuilt.
-Run as `python -m casmi.isoformer.serve` on the serving host. The default
-autocast is fp16, matching the T4 deployment precision.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +83,6 @@ class CandidateMeta(NamedTuple):
 def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
                     carrier: torch.Tensor, *, carrier_product: bool = False,
                     intensity_physics: bool = False, fragment_routes: bool = False) -> SharedRead:
-    """Tap the native Omni forward at S and Q and expose the activations ISO reads."""
     if net.training or net.cfg.emission != "kinetics" or net.query is None or net.readout is None:
         raise ValueError("shared serving needs an evaluation-mode Omni kinetics, query and readout backbone")
     inputs, tokens, queries = [], [], []
@@ -153,7 +144,6 @@ def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shap
              active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
              library_features: LibraryEvidence | None = None,
              p_max: int | None = None) -> IsoFormerOut:
-    """Apply the native readout with the same peak cap and hard-context mask as eval."""
     cfg = model.cfg
     eff_p_max = cfg.p_max if p_max is None else p_max
     bag, _ = build_peak_bag(v, bb, shape, p_max=eff_p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
@@ -166,11 +156,6 @@ def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shap
 
 def load_guarded_evidence(directory: Path, manifest_sha: str, table: Path, slate: Path | None, n_channels: int
                           ) -> tuple[pl.DataFrame, dict]:
-    """Load channel values from a trusted, independently verified holdout proof.
-
-    The receipt binds the guard-audited channel file to the exact filled slate and
-    packed acquisitions. The caller pins the digest issued by that audit.
-    """
     proof = directory / "evidence.json"
     stamp = receipt.file_digest(proof)
     if stamp["sha256"] != manifest_sha:
@@ -217,7 +202,6 @@ def candidate_metadata(rows: pl.DataFrame, evidence: pl.DataFrame | None, n_chan
 
 def batch_metadata(meta: CandidateMeta, shape: OmniShape, ci: np.ndarray, gi: np.ndarray,
                    pin: bool = False) -> CandidateMeta:
-    """Project cell metadata onto the collator's padded candidate grid."""
     size = shape.units * shape.members, shape.cands
     tensors = []
     for source, fill in zip(meta, (-1, 0, False), strict=True):
@@ -241,7 +225,6 @@ def _iso_columns(out: IsoFormerOut) -> tuple[torch.Tensor, ...]:
 def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | None, per_formula: bool, *,
                  max_candidates: int = DEFAULT_MAX_CANDIDATES,
                  ) -> tuple[pl.DataFrame, odata.QueryCells, int]:
-    """Fix candidate order, exact acquisition rows, and complete comparative units."""
     if type(max_candidates) is not int or not 1 <= max_candidates <= MAX_CANDIDATES:
         raise ValueError(f"max_candidates must be an integer in [1, {MAX_CANDIDATES}]")
     if t.select(KEY).is_duplicated().any() or queries["qid"].is_duplicated().any():
@@ -275,7 +258,6 @@ def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | N
 
 
 def packed_hits(path: Path, net: OmniModel) -> int:
-    """Refuse a count from different graph/spectrum data or checkpoint vocabulary."""
     if not (path / "edges.npz").is_file():
         raise ValueError(f"{path} has no existing kinetic edge counts")
     count = json.loads((path / "count.json").read_text())
@@ -287,7 +269,6 @@ def packed_hits(path: Path, net: OmniModel) -> int:
 def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, cells: odata.QueryCells,
                       query_key: str = "qid", bag_ids: Sequence[int] | None = None,
                       *, allow_subset: bool = False) -> np.ndarray:
-    """Bind selected query rosters to the signed bags in the runtime's compact unit order."""
     roster = (*KEY, "row", "formula")
     selected = rows.select(roster)
     qids = selected.select("qid").unique()
@@ -421,12 +402,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  max_candidates: int = DEFAULT_MAX_CANDIDATES,
                  also_norag: bool = False,
                  tta_mode: str | None = None) -> dict:
-    """Joint fp16 read and optional numeric comparison to a native score table.
-
-    Report timing by head with CUDA events, device/host peaks, preprocessing wall
-    time and whole-call wall time. A nominated slate can bound the measured workload.
-    The width limit validates whole units and never truncates the comparative context.
-    """
     from casmi.isoformer.tta import E2E_TTA_MODES
 
     if tta_mode is not None and tta_mode not in E2E_TTA_MODES:
@@ -811,7 +786,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
 
 
 def score_parity(result: pl.DataFrame, ref: pl.DataFrame) -> dict:
-    """Measure absolute differences and fail on missing candidates or divergent scores."""
     names = SCORE_NAMES + (ABSENT_NAMES if "z_absent" in result.columns else ())
     ref = ref.cast({k: result.schema[k] for k in KEY})
     if ref.select(KEY).is_duplicated().any() or len(ref) != len(result):
@@ -828,7 +802,7 @@ def score_parity(result: pl.DataFrame, ref: pl.DataFrame) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser()
     parser.add_argument("--ckpt", required=True, type=Path)
     parser.add_argument("--table", required=True, type=Path, help="counted Omni packed table directory")
     parser.add_argument("--out", required=True, type=Path)

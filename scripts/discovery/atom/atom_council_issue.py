@@ -1,5 +1,3 @@
-"""Issue complete per-owner candidate sets. No gradient or label access."""
-
 import argparse
 
 import numpy as np

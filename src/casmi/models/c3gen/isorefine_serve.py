@@ -1,10 +1,3 @@
-"""Live-serving & eval-matched `IsoRefine v1.1` C3 generator wrapper.
-
-Decodes directly from `CleanQueryBag` objects (no `WriterPack` dependency), using
-`casmi.aligned.pack.Acquired` + `hypothesis_rows` + `fill_isorefine_context_chunk` +
-`GuidedDecodeWorkspace` (`FormulaConstrainedGrammar` v2) for 100% Serve == Eval parity.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,8 +54,6 @@ _DEFAULT_ADDUCT_NAMES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class IsoRefineProposal:
-    """One formula-exact C3 proposal decoded by `IsoRefine v1.1`."""
-
     smiles: str
     metric_key: str
     ik14: str
@@ -102,7 +93,6 @@ def build_acquired_from_bags(
     adduct_vocab: AdductVocab | None = None,
     max_peaks_per_scan: int = PEAKS,
 ) -> tuple[Acquired, list[np.ndarray]]:
-    """Build an in-memory `Acquired` and per-bag scan index arrays directly from `CleanQueryBag`s."""
     av = adduct_vocab or AdductVocab(list(_DEFAULT_ADDUCT_NAMES))
     mh_id = av.index.get("[M+H]+", 0)
     m_minus_h_id = av.index.get("[M-H]-", mh_id)
@@ -186,7 +176,6 @@ ACQUISITION_POLICY = "acquisition-v1"
 
 
 def _acquisition_key(acq: Acquired, rows: np.ndarray, seed: int) -> bytes:
-    """Hash the writer's observations, independent of IDs, offsets, proposals and other queries."""
     scans = []
     for i in rows:
         ss = slice(acq.peak_off[i], acq.peak_off[i + 1])
@@ -208,7 +197,6 @@ def _acquisition_key(acq: Acquired, rows: np.ndarray, seed: int) -> bytes:
 
 
 def _uniforms(keys: Sequence[bytes], temperature_index: int, rounds: int, length: int, width: int) -> np.ndarray:
-    """One uniform per token step and trajectory. Each round starts at its own fixed offset."""
     out = np.empty((rounds, length, len(keys), width), dtype=np.float32)
     for i, key in enumerate(keys):
         seq = np.random.SeedSequence(int.from_bytes(key, "little"), spawn_key=(temperature_index,))
@@ -218,12 +206,6 @@ def _uniforms(keys: Sequence[bytes], temperature_index: int, rounds: int, length
 
 
 class _AcquisitionWorkspace(GuidedDecodeWorkspace):
-    """Keep both random draws and early stopping independent of the other batch members.
-
-    A small mutable table feeds all token steps in a captured graph. A query that
-    has stopped cannot produce new completed draws while a neighbor continues.
-    """
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._draws = torch.zeros((self.length, self.total), device=self.token.device, dtype=torch.float32)
@@ -259,8 +241,6 @@ class _AcquisitionWorkspace(GuidedDecodeWorkspace):
 
 
 class IsoRefineServeRunner:
-    """Self-contained GPU runner for `IsoRefine v1.1` on `CleanQueryBag`s."""
-
     def __init__(
         self,
         model: IsoRefineWriter,
@@ -280,7 +260,6 @@ class IsoRefineServeRunner:
         self._gws_key: tuple[int, int, int, int, int, int, str | None] | None = None
 
     def close(self) -> None:
-        """Release any persistent CUDA-graph workspace held by this runner."""
         if self._gws is not None:
             self._gws.close()
             self._gws = None
@@ -354,11 +333,6 @@ class IsoRefineServeRunner:
         seed: int = 20261203,
         sampling_policy: str | None = None,
     ) -> list[list[IsoRefineProposal]]:
-        """Decode formula-exact proposals. None preserves the historical batch RNG.
-
-        acquisition-v1 isolates sampling and termination at fixed logits. A
-        matched replay must bind the same explicit policy across all arms.
-        """
         if sampling_policy not in (None, ACQUISITION_POLICY):
             raise ValueError(f"Unknown IsoRefine sampling policy {sampling_policy!r}")
         n = len(bags)

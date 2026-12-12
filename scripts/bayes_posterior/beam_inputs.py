@@ -1,5 +1,3 @@
-"""Authenticate the frozen W1 control slate and the 550-request beam score tape."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -94,7 +92,6 @@ def _absence(stage: Path, paths: dict[str, Path], bags: pl.DataFrame) -> pl.Data
 
 
 def load(data: Path) -> BeamInputs:
-    """Open labels only after authenticating all actual live requests and scorer output."""
     from scripts.editsearch.c3_w1_inject_score import admit
     from scripts.editsearch.c3_w1_live_score import FORMAT, K, _control, _score_exact, open_live
 

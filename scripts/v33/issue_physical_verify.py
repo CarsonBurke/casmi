@@ -1,9 +1,3 @@
-"""Parity with frozen 36744 on the 9,212 independent FoldA transfer votes.
-
-Reads the issued physical channels and vote layout only. No truth, eligibility
-or decision arrays. Separate from the deployment module.
-"""
-
 from __future__ import annotations
 
 import hashlib

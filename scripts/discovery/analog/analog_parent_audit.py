@@ -1,5 +1,3 @@
-"""Development-only receipt checks for the parent policies. No answer or team exposure reads."""
-
 from __future__ import annotations
 
 import hashlib

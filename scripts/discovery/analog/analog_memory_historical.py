@@ -1,5 +1,3 @@
-"""Replay the raw measured neighbors on the original 845 x 41 archive literal axis."""
-
 from __future__ import annotations
 
 import argparse
@@ -207,7 +205,7 @@ def load(*, controls=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("issue", "verify"))
     args = parser.parse_args()
     with usage.Scope() as scope:

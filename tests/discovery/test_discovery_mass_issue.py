@@ -1,5 +1,3 @@
-"""An adaptive fragment grid cannot silently change a scan, another channel or a training arm."""
-
 from __future__ import annotations
 
 from dataclasses import replace

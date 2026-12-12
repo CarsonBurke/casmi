@@ -1,5 +1,3 @@
-"""Preserve independent owner observations across repeated physical and policy keys."""
-
 import numpy as np
 import pytest
 

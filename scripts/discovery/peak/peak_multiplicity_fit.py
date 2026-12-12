@@ -1,5 +1,3 @@
-"""Fit the physical residual with a family-separated internal validation curve."""
-
 import json
 from dataclasses import dataclass
 from pathlib import Path

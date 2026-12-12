@@ -1,5 +1,3 @@
-"""Blind precursor search for missing edges. No catalogue formula or target dependence."""
-
 import heapq
 from concurrent.futures import ThreadPoolExecutor
 

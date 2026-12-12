@@ -1,5 +1,3 @@
-"""Measured support by structural cut order on the exact fixed Forward pair tapes."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ BOND_RADIX = np.int64(32769)
 
 @njit(cache=True)
 def _bond_key(bonds, row, depth, omit):
-    """Pack one or two active cut IDs into a collision-free exact key."""
     first, second = np.int64(-1), np.int64(-1)
     for i in range(depth):
         if i == omit:
@@ -42,7 +39,6 @@ def _bond_key(bonds, row, depth, omit):
 
 @njit(cache=True)
 def _nested(lo, hi, cuts, bonds):
-    """Reachable through nested one-bond steps that retain all prior cut bonds."""
     reached = cuts == 1
     for depth in (2, 3):
         parents = np.flatnonzero(reached & (cuts == depth - 1))
@@ -177,7 +173,6 @@ def _peak_min_cut(lattice, scan):
 
 
 def add(frame, data=Path("data"), *, inputs=None):
-    """Append exact fixed-pair geometry; abstain on absent measured product scans."""
     rows = frame.with_row_index("_cut_order")
     result = [None] * len(rows)
     for panel, in rows.select("panel").unique().iter_rows():

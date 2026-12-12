@@ -1,5 +1,3 @@
-"""Authenticate only the released competition placeholder. No development aliases."""
-
 from __future__ import annotations
 
 import json

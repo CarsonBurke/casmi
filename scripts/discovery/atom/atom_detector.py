@@ -1,5 +1,3 @@
-"""FIT-only learned charged process observed through multiple cyclic detectors."""
-
 import json
 from time import perf_counter
 

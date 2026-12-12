@@ -1,5 +1,3 @@
-"""Adjudicate the sealed 23-arm spectral-reference ledger, including all outside positions."""
-
 from __future__ import annotations
 
 import json

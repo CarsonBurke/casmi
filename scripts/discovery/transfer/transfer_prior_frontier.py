@@ -1,5 +1,3 @@
-"""Audit public-count directions in fixed, adjacent same-formula Structure contests."""
-
 from __future__ import annotations
 
 import json
@@ -27,11 +25,6 @@ class Plan:
 
 
 def contests(public, scores, valid, *, formula=None):
-    """Choose pairs before reading answers. Each public column gets a separate vote.
-
-    The receiver inventory is supplied for every owner, so its rivals already
-    share a composition. Historical menus require a known exact formula match.
-    """
     n, k = valid.shape
     require(
         k >= DEPTH + 1
@@ -66,7 +59,6 @@ def contests(public, scores, valid, *, formula=None):
 
 
 def adjudicate(plan, target, owners, family=None):
-    """Only a strict challenger preference changes credit. All owners stay in the mean."""
     n, k = plan.valid.shape
     require(
         owners.dtype == bool

@@ -1,5 +1,3 @@
-"""Freeze the 37044 model's numerical sensitivity to the uniform held physical path."""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +71,7 @@ def load(sha, grid_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("sha")
     with Scope() as scope:
         stats = issue(parser.parse_args().sha)

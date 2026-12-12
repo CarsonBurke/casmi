@@ -1,11 +1,3 @@
-"""Measure additional ion observations against already issued physical graphs.
-
-A page contains up to 96 new occurrences. Each active slot stays on exactly
-the original virtual owner and candidate column. Only when a scan was wholly
-unrepresented can previously identical precursor profiles require splitting
-the candidate mask. Extra page rows keep the original number of scans.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -30,7 +22,6 @@ class Plan:
 
 
 def _profiles(v, batch, x):
-    """One carrier profile per virtual row, augmented only for never-exposed scans."""
     first = np.full(len(x.total), -1, np.int32)
     i, j = np.nonzero(x.retained >= 0)
     s = x.scans[i] + v.source.values[i, j, 5].astype(np.int32)
@@ -143,7 +134,6 @@ def interpret(measured, channel):
 
 
 def events(v, two, extra, rows):
-    """Compute only the new measurement assignments on existing physical inventory."""
     index = extra.index[rows]
     measured = extra.measured[extra.page[rows]]
     choice = extra.channel[rows]
@@ -158,7 +148,6 @@ def events(v, two, extra, rows):
 
 
 def load(role, virtual, inventory):
-    """Read a signed products increment alongside its original virtual K1 and K2 inputs."""
     from scripts.discovery import observed_ion_pages_issue
 
     return observed_ion_pages_issue.load(role, virtual, inventory)

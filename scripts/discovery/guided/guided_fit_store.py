@@ -1,5 +1,3 @@
-"""FIT-only guided offers. Indices, truth and omission controls are never model features."""
-
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -44,7 +42,6 @@ class Bank(original.Bank):
         return replace(v, parent=np.where(v.valid & ~v.listed, 0, -1).astype(np.int8))
 
     def provenance(self, intervention=0):
-        """Eight generated slots. Parent class = 2*shift + neighbor rank in this query alone."""
         _, h, use = self._active(intervention)
         rows = np.arange(len(h))[:, None]
         eq = self._equation[rows, h]

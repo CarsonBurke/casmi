@@ -1,5 +1,3 @@
-"""Fixtures use in-memory sources, never importing a model or accessing datasets."""
-
 import ast
 from pathlib import Path
 

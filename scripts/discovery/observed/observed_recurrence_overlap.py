@@ -1,5 +1,3 @@
-"""Compare signed omitted trajectory support on retained answer and isomer pairs."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ DRAWS = 8192
 
 
 def choose(menu, values, slot):
-    """As in the previous grade, prefer the largest within-formula posterior under either arm."""
     g = rivals.issue.Geometry(menu.groups, menu.scores)
     hit = np.flatnonzero(slot < menu.sid.shape[1])
     require((menu.sid[hit, slot[hit]] >= 0).all(), "padded answer")
@@ -61,7 +58,6 @@ class Profiles:
 
 
 def profiles(x, position, span, local, owner, slots):
-    """Gather each selected physical drawing once, then intersect verified component buckets."""
     width = position.shape[1]
     valid = position >= 0
     physical = position[valid]
@@ -253,7 +249,6 @@ def describe(p, owner, slots, prices, base, family, i, *, draws=DRAWS):
 
 
 def verify_rivals(previous, owner, slots, values, base):
-    """Match prior physical and posterior comparisons, including rescued and lost pairs."""
     ref = previous["rivals"]["structure"]
     require(len(owner) == ref["owners"], "lost eligible rival")
     controls = ref["contrasts"]["conditional - quality"]
@@ -351,7 +346,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(GRADES))
     args = parser.parse_args()
     with usage.Scope() as scope:

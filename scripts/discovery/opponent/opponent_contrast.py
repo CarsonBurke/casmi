@@ -1,5 +1,3 @@
-"""Diagnostic source classification of unordered rival pairs. No answer access."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -81,7 +79,6 @@ def exposed(name):
 
 
 def select(x, prefix, route=None):
-    """Every decision selects at most one unordered pair per owner."""
     pairs = x.same[:, 1:prefix] & x.valid[:, :1]
     ids = np.flatnonzero(pairs.any(1))
     index = 1 + pairs[ids].argmax(1)
@@ -105,7 +102,6 @@ def nominate(x, ids):
 
 
 def match(fit, target):
-    """Without replacement, tightest eligible match first. No chemistry outcomes."""
     both = np.concatenate((fit, target))
     both[:, 2:5] = np.log1p(both[:, 2:5])
     scale = both[: len(fit)].std(0).clip(0.01)

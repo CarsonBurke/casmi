@@ -1,9 +1,3 @@
-"""Observation-only scan fusion for the joint scorer.
-
-All mass matching runs once per owner on the host. The outputs use local scan
-indices, exactly as in the scorer's (instance, bag, candidate, scan) map.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -22,7 +16,6 @@ if TYPE_CHECKING:
 
 
 def _bin_ids(mz: np.ndarray) -> np.ndarray:
-    """Order-independent partition. Do not bridge A to C through a near B."""
     order = np.argsort(mz, kind="stable")
     masses = mz[order]
     anchor = 0
@@ -45,7 +38,6 @@ def _normalize_rows(x: np.ndarray) -> np.ndarray:
 
 
 def fit_mixture(sources: np.ndarray, target: np.ndarray) -> np.ndarray:
-    """Nonnegative coefficients of an ion-wise linear mixture, no intercept."""
     if len(sources) == 1:
         norm = float(sources[0] @ sources[0])
         return np.array([float(sources[0] @ target) / norm if norm > 0 else 0.0])
@@ -56,8 +48,6 @@ def fit_mixture(sources: np.ndarray, target: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class ScanEvidence:
-    """TIC-normalized full and fragment spectra aligned to one measured mass axis."""
-
     full: np.ndarray
     fragments: np.ndarray
     fragment_fraction: np.ndarray
@@ -69,7 +59,6 @@ class ScanEvidence:
     peak_bins: tuple[np.ndarray, ...]
 
     def parents(self, i: int) -> list[int]:
-        """Single-energy scans with an energy present in this step."""
         return [
             j
             for j, cj in enumerate(self.ce)
@@ -81,12 +70,6 @@ class ScanEvidence:
 
 
 def scan_evidence(spectra: PackedSpectra, scan_ids: Sequence[int] | np.ndarray) -> ScanEvidence:
-    """Read exactly the ragged spectra consumed by Forward.
-
-    Both v33 packers store normalized square-root intensity. Square to recover
-    linear ratios before mass aggregation. Keep isotopes. Do not infer CE from
-    a missing value or allow empty or invalid rows to contribute.
-    """
     ids = np.asarray(scan_ids)
     if ids.ndim != 1 or (ids.size and ids.dtype.kind not in "iu"):
         raise ValueError("scan_ids must be a vector of integer scan indices")
@@ -145,13 +128,6 @@ def select_scans(
     primary: int | None = None,
     visible: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Local indices maximizing additional TIC by ion and source, greedily.
-
-    Before truncating the bag, choose from all valid packed 128-peak rows.
-    Pass primary=0 to retain the scorer's first-row precursor anchor. Rebuild
-    evidence on the selected rows before computing fusion coefficients. A
-    visible mass mask is for the disjoint-bin diagnostic only.
-    """
     if cap < 1:
         raise ValueError("cap must be positive")
     valid = ev.same_source.diagonal()
@@ -201,7 +177,6 @@ def select_packed_scans(
     *,
     cap: int,
 ) -> tuple[PackedSpectra, list[np.ndarray], list[list[np.ndarray]], list[np.ndarray]]:
-    """Compact aligned serving rows once, preserving all sub-cap rows and the first valid anchor."""
     if all(len(ids) <= cap for ids in scan_ids):
         return spectra, scan_ids, raw_mz, instrument_ids
     chosen, compact, raw, inst = [], [], [], []
@@ -244,13 +219,6 @@ def select_packed_scans(
 
 @dataclass(frozen=True)
 class ScanPlan:
-    """Per-scan coefficients, bounded correction and optional per-peak physical shares.
-
-    The first column of features is a constant for a learned global correction,
-    the others are observed fragment fraction and conditional TIC novelty.
-    peak_share follows the original packed row order, before learned correction.
-    """
-
     weight: np.ndarray
     elasticity: np.ndarray
     features: np.ndarray
@@ -258,11 +226,6 @@ class ScanPlan:
 
 
 def _classes(ev: ScanEvidence) -> dict[int, list[int]]:
-    """Collapse exact copies before assigning common mass to distinct replicates.
-
-    Equality of source neighborhoods also handles nontransitive tolerance
-    matches. Replicating any one member must not steal weight from its peers.
-    """
     classes: dict[int, list[int]] = {}
     for i in np.flatnonzero(ev.same_source.diagonal()):
         for j, group in classes.items():
@@ -279,15 +242,6 @@ def _classes(ev: ScanEvidence) -> dict[int, list[int]]:
 
 
 def build_scan_plan(ev: ScanEvidence) -> ScanPlan:
-    """Compute the extra evidence in each scan, before candidate expansion.
-
-    Replicates at a resolved energy share each ion proportionally up to its
-    strongest observed TIC fraction. A completely covered stepped scan receives
-    only the positive excess over a TIC-normalized physical mixture. Its sum
-    over ions equals total variation when there are no replicate peers.
-    Missing CE supports exact duplicate detection only. Distinct adducts and
-    unobserved constituent energies need their own evidence.
-    """
     classes = _classes(ev)
     n = len(ev.ce)
     weights = np.zeros(n)
@@ -325,7 +279,6 @@ def build_scan_plan(ev: ScanEvidence) -> ScanPlan:
 
 
 def collate_scan_plans(plans: Sequence[ScanPlan], *, device: torch.device | str = "cpu") -> torch.Tensor:
-    """A single bounded host-to-device transfer per batch, [bags, scans, 5]."""
     width = max((len(p.weight) for p in plans), default=0)
     out = np.zeros((len(plans), width, 5), dtype=np.float32)
     for b, p in enumerate(plans):
@@ -336,8 +289,6 @@ def collate_scan_plans(plans: Sequence[ScanPlan], *, device: torch.device | str 
 
 @dataclass(frozen=True)
 class ScanWeights:
-    """Complete-bag weights shared by all candidates and all scoring chunks."""
-
     mean: torch.Tensor
     total: torch.Tensor
 
@@ -349,7 +300,6 @@ class ScanWeights:
         raise ValueError(f"unknown scan reduction {reduction!r}")
 
     def pool(self, values: torch.Tensor, *, reduction: Literal["mean", "sum"]) -> torch.Tensor:
-        """Reduce [bags, scans, ...], ignoring NaN pads at zero weight."""
         w = self._coefficients(reduction)
         if values.shape[:2] != w.shape:
             raise ValueError("expected [bags, scans, ...] aligned to the scan plans")
@@ -366,12 +316,6 @@ class ScanWeights:
         n_candidates: int,
         reduction: Literal["mean", "sum"],
     ) -> torch.Tensor:
-        """Reduce an arbitrary subset of scalar Forward instances to [B,C].
-
-        Pass values[inst_ids] and the final three columns of cand_map. Use
-        'mean' for unmatched_mass, 'sum' for ll_fwd, ll_obs and smooth_log_m.
-        Summing chunk results is valid even if a candidate spans chunks.
-        """
         if not (values.ndim == 1 and values.shape == bag.shape == candidate.shape == scan.shape):
             raise ValueError("values and bag, candidate, scan coordinates must be aligned vectors")
         w = self._coefficients(reduction)[bag, scan]
@@ -382,13 +326,6 @@ class ScanWeights:
 
 
 class ScanFusion(nn.Module):
-    """A physical gate with an optional zero-initialized learned residual.
-
-    Use build_scan_plan(scan_evidence(spectra, bag.scan_ids)) on each owner,
-    then pass collate_scan_plans(plans, device=device) here once per batch.
-    Reuse the output for both gradient and no-gradient subsets.
-    """
-
     def __init__(self, *, learnable: bool = False) -> None:
         super().__init__()
         self.tilt = nn.Parameter(torch.zeros(3)) if learnable else None

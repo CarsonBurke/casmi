@@ -1,7 +1,3 @@
-"""`casmi.omni.data`: truth deletion and the metric-duplicate rule on a hand-built group, the formula-group unit
-stream's invariants and packing, the collated unit fields against the instances they encode (and `OmniLoss` reading
-them), the control's plan and buffers as rung 1's, and the per-query slot layout."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -95,7 +91,6 @@ def test_truth_deletion_removes_exactly_the_deleted_members_near_rows(share, nea
 
 
 def test_mined_near_column_is_what_deletion_reads():
-    """With a mined table's lists, a deleted member loses every row marked near it, whatever delete_near."""
     g, lists, ct = hand()
     mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), marked=True)
     us, counts = one_unit(g, mined, ct, delete_share=1.0, delete_near=1)
@@ -103,8 +98,6 @@ def test_mined_near_column_is_what_deletion_reads():
 
 
 def test_mined_table_of_zero_weights_reads_as_kgroups_lists(tmp_path):
-    """A table of kgroups' own non-truth rows at log-weight 0, each list's first NEAREST row of an owner marked near
-    it: the same units as kgroups' lists at delete_near 1, unweighted (the shape kgroups' lists have)."""
     g, lists, ct = hand()
     vocab = np.array([f"K{i}" for i in range(9)])
     rest = [(i, e) for i, e in enumerate(HAND) if e[1] != TRUTH]
@@ -148,7 +141,6 @@ def test_unit_instances_are_member_major_columns_c_major():
 
 @pytest.fixture(scope="module")
 def kg(packed, tmp_path_factory):  # noqa: F811
-    """test_e2s_ktrain's toy kgroups (group 1 held out as S2) over the packed toy store."""
     store, spectra = packed
     d = tmp_path_factory.mktemp("kg")
     write_kgroups(d)
@@ -173,13 +165,10 @@ def toy_cfg(**kw) -> KConfig:
 
 
 def group_cfg(**kw) -> KConfig:
-    """`toy_cfg` with group units: one stream, so no phase B and the base read as the reference."""
     return toy_cfg(**{"arm": "full", "units": "group", "matching": "donor", "phase_b": 0.0, "reference": "base"} | kw)
 
 
 def test_unit_stream_epochs_and_packing(kg):
-    """Group units over the toy: groups 0 (members 100-102) and 2 (105, 106) each epoch, group 1 (S2) never; units
-    whole in batches under the shape's limits; the stream a function of the seed."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     cfg = group_cfg()
@@ -205,8 +194,6 @@ def test_unit_stream_epochs_and_packing(kg):
 
 
 def test_unit_epochs_size_the_run_and_pack_no_more_than_they_need(kg):
-    """`unit_epochs` packs that many epochs of units (the last cut at its share of its batches) and the run is their
-    batches; the step counts' twins follow (`OConfig.sized`)."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     cfg = group_cfg(rank_pairs=15_000)
@@ -225,9 +212,6 @@ def test_unit_epochs_size_the_run_and_pack_no_more_than_they_need(kg):
 
 
 def test_one_stream_passes_every_member_once_an_epoch(kg):
-    """Group units: an epoch is its units and every other training member as a solo item (database form), each
-    once, interleaved into the same steps under one budget; the NLL's normaliser is the solo instances plus the
-    truth spectra a step. Without the likelihood: the same units alone, no NLL items."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     cfg = group_cfg(rank_pairs=15_000, unit_epochs=1.0)
@@ -248,8 +232,6 @@ def test_one_stream_passes_every_member_once_an_epoch(kg):
 
 
 def test_schedule_epoch_is_rung_1s_at_nll_pairs(kg):
-    """One stream has no NLL epoch of its own: the schedule's (warmup, the averages' horizon) is rung 1's own count
-    for a run of `nll_pairs` (`nll_epoch_steps`), whatever the units."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     cfg = group_cfg()
@@ -262,10 +244,6 @@ def test_schedule_epoch_is_rung_1s_at_nll_pairs(kg):
 
 @pytest.mark.parametrize("query", [False, True])
 def test_one_stream_steps_fit_their_shapes_slot_for_slot(kg, query):
-    """Every packed step of the one stream (units and solos mixed, under several budgets) collates within its
-    shape: with Q a step lays its spectra out per (query, spectrum) slot (`write_slots`), so a spectrum two queries
-    of a step share (the toy's members share theirs) takes two slots, and the packer counts slots, not spectra
-    (`ktrain.pack_items`' `query`)."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     assert len(np.unique(g.spec[: g.spec_off[-1]])) < g.spec_off[-1]
@@ -292,9 +270,6 @@ def test_one_stream_steps_fit_their_shapes_slot_for_slot(kg, query):
 
 @pytest.mark.parametrize("units", ["group", "rank"])
 def test_step_negatives_count_every_terms_rows_without_spectra(kg, units, monkeypatch):
-    """Per phase-A step, brute force over its batch: each term (a member) against its list less its truth, and of
-    those the rows without spectra; none for the mle arm. The toy's every list row is a measured molecule's (a
-    member's database or list form), so the count runs against every other one of them taken as unmeasured."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     nspec = np.diff(g.spec_off)
@@ -353,7 +328,6 @@ def test_control_collation_is_kcollators_byte_for_byte(toy):  # noqa: F811
 
 
 def unit_batch(kg, **kw):
-    """One batch: an NLL item (row 0, two spectra) and one epoch's units, in a shape holding all of it."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     us, _ = unit_epoch(g, lists, ct, UnitConfig(members=3, cands=8, spectra_per_mol=2, delete_share=0.0), 0)
@@ -407,9 +381,6 @@ def test_unit_collation_host_checks(kg):
 
 
 def test_omni_loss_reads_collated_units(kg):
-    """The contract between this collator and `OmniLoss`: donor matching on the collated units gives a finite CE and
-    query CE over every member and a prior CE; list CE (rung 1's objective on K members) too; and the NLL of the
-    units' truth cells is exactly theirs."""
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniLoss, OmniModel, OmniRead
 
@@ -434,9 +405,6 @@ def test_omni_loss_reads_collated_units(kg):
 
 
 def test_omni_loss_is_the_same_in_a_padded_shape(kg):
-    """A group-unit plan lays its steps out in size-class shapes (`canonical`), larger than the fitted ones: padding
-    is inert, so the loss and its gradient on a batch are the same in a shape with every capacity grown (token rows,
-    chunks, units and queries included), to summation order."""
     from casmi.e2s.kpack import SNAPPED
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
@@ -469,10 +437,6 @@ def test_omni_loss_is_the_same_in_a_padded_shape(kg):
 
 
 def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch):
-    """A group-unit plan's shapes: every fitted capacity a size class (`SIZE_BITS`), the counts multiples of 64, none
-    below the fitted plan's (bits past any count: each value its own class); atoms, fragments and pair codes what
-    the rows and chunks hold; the pair budget the run's. The steps are the fitted plan's, each collated in its
-    shape."""
     from casmi.e2s.kpack import SIZE_BITS, SNAPPED, size_class
 
     _, store, ps, g, lists, _ = kg
@@ -501,9 +465,6 @@ def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch
 
 
 def test_a_pinned_plan_keeps_its_steps_in_the_pinned_shapes(kg, tmp_path):
-    """`--pin-shapes`: the group plan's steps are packed as without the pin (same digests), then each goes to the
-    smallest pinned shape holding its chunks and rows, and collates there; every other capacity grows to the pin's.
-    A pin any step overflows raises instead of truncating."""
     import json
 
     _, store, ps, g, lists, _ = kg
@@ -569,8 +530,6 @@ def test_omni_universe_holds_every_unit_instance(kg):
 
 
 def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
-    """A plan-scoped count (`train.OConfig.count_scope`): the epoch's own instances, which the universe holds, and
-    the same whatever edges the cost tables carry (units read fragments, not edges)."""
     _, store, ps, g, lists, _ = kg
     ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
     us, _ = unit_epoch(g, lists, CostTables(store, ps, None), ucfg, 0)
@@ -582,8 +541,6 @@ def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
 
 
 def test_epoch_keys_are_every_instance_the_epochs_steps_read(kg):
-    """A plan-scoped count holds every instance the packer is given for the epoch, its solo members' with its units'
-    (a count of the units alone left the solos' instances out)."""
     _, store, ps, g, lists, _ = kg
     ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
     ct = CostTables(store, ps, None)
@@ -595,9 +552,6 @@ def test_epoch_keys_are_every_instance_the_epochs_steps_read(kg):
     assert len(items["solo"][0]) and len(keys) > len(odata.unit_keys(items["units"], lists))
 
 def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
-    """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
-    (102) none; group 2 (105, 106, neither e180) stays whole. Drawn spectrum counts follow the weights, capped by a
-    member's spectra; the instances stay in the omni universe (no recount: units only subset it)."""
     _, store, ps, g, lists, _ = kg
     ct = CostTables(store, ps, None)
     e180 = np.isin(g.mol_id, [100, 101])
@@ -625,7 +579,6 @@ POISON = 0xA5
 
 
 def omni_fields(sh: OmniShape) -> set[str]:
-    """The fields the omni contract adds to `KShape`'s (which the collator must write in full)."""
     base = ktrain.KShape(**{f: getattr(sh, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]
     return set(sh.layout()[0]) - set(base)
 
@@ -633,9 +586,6 @@ def omni_fields(sh: OmniShape) -> set[str]:
 @pytest.mark.parametrize("units", [True, False])
 @pytest.mark.parametrize("queries", [True, False])
 def test_every_omni_field_is_written_in_full(kg, units, queries):
-    """Collated into a poisoned buffer, every field the omni contract adds (`OmniShape` less `KShape`), every slot
-    field and every field `RaggedCollator` writes in full holds no poison byte: padding included, for unit and NLL-only batches, with and
-    without queries; two steps' dropout bits differ and a step's are redrawn the same."""
     from casmi.e2s.kpack import RaggedCollator
 
     store, ps, g, lists, us, nll, sh = unit_batch(kg)
@@ -671,8 +621,6 @@ def test_every_omni_field_is_written_in_full(kg, units, queries):
 
 
 def test_read_collation_is_raggeds_plus_raw_peaks(kg):
-    """A kinetics read batch: `RaggedCollator`'s buffer where it writes, every slot field written in full (padding
-    0), each slot's raw count its spectrum's; plain read shapes only."""
     from casmi.e2s.kpack import RaggedCollator
 
     _, store, ps, _, _, _ = kg
@@ -705,10 +653,6 @@ def test_read_collation_is_raggeds_plus_raw_peaks(kg):
 
 
 def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):  # noqa: F811
-    """Prepared lattice counts (`count_lattice`, over worker processes) are `Lattice.counts`; the plan's lattice
-    capacities hold every step (NLL and combined, rank units: group units have no lattice rows); each step collates its instances' rows whole (selected plus
-    sampled: the prepared counts), its draws a function of the step, and a fresh batch holds no non-finite number
-    anywhere."""
     from test_e2s_kpack import ORDER
 
     from casmi.e2s.kpack import pack_store
@@ -755,9 +699,6 @@ def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):
 
 @pytest.mark.gpu
 def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F811
-    """`train.count_lattice_edges`: per key the edges over formula and selected lattice rows (and their isotope
-    sub-rows), so never fewer than the formula rows' alone (`isotope_rows`, rung 2's count), and more where a
-    selected lattice row annotates a peak."""
     from test_e2s_kpack import ORDER
 
     from casmi.e2s.kpack import pack_store
@@ -788,7 +729,6 @@ def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F81
 
 
 def test_store_counts_mark_the_store_cut(tmp_path, monkeypatch, kg):
-    """A spectrum the corpus holds at its own cap (512) reads as cut (513 > any kept count); the rest as they are."""
     import casmi.spectra
 
     _, _, ps, _, _, _ = kg
@@ -826,9 +766,6 @@ def test_unit_shape_rows_place_every_unit_and_overflow_is_signalled(kg):
 
 @pytest.mark.parametrize("workers", [0, 2])
 def test_step_batches_read_ahead_is_the_units_and_leaves_the_batches_as_they_are(kg, tmp_path, workers, monkeypatch):
-    """`OmniStepBatches` over unit steps (spectra memory-mapped, as a run maps them): with read-ahead (the default)
-    the same bytes in the same order as without, each step's dropout bits its own; in one process it asks for
-    exactly each step's instances (its NLL item and its units' rows and spectra)."""
     from torch.utils.data import DataLoader
 
     store, ps, g, lists, us, nll, sh = unit_batch(kg, drop=True)
@@ -871,9 +808,6 @@ def test_query_cells_refuse_terms_that_are_not_per_query():
 
 @pytest.mark.parametrize("queries", [False, True])
 def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries):
-    """Three queries (cells 10..; query 1 has more cells than C, so two units) packed as one batch: each instance
-    its cell's row against one of its query's spectra, in its unit's grid cell; per unit its column count and per
-    column its molecule; with Q the slots per (query, spectrum), a query's two units sharing them."""
     _, store, ps, _, _, _ = kg
     C = 3
     spec = {0: [0, 2], 1: [1], 2: [2, 3]}
@@ -921,9 +855,6 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
 
 
 def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_path):
-    """With the augmentation on (`casmi.omni.acquire`), a prior that loses nothing leaves a step byte for byte; a
-    floored one thins its spectra (never past the base pack's peaks: the plan's capacities stand), draws a step's
-    variants from the step alone, and reads each spectrum alike in every slot."""
     from casmi.omni import acquire as aq
 
     store, ps, g, lists, us, nll, sh = unit_batch(kg)
@@ -962,12 +893,6 @@ def test_augmented_steps_read_each_spectrum_as_its_drawn_acquisition(kg, tmp_pat
     group_cfg(rank_pairs=15_000, unit_epochs=2.0, cond_dropout=0.5),
 ], ids=["rank", "group"])
 def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monkeypatch):
-    """Every step of a plan stored (`startup.PackedSteps`, through loader workers as `prepare-startup` packs them)
-    and read back (`Steps.batches` through a loader worker as `Run.steps` reads them, and `Steps.load`) is the
-    buffer the live loader yields for it (`OmniStepBatches`, padding included: every buffer starts from zeros), in
-    its phase's shape. A resume's staging reuses the store that covers it, and reads on in it. The store is keyed by
-    the source that makes it alone (`startup.source_closure`, `startup.GLUE`): an edit to the model, the trainer's
-    loop or the evaluation finds the same store; one to a collation module, another."""
     from torch.utils.data import DataLoader
 
     from casmi import receipt

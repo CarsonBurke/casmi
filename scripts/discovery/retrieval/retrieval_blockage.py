@@ -1,5 +1,3 @@
-"""Post-grade accounting of exact canonical blocker categories, with no retained answer addresses."""
-
 import argparse
 import json
 from math import comb
@@ -184,7 +182,7 @@ def run(name):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--name", required=True, choices=("w1", "h1", "np500"))
     args = parser.parse_args()
     with usage.Scope() as scope:

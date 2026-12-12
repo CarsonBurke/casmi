@@ -1,5 +1,3 @@
-"""Exact contributions to observed bit loss and matched-count rival decisions."""
-
 import json
 
 import numpy as np
@@ -15,7 +13,6 @@ PIN = "7f4f96bc7bb77e5d85e464e0740c13358643271194e20c6bc8dcaa4974f841c7"
 
 
 def decomposition(active, stats, count, dimension):
-    """Decompose per-bit Bernoulli loss exactly using only sufficient statistics."""
     z, mu = stats.astype(float).T
     require(np.all((count > 0) & (count < dimension)), "invalid true bit population")
     constant = np.logaddexp(0, mu)

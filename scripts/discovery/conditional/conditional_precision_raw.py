@@ -1,5 +1,3 @@
-"""Issue physical formula odds only after restoring complete carrier populations."""
-
 from __future__ import annotations
 
 import argparse
@@ -75,7 +73,6 @@ def emit(nets, table, ids, cap):
 
 
 def doses(nets, physical, groups):
-    """Keep raw evidence and two scale factors in candidate order for exact FP64 replay."""
     n, k = groups.shape
     layout = cp.layout(groups)
     if physical.shape != (4 * len(cp.ARMS) + 1, n, k):
@@ -89,7 +86,6 @@ def doses(nets, physical, groups):
 
 
 def prices(menu, pack):
-    """Replay posterior choices with CPU FP64 group arithmetic on the issued candidate order."""
     require(
         pack.shape == (3 * len(cp.ARMS) + 1, *menu.sid.shape)
         and pack.dtype == np.float32
@@ -229,6 +225,6 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    argparse.ArgumentParser().parse_args()
     with usage.Scope() as meter:
         publish(meter)

@@ -1,11 +1,3 @@
-"""Calibrate evidence for a molecular formula separately from its structural details.
-
-The raw measurement pass returns four channels per offered structure in virtual
-carrier order. Restore those channels to physical (owner, drawing) slots before
-calling Reader.powers or posterior. No prior, answer or inventory identifier
-is an input to the precision heads.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -32,7 +24,6 @@ class Layout(NamedTuple):
         return x.gather(-1, self.slot.expand_as(x))
 
     def partitions(self, x: Tensor) -> Tensor:
-        """Stable grouped logsumexp. Inactive group slots contribute zero."""
         active = self.count > 0
         index = self.slot.expand_as(x)
         values = torch.where(self.valid, x, 0)
@@ -41,7 +32,6 @@ class Layout(NamedTuple):
         return torch.where(active, maximum + total.clamp_min(1).log(), 0)
 
     def mean(self, x: Tensor) -> Tensor:
-        """Mean across occupied formulas giving each equal weight."""
         valid = self.count > 0
         return torch.where(valid, x, 0).sum(-1, keepdim=True) / valid.sum(-1, keepdim=True).clamp_min(1)
 
@@ -67,12 +57,6 @@ class Powers(NamedTuple):
 
 
 def posterior(groups: Layout, prior: Tensor, evidence: Tensor, powers: Powers) -> Tensor:
-    """Combine two conditional probability changes at their natural levels.
-
-    Shapes are [B,K] except the [B,1] formula power. Within is indexed by
-    group slot, not offer. The nominal owner partition is preserved. An
-    owner without offers has zero output. Re-mask padding for training.
-    """
     within, formula = powers
     if (
         prior.shape != groups.valid.shape
@@ -93,12 +77,6 @@ def posterior(groups: Layout, prior: Tensor, evidence: Tensor, powers: Powers) -
 
 
 def contrasts(groups: Layout, signals: Tensor) -> tuple[Tensor, Tensor]:
-    """Spread of nominal evidence, integrated perturbation and their correlation.
-
-    No use of scored offsets. Group statistics are invariant to candidate
-    permutations and to translations of either channel. One vote per
-    structure within each formula and one vote per formula across formulas.
-    """
     if signals.shape != (2, *groups.valid.shape):
         raise ValueError("need nominal and activity channels")
     size = groups.count.clamp_min(1)

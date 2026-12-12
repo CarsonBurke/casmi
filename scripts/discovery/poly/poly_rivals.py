@@ -1,5 +1,3 @@
-"""Signed FIT-only extension of the native postorder schedule dictionary."""
-
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +15,6 @@ positions = inputs.positions
 
 
 class _Writer:
-    """Stream authenticated host chunks directly into the reserved word suffix."""
-
     def __init__(self, target):
         self.target = target.view(torch.uint8)
         self.cursor = 0
@@ -30,7 +26,6 @@ class _Writer:
 
 
 def load(device="cuda"):
-    """Return the poly_tree.Trees API at original flat FIT positions, including −1."""
     from scripts.discovery import path_archive
 
     doc = read_receipt(ROOT / "receipt.json", PIN)

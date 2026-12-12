@@ -1,5 +1,3 @@
-"""A common precursor population for cleavage opportunities and measured ions."""
-
 from __future__ import annotations
 
 import torch
@@ -13,21 +11,10 @@ D = charge_flux.HEADS
 
 
 def transport(marks: Tensor) -> Tensor:
-    """H transfer, carrier retention, polarity, energy and nominal adduct.
-
-    Omit scan count, mass residuals and all abundance fields. Mark 17 is
-    log scan count. The main likelihood retains its original observations.
-    """
     return torch.cat((marks[:, :4], marks[:, 13:17], marks[:, 18:24]), 1)
 
 
 def enrichment(centered: Tensor, binding: Tensor, fraction: Tensor, atoms: Tensor) -> Tensor:
-    """Both charge enrichment ratios relative to uniform occupancy.
-
-    n <= 128 makes the original retained count recoverable from a BF16
-    fraction. Integer reconstruction gives each side an exact denominator,
-    including the single-atom loss of a large compound.
-    """
     n = atoms.float().unsqueeze(-1)
     m = (fraction.float().unsqueeze(-1) * n).round()
     quantity = binding.float().sigmoid() * centered.float() * n
@@ -36,8 +23,6 @@ def enrichment(centered: Tensor, binding: Tensor, fraction: Tensor, atoms: Tenso
 
 
 class Products(nn.Module):
-    """Use the same carrier-dependent occupation transfer on every measured path."""
-
     def __init__(self):
         super().__init__()
         self.binding = nn.Linear(14, D)
@@ -58,8 +43,6 @@ class Products(nn.Module):
 
 
 class Reader(conditional_innovation.Reader):
-    """Preserve the calibrated objective and update states before overlapping assignments."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown charge intervention")

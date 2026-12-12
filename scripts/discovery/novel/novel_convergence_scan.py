@@ -1,5 +1,3 @@
-"""Stream canonical graph identities in the portable native parent order and retain compact moves."""
-
 import argparse
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -40,12 +38,10 @@ def binding():
 
 
 def profile_mask(sid):
-    """Systematically straddle the whole mass axis without rereading measured blocks."""
     return (sid // observed_sites.TILE) % 32 == 11
 
 
 def prior(rows):
-    """Use one old contributing query's complete action set for each repeated equation."""
     _, old = source.selection.load(source.graph.PIN)
     _, ledger, _, _ = source.graph.load(previous.PIN)
     indices = np.flatnonzero(rows["reused"] >= 0)
@@ -200,7 +196,7 @@ def load(name, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile")
     args = parser.parse_args()
     with TemporaryDirectory(dir=ROOT) as tmp, usage.Scope() as scope:

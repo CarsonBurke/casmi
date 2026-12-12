@@ -1,5 +1,3 @@
-"""Given the frozen donor law, measure exact true path mass and overlap of verified donor lists."""
-
 import numpy as np
 from scipy.special import logsumexp
 
@@ -17,7 +15,6 @@ K = (1, 4, 8, 16, 128)
 
 
 def parents():
-    """Replay score files only. The donor network is never executed here."""
     issue = donor.issue
     p = issue.open_receipt("profile", donor.PROFILE)
     r = issue.open_receipt("remaining", PRIOR)
@@ -93,7 +90,6 @@ def ordered():
 
 
 def probability(d, select, denominator):
-    """All verified paths to one graph add even if other siblings overlap."""
     owner = d["owner"][select]
     unique, groups = np.unique(owner, return_inverse=True)
     result = {}
@@ -130,7 +126,6 @@ def probability(d, select, denominator):
 
 
 def agreement(x, y):
-    """Exclude the known product before asking whether the distractors are independent."""
     common = len(x.intersection(y))
     return np.array(
         (
@@ -144,7 +139,6 @@ def agreement(x, y):
 
 
 def overlap(d, address, select, k=None):
-    """Average across different-parent pairs within each owner before pooling owners."""
     if k is not None:
         select = select & (d["donor"][:, 2, 1:].sum(1) <= k)
     index = np.flatnonzero(select)

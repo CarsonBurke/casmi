@@ -1,24 +1,3 @@
-"""Exact, zero-regression, drop-in `v8-release` Kaggle 2xT4 serving stage on top of `v7-fix`.
-
-Runs strictly AFTER `v7-fix`'s proven `c2 + A' + F0 + slot_fill` stage without altering a single
-candidate, `c2` draw, `A'`, `F0`, or `slot_fill` input:
-  1. Loads `slot_fill.parquet` + `ranked.parquet` (+ optional `flags.parquet`), attaches exact
-     pre-writer `s2`, `formula`, `pmi`, and `hyp` flags, and verifies zero `pc_sids` + sealed H2.
-  2. Selects the top-64 union (`release` U `s2`, ~85 rows/query, preserving BOTH `member=True`
-     AND written/generated listed hypotheses).
-  3. Runs live FP16 (T4 SM75) or BF16 physics readers with clean GPU memory reclamation between
-     engines (and optional dual-T4 query sharding via `--devices 0,1`):
-       - `Forward-TTA v1_fast` on `Forward-v4.0` (+ zero-FLOP 15ppm `unmatched_sum` for `bilat_log`)
-         and optional `Forward-v4.5`,
-       - `E2E-TTA` (`prod_v1` or `fast_v1`) on `E2E v10.2` (+ live `LibrarySidecar` v3),
-       - `TreeCross-TTA` (or stock) on `TreeCross-v7b` (+ shared `LibrarySidecar` v3),
-       - Optional `Forward-v5-Physics` (`--fwd5-ckpt`), optional `Writer V5`, optional `IonizeBayes`,
-       - Clean `--extra-plugins` JSON slot for `Forward-v5` / `SpecDuel` with zero code changes!
-  4. Applies `casmi.v8_unify.decision.score_bundle(..., arm="arm2")` and emits exact distinct
-     `metric_key` top-25 `answers.parquet`, `top25.parquet`, optional `submission.csv`, and
-     SHA-256 `v8_release_receipt.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -96,7 +75,6 @@ from casmi.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
 
 
 def load_exclude_keys_global(path: Path | None) -> set[str] | None:
-    """Load global donor exclusion keys from a JSON list/dict or newline-delimited text file."""
     if path is None:
         return None
     p = check_unsealed(path)
@@ -104,7 +82,6 @@ def load_exclude_keys_global(path: Path | None) -> set[str] | None:
 
 
 def load_per_qid_exclude_keys(path: Path | None) -> dict[int, set[str]] | None:
-    """Load per-query donor exclusion sets `{qid: {key1, key2, ...}}` from JSON (preserving ALL keys per query)."""
     if path is None:
         return None
     p = check_unsealed(path)
@@ -134,7 +111,6 @@ def _deserialize_pass2_artifacts(data: Mapping[str, object]) -> LivePass2Artifac
 
 
 def _run_pass2_worker_from_spec(spec_path: Path) -> None:
-    """Execute one query-sharded Pass-2 worker on its dedicated GPU (`CUDA_VISIBLE_DEVICES`)."""
     import torch
 
     import casmi.device as _p2_prec
@@ -228,7 +204,6 @@ def prepare_v7fix_slots(
     flags_path: Path | None = None,
     qids_filter: set[int] | None = None,
 ) -> pl.DataFrame:
-    """Attach exact pre-writer ``s2``, ``formula``, ``pmi``, and ``hyp`` onto ``v7-fix`` ``slot_fill.parquet``."""
     slots = pl.read_parquet(check_unsealed(slots_path)).with_columns(pl.col("qid").cast(pl.Int64))
     assert_no_forbidden_features(slots.columns, context="serve-v7fix-slots")
     if qids_filter is not None:
@@ -275,11 +250,6 @@ def _resolve_effective_c1_corpus_dir(
     expected_spectra_meta_sha256: str | None = None,
     expected_spectra_store_sha256: Mapping[str, str] | None = None,
 ) -> Path | None:
-    """Resolve C1 corpus directory fail-closed when C1 gating pins a dedicated corpus (e.g. `library_open_v2`).
-
-    NEVER silently substitutes the Stage-A `reference_root` when a pinned C1 corpus is configured,
-    and verifies the exact pinned `structures.parquet` + full 6-file `spectra_store/` SHA-256 digests!
-    """
     if c1_ckpt is None:
         return c1_corpus_dir
     if pinned_corpus_name is not None:
@@ -373,7 +343,6 @@ def _run_live_engines(
     exclude_keys_global: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[list[EnginePlugin], dict]:
-    """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
     eff_c1_pinned = c1_pinned_corpus or ("library_open_v2" if c1_gate_exact_eligible else None)
     resolved_c1_root = _resolve_effective_c1_corpus_dir(
         c1_ckpt=c1_ckpt,
@@ -1285,7 +1254,6 @@ def run_v8_on_v7fix(
     pass2_devices: Sequence[str] | None = None,
     strict_required_engines: bool = True,
 ) -> dict:
-    """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle_p = check_unsealed(bundle_json)
@@ -1924,7 +1892,7 @@ def main() -> None:
         _run_pass2_worker_from_spec(w_args.pass2_worker_spec)
         return
 
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--slots", type=Path, required=True, help="v7-fix slot_fill.parquet")
     ap.add_argument("--ranked", type=Path, required=True, help="v7-fix Stage-2 ranked.parquet")
     ap.add_argument("--flags", type=Path, default=None, help="Optional v7-fix flags.parquet (served formulas)")

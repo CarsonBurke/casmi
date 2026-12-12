@@ -1,5 +1,3 @@
-"""Separate measured recurrence from chance mass assignments on the same menu."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,6 @@ def _root(parent, x):
 
 @njit(cache=True)
 def _components(peaks, flags, pairs):
-    """Require each omitted-only component have at most one mark per scan."""
     n = len(flags)
     parent = np.arange(n, dtype=np.int32)
     for left, right, _, _, shifted, _, _ in pairs:
@@ -77,7 +74,6 @@ def _offsets(counts):
 
 
 def plan(x, batch, carriers):
-    """Return all eligible reciprocal links and a compact component pointer."""
     mz = batch.mz.astype(np.float64, copy=False)
     _, events = prior.pairs(
         x.scans,
@@ -139,7 +135,6 @@ def _measurements(batch, carriers, diag):
 
 @njit(cache=True, inline="always")
 def _identity(hit, count, mode, adduct, sign, element):
-    """Charge and isotope species distinguish routes across different scans."""
     declared = bool(hit[1] & 16) if mode else bool(hit[3] & 8)
     carrier = 2 + adduct if declared else int(sign < 0)
     label = (int(element) + 1) if count else 0
@@ -188,7 +183,6 @@ def _collect(columns, row, slot, lo, data, membership, head, link, routes, masks
 
 @njit(cache=True, nogil=True)
 def contrast(bounds, owner, position, membership, axis, ptr, edges, data, starts, base, added, capacity):
-    """Exact candidate support. One shared identity on one linked pair is sufficient."""
     k = position.shape[1]
     core = np.zeros((len(axis) - 1, k, base[2].shape[1]), np.uint16)
     active = np.zeros((axis[-1], k), np.uint16)
@@ -257,7 +251,6 @@ def contrast(bounds, owner, position, membership, axis, ptr, edges, data, starts
 
 @njit(cache=True, nogil=True)
 def _tied(groups, axis, core, active):
-    """Count same-composition pair splits exactly, without candidate hashing."""
     differences = np.zeros((len(groups), 4, len(windows.FIELDS) + 1), np.int64)
     for q in range(len(groups)):
         prefix = np.ascontiguousarray(core[q])
@@ -283,7 +276,6 @@ def _tied(groups, axis, core, active):
 
 
 def _summary(groups, axis, core, active):
-    """Every comparison is paired against the same retained observations."""
     table = _tied(groups, axis, core, active)
     ties = {}
     for k, label in enumerate(KINDS):

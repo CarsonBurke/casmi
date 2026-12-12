@@ -1,9 +1,3 @@
-"""Issue paired V5 token tapes on the signed opaque spectrum panel.
-
-Run as a file under the frozen Writer runtime, as for issue_blind.py. Only the
-native arm receives the analog bank, spellings or retrieved row indices.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +22,7 @@ else:
 
 ROOT = Path("data/tmp/discovery_free_writer_20261211")
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
-ISSUER = "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d"
+ISSUER = "36377ef4c81c3588017fd4900ef2b955b3ff4499b9d908071a6ae100bb64792e"
 ARMS = ("native", "free")
 DRAWS = (160, 64, 32)
 BATCH = WIDTH = 32
@@ -65,19 +59,10 @@ def prompts(evaluator, model, source, spectra, mass, formula, roster, ctx):
 
 
 def stream(route, slab):
-    """Reserve nonoverlapping RNG seeds per route, slab and 32-draw round."""
     return SEED + (slab * len(DRAWS) + route) * (max(DRAWS) // WIDTH)
 
 
 class PairedWorkspace:
-    """Shared conditional-only cache entry for stage1_guided_decode.decode_panel.
-
-    Its sampler exits as soon as the last active sequence terminates. Different
-    EOS lengths can therefore change all subsequent draws. Rebase the device
-    generator for every round, using the same base in both arms. This retains
-    the original graph, memory projections, padding and per-step sampler.
-    """
-
     key = ("gws", BATCH, WIDTH, False, True, True, False, 1.0)
 
     def __init__(self, model, vocab):
@@ -276,7 +261,7 @@ def execute(manifest_sha256, preflight):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--preflight", action="store_true")
     execute(**vars(parser.parse_args()))

@@ -1,5 +1,3 @@
-"""Exact packed-row projection, representative tails, masks and cropped transfers."""
-
 from __future__ import annotations
 
 import hashlib

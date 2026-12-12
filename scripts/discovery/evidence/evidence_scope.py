@@ -1,9 +1,3 @@
-"""Historical diagnostic for the signed W1 replay and archived public releases.
-
-This operator reads only the aggregate JSONs named below. It cannot grade new
-policies, attest upstream row custody or estimate a prospective score.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -77,7 +71,6 @@ def close(*values: float) -> None:
 
 
 def bindings(r: dict) -> None:
-    """Verify joins available in the JSONs, without following any embedded paths."""
     same(set(r), set(REPORTS))
     for name, doc in r.items():
         if name != "table":
@@ -128,7 +121,6 @@ def mask_scope(fit: dict, owners: int) -> dict:
 
 
 def contrast(row: dict, n: int, retained: int, union: int) -> dict:
-    """Attribute RR to support transitions and reordering on the identical owner set."""
     c = row
     counts = (
         "hits",
@@ -435,7 +427,7 @@ def render(card: dict) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true", help="Include digests and companion accounting")
     args = parser.parse_args()
     try:

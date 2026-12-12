@@ -1,19 +1,3 @@
-"""Frozen Forward-v5-10xData-ZeroCE (and optional Forward-v4.5) differential evidence extractor for IsoDiff-v2.
-
-Runs ONE frozen Forward-v5 pass per ragged chunk (exact SpecDenoise ABC, grass_safe_weights,
-ForwardLatentCEEstimator, stepped-CE mixture, 4-DOF transmission, exact FP64 match_likelihood)
-and extracts:
-  - Per-scan physical scalars: spec_ll, smooth_log_m, bilateral_ll, explained, unmatched_mass,
-    mode (+1/-1), ce_vals, ce_known, scan_min_w, scan_conc, prec_mz.
-  - Per-observed-peak differential evidence: gain, resp, supported, dmz_ppm, w_safe, peak_keep,
-    peak_mz, peak_noise, peak_feat, edge-pooled Forward-v5 cascade embedding e_obs (256-d),
-    and exact pairwise WL structural difference u_obs_pair (K, 12).
-  - Top-T predicted-but-ABSENT ions per (cand, scan): top_mz (fp64), top_p, top_valid,
-    top_e (256-d), and exact pairwise WL structural difference top_u_pair (K, 12).
-  - Per-molecule contextualized MoleculeEncoder atom embeddings (d_model=256) for exact
-    unique-subgraph difference embeddings sub_diff_emb(i > j).
-"""
-
 from __future__ import annotations
 
 import math
@@ -49,7 +33,6 @@ from casmi.spectra import MAX_CE_VALUES
 
 
 def load_forward_v5(ckpt_path: Path, device: torch.device) -> ForwardPhysicsV5:
-    """Load a frozen `ForwardPhysicsV5` checkpoint cleanly in eval mode."""
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     config = state["config"]
     mcfg = PhysicsV5Config(**config["model"])
@@ -61,7 +44,6 @@ def load_forward_v5(ckpt_path: Path, device: torch.device) -> ForwardPhysicsV5:
 
 
 def load_forward_v45(ckpt_path: Path, device: torch.device) -> ForwardModel:
-    """Load a frozen `ForwardModel` (e.g. Forward-v4.5 hybrid DAG) checkpoint cleanly in eval mode."""
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     config = state["config"]
     mcfg = ForwardConfig(**config["model"])
@@ -98,7 +80,6 @@ def _seg_max(x: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: torch.Tensor
 
 
 def _seg_softmax(logits: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: torch.Tensor) -> torch.Tensor:
-    """Numerically stable, NaN-gradient-free segmented softmax along dim 0 (zero ±inf in autograd graph)."""
     lf = logits.float()
     masked_det = lf.detach().masked_fill(~valid, -torch.inf)
     idx = seg.view(-1, *([1] * (lf.ndim - 1))).expand_as(masked_det)
@@ -120,14 +101,6 @@ def compute_bag_pairwise_wl(
     *,
     atom_cap: int = 96,
 ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor]:
-    """Compute exact pairwise WL diff (K, K, A_cap, 4) and per-formula projections for a bag of K finalists.
-
-    Returns:
-        pair_diff: (K, K, A_cap, 4) float32 atom-level pairwise multiset WL diff d_{i\\j}^{(r)}(a).
-        per_cand_form_wl: list of length K; entry i has shape (n_formulas_i, K, 12) float32
-            giving (u_in, u_out, u_cut) x 4 radii of candidate i's formula row relative to each rival j.
-        n_atoms: (K,) int64 heavy atom count per candidate.
-    """
     K = len(mol_refs)
     if K <= 1:
         st, mr = stores[mol_refs[0][0]], mol_refs[0][1]
@@ -252,9 +225,6 @@ def compute_batch_pairwise_wl(
     *,
     atom_cap: int = 96,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Vectorized GPU computation of pairwise WL diff `(B, K, K, A_cap, 4)` and `row_pair_wl (R, K, 12)`
-    directly from a packed ragged tile.
-    """
     dev = raw["n"].device
     M = shape.mols
     S = shape.spectra
@@ -374,12 +344,6 @@ def compute_batch_pairwise_wl(
 
 
 class ForwardV5EvidenceExtractor(nn.Module):
-    """Frozen `ForwardPhysicsV5` evidence extractor with optional trainable fragment projection.
-
-    Never mutates `ForwardPhysicsV5` weights or emission logits, guaranteeing zero calibration drift
-    and exact Forward-v5-10xData-ZeroCE physical fidelity.
-    """
-
     def __init__(self, forward_v5: ForwardPhysicsV5, *, d_frag_emb: int = 48, top_ions: int = 24):
         super().__init__()
         self.forward_v5 = forward_v5.eval().requires_grad_(False)
@@ -408,7 +372,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
         *,
         capture_atoms: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Run frozen ForwardPhysicsV5 under no_grad and return all exact physical tensors."""
         batch, physical = expand(raw, shape)
         full = batch | physical
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
@@ -604,7 +567,6 @@ class ForwardV5EvidenceExtractor(nn.Module):
         *,
         with_embeddings: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Extract per-peak observed evidence, top-T absent ions, and projected embeddings."""
         v5 = self._run_frozen_v5(raw, shape, hits, capture_atoms=with_embeddings)
         batch = v5["batch"]
         physical = v5["physical"]

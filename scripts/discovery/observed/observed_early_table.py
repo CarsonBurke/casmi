@@ -1,5 +1,3 @@
-"""Authenticate the frozen transfer state and project conditional evidence once per owner."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

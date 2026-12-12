@@ -1,5 +1,3 @@
-"""Tiny exact checks for conditioning the FIT reader on its own composition."""
-
 import numpy as np
 import pytest
 

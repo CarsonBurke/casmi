@@ -1,5 +1,3 @@
-"""Grade-free v13 feature diagnostics for cached serving paths. Run via cpujob."""
-
 from __future__ import annotations
 
 import json
@@ -63,7 +61,6 @@ def highest(n, ix, v):
 
 
 def layout(ids, slots):
-    """Read the first source slots within the common 500-position window."""
     rel = slots["release"].to_numpy()
     require(
         np.isfinite(rel).all() and (rel < 0).all() and slots["member"].null_count() == 0, "invalid layout"
@@ -85,7 +82,6 @@ def layout(ids, slots):
 
 
 def coverage(slots, leaders=None):
-    """Count finite inputs per candidate path. Unrecorded columns stay unobserved."""
     h = ~slots["member"].to_numpy()
     w = slots["written"].to_numpy()
     require(not (w & ~h).any(), "written member")
@@ -100,7 +96,6 @@ def coverage(slots, leaders=None):
 
 
 def limits(ids, slots, arm1, sf):
-    """Outer bounds for v13's reranked leaders, conditional only on complete Stage A slots."""
     require(
         arm1.centered_hyp_phys
         and not arm1.score_written_hyp_phys
@@ -147,7 +142,6 @@ def limits(ids, slots, arm1, sf):
 
 
 def verify_scores(arr, arm, saved):
-    """Recover all archived log scores from the production feature matrix and the two top-k normalizers."""
     owner = index(arr["q_abs"]["qid"].to_numpy(), arr["qid"])
     h = arr["hyp"]
     group = 2 * owner + h
@@ -166,7 +160,6 @@ def verify_scores(arr, arm, saved):
 
 
 def diagnose(ids, slots, scores, m, arm, saved):
-    """Separate missing observations, structural ineligibility, and genuine zero values."""
     require(
         arm.pi_feature_names == TERMS[1:]
         and arm.e2e_only_p_absent
@@ -261,7 +254,6 @@ def full_trace(loader, bundle, sf):
 
 
 def drift(reference, lower, upper=None):
-    """Descriptive mean and empirical CDF differences, allowing interval-censored inputs."""
     if not len(lower) or not len(reference):
         return None
     counts = dict(reference_n=len(reference), observed_n=len(lower))

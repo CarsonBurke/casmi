@@ -1,5 +1,3 @@
-"""Focused unit tests for SpecDelta v1 fragment-aligned delta-spectrum analog physics."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -50,17 +48,6 @@ def test_wl_atom_hashes_permutation_invariance() -> None:
 
 
 def test_synthetic_isomer_conserved_vs_shifted_separation() -> None:
-    """Two exact-same-formula positional isomers C1 vs C2 relative to analog A.
-
-    Analog A: 4-hydroxybenzophenone (`O=C(c1ccccc1)c1ccc(O)cc1`), mass ~198.068 Da.
-      - Ring 1 (phenyl) acylium ion: [C7H5O]+ (~105.0335 Da)
-      - Ring 2 (4-hydroxyphenyl) acylium ion: [C7H5O2]+ (~121.0284 Da)
-    True isomer C1: methyl on Ring 2 (`Cc1cc(O)ccc1C(=O)c1ccccc1`), +CH2 (+14.01565 Da):
-      - Ring 1 peak CONSERVED at 105.0335
-      - Ring 2 peak SHIFTED to 121.0284 + 14.01565 = 135.0441
-    Rival isomer C2: methyl on Ring 1 (`Cc1ccc(C(=O)c2ccc(O)cc2)cc1`), exact same formula & mass!
-      - C2 puts the modification on Ring 1 instead of Ring 2 -> contradicts BOTH peaks!
-    """
     smi_a = "O=C(c1ccccc1)c1ccc(O)cc1"
     smi_c1 = "Cc1cc(O)ccc1C(=O)c1ccccc1"
     smi_c2 = "Cc1ccc(C(=O)c2ccc(O)cc2)cc1"
@@ -169,7 +156,6 @@ def test_exact_match_masking_and_vanished_peak() -> None:
 
 
 def test_specdelta_net_masking_and_mu_cons_invariance() -> None:
-    """Verify SpecDeltaNetV1 all-masked zero output and strict mu_cons invariance of shift_align head."""
     import torch
 
     from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
@@ -201,8 +187,6 @@ def test_specdelta_net_masking_and_mu_cons_invariance() -> None:
 
 
 def test_upstream_mu_cons_perturbation_zero_ulp_shift_align() -> None:
-    """Perturbing `mu_cons` UPSTREAM inside `score_candidate_analog_pair` (which alters feat[3] and
-    all centered/contradiction features) MUST leave `sdelta_shift_align` 0.0 ULP invariant."""
     import torch
 
     from casmi.specworld.specdelta import score_candidate_analog_pair
@@ -247,7 +231,6 @@ def test_upstream_mu_cons_perturbation_zero_ulp_shift_align() -> None:
 
 
 def test_embargo_hard_rivals_and_canonical_keto_enol_keys() -> None:
-    """Verify live embargo filtering via real `metric_keys()` (bytes->str decode) and canonical keto/enol parity."""
     import polars as pl
 
     from casmi.chem import metric_keys
@@ -286,7 +269,6 @@ def test_embargo_hard_rivals_and_canonical_keto_enol_keys() -> None:
 
 
 def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
-    """Verify closed 1-to-1 derangement (preserving 2-cycles), full-panel 80% denominator, and fail-closed NaNs."""
     import math
 
     import polars as pl
@@ -349,7 +331,6 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
 
 
 def test_owner_scan_lists_store_row_schema(tmp_path) -> None:
-    """Verify `load_owner_scan_lists` projects `store_row` (not `row`), filters HR & polarity, and caps at max_scans."""
     import polars as pl
 
     from casmi.specworld.specdelta import load_owner_scan_lists
@@ -375,7 +356,6 @@ def test_owner_scan_lists_store_row_schema(tmp_path) -> None:
 
 
 def test_sodium_adduct_carrier_mass_matching() -> None:
-    """Verify `[M+Na]+` carrier mass resolution (+22.98922 Da) restores conserved explained weight."""
     from casmi.analogs_embed import adduct_neutral_offset_lut
     from casmi.specworld.specdelta import resolve_store_carrier_mass, score_candidate_analog_pair
 
@@ -438,7 +418,6 @@ def test_sodium_adduct_carrier_mass_matching() -> None:
 
 
 def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None:
-    """Verify immutable generation staging + single atomic symlink flip (`current -> generations/gen_*`)."""
     import os
 
     import polars as pl
@@ -505,7 +484,6 @@ def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None
 
 
 def test_v2_neutral_loss_delta_and_vanished_contradictions() -> None:
-    """Verify SpecDelta v2 44-dim neutral-loss delta alignment and vanished-peak contradictions."""
     from casmi.specworld.specdelta import (
         N_PAIR_FEATURES_V2,
         score_candidate_against_analogs_v2,
@@ -561,7 +539,6 @@ def test_v2_neutral_loss_delta_and_vanished_contradictions() -> None:
 
 
 def test_v2_sibling_contrast_permutation_equivariance_and_mu_cons_invariance() -> None:
-    """Verify SpecDeltaNetV2 permutation equivariance over K siblings, exact zero masking, and 0.0 ULP mu_cons invariance."""
     import torch
 
     from casmi.specworld.specdelta import N_PAIR_FEATURES_V2, score_candidate_analog_pair_v2
@@ -624,11 +601,6 @@ def test_v2_sibling_contrast_permutation_equivariance_and_mu_cons_invariance() -
 
 
 def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> None:
-    """Regression tests for codex-retainer P1 fixes:
-    1. `score_prepacked_eval_v2(keep_bag_ik_keys=...)` rescores the filtered sibling slate BEFORE attention.
-    2. `promote_verified_artifacts` filters out `variant == 'truth_masked'` rows (never .max() across variants).
-    3. `attach_extra_physics_parquets` joins on `('qid', 'ik14')` when both have `ik14`, recovering tautomer scores.
-    """
     import sys
     from pathlib import Path
 

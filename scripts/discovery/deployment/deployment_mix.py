@@ -1,10 +1,3 @@
-"""One physical training table with independent observations and shared drawing geometry.
-
-Default training uses each nontrivial, reached FIT and supplemental owner once
-per epoch. The schedule is the budget certificate. Pass its order and sentinel
-to batch() unchanged. Weights are desired exposures per owner per epoch.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,8 +15,6 @@ from scripts.discovery.refit_model_data import require
 
 
 class Transfer:
-    """Two bounded page-locked spans. No persistent host merge and no full-tier scratch."""
-
     def __init__(self, device="cuda", size=32 << 20):
         self.device = torch.device(device)
         self.cuda = self.device.type == "cuda"
@@ -32,7 +23,6 @@ class Transfer:
         self.cursor = 0
 
     def join(self, batches, sizes):
-        """Each input contains a raw column, optional row offsets and a selected row sequence."""
         first = batches[0][0]
         tail = first.shape[1:]
         count = int(sum(sizes))
@@ -109,11 +99,6 @@ class Transfer:
 
 
 def roots(raw, cuts, sites):
-    """Project both endpoint atoms via 64-bit words.
-
-    The original K1 byte address cut*24 can cross 2**31 on the combined
-    inventory. The K2 root kernel reads the same two endpoints via cut*3.
-    """
     require(len(cuts) * 3 < 2**31 and len(sites) * 48 < 2**31, "unaddressable shared roots")
     result = torch.empty(len(cuts), dtype=torch.int64, device=sites.device)
     if len(cuts):
@@ -126,8 +111,6 @@ def roots(raw, cuts, sites):
 
 
 class Single(cleavage_pack.Store):
-    """Original K1 kernels on the interned coordinates."""
-
     def __init__(self, inputs, slots, transfer, sites):
         self.cost = slots.costs[:, :2].copy()
         self.width = slots.index.shape[1]
@@ -145,8 +128,6 @@ class Single(cleavage_pack.Store):
 
 
 class Second(cleavage_two_pack.Store):
-    """Original K2 kernels, with local cut labels unchanged for every individual slot."""
-
     def __init__(self, inputs, slots, transfer, sites, first):
         self.k1 = first
         self.width = first.width
@@ -179,8 +160,6 @@ def offsets(inputs, picks):
 
 
 class Table(path_reader_fit.Physical):
-    """Resident reader for the signed FIT and supplement observations, no fitting or outcome reporting."""
-
     def __init__(
         self,
         path_pin,
@@ -257,9 +236,6 @@ class Table(path_reader_fit.Physical):
         fit_weights=None,
         supplement_weights=None,
     ):
-        """Reweight the loaded rows without another upload. Start with uniform
-        defaults if a later intervention may need previously skipped origins.
-        """
         parts = []
         for i, scale, w, sel in (
             (0, fit_weight, fit_weights, slice(0, self.n_fit)),

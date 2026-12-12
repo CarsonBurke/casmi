@@ -1,5 +1,3 @@
-"""Exact graph witnesses on stored drawings. No candidate generation or rescoring."""
-
 from __future__ import annotations
 
 from collections import Counter, deque
@@ -18,8 +16,6 @@ from scripts.discovery.site_choice import _moves
 
 @dataclass(frozen=True)
 class BondMove:
-    """One bridge between a fixed residue and a new site on the other part."""
-
     residue: str
     source: str
     destination: str
@@ -54,7 +50,6 @@ def distance(adj, root):
 
 
 def decode_move(graph, edge, side, dest):
-    """Residue formula includes actual hydrogens and no cap at the cut."""
     atoms, ends, _ = graph
     fixed, old = int(ends[edge, 1 - side]), int(ends[edge, side])
     adj = [[] for _ in atoms]
@@ -73,7 +68,6 @@ def decode_move(graph, edge, side, dest):
 
 
 def move_to(graph, target):
-    """Exact as-drawn matches, choosing the smallest moved residue then distance."""
     _, moves = _moves(*graph)
     choices = []
     for cert, k, side, dest, _, compact in moves:
@@ -92,8 +86,6 @@ def graph_keys(graph):
 
 
 def common_core(a, b):
-    """Largest identical H-capped piece from one bridge or a pair of ring cuts."""
-
     def pieces(x):
         return {part for cut in x.cuts if cut.x for part in (cut.x, cut.y)}
 
@@ -105,8 +97,6 @@ def common_core(a, b):
 
 
 class Chemistry:
-    """Load distinct spellings in one batch and memoize their pairwise evidence."""
-
     def __init__(self, smiles_to_keys):
         names = sorted(smiles_to_keys)
         keys = metric_keys(names, workers=1)
@@ -125,7 +115,6 @@ class Chemistry:
         self.roots = {}
 
     def one_end(self, a, b):
-        """Witness that one fixed side survives with an identical rooted attachment."""
         if self.shape[a][0] == self.shape[b][0] or self.formula[a] != self.formula[b]:
             return False
         for s in (a, b):
@@ -143,7 +132,6 @@ class Chemistry:
         return "different drawing"
 
     def compare(self, a, b):
-        """Compare a proposed first to the truth, retaining directed attachment context."""
         if (a, b) in self.comparisons:
             return self.comparisons[a, b]
         x, y = self.fps[a], self.fps[b]

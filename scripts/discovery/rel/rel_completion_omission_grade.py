@@ -1,5 +1,3 @@
-"""Post-publication development statistics for the omission likelihood experiment."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Bucket whole owner menus. Capture gradient accumulation and optimizer separately."""
-
 import json
 import math
 import sys

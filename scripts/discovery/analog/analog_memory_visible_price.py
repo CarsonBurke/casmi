@@ -1,5 +1,3 @@
-"""Original frozen Structure prices on new measured parent requests, without outcome access."""
-
 from __future__ import annotations
 
 import argparse

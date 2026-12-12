@@ -1,5 +1,3 @@
-"""Coverage and physical copy controls for the issued development draw. No model reads."""
-
 from __future__ import annotations
 
 import json
@@ -68,7 +66,6 @@ def _indices(first, sizes):
 
 
 def query_peaks(meta, raw):
-    """Read existing cleaned spans where present. Only clean scans missing in the corpus."""
     lengths = meta["n_peaks"].fill_null(0).to_numpy().astype(np.int64)
     known = np.flatnonzero(meta["scan"].is_not_null().to_numpy())
     missing = np.flatnonzero(meta["scan"].is_null().to_numpy())
@@ -120,7 +117,6 @@ def _pairs(
     role,
     flags,
 ):
-    """One direction for counts, both directions for ambiguous subset matches."""
     tested = 0
     for j in range(len(other_pmz)):
         low, high = other_off[j], other_off[j + 1]

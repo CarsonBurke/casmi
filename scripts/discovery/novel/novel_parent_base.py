@@ -1,5 +1,3 @@
-"""Commit direct writer policies before the expanded chemical neighbourhood assay."""
-
 from time import perf_counter
 
 import numpy as np

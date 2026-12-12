@@ -1,10 +1,3 @@
-"""Sparse precursor-to-product transport over every legal single-bridge hydrogen exchange.
-
-A six-hop index locates contacts. Only a separately certified graph can establish
-identity. The screening score approximates the explicit radius-two inverse
-channel. Its final leaf messages exclude duplicate bond environments.
-"""
-
 import numpy as np
 from numba import njit
 
@@ -25,7 +18,6 @@ def _invariant(atom, degree, h):
 
 @njit(cache=True)
 def _score(degree, nbr, bond, atom, tmp, work, buf, seen, bits, incl, regions, leader, q, users, dest):
-    """One projection per graph. Reuse it across every authorised query."""
     n = len(atom)
     count = 0
     for i in range(n):
@@ -106,7 +98,6 @@ def _score(degree, nbr, bond, atom, tmp, work, buf, seen, bits, incl, regions, l
 
 @njit(cache=True, nogil=True)
 def expand(atoms, edges, state, q, users):
-    """Every non-ring single edge, either endpoint and each free H on the same side."""
     n = len(atoms)
     if not 1 <= n <= 128 or len(edges) > 511:
         raise ValueError("unsupported precursor")

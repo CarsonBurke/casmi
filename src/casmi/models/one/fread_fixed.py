@@ -1,5 +1,3 @@
-"""Fixed-capacity lookup archives for the frozen step-4737 spectrum reader."""
-
 import hashlib
 import inspect
 import pickle
@@ -52,7 +50,6 @@ def archive_path(root, shape, dim, device):
 
 
 def build(path, model, slot, shape):
-    """Compile one bucket with the ordinary lookup modules and their padded tensor shapes."""
     wire = fdata.wire_of(shape)
     buf = torch.zeros(wire.nbytes, dtype=torch.uint8, device=slot.device)
     example = fdata.on_device(wire.views(buf))

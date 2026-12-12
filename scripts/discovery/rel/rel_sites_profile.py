@@ -1,5 +1,3 @@
-"""Check the local adjacency compiler on physical receiver menus, before any grading."""
-
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +12,6 @@ from scripts.discovery import rel_issue, rel_sites
 
 
 def verify(row, packed, columns):
-    """Independent inverse of the four local chemistry bytes and edge lists."""
     a, b = columns["atom_off"][row : row + 2]
     c, d = columns["bond_off"][row : row + 2]
     h = packed[packed[:, 0] > 0].astype(np.int16)

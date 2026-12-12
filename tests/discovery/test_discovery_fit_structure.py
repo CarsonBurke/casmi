@@ -1,5 +1,3 @@
-"""Scope, parity and exposure invariants of the donor-only FIT Structure producer."""
-
 from types import SimpleNamespace
 
 import numpy as np

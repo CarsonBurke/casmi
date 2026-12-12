@@ -1,11 +1,3 @@
-"""A proper reciprocal-rank score with smooth boundaries in log-odds space.
-
-For each cutoff, the report q determines x maximizing sum(q*g(x)) subject
-to sum(x) = cutoff. The observed utility g(x_true) is therefore proper.
-g'(x) is proportional to the inverse odds raised to 1/r. The KKT solution
-is a sigmoid with a single threshold. Use its exact implicit derivative.
-"""
-
 from __future__ import annotations
 
 import math
@@ -22,7 +14,6 @@ def integral(r: int) -> float:
 
 
 def reward(distance: Tensor, r: int) -> Tensor:
-    """Closed form of the normalized integral, x = sigmoid(r * distance)."""
     u = (-distance.abs()).exp()
     positive = distance >= 0
     if r == 2:
@@ -118,7 +109,6 @@ class _Award(torch.autograd.Function):
 
 
 def award(z: Tensor, targets: Tensor, *, r: int = 2, cutoff: int = 25) -> Tensor:
-    """Per-owner utility. Use −inf for padding and candidate count for a miss."""
     if (
         z.ndim != 2
         or z.size(1) < 1

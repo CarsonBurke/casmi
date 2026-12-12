@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v8-recycle (1-Step Analysis-by-Synthesis Recycling stacked on v7-arch)."""
-
 from __future__ import annotations
 
 import torch
@@ -248,7 +246,6 @@ def _make_synthetic_batch(
 
 
 def _permute_batch_cands(inp: dict, perm: torch.Tensor) -> dict:
-    """Permute candidates in-place (on a shallow copy) by `perm: (C,)` for every bag."""
     B_q, C = inp["cand_mol"].shape
     out = dict(inp)
     out["cand_mol"] = inp["cand_mol"][:, perm]
@@ -271,7 +268,6 @@ def _permute_batch_cands(inp: dict, perm: torch.Tensor) -> dict:
 
 
 def test_backward_compatibility_when_recycle_false():
-    """use_recycle=False instantiates zero recycle modules and produces bit-identical v7 outputs."""
     cfg_default = _tiny_cfg()
     assert cfg_default.use_recycle is False
     cfg_explicit = _tiny_cfg(use_recycle=False)
@@ -300,7 +296,6 @@ def test_backward_compatibility_when_recycle_false():
 
 
 def test_step0_parity_gradient_flow_and_strict_stopgrad():
-    """Step-0 parity (r_cross_1 == r_cross_0, score == ll_fwd), gradient flow into recycle modules, and strict stop-grad."""
     cfg = _tiny_cfg(use_recycle=True, recycle_eval_k=4, recycle_temp=1.0, recycle_aux_w=0.25)
     torch.manual_seed(42)
     model = SpecUni(cfg).train()
@@ -362,7 +357,6 @@ def test_step0_parity_gradient_flow_and_strict_stopgrad():
 
 
 def test_candidate_permutation_equivariance_and_fp16_finiteness():
-    """Exact candidate permutation equivariance (SwapGuard safety) and FP16 finiteness."""
     cfg = _tiny_cfg(use_recycle=True, recycle_eval_k=4)
     torch.manual_seed(77)
     model = SpecUni(cfg).eval()
@@ -400,7 +394,6 @@ def test_candidate_permutation_equivariance_and_fp16_finiteness():
 
 
 def test_top_k_eval_slicing_and_stage2b_rag_parity():
-    """Top-K_rec eval slicing matches full-K when K_rec >= C, leaves non-finalists untouched when C > K_rec, and matches Stage-2b RAG."""
     torch.manual_seed(314)
     cfg_full = _tiny_cfg(use_recycle=True, recycle_eval_k=16)
     m_full = SpecUni(cfg_full).eval()

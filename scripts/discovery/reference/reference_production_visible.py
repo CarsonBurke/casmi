@@ -1,5 +1,3 @@
-"""Rehearse the independent public index in the exact scalar reader's offline mount."""
-
 import hashlib
 import json
 import os

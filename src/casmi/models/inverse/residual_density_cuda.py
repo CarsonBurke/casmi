@@ -1,5 +1,3 @@
-"""FP32 window likelihoods and pooled derivatives on the signed path stream."""
-
 from __future__ import annotations
 
 import torch
@@ -11,7 +9,6 @@ from casmi.inverse import residual_density as oracle
 
 @triton.jit
 def _interval(x, y, q):
-    """Twice the t2 probability. Rationalization preserves same-tail intervals."""
     u = tl.rsqrt(x * x + q)
     v = tl.rsqrt(y * y + q)
     a, b = x * u, y * v

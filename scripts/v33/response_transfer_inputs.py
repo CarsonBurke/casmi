@@ -1,5 +1,3 @@
-"""Publish single-acquisition V34 features for fixed Direct finalist comparisons."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ POLICIES = ("cross", "within", "leaders", "top2", "top3", "top4", "top5")
 
 
 def nominate(starts, formula, generated, score, keys):
-    """Make disjoint swaps within each policy and share identical votes across policies."""
     edges = {name: [] for name in POLICIES}
     for i, (a, b) in enumerate(zip(starts, np.r_[starts[1:], len(score)], strict=True)):
         order = a + np.lexsort((keys[a:b], -score[a:b]))
@@ -157,7 +154,6 @@ def project(*, legacy_zero_domain: bool = False):
 
 
 def project_features(store, spectra, scan_ids, rows):
-    """Exactly one scan per vote. The dummy offsets contribute no second observation."""
     require(rows.shape == (len(scan_ids), 2) and rows.dtype == np.int64, "wrong graph rows")
     obs = scorer.single_inputs(spectra, scan_ids)
     x = scorer.paths.pathways(store, rows.ravel(), spectra, np.repeat(scan_ids, 2), obs)
@@ -178,7 +174,6 @@ def project_features(store, spectra, scan_ids, rows):
 
 
 def load(receipt_sha, root=ROOT):
-    """Return inference-only arrays and the packed spectra used by all optional adapters."""
     meta = json.loads(checked(root / "receipt.json", receipt_sha).read_bytes())
     require(meta["training"] == TRAINING and meta["schema"] == "casmi.v34.transfer.v1", "wrong projection")
     for name, sha in meta["files"].items():

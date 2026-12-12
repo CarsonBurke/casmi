@@ -1,5 +1,3 @@
-"""Physical bridge fragment projection, including generalized product graphs."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

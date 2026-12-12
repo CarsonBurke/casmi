@@ -1,23 +1,3 @@
-"""TreeCrossFormer: factorized bidirectional Peak<->Atom + MIST/Fragmentation-Tree + Cleaved-Bond Cross-Encoder.
-
-Key physical & anti-leakage properties (v3):
-  1. Multi-scan bag encoder (`d_spec=384`, `6` layers) with Mass-RoPE, scan-relation bias (CE delta, adduct/polarity),
-     and `q_strip_density` invariance across `<=6` train / `<=8` eval scans (`P=96` train / `P=128` eval).
-  2. CountFP-seeded 6-layer Graphormer (`1/sqrt(nnz)` scaled, `fp_bit_dropout=0.30`) whose global token enriches atom
-     contexts inside the graph encoder, then is **strictly dropped** before CrossHead KV (`LayerNorm`'d heavy atoms only)
-     so CrossHead cannot shortcut via a 1-hop CountFP/corpus-prior `f(c)`.
-  3. 0.08-ms candidate-specific fragmentation-tree pair bias `B_tree(c, i, j)` via one BF16 GEMM `O = M @ M.T`
-     fused with cut-free MIST formula-difference `f_i - f_j` + cross-CE breakdown pair bias `B_mist(i, j)`.
-  4. Ambiguity-gated on-the-fly **Cleaved-Bond Chemistry** (`single/multi/arom/hetero` cleaved counts + 1-GEMM
-     `in_border`/`out_border` cleaved-endpoint atom pooling, excluding diagonal `5` and full-union corruption)
-     + **Observed-Intensity Mass-Accounting Budget** (`0/1/2-cut-clean/2-cut-h2/subform-unexplained/unmatched`,
-     `n_frags`-adjusted 2-cut excess, and per-scan `[min, mean, max, std]` coverage).
-  5. Algebraic `f(c)` immunity via donor-centered matching/gauge (`0.50*ce_cent + 0.50*ce_adj`, `l_off=0.40, l_t=0.80`),
-     upgraded training-only detached PoE prior absorber (`[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]`, discarded at
-     eval), checkpointed wrong-formula swapped-spectrum `L_perm_var` (zeroed `ann`, exact `match_fragments`), and
-     symmetric `Q=2048` owner-only FIFO `bi` queue.
-"""
-
 from __future__ import annotations
 
 import math
@@ -118,7 +98,6 @@ class TreeCrossConfig:
 
 
 def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> None:
-    """Load the pretrained scorer while retaining the new residual initializers."""
     missing, unexpected = model.load_state_dict(state_dict, strict=False)
     missing_base = [
         k for k in missing
@@ -152,7 +131,6 @@ def _recompute_scan_energy_dense(
     scan_idx: torch.Tensor,
     s_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Compile-friendly FP32 per-scan spectral energy summary `(B, S, 4)` without scatter_reduce."""
     S = s_valid.shape[1]
     dev = mz.device
     with torch.autocast(dev.type, enabled=False):
@@ -187,7 +165,6 @@ def _apply_soft_grass_and_energy(
     s_valid: torch.Tensor,
     grass_tau: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Soft `<1%` noise-grass downweighting `w * rel_i / (rel_i + tau)` per scan + exact recomputed `s_energy`."""
     S = s_valid.shape[1]
     dev = w.device
     with torch.autocast(dev.type, enabled=False):
@@ -220,13 +197,6 @@ def _apply_dead_scan_veto(
     cand_formula_id: torch.Tensor | None = None,
     cand_valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Strictly candidate- and formula-label-blind dead/ringing scan veto.
-
-    - Single-formula 3D `ann` (when `bag_f_ann` is absent): exact legacy 3D subformula coverage.
-    - Mixed-formula compact `bag_f_ann (B, F_max, P, N_ANN)` + `cand_formula_id` or 4D `ann (B, C, P, N_ANN)`:
-      symmetric max explained fraction across all active formulas / valid candidates in the slate (ignores `ann`
-      when `bag_f_ann` is provided, guaranteeing exact formula-order permutation invariance).
-    """
     use_f_ann = bag_f_ann is not None and cand_formula_id is not None
     if not use_f_ann and ann.dim() not in (3, 4):
         return peak_valid, s_valid, s_energy
@@ -306,8 +276,6 @@ class TreeCrossOut(NamedTuple):
 
 
 class NormalizedFpEncoder(nn.Module):
-    """CountFP MLP with exact `1/sqrt(nnz)` normalization + bit dropout to suppress corpus-vs-DB density priors."""
-
     def __init__(self, hidden: int, d_out: int, dropout: float = 0.10, fp_bit_dropout: float = 0.30):
         super().__init__()
         self.fp_bit_dropout = float(fp_bit_dropout)
@@ -341,8 +309,6 @@ class NormalizedFpEncoder(nn.Module):
 
 
 class GraphTowerNoLeak(nn.Module):
-    """CountFP-seeded 6L Graphormer that enriches atoms with scaffold context, then DROPS `glob` before CrossHead KV."""
-
     def __init__(self, cfg: TreeCrossConfig):
         super().__init__()
         self.cfg = cfg
@@ -373,7 +339,6 @@ class GraphTowerNoLeak(nn.Module):
         batch: dict[str, torch.Tensor],
         n_mols: int,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return `(z_mol, atom_states, atom_valid, bond_adj, is_hetero)`."""
         if self.fp is not None:
             glob = self.fp(batch["fp_idx"], batch["fp_val"], batch["fp_row"], n_mols)
         else:
@@ -401,8 +366,6 @@ class GraphTowerNoLeak(nn.Module):
 
 
 class MultiScanBagEncoder(nn.Module):
-    """6-layer multi-scan spectrum bag encoder with Mass-RoPE, scan-pair bias, and `q_strip_density`."""
-
     def __init__(self, cfg: TreeCrossConfig):
         super().__init__()
         d = cfg.d_spec
@@ -470,7 +433,6 @@ class MultiScanBagEncoder(nn.Module):
         s_pol: torch.Tensor,
         s_energy: torch.Tensor,
     ) -> torch.Tensor | None:
-        """Predict per-scan effective CE / 100.0 from spectrum-only energy features `(B, S)` (zero candidate/CE leak)."""
         if self.latent_ce_est is None:
             return None
         B, S = s_valid.shape
@@ -654,11 +616,6 @@ _PROTON_MASS = 1.007276466621
 
 
 class NeutralLossPairBias(nn.Module):
-    """Exact FP64 neutral-loss bank + multi-scale Fourier + precursor complementarity + optional Rank-8 Soft Triangle Update.
-
-    Computed O(B_q) ONCE per spectrum bag. Strictly candidate-independent (SwapGuard-safe) and zero-init at step 0.
-    """
-
     N_FEAT = 55
 
     def __init__(self, n_heads: int, *, use_triangle: bool = True):
@@ -694,7 +651,6 @@ class NeutralLossPairBias(nn.Module):
         nl_masses: torch.Tensor | None = None,
         fourier_w: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Compute the 54 weight-independent FP64->FP32 neutral-loss/Fourier/complementarity pair channels `(B, P, P, 54)`."""
         dev = mz.device
         both_v = valid[:, :, None] & valid[:, None, :]
         with torch.autocast(dev.type, enabled=False):
@@ -784,8 +740,6 @@ class NeutralLossPairBias(nn.Module):
 
 
 class MISTPairBias(nn.Module):
-    """Cut-free MIST formula-difference `f_i - f_j` + cascade subset + cross-CE breakdown pair bias `(B_q, H, P, P)`."""
-
     N_FEAT = 14
 
     def __init__(self, n_heads: int):
@@ -850,8 +804,6 @@ class MISTPairBias(nn.Module):
 
 
 class FragTreePairBias(nn.Module):
-    """0.08-ms candidate-specific fragmentation-tree pair bias via ONE BF16 GEMM `O = M @ M.T`."""
-
     def __init__(self, n_heads: int):
         super().__init__()
         self.mlp = nn.Sequential(nn.Linear(5, 16), nn.GELU(), nn.Linear(16, n_heads))
@@ -890,7 +842,6 @@ def _qk_ssmax_scale(
     valid_kv: torch.Tensor,
     dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Per-head learnable logit scale + positive-clamped SSMax (`(1 + softplus(a)*log(N/32)).clamp(0.25)`)."""
     n_kv = valid_kv.float().sum(dim=-1).clamp(min=2.0)
     log_ratio = torch.log(n_kv / 32.0)[:, None]
     ss = (1.0 + F.softplus(ssmax_alpha.float())[None, :] * log_ratio).clamp(min=0.25)
@@ -899,8 +850,6 @@ def _qk_ssmax_scale(
 
 
 class CrossAttn(nn.Module):
-    """Pre-norm multi-head cross-attention with QK RMSNorm, optional learnable SSMax scale, and optional pair bias."""
-
     def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
         super().__init__()
         self.heads = heads
@@ -961,8 +910,6 @@ class CrossAttn(nn.Module):
 
 
 class BondNeighborAttn(nn.Module):
-    """1-layer bond-biased atom self-attention propagating corroboration/falsification along chemical bonds."""
-
     def __init__(
         self,
         d: int,
@@ -1042,8 +989,6 @@ def _allow_self(peers: torch.Tensor) -> torch.Tensor:
 
 
 class PeakCompHead(nn.Module):
-    """Summarize the same-formula rivals' evidence at each peak."""
-
     def __init__(self, d: int):
         super().__init__()
         self.proj = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, d))
@@ -1114,8 +1059,6 @@ class PeakCompHead(nn.Module):
 
 
 class FormulaCandComparativeBlock(nn.Module):
-    """Zero-init candidate attention and FFN over a formula-local context."""
-
     def __init__(self, d: int, heads: int):
         super().__init__()
         self.heads = heads
@@ -1164,8 +1107,6 @@ class FormulaCandComparativeBlock(nn.Module):
 
 
 class TreeCrossAxialLayer(nn.Module):
-    """One factorized bidirectional layer: Peak->Atom -> Peak<->Peak (B_mist+B_tree) -> [Atom<-Peak+Bond] -> [CandAxial]."""
-
     def __init__(
         self,
         d: int,
@@ -1382,8 +1323,6 @@ class TreeCrossAxialLayer(nn.Module):
 
 
 class TreeCrossFormer(nn.Module):
-    """Full end-to-end TreeCrossFormer scorer (v3: CleavedBond + IntensityBudget + Checkpointed Swapped-Perm)."""
-
     def __init__(self, cfg: TreeCrossConfig):
         super().__init__()
         self.cfg = cfg
@@ -1534,7 +1473,6 @@ class TreeCrossFormer(nn.Module):
         frag_code: torch.Tensor,
         frag_stat: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Ambiguity-gated cleaved-bond counts + 1-GEMM border-atom pooling (strictly excludes diagonal 5!)."""
         dtype = a_raw.dtype
         m = frag_mask.to(dtype)
         m_cnt = m.float().sum(dim=-1)
@@ -1596,7 +1534,6 @@ class TreeCrossFormer(nn.Module):
         frag_stat: torch.Tensor,
         n_frags_pair: torch.Tensor,
     ) -> torch.Tensor:
-        """13-dim strictly spectrum-grounded observed-intensity explanation budget (guards against n_frags bias)."""
         with torch.autocast(w_pair.device.type, enabled=False):
             w_p = w_pair.float().clamp(min=0.0) * p_valid.float()
             w_sum = w_p.sum(dim=-1, keepdim=True).clamp(min=1e-6)
@@ -1663,7 +1600,6 @@ class TreeCrossFormer(nn.Module):
         scan_idx: torch.Tensor | None = None,
         ce_hat: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Strictly intensity-free peak coordinate + adduct + CE (+ candidate-blind latent CE) embedding for YieldHead."""
         assert self.peak_coord_fourier is not None and self.peak_coord_mlp is not None
         assert self.peak_coord_add_emb is not None and self.peak_coord_pol_emb is not None
         loss = (pmz.double() - mz).clamp(min=-50.0)

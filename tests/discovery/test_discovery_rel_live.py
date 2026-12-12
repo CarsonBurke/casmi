@@ -1,5 +1,3 @@
-"""Physical address, scope and statistical safeguards for historical inference."""
-
 from dataclasses import replace
 
 import numpy as np

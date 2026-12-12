@@ -1,5 +1,3 @@
-"""Independent finite-dimensional checks of the public transport envelope."""
-
 import hashlib
 import json
 from dataclasses import replace
@@ -48,7 +46,6 @@ def test_conditioned_rows_win_over_original_names(monkeypatch, tmp_path):
 
 
 def solve_directly(x, y, q, family=None):
-    """Independent LP with latent fits, unknown future responses and bounded error."""
     design = np.vstack([x, q])
     m, n = len(q), len(design)
     k = 0 if family is None else max(family) + 2

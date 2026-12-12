@@ -1,5 +1,3 @@
-"""Grade cross-fitted rival objectives on the fixed supplied-formula development catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ PAIRS = tuple((arm, other) for i, arm in enumerate(ARMS) for other in ARMS[:i])
 
 
 def check_issue(fit, now, old):
-    """Only the inference axes must agree. The new proposal replaces the old rotation."""
     require(
         fit == now["fit"] != old["fit"] == now["adaptive_fit"] == join_issue.ADAPTIVE_FIT
         and now["adaptive_issue"] == join_issue.ADAPTIVE_ISSUE
@@ -67,9 +64,9 @@ def release(pin, fit):
         and lab.data.digest(adaptive_grade.__file__) == join_grade.GRADER
         and lab.data.digest(verify_pair_decisions.__file__) == join_grade.VERIFIER
         and lab.data.digest(join_grade.__file__)
-        == "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
+        == "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
         and lab.data.digest(rel_reader_grade.__file__)
-        == "4cee1ab7a6e2d27c8ffcf45e6e6a42ca77e06629647ce9a2378e522e44398735",
+        == "6e7592fdc92cce7857096dce9a048c4ec07f3f7a75640d7efc5a7e587e331c87",
         "changed comparison protocol",
     )
     current, proof = issue.tape(pin, fit)
@@ -92,7 +89,6 @@ def release(pin, fit):
 
 
 def named(cells, previous):
-    """Only the frozen helper's internal reference slot is named rot_pair."""
     for cell in cells.values():
         for field in ("scores", "ties"):
             if field in cell:
@@ -131,7 +127,6 @@ def primary(family, credit, *, draws=lab.judge.DRAWS):
 
 
 def compact(native, rows):
-    """Join physical isomer-store identities to FIT slots, rejecting gaps between groups."""
     j = np.searchsorted(native.rep_start, rows, side="right") - 1
     local = rows - native.rep_start[j]
     keep = (j >= 0) & (local >= 0) & (local < np.diff(native.off)[j])
@@ -141,13 +136,11 @@ def compact(native, rows):
 
 
 def touched(candidate, slot):
-    """The sentinel -1 is never an exposure, even when it precedes the first slot."""
     j = np.searchsorted(candidate, slot)
     return (j < len(candidate)) & (candidate[np.minimum(j, len(candidate) - 1)] == slot) & (slot >= 0)
 
 
 def proposal_contacts(table, slot):
-    """Record whether an identity appears as a sampled competitor or in either exact prefix."""
     n = len(table.slots)
     require(
         table.maps.ndim == 2
@@ -202,7 +195,6 @@ def contacts(c, pin):
 
 
 def margins(c, rows, order):
-    """Truth minus highest distinct rival, only on indexed non-singleton compositions."""
     width = np.diff(c.layout.scores)
     active = (c.answers >= 0) & (width > 1)
     start = c.layout.scores[:-1][active]
@@ -218,7 +210,6 @@ def margins(c, rows, order):
 
 
 def matched(group, touched, delta):
-    """Compare like compositions with both exposure states, weighted by exposed count."""
     _, code = np.unique(group, return_inverse=True)
     n = np.bincount(code)
     h = np.bincount(code, weights=touched)
@@ -314,7 +305,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

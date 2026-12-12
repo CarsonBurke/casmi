@@ -1,5 +1,3 @@
-"""Paired, per-owner transfer read. Only after both role releases are sealed."""
-
 import argparse
 
 import numpy as np

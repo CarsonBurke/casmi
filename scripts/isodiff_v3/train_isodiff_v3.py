@@ -1,20 +1,3 @@
-"""Train IsoDiff-v3 (Anchored Latent-CE + Dual-Backbone Forward-v5 & Forward-v4.5 +
-50% Bag-Level CE-Dropout + Hard-Rival Curriculum) on strictly V4 zero-exposure K=8 slates.
-
-Fixes all three diagnosed root causes of IsoDiff-v2:
-  1. 0%-CE OOD collapse -> Trunk-once Anchored Latent-CE ({native, 15, 30, 45, 65} eV) inside
-     feature extraction + 22-d Zero-CE-safe scan features + Latent-CE multi-energy consistency
-     + 50% bag-level CE-dropout during training (applied BEFORE both frozen backbones).
-  2. Single-backbone Forward-v5 echo -> Dual-backbone frozen Forward-v4.5-Hybrid-DAG
-     (reusing Forward-v5's exact compact_match!) feeding per-peak & per-scan consensus/disagreement.
-  3. Easy training rivals (held_mrr=0.973 saturation) & Ep2-3 overfitting -> Hard same-formula
-     Top-8 rivals (mined above_truth blockers + high-WL near-isomers + reciprocal real isomers),
-     hard-owner curriculum, dropout=0.15, weight_decay=3e-2, label_smoothing=0.03, cosine decay
-     over 2 epochs, and dual validation on BOTH native-CE AND 100%-masked 0%-CE held bags.
-
-Strict compliance: ZERO sealed H2, ZERO NIST, ZERO pc_sids, strict V4 zero-exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,10 +56,6 @@ FORMAT = "casmi-isodiff-v3"
 
 
 class IsoDiffV3FoldFeed:
-    """Hard-rival WIDTH=8 V4 fold feed combining mined above_truth blockers, high-WL near-isomers,
-    real catalogue/measured isomers, polarity-stratified scans, and same-formula foreign null controls.
-    """
-
     def __init__(
         self,
         fold: int,
@@ -223,9 +202,6 @@ class IsoDiffV3FoldFeed:
         easy_pub_keep: float = 0.15,
         e180_ratio: float = 0.25,
     ) -> np.ndarray:
-        """Hard-owner curriculum: keep 100% of hard/mined/dual-pol/0%-CE public owners + rotated easy pub
-        + hard/dual-pol E180 timsTOF owners so starting MRR matches test difficulty instead of 0.973!
-        """
         eligible = (self.held == validate) & (self.hard_proposals[:, 0] >= 0)
         if validate:
             return np.flatnonzero(eligible)
@@ -714,7 +690,7 @@ def _save_trainable_ckpt_v3(path: Path, model: IsoDiffV3, ema: EMA, cfg: IsoDiff
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--forward-v5", type=Path, default=DEFAULT_FWD5)
     ap.add_argument("--forward-v45", type=Path, default=DEFAULT_FWD45)
     ap.add_argument("--no-fwd45", action="store_true")

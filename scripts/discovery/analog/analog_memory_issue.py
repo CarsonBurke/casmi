@@ -1,5 +1,3 @@
-"""Seal acquisition matches without opening any answer or candidate support."""
-
 from __future__ import annotations
 
 import argparse
@@ -203,7 +201,7 @@ def run(profile, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     args = parser.parse_args()
     with usage.Scope() as scope:

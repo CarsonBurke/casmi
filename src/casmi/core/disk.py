@@ -1,46 +1,3 @@
-"""The repository's disk: trees shared rather than copied, and what references data.
-
-**Sharing.** A copy of a data tree (an isolated cache for a comparison, a store to extend without touching its source)
-is a `clone`: on a copy-on-write filesystem (btrfs, which holds data/) it shares the source's extents, so it costs
-metadata, not bytes, until either side is written. Where the filesystem can't share, the clone fails rather than
-silently writing a full copy, unless the caller asked for that (`fallback`: code that also runs on other filesystems,
-such as a test's tmpfs or a Kaggle disk).
-
-**Liveness by reference.** /home is mounted noatime, so nothing records reads; what keeps data is what refers to it
-(`References`). A data/tmp entry (`data/tmp/<topic>_<date>`) is kept whole when anything live or any code refers to
-anything in it, since a job or a script reaches files under the directories it names:
-- mlq's live and queued jobs, and those failed or lost in the last 3 days (`mlq retry` may queue them again): the paths
-  in their command lines, environments (`--env`), working directories and contexts, entries those name by a whole
-  word, and the same of the scripts and configs they name, theirs in turn;
-- any process's open or mapped files and working directory, and the same as a job's of its command line and
-  environment (a shell between two submissions);
-- code: string literals (paths in them, `data/...` or `tmp/...`, and their path segments) and f-string templates in
-  the main checkout, every worktree (live branches) and every live job's snapshot;
-- a `.keep` file in the entry or below it.
-
-A compile cache in data/tmp (`regenerable`: an Inductor, Triton or Numba cache directory, or a directory holding only
-those) is rebuilt by its next use, so only what is using it now keeps it: a live or queued job that names it or its
-entry, an open file in it, or a `.keep` inside it. Code naming it, a citation, a link, and a failed job that may be
-retried don't (a compile site uses the one shared cache, `casmi.compile_cache`; a retried job recompiles).
-
-A citation in text (docs/ and AGENTS.md in every checkout, and the notes and scripts under data/tmp) keeps the cited
-file, or a cited directory below an entry's top and everything under it; a citation of an entry itself keeps nothing,
-since records cite a run's directory for the small text beside its binaries, and nor does an entry's own note citing
-it. A symlink under data/ or runs/ keeps its target.
-
-Nothing is deleted on a schedule or by policy. Data is kept in order at its source: a producer that builds a new
-version of a product deletes the version it supersedes in the same change, and a run that needs its own copy of a
-tree clones it. `report` shows what is left: data/tmp by line (an entry's name less its date) and the entries
-nothing keeps, data/cache's stores (current, superseded, named by code, or garbage) and the other products, each
-with what references it. `gc` deletes the targets it is given, each whole, once it has checked that nothing keeps
-it and nothing in it changed in the last 12 hours; it reads the jobs and processes again just before deleting, and
-logs each deletion to `LOG`.
-
-    python -m casmi.disk clone SRC DST [--keep-times]
-    python -m casmi.disk report [--json PATH] [--dupes DIR ...]
-    python -m casmi.disk gc PATH... [--do]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,17 +41,6 @@ _CUT = set("<*{$[(%")
 
 
 def clone(src: Path | str, dst: Path | str, *, keep_times: bool = False, fallback: bool = False) -> None:
-    """`dst` a copy of the file or tree `src`, sharing its extents (`cp --reflink=always`). `dst` must not exist.
-    A `src` that is a link is copied as what it names; links inside a tree stay links.
-
-    Modes are kept. `keep_times` keeps modification times too (`cp -a`). A `casmi.cache` store's `generation()` is its
-    first index part's name, size and mtime, so a clone with the times kept has its source's generation, and the
-    receipts that pin that generation hold in it. That is right for a frozen copy read beside its source (a comparison's
-    isolated cache), but wrong for a copy that will take appends of its own: the two would then differ under one
-    generation. Without `keep_times` the clone's generation is its own.
-
-    `fallback` copies bytes where the filesystem can't share extents (`--reflink=auto`); without it such a clone fails
-    (`CloneError`, a `subprocess.CalledProcessError` showing cp's message), and what it had copied is removed."""
     src, dst = Path(src), Path(dst)
     if dst.exists() or dst.is_symlink():
         raise FileExistsError(dst)
@@ -112,10 +58,6 @@ def clone(src: Path | str, dst: Path | str, *, keep_times: bool = False, fallbac
 
 
 def mkdir_uncompressed(path: Path | str, *, parents: bool = False) -> Path:
-    """Create directory `path` whose new files and subdirectories btrfs stores uncompressed (`chattr +m`; elsewhere a
-    no-op). For banks read at random in small pieces: a 4 KiB fault on a zstd extent decompresses all of its 128 KiB
-    and, without readahead (`casmi.cache.random_access`), caches only the one page, so every read is a decompression
-    and a reread faults again. Data written later inherits the flag; a reflinked `clone` keeps its source's extents."""
     path = Path(path)
     path.mkdir(parents=parents)
     subprocess.run(["chattr", "+m", str(path)], capture_output=True)
@@ -128,12 +70,6 @@ class CloneError(subprocess.CalledProcessError):
 
 
 def data_paths(text: str, partial: bool = False) -> set[str]:
-    """The data paths `text` names, normalised, as `data/...`: absolute ones (through any checkout's data/ link),
-    `data/...` relative to a checkout, and `tmp/...` relative to data/ (as `bench.build`'s and the records' are).
-
-    A path cut off by a placeholder, glob or variable (`data/tmp/<topic>_<date>/`, `data/tmp/kaggle_${D}`) names no
-    path: it is dropped, or with `partial` given as its known prefix and a trailing `*` (`data/tmp/kaggle_*`), which
-    `References` reads as every entry that begins so."""
     text = text.replace(str(DATA), "data")
     out = set()
     for regex, prefix in ((_DATA_PATH, ""), (_TMP_PATH, "data/")):
@@ -152,22 +88,17 @@ def data_paths(text: str, partial: bool = False) -> set[str]:
 
 
 def _entry(rel: str) -> str | None:
-    """The data/tmp entry (its name) holding data path `rel`, or None outside data/tmp."""
     parts = rel.split("/")
     return parts[2] if len(parts) > 2 and parts[1] == "tmp" else None
 
 
 def checkouts() -> list[Path]:
-    """The main checkout and every worktree: the live branches' code."""
     out = subprocess.run(["git", "-C", str(REPO), "worktree", "list", "--porcelain"], capture_output=True, text=True,
                          check=True).stdout
     return [Path(line.split(" ", 1)[1]) for line in out.splitlines() if line.startswith("worktree ")]
 
 
 def live_jobs() -> list[dict]:
-    """mlq's jobs not yet finished, and those failed or lost in the last `RETRYABLE_DAYS` (which `mlq retry` may
-    queue again), each with its environment (`--env`: mlq's status omits it; its database, read-only, has it).
-    Raises when mlq can't say: nothing is deleted without them."""
     try:
         out = subprocess.run(["mlq", "status", "--json"], capture_output=True, text=True, check=True, timeout=60).stdout
         jobs = [j for j in json.loads(out)["jobs"] if j["state"] not in TERMINAL]
@@ -197,7 +128,6 @@ def live_jobs() -> list[dict]:
 
 
 def _job_root(job: dict) -> Path | None:
-    """The code a job runs: its worktree, or the snapshot under it."""
     ctx = job.get("context")
     if isinstance(ctx, str):
         with contextlib.suppress(ValueError, SyntaxError):
@@ -212,8 +142,6 @@ def _job_root(job: dict) -> Path | None:
 
 
 def _words(text: str, bases: list[Path]) -> set[Path]:
-    """The existing files and directories `text`'s words name, as given or relative to any of `bases`, resolved
-    (through symlinks), with `--flag=value`, `a:b`, `a,b` and `path@fp16` split."""
     out = set()
     for word in set(re.findall(r"[A-Za-z0-9_./+@,~:=-]+", text)):
         for piece in re.split(r"[=:,@]", word):
@@ -229,7 +157,6 @@ def _words(text: str, bases: list[Path]) -> set[Path]:
 
 
 def _rel(path: Path | str) -> str | None:
-    """The data path (`data/...`) of an absolute path at or under data/, or None."""
     path = posixpath.normpath(str(path))
     if path == str(DATA):
         return "data"
@@ -240,8 +167,6 @@ CODE_DIRS = ("src", "scripts", "configs", "tests")
 
 
 def _is_code(path: Path) -> bool:
-    """Whether `path` is code `Code.scan` reads (under a checkout's, worktree's or snapshot's src/, scripts/, ...):
-    what it names counts as code's; read as a job's text, the names in a whole source tree would be the job's."""
     if not path.is_relative_to(REPO):
         return False
     parts = path.relative_to(REPO).parts
@@ -253,7 +178,6 @@ def _is_code(path: Path) -> bool:
 
 
 def _entry_names() -> set[str]:
-    """data/tmp's entry names a bare word can be taken to name: dated ones, or 8 characters or more."""
     with contextlib.suppress(OSError):
         return {e.name for e in TMP.iterdir() if DATED.search(e.name) or len(e.name) >= 8}
     return set()
@@ -264,12 +188,6 @@ _OUTPUT = re.compile(r"(?:\d?>>?|&>|\btee(?:\s+-a)?)\s*['\"]?([^\s'\";|&)]+)")
 
 def _text_refs(text: str, bases: list[Path], names: set[str], depth: int = 3, budget: int = 400,
                before: float | None = None) -> set[str]:
-    """The data paths text that runs (a job's command line, environment and context; a process's) reaches: the paths
-    in it, cut off ones as prefixes; the files and directories its words resolve to; data/tmp entries it names by a
-    whole word (`N=omniscale_20261121; ... $R/data/tmp/$N/`); and the same of the scripts and configs it names, theirs
-    in turn (`depth` deep, `budget` files), resolved against `bases` and the script's own directory. What it writes is
-    not read as a script: a redirect's or `tee`'s target, or (`before`: when its latest attempt started) a file changed
-    since. Its data paths still count."""
     paths: set[str] = set()
     todo, seen = [(text, bases, 0)], set()
     while todo:
@@ -292,8 +210,6 @@ def _text_refs(text: str, bases: list[Path], names: set[str], depth: int = 3, bu
 
 
 def _job_paths(job: dict, names: set[str] | None = None) -> set[str]:
-    """The data paths a job reaches (`_text_refs` of its command line, environment, working directory and context; a
-    file changed since its latest attempt started is taken to be its output)."""
     env = job.get("env")
     if isinstance(env, str):
         with contextlib.suppress(ValueError):
@@ -306,7 +222,6 @@ def _job_paths(job: dict, names: set[str] | None = None) -> set[str]:
 
 
 def _ancestors() -> set[int]:
-    """This process and those above it: their command lines name what this was asked to check."""
     out, pid = set(), os.getpid()
     while pid > 1 and pid not in out:
         out.add(pid)
@@ -318,8 +233,6 @@ def _ancestors() -> set[int]:
 
 
 def open_paths(names: set[str] | None = None) -> set[str]:
-    """Data paths of any process this user can see: open or mapped files, its working directory, and what its command
-    line and environment reach (`_text_refs`: a shell between two submissions holds its paths only there)."""
     names = _entry_names() if names is None else names
     out, mine = set(), _ancestors()
     for proc in Path("/proc").iterdir():
@@ -344,17 +257,10 @@ NOTES = {".md"} | SCRIPT
 
 
 def _kept_by(path: str, own: str | None, link: bool = False) -> bool:
-    """Whether a citation or (`link`) a symlink of `path` from inside entry `own` (None: from outside data/tmp) keeps
-    it: not into its own entry, and deeper than data/x; a citation deeper than an entry too (`data/tmp/x` cited names
-    a run whose small text is what is cited), while a link to an entry (`runs/v13`) names the run itself."""
     return path.count("/") >= (3 if _entry(path) and not link else 2) and not (own and _entry(path) == own)
 
 
 def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
-    """(cited, linked): the data paths cited in results/, AGENTS.md and the citations of the retired docs/
-    (src/casmi/core/cited.txt) of every checkout and in the notes and scripts
-    under data/tmp, and those symlinks under data/ (outside cache/) and runs/ point to; each as `_kept_by` keeps it.
-    One walk of data/."""
     cited: set[str] = set()
     linked: set[str] = set()
 
@@ -387,11 +293,6 @@ def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
 
 @dataclass
 class Code:
-    """What code names: string literals; the data paths in them (`paths`, with an f-string's that its leading text spells
-    as a prefix: `f"data/tmp/kaggle_{d}"` gives `data/tmp/kaggle_*`); every run of whole path segments in them
-    (`segments`: "a/b/c" gives a, b, c, a/b, b/c and a/b/c); and the f-strings that begin with 4 characters or more of
-    text as templates (one beginning with a value, `f"{name}_v1"`, would name too much)."""
-
     literals: set[str] = field(default_factory=set)
     paths: set[str] = field(default_factory=set)
     segments: set[str] = field(default_factory=set)
@@ -451,36 +352,26 @@ class Code:
         self.templates += [t for t in other.templates if t.pattern not in {u.pattern for u in self.templates}]
 
     def names(self, name: str, templates: bool = True) -> bool:
-        """Whether code names `name` (a store's directory, a product's, a data/tmp entry's): as a literal, a path
-        segment of one, or (with `templates`) a template it fills."""
         return (name in self.literals or name in self.segments
                 or templates and any(t.fullmatch(name) for t in self.templates))
 
     def names_path(self, rel: str) -> bool:
-        """Whether code names data path `rel` (`data/e2s/kmine`) or anything under it: its path after data/ as whole
-        segments of a literal, a data path in one at or under it, or its last component by `names` (by templates
-        too outside data/tmp, whose names are too generic for a template to tell)."""
         return (rel.removeprefix("data/") in self.segments or any(p == rel or p.startswith(rel + "/") for p in self.paths)
                 or any(_partial_holds(p, rel) for p in self.paths if p.endswith("*"))
                 or self.names(Path(rel).name, templates=_entry(rel) is None))
 
 
 def _partial_holds(partial: str, rel: str) -> bool:
-    """Whether the cut-off path `partial` (`data/judge/pack_*`) may name `rel`: `rel` begins with it, and it spells out
-    3 characters or more of its last name."""
     stem = partial[:-1]
     return rel.startswith(stem) and len(stem.rsplit("/", 1)[-1]) >= 3
 
 
 def _above(paths: set[str]) -> set[str]:
-    """Every proper ancestor of each path (`data/tmp/x/y`: data, data/tmp, data/tmp/x)."""
     return {"/".join(p.split("/")[:i]) for p in paths for i in range(1, p.count("/") + 1)}
 
 
 @dataclass
 class References:
-    """What refers to data paths (as `data/...`)."""
-
     jobs: dict[str, set[int]]
     open: set[str]
     cited: set[str]
@@ -496,8 +387,6 @@ class References:
         self._kept_above = _above(self._kept)
 
     def _held(self, path: str) -> list[str]:
-        """The data/tmp entries data path `path` keeps whole: its entry, or for a cut-off path (`data/tmp/kaggle_*`)
-        every entry that begins with what it spells, if that is 4 characters or more."""
         if not path.endswith("*"):
             return [e] if (e := _entry(path)) else []
         parts = path[:-1].split("/")
@@ -508,7 +397,6 @@ class References:
         return [n for n in self._names if n.startswith(parts[2])] if len(parts[2]) >= 4 else []
 
     def _entries(self) -> dict[str, set[str]]:
-        """The data/tmp entries kept whole, by name: why."""
         out: dict[str, set[str]] = defaultdict(set)
         for path, jobs in self.jobs.items():
             for e in self._held(path):
@@ -537,8 +425,6 @@ class References:
                    _retryable(jobs_list))
 
     def refresh_live(self) -> None:
-        """Reads the jobs and open files again: a job queued, or a file opened, since `gather`; and the code of a job's
-        snapshot not read then."""
         jobs, names = live_jobs(), _entry_names()
         self.retryable = (self.retryable | _retryable(jobs)) - {j["id"] for j in jobs if j.get("state") not in RETRY}
         for j in jobs:
@@ -551,12 +437,9 @@ class References:
         self.held_entries = self._entries()
 
     def using(self, reasons) -> set[str]:
-        """Of `reasons` (`holders`, `held_entries`), those of a current use: an open file, a live or queued job."""
         return {r for r in reasons if r == "open" or (r.startswith("job ") and int(r[4:]) not in self.retryable)}
 
     def holders(self, rel: str, *, tree: bool) -> list[str]:
-        """What keeps a store or a product: a live job or open file at or (`tree`) under it; a citation or link of it or
-        of anything under it; code naming it."""
         why = set()
         for p, jobs in self.jobs.items():
             if p == rel or (tree and p.startswith(rel + "/")) or (p.endswith("*") and _partial_holds(p, rel)):
@@ -575,9 +458,6 @@ def _retryable(jobs: list[dict]) -> set[int]:
 
 
 def regenerable(path: Path) -> bool:
-    """Whether `path` is a compile cache in data/tmp: a directory named as one (`COMPILE_CACHE`), or a directory
-    holding only those (`compiler/{inductor,triton,numba}`). Not one in data/cache: the frozen caches published
-    beside their archives (`casmi.compile_cache`) are the ones shipped, not rebuilt."""
     if path.is_symlink() or not path.is_dir() or not path.resolve().is_relative_to(TMP) or path == TMP / path.name:
         return False
     if COMPILE_CACHE.fullmatch(path.name):
@@ -587,13 +467,11 @@ def regenerable(path: Path) -> bool:
 
 
 def _parents(rel: str) -> list[str]:
-    """`rel`'s directories below data/ (data/tmp/x/y/z: data/tmp, data/tmp/x, data/tmp/x/y)."""
     parts = rel.split("/")
     return ["/".join(parts[:i]) for i in range(2, len(parts))]
 
 
 def _entries_of(root: Path):
-    """os.DirEntry of everything under `root`, without following links or leaving the filesystem."""
     dev = root.lstat().st_dev
     stack = [root]
     while stack:
@@ -611,7 +489,6 @@ def _entries_of(root: Path):
 
 
 def _walk(root: Path):
-    """(path, lstat) of every regular file under `root`."""
     for e in _entries_of(root):
         with contextlib.suppress(OSError):
             if e.is_file(follow_symlinks=False):
@@ -619,7 +496,6 @@ def _walk(root: Path):
 
 
 def _size(root: Path) -> tuple[int, int]:
-    """(apparent bytes, newest mtime) of the files under `root` (or of the file)."""
     if root.is_file():
         st = root.lstat()
         return st.st_size, int(st.st_mtime)
@@ -635,8 +511,6 @@ def line_of(name: str) -> str:
 
 
 def _tmp_sizes() -> tuple[dict[str, list[int]], set[str]]:
-    """One walk of data/tmp: each entry's [apparent bytes, newest change (mtime or ctime)], and the entries holding a
-    `.keep` at any depth."""
     sizes: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     keeps = set()
     for e in _entries_of(TMP):
@@ -657,8 +531,6 @@ def _tmp_sizes() -> tuple[dict[str, list[int]], set[str]]:
 
 
 def _survey(path: Path) -> tuple[float, bool]:
-    """(newest change, whether another filesystem is mounted inside) at or under `path`: the newest by mtime or
-    ctime (a copy keeping its source's times is new by its ctime); a mount inside is a tree the checks didn't see."""
     st = path.lstat()
     newest, dev, other = max(st.st_mtime, st.st_ctime), st.st_dev, False
     stack = [path] if stat.S_ISDIR(st.st_mode) else []
@@ -677,12 +549,6 @@ def _survey(path: Path) -> tuple[float, bool]:
 
 
 def target_holders(refs: References, rel: str, path: Path, store_status: str | None = None) -> list[str]:
-    """What keeps data path `rel` (a file or a tree): a live or retryable job, an open file, a citation or link, or
-    code, at or under it (`References.holders`); for one in data/tmp, its entry kept whole, a `.keep` in the entry,
-    or a citation or link of a directory above it. A data/cache store is kept unless it is superseded or garbage
-    (`store_status`): code naming a store's family (`f"edit_products_{digest}"`) names every digest of it. A compile
-    cache (`regenerable`) is kept only by a current use: a live or queued job naming it or its entry, an open file,
-    or a `.keep` inside it."""
     if regenerable(path):
         why = refs.using(refs.holders(rel, tree=True))
         if e := _entry(rel):
@@ -706,8 +572,6 @@ def target_holders(refs: References, rel: str, path: Path, store_status: str | N
 
 
 def _target(arg: str | Path) -> tuple[str, Path]:
-    """A named target's data path and path: its directory resolved (a checkout's data/ link, `..`), itself not (a
-    link named is the link). Raises ValueError for anything not below data/x, or gc's own log."""
     p = Path(arg).absolute()
     p = p.resolve() if p.name in {"", ".", ".."} else p.parent.resolve() / p.name
     rel = _rel(p)
@@ -721,10 +585,6 @@ def _target(arg: str | Path) -> tuple[str, Path]:
 
 
 def gc(targets: list[str | Path], do: bool = False, refs: References | None = None, out=sys.stdout) -> dict:
-    """Deletes (with `do`) each named target, a file or a tree under data/, whole, if nothing keeps it
-    (`target_holders`) and nothing in it changed in the last `RECENT_H` hours; otherwise names what keeps it. With
-    `do` the jobs and processes are read again just before deleting, and each deletion is logged to `LOG`.
-    Nothing is deleted by policy: this deletes what a person or an agent names, after checking it."""
     import rdkit
 
     named = [_target(t) for t in targets]
@@ -796,7 +656,6 @@ print(json.dumps([out, errors]))
 
 
 def _current_in(root: Path) -> tuple[list[str], list[str]]:
-    """The store names `root`'s code gives (in a process importing `root`'s casmi alone), and its errors."""
     env = {k: v for k, v in os.environ.items() if k != "CASMI_SRC"}
     env |= {"PYTHONPATH": str(root / "src"), "CASMI_PARENT_SRC": str(root / "src"), "PYTHONSAFEPATH": "1"}
     try:
@@ -811,9 +670,6 @@ def _current_in(root: Path) -> tuple[list[str], list[str]]:
 
 
 def current_stores(roots: list[Path]) -> tuple[set[str], list[str]]:
-    """The names each checkout's (and live job snapshot's) code gives the stores named by a code digest (the families
-    a newer digest supersedes), and the errors of those it couldn't compute. Each tree is asked in a process of its
-    own (its own casmi), four at a time."""
     from concurrent.futures import ThreadPoolExecutor
 
     names, errors = set(), []
@@ -825,8 +681,6 @@ def current_stores(roots: list[Path]) -> tuple[set[str], list[str]]:
 
 
 def _with_aliases(current: set[str]) -> set[str]:
-    """`current` with the stores its aliases name: a current store's name may be a link
-    (`molstore_..._901c868be249 -> ..._b370d7adc364`, from `SAME_RECORDS`), and what it names is current too."""
     out = set(current)
     for version in (DATA / "cache").glob("rdkit-*"):
         for name in current:
@@ -838,7 +692,6 @@ def _with_aliases(current: set[str]) -> set[str]:
 
 
 def _families(current: set[str]) -> dict[str, set[str]]:
-    """The current stores named by a code digest, by family (`edit_products`)."""
     families = defaultdict(set)
     for n in current:
         if m := DIGEST.match(n):
@@ -848,8 +701,6 @@ def _families(current: set[str]) -> dict[str, set[str]]:
 
 def _store_status(store: Path, current: set[str], families: dict[str, set[str]], errors: list[str], refs: References,
                   rdkit_version: str) -> str:
-    """A data/cache/rdkit-*/ store's status: garbage (another RDKit's, or no code names it), current (some checkout's
-    code computes its name), superseded (another digest of its family is current), or named (code names it)."""
     m = DIGEST.match(store.name)
     if store.parent.name != f"rdkit-{rdkit_version}":
         return "garbage: another RDKit's"
@@ -890,7 +741,6 @@ def cache_report(refs: References, roots: list[Path]) -> list[dict]:
 
 
 def product_report(refs: References) -> list[dict]:
-    """Each entry two levels under data/ outside tmp/ and cache/ (`e2s/kmine`), or one where data/x is a file."""
     rows = []
     for top in sorted(DATA.iterdir()):
         if top.name in {"tmp", "cache"} or top.is_symlink():
@@ -904,9 +754,6 @@ def product_report(refs: References) -> list[dict]:
 
 
 def tmp_report(refs: References) -> dict:
-    """data/tmp by line (an entry's name less its date: bytes, entries, newest change, entries kept whole, bytes of
-    entries nothing keeps), and its entries, largest first: those nothing keeps (`target_holders`: what `gc` would
-    take), and the rest with what keeps each (what a person can weigh)."""
     sizes, keeps = _tmp_sizes()
     lines: dict[str, dict] = {}
     free, kept = [], []
@@ -931,8 +778,6 @@ def tmp_report(refs: References) -> dict:
 
 
 def dupes(roots: list[Path], min_bytes: int = 1 << 20) -> dict:
-    """Identical file contents across `roots` (size, then a hash of all bytes), and the bytes an extent-dedup pass
-    could reclaim from those not already sharing their first extent."""
     by_size: dict[int, list[Path]] = defaultdict(list)
     for root in roots:
         for path, st in _walk(root):
@@ -958,7 +803,6 @@ def dupes(roots: list[Path], min_bytes: int = 1 << 20) -> dict:
 
 
 def _first_extent(path: Path) -> str:
-    """The physical start of `path`'s first extent (equal for files sharing it), or the path where FIEMAP can't say."""
     out = subprocess.run(["filefrag", "-v", str(path)], capture_output=True, text=True).stdout.splitlines()
     for line in out:
         cols = line.split()
@@ -1005,7 +849,7 @@ def report(json_path: Path | None = None, dupe_roots: list[Path] | None = None, 
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m casmi.disk", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog="python -m casmi.disk")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("clone", help="copy a file or tree sharing its extents (fails where the filesystem can't)")
     p.add_argument("src", type=Path)

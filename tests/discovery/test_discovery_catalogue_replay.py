@@ -1,5 +1,3 @@
-"""A second file identity must prove exactly the original ordered content."""
-
 import json
 from dataclasses import replace
 from pathlib import Path

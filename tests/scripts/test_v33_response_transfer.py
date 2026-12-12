@@ -1,5 +1,3 @@
-"""Synthetic checks for the single-scan competition projection and external judge."""
-
 import numpy as np
 import pytest
 

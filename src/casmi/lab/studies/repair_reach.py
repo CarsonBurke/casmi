@@ -1,26 +1,3 @@
-"""How far, in graph edits, are the truths W1 never reaches from W1's best candidates?
-
-A construction/repair search (mapped graph edits from the best candidates, guided by forward-model
-feedback) can only recover a truth that is a few edits from where it starts. For the `np`/`pub` eval
-queries whose truth is absent from the candidate pool (for C3 that means the generator missed it: the
-truth is removed from every database by metric key), this measures the distance from the truth to the
-query's top-ranked candidates three ways:
-
-* Morgan Tanimoto (r2, 2048 bits) to the top 1/5/20, and whether the nearest shares the truth's formula;
-* the `casmi.generate.edits` vocabulary: the fewest edits from any top-20 candidate to the truth
-  (1, 2, 3, 4 or more), by meet-in-the-middle over one-edit neighbourhoods with formula pruning, identity
-  by metric key (stereo-free, tautomer-canonical) confirmed on heavy-atom-skeleton matches;
-* a generic mapped edit count from the maximum common substructure (rdFMCS, elements, any bond order,
-  with a timeout): heavy atoms and bonds outside the MCS (raw graph edit distance proxy), and the
-  number of mapped operations (an unmatched substituent component, a rewired bond, a bond order change).
-
-The same is computed for C3 truths that are in the pool but ranked outside the top 25, for contrast.
-
-    python -m casmi.studies.repair_reach extract
-    python -m casmi.studies.repair_reach distances --workers 16
-    python -m casmi.studies.repair_reach report
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -57,7 +34,6 @@ def _hill(formula: str | None) -> str | None:
 
 
 def extract(args: argparse.Namespace) -> None:
-    """Per np/pub query: truth rank (or absent) and the top-20 non-true candidates with SMILES/formula."""
     q = read_queries(args.queries).filter(pl.col("pool").is_in(["np", "pub"])).select(
         "qid", "pool", "cls", "key", "smiles", "formula")
     qids = q["qid"].implode()
@@ -109,8 +85,6 @@ DELTAS = [e.delta_counts for e in EDITS]
 
 
 class Layer:
-    """A set of structures: smiles -> (skeleton hash, hill formula)."""
-
     def __init__(self) -> None:
         self.items: dict[str, tuple[int, str]] = {}
 
@@ -127,8 +101,6 @@ class Layer:
 
 
 def expand(layer: Layer, allowed: set[str] | None, budget: float, seen: set[str]) -> tuple[Layer, bool]:
-    """Every one-edit product of `layer` whose formula is in `allowed` (None: any); False if the time
-    budget ran out (the layer is then partial)."""
     out = Layer()
     t0 = time.monotonic()
     for smi, (_, f) in layer.items.items():
@@ -146,7 +118,6 @@ def expand(layer: Layer, allowed: set[str] | None, budget: float, seen: set[str]
 
 
 def plus(formulas: set[str]) -> set[str]:
-    """Formulas one edit away from any of `formulas`."""
     out = set()
     for f in formulas:
         for d in DELTAS:
@@ -157,7 +128,6 @@ def plus(formulas: set[str]) -> set[str]:
 
 
 def meets(a: Layer, b: Layer, keycache: dict[str, str | None]) -> bool:
-    """Do layers share a structure (same metric key; checked on heavy-atom-skeleton matches only)?"""
     by_skel: dict[int, list[str]] = {}
     for s, (k, _) in b.items.items():
         by_skel.setdefault(k, []).append(s)
@@ -172,14 +142,6 @@ def meets(a: Layer, b: Layer, keycache: dict[str, str | None]) -> bool:
 
 
 def edit_distance(truths: list[str], cands: list[str], budget: float, deep_k: int) -> tuple[int | None, bool]:
-    """Fewest EDITS steps from any candidate to `truth`: 1..4, or None if more (second value: complete,
-    False if a time budget cut an expansion short, so None means "not within 4, as far as searched").
-
-    Edits are applied forwards from both sides (the vocabulary holds each edit's inverse: attach/detach,
-    the redox pairs, move), so a path c -> x -> truth is found as x in N1(c) and x in N1(truth); the
-    distance is the symmetric one. Distances 1-2 use every candidate; 3-4 expand a second layer from the
-    top `deep_k` candidates only, pruned to formulas that can still meet the truth's side.
-    """
     keycache: dict[str, str | None] = {}
     t0 = Layer()
     for t in truths:
@@ -219,8 +181,6 @@ def edit_distance(truths: list[str], cands: list[str], budget: float, deep_k: in
 
 
 def canonical(smiles: str) -> Chem.Mol | None:
-    """Stereo-free RDKit canonical tautomer (as the metric key sees the structure); the parsed molecule if
-    canonicalisation fails."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -232,8 +192,6 @@ def canonical(smiles: str) -> Chem.Mol | None:
 
 
 def mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int) -> dict | None:
-    """Mapped edits between truth `a` and candidate `b`: the better (fewer ops) of two MCS mappings,
-    elements with exact bond orders and elements with any bond order (rings may open in both)."""
     best, ged_min = None, None
     for typer in (rdFMCS.BondCompare.CompareOrder, rdFMCS.BondCompare.CompareAny):
         m = _mcs_ops(a, b, timeout, typer)
@@ -288,7 +246,6 @@ def _mcs_ops(a: Chem.Mol, b: Chem.Mol, timeout: int, typer) -> dict | None:
             rewired += 1
 
     def components(mol: Chem.Mol, mapped: dict[int, int], to_t: dict[int, int] | None) -> list[tuple[frozenset, tuple]]:
-        """Unmapped connected components: (the truth-indexed mapped atoms they attach to, element multiset)."""
         un = {x.GetIdx() for x in mol.GetAtoms()} - set(mapped)
         seen: set[int] = set()
         comps = []

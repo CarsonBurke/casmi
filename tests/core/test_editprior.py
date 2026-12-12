@@ -1,4 +1,3 @@
-"""Chemistry provenance and leave-out contracts for the edit prior."""
 import numpy as np
 import polars as pl
 from rdkit import Chem

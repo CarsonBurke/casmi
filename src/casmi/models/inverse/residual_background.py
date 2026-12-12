@@ -1,12 +1,3 @@
-"""Compete the measured mass of every observed ion with explicit clutter.
-
-Physical route rates see coarse assignments and retain the precursor
-deviation. The conditional product error enters once through an explicit
-density. Routes producing the same measured outcome share a likelihood
-ratio, so summing their physical rates commutes with scoring the ion. In
-the alternative background each distinct mass enters only once.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -29,7 +20,6 @@ ARMS = ("flat", "chemistry")
 
 
 def coefficients(logits: Tensor):
-    """Four fitted t2 weights plus diffuse probability and a clutter fraction."""
     x = logits.float().reshape(-1, 6)
     p = 0.99 * x[:, :5].softmax(1)[:, :4]
     q = x[:, 5:].sigmoid()
@@ -61,7 +51,6 @@ class Reader(yield_reader.Reader):
         return weights.split((len(one.hit), len(two.hit)))
 
     def primary_rates(self, b, state, width, peaks, marks, ratio):
-        """The same K1 feedback with the observed mass in both posterior passes."""
         count = len(peaks) * width
         log_rate = self.rate(state).squeeze(1).float()
         rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()

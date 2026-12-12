@@ -1,5 +1,3 @@
-"""The same heavy precursor may split across two disconnected bridge losses."""
-
 from dataclasses import replace
 
 import numpy as np

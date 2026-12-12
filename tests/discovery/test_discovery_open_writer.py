@@ -1,5 +1,3 @@
-"""Synthetic V5 draws and canonical resolution. No external weights or queries."""
-
 import numpy as np
 import pytest
 import torch

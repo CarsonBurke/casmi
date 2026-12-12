@@ -1,5 +1,3 @@
-"""Complete, path-invariant site choices given a physical parent and operator."""
-
 import numpy as np
 from numba import njit
 
@@ -47,7 +45,6 @@ def draw(z, ends, order, rule, op):
 
 @njit(cache=True, nogil=True)
 def alternatives(z, ends, order, rule):
-    """Canonical equality within each choice list, including all symmetry duplicates."""
     ops = moves(z, ends, order, rule)
     original = local.code(z, ends, order)
     keys = np.empty(len(ops), np.uint64)
@@ -80,7 +77,6 @@ def alternatives(z, ends, order, rule):
 
 @njit(cache=True)
 def topology(z, ends, orders, adj, result):
-    """Observable graph statistics shared across exchange and formula-changing edits."""
     off, nbr, edge = adj
     for j in range(len(z)):
         element = z[j] & 255

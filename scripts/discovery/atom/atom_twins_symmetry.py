@@ -1,5 +1,3 @@
-"""Eliminate any slate whose generating rule identifies the original member."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

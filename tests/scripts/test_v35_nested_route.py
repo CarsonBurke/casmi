@@ -1,5 +1,3 @@
-"""Synthetic scans only. Compare routing to literal replication of whole components."""
-
 import json
 
 import numpy as np

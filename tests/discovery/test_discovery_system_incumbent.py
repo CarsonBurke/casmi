@@ -1,5 +1,3 @@
-"""The combiner receives the signed Direct scores in one verified order."""
-
 import io
 from pathlib import Path
 from types import SimpleNamespace

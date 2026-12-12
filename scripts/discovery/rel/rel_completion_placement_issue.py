@@ -1,5 +1,3 @@
-"""Nested conditional placement likelihood on authorized, isolated FIT folds."""
-
 import argparse
 import json
 from dataclasses import dataclass
@@ -82,7 +80,6 @@ class Design:
 
 
 def eligible(train, held, labels, exchange):
-    """Only the held formula and parent set enter the extrapolation stress."""
     keep = (train["counts"] > 1) & (labels["target"] >= 0) & ((train["rule"] < 0) == exchange)
     away = (~np.isin(train["group"], held["group"])) & (~np.isin(train["parent"], held["parent"]))
     return {"base": keep, "away": keep & away, "synthetic": keep & labels["indexed"]}
@@ -202,6 +199,6 @@ def run(previous):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--previous")
     run(parser.parse_args().previous)

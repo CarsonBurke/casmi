@@ -33,7 +33,6 @@ REFUSED = {"C1CCC(CC1)C(C2CCCCC2)(C3=CC=CC=C3)C(C4CCCCC4)(C5CCCCC5)C6=CC=CC=C6":
 
 
 def _pack_form(smiles: str) -> tuple[np.ndarray, np.ndarray]:
-    """The drawn graph as the pack holds it (`casmi.e2s.pack`): atoms (element, H, charge), bonds (i, j, type)."""
     t = tensors(smiles)
     i, j = np.nonzero(np.triu(t.bonds))
     return np.stack([t.element, t.hs, t.charge], 1).astype(np.int8), np.stack([i, j, t.bonds[i, j]], 1).astype(np.uint8)
@@ -44,7 +43,6 @@ def _kernel(atom: np.ndarray, bond: np.ndarray) -> tuple:
 
 
 def _rdkit(smiles: str) -> tuple[int, int]:
-    """(skeleton, drawn identity) as `casmi.generate.products` gives them (`database_identities`' reading)."""
     mol = Chem.MolFromSmiles(smiles)
     Chem.RemoveStereochemistry(mol)
     mol = Chem.RemoveHs(mol)
@@ -52,7 +50,6 @@ def _rdkit(smiles: str) -> tuple[int, int]:
 
 
 def _graph_columns(smiles: list[str]) -> dict[str, np.ndarray]:
-    """Drawn graph store columns (`casmi.structure.graph`) of `smiles`, as `CSRCache.columns` gives them."""
     cols, lengths = drawn_chunk(smiles)
     return {**cols, **{k: np.r_[0, np.cumsum(v)] for k, v in lengths.items()}}
 
@@ -79,8 +76,6 @@ def test_skeleton_cuts_metal_bonds(bonded, salt):
 
 
 def test_skeleton_of_metal_free_graph_is_certificate_v1():
-    """certificate-v2 differs from v1 only by cutting metal bonds: on a graph without one it is v1's digest, which is
-    why stores of v1 read as v2's (`casmi.structure.skeleton.SAME_AS`)."""
     from casmi.structure.certify import SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
     from casmi.structure.skeleton import skeleton_digest
 
@@ -95,7 +90,6 @@ def test_skeleton_of_metal_free_graph_is_certificate_v1():
 
 
 def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
-    """The digest store holds a row with a bond to a metal (an undrawn organotin), so its v1 copy is not v2's."""
     from casmi.structure.digests import DigestStore
     from casmi.structure.skeleton import SAME_AS
 
@@ -130,7 +124,6 @@ def test_batch_matches_rows():
 
 
 def test_hydrogen_atoms_are_folded():
-    """The imine hydrogens above stay atoms of their own in the drawn graph, so their digests exercise the fold."""
     assert sum(int((_pack_form(s)[0][:, 0] == ELEMENT_INDEX["H"]).sum()) for s in EXPLICIT_H) == 4
 
 
@@ -172,7 +165,6 @@ def test_structure_digests_route_copy_and_match_products():
 
 
 def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
-    """Database ids first, then `sids` draws and digests structures the stores lack, and reads the rest."""
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids, skeletons
 
@@ -206,9 +198,6 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
 
 
 def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(tmp_path, monkeypatch):
-    """`extend` commits chunk by chunk, in this process or a pool, with the digests a single pass gives; `sids`
-    digests up to the largest id it was asked for, leaving rows other paths appended past it to the first caller
-    that needs them."""
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids
 
@@ -241,8 +230,6 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
 
 
 def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):
-    """`skeletons(extend=False)`: stored skeletons by id where a structure has one, `skeleton_digest` for the rest,
-    the stores untouched (evaluation candidates seen once are not worth a structure id)."""
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, skeletons
     from casmi.structure.skeleton import skeleton_digest

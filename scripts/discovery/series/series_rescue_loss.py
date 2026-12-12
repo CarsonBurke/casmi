@@ -1,5 +1,3 @@
-"""Postgrade support diagnostic. Emits no identities or per-case choices."""
-
 from collections import Counter
 
 import numpy as np

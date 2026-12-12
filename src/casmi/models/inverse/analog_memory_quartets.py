@@ -1,23 +1,9 @@
-"""Corroborating edit witnesses with disjoint parents.
-
-For two or three disjoint pairs the order of the pairs is irrelevant.
-Average over the three or fifteen possible pairings of each selected
-vertex set. All edge weights are the original shared-sibling discounts.
-"""
-
 from __future__ import annotations
 
 import numpy as np
 
 
 def disjoint(ptr, key, stride, counts, pair):
-    """Weighted masses for four and six distinct parents.
-
-    Computing all triples of edges would revisit each child O(k**6)
-    times. For each edge, remove its endpoints and compute the remaining
-    two-edge mass from weighted degrees. The only cubic term is the
-    common-neighbour product of the small per-candidate edge matrix.
-    """
     expected = counts.astype(np.int64) * (counts - 1) // 2
     if (
         len(pair) != len(counts)
@@ -79,7 +65,6 @@ def disjoint(ptr, key, stride, counts, pair):
 
 
 def gains(single, pair, four, six):
-    """Log evidence relative to the one-parent + two-parent partition."""
     total = single + pair
     if np.any(single <= 0) or np.any(pair < 0) or np.any(four < 0) or np.any(six < 0):
         raise ValueError("impossible witness volume")
@@ -89,12 +74,6 @@ def gains(single, pair, four, six):
 
 
 def conditioned(raw, ptr, visible, formula):
-    """Positive excess over the largest listed corroboration of the same formula.
-
-    Formula ids may be absent where gains are identically zero. A
-    competitor never crosses a query, including contiguous owner slices
-    with the same formula. Listed products serve solely as a reference.
-    """
     if (
         ptr[0] != 0
         or ptr[-1] != len(visible)

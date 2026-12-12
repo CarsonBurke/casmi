@@ -1,12 +1,3 @@
-"""Select measured transition moments without opening a ranking tape or target.
-
-The receiver and raw tables select exact cut addresses from the original
-released projections. The separate historical supplied order may include a
-literal outside the search. A neutral operator uses only the owner scan,
-bond order, oriented side inventory and whole inventory. Look up even a
-missing drawing's signature before measuring any unseen pair.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -478,7 +469,7 @@ def observed(stage):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=("receiver", "observed"))
     mode = p.parse_args().mode
     run, roles = (receiver, ("receiver",)) if mode == "receiver" else (observed, (*RAW, "historical"))

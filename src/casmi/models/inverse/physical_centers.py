@@ -1,11 +1,3 @@
-"""Separate physical displacement inference from the discriminative response.
-
-A width-only reader keeps the same measurement, quality and chemistry
-networks. The physical reader additionally infers affine scan displacement.
-Only the robust measurement objective can train that independent network.
-No truth-dependent argument ever enters this module.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -26,8 +18,6 @@ class Measurement(NamedTuple):
 
 
 class _Observation:
-    """Bind a single evaluated response to the frozen posterior update."""
-
     rates = precision_path.Head.rates
 
     def __init__(self, response, coarse):
@@ -38,8 +28,6 @@ class _Observation:
 
 
 class Head(nn.Module):
-    """Compose with preconditioned site or trajectory readers via rates()."""
-
     def __init__(self, arm="physical"):
         super().__init__()
         if arm not in ARMS:

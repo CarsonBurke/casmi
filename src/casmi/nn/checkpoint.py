@@ -1,6 +1,3 @@
-"""Training checkpoints: atomic writes, off the training thread, and a resumable `last.pt` at least every
-few minutes."""
-
 from __future__ import annotations
 
 import copy
@@ -16,8 +13,6 @@ import torch
 
 
 def save_atomic(obj: object, path: Path) -> None:
-    """torch.save through a temporary file and a rename, both synced, so an interrupted write never leaves a
-    truncated checkpoint behind and a finished one survives a crash."""
     tmp = path.with_name(path.name + ".tmp")
     torch.save(obj, tmp)
     _fsync(tmp)
@@ -34,8 +29,6 @@ def _fsync(path: Path) -> None:
 
 
 def to_cpu(obj: object) -> object:
-    """`obj` with every tensor copied to the CPU (CPU tensors cloned): a snapshot that later in-place
-    updates of the originals leave alone."""
     if isinstance(obj, torch.Tensor):
         return obj.detach().to("cpu", copy=True)
     if isinstance(obj, dict):
@@ -51,17 +44,6 @@ def to_cpu(obj: object) -> object:
 
 
 class Checkpointer:
-    """Writes `path` from `state()` when forced (evaluation boundaries) or when `minutes` have passed
-    since the last write. Writes (these and `save`'s) snapshot their tensors to the CPU, then go to disk
-    from a background thread, one at a time in order, so training goes on meanwhile (a joint `last.pt`
-    is 650 MB). A new write first waits for the previous one, so at most one snapshot is held besides the
-    live state. `close` waits for the last; a failed write raises at the next call, and is printed when it
-    fails, so a run that dies of another error still reports it.
-
-    A write's `then` runs on the writer thread once that write is durable: what announces a checkpoint
-    (a run's state file) must never get ahead of it; it must not call back into the checkpointer, whose
-    writer it occupies. Call `close` before the process ends."""
-
     def __init__(self, path: Path, state: Callable[[], dict], minutes: float):
         self.path = path
         self.state = state
@@ -75,7 +57,6 @@ class Checkpointer:
         self._pending.append(self._writer.submit(_write, to_cpu(obj), path, then))
 
     def maybe_save(self, force: bool = False, then: Callable[[], None] | None = None) -> bool:
-        """Whether it wrote (`then` runs only if so)."""
         if not (force or time.monotonic() - self.last >= self.seconds):
             return False
         self.save(self.state(), self.path, then)

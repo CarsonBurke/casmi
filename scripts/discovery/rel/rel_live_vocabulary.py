@@ -1,5 +1,3 @@
-"""Compute a role-isolated FIT mask for the reader's categorical parameters."""
-
 import json
 from pathlib import Path
 

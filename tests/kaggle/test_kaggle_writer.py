@@ -1,5 +1,3 @@
-"""The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
-
 import gzip
 import hashlib
 import importlib.util
@@ -118,8 +116,6 @@ def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(tree
 
 @pytest.mark.parametrize("level", ["prior", "stage2"])
 def test_the_writer_runs_on_a_prior_only_ranking_and_a_later_levels_flags_pass_as_they_are(trees, level):
-    """A ranking of the prior's level (stage 1 lost) has no `generated` column: the stage gets it False, exact for
-    database candidates, and runs; a later level's column reaches the stage unchanged."""
     root, run = trees
     cands = pl.read_parquet(root / "test/cands.parquet")
     generated = [False, True, False, True, False]
@@ -137,9 +133,6 @@ PRIOR_COLUMNS = ["qid", "ik14", "smiles", "formula", "score", "in_pubchem", "in_
 
 
 def test_every_column_the_writer_stage_reads_is_in_what_it_gets_from_a_prior_level_ranking(trees):
-    """The stage reads the ranking's `RANKING` columns and, for a slot fill, its `FLAGS`
-    (`casmi.aligned.serve.main`: `read_parquet(columns=[*RANKING, *FLAGS])`; nothing else of the ranking). From a
-    prior-level ranking it gets every one, the flags with no nulls."""
     from casmi.aligned.serve import FLAGS, RANKING
 
     root, run = trees
@@ -290,8 +283,6 @@ def test_an_unknown_probe_fails_the_run(trees):
     ("lambda n: n", 1.0, "writer", "injected fault"),
 ])
 def test_a_stage_that_fails_leaves_the_frozen_ranking_and_notes_it(trees, monkeypatch, rows, read, fault, error):
-    """Whatever the writer stage does wrong, the answers are the frozen release's ranking, the run exits 0, and the
-    kernel's ledger says the writer fell back and why."""
     root, run = trees
     monkeypatch.setenv("CASMI_LEDGER", str(root / "ledger.jsonl"))
     monkeypatch.setenv("CASMI_FAULT", fault)
@@ -406,7 +397,6 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
 
 
 def disjoint(spans):
-    """No two of a lane's holds overlap in time."""
     ordered = sorted(spans, key=lambda span: span[1])
     return all(a[2] <= b[1] for a, b in zip(ordered, ordered[1:]))
 
@@ -698,8 +688,6 @@ def runtime_report(torch="2.14.1+cu130", arch=("sm_75", "sm_120"), capability=(7
 
 @pytest.fixture
 def runtime(bootstrap, monkeypatch):
-    """An attached runtime dataset and a stubbed interpreter: `calls` gets each command, `report` is what the
-    post-install check prints."""
     root = bootstrap.INPUT / "casmi-torch"
     (root / "wheels").mkdir(parents=True)
     (root / bootstrap.RUNTIME).write_text(json.dumps({
@@ -755,8 +743,6 @@ def test_a_torch_imported_from_elsewhere_than_the_runtimes_install_fails_the_run
 
 
 def site_tar(path: Path, files: dict[str, tuple[bytes, int]]) -> str:
-    """A tar of a site directory's `files` (name: (content, mode)), as `build_assets.py --runtime` stages one; its
-    sha256."""
     with tarfile.open(path, "w") as tar:
         for name, (content, mode) in files.items():
             info = tarfile.TarInfo(name)
@@ -838,8 +824,6 @@ def test_a_site_runtime_is_unpacked_under_the_tree_and_put_first_on_every_interp
 
 
 def test_a_pth_puts_the_site_ahead_of_a_pythonpath_set_to_a_tree_alone(tmp_path):
-    """Why a `.pth` and not PYTHONPATH: the frozen trees run their subprocesses with PYTHONPATH set to their own source
-    alone (W1's submit.py, w1.py), and the runtime has to come first in those too."""
     site, purelib, tree = tmp_path / "site", tmp_path / "purelib", tmp_path / "src"
     for d in (site / "probe_pkg", purelib / "probe_pkg", tree):
         d.mkdir(parents=True)
@@ -878,7 +862,6 @@ def test_the_runtime_report_runs_in_an_interpreter_with_torch(bootstrap):
 @pytest.mark.gpu
 @pytest.mark.skipif(os.environ.get("CUDA_VISIBLE_DEVICES") == "", reason="devices hidden outside mlq (tests/conftest.py)")
 def test_the_runtime_report_reads_the_devices_and_the_driver(bootstrap):
-    """The report's GPU-only paths (device properties, the driver API's version), which a CPU run never reaches."""
     run = subprocess.run([sys.executable, "-c", bootstrap.RUNTIME_REPORT, json.dumps(["torch"])], capture_output=True,
                          text=True)
     assert run.returncode == 0, run.stderr
@@ -897,8 +880,6 @@ needs_v7 = pytest.mark.skipif(not (V7_SRC.is_dir() and VISIBLE.is_file() and ADD
 
 @pytest.fixture
 def kernel(tmp_path, monkeypatch):
-    """The kernel module over a tree holding v7's source (copied: its file-relative root is the tree) and the
-    corpus's adduct vocabulary, which is all `casmi.data.test_set` reads of it."""
     for name in ("INPUT", "WORK", "TREE"):
         monkeypatch.setenv(f"CASMI_{name}", str(tmp_path / name.lower()))
     held = {m: module for m, module in sys.modules.items() if m == "casmi" or m.startswith("casmi.")}
@@ -925,16 +906,12 @@ def convert(kernel, test: Path) -> subprocess.CompletedProcess:
 
 @needs_v7
 def test_harden_leaves_a_test_set_the_pipeline_reads_as_given(kernel):
-    """The visible placeholder is used as given (same path, so a reduced commit run's digest pin still holds)."""
     assert kernel.harden(VISIBLE, kernel.TREE / "hardened/test.parquet") == VISIBLE
     assert not (kernel.TREE / "hardened").exists()
 
 
 @needs_v7
 def test_harden_makes_a_hidden_like_test_set_one_the_frozen_test_set_reads(kernel, tmp_path):
-    """The cases that stop v7's frozen `casmi.data.test_set` (an adduct it cannot parse, a null one) or misalign
-    its peaks (unequal lists), with the rest of the stress cases (`scripts/kaggle/stress_sets.py`): hardened, the
-    set converts, every readable molecule is a query, and each kept spectrum keeps its own peaks."""
     rows = pl.read_parquet(VISIBLE).sort("spectrum_id").head(12)
     first = rows["ms2_mzs"][0]
     cases = [
@@ -1016,11 +993,6 @@ def encode(kernel) -> tuple[dict, str]:
     "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_orig", "collision_energy_ev",
     "collision_energy_orig_units")))
 def test_a_null_in_any_test_column_reaches_the_encoder_as_ids_inside_its_tables(kernel, tmp_path, column):
-    """Every input column of the test parquet null in some rows (one of each three): hardened, converted by the fixed
-    test set and read by the fixed store, every spectrum encodes on the CPU (where an out-of-range gather raises
-    instead of asserting on a device) to finite embeddings, under the trained adduct table and one too small for it;
-    the ids the store holds are inside the encoder's tables. v7's frozen code turned a null instrument into a null
-    domain id (INT_MIN on the device: the ood cut's lost stage 1)."""
     assert list(kernel.SCHEMA) == list(SCHEMA_COLUMNS)
     fixed_tree(kernel)
     rows = pl.read_parquet(VISIBLE).sort("spectrum_id").head(24)
@@ -1096,8 +1068,6 @@ def test_a_marked_probe_drops_the_first_raising_stages_share_by_molecule_hash(ke
 @pytest.mark.parametrize("rerun", [False, True])
 @pytest.mark.parametrize("dies", ["w1", "test_set", "none"])
 def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fails(kernel, monkeypatch, rerun, dies):
-    """The pipeline dies after writing stage 1's level (or before any): the rerun exits 0 with stage 1's answers
-    (or every molecule the fallback), and notes the stage it died in; the commit run writes the same and fails."""
     for bundle, marker, content in (("assets", "casmi-assets.json", {}), ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
                                     ("writer", "casmi-writer.json", {"arguments": {}})):
         (kernel.INPUT / bundle).mkdir(parents=True)
@@ -1137,8 +1107,6 @@ def test_a_release_run_keeps_its_last_level_and_a_commit_run_with_a_fallback_fai
 
 
 def isomers_dataset(bootstrap, db: bytes, built_from: bytes, corrupt: str | None = None) -> Path:
-    """An attached isomers catalogue (`casmi-isomers.json`) built from a database `built_from`, and the tree's
-    mounted database `db`."""
     root = bootstrap.INPUT / "isomers"
     root.mkdir(parents=True)
     files = {"fp.npy": os.urandom(3 * bootstrap.COPY_BLOCK + 17), "db_to_row.npy": b"rows",
@@ -1310,9 +1278,6 @@ def test_without_a_pinned_inverse_catalogue_nothing_is_mirrored(bootstrap):
 
 
 def compile_caches(bootstrap, tmp_path, monkeypatch) -> tuple[dict, dict[str, Path]]:
-    """A runtime report and this run's compile cache roots, each holding a few entries and a compiler's lock. The
-    roots are the runtime's defaults, not the environment's: casmi's cache hook (`casmi.compile_cache.track`) would
-    start a prune of a TORCHINDUCTOR_CACHE_DIR this process writes into."""
     for name in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR"):
         monkeypatch.delenv(name, raising=False)
     report = json.loads(runtime_report()) | {"caches": {"inductor": str(tmp_path / "inductor"),
@@ -1332,7 +1297,6 @@ def contents(root: Path) -> dict[str, bytes]:
 
 
 def attach_harvest(bootstrap, out: Path, corrupt: bool = False, compressed: bool = False) -> Path:
-    """The harvest in `out` staged as a dataset, as `build_assets.py --compile-cache` stages it."""
     root = bootstrap.INPUT / "compile-cache"
     root.mkdir(parents=True)
     for p in out.iterdir():

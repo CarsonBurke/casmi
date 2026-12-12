@@ -1,5 +1,3 @@
-"""Numerical checks for the nested trainer, using only synthetic CPU examples."""
-
 import math
 
 import numpy as np
@@ -27,8 +25,6 @@ def _ragged_batches():
 
 
 class Probe(torch.nn.Module):
-    """Expose the logit adjoint before clipping and each parameter state before the update."""
-
     def __init__(self, arm):
         super().__init__()
         self.beta = torch.nn.Parameter(torch.randn(2, dtype=torch.double) * 0.01)

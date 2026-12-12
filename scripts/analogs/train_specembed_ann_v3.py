@@ -1,10 +1,3 @@
-"""Train `SpecEmbed-ANN v3` (Co-Trained `library_open_v2` + `2.44M` Distilled Dual-Pol `timsTOF`
-COCONUT+LOTUS NPs + 50% CE-Dropout + Multi-Scan Bag Gate + C1/Analog Dual-Objective Embedder).
-
-Strictly V4-clean (`v4_leak_check == 0` across ALL training keys), ZERO NIST, ZERO `pc_sids`,
-NEVER touches sealed `H2`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -183,24 +176,6 @@ def _sample_v3_batch_plan(
     np.ndarray,
     np.ndarray,
 ]:
-    """Sample fixed-size `5 * b_anchor` (`1280`) scan descriptors pooled into `4 * b_anchor` (`1024`) bags.
-
-    Bag layout (`n_bags = 4 * b_anchor`):
-      - `[0 .. b_anchor)`: Anchors `A` (first `b_anchor // 2` get 2 scans, rest 1 scan -> `1.5 * b_anchor` scans)
-      - `[b_anchor .. 2*b_anchor)`: Same-mol positive views `V` (first `b_anchor // 2` get 2 scans -> `1.5 * b_anchor` scans)
-      - `[2*b_anchor .. 3*b_anchor)`: Cross-mass structural analogs `X` (`1 * b_anchor` scans)
-      - `[3*b_anchor .. 4*b_anchor)`: Hard negatives `H` (50% tight `<=0.02 Da` isomers, 50% `<=2.0 Da` low-Tan -> `1 * b_anchor` scans)
-
-    Returns:
-      - `scan_src`: `(M,)` int8 (`0` = real `library_open_v2`, `1` = distilled `timsTOF`)
-      - `scan_row`: `(M,)` int64 (store row if real, distill mol idx if distilled)
-      - `scan_ch`: `(M,)` int8 (0..5 channel if distilled, -1 if real)
-      - `scan_aug`: `(M,)` bool
-      - `scan_ce_drop`: `(M,)` bool (bag-level 50% CE-dropout)
-      - `scan_bag_id`: `(M,)` int64 in `[0, 4 * b_anchor)`
-      - `bag_owner`: `(4 * b_anchor,)` int64 owner index
-      - `bag_is_real_anchor`: `(4 * b_anchor,)` bool
-    """
     n_owners = len(cdf)
     n_two = b_anchor // 2
     n_bags = 4 * b_anchor
@@ -556,7 +531,6 @@ def _tokenize_mixed_v3_batch(
     np.ndarray,
     np.ndarray,
 ]:
-    """Numba-parallel `SpecDenoise ABC` + realism augmentation for mixed real + distilled scans."""
     b = len(scan_src)
     p_mz = np.zeros((b, max_peaks), dtype=np.float32)
     p_nl = np.zeros((b, max_peaks), dtype=np.float32)
@@ -785,8 +759,6 @@ def _tokenize_mixed_v3_batch(
 
 
 class _V4UnifiedCoTrainData:
-    """Strictly V4-clean unified `library_open_v2` (380k) + `distill_coconut_lotus_fwd5_v4clean` (406k) dataset."""
-
     def __init__(self, data_root: Path, *, real_mix_prob: float = 0.55) -> None:
         t0 = time.monotonic()
         repo_root = data_root.parent
@@ -1062,11 +1034,6 @@ class _V4UnifiedCoTrainData:
         min_delta_mass: float = 5.0,
         cache_dir: Path | None = None,
     ) -> None:
-        """Mine top-16 cross-mass (`|Δm| > 5 Da`, `Tan >= 0.45`) analogs across all 771k unified keys on GPU.
-
-        For real owners (`owner_has_real`), reserves up to 8 slots for real-to-real cross-mass analogs and
-        fills the remaining slots with unified (real + distilled COCONUT/LOTUS) analogs (deduplicated).
-        """
         if cache_dir is not None:
             p_idx = cache_dir / f"xmass_oidx_{self.n_owners}.npy"
             p_cnt = cache_dir / f"xmass_cnt_{self.n_owners}.npy"
@@ -1246,10 +1213,6 @@ def _compute_v3_loss(
     *,
     return_metrics: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Sync-free Unified Analog + C1 + Tight-Isomer + Anti-Hubness Loss on `(4*B, D)` bag embeddings.
-
-    Bag layout: `[0..B): A | [B..2B): V (same-mol pos) | [2B..3B): X (cross-mass analog) | [3B..4B): H (hard neg)]`.
-    """
     n = z_bags.shape[0]
     sim = z_bags @ z_bags.T
     eye = torch.eye(n, device=z_bags.device, dtype=torch.bool)
@@ -1354,7 +1317,7 @@ def _compute_v3_loss(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data"))
     ap.add_argument("--out-dir", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/runs/analogs/specembed_ann_v3"))
     ap.add_argument("--xmass-cache", type=Path, default=Path("/home/marvin/Documents/repositories/casmi/data/tmp/specembed_v3_20261204/xmass_cache"))

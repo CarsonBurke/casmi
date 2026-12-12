@@ -1,4 +1,3 @@
-"""Seal the physical full-corpus positives and measure the archived likelihood dose."""
 from __future__ import annotations
 
 import argparse
@@ -34,7 +33,6 @@ def read(path: Path) -> dict:
 
 
 def open_audit(path: Path) -> dict:
-    """Reopen an audit only while its canonical inputs and all-zero embargo still hold."""
     saved = read(path)
     fit = saved["fit_binding"]
     if (saved["format"] != FORMAT or Path(saved["corpus"]).resolve() != V4_CORPUS.resolve()
@@ -262,7 +260,7 @@ def build(epoch_path: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--epoch", type=Path, default=EPOCH)
     args = parser.parse_args()

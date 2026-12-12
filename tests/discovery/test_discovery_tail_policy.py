@@ -1,5 +1,3 @@
-"""Generated Direct menus with known conditional frequencies. No external assets."""
-
 import hashlib
 from dataclasses import replace
 from fractions import Fraction
@@ -114,7 +112,6 @@ def test_known_frequencies_against_every_purchase_and_paid_rr(capsys):
 
 
 def raw_value(f, wide):
-    """Exact binary64 expectation from all per-answer positions under metric.place."""
     n = len(f.keys) if wide else sum(f.widths[:2])
     scores = f.log_key[:n]
     value = Fraction(0)

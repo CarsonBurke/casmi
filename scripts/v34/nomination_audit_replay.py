@@ -1,5 +1,3 @@
-"""Replay the sealed multiple-choice observation and score grids without using the issuing judge."""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,13 +26,11 @@ def digest(array):
 
 
 def chunks(off, index, lengths):
-    """Centroid locations by rectangular local ordinal, independent of a flattened ragged gather."""
     local = np.arange(lengths.max(initial=0))
     return (off[index, None] + local)[local < lengths[:, None]]
 
 
 def weight_drift(start, off, obs, owner, candidate):
-    """Query-only negative controls using exact centroid-weight vectors, independent of candidate identity."""
     signatures = np.zeros(len(owner), dtype=np.uint64)
     for i, (a, b) in enumerate(zip(off[:-1], off[1:], strict=True)):
         signatures[i] = int.from_bytes(
@@ -164,7 +160,6 @@ def restore(scores, start, anonymized_start, query, slots):
 
 
 def payoffs(start, target, scores):
-    """Enumerate each tied rank's credit directly. One truth supplied per scan."""
     width = np.diff(start)
     require(
         len(width)

@@ -1,5 +1,3 @@
-"""Mount a fixed catalogue and a replaceable discovery reader as one pinned offline release."""
-
 from __future__ import annotations
 
 import hashlib

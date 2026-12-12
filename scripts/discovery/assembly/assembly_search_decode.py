@@ -1,5 +1,3 @@
-"""Render the signed distal route ledgers without recomputing or reordering a single score."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def replay():
 
 
 def render(measured, mixed, spec, rows, actions):
-    """Only projected drawings and the immutable arm-specific codes. No ranking inputs."""
     generated = spec.left + spec.right
     n = len(measured)
     result = []

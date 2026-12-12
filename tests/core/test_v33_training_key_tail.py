@@ -1,5 +1,3 @@
-"""Only the explicitly shared training cache can reuse its committed suffix."""
-
 from unittest.mock import Mock
 
 import numpy as np

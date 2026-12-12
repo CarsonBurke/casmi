@@ -1,5 +1,3 @@
-"""Physical pairing, missing fragments, scan multiplicity and additive cancellation."""
-
 import numpy as np
 import pytest
 

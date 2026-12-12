@@ -1,5 +1,3 @@
-"""Independent visible reference from signed scalar inventory and private proposal tapes."""
-
 from __future__ import annotations
 
 import argparse

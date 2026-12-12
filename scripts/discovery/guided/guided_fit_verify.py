@@ -1,5 +1,3 @@
-"""Check joined device storage, including all sixteen used auxiliary addresses and compact views."""
-
 import argparse
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Issue reader offsets only on the signed intervention/owner/item axis."""
-
 import json
 
 import numpy as np

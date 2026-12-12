@@ -1,46 +1,3 @@
-"""An omni-centred ranker in place of W1's stage 2: omni's evidence channels, c2's q split into PMI and its structure
-prior, and an explicit prior, combined by stage 2's own learner (`casmi.rank.fit_boosters`: LightGBM LambdaRank, its
-recipe and hyperparameters unchanged), so an arm differs from stage 2 only in its inputs, its interaction constraints,
-its objective or its training pools, each named by the arm.
-
-Rows: W1's stage-2 shortlist (the top 500 of stage 1 per query, all formulas; `data/tmp/anatomy_20261120/s2`, the
-exact rows and 141-feature inputs stage 2 ranks), 1,371,319 rows of 2,749 bench v3 dev queries. Every arm is fit
-cross-fitted over five folds of the truth formula (crc32 mod 5), the same folds for every arm, the stage-2 refit
-included; queries whose truth key, molecule or scans the held panels' guard (`casmi.data.held_panels`) or the Enveda
-confirmation panel (keys and formulas) hold are scored, never trained on; and no row whose structure they hold
-(by metric key or ik14) trains as a rival in the queries that do (`held_rows`; fits before 2026-11-21 kept them).
-
-Channels, beside stage 2's (inverse, forward, prior, library, formula):
-  omni   an omni network's score parts on every row (`casmi.omni.evaluate.channels`, the all-formula table
-         data/e2s/omni/w1 and its complement w1-rest): its total, rho-weighted log-likelihood, R's cell and list terms, per-spectrum
-         log-likelihood max/mean/min, and the spectra it read (`spec_n`).
-  omnip  the network's own structure prior.
-  c2     c2's native q on every row it scored (`c2_q`), and on the predicted formula's rows alone its PMI and
-         formula-conditioned structure prior (`c2_pmi`, `c2_prior`, dc2's served reread). The reread exists on the
-         predicted and the truth formula's rows only (0 % of the other 385,509), so on any other formula its presence
-         would mark the truth's formula; the predicted formula's rows are blind. PMI and prior are per metric key
-         (`c2_columns`): per drawing, their absence marked the truth.
-  lr     librival's continuous library likelihood ratio per metric key (`ref_lr`, `LIB_LR`), beside stage 2's lib_*.
-  lm     libmatch's calibrated reader LLR per metric key (`lm_columns`; null for a key without references under the
-         served "rivals" condition), the arm-level replacement for stage 2's lib_* features (adding both
-         double-counts the same references, libmatch's read).
-  omni's own prior is constant on omni-kin2 (its "scalar" prior is fitted after training as a diagnostic, never
-  served), so OMNIP carries nothing there; PRIOR holds the class and literature inputs it would have read.
-
-Each channel enters as stage 2's scores do (`casmi.rank.feature_exprs`: raw, gap to the query's best, percentile,
-gap to the formula's best, the formula's best against the query's, the formula's mean).
-
-    python scripts/omni/readout.py assemble --omni omni-kin2         # CPU: the candidate table with the channels
-    python scripts/omni/readout.py fit --omni omni-kin2 A1 A2 ...    # CPU: each arm's OOF scores and boosters
-    python scripts/omni/readout.py fuse --omni omni-kin2 E P log1p:pc_literature   # CPU: evidence + one prior
-    python scripts/omni/readout.py read --omni omni-kin2             # CPU: per cell, paired against the references
-    python scripts/omni/readout.py panel --omni omni-kin2 A2 A2e --table data/e2s/omni/enveda-s1 \
-        --work data/tmp/bench_20261120/incumbent/enveda-series/00000-00128 \
-        --panel data/bench/enveda-series/input-v1                         # CPU: clean arms on a held panel
-    python scripts/omni/readout.py ship --omni omni-kin2 S2o data/models/ranker_s2o_omnikin2   # the served ranker
-    python scripts/omni/readout.py ship --omni omni-kin2 S2o-nbL data/models/ranker_s2o_nbl_omnikin2   # its C2-aware twin
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +46,6 @@ def bench() -> Bench:
 
 
 def shortlist_index(b: Bench) -> tuple[np.ndarray, np.ndarray]:
-    """(bench rows that are shortlist rows, each one's row in the shortlist arrays)."""
     rows = np.load(S2 / "pool_row.npy")
     pr = b.rows["pool_row"]
     listed = np.flatnonzero(pr >= 0)
@@ -99,14 +55,6 @@ def shortlist_index(b: Bench) -> tuple[np.ndarray, np.ndarray]:
 
 
 def c2_columns(b: Bench, n: int) -> pl.DataFrame:
-    """Per shortlist row (in its order): c2's native q wherever the bench holds it, and its PMI and prior on the
-    predicted formula's rows alone (`__doc__`).
-
-    The reread holds (query, drawing) pairs, and not every drawing of a metric key: a key's shortlist row carries one
-    of its drawings, which is often one the reread left out. Truths have more drawings than rivals (2.3 against 1.2
-    per key on the predicted formula), so a per-drawing join leaves the PMI out on 24% of truth rows against 5% of
-    rivals, and its absence marks the truth. PMI and prior are therefore taken per (query, key), the mean over the
-    key's reread drawings: then 0.1% of truth keys and 0.3% of rivals have none."""
     listed, idx = shortlist_index(b)
     qi = np.repeat(np.arange(b.queries.height), np.diff(b.query_off))
     qid = b.queries["qid"].to_numpy()[qi].astype(np.uint32)
@@ -125,10 +73,6 @@ def c2_columns(b: Bench, n: int) -> pl.DataFrame:
 
 
 def lm_columns(lists: str, list_qid: pl.DataFrame, fit_on: tuple[str, ...]) -> pl.DataFrame:
-    """(qid, ik14, lm_llr): libmatch's reader LLR (`casmi.libmatch.calib.LLR`, the reader's list-relative logit read
-    by its references' conditions) per metric key of libmatch list set `lists`, its best over the key's entries;
-    `list_qid` (li, qid) places each list. The LLR is fitted on the list sets `fit_on`: the np-series lists alone for
-    a dev read (no bench v3 dev query or Enveda key labels them), with the bench lists added for a ship fit."""
     from casmi.libmatch import calib
     from casmi.libmatch.lists import OUT as LISTS, Lists, structures
 
@@ -154,7 +98,6 @@ def lm_columns(lists: str, list_qid: pl.DataFrame, fit_on: tuple[str, ...]) -> p
 
 
 def bench_lm(b: Bench, fit_on: tuple[str, ...] | None = None) -> pl.DataFrame:
-    """`lm_columns` on bench v3 dev's served-condition lists (one per query, in query order)."""
     from casmi.libmatch import calib
 
     meta = pl.read_parquet(DATA / "libmatch/lists/bench_rivals_v2/meta.parquet")
@@ -164,8 +107,6 @@ def bench_lm(b: Bench, fit_on: tuple[str, ...] | None = None) -> pl.DataFrame:
 
 
 def panel_lm(answers: pl.DataFrame, fit_on: tuple[str, ...] | None = None) -> pl.DataFrame:
-    """`lm_columns` on the Enveda series' served lists, each placed by its truth key in the panel's `answers` (qid,
-    key, formula: libmatch numbers the lists in its own order)."""
     from casmi.libmatch import calib
 
     name = "enveda-series_rivals_served_v2"
@@ -177,8 +118,6 @@ def panel_lm(answers: pl.DataFrame, fit_on: tuple[str, ...] | None = None) -> pl
 
 
 def assemble(omni: str | None) -> Path:
-    """The shortlist's candidate table (stage 2's inputs and c2's columns) with omni network `omni`'s channels (None:
-    without), sorted by qid as `fit_boosters` needs; written once per network."""
     out = OUT / f"cands_{omni or 'base'}.parquet"
     if out.exists():
         return out
@@ -201,8 +140,6 @@ def assemble(omni: str | None) -> Path:
 
 
 def candidates(net: str | None, columns: list[str] | None = None, neighbour: Path = NEIGHBOUR_ANALOGS) -> pl.DataFrame:
-    """`assemble(net)`'s table (`columns` of it, None: all) with the neighbour-only analog columns of table
-    `neighbour` beside it."""
     anb_cols = pl.read_parquet_schema(neighbour).keys() - {"qid", "ik14"}
     own = None if columns is None else list(dict.fromkeys(["qid", "ik14", *(c for c in columns if c not in anb_cols)]))
     cands = pl.read_parquet(assemble(net), columns=own)
@@ -213,7 +150,6 @@ def candidates(net: str | None, columns: list[str] | None = None, neighbour: Pat
 
 
 def shortlist_keys(b: Bench, cands: pl.DataFrame) -> pl.Series:
-    """Each shortlist row's bench metric key (`cands` in the shortlist's order; "" for a row without one)."""
     listed, idx = shortlist_index(b)
     assert len(idx) == cands.height and np.array_equal(np.sort(idx), np.arange(cands.height))
     rows = np.empty(cands.height, np.int64)
@@ -224,8 +160,6 @@ def shortlist_keys(b: Bench, cands: pl.DataFrame) -> pl.Series:
 
 
 def with_ref_lr(cands: pl.DataFrame, keys: pl.Series, table: Path) -> pl.DataFrame:
-    """`cands` with `ref_lr`: LR table `table`'s (`LIB_LR`) lib_lr of each row's metric key (`shortlist_keys`), null
-    for a key it has no read of."""
     lr = pl.read_parquet(table)
     assert lr.schema == pl.Schema({"qid": pl.UInt32, "key": pl.String, "lib_lr": pl.Float32}), lr.schema
     assert lr["lib_lr"].is_finite().all() and not (lr["key"] == "").any()
@@ -235,20 +169,16 @@ def with_ref_lr(cands: pl.DataFrame, keys: pl.Series, table: Path) -> pl.DataFra
 
 
 def network_of(arm: "Arm", omni: str) -> str | None:
-    """The omni network an arm reads (None for an arm without omni's families)."""
     return omni if {"OMNI", "OMNIP"} & set(arm.keep) else None
 
 
 def fold_map(b: Bench) -> pl.DataFrame:
-    """(qid, fold): the truth formula's crc32 mod `FOLDS` (a query without one by its qid)."""
     f = b.queries.select("qid", "truth_formula")
     return f.select(pl.col("qid"), fold=pl.Series([
         (crc32(t.encode()) if t else int(q)) % FOLDS for q, t in f.iter_rows()], dtype=pl.Int64))
 
 
 def trainable(b: Bench) -> np.ndarray:
-    """The bench queries a fit may train on: none whose truth key, molecule or scans the held panels' guard holds,
-    nor whose truth key or formula the Enveda confirmation panel holds (scripts/bench/decode.py's embargo)."""
     from casmi.data.held_panels import exclusion
 
     held = exclusion(corpus=DATA / "corpus")
@@ -265,10 +195,6 @@ def trainable(b: Bench) -> np.ndarray:
 
 
 def held_rows(b: Bench, cands: pl.DataFrame) -> np.ndarray:
-    """Per candidate row (`cands`, the shortlist's order): whether its structure is one nothing may train on, by its
-    bench row's key (the corpus metric key) or its standard ik14, against the held panels' guard keys and the Enveda
-    confirmation panel's keys. `trainable` takes such queries out; this takes such rows out of the queries that stay,
-    as rivals too (the kgroups trainers' standard, `casmi.e2s.ktrain.Groups.load`)."""
     from casmi.data.held_panels import exclusion
 
     keys = np.asarray(pl.concat([exclusion(corpus=DATA / "corpus").keys,
@@ -281,16 +207,6 @@ def held_rows(b: Bench, cands: pl.DataFrame) -> np.ndarray:
 
 
 def families(names: list[str]) -> dict[str, list[str]]:
-    """Each feature's family: INV (the inverse model's scores), GUID (stage-1-guided generation's features: whether a
-    candidate is a guided product, its edit, its seed's similarity to the query's top stage-1 candidates and the seed's
-    literature; stage 1 reads the inverse model and the prior, so GUID carries both), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
-    labels out of fold), OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
-    (c2's unsplit q), LIB (similarity to the candidate's library spectra), ANA (to its structural analogues' spectra;
-    both read from the query's spectra, `rank.SPECTRAL`), ANB (ANA with the candidate's own structure withheld from
-    the analogs, `NEIGHBOUR_ANALOGS`: a measured candidate read as an unmeasured one), ANS (what withholding took
-    away: ana_max's self-match excess, reference evidence like LIB), LR (librival's library likelihood ratio, `ref_lr`:
-    LIB's references read by a calibrated likelihood), LM (libmatch's calibrated reader LLR, `lm_columns`: the
-    same reference evidence as LIB, read by a learned reader), FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation, library membership)."""
     out: dict[str, list[str]] = {k: [] for k in
                                  ("INV", "GUID", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LR", "LM",
                                   "FORM", "PRIOR")}
@@ -324,14 +240,6 @@ SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LR", "LM", "FORM", 
 
 @dataclass(frozen=True)
 class Arm:
-    """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family),
-    "evidence|prior" (each tree reads `EVIDENCE` alone or the other families alone: a prior term beside an evidence
-    term), "split" (the same with the strict `SPECTRAL_FAMILIES` as the evidence side) or a pair of families no tree
-    may combine (each a family or a group of them); `objective` LightGBM's; `pools` the training pools; `class_mix`
-    the classes' training weights (`casmi.eval.report.query_weights`); `balance`
-    the training queries reweighted so the truth's catalogue membership and popularity carry no signal
-    (`membership_scale`); `neighbour` the neighbour-only analog table ANB reads. An arm keeping LR reads `ref_lr` from
-    `LIB_LR`'s guarded copy on its training rows and its full copy on every row it scores."""
     keep: tuple[str, ...]
     constraints: str | tuple[str | tuple[str, ...], str | tuple[str, ...]] | None = None
     objective: str = "lambdarank"
@@ -411,7 +319,6 @@ ARMS = {
 
 
 def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
-    """(the features `arm` drops, its LightGBM parameters beyond stage 2's)."""
     fam = families(names)
     kept = [n for n in names if any(n in fam[f] for f in arm.keep)]
     drop = [n for n in names if n not in kept]
@@ -436,7 +343,6 @@ def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
 
 
 def membership_cell(cands: pl.DataFrame) -> pl.Expr:
-    """A row's (catalogue membership, popularity bin) cell: COCONUT or LOTUS member x `popularity_bin`."""
     from casmi.eval.report import POPULARITY_EDGES, popularity_bin, prior_score
 
     member = (pl.col("in_coconut") | pl.col("in_lotus")).fill_null(False).cast(pl.Int32)
@@ -444,10 +350,6 @@ def membership_cell(cands: pl.DataFrame) -> pl.Expr:
 
 
 def membership_scale(cands: pl.DataFrame, queries: pl.DataFrame, pools: dict) -> pl.DataFrame:
-    """(qid, scale) per training query: p_rival(cell) / p_truth(cell) of its truth's `membership_cell`, p_truth over
-    the training truths, p_rival over their same-formula rivals with each query counting once (its rivals' cell
-    shares), both with one pseudo-count per cell; then rescaled so each class's total base weight
-    (`casmi.eval.report.query_weights` on the full candidate set's popularity, as `fit` passes) is unchanged. The weighted truths' cells then match the rivals'."""
     from casmi.eval.report import POPULARITY_EDGES, query_weights
 
     cells = 2 * len(POPULARITY_EDGES)
@@ -469,9 +371,6 @@ def membership_scale(cands: pl.DataFrame, queries: pl.DataFrame, pools: dict) ->
 
 
 def arm_candidates(arm: Arm, net: str | None, b: Bench, release: bool = False) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(the table `arm` scores, the table it trains on): `candidates` with its neighbour table, and for an arm keeping
-    LR, `ref_lr` from `LIB_LR`'s full copy and, for a dev fit, its guarded copy on the training rows (the same table
-    otherwise)."""
     cands = candidates(net, neighbour=arm.neighbour)
     if "LR" not in arm.keep:
         return cands, cands
@@ -481,17 +380,11 @@ def arm_candidates(arm: Arm, net: str | None, b: Bench, release: bool = False) -
 
 
 def fit_dir(arm: Arm, omni: str, release: bool = False) -> Path:
-    """Where an arm's fit lives: `OUT/<network>`, its release fit under `release/` there."""
     out = OUT / (network_of(arm, omni) or "base")
     return out / "release" if release else out
 
 
 def fit(omni: str, name: str, release: bool = False) -> None:
-    """Arm `name`'s boosters and OOF scores over the shortlist (`OUT/<network>/<name>.npy`, its record beside; an
-    arm without omni's families under `base`, shared by every network). With `release`, the fit that ships
-    (common.md 6c77cb7): the same recipe, folds and rounds on all allowed data, every bench query of the training
-    pools and every row (no `trainable` filter, no `held_rows`, LR's full copy), under `fit_dir(..., release=True)`;
-    its OOF scores are not a dev read."""
     arm = ARMS[name]
     net = network_of(arm, omni)
     out = fit_dir(arm, omni, release)
@@ -530,7 +423,6 @@ def fit(omni: str, name: str, release: bool = False) -> None:
 
 
 def oof_scores(name: str, omni: str) -> np.ndarray:
-    """An OOF score over the shortlist: an arm's, or a fused score or term (`prior_fusion`, `terms`) by its name."""
     if name in ARMS:
         return np.load(OUT / (network_of(ARMS[name], omni) or "base") / f"{name}.npy")
     arm = name.split("[")[0].split("~")[0]
@@ -538,8 +430,6 @@ def oof_scores(name: str, omni: str) -> np.ndarray:
 
 
 def tree_sides(booster, evidence: set[str]) -> tuple[np.ndarray, np.ndarray]:
-    """Per tree of a two-term booster: whether it reads only evidence features (a tree without splits counts as
-    evidence), and its leaf values (trees x max leaves, NaN padded). Raises if a tree reads both sides."""
     trees = booster.dump_model()["tree_info"]
     names = booster.feature_name()
     side = np.zeros(len(trees), bool)
@@ -560,10 +450,6 @@ def tree_sides(booster, evidence: set[str]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def terms(omni: str, name: str) -> None:
-    """A two-term arm (constraints "split" or "evidence|prior": no tree reads both sides) taken apart: every tree is
-    on one side, so a side's term is the sum of its trees' leaf values (trees without splits go with the evidence).
-    Writes fused/<arm>[ev].npy and [pr].npy, OOF as the arm's score (each query by its held-out fold's booster), and
-    checks that they sum to it."""
     import lightgbm as lgb
 
     arm = ARMS[name]
@@ -601,14 +487,6 @@ def terms(omni: str, name: str) -> None:
 
 
 def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = ("np", "pub")) -> Path:
-    """The architecture test: an evidence-only arm's OOF score plus one separately set log-prior term,
-    a s_E + lam p, the decision a softmax over a query's rows (one per metric key: the shortlist's rows are). `prior`
-    is an arm whose OOF score is a learned prior (P: the explicit prior, library and formula alone), `col:<name>` a
-    candidate column or `log1p:<name>` its log1p (log1p:pc_literature, the catalogue's own popularity prior); a missing
-    value is the query's minimum.
-    (a, lam) are fitted by the listwise CE of the truth (log-sum-exp over its rows) on the trainable queries of
-    `pools` outside each formula fold, and applied to the fold, so no query's label sets its own weights. Writes
-    OUT/<network>/fused/<evidence>~<prior>[@pools].npy and the per-fold weights beside it."""
     from scipy.optimize import minimize
 
     net = network_of(ARMS[evidence.split("[")[0]], omni)
@@ -634,7 +512,6 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
     x = (x - x.mean(0)) / x.std(0)
 
     def ce(w: np.ndarray, m: np.ndarray) -> tuple[float, np.ndarray]:
-        """Mean listwise CE over the segments in `m` and its gradient in w."""
         z = x @ w
         zmax = np.maximum.reduceat(z, starts)[seg]
         e = np.exp(z - zmax)
@@ -671,7 +548,6 @@ def to_bench(b: Bench, s: np.ndarray, listed: np.ndarray, idx: np.ndarray) -> np
 
 
 def fuse_q(b: Bench, s: np.ndarray, weight: float = 2.0) -> np.ndarray:
-    """The release's fusion of a W1-like score `s` (bench rows) with 2 c2 q within (query, formula)."""
     qi = np.repeat(np.arange(len(b.queries)), np.diff(b.query_off))
     on = np.isfinite(s)
     t = pl.DataFrame({"qid": qi[on], "formula": b.rows["formula_code"][on], "s": s[on],
@@ -682,9 +558,6 @@ def fuse_q(b: Bench, s: np.ndarray, weight: float = 2.0) -> np.ndarray:
 
 
 def read(omni: str, draws: int = 2000) -> dict:
-    """Every fitted arm (alone and, for arms without c2, + 2q) and omni alone against served stage 2 + 2q and the
-    stage-2 refit + 2q, on the shortlist's rows (c2's writes unscored for every score, incumbents masked alike),
-    per pool x class, rosters all and predicted; paired 95% bootstrap intervals preserving cell sizes."""
     b = bench()
     listed, idx = shortlist_index(b)
     on = np.zeros(len(b.rows["key"]), bool)
@@ -722,14 +595,6 @@ def read(omni: str, draws: int = 2000) -> dict:
 
 
 def panel(omni: str, arms: list[str], table: Path, work: Path, answers: Path) -> None:
-    """Arms trained on dev applied to a series panel's issued shortlist: bench's candidate inputs (`work`/shortlist/
-    shortlist.parquet) with omni `omni`'s channels on the panel (`table`/scores/<omni>_channels.parquet), each row
-    scored by the mean of the arm's five fold boosters (no panel query is in any fold's training), written as
-    `table`/scores/readout-<arm>-<omni>.parquet for `casmi.omni.panelread`. Only arms whose inputs are guard-clean on
-    the panel are allowed: omni (trained under the series guard), the explicit prior, library, libmatch's reader
-    (trained without the series guard's keys; served condition) and formula; inverse, forward and c2 trained on the
-    panel's spectra. `answers` (the panel's input directory) only places libmatch's lists, which it numbers by truth
-    key."""
     from casmi.omni.evaluate import panel_answers
 
     import lightgbm as lgb
@@ -754,12 +619,6 @@ def panel(omni: str, arms: list[str], table: Path, work: Path, answers: Path) ->
 
 
 def ship(omni: str, name: str, model_dir: Path, release: bool = False) -> None:
-    """Arm `name`'s five fold boosters as a served ranker (`casmi.rank.save_boosters`: a managed ensemble under a
-    receipt binding its candidate table, omni's score tables, the fold map and the recipe), scored at serve time by
-    their mean (`casmi.rank.predict`), and `serve.json` beside it: the feature order, the raw columns each serve-time
-    input must supply and where they came from in training, and the late c2 fusion the read applied. Checks that
-    `rank.predict` on the training table, each query by its held-out fold, reproduces the arm's OOF scores. With
-    `release`, ships the arm's release fit (`fit(..., release=True)`) and states the data it used."""
     import lightgbm as lgb
 
     from casmi.analogs import FEATURES as ANALOG_FEATURES
@@ -840,7 +699,7 @@ def show(result: dict, names: list[str] | None = None) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("assemble", "fit", "terms", "fuse", "read", "panel", "ship"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--omni", required=True, help="the omni network's score name in OMNI_TABLES' scores")

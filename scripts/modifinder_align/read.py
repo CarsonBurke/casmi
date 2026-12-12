@@ -1,5 +1,3 @@
-"""Read fixed localization scores on frozen slates with whole-family calibration."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,8 +25,6 @@ POSITION_FIELDS = ("strict_pairs", "strict_wins", "strict_ties", "mapped_pairs",
 
 @dataclass
 class RankLayout:
-    """One issued key-deduplicated RR view for all arms of a fixed slate."""
-
     starts: np.ndarray
     truth: np.ndarray
     keys: list[str | None]
@@ -60,7 +56,6 @@ def finite_values(rows: pl.DataFrame, name: str) -> np.ndarray:
 
 
 def family_folds(queries: pl.DataFrame) -> tuple[np.ndarray, str]:
-    """Use a closed archived split when present, otherwise balance whole families."""
     if queries["family"].null_count():
         raise ValueError("all queries need a known family")
     if "fold_family" in queries.columns:
@@ -97,7 +92,6 @@ def _best_arm(reads: np.ndarray, train: np.ndarray) -> int:
 def family_oof(
     rows: pl.DataFrame, queries: pl.DataFrame, base_rr: dict[str, np.ndarray], bases: tuple[str, ...], site: str
 ) -> tuple[dict[str, np.ndarray], dict]:
-    """Select one nonnegative site-evidence coefficient using only the other four families' folds."""
     if not bases:
         return {}, {}
     fold, source = family_folds(queries)
@@ -159,7 +153,6 @@ def _position(group: pl.DataFrame) -> tuple[int, ...]:
 
 
 def position_per_query(rows: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
-    """Count distinct exact edit/site pairs and the broader mapped near-tie diagnostic."""
     valid = rows.filter(
         pl.col("mapped"), pl.col("key").is_not_null(), pl.col("formula").is_not_null(),
         pl.col("ref_ordinal").is_not_null(), pl.col("ref_tani").is_finite(),
@@ -237,7 +230,6 @@ def _summary(queries: pl.DataFrame, arms: list[str], fusion: dict[str, str]) -> 
 
 
 def _full_w1(panel, native: pl.DataFrame, per: pl.DataFrame) -> tuple[dict, pl.DataFrame]:
-    """Apply the K128 residual to the complete frozen W1 parent shelf."""
     shelf = panel.shelf
     bases = ("full", "noprov", "full_2q", "noprov_2q")
     sites = tuple(name for name in ("localization", "site_shuffle") if name in native.columns)
@@ -278,7 +270,6 @@ def _full_w1(panel, native: pl.DataFrame, per: pl.DataFrame) -> tuple[dict, pl.D
 
 
 def read_panel(panel, evidence: pl.DataFrame, coverage: pl.DataFrame) -> tuple[dict, pl.DataFrame, pl.DataFrame]:
-    """Read an untouched score tape and fit only an optional scalar in family OOF."""
     queries = panel.queries.sort("qid")
     if queries["qid"].n_unique() != len(queries):
         raise ValueError("query registry must be unique")
@@ -363,7 +354,6 @@ def _spearman(common: pl.DataFrame, score: str) -> dict:
 
 
 def _frozen_permutation(queries: pl.DataFrame, rows: pl.DataFrame, fit: dict, rank: RankLayout) -> dict:
-    """Replay the right spectrum's fold coefficients on the corresponding swap families."""
     fold, _ = family_folds(queries)
     physical = np.nan_to_num(finite_values(rows, "localization"), nan=0.)
     ids = rows["qid"].to_numpy()
@@ -387,7 +377,6 @@ def _frozen_permutation(queries: pl.DataFrame, rows: pl.DataFrame, fit: dict, ra
 
 def permutation(right_panel, right_rows: pl.DataFrame, perm_panel, perm_rows: pl.DataFrame,
                 right_fit: dict | None = None) -> dict:
-    """Compare the two independently issued K64 slates on common drawn candidates."""
     identity = ["qid", "truth_key"]
     right_queries = right_panel.queries.sort("qid")
     queries = perm_panel.queries.sort("qid")

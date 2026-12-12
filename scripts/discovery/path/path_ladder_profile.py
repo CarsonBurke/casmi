@@ -1,5 +1,3 @@
-"""Test exact packed rank-three transition rows against the native gather."""
-
 from __future__ import annotations
 
 import argparse
@@ -125,7 +123,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=("fit", "supplied", "raw"))
     args = p.parse_args()
     configure()

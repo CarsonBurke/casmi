@@ -1,5 +1,3 @@
-"""Which local graph context could break exact aliases of a directed bridge reader?"""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ CLASS = {
 
 
 def compact(bridge, sites, left, right):
-    """Keep physical slot addresses. Restrict ragged cuts to the implicated drawings."""
     positions = np.unique(np.r_[left, right])
     unique, inverse = np.unique(bridge.index.reshape(-1)[positions], return_inverse=True)
     require(len(unique) and unique.min() > 0, "missing physical witnesses")
@@ -44,7 +41,6 @@ def compact(bridge, sites, left, right):
 
 
 def ordinal(*items):
-    """Exact ordered tuple lookup. Equal integers iff all columns agree."""
     moves = np.lexsort(items)
     different = np.zeros(len(moves), bool)
     for x in items:
@@ -56,11 +52,6 @@ def ordinal(*items):
 
 
 def table(shape, drawing, atom, label):
-    """Embed joint descriptors injectively into the side comparator's root coordinates.
-
-    Byte 0 stays constant. Shape uses seven bits so the comparator cannot
-    collapse two high-bit patterns into a single contraction indicator.
-    """
     require(
         label.ndim == 1 and label.dtype.kind == "u" and np.all(label < (1 << 23)), "root vocabulary too large"
     )
@@ -73,7 +64,6 @@ def table(shape, drawing, atom, label):
 
 
 def roots(bridge, sites):
-    """Generate only endpoint labels, in exact correspondence with site and cut indices."""
     used = np.zeros(sites.shape[:2], bool)
     idx = np.repeat(np.arange(len(bridge.whole)), np.diff(bridge.cut_off))
     used[idx[:, None], bridge.cuts[:, :2]] = True
@@ -115,7 +105,6 @@ def roots(bridge, sites):
 
 
 def compare(bridge, sites, left, right, kinds):
-    """A richer signature cannot create a witness absent from its parent."""
     b, g = compact(bridge, sites, left, right)
     a, z = b.index.reshape(-1)[left], b.index.reshape(-1)[right]
     contracted = ((g[..., 2] & 192) != 0).any(1)
@@ -194,7 +183,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=alias.PINS)
     args = p.parse_args()
     torch.set_num_threads(1)

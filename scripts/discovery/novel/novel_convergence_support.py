@@ -1,5 +1,3 @@
-"""Screen each query's private opportunities across the full measured parent beam."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
@@ -156,7 +154,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("screen")
     args = parser.parse_args()
     with usage.Scope() as scope:

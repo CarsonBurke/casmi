@@ -1,5 +1,3 @@
-"""Acquisition-only v33 parity and v10 stepped energy diagnostics. No candidate data."""
-
 from __future__ import annotations
 
 import hashlib
@@ -41,7 +39,6 @@ COLUMNS = (
 
 
 def fingerprints(sp, ids):
-    """Count identical ordered observations, independent of roster order and owner names."""
     full = Counter()
     meta = Counter()
     for bag in ids:
@@ -59,7 +56,6 @@ def fingerprints(sp, ids):
 
 
 def legacy_comparison(reference):
-    """Rebuild only the observation arrays. Neither candidates nor labels enter this function."""
     acc = {view: joint.CompactSpectraAccumulator() for view in ("legacy-clean", "raw")}
     bags = defaultdict(list)
     manifest = hashlib.sha256()
@@ -93,7 +89,6 @@ def legacy_comparison(reference):
 
 
 def precursor_summary(sp, ids):
-    """Presence within the joint model's window and the reference matching control."""
     sizes = np.diff(sp.off)
     require(np.all(sizes > 0), "empty scan in packed fields")
     pmz = np.repeat(sp.precursor_mz, sizes)
@@ -121,8 +116,6 @@ def precursor_summary(sp, ids):
 
 
 def quota_summary(sp, ids):
-    """Run the actual observed-peak selector. Keep peaks at/beyond the precursor out of fragment TIC."""
-
     def select(bag, separate):
         return _select_bag_obs_peaks(
             bag,
@@ -168,7 +161,6 @@ def _cos(x, y):
 
 
 def mixtures(x, y, weights, *, controls_by_weight=None):
-    """All rows on the same mass bins in linear TIC. Compare on held-out square-root spectra."""
     active = (x > 0).any(0) | (y > 0)
     x, y = x[:, active], y[active]
     require(len(x) == len(weights) and np.isclose(weights.sum(), 1), "invalid parent weights")
@@ -203,7 +195,6 @@ def mixtures(x, y, weights, *, controls_by_weight=None):
 
 
 def energy_summary(model, sp, ids):
-    """Inspect code-path CE representations and isolate the learned mixture weights."""
     ce, pmz, dom, ads = map(torch.from_numpy, (sp.ce, sp.precursor_mz, sp.domain_id, sp.adduct_id))
 
     def coefficients(mass, domain, carrier):

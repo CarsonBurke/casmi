@@ -1,18 +1,3 @@
-"""`casmi.omni.readout`'s list term R_list (`OmniConfig.readout_list`; `data/tmp/omni_20261116/list_r_design.md`):
-- `list_stats` equals a brute-force per (list, peak) reference: reach, rel and rank (ties, unexplained elements, dead
-  keys, extreme log masses).
-- A fresh list term is exactly 0 and leaves R_cell as it was (its parameters drawn in a fork of the RNG); its zero
-  output projection is what the first step trains.
-- In a step R is R_cell + R_list over the batch's lists; a read returns R_cell and the inputs, and the reader's post
-  pass (`list_post`, `ListReads`) gives the same R_list over whole lists, however the list's cells are batched or
-  ordered, counting a repeated spectrum once in the statistics and once per repeat in the sum.
-- R_list is equivariant under permuting a list's columns and reads only its own list (another unit's evidence moves
-  nothing; another column of its own list does).
-- `shuffled` permutes each group's evidence over its positions; `ListReads` logs per query the spread of R_list as
-  read and shuffled.
-- In `OmniModel` on the toy kgroups units: a finite loss whose gradient reaches the list head, and the read path
-  plus the post pass equal the step's R."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -76,8 +61,6 @@ def test_list_stats_against_a_brute_force_reference(seed):
 
 
 def test_list_stats_resolve_adjacent_floats_at_a_large_key():
-    """The sort key is exact at any key: L_p one fp32 step apart rank apart, equal ones tie, at the last of 2**22
-    keys (the float64 key * 4096 + L_p it replaces resolved only ~4e-6 there, four fp32 steps at -8)."""
     K = 2**22
     a = torch.tensor(-8.0)
     up = torch.nextafter(a, torch.tensor(0.0))
@@ -120,7 +103,6 @@ def test_a_fresh_list_term_is_zero_and_leaves_r_cell_unchanged():
 
 
 def read_keys(c, li: ListInputs) -> tuple[torch.Tensor, torch.Tensor]:
-    """A reader's ids for the live inputs: cell, and the list peak as (slot, position in its spectrum)."""
     live = li.cell < c.shape.cells
     slot = torch.tensor(c.inst_slot + [0])[li.inst]
     return live, slot * 1000 + li.pos
@@ -163,8 +145,6 @@ def test_the_list_term_is_equivariant_under_permuting_a_lists_columns():
 
 
 def synthetic(seed: int, cells: int = 9, peaks: int = 7):
-    """Two lists (queries 0 and 1, one spectrum each) of `cells` cells over `peaks` peaks: per (cell, peak) a log
-    mass, explained or not; random own terms and weights."""
     rng = np.random.default_rng(seed)
     cell = np.repeat(np.arange(2 * cells), peaks)
     query = cell // cells
@@ -230,8 +210,6 @@ def test_a_repeated_spectrum_counts_once_in_the_statistics_and_per_repeat_in_the
 
 
 def test_the_shuffled_read_moves_a_repeats_copies_together(monkeypatch):
-    """`ListReads`' shuffled read draws per distinct (cell, list peak): a repeated spectrum's copies carry the same
-    shuffled evidence, as `list_post` takes them for one element."""
     from casmi.omni import readout
 
     h, x = head(2), synthetic(2)
@@ -251,8 +229,6 @@ def test_the_shuffled_read_moves_a_repeats_copies_together(monkeypatch):
 
 
 def test_a_training_unit_listing_a_spectrum_twice_is_refused(packed, kg):  # noqa: F811
-    """R's list term counts each (cell, peak) of a step once, so the training collator refuses a cell that lists one
-    of its spectra twice (`list_stats` takes the step's elements as distinct)."""
     import dataclasses
 
     from test_e2s_ktrain import holding_shape
@@ -327,9 +303,6 @@ def test_omni_model_with_the_list_term(units_case):  # noqa: F811
 
 @needs_cuda
 def test_the_list_term_compiled_and_captured_equals_eager_on_the_gpu():
-    """R with its list term compiled (fullgraph, static shapes: the int64 sort key's bit casts, the sort and the
-    `searchsorted`s) and its forward + backward replayed from one CUDA graph equal eager, bitwise run to run; and
-    equal the CPU's."""
     dev = torch.device("cuda")
     c = case(3, drop_cells=(4,))
     r = list_readout(3)

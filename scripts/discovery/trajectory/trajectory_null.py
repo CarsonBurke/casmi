@@ -1,5 +1,3 @@
-"""Uniform unused physical references per search inventory, without label access."""
-
 from __future__ import annotations
 
 import json
@@ -49,7 +47,6 @@ def key(owner, element):
 
 
 def groups(m):
-    """Group all valid positions by owner and inventory in the physical order."""
     row, col = np.nonzero(m.sid >= 0)
     k = key(row, m.groups[row, col])
     order = np.argsort(k, kind="stable")
@@ -60,11 +57,6 @@ def groups(m):
 
 
 def priorities(g, start, size, banned, width):
-    """The same ordering on a formula in every owner and policy.
-
-    Consume enough of its permutation to cover any possible retained subset.
-    Generate directly over visible positions and translate the holes.
-    """
     left, right = np.searchsorted(banned, [start, start + size])
     omitted = banned[left:right]
     n = int(size - len(omitted))
@@ -119,7 +111,6 @@ def draw(m, panel, cache):
 
 
 def pack(pairs, controls, n, width=WIDTH):
-    """Build new rectangular subqueries and address both controls and fresh scores."""
     paid = key(np.arange(n)[:, None], controls)
     known = paid[controls >= 0]
     use = np.flatnonzero(controls >= 0)

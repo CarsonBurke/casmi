@@ -1,21 +1,3 @@
-"""The generator's training corpus: database structures with an inverse-model embedding, as token sequences.
-
-Rows come from the mined-decoy window structures (`casmi.data.mined`), structures inside some corpus
-structure's mass window. Their v3_frag molecule embeddings g(M), the generator's condition in training, are
-computed for these rows (`embed/`). Kept: every COCONUT/LOTUS structure there, and a uniform
-sample of the PubChem-only ones (`--pubchem`). Left out entirely: every eval query's truth (by standard ik14
-and metric key) and the time-split's recent natural products (`--recent`, ik14 and metric keys), which are held out to
-measure generation of genuinely new structures. v13's hard-C3 pruning (`casmi.denovo.bench`, since retired)
-marked further rows (`excluded`) without rebuilding.
-
-Each row: `erow` (row of the mined window table), ik14, the stereo-free canonical SMILES, formula, `np` (in
-COCONUT/LOTUS), its tokens, and its Morgan r2 bit fingerprint (`fps.npy`, row-aligned) for similarity caps
-and pruning. Structures whose SMILES has a token outside the vocabulary (tokens seen in at least
-`--min-token-count` rows), more than `--max-tokens` tokens, or an element outside `HEAVY` and H are dropped.
-
-    python -m casmi.denovo.corpus --out data/denovo/corpus
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +21,6 @@ DB = ROOT / "data/db/structures.parquet"
 
 
 def _prepare(smiles: list[str]) -> tuple[list[str | None], list[list[str] | None], np.ndarray]:
-    """Stereo-free canonical SMILES, its tokens and the packed Morgan fingerprint of each structure."""
     RDLogger.DisableLog("rdApp.*")
     can, toks = [], []
     for s in smiles:
@@ -64,7 +45,6 @@ def eval_truths(queries: Path) -> tuple[set[str], set[str]]:
 def holdouts(
     queries: Path, recent: Path, additional: Path | None = None
 ) -> tuple[set[str], set[str], set[str]]:
-    """Evaluation and recent identities, including metric-equivalent tautomers/protonation states."""
     truth_ik14, truth_keys = eval_truths(queries)
     q = pl.read_parquet(queries, columns=["formula"])
     r = pl.read_parquet(recent).filter(pl.col("set") == "recent")
@@ -86,7 +66,6 @@ def heavy_formula(formula: str) -> str:
 def exclude_equivalents(
     rows: pl.DataFrame, ik14: set[str], keys: set[str], formulas: set[str], workers: int = 1
 ) -> pl.DataFrame:
-    """Only add exclusions, preserving every row and all aligned artifact indices."""
     excluded = rows["excluded"].to_numpy().copy()
     excluded |= rows["ik14"].is_in(ik14).to_numpy()
     signature = pl.col("formula").str.replace(r"[+-]\d*$", "").str.replace_all(r"H(?:\d*)", "")
@@ -104,7 +83,6 @@ def exclude_equivalents(
 
 
 def exclude_unsupported(rows: pl.DataFrame, fps: np.ndarray | None = None) -> pl.DataFrame:
-    """Exclude global-only inverse embeddings and unusable targets without disturbing alignment."""
     from casmi.molgraph import MAX_ATOMS
 
     formulas = rows["formula"].unique().to_list()
@@ -145,7 +123,6 @@ def write_manifest(
     config: dict | None = None,
     additional: Path | None = None,
 ) -> dict:
-    """Content provenance; an expected checkpoint does not certify unfinished embeddings."""
     path = out / "manifest.json"
     previous = json.loads(path.read_text()) if path.exists() else {}
     meta = out / "embed/emb.json"
@@ -206,7 +183,6 @@ def repair(
     workers: int = 1,
     additional_holdouts: Path | None = None,
 ) -> dict:
-    """Repair a pre-existing corpus without resampling or changing fingerprints/embedding rows."""
     path = out / "corpus.parquet"
     rows = pl.read_parquet(path)
     original = int(rows["excluded"].sum())

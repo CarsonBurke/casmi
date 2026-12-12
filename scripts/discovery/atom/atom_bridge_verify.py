@@ -1,5 +1,3 @@
-"""Exhaustively verify GPU bridge CSR endpoints and independently rounded component masses."""
-
 from time import perf_counter
 
 import numpy as np

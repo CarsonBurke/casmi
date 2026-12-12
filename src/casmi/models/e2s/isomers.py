@@ -1,64 +1,3 @@
-"""Database isomers as training signal: a formula-indexed, memory-mapped store of the structure database.
-
-The candidate database (`casmi.data.structure_db`, one row per standard InChIKey14, sorted by mass) is what a
-served shortlist is drawn from, and until now only that. Here it becomes two training sources of the E2S model
-(docs/history/e2s-design-2026-11-09.md): structures alone for the unconditional half of the bond flow
-(`IsomerStore.random`), and for any molecule the real database isomers of its formula, the list its confidence
-head ranks (`IsomerStore.draw`, `draw_multi`, `Anchors.draw`).
-
-Rows are the database structures the model can take (`describe`: parsable, one fragment, no isotope label, the
-repository's elements, no net charge, at most `MAX_ATOMS` heavy atoms), grouped by the molecular formula of their
-SMILES as RDKit reads it. Groups are ordered by monoisotopic mass, so a formula is one contiguous row range and a
-precursor mass window is one too; within a group the order is pseudo-random, so any run of it is a uniform
-subsample.
-
-Identity. The competition merges structures by `casmi.chem.metric_key` (stereo-free, tautomer-canonical
-InChIKey14), which costs milliseconds per structure, while the database is keyed by the standard InChIKey14.
-Tautomers share their formula and their heavy-atom skeleton (`casmi.structure.skeleton`), so two rows can only be one identity inside a (formula, skeleton) class. The metric
-key is computed for the rows of classes with more than one row and nowhere else; `ident` then gives every row
-its identity's representative row exactly. A group's representatives come first (`group_rep` of them), its
-tautomeric duplicates after, so draws over the representatives never return one identity twice.
-
-Layout (a directory of arrays, opened memory-mapped; N rows, G formula groups):
-  meta.json            counts, definitions, the database file the store was built from and `build`, the digest
-                       of the row order that anchors and masks are bound to (written last)
-  group_off (G+1,)     row range of each group          group_rep (G,)  identities (representative rows) in it
-  group_formula (G, len(ELEMENTS)) int16 atom counts    group_mass (G,) ascending
-  formula_key (G,) uint64 sorted hashes of the count vectors, formula_group (G,) their groups: formula -> group
-  fp (N, MORGAN_BITS / 64) uint64   packed Morgan bits (`casmi.chem.morgan_fingerprints`: the Tanimoto of
-                       `casmi.data.hard` and of every confuser statistic in ABLATIONS.md)
-  ident (N,) uint32    representative row of the row's identity (itself unless a tautomeric duplicate)
-  skel (N,) uint64     digest of the heavy-atom skeleton (`casmi.structure.skeleton`; `meta.json` `skeleton` names
-                       the definition, which the store and its masks are refused under any other)
-  key_rows, key        rows with a stored metric key (ascending) and the keys (S14; empty where RDKit gave none)
-  flags (N,) uint8     `PUBCHEM` ... `DIFFERS` bits; a representative carries its duplicates' source bits too
-  atoms (N,) uint8     heavy atoms                      np_likeness (N,) float32, NaN outside COCONUT
-  ik14 (N,) S14        the database key                 db_row (N,) uint32 row of data/db/structures.parquet
-  db_to_row (rows of the database,) int32   store row of a database row, -1 if dropped
-  smiles_off (N+1,), smiles_heap (bytes)    the SMILES
-  strata_rows, strata_off_<s>, strata_group_<s>   representatives by source stratum and group (`random`)
-  anchors/             the training corpus against the store, by mol id (`build_anchors`, `Anchors`): group,
-                       own identity's row, isomer count, fingerprint and the exact nearest isomers
-  masks/<name>/        training exclusions of one split directory (`build_masks`): held_out, refused,
-                       competitor and blocked (N,) bool, held_mols, manifest.json
-
-Use:
-
-    store = IsomerStore.open(STORE, ROOT / "data/splits")    # a trainer: draws never return a blocked row
-    store = IsomerStore.open(STORE, unmasked=True)           # an evaluation or a build stage: every row
-    rows = store.anchors.draw(mol_ids, 31, 0.5, rng)         # (B, 31) isomers of corpus structures, -1 padded
-    rows = store.draw(row_or_fingerprint, 31, 0.5, rng)      # of one anchor; `draw_multi` spans its mass window
-    rows = store.random(4096, rng)                           # structure-only, weighted by source and formula
-    store.smiles(rows), store.flags[rows], store.np_likeness[rows], store.metric_keys(rows)
-
-A drawn SMILES is the database's, not its canonical tautomer; E2S reads it as drawn (`casmi.e2s.graphs`).
-
-Build: stages (scripts/e2s/isomers_submit.sh). map, keys and write are chunked by database row group and resume
-at the chunk an earlier attempt stopped in; the others take minutes and are written whole or not at all.
-
-    uv run python -m casmi.e2s.isomers map|index|keys|write|anchors|masks|stats|bench
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -156,7 +95,6 @@ def _reason(mol: Chem.Mol | None) -> int:
 
 
 def _vector(formula: str | None) -> np.ndarray | None:
-    """Atom counts of a formula string over `ELEMENTS`; None if it does not parse or names another element."""
     try:
         return formula_vector(parse_formula(formula))
     except (KeyError, TypeError, ValueError):
@@ -164,11 +102,6 @@ def _vector(formula: str | None) -> np.ndarray | None:
 
 
 def describe(smiles: list[str | None], formulas: list[str | None] | None = None) -> dict[str, np.ndarray]:
-    """What the store holds of each structure, one entry per SMILES: `status` (a `REASONS` index; the other
-    arrays are zero where it is not `KEPT`), `atoms`, `formula` (atom counts of the SMILES as RDKit reads it,
-    hydrogens included), `fp` (packed Morgan bits, as `casmi.chem.morgan_fingerprints`), `skel` (the digest of
-    the heavy-atom skeleton, which tautomers share: `casmi.structure.skeleton.skeleton_of`), `radical`, `length` (bytes of the SMILES) and, given
-    the source's `formulas`, `differs` (the source formula is not the SMILES's)."""
     n = len(smiles)
     out = {"status": np.zeros(n, np.uint8), "atoms": np.zeros(n, np.uint8), "formula": np.zeros((n, N_ELEMENTS), np.int16),
            "fp": np.zeros((n, WORDS), np.uint64), "skel": np.zeros(n, np.uint64), "radical": np.zeros(n, bool),
@@ -200,7 +133,6 @@ def _metric_keys(smiles: list[str]) -> np.ndarray:
 
 
 def _pool_map(fn, tasks: list, workers: int) -> Iterator:
-    """`fn` over `tasks` in order, in `workers` processes (in this one when `workers` < 2)."""
     if workers < 2:
         yield from map(fn, tasks)
         return
@@ -224,7 +156,6 @@ _MIX = np.random.default_rng(20261109).integers(1, 1 << 63, N_ELEMENTS, dtype=np
 
 
 def _splitmix(x: np.ndarray) -> np.ndarray:
-    """The splitmix64 finaliser: a bijection of uint64 that scatters consecutive values."""
     x = x.astype(np.uint64, copy=True)
     x ^= x >> np.uint64(30)
     x *= np.uint64(0xBF58476D1CE4E5B9)
@@ -234,13 +165,10 @@ def _splitmix(x: np.ndarray) -> np.ndarray:
 
 
 def formula_keys(vectors: np.ndarray) -> np.ndarray:
-    """A 64-bit hash of each (n, len(ELEMENTS)) count vector: the store's formula key (`build_index` checks that
-    no two formulas of the database share one)."""
     return _splitmix((vectors.astype(np.int64).astype(np.uint64) * _MIX).sum(1, dtype=np.uint64))
 
 
 def _save_array(path: Path, a: np.ndarray) -> None:
-    """Write one array whole or not at all; a reader that has the old file mapped keeps the old file."""
     tmp = path.with_name(f".{path.name}.tmp")
     with open(tmp, "wb") as f:
         np.save(f, a)
@@ -249,8 +177,6 @@ def _save_array(path: Path, a: np.ndarray) -> None:
 
 
 def _save(directory: Path, arrays: dict[str, np.ndarray], manifest: dict | None = None) -> None:
-    """Write `arrays` as `directory`/<name>.npy (and `manifest` as manifest.json), whole or not at all (a
-    temporary directory renamed into place)."""
     tmp = directory.with_name(f".{directory.name}.tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
@@ -269,16 +195,12 @@ def _digest(a: np.ndarray) -> str:
 
 
 def _database(db: Path) -> dict:
-    """What identifies the database file without reading it."""
     stat = db.stat()
     return {"path": str(db.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
             "rows": pq.ParquetFile(db).metadata.num_rows}
 
 
 def _bind_map(scratch: Path, db: Path) -> None:
-    """The map parts belong to one database file and one `describe` (`scratch`/map/manifest.json); raise if this
-    is another. Parts without a manifest (written before there was one) are adopted if the database file is
-    older than all of them."""
     path, now = scratch / "map/manifest.json", {"database": _database(db), "describe": DESCRIBE}
     if path.exists():
         changed = differences(json.loads(path.read_text()), now)
@@ -303,9 +225,6 @@ def _log(start: float, message: str) -> None:
 
 
 def build_map(db: Path, scratch: Path, workers: int) -> None:
-    """Stage 1: `describe` every database row, one part per row group of the database file
-    (`scratch`/map/<row group>/: `status` of every row and the other arrays of its kept rows). A part is written
-    whole, so a killed run loses at most the part in progress."""
     start = time.time()
     _bind_map(scratch, db)
     file = pq.ParquetFile(db)
@@ -325,7 +244,6 @@ def build_map(db: Path, scratch: Path, workers: int) -> None:
 
 
 def _map_parts(scratch: Path, db: Path) -> tuple[list[Path], np.ndarray]:
-    """The map parts in row-group order and the database row at which each starts (and the total, last)."""
     _bind_map(scratch, db)
     meta = pq.ParquetFile(db).metadata
     parts = [scratch / f"map/{g:04d}" for g in range(meta.num_row_groups)]
@@ -336,8 +254,6 @@ def _map_parts(scratch: Path, db: Path) -> tuple[list[Path], np.ndarray]:
 
 
 def build_index(db: Path, scratch: Path) -> None:
-    """Stage 2: the formula groups and each kept row's group, and the rows whose identity needs the metric key:
-    those sharing formula and skeleton with another row (`scratch`/index/)."""
     start = time.time()
     parts, base = _map_parts(scratch, db)
     db_row, key, skel, vectors, dropped = [], [], [], [], np.zeros(len(REASONS), np.int64)
@@ -383,8 +299,6 @@ def build_index(db: Path, scratch: Path) -> None:
 
 
 def _index_arrays(scratch: Path, names: tuple[str, ...] | None = None) -> dict[str, np.ndarray]:
-    """`build_index`'s arrays, which must be of the map parts there now (their database and `describe`: the
-    skeletons in `skel` are `describe`'s); raise if they are of others."""
     made = scratch / "index/manifest.json"
     now = json.loads((scratch / "map/manifest.json").read_text())
     if not made.exists() or json.loads(made.read_text()) != now:
@@ -394,8 +308,6 @@ def _index_arrays(scratch: Path, names: tuple[str, ...] | None = None) -> dict[s
 
 
 def build_keys(db: Path, scratch: Path, workers: int) -> None:
-    """Stage 3: the metric key of every row flagged by `build_index`, one part per database row group
-    (`scratch`/keys/<row group>/: `db_row`, `key`)."""
     start = time.time()
     file = pq.ParquetFile(db)
     index = _index_arrays(scratch, ("db_row", "shared"))
@@ -416,7 +328,6 @@ def build_keys(db: Path, scratch: Path, workers: int) -> None:
 
 
 def _key_words(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """S14 keys as two integers per key, for sorting and comparing."""
     padded = np.zeros((len(keys), 16), np.uint8)
     padded[:, :14] = np.frombuffer(keys.tobytes(), np.uint8).reshape(-1, 14)
     words = padded.view(np.uint64)
@@ -431,7 +342,6 @@ def _copy_strings(data, starts, stops, heap, where):
 
 
 def _string_buffers(column) -> tuple[np.ndarray, np.ndarray]:
-    """(bytes, offsets) of a pyarrow large_string column without nulls."""
     array = column.combine_chunks()
     if array.null_count:
         raise ValueError("null strings in the database")
@@ -440,11 +350,6 @@ def _string_buffers(column) -> tuple[np.ndarray, np.ndarray]:
 
 
 def build_store(db: Path, scratch: Path, out: Path) -> None:
-    """Stage 4: the store, from the map parts, the index and the keys. The large arrays (`fp`, `ik14`, `smiles`)
-    are filled one map part at a time and a finished part is recorded (`scratch`/write/done.json, bound to this
-    build's row order and to `out`), so a killed run resumes at the part it was in; everything else is recomputed
-    (deterministically) in memory. Anchors and masks of an earlier store at `out` are removed: they index its
-    rows."""
     start = time.time()
     parts, base = _map_parts(scratch, db)
     index = _index_arrays(scratch)
@@ -566,14 +471,10 @@ def build_store(db: Path, scratch: Path, out: Path) -> None:
 
 
 def stratum_of(flags: np.ndarray) -> np.ndarray:
-    """Each row's `STRATA` index from its flags."""
     return np.where(flags & (COCONUT | LOTUS), 0, np.where(flags & (LITERATURE | PATENT), 1, 2)).astype(np.int8)
 
 
 def _strata(flags: np.ndarray, ident: np.ndarray, group_off: np.ndarray) -> dict[str, np.ndarray]:
-    """Structure-only index: the representative, non-radical rows ordered by (stratum, row), hence by group
-    within a stratum (`strata_rows`), and per stratum the groups with a member (`strata_group_<s>`) and where
-    each one's members start in the stratum's rows (`strata_off_<s>`, one more entry than groups)."""
     rows = np.flatnonzero((ident == np.arange(len(ident))) & ~(flags & RADICAL).astype(bool))
     stratum = stratum_of(flags[rows])
     order = np.argsort(stratum, kind="stable")
@@ -590,7 +491,6 @@ def _strata(flags: np.ndarray, ident: np.ndarray, group_off: np.ndarray) -> dict
 
 @njit(inline="always")
 def _uniform(state):
-    """The next uniform number in [0, 1) of a splitmix64 stream (`state`: one uint64, advanced in place)."""
     state[0] += np.uint64(0x9E3779B97F4A7C15)
     z = state[0]
     z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
@@ -600,30 +500,22 @@ def _uniform(state):
 
 @njit(inline="always")
 def _drawable(r, ident, blocked, own):
-    """Whether row r may be drawn: an identity's representative, not the anchor's own identity, not blocked."""
     return ident[r] == r and r != own and not (blocked.size and blocked[r])
 
 
 @njit(inline="always")
 def _row(lo, j, skip_lo, skip):
-    """Row j of a range that starts at `lo` and leaves out the `skip` rows from `skip_lo` (inside it)."""
     r = lo + j
     return r + skip if r >= skip_lo else r
 
 
 @njit(inline="always")
 def _index(u, n):
-    """A uniform index below n from a uniform number below 1."""
     return min(int(u * n), n - 1)
 
 
 @njit(cache=True)
 def _nearest(fp, ident, blocked, anchor, own, lo, n, skip_lo, skip, scan, block, state, top_rows, top_sims):
-    """The drawable rows most similar to `anchor` among the n rows of a range (`_row`), best first, into
-    `top_rows` / `top_sims`; returns how many. Of a range longer than `scan`, only `scan` rows are read, a
-    uniform subsample: a run from a random row (`block`: for a formula group, whose order is random; one
-    sequential megabyte) or evenly spaced rows from a random phase (a mass window, ordered by formula). The cost
-    is bounded and the result is the nearest of the subsample."""
     m, size, found = min(n, scan), len(top_rows), 0
     a_bits, u = _bits(anchor), _uniform(state)
     first = _index(u, n)
@@ -654,7 +546,6 @@ def _nearest(fp, ident, blocked, anchor, own, lo, n, skip_lo, skip, scan, block,
 
 @njit(cache=True)
 def _pick(rows, found, want, state, out):
-    """`want` of the first `found` entries of `rows`, at random without replacement, into `out`; how many."""
     take = min(want, found)
     for i in range(take):
         j = i + _index(_uniform(state), found - i)
@@ -673,8 +564,6 @@ def _taken(out, count, r):
 
 @njit(cache=True)
 def _fill(ident, blocked, own, lo, n, skip_lo, skip, state, out, count):
-    """Fill out[count:] with drawable rows of the n rows of a range (`_row`), uniformly, none already in `out`;
-    the new count (short of len(out) when the range has too few)."""
     k = len(out)
     if count >= k or n <= 0:
         return count
@@ -699,8 +588,6 @@ def _fill(ident, blocked, own, lo, n, skip_lo, skip, state, out, count):
 
 @njit(cache=True)
 def _draw(fp, ident, blocked, anchor, own, lo, n, skip_lo, skip, hard, pool, scan, block, state, out):
-    """One list into `out` (-1 past its end): `hard` rows at random from the `pool` nearest of the n rows of a
-    range (`_row`), then uniform ones. Returns the count."""
     out[:] = -1
     count = 0
     if hard > 0 and n > 0:
@@ -723,7 +610,6 @@ def _draw_many(fp, ident, blocked, group_off, group_rep, a_fp, a_group, a_own, h
 
 @njit(cache=True)
 def _draw_stored(ident, blocked, group_off, group_rep, a_group, a_own, knn, mols, hard, pool, seed, out):
-    """As `_draw_many` for corpus structures, the hard rows from their stored neighbours."""
     state = np.array([seed], np.uint64)
     rows = np.empty(pool, np.int64)
     for i in range(len(mols)):
@@ -744,8 +630,6 @@ def _draw_stored(ident, blocked, group_off, group_rep, a_group, a_own, knn, mols
 
 @njit(parallel=True, cache=True)
 def _knn(fp, ident, group_off, group_rep, a_fp, a_group, a_own, knn, sim):
-    """Per anchor, the identities of its group other than its own by descending Tanimoto, exactly: rows into
-    `knn`, similarities into `sim` (untouched where the group has fewer)."""
     unblocked = np.zeros(0, np.bool_)
     for i in prange(len(a_fp)):
         g = a_group[i]
@@ -771,21 +655,15 @@ CHUNK = 1 << 23
 
 
 def metric_keys_of(smiles: list[str], workers: int = 1) -> np.ndarray:
-    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none), through the project-wide key store
-    (`casmi.chem.metric_keys`)."""
     return chem.metric_keys(smiles, workers)
 
 
 def split_identity(splits: Path, corpus: Path = CORPUS) -> dict:
-    """What identifies a split directory's held-out data (`casmi.holdout`): its files, held-out and query keys."""
     binding = split_binding(splits, negatives=False, structures=corpus)
     return {name: binding[name] for name in IDENTITY}
 
 
 class Group(NamedTuple):
-    """A formula's rows: `start:stop`, of which `start:start + reps` are its identities' representatives (what
-    is drawn) and the rest their tautomeric duplicates."""
-
     index: int
     start: int
     stop: int
@@ -793,17 +671,6 @@ class Group(NamedTuple):
 
 
 class IsomerStore:
-    """The store, memory-mapped: its arrays (the module's layout) as attributes, read where a draw touches them.
-
-    A trainer opens it with `splits`, a split directory whose masks were built (`build_masks`). Then no draw
-    returns a blocked row: a held-out structure (the split's validation and query structures, C1 included) or
-    one of its competitors. The anchor rule is `casmi.holdout`'s and `MoleculeData`'s: a structure kept from
-    training (`train_excluded_mols`: validation and C2/C3 query structures) is refused as an anchor (`refused`
-    rows, `held_mols`); a C1 query structure and a competitor are training structures and may anchor a list,
-    they are only never drawn into one. The rows stay in the store, and `blocked` / `held_out` / `competitor` /
-    `refused` are the masks over them. Without `splits` the store draws anything, which only an evaluation or a
-    build stage may want: say so (`unmasked`)."""
-
     def __init__(self, path: Path | str = STORE, splits: Path | str | None = None, corpus: Path = CORPUS, *,
                  unmasked: bool = False):
         if (splits is None) != unmasked:
@@ -842,7 +709,6 @@ class IsomerStore:
         return cls(path, splits, corpus, unmasked=unmasked)
 
     def _same_build(self, manifest: dict, what: Path) -> None:
-        """Row indices mean this build's rows: refuse `what` if it was made against another build of the store."""
         if manifest.get("build") != self.meta["build"]:
             raise ValueError(f"{what} indexes the rows of another build of {self.path}; rebuild it")
 
@@ -855,7 +721,6 @@ class IsomerStore:
 
 
     def groups_of(self, vectors: np.ndarray) -> np.ndarray:
-        """The group of each atom-count vector (n, len(ELEMENTS)); -1 where the store has no such formula."""
         vectors = np.asarray(vectors, np.int16).reshape(-1, N_ELEMENTS)
         key = formula_keys(vectors)
         at = np.minimum(np.searchsorted(self.formula_key, key), len(self.formula_key) - 1)
@@ -863,7 +728,6 @@ class IsomerStore:
         return np.where((self.formula_key[at] == key) & (self.group_formula[group] == vectors).all(1), group, -1)
 
     def group(self, formula: str | np.ndarray | int) -> Group:
-        """A formula's rows, by formula string (a charge suffix is ignored), atom counts or group index."""
         if isinstance(formula, (int, np.integer)):
             g = int(formula)
         else:
@@ -874,28 +738,20 @@ class IsomerStore:
         return Group(g, int(self.group_off[g]), int(self.group_off[g + 1]), int(self.group_rep[g]))
 
     def group_of(self, rows: np.ndarray | int) -> np.ndarray:
-        """The group of each row."""
         return np.searchsorted(self.group_off, rows, side="right") - 1
 
     def formula(self, group: int) -> str:
         return hill({e: int(c) for e, c in zip(ELEMENTS, self.group_formula[group], strict=True)})
 
     def window(self, mass: float, ppm: float) -> tuple[int, int]:
-        """The groups lo:hi whose mass is within `ppm` of `mass`: one row range, group_off[lo]:group_off[hi],
-        what a precursor of that mass retrieves."""
         lo, hi = np.searchsorted(self.group_mass, [mass * (1 - ppm * 1e-6), mass * (1 + ppm * 1e-6)], side="left")
         return int(lo), int(hi)
 
     def blocked_skeletons(self) -> np.ndarray:
-        """The skeleton hashes (uint64, ascending) no training role may hold under the store's masks
-        (`build_masks`' `skels`): a structure of no database row (a generator's) whose skeleton digest is
-        here may be, under the metric, a held-out structure or an evaluation's candidate, and is not trained;
-        one whose value is not here is none of them (tautomers share their skeleton)."""
         assert self.exclusions is not None, "a store opened without masks blocks nothing"
         return np.load(self.exclusions.with_name("skels.npy"))
 
     def skeleton_mask(self, skels: np.ndarray) -> np.ndarray:
-        """A mask over the store of the rows whose skeleton is one of `skels`."""
         skels = np.unique(skels)
         return np.concatenate([np.isin(self.skel[lo:lo + CHUNK], skels) for lo in range(0, len(self), CHUNK)])
 
@@ -904,8 +760,6 @@ class IsomerStore:
         return [heap[off[r]:off[r + 1]].tobytes().decode() for r in np.asarray(rows).tolist()]
 
     def metric_keys(self, rows: np.ndarray, workers: int = 1) -> np.ndarray:
-        """The metric key of each row (S14; empty where RDKit gives none): stored for the rows that share formula
-        and skeleton with another row, computed now for the rest (milliseconds each)."""
         rows = np.asarray(rows, np.int64)
         at = np.searchsorted(self.key_rows, rows)
         stored = at < len(self.key_rows)
@@ -917,11 +771,6 @@ class IsomerStore:
 
     def matches(self, smiles: list[str], workers: int = 1, *, any_formula: bool = False,
                 described: dict[str, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """The database identities that are each structure under the metric, as pairs (index into `smiles`,
-        representative row). Exact: every row with the structure's heavy-atom skeleton is compared by metric key.
-        Rows of the structure's own formula only, unless `any_formula`: a charged structure and its neutral form
-        differ in formula and can share a key (held-out structures are matched so). `described`: `describe` of
-        the structures, if at hand. Reads the whole `skel` array: for bulk use."""
         d = described if described is not None else describe_many(smiles, workers)
         group = np.where(d["status"] == KEPT, self.groups_of(d["formula"]), -1)
         skel = skeletons(smiles, workers) if any_formula else np.where(group >= 0, d["skel"], 0)
@@ -940,18 +789,12 @@ class IsomerStore:
         return found[:, 0], found[:, 1]
 
     def rows_of(self, smiles: list[str], workers: int = 1, described: dict[str, np.ndarray] | None = None) -> np.ndarray:
-        """Per structure, the representative row of its identity among the rows of its formula; -1 if the
-        database does not hold it (`matches`)."""
         out = np.full(len(smiles), -1, np.int64)
         i, row = self.matches(smiles, workers, described=described)
         out[i] = row
         return out
 
     def rows_by_key(self, ik14: list[str], formulas: list[str]) -> np.ndarray:
-        """Per database key (the database's `ik14`, with the formula of its structure), the representative row
-        of the identity of its row; -1 if the store holds no row of that key in that formula's group. A join on
-        stored keys, no chemistry: how an evaluation's database candidate is read as the row a serving pass
-        scores."""
         out = np.full(len(ik14), -1, np.int64)
         keys = np.asarray(ik14, "S14")
         for (formula,), part in pl.DataFrame({"formula": formulas}).with_row_index("i").group_by("formula"):
@@ -968,9 +811,6 @@ class IsomerStore:
         return out
 
     def idents_by_key(self, ik14: list[str] | np.ndarray) -> np.ndarray:
-        """The representative rows, ascending, of every identity with a row whose database key is one of `ik14`, in
-        any formula: how a set known only by stored keys (no structures) is read as identities. A join on stored keys
-        over the whole store; for bulk use."""
         keys = np.unique(np.asarray(ik14, "S14"))
         keys = keys[keys != b""]
         if not len(keys):
@@ -983,28 +823,23 @@ class IsomerStore:
         return np.unique(self.ident[np.concatenate(hit)].astype(np.int64))
 
     def identity_mask(self, rows: np.ndarray) -> np.ndarray:
-        """A mask over the store of the rows of the identities of `rows` (each with its tautomeric duplicates)."""
         mask = np.zeros(len(self), bool)
         mask[self.ident[np.asarray(rows, np.int64)]] = True
         return mask[self.ident]
 
     def nearest(self, fp: np.ndarray, groups: np.ndarray, own: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
-        """Per anchor (fingerprint, group or -1, own identity's row or -1), its `k` nearest database isomers
-        by Tanimoto over its whole group (every core): rows (-1 past the group's end) and similarities (NaN)."""
         knn, sim = np.full((len(fp), k), -1, np.int32), np.full((len(fp), k), np.nan, np.float32)
         _knn(self.fp, self.ident, self.group_off, self.group_rep, np.ascontiguousarray(fp, np.uint64),
              np.asarray(groups, np.int64), np.asarray(own, np.int64), knn, sim)
         return knn, sim
 
     def tanimoto(self, fp: np.ndarray, rows: np.ndarray) -> np.ndarray:
-        """Tanimoto of each anchor fingerprint (n, WORDS) to its rows (n, k); NaN where a row is -1."""
         out = np.empty(rows.shape, np.float32)
         _tanimoto_rows(self.fp, np.ascontiguousarray(fp, np.uint64), np.ascontiguousarray(rows, np.int64), out)
         return out
 
 
     def _anchor(self, anchor, formula, own: int) -> tuple[np.ndarray, int, Group | None]:
-        """An anchor's fingerprint, own identity's row and group (None: the store has no such formula)."""
         if isinstance(anchor, (int, np.integer)):
             self._trainable(np.array([anchor]))
             return np.array(self.fp[anchor]), int(self.ident[anchor]), self.group(int(self.group_of(anchor)))
@@ -1017,14 +852,12 @@ class IsomerStore:
             return np.ascontiguousarray(anchor, np.uint64), own, None
 
     def _trainable(self, rows: np.ndarray) -> None:
-        """Refuse anchors whose identity (`rows`; -1: not in the database) is a structure kept from training."""
         rows = np.asarray(rows, np.int64)
         if self.refused.size and self.refused[rows[rows >= 0]].any():
             raise ValueError("a held-out structure as a training anchor")
 
     @staticmethod
     def _share(k: int, fraction: float) -> int:
-        """`fraction` of k as a count, halves up (`round` would send them to the even neighbour)."""
         return min(k, max(0, int(np.floor(k * fraction + 0.5))))
 
     @classmethod
@@ -1039,15 +872,6 @@ class IsomerStore:
     def draw(self, anchor: int | np.ndarray, k: int, hard_frac: float, rng: np.random.Generator, *,
              formula: str | np.ndarray | int | None = None, own: int = -1, pool: int | None = None,
              scan: int = 4096) -> np.ndarray:
-        """Up to `k` distinct database isomers of an anchor: representative rows of its formula's identities
-        other than its own, none blocked. The anchor is a store row, or a fingerprint (`describe`'s) with its
-        `formula` (string, atom counts or group index) and, if the database holds it, its identity's row (`own`,
-        from `rows_of`).
-
-        k * hard_frac (halves up) are hard: drawn at random from the `pool` nearest by Tanimoto (default: four times
-        as many as are drawn, so an anchor's hard isomers vary between draws; `pool` = that many: its nearest)
-        among at most `scan` rows of the group, a uniform subsample of a larger one. The rest are uniform over
-        the group. Hard rows come first; fewer than `k` rows when the group has fewer."""
         fp, own, group = self._anchor(anchor, formula, own)
         if group is None:
             return np.zeros(0, np.int64)
@@ -1060,12 +884,6 @@ class IsomerStore:
     def draw_multi(self, anchor: int | np.ndarray, k: int, hard_frac: float, rng: np.random.Generator, *,
                    formula: str | np.ndarray | int | None = None, own: int = -1, ppm: float = 10.0,
                    same_frac: float = 0.85, pool: int | None = None, scan: int = 4096) -> np.ndarray:
-        """A list shaped like a served one, which spans the formulas of a precursor window: `draw` for
-        k * `same_frac` rows (halves up) and the rest from the other formulas within `ppm` of the anchor's mass
-        (`casmi.eval.candidates` retrieves that window; 0.85 is the same-formula share of `casmi.data.mined`'s
-        lists), hard and uniform in the same proportion, both over the window's other structures, so its
-        formulas weigh as their database sizes do. Other-formula rows come first; what the window lacks, the
-        anchor's formula fills."""
         fp, own, group = self._anchor(anchor, formula, own)
         if group is None:
             return np.zeros(0, np.int64)
@@ -1085,9 +903,6 @@ class IsomerStore:
     def draw_batch(self, anchors: np.ndarray, k: int, hard_frac: float, rng: np.random.Generator, *,
                    groups: np.ndarray | None = None, own: np.ndarray | None = None, pool: int | None = None,
                    scan: int = 4096) -> np.ndarray:
-        """`draw` for many anchors in one call: (n, k) rows, -1 where a group runs out. The anchors are store
-        rows (n,), or fingerprints (n, WORDS) with their `groups` (`groups_of`; -1: no such formula) and `own`
-        rows (`rows_of`; default: none is in the database)."""
         anchors = np.asarray(anchors)
         if anchors.ndim == 1:
             self._trainable(anchors)
@@ -1102,7 +917,6 @@ class IsomerStore:
         return out
 
     def _formula_weights(self, alpha: float) -> list[tuple[np.ndarray, np.ndarray]]:
-        """Per stratum: each of its formulas' member count and the cumulative chance of the formulas."""
         if alpha not in self._weights:
             sizes = [np.diff(getattr(self, f"strata_off_{name}")) for name in STRATA]
             weights = [n.astype(np.float64) ** alpha for n in sizes]
@@ -1111,14 +925,6 @@ class IsomerStore:
 
     def random(self, n: int, rng: np.random.Generator, shares: tuple[float, ...] = SHARES,
                alpha: float = ALPHA) -> np.ndarray:
-        """`n` structure-only rows, with replacement: representatives of identities, no radical, none blocked.
-
-        A draw picks a stratum (`STRATA`) with probability `shares`, then a formula of the stratum with chance
-        proportional to (its members in the stratum) ** `alpha`, then one of those members uniformly. Uniform
-        draws over rows (shares as the strata's sizes, alpha 1) would be nine-tenths PubChem deposits nobody
-        published, and a formula would weigh as its isomer count, which is what combinatorial libraries
-        inflate. The shares cap the first; alpha < 1 flattens the second, while a formula with more structures
-        still is drawn more often."""
         weights = self._formula_weights(alpha)
         share = np.array([s * bool(len(sizes)) for s, (sizes, _) in zip(shares, weights, strict=True)], np.float64)
         out, todo = np.empty(n, np.int64), np.arange(n)
@@ -1135,12 +941,6 @@ class IsomerStore:
 
 
 class Anchors:
-    """The training corpus against the store (`build_anchors`), indexed by corpus mol id: `status` (`describe`'s),
-    `group` (-1: the store has no such formula, or cannot take the structure), `own` (representative row of the
-    structure's identity, -1 if the database does not hold it), `isomers` (database identities of its formula
-    other than its own), `knn` / `sim` (the nearest of them by descending Tanimoto, exact over the whole group;
-    -1 / NaN past the group's end) and `fp`."""
-
     def __init__(self, store: IsomerStore):
         self.store = store
         store._same_build(json.loads((store.path / "anchors/manifest.json").read_text()), store.path / "anchors")
@@ -1149,8 +949,6 @@ class Anchors:
 
     @cached_property
     def trainable(self) -> np.ndarray:
-        """Per mol id, whether it may anchor a list: not kept from training (`held_mols`) and not, under the
-        metric, a structure that is (`refused`). All of them in an unmasked store."""
         s = self.store
         ok = ~np.isin(np.arange(len(self.own)), s.held_mols)
         if s.refused.size:
@@ -1159,9 +957,6 @@ class Anchors:
 
     def draw(self, mols: np.ndarray, k: int, hard_frac: float, rng: np.random.Generator,
              pool: int | None = None) -> np.ndarray:
-        """`IsomerStore.draw_batch` for corpus structures, the hard rows from the stored exact neighbours (no
-        fingerprint is read): (len(mols), k) rows, -1 where a group runs out. `pool` is at most the stored
-        neighbours per structure. Raises for a structure that is not `trainable`."""
         s, mols = self.store, np.asarray(mols, np.int64)
         if not self.trainable[mols].all():
             raise ValueError("a held-out structure as a training anchor")
@@ -1177,7 +972,6 @@ def _groups(store: IsomerStore, d: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def build_anchors(out: Path, corpus: Path, workers: int, neighbours: int = 64) -> None:
-    """Stage 5: every corpus structure against the store (`out`/anchors/, `Anchors`)."""
     start = time.time()
     store = IsomerStore(out, unmasked=True)
     smiles = pl.read_parquet(corpus, columns=["smiles"])["smiles"].to_list()
@@ -1195,7 +989,6 @@ def build_anchors(out: Path, corpus: Path, workers: int, neighbours: int = 64) -
 
 
 def _listed(lists: list[Path], mols: np.ndarray, formulas: list[str]) -> list[str]:
-    """The structures `build_masks` takes from `lists` for held-out molecules `mols` of `formulas`."""
     listed = []
     for path in lists:
         table = pl.scan_parquet(path)
@@ -1210,36 +1003,6 @@ def _listed(lists: list[Path], mols: np.ndarray, formulas: list[str]) -> list[st
 
 def build_masks(out: Path, splits: Path, corpus: Path, lists: list[Path], workers: int, neighbours: int = 64,
                 into: Path | None = None) -> None:
-    """Stage 6: the training exclusions of a split directory (`out`/masks/<its name>/, or `into`: a rebuild
-    compared with the masks in place), as masks over the rows.
-
-    held_out    every identity that is, under the metric, a structure kept from training
-                (`train_excluded_mols`: validation and C2/C3 query structures) or a query structure (C1 too:
-                its spectra are held out, and it must not be trained as a wrong answer either). Matched in any
-                formula and under any isotope label: a held-out cation is its neutral row, a labelled standard
-                its unlabelled one.
-    refused     the part of held_out that is a `train_excluded_mols` structure: what may not anchor a list.
-    competitor  what an evaluation ranks a held-out structure against (the `competitor_keys` rule of
-                ABLATIONS.md, stage 3 build, 2026-10-04, as the retired forward v4 data spelled it: every decoy owned
-                by a held-out structure and every pooled decoy of its formula), by skeleton: every row that
-                shares its heavy-atom skeleton with a listed structure. That is every row that is one under the
-                metric (tautomers share their skeleton) and its skeleton's other rows (1.55M rows against about
-                1.0M of the 90.8M), for a hash a structure where the metric key is a tautomer search of 5 to
-                15 ms on each of the 1.9M listed structures and the 1.2M rows to compare them with. Of `lists`, tables with a
-                `smiles` column: the rows owned by a held-out structure (a `mol_id` column: the hard, foreign
-                and mined decoys), all rows (a `qid` column: the served shortlist of the split's queries) or the
-                rows of a held-out structure's formula (neither: the pooled decoys). And, the database being
-                where an evaluation's candidates come from, the `neighbours` nearest database isomers of every
-                held-out structure. A model that trains these as negatives can rank a held-out list by "only
-                ever seen as wrong".
-    blocked     held_out or competitor: what no training draw returns.
-    skels       the skeleton hashes (ascending) of the blocked rows, the held-out structures and every listed
-                structure, in the database or not: what a training rival of no database row is checked against
-                (`IsomerStore.blocked_skeletons`).
-
-    manifest.json binds the masks to the store's build, the split directory's contents (`casmi.holdout`) and
-    the lists; it is the negative-exclusion manifest of a checkpoint's split binding
-    (`split_binding(splits, manifest)`)."""
     start = time.time()
     store = IsomerStore(out, unmasked=True)
     excluded = np.load(splits / "train_excluded_mols.npy")
@@ -1290,7 +1053,6 @@ def _summary(x: np.ndarray) -> dict[str, float]:
 
 
 def _coverage(group: np.ndarray, own: np.ndarray, isomers: np.ndarray, sim: np.ndarray) -> dict:
-    """How many database isomers a set of structures has, and how near the nearest are (Morgan Tanimoto)."""
     return {"structures": len(group), "formula_in_store": float((group >= 0).mean()),
             "in_database": float((own >= 0).mean()),
             "isomers": {f">={t}": float((isomers >= t).mean()) for t in (1, 8, 64)} | _summary(isomers),
@@ -1298,7 +1060,6 @@ def _coverage(group: np.ndarray, own: np.ndarray, isomers: np.ndarray, sim: np.n
 
 
 def _pair_tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Tanimoto of a[i] to b[i] (packed fingerprints)."""
     inter = np.bitwise_count(a & b).sum(1, dtype=np.int64)
     return inter / np.maximum(np.bitwise_count(a).sum(1, dtype=np.int64) + np.bitwise_count(b).sum(1, dtype=np.int64) - inter, 1)
 
@@ -1326,7 +1087,6 @@ def _store_stats(store: IsomerStore) -> dict:
 
 def _draw_stats(store: IsomerStore, fp: np.ndarray, group: np.ndarray, own: np.ndarray, rng: np.random.Generator,
                 k: int = 16) -> dict:
-    """Tanimoto of anchors to the isomers drawn for them (all drawn rows pooled), by hard fraction and pool."""
     out = {}
     for hard_frac, pool, scan in ((0.0, None, 4096), (0.25, None, 4096), (0.5, None, 4096), (1.0, None, 4096),
                                   (1.0, k, 4096), (1.0, k, 1 << 40), (0.5, k // 2, 1 << 40)):
@@ -1341,9 +1101,6 @@ def _draw_stats(store: IsomerStore, fp: np.ndarray, group: np.ndarray, own: np.n
 
 def build_stats(out: Path, scratch: Path, splits: Path, corpus: Path, shortlist: Path, decoys: Path, workers: int,
                 sample: int = 4000, seed: int = 0) -> None:
-    """The store's statistics (`scratch`/stats.json): what it holds, how many database isomers the training
-    corpus and the evaluation truths have and how near they are, and the same Tanimoto statistic for the existing
-    decoy tables, the served shortlist and this module's draws."""
     start = time.time()
     rng = np.random.default_rng(seed)
     store = IsomerStore(out, unmasked=True)
@@ -1489,15 +1246,12 @@ def _hill_or_none(formula: str) -> str | None:
 
 
 def _memory() -> dict[str, float]:
-    """This process's resident and proportional memory, GB."""
     fields = dict(line.split()[:2] for line in Path("/proc/self/smaps_rollup").read_text().splitlines()[1:])
     return {"rss_gb": int(fields["Rss:"]) / 2**20, "pss_gb": int(fields["Pss:"]) / 2**20,
             "anonymous_gb": int(fields["Anonymous:"]) / 2**20}
 
 
 def bench(out: Path, scratch: Path, splits: Path, corpus: Path, seconds: float = 5.0, seed: int = 0) -> None:
-    """Draw throughput of one process on one core, and its memory (`scratch`/bench.json). Each case runs twice
-    for `seconds`: the first pass reads its pages from disk, the second from the page cache."""
     threads = get_num_threads()
     set_num_threads(1)
     rng = np.random.default_rng(seed)
@@ -1548,7 +1302,7 @@ STAGES = ("map", "index", "keys", "write", "anchors", "masks", "stats", "bench")
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=STAGES)
     ap.add_argument("--db", type=Path, default=DB)
     ap.add_argument("--scratch", type=Path, default=SCRATCH)

@@ -1,5 +1,3 @@
-"""Check transport invariants without a Kaggle mount or large assets."""
-
 import hashlib
 import io
 import json

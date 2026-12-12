@@ -1,5 +1,3 @@
-"""Seal a final 40469 pass on all real FIT offers, then examine the training gap."""
-
 from __future__ import annotations
 
 import json

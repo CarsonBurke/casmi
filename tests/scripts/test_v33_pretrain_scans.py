@@ -1,5 +1,3 @@
-"""Regression for raw serving alignment and exact historical pack reconstruction."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Retry policy for ordered Forward and whole-slate inference."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -18,12 +16,6 @@ def _clear_cuda_cache_safe() -> None:
 
 @dataclass
 class BisectOnOOM:
-    """Score contiguous ranges in order, retrying only CUDA allocation failures.
-
-    Each call must either publish its entire slice or raise before publishing.
-    The retry runs outside the exception handler to release the failed batch.
-    """
-
     score: Callable[[int, int], None]
     strict: bool
     on_failure: Callable[[int], None] | None = None

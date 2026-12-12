@@ -1,5 +1,3 @@
-"""Counterfactual ion coordinates for one measured scan and one proposed attachment."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -68,7 +66,6 @@ def _in(lo, hi, i):
 
 @njit(cache=True, nogil=True)
 def _paths(atoms, bonds, types, cuts, edges, lo, hi, site):
-    """An eligible path separates sites, cuts outside the moving part and includes all or none of it."""
     data = np.zeros((len(cuts), 5), np.int64)
     for f, k in enumerate(cuts):
         old = _in(lo[f], hi[f], site.anchor)
@@ -119,7 +116,6 @@ def _companion(mz, weight, expected):
 
 @njit(cache=True, nogil=True)
 def _join(mz, weight, precursor, charge, carrier, carrier_h, graph, shift_mass, change, companions):
-    """Link matched peaks to a second location in the same scan. No peer spectrum."""
     mass, fm, order, first, following, cuts, labels = graph
     out = np.zeros((len(mz), 3, W), np.float64)
     sign = 1 if charge > 0 else -1
@@ -226,7 +222,6 @@ def pack(col, row, site, maxcut):
 
 
 def local_context(graph, site):
-    """Attachment context interacts only with measured response, with no bare site intercept."""
     atoms, bonds, types = graph
     a = site.anchor
     mask = (bonds[:, 0] == a) | (bonds[:, 1] == a)

@@ -1,5 +1,3 @@
-"""Constrained Writer decoding keeps native syntax and exact hydrogen totals."""
-
 import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula

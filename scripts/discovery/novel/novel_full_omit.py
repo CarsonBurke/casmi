@@ -1,5 +1,3 @@
-"""Remove retained key aliases from the issued FIT-only donor order."""
-
 import numpy as np
 
 from casmi.structure.digests import DigestStore

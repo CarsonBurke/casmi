@@ -1,5 +1,3 @@
-"""Shared physical view-zero held comparisons of two frozen clock policies."""
-
 import sys
 
 import numpy as np
@@ -16,7 +14,6 @@ ORDER = ("global", "major", "full")
 
 
 def opponents(queue, same, y):
-    """Match the number of competitors, prefer earlier ranks, exclude the whole nomination set."""
     n = len(y)
     can = same & (np.arange(same.shape[1])[None] != y[:, None])
     can[:, 0] = False

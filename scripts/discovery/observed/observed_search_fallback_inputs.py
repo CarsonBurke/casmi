@@ -1,5 +1,3 @@
-"""Compact reader inputs for previously unusable measurements. No labels."""
-
 from __future__ import annotations
 
 import json

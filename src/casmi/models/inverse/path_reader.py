@@ -1,11 +1,3 @@
-"""Chemical rate model on one- and two-boundary fragmentation events.
-
-One ion can be explained by a primary product, an internal fragment after
-two losses, a ring arc, or background. Only measured assignments are
-expanded. The total rate of all physical two-boundary products, observed or
-not, is obtained by a linear reduction over the bonds.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -30,17 +22,11 @@ class Second(NamedTuple):
 
 
 def group_index(candidate: Tensor, local: Tensor) -> Tensor:
-    """Contiguous classes, keeping identical local IDs on different graphs apart."""
     start = (candidate[1:] != candidate[:-1]) | (local[1:] != local[:-1])
     return F.pad(start.int().cumsum(0, dtype=torch.int32), (1, 0))[: len(candidate)]
 
 
 def pair_integral(rate: Tensor, candidate: Tensor, group: Tensor, groups: int, positions: int) -> Tensor:
-    """Sum r_i r_j for distinct directed pairs with a shared group.
-
-    Excluding the diagonal before the final accumulation avoids subtracting
-    two large squared terms and gives exactly zero for singleton groups.
-    """
     total = cleavage.pool(group, rate, groups)
     return cleavage.pool(candidate, rate * (total[group] - rate), positions)
 
@@ -57,8 +43,6 @@ def edge_rates(log_rate: Tensor, mask: Tensor) -> Tensor:
 
 
 class Reader(ion_hazard.Reader):
-    """A common assignment partition, with optional propagation across steps."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown path model")

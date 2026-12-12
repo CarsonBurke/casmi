@@ -1,5 +1,3 @@
-"""Held-library and merged-family grade on frozen Direct and canonical V5 support."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ def authenticated(path, sha):
 
 
 def prepare():
-    """Verify historical programs and issues. No grade cells or corrections in design."""
     old = authenticated(slots.OUT, PREVIOUS)
     locked = authenticated(original.OUT, parts.FROZEN)
     read = authenticated(canonical_grade.ROOT / f"grade_{CANONICAL}.json", READ)
@@ -85,7 +82,6 @@ def prepare():
 
 
 def ranked_native(menu, keys, native):
-    """N alone abstains when unobserved, Nslot puts those rows last within the generated stream."""
     valid = np.isfinite(native)
     floor = float(native[valid].min()) - 1.0
     z = np.where(valid, native, floor)
@@ -103,7 +99,6 @@ def paid_rank(issued, target):
 def evaluate(
     menu, d, edges, native, keys, target, truth, family, axis, active, views, base_fits, frozen, old
 ):
-    """Score every model against the same real rivals before inspecting answer subsets."""
     route = edges.generated
     base = choice_attribution.reconstruct(menu, axis, base_fits, "direct")
     prev = parts.project(menu, d, axis, family, active, base, frozen["fits"])["both"]

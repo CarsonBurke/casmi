@@ -1,5 +1,3 @@
-"""Score the frozen historical retrieval heads without opening any answer address."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,7 @@ from scripts.discovery import refit_model_history_fit as fit
 ISSUE = fit.ROOT / "issue"
 CATALOGUE = "7ba25b150e2454d89ab73dd2e59dd47599ba664841ff5b32e6f7bdb547cda902"
 PLAN_PIN = "5f23375ba326ea3a0b3db4ce119f4d8db16785adae2e51021ff40d277b8d3eb0"
-STREAM = "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d"
+STREAM = "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4"
 
 
 def restore(raw, pin, device):
@@ -106,7 +104,6 @@ def queries(models, table, order):
 
 
 def compare(models, queries, span, packed, shifts, *, m2=history.M2):
-    """Unpack each representative only once, retaining separate native score laws."""
     bits = refit.unpack(packed, shifts).float()
     short = bits[:, :m2].contiguous()
     result = []
@@ -159,7 +156,7 @@ def score(plan, models, bank, layout, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()

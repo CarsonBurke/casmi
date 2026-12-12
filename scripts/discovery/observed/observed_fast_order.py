@@ -1,9 +1,3 @@
-"""One-pass evidence prefix over a signed Structure runtime and its physical stream.
-
-Every visible row is scored. Only the work to reprice a bounded prefix uses full
-precision. The margin check is conditional on the caller's native error bound.
-"""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -16,8 +10,6 @@ from scripts.discovery.observed_fast import BITS, TILE, WIDTH, Projector, lookup
 
 
 class Offers:
-    """Keep bytes for reranking and the largest discarded evidence per owner."""
-
     def __init__(self, n, keep, device):
         self.scores = torch.full((n, keep), -torch.inf, dtype=torch.float64, device=device)
         self.positions = torch.full((n, keep), -1, dtype=torch.int64, device=device)
@@ -51,7 +43,6 @@ def offsets(bank, layout):
 
 
 def sweep(model, q, reader, layout, correction, keep, *, capture):
-    """Route only span copies. A tile rectangle contains extra, ineligible rivals."""
     plan = layout.tiles(0, layout.rows)
     ids = torch.as_tensor(np.concatenate([s.owners for _, _, s in plan]), device=q.device)
     count = int(layout.offsets[-1])
@@ -101,7 +92,6 @@ def sweep(model, q, reader, layout, correction, keep, *, capture):
 
 
 def physical_to_logical(layout, position):
-    """Recover the signed score slot and route for each live physical row."""
     logical = np.full_like(position, -1)
     route = np.full_like(position, -1)
     for i, row in enumerate(position):
@@ -116,11 +106,6 @@ def physical_to_logical(layout, position):
 
 
 def reprice(rt, model, q, plan, bits, position):
-    """Reuse one code matrix for many query blocks of the original GEMM shape.
-
-    Keeping both original dimensions matters for rounding in cuBLAS, in
-    particular on the partial last tile. Target only the live prefix pairs.
-    """
     x, y = np.nonzero(position >= 0)
     physical = position[x, y]
     sizes = np.array([(b - a, len(span.owners)) for a, b, span in plan], np.int64)
@@ -155,7 +140,6 @@ def reprice(rt, model, q, plan, bits, position):
 
 
 def rank(rt, bank, layout, cert, depth, position, exact, discarded, correction):
-    """Restore stable order, skip duplicate keys, then check the *refilled* boundary."""
     n = len(position)
     slot, route = physical_to_logical(layout, position)
     score = exact[:, :, 0] + correction[route]
@@ -196,7 +180,6 @@ def rank(rt, bank, layout, cert, depth, position, exact, discarded, correction):
 
 @torch.inference_mode()
 def serve(rt, bank, model, stream_type, cert, *, bound, depth=128, keep=256, capture=None):
-    """Evidence only. Fall back to the signed path if any query lacks separation."""
     require(keep > depth > 0 and np.isfinite(bound) and bound >= 0, "invalid rescue policy")
     start = perf_counter()
     layout = rt.Layout(bank)

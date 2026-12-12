@@ -1,5 +1,3 @@
-"""Offline CASMI kernel. The committed asset remains independent of the competition inputs."""
-
 import hashlib
 import json
 import os

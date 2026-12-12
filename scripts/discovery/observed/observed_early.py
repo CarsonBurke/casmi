@@ -1,5 +1,3 @@
-"""Apply a linear conditional posterior to physical catalogue tiles before pruning."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,7 +14,6 @@ RADII = relational.RADII
 
 @torch.inference_mode()
 def scalar_table(models, ions):
-    """Fold four radius-specific coefficient rows into each owner's rooted code table."""
     bank, active, params = models
     w = params["joint"]["coeff"]
     if w.shape != (45,) or tuple(RADII) != ((1, 1023), (1024, 3072), (4096, 6144), (10240, 6144)):
@@ -46,7 +43,6 @@ def _mix(value):
 
 @njit(cache=True, nogil=True)
 def _encode(sites, codes, count):
-    """Identical color refinement to relational.rooted on 48-site packed graphs."""
     current = np.empty(49, np.int32)
     next_color = np.empty_like(current)
     seen = np.full(VOCAB, -1, np.int32)
@@ -99,7 +95,6 @@ def codes(sites):
 
 @njit(cache=True, nogil=True)
 def accumulate(out, codes, counts, table, numeric, begin, end, base, owner):
-    """Each range has a single owner, unique destination and ordered graph rows."""
     for p in range(len(begin)):
         values = table[owner[p]]
         dest = base[p]

@@ -1,5 +1,3 @@
-"""Measure the nonlinear frame potential of the two normalized Duplex towers."""
-
 import argparse
 import json
 from pathlib import Path
@@ -72,7 +70,7 @@ def run(trial, pin, names):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--frame")
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

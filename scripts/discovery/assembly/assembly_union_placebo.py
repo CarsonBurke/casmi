@@ -1,5 +1,3 @@
-"""Reissue only the missing matched mixed component on the full paired permutation."""
-
 from __future__ import annotations
 
 import json

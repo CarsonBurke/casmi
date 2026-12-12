@@ -1,5 +1,3 @@
-"""Physical menu, calibrated miss, rank tie and simultaneous uncertainty contracts."""
-
 import json
 from types import SimpleNamespace
 

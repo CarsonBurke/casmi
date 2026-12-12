@@ -1,5 +1,3 @@
-"""Listwise empirical analog likelihood with distance-stratified shrinkage."""
-
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

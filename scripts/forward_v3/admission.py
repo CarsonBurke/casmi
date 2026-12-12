@@ -1,5 +1,3 @@
-"""Bind Forward-v3 to the exact guarded epoch and audit held pair endpoints."""
-
 from __future__ import annotations
 
 import argparse
@@ -132,7 +130,6 @@ def build(audit_path: Path, roster_path: Path, out: Path) -> dict:
 
 
 def open_admission(path: Path, *, audit_path: Path, epoch) -> dict:
-    """Require the endpoint receipt for the exact source audit and unmodified physical epoch."""
     proof = json.loads(path.read_text())
     config, inputs, cohorts = (proof[name] for name in ("config", "inputs", "cohorts"))
     if (config["format"] != FORMAT or config["initializer"] is not None
@@ -147,7 +144,7 @@ def open_admission(path: Path, *, audit_path: Path, epoch) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT)
     parser.add_argument("--roster", type=Path, default=DEFAULT_ROSTER)
     parser.add_argument("--out", type=Path, required=True)

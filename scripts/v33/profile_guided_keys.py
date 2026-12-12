@@ -1,5 +1,3 @@
-"""Check for exact duplicate graph serializations in the guided key path."""
-
 from __future__ import annotations
 
 import argparse
@@ -80,7 +78,7 @@ def _paired(samples):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--characterize", action="store_true")
     args = parser.parse_args()

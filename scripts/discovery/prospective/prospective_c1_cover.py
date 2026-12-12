@@ -1,9 +1,3 @@
-"""A fixed donor veto for an external-source diagnostic, independent of the evaluation draw.
-
-No model should import this module. The only inference inputs from custody
-are full-library Boolean bitmaps that do not depend on the sampled queries.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -53,7 +47,6 @@ def aliases(table, keys):
 
 
 def transport_guard(label, candidates, formula, training):
-    """Deny all potential GNPS/MB units before touching any experimental assignment."""
     blocked = label < 0
     blocked[candidates[~np.isin(formula[candidates], formula[training])]] = True
     return family.touches(label, blocked)
@@ -85,7 +78,6 @@ def guard():
 
 
 def provenance(veto, scans=None):
-    """A post-lock capacity check. No roster or identity-specific result enters a released veto."""
     owners, _ = judge.private(judge.PIN)
     require(sha(META) == panel_spectra.LIBRARY_META, "wrong library meta")
     subset = (

@@ -1,9 +1,3 @@
-"""Read the immutable 40125 fit with its actual signed receipt byte count.
-
-The original producer passes 65,536 as the exact byte count when reading
-the 17,223 byte receipt. Preserve that producer and its full contract.
-"""
-
 from __future__ import annotations
 
 import json

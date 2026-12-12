@@ -1,9 +1,3 @@
-"""Opportunity-corrected proposal evidence for formula-preserving edits.
-
-Rows are coarse graph witnesses. Distinct refinements are a pruning device.
-Whole-graph equality is established later from structural certificates.
-"""
-
 import numpy as np
 from numba import njit
 
@@ -28,7 +22,6 @@ POLICIES = ("learned", "morgan", "count", "volume", "physical")
 
 
 def lookup(index):
-    """Recover (distinct parent, receiver offset) without repeating per-action values."""
     start = index["start"]
     seq = index["position"]
     row = np.full(index["sid"].size, -1, np.int64)
@@ -150,7 +143,6 @@ def recipient(index, row, user, groups, physical, prior, k):
 
 
 def select(x, density, known, width):
-    """Union the fixed support of each proposal test without refilling discarded contacts."""
     n = len(x)
     if density.shape != (n,) or known.shape != (n,) or width < 1 or not np.isfinite(density).all():
         raise ValueError("invalid screen")

@@ -1,5 +1,3 @@
-"""Exploratory counts control and shared-abundance probe for the frozen local diagnostic."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ REPORT = OUT / "teacher_control.json"
 
 @njit(cache=True)
 def own_log_weight(ids, peaks, offset, mz, off, w):
-    """Only the query's observed packed weight, before top-48 renormalization."""
     own = np.empty(len(peaks), np.float32)
     for j, s in enumerate(ids):
         p = off[s]
@@ -44,7 +41,6 @@ def own_log_weight(ids, peaks, offset, mz, off, w):
 
 @njit(cache=True)
 def training_targets(ids, peaks, offset, mz, off, w, own, fit_shared):
-    """Two measured log weights. No second weight is read for any held question."""
     target = np.empty((len(peaks), 2), np.float32)
     for j in range(len(ids)):
         s = ids[j ^ 1]

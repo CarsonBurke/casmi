@@ -1,5 +1,3 @@
-"""Extended proposal scores preserve the original denominator and independent endpoint controls."""
-
 import numpy as np
 import polars as pl
 import pytest

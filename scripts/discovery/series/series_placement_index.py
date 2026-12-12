@@ -1,5 +1,3 @@
-"""Conditional substituent rates by bounded rooted neighbourhoods outside a formula fold."""
-
 import json
 
 import numpy as np

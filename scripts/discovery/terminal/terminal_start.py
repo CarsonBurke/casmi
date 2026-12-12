@@ -1,5 +1,3 @@
-"""Run the frozen writer's terminal selector before loading any answer data."""
-
 import hashlib
 import json
 

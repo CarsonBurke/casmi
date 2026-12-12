@@ -1,5 +1,3 @@
-"""Learn attachment context from disconnected molecular components, without ion data."""
-
 from __future__ import annotations
 
 import torch
@@ -12,7 +10,6 @@ TRUNK = ("atom", "start", "link", "graph_layers", "graph_norm")
 
 
 def disconnect(g, rows):
-    """Drop hidden edges in both directions. The only signal about a port is its original atom fields."""
     cut = rows[:, :2].long().clamp_max(g.bond.size(1) - 1)
     cut = torch.stack((cut[:, 0], torch.where(rows[:, 1] == 255, cut[:, 0], cut[:, 1])), 1)
     hide = torch.zeros_like(g.bond, dtype=torch.bool).scatter_(1, cut, True)
@@ -27,8 +24,6 @@ def ports(x, rows):
 
 
 class Compatibility(nn.Module):
-    """Symmetric indefinite inner product. Identical anchors force zero switch margin."""
-
     def __init__(self, d):
         super().__init__()
         self.head = nn.Sequential(atom_ion.Norm(d), nn.Linear(d, d), nn.SiLU(), nn.Linear(d, 128))

@@ -1,5 +1,3 @@
-"""Exhaustive comparison for the subset recurrence and candidate elimination."""
-
 from itertools import combinations
 
 import numpy as np

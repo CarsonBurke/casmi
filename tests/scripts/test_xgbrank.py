@@ -1,17 +1,3 @@
-"""casmi.xgbrank and the ranker lab's XGBoost learner (`lab.fit_xgb`, the x-* arms).
-
-- The mapping: on a fixture where both learners bin every value apart, XGBoost's trees under
-  `params_from_lightgbm` give LightGBM lambdarank's scores to float rounding over 20 rounds, with weights at any
-  scale; without the mapping's two factors they do not. The trees are stumps: below the root LightGBM never splits a
-  node on a feature none of whose splits gained at an ancestor (its `is_splittable` pruning), which XGBoost has no
-  counterpart for, so deeper trees part at the first such node (casmi.xgbrank's docstring).
-- The lab's fit on a small synthetic lab (CPU here; on the GPU in the `gpu` tests): every shortlist row scored by its
-  own fold's saved model, each rung equal to the model truncated there; the fold's rows, copies, labels and per-query
-  weights as fit_gbdt builds them; the categorical features as XGBoost categoricals; two fits equal bit for bit.
-
-XGBoost and CuPy are the project's `ranker` dependency group (installed by default); the GPU tests run in an mlq job.
-"""
-
 import json
 import sys
 from pathlib import Path
@@ -28,8 +14,6 @@ import lab  # noqa: E402
 
 
 def ranking_fixture(seed: int = 0, groups: int = 30):
-    """Queries of 5-40 rows (above and below the truncation level), one or two positives each, integer-valued
-    features (every value its own bin in both learners), rows in qid order."""
     rng = np.random.default_rng(seed)
     sizes = rng.integers(5, 41, groups)
     qids = np.repeat(np.arange(groups), sizes)
@@ -84,8 +68,6 @@ def test_params_refuse_what_they_cannot_map():
 
 @pytest.mark.parametrize("scale", [1.0, 1e-3])
 def test_round0_row_hessians_are_xgboosts(scale):
-    """`row_hessians` against XGBoost's own first round: every leaf's cover (its rows' Hessian sum) of a deep tree,
-    on graded labels, unequal query weights, queries past the truncation level and a query of equal labels."""
     x, _, qids, sizes = ranking_fixture(seed=3)
     rng = np.random.default_rng(4)
     label = rng.integers(0, 4, len(qids)).astype(np.float32)
@@ -134,8 +116,6 @@ NAMES = ["s1", "s1_gap", "edit_kind", "prior", "anb_s1", "in_coconut", "in_lotus
 
 
 def synthetic_lab(tmp_path: Path, seed: int = 0, n_q: int = 40, arm: "lab.Arm | None" = None) -> "lab.Training":
-    """A lab of `n_q` queries in the shapes `lab.training` gives: full lists (6-30 rows), training rows (the full rows
-    less a few held rows), cleared copies of some trained queries, untrained queries (weight 0), family folds."""
     rng = np.random.default_rng(seed)
     sizes = rng.integers(6, 31, n_q)
     qid_f = np.repeat(np.arange(n_q), sizes)
@@ -239,8 +219,6 @@ def test_xgb_twins_of_the_e180_arms():
 
 @pytest.mark.gpu
 def test_two_gpu_fits_are_equal_bit_for_bit_and_each_rung_is_the_truncated_model(tmp_path):
-    """Two fits of one arm on the card: the same OOF bits and the same saved models; each rung the model truncated
-    there, as the DMatrix path predicts it."""
     t = synthetic_lab(tmp_path, n_q=60)
     runs = []
     for r in range(2):

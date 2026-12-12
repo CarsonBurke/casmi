@@ -1,5 +1,3 @@
-"""Signed controls, role equality and tensor checks for the two new estimators."""
-
 from types import SimpleNamespace
 
 import numpy as np

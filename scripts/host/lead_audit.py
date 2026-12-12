@@ -1,17 +1,3 @@
-"""The lead's standing audit, one command: where the host CPU is going, and what work is stranded off main.
-
-    python scripts/host/lead_audit.py            # both sections
-    python scripts/host/lead_audit.py cpu        # CPU by worktree and root job, against the host's load
-    python scripts/host/lead_audit.py branches   # per branch: commits not in main, commits of main it lacks, dirty files
-    python scripts/host/lead_audit.py admission  # cpujob's mlq jobs: declared, measured, why one waits
-
-Run it every lead cycle (AGENTS.md, "Lead"). CPU: every casmi job using more than a core should be one whose price
-(CPU-s against its analytic minimum) the lead has seen; anything else is a question to its owner. Branches: an
-established result or speedup that sits off main is a defect, as is a worktree far behind main's fixes. Admission:
-cpujob's jobs are mlq jobs (cpujob-NAME), admitted by mlqd's controller on their measured use; a cap far above the
-measured peak is room the job may still take, and a queued job's reason says what it waits for.
-"""
-
 from __future__ import annotations
 
 import json
@@ -43,8 +29,6 @@ def _cwd(pid: int) -> str:
 
 
 def _job(pid: int, procs: dict) -> tuple[int, str]:
-    """The process a pool worker belongs to: the nearest ancestor that isn't a forkserver, resource tracker or
-    compile worker (those are plumbing, the job is their parent)."""
     plumbing = ("multiprocessing.forkserver", "multiprocessing.resource_tracker", "compile_worker")
     while pid in procs and any(p in procs[pid][2] for p in plumbing):
         pid = procs[pid][0]

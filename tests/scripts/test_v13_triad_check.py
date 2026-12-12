@@ -1,5 +1,3 @@
-"""Hosted receipts must prove both a complete baseline and the selected guarded intervention."""
-
 import json
 from pathlib import Path
 

@@ -1,5 +1,3 @@
-"""Selection-free handoff on the original retained parent equations, with no target imports."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,7 +14,6 @@ PINS = {
 
 
 def prices(stage, arrays):
-    """FP64 precursor increments, in exactly the signed stage's original 128 target order."""
     role = issue.role(stage)
     x, raw, _ = issue.load(PINS[stage], stage)
     source = issue.PLANS[role]

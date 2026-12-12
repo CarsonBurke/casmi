@@ -1,5 +1,3 @@
-"""Triple comparisons are valid only within the same question, support and arithmetic."""
-
 from types import SimpleNamespace
 
 import numpy as np

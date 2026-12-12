@@ -1,5 +1,3 @@
-"""Compare immutable role-local mappings and axes, never read outcomes."""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +51,7 @@ def run(role, oracle):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=path_archive.ROLES)
     p.add_argument("--oracle", action="store_true")
     args = p.parse_args()

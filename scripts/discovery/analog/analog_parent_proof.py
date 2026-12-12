@@ -1,5 +1,3 @@
-"""Prove all addressed parent bits against the 39190 projection before pricing."""
-
 from __future__ import annotations
 
 import argparse
@@ -67,7 +65,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         doc = run(parser.parse_args().pin)

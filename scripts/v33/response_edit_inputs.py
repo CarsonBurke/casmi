@@ -1,5 +1,3 @@
-"""Issue ordered single-observation edit features for one fixed V34 projection under cpujob."""
-
 from __future__ import annotations
 
 import argparse
@@ -71,7 +69,6 @@ def _transfer():
 
 
 def _verify(store, rows, sp, ids, peaks, repeats, out):
-    """Rebuild isolated votes of both acquisition positions in reversed candidate order."""
     subset = np.linspace(0, len(rows) - 1, 32, dtype=int)
     sizes = np.diff(peaks.off)
     for position in range(repeats):
@@ -140,7 +137,7 @@ def run(transfer):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--transfer", action="store_true")
     args = p.parse_args()
     with Scope() as usage:

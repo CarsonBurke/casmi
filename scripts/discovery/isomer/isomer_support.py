@@ -1,10 +1,3 @@
-"""Fixed TRAIN (0,) catalogue alternatives shared by exact composition.
-
-Group g has packed negatives bits[off[g]:off[g+1]]. Add log_weight[g]
-to their training logits only. Include the distinct fitting identities
-for g exactly once as separate, unsampled terms, including the target.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -148,5 +141,4 @@ def _open(root: Path, pin: str):
 
 
 def load() -> Support:
-    """Verify the declared receipt and full bit payload on the same read-only mapping."""
     return _open(ROOT, RECEIPT_SHA)

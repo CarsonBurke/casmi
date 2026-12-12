@@ -1,5 +1,3 @@
-"""Cross-check optimized basis projection against independent signed pair scoring."""
-
 from __future__ import annotations
 
 import json

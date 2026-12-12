@@ -1,5 +1,3 @@
-"""casmi.data.switch_decoys on small molecules."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Label-blind, key-deduplicated nomination across independent score channels."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -15,19 +13,11 @@ RRF_OFFSET = 60
 
 def nominate(rows: pl.DataFrame, readers: Sequence[str], *, limit: int = MAX_CANDIDATES,
              identity: str = "mkey") -> pl.DataFrame:
-    """Rank keys by best reader rank, breaking ties by reciprocal rank fusion."""
     return nominate_many(rows, {"union": readers}, limit=limit, identity=identity)["union"]
 
 
 def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
                   limit: int = MAX_CANDIDATES, identity: str = "mkey") -> dict[str, pl.DataFrame]:
-    """Evaluate reader unions sharing one exact-key ranking per channel.
-
-    Larger scores are better. Nonfinite scores abstain, and ties receive the
-    worst rank of the tied block. Each reader ranks a metric key at its best
-    drawing. The first best-ranking reader supplies the physical drawing.
-    The final key tiebreak is independent of source row order.
-    """
     limit = index(limit)
     if not 1 <= limit <= MAX_CANDIDATES:
         raise ValueError(f"nomination limit must be between 1 and {MAX_CANDIDATES}")

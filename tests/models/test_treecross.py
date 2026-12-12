@@ -1,5 +1,3 @@
-"""Unit tests for TreeCrossFormer v3: CleavedBond, IntensityBudget, Swapped-Perm, SymmetricBiQueue, and isolation."""
-
 from __future__ import annotations
 
 import pytest
@@ -207,7 +205,6 @@ def test_treecross_v3_forward_backward_perm_and_poe_isolation():
 
 
 def test_cleaved_bond_exact_cut_counts_and_full_union_gating():
-    """Verify diagonal code 5 is excluded, single/arom/hetero cuts are exact, and full-molecule union is gated to 0."""
     model = TreeCrossFormer(_tiny_cfg()).eval()
     A = 6
     a_raw = torch.randn(1, A, 32)
@@ -345,7 +342,6 @@ def test_donor_centered_gauge_and_perm_var_penalize_query_independent_prior():
 
 
 def test_treecross_v5_yield_head_intensity_invariance_detach_and_quartet():
-    """Verify YieldHead is 100% intensity-free, detached from score, and trains cleanly with KL + quartet."""
     torch.manual_seed(11)
     cfg = _tiny_cfg()
     cfg.use_yield_head = True
@@ -387,7 +383,6 @@ def test_treecross_v5_yield_head_intensity_invariance_detach_and_quartet():
 
 
 def test_treecross_v5_group_frag_dropout_and_zero_nfrags_leak():
-    """Verify group-level frag_dropout masks YieldHead cleanly and w_2c_excess never leaks -n_frags(c)."""
     torch.manual_seed(17)
     cfg = _tiny_cfg()
     cfg.use_yield_head = True
@@ -415,7 +410,6 @@ def test_treecross_v5_group_frag_dropout_and_zero_nfrags_leak():
 
 
 def test_treecross_v5_unbiased_antiprior_and_xform_margin():
-    """Verify perm_pair is bounded >= 0 on anti-correlated p1=-p2, fires on f(c), and xform lifts truth above sp_mean."""
     batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4, perm_queries=4)
     B_q, C = 4, 4
     base = torch.tensor(
@@ -454,7 +448,6 @@ def test_treecross_v5_unbiased_antiprior_and_xform_margin():
 
 
 def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scale():
-    """Verify v6.1 SO groups send ZERO CE grad into score_perm, ZERO bi_iso grad into SO decoys, and keep sd>=0.20 scale-invariant."""
     import numpy as np
 
     from casmi.treecross.data import _mass_balanced_weights
@@ -557,7 +550,6 @@ def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scal
 
 
 def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
-    """Verify v6b LibraryDonorReadout adapter: step-0 exact zero-init equivalence, sidecar assembly, and aux CE grads."""
     import numpy as np
 
     from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
@@ -657,7 +649,6 @@ def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
 
 
 def test_treecross_v7_ssmax_p2a_hit_bias_perm_scale_norm_and_ce_nan():
-    """Verify v7 SSMax small-N positivity, L1/L2 p2a_hit_bias grad flow, scale-normalized perm_pair, and ce=NaN parity."""
     from casmi.treecross.model import _qk_ssmax_scale
 
     log_s = torch.zeros(4)
@@ -747,7 +738,6 @@ def test_treecross_optimizer_and_ema_step():
 
 
 def test_dualpol_bridge_view_split_f_invariance_and_grad_flow():
-    """Verify _split_disjoint_views, DualPol-Bridge forward/backward, and exact f(c) invariance of cv_ce & cv_kl."""
     import numpy as np
 
     from casmi.treecross.data import _split_disjoint_views

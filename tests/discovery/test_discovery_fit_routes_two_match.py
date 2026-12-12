@@ -1,5 +1,3 @@
-"""Seam tests for sparse FIT carrier and geometry reuse."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

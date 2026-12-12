@@ -1,5 +1,3 @@
-"""Apply the frozen V34 readers to unlabelled competitions between two candidate structures."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Independent assembly, archive integrity, score-only replay and Rule-4 gate controls."""
-
 import csv
 import json
 from dataclasses import asdict, replace
@@ -291,7 +289,6 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
     legacy_raw,
     disable_alt_hyps,
 ):
-    """Perfect production ranks cannot compensate for changed inputs or either archive failure."""
     chosen = [(f"{group}-{i}", group) for group in gate._REPLAY_GROUPS for i in range(10)]
     uids = [u for u, _ in chosen]
     (tmp_path / "panel_meta.json").write_text('{"truth_key_by_uid": "forbidden"}')

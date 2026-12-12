@@ -1,5 +1,3 @@
-"""Exact small contradiction, packing and score-sweep fixtures."""
-
 from fractions import Fraction
 from itertools import product
 

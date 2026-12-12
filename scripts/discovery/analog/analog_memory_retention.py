@@ -1,5 +1,3 @@
-"""Freeze pre-physical and measured support for every already-issued 39334 candidate."""
-
 from __future__ import annotations
 
 import argparse
@@ -170,7 +168,7 @@ def load(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=("history", "prospective"))
     args = p.parse_args()
     with usage.Scope() as scope:

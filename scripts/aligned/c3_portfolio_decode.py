@@ -1,23 +1,3 @@
-"""Phase 2A Zero-Shot Multi-Prompt DB-Seed + Measured-Analog C3 Portfolio Decoder (512 draws = 8 x 64).
-
-Tests whether breaking single-prompt draw saturation and feeding top-4 E2E-v5 / writer DB decoys (with guarded
-`v4-mle` simulated fragment peaks -> exact ModiFinder `p_analog` + rank-calibrated `c_feat`) alongside measured
-`clean_lib` analogs lifts C3 de novo reach@25/@100/@512 and canonical C3 MRR@25 at the exact same 512-draw budget.
-
-8 portfolio slices per query (64 draws each, total 512 draws):
-  0 (T=1.00): clean_lib top-4 [L1, L2, L3, L4]         (baseline single-prompt arm)
-  1 (T=1.15): clean_lib top-4 [L1, L2, L3, L4]         (diversity / anti-collapse)
-  2 (T=1.00): focused DB seed #1 [DB1, L1, L2, L3]
-  3 (T=1.00): focused DB seed #2 [DB2, L1, L2, L3]
-  4 (T=1.00): focused DB seed #3 [DB3, L1, L2, L3]
-  5 (T=1.00): focused DB seed #4 [DB4, L1, L2, L3]
-  6 (T=1.00): pure DB seeds [DB1, DB2, DB3, DB4]
-  7 (T=1.15): blind (k=0, novel out-of-family scaffolds)
-
-Emits `<panel>_w0p00.npz` (with extra `slice_id` and `seed_ik14`) + `<panel>_meta.parquet` directly compatible with
-`scripts/aligned/stage1_guided_eval.py` and `stage1_guided_decode.py --rescore-dir`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -106,7 +86,6 @@ SLICE_NAMES, SLICE_TEMPS, SLICE_KINDS = PRESETS["v1"]
 
 def _select_top4_db_seeds(panel: str, qids: np.ndarray, truth_keys: list[str],
                           db_path: Path, e2e_path: Path | None, score_col: str) -> tuple[list[list[str]], list[str]]:
-    """Return per-query top-4 non-truth DB decoy `ik14`s (strictly asserting 0 truth keys!) and deduplicated ik14 list."""
     db = pl.read_parquet(db_path, columns=["qid", "ik14", "is_true", "writer_canon"]).filter(~pl.col("is_true"))
     if e2e_path is not None and e2e_path.exists():
         e2e = pl.read_parquet(e2e_path, columns=["qid", "ik14", "score"])
@@ -137,7 +116,6 @@ def _select_top4_db_seeds(panel: str, qids: np.ndarray, truth_keys: list[str],
 
 
 def _ik14_graph_rows(iks: list[str]) -> np.ndarray:
-    """Map deduplicated `ik14` list -> drawn-graph cache rows (`-1` where absent)."""
     s = pl.Series("ik14", iks)
     db = (
         pl.scan_parquet(DATABASE).select("ik14").with_row_index("db_row")
@@ -165,8 +143,6 @@ def _simulate_db_seed_bank(
     top_k: int = 96,
     inputs: tuple | None = None,
 ) -> dict[str, np.ndarray]:
-    """Simulate monoisotopic `[M+H]+` (carrier 0) & `[M-H]-` (carrier 3) stepped 20/40/60 eV spectra for all unique
-    DB seed molecules using guarded `v4-mle`, returning a mini carrier peak bank compatible with `fill_peak_analog`."""
     t0 = time.monotonic()
     n = len(uniq_iks)
     cand_rows, formulas, gr, adducts = inputs if inputs is not None else seed_inputs(uniq_iks, ik_to_formula, cand_store)
@@ -261,7 +237,6 @@ def _fill_hybrid_context_chunk(
     db_bank: dict[str, np.ndarray],
     cand_store: Candidates,
 ) -> dict[str, np.ndarray]:
-    """Fill `(c_tok, c_formula, c_feat, p_analog)` for one portfolio slice `slice_kind` over `n` queries."""
     n = len(formulas)
     K = config.context
     la = context_len(config.max_len)
@@ -375,7 +350,6 @@ def _fill_hybrid_context_chunk(
 
 
 def _cast_decoder_bf16(model, dtype: torch.dtype) -> None:
-    """Keep decoder linear weights/biases resident in `dtype` (bf16 on 5090) to halve autoregressive memory bandwidth."""
     if dtype not in (torch.bfloat16, torch.float16):
         return
     stacks = [model.remaining, model.decoder, model.output]
@@ -600,7 +574,7 @@ def archived_seeds(path: Path, qids: np.ndarray, held_keys: list[str]) -> tuple[
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, default=DEFAULT_RUN)
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--analog-store", type=Path, default=DEFAULT_ANALOG_STORE)

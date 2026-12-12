@@ -1,14 +1,3 @@
-"""Fragment means and attention without expanded membership or copied token rows.
-
-The atom-side inputs are FP32, including under autocast. All sums and divisions
-stay FP32; only the output is rounded to the requested dtype. The three pooled
-blocks are written side by side into one (slots, 3d) tensor, the layout the
-fragment MLP's first layer reads, so no concatenation copies them again.
-Each backward program owns a token tile and visits that row's chunks in stable
-order. Molecule sums and their adjoints use stable grouped reductions as well:
-there are no floating-point atomics, including for padding slots owned by mol 0.
-"""
-
 import torch
 import triton
 import triton.language as tl
@@ -23,7 +12,6 @@ def _membership(lo, hi, base, pos):
 
 
 def _groups(index: torch.Tensor, size: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Static-size CSR, including empty groups; no scalar reads or host syncs."""
     order = torch.argsort(index, stable=True)
     starts = torch.searchsorted(index[order], torch.arange(size + 1, device=index.device, dtype=index.dtype))
     return order, starts
@@ -235,8 +223,6 @@ def fragment_pool_reference(h32: torch.Tensor, w: torch.Tensor, wv: torch.Tensor
                             frag_hi: torch.Tensor, frag_base: torch.Tensor, chunk_row: torch.Tensor,
                             frag_mol: torch.Tensor, tok_mol: torch.Tensor, mol_atoms: torch.Tensor,
                             *, output_dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """`fragment_pool` in plain torch ops, differentiable by autograd: the membership matrix from the bit masks,
-    each chunk's copy of its token row, and batched products. The CPU implementation, and the tests' oracle."""
     rows, length, d = h32.shape
     slots, chunks, p = frag_lo.numel(), chunk_row.numel(), w.shape[-1]
     with torch.autocast(h32.device.type, enabled=False):
@@ -257,24 +243,6 @@ def fragment_pool(h32: torch.Tensor, w: torch.Tensor, wv: torch.Tensor, frag_lo:
                   frag_hi: torch.Tensor, frag_base: torch.Tensor, chunk_row: torch.Tensor,
                   frag_mol: torch.Tensor, tok_mol: torch.Tensor, mol_atoms: torch.Tensor,
                   *, output_dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """Return ``[mean_in | attn_in | mean_out]`` (slots, 3d) for every slot, including padding.
-
-    ``h32``/``wv`` are contiguous (rows, row_len, d), ``w`` is (rows, row_len,
-    heads), all CUDA FP32. Heads divide d, with at most 64 features per head.
-    Flattened slot vectors are chunk-major, with equal slots per chunk; bits
-    index atoms relative to each slot's ``frag_base`` in ``chunk_row[chunk]``.
-    ``tok_mol`` is the flattened token-to-molecule map; ``frag_mol`` includes
-    padding ownership (normally 0). Integer metadata is contiguous int32/int64;
-    the two atom masks are int64 bit patterns. Index values must be in range.
-
-    Neither chunks nor slots need sorted ownership. All grouping happens on
-    device, with fixed output sizes, so compilation and graph replay are safe.
-    ``mol_sum`` includes every token assigned to a molecule: callers zero
-    nonatom h32 exactly as in ForwardModel. The attention weights and weighted
-    values retain independent gradients, which flow into pool_q and pool_v.
-
-    On the CPU (tests, toy runs) it is `fragment_pool_reference`, the same function in plain torch ops.
-    """
     if h32.device.type == "cpu":
         return fragment_pool_reference(h32, w, wv, frag_lo, frag_hi, frag_base, chunk_row, frag_mol, tok_mol,
                                        mol_atoms, output_dtype=output_dtype)

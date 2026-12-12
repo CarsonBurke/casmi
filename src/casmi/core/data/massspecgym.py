@@ -1,14 +1,3 @@
-"""MassSpecGym v1.5 (`MassSpecGym1.5.tsv`), read into the competition training file's columns with strict
-Zero-NIST / Zero-Proprietary audit.
-
-Input (data/raw/massspecgym/):
-  MassSpecGym1.5.tsv  MIT-licensed open benchmark release (explicitly allowed by AGENTS.md / Oct 17 host clarification;
-                      RDKit-restandardized SMILES, zero NIST spectra).
-
-All spectra are positive-mode MS/MS (`[M+H]+`, `[M+Na]+`) measured on Orbitrap or QTOF (`high_res_only=True` drops
-records with missing instrument type).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,7 +23,6 @@ COLUMNS = (
 
 
 def read_release(path: Path = TSV, adduct_spellings: list[str] = ()) -> tuple[pl.DataFrame, dict]:
-    """Read `MassSpecGym1.5.tsv` into competition-file columns with provenance audit counts."""
     raw = pl.read_csv(
         path,
         separator="\t",

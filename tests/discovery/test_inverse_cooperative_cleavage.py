@@ -1,5 +1,3 @@
-"""Compare both pair measures and their adjoints with explicit enumeration."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

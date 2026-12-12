@@ -1,9 +1,3 @@
-"""Export scalar rank weights and check the standalone issuer on development.
-
-Run python -m scripts.discovery.verify_arbiter under cpujob at the repo root.
-Every use of the family fold assignment stays in this external verifier.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -28,7 +22,6 @@ TARGET = reference.ROOT / "arbiter_issue"
 
 
 def standalone():
-    """Use the exact path that works in a CPU image without the v33 package."""
     spec = importlib.util.spec_from_file_location("writer_arbiter", SOURCE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -36,7 +29,6 @@ def standalone():
 
 
 def pack(module, fits):
-    """Allowlist the 75 floating-point rank coefficients. Drop outside logits."""
     package = {"schema": module.SCHEMA}
     for name, columns in (("global", reference.GLOBAL), ("gate", reference.FEATURES)):
         require(len(columns) == module.WIDTH[name], "wrong feature count")
@@ -47,7 +39,6 @@ def pack(module, fits):
 
 
 def rank_bounds(trial, base):
-    """Sharp bounds with unrestricted answers, one match per unique issued key."""
     low, high, overlap, top = [], [], [], []
     for a, b in zip(trial, base, strict=True):
         require(len(set(a)) == len(a) and len(set(b)) == len(b), "duplicate issued key")
@@ -89,7 +80,6 @@ def inputs(ids):
 
 
 def issue(module, package, name, folds, search, writer):
-    """Caller supplies one scalar fold per batch. This path has no labels."""
     ranked = [None] * len(folds)
     for fold in range(module.FOLDS):
         model = module.WriterArbiter(package, variant=name, fold=fold)
@@ -102,7 +92,6 @@ def issue(module, package, name, folds, search, writer):
 
 
 def reconstruct(name, d, fits, folds):
-    """Original held-fold design, independent of the portable inference path."""
     columns = reference.GLOBAL if name == "global" else reference.FEATURES
     scores = np.full(len(d.x), np.nan)
     for fold, fit in fits[name].items():
@@ -129,7 +118,6 @@ def verify(keys, start, issued, scores, depth):
 
 
 def grade(d, keys, truth, cells, scores, lists, primary):
-    """Answers are first joined here, after the blind checks and ranking bounds."""
     y = truth[d.owner] == keys
     output = {}
     for name, score in scores.items():

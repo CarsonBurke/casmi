@@ -1,5 +1,3 @@
-"""Conservative witnesses of identical physical input under the directed bridge reader."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,11 +17,6 @@ DIFFERENT, OBSERVED, FULL = 0, 1, 2
 
 @njit(cache=True)
 def _side(whole, cut, root, direction, dest):
-    """Lossless integer coordinates for cleavage_features.sides_reference.
-
-    Each coordinate decodes to columns of the reader's side features. Both
-    directions carry n, so the denominator of atom_fraction is also equal.
-    """
     elem, hc, shape, ring = root[0], root[1], root[2], root[3]
     dest[0] = 7 if 7 <= elem <= 10 else (2 if elem > 10 else elem)
     dest[1] = hc
@@ -47,7 +40,6 @@ def _side(whole, cut, root, direction, dest):
 
 @njit(cache=True)
 def _events(hits, lo, hi, right, flip, used):
-    """Within one matched cut retain each physical peak, carrier and error."""
     count = hi - lo
     used[:count] = False
     for i in range(lo, hi):
@@ -73,12 +65,6 @@ def all_equal(x, y, start, stop):
 
 @njit(cache=True)
 def _compare(index, sites, whole, off, cuts, at, hits, left, right):
-    """Test exact equality modulo cut, direction and assignment permutations.
-
-    Bijections between equal multisets need no backtracking since compatibility
-    here is an equivalence relation. Matched events force hit-bearing cuts
-    to map to hit-bearing cuts, so empty cuts can be checked separately.
-    """
     answer = np.zeros(len(left), np.uint8)
     capacity = 0
     for a in range(len(whole)):
@@ -214,11 +200,6 @@ PINS = {
 
 
 def remaining(scores, left, right, reached, weights):
-    """Optimistic exact-arithmetic ranking after removing every non-equivalent rival.
-
-    This is an oracle about fixed strict order, with ties awarded to the
-    answer. The production receiver uses a separate floating-point tie band.
-    """
     n, width = scores.shape
     require(
         reached.shape == weights.shape == (n,)
@@ -328,7 +309,7 @@ def inspect(role):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=PINS)
     args = parser.parse_args()
     with usage.Scope() as scope:

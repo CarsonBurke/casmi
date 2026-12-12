@@ -1,29 +1,3 @@
-"""Compact training stores of the inverse model, built once per content and read by the device collator.
-
-Everything a training batch reads that does not depend on the sampled batch is computed here once, not per step and
-not per run: the spectra's packed peaks and the annotation of every peak against its structure's formula, and each
-molecule's fingerprint, graph record and fragments. `casmi.inverse.collate.DeviceCollator` keeps them resident on the
-GPU (or the spectrum side in host memory) and assembles each batch there, byte for byte the batch
-`casmi.inverse.data.InverseShape.collate` writes.
-
-Two kinds of part, each a directory of arrays keyed by a digest of everything its contents depend on (`SpectrumPart.key`,
-`MoleculePart.key`: input files by path, size and mtime, the code computing them, the recipe). Runs that differ in what
-the model does with a batch (dropouts, losses, learning rates, seed, epochs) share them all; the spectrum part depends
-on the spectrum recipe alone, the structure and formula decoy tables are stored whole, and the decoy tables owned by
-structures (hard, foreign, mined, generated) hold the rows of the structures a run trains or ranks them for
-(`casmi.inverse.train.store_parts`), so a run with another split or another set of sampled kinds builds those anew:
-
-- spectra: the training store's eligible spectra (`casmi.training.eligible_spectra`'s fields), each its top-`max_peaks`
-  peaks in m/z order (`spectrum_peaks`), its base peak, the cross head's queries without peak dropout (`cross_top`) and
-  the compact annotation (`ANN_BYTES`) of its precursor and of every peak against its structure's formula;
-- molecules: rows of one structure table (`casmi.inverse.train.TABLES`): fingerprints (CSR), graph records
-  (`casmi.molgraph`) and fragments (`casmi.inverse.fragments.molecule_fragments`: the low atom-mask word and the cut
-  count of each, mass-ascending; the high word only for molecules of more than 64 atoms). Fragment masses are not
-  stored: the collator recomputes them on the device in the enumeration's own order (bit-exact).
-
-    uv run python -m casmi.inverse.store --config runs/inverse/<run>/config.json  # build what a run needs
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,13 +33,10 @@ def _stat(path: Path) -> dict:
 
 
 def _source_digest(*objects) -> str:
-    """Digest of the source of the functions or modules a part's contents are computed by."""
     return hashlib.sha256("".join(inspect.getsource(o) for o in objects).encode()).hexdigest()
 
 
 def _chem_digest() -> str:
-    """Digest of what the parts read from `casmi.chem`: the element masses and formula parsing (the module whole
-    would make every unrelated chem edit rebuild the stores)."""
     from casmi import chem
 
     values = {"monoisotopic": chem.MONOISOTOPIC, "electron": chem.ELECTRON, "elements": chem.ELEMENTS,
@@ -74,7 +45,6 @@ def _chem_digest() -> str:
 
 
 def _workers(parts: list[dict]) -> dict:
-    """The pool's CPU seconds and largest worker peak RSS (`casmi.usage.Workers`) from the chunks' readings."""
     from casmi.usage import Workers
 
     readings = Workers()
@@ -84,9 +54,6 @@ def _workers(parts: list[dict]) -> dict:
 
 
 class _NpyStream:
-    """An .npy file written by appending chunks along its first axis, so it is never whole in memory; its header (a
-    fixed `HEADER` bytes, format 1.0) is written on close, once the length is known."""
-
     HEADER = 128
 
     def __init__(self, path: Path, dtype, tail: tuple = ()):
@@ -115,11 +82,6 @@ class _NpyStream:
 
 
 class _PartWriter:
-    """A part's arrays written under a temporary name (whole with `save`, or streamed in chunks with `stream`), then
-    `commit`ted with its manifest by renaming the directory into place. Used as a context manager under the part's
-    lock: the temporary directories of earlier builds of the part (killed ones) are removed first, and this one's
-    if the build raises before its commit."""
-
     def __init__(self, path: Path):
         self.path = path
         self.tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
@@ -156,8 +118,6 @@ class _PartWriter:
 
 
 class _MemorySink:
-    """`_PartWriter`'s interface collecting the arrays in memory (`arrays`): parts built in tests."""
-
     def __init__(self):
         self.arrays: dict[str, np.ndarray] = {}
         self.chunks: dict[str, tuple[list, np.dtype, tuple]] = {}
@@ -186,8 +146,6 @@ def _pool(workers: int):
 
 @dataclass(frozen=True)
 class SpectrumRecipe:
-    """What a spectrum part's contents depend on beyond the stores: eligibility, the peak cut and the queries."""
-
     min_peaks: int
     max_abs_ppm: float
     high_res_only: bool
@@ -204,7 +162,6 @@ class SpectrumRecipe:
 
 
 def _ann_compact(ann: np.ndarray) -> np.ndarray:
-    """(n, N_ANN) int16 annotations as (n, ANN_BYTES) uint8 records."""
     from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHES
 
     assert ((ann[:, :N_ELEMENTS] < 256).all() and (ann[:, A_MATCHES] < 256).all() and (ann[:, A_KIND] < 256).all()), \
@@ -218,8 +175,6 @@ def _ann_compact(ann: np.ndarray) -> np.ndarray:
 
 
 def ann_expand(rec: np.ndarray, formula: np.ndarray) -> np.ndarray:
-    """(..., ANN_BYTES) records against `formula` (broadcastable (..., N_ELEMENTS)) as (..., N_ANN) int16: the
-    annotation `casmi.inverse.annotate.annotate` writes."""
     from casmi.inverse.annotate import N_ANN
 
     E = N_ELEMENTS
@@ -238,8 +193,6 @@ def ann_expand(rec: np.ndarray, formula: np.ndarray) -> np.ndarray:
 
 
 def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: int, cross_peaks: int) -> dict:
-    """Part arrays (`SpectrumPart`, without offsets: `n_peaks`, `q_len`) of spectra `ids` of a SpectrumStore, each
-    annotated against its row of `formulas`."""
     from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
     from casmi.inverse.data import cross_top
 
@@ -280,9 +233,6 @@ def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: i
 
 
 def write_spectrum_part(sink, chunks, ids: np.ndarray, formulas: np.ndarray) -> list[dict]:
-    """A part's arrays written to `sink` (`_PartWriter`, `_MemorySink`) as they come: spectra `ids`, the formulas
-    annotated against, and `spectrum_arrays` of consecutive chunks of them (an iterable, consumed once). Only the
-    per-spectrum lengths are held whole. Returns the chunks' "usage" readings."""
     sink.save("spec", np.asarray(ids, np.int64))
     sink.save("formula", np.asarray(formulas, np.int16))
     names = {"mz": (np.float64, ()), "inten": (np.float32, ()), "base": (np.uint8, ()), "q_idx": (np.uint8, ()),
@@ -303,7 +253,6 @@ def write_spectrum_part(sink, chunks, ids: np.ndarray, formulas: np.ndarray) -> 
 
 
 def spectrum_part_arrays(chunks: list[dict], ids: np.ndarray, formulas: np.ndarray) -> dict[str, np.ndarray]:
-    """`write_spectrum_part` into memory: spectra `ids`, their formulas and their chunks."""
     sink = _MemorySink()
     write_spectrum_part(sink, chunks, ids, formulas)
     return sink.done()
@@ -323,8 +272,6 @@ def _spectra_chunk(task) -> dict:
 
 
 class _Part:
-    """A part's arrays (memory-mapped when opened from its directory) and manifest."""
-
     def __init__(self, arrays: dict[str, np.ndarray], manifest: dict, path: Path | None = None):
         self.arrays, self.manifest, self.path = arrays, manifest, path
         for k, v in arrays.items():
@@ -336,12 +283,6 @@ class _Part:
 
 
 class SpectrumPart(_Part):
-    """The eligible spectra of a spectrum store under a recipe (module docstring). Arrays, by part row: `spec` (the
-    store's spectrum id, ascending), `peak_off`, `mz` (float64), `inten` (float32, sqrt-scaled to max 1), `base` (the
-    base peak's index), `q_off`/`q_idx` (cross-head queries without dropout, indices into the spectrum's peaks),
-    `ann` (a record per peak against the structure's formula), `ann_prec` (the precursor's) and `formula`
-    (the formula annotated against)."""
-
     @staticmethod
     def key(spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> str:
         from casmi.inverse import annotate, data
@@ -362,8 +303,6 @@ class SpectrumPart(_Part):
     @classmethod
     def build(cls, spectra, formula: np.ndarray, recipe: SpectrumRecipe, structures: Path, workers: int = 4,
               chunk: int = 8192) -> SpectrumPart:
-        """The part of `spectra` (a SpectrumStore) under `recipe`, built if missing; `formula` is the structure
-        table's (N_ELEMENTS counts by mol id)."""
         from casmi.training import eligible_spectra
 
         key = cls.key(spectra.path, recipe, structures)
@@ -389,8 +328,6 @@ class SpectrumPart(_Part):
 
 
 def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, np.ndarray]:
-    """Per-molecule arrays of gathered graph records (`casmi.molgraph.GraphStore.gather`): record lengths, atoms and
-    bonds, and with `cuts` the fragments (`MoleculePart`; lengths, not offsets)."""
     from casmi.inverse.fragments import molecule_fragments
 
     heads = off[:-1]
@@ -411,10 +348,6 @@ def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, n
 
 
 def write_molecule_part(sink, rows: np.ndarray, fp, chunks, cuts: int, fp_chunk: int = 1 << 18) -> list[dict]:
-    """A part's arrays written to `sink` (`_PartWriter`, `_MemorySink`) as they come: rows `rows`, their
-    fingerprints read from `fp` (a FingerprintStore of the table) a slice of rows at a time, and `molecule_arrays` of
-    consecutive chunks of them (an iterable, consumed once). Only the per-molecule lengths are held whole. Returns
-    the chunks' "usage" readings."""
     rows = np.asarray(rows, np.int64)
     sink.save("rows", rows)
     fp_idx, fp_val = sink.stream("fp_idx", np.int16), sink.stream("fp_val", np.uint8)
@@ -450,7 +383,6 @@ def write_molecule_part(sink, rows: np.ndarray, fp, chunks, cuts: int, fp_chunk:
 
 
 def molecule_part_arrays(rows: np.ndarray, fp, chunks: list[dict], cuts: int) -> dict[str, np.ndarray]:
-    """`write_molecule_part` into memory: rows `rows`, their fingerprints from `fp` and their chunks."""
     sink = _MemorySink()
     write_molecule_part(sink, rows, fp, chunks, cuts)
     return sink.done()
@@ -471,7 +403,6 @@ def _mol_chunk(task) -> dict:
 
 
 def _cached_molecule_chunks(arrays: dict[str, np.ndarray], rows: np.ndarray, cuts: int, chunk: int):
-    """Copy the packed graph and fragment records for a subset of a complete molecule part."""
     def positions(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
         offsets = np.cumsum(lengths)
         return np.arange(offsets[-1], dtype=np.int64) + np.repeat(starts - offsets + lengths, lengths)
@@ -494,11 +425,6 @@ def _cached_molecule_chunks(arrays: dict[str, np.ndarray], rows: np.ndarray, cut
 
 
 class MoleculePart(_Part):
-    """Rows `rows` of one structure table (module docstring). Arrays, by part row: `rows` (the table rows),
-    `fp_off`/`fp_idx`/`fp_val` (fingerprints, CSR), `g_off`/`g_data` (graph records), and with fragments `f_off`,
-    `f_cuts`, `f_lo` (the low mask word, int64 bits) and `f_hi_off` (each molecule's first entry in `f_hi`, its
-    fragments' high mask words, -1 for molecules of at most 64 atoms), `atoms`/`bonds` per molecule."""
-
     @staticmethod
     def key(source: int, rows: np.ndarray, cuts: int) -> str:
         from casmi.inverse import fragments, train
@@ -520,7 +446,6 @@ class MoleculePart(_Part):
     @classmethod
     def build(cls, source: int, rows: np.ndarray, graph_rows: np.ndarray, cuts: int, workers: int = 4,
               chunk: int = 32768) -> MoleculePart:
-        """Rows `rows` (ascending) of table `source`, whose graph-cache rows are `graph_rows` (per table row)."""
         from casmi.inverse import train
         from casmi.inverse.data import FingerprintStore
 
@@ -555,12 +480,11 @@ class MoleculePart(_Part):
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Builds the parts a training config reads (`casmi.inverse.train.store_parts`), on the CPU."""
     from casmi.inverse import train
     from casmi.spectra import SpectrumStore
     from casmi.usage import Scope
 
-    p = argparse.ArgumentParser(description=main.__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--config", required=True, help="a training config (json), as casmi.inverse.train reads it")
     p.add_argument("--set", nargs="*", default=[], help="config overrides, as casmi.inverse.train takes them")
     p.add_argument("--workers", type=int, default=4)

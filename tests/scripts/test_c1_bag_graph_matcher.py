@@ -1,5 +1,3 @@
-"""Unit tests for C1BagGraphMatcher (C1PeakFormer v4) and live exact_eligible C1 confirmation gate."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -85,7 +83,6 @@ class _MockMolStore:
 
 
 def _make_mock_mol_store(frag_specs: list[list[tuple[float, int]]]) -> _MockMolStore:
-    """Create minimal MolStore mock with exact neutral fragment masses & cut counts per molecule."""
     n = len(frag_specs)
     atom_feat = np.tile(np.array([[0, 2, 1, 2, 1, 1, 6, 2, 4]], dtype=np.int8), (n * 4, 1))
     atom_off = np.arange(0, (n + 1) * 4, 4, dtype=np.int64)
@@ -450,7 +447,6 @@ def test_zero_ce_parity_stratification_graph_frags_and_swapguard_zero_fp(tmp_pat
 
 
 def test_live_donors_c1_gate_eliminates_unconfirmed_e180_decoys(tmp_path: Path) -> None:
-    """Verify `live_donors(..., c1_confirmed_keys=...)` blocks unconfirmed `enveda-180` same-formula decoys."""
     qstore = _make_store(
         tmp_path,
         "q_live",
@@ -502,8 +498,6 @@ def test_live_donors_c1_gate_eliminates_unconfirmed_e180_decoys(tmp_path: Path) 
 
 
 def test_open_mol_store_packed_dir_full_and_compact(tmp_path: Path) -> None:
-    """Verify `_open_mol_store_for_c1` opens BOTH direct `packed_dir` (`packed.json`) and parent `mat_dir`,
-    and `build_mol_graph_frag_table` produces identical features for full and compact `PackedStore`."""
     from casmi.e2s.kpack import PackedStore, compact_store, pack_store
     from casmi.fragpart import Producer
     from casmi.molstore import MAX_K, MolStore, build_store
@@ -546,9 +540,6 @@ def test_open_mol_store_packed_dir_full_and_compact(tmp_path: Path) -> None:
 
 
 def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid(tmp_path: Path) -> None:
-    """Verify >s_max sparse bipartite graphs: (1) matched-first stratification retains matched scans,
-    and (2) a candidate whose post-stratification grid loses all matched pairs is floored to ZERO_MATCH_FLOOR
-    without corrupting Stage-3 M=1 scoring of a sibling candidate."""
     q_scans = []
     r_scans = []
     for i in range(10):
@@ -637,9 +628,6 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
 
 
 def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Path) -> None:
-    """P1 regression: zero-pair shard returns empty `C1CandidateStore` + empty `set()` (blocking ALL unconfirmed
-    exact_eligible donors), `require_c1_gate=True` fails closed on `None`, and prebuilt `C1CandidateStore`
-    derives identical confirmed keys to freshly scored stores."""
     from casmi.e2s.kpack import pack_store
     from casmi.isoformer.c1_sidecar import C1CandidateStore
     from casmi.molstore import MolStore, build_store
@@ -748,8 +736,6 @@ def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Pat
 
 
 def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) -> None:
-    """P1 regression: flash-only fallback enforces `exclude_keys` BEFORE top-K ranking, and Union RAG cache
-    reuse binds `(donor_index_identity, query_scans_identity, exclude_keys_digest)` and fails closed on drift."""
     import json
 
     from casmi.v10_native.serve import (
@@ -840,8 +826,6 @@ def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) 
 
 
 def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_path: Path) -> None:
-    """P2 regression: (1) `build_live_c1_pairs` quarantines against the FULL bound acquisition store, not just
-    query scans in the pair roster; (2) missing packed graph rows are denied exact C1 confirmation."""
     from casmi.e2s.kpack import pack_store
     from casmi.isoformer.c1_sidecar import C1CandidateStore
     from casmi.molstore import MolStore, build_store
@@ -915,9 +899,6 @@ def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_pat
 
 
 def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_rag(tmp_path: Path) -> None:
-    """R4-P1-2: A raw enol exclusion key matching a reference owner's `train_ik14s` whose canonical
-    `key`/`metric_key` is the keto form excludes that owner in BOTH C1 pairing/scoring AND live RAG
-    (for both global `exclude_keys` and per-query `per_qid_exclude_keys`)."""
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
 
     keto_key = "KETOKEYAAAAAAA"
@@ -1013,12 +994,6 @@ def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_
 
 
 def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path) -> None:
-    """Verify C1 v5 retrieval fixes:
-    1. Canonical `key` column is preferred over raw `ik14` when `metric_key` is absent.
-    2. Scans with metadata `high_res=False` but high-res m/z precision are recovered while
-       true nominal/0.1-Da low-res scans are still rejected.
-    3. Default `precursor_da=0.05` recovers 0.04-Da precursor matches.
-    """
     from casmi.v8_unify.serve_c1_matcher import _infer_physical_high_res_kernel, build_live_c1_pairs
 
     qstore = _make_store(
@@ -1118,9 +1093,6 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
 
 
 def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify `build_live_c1_pairs` ALWAYS runs full-store quarantine by default even when `len(query_store) > 50,000`,
-    and only restricts to active query-bag scans when `quarantine_active_only=True` is explicitly passed.
-    """
     import casmi.v8_unify.serve_c1_matcher as scm
 
     qstore = _make_store(
@@ -1192,7 +1164,6 @@ def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_pa
 
 
 def test_v5_pinned_64char_h2_embargo_digests() -> None:
-    """Verify full 64-char SHA-256 constants are pinned in both training & scoring scripts."""
     import ast
 
     root = Path(__file__).resolve().parents[2]
@@ -1212,7 +1183,6 @@ def test_v5_pinned_64char_h2_embargo_digests() -> None:
 
 
 def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
-    """v6 similarity-guided stratified selection locks in top-k_best scans and is strictly permutation-invariant."""
     from casmi.isoformer.c1_bag_graph import select_matched_stratified_scans
 
     n = 30
@@ -1241,7 +1211,6 @@ def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
 
 
 def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
-    """v6 _compute_pair_v6_extra_kernel detects tight sub-ppm coherence even under +10 ppm systematic drift."""
     from casmi.isoformer.c1_bag_graph import (
         SCAN_PEAK_DIM_V6,
         _compute_pair_v6_extra_kernel,
@@ -1283,7 +1252,6 @@ def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
 
 
 def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None:
-    """C1 Matcher v6: finite outputs, M=1 comp==marg, ZERO_MATCH_FLOOR on 0-peak decoys, 0.0 ULP scan/peak invariance."""
     pmz = 300.1000 + PROTON
     q_mzs = [110.0500, 155.0750, 210.1000, 260.1250]
     q_ins = [0.9, 1.0, 0.6, 0.4]
@@ -1341,7 +1309,6 @@ def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None
 
 
 def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
-    """P1 #1: fixed-point filter_h2_alias_closure rejects 3-owner chains (A -> B -> C) via metric_keys & train_ik14s."""
     from casmi.v8_unify.serve_c1_matcher import filter_h2_alias_closure
 
     st = pl.DataFrame(
@@ -1367,7 +1334,6 @@ def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
 
 
 def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
-    """P1 #2: derangement swaps within 0.05 Da, rejects overlapping scan sets ([0,1] vs [0,2]), and separates matched vs fallback."""
     from casmi.v8_unify.serve_c1_matcher import build_same_precursor_derangement
 
     store = _make_store(
@@ -1401,7 +1367,6 @@ def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
 
 
 def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None:
-    """P1 #4a: Equal-intensity peaks at the p_max cap are tie-broken deterministically by m/z (0.0 ULP invariant)."""
     from casmi.isoformer.c1_bag_graph import SCAN_PEAK_DIM_V6
 
     pmz = 400.200 + PROTON
@@ -1427,7 +1392,6 @@ def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None
 
 
 def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> None:
-    """P1 #3: v6 serving & uncapped multi-scan calibration (10 q-scans > s_q_max=8, 14 r-scans > s_r_max=12) match 0.0 ULP."""
     pmz = 350.150 + PROTON
     scans = []
     for qi in range(10):
@@ -1468,7 +1432,6 @@ def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> 
 
 
 def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """P1 #4b: quarantine_active_only=True quarantines against ALL scans in queries_df, not just candidate-filtered rows."""
     import casmi.v8_unify.serve_c1_matcher as scm
 
     qstore = _make_store(
@@ -1502,7 +1465,6 @@ def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypa
 
 
 def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path) -> None:
-    """P1 #3b: Same-adduct dimer ([2M+H]+, neutral_mass=NaN, |pmz_q - pmz_r| <= 0.05) matches identically in serving & calib."""
     import sys
 
     from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
@@ -1547,7 +1509,6 @@ def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path
 
 
 def test_p1_calib_filter_before_35_key_cap_no_eviction_by_incompatible_rivals(tmp_path: Path) -> None:
-    """P1: Filtering runs BEFORE the 35-key cap so 100 incompatible 300 Da rivals in a [200, 400] Da span never evict 200/400 Da keys."""
     import sys
 
     root = str(Path(__file__).resolve().parents[2])

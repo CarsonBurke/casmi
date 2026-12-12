@@ -1,5 +1,3 @@
-"""Produce signed, ungraded contextual 40469 scalar prices in the caller's original slots."""
-
 import argparse
 import json
 import os
@@ -24,7 +22,6 @@ WIDTH = 128
 
 
 def addresses(x):
-    """One measured witness per intersecting owner. All other shared prices are reused directly."""
     request = x.eligible & ~x.shared
     owners = np.flatnonzero(x.shared.any(1))
     request[owners, x.shared[owners].argmax(1)] = True

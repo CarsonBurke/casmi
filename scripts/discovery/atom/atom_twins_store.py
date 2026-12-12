@@ -1,5 +1,3 @@
-"""Authenticated FIT-only matched menus. No move metadata enters the scoring view."""
-
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,12 +59,6 @@ def _manifest(pin):
 
 
 def load(pin, device="cuda", k3=False):
-    """Return menu (NumPy) and atom_segment.Inputs. Only slot zero is real when valid.
-
-    Pass flattened menu.positions as integer Tensor for lengths and gather.
-    The invalid address −1 maps to graph sentinel zero. No sampling weights,
-    class multiplicities, structural priors or target columns are exposed.
-    """
     data, blocks = _manifest(pin)
     index = np.zeros((len(data.owners), WIDTH), np.int32)
     cols = {}

@@ -1,6 +1,3 @@
-"""The acquisition augmentation (`casmi.omni.acquire`): its slot kernel against the rules it stands for (a detection
-floor, an export's cap: `DegradedSpectra`'s), its raw counts from the count curves, and its prior's draws."""
-
 import numpy as np
 import pytest
 
@@ -12,7 +9,6 @@ CUT = 128
 
 
 def source(rng, n):
-    """A source spectrum's m/z (sorted) and intensities (base peak 1, distinct, log-uniform over 5 decades)."""
     mz = np.sort(rng.uniform(40, 600, n))
     it = 10.0 ** rng.uniform(-5, 0, n)
     it[rng.integers(n)] = 1.0
@@ -20,14 +16,11 @@ def source(rng, n):
 
 
 def curve_of(it):
-    """`build`'s count curve of one source spectrum."""
     x = it.astype(np.float32)
     return np.array([(x >= np.float32(f) * x.max()).sum() for f in GRID], np.uint16)
 
 
 def pack(spectra):
-    """Slots of the source spectra as the pack holds them (each one's `CUT` strongest, in m/z order; w normalised),
-    their raw counts (`store_peak_counts`' rule) and count curves."""
     mz, w, n, raw, curve = [], [], [], [], []
     for m, it in spectra:
         keep = np.sort(np.argsort(-it, kind="stable")[:CUT])
@@ -57,7 +50,6 @@ def slots(v):
 
 
 def degraded(m, it, floor=None, cap=None):
-    """`DegradedSpectra.peaks` on the pack's peaks, as weights."""
     keep = np.sort(np.argsort(-it, kind="stable")[:CUT])
     m, it = m[keep], it[keep]
     ok = np.ones(len(it), bool) if floor is None else it >= floor * it.max()
@@ -143,8 +135,6 @@ def test_scatter_and_soft_detection_keep_the_base_peak_and_draw_from_the_key():
 
 
 def synthetic(n=40_000, seed=5):
-    """Training spectra by their own floor x (log10 r_min, uniform over [-5, -1]) and peak count c (log-uniform over
-    [4, 512]), peaks log-uniform in intensity between x and the base peak: their count curves."""
     rng = np.random.default_rng(seed)
     x, c = rng.uniform(-5, -1, n), np.round(10 ** rng.uniform(np.log10(4), np.log10(512), n))
     lg = np.log10(GRID)[None]

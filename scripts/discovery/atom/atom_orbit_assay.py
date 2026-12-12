@@ -1,5 +1,3 @@
-"""Score positional alternatives under the owner's or a different owner's ion evidence."""
-
 import sys
 
 import numpy as np

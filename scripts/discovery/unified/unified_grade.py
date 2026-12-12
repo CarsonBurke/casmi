@@ -1,5 +1,3 @@
-"""Grade a single frozen inverse on all generated and indexed rivals, including displacement."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,8 +28,6 @@ DRAWS = 4096
 
 
 def sample(owners, missing, size=1024):
-    """Independently reconstruct the approved selection before looking at any grades."""
-
     def order(j):
         owner = int(owners[j])
         h = hashlib.blake2b(owner.to_bytes(8, "little"), digest_size=16, person=b"casmi-unified-v1")
@@ -51,7 +47,6 @@ def verified(path, digest):
 
 
 def controls(bank, layout):
-    """Require exact agreement with the issue and grade that established the DB reference."""
     root = ROTATION / "issue"
     signed = json.loads(verified(root / "scores.json", DB).read_bytes())
     b = signed["binding"]
@@ -98,7 +93,6 @@ def controls(bank, layout):
 
 
 def leaders(db, physical):
-    """Recover the same stable physical top rows, including ties at the limit."""
     ids = np.arange(len(db))
     if len(db) > metric.MAX_RANK:
         cutoff = np.partition(db, -metric.MAX_RANK)[-metric.MAX_RANK]
@@ -151,7 +145,6 @@ def check_menu(menu, owners, formula, scores):
 
 
 def cached_repeats(menu):
-    """Reuse only previously verified exact graph checks. Never read prior model prices."""
     old = physical.previous()
     doc = json.loads(verified(database.ROOT / "competition.json", DEDUP).read_bytes())
     require(
@@ -196,7 +189,6 @@ def duplicates(menu, bank, query, columns):
 
 
 def rank(scores, truth):
-    """Count competing negatives only. Any correct occurrence at the highest score suffices."""
     if not truth.any():
         return metric.MAX_RANK, 0
     above, ties = metric.place(scores, scores[truth].max())
@@ -227,7 +219,6 @@ def credit(counts):
 
 
 def outside_envelope(formula, missing):
-    """The dictionary was bounded by extrema of the original absent inventory set."""
     heavy = formula.sum(1) - formula[:, 1]
     minimum = np.maximum(3, (heavy + 2) // 3)
     maximum = 2 * heavy // 3
@@ -302,7 +293,6 @@ def evaluate(menu, prices):
 
 
 def resample(delta, missing, family, draws=DRAWS):
-    """Joint family draws retain correlation when one family spans both status strata."""
     _, cluster = np.unique(family, return_inverse=True)
     groups = int(cluster.max()) + 1
     table = np.zeros((groups, 2, delta.shape[1] + 1))
@@ -334,7 +324,6 @@ def breakdown(values, family, audit):
 
 
 def comparison(rows):
-    """Post-judgement comparison of two separate decisions with the same search budget."""
     doc = json.loads(verified(database.ROOT / "competition.json", DEDUP).read_bytes())
     missing = rows["missing"]
     family = rows["family"][missing]
@@ -443,7 +432,7 @@ def economics(rows, baseline, absent):
 def main():
     from scripts.discovery import unified_writer as issue
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()
     require(issue.DB == DB and issue.FIT == FIT, "wrong single model")

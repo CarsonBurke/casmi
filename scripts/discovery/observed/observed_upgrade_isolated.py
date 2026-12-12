@@ -1,5 +1,3 @@
-"""Run the offline competition release, then compare to the independent visible-only issuer."""
-
 from __future__ import annotations
 
 import csv

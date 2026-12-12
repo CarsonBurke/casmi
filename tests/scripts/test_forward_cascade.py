@@ -1,5 +1,3 @@
-"""Unit tests for native-BF16 inter-fragment cascade competition (`casmi.forward.cascade`)."""
-
 from __future__ import annotations
 
 import pytest
@@ -149,8 +147,6 @@ def test_forward_config_and_normuon_integration_cpu(deny_cuda):
 
 
 def test_scale_invariant_geometry_and_ssmax_across_sizes():
-    """Verify unit-norm geometry, [0,1] struct bounds, strictly positive SSMax for N in {4, 16, 256, 6440},
-    and that SSMax prevents heavy-molecule softmax entropy dilution."""
     import math
 
     import torch.nn.functional as F
@@ -215,8 +211,6 @@ def test_scale_invariant_geometry_and_ssmax_across_sizes():
 
 
 def test_ion_mode_cascade_head_and_backward_compat(deny_cuda):
-    """Verify deterministic chemical adduct-to-3-mode mapping, zero-init identity, opposite-sign mode learning,
-    NorMuon/AdamW split, and backward compatibility with legacy v4-cascade configs."""
     adducts = ("[M+H]+", "[M+NH4]+", "[M+Na]+", "[M+K]+", "[M-H]-", "[M+Cl]-", "[M+CH2O2-H]-")
     assert adduct_ion_modes(adducts) == [0, 0, 1, 1, 2, 2, 2]
 
@@ -262,7 +256,6 @@ def test_ion_mode_cascade_head_and_backward_compat(deny_cuda):
 
 
 def test_asymmetric_bounded_cascade_geometry():
-    """Verify bounded norms on n_in in {1, 4, 20, 60} and strict parent!=child asymmetry + exact child indicator."""
     table = _build_byte_table(GEO_PROJ_DIM)
     sizes = [1, 4, 20, 60]
     lo_base, hi_base = _full_mol_masks(torch.tensor(sizes, dtype=torch.int32))
@@ -303,7 +296,6 @@ def test_asymmetric_bounded_cascade_geometry():
 
 
 def test_exact_dag_head_mask_128bit():
-    """Verify exact 128-bit 4-head DAG attention mask across all 4 head types including bit 63 & bit 127."""
     sign_bit = -(1 << 63)
     run = torch.tensor([0, 0, 0, 0, 0, 0, 1], dtype=torch.int32)
     lo = torch.tensor([-1, -1, 0, sign_bit, sign_bit, 0, -1], dtype=torch.int64)
@@ -339,7 +331,6 @@ def test_exact_dag_head_mask_128bit():
 
 
 def test_exact_dag_block_identity_grad_and_n_invariance(deny_cuda):
-    """Verify exact-DAG zero-init identity, dense grad parity, no geo_q/geo_k blowup, and N_mol invariance."""
     torch.manual_seed(7)
     frag_mol = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1], dtype=torch.int32)
     lo = torch.tensor([0b1111, 0b0011, 0b1100, 0b0001, 0b1111, 0b0011, 0b1100, 0b0001, 0b0010, 0b0100, 0b1000, 0b0110], dtype=torch.int64)
@@ -399,13 +390,6 @@ def test_exact_dag_block_identity_grad_and_n_invariance(deny_cuda):
 
 
 def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
-    """Verify Forward-v4.5-hybrid-dag:
-    1. 128-bit hybrid DAG mask: H0=exact children, H1=exact parents, H2/H3=full same_run.
-    2. geo_q/geo_k shape is (d//2, GEO_FEAT_DIM), modifies ONLY Heads 2 & 3, and leaves Heads 0 & 1 100% invariant.
-    3. Exact forward + backward gradient parity vs explicit manual hybrid dense softmax.
-    4. Kaggle T4 SM75 / CPU `_packed_dag_sdpa` parity across BOTH small packed (L <= 512) and large (L > 512) runs.
-    5. ForwardModel & Omni FragmentEncoder integration + NorMuon routing.
-    """
     from casmi.forward.cascade import GEO_FEAT_DIM, _packed_dag_sdpa
     from casmi.omni.structure import FragmentEncoder
 
@@ -529,7 +513,6 @@ def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
 
 
 def test_packed_sdpa_fp16_mixed_dtype_safety(deny_cuda):
-    """T4 FP16 autocast safety: `_packed_run_sdpa` & `_packed_dag_sdpa` handle Float q/k with Half v cleanly."""
     from casmi.forward.cascade import _packed_dag_sdpa, _packed_run_sdpa
 
     run = torch.tensor([0, 0, 0, 1, 1, 2, 2], dtype=torch.int32)

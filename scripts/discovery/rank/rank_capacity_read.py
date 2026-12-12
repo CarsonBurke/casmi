@@ -1,5 +1,3 @@
-"""Bound common-choice ranking capacity on the existing development grade. Aggregates only."""
-
 from __future__ import annotations
 
 import json
@@ -20,14 +18,13 @@ from scripts.discovery.rank_capacity import require
 
 ROOT = Path("data/tmp/discovery_rank_capacity_20261211")
 PIN = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-MODEL = "03ecbc3cbd82e46aee90ec7edad61c88e7a606dbc3ed0bcf02cb088ffd76ddd8"
-JUDGE = "b89fa68c52b0729e38adaf1f31ae99b2cb58ab2f202b5fa30e06120841d0cbba"
-METRICS = "28c46fd775fe858db714f32a94021f07561aff5b47490db79d4ce585a30cb887"
+MODEL = "b24fb686a2369b4607962b5463114e57726018fd8de71bd35fa318ac31be3ada"
+JUDGE = "2266572bdaee81843d810f70fb2bb89db48ea865057caeafde5d4adab3748042"
+METRICS = "0b3731475701d8f7a162515abe251a2c354c9f8cd2fd6f18438b2a02390229ed"
 ARM = "conditional"
 
 
 def panel():
-    """Freeze the original numerical projection before restoring any primary labels."""
     for module, pin in ((grade, JUDGE), (grade.metrics, METRICS), (model, MODEL)):
         checked(Path(module.__file__), pin)
     ids, keys, menu, both, formula, _, meta = grade.prepare(grade.Matched(model), grade.V8)
@@ -111,7 +108,6 @@ def panel():
 
 
 def local(d, q, n):
-    """Classify owners with exact witnesses for both answers to the feasibility problem."""
     modes = {mode: np.zeros(n, np.int8) for mode in ("free", "signed")}
     for i in np.unique(q):
         ids = np.flatnonzero(q == i)
@@ -130,7 +126,6 @@ def local(d, q, n):
 
 
 def search(d, p, q, eligible):
-    """Discover conflicts. Choice of pool affects tightness, never validity."""
     a, b = d.truth, d.other
     same = p["formula"][a] == p["formula"][b]
     category = d.x[:, 2] * 2 + d.x[:, 4]

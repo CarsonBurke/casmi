@@ -1,10 +1,3 @@
-"""One frozen 35964 response to observed and absent peak allocations.
-
-Run only from main with the import tree and job in the peak-response record.
-All selection is on stored development measurements before issuing blind slates.
-There are no custom inputs, no checkpoint choice and no per-owner output.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -47,16 +40,16 @@ N = 96
 
 def verify_code():
     for module, digest in (
-        (source, "1e4f129750d275dd2a6e033bc9a14430f809e6ad43d693091a773816f8062700"),
-        (reciprocal_swap, "76a6e155e4857e4b88430e5a29e523d0e235ec1a7e9652d09d347b29f268ab4d"),
+        (source, "d062421617c07f8a2d00cd4e7139549b2486b39af9ebfedefa0f00b938df0115"),
+        (reciprocal_swap, "81769b79b285738b4935db0156fe777b2eb8f9bcb10f1b76744165b8af2f0e5e"),
         (joint, "6abb39e1351b510de31f19405ca70f6ec3514fd269a81cf4bc7cbeb314868bf3"),
         (pair, "b8258ad7aa9a74ec03005a06381ca6929be2eff8543084847caa721399876e91"),
         (panel, "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c"),
         (async_pack, "e0adc64b1f22d32916afefa2ceddb6669cc2d49118e6689fb7ee074e0af9d71b"),
-        (static_batch, "33ae84898fda0ad4da4c92e16805f334438588a2daeb8c4f4796108519ab38ef"),
+        (static_batch, "58142be5fdd0c786f059d9bf62752d2e2e0383deee04f0f92203b47d2031eb92"),
         (metric, "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c"),
         (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
-        (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
+        (physics_v5, "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
     ):
         _check_hash(Path(module.__file__), digest)
 
@@ -131,12 +124,6 @@ def _native(model, bags, ms, spectra, host=None):
 
 
 def _issue(model, bags, ms, spectra, host, remaining):
-    """Retain both absence selections before Forward tensors leave scope.
-
-    The live selector first chooses a prefix in priority order and then reorders
-    it for scoring. Selecting a prefix of the scored columns is incorrect.
-    Replay only the sparse selection, never the physical model.
-    """
     discovered = []
     discover = model._discover_all_bags_absent
 
@@ -179,7 +166,6 @@ def _indices(full, subset, axis):
 
 
 def _slice(kwargs, inputs, absent, obs_columns, abs_columns, cfg, pc):
-    """Rebuild all normalized metadata and query-dependent template flags."""
     if kwargs.get("cleavage") is not None:
         raise ValueError("This experiment requires the original physical grid")
     dev = kwargs["cand_valid"].device
@@ -233,7 +219,6 @@ def _verify(model, bags, ms, spectra, kwargs, cfg):
 
 @torch.no_grad()
 def score(model, bags, ms, spectra, host, *, check=False):
-    """Score the four treatments on one owner with the expanded config active."""
     full = model.joint_cfg
     pf = model.pairformer
     pc = pf.cfg

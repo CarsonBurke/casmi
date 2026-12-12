@@ -1,5 +1,3 @@
-"""Fit-only input validation, query randomization and relative targets."""
-
 import numpy as np
 import pytest
 from test_v34_nomination_grid import fixture

@@ -1,5 +1,3 @@
-"""Bind a generated molecule to the spelling consumed by serving."""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -15,13 +13,11 @@ _MORGAN = GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
 
 
 def mol_morgan(mol: Chem.Mol) -> bytes:
-    """Spec2FP's big-endian bit order."""
     return np.packbits(_MORGAN.GetFingerprintAsNumPy(mol), bitorder="big").tobytes()
 
 
 @lru_cache(maxsize=8192)
 def drawing_morgan(smiles: str) -> tuple[bytes, int] | None:
-    """Share the emission check with retrieval and joint packing. Cache no mutable molecules."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if mol is None or not mol.GetNumAtoms():
         return None
@@ -31,12 +27,6 @@ def drawing_morgan(smiles: str) -> tuple[bytes, int] | None:
 
 
 def product_smiles(mol: Chem.Mol, canonical: str, key: str, *, scored_fp: bytes | None = None) -> str | None:
-    """Check only shortlisted products, never every intermediate edit.
-
-    A sanitized aromatic graph can fail kekulization in the atom order of
-    its canonical SMILES. Serialize the known graph with explicit bonds in
-    that case. Never guess the structure of an unreadable input string.
-    """
     expected = mol_morgan(mol) if scored_fp is None else scored_fp
     packed = drawing_morgan(canonical)
     if packed is not None and packed[0] == expected:

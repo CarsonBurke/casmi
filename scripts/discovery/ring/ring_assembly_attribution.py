@@ -1,5 +1,3 @@
-"""Post-lock factor attribution using only frozen ranking functions and legal witnesses."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -51,7 +49,6 @@ def witnesses(oracle, panel, grouped):
 
 
 def site_rank(a, b, valid):
-    """Best distinct drawing position under the unchanged site ranking given this parent."""
     identities = set()
     for x, y, _ in sorted(secondary(a, b), key=lambda t: (t[2], t[0], t[1])):
         identities.add(ring_identity(a, x, b, y))
@@ -61,7 +58,6 @@ def site_rank(a, b, valid):
 
 
 def parent_ranks(drawings, scores, pairs, limit=25):
-    """Exclude parents with no valid cross-join from the denominator."""
     found = {}
     for _, pair in _by_bound(scores, pairs):
         a, b = divmod(pair, len(drawings))

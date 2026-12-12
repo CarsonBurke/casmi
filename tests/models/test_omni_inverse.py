@@ -1,5 +1,3 @@
-"""J, the inverse channel (`casmi.omni.inverse`), in `OmniModel` on the toy kgroups' units."""
-
 from __future__ import annotations
 
 import torch

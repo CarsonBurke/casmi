@@ -1,5 +1,3 @@
-"""Authenticate occurrence addresses against acquisition-only inputs and the signed 96 tuples."""
-
 from __future__ import annotations
 
 import json

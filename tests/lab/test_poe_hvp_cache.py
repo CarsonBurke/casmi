@@ -1,5 +1,3 @@
-"""Fixed-u score caching preserves complete PoE fits and invalidates stale contexts."""
-
 import numpy as np
 import polars as pl
 
@@ -7,8 +5,6 @@ from casmi.studies import poe
 
 
 class UncachedCombiner(poe.Combiner):
-    """The original Hessian-vector calculation, retained as a numerical oracle."""
-
     def hessp(self, u, v, lists, weights):
         a, c = self.a, self.c
         theta, dv = self.theta(u), self.theta(v)

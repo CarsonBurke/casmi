@@ -1,5 +1,3 @@
-"""Post-menu supplemental training only, with forced positives kept out of the original 128."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -62,7 +60,6 @@ class Labels:
 
 
 def append(original, labels, truth):
-    """Use a catalogue drawing wherever witnessed. Absent key uses its literal drawn cache row."""
     n, k = original.sid.shape
     forced = labels.target == k
     source = np.where(labels.indexed, truth.sid, truth.graph)
@@ -99,7 +96,6 @@ def append(original, labels, truth):
 
 
 def sources():
-    """Authenticate ordering before opening 39783. Skip the unused 435 MB ion table."""
     release = read_receipt(custody.ROOT / "receipt.json", MEASURED)
     axis = read_receipt(projection.ROOT / "receipt.json", INPUTS)
     require(
@@ -128,7 +124,6 @@ def sources():
 
 
 def load():
-    """The 129th column is never a measured offer. Its price is a zero sentinel."""
     menu, y = append(*sources())
     require(
         menu.sid.shape == (N, 129)
@@ -144,7 +139,6 @@ def load():
 
 
 def graphs(menu, device="cuda", *, fit):
-    """Combined 141,564 × 129 graph addresses, FIT first with a zero padding column."""
     from scripts.discovery.atom_deployment_release import PIN
 
     from scripts.discovery import atom_deployment_graphs as extra

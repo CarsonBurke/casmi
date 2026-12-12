@@ -1,5 +1,3 @@
-"""Source-vetoed conditional likelihood on signed compact training witnesses."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ def witness():
 
 
 def cosine_rows(scans, ids):
-    """No reduction across contributors. Only allowed elements enter a model's row."""
     archive, proof = (BASE / "issued" / n for n in SIGNAL)
     require(
         sha(proof) == SIGNAL_SHA and json.loads(proof.read_bytes())["signal"] == sha(archive), "signal drift"
@@ -43,7 +40,6 @@ def cosine_rows(scans, ids):
 
 
 def sample(space, ids, truth, limit=128):
-    """Include all positives and hard negatives. Estimate the residual partition by uniform sampling."""
     n = len(ids)
     local = np.searchsorted(ids, truth)
     require(np.array_equal(ids[local], truth), "missing positive side")
@@ -69,7 +65,6 @@ def sample(space, ids, truth, limit=128):
 
 
 def risk(weights, x, base, start, group, pos, pstart):
-    """Marginalize equivalent routes inside each owner/grammar conditional partition."""
     logits = base + x @ weights
     hi = np.maximum.reduceat(logits, start)
     normal = np.exp(logits - hi[group])
@@ -107,7 +102,6 @@ def optimize(samples):
 
 
 def group_rows(positive, bank, contacts, idx, disjoint, train, deploy):
-    """A source group gets one shared projection. No future scoring owner can contribute."""
     allowed = train & deploy
     for k in np.unique(idx[positive[:, 0]]):
         keep = allowed & disjoint[k]

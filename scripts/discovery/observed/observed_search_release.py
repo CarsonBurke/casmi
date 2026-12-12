@@ -1,5 +1,3 @@
-"""Authenticated composition probabilities on the physically issued raw inventories."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -20,7 +18,6 @@ ARMS = model.ARMS
 
 
 def adjustments(role, routes, *, scope="monomer"):
-    """Branch-aligned log evidence increments. Apply once to fixed mass+count logits."""
     require(role in chemistry.PINS and scope in chemistry.ARMS, "unknown raw acquisition arm")
     root = fit.ROOT / "issue"
     doc = fit.read(root / "receipt.json", PIN)["model"]
@@ -54,7 +51,6 @@ def adjustment(role, arm="joint"):
 
 
 def update(routes, increment):
-    """Preserve the physical axes and keep unavailable outcomes in the denominator."""
     require(
         increment.shape == routes.owner.shape and np.isfinite(increment).all(),
         "misaligned composition likelihood",
@@ -75,14 +71,12 @@ def update(routes, increment):
 
 
 def load(role, arm="joint"):
-    """Original structural population and signed position order, revised probabilities."""
     panel = obs.load(role, chemistry.PINS[role])
     inc = adjustments(role, panel.routes)[arm]
     return replace(panel, routes=update(panel.routes, inc))
 
 
 def serve(panel, grid, arm="joint"):
-    """Live production path from an observed_search.from_parquet projection. Requires CUDA."""
     import torch
 
     from scripts.discovery import observed_search_features as features

@@ -1,5 +1,3 @@
-"""Paired evaluation of a raw products trial after both decision archives close."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def controls(run, effects, doc):
-    """Require bitwise parity on every issued position, including zero padding."""
     for name, checkpoint, pin, arms in issue.PARENTS:
         parent = event.trial(name)
         old, reports = direct.load(parent, checkpoint, pin)
@@ -52,7 +49,6 @@ def controls(run, effects, doc):
 
 
 def ties(menu, scores, slot):
-    """Count owners tied with an isomer at truth or first place using the metric tolerance."""
     hits = np.flatnonzero(slot < menu.sid.shape[1])
     ix = slot[hits]
     price = scores[hits]
@@ -72,7 +68,6 @@ def ties(menu, scores, slot):
 
 
 def preference(menu, scores, slot, family, pairs, *, draws=8192):
-    """Measure physical and posterior preferences against all and strongest rivals."""
     result, axes, differences = {}, {}, {}
     for a, b in pairs:
         label = f"{a} - {b}"
@@ -118,7 +113,6 @@ def reference(role, owner):
 
 
 def attribution(role, labels, rows, losses):
-    """Average the effect of restoring one of two terms first or last."""
     rr = {k: rows[k]["rr"] for k in ("conditional", "erased", *phase.ARMS)}
     costs = {k: np.asarray(losses[k]) for k in rr}
     pairs = list(phase.PAIRS)
@@ -271,7 +265,7 @@ def assess(run, fit, pin, role, *, components=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("module")
     parser.add_argument("fit")
     parser.add_argument("pin")

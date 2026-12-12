@@ -1,5 +1,3 @@
-"""Synthetic full-grid controls for the frozen-evidence replay."""
-
 import hashlib
 import io
 from types import SimpleNamespace

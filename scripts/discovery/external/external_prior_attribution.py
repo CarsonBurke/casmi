@@ -1,5 +1,3 @@
-"""Count independent opportunities and their loss. No release or query-level diagnostics."""
-
 from __future__ import annotations
 
 import hashlib

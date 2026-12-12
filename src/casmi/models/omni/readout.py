@@ -1,75 +1,3 @@
-"""R, the readout: per (query, candidate) cell one logit, attention-pooled over the query's peaks from the
-candidate's (row, peak) edges (`docs/history/omni-model-2026-11-15.md`, "The network"; target design, section 1).
-Owner: the R builder.
-
-Why R exists: the listwise readout beat the summed likelihood (.381 against .301), so a discriminative term over
-the likelihood's own evidence is kept. Why it reads edges and nothing global (C2): scores not grounded in fragments
-failed (E2S t1 .021, s0 .097, judge .174 against fwd_ll .257). Its inputs per edge: the row's state, q_p of the peak
-(Q's state: R needs Q), the item's predicted log share, the calibrated mass error and the peak's gate. With
-`OmniConfig.readout_grad` off (the default; E3 lost .07 on e180 with gradients on) `OmniModel` hands R the row
-states and the edges' log share, dmz and ppm detached, so R's loss trains R (and Q's q_p head) alone; R itself
-detaches nothing. Peaks no edge reaches enter as such (an unexplained peak is evidence). The design runs R on the top
-rows of a list at inference (top 256) and on every cell in training; the per-query read layout it needs is not built
-yet (`casmi.omni.train` refuses R reads). R(i, c) adds to the matching score s(i, c) and to the decision rule.
-
-The computation, in three segment reductions (edge -> instance peak -> cell), static-shaped and atomic-free
-(`casmi.kernels.gather`'s deterministic gather and segment sum):
-  edge    h_e = GELU(W2 GELU(A_row[row_e] + A_q[q_p(e)] + A_s phi_e)), phi_e the edge's scalars (log share, dmz,
-          dmz^2, ppm, gate, lambda_e below) and its (isotope order, column) one-hot. A_row and A_q run once per table
-          row and per distinct peak, then are gathered.
-  peak    the edges of an instance peak are its candidate's explanations of it. Their responsibilities are the
-          emission's own posterior over its items given the peak is explained: pi_e = softmax over the peak's edges
-          of lambda_e = log_share_e - dmz_e^2 / 2 (the Gaussian's sigma is the peak's, so it cancels within a peak).
-          m_p = sum_e pi_e h_e. The peak's explained log mass L_p = logsumexp_e lambda_e (the emission's item term
-          up to that per-peak constant), its gate, the explained flag and the edge count are the peak's scalars
-          psi_p. z_p = B_q q_p + B_s psi_p + [explained] m_p, then y_p = GELU(LN(z_p)).
-  cell    a softmax over all the cell's instance peaks (every spectrum of member i under candidate c) per head of
-          a_p = W_a y_p + b_h log w_p (w_p the peak's weight), pooling the values W_v y_p; the logit is
-          out(GELU(W_o pooled)), `out` zero-initialised. The attention logits, the pooling and the head run in fp32
-          (autocast off): the logit is a score summed with log-likelihoods, and bf16's 8 bits would put errors of
-          ~.1 on a logit of ~20.
-An unexplained peak (no edge of the candidate reaches it) has m_p = 0 and psi_p = (0, 0, 0, its gate terms, its
-weight): its representation B_q q_p + B_s psi_p is a function of the distinct peak alone, so it is
-candidate-independent, and what the candidate decides is only that the peak is unexplained under it. This is exact
-(every peak of every spectrum enters, explained or not) and cheap: the instance peaks (instance x its spectrum's
-peaks) are the batch's own layout, which the emission already holds, so R adds per instance peak one LayerNorm and
-a few small projections and materialises no (cell x peak) grid beyond it.
-
-Padding (edges past `n`, instance peaks of the dummy instance, instances outside every cell) is masked at its inputs,
-so no padding value, finite or not, reaches an output or a gradient. Edges of NLL instances are computed and dropped
-(their peaks belong to no cell): static shapes cannot compact them.
-
-Nothing about c enters except through its edges (C2): with no edges every peak of a cell is unexplained and its
-logit is a function of the query alone. A component of R that depends on c alone (through the edges' row states, a
-c-only direction of R's features) cancels in both matching directions, so it gets no gradient; but it is not zero
-and it enters the raw score inference ranks. It starts at 0 (zero output) and moves only through parameters the
-c-dependent part shares; weight decay bounds it. The check (ABLATIONS, omni R): R's variance over queries for a
-fixed candidate against its variance over candidates for a fixed query, on the evaluation cells.
-
-The list term (`OmniConfig.readout_list`; `data/tmp/omni_20261116/list_r_design.md`). R = R_cell + R_list, R_cell the
-above, R_list fwd_readout's listwise form (`casmi.forward.readout`) on omni's evidence: what a peak's explanation
-under c is worth depends on how the rest of the list explains that peak (a peak every row explains tells nothing).
-  R_list(i, c) = sum over the cell's instance peaks of w_p h_list(explained, L_p, reach, rel, rank, the peak's own
-                 terms), h_list a small MLP, its output zero-initialised
-with per (list, peak) over the list's distinct cells (`list_stats`): reach the share explaining the peak, rel L_p minus
-the best explained L_p there (<= 0), rank where c's L_p stands among the explained (greater + half the ties, as a
-share); the peak's own terms its gate terms, its log weight and a projection of q_p (fwd_readout's descriptors'
-role). The list size is no input: training lists are ~60 rows, W1's ~430, and the statistics are shares and
-differences, which a list of 60 estimates as well as one of 500 (the design note's CPU check). Every input is the
-cell's own edge evidence or the other rows' evidence at the same peak (C2). The evidence (explained, L_p and the
-statistics) is detached in every arm; the own terms are not: the gate and q_p are Q's (`q.gate`, `q.state`), so
-R_list's loss reaches Q through them as R_cell's does, and trains h_list and its q_p projection.
-
-A list is every cell scored against one spectrum slot, so its key is the distinct peak (`peak_u`). In training a unit
-is a list and is whole in its batch (each member's own slots, so a member's key segment is exactly the unit's
-columns), and R_list is computed in the step. A read's list (a query's cells) need not fit one batch (W1: up to 16M
-pairs a query), so `OmniRead` returns the per instance peak inputs (`ListInputs`) instead and the reader adds R_list
-per query once all its cells are read (`list_post`, the same arithmetic over the query's whole list). C1: a unit's
-list is shared by its members, so any part of R_list that depends on c and the list but not on the member's spectra
-cancels in both matching directions as a c-only term does (`casmi.omni.objective`); the gauge pin holds its member
-mean at 0, and `list_post`'s shuffled read logs how large it is on read lists.
-"""
-
 from __future__ import annotations
 
 from itertools import pairwise
@@ -98,8 +26,6 @@ _READOUT_EDGE_TILE = 1 << 18
 
 
 def _amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
-    """(rows, *x.shape[1:]) the max of x's rows by idx (dim 0), indices outside [0, rows) dropped, empty groups 0;
-    detached (a softmax shift, order-free and so deterministic)."""
     x = x.detach()
     keep = (idx >= 0) & (idx < rows)
     idx = torch.where(keep, idx, rows)
@@ -109,8 +35,6 @@ def _amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
 
 
 class Responsibilities(NamedTuple):
-    """Per edge and per instance peak, what the emission's posterior says (`responsibilities`)."""
-
     real: torch.Tensor
     peak: torch.Tensor
     dead: torch.Tensor
@@ -123,8 +47,6 @@ class Responsibilities(NamedTuple):
 
 
 def responsibilities(t: EdgeTable, P: int, T: int) -> Responsibilities:
-    """The within-peak posterior over the candidate's explanations (module docstring), for the table `t` over P
-    instance peaks and T table rows. Padding inputs are masked before use, so they reach no gradient."""
     E = t.peak.shape[0]
     real = (torch.arange(E, device=t.peak.device) < t.n) & (t.peak < P) & (t.table_row < T)
     peak = torch.where(real, t.peak, 0)
@@ -143,7 +65,6 @@ def responsibilities(t: EdgeTable, P: int, T: int) -> Responsibilities:
 
 
 def pool_edge_messages(rp: Responsibilities, peaks: int, width: int, messages, *, serve: bool) -> torch.Tensor:
-    """Responsibility-weighted reduction with bounded intermediates for large eager reads."""
     if not serve or len(rp.dead) <= 4 * _READOUT_EDGE_TILE or (
         torch.is_grad_enabled() or torch.compiler.is_compiling()
     ):
@@ -168,9 +89,6 @@ def pool_edge_messages(rp: Responsibilities, peaks: int, width: int, messages, *
 
 
 class ListInputs(NamedTuple):
-    """R_list's inputs per instance peak (P,), what `list_term` reads and a read hands its reader (module docstring,
-    the list term). Dead entries (NLL and padding instance peaks) have cell = cells, key = keys and w = 0."""
-
     cell: torch.Tensor
     key: torch.Tensor
     inst: torch.Tensor
@@ -183,15 +101,6 @@ class ListInputs(NamedTuple):
 
 @torch.no_grad()
 def list_stats(key: torch.Tensor, log_mass: torch.Tensor, explained: torch.Tensor, keys: int) -> torch.Tensor:
-    """(M, 3) float32 per element its list peak's (reach, rel, rank) over the elements of its key (module docstring);
-    an element is one (cell, peak) of a list, distinct (a caller with repeats dedups first, `list_post`). Keys outside
-    [0, keys) are dead: they count nowhere and read zeros. rel and rank are 0 on unexplained elements.
-
-    Static shapes, no atomics: segment counts, a scatter amax (order-free), and the rank from one sort of an exact
-    int64 key (`_sort_key`: the list peak in the high 32 bits, L_p's order-preserving fp32 bits in the low, an
-    unexplained element at its key's floor below every explained one) and two `searchsorted`: within its key, the
-    elements above c's value and those tied with it. Exact for any key and any finite L_p: ties are equal fp32
-    values, whatever their magnitude."""
     live = (key >= 0) & (key < keys)
     k = torch.where(live, key, keys)
     ex = explained & live
@@ -213,15 +122,11 @@ def list_stats(key: torch.Tensor, log_mass: torch.Tensor, explained: torch.Tenso
 
 
 def _sort_key(x: torch.Tensor) -> torch.Tensor:
-    """int64 in [1, 2**32): finite fp32 `x` mapped order-preservingly to its bits (negatives' bits complemented,
-    positives' sign bit set; -0.0 as +0.0), so equal values tie exactly and 0 sits below every finite value."""
     b = (x.float() + 0.0).view(torch.int32).long() & 0xFFFFFFFF
     return torch.where(b >= 1 << 31, b ^ 0xFFFFFFFF, b | 1 << 31)
 
 
 class ListHead(nn.Module):
-    """R_list's parameters: the q_p projection and h_list (module docstring)."""
-
     def __init__(self, d_q: int):
         super().__init__()
         self.q = nn.Linear(d_q, LIST_Q)
@@ -232,9 +137,6 @@ class ListHead(nn.Module):
 
     def forward(self, cell: torch.Tensor, log_mass: torch.Tensor, explained: torch.Tensor, own: torch.Tensor,
                 w: torch.Tensor, stats: torch.Tensor, cells: int) -> torch.Tensor:
-        """(cells,) float32: R_list per cell from per instance peak inputs (`ListInputs`' fields) and their
-        `list_stats`; cells outside [0, cells) dropped. fp32 (autocast off), as R's head: a score summed with
-        log-likelihoods."""
         with torch.autocast(w.device.type, enabled=False):
             ex = explained.float()
             evidence = torch.stack([ex, ex * (log_mass.float() / 10).clamp(min=-10.0), stats[:, 0],
@@ -246,11 +148,6 @@ class ListHead(nn.Module):
 @torch.no_grad()
 def list_post(head: ListHead, cell: torch.Tensor, key: torch.Tensor, log_mass: torch.Tensor,
               explained: torch.Tensor, own: torch.Tensor, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """A read's R_list over whole lists: (ids, r), r R_list of each distinct cell id in `cell` (sorted). Per instance
-    peak of the lists' cells, in any order and however batched: its cell id, its list peak `key` (any int64 naming
-    the (query, spectrum, position): a peak of one query's list), L_p, explained, its own terms and weight. Repeats
-    (a donor read lists a spectrum once per own spectrum it was matched to, `casmi.omni.data.QueryCells`) count once
-    in the statistics, each repeat in the sum (as the likelihood counts it)."""
     ids, c = torch.unique(cell, return_inverse=True)
     peaks, k = torch.unique(key, return_inverse=True)
     pairs, inv = torch.unique(c * len(peaks) + k, return_inverse=True)
@@ -262,10 +159,6 @@ def list_post(head: ListHead, cell: torch.Tensor, key: torch.Tensor, log_mass: t
 
 def shuffled(group: torch.Tensor, pos: torch.Tensor, log_mass: torch.Tensor, explained: torch.Tensor,
              generator: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
-    """(L_p, explained) with each `group`'s values (a cell's peaks of one spectrum) permuted at random over its
-    positions: every candidate keeps how much it explains, but no longer which peaks, independently of the others,
-    so the list statistics read evidence with no alignment between candidates. `list_post` on it is the reads'
-    diagnostic of R_list's candidate-only part (`ListReads`)."""
     order_pos = torch.argsort(pos, stable=True)
     order_pos = order_pos[torch.argsort(group[order_pos], stable=True)]
     noise = torch.rand(len(group), generator=generator, device=group.device)
@@ -277,17 +170,6 @@ def shuffled(group: torch.Tensor, pos: torch.Tensor, log_mass: torch.Tensor, exp
 
 
 class ListReads:
-    """A read pass's R_list (module docstring, the list term): per batch the reader hands `add` its live instance
-    peaks' inputs (`OmniRead`'s "list_*") with each one's cell id, query and spectrum (the caller's ids), and two
-    host ints, the batch's first query and the first query not yet complete; every complete query's lists go through
-    `list_post` then and leave the buffer, so memory is bounded by the largest query, however large the pass, and a
-    batch's inputs are concatenated once more at most (the remainder of a query that spans batches). `result` gives
-    per cell id its R_list and per query the diagnostic: the standard deviation of R_list over the query's cells, as
-    read and with each cell's evidence shuffled over its spectrum's peaks (`shuffled`), the size of the part of
-    R_list that tells candidates apart by how much they explain rather than by which peaks: what training's centring
-    leaves least constrained. Each flush syncs the host (`torch.unique`); the reader's masking of the live inputs
-    syncs once a batch too."""
-
     FIELDS = ("cell", "query", "spectrum", "pos", "log_mass", "explained", "own", "w")
 
     def __init__(self, head: ListHead, seed: int = 0):
@@ -300,14 +182,11 @@ class ListReads:
         self.seed = seed
 
     def add(self, first: int, complete_below: int, **parts: torch.Tensor) -> None:
-        """One batch's live instance peaks (`FIELDS`, each (M,) but own (M, LIST_PEAK)), none of a query below
-        `first`; queries below `complete_below` have every cell read (the reader's batches run in query order)."""
         self.buf.append((first, {k: parts[k] for k in self.FIELDS}))
         if self.buf[0][0] < complete_below:
             self._flush(complete_below)
 
     def result(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """(cell ids, R_list, diagnostic (queries, 4): query, cells, sd, sd shuffled); flushes what is left."""
         if self.buf:
             self._flush(None)
         dev = self.head.h[0].weight.device
@@ -315,7 +194,6 @@ class ListReads:
         return cat(self.ids, torch.int64), cat(self.r, torch.float32), cat(self.diag, torch.float64).view(-1, 4)
 
     def _flush(self, complete_below: int | None) -> None:
-        """Every buffered query below `complete_below` (None: all of them)."""
         ready = [p for f, p in self.buf if complete_below is None or f < complete_below]
         later = [(f, p) for f, p in self.buf if complete_below is not None and f >= complete_below]
         x = {k: torch.cat([p[k] for p in ready]) for k in self.FIELDS}
@@ -356,8 +234,6 @@ class ListReads:
 
 
 def _list_head(on: bool, d_q: int) -> ListHead | None:
-    """R_list's parameters, drawn in a fork of the RNG (as `casmi.omni.model`'s parts): R_cell's initialisation is
-    the same with or without them."""
     if not on:
         return None
     with torch.random.fork_rng(devices=[]):
@@ -365,9 +241,6 @@ def _list_head(on: bool, d_q: int) -> ListHead | None:
 
 
 class Readout(nn.Module):
-    """R (module docstring). d_row, d_q: its inputs' widths; d: its hidden width; heads: pooling heads; lists: with
-    the list term."""
-
     def __init__(self, d_row: int, d_q: int, d: int, heads: int, lists: bool = False):
         super().__init__()
         if d % heads:
@@ -415,13 +288,6 @@ class Readout(nn.Module):
                 v: dict[str, torch.Tensor], shape: OmniShape, u: Units | None,
                 read: bool = False, *, cell_limits: tuple[int, int] | None = None,
                 ) -> tuple[torch.Tensor, ListInputs | None]:
-        """(cells,) float32 R(i, c) of cell (u * K + i) * C + c, 0 on dead cells, and R_list's inputs or None.
-        `e.table` holds the edges; instance -> cell is v["i_cell"]; instance peak -> distinct peak (for q_p) is the
-        batch's peak_u. `u` None on a batch without units (an NLL-only shape: zero cells, R has nothing to score).
-        With the list term: in a step (a unit is a whole list) R is R_cell + R_list and no inputs are returned; in a
-        read (`read`: a list may span batches) R is R_cell and the inputs are returned for the reader's `list_post`.
-        `cell_limits` takes exact host counts of instance peaks and edges for an inference-only R_cell consumer.
-        The native layout puts both live prefixes first. This mode returns no list inputs."""
         cells = shape.cells
         dev = batch["peak_w"].device
         if u is None or not cells:

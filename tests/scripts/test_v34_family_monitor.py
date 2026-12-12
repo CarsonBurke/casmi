@@ -1,5 +1,3 @@
-"""Synthetic draws only."""
-
 import math
 from itertools import product
 

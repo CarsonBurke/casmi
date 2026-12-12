@@ -1,5 +1,3 @@
-"""Check the staged relative package against signed H1 geometry and direct physical deletion."""
-
 import importlib
 import inspect
 import sys

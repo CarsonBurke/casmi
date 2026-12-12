@@ -1,12 +1,3 @@
-"""A peak's ion subformulas under a hypothesised neutral formula F: the `ALTS` nearest in mass, with how many fit.
-
-`casmi.inverse.annotate` keeps the nearest subformula alone. A peak of a large formula has several within tolerance
-(the nearest is often not the ion), and which of them is real is evidence the reader should weigh, so each is kept:
-its element counts f (the loss is F - f), its mass error and its ion kind (protonation or the adduct's carrier,
-`casmi.inverse.annotate.ion_deltas`). The search is the same: every heavy-element count vector up to F's, hydrogens
-solved from the mass residual, ring-plus-double-bond equivalents at least -1, tolerance max(`TOL_PPM`, `TOL_ABS`).
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -33,9 +24,6 @@ _ISO_PRIORITY = 1e3
 @njit(cache=True)
 def annotate_top(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, alt: np.ndarray, err: np.ndarray,
                  kind: np.ndarray, n: np.ndarray, tol_ppm: float = TOL_PPM, tol_abs: float = TOL_ABS) -> None:
-    """For each peak `mz[q]` against neutral formula `formula` (element counts): `alt[q, a]` (uint8 element counts)
-    the a-th nearest subformula's, `err[q, a]` its signed mass error in 0.1 ppm, `kind[q, a]` its ion kind, for
-    a < min(n[q], ALTS); `n[q]` how many subformulas fit (capped at MAX_MATCHES). Outputs must come zeroed."""
     E = len(formula)
     A = alt.shape[1]
     heavy = np.empty(E, np.int64)
@@ -102,8 +90,6 @@ def annotate_top(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, alt: n
 @njit(cache=True, parallel=True)
 def annotate_spectra(formulas: np.ndarray, deltas: np.ndarray, mz: np.ndarray, off: np.ndarray, alt: np.ndarray,
                      err: np.ndarray, kind: np.ndarray, n: np.ndarray) -> None:
-    """`annotate_top` of every spectrum s (peaks mz[off[s]:off[s + 1]]) against `formulas[s]` under `deltas[s]`, in
-    parallel over spectra. Outputs are per peak and must come zeroed."""
     for s in prange(len(off) - 1):
         a, b = off[s], off[s + 1]
         annotate_top(formulas[s].astype(np.int64), mz[a:b], deltas[s], alt[a:b], err[a:b], kind[a:b], n[a:b])
@@ -139,9 +125,6 @@ def _insert_alt(q: int, score: float, resid: float, mz_q: float, k_code: int, he
 @njit(cache=True)
 def annotate_top_iso(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, alt: np.ndarray, err: np.ndarray,
                      kind: np.ndarray, n: np.ndarray, tol_ppm: float = TOL_PPM, tol_abs: float = TOL_ABS) -> None:
-    """Non-destructive isotope-aware subformula annotation. Checks monoisotopic (iso=0), 13C M+1 (iso=1, when C>=1),
-    and M+2 (iso=2: 2x13C when C>=2, 34S when S>=1, 37Cl when Cl>=1, 81Br when Br>=1). Monoisotopic matches always
-    rank ahead of M+1, which rank ahead of M+2 (`kind = k + 2 * iso_order` in 0..5). Outputs must come zeroed."""
     E = len(formula)
     A = alt.shape[1]
     heavy = np.empty(E, np.int64)
@@ -237,7 +220,6 @@ def annotate_top_iso(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, al
 @njit(cache=True, parallel=True)
 def annotate_spectra_iso(formulas: np.ndarray, deltas: np.ndarray, mz: np.ndarray, off: np.ndarray, alt: np.ndarray,
                          err: np.ndarray, kind: np.ndarray, n: np.ndarray) -> None:
-    """`annotate_top_iso` over spectra in parallel. Outputs must come zeroed."""
     for s in prange(len(off) - 1):
         a, b = off[s], off[s + 1]
         annotate_top_iso(formulas[s].astype(np.int64), mz[a:b], deltas[s], alt[a:b], err[a:b], kind[a:b], n[a:b])

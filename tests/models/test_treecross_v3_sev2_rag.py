@@ -1,5 +1,3 @@
-"""Focused unit tests for TreeCross-v3-SEv2-RAG (LibraryDonorReadout + C1PeakFormer v3 + FormulaDonorDiffRefiner)."""
-
 from dataclasses import replace
 
 import torch

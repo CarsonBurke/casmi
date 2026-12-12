@@ -1,5 +1,3 @@
-"""Fit-only connected groups and registered rooted part pairs. No evaluation-arm lookup."""
-
 from __future__ import annotations
 
 import hashlib
@@ -73,7 +71,6 @@ def balance(family, names, k=4):
 
 
 def copy_edges(scans, owner):
-    """Use the same physical duplicate rule and mass windows as the compact release."""
     query = release.observed(scans)
     bank = release.library(scans)
     bank._sims = Reflib._sims.__get__(bank)
@@ -156,11 +153,6 @@ def parent_code(graph):
 
 
 def witnesses(owners, table):
-    """A neutral rooted part and its mass complement identify a registered bridge.
-
-    Resolve ambiguous complements by exact parent identity. Omit whole
-    drawings with a hydrogen removed. Keep unique conditional tasks.
-    """
     ids, part = contacts.incidences(table)
     observed = np.load(checked(contacts.MASK, CONTACT), allow_pickle=False)
     require(len(observed) == len(ids), "wrong contact tape")

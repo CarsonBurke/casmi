@@ -1,5 +1,3 @@
-"""Independent adversarial checks of the all-spelling cross-fitted estimator."""
-
 import numpy as np
 import pytest
 

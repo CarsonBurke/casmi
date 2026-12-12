@@ -1,5 +1,3 @@
-"""Targeted unit tests for `SpecWorld GC v5` local moves, candidate-local physics, and OOF Challenger Verifier."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -26,7 +24,6 @@ from casmi.specworld.gc_v5_search import (
 
 
 def test_local_moves_preserve_formula_valence_and_connectivity() -> None:
-    """Every generated local move across diverse scaffolds preserves exact formula, valence, and connectivity."""
     seeds = [
         ("Cc1ccccc1O", "C7H8O"),
         ("CCCC(=O)C", "C5H10O"),
@@ -58,7 +55,6 @@ def test_local_moves_preserve_formula_valence_and_connectivity() -> None:
 
 
 def test_local_moves_reach_exact_regioisomers_1step_and_2step() -> None:
-    """1-step moves directly reach ortho->meta/para cresol and 2-pentanone->3-pentanone."""
     cresol_props = generate_local_moves_from_seed("Cc1ccccc1O", target_formula="C7H8O")
     cresol_mks = {p.metric_key for p in cresol_props}
     assert metric_key("Cc1cccc(O)c1") in cresol_mks
@@ -81,7 +77,6 @@ def test_local_moves_reach_exact_regioisomers_1step_and_2step() -> None:
 
 
 def test_canonical_embargo_rejects_acetone_enol_despite_raw_key_hint() -> None:
-    """Embargoing acetone (`CC(=O)C`) MUST reject enol (`C=C(O)C`) even with a stale raw_key_map hint."""
     acetone_mk = metric_key("CC(=O)C")
     enol_smi = "C=C(O)C"
     assert metric_key(enol_smi) == acetone_mk
@@ -109,7 +104,6 @@ def test_canonical_embargo_rejects_acetone_enol_despite_raw_key_hint() -> None:
 
 
 def test_candidate_local_physics_slate_invariance_zero_ulp() -> None:
-    """Candidate-local LCE reduction (`sum(L_bag * q_se)`) is bit-exact 0.0 ULP invariant to slate additions."""
     rng = np.random.default_rng(42)
     s_q = 4
     g_plus_1 = 9
@@ -138,7 +132,6 @@ def test_candidate_local_physics_slate_invariance_zero_ulp() -> None:
 
 
 def test_verifier_forbidden_features_fail_closed() -> None:
-    """Verifier MUST reject `in_library` and `pc_sids` fail-closed."""
     with pytest.raises(ValueError, match="Forbidden verifier feature"):
         assert_clean_verifier_features(("d_fwd6_lce_vs_m1_z", "in_library"))
     with pytest.raises(ValueError, match="Forbidden verifier feature"):
@@ -146,7 +139,6 @@ def test_verifier_forbidden_features_fail_closed() -> None:
 
 
 def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
-    """Verify strict 5-fold OOF isolation, C1 Rank-1 lock, and SwapGuard wrong-spectrum suppression."""
     rng = np.random.default_rng(123)
     db_rows = []
     cand_rows = []
@@ -235,7 +227,6 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
 
 
 def test_p1_1_acetone_enol_canonical_dedupe_single_slot() -> None:
-    """P1 #1 regression: acetone and its enol tautomer MUST collapse into ONE canonical slot (never 2!)."""
     acetone_smi = "CC(=O)C"
     enol_smi = "C=C(O)C"
     canon_mk = metric_key(acetone_smi)
@@ -254,7 +245,6 @@ def test_p1_1_acetone_enol_canonical_dedupe_single_slot() -> None:
 
 
 def test_p1_2_outer_fold_oof_issuance_isolation() -> None:
-    """P1 #2 regression: changing fold 1's calibrated config has 0.0 effect on fold 0's issued Top-25."""
     from casmi.specworld.challenger_verifier import ChallengerVerifierModel, issue_top25_oof_by_fold
 
     db_df = pl.DataFrame(
@@ -299,7 +289,6 @@ def test_p1_2_outer_fold_oof_issuance_isolation() -> None:
 
 
 def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
-    """P1 #5 regression: eligible-challenger calibration, Empty-DB SwapGuard floor, and NaN rank guard."""
     import importlib.util
     from pathlib import Path
 
@@ -345,7 +334,6 @@ def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
 
 
 def test_p2_6_incumbent_tie_breaking_matches_issuance() -> None:
-    """P2 #6 regression: tied base_score incumbents break identically by canonical metric_key ascending."""
     df_a = pl.DataFrame(
         {
             "qid": [1, 1],
@@ -371,7 +359,6 @@ def test_p2_6_incumbent_tie_breaking_matches_issuance() -> None:
 
 
 def test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration() -> None:
-    """Round-2 P1 #1 regression: NaN/inf Forward scores rejected in Empty-DB; fail-closed 1.01 when all thresholds steal."""
     from casmi.specworld.challenger_verifier import calibrate_thresholds_nested
 
     emp_db = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "base_score": pl.Float64})
@@ -403,7 +390,6 @@ def test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration() -> None:
 
 
 def test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound() -> None:
-    """Round-2 P1 #2 regression: strict 1-to-1 bijection per stratum, no donor reuse, no mass-extreme wraparound."""
     import importlib.util
     from pathlib import Path
     from unittest.mock import patch
@@ -438,7 +424,6 @@ def test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound() -> None:
 
 
 def test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance() -> None:
-    """Round-2 P2 #4 regression: blank keys ignored and tied duplicate canonical keys break deterministically."""
     df_a = pl.DataFrame(
         {
             "qid": [1, 1, 1, 1],
@@ -458,8 +443,6 @@ def test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance() -> None:
 
 
 def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
-    """Round-3 regression: disjoint scan-ID derangement, NaN SwapGuard rho on 0 comparable queries,
-    blank-key filtering before C1 lock, and e2e_v10/e2e_v2 tie-breaking invariance."""
     import importlib.util
     import math
     from pathlib import Path
@@ -511,7 +494,6 @@ def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
 
 
 def test_r4_p1_duplicate_key_preserves_max_verified_c1_order_invariant() -> None:
-    """Round-4 P1 regression: reversing two tied same-key rows with c1=0.95 vs 0.0 preserves c1=0.95."""
     df_a = pl.DataFrame(
         {
             "qid": [1, 1],

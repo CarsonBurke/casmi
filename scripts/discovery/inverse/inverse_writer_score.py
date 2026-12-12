@@ -1,5 +1,3 @@
-"""Freeze inverse scores for the entire released cross-donor grammar without answers."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ def support(*, judge=False):
 
 
 def windows(group, off, tile):
-    """Project each distinct candidate once. Include all formula rows it can serve."""
     start, end = off[group], off[group + 1]
     offsets = np.r_[0, np.cumsum(end - start)]
     for lo in range(0, off[-1], tile):

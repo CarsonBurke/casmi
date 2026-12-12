@@ -1,5 +1,3 @@
-"""Authenticated intervention tapes from the FIT-only fragmentation reader."""
-
 import sys
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Issue the registered Direct and open-support policies without the answer tape."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,7 +15,6 @@ import numpy as np
 
 
 def align(uid, offered):
-    """Return offsets into a possibly permuted, complete set of opaque owner IDs."""
     lookup = {token: i for i, token in enumerate(offered)}
     wanted = [hashlib.sha256(f"v33.raw.1/{u}".encode()).hexdigest()[:20] for u in uid]
     if not (len(lookup) == len(offered) == len(wanted) and lookup.keys() == set(wanted)):
@@ -29,7 +26,7 @@ DEPTH = 25
 RESERVE = 0.05
 ORDER = "a3e26f59e7a3cf978eaf7d5e9309be54b4f668dc3b240e8fa14d3f60a30af051"
 SLOTS = "1cf1dad892570a00198bd3e2438dae51bab089320c4846d6294d7433569f224c"
-INCUMBENT = "3550af19e15cef5c7df86ae7ccf4d1dcfb8cf4acd121c335a2168c6563a5e7e5"
+INCUMBENT = "fc0255f723125c5744d83e46ea3a61d7d47a0ca73de3930b5a37a795578019bd"
 QUERY = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 DONORS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"
 OUTPUT = Path("data/tmp/discovery_system_policy_20261211")
@@ -65,7 +62,6 @@ def ordered(values):
 
 
 def log_share(values, mass):
-    """Keep the full support, including tails too small to exponentiate."""
     if not values:
         return {}
     peak = max(values.values())
@@ -75,8 +71,6 @@ def log_share(values, mass):
 
 
 def _precision_order(direct, offered, active):
-    """Recompute competing near ties from source logits, before the first normalization."""
-
     def exp_shift(values):
         shift = Decimal(max(values.values()))
         return {k: Fraction((Decimal(x) - shift).exp()) for k, x in values.items()}
@@ -114,7 +108,6 @@ def merge(d, a, *, shared=True, novel=True, sources=None):
 
 
 def interleave(incumbent, novel):
-    """Consume in blocks of four incumbent positions and one distinct offer."""
     result = []
     for i in range(max((len(incumbent) + 3) // 4, len(novel))):
         result.extend(incumbent[4 * i : 4 * i + 4])
@@ -125,7 +118,6 @@ def interleave(incumbent, novel):
 
 
 def row(keys, direct, library, assembly_keys, joint):
-    """Produce unique, unpadded system lists. Drawing aliases have already spent a source slot."""
     if len(keys) == 0 or len(set(keys)) != len(keys):
         raise ValueError("Empty or duplicated Direct support")
     if len(assembly_keys) != DEPTH or len(joint) != DEPTH:
@@ -196,7 +188,6 @@ def read_assembly(root, digest):
 
 
 def project(data, tape):
-    """Align source positions, merge by identity, then materialize the complete policy menu."""
     uid, start, keys = data["uid"], data["start"], data["mk"]
     n = len(uid)
     if (
@@ -307,7 +298,7 @@ def issue(digest):
 def main():
     from casmi.usage import Scope, process
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--assembly-sha", required=True)
     args = parser.parse_args()
     with Scope() as scope:

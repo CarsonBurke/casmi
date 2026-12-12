@@ -1,5 +1,3 @@
-"""Authenticate staged provenance before indexing any open-library acquisition."""
-
 from __future__ import annotations
 
 import json
@@ -81,7 +79,6 @@ def allow_for_role(role, ids, allowed, fit):
 
 
 def quarantine(owner, pairs, withheld, pretrain, cover):
-    """A held owner can never re-enter through a scan-level allowlist."""
     fixed = np.unique(pairs[:, 1])
     blocked = np.isin(owner, np.setdiff1d(withheld, fixed)) | np.isin(owner, pretrain)
     inside = owner < len(cover)

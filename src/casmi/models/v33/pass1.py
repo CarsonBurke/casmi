@@ -1,5 +1,3 @@
-"""Live Forward scoring of Stage-1 slates for both serving and training exports."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -25,8 +23,6 @@ _MISSING_LL = -100.0
 
 @dataclass(frozen=True)
 class Pass1Drawings:
-    """Original candidate slots, including empty and repeated drawings."""
-
     bags: list[list[str]]
     n_alternative: int
 
@@ -58,8 +54,6 @@ class Pass1Drawings:
 
 @dataclass(frozen=True)
 class Pass1Instances:
-    """Candidate-major scan order, with a single destination slot per instance."""
-
     mol_rows: np.ndarray
     scan_ids: np.ndarray
     slots: np.ndarray
@@ -104,7 +98,6 @@ def score_pass1_forward_v10(
     sparse_reads: bool = False,
     strict_no_failsafe: bool = False,
 ) -> tuple[list[np.ndarray], dict[str, int]]:
-    """Sum the live Forward log likelihoods across each candidate's scans in order."""
     forward_model.eval()
     plan = Pass1Instances.build(cand_mc_rows_per_bag, scan_ids_per_bag)
     scores = np.full(plan.offsets[-1], _MISSING_LL, np.float64)
@@ -162,8 +155,6 @@ def score_pass1_forward_v10(
 
 @dataclass(frozen=True)
 class Pass1Scores:
-    """Scores in the original Stage-1 slots, before any generator appends candidates."""
-
     forward_ll: np.ndarray | None = None
     seed_scores: np.ndarray | None = None
 
@@ -177,7 +168,6 @@ def pass1_seed_scores(
     sigma_ppm: float,
     precursor_hyp_cfg: PrecursorHypConfig | None = None,
 ) -> list[Pass1Scores]:
-    """Use the same isotope and precursor corrections for every proposal generator."""
     results = []
     for bag, asm, ll in zip(bags, assemblies, forward_ll, strict=True):
         cands = asm["cands"] if asm is not None else ()

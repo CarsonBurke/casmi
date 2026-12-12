@@ -1,22 +1,3 @@
-"""The graph writer's batches: the SMILES writer's training data (`casmi.aligned.wdata`) with graphs as targets.
-
-The populations, draws and evidence are the SMILES writer's, so the two writers differ in what they write and not
-in what they learn from: a batch holds `queries` training molecules with 1..9 of their measured spectra (half from
-Enveda-180 molecules, half from the rest, uniformly within each; the spectrum count drawn from the evaluation
-queries'), `synth` prior structures with synthesised spectra (`wdata.SynthRows`, the templates' noise) and `alone`
-prior structures with their formula only (the chemistry prior's rows), the prior rows drawn by `wdata.draw_rows`
-with `np_share`. The evidence fill and annotation are `wdata`'s own functions, every collision energy read
-(`energies` = `MAX_CE_VALUES`, the lossless energies recipe).
-
-Under a hold-out (`casmi.aligned.holdout`, honoured by `WriterPack(path, holdout)`): no query, template, prior row or
-synthesised spectrum of a held-out structure is drawn, as for the SMILES writer.
-
-Shapes: atom buckets (`BUCKETS`), each a static (rows, N) with about equal pair mass (rows x N^2), since the pair
-states are most of a step's work; a structure goes to the smallest bucket that holds its heavy atoms. A batch's
-bucket is drawn in proportion to the batches of it the drawn queries fill. Batch n of a stream is a function of
-(seed, n) alone (generators seeded (seed, 2, n, stream)), so a resumed run continues its stream exactly.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -64,12 +45,10 @@ STREAMS = ("bucket", "queries", "synth", "alone")
 
 
 def evidence_config(c: TrunkConfig) -> WriterConfig:
-    """The `WriterConfig` that `wdata`'s fills read (spectra, peaks, alternatives, energies)."""
     return WriterConfig(spectra=c.spectra, peaks=c.peaks, alts=c.alts, energies=c.energies, sources=c.sources)
 
 
 def bucket_of(atoms: np.ndarray, buckets=BUCKETS) -> np.ndarray:
-    """The first bucket holding each atom count (len(buckets): none, or no graph)."""
     atoms = np.asarray(atoms)
     b = np.searchsorted(np.array([x.atoms for x in buckets]), atoms, side="left")
     return np.where(atoms > 0, b, len(buckets))
@@ -80,7 +59,6 @@ def to_torch(batch: dict[str, np.ndarray], device) -> dict[str, torch.Tensor]:
 
 
 def graph_arrays(source: GraphSource, rows: np.ndarray, n: int) -> dict[str, np.ndarray]:
-    """Dense graph fields of cache rows (`casmi.one.graphs.Dense`) and each one's net charge."""
     d = source.dense(rows, n)
     charge = np.where(d.element >= 0, CLASS_CHARGE[d.node], 0).sum(1)
     return {"element": d.element.astype(np.int8), "node": d.node.astype(np.uint8), "edge": d.edge.astype(np.uint8),
@@ -88,10 +66,6 @@ def graph_arrays(source: GraphSource, rows: np.ndarray, n: int) -> dict[str, np.
 
 
 class Batches(torch.utils.data.IterableDataset):
-    """The stream of training batches from batch `start` on (module docstring): dicts of numpy arrays with the graph
-    fields of every row (`graph_arrays`), `formula` (rows, E), the `EVIDENCE` fields of the first
-    `queries + synth` rows, and `bucket`."""
-
     def __init__(self, pack: Path, graphs: Path, config: TrunkConfig, synth: Path, np_share: float, seed: int = 0,
                  start: int = 0, holdout: Path | None = None, buckets=BUCKETS):
         self.args = dict(pack=pack, graphs=graphs, config=config, synth=synth, np_share=np_share, seed=seed,
@@ -183,16 +157,12 @@ class Batches(torch.utils.data.IterableDataset):
 
 @dataclass
 class ReadSet:
-    """A fixed read: queries as pack molecules with their spectra, batched by atom bucket (`batches`), each batch the
-    `graph_arrays` and `formula` of its truths, the `EVIDENCE` of their spectra, and `qid` (the query ids)."""
-
     name: str
     batches: list[dict[str, np.ndarray]]
 
 
 def read_set(name: str, pack: WriterPack, graphs: Path, config: TrunkConfig, qids: np.ndarray, mols: np.ndarray,
              spectra: list[np.ndarray], size: int = 64, buckets=BUCKETS) -> ReadSet:
-    """The read of queries (pack molecules `mols`, pack spectrum rows each), truths without a graph left out."""
     ec = evidence_config(config)
     source, index = GraphSource(), PackGraphs(pack, graphs)
     rows = index.mol_rows[mols]

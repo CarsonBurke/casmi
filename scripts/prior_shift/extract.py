@@ -1,17 +1,3 @@
-"""Stage-2 shortlist rows of the LB-scored systems with their held-out scores and the candidate-side prior
-attributes `casmi.prior_shift` reads, for the label-shift simulations of `simulate.py` (CPU; saved scores only).
-
-Systems (each the out-of-fold score of the exact production fit an LB entry served, on its own shortlist):
-  W1     data/eval_v2g/ranked_v3frag_g_s2 (rank_score; its shortlist is the top 500 of its lifted score)
-  A3     data/tmp/a3_artifact_20261025/ranked_mined8x_g_s2_env_fit on the frozen A3 shortlist
-  A3bag  the 8-fit bag (rank_score of the frozen A3 shortlist)
-  P6     data/tmp/lb_diag_20261108/oof_scores s_full (held-out PoE folds) on the A3 shortlist
-  NAME   (--ranked NAME=PATH) any further stack ranked like W1, e.g. a Stage 2 retrained with e180 in its pools
-
-`s` is the as-is score, `s_c` the score with the query's truth NP-database annotations cleared
-(`casmi.rank.as_non_np`; differs on truth rows only). Writes <out>/rows_<system>.parquet and <out>/queries.parquet.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,8 +23,6 @@ def write(rows: pl.DataFrame, out: Path, name: str) -> None:
 
 
 def from_ranked(ranked: Path) -> pl.DataFrame:
-    """A ranked eval table with out-of-fold rank_score and rank_score_non_np over the eval_v2g pool: its top 500
-    with the pool's attributes and the environment prior."""
     short = (pl.scan_parquet(ranked)
              .filter(pl.col("rank_score").rank("ordinal", descending=True).over("qid") <= 500)
              .select("qid", "ik14", pl.col("rank_score").alias("s"), pl.col("rank_score_non_np").alias("s_c"))
@@ -55,7 +39,7 @@ def from_ranked(ranked: Path) -> pl.DataFrame:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/prior_shift_20261109")
     ap.add_argument("--ranked", nargs="*", default=[], metavar="NAME=PATH",
                     help="further stacks: ranked eval tables with out-of-fold rank_score and rank_score_non_np")

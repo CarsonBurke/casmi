@@ -1,5 +1,3 @@
-"""Read one frozen family-disjoint verification cell after calibration was sealed."""
-
 from __future__ import annotations
 
 import json

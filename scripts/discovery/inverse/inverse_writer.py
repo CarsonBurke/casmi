@@ -1,5 +1,3 @@
-"""One open bond per piece. Build the TRAIN-only inverse writer grammar."""
-
 from __future__ import annotations
 
 import hashlib
@@ -177,7 +175,6 @@ def postings(inventory):
 
 
 def joins(index, formula, source, freq):
-    """Each unordered decomposition is visited once. Repeated halves need two donors."""
     for x, first in index.items():
         y = tuple(formula - x)
         if x > y or y not in index:

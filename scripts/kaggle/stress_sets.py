@@ -1,30 +1,3 @@
-"""Hidden-data stress sets for the Kaggle kernel's local e2e (`local_e2e.sh`), which the bundle receipt requires.
-
-v7 (58747217, 2026-11-22) passed its commit run on the visible 400 and then hit an unhandled error on the scoring
-rerun: "the hidden dataset can be larger/smaller/different than the public dataset". The visible placeholder holds
-7 adducts and well-formed spectra only, so a kernel can pass every rehearsal on it and still fail there. Each set
-here is a competition mount (test.parquet in the visible schema, sample_submission.csv) of labelled competition-train
-molecules (enveda-np-examples and enveda-180, never NIST), with `cases.json` naming each injected case's molecule:
-
-- `ood`: about 120 molecules. They cover the ten adducts the hidden set is described with, three of which the
-  visible set lacks, plus one molecule per edge case:
-  - adducts outside the vocabulary, alone and beside a known one; dimers; doubly charged ions; a null or empty adduct;
-  - spectra that are empty, 1-peak, null, all-zero, or hold a null m/z;
-  - a null, empty, or unparsable collision energy; null instrument and ionisation strings, or unseen ones;
-  - an ionisation mode that contradicts the adduct;
-  - precursor masses far beyond the train range or null, so the query has no candidates;
-  - duplicate spectrum ids, a duplicated row, and 30 spectra for one molecule;
-  - ids in unusual formats, and a sample row whose molecule has no spectra;
-  - and the file lacks the optional columns (base_peak_intensity, collision_energy_orig and its units). A full
-    column set is the 16-molecule e2e's and `big`'s.
-- `big`: 3x the visible size (1,200 molecules of the ten adducts, in the visible set's adduct mix). It is the
-  memory, VRAM and time test.
-
-The same arguments always give the same sets.
-
-usage: stress_sets.py OUT_DIR [--big N]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +21,6 @@ def digest(s: str, n: int = 8) -> str:
 
 
 def as_test(rows: pl.DataFrame, schema: pl.Schema, prefix: str) -> pl.DataFrame:
-    """Train rows in the visible test's schema, under synthetic molecule and spectrum ids."""
     rows = rows.with_columns(
         molecule_id=pl.format(prefix + "{}", pl.col("inchikey14").map_elements(digest, return_dtype=pl.String)),
         spectrum_id=pl.format(prefix + "s{}", pl.int_range(pl.len()).cast(pl.String)),
@@ -60,14 +32,12 @@ def as_test(rows: pl.DataFrame, schema: pl.Schema, prefix: str) -> pl.DataFrame:
 
 
 def pool(schema: pl.Schema) -> pl.DataFrame:
-    """Every labelled np/e180 spectrum of the ten adducts, in the test schema, one molecule id per structure."""
     train = (pl.scan_parquet(VISIBLE / "train.parquet").filter(pl.col("ingest_lib").is_in(LIBS))
              .filter(pl.col("adduct").is_in(TEN)).collect())
     return as_test(train, schema, "x_")
 
 
 def pick(df: pl.DataFrame, n: int, salt: str, where: pl.Expr | None = None) -> list[str]:
-    """n molecule ids of `df` (under `where`) in sha256 order of id and salt: stable under the same inputs."""
     ids = (df if where is None else df.filter(where))["molecule_id"].unique().to_list()
     return sorted(ids, key=lambda m: digest(salt + m, 16))[:n]
 
@@ -162,8 +132,6 @@ def ood(src: pl.DataFrame, visible: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
 
 
 def big(src: pl.DataFrame, visible: pl.DataFrame, n: int) -> pl.DataFrame:
-    """The visible 400 and np/e180 molecules to n in all, drawn to the visible set's adduct mix (its share of
-    molecules by first adduct), the unseen three at the visible set's rarest adducts' share."""
     first = visible.group_by("molecule_id").agg(pl.col("adduct").first())["adduct"].value_counts()
     share = {a: c / first["count"].sum() for a, c in first.iter_rows()}
     rare = min(share.values())
@@ -179,7 +147,7 @@ def big(src: pl.DataFrame, visible: pl.DataFrame, n: int) -> pl.DataFrame:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p = argparse.ArgumentParser()
     p.add_argument("out", type=Path)
     p.add_argument("--big", type=int, default=1200)
     a = p.parse_args()

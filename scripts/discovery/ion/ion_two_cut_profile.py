@@ -1,5 +1,3 @@
-"""Measure signed K2 coverage, resource use and compactness without answers."""
-
 from __future__ import annotations
 
 import json

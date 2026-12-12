@@ -1,5 +1,3 @@
-"""Do measured ancestry links help on equal product support after issuance?"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,12 +49,6 @@ def adjacency(role, one, two):
 
 @njit(cache=True)
 def ranges(slots, step, off, pairs, h, k):
-    """Bisection in physical slot order. Assignment addresses alone are unsorted.
-
-    A group stores K1 then K2 addresses but writes links for each slot in
-    sequence. Compare the parent address against the corresponding stream's
-    prefix to skip all earlier slots, including those with no assignments.
-    """
     out = np.empty((len(slots), 2), np.int64)
     for i in range(len(slots)):
         slot = slots[i]
@@ -79,7 +71,6 @@ def ranges(slots, step, off, pairs, h, k):
 
 @njit(cache=True)
 def measured(slots, step, sections, pairs, h, first, k, second):
-    """Sort exact typed peak-pair words per candidate. No hashing or graph rebuild."""
     off = np.zeros(len(slots) + 1, np.int64)
     off[1:] = (sections[:, 1] - sections[:, 0]).cumsum()
     words = np.empty(off[-1], np.int32)
@@ -111,7 +102,6 @@ def measured(slots, step, sections, pairs, h, first, k, second):
 
 
 def binary(off, words, left, right):
-    """Collapse duplicates within a slot only. Adjacent drawings may share edges."""
     if not words.size:
         return np.ones_like(left, dtype=bool)
     keep = np.r_[True, words[1:] != words[:-1]]
@@ -168,7 +158,6 @@ def groups(role, p, ref):
 
 
 def attribution(scores, targets, family, draws):
-    """The exact score curve on the target and every rival in this class."""
     rows = np.arange(len(targets))
     costs = {}
     curves = {}
@@ -264,7 +253,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()

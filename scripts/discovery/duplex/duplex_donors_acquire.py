@@ -1,5 +1,3 @@
-"""Seal role-specific Duplex W menus and compare literal pre-spelling leaders."""
-
 import argparse
 from time import perf_counter
 
@@ -15,7 +13,6 @@ io = live.io
 
 
 def changes(prior, menu):
-    """Compare physical graph words literally, even when the dictionaries reorder."""
     require(prior["index"].shape == menu.index.shape, "different private width")
     before, after = prior["index"][:, 0], menu.index[:, 0]
     shared = (before > 0) & (after > 0)
@@ -88,7 +85,7 @@ def acquire(root, roles, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("authority", choices=io.ROLES)
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()

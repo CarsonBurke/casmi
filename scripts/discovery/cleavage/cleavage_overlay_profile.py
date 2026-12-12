@@ -1,5 +1,3 @@
-"""Captured correction costs and native parity on all historical bridge and ring occurrences."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Regularize actual normalized inverse directions without changing any served tensor."""
-
 import sys
 from pathlib import Path
 
@@ -40,8 +38,6 @@ def make(arm):
 
 
 class Measured:
-    """Expose the same stochastic realization used by the existing paired loss."""
-
     def __init__(self, net):
         self.net = net
         self.negative_scores = net.negative_scores

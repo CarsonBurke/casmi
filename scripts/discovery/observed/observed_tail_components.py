@@ -1,11 +1,3 @@
-"""In-memory reader of 39916 unanchored components for raw paired interventions.
-
-The source incidence rows in this interface are authenticated by their original
-loaders. Marker ids, powers, candidate identities and acquisition owners retain
-the original ungraded 39332 physical order. Filtering `eligible` affects all
-three mass displacements together.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -32,7 +24,6 @@ class Components:
 
 
 def markers(ids, n, batch):
-    """Stable minimum physical occurrence and all-mark displacement eligibility."""
     i = np.flatnonzero(ids >= 0).astype(np.int32)
     label = ids[i]
     first = np.full(n, len(ids), np.int32)
@@ -47,7 +38,6 @@ def markers(ids, n, batch):
 
 
 def build(role, v, two, inc, *, x=None, batch=None, owners=None):
-    """Project the exact history or prospective products menu, including null windows."""
     require(role in COUNTS and v.source.role == role and v.source.policy == "products", "other menu")
     if x is None:
         require(batch is None and owners is None, "incomplete supplied physical source")

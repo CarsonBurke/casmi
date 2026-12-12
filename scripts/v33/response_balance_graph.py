@@ -1,9 +1,3 @@
-"""An acquisition-independent control over the exact cached graph drawings.
-
-No peak or score data, labels, similarity, identity columns or acquisition
-metadata are features. Materialize once per distinct cached drawing.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +32,6 @@ def gather(offsets, values, rows):
 
 
 def counts(store, rows):
-    """One graph per input row, regardless of the measurements used later."""
     n = len(rows)
     require(rows.ndim == 1 and n and rows.min() >= 0 and rows.max() < len(store.status), "Invalid graph rows")
     require((store.status[rows] <= 1).all(), "Missing graph")

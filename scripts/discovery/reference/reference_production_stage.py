@@ -1,5 +1,3 @@
-"""Issue a production-only public measured package, independent of development cohorts."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,12 +1,3 @@
-"""Measure how declared positive aliases change the Arm A dev rival audit.
-
-Run `python -m scripts.v33.dev_bias_aliases` under cpujob for counts. The
-trainer retains only the aggregate bias. An independent dev replay can pass
-an in-memory callback to `audit` returning the evaluator's full_scores_out.
-All definitions use the same physical scores and candidate slots. There is
-no path to the original validation shards, a confirmation claim or a release.
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +19,6 @@ if TYPE_CHECKING:
 
 
 def _positive_sets(split: dict) -> tuple[set[str], set[str]]:
-    """Use the split builder's Forward population and only *retained* ranker positives."""
     from scripts.v33.train_joint_v33 import collect_train_truth_ik14s
 
     inputs = split["inputs_sha256"]
@@ -88,7 +78,6 @@ def sensitivity(
     expanded: set[str],
     scores: Mapping[str, np.ndarray] | None = None,
 ) -> dict:
-    """Count same-formula non-target rivals and compare mean within-bag differences."""
     _require(bool(bags) and registered <= expanded, "empty roster or lost registered positives")
     sizes = np.array([len(b.cand_mc_rows) for b in bags])
     valid = np.arange(sizes.max())[None, :] < sizes[:, None]

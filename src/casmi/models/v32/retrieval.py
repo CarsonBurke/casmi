@@ -1,5 +1,3 @@
-"""Stage-1 retrieval, CuratedCatalogue, WholeDBRetriever, Reflib adapter, and ppm calibration for v32-full."""
-
 from __future__ import annotations
 
 import logging
@@ -59,14 +57,12 @@ DEFAULT_SPEC2FP_BRICS_DM_DA: float = 260.0
 
 
 def recalibrate_mass(mass: float, ppm_offset: float) -> float:
-    """Adjust an observed neutral mass for systematic instrument ``ppm_offset``."""
     if not math.isfinite(mass) or not math.isfinite(ppm_offset) or ppm_offset == 0.0:
         return mass
     return mass / (1.0 + ppm_offset * 1e-6)
 
 
 def pack_fp2048(smiles_list: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
-    """Compute Morgan-2 2048-bit fingerprints packed as ``(N, 32) uint64`` + popcount ``(N,) int32``."""
     n = len(smiles_list)
     fp_u64 = np.zeros((n, 32), dtype=np.uint64)
     pop = np.zeros(n, dtype=np.int32)
@@ -86,7 +82,6 @@ def tanimoto_sim_weighted_and_max(
     ref_pop: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(weighted_mean_tanimoto, max_tanimoto)`` over ``(K, R)`` packed uint64 fingerprints."""
     k = cand_fp.shape[0]
     r = ref_fp.shape[0]
     if k == 0 or r == 0:
@@ -140,7 +135,6 @@ else:  # pragma: no cover
 
 
 def max_tanimoto_u64(fp_slice: np.ndarray, ref_fp: np.ndarray, ref_pop: np.ndarray) -> np.ndarray:
-    """Compute exact max Morgan-2 2048-bit Tanimoto of each row in ``fp_slice (N, 32)`` against ``ref_fp (R, 32)``."""
     n = int(fp_slice.shape[0])
     r = int(ref_fp.shape[0])
     if n == 0 or r == 0:
@@ -177,11 +171,6 @@ def query_tanimoto_guided_op_mass_seeds_for_retriever(
     ref_fp_u64: np.ndarray | None = None,
     ref_fp_pop: np.ndarray | None = None,
 ) -> dict[float, list[tuple[str, str, float]]]:
-    """Search ``target_neutral_mass - delta ± ppm_tol`` windows in ``WholeDBRetriever`` and rank by exact max Morgan Tanimoto.
-
-    Shared by ``casmi.v32.retrieval.WholeDBRetriever``, ``run_v32_serve.py``, ``run_v27_bayesian_serve.py``,
-    and ``eval_serving_matched_k256.py`` for 100% Serve == Eval parity.
-    """
     uniq_deltas = tuple(sorted({round(float(d), 6) for d in deltas if math.isfinite(float(d))}))
     out: dict[float, list[tuple[str, str, float]]] = {d: [] for d in uniq_deltas}
     if (
@@ -322,7 +311,6 @@ def bipartite_modcos_entropy_sim(
     tol_da: float = 0.015,
     tol_ppm: float = 20.0,
 ) -> float:
-    """Fast greedy bipartite modified-cosine + spectral-entropy hybrid similarity in ``[0, 1]``."""
     if q_mz.size == 0 or r_mz.size == 0:
         return 0.0
     q_w = np.sqrt(np.maximum(q_int, 0.0))
@@ -381,8 +369,6 @@ def bipartite_modcos_entropy_sim(
 
 @dataclass
 class _DuckScan:
-    """Fallback Scan dataclass matching ``casmi.retrieval.reflib_v2.Scan``."""
-
     mz: np.ndarray
     intensity: np.ndarray
     precursor_mz: float
@@ -390,7 +376,6 @@ class _DuckScan:
 
 
 def bag_to_reflib_scans(bag: CleanQueryBag) -> list[Any]:
-    """Convert ``CleanQueryBag`` scans to ``reflib_v2.Scan`` instances."""
     try:
         from casmi.retrieval.reflib_v2 import Scan as _ScanCls
     except Exception:
@@ -411,8 +396,6 @@ def bag_to_reflib_scans(bag: CleanQueryBag) -> list[Any]:
 
 
 class _FastPeakBinIndex:
-    """CSR inverted index over 0.05 Da m/z & neutral-loss bins for analog prefiltering."""
-
     def __init__(
         self,
         n_refs: int,
@@ -529,8 +512,6 @@ class _FastPeakBinIndex:
 
 
 class DualSourceAnalogStore:
-    """Clean dual-source (pub / e180) spectral analog store fallback when ``--reflib-v2`` is omitted."""
-
     def __init__(
         self,
         ref_mzs: list[np.ndarray] | None,
@@ -806,11 +787,6 @@ def estimate_batch_ppm_offset(
     sigma_floor: float = 2.0,
     pin_ppm_cal: bool = False,
 ) -> tuple[float, int, float]:
-    """Self-calibrate ``(ppm_offset, n_matches, sigma_ppm)`` with matched ``sigma_floor`` and ``pin_ppm_cal``.
-
-    Never allows ``sigma_ppm`` to drift below ``sigma_floor`` (default ``2.0`` ppm) so serve
-    matches the training ``sigma_ppm`` calibration and never suffers 16x steeper Student-t drift.
-    """
     eff_floor = max(0.5, float(sigma_floor))
     if pin_ppm_cal or not bags:
         return 0.0, 0, eff_floor
@@ -904,7 +880,6 @@ def estimate_batch_ppm_offset(
 
 
 def _excluded_ordinals(rows: Sequence[int] | np.ndarray, size: int) -> np.ndarray:
-    """Validate positions in an original source file, before any sorting or filtering."""
     if not isinstance(rows, np.ndarray):
         if not isinstance(rows, Sequence) or any(
             isinstance(r, bool) or not isinstance(r, (int, np.integer)) for r in rows
@@ -935,8 +910,6 @@ def _drop_curated_rows(df: pl.DataFrame, rows: Sequence[int] | np.ndarray | None
 
 
 class CuratedCatalogue:
-    """In-memory index over ``curated_prior_v2`` (or ``v1``) + ``curated_missing_structures_v2`` (or ``v1``)."""
-
     def __init__(
         self,
         prior_by_mk: dict[str, tuple[bool, float]],
@@ -974,7 +947,6 @@ class CuratedCatalogue:
         exclude_prior_rows: Sequence[int] | np.ndarray | None = None,
         exclude_missing_rows: Sequence[int] | np.ndarray | None = None,
     ) -> CuratedCatalogue:
-        """Masked replay binds ordinals to both explicit, unsorted source parquets."""
         if exclude_prior_rows is not None or exclude_missing_rows is not None:
             if exclude_prior_rows is None or exclude_missing_rows is None:
                 raise ValueError("Masked catalogue requires both curated row masks")
@@ -1127,8 +1099,6 @@ class CuratedCatalogue:
 
 
 class _RowDeletion:
-    """Sparse coordinate transform for a stable deletion from a sorted table."""
-
     def __init__(self, removed: np.ndarray):
         self.removed = removed
         self.breaks = removed - np.arange(removed.size, dtype=np.int64)
@@ -1145,13 +1115,6 @@ class _RowDeletion:
 
 
 class _CompactColumn:
-    """Subset of ndarray indexing used by retrieval, including sorted index lookups.
-
-    Read untouched ranges directly from mmap. Materialize only the requested
-    window if it crosses a deletion. Offset and sparse-key columns also store
-    row *values*, which need the inverse coordinate transform.
-    """
-
     def __init__(self, array: np.ndarray, rows: _RowDeletion, values: _RowDeletion | None = None):
         self._array = array
         self._rows = rows
@@ -1199,8 +1162,6 @@ class _CompactColumn:
 
 
 class WholeDBRetriever:
-    """Memory-mapped retriever over ``casmi-isomers-index`` + ``casmi-isomers-morgan2`` + ``a1_priors_u8``."""
-
     def __init__(
         self,
         *,
@@ -1293,12 +1254,6 @@ class WholeDBRetriever:
         return result
 
     def without_rows(self, rows: Sequence[int] | np.ndarray) -> WholeDBRetriever:
-        """Remove original isomer rows before formula, candidate and donor selection.
-
-        The caller owns alias closure and binding the row mask to this index.
-        Returned rows (including _isomer_row) address the compact view, exactly
-        as after rebuilding the catalogue. Use physical_row for source audits.
-        """
         if self._deletion is not None:
             raise ValueError("Apply all row exclusions once to the original retriever")
         removed = _excluded_ordinals(rows, len(self.ik14))
@@ -1338,7 +1293,6 @@ class WholeDBRetriever:
         return view
 
     def physical_row(self, row: int) -> int:
-        """Return the original source ordinal for a selected row."""
         if not 0 <= row < len(self.ik14):
             raise IndexError("Isomer row out of bounds")
         return row if self._deletion is None else self._deletion.source(row)
@@ -1369,7 +1323,6 @@ class WholeDBRetriever:
         max_rows_per_delta: int = 256,
         max_total_rows: int = 4096,
     ) -> list[tuple[str, float]]:
-        """Equal per-delta whole-DB Spec2FP-v4 op-mass-locked ADM seed query."""
         if self.fp_u64 is None or top_k <= 0 or not math.isfinite(float(target_mass)):
             return []
         deltas = ADM_SIGNED_OP_MASS_DELTAS if op_deltas is None else tuple(float(d) for d in op_deltas)
@@ -1437,7 +1390,6 @@ class WholeDBRetriever:
         ref_fp_u64: np.ndarray | None = None,
         ref_fp_pop: np.ndarray | None = None,
     ) -> dict[float, list[tuple[str, str, float]]]:
-        """Search ``target_neutral_mass - delta ± ppm_tol`` windows and rank by exact max Morgan Tanimoto to ``ref_smiles``."""
         return query_tanimoto_guided_op_mass_seeds_for_retriever(
             self,
             ref_smiles,
@@ -1475,7 +1427,6 @@ class WholeDBRetriever:
         dynamic_k_max: int = 384,
         precursor_hyp_cfg: PrecursorHypConfig | None = None,
     ) -> list[dict[str, Any]]:
-        """Stage-1 Precursor-Hypothesis Union (``{declared, [M]+, Na<->H, M-1, M-2}``)."""
         hyp_cfg = precursor_hyp_cfg if precursor_hyp_cfg is not None else PrecursorHypConfig(enable_alt_hypotheses=True)
         hyps = generate_precursor_hypotheses(
             neutral_mass=bag.neutral_mass,

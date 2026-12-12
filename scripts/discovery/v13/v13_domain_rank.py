@@ -1,5 +1,3 @@
-"""Walk five deployed boosters and recover the archived held fold by native parity."""
-
 import argparse
 import json
 import time

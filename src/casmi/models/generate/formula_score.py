@@ -1,5 +1,3 @@
-"""Precursor-formula evidence from fragment ion compositions and their complements."""
-
 from __future__ import annotations
 
 from functools import cache
@@ -37,7 +35,6 @@ N_FEATURES = len(FEATURES)
 
 @cache
 def ion_channels(name: str) -> tuple[int, np.ndarray, np.ndarray] | None:
-    """Recorded precursor atoms and distinct fragment carrier deltas."""
     adduct = parse_adduct(name) if name else None
     if adduct is None or adduct.n_mol != 1 or abs(adduct.charge) != 1:
         return None
@@ -49,7 +46,6 @@ def ion_channels(name: str) -> tuple[int, np.ndarray, np.ndarray] | None:
 
 
 def select_peaks(mz: np.ndarray, intensity: np.ndarray, precursor: float) -> tuple[np.ndarray, np.ndarray]:
-    """Select a small fixed fragment set and normalize square-root intensity."""
     available = np.flatnonzero(np.isfinite(mz) & np.isfinite(intensity) & (intensity > 0)
                                & (mz >= 30) & (mz < precursor - BELOW_PRECURSOR))
     order = np.lexsort((mz[available], -intensity[available]))
@@ -63,7 +59,6 @@ def select_peaks(mz: np.ndarray, intensity: np.ndarray, precursor: float) -> tup
 
 @njit(cache=True)
 def _ion_geometry(formula, heavy, digits, precursor, fragment):
-    """Hydrogen intervals and nominal-mass density for both composition tests."""
     difference = precursor - fragment
     parent = formula + difference
     nr = digits.shape[0]
@@ -117,7 +112,6 @@ def _ion_geometry(formula, heavy, digits, precursor, fragment):
 
 @njit(cache=True)
 def _peak_support(mz, shift, raw, paired, nominal, density, b_off, residue, index, heavy_mass):
-    """Raw support and density-normalized fragment and complementary-ion likelihoods."""
     n_bucket = len(b_off) - 1
     width = max(SIGMA_ABS, SIGMA_PPM * 1e-6 * mz)
     tolerance = 3 * width
@@ -162,7 +156,6 @@ def _peak_support(mz, shift, raw, paired, nominal, density, b_off, residue, inde
 
 @njit(cache=True)
 def _root_products(formula, precursor, carrier, charge):
-    """Exact masses after common neutral products leave the recorded precursor ion."""
     ion = formula + precursor
     result = np.empty(len(LOSS_MASS), dtype=np.float64)
     count = 0
@@ -194,7 +187,6 @@ def _root_ratio(mz, products):
 
 @njit(cache=True)
 def _view_features(values, mz, weights):
-    """Fixed scan features, with the log-likelihood separated from its intensity powers."""
     terms = np.zeros(N_FEATURES, np.float64)
     linear = np.sum(weights ** 2)
     center, square, supported = 0., 0., 0.
@@ -232,11 +224,6 @@ def spectral_scores(formulas, query, order, view_off, view_arm,
                     groups_off, charge, precursor, channels, n_channels, mz, intensity, n_peaks,
                     parent_ids=None, loss_ids=None, details=False, calibration=None,
                     peak_out=None, peak_off=None):
-    """Return raw, density, complement and matched right/foreign scores per hypothesis.
-
-    The same carrier, likelihood and recipient window are used for each
-    paired view. A ranker mode uses the mean across its physical scans.
-    """
     with_losses = parent_ids is not None and loss_ids is not None
     n_scores = (8 if with_losses else 5) + (3 * N_FEATURES if details else 0)
     result = np.zeros((len(formulas), n_scores), np.float64)

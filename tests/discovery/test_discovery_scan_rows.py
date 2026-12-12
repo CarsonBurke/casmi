@@ -1,5 +1,3 @@
-"""Measured-scan geometry, synthetic bags and temporary signed releases only."""
-
 from dataclasses import replace
 
 import numpy as np

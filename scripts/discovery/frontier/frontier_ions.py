@@ -1,9 +1,3 @@
-"""Measure fragment-formula identifiability of frozen one-end graph edits.
-
-No spectra enter this diagnostic. The observed teacher comparison has its own
-registered training and readout. Here we compare only its structural inputs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,11 +23,6 @@ PAIR_SHA = "d19115161bcf6e4a6e9412f05d05921033d2988aa66939632a6b66995ef95adb"
 
 @njit(cache=True)
 def _rooted(atoms, ends, feats):
-    """Erase a single bridge, cap both ends with H and mark one attachment site.
-
-    Two such marked disconnected graphs agree exactly when the marked side
-    can be moved along the opposite component to produce the other drawing.
-    """
     n, m = len(atoms), len(ends)
     label = np.empty(n, np.int64)
     for i in range(n):
@@ -70,7 +59,6 @@ def rooted(graph):
 
 
 def matched_parents():
-    """Retrospective exact witnesses among fixed starts. No selection affects the original writer."""
     panel, slates, _ = census()
     all_smiles = [s.smiles for _, starts in slates.values() for rows in starts.values() for s in rows[:4]]
     graphs = graph_arrays(all_smiles + panel["smiles"].to_list())
@@ -100,7 +88,6 @@ def stored_graph(col, row):
 
 
 def teacher_roots(graph):
-    """Clipped molstore labels are suitable only when their boundaries are not reached."""
     atoms, ends, feats = graph
     clipped = np.any((atoms[:, 2] >= 4) | (atoms[:, 3] == 0) | (atoms[:, 3] == 4))
     return rooted((atoms, ends, feats)), bool(clipped)

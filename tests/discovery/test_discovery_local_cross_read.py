@@ -1,5 +1,3 @@
-"""Signed contrast orientation, gain intervention and physical address checks."""
-
 from types import SimpleNamespace
 
 import numpy as np

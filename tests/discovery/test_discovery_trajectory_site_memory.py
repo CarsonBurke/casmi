@@ -1,5 +1,3 @@
-"""Compare the chemistry audit against the native implementation and exact adjoints."""
-
 import numpy as np
 import torch
 from test_inverse_trajectory_site import graph_oracle

@@ -1,5 +1,3 @@
-"""Stage only authenticated measured public spectra and their physical candidate addresses."""
-
 import argparse
 import json
 from pathlib import Path

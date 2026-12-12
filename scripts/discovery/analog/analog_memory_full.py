@@ -1,5 +1,3 @@
-"""Carry query-only memory through the 38931 change to the candidate universe."""
-
 from __future__ import annotations
 
 import argparse
@@ -67,7 +65,6 @@ def binding(role, physical):
 
 
 def carry(prior, active, older, direct, measured):
-    """Copy immutable channels and require bitwise agreement on recomputed controls."""
     require(
         prior.shape == active.shape == measured.shape == older.shape[:2]
         and older.shape == direct.shape
@@ -201,7 +198,7 @@ def load(role, policy="full", *, controls=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--physical")
     args = parser.parse_args()
     with usage.Scope() as scope:

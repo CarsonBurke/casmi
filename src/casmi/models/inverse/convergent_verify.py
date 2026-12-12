@@ -1,5 +1,3 @@
-"""Check contributing paths by their complete canonical drawings before pricing any graph."""
-
 import numpy as np
 from numba import njit
 
@@ -11,7 +9,6 @@ DELTA = chemistry.INDEX.ravel()
 
 
 def slots(old, proposed):
-    """Address the old physical prefix and the proposal extension. Identities are checked later."""
     order = np.argsort(old)
     if not len(order) or not np.all(old[order][1:] > old[order][:-1]):
         raise ValueError("ambiguous original product")
@@ -23,7 +20,6 @@ def slots(old, proposed):
 
 
 def actions(requests, candidates, index, original):
-    """One replay per new equation and product, even across repeated private queries."""
     physical = np.repeat(index, np.diff(candidates["path"]))
     eq = requests["eq"][candidates["request"]]
     covered = requests["reused"][eq] >= 0

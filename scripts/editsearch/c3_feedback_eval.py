@@ -1,5 +1,3 @@
-"""Seal label-free C3 feedback issuance, then evaluate it on the signed queries."""
-
 from __future__ import annotations
 
 import argparse
@@ -76,7 +74,6 @@ def _panels(inputs: Path, pools: tuple[str, ...]) -> tuple[pl.DataFrame, Path, d
 
 def validate_attempts(queries: pl.DataFrame, attempts: pl.DataFrame, budgets: dict[str, int],
                       inactive: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Verify actual decoder emissions, including failures, on each frozen physical query."""
     lane = [*BAG, "lane"]
     if (not attempts.schema["draw"].is_integer()
             or any(attempts.select(*lane, "draw").null_count().row(0))
@@ -109,7 +106,6 @@ def validate_attempts(queries: pl.DataFrame, attempts: pl.DataFrame, budgets: di
 
 
 def frozen_scores(drawings: pl.DataFrame, candidates: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
-    """Bind one independent score per exact drawing and normalize on the common union once."""
     exact = drawings.select(CANDIDATE).unique()
     if (candidates.select(DRAW).is_duplicated().any() or candidates.select(*BAG, "ik14").is_duplicated().any()
             or any(candidates.null_count().row(0))
@@ -230,7 +226,6 @@ def _rank_metrics(keys: pl.DataFrame, truth: np.ndarray, starts: np.ndarray, col
 
 
 def rank_arm(queries: pl.DataFrame, members: pl.DataFrame, arm: str, *, continuation: bool = True) -> pl.DataFrame:
-    """Rank the original round one plus one continuation, keeping all held queries."""
     legal = ["round1", arm] if continuation and arm != "round1" else [arm]
     rows = (members.filter(pl.col("lane").is_in(legal)).group_by(*BAG, "mkey")
             .agg(pl.col("score", "spectral").max())
@@ -356,7 +351,7 @@ def evaluate(inputs: Path, staged: Path, out: Path, z_other: bool, bootstrap: in
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     prep = commands.add_parser("stage", help="validate raw matched draws and freeze a common independent score")
     prep.add_argument("--draws", type=Path, required=True)

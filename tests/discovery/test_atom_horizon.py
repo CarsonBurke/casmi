@@ -1,5 +1,3 @@
-"""Exponential-clock eligibility and training-only boundaries."""
-
 from types import SimpleNamespace
 
 import torch

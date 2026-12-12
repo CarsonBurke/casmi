@@ -1,5 +1,3 @@
-"""One-use contiguous GPU inputs from existing observer-side projections."""
-
 import hashlib
 import os
 from time import perf_counter

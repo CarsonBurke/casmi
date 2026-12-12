@@ -1,5 +1,3 @@
-"""Exact conditional mass likelihood on all sparse windows."""
-
 from types import SimpleNamespace
 
 import pytest

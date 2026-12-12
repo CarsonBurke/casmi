@@ -1,5 +1,3 @@
-"""Build immutable memory maps for the archived development and formula-only training rosters."""
-
 from __future__ import annotations
 
 import argparse
@@ -44,7 +42,6 @@ CANDIDATE_COLS = {
 
 
 def iter_rows(path: Path, columns: list[str], ids: np.ndarray, batch_size: int = 1 << 17) -> Iterator[pa.RecordBatch]:
-    """Project ordered physical offsets, one batch of the requested parquet row groups at a time."""
     ids = np.asarray(ids)
     pf = pq.ParquetFile(path)
     if (ids.ndim != 1 or ids.dtype.kind not in "iu" or np.any(ids[1:] <= ids[:-1])
@@ -373,7 +370,7 @@ def build(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--panel", type=Path)

@@ -1,5 +1,3 @@
-"""Frozen multiplicity reader on pre-Duplex signed panels with exact provenance."""
-
 import argparse
 import json
 
@@ -74,7 +72,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         doc = run(parser.parse_args().pin)

@@ -1,10 +1,3 @@
-"""Model a scan's mixture of chemically distinct fragmentation processes.
-
-Within each process, formation propensities of the two participating edges
-factor. Across processes they need not. Sum over the mechanisms *after*
-forming the pair. This keeps the exact inventory integral linear in bonds.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -19,7 +12,6 @@ CHANNELS = 8
 
 
 def features(peaks: Tensor) -> Tensor:
-    """A common state for each acquisition. Scan numbers enter only as keys."""
     x = ion_hazard.exposure_features(peaks)
     active = peaks[..., 2] > 0
     ids = peaks[..., 5]
@@ -59,7 +51,6 @@ def cache(peaks: Tensor, block=256) -> Tensor:
 
 
 def two_edge_integral(first: Tensor, ring: Tensor, b, k, rows: int) -> Tensor:
-    """One central product for bridge pairs, both arcs for edges in one cycle."""
     add = path_kernels.pool
     take = path_kernels.gather
     chain_sum = add(b.candidate, first, rows)
@@ -71,14 +62,12 @@ def two_edge_integral(first: Tensor, ring: Tensor, b, k, rows: int) -> Tensor:
 
 
 def by_scan(rate: Tensor, mixture: Tensor, owner: Tensor, ion: Tensor) -> Tensor:
-    """Each latent regime uses the same mixture within one acquisition."""
     key = owner * mixture.size(1) + ion
     selected = path_kernels.gather(mixture.flatten(0, 1), key)
     return (rate * selected).sum(-1)
 
 
 def conditional(signal: Tensor, integral: Tensor, mix: Tensor, reliability: Tensor, scans: Tensor):
-    """Exact normalizer for each acquisition at every candidate."""
     with torch.autocast(integral.device.type, enabled=False):
         normalizer = torch.bmm(integral.float(), mix.float().transpose(1, 2))
     mass = signal.reshape_as(normalizer)

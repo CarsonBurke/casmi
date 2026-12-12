@@ -1,9 +1,3 @@
-"""Private preallocation check over every allowed transport unit, including its potential donors.
-
-All same-identity records enter the audit, including low-resolution or
-unregistered carriers. Cross-unit mirror components are never donors.
-"""
-
 from __future__ import annotations
 
 import json
@@ -185,7 +179,6 @@ def components(order, pmz, mode, off, mz, it):
 
 
 def quarantine(units, roots, n):
-    """Veto every donor touching another unit and check query graph independence separately."""
     check_identity(units[:n], roots[:n], np.empty(0, np.int64))
     crossed = units != units[roots]
     deny = family.touches(roots, crossed)

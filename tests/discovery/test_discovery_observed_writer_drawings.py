@@ -1,5 +1,3 @@
-"""The exact normalized drawing and canonical atom order must survive generation."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

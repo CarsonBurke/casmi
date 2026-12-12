@@ -1,9 +1,3 @@
-"""Independent fixed-ranking judge for the Direct and assembly development policies.
-
-Authenticate the whole menu, signed owner axis and both incumbent rankings
-before opening any answers. Emit aggregates only. No fitting or promotion.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +95,6 @@ def read_release(digest):
 
 
 def order(start, keys, score):
-    """Use the portable tie convention on every retained key before taking rank 25."""
     require(
         start.ndim == 1
         and start.dtype.kind == "i"
@@ -151,7 +144,6 @@ def check_controls(uid, rankings):
 
 
 def assembly_positions(ids, tape):
-    """Return both the compact policy and the original charged proposal positions."""
     require(len(set(ids)) == len(ids) and tape.height == len(ids) * DEPTH, "assembly roster mismatch")
     perm = np.argsort(ids)
     require(
@@ -173,12 +165,10 @@ def assembly_positions(ids, tape):
 
 
 def assembly_ranking(ids, tape):
-    """Return the compact first-appearance order in Direct UID order."""
     return assembly_positions(ids, tape)[0]
 
 
 def check_sources(meta, receipt):
-    """Bind the declared primary policy to the registered acquisition and donor projections."""
     require(
         meta.get("primary") == ["mixture", "direct"]
         and meta.get("reserve") == 0.05
@@ -213,7 +203,6 @@ def support_counts(start, keys, rankings, assembly):
 
 
 def verify_policy(meta, uid, d, keys, rankings, tape):
-    """Replay the signed issuer on independently reconstructed inputs before reading any answers."""
     from scripts.discovery import system_policy
 
     verified_bytes(Path(system_policy.__file__), meta.get("policy"))
@@ -261,7 +250,6 @@ def paid(predicted, truth):
 
 
 def intervals(family, cells, scores, pairs, draws=DRAWS):
-    """Family bootstrap shared by all arms and subsets. Small cells receive points only."""
     names = list(scores)
     matrix = np.column_stack(list(scores.values()))
     require(
@@ -328,7 +316,6 @@ def intervals(family, cells, scores, pairs, draws=DRAWS):
 
 
 def reach(score, control, weights, retained, available, v13):
-    """Credit changes sum to the exact RR movement on this unaltered population."""
     hit, old = score > 0, control > 0
     add, drop = hit & ~old, old & ~hit
     delta = score - control
@@ -504,7 +491,7 @@ def analyze(meta, uid, rankings):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="Signed system receipt SHA256")
     args = parser.parse_args()
     with Scope() as scope:

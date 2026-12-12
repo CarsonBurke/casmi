@@ -1,5 +1,3 @@
-"""Raw density-ratio comparisons and resolution of equal-coverage physical alternatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,12 +37,6 @@ JOINT = 1 << precision.FIELDS.index("joint")
 
 @njit(cache=True)
 def incidence(index, values, off1, hits1, off2, hits2):
-    """Exactly two depths × two windows × 96 measured positions per structure.
-
-    Group non-clipped signed tick pairs jointly across depths. First encounter
-    stores a representative and a second *distinct* one marks ambiguity. No
-    count of physical paths enters the number of ambiguous observations.
-    """
     out = np.zeros((14, index.size), np.uint32)
     seen = np.full(96, -1, np.int64)
     multiple = np.full(96, -1, np.int64)
@@ -109,7 +101,6 @@ def support(v, menu):
 
 
 def estimates(owner, family, levels, *, draws=8192):
-    """Physical and posterior preference share one interval family per competition level."""
     points = {k: float(v.mean()) for k, v in levels.items()}
     pairs = [(measure, a) for measure in ("physical", "posterior") for a in CONTROLS]
     table = {}
@@ -130,7 +121,6 @@ def estimates(owner, family, levels, *, draws=8192):
 
 
 def all_pairs(menu, prices, slot, family, *, draws=8192):
-    """Each eligible owner has unit weight, irrespective of their number of rivals."""
     g = geometry.Geometry(menu.groups, menu.scores)
     hit = np.flatnonzero(slot < menu.sid.shape[1])
     truth = g.recover(np.arange(len(g.base)))[hit, slot[hit]].astype(np.int64)
@@ -162,7 +152,6 @@ def all_pairs(menu, prices, slot, family, *, draws=8192):
 
 
 def distinct(menu, prices, slot, words):
-    """Distinctions among same-formula rivals with identical broad K1 and K2 coverage."""
     n, k = menu.sid.shape
     hit = slot < k
     i, j = np.arange(n), np.where(hit, slot, 0)
@@ -189,7 +178,6 @@ def distinct(menu, prices, slot, words):
 
 
 def ambiguity(slot, words, rows, losses):
-    """Describe the measured-background intervention where signal competes with many masses."""
     _, n, k = words.shape
     hit = slot < k
     i = np.arange(n)
@@ -259,7 +247,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("fit")
     cli.add_argument("pin")
     cli.add_argument("role", choices=event.ROLES)

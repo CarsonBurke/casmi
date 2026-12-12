@@ -1,5 +1,3 @@
-"""Seal the prepared Omni NP rows and write a fixed, shared recipe."""
-
 from __future__ import annotations
 
 import argparse
@@ -113,7 +111,7 @@ def recipe(path: Path, **overrides) -> OConfig:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--fitrows", type=Path, required=True)
     ap.add_argument("--rivals", type=Path, required=True)

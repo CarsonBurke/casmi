@@ -1,5 +1,3 @@
-"""Verify role-specific training, project each signed group and seal both arm responses."""
-
 import json
 import os
 import subprocess
@@ -30,7 +28,6 @@ DEST = ROOT / "issued"
 
 
 def assignment(mask, projections):
-    """The predictions require exact training exclusions, including multi-source combinations."""
     index = []
     for row in mask:
         valid = np.flatnonzero((projections == row).all(axis=1))

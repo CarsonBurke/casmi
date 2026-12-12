@@ -1,11 +1,3 @@
-"""Checked raw-competition to filtered-spectrum ownership.
-
-Extracted from competition_lineage in the preserved measured.py source
-0238626be0aab2db1d0dc3b37a1b5b0f3b26ba8aeb008a0b83e3a4ba2f00bf83.
-Raw spec_id is distinct from positional SpectrumStore indices. Explicit ordering
-keeps the returned predicate aligned with the caller's filtered metadata rows.
-"""
-
 from __future__ import annotations
 
 import numpy as np

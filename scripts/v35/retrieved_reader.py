@@ -1,9 +1,3 @@
-"""Cross-fitted probability of failure and conditional key choice on verified TRAIN slates.
-
-Only the four released columns below enter the reader. Prepare the same
-permutation-invariant features before accessing labels on either split.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -58,7 +52,6 @@ class Features:
 
 
 def features(start, x, names) -> Features:
-    """Peak-relative gaps, independent of ordering, labels and per-slate score shifts."""
     names = tuple(names)
     require(len(set(names)) == len(names) and set(KEY) <= set(names), "invalid released columns")
     require(
@@ -96,7 +89,6 @@ def features(start, x, names) -> Features:
 
 
 def _choice_objective(x, start, target):
-    """Precompute within-list differences once per fit. Misses contribute outside loss only."""
     width = _width(start, len(x))
     _targets(target, width)
     n = int(np.count_nonzero(width))
@@ -124,12 +116,10 @@ def _choice_objective(x, start, target):
 
 
 def choice_loss(w, x, start, target):
-    """Unpenalized listwise term of joint NLL per nonempty owner."""
     return _choice_objective(np.asarray(x, dtype=np.float64), start, target)(w)
 
 
 def missing_loss(w, x, miss):
-    """Mean unpenalized NLL for log(P(missing)/P(present)) on nonempty slates."""
     require(len(x) and miss.shape == (len(x),) and np.isin(miss, (0, 1)).all(), "invalid missing event")
     score = x @ w
     signed = np.where(miss, -score, score)
@@ -138,8 +128,6 @@ def missing_loss(w, x, miss):
 
 
 def _fit(loss, dim, n, *, intercept=False):
-    """Same fixed penalty for every standardized slope and every arm."""
-
     def regularized(w):
         cost, grad = loss(w)
         slopes = w[int(intercept) :]
@@ -162,7 +150,6 @@ def _fit(loss, dim, n, *, intercept=False):
 
 
 def _fold(features, width, row_in_fit, train, target):
-    """Fit coefficients in original feature units using only eligible training observations."""
     sizes = width[train]
     n = len(sizes)
     require(n and (sizes > 0).all() and (target >= 0).any(), "no positive training choice")
@@ -194,7 +181,6 @@ def _fold(features, width, row_in_fit, train, target):
 
 
 def tie_within(start, generated, scores):
-    """Return one score per slot with each owner × source's sum of exp(scores) preserved."""
     width = _width(start, len(scores))
     group = 2 * np.repeat(np.arange(len(width)), width) + generated
     peak = np.full(2 * len(width), -np.inf)
@@ -205,7 +191,6 @@ def tie_within(start, generated, scores):
 
 
 def predict(fitted, design: Features, start):
-    """Issue logits on an anonymous batch. Empty slates have outside probability one."""
     empty = np.diff(start) == 0
     result = {}
     for name, params in fitted.items():
@@ -219,7 +204,6 @@ def predict(fitted, design: Features, start):
 
 
 def crossfit(start, target, x, names, folds, train_masks):
-    """Predict each held family once, excluding embargoed questions before any normalization."""
     design = features(start, x, names)
     width = np.diff(start)
     _targets(target, width)

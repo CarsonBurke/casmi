@@ -1,5 +1,3 @@
-"""Single registered transfer contrast for blind pairs. No fit, interpolation or threshold search."""
-
 from __future__ import annotations
 
 import json
@@ -22,11 +20,10 @@ from scripts.v33 import ion_direction_score as adapter
 from scripts.v33.blind_split import _sha
 
 AUDIT_SHA = "9ef314da24b1d61209bfa9c6de631d36769c36d2bdb13ada711d6625ffc8ffc1"
-ADAPTER_SHA = "b4e146ab2240f52165cb01d67bf3e945b728886e608fc980d1ab6a954e236dd0"
+ADAPTER_SHA = "6dfa9940cd393f72f2ff399ac375ccaaccb107a54e821a8d3be734486196a93d"
 
 
 def votes(scorer, store, rows, spectra, query, index, valid):
-    """Average only the eligible observations. No score, exclusion cause or labels."""
     n = len(query)
     require(len(rows) == n and n > 0, "missing graph rows")
     ids = np.flatnonzero(valid)
@@ -44,7 +41,6 @@ def votes(scorer, store, rows, spectra, query, index, valid):
 
 
 def geometry(store, rows):
-    """Read the same experimental formula and attachment definitions as frontier_ions."""
     col = store._mapped
     equal = np.zeros(len(rows), bool)
     both = np.zeros(len(rows), bool)
@@ -70,7 +66,6 @@ def geometry(store, rows):
 
 
 def rank_auc(first, second):
-    """P(ion favors the incumbent more on correct than incorrect incumbents), ties split."""
     if not len(first) or not len(second):
         return None
     sorted_second = np.sort(second)
@@ -80,7 +75,6 @@ def rank_auc(first, second):
 
 
 def readout(start, score, truth, prior, pairs, margins, weights, cells):
-    """Grade score swaps on all original questions. Uninvolved keys retain every score."""
     require(np.isfinite(margins).all() and len(margins) == len(pairs), "missing vote")
     idx, a, b = pairs.T
     p, q = truth[a], truth[b]

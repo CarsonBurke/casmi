@@ -1,5 +1,3 @@
-"""Publish the expected visible-only CSV from sealed menu addresses and measured physical arrays."""
-
 import json
 from pathlib import Path
 

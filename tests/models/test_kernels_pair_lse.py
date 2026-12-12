@@ -1,16 +1,3 @@
-"""Sorted read-head tests. GPU tests must be admitted through mlq.
-
-The head's fp32 GEMMs use TF32x3 (three TF32 products, not ordinary TF32).
-FP32 agreement is checked at 3e-5 absolute for this unit-scale MLP (widths 16-128);
-this includes erf/tanh, FMA contraction, layernorm reduction and fp32 GEMM
-rounding. FMA matches the compiled torch reference; its early fp32 differences
-from eager can straddle bf16 cast boundaries. BF16 permits
-6e-3: its hidden activation rounds before LN, so tiny dot/erf differences can
-cross a bf16 rounding boundary. No bf16 approximation is used after that point.
-LSE's separate test bounds its error independently of MLP rounding.
-"""
-
-
 import math
 
 import pytest
@@ -137,7 +124,6 @@ def test_cuda_dtype_boundaries(bf16):
 @pytest.mark.gpu
 @GPU
 def test_cuda_float32_autocast_is_the_fp32_path():
-    """An fp32 read's graph runs under autocast at float32, which casts nothing: the fp32 kernel, bitwise."""
     args = _case("cuda", torch.float32, 30)
     with torch.no_grad():
         plain = pair_lse(*args)
@@ -149,7 +135,6 @@ def test_cuda_float32_autocast_is_the_fp32_path():
 @pytest.mark.gpu
 @GPU
 def test_cuda_bf16_autocast_takes_an_fp32_projection():
-    """`fragment_context` leaves the projection fp32 under bf16 autocast: FiLM widens to fp32 either way."""
     args = _case("cuda", torch.float32, 30)
     with torch.no_grad(), _autocast(True):
         _assert_close(pair_lse(*args), pair_lse_reference(*args), args, True)
@@ -222,13 +207,6 @@ def test_cuda_single_row_padding_and_unshifted_exp_bound(pairs):
 @pytest.mark.gpu
 @GPU
 def test_tf32x3_dots_are_at_fp32_rounding_scale():
-    """Separate the GEMM approximation from nonlinear/bf16-boundary errors.
-
-    For each dot, both errors must fit the standard IEEE fp32 forward-error
-    envelope gamma_128 * sum(abs(a*b)). Also require relative L2 < 5e-7.
-    TF32x3 loses the product of the two low TF32 residuals, on the scale of an
-    fp32 rounding; ordinary TF32 cannot satisfy this check.
-    """
     import triton
     import triton.language as tl
 

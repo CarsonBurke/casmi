@@ -1,5 +1,3 @@
-"""Label-free, composition-preserving provenance exchange and whole-acquisition donors."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,11 +9,6 @@ HISTORY = rel_live_swap.HISTORY
 
 
 def provenance(valid, formula=None):
-    """Rotate a random cycle per (owner, known formula), preserving singleton and unknowns.
-
-    Each eligible rival is equally likely to be the donor. No rank adjacency
-    enters the cycle. All receiver entries for one owner have one composition.
-    """
     require(
         valid.dtype == bool and valid.ndim == 2 and valid.any(1).all(),
         "empty or invalid molecular menu",
@@ -66,7 +59,6 @@ def historical(history):
 
 
 def exchange(role):
-    """Return int64 peer[N] and source column[N,K] arrays, with -1 for padding."""
     require(role in ("receiver", "historical"), "unknown exchange role")
     if role == "receiver":
         return receiver(rel_issue.load_receiver())

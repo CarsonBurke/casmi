@@ -1,41 +1,3 @@
-"""SpecMaster-ZeroLGBM-Issuer v1: Unified 100% Zero-LightGBM, Slim-Engine, Query-Gated
-Set-Attention Open-Support Exact-Key Issuer.
-
-Design grounded in `docs/experiments/2026-12-05_audit_stack-knockout-s2-dissection.md`:
-  1. Slim Stage-B Physics (`D_full`, default `slim_engines=True`):
-     - Surviving slim engines ONLY: `Forward-v6b` (`fwd6_lce_bilat`, `fwd6_explained`),
-       `E2E-v10.2` (`e2e_score` with DB-anchored centered TTA when present), `E2E-v2`
-       (`e2e_v2_score`), plus plug-in slot for clean `SpecUni v30` (`su30_norag`, `su30_fwd`).
-     - Explicitly EXCLUDES scrapped engines (`Fwd5`, `Fwd4.5`, `TC-v3`, `TC-v7b`,
-       `SpecUni v29`, legacy `e2e_p_absent`) in slim mode.
-     - Exact per-query and per-(query, formula) relative transforms (`z`, `pct`, `gap`,
-       `fgap`, `fmean`, `fmax_gap`) computed purely from physics (`0.0 ULP` invariant to
-       any legacy rank or prior column!).
-  2. Clean Non-`pc_sids`, Non-`in_library` Auxiliary Groups:
-     - `A1` (`x_prior`): clean chemical/catalogue prior (`pc_n_cids`, `pc_synonyms`,
-       `pc_literature`, `pc_patents`, `coconut/lotus_organisms`, `in_coconut`, `in_lotus`,
-       `n_curated_dbs`, `np_likeness` + query/formula `z`/`pct`/`gap`/`fgap`/`fmean`/`fmax_gap`).
-       Strictly ZERO `pc_sids`, strictly ZERO `in_library`, strictly ZERO `s2`.
-     - `B` (`x_spec_aux`): big-endian `SpecEmbed-v3` analog-Tanimoto + atomic single-record
-       verified `C1BagGraphMatcher v4` (`0.85/0.65`, `>=2` peaks).
-     - `C`: `c2` generative chemical likelihood (`q`/`pmi`/`prior` inside the gated prior/gen
-       branch) + `s1u_v5` (inside the spectrum-conditioned aux branch).
-  3. Two-Factor Query-Conditioned Adaptive Gate `g_prior(S, slate) in [0, 1]`:
-     - `fit_gate(S)` reads strictly 5 scan-count-invariant absolute-fit sensors
-       (`fwd6_explained`, `raw_fwd6_lce`, `raw_e2e_v10`, `raw_e2e_v2`, `raw_s1u_v5`) + masks
-       -> kills priors on permuted/foreign SwapGuard spectra.
-     - `prior_trust_gate(S, slate)` reads slate-level prior-entropy, flat-prior, and
-       physics-dominance / physics-prior-agreement context -> automatically dials down
-       `A1`/`c2` on flat-prior or physics-dominant OOD `H1` queries while firing at full
-       strength on `W1_EnvNP_DB`, `W1 C2`, and `NP500`.
-  4. Exact-Key Open-Support Issuance (`issue_top25`):
-     - Canonical `metric_key` dedupe BEFORE Top-25 capping.
-     - Verified `C1BagGraphMatcher v4` promotion (`0` SwapGuard FP).
-     - Hard boolean eligibility mask `p2_eligible` for Pass-2 writers (`GC v4` + optional `IsoRefine`).
-     - Explicit `P_absent` / `P_omitted` open-support state.
-     - 100% ZERO LightGBM (`sys.modules["lightgbm"] = None` verified).
-"""
-
 from __future__ import annotations
 
 import math
@@ -96,14 +58,12 @@ SCRAPPED_SLIM_ENGINE_COLUMNS: frozenset[str] = frozenset(
 
 
 def assert_no_lightgbm_loaded(context: str = "specmaster-zero-lgbm-issuer") -> None:
-    """Fail closed if `lightgbm` is loaded in `sys.modules`."""
     mod = sys.modules.get("lightgbm")
     if mod is not None:
         raise RuntimeError(f"[{context}] Forbidden LightGBM module is loaded in sys.modules: {mod!r}")
 
 
 def assert_clean_feature_names(names: Sequence[str], *, slim_engines: bool = True, context: str = "specmaster") -> None:
-    """Fail closed if any banned legacy/leak or scrapped-slim column enters feature lists."""
     bad = [c for c in names if c in BANNED_LEGACY_AND_LEAK_COLUMNS or "pc_sids" in c or "in_library" in c]
     if bad:
         raise ValueError(f"[{context}] Forbidden legacy/leak feature(s) detected: {bad}")
@@ -219,7 +179,6 @@ def _db_anchored_centered_tta(
     tta_col: str | None,
     stock_col: str | None,
 ) -> np.ndarray:
-    """Apply zero-bias DB-anchored centered TTA upgrade when present."""
     base = _safe_f64(df, base_col, np.nan)
     if tta_col is None or tta_col not in df.columns:
         return base
@@ -264,9 +223,6 @@ def _compute_rel_transforms(
     sd_floor: float = 0.25,
     missing_z: float = 0.0,
 ) -> dict[str, np.ndarray]:
-    """Compute strictly per-query & per-(query, formula) relative transforms:
-    `z` (DB-anchored), `m` (finite mask), `pct`, `gap`, `fgap`, `fmean`, `fmax_gap`.
-    """
     n = len(vals)
     fin = np.isfinite(vals)
     z = np.full(n, missing_z, dtype=np.float64)
@@ -349,8 +305,6 @@ def _compute_rel_transforms(
 
 @dataclass
 class PackedSpecMasterSlates:
-    """Padded per-query tensors ready for GPU Set-Attention training or inference."""
-
     qids: np.ndarray
     x_phys: np.ndarray
     x_spec_aux: np.ndarray
@@ -396,16 +350,6 @@ def extract_specmaster_features(
     c1_min_peaks: int = 2,
     max_n: int | None = None,
 ) -> PackedSpecMasterSlates:
-    """Extract strictly leak-free, Zero-LightGBM feature tensors from a canonical mixed slate.
-
-    Guarantees:
-      - `x_phys` reads ONLY surviving physics engines (+ FormulaHead) and is `0.0 ULP`
-        invariant to any legacy rank (`s2`, `base_score`, `u_member`, `release`) or prior column.
-      - `x_prior` reads ONLY clean non-`pc_sids`, non-`in_library` priors (`A1`) and `c2`
-        (`q`, `pmi`, `prior`).
-      - `x_spec_aux` reads ONLY spectrum-conditioned `SpecEmbed-v3` analogs + verified
-        `C1BagGraphMatcher v4` (`B`), `s1u_v5`, and route flags (`F`).
-    """
     n = df.height
     qids = df["qid"].cast(pl.Int64).to_numpy()
     is_db = _safe_bool(df, "is_db", True) if "is_db" in df.columns else _safe_bool(df, "member", True)
@@ -1001,8 +945,6 @@ def extract_specmaster_features(
 
 
 class _SetAttnBlock(nn.Module):
-    """Pre-LN permutation-equivariant Multi-Head Self-Attention + FFN block over slate candidates."""
-
     def __init__(self, d_model: int, n_heads: int = 4, dropout: float = 0.10) -> None:
         super().__init__()
         self.norm1 = nn.LayerNorm(d_model)
@@ -1066,23 +1008,6 @@ class SpecMasterIssuerConfig:
 
 
 class SpecMasterZeroLGBMIssuerNet(nn.Module):
-    """Unified 100% Zero-LightGBM Query-Gated Set-Attention Open-Support Issuer.
-
-    Factorization:
-      1. `u_phys(S, slate)`: Pure-Physics Set-Attention over `D_full` (strictly zero-prior,
-         algebraically SwapGuard clean).
-      2. `fit_gate(S)` in `[0, 1]`: computed strictly from the 5 scan-count-invariant absolute
-         spectral-fit sensors -> collapses to `~0` on permuted/foreign SwapGuard spectra.
-      3. `prior_trust_gate(S, slate)` in `[0, 1]`: computed from slate-level prior-entropy /
-         flat-prior / physics-dominance / physics-prior-agreement context + attention-pooled
-         physics summary -> dials down `A1`/`c2` on flat-prior / physics-dominant OOD `H1`.
-      4. `u_spec_aux(S, slate)`: Spectrum-conditioned Set-Attention over `B (SE3 + C1 v4) +
-         s1u_v5 + F (route)` conditioned on `h_phys`, gated by `fit_gate`.
-      5. `u_prior_aux(S, slate)`: Prior/Generative Set-Attention over `A1 (clean non-pc_sids) +
-         C (c2 q/pmi/prior)` conditioned on `h_phys`, gated by `g_prior = fit_gate * prior_trust_gate`.
-      6. Open-support outside logits `[L_omitted, L_absent]` anchored to `logsumexp(u_total)`.
-    """
-
     def __init__(self, cfg: SpecMasterIssuerConfig) -> None:
         super().__init__()
         self.cfg = cfg
@@ -1196,7 +1121,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         x_phys: torch.Tensor,
         valid_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run strictly the SwapGuard-clean Pure-Physics Set-Attention branch."""
         xp_n = ((x_phys - self.phys_mu) / self.phys_sd).clamp(-6.0, 6.0).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         h = self.phys_in(xp_n).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         for blk in self.phys_blocks:
@@ -1226,7 +1150,6 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         *,
         detach_phys_ranker: bool = False,
     ) -> dict[str, torch.Tensor]:
-        """Compute `(N + 2)` exact-key + open-support logits and branch diagnostics."""
         u_phys, h_phys, fit_gate = self.forward_physics_only(x_phys, valid_mask)
         if detach_phys_ranker:
             u_phys = u_phys.detach()
@@ -1337,16 +1260,6 @@ def _compute_specmaster_loss(
     truth_hashes_t: torch.Tensor,
     cfg: TrainSpecMasterConfig,
 ) -> torch.Tensor:
-    """100% branchless, zero-sync loss combining:
-    1. Open-support `(N + 2)` cross-entropy (exact-key + `OUT_OMITTED` + `OUT_ABSENT`).
-    2. Pure-physics ListNet CE (trains `u_phys` to be strong standalone on `H1` & SwapGuard).
-    3. Smooth MRR top-1 pairwise margin loss on on-slate queries.
-    4. W1-only Flat-Prior OOD augmentation: randomly flattens `x_prior` & prior-spread ctx
-       on a fraction of training queries so `prior_trust_gate` learns to fall back to physics
-       whenever priors are flat/uninformative (ZERO H1/NP500 access!).
-    5. Coherent-Swap SwapGuard regularization: rolls physics & degrades the 5 absolute-fit
-       sensors to train `fit_gate -> 0` and `P_omitted + P_absent -> 1` on permuted spectra.
-    """
     b_sz, n_max = valid_mask.shape
     w_den = weights.sum().clamp(min=1e-6)
 
@@ -1452,11 +1365,6 @@ def make_open_support_targets(
     truth_key_by_qid: Mapping[int, str],
     cls_by_qid: Mapping[int, str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build `(targets_int64, truth_hashes_int64)` where:
-    - `0..N_i-1`: exact canonical `metric_key` match on the slate,
-    - `N_max`: `OUT_OMITTED` (DB-present C1/C2 query whose truth was omitted from slate),
-    - `N_max + 1`: `OUT_ABSENT` (C3 / non-DB query whose truth is absent from slate).
-    """
     b_sz, n_max = packed.valid_mask.shape
     targets = np.full(b_sz, n_max + 1, dtype=np.int64)
     truth_strs = [str(truth_key_by_qid.get(int(q), "")) for q in packed.qids.tolist()]
@@ -1491,9 +1399,6 @@ def train_specmaster_fold(
     *,
     device: torch.device | str = "cuda",
 ) -> tuple[SpecMasterZeroLGBMIssuerNet, dict[str, Any]]:
-    """Train ONE fold of `SpecMasterZeroLGBMIssuerNet` with branchless GPU inner loop
-    (zero `.item()` syncs inside epoch) and nested-val MRR checkpoint selection.
-    """
     dev = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
     torch.manual_seed(train_cfg.seed)
     np.random.seed(train_cfg.seed)
@@ -1606,10 +1511,6 @@ def _build_mixed_arbiter_tensors(
     pred_phys_all: Mapping[str, np.ndarray],
     db_row_idx: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build per-query `(u_db_aligned, arb_feats, is_db_pad, is_nd_pad, valid_pad)` for `open_arbiter`.
-
-    `arb_feats` has shape `(B, N, 14)` and is non-zero strictly on non-DB rows.
-    """
     b_sz, n_max = packed_all.valid_mask.shape
     db_q_map = {int(q): qi for qi, q in enumerate(packed_db.qids.tolist())}
 
@@ -1699,10 +1600,6 @@ def train_open_arbiter_fold(
     lr: float = 4.0e-3,
     device: torch.device | str = "cuda",
 ) -> dict[str, Any]:
-    """Train `model.open_arbiter` on FULL mixed slates (DB + Stage-A edits/writers + Pass-2)
-    with `u_db` and `u_phys` FROZEN so within-DB ranking is 100% preserved while learning
-    exact open-support displacement for `W1 C3`, `C3np DB-only`, and `z_np`!
-    """
     dev = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
     model.to(dev)
     model.eval()
@@ -1781,8 +1678,6 @@ def train_open_arbiter_fold(
 
 
 class SpecMasterZeroLGBMIssuer:
-    """Fold-ensemble wrapper providing exact-key open-support scoring and `issue_top25`."""
-
     def __init__(self, cfg: SpecMasterIssuerConfig, models: Sequence[SpecMasterZeroLGBMIssuerNet]) -> None:
         if not models:
             raise ValueError("SpecMasterZeroLGBMIssuer requires at least one fold model.")
@@ -1820,7 +1715,6 @@ class SpecMasterZeroLGBMIssuer:
         physics_only: bool = False,
         enforce_no_lightgbm: bool = True,
     ) -> dict[str, np.ndarray]:
-        """Run ensemble inference on `PackedSpecMasterSlates`."""
         if enforce_no_lightgbm:
             assert_no_lightgbm_loaded("SpecMasterZeroLGBMIssuer.predict_packed")
         dev = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
@@ -1916,21 +1810,6 @@ class SpecMasterZeroLGBMIssuer:
         p2_phys_margin_thr: float | None = None,
         c1_promote_thr: float | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        """Exact-Key Open-Support Top-25 Issuance.
-
-        Enforces:
-          1. Strict `assert_no_lightgbm_loaded` when `enforce_no_lightgbm=True`.
-          2. Hard boolean eligibility mask `p2_eligible` for Pass-2 writers (`GC v4` + `IsoRefine`):
-             Pass-2 rows are eligible ONLY when they have finite core physics (`has_core_phys`),
-             query has NO verified high-confidence C1 match, AND either open-support
-             `p_absent + p_omitted >= p2_open_thr` or `phys_consensus` beats the best DB candidate
-             by `p2_phys_margin_thr`.
-          3. Verified `C1BagGraphMatcher v4` promotion (`c1_verified_hi & c1_prob >= c1_promote_thr`)
-             -> guarantees `0` SwapGuard FPs.
-          4. Canonical `metric_key` deduplication BEFORE capping at Top-`k`.
-
-        Returns `(issued_top_k_df, query_state_df, row_scores_aligned_to_df, audit_dict)`.
-        """
         if enforce_no_lightgbm:
             assert_no_lightgbm_loaded("SpecMasterZeroLGBMIssuer.issue_top25")
 

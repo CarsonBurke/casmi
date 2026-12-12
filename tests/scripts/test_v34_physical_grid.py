@@ -1,5 +1,3 @@
-"""Exact agreement of observed, global, signed and per-ion paths."""
-
 import threading
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Check held-out-free physical projection on FIT and a known native topology witness."""
-
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory

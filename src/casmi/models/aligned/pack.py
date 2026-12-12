@@ -1,48 +1,3 @@
-"""The writer's store: what the de novo head trains and is read from, computed once (`docs/data.md`, "aligned").
-
-    python -m casmi.aligned.pack build [--out data/aligned/wpack2] [--workers 8] [--sample N]
-    python -m casmi.aligned.pack index [--out data/aligned/wpack2]      # the prior rows by formula (`FormulaIndex`)
-
-Rows:
-  spectra    corpus spectra with a known adduct that are a training spectrum (below), an S1 query's own
-             (`data/e2s/ksel`) or an evaluation query's (`data/splits/queries.parquet`). Per spectrum its `PEAKS`
-             most intense peaks in m/z order, each with weight sqrt(intensity / base peak) and its `ALTS` nearest ion
-             subformulas under the molecule's own formula (`casmi.aligned.annotate`); its adduct, domain, charge,
-             collision energies and precursor m/z.
-  molecules  the corpus molecules those spectra belong to: formula counts, metric key, whether it trains, and
-             its stereo-free SMILES as token ids (`casmi.denovo.tokens`, the de novo corpus's vocabulary, BOS and
-             EOS included): the canonical one first (the spelling of every prior row, so a structure reads the same
-             with and without spectra), then `SPELLINGS` random ones. A query's molecule is spelled too (teacher-forced reads); only
-             `train` molecules reach a training batch. RDKit runs here, once per molecule, never in a loader.
-  prior      `data/denovo/corpus`'s usable structures as token ids with BOS and EOS, formula counts and the
-             natural-product flag. Left out: its `excluded` rows (query and recent equivalents) and every row
-             whose metric key is held out. The corpus keys rows by plain InChIKey14, which differs from the metric
-             key on ~4% of rows, so rows of a held-out formula and skeleton get their metric key computed here.
-             After them, the catalogued query truths (`catalogued`, `prior_added.parquet`): the corpus was built
-             without any query's structure, but the competition's truths are mostly rows of the database we train
-             on, so a query whose structure that database holds (a C1 or C2 evaluation query; an S1 query the
-             database has) is a prior row like any other: its canonical spelling, never a spectrum. A C3 query
-             plays a structure the database lacks and stays out.
-
-Training spectra: high resolution, at least `MIN_PEAKS` peaks, precursor within `MAX_PPM`, outside
-`train_excluded_mols`, `train_excluded_spectra` and `val_spectra`, of a molecule whose metric key is not held out
-(`casmi.holdout.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
-measured spectrum of a query's structure trains, catalogued or not. A molecule
-is usable (as a training row or a teacher-forced target) with at least one spelling inside the vocabulary and
-`MAX_LEN`.
-
-Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak_off.npy, p_mz.npy (f32), p_w.npy
-(f32), p_n.npy (u8: subformulas that fit, capped), p_alt.npy (u8 (peaks, ALTS, 16)), p_err.npy (i16, 0.1 ppm),
-p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, canonical: its first spelling is the canonical one, e180),
-m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
-prior_off.npy, prior_formula.npy, prior_np.npy, prior_added.parquet (the catalogued truths: the last prior rows, in order), vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
-build.json (counts, annotation statistics, CPU and memory). `index` adds f_formula.npy (i16 (formulas, 16): the prior
-rows' distinct formulas by ascending mass), f_mass.npy (f64), f_start.npy and f_rows.npy (formula f's prior rows are
-f_rows[f_start[f]:f_start[f + 1]]), prior_f.npy (i32: each prior row's formula), m_f.npy (i32: each molecule's
-formula in that order, -1 where no prior row has it), prior_key.npy and m_key.npy (u64 `key_ids` of the corpus's InChIKey14 and of the molecules' metric keys) and
-index.json.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -87,8 +42,6 @@ CHUNK = 100_000
 @njit(cache=True)
 def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarray, peaks: int,
               out_mz: np.ndarray, out_w: np.ndarray, out_off: np.ndarray) -> None:
-    """Spectrum rows[i]'s `peaks` most intense peaks (ties: lower m/z) in m/z order into out_*[out_off[i]:], with
-    weight sqrt(intensity / the spectrum's largest). `out_off` must hold the cumulative kept counts."""
     for i in range(len(rows)):
         a, b = off[rows[i]], off[rows[i] + 1]
         x = inten[a:b]
@@ -102,14 +55,6 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 
 
 def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
-    """A structure's (id, SMILES, random spellings to draw[, its drawing]) distinct spellings as token ids (BOS..EOS),
-    those inside the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones;
-    and whether the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's
-    `casmi.chem.drawing_smiles` (the task's drawing where it carries one, from `casmi.chem.CanonicalDrawings`;
-    drawn here otherwise), or, where that drawing has no spelling in the vocabulary, the first that has of: the
-    drawing as given (the canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g.
-    [n-], [s+]), then its `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of
-    the same metric key): the same compound, a drawing the writer can spell."""
     from rdkit import Chem
 
     from casmi.chem import drawing_smiles, neutral_drawings
@@ -139,8 +84,6 @@ def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
 
 
 def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
-    """`_spell` of a structure given as its canonical spelling itself (a writer's own structure,
-    `casmi.aligned.reach.structures`): no RDKit, the spelling alone."""
     mol_id, smiles, _ = task
     ids = _VOCAB.encode(smiles) if smiles else None
     ok = ids is not None and len(ids) <= MAX_LEN
@@ -152,8 +95,6 @@ _MAX_TAUTOMERS = None
 
 
 def _init_spell(tokens: tuple[str, ...], drawing: bool = False, max_tautomers: int | None = None) -> None:
-    """`_spell`'s vocabulary, whether it spells `casmi.chem.drawing_smiles`, and the tautomer cap of the drawings it
-    makes itself (`casmi.chem.tautomer_enumerator(max_tautomers)`)."""
     global _VOCAB, _DRAWING, _MAX_TAUTOMERS
     from casmi.denovo.tokens import Vocab
 
@@ -171,8 +112,6 @@ def held_out_keys() -> np.ndarray:
 
 
 def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
-    """The pack's corpus spectra (ascending) with their role bits, and the query table (set, qid, mol_id, pool, cls,
-    spectra as corpus ids)."""
     m = spectra.meta
     known = (m["adduct_id"] >= 0).to_numpy()
     usable = known & m.select((pl.col("high_res") & (pl.col("n_peaks") >= MIN_PEAKS)
@@ -202,37 +141,26 @@ def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray
 
 
 def adduct_deltas(adducts) -> np.ndarray:
-    """(adducts, 2): each adduct id's `ion_deltas`, what the annotator needs to read a peak under that adduct."""
     return np.stack([ion_deltas(int(c), float(m)) for c, m in zip(adducts.charge, adducts.carrier_mass, strict=True)])
 
 
 def peak_offsets(spectra: SpectrumStore, rows: np.ndarray, peaks: int = PEAKS) -> np.ndarray:
-    """(rows + 1,) offsets of the peaks kept of each of the store's spectra `rows`: at most `peaks` each."""
     return np.concatenate([[0], np.cumsum(np.minimum(np.diff(spectra.peak_off)[rows], peaks))]).astype(np.int64)
 
 
 def kept_peaks(spectra: SpectrumStore, rows: np.ndarray, off: np.ndarray, peaks: int = PEAKS) -> tuple[np.ndarray, np.ndarray]:
-    """The kept peaks (`top_peaks`) of spectra `rows`, spectrum i's at off[i]:off[i + 1] (offsets from 0): their m/z
-    (f64, as the annotator reads them; stored and read by the model as f32) and weights (f32)."""
     mz, w = np.zeros(int(off[-1])), np.zeros(int(off[-1]), np.float32)
     top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows, peaks, mz, w, off)
     return mz, w
 
 
 def acquisitions(spectra: SpectrumStore, rows: np.ndarray) -> dict[str, np.ndarray]:
-    """Per spectrum of `rows`, what the writer reads of its acquisition: adduct id (the store's vocabulary, which
-    is the training corpus's), collision energies and precursor m/z."""
     return {"s_adduct": spectra.adduct_id[rows].astype(np.int16), "s_ce": spectra.ce[rows].astype(np.float32),
             "s_pmz": spectra.precursor_mz[rows].astype(np.float64)}
 
 
 @dataclass(frozen=True)
 class Acquired:
-    """Spectra as the writer reads them before any annotation (a hypothesis's formula annotates them online,
-    `casmi.aligned.wdata.annotate`): the arrays of this name a `WriterPack` holds, here of any spectrum store's rows
-    by the pack's own selection (`of`), and the vocabulary structures are read in. What `casmi.aligned.score.plan`
-    needs of a pack, so queries outside the pack (the competition's test set) are read exactly as its own are."""
-
     peak_off: np.ndarray
     p_mz: np.ndarray
     p_w: np.ndarray
@@ -244,7 +172,6 @@ class Acquired:
 
     @classmethod
     def of(cls, spectra: SpectrumStore, rows: np.ndarray, vocab, peaks: int = PEAKS) -> Acquired:
-        """Spectra `rows` of a store, in that order (each must have a known adduct)."""
         rows = np.asarray(rows, np.int64)
         assert (spectra.adduct_id[rows] >= 0).all(), "a spectrum without a known adduct cannot be annotated"
         off = peak_offsets(spectra, rows, peaks=peaks)
@@ -362,10 +289,6 @@ def build(out: Path, workers: int, sample: int) -> None:
 
 
 def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int) -> np.ndarray:
-    """Which of `structures` (smiles, formula) have a held-out metric key (`held`: key, smiles, formula of the
-    held-out molecules). Tautomers share formula and skeleton, so only rows sharing the formula of a held-out
-    molecule are looked at, and of those only the ones whose skeleton is one's get a key (`casmi.chem.keys_sharing`,
-    through the project's skeleton and key stores)."""
     row_bytes = lambda f: np.ascontiguousarray(formula_counts(f)).view(f"V{2 * N_ELEMENTS}").ravel()  # noqa: E731
     rows = np.flatnonzero(np.isin(row_bytes(structures["formula"].to_list()), row_bytes(held["formula"].to_list())))
     keys = keys_sharing(structures["smiles"].gather(rows), held["smiles"], workers)
@@ -375,9 +298,6 @@ def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int) ->
 
 
 def catalogued(queries: pl.DataFrame, molecules: pl.DataFrame, has_canonical: set[int]) -> pl.DataFrame:
-    """The query truths that are prior rows (mol: pack molecule row; key, set, pool, cls, np), one per structure: of
-    the pack's queries (`mol` -1: no spectrum, so no molecule), those of a `CATALOGUED` class and the S1 queries
-    whose key is a database row, with a canonical spelling. `np`: the database lists it as a natural product."""
     q = queries.select("set", "pool", "cls", pl.col("mol").cast(pl.Int64)).join(
         molecules.select("mol_id", "key").with_row_index("mol").with_columns(pl.col("mol").cast(pl.Int64)), on="mol",
         maintain_order="left")
@@ -392,8 +312,6 @@ def catalogued(queries: pl.DataFrame, molecules: pl.DataFrame, has_canonical: se
 
 def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_usage: usage.Workers, added: pl.DataFrame,
                 added_tokens: list[np.ndarray], added_formula: np.ndarray) -> dict:
-    """The de novo corpus's usable rows as flat token ids (BOS..EOS), formula counts and the natural-product flag,
-    then the catalogued truths (`added`, with their spellings BOS..EOS and formula counts)."""
     v = vocab()
     lf = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14", "formula", "np", "tokens", "smiles")
     if sample:
@@ -426,15 +344,11 @@ def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_u
 
 
 def prior_keys(out: Path) -> pl.Series:
-    """The prior rows' keys in row order: the corpus's usable rows' InChIKey14, then the catalogued truths' metric
-    keys."""
     corpus = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14").collect()["ik14"]
     return pl.concat([corpus, pl.read_parquet(out / "prior_added.parquet", columns=["key"])["key"]]).alias("ik14")
 
 
 def key_ids(keys: pl.Series) -> np.ndarray:
-    """A 14-letter key as a uint64: its letters as base-26 digits, modulo 2^64 (26^14 is 3.5 x 2^64; equal keys
-    give equal ids and unequal ones collide about once in 5e18 pairs)."""
     assert keys.null_count() == 0 and (keys.str.len_bytes() == 14).all(), "keys must be 14 letters"
     digits = np.frombuffer("".join(keys.to_list()).encode(), np.uint8).reshape(-1, 14).astype(np.uint64) - np.uint64(65)
     out = np.zeros(len(digits), np.uint64)
@@ -444,9 +358,6 @@ def key_ids(keys: pl.Series) -> np.ndarray:
 
 
 def write_index(out: Path, prior_keys: pl.Series) -> dict:
-    """The prior rows grouped by formula, formulas by ascending mass, and the keys that tell a prior row from a
-    molecule: what drawing a structure's rivals (its formula's other rows, the rows of formulas of about its mass)
-    takes without a scan. `prior_keys`: the prior rows' InChIKey14. Reads the built pack; no chemistry."""
     from casmi.chem import ELEMENT_MASSES
 
     formula = np.load(out / "prior_formula.npy")
@@ -485,22 +396,12 @@ def build_index(out: Path) -> None:
 
 
 class FormulaIndex:
-    """The pack's prior rows by formula (`build_index`), memory-mapped."""
-
     def __init__(self, path: Path):
         for k in ("f_formula", "f_mass", "f_start", "f_rows", "prior_f", "m_f", "prior_key", "m_key"):
             setattr(self, k.removeprefix("f_") if k.startswith("f_") else k, np.load(Path(path) / f"{k}.npy", mmap_mode="r"))
 
 
 class WriterPack:
-    """The store, memory-mapped: per spectrum arrays (`s_*`, `peak_off`), per peak arrays (`p_*`), per molecule
-    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table.
-
-    Under a `holdout` (`casmi.aligned.holdout`) the pack is the one the writer may train on: a held-out structure's
-    spectra lose `ROLE_TRAIN` and its molecule `train`, `prior_held` marks the prior rows never to draw and
-    `synth_held` those without synthesised spectra (a superset), and `queries` loses the held-out molecules' S1
-    queries (the development read, which selects `best.pt`, never reads one). Without one both are all False."""
-
     def __init__(self, path: Path = OUT, holdout: Path | None = None):
         self.path = Path(path)
         load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
@@ -562,8 +463,6 @@ class WriterPack:
                         "queries": queries - self.queries.height}
 
     def train_spectra(self) -> tuple[np.ndarray, np.ndarray]:
-        """Training molecules that have a spelling, as (mols, CSR offsets into `spectra`), and their training
-        spectra (pack rows) grouped by molecule."""
         rows = np.flatnonzero((np.asarray(self.s_role) & ROLE_TRAIN) > 0)
         mol = np.asarray(self.s_mol)[rows]
         spelled = np.diff(np.asarray(self.m_sp)) > 0
@@ -575,7 +474,7 @@ class WriterPack:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "index"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))

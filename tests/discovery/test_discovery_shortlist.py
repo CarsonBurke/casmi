@@ -1,5 +1,3 @@
-"""Independent checks on frozen Direct tail screening and expected RR at ties."""
-
 import numpy as np
 import pytest
 from scipy.special import expit

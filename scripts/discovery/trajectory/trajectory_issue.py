@@ -1,5 +1,3 @@
-"""Blind catalogue sweep for optimizer changes with the identical inference architecture."""
-
 from casmi.inverse import refit
 from scripts.discovery import catalogue_trial, isomer_fit, join_issue, trajectory_fit
 from scripts.discovery import refit_model_data as data
@@ -62,4 +60,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

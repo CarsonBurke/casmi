@@ -1,5 +1,3 @@
-"""Spectrum-to-spectrum similarity: weighted spectral entropy similarity (Li et al., Nat. Methods 2021)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -17,7 +15,6 @@ def _entropy(p):
 
 @njit(cache=True)
 def _weighted(intensity):
-    """Normalise to sum 1 and apply the entropy-dependent intensity weighting."""
     p = intensity / intensity.sum()
     s = _entropy(p)
     if s < 3.0:
@@ -29,7 +26,6 @@ def _weighted(intensity):
 
 @njit(cache=True)
 def _centroid(mz, intensity, tol_da):
-    """Merge peaks closer than tol_da (keeps the more intense m/z, sums intensity). Input sorted by m/z."""
     n = len(mz)
     out_mz = np.empty(n)
     out_in = np.empty(n)
@@ -48,11 +44,6 @@ def _centroid(mz, intensity, tol_da):
 
 @njit(cache=True)
 def entropy_similarity(mz_a, in_a, mz_b, in_b, tol_da=0.01, tol_ppm=0.0, max_mz=1e9):
-    """Unweighted-match entropy similarity in [0, 1] with greedy one-to-one peak matching.
-
-    Peaks above `max_mz` (e.g. precursor - 1.6) are dropped first. The match tolerance is
-    max(tol_da, tol_ppm * mz * 1e-6).
-    """
     ka = mz_a <= max_mz
     kb = mz_b <= max_mz
     ma, ia = mz_a[ka], in_a[ka].astype(np.float64)

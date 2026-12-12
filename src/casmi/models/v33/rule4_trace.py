@@ -1,9 +1,3 @@
-"""Stage fingerprints of the actual unmasked Rule 4 inference path.
-
-No labels, checkpoint loading, attached state, or model calls. The hook is
-only installed for an explicit audit and removed before returning to callers.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +15,6 @@ if TYPE_CHECKING:
 
 
 def _hash_value(h: Any, value: Any) -> None:
-    """Length-framed, order-preserving hash. Never use pickle bytes or object-array pointers."""
     if is_dataclass(value):
         value = vars(value)
     if isinstance(value, np.ndarray):
@@ -73,7 +66,6 @@ def fingerprint(*values) -> str:
 
 
 def packed_inputs(bag, spectra, issued_keys):
-    """Comparable even for the old panel, which has no Pass-1 provenance."""
     h = hashlib.sha256()
     _hash_packed_scans(h, bag.owner_id, bag.scan_ids, spectra)
     return {
@@ -96,7 +88,6 @@ def mask_digest(rows):
 
 
 def _template_digest(kw):
-    """The compact packer omits the entire template block when no references survive."""
     axis = tuple(kw.get(k) for k in ("tmpl_valid", "tmpl_mz", "tmpl_pmz", "tmpl_dpmz"))
     if any(t is None for t in axis) and not all(t is None for t in axis):
         raise ValueError("Incomplete template axis in Rule 4 audit")
@@ -104,8 +95,6 @@ def _template_digest(kw):
 
 
 class Rule4Trace:
-    """Keep only small hashes. Snapshot base slots before any generator mutates them."""
-
     def __init__(self):
         self.assembly = {}
         self.model = {}
@@ -159,11 +148,6 @@ class Rule4Trace:
 
 @contextmanager
 def trace_model(model, bags, uids, output):
-    """Observe the real tensors entering and leaving Pairformer, one query per call.
-
-    Training validation may do an extra cleared-prior pass. Only record the
-    standard pass, and require that every candidate was scored in order.
-    """
     if output is None:
         yield
         return

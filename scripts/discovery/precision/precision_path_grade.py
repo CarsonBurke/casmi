@@ -1,5 +1,3 @@
-"""Matched scan-drift and one-sided censoring diagnostics after primary grading."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ PAIRS = tuple(("calibrated", k) for k in ("zeroed", "conditioned", "chemistry", 
 
 
 def drift(features, names):
-    """RMS of leave-one-out predicted shifts on anchors with positive direct support."""
     require(features.dtype == np.uint16 and features.shape[-1] == len(names), "wrong scan features")
 
     def field(key):
@@ -63,7 +60,6 @@ def scan_groups(role, b):
 
 
 def clipped(off, hits):
-    """Locate one surviving channel by exact int16 sentinels without expanding CSR."""
     require(
         hits.dtype == np.uint8 and hits.shape[1] == 8 and off[0] == 0 and off[-1] == len(hits),
         "bad physical records",
@@ -153,7 +149,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()

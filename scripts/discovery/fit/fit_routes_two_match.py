@@ -1,9 +1,3 @@
-"""Exact FIT K2 geometry merge and observation projection onto virtual carriers.
-
-All addresses in source tables are immutable. Only the current block of
-uncached drawings is gathered and sent through the production matcher.
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -19,7 +13,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True, nogil=True)
 def _same_drawings(rows, whole, cut_off, cuts, mask, original, off, edges, bits):
-    """Two references to a drawing must name identical directed K1 boundaries."""
     for i, s in enumerate(rows):
         if s < 0:
             continue
@@ -39,7 +32,6 @@ def _same_drawings(rows, whole, cut_off, cuts, mask, original, off, edges, bits)
 
 
 def coordinates(virtual, prior, novel):
-    """Signed addresses. Existing rows >=0, new rows in bitwise complement order."""
     old = prior.bridge
     sid = virtual.sid
     require(
@@ -73,7 +65,6 @@ def coordinates(virtual, prior, novel):
 
 @njit(cache=True, nogil=True)
 def _merge(rows, k, a_off, a_ring, a_grp, a_exp, b_off, b_ring, b_grp, b_exp):
-    """Stream the sorted cache join without allocating a per-edge address vector."""
     n = len(rows)
     off = np.zeros(n + 1, np.int32)
     exposure = np.empty((n, 2), np.int32)
@@ -124,7 +115,6 @@ def merge(rows, k, old, novel):
 
 @njit(cache=True, nogil=True)
 def _gather(slots, offsets, attrs, side):
-    """Tiled CSR gather. Slot zero in the local graph is always padding."""
     out = np.zeros(len(slots) + 2, np.int32)
     n = 0
     for i, s in enumerate(slots):
@@ -146,7 +136,6 @@ def _gather(slots, offsets, attrs, side):
 
 
 def local(virtual, inventory, sel, missing):
-    """Address only the novel measurements, keeping virtual row and slot order."""
     use = missing > 0
     slots = missing[use]
     keep = np.r_[np.int32(0), slots]
@@ -171,7 +160,6 @@ def local(virtual, inventory, sel, missing):
 
 
 def project(virtual, inventory, reused, prior, start, stop):
-    """Rebuild exactly the ordinary virtual K2 records for this row window."""
     sel = slice(start, stop)
     source = virtual.index[sel]
     previous = reused[sel]

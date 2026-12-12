@@ -1,10 +1,3 @@
-"""Synthetic source-bound packets for CPU verifier tests, never scientific evidence.
-
-Only the historical hash registries are replaced inside the test subprocess.
-The production CLI, source checks, parent lineage/audit, array replay and installed
-Inductor policy API all run unchanged. No model or historical output is copied.
-"""
-
 import hashlib
 import json
 import platform

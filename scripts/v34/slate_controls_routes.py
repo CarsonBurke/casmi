@@ -1,5 +1,3 @@
-"""Does one answer-bearing key explain the mask probe? Post-hoc external judge only."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ OUTPUT = probe.OUTPUT.with_name("routes.json")
 
 
 def counterfactuals(predict, counts, hit):
-    """Remove one contribution from each test vector. Average predictions, not inputs."""
     require(
         counts.ndim == 2
         and counts.shape == hit.shape

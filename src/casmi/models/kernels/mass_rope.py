@@ -1,4 +1,3 @@
-"""Fused forward and first adjoint of the axial MassRoPE rotation."""
 from __future__ import annotations
 
 import torch
@@ -56,5 +55,4 @@ class _AxialRotate(torch.autograd.Function):
 
 
 def axial_rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, repeat: int) -> torch.Tensor:
-    """Rotate packed projection heads, sharing fixed fp32 angle tables across candidates."""
     return _AxialRotate.apply(x, cos, sin, repeat)

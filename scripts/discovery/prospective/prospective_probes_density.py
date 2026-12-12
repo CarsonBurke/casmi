@@ -1,9 +1,3 @@
-"""Reconstruct only shifted broad support counts for an equal-opportunity control.
-
-Accepts the two released development projections. The score issuer consumes
-these per-mark counts for a sensitivity comparison, never for model fitting.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -188,7 +182,7 @@ def load(role, pin, v, axis):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=N)
     args = parser.parse_args()
     with usage.Scope() as scope:

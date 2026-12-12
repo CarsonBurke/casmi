@@ -1,5 +1,3 @@
-"""Fit measured fragment ancestry on the common cross-formula geometry axis."""
-
 from __future__ import annotations
 
 import sys

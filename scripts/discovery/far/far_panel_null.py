@@ -1,5 +1,3 @@
-"""Isolated negative control. Run with python -I on the staged files only."""
-
 from __future__ import annotations
 
 import argparse

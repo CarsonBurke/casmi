@@ -1,9 +1,3 @@
-"""Shared V34 data projection on the frozen training-only paired-ion roster.
-
-x, q, off are model inputs. y reads co-detection in the alternate spectrum and
-belongs to training targets only. prior is an in-sample control on training rows.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +23,7 @@ from scripts.v33.blind_split import _sha
 ROOT = Path("data/tmp/v34_response_20261211")
 ROWS = 1_475_125
 SCANS = 33_700
-ISSUER = "5d844d93306130c1080342b44fd9b4682aa852d859a85f20b04ddba9c1130e4c"
+ISSUER = "9783ac3ab917768a0f0011526ab0cf5400d0fbf24836231892f38d9a481480ca"
 
 
 def validate(data, n=ROWS, scans=SCANS):
@@ -54,7 +48,6 @@ def validate(data, n=ROWS, scans=SCANS):
 
 
 def baseline(x, q, held_peak):
-    """No labels in the model. Exact original batch boundaries for the receiving split."""
     with np.load(fit.PARAMETERS, allow_pickle=False) as w:
         model = fit.load_model("local_query", w)
     data = torch.from_numpy(x[:, :, : paths.LOCAL])
@@ -83,7 +76,6 @@ def reproduce(prior, lengths, held, groups, report):
 
 
 def publish(root, data, metadata):
-    """Install immutable files on the same filesystem. Only a complete set gets a receipt."""
     root.mkdir(parents=True, exist_ok=True)
     names = [k + ".npy" for k in data]
     require(not any((root / f).exists() for f in [*names, "receipt.json"]), "projection already present")

@@ -1,5 +1,3 @@
-"""Use from a network-disabled notebook with a mounted CASMI discovery asset."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ def verified(path, pin):
 
 
 def install(root, pin, work):
-    """Authenticated source and local wheels only. Read large objects directly from input."""
     doc = json.loads(verified(root / "manifest.json", pin))
     if doc["schema"] != "casmi.discovery.bundle.v1":
         raise ValueError("wrong discovery deployment")

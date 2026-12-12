@@ -1,5 +1,3 @@
-"""Synthetic token tapes and injected records. No chemistry or store calls."""
-
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from statistics import median
@@ -38,7 +36,6 @@ def _equal(arms, vocab):
 
 
 def _resolve(monkeypatch, arms, vocab, records, held):
-    """Feed both implementations the same literal evidence and signed-key semantics."""
     roster = pl.DataFrame({"molecule_id": [f"q{i:03}" for i in range(len(arms["native"].ids))]})
     held_rows = pl.DataFrame({"smiles": list(held), "key": [k.encode("ascii") for k in held.values()]})
     store = SimpleNamespace(

@@ -1,5 +1,3 @@
-"""Grade signed candidate-relative evidence on corrected incumbent axes separately."""
-
 import argparse
 import json
 

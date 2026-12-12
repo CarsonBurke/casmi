@@ -1,5 +1,3 @@
-"""Skip metric-key work when identical generated certificates are the only possible overlap."""
-
 import json
 
 import numpy as np

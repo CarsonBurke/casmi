@@ -1,9 +1,3 @@
-"""Swap V5 evidence only between distinct owners with identical candidate formulas.
-
-The construction uses the spellings' approved support and the owner/formula
-addresses. No outcome enters the definition of a comparison or the scoring.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +29,6 @@ def _binding():
 
 
 def _axis(index, formulas):
-    """All directed slot/peer-group assignments. The peer is a stable address, not a candidate choice."""
     live = np.flatnonzero(index >= 0)
     group = index[live]
     require(
@@ -109,7 +102,6 @@ def _verify(tape):
 
 
 def score(model, arrays, projection, *, batch=48):
-    """Emit scores [directed comparison, spelling, evidence bundle] including paired controls."""
     import torch
 
     from casmi.aligned.writer import evidence_fields
@@ -226,7 +218,7 @@ def issue(model, arrays, projection, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="uniform traversal receipt")
     parser.add_argument("--resume", help="published uniform score receipt after interruption")
     args = parser.parse_args()

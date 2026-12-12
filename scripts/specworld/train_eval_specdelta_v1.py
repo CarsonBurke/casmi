@@ -1,14 +1,3 @@
-"""Train & Evaluate Neural SpecDelta v1 (`SpecDeltaNetV1`) on Prepacked Clean Library Pairs.
-
-- Trains strictly on formula-disjoint V4+H2-clean `library_open_v2` hard same-formula isomer bags
-  with paired acquisition-matched SwapGuard permutation loss.
-- Selects checkpoint strictly by formula-disjoint validation MRR (zero peek at H1/NP500/W1).
-- Evaluates standalone + orthogonal lift on top of `Fwd6b` across H1, NP500, W1 Strict,
-  strict k64 & k128 SwapGuard (`perm <= 0.095`, `med_rho <= 0.10`, `z_perm_true <= 0.02`),
-  and exports clean pure-physics parquets (`sdelta_score`, `sdelta_shift_align`) for
-  `Clean Slim-Stack Issuer v2` (`--extra-physics-dir`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -180,7 +169,7 @@ def eval_vs_fwd6(df: pl.DataFrame, fwd6_path: Path, denom: int, id_col: str = "b
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--packed-dir", type=Path, default=DATA / "tmp/specdelta_v1_20261205/packed")
     ap.add_argument("--out-dir", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v1")
     ap.add_argument("--epochs", type=int, default=25)

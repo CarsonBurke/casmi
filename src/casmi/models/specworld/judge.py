@@ -1,5 +1,3 @@
-"""Joint spectrum-conditioned ranking of retrieved and generated candidates."""
-
 from __future__ import annotations
 
 import torch
@@ -15,7 +13,6 @@ def truth_deleted_valid(
     from_db: torch.Tensor,
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    """Delete DB truth roles in 30% of bags, keeping any generated truth role."""
     if correct.shape != cand_valid.shape or from_db.shape != cand_valid.shape:
         raise ValueError("truth deletion requires aligned candidate masks")
     delete = torch.rand((cand_valid.shape[0], 1), device=cand_valid.device, generator=generator) < .30
@@ -25,7 +22,6 @@ def truth_deleted_valid(
 def _rival_max(
     values: torch.Tensor, group: torch.Tensor, valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact leave-one-out group maxima in linear work and space in the bag width."""
     index = group.unsqueeze(-1).expand_as(values)
     values = values.masked_fill(~valid.unsqueeze(-1), -torch.inf)
     empty = torch.full_like(values, -torch.inf)
@@ -48,7 +44,6 @@ def _competition(
     formula: torch.Tensor,
     valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Explain observed TIC and compare each peak only against same-formula rivals."""
     group = torch.searchsorted(formula.sort(dim=1).values, formula.contiguous())
     reach = (hit * weight).sum(-1)
     unexplained = residual.clamp_min(0.).sum(-1)
@@ -66,12 +61,6 @@ def _competition(
 
 
 def _unique_motifs(wl: torch.Tensor, atom_valid: torch.Tensor) -> torch.Tensor:
-    """Return [bag, owner, rival, atom] membership unique to the owner.
-
-    Compress complete WL tuples by stable lexicographic sorting. Each rival
-    sets a bit at every tuple ID it contains, without allocating atom-pair
-    matrices or folding the int64 hashes into a lossy combined hash.
-    """
     b, t, a, radii = wl.shape
     flat = wl.reshape(b, t * a, radii)
     order = torch.arange(t * a, device=wl.device).expand(b, -1)
@@ -91,8 +80,6 @@ def _unique_motifs(wl: torch.Tensor, atom_valid: torch.Tensor) -> torch.Tensor:
 
 
 class _PeakAtomLayer(nn.Module):
-    """Cross-attend independent atom queries to the shared peak memory."""
-
     def __init__(self, cfg: SpecWorldConfig):
         super().__init__()
         d = cfg.d_model
@@ -125,12 +112,6 @@ class _PeakAtomLayer(nn.Module):
 
 
 class ComplexJudge(nn.Module):
-    """Spectrum-side shortlist, exact WL set differences and a separate source prior.
-
-    Competition and pair edges stay within formula. Other formulas can only
-    affect candidate scores by displacing a finalist from the shared budget.
-    """
-
     def __init__(
         self, cfg: SpecWorldConfig | None = None, *, confidence: bool = False, tanimoto_confidence: bool = False,
         isodiff_atom_interaction: bool = False,
@@ -175,7 +156,6 @@ class ComplexJudge(nn.Module):
         *,
         morgan_centrality: torch.Tensor | None = None,
     ) -> tuple[JudgeOut, torch.Tensor]:
-        """Return the shared-pass pre-IsoDiff logits for a matched ablation."""
         b, k, a, _ = mol.h_atom.shape
         if k == 0 or a == 0 or spec.h_peak.shape[1] == 0:
             raise ValueError("represent empty bags, molecules and spectra with masked padding")
@@ -285,7 +265,6 @@ class ComplexJudge(nn.Module):
 
 
 def confidence_score(out: JudgeOut, weight: float = 1.) -> torch.Tensor:
-    """Combine the spectrum-side ranking and independently supervised exact probability."""
     if out.pred_exact_match is None:
         raise ValueError("confidence scoring requires a fitted exact-match head")
     return out.spec_logits + weight * out.pred_exact_match
@@ -302,7 +281,6 @@ def _confidence_error(logits: torch.Tensor, prediction: torch.Tensor, target: to
 def confidence_loss(
     out: JudgeOut, similarity: torch.Tensor, exact: torch.Tensor, *, supervised: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Bag-balanced squared Morgan and exact-key losses on labelled live slots."""
     if out.pred_tanimoto_residual is None or out.pred_exact_match is None:
         raise ValueError("confidence supervision requires both confidence heads")
     logits = out.spec_logits
@@ -317,7 +295,6 @@ def confidence_loss(
 
 
 def _isodiff_ranking_loss(out: JudgeOut, present: torch.Tensor) -> torch.Tensor:
-    """Give each surviving truth-to-rival edge one signed logistic target."""
     if out.diff_valid is None:
         raise ValueError("IsoDiff supervision requires the finalist edge mask")
     finalists = present.gather(1, out.diff_indices)
@@ -328,7 +305,6 @@ def _isodiff_ranking_loss(out: JudgeOut, present: torch.Tensor) -> torch.Tensor:
 
 
 def _swap_rank_covariance(right: torch.Tensor, wrong: torch.Tensor) -> torch.Tensor:
-    """Match SwapGuard's common slots with detached midranks and soft wrong ranks."""
     valid = right.isfinite() & wrong.isfinite()
     count = valid.sum(dim=-1, keepdim=True).clamp_min(1)
     reference = right.detach().float().masked_fill(~valid, torch.inf)
@@ -368,13 +344,6 @@ def complex_judge_loss(
     rank_cov_weight: float = 0.,
     stage_a_null_weight: float = 0.,
 ) -> torch.Tensor:
-    """Joint marginal likelihood of every surviving true role or the absent class.
-
-    Train the spectrum branch independently. A separately calibrated source
-    prior does not participate in the spectrum loss or the absence decision.
-    Exactness Brier loss supervises every valid DB and generated role, with
-    zero confidence on wrong spectra. Graded fidelity is opt-in.
-    """
     if correct.shape != out.spec_logits.shape:
         raise ValueError("correct must align with candidate logits")
     joint = torch.cat((out.spec_logits, out.absent_logit.unsqueeze(-1)), dim=-1)

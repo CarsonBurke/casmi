@@ -1,5 +1,3 @@
-"""Stress fixed prefix permutations, never generating or fitting release parameters."""
-
 import argparse
 import hashlib
 import json

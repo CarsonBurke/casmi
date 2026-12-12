@@ -1,30 +1,3 @@
-"""SpecDelta v1 — Fragment-Aligned Delta-Spectrum Analog Physics Engine.
-
-Core physics:
-  For a query spectrum `S_Q`, candidate molecule `C`, and query-only retrieved
-  spectral analog `(S_A, A)` from V4+H2-embargoed `library_open_v2` (strictly
-  masking `metric_key(A) == metric_key(C)` so exact-match lookup is impossible):
-
-  1. Partition `S_Q` peaks against `S_A` peaks using `Delta_m = M(C) - M(A)`:
-     - Conserved (`|mz_Q - mz_A| <= tol`)
-     - Shifted (`|(mz_Q - mz_A) - Delta_m| <= tol`, when `|Delta_m| >= 0.5 Da`)
-     - Novel (`S_Q` only) and Vanished (`S_A` only)
-  2. Partition `C`'s atoms relative to `A` into conserved (`C ∩ A`) vs modified
-     (`C \\ A`) using fast Numba Weisfeiler-Lehman / Morgan radius-0..3 multiset
-     atom-environment hashes directly on `PackedStore` `(atom_feat, bonds, bond_feat)`.
-     Zero RDKit MCS in inner loops, exact atom-index alignment with `frag_lo/hi`.
-  3. Intersect (1) and (2) through `C`'s real fragment-atom bitmasks (`frag_lo/hi`,
-     `formula_mass`, `frag_cuts`), using zero-centered per-`(C, A)` conservation
-     `delta_cons(f) = frag_cons_frac(f) - mu_cons(C, A)`:
-     - Conserved peaks must lie on conserved atoms (`delta_cons > 0`, neutral loss modified).
-     - Shifted peaks (`+Delta_m`) must lie on modified atoms (`delta_cons < 0`, neutral loss conserved).
-     Zero-centering guarantees SwapGuard permutation invariance (`E[score | perm] ~= 0`).
-
-STRICT COMPLIANCE: ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO `in_library`,
-strict V4 + SHA-256-verified opaque-H2 embargo (`data/splits/h2_embargo_mask_library_open_v2.npy`),
-NEVER touching sealed H2.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -114,10 +87,6 @@ def _sha256_file(path: Path) -> str:
 
 
 def load_v4_h2_embargo_keys(data_root: Path, *, verify_sha256: bool = True) -> tuple[set[str], dict[str, str]]:
-    """Load strict V4 + SHA-256-verified opaque-H2 embargo key set (14-char metric keys).
-
-    NEVER touches sealed H2.
-    """
     mask_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.npy")
     meta_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.json")
     struct_path = check_unsealed(data_root / "library_open_v2/structures.parquet")
@@ -145,7 +114,6 @@ def load_v4_h2_embargo_keys(data_root: Path, *, verify_sha256: bool = True) -> t
 
 
 def _decode_mkey(k: object) -> str:
-    """Decode canonical 14-char metric key from `bytes`/`np.bytes_`/`str`/`None`."""
     if k is None:
         return ""
     if isinstance(k, (bytes, bytearray, np.bytes_)):
@@ -154,7 +122,6 @@ def _decode_mkey(k: object) -> str:
 
 
 def canonical_keys_for_candidates(cands_df: pl.DataFrame, *, workers: int = 1) -> list[str]:
-    """Resolve canonical 14-char metric keys for candidate rows. Fail closed (NEVER fall back to raw ik14)."""
     if "metric_key" in cands_df.columns:
         return [_decode_mkey(k) for k in cands_df["metric_key"].to_list()]
     if "key" in cands_df.columns:
@@ -174,7 +141,6 @@ def select_query_only_top_m_analogs(
     pol_rows: np.ndarray,
     top_m: int,
 ) -> list[tuple[int, float]]:
-    """Select top-`M` polarity-matched analogs strictly from query spectrum ONLY (never pre-excluding owner)."""
     sel_a: list[tuple[int, float]] = []
     seen_k: set[str] = set()
     for j in range(len(top_indices)):
@@ -202,11 +168,6 @@ def load_owner_scan_lists(
     *,
     max_scans: int = 8,
 ) -> list[list[int]]:
-    """Select up to `max_scans` same-polarity HR `store_row`s per owner from `library_open_v2/spectra.parquet`.
-
-    Guarantees training retrieval (`encode_query_bags_specembed`) and delta-spectrum scoring
-    read the EXACT same scan list per owner (100% train/eval parity).
-    """
     mol_list = sorted({int(m) for m in owner_mol_ids})
     spec_df = pl.read_parquet(
         spectra_parquet, columns=["mol_id", "store_row", "mode", "high_res"]
@@ -236,10 +197,6 @@ def filter_embargoed_mc_rows(
     mc_row_to_mkey: dict[int, str],
     forbid_keys: set[str],
 ) -> tuple[np.ndarray, int]:
-    """Mask out any cached hard-rival `mc_row` whose canonical metric_key is in `forbid_keys`.
-
-    Returns `(filtered_mc_rows_2d, n_dropped)`.
-    """
     out = np.array(mc_rows_2d, dtype=np.int64, copy=True)
     n_dropped = 0
     for i in range(out.shape[0]):
@@ -268,16 +225,6 @@ def wl_atom_hashes(
     bonds: np.ndarray,
     bond_feat: np.ndarray,
 ) -> np.ndarray:
-    """Compute exact permutation-invariant WL/Morgan atom-environment hashes at radii 0, 1, 2, 3.
-
-    Args:
-        atom_feat: (N, 9) int8 from MolStore / PackedStore
-        bonds: (B, 2) int16
-        bond_feat: (B, 3) int8
-
-    Returns:
-        (N, 4) uint64 hashes for radii 0, 1, 2, 3.
-    """
     n = atom_feat.shape[0]
     out = np.zeros((n, 4), dtype=np.uint64)
     if n == 0:
@@ -355,7 +302,6 @@ def wl_atom_hashes(
 
 
 def wl_hashes_from_smiles(smiles: str) -> tuple[np.ndarray, float] | None:
-    """Compute WL hashes (N, 4) uint64 and exact monoisotopic neutral mass from SMILES via RDKit."""
     from rdkit import Chem
     from rdkit.Chem import Descriptors
 
@@ -373,12 +319,6 @@ def atom_conservation_scores(
     hashes_c: np.ndarray,
     hashes_a: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Multiset-aware atom conservation scores for candidate `C` relative to analog `A`.
-
-    Returns:
-        atom_cons: (N_C,) float32 in [0, 1]
-        atom_mod:  (N_C,) float32 = 1.0 - atom_cons
-    """
     nc = hashes_c.shape[0]
     na = hashes_a.shape[0]
     atom_cons = np.zeros(nc, dtype=np.float32)
@@ -424,7 +364,6 @@ def merge_peaks_sorted(
     ppm: float = 15.0,
     abs_tol: float = 0.005,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Merge peaks from one or more scans into a sorted consensus peak list (top `max_peaks`, sum(w)=1)."""
     n = mz_all.shape[0]
     if n == 0:
         return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32)
@@ -475,7 +414,6 @@ def merge_peaks_sorted(
 
 
 def _effective_carrier_mass(carrier_mass: float, charge: int) -> float:
-    """Resolve `PackedSpectra.carrier_mass` where NaN encodes standard `[M+H]+` / `[M-H]-`."""
     if np.isfinite(carrier_mass) and abs(carrier_mass) > 0.1:
         return float(carrier_mass)
     if charge < 0:
@@ -484,9 +422,6 @@ def _effective_carrier_mass(carrier_mass: float, charge: int) -> float:
 
 
 def resolve_store_carrier_mass(adduct_id: int, add_off_lut: np.ndarray, is_neg: bool) -> float:
-    """Resolve exact ion carrier mass (`+22.98922` for `[M+Na]+`, `+1.00728` for `[M+H]+`, etc.)
-    from `adduct_neutral_offset_lut`, falling back to `±PROTON_MASS` only when unavailable/NaN.
-    """
     if 0 <= adduct_id < len(add_off_lut):
         off = float(add_off_lut[adduct_id])
         if np.isfinite(off) and abs(off) > 0.1:
@@ -500,8 +435,6 @@ def resolve_first_valid_precursor_and_carrier(
     add_off_lut: np.ndarray,
     is_neg: bool,
 ) -> tuple[float, float]:
-    """Select `(precursor_mz, carrier_mass)` from the FIRST scan with a valid finite positive precursor
-    (exact parity with `build_consensus_from_packed`)."""
     pmz = 0.0
     c_mass = resolve_store_carrier_mass(-1, add_off_lut, is_neg)
     for p, aid in zip(precursor_mzs, adduct_ids, strict=True):
@@ -519,7 +452,6 @@ def build_consensus_from_packed(
     *,
     max_peaks: int = 64,
 ) -> tuple[np.ndarray, np.ndarray, float, float, int]:
-    """Build consensus (mz, w, pmz, carrier_mass, charge) from PackedSpectra scan IDs."""
     mzs = []
     ws = []
     pmz = 0.0
@@ -565,7 +497,6 @@ def _popcount64(x: np.uint64) -> int:
 
 @njit(cache=True, nogil=True)
 def _find_nearest_peak(mz_arr: np.ndarray, target: float, tol: float) -> int:
-    """Binary search sorted `mz_arr` for closest peak within `tol`; returns index or -1."""
     n = mz_arr.shape[0]
     if n == 0:
         return -1
@@ -614,10 +545,6 @@ def score_candidate_analog_pair(
     abs_tol: float = 0.005,
     mu_cons_override: float = -1.0,
 ) -> np.ndarray:
-    """Compute the 26-dim fragment-aligned delta-spectrum physics vector for one `(S_Q, C, S_A, A)` tuple.
-
-    Requires `formula_mass` sorted in ascending order (standard in `PackedStore(sort_formulas=True)`).
-    """
     feat = np.zeros(N_PAIR_FEATURES, dtype=np.float32)
     feat[0] = np.float32(sim_se3)
     feat[1] = np.float32(min(abs(delta_m), 500.0) / 100.0)
@@ -893,7 +820,6 @@ def score_candidate_against_analogs(
     mirror_shift: bool = False,
     shuffle_atoms_seed: int = 0,
 ) -> np.ndarray:
-    """Compute (M, 26) physics features for candidate `C` across `M` retrieved analogs."""
     m_cnt = ana_valid.shape[0]
     out = np.zeros((m_cnt, N_PAIR_FEATURES), dtype=np.float32)
     n_atoms = cand_atom_feat.shape[0]
@@ -968,7 +894,6 @@ def score_unsorted_cand_against_analogs(
     ana_hashes: np.ndarray,
     ana_atom_off: np.ndarray,
 ) -> np.ndarray:
-    """Sort `cand_formula_mass_unsorted` (as in `mol_cache`), remap `cand_frag_formula`, and score."""
     u_cnt = cand_formula_mass_unsorted.shape[0]
     if u_cnt == 0:
         return np.zeros((ana_valid.shape[0], N_PAIR_FEATURES), dtype=np.float32)
@@ -1035,14 +960,6 @@ def score_candidate_analog_pair_v2(
     abs_tol: float = 0.005,
     mu_cons_override: float = -1.0,
 ) -> np.ndarray:
-    """Compute the 44-dim SpecDelta v2 physics vector for one `(S_Q, C, S_A, A)` tuple.
-
-    Extends v1's 26 ion-shift features with:
-      - Neutral-loss delta alignment (`NL_Q == NL_A` & `NL_Q - NL_A == +Delta_m`)
-        intersected with exact complementary neutral-loss atom conservation `comp_cons(C \\ F)`.
-      - Strong & shifted vanished-peak / predicted-but-absent ion contradictions at
-        both `mz_A` (`Delta_m=0`) and `mz_A + Delta_m`.
-    """
     feat = np.zeros(N_PAIR_FEATURES_V2, dtype=np.float32)
     feat[0] = np.float32(sim_se3)
     feat[1] = np.float32(min(abs(delta_m), 500.0) / 100.0)
@@ -1470,7 +1387,6 @@ def score_candidate_against_analogs_v2(
     mirror_shift: bool = False,
     shuffle_atoms_seed: int = 0,
 ) -> np.ndarray:
-    """Compute `(M, 44)` SpecDelta v2 physics features using precomputed `hashes_c`."""
     m_cnt = ana_valid.shape[0]
     out = np.zeros((m_cnt, N_PAIR_FEATURES_V2), dtype=np.float32)
     n_atoms = hashes_c.shape[0]
@@ -1530,7 +1446,6 @@ def prepare_sorted_cand_formulas(
     cand_frag_formula: np.ndarray,
     cand_formula_mass_unsorted: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """Sort `cand_formula_mass_unsorted` once and remap `cand_frag_formula`."""
     u_cnt = cand_formula_mass_unsorted.shape[0]
     if u_cnt == 0:
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64), 0.0
@@ -1559,10 +1474,6 @@ def encode_packed_spectra_specembed(
     batch_size: int = 2048,
     use_fp16: bool = False,
 ) -> tuple[torch.Tensor, np.ndarray]:
-    """Encode query bags directly from `PackedSpectra` using `SpecEmbed-ANN v3`.
-
-    Returns `(z_q_fp16 (Q, D), q_is_neg_only (Q,) bool)`.
-    """
     n_q = len(scan_lists)
     d = int(model.cfg.d_model)
     p_max = int(model.cfg.max_peaks)
@@ -1686,7 +1597,6 @@ def expected_rr25_canonical(
     *,
     key_col: str = "ik14",
 ) -> float:
-    """Canonical-key expected RR@25 with exact expectation over tied ranks."""
     agg = df.group_by([q_col, key_col]).agg(
         pl.col(sc_col).max().alias("_sc"),
         pl.col(t_col).any().alias("_t"),
@@ -1706,16 +1616,6 @@ def expected_rr25_canonical(
 
 
 def build_matched_swapguard_perm(bags_df: pl.DataFrame, *, seed: int = 20261205) -> dict[int, list[int]]:
-    """Build a strict closed 1-to-1 acquisition-matched disjoint-scan derangement over bags.
-
-    Uses iterative 0-degree + single-lowest-degree pruning Kuhn matching so valid 2-cycles
-    survive and `set(donors[S]) == set(S)` (closed bijection) holds strictly in every stratum:
-      - Zero donor reuse (closed 1-to-1 bijection within each acquisition stratum)
-      - Zero self-swaps (`donor_bag != target_bag`)
-      - Zero cross-stratum swaps (matched by `(pool, adducts)` acquisition stratum when present)
-      - Zero shared scan IDs (`set(scans_target).isdisjoint(set(scans_donor))`)
-      - Strictly different formula (or `|mass_target - mass_donor| > 1.0` when formula unavailable)
-    """
     bids = [int(x) for x in bags_df["bag_id"].to_list()]
     scans = [[int(s) for s in sl] for sl in bags_df["spectra"].to_list()]
     scan_sets = [frozenset(sl) for sl in scans]
@@ -1820,13 +1720,6 @@ def swapguard_metrics(
     *,
     n_panel_total: int,
 ) -> dict:
-    """Strict matched-subset fail-closed SwapGuard evaluator.
-
-    Computes `right_mrr` and `perm_mrr` on the EXACT same matched `id_col` subset,
-    returns `float('nan')` when comparable sets are empty (never defaults to 0.0), and
-    enforces `n_comparable_rho >= max(10, int(0.80 * n_panel_total))` using the REQUIRED
-    explicit registered full-panel query count `n_panel_total` (never inferred from scored rows!).
-    """
     from scipy.stats import spearmanr
 
     if "variant" in right_df.columns:
@@ -1922,13 +1815,6 @@ def issuer_swapguard_metrics(
     n_panel_total: int,
     expected_perm_keys: pl.DataFrame | None = None,
 ) -> dict:
-    """Strict SwapGuard evaluator for the published permuted-formula Issuer `sg_perm` slate.
-
-    Requires exact 100% finite `(id_col, ik14)` coverage against `expected_perm_keys`
-    when provided (failing closed `pass_strict=False` if even 1 row is missing or non-finite),
-    and gates on `perm_mrr - rand_mrr <= 0.015`, `med_rho <= 0.100`, `z_perm_true <= 0.020`,
-    `n_comparable_rho >= 80% * n_panel_total`, and `n_comparable_z >= 80% * n_with_truth_in_perm`.
-    """
     from scipy.stats import spearmanr
 
     panel_total = int(n_panel_total)
@@ -2042,13 +1928,6 @@ def promote_verified_artifacts(
     write_parquet_fn=None,
     replace_fn=None,
 ) -> Path:
-    """Write all verified artifacts (`best.pt`, `eval_report.json`, and `export/*.parquet`) into ONE
-    immutable versioned generation dir `out_dir/generations/gen_<ts_ns>/` on the same filesystem,
-    then publish by flipping ONE atomic symlink `out_dir/current -> generations/gen_<ts_ns>`.
-
-    On any error prior to the atomic symlink flip, cleans up the incomplete generation dir and
-    leaves any previous `out_dir/current` generation completely untouched.
-    """
     import os
     import shutil
     import time

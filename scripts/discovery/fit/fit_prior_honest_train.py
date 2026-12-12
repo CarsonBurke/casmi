@@ -1,5 +1,3 @@
-"""Calibrate one receiving fold from its paired donor under the corrected search."""
-
 from __future__ import annotations
 
 import os
@@ -20,7 +18,6 @@ from scripts.discovery.refit_model_data import require
 
 @lru_cache(maxsize=1)
 def observations(pin):
-    """Only label-free, row-local projections persist across supervised calls."""
     from scripts.discovery import fit_structure_issue
 
     doc = inputs.read(pin)
@@ -73,7 +70,6 @@ def direct(source, role, family, spec):
 
 
 def support(public, target):
-    """Determine whether apparently large membership coefficients have real support."""
     flags = public[..., 6:]
     hit = target < flags.size(1)
     i = hit.nonzero().flatten()

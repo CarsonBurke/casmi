@@ -1,5 +1,3 @@
-"""Resolve assignment-sensitive and exchangeable measured-neighbor evidence."""
-
 import json
 from pathlib import Path
 
@@ -20,7 +18,6 @@ PAIRS = tuple((k, "base") for k in ARMS[1:]) + (("conditional", "symmetric"), ("
 
 
 def project(geometry, gram, signals, active):
-    """Return symmetric, centered and joint weighted-vote tensors from the same donor geometry."""
     d, s, c, _, coarse = (signals * active[:, :, None]).unbind(2)
     weight = (d + s) * coarse
     w = weight / weight.sum(1, keepdim=True).clamp_min(1.0e-20)

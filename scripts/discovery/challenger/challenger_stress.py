@@ -1,5 +1,3 @@
-"""Incumbent rank transitions, constrained challengers and family-held choice tests."""
-
 import argparse
 import json
 from pathlib import Path

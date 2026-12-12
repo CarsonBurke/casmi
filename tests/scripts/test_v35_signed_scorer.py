@@ -1,5 +1,3 @@
-"""Source and numerical integrity of V35 between fitted state and score consumers."""
-
 import numpy as np
 import pytest
 import torch
@@ -104,7 +102,6 @@ def test_ion_permutation_preserves_exact_order():
 
 
 def test_one_ulp_measurement_copy_can_still_change_residual_order():
-    """The shared observed-weight column does not itself make the likelihood residual shared."""
     data = tape()
     data["start"] = np.array([0, 2])
     data["ion_off"] = np.array([0, 1, 2])

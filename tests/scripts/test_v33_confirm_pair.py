@@ -1,5 +1,3 @@
-"""Synthetic Arm A paired replay tests. No project data or GPU required."""
-
 import fcntl
 import json
 from pathlib import Path

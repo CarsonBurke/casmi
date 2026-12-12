@@ -1,5 +1,3 @@
-"""Unit & exact-parity tests for SM75+ Triton `triton_dag_run_attention` (same_run, exact_dag, hybrid)."""
-
 from __future__ import annotations
 
 import pytest
@@ -125,7 +123,6 @@ def test_triton_dag_run_attention_empty_and_single():
 
 @pytest.mark.gpu
 def test_triton_dag_run_attention_zero_copy_transposed_views():
-    """Verify `(H, N, HD).transpose(0, 1)` zero-copy views match contiguous `(N, H, HD)` to 0.0 ULP."""
     from casmi.kernels.dag_run_attention import (
         build_run_tile_plan,
         query_tile_for_head_dim,
@@ -159,7 +156,6 @@ def test_triton_dag_run_attention_zero_copy_transposed_views():
 
 @pytest.mark.gpu
 def test_scatter_unique_into_deterministic_parity():
-    """Verify Triton `scatter_unique_into` matches `index_put` to 0.0 ULP under deterministic algorithms."""
     from casmi.kernels.scatter_unique import scatter_unique_into
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (7, 5):

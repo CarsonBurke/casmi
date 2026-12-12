@@ -1,26 +1,3 @@
-"""SpecGen v4: Analog-Conditioned De Novo Generator (`SpecEmbed-ANN v2` 380k V4-Clean Donors).
-
-Extends `SpecGenWriter` (`Writer` + frozen `SpecUni` `MultiScanBagEncoder` + `SpecUniMemoryAdapter`)
-with:
-  1. `SpecEmbedDonorStore`: memory-mapped strictly V4-clean `~380k`-key `data/library_open_v2`
-     donor bank (0 overlap across all 9 forbidden sets, NEVER touching sealed `H2`, strict
-     `ik14_donor != ik14_target` masking) carrying stereo-free canonical SMILES tokens, exact
-     formulas, carrier-class ModiFinder peaks, and L2-normalized `SpecEmbed-ANN v2` FP16 embeddings.
-  2. `SpecEmbedDonorAdapter`: zero-initialized residual conditioning module (`~0.95M` params)
-     producing:
-       - `(1 + K)` gated summary/edit tokens (`z_query`, per-donor `[z_d, z_q*z_d, z_q-z_d, cos_sim,
-         cos_margin, delta_M]`) concatenated into decoder `extra_memory` (attended by all 8 layers),
-       - per-donor `ctx_hdr_delta` injected into `Writer.encode_context` donor headers (feeding the
-         2-layer bidirectional SMILES `ctx_encoder` and decoder layers 1/3/5/7 `ctx_attn`).
-     Exact `0.0` output at step 0 guarantees exact `SpecGen v2 best.pt` parity before fine-tuning.
-  3. `V4AnalogBatches`: single-DMA pinned `uint8` flat-buffer training stream giving 100% of
-     strictly V4-clean real MS/MS queries their top-`K=4` `SpecEmbed-ANN v2` donors (before on-GPU
-     `p_drop=0.35` donor dropout + rank jitter + 15% near-mass hard-negative distractor swap),
-     paired with heavy-NP synth de novo rows and `644k` Open-NP formula-prior replay.
-
-ZERO DPO, ZERO NIST, ZERO third-party weights, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -86,8 +63,6 @@ SPECGEN_V4_BUCKETS = (
 
 
 class SpecEmbedDonorStore:
-    """Memory-mapped strictly V4-clean `data/library_open_v2` donor store with `SpecEmbed-ANN v2` retrieval."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())
@@ -131,7 +106,6 @@ class SpecEmbedDonorStore:
         return self._donor_keys
 
     def load_eval_panel(self, panel_name: str, qids: np.ndarray) -> dict[str, np.ndarray]:
-        """Load precomputed strictly V4-clean `SpecEmbed-ANN v2` query embeddings & top-K donors aligned to `qids`."""
         npz_path = self.path / f"eval_{panel_name}.npz"
         if not npz_path.is_file():
             raise FileNotFoundError(f"Missing eval donor file: {npz_path}")
@@ -170,13 +144,6 @@ def fill_se_donor_slots(
     *,
     slot_kind: float = 0.0,
 ) -> None:
-    """Populate batch context row `ctx_i` (aligned to evidence row `ev_i`) with up to `K` `SpecEmbed-ANN v2` donors.
-
-    Fills BOTH:
-      - `Writer.encode_context` fields: `c_idx`, `c_tok`, `c_formula`, `c_feat` (6 scalars), `p_analog`
-        (exact ModiFinder carrier-class direct + precursor-shifted peak matches & `frac_decoy_absent`), AND
-      - `SpecEmbedDonorAdapter` fields: `se_q`, `se_q_valid`, `se_d`, `se_sim`, `se_dm`, `se_d_valid`.
-    """
     v["c_idx"][ctx_i] = ev_i
     if q_emb is not None and float(np.linalg.norm(q_emb)) > 1e-3:
         v["se_q"][ctx_i] = q_emb.astype(np.float32, copy=False)
@@ -293,7 +260,6 @@ def fill_se_context_chunk(
     nb_arr: np.ndarray,
     sim_arr: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Build all context + `SpecEmbedDonorAdapter` numpy arrays for an eval or RL batch of size `n`."""
     n = len(formulas)
     K = config.context
     la = context_len(config.max_len)
@@ -326,10 +292,6 @@ def apply_se_donor_dropout(
     q_drop_prob: float = 0.0,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Zero-sync on-GPU donor dropout masking BOTH `Writer` context (`c_tok`, `p_analog`) and `SpecEmbed` donors.
-
-    Keeps `se_q` intact unless `q_drop_prob > 0.0` (so zero-analog novel molecules still leverage query `z_se`).
-    """
     if (drop_prob <= 0.0 and q_drop_prob <= 0.0) or "c_tok" not in evidence:
         return evidence
     c_tok = evidence["c_tok"]
@@ -368,18 +330,6 @@ def apply_se_donor_dropout(
 
 
 class SpecEmbedDonorAdapter(nn.Module):
-    """Zero-initialized residual conditioning branch for `SpecEmbed-ANN v2` query & top-K donor embeddings.
-
-    Outputs:
-      - `extra_mem`: `(B, 1 + K, d_writer)` zero-init gated memory tokens appended to `extra_memory`
-        (token 0 = query `z_se`; tokens 1..K = donor `[z_d, z_q*z_d, z_q-z_d, cos_sim, margin, delta_M]`)
-      - `extra_mask`: `(B, 1 + K)` bool validity mask
-      - `ctx_hdr_delta`: `(B, K, d_ctx)` zero-init gated residual added to `Writer.encode_context` headers.
-
-    Exact zero output at initialization (`gate_q = gate_d = gate_ctx = 0`) ensures step-0 parity with
-    `SpecGen v2 best.pt` while preserving clean non-zero first-step gradients on all three gates.
-    """
-
     def __init__(self, d_se: int = 256, d_writer: int = 512, d_ctx: int = 256, n_slots: int = 4, dm_bands: int = 16):
         super().__init__()
         self.d_se = int(d_se)
@@ -462,8 +412,6 @@ class SpecEmbedDonorAdapter(nn.Module):
 
 
 class SpecGenWriterV4(SpecGenWriter):
-    """`SpecGenWriter` extended with zero-init `SpecEmbedDonorAdapter` for `SpecEmbed-ANN v2` analog conditioning."""
-
     def __init__(self, config: WriterConfig, vocab: Vocab, *, d_specuni: int = 384, d_se: int = 256):
         super().__init__(config, vocab, d_specuni=d_specuni)
         self.d_se = int(d_se)
@@ -482,7 +430,6 @@ class SpecGenWriterV4(SpecGenWriter):
         qp: torch.Tensor | None,
         pv: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Encode `B` queries ONCE into `(mem_cond, mask_cond, ctx_mem, ctx_mask)` for RL or fast CUDA-graph decode."""
         c = self.config
         peaks_start = 1 + c.spectra
         se_extra_mem = se_extra_mk = ctx_hdr_delta = None
@@ -535,7 +482,6 @@ class SpecGenWriterV4(SpecGenWriter):
         specuni_qp: torch.Tensor | None = None,
         specuni_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Teacher-forced logits for Stage-1 training (supports queries + synth + formula-only alone rows)."""
         c = self.config
         queries = evidence["p_slot"].shape[0]
         tokens = tokens.long()
@@ -616,7 +562,6 @@ class SpecGenWriterV4(SpecGenWriter):
         d_specuni: int = 384,
         d_se: int = 256,
     ) -> tuple[SpecGenWriterV4, dict]:
-        """Load a `SpecGenWriterV4`, `SpecGenWriter` (v1/v2/v3), or legacy `Writer` checkpoint."""
         state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         cfg = config_of(state["config"])
         vocab = Vocab(tuple(state["vocab"]))
@@ -637,8 +582,6 @@ class SpecGenWriterV4(SpecGenWriter):
 
 @dataclass(frozen=True)
 class V4AnalogShape:
-    """Single flat uint8 buffer layout for `V4AnalogBatches` (100% real-query `SpecEmbed-ANN v2` context)."""
-
     bucket: Bucket
     config: WriterConfig
     d_se: int = 256
@@ -700,16 +643,6 @@ class V4AnalogShape:
 
 
 class V4AnalogBatches(V4CleanBatches):
-    """Strictly V4-clean real MS/MS + heavy-NP synth + Open-NP prior stream with `SpecEmbed-ANN v2` 380k donors.
-
-    100% of measured real MS/MS rows receive their top-`K` `SpecEmbed-ANN v2` donors (strictly
-    `ik14_donor != ik14_target` & 0 V4-forbidden overlap), with:
-      - variable `k_draw` in `1..K` (weighted toward full `K=4`, 70% full K, 30% partial 1..K-1),
-      - mild top-K rank jitter (`skip=0` 75%, `skip=1` 18%, `skip=2` 7%),
-      - `distractor_prob` (`0.15`) per-slot near-mass (`+-30 Da`) hard-negative swap so the
-        reliability gate & `SpecEmbedDonorAdapter` learn to trust high-match donors and reject bad ones.
-    """
-
     def __init__(
         self,
         *args,

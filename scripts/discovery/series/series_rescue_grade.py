@@ -1,5 +1,3 @@
-"""All-owner conservative charging of blind measured formula rescue."""
-
 import argparse
 import json
 

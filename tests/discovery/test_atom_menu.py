@@ -1,5 +1,3 @@
-"""Synthetic role and ranking fixtures. No archive or benchmark access."""
-
 from types import SimpleNamespace
 
 import numpy as np

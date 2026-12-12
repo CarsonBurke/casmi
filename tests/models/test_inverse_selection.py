@@ -1,5 +1,3 @@
-"""Physical population and counterfactual price identities."""
-
 import numpy as np
 import pytest
 

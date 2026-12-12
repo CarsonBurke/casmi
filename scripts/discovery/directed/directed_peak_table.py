@@ -1,5 +1,3 @@
-"""Stream sparse authenticated contact tapes into the physical drawing axis."""
-
 import hashlib
 import json
 from dataclasses import dataclass

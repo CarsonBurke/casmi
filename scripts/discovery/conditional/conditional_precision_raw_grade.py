@@ -1,5 +1,3 @@
-"""Independent exposed grades and conditional precision effects. No fitting."""
-
 from __future__ import annotations
 
 import argparse
@@ -145,7 +143,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(ANCHOR))
     with usage.Scope() as meter, threadpool_limits(limits=1):
         run(parser.parse_args().role, meter)

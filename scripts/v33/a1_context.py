@@ -1,5 +1,3 @@
-"""Truth-free census of the six-column catalogue and archived fold-1 DB support."""
-
 from __future__ import annotations
 
 import hashlib

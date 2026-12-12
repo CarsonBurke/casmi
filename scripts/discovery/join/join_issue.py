@@ -1,5 +1,3 @@
-"""Measure changed training objectives at the fixed Structure capacity and search width."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,7 +13,7 @@ ROOT = Path("data/tmp/discovery_join_grade_20261212")
 ISSUE = ROOT / "issue"
 ADAPTIVE_FIT = "6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9"
 ADAPTIVE_ISSUE = "56eed0a3dd367018b36f6cd1abf34e33af54471c61ac544373a79791e0211b51"
-ADAPTIVE_CODE = "100f90b8d9b14280500e20aa3938f1a67ca42e7fb3194a5781c8732e4b4f8f56"
+ADAPTIVE_CODE = "6df1482e5e4697de7f1f01b854a2e2559cde2cce75867e4650321aff5b14475f"
 NAMES = ("decoy", "transfer", "both")
 PROJECTIONS = dict.fromkeys(NAMES, "original")
 LATENT = dict.fromkeys(NAMES, 1024)
@@ -115,4 +113,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

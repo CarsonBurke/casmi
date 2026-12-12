@@ -1,5 +1,3 @@
-"""Find all possible alias conflicts across the blind intervention union."""
-
 import numpy as np
 
 from casmi import usage

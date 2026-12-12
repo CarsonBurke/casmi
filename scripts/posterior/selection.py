@@ -1,10 +1,3 @@
-"""Stress replay of the already observed posterior search, conditional on its menu.
-
-Run python -m scripts.posterior.selection from the checkout under cpujob.
-Only the selector is cross-fitted. All score files and held-out identities are
-fixed by the protocol, and no anchors participate in selection.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +26,6 @@ MASKED = "c3"
 
 
 def _inputs(data: Path, root: Path):
-    """Rebind the original slot ledger and rescore from the releases, independent of both reports."""
     _, receipt = verify_inputs(root)
     require(receipt == PREP, "different canonical release")
     for name, sha in TENSORS.items():
@@ -93,7 +85,6 @@ def _inputs(data: Path, root: Path):
 
 
 def _group_sums(groups, cells, values):
-    """Store sufficient statistics including distinct denominators for each cell."""
     n = groups.max() + 1
     out = {}
     for key, mask in cells.items():
@@ -114,7 +105,6 @@ def _mix(member, masked):
 
 
 def held_choices(groups, cells, candidates):
-    """Choose by the exact mix outside each block. Never use a held block to resolve a tie."""
     blocks = _group_sums(groups, {k: cells[k] for k in (MEMBER, MASKED)}, candidates)
 
     def leave_one(block):
@@ -128,7 +118,6 @@ def held_choices(groups, cells, candidates):
 
 
 def _resample(blocks, draws):
-    """One row of family multiplicities per draw across all models, slices and regimes."""
     n = len(blocks[MEMBER])
     width = blocks[MEMBER].shape[1] - 1
     estimates = {k: np.empty((draws + 1, width)) for k in blocks}
@@ -149,7 +138,6 @@ def _resample(blocks, draws):
 
 
 def _contrasts(estimates, names):
-    """Centered bootstrap max statistics. The denominator is fixed across draws within each pair."""
     left, right = np.triu_indices(len(names), 1)
     labels = [f"{names[i]} - {names[j]}" for i, j in zip(left, right, strict=True)]
     pairs = {label: {} for label in labels}

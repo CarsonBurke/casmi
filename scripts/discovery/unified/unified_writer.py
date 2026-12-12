@@ -1,5 +1,3 @@
-"""One checkpoint for fragment retrieval, graph scoring and catalogue comparison."""
-
 from time import perf_counter
 
 import numpy as np
@@ -37,7 +35,6 @@ def support():
 
 
 def costs(model, query, packed, ptr, slots, tile=8192):
-    """Encode every graph once, returning one price for each permitted owner and graph pair."""
     require(
         query.shape[0] + 1 == len(ptr)
         and ptr[0] == 0

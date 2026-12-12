@@ -1,5 +1,3 @@
-"""Project the fixed chemistry/ion model onto every directly nominated product."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

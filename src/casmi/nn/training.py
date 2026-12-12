@@ -1,10 +1,3 @@
-"""Shared training machinery: spectrum eligibility, the learning-rate schedule, CUDA-graph capturable
-optimisers (Muon / NorMuon on hidden matrices, AdamW on the rest) and a capturable parameter EMA.
-
-Configs passed here are duck-typed: they carry `lr`, `min_lr_frac`, `weight_decay`, `optimizer`,
-`muon_lr`, `muon_wd`, `ema_epochs` and the spectrum filters as needed.
-"""
-
 from __future__ import annotations
 
 import math
@@ -24,7 +17,6 @@ OPTIMIZERS = ("muon", "normuon")
 
 
 def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.ndarray:
-    """Spectra usable for training/validation: known adduct, enough peaks, consistent precursor."""
     m = spectra.meta
     ok = (pl.col("adduct_id") >= 0) & (pl.col("n_peaks") >= cfg.min_peaks) & (pl.col("ppm").abs() <= cfg.max_abs_ppm)
     if cfg.high_res_only:
@@ -45,9 +37,6 @@ def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarr
 
 
 class Waited[T]:
-    """Iterates `items` and sums the seconds spent waiting for them: a training loop's wait for its loader,
-    which is its share of the time the GPU is starved of batches (`take`, e.g. per logging interval)."""
-
     def __init__(self, items: Iterable[T]):
         self.items, self.seconds = items, 0.0
 
@@ -64,7 +53,6 @@ class Waited[T]:
             yield item
 
     def take(self) -> float:
-        """The seconds waited since the last call."""
         seconds, self.seconds = self.seconds, 0.0
         return seconds
 
@@ -73,13 +61,6 @@ SCHEDULES = ("cosine", "wsd")
 
 
 def lr_at(step: float, total: int, warmup: int, cfg) -> float:
-    """Linear warmup over `warmup` steps, then a decay to `min_lr_frac` of `lr` at `total`. `step` is the schedule
-    position, fractional for a part of a planned batch (`casmi.forward.train.physical_updates`).
-
-    `cfg.schedule` (default "cosine") picks the decay. "cosine": a cosine over every step after the warm-up.
-    "wsd" (warmup-stable-decay): `lr` held constant until the last `cfg.decay` steps, then 1 - sqrt of their
-    elapsed share (Hägele et al. 2024: it beats a linear decay, and a constant phase lets any of its checkpoints
-    start a decay of its own: one long run serves runs of many lengths)."""
     if step < warmup:
         return cfg.lr * (step + 1) / warmup
     schedule = getattr(cfg, "schedule", "cosine")
@@ -93,7 +74,6 @@ def lr_at(step: float, total: int, warmup: int, cfg) -> float:
 
 
 def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weight_decay: float) -> list[dict]:
-    """Weight decay on Linear weights only (not embeddings, norms, biases or measurement parameters)."""
     decay = {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Linear)}
     groups = [
         {"params": [p for p in params if id(p) in decay], "weight_decay": weight_decay},
@@ -103,8 +83,6 @@ def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weigh
 
 
 def device_lrs(opts: list[torch.optim.Optimizer]) -> None:
-    """Every group's lr as its own device tensor (a captured step reads it, the schedule fills it), and
-    its configured value as `base_lr`."""
     for opt in opts:
         for g in opt.param_groups:
             g.setdefault("base_lr", float(g["lr"]))
@@ -122,24 +100,6 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
                     params: list[torch.nn.Parameter] | None = None,
                     blocks: dict[int, int] | None = None, stacked: bool = False,
                     autotune: bool = False) -> list[torch.optim.Optimizer]:
-    """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
-    other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
-    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). `params`: the
-    parameters to train, a subset of `model`'s (default all of them; `hidden` must lie within it), where one
-    model's parameters are split across optimisers stepped by different losses. An optimiser with no parameters to
-    train is left out (a run that trains no hidden matrix has AdamW alone). `blocks` (parameter id -> count): hidden
-    matrices Muon orthogonalises as that many row blocks (fused projections, `casmi.optim.Muon`'s `blocks`).
-    `stacked`: Muon keeps the hidden weights and their gradients in standing per-shape stacks (`casmi.optim.Muon`),
-    the same update without a gather and copy-back per step; build it after the model is on its device. `autotune`:
-    Muon's matmuls autotuned (`casmi.optim.Muon`), equal to rounding.
-
-    Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
-    norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
-    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged.
-
-    Parameters with a true `scalar` attribute (`p.scalar = True`: gains and residual weights) take their own AdamW group
-    at `cfg.scalar_lr_mult` (default 1) times the lr, betas (.9, .99) and no decay, as modded-nanogpt's scalars: a
-    scalar's every step is a large change of the function, which the slower second moment smooths."""
     if cfg.optimizer not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
     lr_scale = lr_scale or {}
@@ -179,26 +139,16 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
 
 @torch.no_grad()
 def take(totals: torch.Tensor) -> np.ndarray:
-    """A step log's running `totals`, read into numpy and then zeroed in place for the next window. The read is
-    always a copy: on CPU `.cpu()` is the tensor itself and `.numpy()` shares its memory, so a bare
-    `totals.cpu().numpy()` read before `zero_()` comes back zeroed."""
     out = totals.to("cpu", copy=True).numpy()
     totals.zero_()
     return out
 
 
 def grad_norm(params: list[torch.nn.Parameter]) -> torch.Tensor:
-    """The global gradient norm of `params` (a diagnostic: it clips nothing), on the device, so a captured
-    step can record it."""
     return torch.linalg.vector_norm(torch.stack(torch._foreach_norm([p.grad for p in params if p.grad is not None])))
 
 
 class GradNorms:
-    """Gradient norm per top-level submodule and per direct parameter of `model` (`names`, as
-    "grad/<name>"), computed on the device, so a captured step can record them. Each submodule named in `expand`
-    (dotted, as `named_modules` names it) also gets the norms of its own children and direct parameters, as
-    "grad/<name>.<child>"; name a child too ("spec", "spec.layers") to go a level deeper."""
-
     def __init__(self, model: torch.nn.Module, expand: tuple[str, ...] = ()):
         modules = dict(model.named_modules())
         if missing := [name for name in expand if not name or name not in modules]:
@@ -220,11 +170,6 @@ class GradNorms:
 
 
 class Rewind:
-    """A copy of a run's trained state (parameters, optimiser state, `EMA`s) that `restore` writes back into the
-    same tensors, so CUDA graphs captured on them stay valid. Optimiser state made after the copy (a fresh run's
-    first steps create it) is zeroed, its initial value for AdamW and Muon. For warm-up calls that must not
-    advance a run (`casmi.cuda_graph.prewarm`: its calls are real steps)."""
-
     def __init__(self, params: list[torch.nn.Parameter], opts: list[torch.optim.Optimizer], emas: list[EMA]):
         self.opts, self.emas = opts, emas
         self.live = [*params, *(t for e in emas for t in (*e.avg, e.n))]
@@ -268,10 +213,6 @@ def _ema_update_fused():
 
 
 def _parameter_order(model: torch.nn.Module, params, saved_model: dict) -> tuple[list[str], list[str]]:
-    """(`params`' names in their order now, the same names in the order a saved state dict of `model` keeps).
-
-    Only for positional state built over a registration-ordered subset of `model.parameters()` (as one's and gen's
-    trainers build theirs): a list in another order (omni's `param_sets`) is not named by the state dict's order."""
     name = {id(p): n for n, p in model.named_parameters()}
     now = [name[id(p)] for p in params]
     rank = {n: i for i, n in enumerate(name.values())}
@@ -283,14 +224,6 @@ def _parameter_order(model: torch.nn.Module, params, saved_model: dict) -> tuple
 
 
 def ema_weights(model: torch.nn.Module, saved: dict) -> dict[str, torch.Tensor]:
-    """A training checkpoint's (`saved`: its "model" state dict and "ema" `EMA.state_dict`) weights, with the EMA
-    in place of `model.trained()`'s parameters, by name.
-
-    `EMA.avg` is a list in `trained()`'s order when the checkpoint was written. That order is the modules'
-    registration order, which code changes move (de5d91f1 moved a trunk block's cross-attention layers), so the list
-    is named by the checkpoint's own state dict, whose keys keep the order the parameters had then. Zipping it with
-    the current `trained()` misplaces every tensor after the first moved one (f0 step 4737 under de5d91f1: qkv into
-    ln_cross), silently where the moved tensors share a shape."""
     _, then = _parameter_order(model, model.trained(), saved["model"])
     avg = saved["ema"]["avg"]
     assert len(avg) == len(then), (len(avg), len(then))
@@ -301,9 +234,6 @@ def ema_weights(model: torch.nn.Module, saved: dict) -> dict[str, torch.Tensor]:
 
 
 def require_saved_order(model: torch.nn.Module, params, saved_model: dict) -> None:
-    """Refuse to resume positional state (`EMA.avg`, optimiser moments and NorMuon stacks, all in `params`' order at
-    save time) into a model whose parameters register in another order since: it would load misplaced, and silently
-    where the moved parameters share a shape. Read a run's averaged weights by name instead (`ema_weights`)."""
     now, then = _parameter_order(model, params, saved_model)
     if now != then:
         moved = next(i for i, (a, b) in enumerate(zip(now, then, strict=True)) if a != b)
@@ -313,10 +243,6 @@ def require_saved_order(model: torch.nn.Module, params, saved_model: dict) -> No
 
 
 class EMA:
-    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
-    update count lives on the device, so an update can be captured. `fused`: the update compiled into one pass
-    over the parameters (bitwise the eager one, see `_ema_update_fused`)."""
-
     def __init__(self, params: list[torch.nn.Parameter], decay: float, fused: bool = False):
         self.params = params
         self.avg = [p.detach().clone() for p in params]
@@ -335,7 +261,6 @@ class EMA:
 
     @contextmanager
     def applied(self):
-        """Temporarily load the averaged weights into the model."""
         with torch.no_grad():
             backup = [p.detach().clone() for p in self.params]
             torch._foreach_copy_(self.params, self.avg)
@@ -373,27 +298,10 @@ class _AnchoredL2(torch.autograd.Function):
 
 
 def anchored_l2(learned: tuple[torch.Tensor, ...], anchors: tuple[torch.Tensor, ...]) -> torch.Tensor:
-    """Half the squared L2 distance, with a batched backward.
-
-    Its derivative is the parameter difference. Computing it directly avoids
-    the per-weight division, zero mask and rescaling of norm-square autograd
-    and still supports higher derivatives. The forward retains the original
-    arithmetic, with any difference in the backward limited to rounding.
-    """
     return _AnchoredL2.apply(len(learned), *learned, *anchors)
 
 
 class GraphedUpdate:
-    """Record clip, optimiser and EMA together after one eager warm-up.
-
-    This is for a single training device with capturable optimisers. Build it
-    after restoring checkpoint state and keep the parameter groups, optimiser
-    state buffers and EMA fixed in place. The learning-rate schedule writes
-    the same device scalars as the regular step. Replays stage actual gradient
-    values, retaining the original skip/decay semantics for absent gradients.
-    Batches with a different set of live gradients use the regular step.
-    """
-
     def __init__(
         self, params: list[torch.nn.Parameter], opts: list[torch.optim.Optimizer],
         ema: EMA, max_grad_norm: float, *, enabled: bool = True,

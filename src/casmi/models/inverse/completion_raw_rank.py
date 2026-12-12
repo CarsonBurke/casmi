@@ -1,10 +1,3 @@
-"""Source competition for arbitrary measured inventories and proposals.
-
-Native evidence conditions the formula variable. Within that formula the source
-odds and support likelihood divide unit mass into indexed, novel and unavailable.
-Only the two available events produce ranked structures.
-"""
-
 import numpy as np
 from scipy.special import expit, logsumexp, softmax
 
@@ -20,7 +13,6 @@ BRANCHES = tuple(
 
 
 def evidence(native, size, prior):
-    """Posterior from native log scores under a uniform conditional catalogue."""
     if (
         native.ndim != 1
         or size.shape != prior.shape
@@ -39,7 +31,6 @@ def evidence(native, size, prior):
 
 
 def measures(mass, expanded):
-    """Max action, total proposal weight and paths for each physical output."""
     if not expanded:
         return mass[:, :3]
     n = int(np.any(mass[:, 2])) + int(np.any(mass[:, 5]))
@@ -50,12 +41,6 @@ def measures(mass, expanded):
 
 
 def compete(catalogue, prior, index, novel, splice, mass, duplicate, ptr, source, retention):
-    """Price generated leaves on the exact scale of supplied catalogue logits.
-
-    All novel, mass, duplicate and splice arrays share the physical axis.
-    'prior' contains the posterior of each attempted formula. Its residual
-    outside the attempted set stays in the unobserved novelty event.
-    """
     if (
         catalogue.ndim != 1
         or not np.isfinite(catalogue).all()

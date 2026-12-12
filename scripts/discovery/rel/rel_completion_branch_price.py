@@ -1,5 +1,3 @@
-"""Issue all legal product likelihoods with the recipient's frozen Structure and operator law."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +46,6 @@ def read(stage, pin):
 
 
 def load(pin):
-    """Column j of logp is the j-th ARMS conditional log probability, in original question order."""
     document = read("remaining", pin)
     root = ROOT / "remaining"
     with np.load(checked(root / "questions.npz", document["questions"]), allow_pickle=False) as f:
@@ -161,7 +158,6 @@ def frames(tag, meta, axes, route):
 
 
 def score(cost, physical, selected, coeff):
-    """Common translations cancel after conditional normalization over each legal roster."""
     physical[:, 26:] *= 20.0
     x = torch.cat((cost[:, 1:], physical), dim=1)
     w = coeff.index_select(0, selected)
@@ -350,7 +346,7 @@ def run(pin, previous):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--features", default=PROFILE)
     p.add_argument("--previous")
     args = p.parse_args()

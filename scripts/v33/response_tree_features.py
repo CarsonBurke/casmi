@@ -1,10 +1,3 @@
-"""One scan, two drawings, no counterpart measurements or supervised fields.
-
-The input layout follows ion_direction_paths.PATH and ion_teacher_features.CONTEXT.
-A shared opportunity here is an observed ion supported by *both candidate drawings*
-in this scan. It says nothing about detection in a second measurement.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -48,7 +41,6 @@ class Design:
 
 
 def design(x, q, off, scans, chunk=384):
-    """Gather only selected nonempty scans. Scan ids never reach the reducers."""
     scans = np.asarray(scans)
     if (
         x.shape != (len(q), 2, 78)
@@ -84,7 +76,6 @@ def design(x, q, off, scans, chunk=384):
 
 
 def _aggregate(x, q, start, n):
-    """Vectorized segmented reductions, with no reduction across scan boundaries."""
     if not np.isfinite(x).all() or not np.isfinite(q).all():
         raise ValueError("nonfinite peak data")
 

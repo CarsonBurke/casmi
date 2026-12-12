@@ -1,5 +1,3 @@
-"""Blind complete elemental menus with verified top-K pruning and fixed calibration."""
-
 from __future__ import annotations
 
 import argparse

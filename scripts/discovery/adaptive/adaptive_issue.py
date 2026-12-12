@@ -1,5 +1,3 @@
-"""Check distinct input projections and output widths for independent inverse fits."""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +32,7 @@ ROOT = Path("data/tmp/discovery_adaptive_grade_20261212")
 ISSUE = ROOT / "issue"
 CHALLENGE_FIT = "1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a"
 CHALLENGE_ISSUE = "cf9d87eb2f8a6cc5aa8b97713b2b6331f2748d22aed6e317b2b2e5a661910d2c"
-CHALLENGE_CODE = "120be83f725ec5d7309c204fd3572e27295f45458624374027c2fbda70dd0019"
+CHALLENGE_CODE = "421441942505cda100fe711f25f23ee7f58006cd3ec3210c53df46b2a86c62d5"
 NAMES = ("recurrence", "replay", "wide", "structure", "adaptive")
 PROJECTIONS = {k: "recurrence" if k in ("recurrence", "adaptive") else "original" for k in NAMES}
 LATENT = {k: 1024 if k in ("structure", "adaptive") else 256 for k in NAMES}
@@ -161,7 +159,6 @@ def tape(pin, fit):
 
 
 def receiver(plain):
-    """Require the widened input to extend the original measurement without dropping an ion."""
     extended = recurrence_spectra.load_receiver()
     require(
         extended.sha256 == recurrence_spectra.RECEIVER
@@ -188,7 +185,6 @@ def receiver(plain):
 
 
 def encode(models, physical, order, *, device="cuda"):
-    """Hold just one uploaded sparse table at a time and retain independent query widths."""
     require(
         order.shape == physical.owners.shape and np.array_equal(np.sort(order), np.arange(len(order))),
         "invalid physical query permutation",
@@ -215,7 +211,6 @@ def encode(models, physical, order, *, device="cuda"):
 
 
 def compare(queries, models, packed, shifts, *, verify=False):
-    """Share only normalized fixed bits. Distinct widths get contiguous GEMM inputs."""
     bits = refit.unpack(packed, shifts).float()
     prefix = None
     codes = {}
@@ -320,7 +315,7 @@ def write(scores, report, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

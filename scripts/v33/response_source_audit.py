@@ -1,5 +1,3 @@
-"""Issue the fixed non-Enveda fit mask and report held support without grading a model."""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +33,6 @@ def effective(components):
 
 
 def masks(pairs, rows):
-    """Quarantine before exposure. Raw provenance covers every registered source on the selected owners."""
     prior = pl.read_parquet(checked(signed.DEST / "held.parquet", AUDIT))
     held = pairs["fold"].to_numpy() == 0
     require(source.row_sha(prior) == source.HELD_SHA == source.row_sha(pairs.filter(held)), "prior order")

@@ -1,6 +1,3 @@
-"""Formula groups, the scaffold split, the reach v5 reader, drawings and candidate selection of
-`casmi.e2s.kgroups`, on small fixtures."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +63,6 @@ def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
 
 
 def test_committed_before_is_the_first_row_written_after(tmp_path):
-    """A store packed at time t can hold only the rows whose index parts were written by then."""
     cache = CSRCache(tmp_path / "mols", _length_chunk, {None: {"n": (np.int64, ())}})
     cache.rows(pl.Series(["C", "CC"]), workers=1)
     cache.rows(pl.Series(["CCC"]), workers=1)
@@ -109,7 +105,6 @@ def test_member_skeletons_are_reach_digests():
 
 
 def frame(rows):
-    """Candidate rows (group, kind, owner, key, ident[, db_row]) in `CAND_SCHEMA`."""
     rows = [r if len(r) == 6 else (*r, -1) for r in rows]
     t = pl.DataFrame(rows, schema={"group": pl.Int64, "kind": pl.UInt8, "owner": pl.Int64, "key": pl.String,
                                    "ident": pl.UInt64, "db_row": pl.Int64}, orient="row")
@@ -144,7 +139,6 @@ def test_select_drops_members_and_repeats_and_keeps_quotas():
 
 
 def ambiguity_frame(rows):
-    """(group, skel, key, db_row, ident) rows."""
     return pl.DataFrame(rows, schema={"group": pl.Int64, "skel": pl.UInt64, "key": pl.String, "db_row": pl.Int64,
                                       "ident": pl.UInt64}, orient="row")
 
@@ -219,8 +213,6 @@ def test_list_tiers_keep_the_first_draw_and_the_builds_stream():
 
 
 def test_held_groups_are_listed_alike_with_every_group_listed():
-    """S2 (ksel's `draw_held` over a one-tier build's list groups) is drawn from the first tier, which listing every
-    eligible group leaves as it was: every held group is listed, and from the same draw."""
     eligible = np.sort(np.random.default_rng(3).choice(80_000, 34_480, replace=False))
     old = list_tiers(eligible, 20_000, False, np.random.default_rng(0))
     new = list_tiers(eligible, 20_000, True, np.random.default_rng(0))
@@ -256,7 +248,6 @@ SEED = "CCOc1ccc(N)cc1"
 
 @pytest.fixture
 def reach_dir(tmp_path):
-    """A sealed reach directory of VERSION 5 for owners 3 and 5 (owner 5's self rows, one row deleted)."""
     def rows(spec):
         base = {k: None for k in ROW_SCHEMA}
         return pl.DataFrame([{**base, **r} for r in spec], schema=ROW_SCHEMA)

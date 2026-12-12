@@ -1,5 +1,3 @@
-"""Verify original offers against the declared composition and new literal graphs against the cache."""
-
 import argparse
 import hashlib
 import json
@@ -80,7 +78,6 @@ def profile():
 
 
 def dictionary(fit, sid):
-    """Map the entire second table to existing IDs first and append distinct missing IDs."""
     unique, inverse = np.unique(sid, return_inverse=True)
     require(unique[0] == -1 and np.all(np.diff(fit) > 0) and fit[0] >= 0, "invalid physical support")
     position = np.searchsorted(fit, unique)
@@ -112,8 +109,6 @@ def fit_rows():
 
 
 class Tail(pack.Output):
-    """Append only new graph words in the same packed format without a second padding graph."""
-
     def __init__(self, pool, root, n):
         self.root = root
         self.payload = {

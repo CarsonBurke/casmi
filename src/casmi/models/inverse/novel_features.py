@@ -1,5 +1,3 @@
-"""Evidence for one parent and chemical operation, observed before legal site placement."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -54,7 +52,6 @@ SUMMARIES = (
 
 
 def project(q, h, flags, arm):
-    """Use activated positions only. Scores are centered before training."""
     n = len(q["row"])
     ptr = q["ptr"]
     who = q["owner"]

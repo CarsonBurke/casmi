@@ -1,27 +1,4 @@
 #!/usr/bin/env python3
-"""Production Panel Evaluator for ``JointForwardPairformerV33`` on ``eval_1012_v13cond`` / ``eval_1012``.
-
-Loads a trained ``JointForwardPairformerV33`` checkpoint (preferring ``ema_model_state_dict``),
-runs ``eval()`` + ``torch.no_grad()`` over converted ``JointBagSpec`` shards on GPU or CPU, and emits:
-  1. One score row per source key including the canonical issued_key and catalogue-cleared
-     control. An adjacent checksum receipt binds these diagnostics to the judged inputs and
-     gate outcomes. The shared development register sees every publication,
-     including failed diagnostics. Even a passing receipt never authorizes promotion or release.
-  2. Comprehensive JSON report containing:
-     - ``BoardClassMix_v13cond`` (`0.85 * C1C2 + 0.15 * C3_v13cond`) with paired family-cluster
-       bootstrap 95% CIs vs optional ``--anchor-parquet`` (or live ``ll_fwd``).
-     - ``BoardClassMix_exact`` (`0.85 * C1C2 + 0.15 * C3_238`) with paired family-cluster 95% CIs.
-     - ``v13_C2(zp)`` from ``ll_phys`` alone (`all`, `sf`, `sf_no_c1`) with paired 95% CIs.
-     - All 7 Rule-1 cells (`np250, np_lowlit, np_highlit, heavy550_notwin, pub, e180, c3`) +
-       `cho_only` + `overall_915q` + `all_1012` with paired family-cluster bootstrap 95% CIs.
-     - Per-route C3-truth MRR (`ADM, BRICS, move_regio, beam2step, guided, isorefine`), both
-       inclusive and single-route exclusive, so no generator route's truths can be systematically buried.
-     - Optional full vs train-policy (--compare-train-top-k) reinference, including misses and
-       paired retention and rank effects on the same queries.
-     - Built-in joint validation gates: ``evaluate_joint_v33_cleared_prior``,
-       ``audit_joint_same_formula_swap``, and ``audit_train_truth_rival_bias``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -134,8 +111,6 @@ OOF_PARQUET_COLUMNS: tuple[str, ...] = (
 
 
 class PanelInputs:
-    """Hash each input once before use. Refuse a mixed receipt if any changed during scoring."""
-
     def __init__(self) -> None:
         self.identities: dict[Path, list[int]] = {}
 
@@ -157,7 +132,6 @@ class PanelInputs:
 
 
 def bind_scoring_code(inputs: PanelInputs) -> dict:
-    """Pin both paths, including optional modules before they are imported lazily."""
     root = _WT_ROOT / "src" / "casmi"
     paths = {_moved.package_file(p, root) for p in (
         "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py",
@@ -177,11 +151,6 @@ def bind_scoring_code(inputs: PanelInputs) -> dict:
 def bind_molecule_rows(
     inputs: PanelInputs, store: MolStore, bags: Sequence[JointBagSpec], metas: Sequence[Mapping[str, Any]]
 ) -> dict | None:
-    """Check positional feature IDs against the exact drawing, before inference.
-
-    A static array bundle has no SMILES index. It supports local diagnostics
-    but cannot establish the row provenance required by the paired screen.
-    """
     rows = np.concatenate([b.cand_mc_rows for b in bags])
     if rows.min() < 0 or rows.max() >= len(store.status):
         raise ValueError("Panel refers to unavailable molecule rows")
@@ -200,7 +169,6 @@ def bind_molecule_rows(
 
 
 def _publish_file(path: Path, emit: Callable[[Path], None]) -> dict[str, str]:
-    """Hash the staged bytes, so a concurrent writer cannot rebind this run to a different file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         staged = Path(f.name)
@@ -224,7 +192,6 @@ def publish_diagnostics(
     cells: Mapping[str, list[str]] | None = None,
     outcomes: Mapping[str, Mapping[str, float]] | None = None,
 ) -> None:
-    """Publish the receipt last. Completed evaluations with failed gates are still diagnostics."""
     from casmi.eval import cumulative
     from casmi.eval.screen import register_publication
 
@@ -348,7 +315,6 @@ def _coerce_bag(raw: Any) -> JointBagSpec:
 
 
 def load_bags_and_meta(shard_paths: Sequence[Path]) -> tuple[list[JointBagSpec], list[dict[str, Any]]]:
-    """Load `JointBagSpec` bags and parallel `bag_meta` from converter shards."""
     bags: list[JointBagSpec] = []
     metas: list[dict[str, Any]] = []
     for sp in shard_paths:
@@ -365,7 +331,6 @@ def load_bags_and_meta(shard_paths: Sequence[Path]) -> tuple[list[JointBagSpec],
 def validate_panel_bags(
     bags: Sequence[JointBagSpec], metas: Sequence[Mapping[str, Any]], *, k_cap: int | None = None
 ) -> None:
-    """Never identify a candidate by a pre-truncation slot or by a raw structure id."""
     seen: set[str] = set()
     for bag, m in zip(bags, metas, strict=True):
         qid = str(m["query_id"])
@@ -398,11 +363,6 @@ def training_policy_bags(
     slate_path: Path,
     top_k: int,
 ) -> tuple[list[JointBagSpec], list[dict[str, Any]]]:
-    """Replay the converter's label-blind quotas and shuffle. Retain queries even if the truth is cut.
-
-    Read source scores at original precision. The packed float32 s_ret may have collapsed ties,
-    and internal model truncation uses a different policy. No label enters candidate selection.
-    """
     if top_k <= 0:
         raise ValueError("Training policy requires top_k > 0")
     validate_panel_bags(bags, metas)
@@ -478,7 +438,6 @@ def _clean_dataclass_dict(raw: Mapping[str, Any], cls: type) -> dict[str, Any]:
 
 
 def checkpoint_truths(checkpoint: Mapping[str, Any], verify_file: Path | None) -> set[str]:
-    """The rival audit needs the union of pretraining and joint owners for this checkpoint."""
     keys = {str(k).strip().upper() for k in checkpoint.get("train_truth_ik14s", ()) if str(k).strip()}
     if not keys:
         raise ValueError("Missing train_truth_ik14s in checkpoint. Cannot verify training-truth rival bias")
@@ -498,7 +457,6 @@ def load_joint_checkpoint(
     max_bag_cands: int = 0,
     verify_train_truths: Path | None = None,
 ) -> tuple[JointForwardPairformerV33, dict[str, Any], set[str]]:
-    """Load ``JointForwardPairformerV33`` checkpoint (preferring ``ema_model_state_dict``)."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     if not isinstance(ck, dict):
         raise ValueError(f"Joint checkpoint {ckpt_path} must be a dict")
@@ -555,7 +513,6 @@ def run_joint_inference(
     cleared_metrics: dict[str, Any] | None = None,
     prefetch: ValidationPrefetch | None = None,
 ) -> pl.DataFrame:
-    """Score the panel and the cleared-prior control together, sharing all dual-stream physics."""
     model.eval()
     dev = model._device()
     validate_panel_bags(bags, metas, k_cap=int(model.joint_cfg.k_total))
@@ -572,7 +529,6 @@ def run_joint_inference(
 
 
 def scored_rows(metas: Sequence[Mapping[str, Any]], scores: Mapping[str, np.ndarray]) -> pl.DataFrame:
-    """Check the entire packed mask, then flatten scores and metadata in the same order."""
     sizes = np.array([len(m["metric_keys"]) for m in metas])
     valid = np.asarray(scores["cand_valid"], dtype=bool)
     if valid.shape != (len(sizes), max(sizes)) or not np.array_equal(
@@ -618,7 +574,6 @@ def build_panel_cells(
     queries_path: Path = DEFAULT_QUERIES,
     v13_path: Path = DEFAULT_V13_REPLAY,
 ) -> dict[str, list[str]]:
-    """Build all 7 Rule-1 cells + `cho_only` + `v13_C1/C2/C1C2/C3` + `overall_915q` + `all_1012`."""
     df_uids = sorted(str(u) for u in df["qid"].unique().to_list())
     df_uid_set = set(df_uids)
     meta_uids = [str(u) for u in panel_meta.get("uids_all", df_uids)]
@@ -752,7 +707,6 @@ def build_panel_cells(
 def bind_issued_keys(
     df: pl.DataFrame, key_rows: pl.DataFrame | None, truth_keys: Mapping[str, str] | None = None,
 ) -> pl.DataFrame:
-    """Resolve tautomer equivalents for readout only. Keep raw keys for score joins and selection."""
     if key_rows is None:
         return df.with_columns(pl.col("metric_key").alias("issued_key"))
     keys = key_rows.select(
@@ -775,7 +729,6 @@ def compute_query_metrics(
     score_col: str,
     uids_all: Sequence[str],
 ) -> dict[str, dict[str, float]]:
-    """Expected RR@25 and Hit@1 per issued key, including absent or unscored truths as misses."""
     rr_map = dict.fromkeys(uids_all, 0.0)
     h1_map = dict.fromkeys(uids_all, 0.0)
     sf_win_map: dict[str, float] = {}
@@ -825,7 +778,6 @@ def paired_family_bootstrap(
     n_boot: int = 2000,
     seed: int = 20261211,
 ) -> dict[str, Any]:
-    """Paired family-cluster bootstrap 95% CI for `mean(B) - mean(A)` over `uids`."""
     valid_u = [u for u in uids if u in val_a and u in val_b and math.isfinite(val_a[u]) and math.isfinite(val_b[u])]
     if not valid_u:
         return {"n": 0, "n_fam": 0, "mean_anchor": 0.0, "mean_model": 0.0, "delta": 0.0, "ci_lo": 0.0, "ci_hi": 0.0}
@@ -868,7 +820,6 @@ def paired_family_bootstrap_bcm(
     n_boot: int = 2000,
     seed: int = 20261211,
 ) -> dict[str, Any]:
-    """Exact paired family-cluster bootstrap 95% CI for `w_c1c2 * mean(C1C2) + w_c3 * mean(C3)`."""
     u1 = [u for u in c1c2_uids if u in val_a and u in val_b and math.isfinite(val_a[u]) and math.isfinite(val_b[u])]
     u2 = [u for u in c3_uids if u in val_a and u in val_b and math.isfinite(val_a[u]) and math.isfinite(val_b[u])]
     if not u1 and not u2:
@@ -949,7 +900,6 @@ def compare_training_policy(
     seed: int,
     outcomes: dict[str, Mapping[str, float]] | None = None,
 ) -> dict[str, Any]:
-    """Full minus policy. Separate reranking of old rivals from adding new rivals at full scores."""
     uids = cells["all_1012"]
     identical = ["qid", "metric_key", "smiles", "issued_key", "is_true"]
     restricted = full.join(train.select(identical), on=identical, how="semi")
@@ -1001,11 +951,6 @@ def compute_per_route_c3_truth_mrr(
     metrics_by_arm: Mapping[str, Mapping[str, dict[str, float]]],
     c3_uids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute inclusive AND single-route-exclusive C3-truth MRR@25 & Hit@1 for all 6 C3 routes.
-
-    Covers `ADM, BRICS, move_regio, beam2step, guided, isorefine` so no single-generator truth
-    can be systematically buried by overlap with higher-count generators.
-    """
     c3_truth = df.filter((pl.col("is_true") == 1) & (pl.col("is_c3") == 1))
     if c3_uids is not None and len(c3_uids) > 0:
         c3_set = set(c3_uids)
@@ -1046,7 +991,6 @@ def declared_training_exposure(
     frame: pl.DataFrame, panel_meta: Mapping[str, Any], bags: Sequence[JointBagSpec],
     metas: Sequence[Mapping[str, Any]], train_keys: set[str],
 ) -> dict:
-    """Audit declared positive overlap after scoring, pooling aliases across views and misses."""
     canonical = panel_meta.get("truth_key_by_uid", {})
     raw = panel_meta.get("truth_ik14_by_uid", {})
     aliases: dict[str, set[str]] = defaultdict(set)
@@ -1073,7 +1017,6 @@ def _load_anchor_scores(
     df_eval: pl.DataFrame,
     anchor_score_col: str | None = None,
 ) -> tuple[pl.DataFrame, str]:
-    """Require the same candidate census before quoting an anchor delta."""
     adf = pl.read_parquet(anchor_path)
     q_col = next((c for c in ("qid", "query_id", "uid") if c in adf.columns), None)
     if q_col is None or "metric_key" not in adf.columns:
@@ -1107,10 +1050,6 @@ def _load_anchor_scores(
 def _panel_store(
     mol_store: Path | None, cache_root: str | None, persistent: bool | None
 ) -> tuple[Heavy3CutMolStore, bool]:
-    """Shared CSR caches can bind a sparse selected-fragment overlay to their generation.
-
-    Standalone stores have no such generation. Never write an overlay into them.
-    """
     if mol_store is not None and (mol_store / "atom_feat.npy").is_file():
         if persistent:
             raise ValueError("Persistent heavy rows require a generation-bound CSRCache")

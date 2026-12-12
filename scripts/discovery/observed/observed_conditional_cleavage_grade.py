@@ -1,5 +1,3 @@
-"""Test activation feedback and its frozen direction controls on identical raw offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +82,6 @@ def replay(run):
 
 
 def shared_carrier(projection):
-    """Repeated acquisition at one declared adduct and precursor, before the 96-peak cap."""
     batch = projection.batch
     counts = projection.observed
     carriers = batch.adduct_id
@@ -104,7 +101,6 @@ def shared_carrier(projection):
 
 
 def preference(menu, scores, slot, family, *, draws=8192):
-    """One vote per eligible owner, including half-credit ties for each pair."""
     table, changes, axis = {}, {}, {}
     for arm in RIVALS:
         pairings = rivals.pairings(menu, scores[arm], scores["posterior"], slot)
@@ -227,7 +223,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=event.ROLES)
     args = cli.parse_args()
     run = event.trial(TRIAL)

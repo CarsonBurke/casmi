@@ -1,5 +1,3 @@
-"""Open the sealed six-source interventions and count decisions on disjoint FIT families."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ PIN = "54d8418146663a7af01ac075ad744a36e1524be3085e48030d561c5d23c75040"
 
 
 def interval(delta, family, tests):
-    """One cluster per molecular family, paired outcomes, Bonferroni over report endpoints."""
     keys, idx = np.unique(family, return_inverse=True)
     count = len(keys)
     require(count >= 2 and len(delta) == len(family), "different families")

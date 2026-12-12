@@ -1,8 +1,3 @@
-"""Static whole-query BF16 readouts with FP32 listwise reductions and explicit nesting.
-
-This file imports the archived W1 rank/query APIs only for labels, weights and
-shortlist semantics. It never loads an archived forward model.
-"""
 from __future__ import annotations
 
 import argparse
@@ -63,7 +58,6 @@ class StaticReadout(nn.Module):
 
 
 class StaticTable(nn.Module):
-    """Resident flat peak cache; query gathers always have the same full dimensions."""
     def __init__(self, peaks, scores, qids, device):
         super().__init__()
         layout = pl.read_parquet(peaks / 'cands.parquet').join(scores, on=['qid', 'ik14'], how='left').sort('qid', 'ik14')
@@ -246,7 +240,7 @@ def fit(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ('pool', 'rerank', 'queries', 'scores', 'peaks', 'folds', 'out', 'manifest'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--exclude', type=int, choices=range(5), nargs='+')

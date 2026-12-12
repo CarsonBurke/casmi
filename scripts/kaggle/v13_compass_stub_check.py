@@ -1,5 +1,3 @@
-"""Check local evidence or a downloaded Compass stub. No API access or scoring."""
-
 import argparse
 import json
 from pathlib import Path
@@ -101,7 +99,7 @@ def check(remote=None, output=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--remote", type=Path)
     group.add_argument("--local", action="store_true")

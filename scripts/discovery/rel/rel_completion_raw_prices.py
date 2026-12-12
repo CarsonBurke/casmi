@@ -1,5 +1,3 @@
-"""Project post-dedup raw drawings once, gather only authorised owner-drawing pairs."""
-
 import argparse
 import mmap
 from time import perf_counter
@@ -94,7 +92,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("products")
     refit_model.configure()
     with usage.Scope() as scope:

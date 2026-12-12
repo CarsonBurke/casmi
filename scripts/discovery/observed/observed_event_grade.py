@@ -1,5 +1,3 @@
-"""Identical raw decisions and prior anchors for candidate-local physical interventions."""
-
 import argparse
 import json
 
@@ -55,7 +53,6 @@ def reference(role, labels, points, owner):
 
 
 def assess(role, prices, menus, owner, primary):
-    """Supports either the three sparse increments or complete two-path menus."""
     require(
         role in REFERENCE and ("products" in prices and "full" in prices),
         "no answer access for incomplete trials or visible test",
@@ -128,7 +125,7 @@ def report(run, fit, pin, role, result, scope):
 
 
 def main(driver):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("module")
     parser.add_argument("fit")
     parser.add_argument("pin")

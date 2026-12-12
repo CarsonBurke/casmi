@@ -1,5 +1,3 @@
-"""CPU-only unit tests (<2s each) for ``JointForwardPairformerV33`` (Live Forward-v10 + BilateralPairformerV33)."""
-
 from __future__ import annotations
 
 import math
@@ -60,7 +58,6 @@ TOY_SMILES = [
 
 @pytest.fixture(scope="module")
 def toy_world(tmp_path_factory):
-    """Build tiny MolStore + PackedSpectra + synthetic multi-bag fixtures once per module (<0.5s)."""
     root = tmp_path_factory.mktemp("v33_joint_e2e")
     store_dir = root / "molstore"
     build_store(TOY_SMILES, store_dir, workers=1, chunk=16)
@@ -228,7 +225,6 @@ def _make_joint_model(
 
 
 def test_bitwise_identical_k_grad_vs_k_nograd(toy_world) -> None:
-    """CRITICAL RED-TEAM #1: K_grad and K_nograd MUST be bitwise identical (max_abs_diff == 0.0)."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
 
@@ -294,7 +290,6 @@ def test_bitwise_identical_k_grad_vs_k_nograd(toy_world) -> None:
 
 
 def test_end_to_end_gradient_flow_into_forward_gnn_cascade_and_local_fg(toy_world) -> None:
-    """Listwise loss from Pairformer MUST flow finite non-zero gradients into Forward GNN, cascade & local FG."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=4, frag_post_dim=16)
     model.train()
@@ -342,7 +337,6 @@ def test_end_to_end_gradient_flow_into_forward_gnn_cascade_and_local_fg(toy_worl
 
 
 def test_hybrid_k_nograd_zero_grad_and_stream_a_zero_ctx_sensitivity(toy_world) -> None:
-    """Verify ZERO grad flows through K_nograd candidates, exact grad on K_grad, and 0.0 Stream-A ctx sensitivity."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16, context_mode="dual_stream")
     model.train()
@@ -391,7 +385,6 @@ def test_hybrid_k_nograd_zero_grad_and_stream_a_zero_ctx_sensitivity(toy_world) 
 
 
 def test_dynamic_k_grad_selector_l2sp_and_red_team_audits(toy_world) -> None:
-    """Verify dynamic K_grad selection, L2-SP GNN multiplier, k_grad leak probe, rival bias & joint swap."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
 
@@ -460,7 +453,6 @@ def test_dynamic_k_grad_selector_l2sp_and_red_team_audits(toy_world) -> None:
 
 
 def test_serve_parity_exact_zero_diff(toy_world) -> None:
-    """Serve parity: joint_model.eval() + torch.no_grad() over all K_total matches training forward with 0.0 diff."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(
         len(toy_world["adducts"]),
@@ -494,7 +486,6 @@ def test_serve_parity_exact_zero_diff(toy_world) -> None:
 
 @pytest.mark.parametrize("prefetch", [False, True])
 def test_train_joint_v33_two_step_smoke_joint_and_frozen(toy_world, tmp_path: Path, prefetch, monkeypatch) -> None:
-    """2-step end-to-end smoke test of train_joint_v33.py in BOTH joint and --freeze-forward modes."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
 
     fwd_model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16).forward_model
@@ -679,7 +670,6 @@ def _clone_bag(
 
 
 def test_finding1_owner_ik14_skeleton_and_forward_ckpt_disjointness(toy_world, tmp_path: Path) -> None:
-    """Finding 1 (hardened): Fail-closed owner/ik14/skeleton/panel/train-fold/val-fold disjointness."""
     import json
 
     bags = toy_world["bags"]
@@ -798,7 +788,6 @@ def test_finding1_owner_ik14_skeleton_and_forward_ckpt_disjointness(toy_world, t
 
 
 def test_finding2_score_and_pack_fail_closed_template_exclusions(tmp_path: Path) -> None:
-    """Finding 2: score_and_pack_v33_bilateral fails closed on missing truth keys or missing panel_meta.json."""
     import polars as pl
     from casmi.forward.serve_scorer import ServeScanRecord
 
@@ -897,7 +886,6 @@ def test_finding2_score_and_pack_fail_closed_template_exclusions(tmp_path: Path)
 
 
 def test_finding3_train_bf16_checkpointed_parity_and_forbid_ensure_truth(toy_world) -> None:
-    """Finding 3: audit_k_grad_numerics_parity runs in train() + BF16 + gradient checkpointing with exact 0.0 diff; ensure_truth forbidden."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16, dropout=0.1)
     model.forward_model.cfg.checkpoint_energies = True
@@ -948,7 +936,6 @@ def test_finding3_train_bf16_checkpointed_parity_and_forbid_ensure_truth(toy_wor
 
 
 def test_finding4_l2sp_non_inert_zero_wd_and_strict_init_ckpt(toy_world, tmp_path: Path) -> None:
-    """Finding 4: Unnormalized non-inert L2-SP loss, zero AdamW WD on anchored Forward groups, strict init ckpt load."""
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
     anchor = ForwardL2SPAnchor(model.forward_model, gnn_mult=5.0)
     assert anchor.loss().item() == 0.0
@@ -1039,7 +1026,6 @@ def test_finding4_l2sp_non_inert_zero_wd_and_strict_init_ckpt(toy_world, tmp_pat
 
 
 def test_finding5_vacuous_audits_fail_closed_and_require_pretrain_truths(toy_world, tmp_path: Path) -> None:
-    """Finding 5: Vacuous rival-bias & k_grad audits fail closed (passed=False); val requires pretrain truth ik14s."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
 
@@ -1159,7 +1145,6 @@ def test_finding5_vacuous_audits_fail_closed_and_require_pretrain_truths(toy_wor
 
 
 def test_finding6_same_formula_swap_audits_ll_phys_and_ll_total_and_strict_pmz(toy_world) -> None:
-    """Finding 6: audit_joint_same_formula_swap audits BOTH ll_phys and ll_total (catching ctx_feat leaks) & enforces 0.05 Da fallback."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16, context_mode="dual_stream")
 
@@ -1197,7 +1182,6 @@ def test_finding6_same_formula_swap_audits_ll_phys_and_ll_total_and_strict_pmz(t
 
 
 def test_finding7_unbiased_k_total_truncation_shuffles_truth_first(toy_world) -> None:
-    """Finding 7: truncate_bag_candidates_unbiased shuffles BEFORE truncating so truth-first bags do NOT bias k_total."""
     b0 = toy_world["bags"][0]
     k_big = 20
     mc_big = np.asarray([b0.cand_mc_rows[i % len(b0.cand_mc_rows)] for i in range(k_big)], dtype=np.int64)
@@ -1258,7 +1242,6 @@ def test_finding7_unbiased_k_total_truncation_shuffles_truth_first(toy_world) ->
 
 
 def test_load_forward_checkpoint_nested_v10_schema_and_sibling_config(toy_world, tmp_path: Path) -> None:
-    """Verify load_forward_checkpoint handles real Forward-v10 nested config['model'] + sibling config.json + ema key."""
     import json
 
     fwd = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16).forward_model
@@ -1285,7 +1268,6 @@ def test_load_forward_checkpoint_nested_v10_schema_and_sibling_config(toy_world,
 
 
 def test_shuffle_template_correspondence_changes_output_at_fixed_sim(toy_world) -> None:
-    """Verify shuffle_template_correspondence permutes per-peak sketches while keeping whole-mol sim fixed."""
     from casmi.v33.bilateral_packer import TemplateSpectrum
 
     ms = toy_world["ms"]
@@ -1333,7 +1315,6 @@ def test_shuffle_template_correspondence_changes_output_at_fixed_sim(toy_world) 
 
 
 def test_audit_hybrid_vs_full_gradient_parity_exact_and_subsampled(toy_world) -> None:
-    """Verify audit_hybrid_vs_full_gradient_parity returns cos==1 at k_grad==K and valid shares at k_grad<K."""
     from casmi.v33.joint_forward_pairformer import audit_hybrid_vs_full_gradient_parity
 
     ms = toy_world["ms"]
@@ -1357,7 +1338,6 @@ def test_audit_hybrid_vs_full_gradient_parity_exact_and_subsampled(toy_world) ->
 
 
 def test_fix1_edges_cap_dynamic_retry_matches_exact_large_cap(toy_world) -> None:
-    """Fix 1: score_bag_candidates_differentiable dynamically grows tiny edges=8 to match edges=4096 with 0.0 diff."""
     assert JointForwardPairformerConfig().edge_mult == 24
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
@@ -1413,7 +1393,6 @@ def test_fix1_edges_cap_dynamic_retry_matches_exact_large_cap(toy_world) -> None
 
 
 def test_fix1_bitwise_bf16_guard_is_scale_aware() -> None:
-    """Fix 1: BF16 guard must reject 0.05 divergence on [0, 1] tensors (not hidden by a flat 0.15 constant)."""
     p_ref = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.bfloat16)
     p_bad = (p_ref.float() + 0.05).to(torch.bfloat16)
     with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
@@ -1430,7 +1409,6 @@ def test_fix1_bitwise_bf16_guard_is_scale_aware() -> None:
 
 
 def test_fix2_channel_conditioned_h_post_and_cuts_synthetic_99_1() -> None:
-    """Fix 2 (§2.1): two fragments with (99, 1) vs (1, 99) weights across 2 channels give 99/1 & 1/99, NOT 50/50!"""
     from casmi.v33.joint_forward_pairformer import (
         _build_row_pair_csr,
         _compute_channel_conditioned_row_col_states,
@@ -1482,7 +1460,6 @@ def test_fix2_channel_conditioned_h_post_and_cuts_synthetic_99_1() -> None:
 
 
 def test_fix2_item_probability_recovery_matches_forward_exact(toy_world) -> None:
-    """Fix 2 (§2.1): logsumexp over pairs in row r at channel c of pair_chan_logit recovers Forward's log_p_raw (<1e-5)."""
     from casmi.forward.physics_v5 import segment_lse_2d
 
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
@@ -1520,7 +1497,6 @@ def test_fix2_item_probability_recovery_matches_forward_exact(toy_world) -> None
 
 
 def test_fix4_joint_model_scan_order_invariance_with_21_98da_shift(toy_world) -> None:
-    """Fix 4 (§2.3): Reversing scan_ids differing by 21.98 Da ([M+H]+ vs [M+Na]+) preserves candidate scores (<1e-4)."""
     from dataclasses import replace as dc_replace
 
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
@@ -1563,7 +1539,6 @@ def test_fix4_joint_model_scan_order_invariance_with_21_98da_shift(toy_world) ->
 
 
 def test_fix5b_fast_gather_byte_for_byte_identical_to_gather_into(toy_world) -> None:
-    """Fix 5b: _fast_gather_into_with_sizes + MolGroupSizeCache matches gather_into byte-for-byte."""
     from casmi.e2s.kpack import GROUP_OF, RaggedShape, gather_into, gather_views
     from casmi.v33.joint_forward_pairformer import (
         MolGroupSizeCache,
@@ -1617,7 +1592,6 @@ def test_fix5b_fast_gather_byte_for_byte_identical_to_gather_into(toy_world) -> 
 
 
 def test_fix3_occ_bce_and_decoy_spearman_in_eval_and_swap(toy_world) -> None:
-    """Fix 3: Verify occ_bce_loss flows into PeakDetectionHead and decoy_abs_penalty_npred_spearman is logged."""
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=6, frag_post_dim=16)
     model.train()

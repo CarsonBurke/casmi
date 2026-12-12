@@ -1,11 +1,3 @@
-"""An observed ion pair may license a loss far from the original parent.
-
-The two endpoints need only be part of the same scan. A bond can thus be
-identified even if neither end is an assigned primary fragment. Raw counts
-of mass coincidences include transitions directly from the precursor. Keep
-an explicit contrast where only internal witnesses are available.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -19,12 +11,6 @@ ARMS = ("condition", "detection", "complete", "public")
 
 
 def pair_exposure(peaks: Tensor) -> Tensor:
-    """Smooth opportunity to witness at least one *internal* transition.
-
-    A pair is ordered exactly once by measured m/z. A possible unfragmented
-    molecular ion receives the same continuous suppression used by the
-    moment encoder, independent of the assigned molecule.
-    """
     mz, loss, parent, fraction, _, scan = peaks[..., :6].unbind(-1)
     live = (parent > 0) & (mz > 0)
     pairs = (mz[:, :, None] > mz[:, None, :]) & (scan[:, :, None] == scan[:, None, :])
@@ -44,12 +30,6 @@ def cache(peaks: Tensor, block=256):
 
 
 def presence(log_rate: Tensor, log_ratio: Tensor, witness: Tensor, exposure: Tensor) -> Tensor:
-    """Likelihood ratio against pure background for a latent Bernoulli event.
-
-    Background contributes exp(-r). When foreground is active, conditional
-    marks contribute L * (1-exp(-r)). A completely unobserved feature has
-    L=0, while a non-informative observation with L=1 contributes zero.
-    """
     rate = log_rate.exp() * exposure
     ratio = witness * log_ratio.exp()
     return torch.log1p(torch.expm1(rate) * ratio) - rate

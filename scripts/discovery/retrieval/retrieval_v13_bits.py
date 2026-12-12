@@ -1,5 +1,3 @@
-"""Gather only the needed fingerprint pages in feature-store order."""
-
 from __future__ import annotations
 
 import mmap
@@ -22,7 +20,6 @@ def _announce(column, starts, stops):
 
 
 def gather(source, rows, destination):
-    """Each nonzero count contributes exactly one bit in MSB-first order."""
     idx, _, offsets = source.arrays()
     cache.random_access(offsets)
     cache.random_access(idx)

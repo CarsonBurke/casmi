@@ -1,10 +1,3 @@
-"""Optional V5 teacher read with one memory projection per encoded condition.
-
-Pass a single owner/formula group and its blocks, as yielded by the density or
-matched traversal plans. Projected tensors are local to this call and disappear
-before another owner group or condition is read.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -28,7 +21,6 @@ def projected_reads(
     encoded: tuple[torch.Tensor, ...],
     blocks: list[tuple[torch.Tensor, torch.Tensor]],
 ) -> list[torch.Tensor]:
-    """Return Writer.read outputs in the original (tokens, local_owner) block order."""
     if model.training or len(encoded) not in (2, 4):
         raise ValueError("expected an evaluation Writer and one encoded memory")
     memory, mask, *context = encoded

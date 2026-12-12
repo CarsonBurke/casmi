@@ -1,5 +1,3 @@
-"""Optional CPU inference on complete acquisition groups with smaller live activations."""
-
 from __future__ import annotations
 
 import torch
@@ -10,12 +8,6 @@ from casmi.v35.relational import Relation
 
 @torch.inference_mode()
 def score(model: Relation, x: Tensor, g: Tensor, w: Tensor, valid: Tensor) -> Tensor:
-    """Call an eval-mode Relation on the original FP64 shapes except for the batch axis.
-
-    Do all normalization and padding once beforehand. Each slice keeps all
-    rivals, ions and masks of its acquisitions. Reuse the original forward
-    verbatim, including the readout and any recycling.
-    """
     if (
         model.training
         or any(t.device.type != "cpu" for t in (x, g, w, valid))

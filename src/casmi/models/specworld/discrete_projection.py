@@ -1,5 +1,3 @@
-"""Certify discrete whole-graph predictions and repair them with a bounded valence projection."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,7 +18,6 @@ _HEAVY_ELEMENTS = frozenset(_ATOMIC) - {1}
 
 
 def _valence_lookup() -> np.ndarray:
-    """The same finite isoelectronic valence states used by the v2 projector."""
     allowed = {
         (z, charge): tuple(sorted(set(v for v in _PERIODIC.GetValenceList(z - charge) if v >= 0)))
         for z in _HEAVY_ELEMENTS for charge in range(-2, 3)
@@ -169,7 +166,6 @@ def _spanning_tree(scores, capacity, prefer_single):
 
 @njit(cache=True, nogil=True)
 def _reroute(scores, bonds, spare):
-    """Add one order unit when direct additions have exhausted the eligible pairs."""
     n = len(spare)
     u, v = -1, -1
     for i in range(n):
@@ -260,13 +256,6 @@ def discrete_graph_readout(
     *,
     project: bool = True,
 ) -> DiscreteGraphReadout:
-    """Return certified (SMILES, IK14, metric key) from raw and projected draws.
-
-    Bond logits encode categorical orders 0–3 over all pairs. Charge logits
-    encode formal charge + 2. The upper triangle supplies both directions of
-    each bond. Projection preserves the predicted per-atom charges and can
-    abstain when its bounded search cannot construct a certifiable drawing.
-    """
     started = perf_counter()
     atoms, formula = tuple(map(index, atoms)), tuple(map(index, formula))
     n = len(atoms)

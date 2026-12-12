@@ -1,5 +1,3 @@
-"""One exposed grade for the signed admission and sensitivity comparisons."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ ANCHOR = {
 
 
 def slots(role, owner, before, after, signed):
-    """Only ordered slots may leave the established judge after full issue closure."""
     require(role in ANCHOR, "unapproved role")
     bank, layout, z, raw = judge.rank.open_all(role, *judge.judge.closure()[role])
     require(sha(bank.ids) == owner, "foreign roster")

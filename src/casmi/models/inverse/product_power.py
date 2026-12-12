@@ -1,11 +1,3 @@
-"""Allocate an acquisition's observed power once, conditional on product locations.
-
-At each observed position, combine foreground yields using detached probabilities
-of the explanatory routes, with a unit-yield background. Every candidate sees
-the same set of observed products, even when none of its cuts matches. Within
-each scan the power observation is a distribution over these positions.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -26,8 +18,6 @@ ARMS = ("erased", "allocated", "assisted")
 
 
 def erase(primary, peaks, environment, second, neighbors):
-    """Remove all explicit abundance paths before inferring routes or reliability."""
-
     def blank(x, i, j):
         out = x.clone()
         out[..., i:j] = 0
@@ -41,7 +31,6 @@ def erase(primary, peaks, environment, second, neighbors):
 
 
 def rotate(peaks: Tensor, valid: Tensor, same_scan: Tensor, power: Tensor) -> Tensor:
-    """Cycle values in mass order inside each physical scan and 100 Da interval."""
     mz = peaks[..., 0]
     same = (mz / 100).floor()
     same = same_scan & (same[:, :, None] == same[:, None, :]) & valid[:, None, :]
@@ -54,8 +43,6 @@ def rotate(peaks: Tensor, valid: Tensor, same_scan: Tensor, power: Tensor) -> Te
 
 
 class Allocation:
-    """Per-acquisition sufficient statistics shared by all physical candidates."""
-
     def __init__(self, peaks: Tensor, scans: Tensor, *, controls=False):
         measured = (peaks[..., 2] > 0) & (peaks[..., 1] > 1)
         positions = torch.arange(peaks.size(1), device=peaks.device)
@@ -77,11 +64,6 @@ class Allocation:
             self.uniform = (self.scale / self.count).gather(1, self.key) * valid
 
     def score(self, change: Tensor, *, controls=False):
-        """Score against uniform after normalizing within each measured scan.
-
-        change is the per-peak predicted yield minus one. Use this centering
-        so zero-initialized yield projections are exactly neutral.
-        """
         delta = change * self.measured[:, None]
         z = torch.zeros_like(delta).scatter_add_(2, self.key[:, None].expand_as(delta), delta)
         normalizer = ((z / self.count[:, None]).log1p() * self.scale[:, None]).sum(2)
@@ -96,15 +78,12 @@ class Allocation:
 
 
 def yield_change(layer, context, mass, key, observations):
-    """Sum over origins before scoring any peak. The posterior has no power gradient."""
     log_ratio = layer(context).squeeze(1).float()
     change = (3 * (log_ratio / 3).tanh()).expm1()
     return path_primary.pool(key, mass.detach() * change, observations)
 
 
 class Reader(yield_reader.Reader):
-    """The 39845 route partition plus a separate conditional power observation."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown power arm")
@@ -118,7 +97,6 @@ class Reader(yield_reader.Reader):
                 nn.init.zeros_(layer.bias)
 
     def first_events(self, b, state, count, n, marks):
-        """Return the final marked route states alongside the original hazard."""
         log_rate = self.rate(state).squeeze(1).float()
         rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()
         area = path_primary.pool(b.candidate, rate.view(-1, 2).sum(1) * b.cut_live, count)
@@ -142,7 +120,6 @@ class Reader(yield_reader.Reader):
         return area, total, change
 
     def fields(self, primary, peaks, environment, second, neighbors):
-        """Expected foreground odds and yield changes. Inputs here are already erased."""
         b, sides, marks, scans, width, n = primary
         state = self.states(sides, environment)
         area, total, change = self.first_events(b, state, len(peaks) * width, n, marks)

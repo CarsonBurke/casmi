@@ -1,5 +1,3 @@
-"""Quarantine hidden acquisitions from proposed Iso-RAG donor rows."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -61,7 +59,6 @@ def _root(parent, i):
 
 @njit(cache=True)
 def _anchor(mz, sorted_mz):
-    """Every containing list must appear in the smallest of these postings."""
     lo, hi = 0, len(sorted_mz)
     last = len(mz) - 1
     for peak in (mz[0], mz[last // 2], mz[last]):
@@ -121,7 +118,6 @@ def _extract_precursor_and_mode(
     store: SpectrumStore,
     rows: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract float64 precursor m/z (NaN if absent) and int8 polarity (+1/-1/0 if absent)."""
     n = len(rows)
     raw_prec = getattr(store, "precursor_mz", None)
     if raw_prec is not None:
@@ -145,18 +141,6 @@ def quarantine_donors(
     *,
     prec_tol: float = SUBSET_PREC_TOL,
 ) -> np.ndarray:
-    """Return sorted vetoed donor IDs under the precursor/polarity-gated acquisition copy predicates.
-
-    All supplied hidden scans participate together. A donor is vetoed if it
-    matches a hidden scan (or shares an equal-length copy component with one):
-      - For ``>= 8`` peaks (``subset_copy``), edges are gated on precursor m/z
-        proximity (``|q_prec - r_prec| <= prec_tol``, default ``0.05 Da``) and
-        same polarity when metadata is present, and asymmetric ref-to-ref
-        subset edges are disallowed so unrelated molecules cannot snowball into
-        giant transitive components.
-      - For ``< 8`` peaks (including 1 peak), exact equal-length intensity-
-        aligned matching (``TOL = 1 mDa``, ``ICOS >= 0.99``) applies.
-    """
     query = _rows(hidden_rows, len(query_store))
     ref = _rows(proposed_rows, len(reference_store))
     if not len(query) or not len(ref):

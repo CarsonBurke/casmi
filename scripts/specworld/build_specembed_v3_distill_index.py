@@ -1,20 +1,3 @@
-"""Build V4+H2-clean `SpecEmbed-ANN v3` FP16 embedding index over `DistillStore` COCONUT+LOTUS NPs.
-
-Reads `data/cache/distill_coconut_lotus_fwd5_v4clean/` (`406k` NPs, `2.44M` dual-pol `20/40/60 eV`
-`timsTOF` spectra simulated by `Forward-v5-10xData-ZeroCE`), enforces airtight V4 + blind-opaque-H2
-zero-exposure (`data/splits/h2_embargo_mask_library_open_v2.npy`, verified SHA-256, NEVER touching
-sealed `data/splits/h2_frozen_20261127/`), encodes all 6 channels with frozen `SpecEmbed-ANN v3`
-(`runs/analogs/specembed_ann_v3/best.pt`), and pools via its trained `scan_gate` into L2-normalized
-FP16 bag embeddings (`embeddings.npy`, `keys.parquet`, `meta.json` compatible with
-`validate_specembed_index_compatibility`).
-
-Optionally also saves polarity-specific `[M+H]+` / `[M-H]-` pooled embeddings to `--pol-out-dir`
-for controlled comparison against all-6 pooling on single-polarity queries.
-
-Queue via `mlq submit --priority 2` + `scripts/host/gpuscope --mem 8G --vram 8`.
-ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -75,7 +58,6 @@ def load_verified_h2_library_embargo_mask(
     *,
     expected_mask_sha256: str | None = EXPECTED_H2_MASK_SHA256,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Verify H2 mask SHA-256 AND `library_structures_sha256` BEFORE applying the boolean mask."""
     for req_p in (mask_path, mask_meta_path, lib_structures_path):
         if not req_p.is_file():
             raise FileNotFoundError(f"H2 library embargo verification missing required file: {req_p}")
@@ -122,7 +104,6 @@ def load_verified_h2_library_embargo_mask(
 
 
 def compute_ordered_keys_sha256(keys: list[str] | tuple[str, ...]) -> str:
-    """Compute a deterministic SHA-256 over the exact ordered 14-char key sequence."""
     h = hashlib.sha256()
     h.update(f"{len(keys)}\n".encode())
     for k in keys:
@@ -140,7 +121,6 @@ def compute_distill_polarity_manifest_sha256(
     embeddings_pos_sha256: str,
     embeddings_neg_sha256: str,
 ) -> str:
-    """Single manifest SHA-256 binding ordered keys + all three polarity embedding arrays (`all6/pos/neg`)."""
     payload = {
         "format": "casmi-specembed-ann-distill-polarity-manifest-v1",
         "n_keys": int(n_keys),
@@ -164,7 +144,6 @@ def build_distill_polarity_manifest(
     h2_mask_sha256: str | None = None,
     library_structures_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Build a verified polarity manifest binding ordered keys + `embeddings{,_pos,_neg}.npy`."""
     d = Path(out_dir)
     kp = Path(keys_path) if keys_path is not None else (d / "keys.parquet")
     ap = Path(all6_path) if all6_path is not None else (d / "embeddings.npy")
@@ -227,11 +206,6 @@ def verify_distill_polarity_manifest(
     neg_path: Path | None = None,
     require_polarity: bool = True,
 ) -> dict[str, Any]:
-    """Verify ordered keys + `embeddings{,_pos,_neg}.npy` against recorded single manifest SHA-256.
-
-    Fails closed (`FileNotFoundError` / `ValueError`) on missing manifest, missing files,
-    shape mismatch, or any SHA-256 mismatch.
-    """
     d = Path(dist_cache)
     meta_p = d / "meta.json"
     if not meta_p.is_file():
@@ -361,7 +335,6 @@ def _tokenize_distill_chunk(
     np.ndarray,
     np.ndarray,
 ]:
-    """Deterministic `SpecDenoise ABC` tokenization of `(M, 6)` distilled scans matching `SpecEmbed-v3` training."""
     m_cnt = d_mz.shape[0]
     n_src = d_mz.shape[2]
     b = m_cnt * 6
@@ -679,7 +652,7 @@ def build_distill_specembed_index(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, default=DATA_ROOT / "runs/analogs/specembed_ann_v3/best.pt")
     ap.add_argument("--distill-dir", type=Path, default=DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean")
     ap.add_argument(

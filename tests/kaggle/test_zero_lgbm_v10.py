@@ -1,5 +1,3 @@
-"""Unit tests for Zero-LightGBM v10 consolidation (s1u_v5 anchor in v8_unify)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -65,7 +63,6 @@ def _sf_weights() -> slotfill.Weights:
 
 @pytest.mark.parametrize("specuni_anchor", [False, True])
 def test_zero_lgbm_s1u_anchor_invariant_to_legacy_s2(specuni_anchor: bool) -> None:
-    """When base_anchor_col='s1u_v5' and anchor_col='s1u_v5', scrambling legacy s2 changes NOTHING."""
     slots_a = _synthetic_slots(seed=42)
     rng = np.random.default_rng(999)
     scrambled_s2 = np.where(slots_a["written"].to_numpy(), np.nan, rng.normal(50.0, 20.0, size=slots_a.height))
@@ -115,7 +112,6 @@ def test_zero_lgbm_s1u_anchor_invariant_to_legacy_s2(specuni_anchor: bool) -> No
 
 
 def test_zero_lgbm_bundle_serialization_and_legacy_compat(tmp_path: Path) -> None:
-    """Bundle JSON round-trips base_anchor_col/anchor_col and stays compatible with legacy JSONs."""
     pm = PurePhysicsModel(engine_cols=("specuni_score", "s1u_v5"), weights=(0.75, 0.25))
     m1 = Arm1WithinFormulaModel(
         w_s2_gap_z=0.4,

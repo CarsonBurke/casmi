@@ -1,12 +1,3 @@
-"""Portable Kaggle-safe Stage2-v5.2 serving seam and configurable engine registry (`active-v7`).
-
-Guarantees:
-  1. Runtime assertion banning disallowed `pc_sids` features (Kaggle DB parity + SID audit).
-  2. Exact `SpreadFloors` + `FeatureSpec` + LightGBM `.txt` model serialization and scoring.
-  3. Configurable `EngineRegistry` (`engines.json`) with SHA-256 verification so E2E v10.1,
-     Forward-v4.5-hybrid-dag, and TreeCross-v7b slot in cleanly with zero code changes.
-"""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +38,6 @@ REQUIRED_ENGINES = (
 
 
 def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:
-    """Enforce zero `pc_sids` / disallowed-feature contract at export AND inference time."""
     if spec.arm not in ARMS:
         raise ValueError(f"unknown Stage2-v5 arm: {spec.arm}")
     bad = [f for f in spec.names if "sid" in f.lower() or any(tok in f for tok in DISALLOWED_FEATURES)]
@@ -81,7 +71,6 @@ def export_stage2_bundle(
     inputs: dict[str, Path] | None = None,
     feature_extension: str | None = None,
 ) -> Path:
-    """Export a self-contained, SHA-256-sealed Kaggle-safe Stage2-v5.2 ranker artifact."""
     validate_kaggle_safe_spec(spec)
     if feature_extension is not None:
         _validate_feature_extension(spec, feature_extension)
@@ -117,8 +106,6 @@ def export_stage2_bundle(
 
 
 class Stage2V5Ranker:
-    """Drop-in Kaggle-safe Stage2-v5.2 LightGBM ranker with exact `SpreadFloors` binding."""
-
     def __init__(self, bundle_dir: Path):
         self.bundle_dir = Path(bundle_dir)
         manifest = json.loads((self.bundle_dir / "stage2_v5.json").read_text())
@@ -158,11 +145,6 @@ class Stage2V5Ranker:
         self, rows: pl.DataFrame, queries: pl.DataFrame, *,
         mask_writer: bool = False, fp_sidecar: FpSidecar | None = None,
     ) -> np.ndarray:
-        """Build exact Stage2-v5.2 features using bound `SpreadFloors` and predict ranker scores.
-
-        Safe against unsorted `rows` or unsorted `queries`: sorts stably by `qid` internally and restores
-        predictions to the caller's exact input row order.
-        """
         if rows.is_empty():
             return np.empty(0, dtype=np.float64)
         q_sorted = queries.sort("qid")
@@ -227,11 +209,6 @@ def build_engine_registry(
     c3_pool: str = "equal_48",
     c3_width: int = 48,
 ) -> dict:
-    """Build a SHA-256-verified configurable multi-engine pointer manifest (`engines.json`).
-
-    Each entry in `engines` maps role -> `{"path": Path | str, "version": str, "precision": str, "notes": str}`.
-    Allows hot-swapping E2E v10.1, Forward-v4.5-hybrid-dag, or TreeCross-v7b via CLI with zero code edits.
-    """
     missing = [k for k in REQUIRED_ENGINES if k not in engines]
     if missing:
         raise ValueError(f"active-v7 engine registry missing required roles: {missing}")
@@ -271,7 +248,6 @@ def build_engine_registry(
 
 
 def verify_engine_registry(bundle_dir: Path, registry_path: Path | None = None) -> dict:
-    """Verify every engine checkpoint & optional placement/Stage2 manifest inside a staged active-v7 bundle."""
     rpath = registry_path or (bundle_dir / "engines.json")
     reg = json.loads(rpath.read_text())
     if reg.get("format") != REGISTRY_FORMAT:

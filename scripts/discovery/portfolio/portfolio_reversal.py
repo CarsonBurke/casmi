@@ -1,5 +1,3 @@
-"""Minimum owner mass required to erase fixed treatment contrasts."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +16,6 @@ PRIOR = "6342920b98b1398dfa06d933bc74bc98a9cdb7efe0dbe9699a5894cea943e835"
 
 
 def reversal(a, x, v, cap):
-    """Min TV from a with E[v] zero. Crossing to the opposite sign meets this face."""
     if a @ v == 0:
         return 0.0
     n = len(a)

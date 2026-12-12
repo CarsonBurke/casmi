@@ -1,5 +1,3 @@
-"""Production completion keeps acquisition, source probability and drawing prices separate."""
-
 from types import SimpleNamespace
 
 import numpy as np

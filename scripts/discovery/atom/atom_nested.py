@@ -1,5 +1,3 @@
-"""Shared K2 acquisition reader trained on two nested fields of observations."""
-
 import json
 from time import perf_counter
 from typing import NamedTuple

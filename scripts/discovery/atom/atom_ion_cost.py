@@ -1,5 +1,3 @@
-"""Identify limiting GPU kernels in the warmed, captured atom-ion step."""
-
 import json
 
 import torch

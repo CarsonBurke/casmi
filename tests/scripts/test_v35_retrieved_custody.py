@@ -1,5 +1,3 @@
-"""Owner-level catalogue exposure checks on synthetic historical slates."""
-
 import polars as pl
 import pytest
 from scripts.v35.retrieved_fit import quarantine

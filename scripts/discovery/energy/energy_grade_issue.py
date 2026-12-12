@@ -1,5 +1,3 @@
-"""Seal matched aligned and sign-control prices without opening the answer ledger."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +25,7 @@ ISSUE = ROOT / "issue"
 ARMS = ("aligned", "flipped")
 WIDTH = 69632
 SUPPORT = "051f5810cd5e4b4c9ac1ff97534977357de1b8cbe3e67307376103fc319a1fb1"
-KERNEL = "1961f516a1095c8f05327467d9592a0f1245ccf10890fe582e558b49060ae9b8"
+KERNEL = "50ce214f70298bb373891eee9dee422d565ff693d74ceed049f952d57387293b"
 ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
 
 
@@ -160,7 +158,6 @@ def binding(fit, bank, layout, moments):
 
 
 def queries(models, table, moments, owners, order, *, adapter):
-    """Explicitly allocate a distinct projection per arm. Reuse only the physical base table."""
     require(
         tuple(models) == ARMS and all(m.policy == "catalogue" for m in models.values()),
         "wrong paired structure models",
@@ -192,7 +189,6 @@ def project(rows, bank, moments, models, order):
 
 
 def compare(q, models, reader, layout, windows, n):
-    """Use the exact historical FP32 kernel and the packed layout on every measured tile."""
     slots = dict(zip(original.ARMS, models.values(), strict=True))
     shifts = torch.arange(7, -1, -1, device=q.device).byte()
     prices = torch.full((2, n), torch.nan, device=q.device)
@@ -287,7 +283,7 @@ def tape(pin, fit):
 def main():
     from scripts.discovery import energy_moments
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

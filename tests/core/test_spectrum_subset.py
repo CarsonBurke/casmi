@@ -1,5 +1,3 @@
-"""Synthetic selected/full CPU input composition; no neural forward or featurization."""
-
 import hashlib
 import pickle
 from types import SimpleNamespace

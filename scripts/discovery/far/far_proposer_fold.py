@@ -1,5 +1,3 @@
-"""Single-arm worker. One physically projected dictionary and scan array per input batch."""
-
 from __future__ import annotations
 
 import sys

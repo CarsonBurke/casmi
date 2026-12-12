@@ -1,5 +1,3 @@
-"""Validate 37958 baseline parity on production-width synthetic menus only."""
-
 import json
 from time import perf_counter
 

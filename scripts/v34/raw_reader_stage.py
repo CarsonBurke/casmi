@@ -1,5 +1,3 @@
-"""Build the V34 inference-only raw reader. Retain the printed identity separately."""
-
 from __future__ import annotations
 
 import argparse
@@ -68,7 +66,7 @@ def stage(root, directory):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--root", type=Path, default=Path.cwd())
     cli.add_argument("directory", type=Path)
     args = cli.parse_args()

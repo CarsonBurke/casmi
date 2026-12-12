@@ -1,5 +1,3 @@
-"""Synthetic checks of the sealed score handoff and local paired comparison."""
-
 import json
 
 import numpy as np
@@ -64,7 +62,6 @@ def test_ambiguity_by_raw_rounded_gap_keeps_ties_and_enforces_the_census():
 
 
 def issue(tmp_path, monkeypatch, *, fit_edit=None, issue_edit=None, transform=None):
-    """Use the actual frozen producer schema with tiny inert files and no GPU."""
     ref, scores = decisions()
     for key, n in dict(SCANS=5, SLOTS=20, PEAKS=20).items():
         monkeypatch.setattr(judge, key, n)

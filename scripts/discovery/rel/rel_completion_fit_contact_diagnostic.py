@@ -1,5 +1,3 @@
-"""Aggregate post-issue separability of held chances and multi-parent transfer."""
-
 import argparse
 
 import numpy as np
@@ -64,7 +62,7 @@ def inspect():
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    argparse.ArgumentParser().parse_args()
     with usage.Scope() as scope:
         result = inspect()
     doc = dict(

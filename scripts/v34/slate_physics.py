@@ -1,5 +1,3 @@
-"""Authenticated flat FoldA evidence on the development Direct acquisition × drawing grid."""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,7 +59,6 @@ def _physics(path, meta):
 
 
 def load(sha, projection_sha, root=ROOT):
-    """Return read-only obs [selected ions,16] and global [scan × graph keys,4] in projection order."""
     meta = receipt(root, sha)
     require(
         meta["schema"] == SCHEMA
@@ -80,7 +77,6 @@ def load(sha, projection_sha, root=ROOT):
 
 
 def archive():
-    """Load only the three inference axes and both signed 36736 tensors."""
     path = Path("data/tmp/v34_transfer_20261211")
     old = _arrays(path, receipt(path, TRANSFER), ("scan_ids", "rows", "off"))
     path = Path("data/tmp/v34_physics_transfer_20261211")
@@ -91,7 +87,6 @@ def archive():
 
 
 def plan(d, old):
-    """Validate all keys and reuse pointers, returning new positions and the inverse archived vote map."""
     ids, rows, off, reuse = (d[k] for k in ("scan_ids", "rows", "off", "reuse"))
     n = len(ids)
     require(all(a.dtype == np.int64 for a in (ids, rows, off, reuse)), "expected int64 projection")
@@ -132,12 +127,10 @@ def plan(d, old):
 
 
 def _ions(off, rows, counts):
-    """Flat peak indices for a ragged gather, preserving local centroid ordinals."""
     return np.arange(counts.sum()) + np.repeat(off[rows] - (counts.cumsum() - counts), counts)
 
 
 def merge(d, old, new, out):
-    """Scatter paired archive and flat new grid into a single contiguous projection in bounded blocks."""
     missing, _ = plan(d, old)
     if new.get("graph_first", False):
         missing = missing[np.lexsort((d["scan_ids"][missing], d["rows"][missing]))]
@@ -167,7 +160,6 @@ def merge(d, old, new, out):
 
 
 def verify(d, old, out):
-    """Independently replay every old vote, including repetitions and unselected peak scans."""
     _, slots = plan(d, old)
     off, obs, g = d["off"], out["obs"], out["global"]
     require(

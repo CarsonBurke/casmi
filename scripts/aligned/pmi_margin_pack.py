@@ -1,5 +1,3 @@
-"""Bind measured writer fit sources and cached hard-isomer spellings to the V4 embargo."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ def read(path: Path) -> dict:
 
 
 def admit_sources(pack: WriterPack) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, list[Path]]:
-    """Prove the physical scans, owners, and negative roles before reading model inputs."""
     if pack.guard is None or receipt.file_digest(WITNESS)["sha256"] != WITNESS_SHA:
         raise ValueError("unbound writer fit pack or V4 outer witness")
     witness = read(WITNESS)
@@ -107,7 +104,6 @@ def admit_sources(pack: WriterPack) -> tuple[pl.DataFrame, pl.DataFrame, np.ndar
 
 
 def cached_drawings(slates: pl.DataFrame, pack: WriterPack) -> tuple[pl.DataFrame, list[Path]]:
-    """Read existing stereo-free canonical tokens for the signed packed-row identity."""
     from casmi.aligned.score import Candidates
 
     for name, want in C2_SHA.items():
@@ -140,7 +136,7 @@ def cached_drawings(slates: pl.DataFrame, pack: WriterPack) -> tuple[pl.DataFram
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--bundle", type=Path)
     args = parser.parse_args()

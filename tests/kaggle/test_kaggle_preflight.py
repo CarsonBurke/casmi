@@ -1,5 +1,3 @@
-"""The pre-flight's import closure (scripts/kaggle/preflight.py): what the kernel can reach in a staged tree."""
-
 import fcntl
 import importlib.util
 import os
@@ -69,8 +67,6 @@ def test_seed_files_and_further_roots(src, tmp_path_factory):
 
 @pytest.fixture
 def mirror(tmp_path, monkeypatch):
-    """A built mirror venv (stamped with the image requirements' digest) and a no-op `uv` ahead on the path, so
-    `kaggle_env.sh` runs its real lock and sync logic without building or installing anything."""
     import hashlib
     venv = tmp_path / "venv"
     (venv / "bin").mkdir(parents=True)

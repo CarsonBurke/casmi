@@ -1,5 +1,3 @@
-"""Reconstruct the Direct development comparison from frozen proposal and grade archives."""
-
 from __future__ import annotations
 
 import json
@@ -101,7 +99,6 @@ def _proposals(ids):
 
 
 def reference() -> Census:
-    """No new candidate issue, chemistry, optimization or inferred labels."""
     panel, masks = roster(arbitrate.DATA)
     keep = masks["v13_C1C2"] | masks["c3"]
     family, cells = _cells(panel, masks, keep)

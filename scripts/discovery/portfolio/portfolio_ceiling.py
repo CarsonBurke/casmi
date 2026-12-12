@@ -1,5 +1,3 @@
-"""Privileged whole-output switching among archived issuers on previously exposed owners."""
-
 import argparse
 import hashlib
 import json
@@ -165,7 +163,6 @@ def read(role):
 
 
 def limits(x, y, target):
-    """Extrema of E[y] at fixed E[x] over distributions on distinct x."""
     i, j = np.where((x[:, None] < x[None, :]) & (x[:, None] <= target) & (x[None, :] >= target))
     z = y[i] + (target - x[i]) * (y[j] - y[i]) / (x[j] - x[i])
     return [float(z.min()), float(z.max())]

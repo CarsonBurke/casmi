@@ -1,5 +1,3 @@
-"""Register stack specialization for the signed molecular postorders (stack at most 5)."""
-
 from functools import cache
 from pathlib import Path
 
@@ -72,7 +70,6 @@ class _Stack(torch.autograd.Function):
 
 
 def polynomial(phase, charge, keep, parent, children, size):
-    """Only for a certified single postorder tree per row, with trailing padding."""
     if (
         phase.ndim != 3
         or min(phase.shape) < 1

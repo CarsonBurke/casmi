@@ -1,5 +1,3 @@
-"""Build C proposal certificates and transient packed tiles from authenticated raw measurements."""
-
 import numpy as np
 
 from casmi.compile_cache import grant

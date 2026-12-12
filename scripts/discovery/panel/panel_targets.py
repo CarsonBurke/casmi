@@ -1,9 +1,3 @@
-"""Canonical molecular targets for the authenticated prospective TRAIN roster.
-
-Indices within this projection, physical owner IDs and drawn-graph rows are
-three different namespaces. A fit must use the complement for its own teacher.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -111,7 +105,6 @@ class Targets:
     fold = property(lambda self: self._column("fold"))
 
     def indices(self, owner_ids):
-        """Find physical owner IDs in caller order, including repeat acquisitions."""
         ids = np.asarray(owner_ids)
         _require(
             ids.ndim == 1 and ids.size and ids.dtype.kind in "iu" and ids.min() >= 0 and ids.max() < 2**32,
@@ -132,12 +125,10 @@ class Targets:
         return np.flatnonzero(fit)
 
     def teacher(self, plan: nested.Plan, teacher: nested.Teacher):
-        """Sorted target indices for a complete teacher fit, excluding all declared folds."""
         _require(type(plan) is nested.Plan, "expected nested plan")
         return self._fit(plan.fit_rows(teacher), teacher)
 
     def for_plan(self, plan: nested.Plan, receiver: int, role="fit"):
-        """Signed kwargs for Features.assemble() on a ranker's fit rows only."""
         _require(type(plan) is nested.Plan and role == "fit", "only ranker fit labels")
         pairs = plan.ranker_rows(receiver, role)
         selector = plan.splits[receiver].selection

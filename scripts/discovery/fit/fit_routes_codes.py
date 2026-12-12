@@ -1,5 +1,3 @@
-"""Persist sparse rooted codes and packed public fields on the original physical graph axis."""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +56,6 @@ def compact(lengths, codes):
 
 
 def physical(grid, off, lo, hi):
-    """Address packed presence rows in the graph store. Only the representatives have fingerprints."""
     pos = np.arange(lo, hi, dtype=np.int32)
     index = np.searchsorted(off, pos, side="right") - 1
     return (grid.off[index] + pos - off[index]).astype(np.int32)

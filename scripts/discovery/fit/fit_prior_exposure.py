@@ -1,5 +1,3 @@
-"""FIT-only audit of 38539's inherited exclusion rule. No weights or predictions exported."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ def read(path, pin):
 
 
 def assignments(bank, lex):
-    """Read only the 70,902 FIT assignment bytes. No panel-wide declarations or evaluation labels."""
     receipt = json.loads(read(TRANSFER / "fit/fit.json", TRANSFER_PIN))["contract"]
     require(receipt["upstream"]["menu"] == rel_issue_release.FIT, "different menus")
     fold = np.frombuffer(read(TRANSFER / "fold.u8", receipt["folds"]), np.uint8)
@@ -68,7 +65,6 @@ def assignments(bank, lex):
 
 
 def draw(bank, slots, exclude, groups, *, verify=False):
-    """Replay selected formulas only. Return epochs per compact catalogue slot, padded by one zero."""
     native = np.diff(bank.off)[groups]
     offset = np.r_[0, native.cumsum()]
     origin = np.full(len(bank.formula), -1, np.int64)
@@ -115,7 +111,6 @@ def draw(bank, slots, exclude, groups, *, verify=False):
 
 
 def population(bank, slots, train):
-    """Count formulas once per training role, including absent answers and exhausted groups."""
     n = np.diff(bank.off)
 
     def count(mask):
@@ -166,7 +161,6 @@ def population(bank, slots, train):
 
 
 def filtered_rr(scores, answer, allowed):
-    """Keep the original retained menu. Lost answers and empty rows have zero credit."""
     live = answer & allowed
     truth = scores[np.arange(len(scores)), answer.argmax(1)]
     above, tied = metric.place(scores, truth[:, None])
@@ -176,7 +170,6 @@ def filtered_rr(scores, answer, allowed):
 
 
 def compare(bank, slots, route, which, actual, nominated, prices):
-    """No use of outcomes to select model, threshold or candidate. Count both fixed contact masks."""
     train = route != which
     rows = np.flatnonzero(~train)
     g = bank.group[rows]
@@ -248,7 +241,6 @@ def compare(bank, slots, route, which, actual, nominated, prices):
 
 
 def suppression(cells, p):
-    """Compare actual contact to uniform exposure at the observed formula mix."""
     eligible, contact = cells[:, p > EPOCHS * K]
     expected = eligible * (EPOCHS * K / p[p > EPOCHS * K])
     n = int((eligible > 0).sum())

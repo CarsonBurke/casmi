@@ -1,6 +1,3 @@
-"""The S2o overlay patch (`kaggle/overlay_s2o`): the frozen W1 tree's submit.py and rank.py with omni's channels
-joined before stage 2. Run in a copy of the frozen tree with the patch laid over it, as the staged overlay is."""
-
 import ast
 import json
 import os
@@ -569,9 +566,6 @@ def test_withheld_analog_features_leave_out_only_the_candidates_own_structure(tr
 
 
 def test_own_keys_key_exactly_the_rows_that_share_a_key_with_an_analog(tree):
-    """The text gate is main's (`casmi.structure.composition`): a ring closure across a dot is a bond (`C1.C1` is
-    ethane, the old tokenizer's miss), an unknown composition or ring count matches any, a salt meets its
-    metal-bonded drawing, and the result is keying every row then keeping those an analog of the query shares."""
     done = run(tree, """
         import polars as pl
         from casmi.analogs import own_keys

@@ -1,5 +1,3 @@
-"""Train four family-isolated calibration roots beneath the fixed outer FIT split."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ DONOR = transfer_fit.PAIR
 
 
 def structure_parents():
-    """Bind the actual 38539 Structure parent protecting each pair."""
     doc = read_receipt(rel_oof.ROOT / "fit.json", rel_issue_release.OOF)
     plan = rel_oof._plan()
     require(
@@ -67,7 +64,6 @@ def structure_parents():
 
 
 def route(i, folds, family, teacher):
-    """Any other donor's search model trained on the very family being predicted."""
     require(
         type(i) is int and i in FOLDS and folds.ndim == 1 and folds.shape == family.shape,
         "invalid scoring role",
@@ -269,7 +265,7 @@ def verify(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=("plan", "profile", "fit"))
     p.add_argument("--pin")
     args = p.parse_args()

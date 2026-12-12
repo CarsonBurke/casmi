@@ -1,5 +1,3 @@
-"""Restore only the temporary capped scores, authenticated against the original Structure release."""
-
 from pathlib import Path
 from time import perf_counter
 

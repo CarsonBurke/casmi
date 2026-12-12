@@ -1,6 +1,3 @@
-"""The admission ledger scripts/host/gpuscope uses (`casmi_admission`), and gpuscope's rule. A fault here raises no
-error: it oversubscribes host memory or VRAM (an OOM kill of another line's job), lets a newer job overtake an older
-one for ever, or idles the card behind a share nobody holds."""
 import importlib.machinery
 import importlib.util
 import os
@@ -134,15 +131,12 @@ def test_unmeasured_resources_count_declarations_only():
 
 
 def test_more_workers_than_the_hosts_limit_need_the_leads_approval():
-    """The lead's rule of 2026-11-23: 4 workers or fewer; more only with an explicit OK."""
     assert admission.over_limit("--threads", admission.MAX_WORKERS, None) is None
     assert "--lead-approved" in admission.over_limit("--threads", admission.MAX_WORKERS + 1, None)
     assert admission.over_limit("--cpus", 8, "quiet host, lead 14:10") is None
 
 
 def test_a_job_granted_more_cpus_than_the_limit_runs_on_the_limit():
-    """mlq may grant more (a direct --cpus 8, or the grant it doubles for a starved command): the job is narrowed to
-    MAX_WORKERS CPUs, which everything it execs inherits, with its grant and pools; an approved job keeps them."""
     set_to = []
     env = {"MLQ_CPUS": "8", "OMP_NUM_THREADS": "8", "POLARS_MAX_THREADS": "2", "OTHER": "8"}
     granted = admission.clamp_cpus(env, getaffinity=lambda pid: set(range(8)),
@@ -176,8 +170,6 @@ def test_gpuscope_under_controlled_admission_runs_the_command_on_the_limit():
 
 
 def test_no_script_submits_more_cpus_than_the_hosts_limit():
-    """A literal mlq `--cpus` above MAX_WORKERS in a script bypasses cpujob's and snap_submit's check (coupling_submit.sh
-    asked 12, the fcp and fragment-pooling submitters 8, until 2026-11-23)."""
     root = HOST.parents[1]
     pattern = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?(\d+(?:\.\d+)?)""")
     wide = [f"{p.relative_to(root)}:{n}" for d in ("scripts", "src") for p in sorted((root / d).rglob("*"))
@@ -196,8 +188,6 @@ CPUS_BOUNDED = {
 
 
 def test_an_mlq_cpus_from_a_variable_is_bounded_where_it_is_set():
-    """A variable --cpus hides its value from the literal check above: scripts/ranker/queue.sh asked 5 and 6 through
-    job()'s argument until 2026-11-23. Each one must be bounded, and listed here with how."""
     root = HOST.parents[1]
     literal = re.compile(r"""--cpus['"]?(?:,|\s|=)\s*['"]?\d""")
     named = re.compile(r"""--cpus(?:['"],|\s|=)\s*['"]?(?:\$|f["']|str\(|[A-Za-z_])""")
@@ -210,8 +200,6 @@ def test_an_mlq_cpus_from_a_variable_is_bounded_where_it_is_set():
 
 
 def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
-    """23741's family queued `mlq submit -- gpuscope --mem 4G ...`: gpuscope's --mem was no admission, and mlqd capped
-    and charged the job its 24G default."""
     assert admission.undeclared(4096, 4 * 2 ** 30) is None
     assert admission.undeclared(4096, int(4.5 * 2 ** 30)) is None
     assert admission.undeclared(4096, 20 * 2 ** 30) is None
@@ -232,8 +220,6 @@ SUBMIT_PASSES_THROUGH = {
 
 
 def _mlq_submits(path: Path):
-    """The mlq submit commands in `path`: each Python list holding "mlq", "submit" (with its source), and each shell
-    command line (continuations joined) that runs `mlq submit`."""
     import ast
 
     text = path.read_text(errors="replace")
@@ -254,8 +240,6 @@ def _mlq_submits(path: Path):
 
 
 def test_every_mlq_submit_declares_memory():
-    """mlqd caps and charges a job given no --memory at its 24G default (config.toml), which holds every start behind
-    it on a host with 11-18G available."""
     root = HOST.parents[1]
     bare, seen = [], 0
     for d in ("scripts", "src"):

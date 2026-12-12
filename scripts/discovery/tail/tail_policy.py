@@ -1,14 +1,3 @@
-"""Price exposure of already scored Direct tail keys under a shared hard cap.
-
-The upstream caller authenticates a receipt covering acquisition, full pre-cut
-support, score provenance, calibration weights and training exclusions. Bind that
-receipt's SHA-256 to this decision's exact forecast, prices and caps at issuance.
-Recomputing the expected digest at decision time defeats the integrity check.
-
-One price buys eligibility for the whole primary tail. No evidence changes.
-This controls ranking support only and cannot price discovery of unknown keys.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -31,8 +20,6 @@ TICKS = 1 << 40
 
 @dataclass(frozen=True, slots=True)
 class Plan:
-    """Owner-aligned decisions in ascending owner order. Errors are mean RR units."""
-
     owners: tuple[str, ...]
     budget: int
     selection: rv.Selection
@@ -117,18 +104,10 @@ def fingerprint(
     *,
     source_sha256: str,
 ) -> str:
-    """Commit this forecast and resource decision alongside its upstream receipt."""
     return _bind(forecasts, costs, budgets, source_sha256)[0]
 
 
 def _apportion(probabilities):
-    """Normalize once. Round joint probabilities by largest exact remainder.
-
-    All binary64 denominators divide their maximum. Only temporary integers
-    need to accommodate subnormals. Equal remainders follow committed key order.
-    Bound TV to the normalized law and absolute normalization correction,
-    rounding both bounds *up* to whole ticks.
-    """
     ratios = [float(p).as_integer_ratio() for p in probabilities]
     denominator = max(d for _, d in ratios)
     numerators = [n * (denominator // d) for n, d in ratios]
@@ -172,20 +151,6 @@ def allocate(
     source_sha256: str,
     expected_sha256: str,
 ) -> tuple[Plan, ...]:
-    """One optimum per requested cap using repository expected ties on log scores.
-
-    Costs are fixed additive integers, including an explicit zero when there
-    is no tail. Unchanged slates always remain available for free. No realized
-    answers, rescored keys or post-action changes are inputs.
-
-    Error bounds compare to the binary64 exponential probabilities. For any
-    fixed action the RR lies in [0,1], so rounding costs at most total variation.
-    Comparing two actions doubles that term, plus one normalization error
-    since their RR difference has magnitude at most one. The optimum under
-    the rounded probabilities has zero regret there. Only owners with an
-    affordable second action can contribute to regret. These guarantees do
-    not address forecast error or literal tie breaking in the issued lists.
-    """
     digest, owners, rows = _bind(forecasts, costs, budgets, source_sha256)
     if type(expected_sha256) is not str or digest != expected_sha256:
         raise ValueError("Different tail decision digest")

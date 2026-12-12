@@ -1,5 +1,3 @@
-"""A single sequential traversal of graph and public records on the shared physical axis."""
-
 import hashlib
 import json
 from collections import deque
@@ -86,11 +84,6 @@ def _tile(data, terms, consumer, verify):
 
 
 def stream(root, pins, terms, prepare, consumer, *, workers, verify=None, selected=None):
-    """prepare(left,stop) returns the sorted live block ordinals and consumer-specific spans.
-
-    Every worker consumes disjoint output positions. Keep only compressed payloads
-    in the queue. File order stays linear regardless of completion order.
-    """
     if workers < 1:
         raise ValueError("empty worker grant")
     root = Path(root)

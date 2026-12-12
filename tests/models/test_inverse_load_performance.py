@@ -1,4 +1,3 @@
-"""Checkpoint placement preserves parameters and both random-number streams."""
 from pathlib import Path
 
 import pytest

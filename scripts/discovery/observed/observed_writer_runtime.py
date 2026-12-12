@@ -1,5 +1,3 @@
-"""Run catalogue, completion and public-parent reconstruction on the same measured inputs."""
-
 from __future__ import annotations
 
 import json

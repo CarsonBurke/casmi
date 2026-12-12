@@ -1,42 +1,3 @@
-"""Clean Slim-Stack Open-Support Issuer v1 (Pillar 2 for 0.60+ Flagship Release).
-
-Production-grade, 100% CPU, regularized, low-DOF Two-Head Open-Support Exact-Key Issuer
-that replaces legacy `s2` + `Arm1` + `Arm2` + `slot_fill` + all 6 dead Stage-B engines
-(`Fwd5`, `Fwd4.5`, `TC-v3`, `TC-v7b`, `SpecUni v29`, `e2e_p_absent`), saving
-`72.5 min / 2,000q` on `2xT4`.
-
-Architecture:
-  1. Pure-Physics Slim Head (`u_phys`):
-     - LightGBM LambdaRank trained strictly on Slim `D_full` ONLY (`Forward-v6b` +
-       `E2E-v10.2` + `E2E-v2` + pure spectrum-conditioned FormulaHead + plug-in physics
-       slot for `SpecMaster-Physics v1`), with `z`/`pct`/`gap`/`fgap`/`fpct`/`fmean`/
-       `fmax_gap` computed purely from physics (`0.0 ULP` invariant to priors & legacy ranks).
-     - Strictly SwapGuard-clean (`perm <= 0.098`, `med_rho <= 0.150`).
-  2. Clean Full Slim Head (`u_full`):
-     - LightGBM LambdaRank trained strictly on Slim `7_ALL_CLEAN`:
-       `D_full + A1 (clean non-pc_sids, non-in_library prior) + B (big-endian SpecEmbed-v3
-       + atomic verified C1 v4) + C (c2 + s1u_v5) + F (route)`.
-     - Asserts ZERO `pc_sids`, ZERO `in_library`, ZERO legacy `s2`, ZERO scrapped engines.
-  3. Scan-Count-Invariant Flat-Top Deadband `fit_gate`:
-     - Low-DOF regularized logistic model over 15 query-level absolute spectral-fit sensors
-       (`qmax_5`, `qmean_5`, `has_sens_5` from `fwd6_explained`, `fwd6_lce`, `e2e_v10`,
-       `e2e_v2`, `s1u_v5`), trained strictly on W1 with coherent-swap negatives.
-     - Smooth flat-top deadband: `fg_eff == 1.0` for `fit_gate >= 0.40`, `fg_eff == 0.0`
-       for `fit_gate <= 0.15`.
-     - Algebraic gating: `score_db = u_phys + fg_eff * (u_full - u_phys)`, reducing
-       ALGEBRAICALLY (`0.0 ULP`) to pure-physics `u_phys` when `fg_eff == 0.0` and to full
-       `u_full` when `fg_eff == 1.0`.
-  4. Calibrated Open-Support Exact-Key Issuance (`issue_top25`):
-     - Dedicated Clean Stage-A Non-DB Ranker (`u_nondb_sa`) + prevalence-calibrated low-DOF
-       query-level DB-vs-NonDB arbiter (`p_sa_nondb`, `pi_p50 ~ 0.19-0.21`) + physics-margin
-       Rank-1 protection.
-     - DB-only uncertainty/absence gate (`p_absent_db`) + pure-physics Pass-2 scorer + hard
-       boolean `p2_eligible` mask for Pass-2 writers (`GC v4` + `IsoRefine`).
-     - Atomic single-record verified `C1BagGraphMatcher v4` (`0.85/0.65`, `>=2` peaks, `0` FP).
-     - Canonical `metric_key` deduplication BEFORE Top-25 capping.
-     - Clean plug-in interface (`attach_extra_physics_parquets`, `PLUGIN_SPECMASTER_PHYSICS`).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -129,7 +90,6 @@ _FORBIDDEN_PLUGIN_SUBSTRINGS: tuple[str, ...] = (
 
 
 def is_allowed_extra_physics_col(col: str, *, slim_engines: bool = True) -> bool:
-    """Strict case-insensitive allowlist check for pure-physics plug-in columns."""
     col_l = col.lower()
     if col_l in _KEY_COLS or col_l in BANNED_LEGACY_AND_LEAK_COLUMNS:
         return False
@@ -147,7 +107,6 @@ def _align_feature_matrix(
     *,
     context: str,
 ) -> np.ndarray:
-    """Align feature matrix `x` strictly by persisted feature name order; fail closed on missing columns."""
     if tuple(present_names) == tuple(expected_names):
         return x
     name_to_idx = {nm: i for i, nm in enumerate(present_names)}
@@ -173,7 +132,6 @@ _VALID_E2E_EQ_MODES: frozenset[str] = frozenset({"none", "coalesce", "coalesce_a
 
 
 def _stagea_pass2_exprs(out: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
-    """Return `(is_stagea_expr, is_p2_expr)` with explicit Stage-A precedence over Pass-2 flags."""
     p2_cols = [c for c in ("is_pass2_c3", "is_gc_v3", "is_pass2") if c in out.columns]
     if p2_cols:
         raw_p2_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in p2_cols])
@@ -189,8 +147,6 @@ def _stagea_pass2_exprs(out: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
 
 
 def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFrame:
-    """Fail-closed substitution of `fwd6v2_*` into `fwd6_*` on Stage-A (`~is_pass2`) rows;
-    only Pass-2 rows may fall back to legacy `fwd6_*` via coalesce."""
     is_stagea_expr, is_p2_expr = _stagea_pass2_exprs(out)
 
     sub_exprs: list[pl.Expr] = []
@@ -247,7 +203,6 @@ def verify_e2e_eq_provenance(
     e2e_eq_dir: Path,
     panels: tuple[str, ...] = _E2E_EQ_VERIFIED_PANELS,
 ) -> dict[str, Any]:
-    """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
     prov_path = e2e_eq_dir / "provenance.json"
     if not prov_path.is_file():
         prov_path = e2e_eq_dir.parent / "provenance.json"
@@ -305,7 +260,6 @@ def verify_e2e_eq_parquet_paths(
     *,
     require_e2e_eq: bool = False,
 ) -> None:
-    """Fail-closed provenance check for any parquet in `extra_physics_parquets` carrying `e2e_*_eq_score`."""
     verified_dirs: dict[Path, set[Path]] = {}
     found_verified_e2e = False
     for p_raw in extra_physics_parquets or ():
@@ -337,14 +291,6 @@ def _apply_e2e_eq(
     allow_partial_stagea: bool = False,
     max_null_frac: float = 0.10,
 ) -> pl.DataFrame:
-    """Fail-closed application of equal-evidence `e2e_v10_eq_score` & `e2e_v2_eq_score` on Stage-A.
-
-    - `mode == "coalesce"`: fills ONLY missing (`null` or non-finite) `e2e_score` / `e2e_v2_score`,
-      leaving all existing finite scores untouched.
-    - `mode == "substitute"`: replaces `e2e_score` and `e2e_v2_score` on Stage-A (`~is_pass2`)
-      rows and clears Stage-A `e2e_tta_score` / `e2e_tta_stock` so DB + SA_edit + SA_wri share
-      100% symmetric no-RAG E2E-v10.2 & E2E-v2 physics.
-    """
     if mode not in _VALID_E2E_EQ_MODES:
         raise ValueError(f"[{context}] Invalid e2e_eq_mode={mode!r}; expected one of {sorted(_VALID_E2E_EQ_MODES)}")
     if mode == "none":
@@ -486,19 +432,6 @@ def attach_extra_physics_parquets(
     substitute_fwd6v2: bool = False,
     e2e_eq_mode: str = "none",
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
-    """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
-
-    Joins on `["qid", "ik14"]` when both frames have `ik14` (avoiding dropped tautomer
-    scores when external physics exports are keyed by `ik14`), falling back to
-    `["qid", "metric_key"]` only if `ik14` is absent.
-    Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
-    built-in non-plugin columns. When `allowed_cols` is provided (e.g. from a trained model's
-    `cfg.extra_physics_cols`), only columns in `allowed_cols` are attached.
-    When `substitute_fwd6v2=True`, `fwd6v2_lce_bilat` and `fwd6v2_explained` (when present)
-    replace legacy `fwd6_lce_bilat` and `fwd6_explained` via coalesce (preserving Pass-2 rows
-    where `fwd6v2_*` is null) instead of duplicating them as extra columns.
-    Returns `(enriched_df, attached_physics_col_names)`.
-    """
     if e2e_eq_mode not in _VALID_E2E_EQ_MODES:
         raise ValueError(
             f"[attach_extra_physics_parquets] Invalid e2e_eq_mode={e2e_eq_mode!r}; expected {sorted(_VALID_E2E_EQ_MODES)}"
@@ -581,7 +514,6 @@ def attach_extra_physics_parquets(
 
 
 def flat_top_deadband(fit_gate: np.ndarray, *, lo: float = 0.15, hi: float = 0.40) -> np.ndarray:
-    """Smooth cubic flat-top deadband: exact 0.0 for <= lo, exact 1.0 for >= hi."""
     fg = np.asarray(fit_gate, dtype=np.float64)
     u = np.clip((fg - float(lo)) / max(float(hi - lo), 1e-6), 0.0, 1.0)
     return u * u * (3.0 - 2.0 * u)
@@ -593,7 +525,6 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 
 
 def _cap_below_monotonic(lp: np.ndarray, ceiling: float) -> np.ndarray:
-    """Shift log-scores down monotonically so max(lp) <= ceiling without flattening spread into ties."""
     if len(lp) == 0:
         return lp
     mx = float(np.max(lp))
@@ -608,7 +539,6 @@ def _log_softmax_1d(x: np.ndarray) -> np.ndarray:
 
 
 def _dedup_by_key_max(vals: np.ndarray, keys: Sequence[str]) -> tuple[list[str], np.ndarray]:
-    """Aggregate row scores by canonical `metric_key` (`max` per key) in deterministic sorted key order."""
     by_key: dict[str, float] = {}
     for v, k in zip(vals.tolist(), keys, strict=True):
         fv = float(v)
@@ -620,9 +550,6 @@ def _dedup_by_key_max(vals: np.ndarray, keys: Sequence[str]) -> tuple[list[str],
 
 
 def _dedup_log_softmax_1d(scores: np.ndarray, keys: Sequence[str], temp: float) -> np.ndarray:
-    """Compute log-softmax strictly over deduplicated canonical `metric_key`s (`max` per key)
-    in canonical-key-sorted order before mapping back to rows, so duplicate rows and input
-    row ordering have exact 0.0 ULP effect (no floating-point summation-order drift)."""
     t = max(float(temp), 0.1)
     if len(scores) <= 1:
         return _log_softmax_1d(scores / t)
@@ -634,8 +561,6 @@ def _dedup_log_softmax_1d(scores: np.ndarray, keys: Sequence[str], temp: float) 
 
 @dataclass
 class RegularizedLogisticModel:
-    """Low-DOF L2-regularized logistic regression (pure NumPy/SciPy, JSON-serializable)."""
-
     feature_names: tuple[str, ...]
     mu: np.ndarray
     sd: np.ndarray
@@ -671,17 +596,6 @@ class RegularizedLogisticModel:
 
 @dataclass
 class FitGateV2Model:
-    """Regime- and adduct-invariant same-candidate spectral-fit gate (v2).
-
-    Evaluates zero-prior-bias orthogonal spectral sensors (`s1u_v5`, `fwd6_expl`,
-    `e2e_v10`, `e2e_v2`, plus any plugged-in `--extra-physics-dir` sensors) on the
-    SAME candidate `i`, renormalizing weights over finite sensors (ZERO missingness
-    penalty, ZERO `ana_lib` prior-leak, 100% slate-size invariant).
-
-    All sensor quantiles `(q50, q95 - q50)` and flat-top deadband thresholds
-    `(deadband_lo, deadband_hi)` are fitted strictly on W1 training folds' DB rows.
-    """
-
     sensor_names: tuple[str, ...]
     sensor_weights: tuple[float, ...]
     sensor_floors: tuple[float, ...]
@@ -850,7 +764,6 @@ def fit_regularized_logistic(
     sample_weight: np.ndarray | None = None,
     l2: float = 1e-2,
 ) -> RegularizedLogisticModel:
-    """Fit L2-regularized binary logistic regression via L-BFGS-B."""
     xf = np.asarray(x, dtype=np.float64)
     yf = np.asarray(y, dtype=np.float64)
     if sample_weight is None:
@@ -892,8 +805,6 @@ def fit_regularized_logistic(
 
 @dataclass
 class CleanSlimFeatures:
-    """Strictly leak-free flat feature bundle extracted from a canonical mixed slate."""
-
     qids: np.ndarray
     unique_qids: np.ndarray
     q_order: np.ndarray
@@ -954,7 +865,6 @@ def verify_isodiff_provenance(
     isodiff_dir: Path,
     panels: tuple[str, ...] = ISODIFF_VERIFIED_PANELS,
 ) -> dict[str, Any]:
-    """Fail-closed SHA-256 verification of `isodiff_dir` sidecars and checkpoint against `provenance.json`."""
     prov_path = isodiff_dir / "provenance.json"
     if not prov_path.is_file():
         prov_path = isodiff_dir.parent / "provenance.json"
@@ -1006,11 +916,6 @@ def attach_isodiff_parquets(
     verify_provenance: bool = False,
     min_roster_overlap: float = 0.90,
 ) -> pl.DataFrame:
-    """Left-join Top-K IsoDiff-v3 finalist columns (`isodiff_v3_delta/gate/score`) strictly for exact-key posterior use.
-
-    Never duplicates rows and never adds columns to 96-row base LGBM `extra_physics_cols`.
-    Enforces optional provenance SHA-256 verification and fail-closed finalist-roster alignment.
-    """
     if not isodiff_parquets:
         return df
     verified_dirs: dict[Path, set[Path]] = {}
@@ -1124,17 +1029,6 @@ def extract_clean_slim_features(
     c1_min_peaks: int = 2,
     c1_in_u_full: bool = True,
 ) -> CleanSlimFeatures:
-    """Extract strictly leak-free Slim features from a canonical mixed slate.
-
-    Invariants:
-      - `x_phys` reads ONLY surviving Slim physics engines (`Fwd6b`, `E2E-v10.2`, `E2E-v2`
-        + optional plug-in physics) + pure spectrum-conditioned FormulaHead.
-        It is `0.0 ULP` invariant to any prior (`A1`), `c2`, `s1u_v5`, `B`, `F`, or legacy
-        rank (`s2`, `base_score`, `u_member`, `release`).
-      - `x_full` reads ONLY `D_full + A1 (clean non-pc_sids, non-in_library) + B (SE3 + C1 v4)
-        + C (c2 + s1u_v5) + F (route)`.
-      - Strictly asserts ZERO `pc_sids`, ZERO `in_library`, ZERO legacy `s2`, ZERO scrapped engines.
-    """
     extra_set = set(extra_physics_cols)
     drop_inline_opt = [c for c in ("su30_norag", "su30_fwd") if c in df.columns and c not in extra_set]
     if drop_inline_opt:
@@ -1889,7 +1783,6 @@ def _eng_head_to_head_diff(
     scale: float = 1.0,
     use_arcsinh: bool = False,
 ) -> float:
-    """Scale-normalized pure-physics head-to-head margin `max_nd(arr) - max_db(arr)`."""
     dm = _safe_max(arr[db_idx], np.nan)
     nm = _safe_max(arr[nd_idx], np.nan)
     if not (np.isfinite(dm) and np.isfinite(nm)):
@@ -1908,14 +1801,6 @@ def _sa_nd_top_key_phys_margin(
     *,
     require_s1u: bool = True,
 ) -> tuple[bool, float]:
-    """Row-order & duplicate-row invariant `(nd_top_has_core_phys, dp_top)` from the SINGLE winning `SA_nd` row.
-
-    Selects the single winning `SA_nd` row via the exact final issuance tie-break
-    `(-u_nondb_sa, metric_key, -is_phys_elig, -u_phys, smiles)` and evaluates `is_phys_elig`
-    (`has_core_phys & isfinite(raw_s1u)` when `require_s1u=True`, else `has_core_phys`)
-    strictly on that winning row (NEVER mixing `u_nondb_sa`, `u_phys`, and `has_core_phys` across
-    different tautomer/duplicate rows of the same `metric_key`).
-    """
     if len(nd_idx) == 0 or len(db_idx) == 0:
         return False, -4.0
     db_up_max = float(np.max(u_phys[db_idx]))
@@ -1949,7 +1834,6 @@ def _cap_nd_challengers_by_key(
     db_tail_floor: float,
     k_cap: int,
 ) -> np.ndarray:
-    """Keep the top-`k_cap` unique canonical `SA_nd` keys at their scores and push the rest below `db_tail_floor`."""
     if k_cap <= 0 or len(lp_nd) <= k_cap:
         return lp_nd
     ukeys, uvals = _dedup_by_key_max(lp_nd, nd_keys)
@@ -1988,13 +1872,6 @@ def build_query_arbiter_features(
     *,
     require_s1u: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build per-query `(x_db_absent, x_sa_arbiter)` matrices strictly aligned to `feats.unique_qids`.
-
-    All `DB` and `SA_nd` distributions are aggregated by canonical `metric_key` (`max` per key)
-    before computing margins, entropies, or top-1 physics differences so exact duplicates and
-    row permutations have 0.0 ULP effect. `x_sa_arbiter` is strictly pure-physics + `jdiff`
-    (ZERO catalogue priors, ZERO prior-contaminated `db_u_full_ent`, ZERO absolute `fit_gate`).
-    """
     nq = len(feats.unique_qids)
     x_db_abs = np.zeros((nq, len(DB_ABSENT_FEATURE_NAMES)), dtype=np.float64)
     x_sa_arb = np.zeros((nq, len(SA_ARBITER_FEATURE_NAMES)), dtype=np.float64)
@@ -2151,8 +2028,6 @@ class CleanSlimIssuerConfig:
 
 @dataclass
 class CleanSlimFoldModel:
-    """Single fold of the Two-Head Clean Slim-Stack Open-Support Issuer."""
-
     fold: int
     u_phys_booster: lgb.Booster
     u_full_booster: lgb.Booster
@@ -2221,7 +2096,6 @@ def _train_lgb_lambdarank(
     workers: int,
     seed: int,
 ) -> tuple[lgb.Booster, int]:
-    """Train LambdaRank with smooth NDCG@25 nested inner-fold early stopping."""
     params = {
         "objective": "lambdarank",
         "metric": "ndcg",
@@ -2252,7 +2126,6 @@ def _train_lgb_lambdarank(
 
 
 def _add_max_sensor_col(q_fit: np.ndarray) -> np.ndarray:
-    """Zero `qmean_5` (cols 5..9) so `fit_gate` reads strictly slate-size-invariant `qmax_5 + has_5`."""
     out = q_fit.copy()
     out[:, 5:10] = 0.0
     return out
@@ -2264,7 +2137,6 @@ def _train_fit_gate_on_w1(
     workers: int = 4,
     seed: int = 20261205,
 ) -> RegularizedLogisticModel:
-    """Train slate-size-invariant joint 5-sensor `fit_gate` strictly on W1 + coherent-swap negatives."""
     _ = workers
     rng = np.random.default_rng(seed)
     n_pos = len(q_fit_tr)
@@ -2298,7 +2170,6 @@ def _compute_sg_phys_anchors(
     feats: CleanSlimFeatures,
     extra_physics_cols: Sequence[str],
 ) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Compute SwapGuard-clean pure-spectrum anchor `(sg_phys_cons, sg_phys_c1_safe, has_anchor)`."""
     n = len(feats.qids)
     pnames = list(feats.phys_feat_names)
     i_e10 = pnames.index("e2e_v10__z") if "e2e_v10__z" in pnames else -1
@@ -2353,12 +2224,6 @@ def _calibrate_sa_interleave_inner(
     q_to_pool: Mapping[int, str],
     cfg: CleanSlimIssuerConfig,
 ) -> tuple[float, float, float]:
-    """Low-DOF nested inner-fold calibration of `(sa_logit_shift, sa_temp_db, sa_temp_nd)`.
-
-    Evaluates the exact v2.3 pure-physics-gated smooth Bayes interleaving rule strictly on
-    the nested W1 inner fold (`(val_fold + 1) % 5`), maximizing weighted MRR@25 (protecting
-    `W1_EnvNP_DB` & `C1/C2` against non-DB Rank-1 theft while capturing `W1 C3`).
-    """
     inner_qis = np.flatnonzero(inner_q_mask)
     if len(inner_qis) == 0:
         return -0.90, 0.70, 0.75
@@ -2467,7 +2332,6 @@ def train_clean_slim_fold(
     workers: int = 4,
     seed: int = 20261205,
 ) -> tuple[CleanSlimFoldModel, dict[str, Any]]:
-    """Train one fold of the Two-Head Clean Slim-Stack Issuer using nested `(val_fold+1)%5` calibration."""
     inner_fold = (val_fold + 1) % 5
     q_to_fold = dict(zip(w1_owners["qid"].to_list(), fold_ids.tolist(), strict=True))
     q_to_truth = dict(zip(w1_owners["qid"].to_list(), w1_owners["truth_key"].to_list(), strict=True))
@@ -2725,8 +2589,6 @@ def train_clean_slim_fold(
 
 
 class CleanSlimStackIssuer:
-    """Production Two-Head Clean Slim-Stack Open-Support Issuer (1..5 fold ensemble)."""
-
     def __init__(self, cfg: CleanSlimIssuerConfig, folds: Sequence[CleanSlimFoldModel]) -> None:
         if not folds:
             raise ValueError("CleanSlimStackIssuer requires at least one fold model.")
@@ -2737,8 +2599,6 @@ class CleanSlimStackIssuer:
         self,
         feats: CleanSlimFeatures,
     ) -> dict[str, np.ndarray]:
-        """Compute ensemble-averaged `u_phys`, `u_full`, `u_nondb_sa`, `fit_gate`, `fg_eff`,
-        `score_db`, `p_absent_db`, and `p_sa_nondb`."""
         if tuple(feats.extra_physics_cols) != tuple(self.cfg.extra_physics_cols):
             raise ValueError(
                 f"[CleanSlimStackIssuer.predict_components] extra_physics_cols mismatch: "
@@ -2886,18 +2746,6 @@ class CleanSlimStackIssuer:
         physics_only: bool = False,
         extra_physics_parquets: Sequence[Path | str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        """Open-Support Exact-Key Top-25 Issuance.
-
-        Enforces:
-          1. Algebraic flat-top deadband `fit_gate`: when `fg_eff == 0.0`, DB scoring
-             reduces identically to pure-physics `u_phys` (`0.0 ULP`) and non-DB intrusion
-             is gated off -> strict Terminal Mixed-Roster & DB-Roster SwapGuard PASS.
-          2. Atomic verified `C1BagGraphMatcher v4` (`>= 0.85`, `>= 2` peaks, `0` FP).
-          3. Hard boolean `p2_eligible` mask for Pass-2 writers (`GC v4` + `IsoRefine`).
-          4. Prevalence-calibrated DB-vs-NonDB Bayesian interleaving with physics-margin
-             Rank-1 protection (`0` R1 theft on H1, `<= 1` on NP500).
-          5. Canonical `metric_key` dedupe BEFORE capping at Top-`k`.
-        """
         need_e2e_eq = self.cfg.e2e_eq_mode != "none"
         if extra_physics_parquets and (self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2 or need_e2e_eq):
             df_use, _ = attach_extra_physics_parquets(
@@ -2933,7 +2781,6 @@ class CleanSlimStackIssuer:
         k: int = 25,
         physics_only: bool = False,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        """Issue Top-`k` exact keys from precomputed `CleanSlimFeatures` and component arrays."""
         n = len(feats.qids)
         nq = len(feats.unique_qids)
         row_scores = np.full(n, -1e9, dtype=np.float64)

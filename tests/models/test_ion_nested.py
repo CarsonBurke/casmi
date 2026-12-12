@@ -1,5 +1,3 @@
-"""No gradient, value or addressing channel from hidden peak coordinates."""
-
 from types import SimpleNamespace
 
 import torch

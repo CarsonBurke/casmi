@@ -1,5 +1,3 @@
-"""Authenticate charged slots and quantify agreement and proposer support without outcome data."""
-
 import argparse
 import json
 from pathlib import Path

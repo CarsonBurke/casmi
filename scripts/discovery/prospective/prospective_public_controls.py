@@ -1,5 +1,3 @@
-"""Public identities and prior exposed challenges, independent of any later allocation."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -34,7 +32,6 @@ def provenance():
 
 
 def public():
-    """Extend the public table with all historical identities, including physical aliases."""
     relation.verify()
     require(sha(capacity.HISTORICAL) == capacity.HISTORICAL_SHA, "changed history")
     table = BASE.owners()

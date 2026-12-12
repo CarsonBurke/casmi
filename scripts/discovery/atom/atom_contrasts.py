@@ -1,5 +1,3 @@
-"""Family-paired comparisons of complete sealed graph-reader tapes."""
-
 import argparse
 import json
 

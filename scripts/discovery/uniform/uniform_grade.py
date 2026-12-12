@@ -1,9 +1,3 @@
-"""Judge fixed-spelling V5 scores with entirely matched Direct candidate support.
-
-The score comparison precedes any knowledge of true identities or candidate
-origin. Only the external diagnostics use the answer, role and provenance.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,8 +19,8 @@ from scripts.discovery import system_grade as grade
 
 ROOT = Path("data/tmp/discovery_uniform_20261211")
 REFERENCE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
-JUDGE = "d73d2711d5e6cf3ac6c1e2cfb4459371e27ec006dc237baf4dcd77a17abc4cbf"
-ROUTE = "b80e9e6e19b6969019bbcceebde46b8d191aeed0cb0f533dee56beece1996e17"
+JUDGE = "ec318ae8cc1c4963016868c560ee8b8004214308dfb576a2d93a48ed6a9aaed3"
+ROUTE = "8d53af0dbda7020aac17a3b1eb7199ff705d75095ed14cc6c622f7e0a6fb4459"
 SOURCES = ("prior", "free", "native")
 METHODS = (*SOURCES, "lift", "joint")
 SPELLINGS = ("original", "uniform")
@@ -36,7 +30,6 @@ ORIGINS = ("search_only", "shared", "writer_only")
 
 
 def validate(reference, old, new, different):
-    """Certify support and exact reuses independently against the original score issue."""
     n = len(reference["length"])
     require(different.shape == (n,) and different.dtype == bool, "invalid token-change axis")
     for tape in (old, new):
@@ -93,7 +86,6 @@ def validate(reference, old, new, different):
 
 
 def transform(tape, owner, start):
-    """Two representations of the same likelihood under a single spelling policy."""
     n = tape["length"]
     live = n > 0
     score = {k: tape[k].astype(float) for k in SOURCES}
@@ -111,7 +103,6 @@ def transform(tape, owner, start):
 
 
 def build(menu, old, new):
-    """Add identically parametrized reader features. No route, target or change mask."""
     base = menu.x["direct"]
     valid = old["length"] > 0
     require(
@@ -139,7 +130,6 @@ class Routes:
 
 
 def routes(ids, keys, menu, truth, target, prior):
-    """Use the 36301 catalogue-wins-alias rule, including aliases off the shortlist."""
     from casmi.eval.screen import PINS
     from scripts.discovery import incumbent_native as source
 
@@ -172,7 +162,6 @@ def routes(ids, keys, menu, truth, target, prior):
 
 
 def availability(menu, truth, tags, reference_live, valid, changed, mask):
-    """Explicit denominators for both proposal coverage and spelling changes."""
     rows = mask[menu.owner]
     retained = truth & rows
     eligible = retained & valid
@@ -196,7 +185,6 @@ def availability(menu, truth, tags, reference_live, valid, changed, mask):
 
 
 def opposite(start, selected, generated, scores):
-    """Per-owner P(generated > catalogue) on the same set of matched nonanswer pairs."""
     values = np.full(len(start), np.nan)
     for i, (lo, hi) in enumerate(zip(start, np.r_[start[1:], len(scores)], strict=True)):
         sl = slice(lo, hi)
@@ -213,7 +201,6 @@ def opposite(start, selected, generated, scores):
 
 
 def role_summary(menu, truth, tags, reference_live, valid, changed, cells, single):
-    """Candidate summaries and owner-balanced comparisons. Do not pool them."""
     slices = {"all": np.ones(len(valid), bool), "catalogue": ~tags.generated, "generated": tags.generated}
     slices.update({name: tags.origin == i for i, name in enumerate(ORIGINS)})
     for route in ("catalogue", "generated"):
@@ -260,7 +247,6 @@ class Ranked:
 
 
 def rank(menu, truth, masks, scores):
-    """Rank the same logits against all, same composition, same route or same origin rivals."""
     whole = density.credit(menu, truth, masks["formula"], scores)
     route = density.credit(menu, truth, masks["route"], scores).same
     origin = density.credit(menu, truth, masks["origin"], scores).same
@@ -269,7 +255,6 @@ def rank(menu, truth, masks, scores):
 
 
 def fit(menu, truth, masks, family, axis, active, historical):
-    """Recompute prices for both representations, with the same historical purges."""
     from scripts.discovery.choice_attribution import reconstruct
 
     arms = tuple(k for k in menu.x if k != "direct")
@@ -302,7 +287,6 @@ def comparisons():
 
 
 def verify_controls(scores, historical):
-    """36169's v13cond is a distinct mixture. Check it using its own masked population."""
     for cell, previous in historical.items():
         for split, control in (("panel", "direct"), ("libraries", "transfer_direct")):
             direct = f"{split}/direct"
@@ -455,7 +439,7 @@ def run(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="Frozen paired score receipt digest")
     sha = parser.parse_args().sha
     require(re.fullmatch("[0-9a-f]{64}", sha), "invalid receipt digest")

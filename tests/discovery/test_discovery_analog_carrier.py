@@ -1,5 +1,3 @@
-"""Synthetic V5 controls. Construct postings in memory without any corpus."""
-
 from types import SimpleNamespace
 
 import numpy as np

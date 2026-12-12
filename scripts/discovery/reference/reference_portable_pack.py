@@ -1,5 +1,3 @@
-"""Build a standalone offline NumPy/Numba/Polars runtime by exact source slicing."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

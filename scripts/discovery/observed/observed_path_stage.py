@@ -1,5 +1,3 @@
-"""Add the single two-boundary likelihood to an authenticated immutable deployment."""
-
 from __future__ import annotations
 
 import io

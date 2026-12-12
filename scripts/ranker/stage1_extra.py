@@ -1,15 +1,3 @@
-"""Stage 1's score as a stage-2 component (lead, lost-25 (b)): per shortlist row, W1's guided stage-1 rank_score
-(`STAGE_ONE`, out of fold on random query folds; ABLATIONS, stage-1 audit: no family-sibling inflation in any cell)
-as `s1`, and its value with the truths' NP annotations cleared as `s1@non_np` (the cleared copies' value: `lab.COPY`).
-
-The stage-1 table scores the whole candidate pool (41.5M rows); only the 1.37M shortlist rows are read, by a
-streamed semi-join, so the pool is never materialised. Checked against bench's own stage-1 column on the same rows.
-
-    scripts/host/cpujob --mem 2G --threads 4 --name ranker-stage1-extra -- \
-        uv run python scripts/ranker/stage1_extra.py
-    lab.py variant stage1 --extra data/tmp/ranker_20261121/stage1/stage1.parquet
-"""
-
 import sys
 from pathlib import Path
 

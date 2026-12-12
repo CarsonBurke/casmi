@@ -1,5 +1,3 @@
-"""Track the physical peaks retained, split and merged across two frozen m/z partitions."""
-
 from __future__ import annotations
 
 import argparse
@@ -235,7 +233,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--grade", required=True)
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(p.parse_args().grade)

@@ -1,5 +1,3 @@
-"""Signed spelling likelihoods, ragged gradients and paired answer accounting on fixtures."""
-
 import json
 
 import numpy as np

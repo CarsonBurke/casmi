@@ -1,5 +1,3 @@
-"""Controlled single-model fits on a shared rotating training stream."""
-
 from __future__ import annotations
 
 import argparse
@@ -69,8 +67,6 @@ def make(arm):
 
 
 class Complement:
-    """Look up both measured halves by owner, leaving originals untouched."""
-
     def __init__(self, owners, table):
         self.n = len(owners)
         views = view_spectra.load_fit()
@@ -98,7 +94,6 @@ def loss(arm, model, args, views=None):
 
 
 def train(arm, table, views, epochs):
-    """One optimizer and trajectory. Each graph contains the complete update."""
     torch.manual_seed(37883)
     model = make(arm).cuda()
     model.prior.copy_(table.prior)
@@ -233,7 +228,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

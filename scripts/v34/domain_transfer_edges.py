@@ -1,5 +1,3 @@
-"""Verify 9,212 instrument-corrected margins directly in the full-slate graph."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ ISSUE = "e74ffffacfc61de3c07cc17403ef3fc29eba8b1f47eb25b4374cdd7e7294bff7"
 
 
 def parity(boundaries, endpoints, centered, margins, expected):
-    """Raw scores use a per-acquisition offset. Calibrated scores require directed edges."""
     width = np.diff(boundaries)
     require(
         boundaries[0] == 0

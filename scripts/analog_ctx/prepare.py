@@ -1,5 +1,3 @@
-"""Stage fixed-size AnalogCtx training arrays from a signed physical roster."""
-
 from __future__ import annotations
 
 import argparse
@@ -139,7 +137,7 @@ def build(data: Path, source: Path, out: Path, workers: int) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--refs", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)

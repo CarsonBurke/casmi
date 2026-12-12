@@ -1,5 +1,3 @@
-"""Pair new issue rows with catalogue and contrast on the 38066 population."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,7 @@ from scripts.discovery import refit_model_grade as frozen
 from scripts.discovery.refit_model_data import require
 
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
-JUDGE = "8e454133ac73bb990154e8cb61f8693e5a98cfc6e1f2c5d7c0284282d4a83523"
+JUDGE = "eaa726a2a8ceaa2003444bd3b6c9d86185c33d00b3f5cc947049d5d14c677829"
 PRIMARY = ("hard", "catalogue")
 PAIRS = (PRIMARY, ("stratified", "catalogue"), ("hard", "stratified"))
 
@@ -82,7 +80,6 @@ def baseline(c):
 
 
 def evaluate(c, scores, arms, pairs, *, eligible=None):
-    """Caller provides two authenticated rows in 38064 packed ordinal order."""
     names = (*original.ARMS, *arms)
     require(
         len(names) == 4 == len(set(names))
@@ -161,7 +158,7 @@ def evaluate(c, scores, arms, pairs, *, eligible=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Paired power, class covariance and proxy-panel allocation."""
-
 import numpy as np
 import pytest
 

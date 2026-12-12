@@ -1,5 +1,3 @@
-"""Analytic workload census. Does not evaluate formula or structure accuracy."""
-
 import json
 
 import numpy as np

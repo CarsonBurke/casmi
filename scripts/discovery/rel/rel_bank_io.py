@@ -1,5 +1,3 @@
-"""Read FIT composition ranges directly into the existing pair of pinned DMA buffers."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ def _check(readers, proofs):
 
 
 def direct(bits, readers, lo, dest):
-    """Split only at a change of source file or a physical gap in the same file."""
     hi = lo + len(dest)
     require(
         0 <= lo <= hi <= len(bits)
@@ -50,7 +47,6 @@ def direct(bits, readers, lo, dest):
 
 @contextmanager
 def open_readers(bits):
-    """Validate the descriptors themselves, even if a path changed since bank open."""
     require(isinstance(bits, bank.Packed), "expected the composite FIT bank")
     extra = json.loads(bank.original._small(bank.ROOT, "receipt.json", bank.RECEIPT_SHA))
     _, shared = bank.replay._proof()
@@ -63,8 +59,6 @@ def open_readers(bits):
 
 
 class Stream(DeviceStream):
-    """Same transfer schedule and CUDA event ownership as the one-file stream."""
-
     def read(self, lo, hi):
         with open_readers(self.bits) as readers:
             for i, (a, b, span) in enumerate(self.layout.tiles(lo, hi)):

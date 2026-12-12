@@ -1,25 +1,3 @@
-"""Decoupled 3-Phase High-Utilization Eval for `GraphCompletionDecoder v2/v3` with Upgraded
-`library_open_v2 + 404.6k V4+H2-Clean DistillStore COCONUT+LOTUS` Donor Bank, Cosine Gating
-(`>= 0.70`), and Dynamic Multi-Donor Beam Allocation.
-
-Decoupled per `codex-speedwatch` audit so ZERO GPU lease time is wasted on serial CPU RDKit:
-  1. `--phase gpu_gen` (short GPU job): `SpecEmbed-v3` dual-bank retrieval (real `library_open_v2`
-     + polarity-matched `DistillStore` with `-0.04` domain calibration), batched `Atom-pLDDT` donor
-     scoring, cross-query atom-count-bucketed `sample_complete_graphs` (reusing `ScanBagEncoder`
-     outputs!), and exact binary graph deduplication before releasing the GPU.
-  2. `--phase cpu_render` (`cpujob --mem 8G --threads 6`, 0 GPU): parallel `forkserver` RDKit
-     rendering (`BondFrontierState.render`), canonical `metric_key` dedupe BEFORE `@8/@16/@32`
-     capping, Morgan2-2048 soft-Tanimoto native scoring, and forensic truth-copy auditing (`0` copies).
-  3. `--phase gpu_rerank` (short GPU job): frozen `SpecUni v29 + Atom-pLDDT` reranking, `W1 C3/np`
-     full-chain MRR + `SwapGuard` foreign-spectrum control, portfolio union (shared `@32` & 4-way),
-     and pure FP16 `2xT4` heavy-NP `0`-NaN safety benchmark.
-
-Supports `--regime v4clean` (strict `167k+` V4+H2+eval embargo) and `--regime masked` (per-query
-truth-masked homologous cross-formula donors matching Kaggle serving, `0` truth copies verified).
-
-ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -130,7 +108,6 @@ def _bucket_for_formula(formula: str) -> int:
 
 
 def _smiles_embargo_keys(smi: str, key_cache: dict[str, tuple[str, str] | None] | None = None) -> tuple[str, str] | None:
-    """Return `(metric_key[:14], inchikey[:14])` for `smi`, or `None` if unparseable."""
     if key_cache is not None and smi in key_cache:
         return key_cache[smi]
     mol = Chem.MolFromSmiles(smi)
@@ -156,7 +133,6 @@ def filter_embargoed_smiles(
     key_hints: list[str] | None = None,
     key_cache: dict[str, tuple[str, str] | None] | None = None,
 ) -> tuple[list[str], int]:
-    """Filter donor SMILES against `forbid_keys` (fail-closed on match or unparseable SMILES)."""
     if not forbid_keys or not smiles_list:
         return list(smiles_list), 0
     forbid_14 = {str(k)[:14] for k in forbid_keys if k}
@@ -189,7 +165,6 @@ def filter_embargoed_cross_donors(
     *,
     key_cache: dict[str, tuple[str, str] | None] | None = None,
 ) -> tuple[list[tuple[str, float, str]], int]:
-    """Filter `(smiles, sim, src)` cross-formula donors against `forbid_keys` (fail-closed)."""
     if not cross_donors or not forbid_keys:
         return list(cross_donors or []), 0
     forbid_14 = {str(k)[:14] for k in forbid_keys if k}
@@ -211,7 +186,6 @@ def filter_embargoed_cross_donors(
 
 
 def _record_donor_forbid(rec: dict[str, Any], base_forbid: set[str] | None) -> set[str]:
-    """Combine global donor embargo with per-query truth keys so no truth structure ever seeds a donor."""
     out = set(base_forbid) if base_forbid else set()
     for col in ("truth_key", "truth_ik14"):
         kv = str(rec.get(col, "") or "")[:14]
@@ -226,12 +200,6 @@ def resolve_query_formula_menu(
     formula_field: str = "blind_formula",
     fh_top2_map: dict[int, list[tuple[str, float]]] | None = None,
 ) -> tuple[list[tuple[str, float]], list[int], bool]:
-    """Resolve `(formula_menu, quotas, unresolved)` for a query record.
-
-    In blind mode (`formula_field == 'blind_formula'`), queries with an empty candidate roster
-    (and no independent `fh_top2_map` prediction) are marked UNRESOLVED and NEVER inherit
-    `truth_formula`.
-    """
     qid = int(rec["qid"])
     if formula_field == "truth_formula":
         tf = str(rec.get("truth_formula") or "").strip()
@@ -265,12 +233,6 @@ def plan_bucket_decode_batches(
     *,
     buckets: tuple[tuple[int, int], ...] = DECODE_BUCKETS,
 ) -> list[tuple[int, int, list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]]]]:
-    """Split oversized single jobs to `<= max_draws_per_bucket` BEFORE allocation and pack into bounded batches.
-
-    Returns list of `(bucket_idx, max_dr_batch, batch_jobs)` where each entry in `batch_jobs` is
-    `(qi, fi, quota, s_idx, form, d_sub, chunk_draws, draw_offset)` and
-    `sum(chunk_draws) <= max_dr_batch` holds strictly for every batch.
-    """
     by_bucket: dict[int, list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]]] = defaultdict(list)
     for job in jobs_meta:
         qi, fi, quota, s_idx, form, d_sub, n_dr = job
@@ -309,7 +271,6 @@ def plan_bucket_decode_batches(
 def summarize_fp16_graph_draws(
     graphs: list[list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]],
 ) -> dict[str, Any]:
-    """Count valid, failed (`None`), render-failed, and non-finite score draws (NEVER silently skip `None`)."""
     draws = 0
     valid = 0
     failed_none = 0
@@ -353,12 +314,6 @@ def _prune_cross_formula_donor_v3(
     *,
     max_subs: int = 3,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Multi-scale formula-constrained pruning of a cross-formula `SpecEmbed-v3` analog into
-    strictly proper feasible cores (`len(sub) < n_target_heavy`):
-      1. Tight homologous core (`frac=1.0 / 0.88`),
-      2. pLDDT-guided / peripheral-ring-dropped core (`0.72` / ring-del),
-      3. Clean Murcko / `0.55` scaffold core for larger sidechain hops.
-    """
     counts = parse_formula(target_formula)
     if not counts or set(counts).difference(ELEMENTS):
         return []
@@ -439,15 +394,6 @@ def build_partial_donors_v3(
     key_cache: dict[str, tuple[str, str] | None] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
-    """Cosine-gated (`sim >= cos_gate`) multi-donor core builder with dynamic beam allocation.
-
-    Returns list of `(donor_subgraph, n_draws)` tuples:
-      - Enforces `donor_forbid` on EVERY donor source (both original `seed_smiles` AND `cross_formula_donors`)
-        BEFORE any subgraph construction.
-      - Weak cross-formula analogs (`sim < cos_gate`) NEVER displace same-formula `Atom-pLDDT` cores.
-      - Strong homologous cross-formula analogs (`sim >= cos_gate`) receive expanded slot share AND
-        higher draw budgets (`12` draws for `sim >= 0.78`, `10` for `>= 0.73`, `8` otherwise).
-    """
     if donor_forbid:
         seed_smiles, _ = filter_embargoed_smiles(
             seed_smiles, donor_forbid, key_hints=seed_mks, key_cache=key_cache
@@ -651,11 +597,6 @@ def retrieve_unified_specembed_v3_donors(
     shuffle_spec: bool = False,
     top_k: int = 8,
 ) -> list[list[tuple[str, float, str]]]:
-    """Retrieve Top-K cross-formula `SpecEmbed-ANN v3` donors from `library_open_v2` + optional
-    `404.6k V4+H2-clean DistillStore COCONUT+LOTUS` (polarity-matched with calibrated `-0.04` offset).
-
-    Returns per-query list of `(smiles, calibrated_cos_sim, source)` where `source in ("lib", "distill")`.
-    """
     ckpt_p = check_unsealed(DATA_ROOT / DEFAULT_SPECEMBED_V3_CKPT)
     lib_cache = check_unsealed(DATA_ROOT / DEFAULT_SPECEMBED_V3_CACHE)
     lib_dir = check_unsealed(DATA_ROOT / "data/library_open_v2")
@@ -880,11 +821,6 @@ def generate_panel_graphs_gpu(
     donor_forbid: set[str] | None = None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
-    """Cross-query atom-count-bucketed GPU graph generation with ZERO RDKit rendering on GPU!
-
-    Deduplicates identical integer graph payloads before returning a compact bundle ready for
-    Phase B (`cpu_render` via `cpujob`).
-    """
     t0 = time.monotonic()
     n_q = len(records)
     perm = _derangement(n_q, seed=20269999) if (shuffle_spec and n_q > 1) else np.arange(n_q, dtype=np.int64)
@@ -1771,7 +1707,7 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--phase", choices=("gpu_gen", "cpu_render", "gpu_rerank"), required=True)
     ap.add_argument("--work-dir", type=Path, required=True)
     ap.add_argument("--ckpt", type=Path, default=None)

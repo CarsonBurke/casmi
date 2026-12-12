@@ -1,5 +1,3 @@
-"""Full candidate competition over peak-level explanations."""
-
 import torch
 from torch import nn
 

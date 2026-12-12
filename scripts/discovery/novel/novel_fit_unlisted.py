@@ -1,5 +1,3 @@
-"""Full-catalogue reverse legality on all genuinely unindexed FIT owners and formula-matched omissions."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

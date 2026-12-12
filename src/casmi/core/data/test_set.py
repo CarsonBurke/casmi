@@ -1,14 +1,3 @@
-"""Competition test spectra in corpus format, plus a spectrum store and query table.
-
-Test spectra are Enveda timsTOF measurements; for model conditioning they are labelled with the
-`enveda-np-examples` library (same instrument and processing pipeline; it has no training spectra, so
-the inverse model conditions them as an unseen library). Each test molecule becomes
-one query whose spectra are its rows in the store that the models can read: of a known adduct (the corpus
-vocabulary) and with a peak. A molecule with none is no query (`casmi.submit` gives it its fallback answer).
-
-    uv run python -m casmi.data.test_set [--src data/raw/competition/test.parquet]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +18,6 @@ PROXY_LIB = "enveda-np-examples"
 
 
 def convert(src: Path, out: Path, corpus: Path | None = None) -> None:
-    """Convert a release-format blind input with the designated corpus adduct vocabulary (default `CORPUS`)."""
     corpus = CORPUS if corpus is None else corpus
     out.mkdir(parents=True, exist_ok=True)
     t = pq.read_table(src)
@@ -88,7 +76,7 @@ def convert(src: Path, out: Path, corpus: Path | None = None) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, default=ROOT / "data/raw/competition/test.parquet")
     ap.add_argument("--out", type=Path, default=ROOT / "data/test")
     args = ap.parse_args()

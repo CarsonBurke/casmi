@@ -1,5 +1,3 @@
-"""Only actual displaced leaders count, even when multiple witnesses share an owner."""
-
 from types import SimpleNamespace
 
 import numpy as np

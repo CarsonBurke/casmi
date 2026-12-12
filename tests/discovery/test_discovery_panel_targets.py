@@ -1,5 +1,3 @@
-"""TRAIN-only fixtures with native keyed stores and independent physical routes."""
-
 import json
 from pathlib import Path
 

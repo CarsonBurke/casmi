@@ -1,5 +1,3 @@
-"""Check aggregate identification against per-owner counterfactuals on tiny fixtures."""
-
 import numpy as np
 import pytest
 

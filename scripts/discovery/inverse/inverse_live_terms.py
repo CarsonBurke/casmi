@@ -1,5 +1,3 @@
-"""Do the individual Spec2FP heads help on held proposals outside the selected menu?"""
-
 import json
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Measure matched isomer support without observing any confirmation spectra."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +24,6 @@ CELLS = ["formula", "lib", "domain", "adduct", "charge", "instrument", "adduct_i
 
 
 def exclusive_owners(base: pl.DataFrame, external: pl.DataFrame) -> pl.DataFrame:
-    """Exclude all shared alias owners, even if both are in the permitted fold."""
     aliases = (
         base.select("mol_id", pl.concat_list("key", "train_ik14s").alias("alias"))
         .explode("alias", empty_as_null=False)
@@ -123,7 +120,6 @@ def population() -> tuple[pl.DataFrame, dict]:
 
 
 def greedy(edges: list[tuple], n: int) -> list[tuple]:
-    """Take nearest feasible neighbor first, globally unique owners."""
     free = np.ones(n, dtype=bool)
     pairs = []
     for neg_sim, x, y, s, t in sorted(edges):
@@ -134,7 +130,6 @@ def greedy(edges: list[tuple], n: int) -> list[tuple]:
 
 
 def nearest(cells: pl.DataFrame, fps: np.ndarray) -> list[tuple]:
-    """Keep one measured block per unordered pair. Cost linear in distinct comparisons."""
     edges = {}
     for _, group in itertools.groupby(
         cells.select("group", "ix", "scan_id").sort("group", "ix").iter_rows(), lambda r: r[0]
@@ -155,7 +150,6 @@ def nearest(cells: pl.DataFrame, fps: np.ndarray) -> list[tuple]:
 
 
 def components(rows: list[tuple]) -> list[str]:
-    """The local learner never trains on an evaluation formula or skeleton."""
     links = {}
 
     def find(x):

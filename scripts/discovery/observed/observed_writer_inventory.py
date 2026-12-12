@@ -1,5 +1,3 @@
-"""Recover proposed structures by lossless graph comparison after a short catalogue lookup."""
-
 from __future__ import annotations
 
 import hashlib
@@ -92,8 +90,6 @@ def join(chunks):
 
 
 class Table:
-    """One table for the two writers. Only listed() is a positive identity test."""
-
     def __init__(self, tags, grid, banned, graph, graph_pin):
         require(
             tags.ndim == 1
@@ -137,7 +133,6 @@ class Table:
         return cls(tags, grid, banned, graph, graph_pin)
 
     def contacts(self, token, digest):
-        """A filter only. Short tags can repeat across both generated and catalogue rows."""
         require(token == "identity", "only drawn identity can be screened")
         sid, key = possible(self.tags, digest)
         group = np.searchsorted(self.grid.off, sid, side="right") - 1
@@ -148,11 +143,9 @@ class Table:
         return observed_sites.ordered(self.path, sid, self.pin)
 
     def graph(self, sid):
-        """Native CSR in sorted, unique SID order. No alias resolution is implicit here."""
         return join(self.ordered(sid))
 
     def listed(self, digest, raw, ptr):
-        """A verified physical representative must realize the complete proposal certificate."""
         require(
             raw.ndim == 1
             and raw.dtype == np.int32

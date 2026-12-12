@@ -1,17 +1,3 @@
-"""Test-Time Pure-Physics Query-to-Query Molecular Networking (`QueryNet v1`).
-
-Zero-parameter, zero-RDKit test-time belief propagation across queries in an evaluation or
-serving batch using:
-  1. Frozen `C1NeuralMatcher v3` (`runs/c1_matcher/v3/best.pt`) for physics-verified
-     Type A (same-precursor replicate) and Type B (shifted chemical-transform) edges.
-  2. Strict Type B diagnostic peak gates (`mod_cos >= 0.70`, `n_matched >= 6`,
-     `>= 3` matched peaks with `m/z > 120 Da`, and `>= 2` shifted matched peaks with
-     `|mz_j - mz_i - Δpmz| <= 0.01 Da`) to reject timsTOF / `e180` false edges.
-  3. Zero-parameter transform-consistent belief propagation with cached `morgan2-2048`
-     uint64 popcount Tanimoto (`K(c_i, c_j; ΔF) = 1[F(c_j) - F(c_i) == ΔF] * max(0, Tan - 0.50)`),
-     strictly zero-sum per query so false edges (`K == 0`) collapse identically to `0.0`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -71,7 +57,6 @@ N_ELEMENTS = len(ELEMENTS)
 
 
 def build_transform_tables() -> tuple[list[str], np.ndarray, np.ndarray]:
-    """Return `(names, masses_da, delta_vecs)` for the 12 chemical transforms."""
     names: list[str] = []
     masses = np.zeros(len(CHEMICAL_TRANSFORMS), dtype=np.float64)
     vecs = np.zeros((len(CHEMICAL_TRANSFORMS), N_ELEMENTS), dtype=np.int16)
@@ -88,8 +73,6 @@ TRANSFORM_NAMES, TRANSFORM_MASSES, TRANSFORM_VECS = build_transform_tables()
 
 @dataclass
 class QueryNetConfig:
-    """Physics-verified edge construction and zero-parameter BP hyperparameters."""
-
     type_a_pmz_tol_da: float = 0.02
     type_a_prob_min: float = 0.85
     type_a_min_matched: int = 6
@@ -121,8 +104,6 @@ class QueryNetConfig:
 
 @dataclass
 class QueryNetwork:
-    """Directed physics-verified query-to-query molecular network."""
-
     bag_ids: np.ndarray
     edges_a: pl.DataFrame
     edges_b: pl.DataFrame
@@ -130,7 +111,6 @@ class QueryNetwork:
 
 
 def load_c1_matcher(ckpt_path: Path, device: torch.device) -> C1NeuralMatcher:
-    """Load frozen `C1NeuralMatcher` checkpoint (`runs/c1_matcher/v3/best.pt`)."""
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = C1MatcherConfig(**ckpt["cfg"])
     model = C1NeuralMatcher(cfg)
@@ -140,7 +120,6 @@ def load_c1_matcher(ckpt_path: Path, device: torch.device) -> C1NeuralMatcher:
 
 
 def parse_formula_vectors(formulas: list[str | None] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Parse chemical formula strings into `(vecs: (N, 16) int16, valid: (N,) bool)` with ZERO RDKit."""
     n = len(formulas)
     vecs = np.zeros((n, N_ELEMENTS), dtype=np.int16)
     valid = np.zeros(n, dtype=np.bool_)
@@ -173,7 +152,6 @@ def load_morgan_fps_for_smiles(
     smiles: list[str | None] | np.ndarray,
     morgan_root: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load cached Morgan2-2048 packed uint64 `(N, 32)` + popcount `(N,)` with ZERO RDKit."""
     n = len(smiles)
     fp = np.zeros((n, 32), dtype=np.uint64)
     pop = np.zeros(n, dtype=np.int32)
@@ -247,7 +225,6 @@ def _eval_type_b_scan_pairs_kernel(
     shift_tol_da: float,
     high_mz_thresh: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Numba parallel Type B physics gate: greedy 1-to-1 modified cosine + diagnostic peak counts."""
     n = len(sa)
     out_cos = np.zeros(n, dtype=np.float32)
     out_nm = np.zeros(n, dtype=np.int32)
@@ -367,13 +344,6 @@ def _extract_shifted_pair_features_kernel(
     tol_ppm: float = 25.0,
     shift_align_da: float = 0.015,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Extract `C1NeuralMatcher` features for shifted pairs `(S_a, S_b^{shifted})` without copying the store.
-
-    For each peak in `S_b` that matches `S_a` at the shifted coordinate (`mz_b - (prec_b - prec_a)`)
-    within `shift_align_da` and does NOT match directly within `shift_align_da`, shifts its m/z by
-    `-(prec_b - prec_a)` and sets `pr_shifted = prec_a`. Unmatched peaks stay untouched so
-    `C1NeuralMatcher`'s unmatched-peak negative evidence is fully preserved.
-    """
     n = len(qa)
     peak_feats = np.zeros((n, t_max, PEAK_FEAT_DIM), dtype=np.float32)
     peak_mask = np.zeros((n, t_max), dtype=np.bool_)
@@ -634,7 +604,6 @@ def _score_bag_scan_pairs_c1(
     bag_batch_size: int = 2048,
     use_fp16: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Encode `(sa, sb)` scan pairs and pool into per-`(bag_a, bag_b)` `(u_a, u_b, c1_prob, max_n_matched)`."""
     n_pairs = len(sa)
     if n_pairs == 0:
         return (
@@ -754,7 +723,6 @@ def build_query_network(
     device: torch.device,
     cfg: QueryNetConfig | None = None,
 ) -> QueryNetwork:
-    """Construct physics-verified Type A (replicate) and Type B (chemical-transform) query network."""
     cfg = cfg or QueryNetConfig()
     t0 = time.monotonic()
 
@@ -1106,7 +1074,6 @@ def _bp_type_b_kernel(
     eps_0: float,
     tan_floor: float,
 ) -> np.ndarray:
-    """Compute zero-sum Type B belief propagation delta for all candidates across Q queries."""
     n_q = len(cand_off) - 1
     n_cands = len(cand_fvalid)
     k_msg = top_idx.shape[1]
@@ -1180,26 +1147,6 @@ def propagate_querynet_scores(
     formula_valid: np.ndarray | None = None,
     cfg: QueryNetConfig | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Run one damped, zero-sum Type B + Type A message-passing step on candidate scores.
-
-    Parameters
-    ----------
-    cands_df : pl.DataFrame
-        Candidate rows containing `bag_col`, `key_col`, `formula_col`, and `score_col`.
-        Does NOT need to be pre-sorted; output array is aligned 1-to-1 with `cands_df` rows.
-    network : QueryNetwork
-        Physics-verified Type A and Type B edges from `build_query_network`.
-    fp_u64, fp_pop : np.ndarray
-        Cached Morgan2-2048 packed uint64 `(N, 32)` and popcount `(N,)` aligned to `cands_df`.
-    formula_vecs, formula_valid : optional pre-parsed formula arrays aligned to `cands_df`.
-
-    Returns
-    -------
-    new_scores : np.ndarray (N,) float64
-        Updated scores aligned to `cands_df`.
-    diag : dict
-        Per-step timing and modification counts.
-    """
     cfg = cfg or QueryNetConfig()
     t0 = time.monotonic()
 

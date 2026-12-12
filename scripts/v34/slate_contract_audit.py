@@ -1,5 +1,3 @@
-"""Independent readback of the predeclared Direct score sources. No outcomes, labels or tuning."""
-
 from __future__ import annotations
 
 import hashlib
@@ -137,7 +135,6 @@ def _inputs():
 
 
 def _archive_parity():
-    """Bind the already independently measured complete transfer instead of rejoining the same pairs."""
     path = BASE / "v34_calibration_geometry_20261211/edges.json"
     meta = json.loads(receipt.authenticated(path, EDGE_REPORT))
     votes = meta["prior_votes"]
@@ -156,7 +153,6 @@ def _archive_parity():
 
 
 def _same_except(old, current, changed, label):
-    """Bitwise comparison in contiguous runs avoids a second copy of the spectral grid."""
     require(
         old.shape == current.shape
         and old.dtype == current.dtype

@@ -1,5 +1,3 @@
-"""Read stage outcomes from a finished fresh shortlist replay without model calls."""
-
 from __future__ import annotations
 
 import os

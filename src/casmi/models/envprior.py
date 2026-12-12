@@ -1,31 +1,3 @@
-"""How typical a candidate's atom environments are of natural products: a structure prior that separates
-same-formula isomers, which the spectra barely do (`data/tmp/v10_iso/`: on stage 2's decisive pairs, the
-wrong isomer's own reference spectra match the query almost as well as the truth's, AUC 0.62, and
-bond-cut fragments reach the same peaks for both).
-
-A candidate's environments are its Morgan environments up to radius `RADIUS` (unhashed 32-bit ids, without
-chirality), which encode where substituents sit on a ring. Each environment's document frequency is counted
-over two corpora of allowed structures (`data/db/structures.parquet`):
-  - natural products: every COCONUT or LOTUS structure;
-  - background: PubChem structures in neither, in the natural products' mass range, sampled by InChIKey
-    prefix (`BG_PREFIXES`; InChIKey blocks are hashes, so the sample is uniform and reproducible).
-
-A candidate's counts leave itself out: a structure in a corpus (by InChIKey first block) is counted among
-the *other* structures only. So the score is the same for a known structure and for the same structure generated as novel, and
-an eval truth withheld from the candidate databases (class 3) is not helped by its own corpus entry.
-
-Scores per candidate (`env_scores`), the stage-2 table `casmi.rank` reads (`ENV_SCORES`):
-  - `env_ratio`: mean over its environments of log(NP frequency / background frequency), add-one
-    smoothed (Ertl's NP-likeness, on our corpora);
-  - `env_np`: mean log1p of the environments' NP counts;
-  - `env_np_min`: the smallest of those (its least natural-product-like environment);
-  - `env_seen`: the share of its environments some other natural product has.
-
-    python -m casmi.envprior build --out data/models/envprior.npz
-    python -m casmi.envprior score --counts data/models/envprior.npz \\
-        --candidates data/eval_v2g/shortlist_v3_frag_nosid_f.parquet --out data/eval_v2g/scores/envprior.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +20,6 @@ ENV_SCORES = ("env_ratio", "env_np", "env_np_min", "env_seen")
 
 
 def _environment_chunk(smiles: list[str | None]) -> tuple[np.ndarray, np.ndarray]:
-    """(environment ids concatenated, per-molecule counts; 0 when unparsable) of a chunk of SMILES."""
     RDLogger.DisableLog("rdApp.*")
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=RADIUS)
     parts = []
@@ -60,8 +31,6 @@ def _environment_chunk(smiles: list[str | None]) -> tuple[np.ndarray, np.ndarray
 
 
 def environments(smiles: list[str | None], workers: int = 1, chunk: int = 4096) -> tuple[np.ndarray, np.ndarray]:
-    """Each molecule's distinct environment ids, ascending, in CSR form: (ids, offsets of len(smiles) + 1).
-    Workers start by forkserver, as `casmi.chem.morgan_fingerprints`'."""
     parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)] or [[]]
     if workers <= 1 or len(parts) == 1:
         out = [_environment_chunk(p) for p in parts]
@@ -74,9 +43,6 @@ def environments(smiles: list[str | None], workers: int = 1, chunk: int = 4096) 
 
 @dataclass
 class EnvCounts:
-    """Document frequencies of environments (`ids` ascending) in the natural-product and background corpora,
-    the corpora's sizes, and the InChIKey first blocks counted in each (for leaving a structure out)."""
-
     ids: np.ndarray
     df_np: np.ndarray
     df_bg: np.ndarray
@@ -103,7 +69,6 @@ class EnvCounts:
 
 def count_environments(np_smiles: list[str], np_keys: list[str], bg_smiles: list[str], bg_keys: list[str],
                        workers: int = 1) -> EnvCounts:
-    """`EnvCounts` of the two corpora (one structure per key)."""
     assert len(set(np_keys)) == len(np_keys) and len(set(bg_keys)) == len(bg_keys), "a structure counted twice"
     ids_np, _ = environments(np_smiles, workers)
     ids_bg, _ = environments(bg_smiles, workers)
@@ -122,9 +87,6 @@ def _member(keys: np.ndarray, ik14: np.ndarray) -> np.ndarray:
 
 
 def env_scores(cands: pl.DataFrame, counts: EnvCounts, workers: int = 1) -> pl.DataFrame:
-    """(qid, ik14, `ENV_SCORES`) of `cands` (qid, ik14, smiles); null for a structure without environments.
-    Each structure is featurised once however many queries share it (from its first SMILES: a key drawn
-    differently in two queries gets one score)."""
     uniq = cands.select("ik14", "smiles").unique("ik14", keep="first", maintain_order=True)
     ids, off = environments(uniq["smiles"].to_list(), workers)
     lens = np.diff(off)
@@ -156,7 +118,6 @@ def env_scores(cands: pl.DataFrame, counts: EnvCounts, workers: int = 1) -> pl.D
 
 
 def corpora(structures: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(natural products, background sample), each (ik14, smiles), from the structure database."""
     member = pl.col("in_coconut").fill_null(False) | pl.col("in_lotus").fill_null(False)
     lf = pl.scan_parquet(structures).select("ik14", "smiles", "mono", "in_pubchem", "in_coconut", "in_lotus")
     nat = lf.filter(member).select("ik14", "smiles").collect()

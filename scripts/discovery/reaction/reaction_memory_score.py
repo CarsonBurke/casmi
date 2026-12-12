@@ -1,5 +1,3 @@
-"""Family-out joint activation likelihood, tested on identical accessible partitions."""
-
 import json
 
 import numpy as np
@@ -62,7 +60,6 @@ def chemistry(x):
 
 
 def hierarchy(x):
-    """Map both sides of each shared competition to the same context IDs."""
     ok = x.rival >= 0
     which = np.r_[x.site, x.rival[ok]]
     bins = np.r_[x.mode, x.mode[ok]].astype(np.int64)
@@ -74,7 +71,6 @@ def hierarchy(x):
 
 
 def predict(ids, owner, fold, outcome, parent=None):
-    """Each donor owner contributes total mass one per context. No opposing fold reads itself."""
     n = len(owner)
     cell = ids[:n]
     count = int(ids.max()) + 1
@@ -98,7 +94,6 @@ def predict(ids, owner, fold, outcome, parent=None):
 
 
 def paired(x):
-    """One pairing per site inside a fold, without looking at activation labels."""
     side = x.split[x.site].astype(np.float64)
     keys = np.column_stack((x.fold[x.owner], x.formula[x.owner], x.mode, np.rint(side * 1.0e3))).astype(
         np.int64

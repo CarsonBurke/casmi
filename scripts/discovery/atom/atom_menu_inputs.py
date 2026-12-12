@@ -1,5 +1,3 @@
-"""Physical slots only. FIT supervision is separate, development answers live in atom_menu_grade."""
-
 from __future__ import annotations
 
 import json
@@ -24,8 +22,6 @@ ROLES = ("history", "prospective", "w1")
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Menu:
-    """Zero-based catalogue rows, or local literal drawing rows on W1. Padding is −1."""
-
     role: str
     owners: np.ndarray
     sid: np.ndarray
@@ -73,7 +69,6 @@ class Labels:
 
 
 def partition(labels, valid):
-    """Same complete-family validation as peak_graph_fit.split, keeping all absent owners."""
     family = labels.family.astype(np.uint64)
     held = ((family * np.uint64(0x9E3779B97F4A7C15)) >> 60) == 0
     target = labels.target.astype(np.int64)
@@ -134,7 +129,6 @@ def fit():
 
 
 def products():
-    """Load only the five inference fields from the 40823 authenticated 40569/70 restoration."""
     ref = json.loads(checked(archive.ROOT / "catalogue.json", CATALOGUE).read_bytes())
     require(ref["control"] == archive.CONTROL and not ref["promotion"], "changed product release")
     out = {}
@@ -156,7 +150,6 @@ def products():
 
 
 def addresses(owner, n):
-    """Stable literal order per query, including noncontiguous archive rows."""
     count = np.bincount(owner, minlength=n)
     require(len(count) == n and count.max() > 0, "incomplete W1 axis")
     column = np.empty(len(owner), np.int32)

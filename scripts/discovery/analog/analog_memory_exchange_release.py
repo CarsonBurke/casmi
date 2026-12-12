@@ -1,5 +1,3 @@
-"""Signed exchange positions for raw development calibration."""
-
 from scripts.discovery.analog_memory_exchange import BITS, NAMES
 from scripts.discovery.analog_memory_exchange import load as _load
 

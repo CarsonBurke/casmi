@@ -1,5 +1,3 @@
-"""Release staging rejects partial models and publishes independent verified snapshots."""
-
 import hashlib
 import importlib.util
 import json
@@ -22,8 +20,6 @@ def builder():
 
 
 def test_source_files_are_found_on_either_side_of_the_layer_layout(builder, tmp_path):
-    """This tree holds `casmi.poe` at its layered place; an archived tree from before the layout at its former one,
-    and a module either lacks is placed where that tree's own layout would put it."""
     assert builder.source_file(ROOT / "src", "casmi.poe") == ROOT / "src/casmi/pipeline/poe.py"
     assert builder.source_file(ROOT / "src", "casmi.isoformer.kaggle_serve") == (
         ROOT / "src/casmi/models/isoformer/kaggle_serve.py")
@@ -372,7 +368,6 @@ def test_managed_incomplete_ranker_rejected_even_with_legacy_override(builder, t
 
 
 def staged_base(builder, root, files=None):
-    """Published base assets holding `files` (every required data file by default)."""
     def build(out):
         (out / "casmi-assets.json").write_text("{}")
         for rel in builder.REQUIRED if files is None else files:
@@ -383,7 +378,6 @@ def staged_base(builder, root, files=None):
 
 
 def test_overlay_requires_its_source_data_from_the_base_or_itself(builder, tmp_path, monkeypatch):
-    """An overlay whose source reads the reference library is refused at staging on a base without it."""
     (tmp_path / "src/casmi").mkdir(parents=True)
     (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
     monkeypatch.setattr(builder, "ROOT", tmp_path)
@@ -1249,7 +1243,6 @@ def test_the_locked_torch_has_a_wheel_for_the_image_in_every_package_of_its_clos
 
 
 def tiny_wheel(path: Path) -> str:
-    """A pure-Python wheel `probe 1.0` at `path`, as uv installs it; its sha256."""
     import base64
     import hashlib
     import zipfile

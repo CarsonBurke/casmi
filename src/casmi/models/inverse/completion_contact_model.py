@@ -1,5 +1,3 @@
-"""Conditional H donor law on the observed menu. No graph identity or parent position as input."""
-
 import torch
 
 LAWS = ("synthetic", "natural", "balanced")
@@ -7,14 +5,12 @@ K = 128
 
 
 def menu(x, target):
-    """The first K visible candidates, exactly refilling from slot K+1 when needed."""
     j = torch.arange(K, device=x.device)[None]
     columns = j + (j >= target[:, None])
     return x.gather(1, columns[:, :, None].expand(-1, -1, x.shape[-1]))
 
 
 def features(x):
-    """Query summaries and parent contrasts after any removal. Invariant to constant price translations."""
     joint, transfer, native, mass, products, flags, channels, valid = x.unbind(2)
     live = valid.bool()
     columns = []
@@ -55,7 +51,6 @@ def features(x):
 
 
 def mixture(indexed):
-    """Law weights sum to their effective sizes. Each row is one training intervention."""
     left = indexed.float()
     right = 1.0 - left
     balance = 2.0 * (left * right.sum() + right * left.sum()) / len(left)
@@ -63,7 +58,6 @@ def mixture(indexed):
 
 
 def case_control(indexed):
-    """Visible indexed controls and hidden recipients. Unit prior odds in the training loss."""
     w = mixture(indexed)
     blank = indexed.float() / indexed.sum()
     visible = w.sum(1, keepdim=True) * blank[None]
@@ -71,7 +65,6 @@ def case_control(indexed):
 
 
 def design(x, live, binary):
-    """Fit one common unit scale on the training part of an upstream role only."""
     if binary:
         shift, scale = x.mean(0), x.std(0, unbiased=False)
     else:
@@ -92,7 +85,6 @@ def project(x, coeff):
 
 
 def moments(score, x, y, w, live, binary):
-    """Exact gradient and conditionally centered Gram for a set of independent models."""
     if binary:
         p = score.sigmoid()
         curvature = w * p[..., 0] * (1.0 - p[..., 0])
@@ -118,7 +110,6 @@ def loss(score, y, w, live, binary):
 
 
 def train(inputs, targets, w, live=None):
-    """Damped Newton on CUDA. Binary tasks use a weak intercept prior, no donor intercept."""
     if not inputs.is_cuda:
         raise ValueError("CUDA training required")
     binary = live is None

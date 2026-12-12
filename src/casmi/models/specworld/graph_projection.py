@@ -1,11 +1,3 @@
-"""Deterministic exact-formula readout from whole-graph logits.
-
-Valid direct predictions take the chemistry certification fast path. Otherwise
-a single integer model couples bond orders, atom states, total hydrogen and
-predicted net charge, and a connectivity flow. Every atom pair is admissible. A solved
-graph must also pass chemical certification before issuance.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -43,7 +35,6 @@ def _inventory(atoms: tuple[int, ...]) -> tuple[int, ...]:
 
 @lru_cache(maxsize=256)
 def _atom_states(z: int, n: int) -> tuple[tuple[int, int, int], ...]:
-    """(charge label, exact hydrogen count, required heavy-atom bond order)."""
     states = []
     for label in range(5):
         isoelectronic = z - (label - 2)
@@ -68,7 +59,6 @@ class _EdgeLayout:
 
 @lru_cache(maxsize=16)
 def _edge_layout(n: int) -> _EdgeLayout:
-    """Shared edge and flow columns. Atom-state columns depend on elements."""
     left, right = np.triu_indices(n, k=1)
     e = left.size
     occ = np.arange(e)
@@ -95,12 +85,10 @@ def _edge_layout(n: int) -> _EdgeLayout:
 
 
 def _render(atoms, charges, hydrogens, bonds, formula):
-    """Certify the integer solution with its assigned explicit hydrogens."""
     return _render_with_validity(atoms, charges, hydrogens, bonds, formula)[0]
 
 
 def _render_with_validity(atoms, charges, hydrogens, bonds, formula):
-    """Return drawing, parse validity and exact formula validity."""
     graph = Chem.RWMol()
     for z, charge, hydrogen in zip(atoms, charges, hydrogens, strict=True):
         atom = Chem.Atom(z)
@@ -193,12 +181,6 @@ def project_graph_result(
     atoms: tuple[int, ...], formula: tuple[int, ...], charge_logits: np.ndarray, hydrogen_logits: np.ndarray,
     bond_logits: np.ndarray, *, budget_s: float = .010,
 ) -> GraphProjection:
-    """Issue a chemically certified connected drawing or a measured rejection.
-
-    Bond channel zero is the presence logit. The next four channels rank
-    single, double, triple and aromatic types conditional on presence.
-    The fallback clock includes model construction and the solver allowance.
-    """
     atoms, formula = tuple(map(index, atoms)), tuple(map(index, formula))
     n = len(atoms)
     if charge_logits.shape != (n, 5) or hydrogen_logits.shape != (n, 5) or bond_logits.shape != (n, n, 5):

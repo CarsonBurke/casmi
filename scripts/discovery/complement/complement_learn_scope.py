@@ -1,5 +1,3 @@
-"""Post-lock class decision, structure decision and paid slots on the same eligible spectra."""
-
 from __future__ import annotations
 
 import tempfile

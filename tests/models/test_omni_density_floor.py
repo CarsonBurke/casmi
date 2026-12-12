@@ -1,8 +1,3 @@
-"""The density detection floor (`casmi.forward.kinetics.Acquisition`'s `floor="density"`, `OmniConfig.floor`): the
-domain row plus offsets piecewise linear in log2 of a spectrum's peak count; a domain-table checkpoint loads as the
-same function (`load_kinetics`: the offsets fresh at zero); a run recorded before the field resumes; and the domain
-bit's own dropout rate (`OConfig.drop_domain`). CPU only."""
-
 from __future__ import annotations
 
 import math

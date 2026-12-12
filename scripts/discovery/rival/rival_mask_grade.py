@@ -1,5 +1,3 @@
-"""Post-seal graph contact census. No witness may condition proposal generation."""
-
 import argparse
 import json
 
@@ -27,7 +25,6 @@ def locate(sid, pairs):
 
 
 def opportunities(contact, target, order, depth):
-    """Count all views analytically with one pass over k+1 slots."""
     require(0 < depth < order.shape[1] + 1 and contact.shape[1] == order.shape[0], "invalid dimensions")
     intact = contact[:, :depth].sum(1, dtype=np.int16)
     counts = np.broadcast_to(intact[:, None], (len(contact), len(order))).copy()
@@ -109,7 +106,7 @@ def grade(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         grade(parser.parse_args().pin, scope)

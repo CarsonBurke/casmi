@@ -1,9 +1,3 @@
-"""Capacity and synthetic held comparisons on eligible 36878 training records only.
-
-Run with python -m scripts.discovery.panel_capacity. Use allocate_panel for an
-in-memory simulation split. No model, grade, catalogue edit or deployment asset.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,12 +27,6 @@ def quotas(effect, design):
 
 
 def probability(n, m, effect, critical):
-    """Exact discrete power for the bounded, shared-family two-point simulation.
-
-    Condition on the member positive-sign count. Both mixtures must pass, so
-    the larger implied cutoff on the masked count suffices. Independent prior
-    views then require two successes. The decision uses the fixed planning SE.
-    """
     require(n > 0 and m > 0 and critical > 0, "invalid sample")
     a, b = SCALES
     k = np.arange(n + 1)
@@ -53,7 +41,6 @@ def probability(n, m, effect, critical):
 
 
 def priority(ids):
-    """A stable random order keyed only by IDs, independent of row order and outcomes."""
     x = np.asarray(ids, np.uint64) + np.uint64(36940)
     x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
@@ -61,7 +48,6 @@ def priority(ids):
 
 
 def detectable(n, m, design):
-    """Largest of the two mixture thresholds at 95% marginal power for four outcomes."""
     a, b = SCALES
     worst = max(((1 - w) * a) ** 2 / n + (w * b) ** 2 / m for w in power.WEIGHTS)
     return float((CRITICAL[design] + ndtri(0.95)) * sqrt(worst))
@@ -69,8 +55,6 @@ def detectable(n, m, design):
 
 @dataclass(frozen=True)
 class Slots:
-    """One eligible representative per unit per stratum, before choosing distinct units."""
-
     unit: np.ndarray
     members: np.ndarray
     absent: np.ndarray
@@ -106,7 +90,6 @@ class Slots:
         return n <= len(self.members) and m <= len(self.absent) and n + m <= self.total
 
     def select(self, n, m, *, natural):
-        """Two-category matching. Admit shared units only while enough member slots remain."""
         require(n > 0 and m > 0 and self.feasible(n, m, natural), "insufficient independent capacity")
         if natural:
             spare = len(self.members) - n
@@ -119,7 +102,6 @@ class Slots:
         return selected
 
     def best(self, count, design, natural):
-        """Best attainable integer mix at fixed total. Only two neighbors can minimize."""
         bottom = max(1, count - len(self.absent)) if natural else 1
         top = min(len(self.members), count - 1)
         require(bottom <= top and self.feasible(top, count - top, natural), "invalid family budget")
@@ -128,7 +110,6 @@ class Slots:
         return min((detectable(i, count - i, design), i, count - i) for i in range(n, min(top, n + 1) + 1))
 
     def minimum(self, effect, design, natural):
-        """Minimal feasible total by monotonicity of the variance envelope."""
         lo, hi = 2, self.total if natural else len(self.members)
         if not self.feasible(1, 1, natural) or self.best(hi, design, natural)[0] > effect:
             return None
@@ -171,7 +152,6 @@ def scopes(f):
 
 
 def split(frame, rows, n, unit="family"):
-    """Return the proposed held rows and a permitted complement inside the clean fit."""
     roles = frame.select("scan", "mol_id", "copy_root", "family", "missing")[rows].with_columns(
         pl.Series("test_absence", np.arange(len(rows)) >= n)
     )
@@ -195,12 +175,6 @@ def _exclude_sources(owners, fit, subset):
 def allocate_panel(
     owners, scans, scope, *, effect=0.03, design="fresh", natural=True, rebalance=False, hold_sources=False
 ):
-    """Return one held owner per family with eligible recordings and the fit complement.
-
-    The 'test_absence' flag specifies the simulation role. For artificial
-    masking, no actual catalogue has been modified. A new real comparison
-    would additionally need a global catalogue veto and exposure-free refits.
-    """
     frame = observations(owners, scans)
     eligible = scopes(frame)[scope]
     slots = Slots.collect(frame, eligible)

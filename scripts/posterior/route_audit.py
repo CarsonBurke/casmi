@@ -1,9 +1,3 @@
-"""External owner and pathway stratification of the frozen repaired G contrast.
-
-Only this judge sees exposure masks and answer roles. All release hashes were
-fixed before reading pathway differences. This tool never changes model scores.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +26,6 @@ CONTROL = "source_open"
 
 
 def synthetic_matches(rows):
-    """Distinguish raw IK filtering from a match after canonicalization."""
     path = upstream.DISTILL / "meta.parquet"
     meta = pl.read_parquet(
         checked(path, upstream.PINS[str(path)]), columns=["smiles", "ik14", "formula_group_id"]
@@ -51,7 +44,6 @@ def synthetic_matches(rows):
 
 
 def sample_summary(values, families, mask):
-    """Paired changes and family intervals, with descriptives for small cells."""
     labels, g = np.unique(families[mask], return_inverse=True)
     n = len(labels)
     out = {"n": int(mask.sum()), "n_families": n}
@@ -74,7 +66,6 @@ def sample_summary(values, families, mask):
 
 
 def sensitivity(families, cells, values, remove):
-    """Apply one owner exclusion to both arms. Preserve misses."""
     exposed = remove.astype(bool)
     active = {k: cells[k] & ~exposed for k in ("v13_C1C2", "c3", "v13_C3")}
     keep = active["v13_C1C2"] | active["c3"]
@@ -90,7 +81,6 @@ def sensitivity(families, cells, values, remove):
 
 
 def metrics(scores, miss, owner, generated, truth, starts):
-    """All-query RR, source probability and generated-only placement."""
     n = len(starts)
     p, z = base_probabilities(scores, miss, generated, owner)
     both = np.isfinite(z).all(1)

@@ -1,32 +1,3 @@
-"""F-world: the forward model F as the simulator, so identification has an exact verifier (toy T-C, docs/toys.md).
-
-    python -m casmi.one.fworld build  --out OUT [--bucket-cap 255]                      # CPU: the table
-    python -m casmi.one.fworld synth  --run RUN --out OUT [--ions 0 10 30 100 300]      # GPU: world spectra of truths
-    python -m casmi.one.fworld read   --run RUN --out OUT --shard I --shards N          # GPU: the verifier on every row
-    python -m casmi.one.fworld finish --run RUN --out OUT                               # CPU: scores per N
-
-The world. A query's truth G and each acquisition a of the query's real spectra (adduct, collision energies,
-precursor, library, domain) define F's ion distribution pi(G, a) over G's valid items (`Forward.items`; F's items
-are on the sqrt-intensity weight scale its likelihood is trained on). A world spectrum of N ions: N - n0 ions drawn
-from pi, n0 ~ Binomial(N, eps) noise ions uniform on (0, precursor m/z) each its own peak; draws of one item, and of
-items of equal m/z (one ion formula reached two ways), make one peak, centred at the item's m/z plus one Gaussian
-error of F's own m/z width (per domain ppm and an absolute floor); a peak's weight is its ion count over the kept
-total, the 128 heaviest kept. N = 0 is the expected spectrum: pi's 128 heaviest m/z, weights pi, no noise, no error.
-`reps` independent spectra are drawn per (instance, N); replicate 0 is the query's, the rest measure replicate
-similarity (the yardstick N is calibrated by, against real replicates).
-
-The verifier. F's own likelihood of a spectrum, sum_p w_p log[(1 - eps) sum_i pi_i N(dmz_i; sigma) + eps / pmz]
-(`Forward.spectrum_ll` with the learned noise gate replaced by the world's constant rate and F's calibration offset
-at zero, both in sampling and scoring). With w_p = n_p / N this is the world's log-likelihood per ion up to the
-per-peak centroid approximation, so ranking by it is the Bayes rule of the world: its reciprocal rank is the
-world's identifiability ceiling for a rival set, and any learned scorer, writer or search is measured against it.
-
-The table (`build`): the clean-z queries of novel_z v3 (the 686 basin's line-2 read covers), each with its truth
-and two rival sets: `near`, arm A's written structures (basin line 2, data/tmp/basin_20261119/l2), and `bucket`,
-up to `bucket_cap` uniformly drawn rivals of the query's database bucket (runs/one/forward/f0/holdout_bucket),
-both drawn graphs of the shared graph store, as f0's reads read them.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -52,8 +23,6 @@ SAME_MZ = 1e-6
 
 
 def build(out: Path, bucket_cap: int, seed: int = 0) -> None:
-    """OUT/table.parquet (qid, set near|bucket|truth, ik14, is_true, graph, spec_id) and OUT/real (the truths'
-    instances under the real acquisitions, spectra packed by f0's hold-out read)."""
     out.mkdir(parents=True, exist_ok=True)
     near = pl.read_parquet(L2 / "fread/rows.parquet").filter("supported")
     qids = near["qid"].unique()
@@ -84,8 +53,6 @@ def build(out: Path, bucket_cap: int, seed: int = 0) -> None:
 
 
 class ConstantNoise(nn.Module):
-    """The world's noise rate as F's noise logit, the same for every peak."""
-
     def __init__(self, eps: float):
         super().__init__()
         self.logit = math.log(eps / (1 - eps))
@@ -95,7 +62,6 @@ class ConstantNoise(nn.Module):
 
 
 def world_model(run: Path, device, eps: float):
-    """f0 (EMA) as the world: the noise gate the constant `eps`, the m/z calibration offset zero."""
     from casmi.one.fread import load
 
     model, saved = _LOAD.get("fread", load)(run, device)
@@ -113,7 +79,6 @@ def sigma_da(model, mz: np.ndarray, domain: int) -> np.ndarray:
 
 
 def merge_items(mz: np.ndarray, weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Items of one m/z (within `SAME_MZ`) summed into one peak; sorted by m/z."""
     o = np.argsort(mz, kind="stable")
     mz, weight = mz[o], weight[o]
     new = np.r_[True, np.diff(mz) > SAME_MZ]
@@ -123,7 +88,6 @@ def merge_items(mz: np.ndarray, weight: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 def draw(rng: np.random.Generator, logp: np.ndarray, item_mz: np.ndarray, n: int, eps: float, pmz: float,
          sigma) -> tuple[np.ndarray, np.ndarray]:
-    """One world spectrum (m/z ascending, weights summing to 1) of `n` ions (0: the expected spectrum)."""
     ok = np.isfinite(logp)
     p, mz = np.exp(logp[ok].astype(np.float64)), item_mz[ok].astype(np.float64)
     p /= p.sum()
@@ -146,7 +110,6 @@ def draw(rng: np.random.Generator, logp: np.ndarray, item_mz: np.ndarray, n: int
 
 
 def cosine(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray], tol: float = 0.01) -> float:
-    """Greedy matched cosine of two weight vectors (peaks within `tol` Da), the yardstick of `replicates.py`."""
     (ma, wa), (mb, wb) = a, b
     i, j = np.nonzero(np.abs(ma[:, None] - mb[None, :]) <= tol)
     prod = wa[i] * wb[j]
@@ -161,9 +124,6 @@ def cosine(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray], t
 
 @torch.no_grad()
 def synth(run: Path, out: Path, ions: list[int], eps: float, reps: int, workers: int, seed: int = 0) -> None:
-    """World spectra of every truth instance (module docstring) into OUT/spectra, with OUT/world.parquet (spectrum id,
-    real spectrum, graph, N, replicate) and OUT/cosine.parquet (per truth instance and N > 0, replicate 0 against
-    replicate 1)."""
     from casmi import usage
     from casmi.e2s.kpack import PackedSpectra
     from casmi.one.fread import Stream, chunks
@@ -226,8 +186,6 @@ def synth(run: Path, out: Path, ions: list[int], eps: float, reps: int, workers:
 
 
 def _instances(out: Path, world: pl.DataFrame) -> None:
-    """OUT/instances.npz: every table row's graph against each of its query's world spectra (replicate 0, every N),
-    sorted by (graph, spectrum) as `fread` reads them; OUT/rows.parquet: per (table row, N) its world spectra."""
     table = pl.read_parquet(out / "table.parquet").with_row_index("t")
     w0 = world.filter(pl.col("rep") == 0).select("id", spec_id="real_spec", ions="ions")
     e = table.select("t", "qid", "graph", "spec_id").explode("spec_id").join(w0, on="spec_id")
@@ -239,7 +197,6 @@ def _instances(out: Path, world: pl.DataFrame) -> None:
 
 
 def read(run: Path, out: Path, shard: int, shards: int, workers: int, eps: float) -> None:
-    """`casmi.one.fread.read` of OUT's instances under the world's verifier (`world_model`)."""
     import casmi.one.fread as fr
 
     _LOAD.setdefault("fread", fr.load)
@@ -248,7 +205,6 @@ def read(run: Path, out: Path, shard: int, shards: int, workers: int, eps: float
 
 
 def finish(run: Path, out: Path) -> None:
-    """OUT/scores.parquet: per (table row, N) the verifier's score, the sum over the query's world spectra."""
     import casmi.one.fread as fr
 
     d = np.load(out / "instances.npz")
@@ -267,7 +223,7 @@ def finish(run: Path, out: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "synth", "read", "finish"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--run", type=Path, default=ROOT / "runs/one/forward/f0/step4737")

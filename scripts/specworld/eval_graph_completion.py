@@ -1,24 +1,3 @@
-"""Brutally Honest Blind + Oracle Benchmark for `GraphCompletionDecoder v2` (`BondFrontierState`).
-
-Evaluates on the exact matched Track H / IsoRefine v2 panels:
-  1. `z_np` (`204q`, including `96q` heavy `>= 500 Da` and `28q` 1-edit),
-  2. `W1 C3/np` (`97q`, including `15q` heavy `>= 500 Da` and `96q` zero-tautomer).
-
-v2 Serving Donor & Reranking Upgrades:
-  - `Atom-pLDDT` per-atom confidence pruning (`SpecUni v29 + AtomPLDDTHead`, strictly spectrum-matched
-    and shuffled identically on foreign-spectrum controls!),
-  - Single-ring deletion (`RingInfo().AtomRings()`) + acyclic linker/amide/ester/glycosidic cuts,
-  - Cross-formula `SpecEmbed-ANN v3` analog retrieval (`data/cache/specembed_ann_v3_library_open_v2/`,
-    strictly truth-masked and spectrum-shuffled on foreign controls!) with formula-constrained pruning,
-  - Native taken-frontier + bonded-edge + predicted Morgan2 soft-Tanimoto scoring AND frozen
-    `SpecUni v29 + Atom-pLDDT` reranking BEFORE `@8/@16/@32` capping,
-  - Strict canonical `metric_key` deduplication BEFORE capping, pre-cap hit logging, RNG-matched
-    foreign-spectrum controls on BOTH hybrid AND empty-start, ONE shared canonical `@32` union
-    vs the 3-way portfolio, `W1 C3/np` full-chain MRR, and pure FP16 `2xT4` 0-NaN safety.
-
-ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`, ZERO sealed `H2` access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -162,7 +141,6 @@ def _extract_connected_subgraph(
     charges: np.ndarray,
     keep_idx: list[int],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Take the largest connected component induced by `keep_idx`."""
     if len(keep_idx) < 2:
         return None
     kset = set(keep_idx)
@@ -199,7 +177,6 @@ def _prune_cross_formula_donor(
     target_formula: str,
     atom_score: np.ndarray | None,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Formula-constrained pruning of a cross-formula `SpecEmbed-v3` analog into feasible core(s)."""
     counts = parse_formula(target_formula)
     if not counts or set(counts).difference(ELEMENTS):
         return []
@@ -255,13 +232,6 @@ def build_partial_donors_for_query(
     *,
     max_donors: int = 10,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Extract diverse feasible partial donor subgraphs:
-    1. `Atom-pLDDT`-pruned same-formula DB seeds (quantile keeps + low-pLDDT patch drop),
-    2. Single-ring-deleted cores (`RingInfo().AtomRings()` ranked by lowest pLDDT / peripheral ring),
-    3. Acyclic linker / amide / ester / glycosidic cut cores,
-    4. Cross-formula `SpecEmbed-v3` analog formula-pruned cores (including for heavy >=500 Da & 0-seed queries!),
-    5. Murcko scaffold + peripheral leaf/branch drops.
-    """
     donors: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     seen_sig: set[bytes] = set()
 
@@ -419,7 +389,6 @@ def _resolve_mkeys_and_fps(
     mk_store: MetricKeys | None,
     workers: int = 4,
 ) -> None:
-    """Resolve canonical tautomer `metric_key` and Morgan2-2048 packed bits for unique SMILES in parallel."""
     missing = sorted({s for s in smis if s and (s not in mkey_cache or s not in fp_cache)})
     if not missing:
         return
@@ -448,7 +417,6 @@ def _resolve_mkeys_and_fps(
 
 
 def _soft_fp_tanimoto(pred_probs: np.ndarray, fp_packed: np.ndarray | None) -> float:
-    """Continuous Tanimoto between predicted `(2048,)` Morgan2 probabilities and binary candidate Morgan2."""
     if fp_packed is None or not fp_packed.any():
         return 0.0
     bits = np.unpackbits(fp_packed).astype(np.float32)
@@ -458,7 +426,6 @@ def _soft_fp_tanimoto(pred_probs: np.ndarray, fp_packed: np.ndarray | None) -> f
 
 
 def _load_fh_top2_map(panel: str) -> dict[int, list[tuple[str, float]]]:
-    """Load strictly blind `FormulaHead +-20ppm` Top-2 `(formula, prob)` per `qid`."""
     path = check_unsealed(DATA_ROOT / FH_BLIND_PARQUET)
     df = pl.read_parquet(path).filter(pl.col("panel") == panel).sort(["qid", "fh_rank"])
     out: dict[int, list[tuple[str, float]]] = defaultdict(list)
@@ -470,7 +437,6 @@ def _load_fh_top2_map(panel: str) -> dict[int, list[tuple[str, float]]]:
 
 
 def _derangement(n: int, seed: int) -> np.ndarray:
-    """Deterministic fixed-point-free permutation for matched foreign-spectrum controls."""
     if n <= 1:
         return np.arange(n, dtype=np.int64)
     rng = np.random.default_rng(seed)
@@ -493,12 +459,6 @@ def retrieve_specembed_v3_analogs(
     shuffle_spec: bool = False,
     top_k: int = 6,
 ) -> list[list[str]]:
-    """Retrieve strictly blind Top-K cross-formula `SpecEmbed-ANN v3` analogs per query.
-
-    When `v4_clean_forbid` is provided (default: ALL `v4_embargo` keys + ALL eval truth keys +
-    ALL H2-embargoed `library_open_v2` keys), guarantees 0% overlap with any eval panel or sibling
-    embargoed series!
-    """
     ckpt_p = check_unsealed(DATA_ROOT / DEFAULT_SPECEMBED_V3_CKPT)
     cache_dir = check_unsealed(DATA_ROOT / DEFAULT_SPECEMBED_V3_CACHE)
     lib_dir = check_unsealed(DATA_ROOT / "data/library_open_v2")
@@ -603,7 +563,6 @@ def score_donors_with_plddt(
     *,
     shuffle_spec: bool = False,
 ) -> list[dict[str, np.ndarray]]:
-    """Compute per-atom `Atom-pLDDT` `p_atom` maps for same-formula seeds + cross-formula analogs."""
     n_q = len(records)
     perm = _derangement(n_q, seed=20269999) if (shuffle_spec and n_q > 1) else np.arange(n_q, dtype=np.int64)
     bags: list[dict[str, Any]] = []
@@ -662,10 +621,6 @@ def evaluate_panel(
     rerank_work_dir: Path | None = None,
     seed: int = 20261205,
 ) -> tuple[dict[str, Any], list[list[tuple[str, str, float]]], list[list[tuple[str, str, float]]]]:
-    """Run GraphCompletionDecoder v2 on a panel with strict canonical `metric_key` dedupe BEFORE capping.
-
-    Returns `(summary, native_proposals_per_q, reranked_proposals_per_q)`.
-    """
     t0 = time.monotonic()
     n_q = len(records)
     perm = _derangement(n_q, seed=20269999) if (shuffle_spec and n_q > 1) else np.arange(n_q, dtype=np.int64)
@@ -949,7 +904,6 @@ def score_w1_c3_mrr(
     device: torch.device,
     work_dir: Path,
 ) -> dict[str, Any]:
-    """Inject GraphCompletionDecoder @32 canonical proposals into blind W1 C3/np Top-64 DB pool & score with SpecUni v29."""
     w1_in = check_unsealed(DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input")
     w1_pk = check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed")
     lists_in = pl.read_parquet(w1_in / "lists_s3.parquet")
@@ -1052,7 +1006,6 @@ def score_w1_c3_mrr(
 
 
 def _load_v4_h2_clean_forbid() -> set[str]:
-    """Build strict V4+H2 clean donor bank forbid set (ZERO H2 file access; verifies mask + structures SHA-256)."""
     from scripts.specworld.build_specembed_v3_distill_index import load_verified_h2_library_embargo_mask
 
     forbid = set(load_v4_embargo_keys(DATA_ROOT / "data"))
@@ -1084,7 +1037,6 @@ def compute_portfolio_union(
     *,
     modular_regime: str = "v4clean",
 ) -> dict[str, Any]:
-    """Compare GraphCompletionDecoder vs 3-way portfolio under BOTH one shared @32 budget AND separate caps."""
     v2_rep = json.loads((DATA_ROOT / ISOREFINE_V2_REPORT).read_text())
     th_rep = json.loads((DATA_ROOT / TRACK_H_REPORT).read_text())
     mod_rep = json.loads((DATA_ROOT / MODULAR_V2_REPORT).read_text())

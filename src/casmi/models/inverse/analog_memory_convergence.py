@@ -1,9 +1,3 @@
-"""Parent contacts and density controls for fixed-width H exchanges.
-
-The six-hop tag is an index. Only exact code equality contributes to the
-parent count. The shared-opportunity estimate remains explicitly tag based.
-"""
-
 from __future__ import annotations
 
 import math
@@ -38,7 +32,6 @@ NAMES = (
 
 @njit(nogil=True, cache=True)
 def screen(keys, off, roots, target):
-    """Return candidate address triples and shared tag counts per parent pair."""
     n = 0
     for j in roots:
         if j >= 0:
@@ -106,7 +99,6 @@ def screen(keys, off, roots, target):
 
 @njit(nogil=True, parallel=True, cache=True)
 def extend(aoff, atoms, boff, bonds, features, sid, info, ptr):
-    """Create the unseen canonical codes once, independent of receiver."""
     values = np.empty(ptr[-1], np.int32)
     for i in prange(len(sid)):
         code = _certificate(aoff, atoms, boff, bonds, features, sid[i], np.int64(info[i]))
@@ -144,12 +136,6 @@ def matched(pairs, old, old_ptr, extra, extra_ptr, unseen, unseen_ptr):
 
 @njit(cache=True, nogil=True)
 def evidence(span, edges, unique, info, skeleton):
-    """The target is removed from its own candidate context when it is listed.
-
-    Each supporter contributes one opportunity per distinct sibling tag. A
-    pair receives 1/J where J is the number of distinct shared sibling tags.
-    A pair with no direct attachment move between its parents is remote.
-    """
     size = len(skeleton)
     active = np.zeros((size * 2, size), np.bool_)
     small = np.zeros_like(active)

@@ -1,40 +1,3 @@
-"""Read sets of the fragment-kinetics trainer (`docs/history/fragment-kinetics-trainer-2026-11-12.md`, sections 3
-and 5), built once and read at every checkpoint by `casmi.e2s.ktrain`.
-
-    python -m casmi.e2s.ksel --out data/e2s/ksel
-
-Selection set (S1): E2S's validation queries (`s0/gap/val_queries.parquet`: 882 molecules of `data/splits`' validation
-split, which neither fwd-v2 nor any E2S trainer trains on). Per query:
-  own        its spectra: `own_spectra` of them, a fixed random choice (serving's queries hold 3.75);
-  list       the truth, the `top` highest non-generated rows of its formula slice and its `generated` highest generated
-             rows (E3's one-edit generator) by the s0 tower's frozen score (`s0/gap/val/scores.parquet`): the rows step 0
-             read (`pmi0`), chosen by a model none of the arms is, so no arm is favoured by how its rivals were picked;
-  window     `window` database rows of other formulas within `ppm` of the truth's mass (`IsomerStore.window`), uniform:
-             the multi-formula part of a hidden-like list (the hidden lists hold ~10k rows a query across formulas;
-             the window's full size is kept, `window_n`, to scale counts back to it);
-  donors     up to `donors` same-formula fwd-v2 training molecules (kgroups members outside S2), each with, per own
-             spectrum, its spectrum of the same adduct and the nearest collision energy (none: that spectrum is left
-             out of that donor's read), and its ik14; none of the truth's own structure. The swap read scores the list
-             with a donor's spectra, the donor's own structure left out of the rivals: the truth's rank then is what
-             the structure alone earns (chance ~1 / list).
-Held-out lists (S2): `heldout` of kgroups' list groups, drawn at random. Their members train in no arm (no likelihood,
-no ranking), so their lists are novel in-distribution lists with source parity built in: drawn truths beside
-drawn negatives, reached database compounds in both forms. Every member is a query with up to `spectra_per_mol`
-of its spectra (a fixed random choice).
-Memorisation sample (M): `memo` R members of training list groups with their fixed spectra: their margins against
-S2's show whether the ranking queries' truths are memorised (section 3).
-
-Writes OUT:
-    lists.parquet     qid, row (in packed/), kind (truth, slice, generated, window), is_true, ik14
-    queries.parquet   qid, mol_id, e180, formula, own (spectrum ids), donors (list of {mol_id, ik14, spectra}: per own
-                      spectrum the donor's, -1 where it has none), window_n (other-formula rows in the window)
-    s2.parquet        mol_id, group, spectra (fixed choice) of the held-out lists' members
-    memo.parquet      mol_id, group, spectra of the memorisation sample
-    packed/           `kpack.pack_store` of every S1 row (records from the shared molecule cache, `kgroups.records`)
-    spectra/          `kpack.PackedSpectra` of every own and donor spectrum
-    build.json        counts, configuration, input digests
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -75,19 +38,16 @@ class SelConfig:
 
 
 def draw_held(rng: np.random.Generator, list_groups: np.ndarray, n: int) -> np.ndarray:
-    """S2's list groups: `n` of kgroups' list groups at random (the build's first draw from its rng)."""
     return np.sort(rng.choice(list_groups, n, replace=False))
 
 
 def choose(rng: np.random.Generator, ids: list[int], k: int) -> list[int]:
-    """At most `k` of `ids`, a random choice kept in their order."""
     if len(ids) <= k:
         return list(ids)
     return [ids[i] for i in np.sort(rng.choice(len(ids), k, replace=False))]
 
 
 def nearest_ce(adduct: np.ndarray, ce: np.ndarray, x: int, specs: np.ndarray) -> int:
-    """Of `specs`, the spectrum with x's adduct whose first collision energy is nearest x's (NaN: any); -1 if none."""
     same = specs[adduct[specs] == adduct[x]]
     if not len(same):
         return -1
@@ -98,9 +58,6 @@ def nearest_ce(adduct: np.ndarray, ce: np.ndarray, x: int, specs: np.ndarray) ->
 
 def donors_of(own: list[int], pool: list[tuple[int, str, np.ndarray]], adduct: np.ndarray, ce: np.ndarray, k: int,
               truth: str) -> list[dict]:
-    """The `k` molecules of `pool` ((mol_id, ik14, spectra), in a random order) that match the most own spectra
-    (ties in pool order), each with its ik14 and its spectrum per own spectrum (-1: none). A molecule of the truth's
-    own structure (ik14 `truth`) is no donor: its spectra are the truth's."""
     matched = []
     for n, (m, ik, specs) in enumerate(pool):
         if ik == truth:
@@ -113,7 +70,6 @@ def donors_of(own: list[int], pool: list[tuple[int, str, np.ndarray]], adduct: n
 
 
 def selection_rows(cfg: SelConfig) -> pl.DataFrame:
-    """S1's list rows of the s0 tables: the truth, the top non-generated and the top generated rows by s0's score."""
     table = pl.read_parquet(GAP / "val_table.parquet", columns=["qid", "ik14", "smiles", "kind", "is_true"])
     scores = pl.read_parquet(GAP / "val/scores.parquet", columns=["qid", "ik14", "score"])
     t = table.join(scores, on=["qid", "ik14"], how="left")
@@ -125,8 +81,6 @@ def selection_rows(cfg: SelConfig) -> pl.DataFrame:
 
 
 def window_rows(store: IsomerStore, queries: pl.DataFrame, cfg: SelConfig, rng: np.random.Generator) -> tuple[pl.DataFrame, list[int]]:
-    """Per query, `cfg.window` uniform database rows of other formulas within `cfg.ppm` of its mass, and how many
-    such rows the window holds."""
     out, sizes = [], []
     for qid, mass, formula in queries.select("qid", "mass", "formula").iter_rows():
         lo, hi = store.window(mass, cfg.ppm)
@@ -234,7 +188,7 @@ def build(out: Path, cfg: SelConfig) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
     for f, v in asdict(SelConfig()).items():
         ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)

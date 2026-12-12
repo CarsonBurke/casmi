@@ -1,19 +1,3 @@
-"""Fragment evidence of the inverse model's cross head on the GPU, bit for bit what `casmi.inverse.fragments` computes
-on the host.
-
-`fragment_masses` recomputes the neutral mass of stored fragments (their atom masks, mass-ascending per molecule as
-`molecule_fragments` sorted them) by the enumeration's own float64 sum: the atoms' masses added in atom order onto
-0.0. `match_fragments` is `casmi.inverse.fragments.match_fragments`: per pair of a molecule and a spectrum, each query
-lane searches the molecule's masses for every ion delta and hydrogen shift (the same order: delta, then shift, then
-mass), keeps the fewest cuts plus |shift|, the union of those fragments' atoms and the code of the smallest |error|
-(the first of equal ones), and writes the pair's code, unpacked atoms and statistics straight into a batch's views.
-
-Both run without floating-point contraction (`enable_fp_fusion=False`): the host computes `mz - delta - dh * M_H` and
-`tol_ppm * 1e-6 * mz` as separately rounded operations, and a fused multiply-add would round once. Division and the
-float64 to float32 conversions are IEEE round-to-nearest on both sides; log1p of the match count comes from a table
-the host computes with the same libm (`log1p_table`).
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -30,13 +14,11 @@ _DH_MASS = tuple(float(dh) * M_H for dh in range(-MAX_DH, MAX_DH + 1))
 
 
 def log1p_table(device) -> torch.Tensor:
-    """log1p(n) as float32 for every match count n (what `match_fragments` stores: float64 log1p, then rounded)."""
     return torch.from_numpy(np.log1p(np.arange(MAX_MATCHES + 1, dtype=np.float64)).astype(np.float32)).to(device)
 
 
 @triton.jit
 def _popcount(x):
-    """Set bits of int64 words (two's complement; the masks keep arithmetic shifts' sign fill out of every sum)."""
     x = x - ((x >> 1) & 0x5555555555555555)
     x = (x & 0x3333333333333333) + ((x >> 2) & 0x3333333333333333)
     x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0F
@@ -46,8 +28,6 @@ def _popcount(x):
 @triton.jit
 def _masses_kernel(lo_words, hi_words, frag_src, frag_hi, frag_mol, atom_mass, out, n, ATOMS: tl.constexpr,
                    BLOCK: tl.constexpr):
-    """out[f] = the atom masses of fragment f's mask (store entry frag_src[f]; its high word at frag_hi[f], -1: none)
-    summed in atom order from 0.0, atom_mass[frag_mol[f]] the molecule's (ATOMS) atom masses."""
     f = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     ok = f < n
     lo = tl.load(lo_words + tl.load(frag_src + f, mask=ok, other=0), mask=ok, other=0)
@@ -66,11 +46,6 @@ def _masses_kernel(lo_words, hi_words, frag_src, frag_hi, frag_mol, atom_mass, o
 def _match_kernel(pair_mol, pair_spec, pair_dest, mol_start, mol_count, mol_src, mol_hi, masses, cuts, lo_words,
                   hi_words, query_mz, n_query, deltas, log1p, out_code, out_atoms, out_stat, consts,
                   QUERIES: tl.constexpr, BLOCK_Q: tl.constexpr, STEPS: tl.constexpr, MAX_DH: tl.constexpr):
-    """Pair p = program: molecule pair_mol[p] (its fragments' masses at masses[mol_start[i]:][:mol_count[i]], their
-    store entries from mol_src[i], high words from mol_hi[i] or none) against spectrum pair_spec[p]'s first
-    n_query[s] queries; results into rows pair_dest[p] of out_code (QUERIES), out_atoms (QUERIES, 128) and out_stat
-    (QUERIES, 3), left untouched where nothing matches. `consts` (float64): the ppm tolerance's factor, the absolute
-    tolerance and the hydrogen shifts' masses (float scalars would reach the kernel as float32)."""
     p = tl.program_id(0)
     i = tl.load(pair_mol + p).to(tl.int64)
     s = tl.load(pair_spec + p).to(tl.int64)
@@ -150,8 +125,6 @@ def _match_kernel(pair_mol, pair_spec, pair_dest, mol_start, mol_count, mol_src,
 
 def fragment_masses(lo_words: torch.Tensor, hi_words: torch.Tensor, frag_src: torch.Tensor, frag_hi: torch.Tensor,
                     frag_mol: torch.Tensor, atom_mass: torch.Tensor, block: int = 256) -> torch.Tensor:
-    """Masses (float64) of fragments frag_src (entries of lo_words; high words at frag_hi, -1: none) of molecules
-    frag_mol, whose atom masses are atom_mass (molecules, MAX_ATOMS) float64."""
     n = len(frag_src)
     out = torch.empty(n, dtype=torch.float64, device=frag_src.device)
     if n:
@@ -166,11 +139,6 @@ def match_fragments(pair_mol: torch.Tensor, pair_spec: torch.Tensor, pair_dest: 
                     cuts: torch.Tensor, lo_words: torch.Tensor, hi_words: torch.Tensor, query_mz: torch.Tensor,
                     n_query: torch.Tensor, deltas: torch.Tensor, log1p: torch.Tensor, out_code: torch.Tensor,
                     out_atoms: torch.Tensor, out_stat: torch.Tensor, tol_ppm: float, tol_abs: float) -> None:
-    """`casmi.inverse.fragments.match_fragments` into batch views out_code (pairs, Q) uint8, out_atoms (pairs, Q,
-    MAX_ATOMS) bool/uint8 and out_stat (pairs, Q, 3) float32 (rows pair_dest; the views zeroed where nothing matches).
-    Molecule i's fragments: masses[mol_start[i]:][:mol_count[i]] (`fragment_masses`), cuts and low words from entry
-    mol_src[i], high words from mol_hi[i] (-1: none). query_mz (spectra, Q) float64, n_query (spectra,) int32, deltas
-    (spectra, 2) float64."""
     P, Q = len(pair_mol), query_mz.shape[1]
     if not P:
         return

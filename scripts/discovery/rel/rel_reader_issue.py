@@ -1,5 +1,3 @@
-"""Issue held-family scores for every returned structure, then seal before attaching answers."""
-
 from __future__ import annotations
 
 import argparse
@@ -155,7 +153,7 @@ def load(pin, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     with usage.Scope() as scope:
         publish(parser.parse_args().fit, scope)

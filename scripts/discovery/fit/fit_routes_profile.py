@@ -1,5 +1,3 @@
-"""Timing only. Nominations always require full receipt-bound product prices."""
-
 from casmi import usage
 from scripts.discovery import fit_prior_honest, fit_routes_nominate, fit_routes_sweep, fit_structure
 

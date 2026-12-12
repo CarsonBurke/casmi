@@ -1,5 +1,3 @@
-"""Convert signed W reconstructions into compact owner-local acquisition menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,7 +16,6 @@ from scripts.discovery.observed_bundle import require
 
 
 def project(data, values, counts):
-    """Each role receives only its own selected certificates and scores."""
     start = 0
     for count in counts:
         end = start + count
@@ -64,7 +61,7 @@ def acquire(root, roles, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("authority", choices=issue.ROLES)
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()

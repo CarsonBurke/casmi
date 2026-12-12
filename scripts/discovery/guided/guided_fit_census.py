@@ -1,5 +1,3 @@
-"""Aggregate exposed candidate origins. No row or panel feature may reach FIT."""
-
 from pathlib import Path
 
 import polars as pl

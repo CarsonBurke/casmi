@@ -1,5 +1,3 @@
-"""Explain normalized drift between two legal-list issuances with independent drawing representatives."""
-
 import numpy as np
 
 from casmi import usage
@@ -16,7 +14,6 @@ single = raw.single
 
 
 def controls(keys, counts, true):
-    """Every legal price and every raw physical channel in the old fixed-parent control."""
     index = {tuple(k): i for i, k in enumerate(keys)}
     require(len(keys) == len(index), "duplicate key")
     ptr = np.r_[0, counts.cumsum()]
@@ -52,7 +49,6 @@ def controls(keys, counts, true):
 
 
 def descriptor_changes(graph, compatible, ids):
-    """Inspect exact retained descriptors for the suspect graphs; never rederive them."""
     _, data = inputs.identity.load(inputs.schedule.IDENTITY)
     rows = data["previous"][graph]
     del data

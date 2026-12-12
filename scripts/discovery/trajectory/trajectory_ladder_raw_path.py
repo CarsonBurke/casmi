@@ -1,10 +1,3 @@
-"""Hold the final path reader fixed while replacing the retained physical menu.
-
-Each unseen owner/drawing receives one pair-local correction. Rebatch one
-already issued offer per owner to check numerical agreement. Scores for
-shared positions are taken literally from their prior authenticated issue.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +62,6 @@ def binding(pin):
 
 
 def plan(pin):
-    """Reuse products first, then full. Only unused slots and per-owner checks are requested."""
     menus, doc = rank.read(pin)
     take, active, request = [], [], []
     for role in rank.ROLES:
@@ -188,7 +180,6 @@ def previous(run, role, old):
 
 
 def resolved(old, take, fresh, active, index):
-    """Use original scores for every overlap, even if a control was reissued."""
     shared = take >= 0
     q, p = np.nonzero(shared)
     anchor = np.zeros_like(fresh)
@@ -284,7 +275,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("project", "issue"))
     parser.add_argument("--pin", required=True)
     a = parser.parse_args()

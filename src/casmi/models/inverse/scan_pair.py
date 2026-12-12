@@ -1,10 +1,3 @@
-"""Measured scan co-occurrence as a low-rank input to catalogue retrieval.
-
-The two arms have identical parameters. They differ only in whether they
-can see off-diagonal covariance. The candidate tower and searchable index
-are unchanged. Neither arm constructs a square matrix over ion bins.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -36,12 +29,6 @@ class ScanPair(isomer.Isomer):
         self.gain = nn.Parameter(torch.tensor(0.025))
 
     def moment(self, rows: Tensor, auxiliary: Tensor) -> Tensor:
-        """E[(xA) outer (xB)] or its matched independent-ion approximation.
-
-        Paired rows are complete scans followed by optional padding. The
-        final segment absorbs only padding. Diagonal rows are owner means
-        and auxiliary contains population variances with divisor n.
-        """
         left, right = self.pair(rows).chunk(2, dim=-1)
         products = (left.unsqueeze(2) * right.unsqueeze(1)).flatten(1)
         if self.scan_arm == "paired":
@@ -58,7 +45,6 @@ class ScanPair(isomer.Isomer):
         return signal + self.gain.to(context.dtype) * context
 
     def spectrum(self, indices, weights, *scan, kernel="dense"):
-        """Accept packed training inputs or explicit scan tensors at issue."""
         if scan:
             indices = (indices, *scan)
         if not isinstance(indices, tuple) or len(indices) != 3:

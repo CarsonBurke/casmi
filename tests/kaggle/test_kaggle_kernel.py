@@ -1,5 +1,3 @@
-"""Exercise release admission using tiny payloads, without installing or running models."""
-
 import hashlib
 import importlib.util
 import json
@@ -183,7 +181,6 @@ def test_placeholder_fails_without_a_release_or_with_one_the_rerun_would_refuse(
 
 
 def add_library_source(root, requires=None, data=()):
-    """Source that serves the reference library, its header's required data and the data files it carries."""
     marker = root / ("casmi-overlay.json" if (root / "casmi-overlay.json").exists() else "casmi-assets.json")
     marker.write_text(json.dumps({} if requires is None else {"requires": requires}))
     for name in ("src/casmi/data/library.py", *data):
@@ -235,9 +232,6 @@ def test_required_data_names_are_plain_data_paths(kernel, tmp_path, name):
 
 
 def test_release_sources_are_found_in_the_layer_layout(kernel, tmp_path):
-    """A release staged from this tree holds `casmi.poe` and `casmi.data.library` at their layered places; the
-    kernel finds them through the release's own former-name table, as it finds them at their former places in a
-    release staged before the layout."""
     assets = tmp_path / "assets"
     make_release(assets)
     moved = Path(__file__).resolve().parents[2] / "src/casmi/_moved.py"

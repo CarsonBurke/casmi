@@ -1,11 +1,3 @@
-"""One label-free Direct comparison, with a separately pinned issue digest.
-
-Supply the acquisition release and grouping commitments before generating any
-proposals. The caller authenticates the physical bytes, spelling index and
-loaders used by the three callbacks. Parent receipts bind each fitted source.
-The portable judge needs only the closed output directory and external SHA.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,7 +40,6 @@ class Group(NamedTuple):
 
 
 def grouping(groups):
-    """Commit the ordered acquisition axis independently, including empty slates."""
     require(type(groups) is tuple and groups, "expected ordered acquisition groups")
     owners, scans = set(), set()
     for group in groups:
@@ -91,8 +82,6 @@ class Slot(NamedTuple):
 
 
 class Response(NamedTuple):
-    """Axis and actual V34 RawReader score columns, before rank exchange."""
-
     groups: tuple[Group, ...]
     slots: tuple[Slot, ...]
     n_scans: np.ndarray
@@ -100,7 +89,6 @@ class Response(NamedTuple):
 
 
 def _clear(slate, best):
-    """Change only the rank, gap and single-source fallback. Never retrim the slate."""
     if not best:
         return slate
     scores = np.sort(np.fromiter(best.values(), np.float64))
@@ -120,7 +108,6 @@ def _clear(slate, best):
 
 
 def _controls(p, issuer):
-    """Retain the native winning drawing and inverse evidence in both controls."""
     require(type(p.primary) is tuple and type(p.writer) is tuple, "bad offers")
     best = {}
     for row in p.primary:
@@ -147,8 +134,6 @@ def _exchange(start, keys, base, conditional, supported, partition):
 
 @dataclass(frozen=True, slots=True)
 class Issue:
-    """Flat arrays share one retained slot axis. Start includes the terminal offset."""
-
     sha: str
     lineage: bytes
     owner: np.ndarray
@@ -275,7 +260,6 @@ def _inspect(x):
 
 
 def validate(issue, sha256):
-    """Check an already loaded Issue against an independently supplied digest."""
     require(type(issue) is Issue and issue.sha == _digest(sha256), "wrong issue identity")
     arrays = {name: getattr(issue, name) for name in _TYPES}
     text = {name: getattr(issue, name) for name in _TEXT}
@@ -312,7 +296,6 @@ def _decode(doc, blobs):
 
 
 def load(root, sha256):
-    """No implicit latest receipt or producer paths. All loaded arrays are immutable."""
     root = Path(root)
     _digest(sha256)
     require(root.is_dir() and not root.is_symlink(), "invalid issue directory")
@@ -341,15 +324,6 @@ def publish(
     lookup,
     reader,
 ):
-    """Publish once and return the digest to record outside the judge directory.
-
-    'propose(group)' returns Proposals with the input group and all primary rows before the cutoff.
-    'lookup(drawings)' returns (key, formula) for each exact spelling from the
-    authenticated drawing store. 'reader(groups, slots)' returns Response with
-    the acquisition grouping, slot axis, scan counts and conditional logits in
-    that same order. Return the actual axes from the respective producers.
-    All callbacks are supplied by the trusted inference process.
-    """
     root = Path(root)
     require(not root.exists() and not root.is_symlink(), "issue already exists")
     sources_at_start = _code()

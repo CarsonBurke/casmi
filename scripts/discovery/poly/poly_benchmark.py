@@ -1,5 +1,3 @@
-"""Interleaved whole-detector comparisons on identical real FIT acquisitions."""
-
 import json
 from time import perf_counter
 

@@ -1,9 +1,3 @@
-"""Run matched fragment-pooling training as serialized, resumable mlq sessions.
-
-The experiment JSON must point to immutable source/config snapshots. This process
-only orchestrates jobs; all model execution happens inside mlq leases.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +19,6 @@ def write_json(path: Path, value: dict) -> None:
 
 
 def declared(spec: dict, where: str) -> str:
-    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
     if not spec.get("memory"):
         raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
     return str(spec["memory"])
@@ -69,7 +62,6 @@ def file_digest(path: Path) -> str:
 
 
 def verify_data_inputs(root: Path, inputs: dict) -> None:
-    """Stat-check large read-only caches; rehash the small identity/split masks."""
     for relative, entry in inputs.items():
         path = root / relative
         if file_stat(path) != entry["stat"]:
@@ -79,7 +71,7 @@ def verify_data_inputs(root: Path, inputs: dict) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("experiment", type=Path)
     args = parser.parse_args()
     experiment = read_json(args.experiment.resolve())

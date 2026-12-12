@@ -1,5 +1,3 @@
-"""Hold established scores fixed and add only the endpoint association."""
-
 import argparse
 import json
 

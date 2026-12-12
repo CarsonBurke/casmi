@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""100% Equal-Evidence `E2E-v10.2` + `E2E-v2` Scoring on Stage-A (`DB + SA_edit + SA_wri`).
-
-Scores ALL 382,795 Stage-A rows across all 5 slates (`w1`, `h1`, `np500`, `sg_right`, `sg_perm`
-using exact registered `table_perm/queries.parquet` donors) in FP16 with:
-  - `E2E-v10.2`: `runs/isoformer/e2e-v10-2-cascade-s3perm/ema_fixed.pt`
-  - `E2E-v2`:    `runs/isoformer/e2e_v2_10x_zeroce/best.pt`
-  - Backbone:    `runs/omni/omni-np/v5-cascade/ema_5176.pt`
-
-Modes:
-  - `parity`: 20-query DB cross-check on `sg_right` and `w1` verifying `< 1e-3` scale parity
-    and measuring exact FP16 GPU throughput, peak VRAM, and peak RSS.
-  - `prep`:   CPU prep (under `cpujob`) packing all 5 Stage-A slates + CountFP sidecars
-    (reusing `casmi.molstore.mol_cache()` so RDKit runs at most once per structure).
-  - `score`:  GPU FP16 scoring (under `mlq --priority 2` + `gpuscope`) of all 5 Stage-A slates
-    for BOTH `E2E-v10.2` and `E2E-v2`, emitting `data/tmp/equal_sawri_e2e_20261206/export/`
-    with fail-closed `provenance.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +71,6 @@ def _sha256_file(path: Path) -> str:
 
 
 def _scan_set_sha256(q_sub: pl.DataFrame) -> str:
-    """Deterministic SHA-256 of the exact `(qid, spectra)` scan-set actually packed for scoring."""
     h = hashlib.sha256()
     for q, sp in q_sub.sort("qid").select("qid", "spectra").iter_rows():
         joined = ",".join(str(int(s)) for s in (sp or ()))
@@ -101,7 +82,6 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _verify_live_pack_scan_set_sha256(pack_dir: Path, p_meta: dict[str, Any], panel: str) -> str:
-    """Hash live `<pack_dir>/queries.parquet` and fail closed if `prep_meta.json` lacks a valid 64-hex SHA-256 or disagrees."""
     q_pq = pack_dir / "queries.parquet"
     if not q_pq.is_file():
         raise RuntimeError(f"[score {panel}] FAIL-CLOSED: missing live packed queries {q_pq}!")
@@ -120,7 +100,6 @@ def _verify_live_pack_scan_set_sha256(pack_dir: Path, p_meta: dict[str, Any], pa
 
 
 def _panel_pack_sources(panel: str) -> tuple[Path, Path, Path, Path | None]:
-    """Return `(queries_parquet, spectra_dir, spectra_store_dir, raw_peaks_npy_or_None)`."""
     if panel == "w1":
         base = check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed")
         return (
@@ -164,7 +143,6 @@ def _prep_pack_dir(
     workers: int,
     max_scans: int = 16,
 ) -> dict[str, Any]:
-    """Pack `slate_df[qid, ik14, smiles, formula]` + CountFP sidecar into `pack_dir`."""
     t0 = time.monotonic()
     pack_dir.mkdir(parents=True, exist_ok=True)
     q_path, spec_src, store_src, raw_peaks_src = _panel_pack_sources(panel)
@@ -288,7 +266,6 @@ def _score_one_model_on_pack(
     max_units: int = 2,
     compile_iso: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Run `score_packed` on `pack_dir` and map `R{row}` scores back to `(qid, ik14)`."""
     meta = json.loads((pack_dir / "prep_meta.json").read_text())
     fp_dir = pack_dir / "fp_sidecar"
     fp_sha = meta["fp_sidecar_sha256"]
@@ -369,7 +346,6 @@ def verify_sg_perm_vs_right(
 
 
 def cmd_parity(out_dir: Path, *, workers: int, n_queries: int = 20, max_units: int = 2, compile_iso: bool = True) -> None:
-    """20-query DB cross-check on `sg_right` (exact E2E-v10.2 no-RAG) and `w1` (E2E-v10.2 + E2E-v2)."""
     if not torch.cuda.is_available():
         raise RuntimeError("parity mode requires CUDA (run via mlq + gpuscope)")
     parity_dir = out_dir / "parity_check"
@@ -681,7 +657,7 @@ def cmd_score(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("parity", "prep", "score"), required=True)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--panels", nargs="+", default=list(PANELS), choices=PANELS)

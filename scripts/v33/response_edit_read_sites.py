@@ -1,5 +1,3 @@
-"""Locate exact shifted attachments by marked, hydrogen-capped bridge deletion."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -15,7 +13,6 @@ EXACT = ("one_keeps_group", "one_keeps_core", "multi_keeps_group", "multi_keeps_
 
 
 def marked(graph):
-    """Each root denotes the component fixed at its cut atom, movable on the other side."""
     atoms, ends, types = graph
     if np.any((atoms[:, 2] >= 4) | (atoms[:, 3] == 0) | (atoms[:, 3] == 4)):
         return None
@@ -35,11 +32,6 @@ def common(left, right):
 
 
 def path_types(cuts, indices, formula, lo, hi, n_formula, tags):
-    """Encode possible moved-bond roles per formula, accounting for symmetric assignments.
-
-    _match transfers columns 1:5 and 6:10 of its formula table independently.
-    Only their support is used here. Column 6 catches any competing path.
-    """
     witnessed = np.zeros((len(cuts), 4), bool)
     for bond, root in tags:
         touched = ((indices == bond) & (np.arange(indices.shape[1]) < cuts[:, None])).any(axis=1)
@@ -88,7 +80,6 @@ def _project(store, row, tags, sp, ids, scans, peaks, out):
 
 
 def witnesses(store, data, sp, peaks, eligible):
-    """No labels. Compute graph certificates once per distinct molecular row."""
     require(not store.has_overlay and not store.computed, "use the signed base fragment store")
     for name in (*COLUMNS, "frag_lo", "frag_hi"):
         random_access(store._mapped[name])

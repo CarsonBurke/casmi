@@ -1,28 +1,3 @@
-"""Build the serving reference library (`casmi.data.library`, which describes it) from the corpus and public
-releases: MassBank's (`casmi.data.massbank`), with `--enveda180` the Enveda-180 Zenodo release's molecules the
-competition file lacks (`casmi.data.enveda180`), with `--hmdb` HMDB's experimental MS/MS (`casmi.data.hmdb`), and with
-`--gnps` GNPS's admitted libraries (`casmi.data.gnps`).
-
-An added spectrum passes the corpus's cleaning and filters (`casmi.data.corpus`: peaks, a parsable singly charged
-single-molecule ion, a tandem-MS instrument), is MS2 with an ion mode matching its adduct, has a single-component
-structure of the corpus's elements, and a precursor within `PRECURSOR_PPM` (or `PRECURSOR_DA` for nominal-mass
-records) of that structure's ion; a release that asks for it (`high_res_only`) keeps only high-resolution spectra
-(`corpus.usable`'s `high_res`). It is dropped as a duplicate (`duplicates`) when it repeats a spectrum of its
-structure: the same peaks (`peak_hash`) as a corpus spectrum or an earlier record, or, against the corpus, the same
-mode and precursor (within `DUP_PRECURSOR_DA`) with binned cosine >= `DUP_COSINE` (the data survey's near duplicate)
-or the same mode with entropy similarity >= `casmi.eval.library.MIRROR_SIM` (the same measurement deposited twice,
-which for a C1 query spectrum would be its mirror: no added spectrum is a mirror of any corpus spectrum). It is dropped
-as a copy (`copies`) when it is a copy of a corpus spectrum of any structure under `casmi.data.mirrors`' rule: the
-library holds that acquisition already, and a second label on it is a conflicting one. Records of one compound at
-several collision energies are kept, as the corpus keeps them; one acquisition a release files under several
-structures (GNPS's multiplexed-synthesis isomers) is kept under each.
-
-Releases are read in a fixed order and their records concatenated, so adding a release leaves the earlier ones' store
-rows, spec ids and mol ids where they were.
-
-    uv run python -m casmi.data.library_build [--enveda180] [--hmdb] [--gnps [DIR]] [--out DIR]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +30,6 @@ HASH_MIN_INTENSITY = 0.01
 
 
 def peak_hash(mz: np.ndarray, intensity: np.ndarray) -> str | None:
-    """Identity of a peak list: its m/z at 0.01 Da of the peaks at >= 1 % of the base peak (the data survey's)."""
     if len(mz) == 0 or intensity.max() <= 0:
         return None
     kept = np.sort(np.round(np.asarray(mz, np.float64)[intensity / intensity.max() >= HASH_MIN_INTENSITY], 2))
@@ -64,7 +38,6 @@ def peak_hash(mz: np.ndarray, intensity: np.ndarray) -> str | None:
 
 @njit(cache=True)
 def _binned(mz, intensity, width):
-    """sqrt intensities summed per m/z bin of `width` (peaks sorted by m/z), with the bins."""
     bins = np.floor(mz / width).astype(np.int64)
     out_bins = np.empty(len(mz), np.int64)
     out = np.zeros(len(mz))
@@ -79,7 +52,6 @@ def _binned(mz, intensity, width):
 
 @njit(cache=True)
 def binned_cosine(mz_a, in_a, mz_b, in_b, width):
-    """Cosine of two m/z-sorted spectra's sqrt intensities in m/z bins of `width`."""
     ba, va = _binned(mz_a, in_a, width)
     bb, vb = _binned(mz_b, in_b, width)
     na, nb = np.sqrt((va * va).sum()), np.sqrt((vb * vb).sum())
@@ -118,8 +90,6 @@ def _peaks(table: pa.Table) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def duplicates(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
-    """Whether each corpus-format row of `added` repeats a spectrum of its structure (mol_id) in `reference`, or has
-    the peaks of an earlier row of `added` (module docstring)."""
     meta = pl.from_arrow(added.drop_columns(["mz", "intensity"])).with_row_index("a")
     off, mz, intensity = _peaks(added)
     hashes = [peak_hash(mz[off[i]:off[i + 1]], intensity[off[i]:off[i + 1]]) for i in range(added.num_rows)]
@@ -151,11 +121,6 @@ def duplicates(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
 
 
 def copies(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
-    """Whether each corpus-format row of `added` is a copy (`casmi.data.mirrors`' rule) of a `reference` row of any
-    structure: the reference holds that acquisition already, under its label or another. Spectra of fewer peaks than
-    the rule's `N_MIN` are held to the rest of it: such a copy cannot be told from an independent acquisition of the
-    ion, but it reads the same, so it would add nothing but a second label (GNPS 2026-11-20: all 29 added spectra of
-    1-3 peaks repeat a corpus row's peaks, none of the 212 longer ones does)."""
     off, mz, intensity = _peaks(added)
     has = np.diff(off) > 0
     rows = np.flatnonzero(has)
@@ -169,15 +134,11 @@ def copies(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
 
 
 def _nominal(precursor_mz: pl.Expr) -> pl.Expr:
-    """Precursor m/z given to at most one decimal."""
     return ((precursor_mz * 10).round(6) % 1) == 0
 
 
 def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference: SpectrumStore, workers: int
               ) -> tuple[pa.Table, pl.DataFrame, dict]:
-    """The admissible new spectra of `records` (the releases' `read_release` rows, one release after another, each in
-    its order) as corpus-format rows (spec ids after the corpus's, `release_row` the position in `records`), the new
-    structures (mol ids after the corpus's) and the count left after each filter."""
     counts = {"records": records.height}
     records = records.with_row_index("row").with_columns(
         pl.col("normalized_smiles").str.contains(".", literal=True).alias("mixture"),
@@ -244,8 +205,6 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
 
 def structure_table(corpus_structures: pl.DataFrame, new: pl.DataFrame, added: pl.DataFrame,
                     ik14: pl.DataFrame) -> pl.DataFrame:
-    """Library structures: the corpus's rows (InChIKey14s, libs and spectrum counts extended by the additions), then
-    the new ones. `added` has the added spectra's mol_id and lib; `ik14` (mol_id, inchikey14) their records' keys."""
     extra = (added.group_by("mol_id").agg(pl.len().alias("n_added"), pl.col("lib").unique().alias("added_libs"))
              .join(ik14.group_by("mol_id").agg(pl.col("inchikey14").unique().alias("added_ik14s")), on="mol_id", how="left"))
     columns = corpus_structures.columns
@@ -263,7 +222,6 @@ def structure_table(corpus_structures: pl.DataFrame, new: pl.DataFrame, added: p
 
 
 def _concat_npy(parts: list[np.ndarray], out: Path, chunk: int = 1 << 26) -> None:
-    """Write arrays (one dtype, matching trailing shape) end to end without holding them in memory."""
     total = sum(len(p) for p in parts)
     target = np.lib.format.open_memmap(out, mode="w+", dtype=parts[0].dtype, shape=(total, *parts[0].shape[1:]))
     at = 0
@@ -277,8 +235,6 @@ def _concat_npy(parts: list[np.ndarray], out: Path, chunk: int = 1 << 26) -> Non
 
 
 def write_store(reference: Path, added: Path, out: Path) -> None:
-    """The store of `reference`'s rows followed by those of corpus-format `added` (in `reference`'s adduct
-    vocabulary)."""
     vocab = (reference / "adducts.txt").read_text().split("\n")
     staged = out.parent / f".{out.name}.added"
     build_spectrum_store(added, staged, vocab=vocab)
@@ -295,11 +251,6 @@ def write_store(reference: Path, added: Path, out: Path) -> None:
 
 def build(records: pl.DataFrame, out: Path = LIBRARY, corpus_root: Path = CORPUS, workers: int = 16,
           inputs: dict | None = None, provenance_audit: dict | None = None) -> dict:
-    """Write the library (module docstring) to `out`, replacing any previous one once complete; the receipt, which
-    records `inputs` (e.g. the release files' digests).
-
-    `corpus_root` may be `CORPUS` or an existing library (e.g. `data/library_gnps`), in which case existing rows,
-    mol_ids, spec_ids, and `spectra.parquet` additions are preserved and extended cleanly."""
     corpus_structures = pl.read_parquet(corpus_root / STRUCTURES)
     if not (corpus_structures["mol_id"].to_numpy() == np.arange(corpus_structures.height)).all():
         raise ValueError(f"{corpus_root / STRUCTURES} is not indexed by mol id")

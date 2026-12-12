@@ -1,5 +1,3 @@
-"""Bind answer-independent catalogue evidence to the family-routed raw FIT exposure."""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +45,6 @@ def validate_roles(labels, folds, routing):
 
 
 def project(bundle, sid, address, side, coefficients):
-    """One public read, legacy public slope applied with the authenticated route per row."""
     require(
         address.shape == sid.shape
         and np.array_equal(address >= 0, sid >= 0)

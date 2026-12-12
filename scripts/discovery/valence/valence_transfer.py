@@ -1,5 +1,3 @@
-"""Transfer rooted pair chemistry onto the frozen 40125 C proposals before grading."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -162,7 +160,6 @@ def paths(columns, index, archive):
 
 
 def expand(index, records):
-    """Recover each physical dictionary once, then expand only the query-facing incidences."""
     off = np.r_[0, np.bincount(records[:, 0] + 1, minlength=index.max() + 1).cumsum()]
     count = np.diff(off)[index.ravel()]
     positions = np.repeat(np.arange(len(count)), count)

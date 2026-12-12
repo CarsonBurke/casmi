@@ -1,5 +1,3 @@
-"""Issue exact, keyed interventions on archived W1 and unmasked Duplex top25 lists."""
-
 import json
 from pathlib import Path
 
@@ -29,7 +27,6 @@ def archive(owners):
 
 
 def materialize(db, x, p, sources, generated_only):
-    """Keep generated-only proposals in their joint ordinal positions, with holes."""
     orders = []
     for source in sources:
         price = getattr(p, source)
@@ -57,7 +54,6 @@ def materialize(db, x, p, sources, generated_only):
 
 
 def insert(incumbent, offers, policy):
-    """No transfers of a key in the original paid set, even when a prior insert displaced it."""
     rules = dict(double=(2, 1, 25), ordinal=(1, 1, 25), protect=(1, 2, 25), four=(4, 1, 25), leader=(1, 2, 1))
     scale, floor, limit = rules[policy]
     n, width = incumbent.shape

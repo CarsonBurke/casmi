@@ -1,5 +1,3 @@
-"""Issue held outside odds before revealing the hidden half for expansion scoring."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ SCHEMA = "casmi.v35.nested.held.v1"
 
 
 def _reverse(data):
-    """Reverse drawings inside this view, preserving each drawing's measured ion order."""
     start, off = data["start"], data["ion_off"]
     order = np.repeat(start[:-1] + start[1:] - 1, np.diff(start)) - np.arange(start[-1])
     take = np.repeat(off[order] - off[:-1], np.diff(off))
@@ -32,7 +29,6 @@ def _reverse(data):
 
 @torch.no_grad()
 def _score(data, teacher, heads, device):
-    """Only a view with its own raw inputs can supply a student prediction."""
     batches = train.prepare(data, device, training=False)
     start = data["start"]
     slots = np.concatenate([b.slots.ravel() for b in batches])
@@ -67,7 +63,6 @@ def _score(data, teacher, heads, device):
 
 
 def _verify(x, y, start):
-    """Preserve every adjacent comparison and tie within each decision set."""
     require(x.shape == y.shape == (start[-1],), "wrong permutation shape")
     error = float(np.max(np.abs(x - y)))
     require(error <= 1e-11, "score drift after reversal")
@@ -181,7 +176,7 @@ def issue(fit_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit-sha", required=True)
     with Scope() as scope:
         sha = issue(parser.parse_args().fit_sha)

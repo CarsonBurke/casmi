@@ -1,56 +1,3 @@
-"""The writer's standing hold-outs: structures no path the writer trains on may see, and its read on them.
-
-    python -m casmi.aligned.holdout build [--column hold_z] [--out data/aligned/holdouts/novel_z.parquet]  # CPU, once
-    python -m casmi.aligned.holdout read RUN [CONTROL ...] [--holdout FILE]  # CPU: reach and bucket tables, paired
-
-A hold-out is one parquet file (`HOLDOUTS`, registered in docs/data.md). Each row is a 14-letter key of one kind:
-  structure      a held-out structure by its metric key, with its corpus `mol_id`, `cell` ("z": no database or
-                 training structure carries one of its half-cores; "z_mate": another structure of the population
-                 does, held so that no series member of a "z" structure trains), `np_like` (RDKit NP-likeness > 0),
-                 `lib`, `absent` (the isomer store holds no identity of it: what the read population needs),
-                 `db_skel` (store rows of its formula and heavy-atom skeleton under another key: a drawing or
-                 hydrogen-shift isomer of it, or for a chain, a double-bond position isomer), `acyclic`, and
-                 what training keeps near it under the hold-out: `nn_train` (the largest Morgan Tanimoto to a
-                 training molecule), `train_skel` (a training molecule has its heavy-atom skeleton under another
-                 hydrogen count: a reduced or unsaturated relative) and `series_train` (either, at `SERIES_NN`: a
-                 series member trains though the half-core rule saw none); `nn_prior` is novel-eval's
-  twin           the metric key of another pack molecule that is a held-out structure (`of`) in all but its key,
-                 held out like one (spectra, molecule, prior rows) but never read: `why` "skeleton" (its formula
-                 and heavy-atom skeleton: the same compound drawn as another tautomer, which no InChI option
-                 merges, e.g. a quinone methide of a methylphenol; or a chain's double-bond isomer) or "spectrum"
-                 (a training spectrum that is one of the structure's measured spectra again: `SPECTRAL_TWIN`)
-  prior_variant  the key of a prior row (as the pack's `prior_key.npy`: the InChIKey14 of a usable corpus row of
-                 `data/denovo/corpus`, the metric key of a catalogued truth appended to it) of a held-out
-                 structure's or twin's formula and skeleton (`of`): never drawn
-  synth_near     the key of a prior row near a held-out structure or twin (`sim`): above min(`SYNTH_NEAR`, the
-                 structure's `nn_train`) for a structure, so no synthesised spectrum is nearer to it than training
-                 is, and above `SYNTH_NEAR` for a twin. fwd-v2, which synthesised `data/aligned/synth2`, trained
-                 on the held-out structures' measured spectra and transfers most to near structures, so those
-                 rows' synthesised spectra are withheld; the structure itself stays a formula-only row (it is a
-                 database row; what it carries of the held-out spectra is only in its simulated spectra)
-
-What honours it: `casmi.aligned.pack.WriterPack(path, holdout)`. A held-out structure's or twin's spectra lose the
-training role (so neither `Batches` nor `Lists` draws them as queries, and `Templates` never lends their peaks to a
-synthesised spectrum), its molecule is not `train` and its S1 query is not read for selection, a prior row of a
-structure, twin or prior_variant key is never drawn (formula-only, synthesised, a list's truth or rival), and a
-synth_near row has no synthesised spectra. The prior rows are matched by the pack's `prior_key.npy`, so a pack needs
-its formula index. The trainer takes it as the recipe's `holdout` and records the file's digest in every state.
-
-A relaxed hold-out (`relax`) is another's with some synth_near rows removed, beside a record of the parent's digest:
-the test of whether synthesised spectra of a structure's neighbours carry its series. A state trained under the
-parent saw less than the relaxed file allows, so a run under the relaxed file may branch from it (`relaxes`).
-
-The read (`queries`, `read`): a structure (not a twin) with `absent`, a spelling and a pack spectrum is a query of
-`cls` "R": its pack spectra of its most frequent domain, in pack order, the first `MAX_SPECTRA`. Its `pool`: z_np and
-z_other (cell z by `np_like`; the headline), z_series (cell z with `series_train`) and z_mate (series-present
-controls both). `casmi.aligned.reach --set holdout` writes structures for it under its formula; `casmi.aligned.score
-cands|run --lists holdout` scores the truth against every identity the isomer store holds of its formula (its whole
-bucket; the truth is inserted, since the store lacks it; every row spelled from one drawing,
-`casmi.chem.canonical_drawing`). `read` joins both per query for each run and differences runs query by query: a
-control trained on these structures' spectra (one without the hold-out) shows what having trained on the very
-spectra read is worth.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,10 +38,6 @@ def digest(path: Path) -> str:
 
 @dataclass(frozen=True)
 class Holdout:
-    """A hold-out file's keys as `casmi.aligned.pack.key_ids`: `structures` (the metric keys of the pack molecules
-    held out of training: the structures and their twins), `prior` (prior rows never drawn: those keys and the
-    prior variants), `synth` (prior rows without synthesised spectra: those and the near rows), and the table."""
-
     table: pl.DataFrame
     structures: np.ndarray
     prior: np.ndarray
@@ -112,21 +55,10 @@ class Holdout:
 
 
 def sidecar(path: Path) -> Path:
-    """A relaxed hold-out's record of what it relaxes (`relax`)."""
     return Path(path).with_suffix(".relaxes.json")
 
 
 def relax(parent: Path, out: Path, restore: list[str], why: str, synth: Path) -> dict:
-    """The hold-out `parent` with the synth_near rows of keys `restore` removed, written to `out` with its record
-    (`sidecar`: the parent's digest and path, what was restored and why, and the synthesised store `synth` whose
-    spectra of those rows the relaxation is for). Under it those prior rows have synthesised spectra again and
-    everything else is held as under `parent`: no structure, twin or prior variant moves, so a state trained under
-    `parent` saw nothing `out` holds (`relaxes`). Each restored key must be a synth_near key of `parent` and no key it
-    holds otherwise (a structure's, twin's or variant's row stays held whatever its nearness).
-
-    A store's spectra of a near row are only as clean as the model that wrote them: one trained with the held
-    structures in view (fwd-v2 for the stores before v3) carries them into the row. So the record binds the one
-    store whose rows were rewritten by a model trained under `parent`, and `bound_store` refuses any other."""
     h = Holdout.read(parent)
     restore = sorted(set(restore))
     near = set(h.table.filter(kind="synth_near")["key"].to_list())
@@ -143,8 +75,6 @@ def relax(parent: Path, out: Path, restore: list[str], why: str, synth: Path) ->
 
 
 def bound_store(holdout: Path | None, synth: Path | None) -> None:
-    """Raise if `holdout` is a relaxation (`relax`) and `synth` is not the store its record binds: under any other
-    store the restored rows would be drawn with spectra a model wrote with the held structures in view."""
     if holdout is None or not sidecar(holdout).exists():
         return
     bound = json.loads(sidecar(holdout).read_text())["synth"]
@@ -153,10 +83,6 @@ def bound_store(holdout: Path | None, synth: Path | None) -> None:
 
 
 def relaxes(child: Path, parent_sha: str) -> bool:
-    """Whether hold-out `child` is `relax` of the hold-out of digest `parent_sha`: its record names that digest, the
-    record's parent file still has it, and the two tables differ only by synth_near rows the child lacks. A state
-    trained under the parent may then start a run under the child (`casmi.aligned.wtrain.starting_states`); never
-    the reverse, nor a resume (a run's own states are of one file)."""
     path = sidecar(child)
     if not path.exists():
         return False
@@ -210,15 +136,12 @@ def _nearest(rows: np.ndarray, held: np.ndarray, floors: np.ndarray) -> np.ndarr
 
 
 def nearest_of(rows: np.ndarray, held: np.ndarray, floor: float | np.ndarray) -> np.ndarray:
-    """Per fingerprint of `rows` (N, W u64), its largest Tanimoto to any of `held` (H, W) above that one's floor
-    (`floor`: one for all, or one each), or 0 where none is above its floor."""
     floors = np.broadcast_to(np.asarray(floor, np.float64), (len(held),)).copy()
     return _nearest(np.ascontiguousarray(rows, np.uint64), np.ascontiguousarray(held, np.uint64), floors)
 
 
 @njit(cache=True)
 def _cosine(off: np.ndarray, mz: np.ndarray, w: np.ndarray, a: int, b: int, tol: float) -> float:
-    """The cosine of spectra a and b over peaks matched within `tol` Da (greedy, along m/z ascending)."""
     i, j, ie, je = off[a], off[b], off[a + 1], off[b + 1]
     na, nb = 0.0, 0.0
     for k in range(i, ie):
@@ -242,8 +165,6 @@ def _cosine(off: np.ndarray, mz: np.ndarray, w: np.ndarray, a: int, b: int, tol:
 @njit(cache=True, parallel=True)
 def spectral_matches(held: np.ndarray, train: np.ndarray, off: np.ndarray, mz: np.ndarray, w: np.ndarray,
                      pmz: np.ndarray, window: float, tol: float) -> tuple[np.ndarray, np.ndarray]:
-    """Per spectrum of `held`, its most similar spectrum of `train` (ascending precursor) with a precursor within
-    `window` and as many peaks: the cosine (`_cosine`, peaks within `tol`) and the row (-1: none)."""
     tp = pmz[train]
     best, row = np.zeros(len(held)), np.full(len(held), -1, np.int64)
     for x in prange(len(held)):
@@ -259,10 +180,6 @@ def spectral_matches(held: np.ndarray, train: np.ndarray, off: np.ndarray, mz: n
 
 
 def skeleton_matches(rows: pl.DataFrame, targets: pl.DataFrame, workers: int, heavy: bool = False) -> pl.DataFrame:
-    """Every (row, target) pair of `rows` (smiles, formula) and `targets` (key, formula, skel) of one formula
-    (`heavy`: of one count of each heavy element, hydrogens apart) and heavy-atom skeleton: `i` (the row's
-    position) and `of` (the target's key), by row. Skeletons are read from the digest store
-    (`casmi.structure.digests.skeletons`), computed for the formula-matched rows it lacks."""
     from casmi.chem import ELEMENT_INDEX
     from casmi.inverse.annotate import formula_counts
     from casmi.structure.digests import skeletons
@@ -282,8 +199,6 @@ def skeleton_matches(rows: pl.DataFrame, targets: pl.DataFrame, workers: int, he
 
 
 def structures_of(column: str) -> pl.DataFrame:
-    """The hold-out's structures from novel-eval's cell R: `real_holdout.parquet`'s `column` set with the cell
-    flags of `real.parquet` and the corpus's SMILES and formula."""
     hold = pl.read_parquet(CELLS / "real_holdout.parquet").filter(column).select("mol_id", "key")
     real = pl.read_parquet(CELLS / "real.parquet", columns=["mol_id", "key", "cell_z", "z_mate", "np_like", "lib", "nn_prior"])
     corpus = pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula"]).with_columns(pl.col("mol_id").cast(pl.UInt32))
@@ -295,11 +210,6 @@ def structures_of(column: str) -> pl.DataFrame:
 
 def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, prior_fp: Callable[[int, int], np.ndarray],
              anchor_fp: np.ndarray, workers: int, log: Callable[[str], None] = print) -> tuple[pl.DataFrame, dict]:
-    """The hold-out table of structures `s` (key, mol_id, cell, np_like, lib, smiles, formula, skel, absent,
-    db_skel, acyclic, nn_prior) against the pack the writer trains on: their twins among its molecules (SMILES and
-    formula from `corpus` by mol_id), what training keeps near them, the prior rows (`prior`: key, smiles, formula,
-    in the pack's prior order; `prior_fp(lo, hi)` their fingerprints) of their formula and skeleton, and the rows
-    near them (`anchor_fp`: fingerprints by mol_id). Returns the table and the build's counts."""
     mols = (pack.molecules.with_row_index("mol").select(pl.col("mol").cast(pl.Int64), pl.col("mol_id").cast(pl.Int64), "key", "train")
             .join(corpus.select(pl.col("mol_id").cast(pl.Int64), "smiles", "formula"), on="mol_id", how="left", maintain_order="left"))
     assert mols["smiles"].null_count() == 0, "a pack molecule outside the corpus"
@@ -375,8 +285,6 @@ def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, p
 
 
 def build(column: str, out: Path, pack_path: Path, workers: int) -> None:
-    """The hold-out of `column`'s structures against the pack the writer trains on (`pack_path`): `hold_out` on the
-    corpus, the pack's prior and the isomer store."""
     from rdkit import Chem
 
     from casmi.aligned.pack import WriterPack
@@ -435,10 +343,6 @@ def build(column: str, out: Path, pack_path: Path, workers: int) -> None:
 
 
 def queries(pack, holdout: Path) -> pl.DataFrame:
-    """The read's queries in `pack.queries`' layout (set, qid = mol_id, mol_id, pool, cls, spectra as pack rows,
-    mol), one per absent structure the pack holds with a spelling and a spectrum: its spectra of its most frequent
-    domain (ties: the lowest), in pack order, the first `MAX_SPECTRA`; plus the structure's flags. Twins are never
-    read. `pool` (`POOLS`): cell z by `np_like` unless `series_train` (z_series), and z_mate."""
     t = Holdout.read(holdout).table.filter(kind="structure").filter("absent")
     mols = pack.molecules.with_row_index("mol").select(pl.col("mol").cast(pl.Int64), pl.col("mol_id").cast(pl.Int64), "spellings")
     t = t.join(mols, on="mol_id", how="inner").filter(pl.col("spellings") > 0)
@@ -464,14 +368,6 @@ def queries(pack, holdout: Path) -> pl.DataFrame:
 
 
 def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
-    """Per query of a bucket read (`casmi.aligned.score.bucket_table`'s rows and their `writer_canon` scores, row
-    for row): the rivals, how many score strictly above and level with the truth, the canonical reciprocal rank
-    (`casmi.metric.expected_rr`, ties in expectation) and the same among the natural-product catalogue's rows
-    (`member`) and the truth. A rival the writer cannot spell (score null: no spelling in its vocabulary,
-    `casmi.aligned.score`) is level with the truth, its expected rank under a random place, as
-    `casmi.aligned.score.slice_ranks` reads S1: a scorer that reads such rows is not handicapped against one that
-    cannot. `unscored` counts them, the coverage term every read reports beside the rank. A truth the writer cannot
-    spell scores 0 (`truth` null)."""
     from casmi.metric import expected_rr, place_expr
 
     t = table.select("qid", "is_true", "member").with_columns(score=scores["score"])
@@ -489,10 +385,6 @@ def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
 
 
 def read_run(run: Path, sha: str, cands_sha: str | None = None) -> tuple[dict, dict | None]:
-    """A run's hold-out reads' reports: the reach read's, and the bucket read's where the run has one (None: a
-    reach-only run), checked to be of the hold-out `sha` and, both, of one checkpoint (its step and the hold-out it
-    trained under); the bucket read also of the candidates' spellings `cands_sha` where given (a read before a
-    `casmi.aligned.score respell` is stale until `run --fill` brings it to the store)."""
     reach = json.loads((run / "holdout_reach/report.json").read_text())
     assert reach["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
     path = run / "holdout_bucket/scores/writer.json"
@@ -507,20 +399,11 @@ def read_run(run: Path, sha: str, cands_sha: str | None = None) -> tuple[dict, d
 
 
 def rivals_of(table: pl.DataFrame) -> pl.DataFrame:
-    """Per query of a bucket table (qid, is_true): its rivals, the rows that are not the truth."""
     return table.group_by(pl.col("qid").cast(pl.Int64)).agg(rivals=(~pl.col("is_true")).sum())
 
 
 def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None = None,
               cands_sha: str | None = None) -> pl.DataFrame:
-    """Per run and query: the reach read (reach_rr: RR@25 over the written order; reach_at<K>: the truth among the
-    first K written; written at all) and, for a run with one, the bucket read (bucket_rr, bucket_top1,
-    bucket_np_rr; null for a reach-only run), with the query's pool and flags. `clean`: the bucket (`table`, by
-    default the hold-out candidates' `casmi.aligned.score.CANDS["holdout"]`, of the same hold-out) holds a rival and
-    no row of the truth's formula and skeleton (`db_skel` 0): one population for every run, the headline with pools
-    z_np and z_other. The first run must have trained under `holdout`; runs pair by qid. A bucket read must be of the
-    store's spellings now (`cands_sha`: by default `CANDS["holdout"]`'s with its table, none with a given table).
-    `unscored`: the query's rivals the writer cannot spell, the coverage term beside its ranks."""
     sha = digest(holdout)
     q = queries(pack, holdout)
     if table is None:
@@ -566,7 +449,6 @@ MEASURES = ("reach_rr", *(f"reach_at{k}" for k in REACH_AT), "written", "bucket_
 
 
 def paired(rows: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
-    """Every later run's per-query difference from the first (A - B) on `MEASURES`, its mean and SE by `keys`."""
     names = rows["run"].unique(maintain_order=True).to_list()
     base = rows.filter(run=names[0])
     out = []
@@ -580,9 +462,6 @@ def paired(rows: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
 
 
 def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> None:
-    """`read_rows` of the runs, by stratum, and paired: pool x clean (the headline: z_np and z_other, clean),
-    rivals, a store row of the truth's skeleton (and acyclic: chains, mostly lipid double-bond isomers), acyclic,
-    and the largest Tanimoto to a training molecule under the hold-out (`nn_train` bands)."""
     from casmi.aligned.pack import WriterPack
 
     rows = read_rows(runs, holdout, WriterPack(pack_path))
@@ -612,7 +491,7 @@ def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "read"))
     ap.add_argument("runs", nargs="*", type=Path, help="read: runs whose holdout_reach/ and holdout_bucket/ are read; the first is A")
     ap.add_argument("--column", default="hold_z", help="build: the set of novel-eval's real_holdout.parquet")

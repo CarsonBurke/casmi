@@ -1,10 +1,3 @@
-"""Decode exact compact observation and boundary dictionaries inside the ragged gather.
-
-The two physical kernels share a slot gather and return the ordinary signed
-Batch tensors. Prefixes, capacity tests, padding, side marks and every
-subsequent physical operator use the original ABI.
-"""
-
 from __future__ import annotations
 
 import torch

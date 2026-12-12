@@ -1,5 +1,3 @@
-"""Owner-local diagnostics of observed grades. Answers are visible in this module."""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +31,6 @@ WIDTHS = (25, 128, 1024)
 
 
 def sample_rr(width, higher, tied, draw):
-    """Average over tie order, then integrate the rank of uniform rival subsets exactly."""
     require(
         width.shape == higher.shape == tied.shape
         and (width >= 1).all()
@@ -57,7 +54,6 @@ def sample_rr(width, higher, tied, draw):
 
 
 def acquisition(search):
-    """All scan and token summaries in observation space, independent of outcomes."""
     panel = search.batch
     n = len(search.ids)
     active = np.flatnonzero(search.observed > 0)

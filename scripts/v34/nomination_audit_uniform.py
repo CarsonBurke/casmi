@@ -1,5 +1,3 @@
-"""Test the measured-weight signature control under uniform graph scheduling, no learned scores."""
-
 from __future__ import annotations
 
 import json

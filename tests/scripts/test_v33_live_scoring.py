@@ -1,5 +1,3 @@
-"""Exact live-scoring shortcuts. The dense scorer is an independent reference."""
-
 import weakref
 from dataclasses import replace
 

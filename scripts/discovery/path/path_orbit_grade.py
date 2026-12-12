@@ -1,5 +1,3 @@
-"""Post-issuance route-count diagnostics on frozen repeat rivals and fixed K1 peers."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ PAIRS = (
 
 @njit(cache=True)
 def opportunities(draws, offsets, codes, values):
-    """m routes to the same inventory contribute m × 1/m = 1 distinct product."""
     out = np.empty((len(draws), 2), np.int64)
     for i in range(len(draws)):
         d = draws[i]
@@ -61,7 +58,6 @@ def opportunities(draws, offsets, codes, values):
 
 
 def strongest(z, valid, target, lexical=None):
-    """Pick the highest-scoring nonanswer on the original benchmark, breaking ties as issued."""
     n, width = valid.shape
     mask = valid & (target[:, None] < width)
     answer = mask & (np.arange(width) == target[:, None])
@@ -79,7 +75,6 @@ def strongest(z, valid, target, lexical=None):
 
 
 def contrasts(left, right):
-    """Signed excess count and multiplicity ratio. Zero routes contribute zero excess and no ratio."""
     a, b = left.T.astype(np.int64, copy=False)
     c, d = right.T.astype(np.int64, copy=False)
     require(
@@ -240,7 +235,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

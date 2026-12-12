@@ -1,5 +1,3 @@
-"""Independent adversarial controls for the 37818/37820 traversal audit."""
-
 from types import SimpleNamespace
 
 import numpy as np

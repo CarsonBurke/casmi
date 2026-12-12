@@ -1,11 +1,3 @@
-"""Remove measured seed scores from the archived generated-key prior.
-
-The OOF export includes the numerical sum, without the fold-specific
-coefficients. A square subsystem determines their values; require the identity
-on *all* rows. Rank deficiency is harmless only if the removed coefficient
-is uniquely identified. No truth or grades are inputs to these equations.
-"""
-
 from __future__ import annotations
 
 import io
@@ -38,7 +30,6 @@ ROUTE = (
 
 
 def solve_coefficients(x, value, remove=None):
-    """Fit all coefficients and check that a requested removal is identifiable."""
     from scipy.linalg import qr
 
     require(
@@ -67,7 +58,6 @@ def solve_coefficients(x, value, remove=None):
 
 
 def separate(x, value, remove=None):
-    """Remove the measured term only after checking every overdetermining equation."""
     beta, evidence = solve_coefficients(x, value, remove)
     if remove is None:
         return value, evidence
@@ -139,7 +129,6 @@ def project():
 
 
 def load_with_receipt(receipt_sha, root=ROOT):
-    """Return the verified route metadata and its matched read-only score arrays."""
     raw = (root / "receipt.json").read_bytes()
     require(sha(raw) == receipt_sha, "changed route receipt")
     meta = json.loads(raw)
@@ -159,7 +148,6 @@ def load_with_receipt(receipt_sha, root=ROOT):
 
 
 def load(receipt_sha, root=ROOT):
-    """Higher scores are preferred. Both outputs retain spectrally selected proposal provenance."""
     return load_with_receipt(receipt_sha, root)[1]
 
 

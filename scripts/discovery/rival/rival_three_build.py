@@ -1,5 +1,3 @@
-"""Complete only the missing directed products and seal a sparse K3 supplement."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

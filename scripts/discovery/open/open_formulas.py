@@ -1,14 +1,3 @@
-"""Stream exact neutral compositions independently of any formula vocabulary.
-
-Build the index once. Pass the scalar from LiveWriter._evidence to
-writer_window. Blocks are disjoint int16 count vectors in ELEMENTS order.
-augment keeps the existing menu intact and accepts any blockwise log-score,
-for example a FormulaHead with the blind encoder memory shared across blocks.
-
-Running this module measures enumeration cost only on public development
-precursors. No part of the regular writer imports this module.
-"""
-
 from __future__ import annotations
 
 import math
@@ -40,7 +29,6 @@ def _bounds(counts: Mapping[str, int]) -> np.ndarray:
 
 
 def _split(widths: dict[int, int], capacity: int) -> tuple[dict[int, int], dict[int, int]]:
-    """Maximize the indexed product within capacity to minimize probe count."""
     choices = {1: ()}
     for col, width in widths.items():
         choices.update({n * width: (*cols, col) for n, cols in choices.items() if n * width <= capacity})
@@ -58,7 +46,6 @@ def _masses(counts: np.ndarray) -> np.ndarray:
 def _table(
     widths: dict[int, int], start: int, rows: int, base: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """A sorted slice of a Cartesian product, without constructing the product."""
     counts = np.zeros((rows, len(ELEMENTS)), np.int16)
     offset = np.arange(rows, dtype=np.int64)
     for col, width in widths.items():
@@ -74,13 +61,6 @@ def _table(
 
 
 class FormulaIndex:
-    """Exact meet-in-the-middle over a box of inclusive elemental counts.
-
-    Omitted bounds are zero. The row budget limits each partial table.
-    A larger probe side is generated in pages. Time can still be prohibitive
-    for very wide boxes, so inspect index_rows and probe_rows before use.
-    """
-
     def __init__(
         self, upper: Mapping[str, int], *, lower: Mapping[str, int] | None = None, page_rows: int = 1 << 19
     ):
@@ -100,7 +80,6 @@ class FormulaIndex:
 
     @property
     def max_count(self) -> int:
-        """Largest class index the caller must represent without saturation."""
         return self._max_count
 
     def _pages(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
@@ -111,7 +90,6 @@ class FormulaIndex:
                 yield _table(self._probe, start, min(self._page, self.probe_rows - start))
 
     def interval(self, low: float, high: float, *, chunk_size: int = 4096) -> Iterator[np.ndarray]:
-        """Every nonempty composition in [low, high] exactly once. Order is unranked."""
         block = _integer(chunk_size, "chunk_size", 1)
         if not (math.isfinite(low) and math.isfinite(high) and low <= high):
             raise ValueError("expected ordered finite mass endpoints")
@@ -142,7 +120,6 @@ class FormulaIndex:
                     yield counts[keep]
 
     def writer_window(self, measured: float, *, chunk_size: int = 4096) -> Iterator[np.ndarray]:
-        """Use the live V5 half-width, without a nearest-bank substitution or cap."""
         measured = float(measured)
         if math.isfinite(measured) and measured > 0:
             radius = max(measured * 15e-6, 0.005)
@@ -157,12 +134,6 @@ class FormulaIndex:
         extra: int,
         chunk_size: int = 4096,
     ) -> np.ndarray:
-        """Preserve every native slot, then append up to extra distinct new routes.
-
-        Higher scores win, ties break by elemental counts. Budget applies after
-        every additional composition has been exposed to the scorer. The caller
-        allocates draws for added routes separately from the native schedule.
-        """
         return self._augment(measured, routes, score, extra, chunk_size)
 
     def augment_bounded(
@@ -176,14 +147,6 @@ class FormulaIndex:
         chunk_size: int = 32768,
         score_batch: int = 128,
     ) -> np.ndarray:
-        """Exact augmentation for score(x) = prefix_lp[C,H] + tail_lp(x).
-
-        The caller supplies a fixed joint log P(C,H) table and the remaining
-        conditional log probabilities summed over the other fourteen elements.
-        Every such tail must be nonpositive. Both arms must use this same
-        decomposition for bitwise comparisons with dense scoring. A catalogue
-        bonus, temperature change or reranking requires its own valid bound.
-        """
         prefix = np.asarray(prefix_lp, dtype=np.float64)
         if (
             prefix.ndim != 2
@@ -259,7 +222,6 @@ class FormulaIndex:
 
 
 def _measured() -> np.ndarray:
-    """Project only the three acquisition columns needed for the cost census."""
     from pathlib import Path
 
     import polars as pl

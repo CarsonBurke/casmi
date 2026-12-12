@@ -1,5 +1,3 @@
-"""Test conditional signed ion odds on exactly the previously issued pairs."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,6 @@ SCORES_SHA = "09389a76d576e96dfd787bf9b442c36aeb42c30766f2b04cf7c53da64a335411"
 
 
 def replay():
-    """Recompute only previously used inputs and verify every old breakdown."""
     previous = json.loads(checked(audit.RESULT, SCORES_SHA).read_bytes())
     for name, sha in previous["sources"].items():
         checked_source(sibling(name), sha)

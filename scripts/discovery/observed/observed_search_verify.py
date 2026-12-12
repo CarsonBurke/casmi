@@ -1,5 +1,3 @@
-"""A FIT-only absence diagnostic, then independent raw projection verification."""
-
 import json
 
 import numpy as np

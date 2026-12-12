@@ -1,11 +1,7 @@
-"""Assigned ion evidence with chemistry restricted to the frozen physical mark."""
-
 from casmi.inverse import directed_peak
 
 
 class Reader(directed_peak.Reader):
-    """Same acquisition, opportunity and yield architecture without a directional route input."""
-
     def __init__(self, width=192, depth=4):
         super().__init__(width, depth)
         del self.site

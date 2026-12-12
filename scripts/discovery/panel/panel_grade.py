@@ -1,10 +1,3 @@
-"""Private arithmetic for the prospective Direct comparison, with no I/O.
-
-The caller must independently establish the held roles, observed scan identities,
-private mapping and eligibility of all refits. This module neither releases
-targets nor grants permission to evaluate or promote a model.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -29,8 +22,6 @@ PRIORS = ("full", "cleared")
 
 
 class Targets(NamedTuple):
-    """Private judge rows, one per held family, in arbitrary order."""
-
     owner: np.ndarray
     family: np.ndarray
     absent: np.ndarray
@@ -39,14 +30,11 @@ class Targets(NamedTuple):
 
 
 class Custody(NamedTuple):
-    """Independently frozen acquisition release and panel_issue.grouping digests."""
-
     acquisitions: str
     grouping: str
 
 
 def target_digest(rows: Targets, custody: Custody) -> str:
-    """Commit targets and acquisition custody before issue, in opaque ID order."""
     if not isinstance(custody, Custody) or not all(
         isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in custody
     ):
@@ -100,7 +88,6 @@ def _align(issue, private, custody, target_sha):
 
 
 def _outcomes(issue, target):
-    """Return N × prior × (Direct, treatment), restoring every zero-width owner."""
     width = np.diff(issue.start)
     occupied = width > 0
     starts = issue.start[:-1][occupied]
@@ -124,7 +111,6 @@ def _outcomes(issue, target):
 
 
 def _resample(delta, rng):
-    """One pair of changes per family. Gather both priors on the same draw."""
     means = np.empty((DRAWS, len(PRIORS)))
     block = 128
     for start in range(0, DRAWS, block):
@@ -136,7 +122,6 @@ def _resample(delta, rng):
 
 
 def _intervals(rr, absent):
-    """Fixed-size, paired family bootstrap on ascending family order."""
     rng = np.random.Generator(np.random.PCG64(0))
     delta = rr[:, :, 1] - rr[:, :, 0]
     member, missing = (_resample(delta[mask], rng) for mask in (~absent, absent))
@@ -193,14 +178,6 @@ def _population(issue, index, rr, offered):
 
 
 def grade(issue: Issue, private: Targets, *, custody: Custody, issue_sha: str, target_sha: str) -> dict:
-    """Verify the issued comparison before looking at private data. Return aggregates only.
-
-    Supply pre-issue release and grouping pins from the private acquisition
-    export, never copied from the prediction receipt. Both issue_sha and
-    target_sha must also come from independent custody. An authorized
-    release would additionally have to enforce a single invocation and bind
-    actual acquisitions and training ancestry to the locked primary split.
-    """
     from scripts.discovery import panel_opportunity
 
     if type(issue_sha) is not str or not re.fullmatch("[0-9a-f]{64}", issue_sha):

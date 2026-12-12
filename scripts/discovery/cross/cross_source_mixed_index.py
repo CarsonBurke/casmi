@@ -1,5 +1,3 @@
-"""Extend the compact role dictionary with reversible hydrogen and attachment exchanges."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,7 +28,6 @@ def capped_key(root, labels, ends, kinds):
 
 @njit(cache=True)
 def moved(root, labels, ends, kinds):
-    """One representative per capped graph. Each side retains exactly the original elemental composition."""
     capped = labels.copy()
     capped[root] += 16
     off, nbr, bond = csr_of(len(capped), ends, kinds)
@@ -49,7 +46,6 @@ def moved(root, labels, ends, kinds):
 
 
 def expand(measured):
-    """Deduplicate capped graphs before re-rooting. Preserve the reason for each owner incidence."""
     caps = {}
     fragments = {}
     for key, sk, mass, site, owners in measured.select(

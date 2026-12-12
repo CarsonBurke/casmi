@@ -1,21 +1,3 @@
-"""Formula- and valence-preserving 2-switch edits on integer bond matrices, for seed-anchored edit search.
-
-A molecule is its heavy atoms' Kekulé bond-order matrix `bonds` (n, n) int8, their elements and their hydrogen
-counts `hs` (all neutral). A *unit* is one bond order between two heavy atoms or one hydrogen on a heavy atom.
-A 2-switch takes two units a-b and c-d on four distinct endpoints and re-pairs them as a-c + b-d (orientation 0)
-or a-d + b-c (orientation 1). Every atom keeps its total of bond orders plus hydrogens, so its valence and the
-formula are preserved, and every same-formula, same-valence molecule is reachable from any other (the 2-switch
-connects the realisations of a degree sequence; hydrogens are atoms of degree one). A unit pair with two
-hydrogens is refused (it would form H2). The cross-formula seeds (O, CH2, H2 shifts) enter through
-`insertions`, a one-time move before the switches.
-
-Everything here is integer array work compiled with Numba: no RDKit in the inner loop. RDKit is used once per seed
-(`from_smiles`) and once per survivor (`to_smiles`), where aromaticity is perceived and sanitisation decides
-validity. `wl_hash` is a 64-bit Weisfeiler-Lehman hash of (element, hydrogens, bond orders) for de-duplicating a
-beam; two different molecules colliding costs one lost product, never a wrong one, since survivors are re-keyed by
-`casmi.chem.metric_key` before they leave the search.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -41,7 +23,6 @@ class Graph:
 
 
 def from_smiles(smiles: str) -> Graph | None:
-    """The neutral, Kekulé heavy-atom graph of a SMILES; None for charged, radical or unparsable molecules."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or len(Chem.GetMolFrags(mol)) != 1:
         return None
@@ -65,7 +46,6 @@ _ORDER = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE, 3: Chem.BondType.TRI
 
 
 def to_smiles(g: Graph) -> str | None:
-    """Canonical SMILES of a graph (aromaticity perceived), or None if RDKit refuses it."""
     rw = Chem.RWMol()
     for e, h in zip(g.element.tolist(), g.hs.tolist(), strict=True):
         a = Chem.Atom(ELEMENTS[e])
@@ -87,8 +67,6 @@ def to_smiles(g: Graph) -> str | None:
 
 @njit(cache=True)
 def units(bonds: np.ndarray, hs: np.ndarray) -> np.ndarray:
-    """(m, 2) the switchable units: (i, j) with i < j for a bond (once, whatever its order: a switch moves one order
-    of it) and (i, H) for an atom with hydrogens (once)."""
     n = len(hs)
     count = 0
     for i in range(n):
@@ -134,7 +112,6 @@ def _connected(bonds: np.ndarray) -> bool:
 
 @njit(cache=True)
 def _apply(bonds, hs, a, b, c, d, out_bonds, out_hs) -> bool:
-    """Write the switch (a-b, c-d) -> (a-c, b-d) into the outputs; b or d may be H. False if invalid."""
     out_bonds[:] = bonds
     out_hs[:] = hs
     if b == H:
@@ -171,10 +148,6 @@ def _apply(bonds, hs, a, b, c, d, out_bonds, out_hs) -> bool:
 
 @njit(cache=True)
 def switches(bonds: np.ndarray, hs: np.ndarray, us: np.ndarray) -> np.ndarray:
-    """(k, 7) every valid 2-switch of a graph as rows (p, q, o, A, B, C, D): units p < q, re-pairing o, and the
-    arguments of `apply_switch` that make it (A-C is formed heavy-heavy, B-D or a hydrogen moved from A to D or
-    from C to B). Units a-b and c-d re-pair as a-c + b-d (o = 0) or a-d + b-c (o = 1); the four endpoints are
-    distinct atoms, and two hydrogen units never switch (that would form H2)."""
     m = len(us)
     n = len(hs)
     out = np.empty((max(2 * m * m, 1), 7), np.int32)
@@ -219,8 +192,6 @@ MAX_DEGREE = 8
 
 @njit(cache=True)
 def _adjacency(bonds: np.ndarray, nbr: np.ndarray, deg: np.ndarray) -> None:
-    """Neighbour lists of a bond matrix into `nbr` (n, MAX_DEGREE) and `deg` (n,): one O(n^2) scan, after which
-    every colour refinement is O(edges)."""
     n = bonds.shape[0]
     for i in range(n):
         deg[i] = 0
@@ -235,9 +206,6 @@ def _adjacency(bonds: np.ndarray, nbr: np.ndarray, deg: np.ndarray) -> None:
 
 @njit(cache=True)
 def _atom_labels(element: np.ndarray, hs: np.ndarray, deg: np.ndarray, lab: np.ndarray) -> None:
-    """Initial colours from (element, hydrogens, heavy degree): no bond orders, so the two Kekulé forms of an
-    aromatic ring (same atoms, same hydrogens, orders swapped) get the same colours. With each atom's element and
-    hydrogens fixed, its bond-order sum is fixed too, so this loses little beyond Kekulé alternation."""
     for i in range(len(element)):
         x = np.uint64(element[i] + 1) * np.uint64(0x9E3779B97F4A7C15)
         x ^= np.uint64(hs[i] + 7) * np.uint64(0xBF58476D1CE4E5B9)
@@ -289,10 +257,6 @@ def _fingerprint(element, hs, nbr, deg, lab, new, out, radius: int) -> None:
 
 @njit(cache=True)
 def wl_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, rounds: int = 8) -> np.uint64:
-    """A 64-bit Weisfeiler-Lehman hash of the coloured graph: permutation invariant and Kekulé invariant (colours
-    and edges ignore bond orders, see `_atom_labels`), so a beam de-duplicates a ring's two Kekulé forms. WL sees
-    `rounds` bonds around each atom: graphs that differ only farther out (a chain moved along a long chain) collide,
-    so a hash match is a candidate to confirm, never an identity."""
     n = len(element)
     nbr = np.empty((n, MAX_DEGREE), np.int32)
     deg = np.empty(n, np.int32)
@@ -305,17 +269,11 @@ FP_WORDS = 32
 
 @njit(cache=True)
 def skeleton_hash(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray) -> np.uint64:
-    """`wl_hash` with every H count zeroed: the heavy-atom skeleton (elements and connectivity; `wl_hash` ignores bond
-    orders already). Tautomers share it (they move H and bond orders, never a heavy-atom bond), so a product can be
-    the truth (`casmi.chem.TruthMatch`) only where its skeleton hash is the truth's: the prefilter before a metric
-    key. An oracle beam (np500, w8 d8) makes at most 14 distinct products a query on the truth's skeleton."""
     return wl_hash(element, np.zeros_like(hs), bonds)
 
 
 @njit(cache=True)
 def fingerprint(element: np.ndarray, hs: np.ndarray, bonds: np.ndarray, radius: int = 2) -> np.ndarray:
-    """A Morgan-like hashed environment fingerprint (radius 2, 2048 bits as 32 uint64 words) over the same
-    Kekulé-invariant colours as `wl_hash`: a cheap similarity for a beam's inner loop, not RDKit's Morgan."""
     n = len(element)
     nbr = np.empty((n, MAX_DEGREE), np.int32)
     deg = np.empty(n, np.int32)
@@ -384,12 +342,6 @@ def _connected_adj(nbr: np.ndarray, deg: np.ndarray, seen: np.ndarray, stack: np
 
 @njit(cache=True)
 def expand(element, hs, bonds, targets):
-    """Every valid 2-switch product of one graph: its switch rows (as `switches` lists them), each product's
-    `wl_hash`, its largest `fingerprint` Tanimoto to the rows of `targets` (k, FP_WORDS; none: zeros, and no
-    fingerprints are computed) and its `skeleton_hash`. Integer work only: each switch is applied in place on one
-    working copy and undone, connectivity is checked only when a bond is removed outright, and colours are refined
-    over neighbour lists. A switch that neither removes nor creates a heavy-atom bond (it moves hydrogens and bond
-    orders only) keeps the parent's skeleton, so only the others pay for a skeleton hash."""
     us = units(bonds, hs)
     m, n = len(us), len(hs)
     cap = max(2 * m * m, 1)

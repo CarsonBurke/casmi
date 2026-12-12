@@ -1,27 +1,3 @@
-"""Isomerising mapped edits: a structure's isomers one re-wired bond, shifted double bond or moved carbonyl away.
-
-`casmi.generate.edits` changes a seed by named groups. The truths a ranker's best candidates miss by one
-isomerisation (`casmi.studies.repair_reach`) need more than its six named moves: a halogen, amine, acyl, alkyl
-chain or aryl ring at another site, a ring contracted or expanded, a sugar in its other ring form, an allyl
-for an isopropenyl. Every edit here breaks one bond and forms one, trading one hydrogen between two atoms, so
-the formula is kept and a query's own candidates are the seeds (`casmi.generate.repair`):
-
-* `move:any`: the side of `a` of a non-ring single bond a-b re-attached through `a` at another atom `c` of
-  b's side (b takes c's hydrogen). Its span is the smaller side's heavy atoms (up to `MAX_GROUP`): a
-  substituent (terminal group, chain, ring system) moved over the rest, or the rest re-attached at another
-  atom of the substituent (propyl -> isopropyl; an N-isopropenyl re-attached at its own methyl is an N-allyl).
-* `rewire:ring`: a ring single bond a-b re-formed as a-c, `c` within `RING_REACH` bonds of b: ring
-  contraction and expansion, a ring heteroatom or substituent swapped into the ring, pyranose <-> furanose.
-* `shift:CC`: a C=C double bond moved to an adjacent C-C bond (C=C-CH -> CH-C=C: allylic, exo <-> endo).
-* `move:oxo`: a ketone or aldehyde oxygen moved to another non-aromatic CH2 or CH3 carbon.
-
-A new bond never joins two heteroatoms (halogens bond to carbon only), only uncharged atoms with a
-hydrogen take a new bond, and only uncharged C, N, O or divalent S give one up. Each product carries its
-`span`: the smaller side's heavy atoms (`move:any`), the distance from b to c (`rewire:ring`), 0 otherwise,
-so a caller can cap the round's size without recomputing it. A `move:any` carries only an uncharged
-organic atom (no metal, explicit hydrogen or charged end) on its moved end.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -40,25 +16,20 @@ OPS = ("move:any", "rewire:ring", "shift:CC", "move:oxo", *(e.name for e in NEUT
 
 
 def _takes_bond(atom: Chem.Atom) -> bool:
-    """Can `atom` form one more single bond in place of a hydrogen?"""
     return atom.GetSymbol() in HOSTS and atom.GetFormalCharge() == 0 and atom.GetTotalNumHs() > 0
 
 
 def _gives_bond(atom: Chem.Atom) -> bool:
-    """Can `atom` lose a single bond to a heavy atom and take a hydrogen instead (at its usual valence)?"""
     if atom.GetFormalCharge() != 0 or atom.GetSymbol() not in HOSTS:
         return False
     return atom.GetSymbol() != "S" or atom.GetExplicitValence() == 2
 
 
 def _joinable(x: Chem.Atom, y: Chem.Atom) -> bool:
-    """No new heteroatom-heteroatom bond (O-O, N-O, N-N, a halogen on anything but carbon)."""
     return x.GetSymbol() == "C" or y.GetSymbol() == "C"
 
 
 def _product(rw: Chem.RWMol, changed: tuple[int, ...], formula: str) -> str | None:
-    """Canonical SMILES of the edited molecule if it sanitises and keeps the seed's `formula`; stereo at the
-    changed atoms (and any made invalid by the edit) is cleared."""
     for i in changed:
         atom = rw.GetAtomWithIdx(i)
         atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
@@ -78,7 +49,6 @@ def _product(rw: Chem.RWMol, changed: tuple[int, ...], formula: str) -> str | No
 
 
 def _rewired(mol: Chem.Mol, a: int, b: int, c: int, formula: str) -> str | None:
-    """Bond a-b broken and a-c formed (b gains a hydrogen, c loses one)."""
     rw = Chem.RWMol(mol)
     rw.RemoveBond(a, b)
     rw.AddBond(a, c, Chem.BondType.SINGLE)
@@ -97,8 +67,6 @@ def _bond_ends(bond: Chem.Bond) -> tuple[tuple[int, int], tuple[int, int]]:
 
 
 def move_any(mol: Chem.Mol, formula: str) -> Iterator[tuple[str, int]]:
-    """(product, smaller side's size) for every side of a non-ring single bond re-attached at another atom of
-    the other side (`move:any`)."""
     atoms = list(mol.GetAtoms())
     heavy = {i: a.GetAtomicNum() > 1 for i, a in enumerate(atoms)}
     component = {i: frag for frag in Chem.GetMolFrags(mol) for i in frag}
@@ -127,7 +95,6 @@ def move_any(mol: Chem.Mol, formula: str) -> Iterator[tuple[str, int]]:
 
 
 def rewire_ring(mol: Chem.Mol, formula: str) -> Iterator[tuple[str, int]]:
-    """(product, distance b-c) for every ring single bond a-b re-formed as a-c (`rewire:ring`)."""
     atoms = list(mol.GetAtoms())
     dist = Chem.GetDistanceMatrix(mol)
     for bond in mol.GetBonds():
@@ -148,7 +115,6 @@ def rewire_ring(mol: Chem.Mol, formula: str) -> Iterator[tuple[str, int]]:
 
 
 def shift_cc(mol: Chem.Mol, formula: str) -> Iterator[str]:
-    """Every C=C double bond moved to an adjacent C-C single bond (`shift:CC`): a=b-c -> a-b=c."""
     for bond in mol.GetBonds():
         if bond.GetBondType() != Chem.BondType.DOUBLE or bond.GetIsAromatic():
             continue
@@ -172,8 +138,6 @@ def shift_cc(mol: Chem.Mol, formula: str) -> Iterator[str]:
 
 
 def move_oxo(mol: Chem.Mol, formula: str) -> Iterator[str]:
-    """Every ketone or aldehyde oxygen moved to another non-aromatic carbon with two or more hydrogens
-    (`move:oxo`). Acids, esters, amides and their kin (a carbonyl carbon with another heteroatom) stay."""
     hosts = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "C" and not a.GetIsAromatic()
              and a.GetFormalCharge() == 0 and a.GetTotalNumHs() >= 2]
     for bond in mol.GetBonds():
@@ -197,9 +161,6 @@ def move_oxo(mol: Chem.Mol, formula: str) -> Iterator[str]:
 
 
 def isomers(smiles: str) -> list[tuple[str, str, int]]:
-    """Every one-edit isomer of `smiles` (canonical SMILES, the seed itself excluded) as (product, edit, span),
-    one per (product, edit) with that edit's smallest span (so a caller's caps see every edit that reaches it);
-    sorted by product, then span, then the order of `OPS`."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return {}

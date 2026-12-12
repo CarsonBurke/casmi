@@ -1,5 +1,3 @@
-"""Post-issuance aggregate audit of measured composition and structure decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ BASE = {
 
 
 def formula(r, known):
-    """Unrepresented truths are distinct unseen outcomes. No rank credit or fake loss."""
     q, p = r.owner, r.probability
     n = len(known)
     selected = r.group == known[q]
@@ -275,7 +272,7 @@ def grade(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(BASE))
     role = parser.parse_args().role
     path = arms.ROOT / (role + "-grade.json")

@@ -1,5 +1,3 @@
-"""Only synthetic runs. Each change targets an independently checked replay assertion."""
-
 from __future__ import annotations
 
 import json

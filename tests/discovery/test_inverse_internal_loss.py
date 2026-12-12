@@ -1,5 +1,3 @@
-"""Physical transitions must preserve direction, support, and missing scans."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

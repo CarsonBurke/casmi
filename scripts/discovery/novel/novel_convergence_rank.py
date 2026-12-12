@@ -1,5 +1,3 @@
-"""Seal wide and narrow policy logits on the complete private candidate sets before outcomes."""
-
 from time import perf_counter
 
 import numpy as np

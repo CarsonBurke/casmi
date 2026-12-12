@@ -1,5 +1,3 @@
-"""Independent reciprocal comparisons for the structural evidence objective."""
-
 import math
 
 import pytest
@@ -10,7 +8,6 @@ from casmi.inverse import exchange, isomer, pair_objective
 
 
 def reference(logits, bits, groups, live, prior):
-    """Enumerate measured positive-negative pairs for each changing coordinate."""
     evidence = logits - prior
     result = evidence.new_zeros(())
     for group in groups[live].unique():

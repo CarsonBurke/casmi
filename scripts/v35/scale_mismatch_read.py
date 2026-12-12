@@ -1,5 +1,3 @@
-"""Bind the signed input and output axes for scale_mismatch. No graph, grade or owner joins."""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +38,6 @@ def signature(x):
 
 
 def ragged(root, ids, off_name, second):
-    """Compact just the authorized rows in input order."""
     off = array(root / (off_name + ".npy"))
     n = off[ids + 1] - off[ids]
     ix = tape._ions(off, ids, n)

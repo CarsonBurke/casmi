@@ -1,38 +1,3 @@
-"""v12-CommonKey: ONE Common-Key Bayesian Posterior Issuer + Absolute Spectral-Fit Novelty Evidence.
-
-Replaces Arm2's e180-skewed, self-inflated separate-channel issuer (`inc_rank_adv`, `z_within_hyp`-inflated
-`h1_m_level`, 41% `e180` C3 training) with three clean, zero-leakage components:
-  1. ``dedupe_to_common_keys``: merges proposal routes (`member`, `edit`, `written`) into EXACTLY ONE row
-     per unique ``(qid, metric_key)``, aggregating route-blind physics scores and preserving multi-route
-     provenance (`is_member`, `is_edit`, `is_written`, `n_routes_merged`).
-  2. ``ConformalNoveltyModel`` (Claude B2): absolute goodness-of-fit of the best DB member measured via
-     conformal-residualized pure-physics scores (`best_su_norag`, `best_tc_rag`, `best_su_fwd`,
-     `best_tc_rag_lift`, `best_su_rag_lift`) matched against true W1 C2 (`np+pub`) hits at matched
-     precursor mass, peak count, scan count, and candidate density.
-  3. ``CommonKeyPosteriorModel``: puts ALL unique keys on ONE calibrated Bayesian posterior probability
-     scale via the Law of Total Probability:
-       P(k | S) = (1 - P_abs(S)) * p_in_m * P_M(k | S, DB)
-                + P_abs(S)       * p_in_h * P_H(k | S, novel)
-       P_outside(S) = (1 - P_abs(S)) * (1 - p_in_m) + P_abs(S) * (1 - p_in_h)
-     where:
-       - `P_abs(S)` is a 9-feature monotone absence classifier calibrated to board-matched W1 weights
-         (`e180 = 0.14`, `np = 0.44`, `pub = 0.42`, `C1/C2/C3 = 0.18/0.57/0.25`) comparing the single top
-         hypothesis `h1` against the query's DB slate using UNCORRUPTED `h1_mbase_lvl` (zero
-         `z_within_hyp` self-inflation), aligned physics gaps (`h1_vs_m1_pq`, `h1_vs_m1_tc`), gated
-         `h1_vs_mmax_s2_gated`, conformal `novelty_logit`, member entropy `mem_ent`, top-1 member margins
-         (`u_m1_margin_z`, `s2_m1_margin_z`), and exact `C1PeakFormer v3 >= 0.80` protection (`c1_m1_prob`);
-       - `P_M(k | S, DB)` preserves the within-formula Arm1 + FormulaHead member ordering (`u_ord`) via
-         monotone-projected calibrated gaps (`ut_m`, `log rk_m`);
-       - `P_H(k | S, novel)` scores hypotheses via Arm1b physics-upgraded `slotfill` (`ut_h`, `log rk_h`);
-       - `(p_in_m, p_in_h)` explicitly account for open-world outside-slate novelty mass `P_outside(S)`,
-         cleanly separating candidate ordering from search/generation budget!
-
-Hard invariants:
-  - ZERO H2 access (`check_unsealed`), ZERO NIST, ZERO `pc_sids` (`assert_no_forbidden_features`),
-  - Strict SwapGuard compliance on the route-blind `PurePhysicsModel`,
-  - `dup_metric_key_qids == 0`, `nan_count == 0` on all emitted top-25 predictions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -104,12 +69,6 @@ _RAG_ONLY_ENGINES: frozenset[str] = frozenset({"e2e_score", "e2e_v11", "e2e_v2_s
 
 
 def _make_rag_free_physics_model(phys: PurePhysicsModel) -> PurePhysicsModel:
-    """Return a strictly 100% RAG-free clone of `PurePhysicsModel`.
-
-    Maps `specuni_eff`/`specuni_rag` -> `specuni_norag` and `tc_v3_rag_eff`/`tc_v3_rag` -> `tc_v3_norag`,
-    drops RAG-enabled E2E engines (`e2e_score` etc.) since live serving scores E2E with `LibrarySidecar`,
-    renormalizes the remaining RAG-free engine weights to sum to 1.0, and strips RAG regime features.
-    """
     col_map = {"specuni_eff": "specuni_norag", "tc_v3_rag_eff": "tc_v3_norag", "specuni_rag": "specuni_norag", "tc_v3_rag": "tc_v3_norag"}
     mapped_cols = [col_map.get(c, c) for c in phys.engine_cols]
     keep_eng = [i for i, c in enumerate(mapped_cols) if c not in _RAG_ONLY_ENGINES]
@@ -225,12 +184,6 @@ _PHYSICS_MEAN_COLS: tuple[str, ...] = (
 
 
 def _prepare_common_key_slots(slots: pl.DataFrame) -> pl.DataFrame:
-    """Harmonize live `phys_*` columns and ensure required `slotfill.RAW` schema without fabricating `s2`.
-
-    Allows `CommonKey` to score default native Kaggle slates (where `sanitize_v10_slots` stripped `s2`
-    and `s`, and live engines emitted `phys_e2e_tta`, `phys_tc_tta_norag`, `phys_fwd40_bilat`,
-    `phys_fwd45_tta`, etc.) while strictly preserving genuine `s2=NULL` rescue rows untouched.
-    """
     if slots.is_empty():
         return slots
     work = _harmonize_v11_slate_scores(slots)
@@ -298,7 +251,6 @@ def dedupe_to_common_keys(
     *,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Merge proposal routes (`member`, `edit`, `written`) into EXACTLY ONE row per `(qid, metric_key)`."""
     assert_no_forbidden_features(slots.columns, context="common-key-dedupe")
     if slots.is_empty():
         empty = slots.with_columns(
@@ -501,10 +453,6 @@ def dedupe_to_common_keys(
 
 
 def extract_query_meta_from_store(queries_df: pl.DataFrame, spectra_store) -> pl.DataFrame:
-    """Extract per-query context (`query_mass`, `median_peaks`, `scans`) directly from a `SpectrumStore`.
-
-    Matches `diag_oracles_and_retrodiction._extract_query_meta_h1_np` bit-for-bit and handles empty scans safely.
-    """
     pmz = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
     npk = np.diff(np.asarray(spectra_store.peak_off, dtype=np.int64)).astype(np.float64)
     n_tot = len(pmz)
@@ -538,7 +486,6 @@ def extract_query_novelty_inputs(
     c1_margin_min_gap: float = 0.15,
     c1_margin_min_peaks: int = 3,
 ) -> pl.DataFrame:
-    """Extract per-query best-DB-member absolute spectral-fit signals, margins, and context."""
     work = common_slots.with_columns(
         pl.Series("__pq", np.asarray(p_phys_joint, dtype=np.float64)).fill_nan(None),
         pl.Series("__um", np.asarray(u_member, dtype=np.float64)).fill_nan(None),
@@ -707,8 +654,6 @@ def _context_matrix(q_df: pl.DataFrame) -> np.ndarray:
 
 @dataclass(frozen=True)
 class ConformalCalibrator:
-    """Ridge-residualized conformal goodness-of-fit reference fit strictly on true C2 (np+pub) hits."""
-
     col: str
     sign: float
     beta: tuple[float, ...]
@@ -746,8 +691,6 @@ class ConformalCalibrator:
 
 @dataclass(frozen=True)
 class ConformalNoveltyModel:
-    """Absolute spectral-fit novelty model + standalone calibrated ``P(absent | S)``."""
-
     calibrators: tuple[ConformalCalibrator, ...]
     feature_names: tuple[str, ...]
     p_absent_bias: float
@@ -813,7 +756,6 @@ class ConformalNoveltyModel:
         l2_cal: float = 0.05,
         l2_logit: float = 0.005,
     ) -> ConformalNoveltyModel:
-        """Fit conformal C2 reference curves on W1 C2 (np+pub) and calibrate standalone ``P(absent | S)``."""
         owner_cols = ["qid", "pool", "cls"] + (["family"] if "family" in owners.columns else [])
         j = owners.select(*owner_cols).join(q_nov_df, on="qid", how="left", maintain_order="left")
         X_ctx = _context_matrix(j)
@@ -935,14 +877,6 @@ class ConformalNoveltyModel:
 
 @dataclass(frozen=True)
 class Pass2WrittenCalibration:
-    """Strictly RAG-free, W1 5-fold OOF calibrated scoring for Stage-A-unscored Pass-2 written rows.
-
-    Eliminates the spurious Stage-A `f0_missing=-6.0262` and NULL-`s2` penalty on live Pass-2
-    written hypotheses (`IsoRefine v2`, `Modular NP v2`, `SpecGen v4`) while preserving exact
-    `0.0 ULP` backward compatibility on all Stage-A / non-Pass-2 rows and `0.0 ULP` RAG-free
-    novelty / `pi_slate` invariance.
-    """
-
     enabled: bool = True
     abs_feature_names: tuple[str, ...] = PASS2_ABSENCE_FEATURES
     abs_bias: float = -1.722
@@ -969,8 +903,6 @@ class Pass2WrittenCalibration:
 
 @dataclass(frozen=True)
 class C3GateDBModel:
-    """Strictly RAG-free Pass-1 DB-only C3-gate absence probability model (`P_db_abs(S)`)."""
-
     feature_names: tuple[str, ...] = DEFAULT_C3_GATE_DB_FEATURES
     bias: float = -3.211
     weights: tuple[float, ...] = (1.039, -0.436, -1.223)
@@ -990,7 +922,6 @@ class C3GateDBModel:
         return cls(**valid)
 
     def predict(self, q_nov_df: pl.DataFrame) -> pl.DataFrame:
-        """Return `(qid, p_absent_db, db_gate_logit, c1_m1_prob)` strictly from RAG-free DB features."""
         if q_nov_df.is_empty():
             return pl.DataFrame(
                 schema={
@@ -1044,7 +975,6 @@ class C3GateDBModel:
         min_prob: float = 0.22,
         c1_exclude_prob: float = 0.80,
     ) -> C3GateDBModel:
-        """Fit board-weighted monotone RAG-free DB-only absence probability strictly on W1 training folds."""
         j = owners.select("qid", "cls").join(q_nov_df, on="qid", how="left", maintain_order="left")
         active = tuple(c for c in feature_names if c in j.columns)
         X = np.column_stack([
@@ -1089,7 +1019,6 @@ class C3GateDBModel:
 
 
 def _identify_pass2_written_mask(common_slots: pl.DataFrame) -> np.ndarray:
-    """Identify Stage-A-unscored live Pass-2 written candidates cleanly without touching legacy Stage-A rows."""
     n = common_slots.height
     if n == 0:
         return np.zeros(0, dtype=bool)
@@ -1128,15 +1057,6 @@ def _align_pass2_hm(
     fh_gap: np.ndarray,
     p2_cal: Pass2WrittenCalibration,
 ) -> np.ndarray:
-    """Compute calibrated within-hypothesis scores for Pass-2 written rows (`is_p2`), leaving all other rows 0.0 ULP unchanged.
-
-    - On pure Pass-2 queries (no Stage-B-scored pure Stage-A hypotheses): rank Pass-2 rows cleanly by
-      `pq + w_fh_hyp * fh_gap`.
-    - On mixed queries that already have Stage-B-scored pure Stage-A hypotheses (`is_h & ~is_m & ~is_p2`):
-      only align Pass-2 rows whose physics strictly beats the top Stage-A edit (`pq > e_pq_sc`), keeping
-      weaker Pass-2 decoys below top-25 edits (`e_hm_sc - 8.0`) so they never shrink `hsd` or steal
-      `P_H(h1)` mass from Stage-A edit #1.
-    """
     if not bool(is_p2.any()):
         return hm_base
     hm_out = np.asarray(hm_base, dtype=np.float64).copy()
@@ -1207,7 +1127,6 @@ def _compute_member_ordering(
     *,
     w_fh_member: float = 0.15,
 ) -> np.ndarray:
-    """Compute within-formula reordered release + scaled FormulaHead cross-formula nudge on members."""
     is_m = common_slots["is_member"].to_numpy().astype(bool)
     rel = mod_wf["release"].cast(pl.Float64).fill_nan(-100.0).fill_null(-100.0).to_numpy()
     if w_fh_member == 0.0 or "fh_logp" not in mod_wf.columns or not is_m.any():
@@ -1250,16 +1169,6 @@ def _compute_route_tables(
     pass2_cal: Pass2WrittenCalibration | None = None,
     novelty_only: bool = False,
 ) -> tuple[pl.DataFrame, dict[str, np.ndarray], dict[str, float]]:
-    """Run Arm1 (wf ordering + cf margin scale), compute uncorrupted mbase, and extract aligned query signals.
-
-    When ``rag_free_novelty=True``, ALL cross-channel novelty / ``P(C3 | S)`` query features (`q_df`)
-    are computed strictly from RAG-free pure physics (`specuni_norag`, `tc_v3_norag`, `fwd5_lce`,
-    `fwd45`, `e2e_score`) so live ``quarantine=False`` library RAG decoys can NEVER contaminate
-    ``pi_slate(q)`` (0.0 ULP invariance to `specuni_rag`/`tc_v3_rag` perturbations), while full RAG
-    is preserved for within-channel DB member ranking (`rdict`).
-    When ``novelty_only=True`` and ``rag_free_novelty=True``, skips the RAG-enabled pass and route
-    rank sorting to compute `q_df` in <50% CPU time with exact 0.0 ULP parity.
-    """
     assert_no_forbidden_features(common_slots.columns, context="common-key-route-tables")
 
     n_rows = common_slots.height
@@ -1808,7 +1717,6 @@ def _normalized_route_logp(
     *,
     k_norm: int = 25,
 ) -> np.ndarray:
-    """Compute within-route conditional log-probabilities ``log P_route(k | S)`` normalized over all active rows."""
     lp = np.full(len(qid), -1e9, dtype=np.float64)
     idx = np.flatnonzero(active_mask)
     if len(idx) == 0:
@@ -1845,7 +1753,6 @@ def _fit_conditional_route(
     gamma_floor: float = 0.30,
     k_norm: int = 25,
 ) -> tuple[float, float]:
-    """Fit calibrated within-route conditional `(tau, gamma)` by board-weighted listwise softmax NLL."""
     qw_arr = compute_board_w1_weights(owners, protocol_meta, cfg=board_cfg) * owners.height
     qwm = {int(q): float(w) for q, w in zip(owners["qid"].to_list(), qw_arr.tolist(), strict=True)}
     if "cls" in owners.columns:
@@ -1925,15 +1832,6 @@ def _fit_conditional_route(
 
 @dataclass(frozen=True)
 class CommonKeyPosteriorModel:
-    """Calibrated Bayesian Law-of-Total-Probability issuer over deduplicated unique ``metric_key``s.
-
-    Computes ONE shared Bayesian posterior probability per unique key ``k``:
-      P(k | S) = (1 - P_abs(S)) * p_in_m * P_M(k | S, DB)
-               + P_abs(S)       * p_in_h * P_H(k | S, novel)
-    and explicitly tracks outside-slate novelty mass:
-      P_outside(S) = (1 - P_abs(S)) * (1 - p_in_m) + P_abs(S) * (1 - p_in_h).
-    """
-
     tau_m: float
     gamma_m: float
     tau_h: float
@@ -1982,7 +1880,6 @@ class CommonKeyPosteriorModel:
         q_df: pl.DataFrame,
         novelty_model: ConformalNoveltyModel,
     ) -> pl.DataFrame:
-        """Compute calibrated ``p_absent``, ``p_outside_slate``, and ``pi_slate`` per query."""
         jf = novelty_model.featurize(q_df)
         if self.abs_feature_names:
             X = np.column_stack([
@@ -2080,7 +1977,6 @@ class CommonKeyPosteriorModel:
         rdict: dict[str, np.ndarray],
         novelty_model: ConformalNoveltyModel,
     ) -> tuple[np.ndarray, pl.DataFrame]:
-        """Compute ONE shared Bayesian log-posterior ``log P(k | S)`` per unique `(qid, metric_key)`."""
         q_pred = self.predict_query_absence(q_df, novelty_model)
         sel_cols = ["qid", "p_absent", "p_in_h_eff"] + (
             ["h1_is_pass2_written"] if "h1_is_pass2_written" in q_pred.columns else []
@@ -2133,7 +2029,6 @@ class CommonKeyPosteriorModel:
         *,
         query_meta: pl.DataFrame | None = None,
     ) -> tuple[np.ndarray, pl.DataFrame, dict[str, float]]:
-        """Score deduplicated common-key slots end-to-end."""
         q_df, rdict, a1_diag = _compute_route_tables(
             common_slots,
             arm1_wf,
@@ -2184,7 +2079,6 @@ class CommonKeyPosteriorModel:
         c1_margin_min_gap: float = 0.15,
         c1_margin_min_peaks: int = 3,
     ) -> CommonKeyPosteriorModel:
-        """Fit conditional route models and board-weighted monotone absence classifier strictly on training folds."""
         tau_m, gamma_m = _fit_conditional_route(
             rdict, truth_mask, owners, is_member_route=True,
             protocol_meta=protocol_meta, board_cfg=board_cfg, gamma_floor=0.30, k_norm=k_norm,
@@ -2290,7 +2184,6 @@ class CommonKeyPosteriorModel:
         c1_margin_min_gap: float = 0.15,
         c1_margin_min_peaks: int = 3,
     ) -> tuple[ConformalNoveltyModel, CommonKeyPosteriorModel]:
-        """Fit ``ConformalNoveltyModel`` and ``CommonKeyPosteriorModel`` jointly on training folds."""
         q_df, rdict, _ = _compute_route_tables(
             common_slots,
             arm1_wf,
@@ -2344,12 +2237,6 @@ class CommonKeyPosteriorModel:
 
 @dataclass(frozen=True)
 class IsoDiffArbitrationConfig:
-    """Opt-in Top-8 same-formula differential arbitration on CommonKey Bayesian posterior logits.
-
-    Preserves exact Bayesian posterior mass conservation (`sum_{k} P(k | S) + P_outside(S) == 1.0`)
-    and total probability mass of the Top-8 same-formula finalist subset (`M_8 = sum_{k in S_8} P_0(k | S)`).
-    """
-
     enabled: bool = False
     alpha: float = 0.0
     mode: str = "bayes_renorm"
@@ -2380,11 +2267,6 @@ def select_top_k_same_formula_finalists(
     top_roster: int = 25,
     top_k: int = 8,
 ) -> pl.DataFrame:
-    """Select up to `top_k` same-formula finalists sharing Rank-1's formula within Top-`top_roster` per query.
-
-    Uses exact issuance order (`scores DESC, ik14 ASC`), matching `export_v11_top8.py` and live `IsoDiff-v2`.
-    Returns a DataFrame containing the selected rows with `sf_rank` (1..top_k) and original `__row_idx`.
-    """
     if df.is_empty():
         return df.with_columns(
             pl.Series("__row_idx", [], dtype=pl.Int64),
@@ -2428,24 +2310,6 @@ def apply_isodiff_v2_arbitration(
     *,
     q_pred: pl.DataFrame | None = None,
 ) -> tuple[np.ndarray, dict[str, object]]:
-    """Apply mass-preserving Top-8 same-formula IsoDiff-v2 arbitration to CommonKey log-posteriors.
-
-    Modes:
-      - ``"bayes_renorm"``: re-normalizes `log P_0(k | S) + alpha * d_k` strictly inside the Top-8
-        same-formula finalist set `S_8`, preserving exact subset probability mass
-        `M_8 = sum_{k in S_8} P_0(k | S)` and total probability `sum_k P(k | S) + P_outside(S) == 1.0`.
-      - ``"slot_reorder"``: permutes the exact multiset of `base_log_post[S_8]` values by
-        `base_log_post[S_8] + alpha * d[S_8]` (also strictly mass-preserving).
-
-    Channel factoring & cross-channel gating:
-      - ``within_channel=True`` (with ``cross_channel_min_pi=None``): partitions `S_8` into
-        `S_8 ∩ is_member` and `S_8 ∩ ~is_member` and arbitrates each channel subset separately,
-        preserving exact per-channel mass (`M_8` and `H_8`) and `pi_slate(q)` to 0.0 ULP.
-      - ``cross_channel_min_pi is not None``: permits pooled cross-channel flips ONLY on queries
-        where `pi_slate(q) >= cross_channel_min_pi` AND `iso_gate(q) >= cross_channel_min_gate`;
-        all other queries are arbitrated strictly within-channel.
-      - ``ce0_scale != 1.0``: scales `alpha` by `ce0_scale` on 0%-CE queries (`q_ce_absent >= 0.5`).
-    """
     lp = np.asarray(base_log_post, dtype=np.float64).copy()
     if cfg is None or not cfg.enabled or float(cfg.alpha) == 0.0 or common_slots.is_empty():
         return lp, {"enabled": bool(cfg is not None and cfg.enabled), "applied_queries": 0, "skipped_c1_queries": 0}
@@ -2644,7 +2508,6 @@ def apply_isodiff_v2_arbitration(
 
 
 def is_common_key_bundle_path(path: Path) -> bool:
-    """Detect whether a serialized bundle JSON is a `v12-CommonKey` (`CommonKeyBundle`) vs `v11-Unify` (`UnifiedBundle`)."""
     raw = json.loads(Path(path).read_text())
     if not isinstance(raw, dict):
         return False
@@ -2659,8 +2522,6 @@ def is_common_key_bundle_path(path: Path) -> bool:
 
 @dataclass(frozen=True)
 class CommonKeyBundle:
-    """Serialized v12-CommonKey / v12-Grand serving bundle."""
-
     version: str
     pure_physics: PurePhysicsModel
     arm1_within_formula: Arm1WithinFormulaModel
@@ -2717,7 +2578,6 @@ def _empty_slate_query_absence(
     bundle: CommonKeyBundle,
     query_meta: pl.DataFrame | None,
 ) -> pl.DataFrame:
-    """Emit calibrated absence & `p_outside_slate=1.0` for queries present only in `query_meta`."""
     if query_meta is None or query_meta.is_empty() or "qid" not in query_meta.columns:
         return pl.DataFrame({
             "qid": pl.Series([], dtype=pl.Int64),
@@ -2762,8 +2622,6 @@ def score_common_key_bundle(
     workers: int = 1,
     strict_required_engines: bool = False,
 ) -> tuple[pl.DataFrame, np.ndarray, pl.DataFrame, dict, dict[str, str]]:
-    """Production entrypoint: harmonize live `phys_*` columns (and optional `scored_slate` join),
-    deduplicate to ONE row per unique metric_key, score, and emit top-k."""
     assert_no_forbidden_features(slots.columns, context="v12-commonkey-score")
     work_in = slots
     km_in = key_map
@@ -2883,12 +2741,6 @@ def score_pass1_c3_gate_db_prob(
     key_map: dict[str, str] | None = None,
     workers: int = 4,
 ) -> pl.DataFrame:
-    """Compute strictly RAG-free Pass-1 DB-only C3-gate probabilities `(qid, p_absent_db, c1_m1_prob)`.
-
-    Guarantees 0.0 ULP immunity to `specuni_rag`, `tc_v3_rag`, and `e2e_score` by forcing
-    `rag_free_novelty=True` and evaluating strictly DB-member conformal novelty + member entropy +
-    Stage-A `s2` margin + exact C1 PeakFormer protection.
-    """
     if bundle.c3_gate_db_model is None:
         return pl.DataFrame(
             schema={
@@ -2974,7 +2826,6 @@ def fit_pass2_written_calibration(
     c1_margin_min_peaks: int = 3,
     only_hit_c3: bool = True,
 ) -> Pass2WrittenCalibration:
-    """Fit `Pass2WrittenCalibration` strictly on W1 training folds by simulating `f0/s2`-absent scored hypotheses."""
     has_phys = (
         pl.col("specuni_norag").cast(pl.Float64).is_finite()
         if "specuni_norag" in common_slots.columns
@@ -3084,7 +2935,6 @@ def score_common_key_on_slot_fill(
     workers: int = 4,
     strict_required_engines: bool = True,
 ) -> tuple[pl.DataFrame, np.ndarray, pl.DataFrame, dict, dict[str, str]]:
-    """Production serving entrypoint for `v12-CommonKey`: merges live `scored_slate` onto full `slot_fill`."""
     return score_common_key_bundle(
         full_slots,
         bundle,

@@ -1,5 +1,3 @@
-"""Tiny fixtures for restoring clipped native records from mounted inverse payloads."""
-
 import hashlib
 
 import numpy as np

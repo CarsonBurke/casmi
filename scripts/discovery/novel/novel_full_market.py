@@ -1,5 +1,3 @@
-"""Complete the remaining masked parent prices with the verified FP32 projection."""
-
 from time import perf_counter
 
 import numpy as np

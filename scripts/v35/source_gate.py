@@ -1,9 +1,3 @@
-"""Transfer supported order changes while preserving the prior's confidence distribution.
-
-This module reads only the authenticated prior and the measured physical scores.
-It does not open an answer archive, reader statistics or exposure information.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,12 +20,6 @@ class Issue:
 
 
 def _transport(group, d, evidence):
-    """Exchange adjacent incumbent slots only on strict agreement at every vertex.
-
-    Mixed scores are linear in the physical logits. A strict ordering at each
-    vertex holds over their convex hull. Tied incumbent blocks remain fixed and
-    nobody crosses them. Each inverted pair crosses exactly once.
-    """
     order = np.lexsort((-d, group))
     split = np.flatnonzero(np.diff(group[order])) + 1
     frozen = np.zeros(len(d), dtype=bool)
@@ -71,7 +59,6 @@ def _leaders(group, d, size):
 
 
 def _changes(owner, formula, generated, direct, transported, evidence):
-    """Cap discovery shifts by the weakest reversal before and after local reassignment."""
     groups = 2 * owner + generated
     n = owner[-1] + 1
     d, before = _leaders(groups, direct, n * 2)
@@ -98,7 +85,6 @@ def _changes(owner, formula, generated, direct, transported, evidence):
 
 
 def transfer(start, owner, formula, generated, direct, physical):
-    """Issue all score vectors on the full offered universe without labels."""
     from scripts.v34.slate_response import Partition
 
     require(generated.dtype == bool and direct.ndim == 1 and direct.size > 0, "invalid slate")

@@ -1,5 +1,3 @@
-"""Small independent checks on pressure limits and reconstruction."""
-
 import numpy as np
 import pytest
 

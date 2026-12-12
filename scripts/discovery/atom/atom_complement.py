@@ -1,5 +1,3 @@
-"""Conditional transport and reader set values on exposed, identical finalists."""
-
 import hashlib
 from types import SimpleNamespace
 
@@ -39,7 +37,6 @@ def grade(p, score, fixed=False):
 
 
 def line(p, x):
-    """Return an additive event stream for the open rank intervals on (-1,1)."""
     rows = np.flatnonzero(p.live)
     y = p.y[rows]
     g = p.anchor[rows, y, None] - p.anchor[rows]
@@ -131,7 +128,6 @@ def stack(panels):
 
 
 def fit_offset(feature, g, y, w, first=0):
-    """Ridge with fixed total prior variance under training Fisher normalization."""
     n, k, m = feature.shape
     X = feature.reshape(-1, m)
     prior = np.r_[np.full(first, first), np.full(m - first, m - first)] / SIGMA**2

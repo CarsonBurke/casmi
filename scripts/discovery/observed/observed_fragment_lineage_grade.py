@@ -1,5 +1,3 @@
-"""Trace raw ancestry responses on equal measured primary, chain and ring membership."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ PAIRS = tuple(("lineage", k) for k in ARMS[1:])
 
 @njit(cache=True)
 def separated(off, hits):
-    """Two disjoint pathways may reach one measured peak. Preserve both bits."""
     if off[0] != 0 or off[-1] != len(hits):
         raise ValueError("changed secondary count")
     words = np.zeros((2, 3, len(off) - 1), np.uint32)
@@ -57,7 +54,6 @@ def separated(off, hits):
 
 @njit(cache=True)
 def signatures(selected, step, starts, pairs, off, first, extra, second_hits):
-    """Translate the two local hit streams independently and check each shared address."""
     if step <= 0 or len(selected) % step or len(starts) != len(selected) // step + 1:
         raise ValueError("invalid segment sizes")
     if starts[0] != 0 or starts[-1] != len(pairs) or len(off) != len(selected) + 1 or len(extra) != len(off):
@@ -115,7 +111,6 @@ def signatures(selected, step, starts, pairs, off, first, extra, second_hits):
 
 
 def directed(v, k2, truth, other):
-    """Use the signed ancestry projection. No local rematching or structural derivation."""
     root, pin, doc = table.receipt(v.role, "products")
     step = doc["step"]
     source = doc["binding"]["source"]
@@ -280,7 +275,7 @@ def assess(run, role, pin):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=event.ROLES)
     cli.add_argument("pin")
     args = cli.parse_args()

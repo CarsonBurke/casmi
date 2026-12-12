@@ -1,5 +1,3 @@
-"""Issue ordered prefixes for every previously missing owner before target attachment."""
-
 from __future__ import annotations
 
 from functools import partial

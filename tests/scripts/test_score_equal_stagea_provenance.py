@@ -1,5 +1,3 @@
-"""Fail-closed provenance tests for scripts/specworld/score_equal_stagea_physics.py."""
-
 from __future__ import annotations
 
 import importlib.util

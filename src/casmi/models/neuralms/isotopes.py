@@ -1,9 +1,3 @@
-"""Resolved natural-abundance C, S, Cl and Br isotope sticks through nominal M+4.
-
-Each column is a distinct isotope composition with its exact mass defect.
-Higher orders retain their probability in the unobserved outcome of the
-likelihood. Isotope weights depend on the integral formula, not the network.
-"""
 from __future__ import annotations
 
 from itertools import product

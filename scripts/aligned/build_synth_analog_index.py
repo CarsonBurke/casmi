@@ -1,19 +1,3 @@
-"""Build `synth_analog_v4_clean`: 100% V3 copy-closed analog & same-formula isomer index for `synth_v4_clean`.
-
-Unlocks TWO high-leverage Phase 2B (`analog_v4_24k`) supervision streams at zero extra GPU cost (keeps
-`synth_v4_clean` 100% immutable so `analog_v3_synth/writer_synth_release.json` stays cryptographically valid!):
-  1. `iso_nb.npy` / `iso_sim.npy` (`(N_synth, 8)` int32 / float32):
-     Top-8 same-formula constitutional-isomer neighbors within `synth_v4_clean` (`prior_key != self`, `0` overlap
-     with `prior_held` or `guard_keys`), ranked by exact `v4-mle` ion-spectrum cosine! Teaches `analog_v4_24k`
-     exact `delta_m = 0` surgical DB-seed isomer refinement (`slot_kind = 1`, `unexplained_pool`, `frac_decoy_absent`).
-  2. `lib_nb.npy` / `lib_sim.npy` (`(N_synth, 8)` int32 / `(N_synth, 8, 2)` float32):
-     Top-8 measured `clean_lib` spectral analogs from `analog_store_v4_clean` (`m_key != prior_key`, `0` overlap
-     with `guard_keys`) for all `348,070` unheld `synth_v4_clean` NPs (and top-8 fast cosine matches), giving
-     14x more NP ModiFinder analog-edit pairs than measured queries alone!
-
-Runs strictly on CPU via `scripts/host/cpujob --mem 6G --threads 6`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +37,6 @@ INDEX_FILES = ("iso_nb.npy", "iso_sim.npy", "lib_nb.npy", "lib_sim.npy")
 
 @njit(cache=True, nogil=True)
 def _exact_ion_cos(mz_a, w_a, mz_b, w_b, tol_ppm=15.0, tol_abs=0.003):
-    """Fast sorted two-pointer cosine similarity between two ascending-m/z peak lists."""
     na, nb = len(mz_a), len(mz_b)
     if na == 0 or nb == 0:
         return 0.0
@@ -86,7 +69,6 @@ def _exact_ion_cos(mz_a, w_a, mz_b, w_b, tol_ppm=15.0, tol_abs=0.003):
 
 @njit(cache=True, nogil=True)
 def _exact_modcos_pair(mz_q, w_q, mz_l, w_l, dm, tol_ppm=15.0, tol_abs=0.003):
-    """Compute (sim_frag, sim_loss) between ascending-m/z query peaks and library peaks with mass shift dm."""
     nq, nl = len(mz_q), len(mz_l)
     if nq == 0 or nl == 0:
         return 0.0, 0.0
@@ -135,7 +117,6 @@ def _exact_modcos_pair(mz_q, w_q, mz_l, w_l, dm, tol_ppm=15.0, tol_abs=0.003):
 
 @njit(cache=True, nogil=True)
 def _prep_sorted_ions(mz_row, logp_row, top_k=48):
-    """Extract top_k finite positive-m/z ions, convert exp(logp) -> normalized weights, sort by ascending m/z."""
     n = min(len(mz_row), top_k)
     cnt = 0
     for j in range(n):
@@ -174,7 +155,6 @@ def _different_isomer(a, b, keys, normalized, skeletons, strict):
 
 @njit(cache=True, nogil=True)
 def _build_iso_group(members, keys, normalized, skeletons, strict, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
-    """Compute top-K same-formula, same-carrier isomer neighbors within `members` (`C` conditions per member)."""
     m = len(members)
     if m < 2:
         return
@@ -235,7 +215,6 @@ def _query_inv_index(
     m_keys, m_heavy, m_masses, cc_off, cc_mz, cc_w,
     out_nb, out_sim,
 ):
-    """Retrieve top-K clean_lib measured analogs strictly within each present condition's carrier class."""
     n_lib = len(m_keys)
     scores = np.zeros(n_lib, np.float32)
     touched = np.empty(n_lib, np.int32)
@@ -348,7 +327,6 @@ def _query_inv_index(
 
 
 def _build_inverted_lib_index(an_dir: Path, max_mz: float = 1500.0) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
-    """Build 4-carrier CSR inverted peak index over clean_lib top-16 peaks (0.05 Da bins, bin = cc * n_bins + b)."""
     clean_mols = np.flatnonzero(np.load(an_dir / "clean_lib.npy")).astype(np.int32)
     m_len = np.load(an_dir / "m_canon_len.npy")
     clean_mols = clean_mols[(m_len[clean_mols] > 0) & (m_len[clean_mols] <= 128)]
@@ -402,7 +380,6 @@ def _init_lib_worker(args):
 
 
 def _extract_cond_mats(pos_chunk, c_at, cond_adduct, adduct_carrier, c_ion_mz, c_ion_logp):
-    """Extract `(N, C)` carrier ids (`-1` where absent) and `(N, C, K_ion)` float32 mz/logp arrays."""
     sub_at = np.asarray(c_at[pos_chunk])
     sub_ad = np.asarray(cond_adduct[pos_chunk])
     has = (sub_at >= 0) & (sub_ad >= 0) & (sub_ad < len(adduct_carrier))
@@ -454,7 +431,6 @@ def _normalized_keys(roles, pack, rows):
 
 
 def _heavy_composition(formulas):
-    """Same composition always collides, including at different hydrogen counts."""
     codes = np.zeros(len(formulas), dtype=np.uint64)
     for element, count in enumerate(formulas.T):
         if element != ELEMENT_INDEX["H"]:
@@ -463,7 +439,7 @@ def _heavy_composition(formulas):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--synth", type=Path, default=DEFAULT_SYNTH)
     ap.add_argument("--analog", type=Path, default=DEFAULT_ANALOG)

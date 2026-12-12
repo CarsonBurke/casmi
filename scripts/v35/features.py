@@ -1,5 +1,3 @@
-"""Fixed physical scales for the 16 observed and four global FoldA channels."""
-
 from __future__ import annotations
 
 import torch
@@ -30,12 +28,6 @@ G_CHANNELS = ("ll_fwd", "ll_obs_over_10", "unmatched_mass", "smooth_log_m_over_5
 def normalize(
     obs: Tensor, global_scores: Tensor, valid: Tensor, peaks: Tensor
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Prepare a padded batch once, with True for real slots and real peaks.
-
-    Returns float32 x[B,K,P,16], g[B,K,4] and w[B,P]. The reference score
-    g[...,0] stays in nats. Positive residuals mean more observed intensity
-    than predicted. Zero-peak scans keep their four global observations.
-    """
     if (
         obs.ndim != 4
         or obs.shape[-1] != 16

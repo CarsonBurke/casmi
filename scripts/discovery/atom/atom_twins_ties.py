@@ -1,5 +1,3 @@
-"""Exhaustive priority-equivalence audit, independent of the fixed reader."""
-
 import numpy as np
 from numba import njit
 

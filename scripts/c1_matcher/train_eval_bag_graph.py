@@ -1,29 +1,3 @@
-"""V4+Blind-H2-Clean Training + Comprehensive Apples-to-Apples Eval for C1BagGraphMatcher (C1PeakFormer v4).
-
-Key upgrades over `C1PeakFormer v3` (`1.33M` params):
-  1. Multi-Scan Bag-to-Bag Cross-Encoder (`~4.46M` params, `< 1.0 GiB` FP16 infer VRAM, `< 5 s / 400q` T4):
-     - Stratified `S_q <= 8` x `S_r <= 8` scan bags across `(polarity, adduct_kind, effective_CE)`,
-     - 2D Axial `(S_q x S_r)` Scan-Pair Grid Transformer + Bag-Composite Unified Peak-Set Cross-Encoder
-       (top-64 reproducible SpecDenoise ABC peaks per bag),
-     - 50% CE-dropout during training (both scan-level & pair-level) + physical precursor survival proxies
-       for seamless `0%-CE` Orbitrap / timsTOF operation.
-  2. Zero-RDKit Candidate Graph & Fragment Verification:
-     - Precomputed `MolStore` (`mol_cache()`) 1-cut/2-cut/3-cut connected graph-fragment binary search
-       annotating EVERY query & reference peak + asymmetric Query-vs-Ref graph explanation gap features,
-     - V4+H2-clean empirical `m/z` & neutral-loss IDF buffers (`160 KB`) stored inside the checkpoint,
-     - 15% graph-fragment dropout during training for rock-solid formula-only fallback.
-  3. Three-Tier Hard Same-Formula Regioisomer & `SpecEmbed-v3` Confuser Negative Mining (`>= 85%` hard negs):
-     - Tier 1: Same-formula `Tan >= 0.70` regioisomers (Morgan2-2048 cache),
-     - Tier 2: Same-formula `SpecEmbed-v3` top-K spectral confusers (`data/cache/specembed_ann_v3_library_open_v2/`),
-     - Tier 3: Same-formula `n_matched >= 2` isobaric negatives,
-     - Tier 4: SwapGuard unrelated-molecule foreign-spectrum negative controls (`0/2,736` FP!).
-  4. Airtight V4 + Blind Opaque H2 Zero-Exposure:
-     - Trains strictly on `data/library_open_v2` filtered by BOTH `v4_blocked` (full union) AND
-       `data/splits/h2_embargo_mask_library_open_v2.npy` (SHA-256 verified, `341,849` clean molecules);
-       explicitly asserts `v4_leak_check == 0` and `h2_mask_leak_check == 0` in the saved receipt!
-     - ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`, ZERO sealed H2 access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -159,7 +133,6 @@ def _load_v4_h2_clean_library_open_v2(
     dict[str, float],
     dict,
 ]:
-    """Load strictly V4 + blind opaque H2 zero-exposure fit & selection pools from `data/library_open_v2`."""
     lib_dir = check_unsealed(DATA / "library_open_v2")
     st_path = lib_dir / "structures.parquet"
     mask_path = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.npy")
@@ -372,7 +345,6 @@ def _mine_specembed_v3_same_formula_confusers(
     k_top: int = 4,
     min_cos: float = 0.35,
 ) -> np.ndarray:
-    """Mine top-`k_top` highest-SpecEmbed-v3-cosine DIFFERENT-KEY SAME-FORMULA confuser groups (pure CPU, ~2s)."""
     n_g = len(group_key)
     out = np.full((n_g, k_top), -1, dtype=np.int32)
     emb_p = se_index_dir / "embeddings.npy"
@@ -465,18 +437,6 @@ def _sample_query_bags_v4(
     xpol_neg_frac: float = 0.25,
     seed: int = 20261205,
 ) -> tuple[list[list[tuple[np.ndarray, np.ndarray, str, float, int]]], dict]:
-    """Sample V4+H2-clean multi-scan competitive query-bags `[[(q_scans, r_scans, cand_key, y, kind), ...], ...]`.
-
-    Candidate `kind` codes:
-      - `1`: same-pol cross-library multi-scan positive
-      - `2`: same-pol cross-CE / stepped-vs-single positive
-      - `4`: same-pol explicit cross-adduct positive
-      - `5`: pure cross-polarity positive (`[M+H]+` vs `[M-H]-`)
-      - `6`: SpecEmbed-v3 top-K same-formula spectral confuser negative (ULTRA-HARD!)
-      - `3`: Tan >= 0.70 / 0.55 same-formula regioisomer negative (ULTRA-HARD!)
-      - `0`: general 20-mDa / same-formula isobaric negative
-      - `-1`: SwapGuard unrelated-molecule foreign-spectrum negative
-    """
     rng = np.random.default_rng(seed)
     car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
     ak_tbl = build_adduct_kind_table(store.adducts.names)
@@ -641,7 +601,6 @@ def _sample_query_bags_v4(
         return _cap_scans(np.concatenate([r_rows, spec_rows[opp_pick]]), s_r_max)
 
     def _maybe_mix_opp_q(gi: int, q_rows: np.ndarray) -> tuple[np.ndarray, set[int]]:
-        """Occasionally add 1..2 opposite-polarity query scans (simulating dual-pol queries!) symmetrically."""
         q_comps = set(components[q_rows].tolist())
         if rng.random() >= 0.20:
             return q_rows, q_comps
@@ -772,7 +731,6 @@ def _sample_query_bags_v4(
         return rivals
 
     def _sample_rivals(gi: int, n_want: int) -> list[tuple[int, int]]:
-        """Sample up to `n_want` rivals: SpecEmbed-v3 same-formula confusers -> Tan regioisomers -> same-formula -> 20-mDa."""
         rivals: list[tuple[int, int]] = []
         used_keys = {int(group_key_id[gi])}
 
@@ -1123,8 +1081,6 @@ def _sample_query_bags_v4(
 
 
 class _GPUBagGraphDataset:
-    """Compact GPU/pinned-CPU deduplicated scan + pair + bag-composite + graph dataset for fast RTX 5090 training."""
-
     def __init__(
         self,
         query_bags: list[list[tuple[np.ndarray, np.ndarray, str, float, int]]],
@@ -1374,7 +1330,6 @@ def _forward_query_batch_v4(
     int_warp_p: float = 0.0,
     peak_dropout_p: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Batched zero-sync forward over `B_q` query-bags with CE-dropout, graph-dropout, intensity warp & peak dropout."""
     bq = q_idx.shape[0]
     c_max = ds.c_max
     sq = ds.s_q_max
@@ -1644,12 +1599,6 @@ def _build_calib_compatible_pairs(
     precursor_da: float,
     rng: np.random.Generator,
 ) -> tuple[pl.DataFrame, dict[int, str]]:
-    """Build live-parity calibration pairs using the EXACT shared `filter_compatible_precursor_pairs` rule.
-
-    Preserves same-adduct dimers/multimers (where monomer neutral mass is NaN) identically to
-    `serve_c1_matcher.build_live_c1_pairs` by indexing BOTH neutral-mass AND per-adduct precursor m/z
-    and filtering candidate pairs through `filter_compatible_precursor_pairs`.
-    """
     empty_schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,
@@ -1829,7 +1778,6 @@ def _fit_live_parity_calibration_v4(
     precursor_da: float = 0.02,
     seed: int = 20261205,
 ) -> dict:
-    """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library."""
     rng = np.random.default_rng(seed)
     val_groups = (
         val_df.group_by(["key", "lib_canon"])
@@ -1916,7 +1864,6 @@ def _fit_live_parity_calibration_v4(
 
 
 def _zero_ce_store_clone(store: SpectrumStore, tmp_dir: Path) -> SpectrumStore:
-    """Create a lightweight symlinked SpectrumStore view with all CEs set to NaN (for 0%-CE parity eval)."""
     tmp_dir.mkdir(parents=True, exist_ok=True)
     for item in store.path.iterdir():
         dst = tmp_dir / item.name
@@ -1930,7 +1877,7 @@ def _zero_ce_store_clone(store: SpectrumStore, tmp_dir: Path) -> SpectrumStore:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_bag_graph_v4_20261205")
     ap.add_argument("--ckpt-dir", type=Path, default=RUNS / "c1_matcher/bag_graph_v4")
     ap.add_argument("--epochs", type=int, default=14)

@@ -1,5 +1,3 @@
-"""Exactness checks on projected isotope-free mass hypotheses and graph ranking."""
-
 import numpy as np
 
 from scripts.discovery.assembly_search_index import invert, restrict, sparse

@@ -1,5 +1,3 @@
-"""Exposed whole-key controls only. No new cohort, test identity or per-owner output."""
-
 import json
 from pathlib import Path
 

@@ -1,10 +1,3 @@
-"""Chemistry contact veto for an isolated GNPS diagnostic. No protected evaluation allowed.
-
-Use the entire pre-draw source frame, never a selected evaluation query.
-This does not perform transitive closure through arbitrary analogs or
-approve any spectrum. Only the opaque exclusion may go to copy custody.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,7 +54,6 @@ def controls(table):
 
 
 def physical_views(raw):
-    """All catalogued drawings of the entire observable control frame, plus unresolved skeleton peers."""
     cat = inventory.catalogue
     frame, skeleton, _ = inventory.identity(dict(parent=raw))
     grid = cat._read("skel")
@@ -89,7 +81,6 @@ def scaffold_contacts(core, blocked):
 
 
 def close_direct(group, known, hit_positions):
-    """Seal all hard identities of a direct hit, without propagating via another analog."""
     require(len(group) == len(known) and np.all(group[hit_positions] >= 0), "outside active cohort")
     blocked = known | (group < 0)
     blocked[hit_positions] = True

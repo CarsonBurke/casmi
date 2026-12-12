@@ -1,10 +1,3 @@
-"""Common signed trainer for directed physical likelihood experiments.
-
-Trials define a table, network, learning objective and a fixed source contract.
-The controller keeps outcome-free inference separate from the sole authorized
-training stream. CUDA graphs are captured after four real updates.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -211,7 +204,7 @@ def models(trial, pin):
 
 
 def main(trial):
-    parser = argparse.ArgumentParser(description=trial.__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

@@ -1,5 +1,3 @@
-"""Collision certificates, padded menus, independent marginals and information bounds."""
-
 import numpy as np
 import pytest
 import torch

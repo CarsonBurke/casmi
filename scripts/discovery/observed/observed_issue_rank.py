@@ -1,10 +1,3 @@
-"""Order all proposed structures before consulting any outcome.
-
-The entire input is a signed, query-major array of scores, one physical
-representative per visible inventory entry. Formula evidence uses only
-observations from observed_search. Inventory partition functions here are exact.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +54,6 @@ class Menu:
 
 
 def policies(native, size, prob):
-    """Native and two exact alternatives with owner-local offsets, in fixed order."""
     require(
         native.ndim == size.ndim == prob.ndim == 1
         and len(size) == len(prob)
@@ -84,7 +76,6 @@ def policies(native, size, prob):
 
 
 def prefix(row, depth, banned=()):
-    """Certify the selected prefix by counting rivals at its exact final boundary."""
     require(depth > 0, "empty depth")
     if banned:
         row = row.copy()
@@ -107,7 +98,6 @@ def prefix(row, depth, banned=()):
 
 
 def witnesses(rows):
-    """Only candidate identities. Never infer a metric tie from a shared skeleton."""
     keyrows, keys = map(catalogue._read, KEY_TABLES)
     at = np.minimum(np.searchsorted(keyrows, rows), len(keyrows) - 1)
     words = keys[at]
@@ -127,7 +117,6 @@ def witnesses(rows):
 
 
 def repeats(sid, skeleton, resolve=witnesses):
-    """Return the later occurrence of every repeated key in each proposal."""
     owner, rows = rel_bank_keys.ambiguous(sid, skeleton)
     if not len(rows):
         return [], 0
@@ -142,7 +131,6 @@ def repeats(sid, skeleton, resolve=witnesses):
 
 
 def order(bank, layout, z, skeleton, *, depth=DEPTH, resolve=witnesses):
-    """Pure ranking operator for either production arrays or the frozen FP32 release."""
     n = len(bank.ids)
     require(
         z.shape == (len(issue.CHANNELS), layout.offsets[-1])
@@ -267,7 +255,6 @@ def publish(root, proof, out, report, scope):
 
 
 def open_all(role, search, tape, pin):
-    """Require all three role-specific pins, including signed scores, before returning any menu."""
     bank, layout, z = issue.tape(role, search, tape)
     root = issue.ROOT / role / "menu"
     raw = rel_issue._read(root / "receipt.json", pin, 64 * 1024)
@@ -293,7 +280,7 @@ def load(role, search, tape, pin, policy="evidence"):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=issue.ROLES)
     p.add_argument("--search", required=True)
     p.add_argument("--tape", required=True)

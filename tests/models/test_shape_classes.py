@@ -1,6 +1,3 @@
-"""Compiled sites meet only their shape classes: data of many distinct lengths reaches a compiled region as the few
-shapes its site declares (`casmi.cuda_graph.compiled`), with casmi's fail-past-the-limit on, so one more
-specialisation would raise here rather than run eager (kaggle v7's writer died at Dynamo's limit of 8)."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -34,9 +31,6 @@ def _spectra(path, peak_counts):
 
 
 def test_forward_scores_meet_one_shape_whatever_the_molecule_and_spectrum_lengths(tmp_path):
-    """The forward scorer (`forward_scores`: collation into one fitted StaticBatch, `compile_static`, a CUDA graph)
-    over 12 molecules of 12 distinct sizes against 10 spectra of 10 distinct peak counts, twice (two calls, a
-    region each): every call runs within its declaration, so nothing raises, and its scores are finite."""
     from casmi import cuda_graph
     from casmi.forward.local import LocalConfig
     from casmi.forward.model import ForwardConfig

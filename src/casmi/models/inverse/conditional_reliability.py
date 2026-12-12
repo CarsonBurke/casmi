@@ -1,12 +1,3 @@
-"""Monotone conditional likelihoods over candidates of one offered formula.
-
-A coordinate is evidence for a single drawing before conditioning. For a
-fixed support, r_i = z_i - logsumexp(z) increases with z_i and decreases
-with every other z_j. A preference increasing in each of its coordinates
-can never lose ground against a rival when its own evidence increases.
-Context gates depend only on acquisition, inventory and admitted counts.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -32,7 +23,6 @@ class Evidence(NamedTuple):
 
 
 def observations(ions):
-    """One descriptor per query. The 96 slots use the rel_ions order."""
     if ions.ndim != 3 or ions.shape[1:] != (96, 16) or not np.isfinite(ions).all():
         raise ValueError("expected physical 96-ion tuples")
     valid = ions[:, :, 0] > 0
@@ -64,7 +54,6 @@ def observations(ions):
 
 
 def prepare(groups, native, base, physical, ions, grid):
-    """Use weighted native. Base includes native and all nonphysical terms."""
     source = tuple(np.asarray(x, dtype=float) for x in (native, base, physical))
     if (
         groups.ndim != 2
@@ -118,7 +107,6 @@ def layout(mode):
 
 
 def design(logs, gates, index, mode):
-    """Rows for calibration only. Serve via direct sums to avoid materializing a design."""
     linear, context, width = layout(mode)
     out = np.empty((len(logs), width), dtype=float, order="F")
     i = 0
@@ -171,7 +159,6 @@ def transformed(frame, mode, weights, *, shift=0.0):
 
 
 def price(frame, mode, weights):
-    """Retain the original formula evidence, changing only conditional odds."""
     score = transformed(frame, mode, weights)
     result = np.zeros(frame.shape, dtype=float)
     if len(score) == 0:

@@ -1,5 +1,3 @@
-"""Remove origin from challenger and baseline models on the sealed panels."""
-
 import argparse
 import json
 

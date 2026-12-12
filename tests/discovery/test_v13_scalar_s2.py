@@ -1,5 +1,3 @@
-"""Physical grouping and partial-coverage joins on a tiny counterexample."""
-
 import numpy as np
 
 from scripts.discovery.v13_scalar_s2 import orders

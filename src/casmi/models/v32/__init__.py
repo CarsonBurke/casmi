@@ -1,5 +1,3 @@
-"""Clean, dedicated v32-full serving stack (zero legacy dead-weight)."""
-
 from __future__ import annotations
 
 from casmi.v32.input import (

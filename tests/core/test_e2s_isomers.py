@@ -109,7 +109,6 @@ def masked(built):
 
 
 def rows_of(store: IsomerStore, *smiles: str) -> np.ndarray:
-    """The store rows holding exactly these SMILES."""
     stored = store.smiles(np.arange(len(store)))
     return np.array([stored.index(s) for s in smiles])
 
@@ -371,8 +370,6 @@ def test_masks(masked, store):
 
 
 def test_held_out_keys_are_never_drawn(masked, built):
-    """No training role: not a negative of any list, not a structure-only draw, and (kept from training) not an
-    anchor."""
     root, _ = built
     held = {metric_key(CORPUS[m]) for m in {*EXCLUDED, *QUERIES}}
     competitors = {metric_key(s) for rows in (*SHORTLIST.values(), HARD[3], POOLED[:2]) for s in rows}
@@ -418,8 +415,6 @@ def test_held_out_keys_are_never_drawn(masked, built):
 
 
 def test_sampling_leaves_a_range_out_by_index(store):
-    """`draw_multi` draws a window less the anchor's formula: by index, so a formula that is nearly all of its
-    window costs no rejected draws and leaves no slot unfilled."""
     n, skip_lo, skip = 1_000, 400, 1_000_000
     ident = np.arange(n + skip)
     none = np.zeros(0, bool)

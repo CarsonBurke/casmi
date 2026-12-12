@@ -1,5 +1,3 @@
-"""Custody side of raw Writer V5 issuance. Only the projected directory goes to inference."""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +43,6 @@ def prefix(lengths):
 
 
 def physical_queries(frame: pl.DataFrame, dest: Path, names: list[str]):
-    """Translate only the observable scan columns, preserving physical order."""
     df = frame.with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
     roster = df.group_by("molecule_id", maintain_order=True).agg(pl.col("row").alias("spectra"))
     lens = df["ms2_mzs"].list.len()
@@ -90,7 +87,6 @@ def physical_queries(frame: pl.DataFrame, dest: Path, names: list[str]):
 
 
 def outside_copies(rows, ids, owner_ids):
-    """Apply the common v33 predicate to the part of V4 outside reflib_v2."""
     from types import SimpleNamespace
 
     from casmi.retrieval.reflib_v2 import (
@@ -141,7 +137,6 @@ def outside_copies(rows, ids, owner_ids):
 
 
 def eligibility(inputs, panel, blocked):
-    """Cross-check both molecular identity and acquisition IDs on the common corpus."""
     base = ORIGIN + "roles-fit/"
     mapped = {
         name: np.load(checked(REF / f"{name}.npy", pin), mmap_mode="r") for name, pin in REF_PINS.items()
@@ -214,7 +209,6 @@ def eligibility(inputs, panel, blocked):
 
 
 def project_spelling(clean, m_sp, sp_off, sp_tok):
-    """Only the first canonical sequence is consumed by fill_analog_slots."""
     keep = np.flatnonzero(clean)
     j = m_sp[keep]
     require(np.all(j < m_sp[keep + 1]), "missing donor canonical")
@@ -231,7 +225,6 @@ def project_spelling(clean, m_sp, sp_off, sp_tok):
 
 
 def project_postings(source, dest, clean):
-    """Preserve order within each mass bin. Physically remove blocked spectra."""
     for name, fields in (
         ("cc", ("mz", "w")),
         ("lib", ("mz", "qw", "ent")),

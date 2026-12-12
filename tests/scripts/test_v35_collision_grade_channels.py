@@ -1,5 +1,3 @@
-"""A literal queue reference for the observed permutation and its two marginals."""
-
 import numpy as np
 
 from scripts.v34.slate_judge import Slots

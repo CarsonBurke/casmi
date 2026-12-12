@@ -1,5 +1,3 @@
-"""A deterministic edit can still need a real cost in an absolute model."""
-
 from types import SimpleNamespace
 
 import numpy as np

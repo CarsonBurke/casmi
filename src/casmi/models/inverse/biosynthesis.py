@@ -1,5 +1,3 @@
-"""Position counterfactuals on packed drawings, preserving all local atom types."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from numba import njit
 
 @njit(cache=True)
 def signature(graph, n):
-    """Unordered four-hop color refinement. A collision only drops a negative."""
     colors = np.empty(48, np.uint64)
     updated = np.empty_like(colors)
     prime = np.uint64(0x9E3779B185EBCA87)
@@ -36,7 +33,6 @@ def signature(graph, n):
 
 @njit(cache=True)
 def component(graph, start, cut, seen, queue):
-    """Visit the side starting at start when (start, cut) is removed."""
     seen[:] = False
     queue[0] = start
     seen[start] = True
@@ -76,7 +72,6 @@ def reattach(graph, i, k, j, out):
 
 @njit(cache=True)
 def generate(graphs, keys, count):
-    """Random-order without replacement over bridge movements, then filter equivalent drawings."""
     result = np.zeros((len(graphs), count, 48, 8), np.uint8)
     sizes = np.zeros(len(graphs), np.int32)
     tests = np.zeros(len(graphs), np.int32)

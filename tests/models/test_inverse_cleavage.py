@@ -1,5 +1,3 @@
-"""Local invariants of the conditional bond-break point process."""
-
 import pytest
 import torch
 

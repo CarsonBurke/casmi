@@ -1,5 +1,3 @@
-"""Reissue, assignment and conditional objective checks after withheld-ion grading."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ def logits(tape, name):
 
 
 def gradients(z, target, tau):
-    """Measure derivatives in the fitted conditional score space on reached offers."""
     retained = np.flatnonzero(target < z.shape[1])
     started = perf_counter()
     chunks = []
@@ -146,7 +143,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("grade", help="SHA256 of a signed primary event grade")
     args = parser.parse_args()

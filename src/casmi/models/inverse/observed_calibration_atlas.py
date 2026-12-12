@@ -1,10 +1,3 @@
-"""Measured, chemically constrained calibration references from FIT spectra.
-
-The emitting polarity and atom counts identify an ion or an atom-conserving
-loss. Only presence is counted. Multiple scans, repeated weak peaks and
-multiple members of a chemical family cannot promote a unique transformation.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -34,7 +27,6 @@ class Block:
 
 @njit(cache=True)
 def _assign(masses, active, parent, best, counts):
-    """Closest physically allowed composition per observed monoisotopic peak."""
     c, h = parent[0], parent[1]
     index = lattice._hydrogen(masses, active, h)
     records = np.empty((len(active) * (1 + h // 12), 5), np.float64)
@@ -156,7 +148,6 @@ def collect(batch, truth):
 
 
 def _depth(event, donor, forbidden, size):
-    """Count distinct donors of each event in full and excluded-fold views."""
     width = int(donor.max()) + 1
     pair = event.astype(np.int64) * width + donor
     order = np.argsort(pair, kind="stable")
@@ -173,7 +164,6 @@ def _depth(event, donor, forbidden, size):
 
 
 def support(event, owner, identity, family, fold, size):
-    """For each held fold deny the entire family and any same-formula donor."""
     if (
         not len(event)
         or owner.shape != event.shape
@@ -202,7 +192,6 @@ def support(event, owner, identity, family, fold, size):
 
 
 def combine(blocks, identity, family, fold):
-    """Combine deduplicated owner events into a sparse repeated-formula index."""
     keys, inverse = np.unique(np.concatenate([values(b.formula) for _, b in blocks]), return_inverse=True)
     mapping = inverse.ravel().astype(np.int32)
     ids, source = [], []

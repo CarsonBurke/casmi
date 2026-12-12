@@ -1,5 +1,3 @@
-"""Verify every emitted FIT graph via its donor ports before reading outcomes."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +22,6 @@ io = audit.va.io
 
 @njit(cache=True)
 def join(source, off, recipe):
-    """Reconstruct the disjoint union first, then pair canonical open ports by rank."""
     first = int(recipe[0] < 0)
     degree = 2 - first + int(recipe[3] >= 0)
     n = m = 0
@@ -228,7 +225,6 @@ def load(proof, release):
 
 
 def positions(keys, query, keep):
-    """Join same-owner identifiers, including all queries competing for one key."""
     order = np.argsort(keys, axis=1)
     sorted_keys = np.take_along_axis(keys, order, axis=1)
     answer = np.full(query.shape, -1, np.int32)

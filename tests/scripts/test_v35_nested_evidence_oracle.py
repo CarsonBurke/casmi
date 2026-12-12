@@ -1,5 +1,3 @@
-"""Independent scalar checks of outside-event evidence and supervision."""
-
 import math
 
 import numpy as np

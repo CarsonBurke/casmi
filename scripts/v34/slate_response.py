@@ -1,5 +1,3 @@
-"""Pool fixed isomer evidence while conserving the incumbent formula probabilities."""
-
 from __future__ import annotations
 
 import io
@@ -23,8 +21,6 @@ PRIOR = "e1b477c981dcf444223bc7ff10d2451b9b55b800482afeea90fa260fe2a614d6"
 
 
 class Partition:
-    """Supported slots grouped inside one owner. Missing offers keep their positions in the judge."""
-
     def __init__(self, valid, *fields):
         self.valid = valid
         keys = [field[valid] for field in fields]
@@ -45,7 +41,6 @@ class Partition:
         return result
 
     def allocator(self, base):
-        """Restore the same base mass for every ranker sharing this partition."""
         mass = self.log_mass(base)
 
         def allocate(rank):
@@ -63,7 +58,6 @@ class Partition:
 
 
 def combine(prior, physical, valid):
-    """No fitted strength, eligibility filters, truth or owner-specific thresholds."""
     require(valid.dtype == np.bool_ and valid.ndim == 1, "invalid coverage")
     require(prior["generated"].dtype == np.bool_, "invalid candidate origin")
     for field in ("owner", "formula_id", "generated", "direct", "direct_clear", "direct_library"):
@@ -99,7 +93,6 @@ def combine(prior, physical, valid):
 
 
 def inputs(model_path, model_sha):
-    """Read a narrow, authenticated subset of the projection, without any judge data."""
     projection = json.loads(authenticated(ROOT / "receipt.json", PROJECTION))
     prior_meta, prior = slate_prior.load_with_receipt(PRIOR)
     model = json.loads(authenticated(model_path / "receipt.json", model_sha))

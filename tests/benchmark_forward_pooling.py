@@ -1,5 +1,3 @@
-"""Realistic v2 pooling feasibility, not quality evidence. Run exclusively through mlq."""
-
 import argparse
 import json
 import time

@@ -1,5 +1,3 @@
-"""Locate independent M2 wins outside Structure's attainable first positions."""
-
 import json
 
 import numpy as np

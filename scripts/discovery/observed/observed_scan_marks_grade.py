@@ -1,5 +1,3 @@
-"""Read out scan-mark alignment, complete omission and integrated likelihood controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ MECHANISM = (
 
 
 def partition(raw):
-    """Support fields are nonnegative BF16, so strict positivity is exact in storage."""
     require(
         raw.ndim == 3 and raw.shape[2] == len(scan.FIELDS) and raw.dtype == np.uint16,
         "wrong scan feature rows",
@@ -142,7 +139,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=event.ROLES)
     args = p.parse_args()
     trial = event.trial(TRIAL)

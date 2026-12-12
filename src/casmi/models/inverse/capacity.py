@@ -1,5 +1,3 @@
-"""Vary spectral capacity and learned candidate rank independently."""
-
 from __future__ import annotations
 
 from torch import nn
@@ -12,7 +10,6 @@ STRUCTURE = 1024
 
 
 def _expand(model: tower.Tower, hidden: int) -> tower.Tower:
-    """Widen the entire learned comparison while preserving the initialized spectral path."""
     bits, spectral = model.log_odds.weight.shape
     model.query = nn.Linear(spectral, hidden)
     model.structure = nn.Sequential(
@@ -25,7 +22,6 @@ def _expand(model: tower.Tower, hidden: int) -> tower.Tower:
 
 
 def make(arm: str, width: int) -> tower.Tower:
-    """Construct one network. The selected observation release fixes its input axis."""
     if arm not in ("recurrence", "replay", "wide", "structure", "adaptive"):
         raise ValueError(f"unknown capacity treatment {arm!r}")
     expected = RECURRENT_WIDTH if arm in ("recurrence", "adaptive") else refit.WIDTH

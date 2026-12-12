@@ -1,21 +1,3 @@
-"""R's step cost against the emission's on one real unit batch; run through mlq only (GPU). Disposable random weights
-(fwd-v2's configuration, not its checkpoint): no quality evidence.
-
-The batch is real: the first units of the formula-group unit stream (`casmi.omni.data.unit_epoch`, the trainer's
-UnitConfig defaults: K = 6, C = 64, 4 spectra a member) up to --pairs (instance x fragment) pairs, the rank stream's
-budget, collated by `OmniCollator` with Q's slots and raw peak counts, its edge capacity counted over the isotope
-rows (`count_edges`). It reads the units' rows of the kgroups pack only (a few MB). Reported, bf16 autocast, median ms
-over --reps after warm-up, compiled (and the isolated parts also replayed from one CUDA graph):
-  full_r_on / full_r_off   `OmniLoss` forward + backward (nll + ce + qce), R on against R off (Q's q_p head and the
-                           emission's table export go with R)
-  emission / emission_no_table   the kinetics emission alone, forward + backward into its row terms, Q's outputs and
-                           its parameters, with and without the edge-table export
-  readout                  R alone, forward + backward into q_p, the gate, log_share and its parameters
-and the batch's counts (edges, instance peaks, distinct peaks, cells, table rows).
-
-  python tests/benchmark_omni_readout.py --out data/tmp/omni_readout_20261115/bench.json
-"""
-
 from __future__ import annotations
 
 import argparse

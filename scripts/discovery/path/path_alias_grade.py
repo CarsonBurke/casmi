@@ -1,9 +1,3 @@
-"""Compare the signed path reader and smooth single-cut decisions on fixed aliases.
-
-Use a path-reader grade.json digest, after the registered primary comparisons.
-No fitting or further choices of offers, cuts, peaks or model coefficients.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -63,7 +57,6 @@ def reopen(trial, role, pin, ref):
 
 
 def groups(panel):
-    """Partition exact K1 and same-coverage witnesses by genuinely additional support."""
     for name, group in panel.groups.items():
         if name in ("same", "exact"):
             yield name, group
@@ -75,7 +68,6 @@ def groups(panel):
 
 
 def changes(metrics, panel, pairs):
-    """Match a rescued or displaced answer to the actual wrong top choice, once per owner."""
     n, width = len(panel.target), panel.width
     row, slot = np.divmod(panel.right, width)
     require(
@@ -178,7 +170,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("grade", help="SHA256 of the original path-reader grade")
     args = parser.parse_args()

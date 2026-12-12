@@ -1,5 +1,3 @@
-"""Set absolute host niceness before running a staged bench command."""
-
 import os
 import sys
 

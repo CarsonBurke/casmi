@@ -1,12 +1,9 @@
-"""Metric-safe ranking of generated and indexed proposals from a single query."""
-
 import numpy as np
 
 from casmi import metric
 
 
 def prefix(indexed, novel, depth=25):
-    """Return sorted local positions, including every potential boundary tie."""
     if depth <= 0 or indexed.ndim != 1 or novel.ndim != 1:
         raise ValueError("invalid prefix")
     score = np.concatenate([indexed, novel])
@@ -21,11 +18,6 @@ def prefix(indexed, novel, depth=25):
 
 
 def ambiguous(old_rows, old_sk, proposals, new_sk):
-    """Rows requiring metric keys within a single query.
-
-    A nonzero skeleton is a necessary condition only. An unknown on either
-    side requires comparing to every possible counterpart.
-    """
     if not len(proposals):
         return old_rows[:0], proposals
     if not old_sk.all() or not new_sk.all():
@@ -37,7 +29,6 @@ def ambiguous(old_rows, old_sk, proposals, new_sk):
 
 
 def rejected(ordered, catalog_keys, proposal_keys, spellings):
-    """Prefer the retained index over aliases, then the highest novel price."""
     used = set(catalog_keys)
     rejected = []
     for p in ordered:

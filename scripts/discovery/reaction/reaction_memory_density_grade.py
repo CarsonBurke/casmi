@@ -1,5 +1,3 @@
-"""Grade sealed strict amplitude likelihood and its incremental value on matched menus."""
-
 from types import SimpleNamespace
 
 import numpy as np

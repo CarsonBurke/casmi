@@ -1,5 +1,3 @@
-"""Recover posterior action coverage on old offers and construct formula-disjoint controls."""
-
 import argparse
 import mmap
 from concurrent.futures import ThreadPoolExecutor
@@ -49,7 +47,6 @@ def private(args, scores, nsource):
 
 
 def code(lex, pool, coords, known):
-    """Canonicalize only unknown route handles. Use archived physical rows where available."""
     mapping = np.full(len(pool), -1, np.int64)
     if known:
         old, prior, group = known
@@ -211,7 +208,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     profile = parser.parse_args().mode == "profile"
     with usage.Scope() as scope, TemporaryDirectory(dir=search.ROOT) as tmp:

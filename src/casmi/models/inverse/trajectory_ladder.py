@@ -1,12 +1,3 @@
-"""Hydrogen-resolved transitions on topologically possible neutral losses.
-
-A same-scan ion pair can reveal a substituent even when the originating
-core lies outside the spectral training vocabulary. The direct branch
-retains its joint per-peak competition. A second response can support a
-bridge with no observed direct event, and its rate is charged on every
-available side, whether observed or not.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -21,7 +12,6 @@ DIM = 32
 
 
 def gather(ids: Tensor, width: int, b: Batch, c_off: Tensor, alias: Tensor, table: Tensor) -> Tensor:
-    """Original expanded cut CSR → owner slice → packed cut row, preserving repeats."""
     first = c_off[ids * width]
     size = c_off[(ids + 1) * width] - first
     shift = first + size - size.cumsum(0, dtype=torch.int32)
@@ -32,8 +22,6 @@ def gather(ids: Tensor, width: int, b: Batch, c_off: Tensor, alias: Tensor, tabl
 
 
 class Reader(cleavage.Reader):
-    """Jointly fit a direct and an internal ion-transition likelihood."""
-
     def __init__(self, arm: str):
         if arm not in ARMS:
             raise ValueError("unregistered physical search")

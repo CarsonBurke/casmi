@@ -1,5 +1,3 @@
-"""One authenticated physical measurement per row, with complete ragged boundaries."""
-
 from __future__ import annotations
 
 import hashlib
@@ -55,7 +53,6 @@ class Measurements:
         return len(self.owners)
 
     def device(self, device="cuda", *, mass_dtype=torch.float32):
-        """Keep identity outside the model. Transfer numeric columns once, without padded peaks."""
         require(mass_dtype in (torch.float32, torch.float64), "mass precision below fp32")
 
         def tensor(name):

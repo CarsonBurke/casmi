@@ -1,5 +1,3 @@
-"""Seal the measured intermediate dictionary and candidate-side activation addresses."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

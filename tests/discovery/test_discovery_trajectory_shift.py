@@ -1,5 +1,3 @@
-"""Controlled support, pricing and horizon-transfer fixtures."""
-
 from types import SimpleNamespace
 
 import numpy as np

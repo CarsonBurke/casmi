@@ -1,5 +1,3 @@
-"""Fixed-capacity optimizer and exposure factorial for the catalogue inverse."""
-
 from __future__ import annotations
 
 import sys
@@ -58,7 +56,6 @@ def make(arm):
 
 @torch.no_grad()
 def parity(device):
-    """Check both fused update kernels against the mathematical steps with nonzero history."""
     p = torch.arange(2 * 64 * 32, device=device, dtype=torch.float32).view(2, 64, 32)
     rate = torch.tensor(0.0025, device=device)
     banks = trajectory.Bank([torch.nn.Parameter(x) for x in p.sin().unbind()], 70)

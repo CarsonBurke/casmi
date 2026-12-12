@@ -1,17 +1,3 @@
-"""Strict 5-Fold Family-Grouped W1 OOF CV & Zero-Shot Multi-Channel Gate for `v12-CommonKey`.
-
-Strict compliance:
-  - ZERO sealed H2 access (`check_unsealed`), ZERO NIST, ZERO `pc_sids`, strict V4 zero-exposure.
-  - Strictly out-of-fold on W1 across EVERY fitted component (`Arm1WithinFormulaModel`,
-    `ConformalNoveltyModel`, `CommonKeyPosteriorModel`) using 5 family-grouped folds!
-  - Evaluates against BOTH deployed `v8-release` (0.526 LB) AND `v11-Unify` (`cf_e2ev2_v28_hyb_d90`)
-    on the zero-H2 Board-Matched Evaluation Gate (`BMG`), `W1` (all/C1/C2/C3/C3_np/C3_nppub/EnvNP),
-    `H1`, `NP500` (overall + `[M+Na]+` + `Neg` + `Zero-CE`), and `SwapGuard`.
-  - Reports standalone `ConformalNoveltyModel` + full 9-feature `P_abs(S)` AUCs,
-    exact `SpecUni v29` zero-shot delta on `H1` & `NP500`, round-trip serialization parity,
-    and exports the winning bundle to `configs/v12_commonkey_bundle.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -143,7 +129,6 @@ def _check_kill_gates(
     h1_pi_slate_gt50: float,
     v11_h1_pi_gt50: float,
 ) -> dict[str, bool]:
-    """Evaluate all 8 hard kill gates at full float64 precision (never rounded display values)."""
     bmg_val = float(bmg_scalars["bmg"])
     h1_val = float(bmg_scalars["h1"])
     np500_val = float(bmg_scalars["np500"])
@@ -169,7 +154,6 @@ def _select_and_export_winner(
     bundles: dict[str, CommonKeyBundle],
     bundle_out: Path,
 ) -> str:
-    """Export the highest-BMG passing arm; raise and refuse to overwrite `bundle_out` if NO arm passes all gates."""
     passing = [
         nm
         for nm, r in results.items()
@@ -205,9 +189,6 @@ def _fit_arm1_wf(
     w_phys_wf: float = 0.30,
     hyp_phys_wf: float = 0.80,
 ) -> Arm1WithinFormulaModel:
-    """Fit Arm1 strictly on training-fold DB members (avoiding edit-contaminated w_c2_lo inflation),
-    then serve within-formula member reordering (`cross_formula_member=False`) with calibrated physics weight.
-    """
     a1_cf = Arm1WithinFormulaModel.fit(
         slots,
         truth_mask,
@@ -245,7 +226,6 @@ def _eval_v29_zeroshot_delta(
     km: dict[str, str],
     workers: int,
 ) -> dict[str, float]:
-    """Compute exact zero-shot SpecUni v29 ensemble delta (`+v29`) on H1 or NP500 using identical global_sd standardization."""
     live_dir = check_unsealed(V29_LIVE / panel_name)
     slate_path = check_unsealed(live_dir / "scored_slate.parquet")
     npz_path = check_unsealed(live_dir / "per_model.npz")

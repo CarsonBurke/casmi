@@ -1,6 +1,3 @@
-"""Retrieval-augmented forward model: formula join, atom correspondence, reference collation, and the model's
-fwd-v2 equivalence at initialisation and on its no-reference path."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -43,8 +40,6 @@ QUERCETIN, KAEMPFEROL, ASPIRIN, METHYL_SALICYLATE = range(4)
 
 
 class Spectra(ToySpectra):
-    """Toy spectra (three adducts per molecule) with the molecule ids a pool groups by."""
-
     def __init__(self, store, rng):
         super().__init__(store, rng)
         self.mol_id = np.repeat(np.arange(len(store)), len(self.adducts))
@@ -124,7 +119,6 @@ def test_transfer_matches_dense_join():
 
 
 def test_self_reference_reproduces_the_spectrum(toy):
-    """A molecule referencing itself gets, per item row, exactly its own spectrum's annotated peak weights."""
     ctx = context(toy, {QUERCETIN: QUERCETIN}, n_ref_spectra=1)
     shape, n, batch = collate(toy, ctx, [(QUERCETIN, [0, 1, 2]), (ASPIRIN, [6, 8])])
     assert n == 5 and batch["mol_ref"][:2].tolist() == [True, False]
@@ -146,8 +140,6 @@ def test_self_reference_reproduces_the_spectrum(toy):
 
 
 def test_analog_reference_uses_the_shifted_formula(toy):
-    """Quercetin referencing kaempferol (delta = +O): fragments holding the extra oxygen's site read the
-    reference at u - O, and only fragments with unmapped atoms can need it."""
     store = toy[0]
     ctx = context(toy, {QUERCETIN: KAEMPFEROL})
     shape, n, batch = collate(toy, ctx, [(QUERCETIN, [0])])
@@ -178,7 +170,6 @@ def _cfg():
 
 
 def test_initialised_model_is_fwd_v2(toy):
-    """Zero-initialised reference inputs: the same seed gives fwd-v2's parameters and outputs."""
     ctx = context(toy, {QUERCETIN: KAEMPFEROL, ASPIRIN: METHYL_SALICYLATE})
     _, n, batch = collate(toy, ctx, [(QUERCETIN, [0, 1]), (ASPIRIN, [6, 8])])
     torch.manual_seed(0)
@@ -195,7 +186,6 @@ def test_initialised_model_is_fwd_v2(toy):
 
 
 def test_no_reference_path_ignores_reference_fields(toy):
-    """After training, a batch without references equals one whose references are all dropped."""
     items = [(QUERCETIN, [0, 1]), (ASPIRIN, [6, 8])]
     _, n, with_ref = collate(toy, context(toy, {QUERCETIN: KAEMPFEROL, ASPIRIN: METHYL_SALICYLATE}), items)
     _, _, without = collate(toy, context(toy, {}), items)

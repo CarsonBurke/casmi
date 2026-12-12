@@ -1,30 +1,3 @@
-"""Do the W1 evaluation reads (`casmi.omni.evaluate`) score molecules and spectra the networks trained on? The 2,215
-scored evaluation queries (truth-present formula groups) against what omni-full2, kin and fwd-v2 saw, CPU only.
-
-    PYTHONPATH=src python scripts/omni/w1_overlap.py [--out data/tmp/omni_w1_check/overlap]
-
-Sources, as the runs read them (omni-full2 and kin: the same kgroups and ksel files, both built before kin trained):
-  fwd-v2    `casmi.forward.train.main`'s training mask (eligible spectra less `train_excluded_mols`,
-            `train_excluded_spectra`): fwd-v2's own training set; every network here starts from fwd-v2's weights
-            (ktrain loads them into `net.f`; omni-full2 starts from kin), and `fwd_readout` reads fwd-v2's scores.
-  kgroups   the likelihood and list training of kin and omni-full2: members and list rows of every group outside
-            S2's (`ktrain.held_groups`).
-  S2        S2's groups (held from training, read for selection).
-  S1        ksel's queries, their donors and list rows, and the memo set (read for selection, not trained on).
-Each source's truths are its molecules read with their spectra (fwd-v2's and kgroups' members, S1's queries and
-donors, S2's and the memo's members); its rivals are its list rows that are not a truth.
-
-Identity, conservatively (any form matching counts): an evaluation truth is its corpus mol id, its W1 `ik14`, its
-query's key, its structure's key and `train_ik14s`, and both `casmi.chem.metric_key` and the plain InChIKey prefix of
-its SMILES; a corpus molecule is its mol id, key and `train_ik14s`; a list row its key. kgroups' drawn rows carry no
-key: those in an evaluation truth's formula (a row is an isomer of its group's formula, so no other can match) are
-identified through the shared molecule cache their packed records were copied from (`record_hash`: the packed
-store keeps each record's bytes), then by both InChIKey forms of the cache row's SMILES.
-
-Writes per_query.parquet (qid, pool, cls and per source: truth, rival, spectra seen, what matched), overlap.json
-(per cell shares; the identity checks) and the clean subsets untrained.parquet (no training source holds the truth)
-and unseen.parquet (no source at all), as `casmi.omni.evaluate report --queries` reads them."""
-
 from __future__ import annotations
 
 import argparse
@@ -63,8 +36,6 @@ def ranges(starts: np.ndarray, lens: np.ndarray) -> np.ndarray:
 
 
 def record_hash(store: MolStore, mols: np.ndarray, tables: list[np.ndarray]) -> np.ndarray:
-    """A 64-bit hash of each molecule's graph record (atom features, bonds, bond features: byte for byte, in their
-    stored order), the same for a cache record and its packed copy."""
     mols = np.asarray(mols, np.int64)
     h = np.zeros(len(mols), np.uint64)
     for k, (name, off_name) in enumerate(COLUMNS):
@@ -84,7 +55,6 @@ def record_hash(store: MolStore, mols: np.ndarray, tables: list[np.ndarray]) -> 
 
 
 def hash_tables(*parts: tuple[MolStore, np.ndarray]) -> list[np.ndarray]:
-    """`record_hash`'s per-position multipliers (fixed seed), long enough for every molecule of `parts`."""
     longest = [max(int(max(np.diff(getattr(st, off))[m].max(initial=0), 1)) * int(np.prod(getattr(st, name).shape[1:]))
                    for st, m in parts) for name, off in COLUMNS]
     rng = np.random.default_rng(0)
@@ -92,14 +62,12 @@ def hash_tables(*parts: tuple[MolStore, np.ndarray]) -> list[np.ndarray]:
 
 
 def sizes(store: MolStore, mols: np.ndarray | None = None) -> np.ndarray:
-    """(atoms, bonds) of each molecule as one int64, a cheap filter before hashing."""
     a, b = np.diff(store.atom_off), np.diff(store.bond_off)
     s = a.astype(np.int64) << 20 | b.astype(np.int64)
     return s if mols is None else s[mols]
 
 
 def forms(smiles: str) -> list[str]:
-    """Both InChIKey prefixes of a SMILES: the metric's (stereo-free, tautomer-canonical) and the plain one."""
     from rdkit import Chem
 
     from casmi.chem import metric_key
@@ -118,7 +86,6 @@ def all_forms(smiles: list[str]) -> list[list[str]]:
 
 
 def recover_drawn(rows: np.ndarray, log) -> tuple[dict[int, list[str]], dict]:
-    """kgroups packed rows (keyless drawn rows) -> their InChIKey forms, through the shared cache's records."""
     packed = PackedStore(GROUPS / "packed")
     cache_store = MolStore(mol_cache())
     want = sizes(packed, rows)
@@ -149,8 +116,6 @@ def recover_drawn(rows: np.ndarray, log) -> tuple[dict[int, list[str]], dict]:
 
 
 def validate_hash(log) -> dict:
-    """The hash on the W1 store's truths against their cache records (found by SMILES): every one equal, or the
-    packed copies are not the records' bytes and the recovery would miss."""
     t = pl.read_parquet(W1 / "table.parquet").filter("is_true")
     smiles = pl.read_parquet(e2s_eval.W1_SHORT, columns=["qid", "ik14", "smiles"])
     t = t.join(smiles, on=["qid", "ik14"], how="left")
@@ -165,7 +130,7 @@ def validate_hash(log) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/omni_w1_check/overlap")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)

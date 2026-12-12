@@ -1,16 +1,3 @@
-"""Precursor isotope (M+1 13C, M+2 37Cl/81Br/34S/13C2) & Student-t ppm likelihoods.
-
-Extracts raw MS2 peaks in ``[pmz - 0.5, pmz + 4.5]`` BEFORE SpecDenoise ABC
-(``mz <= pmz + 0.45``) truncates the precursor isotope envelope, computes exact
-Poisson-binomial theoretical M+1/M0 and M+2/M0 ratios from any candidate formula
-(or ``ELEM11`` vector), and scores candidates with calibrated Student-t log-likelihoods
-for both precursor isotope ratios and precursor mass accuracy (with systematic
-instrument/batch ppm offset estimation).
-
-Invariant: when ``M0`` is absent or below the noise floor, ``log_p_iso`` returns
-strictly ``0.0`` (neutral, never penalizing candidates for unobservable isotopes).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,8 +60,6 @@ _R2_O18_ELEM10 = _R2_ELEM10 * _M2_O18_MASK
 
 @dataclass(frozen=True)
 class PrecursorIsotopeObs:
-    """Observed precursor isotope ratios extracted from raw MS2 peaks."""
-
     m0_present: bool
     m0_mz: float = 0.0
     m0_intensity: float = 0.0
@@ -95,8 +80,6 @@ class PrecursorIsotopeObs:
 
 @dataclass(frozen=True)
 class TheoreticalIsotopeRatios:
-    """Exact Poisson-binomial theoretical M+1/M0 and M+2/M0 ratios."""
-
     r1_total: float
     r1_c13: float
     r2_hetero: float
@@ -106,13 +89,6 @@ class TheoreticalIsotopeRatios:
 
 @dataclass(frozen=True)
 class IsotopeLikelihoodConfig:
-    """Calibrated Student-t likelihood parameters for MS2 precursor isotopes.
-
-    On MS/MS instruments (e.g. timsTOF), quadrupole isolation partially attenuates
-    M+1 (~0.80x) and M+2 (~0.75x) relative to MS1. Set ``m1_transmission=1.0,
-    m2_transmission=1.0`` for unattenuated MS1 or synthetic spectra.
-    """
-
     m1_transmission: float = 0.80
     m2_transmission: float = 0.75
     sigma_r1_abs: float = 0.03
@@ -133,11 +109,6 @@ def extract_precursor_isotope_window(
     low_offset: float = 0.5,
     high_offset: float = 4.5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract raw MS2 peaks in ``[pmz - 0.5, pmz + 4.5]`` BEFORE SpecDenoise truncation.
-
-    Returns ``(win_mzs, win_intensities)`` as sorted float64 arrays containing only
-    finite peaks with positive intensity.
-    """
     mz_arr = np.asarray(mzs, dtype=np.float64)
     int_arr = np.asarray(intensities, dtype=np.float64)
     if mz_arr.size == 0 or int_arr.size == 0:
@@ -180,12 +151,6 @@ def measure_scan_precursor_isotopes(
     charge: int = 1,
     adduct: str | None = None,
 ) -> PrecursorIsotopeObs:
-    """Measure observed M0, M+1 (13C), and M+2 (37Cl/81Br/34S/13C2) from one raw MS2 scan.
-
-    Anchors M+1 and M+2 mass lookups to the observed ``M0`` peak m/z so systematic
-    instrument mass drift cancels out. Returns ``m0_present=False`` whenever M0 is
-    absent or below ``m0_min_intensity``.
-    """
     z = max(1, abs(int(charge)))
     wmz, wint = extract_precursor_isotope_window(mzs, intensities, precursor_mz)
     if wmz.size == 0:
@@ -250,17 +215,6 @@ def measure_bag_precursor_isotopes(
     m0_min_intensity: float = 0.01,
     adduct: str | None = None,
 ) -> PrecursorIsotopeObs:
-    """Aggregate raw precursor isotope observations across a multi-scan query bag.
-
-    Each element of ``scans`` may be either:
-    - a mapping with keys ``ms2_mzs``/``mz``, ``ms2_normalized_intensities``/``intensity``,
-      ``precursor_mz`` (and optional ``charge``, ``adduct``), or
-    - a tuple ``(mzs, intensities, precursor_mz)`` (with optional 4th element ``charge``).
-
-    Intensity-pools ``sum(I_{M+k}) / sum(I_{M0})`` over all scans where ``M0`` is
-    observable above ``m0_min_intensity``. If no scan has observable ``M0``, returns
-    ``PrecursorIsotopeObs(m0_present=False, ...)``.
-    """
     n_total = len(scans)
     if n_total == 0:
         return PrecursorIsotopeObs(m0_present=False, n_valid_scans=0, n_total_scans=0, adduct=adduct)
@@ -349,7 +303,6 @@ def measure_bag_precursor_isotopes(
 
 
 def formula_to_elem11(formula: str | Mapping[str, int] | np.ndarray) -> np.ndarray:
-    """Convert a Hill formula string, count dict, or array into float64 ``ELEM11``."""
     if isinstance(formula, np.ndarray):
         arr = np.asarray(formula, dtype=np.float64)
         if arr.shape[-1] == 11:
@@ -370,7 +323,6 @@ def formula_to_elem11(formula: str | Mapping[str, int] | np.ndarray) -> np.ndarr
 
 
 def _apply_adduct_to_elem10(elem10: np.ndarray, adduct: str | None) -> np.ndarray:
-    """Adjust neutral element counts by an adduct's neutral-atom delta (clamped >= 0)."""
     if not adduct:
         return elem10
     parsed = parse_adduct(adduct)
@@ -391,17 +343,6 @@ def theoretical_isotope_ratios_batch(
     *,
     adduct: str | None = None,
 ) -> dict[str, np.ndarray]:
-    """Vectorized exact Poisson-binomial theoretical M+1/M0 and M+2/M0 ratios.
-
-    Args:
-        elem11: ``(..., 11)`` or ``(..., 10)`` array of element counts in ``ELEM11`` order.
-        adduct: Optional adduct string (e.g. ``"[M+Cl]-"``, ``"[M+CH2O2-H]-"``) whose
-            neutral-atom delta is added to the candidate formula before computing ion isotopes.
-
-    Returns:
-        Dict with float64 arrays ``r1_total``, ``r1_c13``, ``r2_hetero``, ``r2_c2``, ``r2_total``
-        of shape ``elem11.shape[:-1]``.
-    """
     arr = np.asarray(elem11, dtype=np.float64)
     if arr.ndim < 1 or arr.shape[-1] not in (10, 11):
         raise ValueError(f"Expected elem11 shape (..., 10|11), got {arr.shape}")
@@ -432,7 +373,6 @@ def theoretical_isotope_ratios(
     *,
     adduct: str | None = None,
 ) -> TheoreticalIsotopeRatios:
-    """Exact Poisson-binomial theoretical M+1/M0 and M+2/M0 ratios for one formula."""
     if isinstance(formula, (str, Mapping)):
         counts = parse_formula(formula) if isinstance(formula, str) else dict(formula)
         if adduct:
@@ -487,7 +427,6 @@ def student_t_logpdf(
     scale: float | np.ndarray = 1.0,
     df: float = 4.0,
 ) -> float | np.ndarray:
-    """Exact Student-t log probability density function (scalar or vectorized numpy)."""
     nu = float(df)
     if nu <= 0.0:
         raise ValueError(f"df must be positive, got {df}")
@@ -510,10 +449,6 @@ def log_p_iso(
     adduct: str | None = None,
     cfg: IsotopeLikelihoodConfig | None = None,
 ) -> float:
-    """Calibrated precursor isotope log-likelihood ``log_p_iso(bag | formula)``.
-
-    Strictly returns ``0.0`` whenever ``M0`` is absent or unobservable.
-    """
     obs = (
         obs_or_bag
         if isinstance(obs_or_bag, PrecursorIsotopeObs)
@@ -557,11 +492,6 @@ def log_p_iso_batch(
     adduct: str | None = None,
     cfg: IsotopeLikelihoodConfig | None = None,
 ) -> np.ndarray:
-    """Vectorized ``log_p_iso`` over a batch of candidate ``ELEM11`` formulas ``(..., 11)``.
-
-    Strictly returns all-zeros float64 array of shape ``elem11_batch.shape[:-1]`` when
-    ``obs.m0_present`` is False.
-    """
     arr = np.asarray(elem11_batch, dtype=np.float64)
     out_shape = arr.shape[:-1]
     if not obs.m0_present:
@@ -602,12 +532,6 @@ def log_p_ppm(
     sigma_ppm: float | np.ndarray = 2.0,
     df: float = 4.0,
 ) -> float | np.ndarray:
-    """Candidate-level precursor mass likelihood using a robust Student-t distribution.
-
-    Sign convention (matching competition ``precursor_error_ppm``):
-    ``ppm_err = (pmz_obs - pmz_cand) / pmz_cand * 1e6``
-    centered at ``delta_ppm_offset`` with scale ``sigma_ppm`` and ``df`` degrees of freedom.
-    """
     if (
         isinstance(pmz_obs, np.ndarray)
         or isinstance(pmz_cand, np.ndarray)
@@ -632,12 +556,6 @@ def estimate_ppm_offset(
     min_sigma_ppm: float = 0.5,
     max_abs_ppm: float = 50.0,
 ) -> tuple[float, float]:
-    """Robust per-batch / instrument systematic ppm offset & MAD-scale estimator.
-
-    Returns ``(delta_ppm_offset, sigma_ppm)`` computed from finite residuals within
-    ``|ppm| <= max_abs_ppm``. Falls back to ``(0.0, 2.0)`` when fewer than ``min_samples``
-    valid observations exist.
-    """
     obs_a = np.asarray(pmz_obs, dtype=np.float64)
     theo_a = np.asarray(pmz_theo, dtype=np.float64)
     valid = np.isfinite(obs_a) & np.isfinite(theo_a) & (theo_a > 0.0)
@@ -663,7 +581,6 @@ def log_p_ppm_bag(
     df: float = 4.0,
     reduce: str = "mean",
 ) -> float | np.ndarray:
-    """Aggregate precursor mass Student-t log-likelihood over a multi-scan query bag."""
     if reduce not in ("mean", "sum"):
         raise ValueError(f"reduce must be 'mean' or 'sum', got {reduce!r}")
     is_arr = isinstance(cand_neutral_mass, np.ndarray)
@@ -700,16 +617,6 @@ def verify_enveda_np_examples(
     ppm_pool_window: float = 10.0,
     m0_min_intensity: float = 0.02,
 ) -> dict[str, Any]:
-    """Fast (<30s) CPU verification of precursor isotope & Student-t ppm physics on enveda-np-examples (250q).
-
-    Measures:
-      (a) Fraction of queries/scans with observable M0 and M+1, and Pearson/Spearman r
-          between observed M+1/M0 and true Carbon count (and theoretical R1).
-      (b) Median |ppm|, systematic ppm offset, MAD sigma, and post-offset median |ppm|.
-      (c) Strict leave-one-molecule-out (zero-leak) formula discrimination against real
-          competing DB formulas within ±10 ppm (uncentered ppm vs offset-centered Student-t
-          ppm vs isotope alone vs combined ppm + isotope).
-    """
     import polars as pl
 
     t0 = time.perf_counter()

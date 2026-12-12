@@ -1,4 +1,3 @@
-"""Real-list metric invariants and acquisition aggregation without model execution."""
 from types import SimpleNamespace
 
 import numpy as np

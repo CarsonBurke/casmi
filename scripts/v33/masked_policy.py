@@ -1,10 +1,3 @@
-"""Prepare one globally thinned library and catalogue for raw v33 development.
-
-Only test.parquet and the two numeric masks go to inference. The original
-roster, identities and mappings remain with the external judge. The protocol
-is insensitive to how a future model would have ranked the deleted rows.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +44,6 @@ def population(data: Path) -> pl.DataFrame:
 
 
 def as_keys(seq) -> np.ndarray:
-    """Identities have a fixed alphabet. Never truncate a malformed key."""
     if isinstance(seq, np.ndarray) and seq.dtype == np.dtype("S14"):
         return np.ascontiguousarray(seq)
     require(all(not x or len(x) == 14 for x in seq), "invalid source key length")
@@ -59,7 +51,6 @@ def as_keys(seq) -> np.ndarray:
 
 
 def hits(column: np.ndarray, target: set[bytes]) -> np.ndarray:
-    """Blocked positions across the full store, using the shared 14-byte index."""
     require(column.dtype == np.dtype("S14") and column.ndim == 1, "wrong key storage")
     require(bool(target) and all(len(v) == 14 for v in target), "invalid blocked identity")
     q = np.array(sorted(target), dtype="S14").view(np.uint8).reshape(-1, 14)
@@ -73,7 +64,6 @@ def hits(column: np.ndarray, target: set[bytes]) -> np.ndarray:
 
 
 def closure(initial: set[bytes], tables: list[tuple[np.ndarray, np.ndarray]]) -> set[bytes]:
-    """Least fixed point across all raw-to-metric dictionaries, including conflicts."""
     reached, frontier = set(initial), set(initial)
     while frontier:
         adjacent = set()
@@ -92,7 +82,6 @@ def matched_rows(pair, target):
 
 
 def verify_representatives(ident: np.ndarray, key_rows: np.ndarray, banned: np.ndarray) -> None:
-    """Check both directions of the store's alias-class invariant."""
     require(np.isin(ident[banned], banned).all(), "incomplete identity closure")
     for offset in range(0, len(key_rows), STEP):
         rows = key_rows[offset : offset + STEP]
@@ -101,7 +90,6 @@ def verify_representatives(ident: np.ndarray, key_rows: np.ndarray, banned: np.n
 
 
 def skeleton_candidates(skeletons: np.ndarray, wanted: np.ndarray) -> np.ndarray:
-    """Prefilter on 20 low bits, then require the full digest to agree."""
     require(np.all(wanted != 0), "unresolved truth skeleton")
     mask = (1 << 20) - 1
     likely = np.zeros(mask + 1, bool)
@@ -251,7 +239,7 @@ def prepare(data: Path, dataset: Path, out: Path):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, default=ROOT / "inputs")
     p.add_argument("--dataset", type=Path, default=DATASET)
     args = p.parse_args()

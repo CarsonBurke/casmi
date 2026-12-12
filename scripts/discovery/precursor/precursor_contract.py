@@ -1,9 +1,3 @@
-"""Opt-in retrieval windows for the primary ion used in observed-ion scoring.
-
-These are uncalibrated centers, in neutral monomer Da, like the existing
-precursor generator. No scoring, catalogue access or signed policy changes.
-"""
-
 from __future__ import annotations
 
 import math
@@ -30,13 +24,6 @@ def hypotheses(
     *,
     cfg: PrecursorHypConfig = _OBSERVED,
 ) -> list[PrecursorHypothesis]:
-    """Keep the declared search and anchor each alternative to its measured carrier.
-
-    The serving reader orders neutral clusters by support but chooses a primary
-    carrier by a separate priority. Its bag m/z can even fall back to the median
-    of other carriers. Neither is a primary observation in general. Use only the
-    explicit primary scans for the alternatives scored by observed_ion_log_ppm.
-    """
     declared = generate_precursor_hypotheses(
         neutral_mass=bag.neutral_mass,
         precursor_mz=bag.precursor_mz,

@@ -1,5 +1,3 @@
-"""C3 candidate generation (ADM, 6-op move_regio, Beam-2Step, single Pass-2 BRICS, IsoRefine seed selection) for v32-full."""
-
 from __future__ import annotations
 
 import math
@@ -81,7 +79,6 @@ _GUIDED_RDKIT_CACHE: dict[str, Any] = {}
 
 
 def _guided_rdkit_helpers() -> dict[str, Any]:
-    """Lazily initialize RDKit SMARTS/FP/tautomer helpers for guided C3 generation."""
     if not _GUIDED_RDKIT_CACHE:
         from rdkit import Chem, RDLogger
         from rdkit.Chem import rdFingerprintGenerator
@@ -103,7 +100,6 @@ def _guided_rdkit_helpers() -> dict[str, Any]:
 
 
 def _select_sym_hosts(mol: Any, group: Any, ranks: Sequence[int], *, max_sites: int = 0) -> list[int]:
-    """Return symmetry-unique valid host atom indices for ``group`` on stereo-free ``mol``."""
     seen_ranks: set[int] = set()
     hosts: list[int] = []
     g_hosts = group.hosts
@@ -147,7 +143,6 @@ def _guided_attach_mol(
     *,
     max_sites: int = 0,
 ) -> list[tuple[str, Any, bool]]:
-    """Symmetry-deduped stereo-free ``attach`` returning ``(smi_nostereo, mol, needs_sanitize)``."""
     from rdkit import Chem
 
     hosts = _select_sym_hosts(mol, group, ranks, max_sites=max_sites)
@@ -186,7 +181,6 @@ def _guided_attach_mol(
 
 
 def _guided_detach_sym(mol: Any, group: Any, ranks: Sequence[int]) -> list[tuple[str, Any]]:
-    """Symmetry- and SMILES-deduped stereo-free ``detach`` returning ``(smi_nostereo, mol)``."""
     from rdkit import Chem
 
     gname = group.name
@@ -290,7 +284,6 @@ def _guided_move_mol(
     max_prods: int = 0,
     max_attach_sites: int = 0,
 ) -> list[tuple[str, Any, bool]]:
-    """Symmetry-deduped stereo-free ``move`` (uncapped for normal mols; bounded for mega-molecules)."""
     from rdkit import Chem
 
     dets = _guided_detach_sym(mol, group, ranks)
@@ -323,7 +316,6 @@ def _guided_redox_mol(
     *,
     max_prods: int = 0,
 ) -> list[tuple[str, Any, bool]]:
-    """Symmetry-deduped stereo-free ``redox`` returning ``(smi_nostereo, mol, False)``."""
     from rdkit import Chem
 
     seen_bonds: set[tuple[int, int]] = set()
@@ -395,7 +387,6 @@ def _guided_apply_edit_mol(
     *,
     is_mega: bool = False,
 ) -> list[tuple[str, Any, bool]]:
-    """Apply a guided edit on a pre-parsed stereo-free ``mol`` with symmetry deduplication."""
     if edit.kind == "attach":
         return _guided_attach_mol(
             mol,
@@ -426,7 +417,6 @@ _REVERSE_BITS = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
 
 
 def _pack_fp2048_mols_u8(mols: Sequence[Any]) -> np.ndarray:
-    """Pack each fingerprint directly into one row, keeping null rows all zero."""
     from rdkit.DataStructs import BitVectToBinaryText
 
     packed = np.zeros((len(mols), 256), dtype=np.uint8)
@@ -441,7 +431,6 @@ def _pack_fp2048_mols_u8(mols: Sequence[Any]) -> np.ndarray:
 
 
 def _is_standard_metric_key_fn(mk_fn: Any) -> bool:
-    """Return True when ``mk_fn`` is ``None``, ``casmi.chem.metric_key``, or ``cached_metric_key_fn``."""
     if mk_fn is None or mk_fn is metric_key or type(mk_fn) is CachedMetricKeys:
         return True
     mod = str(getattr(mk_fn, "__module__", "") or "")
@@ -450,11 +439,6 @@ def _is_standard_metric_key_fn(mk_fn: Any) -> bool:
 
 
 def _guided_graph_bytes(mol: Any) -> bytes | None:
-    """Exact atom-ordered graph of a stereo-free generated product, without cached properties.
-
-    RDKit's default pickle can round coordinates. Never use it for a conformer.
-    A failed comparison just leaves the original second InChI computation in place.
-    """
     try:
         return None if mol.GetNumConformers() else mol.ToBinary()
     except (ValueError, RuntimeError):
@@ -471,17 +455,6 @@ def _fast_guided_metric_key(
     mk_to_c3_row: Mapping[str, Any],
     seed_mks: set[str],
 ) -> tuple[str, bool]:
-    """Resolve canonical 14-char metric_key quickly; returns ``(mk, skip_immediately)``.
-
-    1. Tautomer-inert molecules (verified 0/20,000 errors): returns stereo-free InChIKey14 (~0.25 ms).
-    2. Already-seen non-C3 DB collisions or self-edits: returns ``skip_immediately=True`` before
-       running tautomer enumeration.
-    3. Heavy/multi-site molecules (``>= 7`` carbonyl/amide sites or ``>= 78`` heavy atoms): uses
-       bounded ``tautomer_enumerator(32)`` (~5 ms vs 200-750 ms).
-    4. All other tautomerizable molecules: uses ``tautomer_enumerator(128)`` (exact for every molecule
-       with < 128 tautomers, verified 84/84 = 100% parity across all eval_1012 guided truth hits,
-       8x faster on poly-phenolic anthraquinones).
-    """
     if not use_fast_mk:
         mk = (mk_fn(p_smi) or "")[:14]
         return mk, False
@@ -562,7 +535,6 @@ GUIDED_DELTAS: tuple[float, ...] = tuple(sorted(GUIDED_EDITS_BY_DELTA.keys()))
 
 
 def sret_to_seed_weight(s_ret: float, *, floor: float = 0.05) -> float:
-    """Map unbounded ``Spec2FP-v4`` ``s_ret`` to a monotone positive seed weight in ``[floor, 1.0)``."""
     x = max(-40.0, min(40.0, 0.25 * float(s_ret)))
     return max(float(floor), 1.0 / (1.0 + math.exp(-x)))
 
@@ -597,7 +569,6 @@ def effective_neutral_masses(
     *,
     use_alt_mass: bool = False,
 ) -> np.ndarray:
-    """Return candidate neutral masses, using ``charge_adj_mass`` for charged ions when closer to ``neutral_mass``."""
     masses = np.array([float(c.get("exact_mass") or 0.0) for c in cands], dtype=np.float64)
     if neutral_mass is None or not math.isfinite(neutral_mass):
         return masses
@@ -625,7 +596,6 @@ def compute_bag_iso_ppm_scores(
     sigma_ppm: float = 2.0,
     precursor_hyp_cfg: PrecursorHypConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute ``(log_p_iso, log_p_ppm)`` arrays for ``cands`` on ``bag``."""
     n = len(cands)
     if n == 0:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
@@ -703,7 +673,6 @@ def compute_bag_iso_ppm_scores(
 
 
 def extract_brics_peaks_and_nls(bag: CleanQueryBag, *, max_peaks: int = 64) -> tuple[np.ndarray, np.ndarray]:
-    """Extract sorted top-``max_peaks`` MS2 fragment peaks and neutral losses for BRICS scoring."""
     ad_scans = [s for s in bag.scans if s.adduct == bag.adduct and s.clean_mzs.size > 0]
     if not ad_scans:
         ad_scans = [s for s in bag.scans if s.clean_mzs.size > 0]
@@ -757,7 +726,6 @@ def generate_adm_candidates_for_bag(
     spec2fp_enc: QuerySpec2FPEncoding | None = None,
     candidate_formulas: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate 0-GPU ``analog_delta_m`` C3 candidates from modcos + equal per-delta Spec2FP-v4 donors."""
     if c3_max_candidates <= 0 or not math.isfinite(float(target_mass)):
         return []
     seeds: list[AnalogSeed] = []
@@ -853,12 +821,6 @@ def generate_adm_candidates_for_bag(
 
 
 def _regio_cores(mol: Any, group: Group, neighbors: Sequence[Sequence[int]]) -> Iterator[str]:
-    """Exact detach for a connected group, checking only the matched atoms' boundary.
-
-    A match equals the whole side of a cut iff the root has one external bond
-    and no other matched atom has one. This avoids a graph walk per possible cut.
-    Retain the same match limit, host, bond, sanitization and stereo as edits.detach.
-    """
     from rdkit import Chem
 
     seen: set[tuple[int, int]] = set()
@@ -890,7 +852,6 @@ def _regio_cores(mol: Any, group: Group, neighbors: Sequence[Sequence[int]]) -> 
 
 
 def _regio_moves(seed_smi: str, attachments: dict[tuple[str, str], set[str]]) -> list[set[str]]:
-    """Match apply_edit for each move, sharing parses and identical cores within a query."""
     from rdkit import Chem
 
     products = [set() for _ in _MOVE_REGIO_EDITS]
@@ -928,7 +889,6 @@ def generate_move_regioisomers_for_bag(
     spec2fp_enc: QuerySpec2FPEncoding | None = None,
     db_pass1_scores: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate Δmass=0 6-op ``move:*`` regioisomer C3 candidates from top Pass-1 DB seeds."""
     if top_seeds <= 0 or top_k <= 0 or not db_cands or not _MOVE_REGIO_EDITS:
         return []
     scored_seeds: list[tuple[float, float, str, Mapping[str, Any]]] = []
@@ -1035,7 +995,6 @@ def generate_beam2step_candidates_for_bag(
     inter_seeds_out: list[tuple[str, float]] | None = None,
     extra_c3_cands: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Generate formula-exact 2-step biosynthetic beam C3 candidates (``enable_brics_step2=False``)."""
     if top_k <= 0 or spec2fp_scorer is None or spec2fp_enc is None:
         return []
     fast_scorer = Spec2FPv4FastScorer.from_window_scorer(spec2fp_scorer)
@@ -1170,7 +1129,6 @@ def generate_brics_candidates_for_bag(
     extra_seeds: Sequence[tuple[str, float]] = (),
     extra_c3_cands: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Single Pass-2 BRICS assembly receiving Pass-1 DB seeds + analog seeds + Beam-2Step intermediates."""
     if brics_max_candidates <= 0 or bag.neutral_mass is None:
         return []
     use_s2fp = (spec2fp_scorer is not None) and (spec2fp_enc is not None)
@@ -1346,7 +1304,6 @@ def generate_brics_candidates_for_bag(
 
 
 def _hybrid_rerank_guided_indices(n: int, s_ret: np.ndarray, k_bud: int) -> list[int]:
-    """Reserve top 1/3 slots by Tanimoto seed_sim/support order and rank remaining by Spec2FP s_ret."""
     n_i = int(n)
     if n_i <= 0:
         return []
@@ -1383,14 +1340,6 @@ def generate_guided_candidates_for_bag(
     spec2fp_enc: QuerySpec2FPEncoding | None = None,
     extra_c3_cands: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Pass-2 Physics-Guided Tanimoto-Seeded Whole-DB C3 Edits.
-
-    Uses top-``top_refs`` Pass-1 DB candidates (ranked by ``ll_fwd + log_p_iso + log_p_ppm``)
-    to find the closest Morgan-2 Tanimoto parent structures in ``WholeDBRetriever`` across each
-    guided edit's ``target_neutral_mass - delta ± ppm_tol`` window, applies the exact edit(s),
-    merges overlaps into existing C3 rows (setting ``in_guided=1.0``), and returns novel
-    ``route="guided"`` C3 candidates up to ``max_guided_cands``.
-    """
     if (
         retriever is None
         or getattr(retriever, "fp_u64", None) is None
@@ -1685,7 +1634,6 @@ def select_isorefine_blind_seeds(
     pass1_scores: np.ndarray | None = None,
     k_seeds: int = 4,
 ) -> tuple[str, list[str]]:
-    """Select blind top-1 DB formula and up to ``k_seeds`` same-formula DB seed SMILES from Pass-1 ``ll_fwd+iso+ppm``."""
     db_items: list[tuple[float, float, str, str]] = []
     for idx_c, c in enumerate(cands):
         if float(c.get("is_c3") or 0.0) > 0.5:
@@ -1747,7 +1695,6 @@ def run_pass2_c3_for_bag(
     max_guided_cands: int = DEFAULT_GUIDED_MAX_CANDIDATES,
     guided_exclude_mks: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Unified Pass-2 C3 generator (6-op ``move_regio`` + ``Beam-2Step`` + single ``BRICS`` + ``guided``)."""
     new_rows: list[dict[str, Any]] = []
     counts = {"n_move": 0, "n_beam2step": 0, "n_brics": 0, "n_guided": 0}
     if bag.neutral_mass is None:

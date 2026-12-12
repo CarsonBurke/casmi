@@ -1,5 +1,3 @@
-"""IsoDiff-v2: Antisymmetric Differential Top-8 Finalist Arbitrator with Dual-Polarity & Multi-CE Self-Consistency."""
-
 from __future__ import annotations
 
 from casmi.isodiff_v2.graph_diff import (

@@ -1,10 +1,3 @@
-"""Portable public occurrence density on an immutable physical composition axis.
-
-Read a table once per process. Add table.offset(routes.group) to the
-product increment before the gate. All queries and generated draws with
-the same parent formula share this value. Do not apply it again after K2.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +8,6 @@ import numpy as np
 
 
 def axis_digest(inventory):
-    """Check order even when formula counts happen to coincide."""
     digest = hashlib.sha256()
     size = len(inventory.mass)
     for name, dtype, shape in (
@@ -36,8 +28,6 @@ def axis_digest(inventory):
 
 @dataclass(frozen=True, slots=True)
 class Density:
-    """Counts of all, literature and natural registrants after global exclusions."""
-
     counts: np.ndarray
     axis: str
 
@@ -62,14 +52,12 @@ class Density:
         return self.counts.sum(0, dtype=np.int64)
 
     def dense(self):
-        """FP64 per-formula update. A fully withdrawn composition receives zero."""
         total = self.totals
         n, p, t = self.counts.T
         numerator = p * (total[0] / total[1]) + t * (total[0] / total[2])
         return np.log1p(numerator / np.maximum(n, 1))
 
     def offset(self, groups):
-        """Projection on arbitrary observation slots. Only -1 denotes padding."""
         return project(self.dense(), groups)
 
     def save(self, path):
@@ -90,7 +78,6 @@ def project(values, groups):
 
 
 def load(path, expected_sha256, inventory):
-    """Authenticate the table against both its signed file and the serving inventory."""
     with Path(path).open("rb") as handle:
         if hashlib.file_digest(handle, "sha256").hexdigest() != expected_sha256:
             raise ValueError("changed density table")

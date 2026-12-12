@@ -1,5 +1,3 @@
-"""Fill absent FoldA grid entries. Run with the archived scorer on CASMI_SRC."""
-
 from __future__ import annotations
 
 import argparse
@@ -111,7 +109,6 @@ def geometry(ms, ids, rows):
 
 
 def prove(ms, sp, d, todo):
-    """One independent selector traversal per scan, then the pinned CPU parity fixture."""
     scans, inv = np.unique(d["scan_ids"], return_inverse=True)
     off, slots = live.peak_ordinals(sp, scans)
     peaks = original.source.observations(sp, scans)
@@ -166,7 +163,6 @@ def prove(ms, sp, d, todo):
 
 
 def publish(d, old, new, contract):
-    """Validate all columns in staging. Rename the completed directory once."""
     import os
     from tempfile import TemporaryDirectory
 
@@ -256,7 +252,7 @@ def run(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("proof", "issue", "verify"):
         cmd = sub.add_parser(name)

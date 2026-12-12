@@ -1,12 +1,9 @@
-"""Group candidate observations by physical graph, preserving every conditional roster position."""
-
 import numpy as np
 from numba import njit
 
 
 @njit(cache=True, nogil=True)
 def assignment(owner, start, width, index, graphs):
-    """Skip deterministic singletons. Share one physical observation across related parents."""
     counts = np.zeros(graphs, np.int32)
     offset = np.empty(len(width) + 1, np.int32)
     offset[0] = 0
@@ -62,7 +59,6 @@ def assignment(owner, start, width, index, graphs):
 
 @njit(cache=True, nogil=True)
 def reuse(graph, user, start, recipients):
-    """Earlier observation positions for the same recipient and verified identical projection."""
     out = np.full(len(recipients), -1, np.int32)
     for i, g in enumerate(graph):
         if g < 0 or user[i] < 0:
@@ -88,7 +84,6 @@ def active(begin, measured):
 
 @njit(cache=True, nogil=True)
 def triangles(atom_off, bonds):
-    """Detect every 3-ring before reusing ordering-sensitive torsion descriptors."""
     n = len(atom_off) - 1
     for i in range(n):
         for j in range(atom_off[i], atom_off[i + 1]):

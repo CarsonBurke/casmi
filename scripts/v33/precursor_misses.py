@@ -1,9 +1,3 @@
-"""External chemical and acquisition checks for unsupported signed development members.
-
-No measurements from this judge may enter candidate generation. All source
-lookups are limited to the acquisitions already assigned to the roster.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +21,6 @@ SALTS = ("HCl", "HBr", "NaCl", "KCl", "H2SO4", "C2HF3O2")
 
 
 def half_grid(mz: float) -> float:
-    """Upper bound on rounding displacement if the last nonzero digit was the reporting grid."""
     for digits in range(3):
         if mz == round(mz, digits):
             return 0.5 * 10.0**-digits
@@ -35,7 +28,6 @@ def half_grid(mz: float) -> float:
 
 
 def compatibility(mz: float, adduct: str, atoms: dict, mass: float) -> set[str]:
-    """Consistency flags under registered mass-only alternatives, allowing overlapping explanations."""
     carrier = parse_adduct(adduct)
     require(carrier is not None, "unknown carrier")
     expected = carrier.ion_mz(mass)
@@ -86,7 +78,6 @@ def compatibility(mz: float, adduct: str, atoms: dict, mass: float) -> set[str]:
 
 
 def unsupported(issued=None):
-    """Reproduce preselection coverage before opening any provenance metadata."""
     from casmi.structure.digests import skeletons
     from scripts.v33.masked_policy import population, skeleton_candidates
 
@@ -140,7 +131,6 @@ def unsupported(issued=None):
 
 
 def provenance(owners):
-    """Fetch exact acquisition and formula fields by corpus and split row ordinals."""
     from scripts.v33.masked_replay import INPUTS, PINS
 
     def subset(path, column, values, fields, *, ordinal=False):

@@ -1,5 +1,3 @@
-"""Fabricated evidence only. No archive, answer ledger, chemistry or GPU."""
-
 import json
 from dataclasses import asdict
 
@@ -13,7 +11,6 @@ from scripts.discovery import origin_tilt as tilt
 
 
 def _joint_reference(base, x, y):
-    """Same offsets, shared slopes, deviations, intercepts and penalties as tilt."""
     p = x.shape[1]
     index = np.arange(len(x)) % 4
     design = np.column_stack((x, x * (index < 2)[:, None], x * (index >= 2)[:, None]))

@@ -1,5 +1,3 @@
-"""Independently check six-term arithmetic and isolate its effect on leader sets."""
-
 from __future__ import annotations
 
 import itertools

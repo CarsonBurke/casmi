@@ -1,10 +1,3 @@
-"""Training & profiling entrypoint for Stage1-Unified v1.
-
-Subcommands:
-  prepare : Build V4-clean 10-ppm hard-DB plan + compact CountFP & GraphStore (CPU via cpujob).
-  train   : Profile (`--profile-steps 30`) or train Stage1-Unified v1 (GPU via mlq + gpuscope).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -346,7 +339,7 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_prep = sub.add_parser("prepare", help="Build V4-clean 10-ppm hard-DB plan + compact CountFP & GraphStore")

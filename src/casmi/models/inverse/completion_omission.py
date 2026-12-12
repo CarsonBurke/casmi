@@ -1,5 +1,3 @@
-"""Transport an unobserved listed key to the price scale of generated structures."""
-
 import numpy as np
 from numba import njit
 from scipy.special import logit
@@ -33,7 +31,6 @@ PRIORS = (0.005, 446 / 18038, 0.15)
 
 
 def marginal(low, high):
-    """Mean novelty prevalence under a uniform distribution on prior log odds."""
     if not 0 < low < high < 1:
         raise ValueError("invalid prior range")
     a, b = logit([low, high])
@@ -73,12 +70,6 @@ def confirms(aoff, atoms, boff, bonds, features, left, move, right):
 
 @njit(cache=True, nogil=True)
 def signatures(native, prior, post, groups, mask, witness, visible, query, formula, raw, effect, deleted):
-    """For a synthetic omission, recompute every reference on surviving keys.
-
-    The four support scores in witness were measured relative to maximum
-    donor prices. A deleted key contributed to the original max but never
-    supplied a self move. Recenter using remaining donors only.
-    """
     y = np.zeros((len(native), visible.shape[1], len(NAMES)), np.float32)
     for row in range(len(native)):
         best_full = -np.inf

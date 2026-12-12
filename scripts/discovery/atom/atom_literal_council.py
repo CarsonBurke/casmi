@@ -1,5 +1,3 @@
-"""Full-context and v13-prefix evaluation on signed H1 and NP500 positions."""
-
 import argparse
 
 import numpy as np

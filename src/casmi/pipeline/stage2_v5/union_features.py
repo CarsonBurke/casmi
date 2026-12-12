@@ -1,5 +1,3 @@
-"""Query-relative, drawing-witnessed evidence for incumbent-plus Stage 2."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -30,12 +28,6 @@ def _query_z_and_pct(name: str) -> tuple[pl.Expr, pl.Expr]:
 
 
 def augment_features(rows: pl.DataFrame, X: np.ndarray, spec: FeatureSpec) -> tuple[np.ndarray, FeatureSpec]:
-    """Append the same fixed-slate feature suffix for training and serving.
-
-    Formula log-posterior differences retain the issued full-denominator
-    probability ratios. Source flags give query-relative route membership.
-    An unwitnessed numeric score remains missing.
-    """
     if X.shape != (rows.height, len(spec.names)) or set(spec.names).intersection(UNION_FEATURE_NAMES):
         raise ValueError("the incumbent feature matrix cannot accept the native suffix")
     if any(rows.schema[name] != pl.Boolean or rows[name].null_count() for name in SOURCE_FLAGS):

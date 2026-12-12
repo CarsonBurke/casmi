@@ -36,7 +36,6 @@ def _example(device):
 
 
 def _batched_example(device):
-    """Two bags, three candidates, and 30 interleaved item variants."""
     gen = torch.Generator().manual_seed(731152)
     b, k, s, f, v, p, n_iso = 2, 3, 2, 3, 30, 13, 5
 
@@ -59,7 +58,6 @@ def _batched_example(device):
 
 
 def _dense_scalar_match(ion_mz, ion_prob, isotope, shift, peak_mz, peak_scan, peak_valid):
-    """Independent exhaustive geometry and direct differentiation of admitted intensities."""
     _, k, s, _, v = ion_mz.shape
     theoretical = ion_mz[..., None, None] + shift[:, None, :, None, None, :, None]
     centroid = peak_mz[:, None, None, None, None, None]

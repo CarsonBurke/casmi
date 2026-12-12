@@ -1,5 +1,3 @@
-"""Check every retained FIT rank and every postorder field against signed sources."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

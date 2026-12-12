@@ -1,5 +1,3 @@
-"""Close the held-site law while retaining the absolute price scale for each physical roster."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,7 +37,6 @@ def read(pin):
 
 
 def load(pin):
-    """Conditional log probability by exposed choice and ARMS, including deterministic rosters."""
     document = read(pin)
     with np.load(checked(ROOT / "questions.npz", document["questions"]), allow_pickle=False) as f:
         ptr = f["ptr"]
@@ -49,14 +46,12 @@ def load(pin):
 
 
 def partition(pin):
-    """logsumexp by roster and ARMS. Empty sets are −inf and unpriced singletons NaN."""
     doc = read(pin)
     with np.load(checked(ROOT / "questions.npz", doc["questions"]), allow_pickle=False) as f:
         return f["logz"]
 
 
 def normalize(z, n):
-    """Return the conditional log probabilities, per-roster scale and largest closure error."""
     offsets = torch.cat((n.new_zeros(1), n.cumsum(0)))
     rows = torch.repeat_interleave(n, output_size=len(z))
     high = torch.segment_reduce(z, "max", offsets=offsets, unsafe=True)

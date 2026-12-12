@@ -1,5 +1,3 @@
-"""Replace the fine fragment channel using a FIT-only, ordered ion vocabulary."""
-
 from heapq import heappush, heapreplace
 
 import numpy as np
@@ -101,7 +99,6 @@ def _replace(scans, off, mz, power, precursor, charge, old_ptr, old_idx, old_val
 
 
 def replace(batch, grid, ptr, idx, val):
-    """Use the original per-owner channel power and preserve the entire suffix."""
     require(
         len(grid) + 1 == SIZE
         and len(ptr) == len(batch.owner_offsets)

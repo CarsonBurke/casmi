@@ -1,10 +1,3 @@
-"""Supervise an unmarked missing single bond on two neutral C/N/O pieces.
-
-A synthetic reference contract. A drawing means atomic numbers and integer
-bond orders, without stereo, radicals, charges, or tautomer equivalence.
-The graph builder accepts no H counts, attachment flags, or auxiliary fields.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,8 +18,6 @@ _Edges = tuple[tuple[int, int, int], ...]
 
 @dataclass(frozen=True)
 class Bridge:
-    """Canonical hole. Every field is determined by the unmarked pieces."""
-
     elements: tuple[int, ...]
     bonds: _Edges
     pairs: tuple[tuple[int, int], ...]
@@ -121,12 +112,10 @@ def _options(atoms, edges):
 
 
 def bridge(elements, bonds) -> Bridge:
-    """Build all eligible unordered cross-pairs without a target at inference."""
     return _options(*_drawing(elements, bonds))[0]
 
 
 def hide_bond(elements, bonds, cut) -> tuple[Bridge, int]:
-    """Make the training question first, then match the full drawing to its label."""
     atoms, edges = _drawing(elements, bonds)
     pair = np.asarray(cut)
     if pair.shape != (2,) or pair.dtype.kind not in "iu":
@@ -139,13 +128,6 @@ def hide_bond(elements, bonds, cut) -> tuple[Bridge, int]:
 
 
 class EndpointHead(nn.Module):
-    """Tiny query-conditioned baseline with no atom indices or product labels.
-
-    Each endpoint type is its element and available H after capping. Compare
-    a response per unordered type pair against a sum of two single-site
-    responses. All choices for one acquisition see the same channel vector.
-    """
-
     def __init__(self, channels: int, *, joint: bool = True):
         super().__init__()
         if channels < 1:
@@ -187,11 +169,6 @@ def _ids(logits, question):
 
 
 def product_log_probs(logits: Tensor, question: Bridge, *, balanced: bool = False) -> Tensor:
-    """Sum the probability of every action producing the same exact drawing.
-
-    Balanced divides the base measure of each action by the number of
-    equivalent actions, providing equal mass per drawing at identical logits.
-    """
     ids = _ids(logits, question)
     index = ids.expand_as(logits)
     dest = logits.new_zeros((*logits.shape[:-1], question.products))
@@ -203,11 +180,6 @@ def product_log_probs(logits: Tensor, question: Bridge, *, balanced: bool = Fals
 
 
 def bond_nll(logits: Tensor, question: Bridge, target, *, objective: str = "marginal") -> Tensor:
-    """Unreduced loss for class IDs on the leading dimensions of action logits.
-
-    Single is a negative control that credits just the first action in each
-    product class. Its gradient can penalize another correct drawing path.
-    """
     y = torch.as_tensor(target, device=logits.device)
     if (
         y.dtype != torch.long

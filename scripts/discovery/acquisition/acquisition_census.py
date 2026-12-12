@@ -1,5 +1,3 @@
-"""Measure disappearing coordinates on FIT only, using the three existing projections."""
-
 import numpy as np
 from numba import njit
 
@@ -23,7 +21,6 @@ POWERS = ("power", "lost_power")
 
 @njit(cache=True)
 def count(order, offsets, inputs, channels):
-    """Build one support mask per owner, test uniqueness without enumerating pairs."""
     width = len(channels)
     n = len(order)
     group_stamp = np.full(width, -1, np.int32)

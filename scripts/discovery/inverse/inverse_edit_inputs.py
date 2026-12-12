@@ -1,5 +1,3 @@
-"""Stage signed sparse FIT measurements for the edit-conditional inverse."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

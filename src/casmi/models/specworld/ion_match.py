@@ -1,4 +1,3 @@
-"""Exact scan-local mass matching for isotope-resolved fragment emissions."""
 from __future__ import annotations
 
 import math
@@ -19,7 +18,6 @@ INV_SQRT_2PI = 1 / math.sqrt(2 * math.pi)
 
 def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit=None,
                *, item_factor=False):
-    """Bounded PyTorch reference, differentiable in ion probability alone."""
     b, k, s, _, v = ion_mz.shape
     p, n_iso = peak_mz.shape[-1], isotope_shift_mz.shape[-1]
     carrier = torch.arange(v, device=ion_mz.device) % 2
@@ -76,17 +74,6 @@ def aggregate_ions(
     peak_mz: torch.Tensor, peak_scan: torch.Tensor, peak_valid: torch.Tensor,
     *, measurement: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Assign each isotope stick to the nearest eligible centroid of its scan.
-
-    The carrier index is the item index modulo two. Zero or negative item
-    probability marks padded geometry and has zero gradient. Isotope
-    probabilities and physical masses are fixed, so gradients only flow to
-    item probabilities. Return peak probability, matched item probability,
-    and Gaussian signal density in units of inverse Da. Optional measurement
-    parameters (offset in ppm, log ppm width, log absolute width), each
-    (B,S), select the Forward-v4 measurement for every in-window edge.
-    Nearest assignments conserve mass for diagnostics and atom credit.
-    """
     _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
     ion_mz, isotope_prob, isotope_shift_mz, peak_mz = (
         x.detach() for x in (ion_mz, isotope_prob, isotope_shift_mz, peak_mz)
@@ -121,7 +108,6 @@ def _peak_measurement(ion_mz, peak_mz, peak_scan, peak_valid, measurement):
 
 
 def _reference_all_edges(ion_mz, ion_prob, isotope_prob, shift, peak_mz, peak_scan, peak_valid, bias, variance):
-    """Bounded CPU reference for the calibrated many-to-many observation density."""
     b, k, s, _, v = ion_mz.shape
     carrier = torch.arange(v, device=ion_mz.device) % 2
     ion_scan = torch.arange(s, device=ion_mz.device)[None, None, :, None, None, None, None]
@@ -152,11 +138,6 @@ def project_peak_credit(
     ion_mz: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, isotope_shift_mz: torch.Tensor,
     peak_mz: torch.Tensor, peak_scan: torch.Tensor, peak_valid: torch.Tensor, credit: torch.Tensor,
 ) -> torch.Tensor:
-    """Return matched ion probability weighted by fixed credit at each assigned centroid.
-
-    Credit has shape (B,K,P). For capped attribution, use the ratio of credited
-    peak mass to predicted peak mass. Gradients flow only to ion probabilities.
-    """
     _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
     b, k = ion_prob.shape[:2]
     if credit.shape != (b, k, peak_mz.shape[-1]) or not credit.is_floating_point():
@@ -177,11 +158,6 @@ def project_peak_credit(
 
 def grouped_ion_evidence(ion_mz, ion_prob, isotope_prob, shift, mz, scan, valid, *,
                          groups, measurement, peak_weight=None):
-    """Match each neutral-formula variant once and expand its factors to fragment slots.
-
-    Masses and isotope envelopes use the neutral formula axis. Fragment
-    probabilities enter after softmax at their original resolution.
-    """
     b, k, s, _, v = ion_prob.shape
     u = ion_mz.shape[-2]
     group = groups.clamp_min(0).long()[:, :, None, :, None].expand_as(ion_prob)
@@ -236,7 +212,6 @@ def _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, 
 
 
 def _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz):
-    """Prepare once per scan the reverse index of possible monoisotopic centroids."""
     sorted_key, source = (peak_mz.double() + peak_scan * SCAN_STRIDE).masked_fill(
         ~peak_valid, torch.inf,
     ).sort(dim=-1, stable=True)

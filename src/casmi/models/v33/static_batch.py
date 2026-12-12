@@ -1,10 +1,3 @@
-"""Coalesce host-side, non-differentiable judge inputs into two small uploads.
-
-Candidate labels and formulae are needed before hybrid selection. Peak and
-template columns are available only after slate-wide absence discovery.
-Neither upload contains learned features, scores, or state from another bag.
-"""
-
 from __future__ import annotations
 
 from math import prod
@@ -20,8 +13,6 @@ if TYPE_CHECKING:
 
 
 class _HostFields:
-    """Aligned typed views of a single zero-padded buffer on host and device."""
-
     def __init__(self, shapes: dict[str, tuple[type, tuple[int, ...]]]):
         nbytes = 0
         self.fields = {}
@@ -70,7 +61,6 @@ def judge_inputs(
     *,
     fresh: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Pack metadata after discovery. Each cell retains its scan's own precursor."""
     batch = len(inputs.eff_bags)
     bp = (batch, peaks)
     shapes = {

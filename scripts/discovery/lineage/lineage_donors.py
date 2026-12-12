@@ -1,9 +1,3 @@
-"""Reissue the same analog queries under additional global donor masks.
-
-Run as a script, using the frozen Writer source and its Numba module path.
-Never runs a decoder. The output is private to this lineage audit.
-"""
-
 from __future__ import annotations
 
 import argparse

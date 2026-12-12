@@ -1,22 +1,3 @@
-"""Strictly NON-ORACLE 4-stage evaluation of `CoreDecorator` (`analog_v5_edit`) on `z_np` (n=204) & `np500` (n=500).
-
-Clean CPU/GPU separation (ZERO RDKit inside GPU leases -> >=85% GPU busy, <2m total GPU!):
-  - `--stage prep`    (CPU, ~15s): extract strictly non-oracle top-8 cores per query from `16+16` donors (`clean_lib`
-                      top-16 + non-truth DB top-16, asserting 0 truth keys), precompute `core_graph_arrays`, save
-                      `<panel>_cores.npz`.
-  - `--stage decode`  (GPU, ~60-90s, 8G VRAM): batched resident-bf16 `CoreDecorator.sample_batch` (`q_batch=32`,
-                      `64` draws/core = 512 draws/query), save `<panel>_draws.npz`.
-  - `--stage canon`   (CPU, ~20s): deduplicate identical `(core_smi, edit_bytes)` BEFORE RDKit, reconstruct via
-                      `apply_edit_program`, enforce exact formula (including H!) & connected graph, compute
-                      `metric_key`, save `<panel>_cands.parquet` & print exact reach + miss-rescue counts!
-  - `--stage rescore` (GPU, ~25s, 5G VRAM): core-size-agnostic canonical rescoring via `analog_v4_24k` (`slot_kind=0`,
-                      `rescorer.read`), merge with DB decoys & `c3_portfolio_v4_24k`, report exact standalone & union
-                      reach + canonical C3 MRR@25 (canon & PMI).
-
-For a sealed Hop-2 core pack, pass --query-roster to evidence (CPU), decode (GPU), then canon (CPU).
-These stages use the core pack's formula prompts and measured scan roster and emit unlabelled candidates.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -113,7 +94,6 @@ def _mol_smiles(pack: WriterPack, mol_idx: int) -> str:
 
 
 def _load_w1_pa(pack: WriterPack, max_spectra: int = 9):
-    """Load all 531 W1 strict parent-absent misses with strictly BLIND top-1 formula (zero truth-formula peeking!)."""
     from casmi.e2s.evaluate import SPLIT_QUERIES
     from casmi.inverse.annotate import formula_counts
     from casmi.queries import read_queries
@@ -510,7 +490,6 @@ def stage_decode(args: argparse.Namespace) -> None:
 def _worker_canon_queries(
     task: tuple[list[tuple[int, np.ndarray, list[tuple[str, np.ndarray, np.ndarray]]]], tuple[str, ...]],
 ):
-    """Deduplicate `(core_smi, edit_bytes)` BEFORE calling RDKit -> 5-15x faster!"""
     q_items, vocab_toks = task
     dvoc = DecVocab(Vocab(vocab_toks), MAX_CORE_ATOMS)
     out_rows = []
@@ -817,7 +796,7 @@ def stage_rescore(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--stage", required=True, choices=["prep", "evidence", "decode", "canon", "rescore"])
     ap.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
     ap.add_argument("--rescorer", type=Path, default=DEFAULT_RESCORER)

@@ -1,5 +1,3 @@
-"""CPU invariants for accumulated and detached training updates."""
-
 from dataclasses import replace
 
 import pytest

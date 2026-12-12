@@ -1,5 +1,3 @@
-"""Owner aliases, sparse strata and source-order diagnostics."""
-
 import numpy as np
 
 from scripts.posterior import route_audit as replay

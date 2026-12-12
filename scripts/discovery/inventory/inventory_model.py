@@ -1,5 +1,3 @@
-"""Estimate physical inventory weights from other precursor masses only."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -43,7 +41,6 @@ def inventory():
 
 
 def frequencies(member, bucket, tilt=None):
-    """Equal stratum probability within every inventory."""
     value = member.astype(np.float64)
     if tilt is not None:
         value *= tilt[:, None]
@@ -110,7 +107,6 @@ class Instrument:
 
 
 def estimate(lik, fold, training, omit=-1):
-    """EM for each omitted mass fold, undoing the conditional selection in fitted proportions."""
     keep = np.arange(lik.shape[1]) != omit
     prior = np.r_[np.ones(lik.shape[1] - 3) * 0.5, 1.0, 1.0, 0.25] * keep
     fixed = prior / prior.sum()

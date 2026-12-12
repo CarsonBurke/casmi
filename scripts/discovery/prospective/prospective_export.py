@@ -1,5 +1,3 @@
-"""Private, family-disjoint raw acquisition draw and immutable inference export."""
-
 from __future__ import annotations
 
 import hashlib
@@ -49,7 +47,6 @@ def _order(rows, tag):
 
 
 def choose(ids, origin, owner, family, quotas=QUOTAS):
-    """One random owner-source bag per usable family. Never truncate a bag."""
     require(
         len(ids) == len(origin) == len(owner) and len(owner) > 0 and (ids[1:] > ids[:-1]).all(),
         "bad source projection",
@@ -91,7 +88,6 @@ def choose(ids, origin, owner, family, quotas=QUOTAS):
 
 
 def acquire(ids):
-    """Project exact measured arrays for the selected ordinals. Keep memory per group bounded."""
     require(len(np.unique(ids)) == len(ids), "repeated scan")
     source = pq.ParquetFile(frame.RAW)
     order = np.argsort(ids)

@@ -1,5 +1,3 @@
-"""Check charge, exchange and edge VJPs on heterogeneous cyclic batches."""
-
 import numpy as np
 import pytest
 import torch

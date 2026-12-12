@@ -1,5 +1,3 @@
-"""Exercise the authenticated menu receiver's exact physical gather on bounded intervals."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Unit tests for SpecGen v4 analog conditioning (`SpecEmbedDonorAdapter`, `SpecGenWriterV4`, donor dropout)."""
-
 from __future__ import annotations
 
 import numpy as np

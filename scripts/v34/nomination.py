@@ -1,5 +1,3 @@
-"""Complete measured training sets for a selection-aware challenger."""
-
 from __future__ import annotations
 
 import json
@@ -44,11 +42,6 @@ def roster():
 
 
 def nomination_grid(p, incremental=False):
-    """CSR offsets and candidate indices into the flat rows of roster().
-
-    Each query receives every matched drawing exactly once. The incremental
-    schedule excludes both columns already scored on this observation.
-    """
     cells = np.repeat(p["cell"].to_numpy(), 2)
     require(len(cells) > 0, "empty nomination roster")
     order = np.argsort(cells, kind="stable")

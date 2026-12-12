@@ -1,10 +1,3 @@
-"""Rebuild the signed native graph frames from mounted inverse CSR and clipped-site edits.
-
-The legacy record is a three-byte n,m header, n nine-byte atom rows, m directed
-endpoint pairs, and m three-byte bond descriptors. db_to_row addresses the
-physical isomer order. The only lossy fields were clipped H and shifted charge.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -207,7 +200,6 @@ def _inputs(folder):
 
 
 def build(bundle, shards, db_to_row, workers=3):
-    """Generate only authenticated graph frames. Leave the signed manifest unchanged."""
     folder = Path(bundle) / "graph"
     doc, edits = _inputs(folder)
     path = folder / "native.zst"

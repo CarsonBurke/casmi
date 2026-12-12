@@ -1,5 +1,3 @@
-"""Kaggle can expose a tar member directly or beneath a directory named for its archive."""
-
 import hashlib
 import json
 from types import ModuleType

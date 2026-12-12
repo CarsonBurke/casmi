@@ -1,5 +1,3 @@
-"""Interleave weighted owner exposures while balancing both physical incidence orders."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

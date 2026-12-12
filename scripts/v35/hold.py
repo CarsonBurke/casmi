@@ -1,9 +1,3 @@
-"""Anonymous inputs and one-way score publication for held acquisition choices.
-
-The caller restores outputs from the same ordering it scored. Only physical
-measurements and scan boundaries are returned to the neural model.
-"""
-
 from __future__ import annotations
 
 import json
@@ -74,7 +68,6 @@ def _source(uniform, sha):
 
 
 def held(second=False, *, uniform=False, grid_sha=None):
-    """Fresh writable arrays in either anonymous order. Supply the held digest in uniform mode."""
     require(type(second) is bool, "expected a boolean permutation choice")
     _, _, arrays = anonymous.inputs(_source(uniform, _resolve(uniform, grid_sha)), second)
     out = dict(zip(("start", "ion_off", "obs", "global"), arrays, strict=True))
@@ -102,7 +95,6 @@ def _start():
 
 
 def restore(scores: np.ndarray, second=False):
-    """Restore a flat anonymous score vector to canonical candidate order for either source."""
     require(type(second) is bool, "expected a boolean permutation choice")
     _validate(scores)
     _, positions, _ = anonymous.arrangement(_start(), second)
@@ -130,7 +122,6 @@ def check_fit(fit_sha, uniform):
 
 
 def issue(scores: dict[str, np.ndarray], fit_sha: str, *, uniform=False, grid_sha=None):
-    """Seal all four restored score vectors atomically and return the receipt SHA-256."""
     require(not TAPE.exists() and not RECEIPT.exists(), "held scores already issued")
     source_sha = _resolve(uniform, grid_sha)
     check_fit(fit_sha, uniform)

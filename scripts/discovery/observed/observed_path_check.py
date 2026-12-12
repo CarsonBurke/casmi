@@ -1,5 +1,3 @@
-"""Mount rehearsal. Run outside the repository import path in an isolated Kaggle interpreter."""
-
 import hashlib
 import io
 import json

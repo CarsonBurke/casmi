@@ -1,9 +1,3 @@
-"""Answer-side authentication after raw search has issued a full, fixed owner axis.
-
-This module is for a custodian grading development predictions. It must not
-be imported by the predictor. The opaque owner order is part of the draw.
-"""
-
 from __future__ import annotations
 
 import json
@@ -102,7 +96,6 @@ def private(pin):
 
 
 def attach(ids, pin):
-    """Return owner labels in exact issuance order. A missing, extra or shifted ID is an error."""
     path = prospective.load(pin)
     raw = pl.read_parquet(path, columns=["molecule_id", "spectrum_id"])
     owners, scans = private(pin)

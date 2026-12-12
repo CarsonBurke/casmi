@@ -1,5 +1,3 @@
-"""A repeated score may change a rival pair without changing paid rank."""
-
 import numpy as np
 import pytest
 

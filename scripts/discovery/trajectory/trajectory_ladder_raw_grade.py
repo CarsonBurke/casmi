@@ -1,5 +1,3 @@
-"""Separate gate changes from local physical order using identical final logits."""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +79,6 @@ def metrics(rows, cell):
 
 
 def changed(x, y, cell):
-    """The new policy can gain by keeping a missed answer or changing its rivals."""
     both = x["match"] & y["match"]
     plus = x["match"] & ~y["match"]
     minus = ~x["match"] & y["match"]
@@ -184,7 +181,7 @@ def run(role, pin):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=REFERENCE)
     p.add_argument("--pin", required=True)
     a = p.parse_args()

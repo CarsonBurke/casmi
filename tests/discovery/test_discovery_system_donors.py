@@ -1,5 +1,3 @@
-"""No model, chemical cache, holdout, or external input required."""
-
 import numpy as np
 import polars as pl
 import pytest

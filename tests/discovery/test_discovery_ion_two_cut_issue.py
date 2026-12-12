@@ -1,5 +1,3 @@
-"""The signed two-boundary release must reject substituted axes, receipts and payloads."""
-
 from __future__ import annotations
 
 import json

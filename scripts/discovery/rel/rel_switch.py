@@ -1,5 +1,3 @@
-"""Move complete ion observations between isomers at fixed retrieval prices and graph menus."""
-
 from __future__ import annotations
 
 import json
@@ -41,11 +39,6 @@ class Assignment:
 
 
 def acquisition(ions):
-    """One metadata tuple per scan, then unordered multisets per owner.
-
-    A scan is represented by multiple ion rows. Only use it once, preserving
-    multiplicity *between* scans. Exclude incomplete bags from exact matches.
-    """
     x, valid = ions.values, ions.valid
     require(valid.any(1).all(), "owner lacks an ion")
     scans = np.where(valid, x[..., 5], np.inf)
@@ -73,12 +66,6 @@ def acquisition(ions):
 
 
 def rotate(group, code, adduct):
-    """Maximize complete acquisition matches subject to one non-self donor per row.
-
-    Rotate repeated signatures locally. Rotate singleton signatures together.
-    If exactly one is unmatched, insert it into a local cycle, losing one
-    complete match. This extra mismatch is necessary for a permutation.
-    """
     n = len(group)
     require(code.shape == adduct.shape == group.shape == (n,) and n > 0, "wrong donor axes")
     ids = np.arange(n)

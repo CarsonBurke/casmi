@@ -1,5 +1,3 @@
-"""Absent discovery must agree with an exhaustive, independent grid without dropping weak lanes."""
-
 import math
 from dataclasses import replace
 from types import SimpleNamespace
@@ -315,8 +313,6 @@ def test_learned_sparse_range_matches_dense_occupancy_no_weight_or_rng_updates(t
 
 
 class _NonMonotoneHead(torch.nn.Module):
-    """Synthetic head whose strongest absence penalty can be at intermediate intensity."""
-
     def __init__(self):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.tensor(4.0))

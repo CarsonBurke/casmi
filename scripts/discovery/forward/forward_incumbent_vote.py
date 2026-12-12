@@ -1,5 +1,3 @@
-"""Answer-free peak and Forward consensus challenge on archived v13 leaders."""
-
 import numpy as np
 import polars as pl
 from threadpoolctl import threadpool_limits

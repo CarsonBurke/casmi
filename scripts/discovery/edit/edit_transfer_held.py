@@ -1,5 +1,3 @@
-"""Intervene on v13 stage-2 inputs for keys surviving both proposal policies."""
-
 from __future__ import annotations
 
 import hashlib
@@ -42,7 +40,6 @@ EDIT = {
 
 
 def writer_fusion(comp, stage):
-    """Reproduce v8_writer_cpu_frozen.py on the shelf before twin removal."""
     ids = stage.select("qid").unique().lazy()
     sources = []
     digest = hashlib.sha256()
@@ -86,7 +83,6 @@ def blocks(names):
 
 
 def rotate(qids):
-    """Next canonical key for each row. Input is sorted by (qid, mk)."""
     start = np.r_[0, np.flatnonzero(qids[:-1] != qids[1:]) + 1]
     end = np.r_[start[1:], len(qids)] - 1
     dst = np.arange(len(qids)) + 1

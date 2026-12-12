@@ -1,20 +1,7 @@
-"""Pool fixed slate scores without giving a source credit for candidate count."""
-
 import numpy as np
 
 
 def peak_mass(start, generated, logits):
-    """Return source log masses and slot logits whose source logsumexp equals those masses.
-
-    Use slate_prior starts (no terminal offset), one boolean per slot and finite
-    higher-is-better scores. Columns are catalogue, generated. Absent sources
-    have log mass -inf, including both columns for an empty owner.
-
-    For each source, use its best score as log mass and distribute that mass
-    by the original conditional softmax. Only the source odds are invariant
-    to arbitrary replicas at fixed scores. Use one slot per metric key before
-    ranking. Deleting a unique leader lowers mass to the next best score.
-    """
     start = np.asarray(start)
     generated = np.asarray(generated)
     logits = np.asarray(logits, dtype=np.float64)

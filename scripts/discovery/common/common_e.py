@@ -1,10 +1,3 @@
-"""Candidate-symmetric likelihood over the entire retained Direct menu.
-
-CommonEvidence uses the same trained comparative peak reader, Forward anchor
-and once-only retrieval shift on all proposals. No source rank, library or
-identity labels enter this module. Only the signed output reader needs paths.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +13,7 @@ SLOTS = "1cf1dad892570a00198bd3e2438dae51bab089320c4846d6294d7433569f224c"
 CHECKPOINT = "f5341c45cfc62bba3d617cccec9095666a5356d610412d877f099055900806f0"
 OBSERVATIONS = "bff0a7d0724de333a5fec112258e70df6c05ee443d8d8be71a2d4627e147c51d"
 CORRECTED = "22df6343ee06333a05d8b28c9968320e1425a15122e1b97399952f053cb2ba7f"
-READER = "68be26797aa8522578e369c9bdd744ed4d99d3b2c82e6626aaebe013830915dd"
+READER = "b33825973f97a579bbb963e4a301f05a9b84945a70b28017f89104e913614b73"
 OUTPUTS = ("ll_fwd", "log_L_E", "delta_ll_E")
 PEAKS = ("peak_matched", "peak_explained", "peak_llr", "peak_ll")
 AXES = ("peak_mz", "peak_feat", "peak_adduct", "peak_w_safe")
@@ -52,7 +45,6 @@ def validate(scores, n):
 
 
 def load(receipt_sha, arm="v8", *, root=ROOT):
-    """Authenticated float64 vectors in the published Direct slot order, higher is better."""
     require(arm in ARMS, "unknown likelihood arm")
     root = Path(root) / arm
     raw = (root / "receipt.json").read_bytes()
@@ -81,12 +73,6 @@ def load(receipt_sha, arm="v8", *, root=ROOT):
 
 
 def pack(spectra, scans, *, index, off, obs, formula, retrieval, forward, absence, allow_empty=False):
-    """Pack a complete query in canonical candidate order, without any channel tags.
-
-    index[k, s] points into the acquisition × drawing arrays. Each five-column
-    measurement is matched, posterior, llr, peak_ll, w_safe. The three
-    absence features are scan sums in native order.
-    """
     from casmi.forward.peak_comparative import pack_bag_per_peak
 
     k, s = index.shape
@@ -146,7 +132,6 @@ def pack(spectra, scans, *, index, off, obs, formula, retrieval, forward, absenc
 
 
 def batches(bags, max_groups=24, max_logits=32 << 20):
-    """Sort by measured length and bound attention's padded comparison count."""
     lengths = np.array([len(b["peak_mz"]) for b in bags])
     batch = []
     k = 0
@@ -164,8 +149,6 @@ def batches(bags, max_groups=24, max_logits=32 << 20):
 
 
 class CommonEvidence:
-    """One released v32 E network. Score whole queries together or individually."""
-
     def __init__(self, checkpoint, device="cpu"):
         import torch
 
@@ -195,7 +178,6 @@ class CommonEvidence:
         self.model.eval().requires_grad_(False).to(self.device)
 
     def score(self, bags):
-        """Return arrays in input order. Padding never creates extra rivals or observed peaks."""
         from contextlib import nullcontext
 
         import torch

@@ -1,5 +1,3 @@
-"""Raw products decisions with independent formula and conditional structure odds."""
-
 from __future__ import annotations
 
 import json
@@ -22,13 +20,6 @@ PRIMARY = ("independent.fixed", "independent")
 
 
 def adjust(groups, base, prices):
-    """Keep conditional odds. Either preserve retained mass or correct against uniform permutation.
-
-    Under a random assignment of price increments to the retained drawings, the expected
-    multiplicative change in group mass is mean(exp(prices - base)), exactly, including
-    when the original distribution is highly concentrated. Dividing by that quantity
-    rewards agreement and removes any additive offset constant across one formula.
-    """
     valid = groups >= 0
     require(
         groups.ndim == 2

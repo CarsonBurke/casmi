@@ -1,5 +1,3 @@
-"""Verify live transforms against retained acquisition, primary and directed transition columns."""
-
 from __future__ import annotations
 
 import json

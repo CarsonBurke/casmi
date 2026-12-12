@@ -1,5 +1,3 @@
-"""Deterministic signed-owner batch planning under fragment bucketing."""
-
 from types import SimpleNamespace
 
 import numpy as np

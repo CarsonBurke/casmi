@@ -1,5 +1,3 @@
-"""Measured differences between distinct graphs with the same within-owner Morgan mask."""
-
 import json
 from pathlib import Path
 
@@ -16,7 +14,6 @@ PHYSICS = "075fa0502e8a64a499602301036db073e3c2f71b09fa47f66bfd8be1ee54a1d6"
 
 
 def compare(d, phys, left, right):
-    """A pair has common support only if it agrees on every measured peak of every scan."""
     slot, inst, off = d["slot_off"], d["slot_instance"], d["off"]
     counts = np.diff(slot)
     require(np.array_equal(counts[left], counts[right]) and np.all(counts[left] > 0), "scan count drift")

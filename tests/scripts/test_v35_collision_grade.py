@@ -1,5 +1,3 @@
-"""Small adversarial fixtures for the frozen collision judge."""
-
 from types import SimpleNamespace
 
 import numpy as np

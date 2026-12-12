@@ -1,5 +1,3 @@
-"""Pair changes in m/z lookup support with two separately trained RR effects."""
-
 import argparse
 import json
 
@@ -87,7 +85,7 @@ def summarize(rare, rr, family, draws=4096):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

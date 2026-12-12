@@ -1,5 +1,3 @@
-"""Export and verify one self-contained Structure checkpoint and scoring implementation."""
-
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +49,6 @@ from torch.nn import functional as F
 
 
 def restore(path, weights_sha256, device="cuda"):
-    """Admit one inference dictionary by digest and exact dimensions."""
     torch.set_float32_matmul_precision("highest")
     path = Path(path)
     with path.open("rb") as stream:
@@ -79,7 +76,6 @@ def restore(path, weights_sha256, device="cuda"):
 
 @torch.inference_mode()
 def serve(bank, model, stream_type, skeleton, resolve, *, depth=128):
-    """Return all three label-free orders and the distinct-key audit."""
     layout = issue.Layout(bank)
     query = issue.encode(model, bank.search.sparse, layout)
     reader = stream_type(bank, layout) if layout.rows else None
@@ -89,13 +85,10 @@ def serve(bank, model, stream_type, skeleton, resolve, *, depth=128):
 
 
 def witnesses(rows):
-    """A portable caller supplies the projected catalogue's key resolver."""
     raise ValueError("missing catalogue key resolver")
 
 
 def render():
-    """Keep the measured projection, tile layout, score, prefix and tie code verbatim."""
-
     def source(*functions):
         return "\n".join(inspect.getsource(x) for x in functions)
 
@@ -137,7 +130,6 @@ def module(path):
 
 
 def original():
-    """Load the exact training arm bound by the issued role receipts."""
     root = adaptive_fit.ROOT / "fit"
     doc = read_receipt(root / "fit.json", rel_issue.STRUCTURE)
     path = root / "weights.pt"
@@ -169,7 +161,6 @@ def original():
 
 @torch.inference_mode()
 def parity(model, runtime, restored):
-    """Bitwise comparison on actual measurements, positions and structures."""
     from scripts.discovery import observed_bank
 
     query = observed_search.load("test", release.PINS["test"][0])

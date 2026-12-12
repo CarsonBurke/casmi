@@ -1,5 +1,3 @@
-"""Compress observed co-substitution paths to a sparse transition lexicon."""
-
 import json
 
 import numpy as np

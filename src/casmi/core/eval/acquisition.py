@@ -1,9 +1,3 @@
-"""Freeze acquisition weights before scoring. Run under cpujob from the main checkout.
-
-The downloadable test is a training-copy control. The host margins are a
-scenario for the entire scoring set, with no public split information.
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +53,6 @@ LIBRARIES = {"e180": "enveda-180", "np": "enveda-np-examples"}
 
 
 def summarize(raw: pl.DataFrame) -> pl.DataFrame:
-    """Sole feature projection for both test-format inputs."""
     key = "molecule_id"
     scans = raw.select(
         key,
@@ -195,7 +188,6 @@ def folds(groups: np.ndarray, rng, n=5):
 
 
 def log_ratio(x, tx, groups, targets):
-    """OOF log p(target features)/p(source features) with equal class priors."""
     x, tx = np.asarray(x, float), np.asarray(tx, float)
     require(
         len(groups) == len(x) and len(targets) == len(tx) and not np.intersect1d(groups, targets).size,
@@ -225,7 +217,6 @@ def normalize(w):
 
 
 def host_design(scans, low_mass, mean):
-    """Center constraints as E[x] = 0 (mass and optional mean), then E[x] <= 0 (median)."""
     scans = np.asarray(scans, float)
     low_mass = np.asarray(low_mass, float)
     require(
@@ -245,7 +236,6 @@ def host_design(scans, low_mass, mean):
 
 
 def host_weights(scans, low_mass, mean=3.75):
-    """Minimum-KL weights subject to reported host margins, when attainable."""
     x, eq = host_design(scans, low_mass, mean)
 
     def dual(theta):
@@ -286,7 +276,6 @@ def ess(w, family):
 
 
 def coverage(source, target, family):
-    """Joint cell support counts independent source families, retaining all targets."""
     distinct = (
         source.select(CELL)
         .with_columns(family=pl.Series(family))

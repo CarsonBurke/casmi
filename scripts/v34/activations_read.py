@@ -1,5 +1,3 @@
-"""Activation-level diagnosis on the signed internal 36715 study. Run under cpujob."""
-
 from __future__ import annotations
 
 import json

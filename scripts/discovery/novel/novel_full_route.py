@@ -1,5 +1,3 @@
-"""Projected measured parent windows in the complete permitted structure inventory."""
-
 import argparse
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
@@ -283,7 +281,7 @@ def archives(pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=(*ROLES, "profile"))
     parser.add_argument("--profile")
     args = parser.parse_args()

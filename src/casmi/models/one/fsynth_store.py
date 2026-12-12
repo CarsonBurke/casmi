@@ -1,5 +1,3 @@
-"""Bounded ion output for a reflinked synthesis store."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -9,8 +7,6 @@ ION_FIELDS = ("ion_mz", "ion_logp")
 
 
 class IonWriter:
-    """Update both registered layouts and their presence index in batch-sized writes."""
-
     def __init__(self, out):
         self.present = np.load(out / "present.npy", mmap_mode="r+")
         self.at = np.load(out / "c_at.npy", mmap_mode="r+")
@@ -48,8 +44,6 @@ class IonWriter:
 
 
 class IonSummary:
-    """Keep per-condition scalars for the existing report and discard each batch's ion tensors."""
-
     def __init__(self, source, rows, conditions, ion_cosine, tolerance):
         self.rows = rows
         self.cosine = np.full((len(rows), conditions), np.nan)

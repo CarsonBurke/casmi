@@ -1,5 +1,3 @@
-"""Frozen raw-development owner observations and menu-conditioned bridge CSR."""
-
 from __future__ import annotations
 
 import argparse
@@ -246,7 +244,7 @@ def load(role, policy="evidence"):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=ROLES)
     with usage.Scope() as scope:
         publish(p.parse_args().role, scope)

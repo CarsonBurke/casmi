@@ -1,10 +1,3 @@
-"""Identify admission, chemical displacement and activity on fixed production menus.
-
-The composition axis contains one row for every offered (acquisition, formula).
-The conditional axis contains that formula's offered structures. Each dictionary
-adds to all logits on its axis, up to a constant per conditional contest.
-"""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +43,6 @@ class Axes:
 
 
 def basis(g, gate, m, physical, calibration):
-    """Exact factorization on the retained support. Prior includes the native channel."""
     a, b, sigma = calibration
     require(sigma == 0, "not a global scalar")
     slots = g.cells

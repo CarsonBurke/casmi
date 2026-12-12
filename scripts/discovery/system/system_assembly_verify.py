@@ -1,5 +1,3 @@
-"""Independent challenge of the signed response using the original spelling and tie-order contract."""
-
 import hashlib
 import io
 import json

@@ -1,5 +1,3 @@
-"""Grade incremental composition corrections after verified physical issuance."""
-
 import argparse
 
 import numpy as np

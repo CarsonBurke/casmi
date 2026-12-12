@@ -1,11 +1,3 @@
-"""Route the paired ladder likelihood from an arbitrary measured inventory.
-
-A tile interleaves catalogue draws shared by many overlapping owner/formula
-intervals. Each route resolves a precursor convention once per acquisition,
-before looking at product evidence. Its active interval can have holes from
-identity removal. The outputs preserve the original dense physical addresses.
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -48,7 +40,6 @@ class Evidence(NamedTuple):
 
 
 def profiles(values, formula, owners, groups):
-    """Resolve carrier and isotope state on the active physical routes only."""
     counts = np.bincount(owners, minlength=len(values))
     end = counts.cumsum()
     first = end - counts
@@ -91,11 +82,6 @@ def profiles(values, formula, owners, groups):
 
 @njit(cache=True, nogil=True)
 def addresses(routes, rows, excluded, tile):
-    """Split the union physical axis only at exclusions or native tile boundaries.
-
-    routes = (virtual owner, first union row, exclusive end, output, visible count).
-    Output intervals inherit physical order within each raw query and group.
-    """
     count = 0
     result = np.empty((0, 5), np.int32)
     for iteration in range(2):
@@ -129,12 +115,6 @@ def addresses(routes, rows, excluded, tile):
 
 @njit(cache=True, nogil=True)
 def _merge(slot, new_start, new_code, new_sig, old_start, old_code, old_sig):
-    """Compact two prefix codebooks in first native appearance order.
-
-    A negative input points at an immutable, previously signed drawing.
-    The old receiver compressed complete formula intervals. Native order
-    therefore makes each formula's signature interval contiguous.
-    """
     start = np.zeros(len(slot) + 1, np.int32)
     left, right = len(old_code), 0
     for j, x in enumerate(slot):
@@ -194,7 +174,6 @@ def merge(slot, fresh, previous):
 
 @njit(cache=True, nogil=True)
 def _direct(x, heavy, shift, element, mass, table):
-    """Equivalent to channel._events on the contiguous one-cut signatures."""
     n = len(mass)
     off = np.arange(n + 1, dtype=np.int32)
     ix = off[None, :-1]
@@ -230,7 +209,6 @@ def _direct(x, heavy, shift, element, mass, table):
 
 @njit(cache=True, nogil=True)
 def _check(a, n, out, idx, alias, lo, ptr, data, isotope, expected):
-    """Compare retained-state-major old order with cut-major indexed order."""
     start, code = idx.start, idx.code
     j = np.searchsorted(expected.position, out)
     count = events = 0
@@ -266,7 +244,6 @@ class Prefix(NamedTuple):
 
 @njit(cache=True, nogil=True)
 def _compute(routes, idx, alias, mass, virtual, expected, table):
-    """Assign every live interval without materializing a slot × peak array."""
     nm = 0
     size = 0
     bounds = np.empty((len(routes), 2), np.int32)
@@ -362,7 +339,6 @@ def project(index, routes, virtual, expected):
 
 @njit(cache=True, nogil=True)
 def _ring_flags(ao, bo, bond, feature):
-    """Deleting one undirected bond is a cut iff its endpoints become disconnected."""
     corrected = feature.copy()
     for i in range(len(ao) - 1):
         n = ao[i + 1] - ao[i]
@@ -383,7 +359,6 @@ def _ring_flags(ao, bo, bond, feature):
 
 
 def inventory(columns):
-    """Keep native atom features. Recheck flags only on a certified endpoint failure."""
     try:
         return *op.inventory(columns), np.empty((0, 5), np.int32)
     except ValueError as exc:

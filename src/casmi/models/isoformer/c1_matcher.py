@@ -1,29 +1,3 @@
-"""V4-Clean Cross-Instrument Neural Spectral-Pair Matcher (`C1NeuralMatcher`).
-
-Replaces fixed cosine/peak-count heuristics in `candidate_library.py` with a compact,
-zero-catalog-prior neural matcher (~0.48M params) that scores candidate-anchored
-`(query_bag, ref_library_bag)` pairs across:
-  1. Direct fragment alignment: `mz_q ≈ mz_r`
-  2. Neutral-loss alignment: `(pmz_q - mz_q) ≈ (pmz_r - mz_r)`
-  3. Exact adduct carrier-shift alignment: `(mz_q - delta_carrier) ≈ mz_r`
-
-Architecture:
-  - Stage A (Scan-Pair Peak Transformer): 2-layer pre-norm Set Transformer + PMA over
-    up to `T_max=32` aligned peak-pair tokens (carrying intensities, m/z specificity,
-    neutral loss, signed & unsigned ppm/Da errors for calibration-drift coherence,
-    match-type indicators, and intensity ranks) plus a 24-dim scan-pair global context
-    token (`[CLS]`). Strictly permutation-invariant.
-  - Stage B (Bag-Level Attention Pooler): Learned PMA pooling over `(Q_scan, R_scan)`
-    pair embeddings (no library-count prior, strictly permutation-invariant), outputting
-    calibrated log-odds `log P(same_molecule | Q, R)`. Candidates with 0 matched peaks
-    across all scan pairs are hard-floored to `-15.0`.
-
-Strict zero-leakage & SwapGuard invariants:
-  - Depends strictly on spectral peak agreement, precursor mass, adduct carrier shift,
-    polarity, and collision energy. Zero catalog-count or popularity prior.
-  - Designed for FP16 inference (<5s for 400 Kaggle queries).
-"""
-
 from __future__ import annotations
 
 import math
@@ -49,7 +23,6 @@ ZERO_MATCH_FLOOR = -15.0
 
 
 def pre_rank_score(pair_ctx: np.ndarray) -> np.ndarray:
-    """Symmetric, count-invariant pre-ranking score for selecting top `m_max` scan pairs per bag."""
     return (
         pair_ctx[:, 1]
         + pair_ctx[:, 2]
@@ -63,15 +36,6 @@ def compute_compat_match_fracs(
     same_pol: np.ndarray,
     same_adduct: np.ndarray,
 ) -> tuple[float, float]:
-    """Compute pre-truncation `(compat_pol_match_frac, compat_add_match_frac)` over compatible scans.
-
-    Never penalizes a query for failing to match opposite-polarity (or incompatible-adduct) library scans:
-      - `compat_pol_match_frac`: fraction of same-polarity pairs with `n_matched >= 2`
-        (falls back to all pairs if 0 same-polarity pairs exist).
-      - `compat_add_match_frac`: fraction of same-adduct pairs with `n_matched >= 2`
-        (falls back to `compat_pol_match_frac` if 0 same-adduct pairs exist).
-    Strictly permutation-invariant and library-count-invariant.
-    """
     n = len(n_matched)
     if n == 0:
         return 0.0, 0.0
@@ -84,12 +48,6 @@ def compute_compat_match_fracs(
 
 
 def build_adduct_carrier_table(adduct_names: list[str] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(carrier_mass, polarity)` arrays aligned to `store.adducts.names`.
-
-    For singly charged monomer adducts (`n_mol == 1, |charge| == 1`), `carrier_mass`
-    satisfies `precursor_mz = neutral_mass + carrier_mass`. Unknown/multimer adducts
-    get `carrier_mass = nan` and `polarity = 0`.
-    """
     n = len(adduct_names)
     carrier = np.full(n, np.nan, dtype=np.float64)
     pol = np.zeros(n, dtype=np.int8)
@@ -117,11 +75,6 @@ def _clean_top_peaks(
     k_max: int,
     min_rel: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-    """Filter `< prec - 1.6`, keep top `k_max` peaks above `min_rel * base`, return sorted by m/z.
-
-    Returns `(mz, inten_norm, rank_by_int, sum_inten_norm)` where `rank_by_int[i]` is 0 for the
-    base peak, 1 for second most intense, etc.
-    """
     n_raw = len(mz_raw)
     max_i = 0.0
     n_frag = 0
@@ -198,10 +151,6 @@ def _match_shifted_two_pointer(
     tol_da: float,
     tol_ppm: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """For each query peak `i`, find best ref peak `j` with `|(q_mz[i] - shift) - r_mz[j]| <= tol`.
-
-    Both `q_mz` and `r_mz` are sorted ascending. Returns `(best_j, signed_da_err)` per query peak.
-    """
     nq = len(q_mz)
     nr = len(r_mz)
     best_j = np.full(nq, -1, dtype=np.int32)
@@ -258,15 +207,6 @@ def _extract_scan_pair_features_kernel(
     tol_da: float = 0.030,
     tol_ppm: float = 25.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Numba parallel 3-coordinate peak-pair token + global context extractor.
-
-    Returns
-    -------
-    peak_feats: (N, t_max, 14) float32
-    peak_mask:  (N, t_max) bool
-    pair_ctx:   (N, 24) float32
-    n_matched:  (N,) int32
-    """
     n = len(qa)
     peak_feats = np.zeros((n, t_max, PEAK_FEAT_DIM), dtype=np.float32)
     peak_mask = np.zeros((n, t_max), dtype=np.bool_)
@@ -552,7 +492,6 @@ def _extract_scan_pair_features_kernel(
 
 
 def scalar_ce_from_store(store: SpectrumStore) -> np.ndarray:
-    """Return 1D float32 mean collision energy per spectrum (handles 1D `(N,)` or 2D `(N, C)` stepped CE)."""
     if not hasattr(store, "ce"):
         return np.full(len(store), np.nan, dtype=np.float32)
     ce = np.asarray(store.ce, dtype=np.float32)
@@ -578,7 +517,6 @@ def extract_scan_pair_features(
     tol_da: float = 0.030,
     tol_ppm: float = 25.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Extract 3-coordinate peak-pair tokens and global context for `(qa[t], rb[t])` pairs."""
     qa_i = np.ascontiguousarray(qa, dtype=np.int64)
     rb_i = np.ascontiguousarray(rb, dtype=np.int64)
     car_q, pol_q = build_adduct_carrier_table(qstore.adducts.names)
@@ -630,8 +568,6 @@ class C1MatcherConfig:
 
 
 class _PreNormBlock(nn.Module):
-    """Permutation-equivariant Pre-Norm Transformer block with safe FP16 masking."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float) -> None:
         super().__init__()
         self.ln1 = nn.LayerNorm(d_model)
@@ -654,8 +590,6 @@ class _PreNormBlock(nn.Module):
 
 
 class _PMA(nn.Module):
-    """Pooling by Multihead Attention (strictly permutation-invariant)."""
-
     def __init__(self, d_model: int, n_heads: int, n_seeds: int, dropout: float) -> None:
         super().__init__()
         self.seeds = nn.Parameter(torch.randn(1, n_seeds, d_model) * (d_model ** -0.5))
@@ -678,8 +612,6 @@ class _PMA(nn.Module):
 
 
 class C1NeuralMatcher(nn.Module):
-    """Cross-Instrument Peak-Pair Set Transformer + Bag-Level PMA Matcher."""
-
     def __init__(self, cfg: C1MatcherConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg or C1MatcherConfig()
@@ -728,12 +660,10 @@ class C1NeuralMatcher(nn.Module):
         self.register_buffer("cal_bias", torch.tensor(0.0, dtype=torch.float32))
 
     def calibrated_logit(self, bag_logit: torch.Tensor) -> torch.Tensor:
-        """Apply V4-clean selection temperature/bias calibration while preserving zero-match floor."""
         cal = (bag_logit.float() + self.cal_bias) / self.cal_temp.clamp_min(0.05)
         return torch.where(bag_logit <= ZERO_MATCH_FLOOR + 1e-3, torch.full_like(cal, ZERO_MATCH_FLOOR), cal)
 
     def calibrated_prob(self, bag_logit: torch.Tensor) -> torch.Tensor:
-        """Calibrated posterior `P(same_molecule | Q, R)` (exact 0.0 on zero-match floor)."""
         cal = self.calibrated_logit(bag_logit)
         prob = torch.sigmoid(cal.clamp(-30.0, 30.0))
         return torch.where(bag_logit <= ZERO_MATCH_FLOOR + 1e-3, torch.zeros_like(prob), prob)
@@ -744,7 +674,6 @@ class C1NeuralMatcher(nn.Module):
         peak_mask: torch.Tensor,
         pair_ctx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode `(N, T, F_p)` peak tokens + `(N, F_c)` context into `(pair_emb, pair_logit)`."""
         n = peak_feats.shape[0]
         cls_tok = self.ctx_proj(pair_ctx).unsqueeze(1)
         pk_tok = self.peak_proj(peak_feats) * peak_mask.unsqueeze(-1).to(cls_tok.dtype)
@@ -771,12 +700,6 @@ class C1NeuralMatcher(nn.Module):
         same_pol_mask: torch.Tensor | None = None,
         bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pool `(B, M, d)` scan-pair embeddings into `(bag_logit, max_pair_logit)`.
-
-        Strictly permutation-invariant across the `M` scan pairs and strictly count-invariant
-        (depends only on compatible-scan ratios/means/max, never raw library scan count or
-        cross-polarity denominators).
-        """
         b = pair_emb.shape[0]
         pooled, weights = self.bag_pma(pair_emb, pair_mask)
 
@@ -849,7 +772,6 @@ class C1NeuralMatcher(nn.Module):
         compat_add_match_frac: torch.Tensor | None = None,
         bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """End-to-end forward for batched bags `(B, M, T, F_p)` -> `(bag_logit, max_pair_logit)`."""
         b, m, t, fp = peak_feats.shape
         flat_mask = pair_mask.reshape(b * m)
         valid_idx = torch.nonzero(flat_mask, as_tuple=False).squeeze(-1)
@@ -893,11 +815,6 @@ def score_candidate_pairs_neural(
     bag_batch_size: int = 2048,
     use_fp16: bool = True,
 ) -> pl.DataFrame:
-    """Score V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs with `C1NeuralMatcher`.
-
-    Deduplicates physical `(query_row, lib_row)` pairs so each scan pair is extracted and
-    encoded at most once, then pools up to `m_max` top scan pairs per `(bag_id, row, key)`.
-    """
     schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,
@@ -1073,20 +990,6 @@ def compute_c1_fusion_boost(
     margin_scale: float = 0.20,
     id_col: str = "ik14",
 ) -> pl.DataFrame:
-    """Compute per-`(bag_id, id_col)` C1 fusion boost with optional within-bag relative-margin gating.
-
-    For each candidate `c` in a bag (after aggregating max eligible `c1_prob` per `(bag_id, id_col)`):
-      - `p_c = c1_prob` if `c1_max_n_matched >= min_peaks` else `0.0`
-      - `p_other_max(c) = max_{c' != c} p_{c'}` (exact 0.0 if `c` is the sole library candidate)
-      - `margin_c = p_c - p_other_max(c)`
-
-    Modes:
-      - `"none"`: `weight * relu(p_c - prob_thresh)` (additive v2 baseline)
-      - `"gate"`: `weight * relu(p_c - prob_thresh)` iff `(p_c >= prob_thresh) & (margin_c >= margin_thresh)`
-      - `"soft"`: `weight * relu(p_c - prob_thresh) * clip(relu(margin_c) / margin_scale, 0, 1)`
-                  iff `(p_c >= prob_thresh) & (margin_c >= margin_thresh)`
-      - `"excess"`: `weight * relu(margin_c - margin_thresh)` iff `p_c >= prob_thresh`
-    """
     out_schema = {"bag_id": pl.Int64, id_col: pl.String, "_boost": pl.Float64}
     if c1_ik_df.is_empty() or weight <= 0.0:
         return pl.DataFrame(schema=out_schema)

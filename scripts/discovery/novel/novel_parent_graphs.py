@@ -1,5 +1,3 @@
-"""Apply every matched local action. No SMILES parsing, RDKit generation or answer access."""
-
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -38,11 +36,6 @@ def binding():
 
 
 def graphs(sids):
-    """Catalogue graphs via the signed, portable compressed native bundle.
-
-    Spectral donors outside the catalogue are separately signed native store
-    addresses. Never substitute another spelling for those positions.
-    """
     physical = sids[sids < observed_sites.PHYSICAL]
     out = {}
     for sl, table in observed_sites.ordered(native.GRAPH, physical, native.GRAPH_PIN):
@@ -100,7 +93,6 @@ def expand(choices, table, tmp):
 
 
 def addresses(rows, count, handles, slot):
-    """Each private offer has a single physical graph, retaining every distinct derivation."""
     per = np.repeat(np.arange(len(count)), np.diff(rows["block"]))
     paths = count[per]
     request = np.repeat(np.arange(len(per), dtype=np.int32), paths)

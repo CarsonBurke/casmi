@@ -1,5 +1,3 @@
-"""Conditional physical order with local chemistry, measured analogs and a class objective."""
-
 from __future__ import annotations
 
 import sys

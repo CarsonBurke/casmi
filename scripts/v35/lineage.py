@@ -1,10 +1,3 @@
-"""Prove the published V35 Direct scores from fitted weights, without answers or a grade.
-
-The publisher accepts four arrays. Its SHA commits to those bytes but alone
-cannot show that the declared model computed them. Rebuild the models,
-gather equal-width buckets independently and reconstruct every signed logit.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +22,7 @@ GRID = "016779078d797e14abd91d26dd9d70cf68aa8566daa7fcdb818a59ec3cf74e4a"
 PHYSICS = "22df6343ee06333a05d8b28c9968320e1425a15122e1b97399952f053cb2ba7f"
 MODEL = "bd417cfa501dfcd3353aa358e6fdf2b4a97ac1e38e8683bf0f8049f54acadd35"
 ISSUE = "b4e813c1627ce01a9b71286c8d6d6de9ebab659226d4aeded6220c419683e9b1"
-SCORER = "7b2159344ecbd4a5e8b7da24af4ffa9fca171d9373366835a1c3d23a64d3ed60"
+SCORER = "cd04a4f599615542117245294a14809d482777ae1ae76528f6a37baa3196f51b"
 TOL = 1.0e-11
 
 
@@ -113,7 +106,6 @@ def _published():
 
 
 def compare(x, y, offsets, *, on_change=None):
-    """Compare *exact* ordinal partitions, including ties, as well as absolute numeric error."""
     require(
         x.dtype == y.dtype == np.float64
         and x.shape == y.shape
@@ -170,7 +162,6 @@ def passed(results):
 
 
 def physical(data):
-    """Inspect the source before preprocessing can clamp invalid evidence or replace NaNs."""
     require(set(data) == {"start", "ion_off", "global", "obs"}, "unexpected evidence source")
     start, off, g, x = (data[k] for k in ("start", "ion_off", "global", "obs"))
     require(
@@ -220,7 +211,6 @@ def physical(data):
 
 
 def _buckets(data):
-    """No padded candidates, separate equal-width scans, descend by peak count within each width."""
     start, off = data["start"], data["ion_off"]
     width = np.diff(start)
     counts = np.diff(off)[start[:-1]]
@@ -239,7 +229,6 @@ def _buckets(data):
 
 @torch.inference_mode()
 def replay(data, models, *, normalizer=features.normalize, alternate=None):
-    """Double precision on CPU after the same float32 physical normalization as fitting."""
     proof = physical(data)
     require(tuple(models) == ARMS, "missing networks")
     n = len(data["global"])
@@ -278,7 +267,6 @@ def replay(data, models, *, normalizer=features.normalize, alternate=None):
 
 
 def reduce_slots(scores, off, instance):
-    """Scatter scan scores to keys independently from the publisher's reduceat in Direct order."""
     lengths = np.diff(off)
     require(
         off[0] == 0
@@ -293,7 +281,6 @@ def reduce_slots(scores, off, instance):
 
 
 def changed_pairs(x, y):
-    """All altered comparisons, including ties hidden by other adjacent changes."""
     i, j = np.triu_indices(len(x), 1)
     sign = np.sign(x[i] - x[j])
     alt = np.sign(y[i] - y[j])
@@ -301,7 +288,6 @@ def changed_pairs(x, y):
 
 
 def _source_diff(data, off, instance, left, right):
-    """Check whether every raw observed and global row is identical, acquisition by acquisition."""
     ion = data["ion_off"]
     channels = np.zeros(20)
     for a, b in zip(instance[off[left] : off[left + 1]], instance[off[right] : off[right + 1]], strict=True):
@@ -316,7 +302,6 @@ def _source_diff(data, off, instance, left, right):
 
 
 def impact(data, off, instance, reference, actual, control):
-    """Bounds after scoring only. No ancestry flags or priors ever reach neural inputs."""
     from scripts.v34.slate_contract_bound import MAX_WEIGHT, worst_case
 
     start, formula, prior, strict = control
@@ -409,7 +394,6 @@ def _subset(data, off, instance, control, signed):
 
 
 def envelope(x, base, active, formula=None):
-    """Worst possible loss and gain at one owner under any 1e-6 perturbation per logit."""
     from casmi.metric import expected_rr, place
     from scripts.v34.slate_contract_bound import _destinations
 
@@ -494,7 +478,6 @@ def audit():
 
 
 def reciprocal_inputs(obs, g, valid, live):
-    """Float32 multiplication by the reciprocal for scalar denominators, with the same clipping."""
     x, y, w = features.normalize(obs, g, valid, live)
     x[..., 2] = (obs[..., 2] * (1.0 / 6)).clamp(-4, 4)
     x[..., 3] = (obs[..., 3] * (1.0 / 10)).clamp(-4, 4)
@@ -509,7 +492,6 @@ def reciprocal_inputs(obs, g, valid, live):
 
 
 def rounded_inputs(obs, g, valid, live):
-    """Float32 reciprocal multiplication plus a single correctly rounded square root."""
     x, y, w = reciprocal_inputs(obs, g, valid, live)
     x[..., 4] = obs[..., 4].clamp(0, 1).double().sqrt().float()
     x[..., 7] = w.double().sqrt().float().unsqueeze(1)
@@ -518,7 +500,6 @@ def rounded_inputs(obs, g, valid, live):
 
 
 def probe_inputs():
-    """Synthetic channel checks only. No model or measurement files."""
     rng = np.random.default_rng(53)
     x = rng.random((13, 5, 48, 16), dtype=np.float32)
     g = rng.standard_normal((13, 5, 4), dtype=np.float32)
@@ -554,7 +535,7 @@ def probe():
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument(
         "--cuda-fixture", action="store_true", help="compare float32 kernels on synthetic tensors only"
     )

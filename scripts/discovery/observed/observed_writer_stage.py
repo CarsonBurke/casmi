@@ -1,5 +1,3 @@
-"""Build one immutable writer release against the scalar reader's signed standalone runtime."""
-
 from __future__ import annotations
 
 import io

@@ -1,11 +1,3 @@
-"""One physical pass over both new raw gates. Counterfactuals never combine readers.
-
-Unsigned input cannot be graded. load(pin) replays all immutable controls before
-returning any prices. orders[role][arm][0][policy] is the unchanged 40232 gate.
-effects[role][arm][policy] contains 40205 like and geometry FP32 log increments
-and three 39910 pairs [nominal, activity correction] awaiting marginalization.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -98,7 +90,6 @@ def binding():
 
 
 def assemble(v, k, owner, audit, features):
-    """One shared K1/K2, ladder, scan and site graph per physical offer."""
     t = path_reader_fit.Physical(v, k, v.sites)
     order, _, cap = event_issue.cleavage_fit.schedule(t.cost, 1, train.BATCH)
     require(cap == t.sentinel, "different carrier schedule")
@@ -167,7 +158,6 @@ def unpack(z):
 
 
 def prices(m, effects, base=None):
-    """Apply immutable absolute physical responses after any declared late composition shift."""
     if base is None:
         base = m.scores
     require(
@@ -208,7 +198,6 @@ def baseline(orders, doc):
 
 
 def overlay(values, previous, address, valid):
-    """Explicit signed branch. Original positions always retain policy-specific FP32 bytes."""
     require(
         address.shape == valid.shape
         and address.dtype.kind == "i"
@@ -261,7 +250,6 @@ def signature(z, m):
 
 
 def verify(arrays):
-    """Reconstruct the sparse map from locked positions, independently of the stored responses."""
     require(set(arrays) == {"effect", "owner", "sid", "sentinel"}, "unknown overlay")
     values = arrays["effect"]
     require(
@@ -377,7 +365,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     with usage.Scope() as scope:
         parser.parse_args()
         run(scope)

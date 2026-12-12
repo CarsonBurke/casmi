@@ -1,5 +1,3 @@
-"""Single-observation prediction and strict treatment of pair-derived targets."""
-
 from dataclasses import replace
 from itertools import permutations
 

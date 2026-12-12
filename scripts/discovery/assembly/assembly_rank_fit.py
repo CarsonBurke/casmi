@@ -1,5 +1,3 @@
-"""Fit one common physical likelihood per source exclusion. Supervision is compact only."""
-
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +33,6 @@ def sources():
 
 
 def optimize(x, counts):
-    """Regularized conditional likelihood, the first member in each training set is the positive."""
     start = np.cumsum(counts) - counts
     group = np.repeat(np.arange(len(counts)), counts)
     require((counts >= 2).all() and len(group) == len(x) and len(start), "invalid competition")
@@ -71,7 +68,6 @@ def optimize(x, counts):
 
 
 def fit_one(table, rows, keep, formula):
-    """Only after removing every excluded endpoint can normalization statistics be formed."""
     use = keep[rows].all(axis=1)
     cells = rows[use]
     offsets = np.flatnonzero(cells[:, 0] == cells[:, 1])

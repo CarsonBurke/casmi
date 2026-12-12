@@ -1,5 +1,3 @@
-"""Curated scoring identities omitted by the standard-key catalogue representatives."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ SOURCE_FIELDS = ("source_ik14", "source", "accession", "structure_id", "smiles")
 
 
 def source_drawings(con: duckdb.DuckDBPyConnection, coconut: Path, chebi: Path, compounds: Path) -> pl.DataFrame:
-    """Read pre-collapse source drawing rows. ChEBI's nondefault structures are eligible too."""
     return con.execute(
         """
         SELECT left(standard_inchi_key, 14) AS source_ik14, 'coconut' AS source,
@@ -42,7 +39,6 @@ def source_drawings(con: duckdb.DuckDBPyConnection, coconut: Path, chebi: Path, 
 
 
 def eligible(rows: pl.DataFrame) -> pl.DataFrame:
-    """Drop incompatible source rows before opening the molecular-key cache."""
     return rows.select(SOURCE_FIELDS).filter(
         pl.col("source_ik14").str.contains(r"^[A-Z]{14}$"),
         pl.col("source").is_in(["coconut", "chebi"]),
@@ -55,7 +51,6 @@ def eligible(rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def primary_drawings(con: duckdb.DuckDBPyConnection, db: Path, rows: pl.DataFrame) -> pl.DataFrame:
-    """Read indexed representatives for the source standard keys."""
     wanted = rows.select("source_ik14").unique()
     con.register("variant_source_drawings", wanted.to_arrow())
     try:
@@ -72,13 +67,11 @@ def primary_drawings(con: duckdb.DuckDBPyConnection, db: Path, rows: pl.DataFram
 
 
 def compare_sources(rows: pl.DataFrame, primary: pl.DataFrame) -> pl.DataFrame:
-    """Witness spellings absent as drawn, with their same-standard-key base representatives."""
     return (rows.join(primary, on="source_ik14", how="left", validate="m:1")
             .filter((pl.col("smiles") != pl.col("primary_smiles")).fill_null(True)))
 
 
 def cache_directory(data: Path | None) -> Path:
-    """Reuse the selected data root's chemistry cache or the process override."""
     override = os.environ.get("CASMI_CACHE_ROOT")
     if override:
         return Path(override) / CACHE.name
@@ -86,7 +79,6 @@ def cache_directory(data: Path | None) -> Path:
 
 
 def stage_drawings(rows: pl.DataFrame, workers: int, *, data: Path | None = None) -> pl.DataFrame:
-    """Stage each physical drawing before computing any tautomer-canonical keys."""
     spelling = rows["smiles"].unique().sort()
     descriptors = []
     info_cache = cache_directory(data) / INFO_CACHE.name
@@ -112,7 +104,6 @@ def stage_drawings(rows: pl.DataFrame, workers: int, *, data: Path | None = None
 
 
 def resolve_drawings(rows: pl.DataFrame, workers: int, cache: MetricKeys) -> pl.DataFrame:
-    """Resolve exact scoring identities for candidates in a retrieved mass window."""
     smiles = pl.concat([rows["smiles"], rows["primary_smiles"]]).drop_nulls().unique()
     keys = pl.Series(cache.keys(smiles, workers), dtype=pl.Binary).cast(pl.String)
     keyed = pl.DataFrame({"smiles": smiles, "metric_key": keys}).with_columns(
@@ -138,7 +129,6 @@ def resolve_drawings(rows: pl.DataFrame, workers: int, cache: MetricKeys) -> pl.
 
 
 def publish(path: Path, variants: pl.DataFrame, binding: dict) -> None:
-    """Bind the release to its base and publish the rows and metadata in one atomic replacement."""
     path.parent.mkdir(parents=True, exist_ok=True)
     table = variants.to_arrow()
     metadata = table.schema.metadata or {}
@@ -175,12 +165,6 @@ def build(
 
 
 class DrawingVariants:
-    """Alternates relative to each standard-key parent in the bound database.
-
-    An alternate metric key may also occur under a different standard key in the
-    primary database. Consumers deduplicate output slots by the competition key.
-    """
-
     def __init__(self, path: Path, database: Path, *, scope: str = "complete", data: Path | None = None):
         with path.open("rb") as stream:
             file = pq.ParquetFile(stream)
@@ -203,7 +187,6 @@ class DrawingVariants:
         self._key_cache = MetricKeys(cache_directory(data) / MetricKeys.NAME)
 
     def window(self, mass: float, ppm: float, *, workers: int = 1) -> pl.DataFrame:
-        """Return physical drawings in the neutral precursor window with their metric keys."""
         if not np.isfinite(mass) or mass <= 0 or not np.isfinite(ppm) or ppm < 0:
             raise ValueError("a precursor window needs finite positive mass and nonnegative ppm")
         lo = np.searchsorted(self._masses, mass * (1 - ppm * 1e-6))
@@ -211,7 +194,6 @@ class DrawingVariants:
         return resolve_drawings(self._rows.slice(int(lo), int(hi - lo)), workers, self._key_cache)
 
     def windows(self, queries: pl.DataFrame, ppm: float, *, workers: int = 1) -> pl.DataFrame:
-        """Resolve all query windows together, reading each distinct drawing key once."""
         masses = queries["query_mass"].to_numpy()
         if (not np.isfinite(masses).all() or np.any(masses <= 0) or not np.isfinite(ppm) or ppm < 0
                 or queries["qid"].null_count() or queries["qid"].is_duplicated().any()):

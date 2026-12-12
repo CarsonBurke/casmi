@@ -1,5 +1,3 @@
-"""Signed acquisition features for every unlabelled FIT route and raw search cell."""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""Read only the locked TRAIN trajectory tape. No credit for inserted targets."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def load(q, owners):
 
 
 def recover(key):
-    """Read a generated certificate as the graph it encodes, in canonical order."""
     raw = bytes(key)
     require(raw[-1:] == b"!", "truncated key")
     code = np.frombuffer(raw[:-1], "<i4")
@@ -90,7 +87,6 @@ def replay(d, meta, rows, formulas):
 
 
 def uniform_hitrate(n, positive, k):
-    """Exact probability of >=1 matching drawing among k uniform distinct slots."""
     if not positive:
         return 0.0
     r = min(n, k)

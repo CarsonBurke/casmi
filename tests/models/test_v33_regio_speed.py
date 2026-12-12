@@ -1,5 +1,3 @@
-"""The move optimization must preserve every product before scoring and truncation."""
-
 from __future__ import annotations
 
 from unittest.mock import Mock

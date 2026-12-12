@@ -1,5 +1,3 @@
-"""Single-pass, family-routed FIT catalogue scoring without opening target columns."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ ROOT = rel_issue.ROOT / "oof"
 
 
 def spectra(owners):
-    """Inspect the projection manifest and spectra only. Do not open groups or positive bits."""
     root = fit_projection.ROOT
     read = fit_projection._read
     doc = json.loads(read(root / "receipt.json", fit_projection.RECEIPT_SHA))
@@ -55,7 +52,6 @@ class Projection:
 
 
 def encode(models, physical, routes, order, *, device="cuda"):
-    """Each owner traverses exactly one encoder. Prefix sums index its routed query block."""
     require(
         len(models) == 2
         and routes.shape == order.shape == physical.owners.shape
@@ -85,11 +81,6 @@ def encode(models, physical, routes, order, *, device="cuda"):
 
 
 def _ranges(projections, layout, tile, packed):
-    """Arrange packed rows into route-0-only, shared and route-1-only spans.
-
-    Group membership is constant for a physical formula. Sorting a few formula
-    ranges before unpacking avoids a second read or a route-specific dense copy.
-    """
     lo, hi, span = tile
     first, last = np.searchsorted(layout.query_off, [span.start, span.stop])
     edges = layout.query_off[first : last + 1]
@@ -119,7 +110,6 @@ def _store(prices, scores, layout, rows, tile, physical, offsets, shift):
 
 
 def _price(projections, layout, prices, tile, packed, shifts, verify):
-    """The two models share normalized fixed bits, never a learned projection or query."""
     lo, hi, span = tile
     packed, physical, offsets, ranges = _ranges(projections, layout, tile, packed)
     bits = refit.unpack(packed, shifts).float()
@@ -190,7 +180,6 @@ def sweep(projections, reader, layout, windows):
 
 
 def binding(fit, bank, layout):
-    """Rebuild the OOF plan without opening any witness or score file."""
     from scripts.discovery import rel_bank, rel_bank_io, rel_oof
 
     contract = rel_oof._contract(rel_oof._plan())
@@ -289,7 +278,7 @@ def publish(prices, report, scope):
 def main():
     from scripts.discovery import rel_bank
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue", "select"))
     parser.add_argument("--fit", required=True)
     parser.add_argument("--tape")

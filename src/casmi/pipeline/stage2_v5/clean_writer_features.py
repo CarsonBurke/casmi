@@ -1,5 +1,3 @@
-"""The four clean Writer V5 channels added to the frozen Stage2-v5.3 recipe."""
-
 from dataclasses import replace
 
 import numpy as np

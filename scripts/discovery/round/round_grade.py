@@ -1,5 +1,3 @@
-"""Post-issue TRAIN judgement for matched catalogue fits and reciprocal isomer pairs."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,7 @@ REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
 CONTROL_FIT = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
 CONTROL_ISSUE = "e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb"
 EXCHANGE = "d87c5a6be64f853c1f02f944ab504c011380489bc857f158c32e810c885a8f4d"
-EXCHANGE_SCRIPT = "07f5eca05a8c29d1e450eb4cd16d1deb7b66738ef405a0cbece4472276b20e3c"
+EXCHANGE_SCRIPT = "17e6bea7cf8072b60f2f06a51e7dd1b51b715d26ea9584291ce7ce0392ea6804"
 ARMS = ("catalogue", "pair", "local", "smooth", "views", "regular", "combined")
 LIMIT = metric.MAX_RANK
 RTOL = metric.TIE_RTOL
@@ -32,7 +30,6 @@ HARMONIC = np.r_[0.0, (1.0 / np.arange(1, LIMIT + 1)).cumsum()]
 
 @njit(cache=True)
 def rank_row(scores, group, rep_start, offsets, owners, group_off, local, displaced):
-    """Stable physical order and exact tie counts. Scan only possible nonzero null targets."""
     n = len(group)
     result = np.zeros((2, n, 2), np.int32)
     result[:, :, 0] = LIMIT
@@ -82,7 +79,6 @@ def rank_row(scores, group, rep_start, offsets, owners, group_off, local, displa
 
 
 def ranks(c, row, displaced):
-    """Keep only one arm's score pages resident and validate indices before using nopython."""
     group, layout = c.bank.group, c.layout
     found = c.answers >= 0
     local = np.where(found, c.answers - layout.starts, -1)
@@ -109,7 +105,6 @@ def ranks(c, row, displaced):
 
 
 def intervals(family, delta, *, draws=judge.DRAWS):
-    """Pointwise family bootstrap and max-|t| bands across arms, separately per metric."""
     n, arms, metrics = delta.shape
     require(n == len(family) and n and arms and metrics and draws > 1, "invalid bootstrap axis")
     _, groups = np.unique(family, return_inverse=True)
@@ -174,7 +169,6 @@ def reciprocal_indices(c):
 
 
 def reciprocal(arms, measurements, family, owners, subsets):
-    """Subtract after promotion to float64, retaining exact ties separately from strict wins."""
     aa, ab, bb, ba = measurements.astype(np.float64, copy=False)
     u, v = aa - ab, bb - ba
     metrics = dict(
@@ -262,7 +256,6 @@ def reduce_rows(c, arms, scores, slots):
 
 
 def match_controls(cells, pairs, order, reference, pair_reference):
-    """No credit on a differently issued control, even when rounded aggregates agree."""
     require(
         reference["controls"] == judge.CONTROL
         and reference["issued"] == CONTROL_ISSUE
@@ -367,7 +360,7 @@ def run(pin, fit):
 def main():
     from scripts.discovery import round_grade_issue as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

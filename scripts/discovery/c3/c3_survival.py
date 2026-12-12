@@ -1,8 +1,3 @@
-"""Account for irreversible answer losses in the archived 238 masked development cases.
-
-This module reads published support and rankings. It never generates or scores a candidate.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +25,6 @@ BUDGETS = (1, 4, 8, 16)
 
 
 def incumbent():
-    """Bind the original Direct logits and issued order by owner and canonical key, without labels."""
     policy = system_reach.POLICY
     meta, uid, ranking = system_grade.read_release(policy)
     grade = json.loads(checked(system_grade.OUTPUT / f"grade_{policy}.json", system_reach.GRADE).read_bytes())
@@ -62,7 +56,6 @@ def incumbent():
 
 
 def writer_inputs(uid):
-    """Use the original V5 receipt checks and absolute opaque order, including non-masked owners."""
     from scripts.discovery import writer_uniform
     from scripts.v33.masked_policy import opaque
 
@@ -125,7 +118,6 @@ def targets(axis):
 
 
 def formula_coverage(panel, offers, routes):
-    """First supporting route and K16 formula counts use 36083's original as-drawn comparison."""
     from scripts.discovery.resolve_blind import composition
 
     wanted = dict(zip(panel["uid"], map(composition, panel["formula"]), strict=True))
@@ -149,7 +141,6 @@ def formula_coverage(panel, offers, routes):
 
 
 def combine(search, writer):
-    """Reconstruct primary search, canonical union, and the all-writer plus search-exclusive top 25."""
     search = search.group_by(KEY).agg(pl.col("score").max())
     require(search["score"].is_finite().all(), "unscored search")
     return (
@@ -215,7 +206,6 @@ def proposals(panel, offers, union):
 
 
 def ranks(start, scores, truth):
-    """Truth-relative ties on complete retained lists. A missing truth never receives a rank."""
     sizes = np.diff(np.r_[start, len(truth)])
     require(
         start[0] == 0 and (sizes > 0).all() and len(scores) == len(truth) and np.isfinite(scores).all(),
@@ -281,7 +271,6 @@ def direct(panel, uid, retained, issued):
 
 
 def first_loss(pre, search, writer, kept, rank):
-    """Cross-stream assignment. The three support sets are nested after taking the union."""
     all_keys = pre | writer
     available = search | writer
     require(
@@ -445,7 +434,6 @@ def census(d):
 
 
 def verify(report, original, atlas):
-    """Fail on disagreements with both historical grade receipts, even if total counts compensate."""
     p = report["prompt"]
     s = report["support"]
     v = atlas["direct"]

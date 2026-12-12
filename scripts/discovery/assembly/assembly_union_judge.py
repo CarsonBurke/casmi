@@ -1,5 +1,3 @@
-"""Exact paid-slot scoring and support diagnostics on the frozen matched candidate logs."""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +49,6 @@ def lock(root):
 
 
 def matches(panel, lists):
-    """One grouped key lookup for distinct logged spellings on both arms."""
     spells = []
     for q in range(len(panel)):
         drawn = {s for arm in ARMS for role in ROLES for s in lists[arm][role][q] if s}
@@ -77,7 +74,6 @@ def matches(panel, lists):
 
 
 def paid(rows, correct):
-    """Charge every position, including internal abstentions and repeated keys."""
     rr = np.zeros(len(rows))
     count = np.zeros(len(rows), int)
     empty = np.zeros(len(rows), int)

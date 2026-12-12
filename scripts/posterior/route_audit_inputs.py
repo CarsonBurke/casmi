@@ -1,10 +1,3 @@
-"""Judge-only reconstruction of documented IsoRefine eligibility and copy intersections.
-
-This is deliberately separate from model fitting, candidate generation and inference.
-The original pair arrays are no longer retained. A pool intersection gives possible
-exposure. The SpecUni 10x census is a same-source reconstruction, not a sample log.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,11 +54,11 @@ PINS = {
     "data/tmp/v33_joint_stage_20261211/dataset/reflib_v2/build.json": "da7c7045a8e3c16e761dd71e4e40323cc93bfcd94784cda1bba276f9443a2d2f",
     "data/corpus/spectra_store/meta.parquet": "c3c4efe11b37fd783266cbc938a57c30d4c829d1bd8497a46c7d2c20e17f6790",
     "src/casmi/models/retrieval/reflib_v2.py": "be7e1ca11b88069b8f9962f3a40d4944a1e7197593cc4a83bc1dd9e5b8d4f4fb",
-    "scripts/discovery/prepare/prepare_blind.py": "dc5e238d3d29bf2eb51458530e56e4b09af4e268fc0b7815762ccfc98424bd72",
-    "scripts/writer/train_isorefine_v1.py": "a6e33d49f21682b9eb194d149f70fae9a4dffbd8f3ef3c4d6c2f905cb1d9d8c2",
-    "src/casmi/models/writer/isorefine.py": "a19681f22afa259f0d19235fe5c4f27944fdfb679d99d1b412c823b3339368c0",
+    "scripts/discovery/prepare/prepare_blind.py": "78f51ee3477d465dc31e41369fb3b7b8dd97433760c1891b7b08ca669bbfa95b",
+    "scripts/writer/train_isorefine_v1.py": "6db04f7b6c7719e24f0c5f2e2384e16f5770657fe3ba81344759121829d78338",
+    "src/casmi/models/writer/isorefine.py": "1a840275a8836e6c1615a0875b3963b10315a8a7caf303f6b0bdf06b2db05c5d",
     "src/casmi/models/c3gen/isorefine_serve.py": "71ca4b47467d132dcc0c7e48ea38031bdac2d80a59d76d56ed4c371301d258f3",
-    "src/casmi/models/writer/specgen.py": "adac72ee94768fc89f37f810c8de7e56852341ab219ad2857cb23f29d95c3505",
+    "src/casmi/models/writer/specgen.py": "ee959df7dff67575f95b6cbcb0ccee54a4fe9c10207ff19a0520d0695969af2f",
 }
 
 
@@ -141,7 +134,6 @@ def panel_rows():
 
 
 def alias_graph(*edges):
-    """Build undirected raw-to-canonical aliases, retaining conflicts."""
     adj = defaultdict(set)
     for a, b in edges:
         require(len(a) == len(b), "unaligned alias data")
@@ -168,7 +160,6 @@ def expand(graph, seeds):
 
 
 def eligible(train, dev, real, pack):
-    """Target and donor supersets. No query features or fitted scores."""
     corpus = pl.read_parquet("data/corpus/structures.parquet", columns=["mol_id", "key", "train_ik14s"])
     lookup = dict(corpus.select("mol_id", "key").iter_rows())
     require([lookup[i] for i in pack["mol_id"]] == pack["key"].to_list(), "different writer pack indexing")
@@ -239,7 +230,6 @@ def eligible(train, dev, real, pack):
 
 
 def copy_intersections(dev, pack, scan_ids, owner_idx):
-    """Use the shared copy predicate and raw 845 release on the actual saved row filter."""
     from casmi.retrieval.reflib_v2 import COPY_PREC, Reflib, is_query_copy_mask, prepare
     from casmi.v32.input import load_test_bags
     from casmi.v32.retrieval import bag_to_reflib_scans

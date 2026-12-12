@@ -1,5 +1,3 @@
-"""Seal all six frozen score vectors on both literal panels before any outcome access."""
-
 from types import SimpleNamespace
 
 import numpy as np

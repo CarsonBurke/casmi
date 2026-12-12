@@ -1,5 +1,3 @@
-"""Verify the realized V4 joint tape against signed physical identity and acquisition roles."""
-
 from __future__ import annotations
 
 import argparse
@@ -112,7 +110,7 @@ def audit(corpus: Path, recipe_path: Path, archive_root: Path, pack_pairs: int) 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     for name in ("corpus", "recipe", "cache", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     ap.add_argument("--pack-pairs", type=int, required=True)

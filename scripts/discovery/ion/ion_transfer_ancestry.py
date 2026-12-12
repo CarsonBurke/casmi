@@ -1,5 +1,3 @@
-"""Judge-only chemistry, owner, family and raw-acquisition exclusions for the signed teacher."""
-
 from __future__ import annotations
 
 import json
@@ -79,7 +77,6 @@ def read_ancestors():
 
 
 def query_data(panel):
-    """Map raw opaque rows back to corpus IDs in the judge and check the recorded adduct."""
     raw = pl.read_parquet(checked(prepare_blind.RAW / "test.parquet", prepare_blind.RAW_SHA))
     queries = pl.read_parquet(
         checked(DATA / domains.Q, domains.INPUTS[domains.Q]), columns=["mol_id", "formula", "spectra", "key"]
@@ -125,7 +122,6 @@ def query_data(panel):
 
 class Physical:
     def __init__(self, raw, *, legacy_zero_domain: bool = False):
-        """Map the measured instrument exactly as serving does. Only old replays use all-zero domains."""
         names = checked(LIB / "spectra_store/adducts.txt", ADDUCT_SHA).read_text().splitlines()
         self.adducts = AdductVocab(names)
         self.adduct_id = np.array([self.adducts.index[s] for s in raw["adduct"]])
@@ -153,7 +149,6 @@ class Physical:
 
 
 def copies(physical, md, source):
-    """Index adduct-shifted mass intervals then apply the production copy predicate."""
     ids = source["row"].to_numpy()
     bank = OpenPeaks(LIB / "spectra_store", source)
     query = prepare(
@@ -182,7 +177,6 @@ def copies(physical, md, source):
 
 
 def graph_ids(names):
-    """Read only registered graph and digest rows. Zero means unsupported."""
     found = graph_cache().found(names.unique())
     sid = names.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
     store = DigestStore()

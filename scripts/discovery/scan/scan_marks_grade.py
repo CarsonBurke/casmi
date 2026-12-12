@@ -1,9 +1,3 @@
-"""Compare scan-conditioned and residual-density trials after their primary grades.
-
-The two models are always scored independently. All chemical quantities below
-remove the frozen additive transfer term. No scores from one fit enter another.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +40,6 @@ PAIRS = (
 
 
 def strata(active, scans, omitted, direct, recovered):
-    """Support is any positive kernel weight from an omitted observation on another scan."""
     total = active.sum(1)
     require(
         total.min() > 0
@@ -104,7 +97,6 @@ def context(role, history):
 
 
 def matched(scans, high, low, delta):
-    """Overlap-weighted means on identical scan counts, excluding unmatched strata."""
     require(not (high & low).any(), "overlapping support classes")
     n = int(scans.max()) + 1
     c, d = (np.bincount(scans[v], minlength=n) for v in (high, low))
@@ -140,7 +132,6 @@ def by_context(p, masks, scans):
 
 
 def centered(z, base):
-    """Chemical correction centered per owner with zeros for all padded positions."""
     valid = np.isfinite(base)
     require(np.array_equal(np.isfinite(z), valid) and valid.any(1).all(), "different offsets")
     energy = np.zeros(base.shape, float)
@@ -150,7 +141,6 @@ def centered(z, base):
 
 
 def scale_fraction(old, new):
-    """Share of change energy parallel to the old preference, constrained to preserve direction."""
     norm = np.einsum("ij,ij->i", old, old)
     prod = np.einsum("ij,ij->i", old, new)
     factor = np.maximum(0.0, np.divide(prod, norm, out=np.zeros_like(prod), where=norm > 0))
@@ -159,7 +149,6 @@ def scale_fraction(old, new):
 
 
 def switches(target, new, old, aligned, control):
-    """On a first-place flip, did the chemistry alone switch which molecule it prefers?"""
     stats = []
     for winner, wrong in ((new, old), (old, new)):
         row = np.flatnonzero((winner == target) & (wrong != target))
@@ -174,7 +163,6 @@ def switches(target, new, old, aligned, control):
 
 
 def describe(tape, p, base, primary, others):
-    """Primitive chemical preference accuracy, magnitude and changed leader directions."""
     m = p.metrics
     ok = np.isfinite(base)
     active = m.count > 0
@@ -269,7 +257,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

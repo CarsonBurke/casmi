@@ -1,5 +1,3 @@
-"""Verify the exact loaded graph/physical axes and full reciprocal rule after layout shuffling."""
-
 import numpy as np
 import torch
 from numba import njit

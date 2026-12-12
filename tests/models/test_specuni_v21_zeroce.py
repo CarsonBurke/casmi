@@ -1,15 +1,3 @@
-"""Unit tests for SpecUni v21-zeroce-peakduel.
-
-Verifies that combining:
-  - `--init-head1-only --freeze-head1` (frozen Head-1 `forward_v5`)
-  - `--use-latent-ce --ce-drop-prob 0.45 --ce-aux-weight 0.10`
-  - `--use-mass-self-cal`
-  - `--use-atom-peak --atom-peak-gate-init 0.05 --use-peak-duel`
-keeps `forward_v5` 100% bit-identical in both model and EMA, flows finite nonzero gradients
-into `latent_ce_est`, `mass_cal_*`, `atom_peak`, `peak_duel`, `cross_layers`, and `duel_head`,
-and handles 100% `CE = NaN` (Zero-CE eval) cleanly with 0 NaNs.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -110,7 +98,6 @@ def _tiny_store_and_spectra() -> tuple[PackedStore, PackedSpectra]:
 
 
 def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path):
-    """Frozen Head-1 stays bit-identical while latent_ce, mass_cal, atom_peak, peak_duel, cross_layers, duel_head all train cleanly and handle CE=NaN with 0 NaNs."""
     torch.manual_seed(17)
     src_cfg = _tiny_cfg(use_latent_ce=False, use_mass_self_cal=False, use_atom_peak=False, use_peak_duel=False)
     src_model = SpecUni(src_cfg)
@@ -276,7 +263,6 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
     ],
 )
 def test_zero_ce_sentinel_bit_identical_to_nan(variant: str, extra_cfg: dict) -> None:
-    """Numeric CE <= 0.0 (missing-CE sentinel) must produce bit-identical SpecUni outputs to CE = NaN."""
     torch.manual_seed(17)
     store, spectra = _tiny_store_and_spectra()
     cfg = _tiny_cfg(**extra_cfg)

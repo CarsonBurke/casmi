@@ -1,13 +1,3 @@
-"""Lossless precursor and native m/z occupancy pruning of the public copy test.
-
-A full or fragment entropy match cannot miss any entire disjoint collection
-of query centroids whose combined normalized weight exceeds 0.10. A donor
-centroid is always located on a native m/z. For each collection construct
-the OR of all admissible m/z buckets, then AND across collections. Hash
-collisions can only add work. Shorter-list containment has a separate
-unconditional +/-0.05 Da pass.
-"""
-
 from __future__ import annotations
 
 from time import process_time

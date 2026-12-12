@@ -1,5 +1,3 @@
-"""Fit shifted chemical response on the scalar-corrected four-pass raw FIT schedule."""
-
 from __future__ import annotations
 
 import sys
@@ -36,7 +34,6 @@ def contract():
 
 @torch.no_grad()
 def parity(table):
-    """Verify both extents and both output channels before any signed updates."""
     order, _, cap = cleavage_fit.schedule(table.cost, EPOCHS, BATCH)
     ids = torch.as_tensor(order[0, 0], device=table.peaks.device)
     raw, rows = table.batch(ids, cap)

@@ -1,6 +1,3 @@
-"""A writer hold-out on small fixtures (CPU): no held-out key reaches a training query, a prior row, a synthesised
-row, a template or a list; the build's nearest-structure scan; the read's queries and bucket ranks."""
-
 import json
 import shutil
 from types import SimpleNamespace
@@ -52,9 +49,6 @@ def write_holdout(path, rows: list[dict]) -> None:
 
 @pytest.fixture
 def held(tmp_path):
-    """`list_pack` with molecule 1 also of Enveda-180 (a template remains when molecule 0 is held out) and every
-    molecule spelled canonically first (both list populations keep a truth), a
-    synthesised store of its prior rows and a hold-out of molecule 0, a variant and a near row."""
     pack = write_pack(tmp_path / "wpack", small_config(), LIST_PRIOR)
     write_index(pack.path, pl.Series(PRIOR_KEYS))
     m = pl.read_parquet(pack.path / "molecules.parquet").with_columns(e180=pl.Series([True, True, False, True, False]),
@@ -257,9 +251,6 @@ def bits(*ranges) -> np.ndarray:
 
 
 def test_hold_out_finds_twins_training_neighbours_variants_and_near_rows():
-    """Structures A (acetone, mol 0) and B (benzene, mol 5); training: an enol drawing of A (a skeleton twin), a
-    molecule whose spectrum repeats A's (a spectral twin, B's fingerprint), A's alcohol (A's fingerprint: a series
-    member) and a molecule at Tanimoto .5 to B."""
     from casmi.structure.skeleton import skeleton_digest
 
     smiles = ["CC(C)=O", "C=C(C)O", "CCN", "CC(C)O", "OCCO", "c1ccccc1"]

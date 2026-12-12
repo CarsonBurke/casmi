@@ -1,24 +1,3 @@
-"""omni's serve path before and after the held server (`casmi.omni.serve.OmniServer`), on a built table split into
-calls as gen's beam and the kaggle kernel make them, and the held server's channels against the table's own read.
-
-After: one `OmniServer` scores every call in turn under a shape family fitted from cold (a fresh file in --work), each
-call's seconds by stage (pack, count, layout, graphs, read) and what it compiled. Before: `--before` calls each in its
-own process through the CLI of the tree at --before-src (main's: a fit, compile and capture per call). Parity: the
-held server's channels joined to the table's recorded read of the same network and precision (scores/<name>_channels
-.parquet) on (qid, ik14): the score's absolute difference and, per query, the truth's rank under each.
-
-    python scripts/omni/serve_bench.py --src data/tmp/verifier_20261122/np500/table --read kin2 \
-        --ckpt runs/omni/ladder/omni-kin2/ema_2822.pt --calls 4 --work data/tmp/omnirow_20261123/servebench \
-        [--before 2 --before-src /path/to/main/src]
-
---ab A,B,...: the graph-record table's paired before/after in the held server instead. It takes the calls given
-(e.g. 0,1). It scores them in ABBA order: map then table on the first, table then map on the next, alternating, so
-that the page cache a leg leaves warms the other order on the next call. Each call's channels must be the same
-under both; bench.json gets each leg's stage seconds and table bytes. With --pool DIR..., the legs are the window
-(A) and each built table's packed store read in place (B, `serve.Pool`), ABBA as above, and then the window again
-on each call: the pools' channels are judged by the window's own run-to-run spread, beside them.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +13,6 @@ import polars as pl
 
 
 def calls_of(t: pl.DataFrame, n: int) -> list[pl.DataFrame]:
-    """The table's queries in `n` contiguous groups of about equal rows (a query's rows in one call)."""
     per = t.group_by("qid", maintain_order=True).len()
     cut = np.minimum((np.cumsum(per["len"].to_numpy()) - 1) * n // t.height, n - 1)
     group = pl.DataFrame({"qid": per["qid"], "call": cut})

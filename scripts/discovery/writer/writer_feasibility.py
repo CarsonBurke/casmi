@@ -1,5 +1,3 @@
-"""CPU-only synthetic V5 legality microbenchmark. No chemistry or model inputs."""
-
 from __future__ import annotations
 
 from statistics import median

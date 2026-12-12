@@ -1,5 +1,3 @@
-"""Verify both conditional probability levels including gradients and empty supports."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

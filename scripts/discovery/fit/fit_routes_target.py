@@ -1,5 +1,3 @@
-"""FIT-only physical witnesses. Nothing in this module generates candidate offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -121,7 +119,6 @@ def addresses(owners):
 
 
 def identify(sid, truth_skeleton, catalogue, words, resolve):
-    """A matching skeleton is necessary. It never substitutes for exact metric equality."""
     ii, jj = [], []
     for start in range(0, len(sid), 2048):
         x = sid[start : start + 2048]
@@ -214,7 +211,7 @@ def issue(pin, scope):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("pin")
     args = cli.parse_args()
     with usage.Scope() as resources:

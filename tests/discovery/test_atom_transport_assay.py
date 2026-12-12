@@ -1,5 +1,3 @@
-"""CPU fixtures for mixed-list reporting and repeated-family uncertainty."""
-
 from types import SimpleNamespace
 
 import numpy as np

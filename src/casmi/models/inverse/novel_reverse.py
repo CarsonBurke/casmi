@@ -1,5 +1,3 @@
-"""Sparse, training-only cross-composition parent labels with exact two-way graph checks."""
-
 import numpy as np
 from numba import njit
 
@@ -11,7 +9,6 @@ from casmi.structure.pickled import ELEMENT_OF
 
 
 def permitted(formulas, public):
-    """Check every shifted count vector against the allowed *parent* composition index."""
     ids = formula_keys(public)
     order = np.argsort(ids)
     ids = ids[order]
@@ -44,7 +41,6 @@ def _formula(labels):
 
 @njit(cache=True, nogil=True)
 def routes(target, rules, keys, sids, hidden):
-    """Retrieve a shortlist of parent drawings, merging only equivalent placements."""
     rows, addresses, moves = law.products(*target, rules)
     hits = [(np.int64(0), np.int64(0), np.int64(0))]
     hits.pop()
@@ -75,7 +71,6 @@ def routes(target, rules, keys, sids, hidden):
 
 @njit(cache=True, nogil=True)
 def certify(source, rule, short, target):
-    """Check the full parent drawing and one legal forward route on the native graph."""
     code = law.code(*source)
     if not len(code) or len(code) != short[-1] or not np.array_equal(code, short[: len(code)]):
         return -1, -1, -1
@@ -87,7 +82,6 @@ def certify(source, rule, short, target):
 
 @njit(cache=True, nogil=True)
 def block(owners, rows, truth, formulas, groups, permitted, keys, sids, status, ao, atom, bo, bond, feat):
-    """Thread-safe read from the shared graph and digest stores. No label-dependent proposals."""
     contacts = [(np.int64(0), np.int64(0), np.int64(0), np.int64(0), np.int64(0), np.int64(0))]
     contacts.pop()
     stats = np.zeros((len(owners), 6), np.int32)

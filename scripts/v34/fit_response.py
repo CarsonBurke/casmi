@@ -1,5 +1,3 @@
-"""Train the preregistered measured-isomer readers, then freeze predictions without grading."""
-
 from __future__ import annotations
 
 import argparse
@@ -72,7 +70,6 @@ def holdout_roster(pairs):
 
 
 def fit_scale(x: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """One fit-only location and scale per channel, shared by both molecular positions."""
     selected = x[mask].flatten(0, 1)
     var, mean = torch.var_mean(selected, dim=0, correction=0)
     return mean, (var + 1e-6).sqrt()
@@ -83,7 +80,6 @@ def standardize(x, mean, scale):
 
 
 def positions(offsets: torch.Tensor, ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pad with a valid memory address, never a peak from an adjacent query."""
     start = offsets[ids, None]
     index = start + torch.arange(MAX_PEAKS, device=ids.device)
     valid = index < offsets[ids + 1, None]
@@ -294,7 +290,7 @@ def run(out, physics_sha, edit_sha):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--physics-sha", required=True)
     p.add_argument("--edit-sha", required=True)
     args = p.parse_args()

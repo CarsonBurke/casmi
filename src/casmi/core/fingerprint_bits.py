@@ -1,5 +1,3 @@
-"""Packed Morgan bit operations shared by the isomer and guided seed readers."""
-
 import numpy as np
 from numba import njit
 

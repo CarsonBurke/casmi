@@ -1,5 +1,3 @@
-"""Read Stage 3's certified candidate and acquisition bags without changing membership."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ def _checked(path: Path, digest: dict) -> Path:
 
 def stage3_binding(root: Path, edges: Path, *, fit_exclusions: Path | None = None,
                    raw_spectra_store: Path | None = None) -> dict:
-    """Bind the signed list roster, its native geometry and the physical row namespaces."""
     roster_path = root / "manifest.json"
     roster = json.loads(roster_path.read_text())
     edge_path = edges.with_suffix(".json")
@@ -83,7 +80,6 @@ def _present_lists(bags: pl.DataFrame, candidates: pl.DataFrame) -> tuple[pl.Dat
 
 
 def _structures(bags: pl.DataFrame, candidates: pl.DataFrame, members: pl.DataFrame) -> tuple[Groups, odata.Lists]:
-    """Use native CSR containers with one list and one owner per exact Stage 3 bag."""
     roster = bags.join(members, on=["mol_id", "group"], validate="1:1", maintain_order="left")
     if roster.height != bags.height:
         raise ValueError("Stage 3 owners do not match the packed structure roster")
@@ -177,7 +173,6 @@ def _signed_units(g: Groups, order: np.ndarray) -> odata.UnitStream:
 
 def pack_stage3_batches(g: Groups, lists: odata.Lists, ct: CostTables, *, epoch: int, seed: int, max_units: int,
                         rank_pairs: int, rebalance: bool = False, delete_share: float = 0.0):
-    """Fit physical batches without mining, cross-bag candidates, or replacement acquisitions."""
     if delete_share:
         raise ValueError("Stage 3 certified fit units do not delete or inject truths")
     use = ~g.held

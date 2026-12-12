@@ -1,5 +1,3 @@
-"""The historical switch and source compatibility table apply only to explicit inputs."""
-
 import hashlib
 from dataclasses import fields
 

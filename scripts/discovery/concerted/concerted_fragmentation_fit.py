@@ -1,5 +1,3 @@
-"""Learn correlated emissions with the same marginal chemistry as scalar."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +32,6 @@ def contract():
 
 
 def verify():
-    """Independent FP64 gradients on a real peak geometry with extreme rate ratios."""
     shape = (8, 11, 96, concerted_marginal.STATES)
     g = torch.Generator().manual_seed(37883)
     mass = torch.randn(shape, generator=g).mul_(2.7).exp_()

@@ -1,5 +1,3 @@
-"""Extend the authenticated FIT graph table in memory with the deployment-only tail."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor

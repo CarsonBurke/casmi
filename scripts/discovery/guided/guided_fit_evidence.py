@@ -1,5 +1,3 @@
-"""Carrier-constrained direct plus neutral-loss support, measured once per owner and physical drawing."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

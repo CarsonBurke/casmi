@@ -1,11 +1,3 @@
-"""Lossless occurrence addresses beyond the signed 96-ion budget.
-
-Indices refer to the original physical scan and peak order. No intensity
-renormalization after selection. The recurrence flag denotes an unambiguous
-reciprocal match in a separate scan, with the same adduct and a compatible
-precursor. It is a measurement property, never a claim of chemical identity.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -224,7 +216,6 @@ def _decode(scans, peaks, pmz, mz, power, adduct, ce, total, ids, owners):
 
 
 def decode(batch, tail, ids, owners):
-    """Restore original ion tuples for any [B,96] list of physical addresses."""
     require(
         ids.shape == (len(owners), WIDTH)
         and ids.dtype.kind == "i"
@@ -271,7 +262,6 @@ def _priority(scans, peaks, flags, fraction, offsets):
 
 
 def measure(batch, scans, source):
-    """One complete physical owner block, including possible empty owner rows."""
     scans = np.asarray(scans, np.int32)
     peaks = np.asarray(batch.peak_off, np.int32)
     mz = batch.mz.astype(np.float64, copy=False)
@@ -305,7 +295,6 @@ def measure(batch, scans, source):
 
 
 def pages(tail, *, repeats=False):
-    """Owner, occurrence [B,96] for every extra peak, optional repeated prefix only."""
     count = np.diff(tail.offsets)
     if repeats:
         valid = (tail.flags[tail.extra] & REPEAT) > 0

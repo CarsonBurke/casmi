@@ -1,11 +1,3 @@
-"""CPU references for the mass characteristic of a charge-selected tree component.
-
-Each row has a postorder forest. Node i has an undirected edge to parent[i]
-with independent retention probability keep[i], or is a root (-1). Padding
-is an isolated root with both phase and charge zero. The caller supplies the
-atom phases and charge probabilities. Neither is normalized here.
-"""
-
 from itertools import product
 
 import torch
@@ -33,7 +25,6 @@ def _stack(outputs, phase, charge, keep):
 
 
 def enumerate_components(phase, charge, keep, parent):
-    """Exact [B,F] characteristic by exhaustive edge states, for tiny trees only."""
     outputs = []
     for z, c, p, parents in _rows(phase, charge, keep, parent):
         edges = [i for i, j in enumerate(parents) if j != -1]
@@ -61,12 +52,6 @@ def enumerate_components(phase, charge, keep, parent):
 
 
 def polynomial(phase, charge, keep, parent):
-    """Exact [B,F] characteristic in O(B L F) work, without division by messages.
-
-    F is the expected phase product for the still-open component. G marks it
-    with its charge mass. At a cut the child closes and pays G exactly once.
-    Otherwise the parent's marked product has one mark on either side.
-    """
     outputs = []
     for z, c, p, parents in _rows(phase, charge, keep, parent):
         f = list(z.unbind())

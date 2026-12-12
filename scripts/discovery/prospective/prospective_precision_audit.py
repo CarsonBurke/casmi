@@ -1,9 +1,3 @@
-"""Conditional identity capacity of tighter product and complement mass windows.
-
-Test inputs only. The output contains no identifiers, candidate trajectories,
-true labels or per-owner claims.
-"""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +15,7 @@ audit = p.ledger.audit
 tail = audit.incidence.tail
 OUT = p.ledger.ROOT / "receipt.json"
 COLUMNS = ("pairs", "pre", "post", "top25", "top25_post", "top2", "top2_post", "owners")
-WINDOWS = "6f3a0538982c0d23691e39e7ee5e798761c42b013569728d1ad3bbfa34b97f84"
+WINDOWS = "5e3cbddfbe60caa8c172792ad0a31ecaf48b3fdb905332ca5abb85366bb54c17"
 
 
 def binding():

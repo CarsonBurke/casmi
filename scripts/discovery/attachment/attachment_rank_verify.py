@@ -1,5 +1,3 @@
-"""Reproduce the held conditional design from a label-independent site representative."""
-
 from __future__ import annotations
 
 import json

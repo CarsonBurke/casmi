@@ -1,5 +1,3 @@
-"""Tight replay capacities chosen from the complete, sealed lattice tile counts."""
-
 from dataclasses import astuple, fields
 
 import numpy as np
@@ -14,7 +12,6 @@ WORK = tuple(NAMES.index(name) for name in ("prefixes", "nodes", "edges"))
 
 
 def replay_capacity(actual, *, groups=5, carriers=None):
-    """Group by geometric work so a few dense formula boxes do not pad ordinary tiles."""
     if not actual or groups < 1:
         raise ValueError("replay needs at least one tile and one capacity")
     live = np.array([astuple(shape) for shape in actual], dtype=np.int64)
@@ -43,7 +40,6 @@ def replay_capacity(actual, *, groups=5, carriers=None):
 
 
 def rebucket_replay(tapes):
-    """Share one set of static CUDA graphs across lanes without reordering any tiles."""
     live_shapes = tuple(shape for tape in tapes.values() for shape in tape.actual)
     carriers = {sh.carriers for tape in tapes.values() for sh in tape.shapes}
     if len(carriers) != 1:

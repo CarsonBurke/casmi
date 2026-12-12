@@ -1,10 +1,3 @@
-"""Compact development evidence from published aggregate reports only.
-
-Run python -m scripts.v35.evidence_card for issued jobs through 37341. Supply
---extension PATH SHA256 only for a newly issued cumulative V35 judge summary.
-The digest must be the publisher's. No raw tapes, fits or grading are involved.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +82,6 @@ def read(path, sha):
 
 
 def power(se, critical):
-    """Planning approximation for this exact comparison and its own simultaneous cutoff."""
     require(math.isfinite(se) and se >= 0 and math.isfinite(critical) and critical > 0, "invalid uncertainty")
     if se == 0:
         return None
@@ -101,7 +93,6 @@ def power(se, critical):
 
 
 def comparison(judge, trial, control, placement="strict/all"):
-    """Use the intervention's own reference and surface, never a best available baseline."""
     a, b = f"{placement}/{trial}", f"{placement}/{control}" if "/" in control else control
     pair = a + " - " + b
     p = judge["paired"]
@@ -177,7 +168,6 @@ def contrast(judge, trial, control):
 
 
 def verify_extension(previous, judge):
-    """Require a cumulative expansion preserving the complete signed earlier read."""
     require(judge["allow_promotion"] is False, "unexpected release authority")
     for key in (
         "projection",
@@ -398,7 +388,7 @@ def card(extension=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--extension", nargs=2, metavar=("SUMMARY", "SHA256"))
     args = parser.parse_args()
     print(json.dumps(card(args.extension), indent=2, allow_nan=False))

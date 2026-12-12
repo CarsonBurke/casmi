@@ -1,5 +1,3 @@
-"""Paired FIT validation, including forced insertion and natural prefixes."""
-
 import sys
 
 import numpy as np

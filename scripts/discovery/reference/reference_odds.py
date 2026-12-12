@@ -1,10 +1,3 @@
-"""Conditional reference likelihood with explicit unsupported identity.
-
-A feature belongs to a single observed bag and measured identity. Deleting
-another key never changes it. The prior over identities is uniform conditional
-on availability, with a separate outcome for no independent measurement.
-"""
-
 import numpy as np
 from scipy.optimize import minimize
 
@@ -12,7 +5,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def encode(link, scan, donor, measurements, n_query, n_reference):
-    """All counts are physical measurements. Neither source nor owner IDs enter."""
     link = np.asarray(link, dtype=np.int64)
     x = np.asarray(measurements, dtype=np.float64)
     require(
@@ -99,12 +91,6 @@ def encode(link, scan, donor, measurements, n_query, n_reference):
 
 
 def grouped_objective(x, owner, positive, ridge):
-    """Equal class odds. One positive or a no-match response per query.
-
-    All rivals share the same per-query AND conditional prior. Half the outside
-    weight goes to natural no-match cases and half to counterfactual deletions
-    when available. Counterfactuals keep every rival observation unchanged.
-    """
     n = int(owner.max()) + 1
     sizes = np.bincount(owner, minlength=n)
     labels = np.bincount(owner[positive], minlength=n)
@@ -178,7 +164,6 @@ def fit(x, owner, positive, ridge=2.0):
 
 
 def access(owner, scores, n):
-    """Log LR contributed by each key. Keep out-of-inventory and unseen mass."""
     count = np.bincount(owner, minlength=n)
     lr = scores - np.log(count[owner])
     m = np.full(n, -np.inf)

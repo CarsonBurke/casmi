@@ -1,5 +1,3 @@
-"""V4 carrier-matched retrieval on tiny hand-defined spectra."""
-
 import numpy as np
 
 from casmi.aligned import analog_retrieval as retrieval

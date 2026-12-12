@@ -1,10 +1,3 @@
-"""Weight-compatible directed path reader with row-wise adjoints.
-
-The released path_reader module is immutable. Keep its state and nonlinear
-operations verbatim. Only change differentiable indexing. The supported
-parameter names and all ablation semantics are identical to that release.
-"""
-
 from __future__ import annotations
 
 import torch

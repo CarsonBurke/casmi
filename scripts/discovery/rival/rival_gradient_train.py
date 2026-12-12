@@ -1,5 +1,3 @@
-"""Fixed 39727 support and 39805 draw order. Only routing of gradients changes."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +10,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def census(group, population, rows, live, offset):
-    """Verify that compact positions identify the same shared columns throughout every peer set."""
     require(
         rows.ndim == 3
         and rows.shape == offset.shape
@@ -86,7 +83,6 @@ class Update(crossfit_mass_train.Update):
 
 
 def optimize(arm, table, epochs, *, profile):
-    """Use the original 39805 eager warmup, shared-pool widths and complete updates."""
     train = Update(arm, table)
     if profile:
         crossfit_mass_train.check_gather(train)

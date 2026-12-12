@@ -1,5 +1,3 @@
-"""Pure raw precursor addressing and signed physical measurements on new reference slots."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,7 +40,6 @@ def binding():
 
 
 def replay(bank, layout, native, graph, public, coeff, shift, pos):
-    """Gather sparse equivalents of early.prices before applying the event increment."""
     require((pos >= 0).all() and (pos < layout.offsets[-1]).all(), "unknown price slots")
     index = np.searchsorted(layout.slot[1:], pos, side="right")
     slot = layout.starts[index] + pos - layout.slot[index]
@@ -57,7 +54,6 @@ def replay(bank, layout, native, graph, public, coeff, shift, pos):
 
 
 def recover(old, spans):
-    """Prefer products, then full, then late; store exact flattened addresses."""
     seen = np.concatenate([old[k].positions.ravel() for k in POLICIES])
     order = np.argsort(seen, kind="stable")
     pair = np.searchsorted(seen[order], spans.position)
@@ -69,7 +65,6 @@ def recover(old, spans):
 
 
 def tiles(spans, prior, control):
-    """One repeated product-policy anchor per tile of up to 127 fresh slots."""
     q = spans.query[prior < 0]
     require(len(q) > 0 and (np.diff(q) >= 0).all(), "expected ordered physical additions")
     width = control.shape[1]

@@ -1,5 +1,3 @@
-"""Evaluate local bridge priors on every retained catalogue key including real misses."""
-
 import argparse
 
 import numpy as np
@@ -63,7 +61,7 @@ def evaluate(pin):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("pin")
     with usage.Scope() as scope:
         report = evaluate(cli.parse_args().pin)

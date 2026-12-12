@@ -1,5 +1,3 @@
-"""Verify role joins without opening any exposed labels."""
-
 import numpy as np
 
 from casmi import usage

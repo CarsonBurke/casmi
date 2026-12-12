@@ -1,5 +1,3 @@
-"""Pinned inputs, arm definitions and checked releases for the fixed-support comparison."""
-
 from __future__ import annotations
 
 import hashlib
@@ -148,7 +146,6 @@ def verify_run(run: Path, receipt: str) -> dict:
 
 
 def bind_slots(slots: np.ndarray, questions: np.ndarray, rep: np.ndarray, starts: np.ndarray) -> np.ndarray:
-    """Return compact prediction indices for every original slot, including aliases."""
     require(np.array_equal(questions, starts), "different outside-event question order")
     require(
         np.issubdtype(rep.dtype, np.integer) and np.array_equal(slots, np.unique(rep)),

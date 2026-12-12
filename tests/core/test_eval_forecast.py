@@ -1,5 +1,3 @@
-"""Synthetic checks of public score conditioning and whole-lineage isolation."""
-
 import hashlib
 import json
 from dataclasses import replace

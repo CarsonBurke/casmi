@@ -1,5 +1,3 @@
-"""SpecWorld: unified spectral-molecular complex replacing retrieval, forward, readers, fusion, and writers."""
-
 from __future__ import annotations
 
 import importlib

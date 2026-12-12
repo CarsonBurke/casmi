@@ -1,5 +1,3 @@
-"""Reconstruct every v1 presence tile directly from two independently ordered old stores."""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +38,6 @@ def trailing(typingctx, x):
 
 @njit(nogil=True)
 def encode(raw_size, fp, physical, db, start, off1, idx1, off2, idx2):
-    """Emit sorted little-endian bit gaps directly. No 104 GB intermediate bitsets."""
     work = np.empty(144, np.uint64)
     out = np.empty(raw_size + 9217, np.uint8)
     cursor = 0

@@ -1,5 +1,3 @@
-"""Select a blind 128-drawing menu from the convergent writer and apply the shared K1/K2 acquisition."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -59,7 +57,6 @@ def atom_counts(indices, raw, offset):
 
 
 def formula_ids(physical, raw, off):
-    """Extend the group address space only via full elemental count vectors."""
     vectors = atom_counts(physical, raw, off)
     lookup, groups, known = map(index._read, ("formula_key", "formula_group", "group_formula"))
     keys = index.formula_keys(vectors)
@@ -72,7 +69,6 @@ def formula_ids(physical, raw, off):
 
 
 def acquire(rows):
-    """Fixed-width physical observations. Withdrawn candidates keep their unspent rank mass."""
     n = len(rows["ptr"]) - 1
     selected = np.full((n, WIDTH), -1, np.int64)
     before = np.full((len(ARMS), n, WIDTH), -np.inf)

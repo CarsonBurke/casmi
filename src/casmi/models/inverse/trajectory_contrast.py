@@ -1,10 +1,3 @@
-"""Site-conditioned mark likelihood inside groups sharing measured assignments.
-
-The original chemical likelihood remains the parent measure for every class.
-Only the log change conditional on an observed ion has a separate readout.
-All rates and latent chemical features belong to one network.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -26,13 +19,11 @@ WIDTH = path_reader.DIM
 
 
 def perturbation(route: Tensor, query: Tensor) -> Tensor:
-    """A bounded multiplicative shift. Return exp(r)-1 for exact zero at initialization."""
     inner = (route * query).sum(-1, dtype=torch.float32)
     return (3 * (inner * (1 / (3 * WIDTH**0.5))).tanh()).expm1()
 
 
 def effect(total, correction, weight, scans):
-    """Stable log[(1+shifted)/(1+base)] on each measured ion."""
     ratio = correction / (1 + total)
     return (ratio.log1p().view(len(scans), -1, weight.size(1)) * weight[:, None, :]).sum(
         -1
@@ -40,8 +31,6 @@ def effect(total, correction, weight, scans):
 
 
 class Reader(trajectory_shift.Reader):
-    """Two nested support choices use identical architecture and initialization."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unexpected assignment group")
@@ -50,7 +39,6 @@ class Reader(trajectory_shift.Reader):
         nn.init.zeros_(self.key[-1].weight)
 
     def first(self, primary, peaks, environment):
-        """Preserve the primary route amplitudes alongside their first moment."""
         b, sides, marks, _, width, n = primary
         state = self.states(sides, environment)
         count = len(peaks) * width
@@ -79,7 +67,6 @@ class Reader(trajectory_shift.Reader):
         return integral, total, self.first_pair(state), (side, key, mass)
 
     def components(self, primary, peaks, environment, second):
-        """Sum intensities for all explanations before forming any conditional contrast."""
         b, _, _, _, width, n = primary
         integral, total, first, (side, key, mass) = self.first(primary, peaks, environment)
         positions = len(integral)

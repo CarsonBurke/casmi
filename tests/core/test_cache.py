@@ -18,8 +18,6 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
 
 
 class _Slow:
-    """A task that sleeps longer the earlier it comes (results complete out of order) and counts what is running."""
-
     def __init__(self):
         self.lock, self.started, self.yielded, self.ahead = threading.Lock(), 0, 0, 0
 
@@ -32,8 +30,6 @@ class _Slow:
 
 
 def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
-    """`_imap_tasks` yields in input order whatever order tasks finish in, and submits at most 4 x workers tasks
-    ahead of what it has yielded."""
     from multiprocessing.pool import ThreadPool
 
     slow = _Slow()
@@ -48,8 +44,6 @@ def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
 
 
 def test_a_held_pool_serves_the_next_call_after_a_consumer_leaves():
-    """A consumer that stops early (an exception while writing) leaves the held pool's feeder free: the pool's
-    next call runs."""
     from multiprocessing.pool import ThreadPool
 
     with ThreadPool(2) as pool:
@@ -93,8 +87,6 @@ def test_a_value_store_keeps_the_first_commit_of_a_key(tmp_path):
 
 
 def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypatch):
-    """Nested and nullable values round-trip; rows spread over many parts are found through the built key index
-    (a tail of one row is merged at each commit) as through the tail."""
     monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 7)
     monkeypatch.setattr(casmi.cache.ValueStore, "BATCH_BYTES", 40)
     schema = {"products": pl.List(pl.String), "sites": pl.List(pl.Int32), "mass": pl.Float64}
@@ -116,9 +108,6 @@ def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypa
 
 
 def test_a_value_store_imports_the_old_layout_and_later_old_parts(tmp_path, monkeypatch):
-    """`cached_values`' parquet parts (<root>/*.parquet, the key column first) are imported once, gathered into
-    commits of up to `COMMIT_ROWS`, the oldest part's row of a key held twice is read, and a part older code writes
-    afterwards is imported on the next lookup."""
     monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 3)
     path = tmp_path / "lengths"
     path.mkdir()
@@ -134,9 +123,6 @@ def test_a_value_store_imports_the_old_layout_and_later_old_parts(tmp_path, monk
 
 
 def test_a_legacy_import_conforms_streams_and_survives_a_torn_manifest(tmp_path, monkeypatch):
-    """Old-layout parts whose dtypes differ from the caller's, or that hold a column it does not ask for, import as
-    the caller's schema; a part over `COMMIT_ROWS` is read a commit at a time; an unreadable manifest re-imports
-    (rows held twice, the first read); a crash before the key index's merge is healed by the next lookup."""
     monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 2)
     path = tmp_path / "lengths"
     path.mkdir()
@@ -166,7 +152,6 @@ def _doubled(tasks: list[str]) -> list[tuple[str]]:
 
 
 def test_a_value_column_may_be_named_smiles(tmp_path):
-    """A store keyed by another column (here "task") may hold a value column "smiles", in either layout."""
     path = tmp_path / "couple"
     path.mkdir()
     casmi.cache.write_part(pl.DataFrame({"task": ["a"], "smiles": ["old"]}), path / f"{1:020d}.parquet")
@@ -235,7 +220,6 @@ class _Lengths(CSRCache):
 
 
 def _joined(cache: CSRCache, keys: list[str]) -> dict[str, int]:
-    """The index's entries for `keys` by a join over every part (what `found` replaces)."""
     want = pl.Series(keys).unique().to_frame("smiles").lazy()
     return dict(cache.index().join(want, on="smiles", how="semi").collect().rows())
 
@@ -314,8 +298,6 @@ def test_add_appends_only_rows_not_held(tmp_path):
 
 
 def test_appending_streams_chunks_commits_each_and_skips_held_rows(tmp_path):
-    """Chunks written under one lock are committed every `commit_rows` (an index part each); `write_new` drops
-    rows held or written before; a failure mid-append keeps the rows committed and written before it."""
     cache = _Lengths(tmp_path)
     cache.add(WORDS[:1], {"n": np.array([len(WORDS[0])])})
     with pytest.raises(RuntimeError), cache.appending(WORDS[:6], commit_rows=2) as out:
@@ -328,7 +310,6 @@ def test_appending_streams_chunks_commits_each_and_skips_held_rows(tmp_path):
 
 
 def _resident_kib(path) -> int:
-    """This process's resident pages of `path`'s maps (smaps), KiB."""
     total, ours = 0, False
     with open("/proc/self/smaps") as smaps:
         for line in smaps:
@@ -341,8 +322,6 @@ def _resident_kib(path) -> int:
 
 
 def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_path):
-    """A store read at random (`random_access`) is unmapped by `release_random`: its pages leave the process's
-    resident set, a later read still sees the file. A private map is never released, even through a read-only view (its writes would go)."""
     src, rw = tmp_path / "store.npy", tmp_path / "rw.npy"
     want = np.arange(1 << 20, dtype=np.int64)
     np.save(src, want)
@@ -360,8 +339,6 @@ def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_pa
 
 
 def test_a_plain_append_keeps_no_smiles_alive(tmp_path, monkeypatch):
-    """`rows`/`extend` append through `Appender.write`, which nothing dedups against: the appender holds none of
-    their SMILES (a 98.6M-row build would hold every one until it ends)."""
     from casmi import cache as cache_mod
 
     held = []

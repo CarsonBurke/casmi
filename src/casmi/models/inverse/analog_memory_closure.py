@@ -1,12 +1,9 @@
-"""One identity axis for two independently resolved writer inventories."""
-
 from __future__ import annotations
 
 import numpy as np
 
 
 def prefix(left, right, split):
-    """Combine query-local class labels in disjoint namespaces. Padding stays -1."""
     if (
         left.ndim != 2
         or right.ndim != 2
@@ -21,7 +18,6 @@ def prefix(left, right, split):
 
 
 def overlaps(flat, skeleton, divide):
-    """Addresses needing keys. Each side has already closed its own aliases."""
     if flat.ndim != 2 or not 0 < divide < flat.shape[1]:
         raise ValueError("wrong split point")
     active = flat >= 0
@@ -37,7 +33,6 @@ def overlaps(flat, skeleton, divide):
 
 
 def close(aliases, positions, keys):
-    """Collapse equal-key positions by owner. An unparseable key cannot be issued."""
     if (
         positions.ndim != 1
         or keys.shape != positions.shape

@@ -1,5 +1,3 @@
-"""Verify two sealed scan policies and grade the original catalogue and exchange tasks."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,19 +15,18 @@ from scripts.discovery import refit_model_data as data
 from scripts.discovery import scan_grade_issue as issuer
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "a56f1f616f6edc6da9fe9c6f8335708ad48ada88d086f4e71391b9589cc65422"
+JUDGE = "447bab57b62b7b54a3ba416c932447d6d234174a4f8cbe4c1ba843c000d7d103"
 REFERENCE = "d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14"
 HARD = "bb4e02e195f4f60d3f7f1f8aeb808685467ddb78f82d61bd8ae1c05065b40ce2"
 ORDER = "e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
 EXCHANGE = "d87c5a6be64f853c1f02f944ab504c011380489bc857f158c32e810c885a8f4d"
-EXCHANGE_CODE = "07f5eca05a8c29d1e450eb4cd16d1deb7b66738ef405a0cbece4472276b20e3c"
+EXCHANGE_CODE = "17e6bea7cf8072b60f2f06a51e7dd1b51b715d26ea9584291ce7ce0392ea6804"
 PAIRS = (("paired", "catalogue"), ("diagonal", "catalogue"), ("paired", "diagonal"))
 ROOT = issuer.ROOT / "grade"
 
 
 def reconcile(report, references, eligible):
-    """Prove exact population parity and all historical catalogue and contrast means."""
     cells = report["cells"]
     for reference in references:
         for name, old in reference["cells"].items():
@@ -69,7 +66,6 @@ def reconcile(report, references, eligible):
 
 
 def reciprocal(c, p, use, scores):
-    """Extract only the four observed entries for each measured isomer pair."""
     a, b = p.a[use], p.b[use]
     require(len(a) > 0 and (a < b).all() and (c.bank.group[a] == c.bank.group[b]).all(), "exchange endpoints")
     comp = exchange.component_labels(np.column_stack((c.family[a], c.family[b])))
@@ -183,7 +179,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

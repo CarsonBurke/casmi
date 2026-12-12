@@ -1,11 +1,3 @@
-"""lab.py's release-train variants: an empty spec reproduces the base (`inc`'s) matrices bit for bit.
-
-The tests on a lab of their own (tmp_path) always run. Those on the lab's real scratch (LAB_SCRATCH: its base prep,
-data/tmp/ranker_20261121, `lab.py prep`) are integration checks that write variants into it, take about a minute,
-3 GB of disk and up to 10 GB of memory, so they run only when asked, through the host's admission:
-    CASMI_LAB=1 scripts/host/cpujob --mem 10G --threads 4 --name ranker-test-variant -- uv run pytest tests/scripts/test_ranker_variant.py
-"""
-
 import json
 import os
 import shutil

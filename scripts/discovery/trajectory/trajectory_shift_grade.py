@@ -1,5 +1,3 @@
-"""Open only exposed signed outcomes for all shifted-chemistry prices together."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ PREVIOUS = {
 
 
 def drawing_ids(fit):
-    """Anonymous roster of distinct drawings ever offered, including all negatives."""
     trial = issued.issue.TRAIN
     desc = issued.event_fit.verify(trial, fit)["inputs"]
     doc, cols = fit_routes_bridge._manifest(desc["bridges"])
@@ -135,7 +132,7 @@ def assess(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(PREVIOUS))
     args = parser.parse_args()

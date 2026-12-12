@@ -1,5 +1,3 @@
-"""Joint validation must compare the same evidence and count the entire roster."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Fit fixed, source-held logistic models on certified physical records only."""
-
 from __future__ import annotations
 
 import argparse

@@ -1,5 +1,3 @@
-"""Independent partner-fold fits of posterior odds against the catalogue."""
-
 from time import perf_counter
 
 import numpy as np
@@ -57,7 +55,6 @@ def labels(ids, indexed, valid, fixed):
 
 
 def objective(x, theta, base, y, penalty):
-    """Dense 256-way continuation plus an implicit null logit at zero."""
     z = (theta.float() @ x.T).view(-1, *base.shape) + base
     norm = torch.logaddexp(torch.logsumexp(z, dim=-1), z.new_zeros(()))
     loglike = norm - (z.masked_fill(~torch.isfinite(base), 0.0) * y).sum(-1)

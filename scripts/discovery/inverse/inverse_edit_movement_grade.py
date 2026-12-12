@@ -1,5 +1,3 @@
-"""Grade frozen measured-parent hypotheses on the exposed historical panel."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 

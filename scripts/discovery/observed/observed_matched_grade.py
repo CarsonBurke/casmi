@@ -1,5 +1,3 @@
-"""Grade raw physical trials against their immutable matched response tapes."""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +45,6 @@ def comparisons(run, arms, pairs):
 
 
 def replay(run, fit, pin, anchors):
-    """Verify controls everywhere before opening any reference outcomes."""
     effects, issued = direct.load(run, fit, pin)
     require(anchors and all(t.arms for t in anchors), "missing matched controls")
     for source in anchors:
@@ -70,11 +67,6 @@ def replay(run, fit, pin, anchors):
 
 
 def competition(menu, scores, slot, family, pairs, *, draws=8192):
-    """Score both assignments and all isomers in a single fixed ordering.
-
-    The symmetric rival maximizes the larger of the two conditional probabilities,
-    so changing the sign of the contrast cannot change the selected alternative.
-    """
     g = geometry.Geometry(menu.groups, menu.scores)
     hit = np.flatnonzero(slot < menu.sid.shape[1])
     require((menu.sid[hit, slot[hit]] >= 0).all(), "missing answer")

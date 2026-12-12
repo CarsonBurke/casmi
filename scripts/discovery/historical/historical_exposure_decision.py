@@ -1,10 +1,3 @@
-"""Recover historical decision-layer training participation from the original W1 candidates.
-
-The v13 archive scored the exported mean of five fold models, unlike the
-original CV. An active training group enters four of those five optimizations.
-This is target participation, not proof of a memorized answer or a score lift.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -81,7 +74,6 @@ def verify_release():
 
 
 def slot_training(panel):
-    """See casmi.absent.place.build/fit_weights and gate.model.Lists.null_y."""
     bench = pl.read_parquet(
         bound(BENCH + "queries.parquet"), columns=["qid", "query_index", "mol_id", "truth_key"]
     )
@@ -97,7 +89,6 @@ def slot_training(panel):
 
 
 def slot_targets(panel, bench, offset, release, key):
-    """A nonempty list with no answer still supplied a supervised null label."""
     require(
         len(offset) == len(bench) + 1
         and offset[0] == 0
@@ -127,12 +118,6 @@ def slot_targets(panel, bench, offset, release, key):
 
 
 def fit_masks(panel, slate):
-    """Replicate nonempty group tests in historical Arm1.fit and Arm2.fit.
-
-    A union64 mask blanked features only. The pre-raw-window proposal set was used in training.
-    Arm2 keeps a top channel head and explicitly inserts truth. Presence of both
-    channels and a positive therefore suffices regardless of within-head order.
-    """
     rows = slate.filter(pl.col("variant") == "ship").join(
         panel.select("qid", "truth_key"), on="qid", validate="m:1"
     )

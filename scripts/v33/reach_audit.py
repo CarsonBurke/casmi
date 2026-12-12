@@ -1,10 +1,3 @@
-"""Authenticate supervision for nonempty, fully scored training slates.
-
-A missing numeric target alone is ambiguous. It can also represent an
-unlabelled serving example. Verify it against the independently judged keys.
-Only the training audit handles this metadata.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -106,7 +99,6 @@ class ReachAudit:
                 )
 
     def verify_training_fit(self, init_digest: str | None = None, *, warm_start: bool = False):
-        """Apply the experiment-specific quarantine only to shared training exports."""
         if self.binding is not None:
             from scripts.v33.augment_acquisitions import verify_fit
 

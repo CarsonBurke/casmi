@@ -1,5 +1,3 @@
-"""Resident collation for disjoint bond-cut and residual formula supports."""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -86,7 +84,6 @@ class ResidualResident(ResidentCollator):
             (status["edge_overflow"] + status["hit_overflow"] + overflow, missing.sum()))
 
     def residual_items(self, descriptor, batch, molecular):
-        """Mass and term tensors before matching against the observed spectrum."""
         geom = self.geometry
         mol = descriptor[2:2 + self.shape.mols].long()[batch["spec_mol"].long()]
         key = (mol << 16) | batch["adduct_id"].long()
@@ -107,7 +104,6 @@ class ResidualResident(ResidentCollator):
 
 def residual_edges(mz: torch.Tensor, valid: torch.Tensor, observed: torch.Tensor, peak_spec: torch.Tensor,
                    capacity: int) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """Find all physical peak matches with one sorted m/z interval lookup per peak."""
     seq = torch.arange(len(mz), device=mz.device, dtype=torch.float64) * SCALE
     source = (seq[:, None] + torch.where(valid, mz, SCALE / 2)).reshape(-1)
     query = seq[peak_spec.long()] + observed

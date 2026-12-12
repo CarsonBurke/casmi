@@ -1,5 +1,3 @@
-"""Issue native, internal-transition and orientation-disrupted physical retrieval."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -64,7 +62,6 @@ def load(plan, pin):
 
 
 def delta(models, physical, ions):
-    """One application to a batch of whole, independent physical positions."""
     b = physical.batch
     by_owner = b._replace(candidate=physical.owner[b.candidate])
     sides = cleavage_features.sides(b)
@@ -80,7 +77,6 @@ def delta(models, physical, ions):
 
 @torch.no_grad()
 def sweep(models, ions, storage, store, order, active, cap, *, profile):
-    """A single graph replay per balanced block, addressed by native output offsets."""
     n = store.n
     out = torch.full((len(NAMES), n + 1), torch.nan, device="cuda")
     take = rel_reader_data.upload(order)
@@ -181,4 +177,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

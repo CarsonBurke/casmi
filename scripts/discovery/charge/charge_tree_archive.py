@@ -1,10 +1,3 @@
-"""Signed integration geometry on the original public physical address spaces.
-
-The FIT population uses virtual routes. Only the ordered drawing axis and
-directional adjacency enter the traversal. No measurement, answer, training
-split or selection result can become a field in this extension.
-"""
-
 from __future__ import annotations
 
 import json
@@ -54,7 +47,6 @@ def binding():
 
 
 def release(pin, role):
-    """Geometry only, with the same immutable chemistry order as each parent."""
     require(role in PINS, "unsupported integration role")
     proof = path_archive._receipt(TARGET, pin, binding())
     item = proof["files"][role]
@@ -68,7 +60,6 @@ def native(role):
 
 
 def assignments():
-    """Bind reuse to public drawing identity. Never return prices or owner data."""
     routes = path_archive._receipt(build.ROOT, PINS["fit"], build.binding())
     info, _ = fit_routes_two.manifest(routes["binding"]["paths"])
     first, spec = fit_routes_bridge._manifest(info["binding"]["bridge"])
@@ -90,7 +81,6 @@ def assignments():
 
 
 def intervals(role, doc, ordered):
-    """Yield ordered source starts, counts and destinations, all in undirected bonds."""
     if role != "fit":
         native_words = native(role)[2].read()[0]
         yield native_words, ordered[:, 0], ordered[:, 1], ordered[:, 0]

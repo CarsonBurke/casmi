@@ -1,12 +1,3 @@
-"""Optional label-free guard for one fixed slate of distinct metric keys.
-
-Callers supply strict orders (resolve ties and eligibility upstream) and a
-fixed ensemble of unconditional probabilities. Outside the slate earns zero.
-The paired expected RR@25 difference is linear in the posterior, so its
-minimum over all mixtures occurs at a supplied member. This says nothing
-about calibration, realized gains, or transfer to a deployment population.
-"""
-
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import isclose, lcm
@@ -25,8 +16,6 @@ class Posterior:
 
 @dataclass(frozen=True)
 class Comparison:
-    """Proposal minus current incumbent, in ensemble order."""
-
     gains: tuple[float, ...]
 
     @property
@@ -66,12 +55,6 @@ def conservative_order(
     proposals: Iterable[Sequence[str]],
     ensemble: Iterable[Posterior],
 ) -> Decision:
-    """Accept only strict improvements for every member, in proposal order.
-
-    Each proposal is a full permutation. Rejected proposals never become the
-    reference. The final bound compares directly to the original baseline
-    because different members may be worst at different steps.
-    """
     incumbent = tuple(baseline)
     keys = set(incumbent)
     if len(keys) != len(incumbent) or any(not isinstance(k, str) or not k.strip() for k in keys):

@@ -1,5 +1,3 @@
-"""Grade signed 15-way challenge tapes against the frozen incumbent and paired controls."""
-
 import numpy as np
 from scipy.special import logsumexp
 from threadpoolctl import threadpool_limits

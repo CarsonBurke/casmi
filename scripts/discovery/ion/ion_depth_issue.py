@@ -1,5 +1,3 @@
-"""Seal all receiver prices on the 40887 catalogue with paired scan projections."""
-
 import argparse
 import json
 
@@ -111,4 +109,4 @@ if __name__ == "__main__":
             json.dump(report, f, allow_nan=False, indent=2)
         print(path, digest(path), report["cells"]["all"]["scores"], report["scope"])
     else:
-        TRIAL.run(description=__doc__, binding=binding, load=load)
+        TRIAL.run(binding=binding, load=load)

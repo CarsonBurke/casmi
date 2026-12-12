@@ -1,10 +1,3 @@
-"""Fit/profile SpecWorld retrieval against the signed V4 measured training roles.
-
-    python -m scripts.specworld.train_stage1 profile --out PATH
-    python -m scripts.specworld.train_stage1 train --steps N --out PATH
-    python -m scripts.specworld.train_stage1 eval --checkpoint PATH --out PATH
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +30,6 @@ FORMAT = "casmi-specworld-stage1-v1"
 
 
 def spectrum_arrays(store, scans, vocab, *, max_scans, max_peaks):
-    """Build one row per multi-scan view from frozen raw acquisitions."""
     scans = [list(ids)[:max_scans] for ids in scans]
     b = len(scans)
     width = max(1, max(map(len, scans)))
@@ -101,8 +93,6 @@ def molecule_batch(atom, bond, valid, cfg):
 
 
 class Stage1Data(FitData):
-    """Reuse the V4 role audit and size-aware graph scheduling, with multi-scan views."""
-
     def __init__(self, max_scans, max_peaks):
         super().__init__()
         self.vocab = {name: i for i, name in enumerate(self.raw.adducts.names)}
@@ -151,7 +141,6 @@ class Stage1(nn.Module):
 
 
 def query_reference(objective, stream, buffer, batches):
-    """Freeze a fit-only reference from the current spectral weights."""
     total = torch.zeros_like(buffer)
     count = torch.zeros((), device=buffer.device, dtype=torch.long)
     for batch in islice(stream, batches):
@@ -165,7 +154,6 @@ def query_reference(objective, stream, buffer, batches):
 
 
 def centered_initial_audit(objective, stream, reference):
-    """Use disjoint fit visits for reference calibration and the step-zero audit."""
     fit_count = query_reference(objective, stream, reference, 32)
     stats = []
     for batch in islice(stream, 32):
@@ -299,7 +287,7 @@ def _fit(args, throughput):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="mode", required=True)
     for mode in ("train", "profile"):
         run = sub.add_parser(mode)

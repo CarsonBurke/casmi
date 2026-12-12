@@ -1,19 +1,3 @@
-"""Price joint K1+K2 composition counts at both the observed and integral terms.
-
-Construct Store once on a physical release. Call batch(index, b, k) after
-packing b (K1) and k (K2) with the same ordered menu index. Multiply
-directed primary rates by exp(-a1 * ctx.primary), and K2 measured routes by
-exp(-a2 * ctx.hits). Use ctx.integral(chain_rate, ring_rate, a2) for the
-complete K2 term. Both arrays contain log(m), not a multiplicative factor.
-Usual live masks and overflow rejection still apply. The exponents may
-differ but m includes all K1 and K2 opportunities in the drawing, even
-unmeasured ones. Hydrogen is counted before rearrangement.
-
-Device storage beyond static counts is linear in packed boundaries, events
-and candidates. The theoretical pair matrix is never materialized. Its
-analytic adjoint reuses the rate partials from the forward pass.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -231,7 +215,6 @@ class Context:
     descriptors: tuple[Tensor, ...]
 
     def integral(self, chain_rate: Tensor, ring_rate: Tensor, alpha: Tensor) -> Tensor:
-        """Return an FP32 vector per flattened candidate. Supports first derivatives."""
         if (
             chain_rate.shape != self.chain.shape
             or ring_rate.shape != self.ring.shape
@@ -255,7 +238,6 @@ class Context:
 
 
 def _fixture(store, index, b, k):
-    """Explicit pair enumeration on small CPU fixture batches only."""
     c, n = len(b.cut), index.numel()
     primary = torch.zeros(c * 2)
     hits = torch.zeros(len(k.hit))
@@ -300,8 +282,6 @@ def _fixture(store, index, b, k):
 
 
 class Store:
-    """Bind an immutable release, or calculate an on-demand raw projection once."""
-
     def __init__(self, bridge, two, device):
         role = getattr(bridge, "role", "")
         if role in ("fit", "receiver", "historical"):
@@ -323,7 +303,6 @@ class Store:
             self.counts = counts
 
     def batch(self, index: Tensor, b, k) -> Context:
-        """Packed K1+K2 batches and menu indices for exactly the same candidates."""
         if (
             not index.is_contiguous()
             or index.dtype != torch.int32

@@ -1,5 +1,3 @@
-"""Immutable arm order, no duplicate score axes, reproducible old subset."""
-
 import hashlib
 import io
 from functools import partial

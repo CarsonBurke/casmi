@@ -1,5 +1,3 @@
-"""Print the per-pair table and matched-control accounting from the frozen judge output."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ PHYSICAL = ("raw", "shared_correction", "unique_correction", "formula_normalizat
 
 
 def necessary(event, scale):
-    """Move from D to scale × pool. Hold the attained formula shift as a separate term."""
     changes = {k: (scale * x if k in PHYSICAL else (2 - scale) * x) for k, x in event["changes"].items()}
     margin = scale * event["pool"]
     require(abs(event["direct"] + sum(changes.values()) - margin) < 1e-10, "incomplete reversal")
@@ -23,7 +20,6 @@ def necessary(event, scale):
 
 
 def decomposition(events, summary, key):
-    """Weighted change attributed to selected owners and its complement on the signed roster."""
     row = summary["strict/all/combined_domains/" + key]
 
     def contrast(base, old):

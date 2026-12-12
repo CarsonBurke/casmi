@@ -1,5 +1,3 @@
-"""Learn a full spectral decision and the evidence remaining after a strong expert."""
-
 import json
 import sys
 from time import perf_counter

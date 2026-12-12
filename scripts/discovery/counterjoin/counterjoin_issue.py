@@ -1,5 +1,3 @@
-"""Build signed reciprocal products and reject contradictory examples before release."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -36,7 +34,6 @@ def unique_products(keys, length, first, last):
 
 @njit(cache=True)
 def hashes(values):
-    """Conservative collisions can only remove examples, never admit an equal prefix."""
     out = np.empty(len(values), np.uint64)
     for i in range(len(values)):
         h = np.uint64(0x84222325CBF29CE4)

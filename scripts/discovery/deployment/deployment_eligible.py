@@ -1,5 +1,3 @@
-"""Price the authorized subset of 39544 under the extra pre-clipping veto."""
-
 from __future__ import annotations
 
 import json
@@ -135,7 +133,6 @@ def source_check(rows):
 
 
 def corrected():
-    """Count the pre-neutral stages on actual source formulas, including charges."""
     record = census.cap.multiplex.file
     material = json.loads(record(nitrogen.OUT, INVENTORY).read_text())["census"]
     custody = json.loads(record(census.GUARD / "release/receipt.json", census.CONTROL).read_text())["counts"][

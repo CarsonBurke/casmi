@@ -1,5 +1,3 @@
-"""Grade the frozen acquisition-choice outputs with exact ties and paired component intervals."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ METRICS = ("rr", "top1", "nll")
 
 
 def measure(start, truth, partner, values):
-    """Truth and its original paired alternative are flat indices, one of each per query."""
     lo = start[:-1]
     n = np.diff(start)
     require(

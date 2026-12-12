@@ -1,5 +1,3 @@
-"""Tiny red-team fixtures. No TRAIN release or device required."""
-
 import hashlib
 import io
 from types import SimpleNamespace

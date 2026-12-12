@@ -1,5 +1,3 @@
-"""A masked IsoRefine comparison changes sampling only, with a witnessed historical control."""
-
 from __future__ import annotations
 
 import json

@@ -1,10 +1,3 @@
-"""Independent development judge for the complete, frozen Direct candidate order.
-
-No fits, candidate pruning or model selection. All acquisition scores are fixed
-before the judge sees answers. Ancestry changes which slots may move, never the
-set of candidates used upstream by the scorer or the grading denominator.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,8 +22,6 @@ SMALL = 20
 
 @dataclass(frozen=True)
 class Slots:
-    """Incumbent destinations in descending order within each eligible group."""
-
     incumbent: np.ndarray
     index: np.ndarray
     groups: np.ndarray
@@ -153,7 +144,6 @@ def account(c, scored, baseline, control):
 
 
 def _contrast_stats(estimates, left, right, *, joint):
-    """Bound memory by reducing a block of contrasts into one maximum per family draw."""
     delta = np.empty(len(left))
     ci = np.empty((2, len(left)))
     se = np.empty(len(left)) if joint else None
@@ -178,7 +168,6 @@ def _contrast_stats(estimates, left, right, *, joint):
 
 
 def _cell_estimates(key, mask, groups, values, counts):
-    """Combine equal policy columns within this cell, using the original shared family draws."""
     representatives = {}
     columns = np.array([representatives.setdefault(row.tobytes(), j) for j, row in enumerate(values[mask].T)])
     unique, back = np.unique(columns, return_inverse=True)
@@ -189,7 +178,6 @@ def _cell_estimates(key, mask, groups, values, counts):
 
 
 def intervals(family, cells, scores, pairs, *, draws=8192):
-    """Paired block bootstrap. Keep only class means for the joint exact-mix interval."""
     values = np.column_stack(list(scores.values()))
     require(np.isfinite(values).all() and values.min() >= 0 and values.max() <= 1, "invalid grades")
     _, groups = np.unique(family, return_inverse=True)
@@ -252,7 +240,6 @@ def original_arm(name):
 
 
 def comparisons(name, names):
-    """Contrast each treatment with controls under the same observation policy."""
     tape, arm = name.split("/")
     role = tape.removesuffix("_domains")
     corrected = role != tape
@@ -354,7 +341,7 @@ def run(tapes, projection, ancestry):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--projection", default=inputs.PROJECTION)
     parser.add_argument("--ancestry", default=inputs.ANCESTRY)
     parser.add_argument("--menu", choices=inputs.MENUS, required=True)

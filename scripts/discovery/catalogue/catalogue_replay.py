@@ -1,5 +1,3 @@
-"""Same 37973 content, fresh physical receipt. Labels stay separate until grade."""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,9 +15,9 @@ __all__ = ("ANSWER_SHA", "ROWS", "Catalogue", "load", "open_bank", "answers", "r
 
 ROOT = Path("data/tmp/discovery_catalogue_replay_20261211")
 RECEIPT_SHA = "33268276a66df33b98e283f19b29999506d3af3554f9ca21d461ed12c0fdf1b4"
-PRODUCER = "bd49254fe34a76bd80595f68179b421662cd569a6f9b9c9925e3a0866077e316"
-CONSUMER = "f96816eac965443b37078b539a6173e562078739d560380d90e7ae9102eced90"
-STREAM = "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d"
+PRODUCER = "c9f7945fb32d843d546dd79ba20a97f70d6bc1245e15266007745d71cc02d56f"
+CONSUMER = "c8b966a8a9d6d412c3f98f4e8acd8cd823d75e8d94a1a1a79b8ac294fb648a25"
+STREAM = "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4"
 CONTROL = "7bfbe387fa3e9ddbecec24baf5aced6ffded44faa4043138974da9f5acd15651"
 
 
@@ -47,7 +45,6 @@ def _proof():
 
 
 def load(*, verify_bits=False) -> Catalogue:
-    """Validate both receipts, original layout bytes and exclusively the new inode."""
     source, doc = _proof()
     return Catalogue(
         **original._layout(original.ROOT, source),
@@ -57,7 +54,6 @@ def load(*, verify_bits=False) -> Catalogue:
 
 
 def open_bank(pin):
-    """Same sparse query order as 38008, with new physical binding."""
     from scripts.discovery import refit_model_catalogue as stream
 
     require(
@@ -79,7 +75,6 @@ def open_bank(pin):
 
 
 def answers(bank: Catalogue):
-    """Attach the old per-formula witness only after checking both physical and semantic identity."""
     require(type(bank) is Catalogue and bank.sha256 == RECEIPT_SHA, "wrong replay bank")
     certified = load()
     for k in original.SHAPES:
@@ -103,7 +98,6 @@ def answers(bank: Catalogue):
 
 
 def receiver(bank):
-    """Judge only. Retain the original family exclusion and key alignment."""
     labels = original.panel_targets.load()
     index = labels.indices(bank.owners)
     family = labels.family[index]
@@ -117,7 +111,6 @@ def receiver(bank):
 
 
 def prepare(pin):
-    """Judge only. Authenticate the archived compact controls on the identical axes."""
     from scripts.discovery import isomer_grade_control as prior
 
     require(pin == CONTROL, "unknown historical controls")

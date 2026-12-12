@@ -1,5 +1,3 @@
-"""Post-grade decomposition on the already exposed 39334 prices. Aggregate output only."""
-
 from __future__ import annotations
 
 import json

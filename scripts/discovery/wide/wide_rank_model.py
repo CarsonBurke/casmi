@@ -1,9 +1,3 @@
-"""Numeric conditional logits under different censoring rules.
-
-The only new feature, in the optional offset arm, is whether the key lay
-outside the original slate. Neither support depends on a training target.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +37,6 @@ class Menu:
 
 
 def assemble(d, old, tail, centers, scale):
-    """Keep the original menu intact, including its normalization references."""
     mask = ~d.retain
     require(old.shape == (d.retain.sum(), WIDTH) and tail.shape == (mask.sum(), 7), "missing features")
     require(np.array_equal(old[:, :6], d.x[d.retain, :6]), "inconsistent origins")
@@ -78,7 +71,6 @@ def estimate(menu, truth, train, arm):
 
 
 def crossfit(menu, truth, families, split):
-    """Train with purged owners, then score every key of each held owner."""
     n = len(menu.start)
     require(len(families) == len(split) == n, "roster mismatch")
     require(truth.dtype == bool and truth.shape == menu.owner.shape, "invalid targets")
@@ -119,7 +111,6 @@ def crossfit(menu, truth, families, split):
 
 
 def losses(start, truth, score, outside):
-    """Log loss on the same full universe, including the outside outcome."""
     peak = np.maximum(np.maximum.reduceat(score, start), outside)
     counts = np.diff(np.r_[start, len(score)])
     z = np.add.reduceat(np.exp(score - np.repeat(peak, counts)), start) + np.exp(outside - peak)

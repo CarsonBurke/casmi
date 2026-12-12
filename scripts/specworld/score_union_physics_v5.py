@@ -1,18 +1,3 @@
-"""Score signed fixed slates by packed Physics-v5 likelihood in bounded chunks.
-
-The request binds slate (qid, metric_key, isomer_row), physical query spectra,
-an exact-drawing bridge (isomer_row, metric_key, packed_row), registered
-PackedStore and peak-feature sidecar, and native isotope counts for the
-requested physical pairs. Input references carry path, sha256 and bytes.
-Slates use strictly increasing (qid, metric_key) order. No graph or peak
-store is written. The bridge intentionally cannot stand in for generated
-drawings; their score provider needs a separately issued physical row.
-
-An optional swap_qid uses the matched donor's raw physical acquisition
-context. This explicit diagnostic is separate from the ranker's
-recipient-precursor-conditioned permutation and emits no issuance ledger.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -62,7 +47,6 @@ def _pinned(path: Path, sha256: str) -> Path:
 
 
 def _h1_sources(data: Path) -> dict:
-    """Bind the original legacy-first slate and physical part of the archived H1 read."""
     rebind = check_unsealed(data / H1_ROOT / "physics-v5/device-rebind.json")
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(rebind))
     nomination = _pinned(data / H1_NOMINATION / "nomination.json",
@@ -122,7 +106,6 @@ class CountedPairs:
 
     @classmethod
     def open(cls, root: Path, spec: dict, *, matching_law: str = "isotope"):
-        """Map large count columns read-only; accept small existing native NPZ counts."""
         if spec.get("matching_law", "isotope") != matching_law:
             raise ValueError(f"expected {matching_law} native count layout")
         hits = spec["widest"]
@@ -160,7 +143,6 @@ class CountedPairs:
 
 
 def query_views(queries: pl.DataFrame, ancestry: pl.DataFrame | None) -> pl.DataFrame:
-    """Validate acquisition uniqueness and exclude fit families in both views."""
     fields = ["qid", "spectra", *(["group", "family"] if ancestry is not None else [])]
     paired = "swap_qid" in queries.columns
     if paired and ancestry is None:
@@ -195,7 +177,6 @@ def query_views(queries: pl.DataFrame, ancestry: pl.DataFrame | None) -> pl.Data
 def bounded_chunks(
     slate: Path, bridge: pl.DataFrame, views: pl.DataFrame, *, max_terms: int = MAX_TERMS,
 ):
-    """Scan an ordered slate in bounded columns, with one exact physical drawing per key."""
     expected = bridge.select(*DRAWING, "packed_row").sort("isomer_row")
     if (max_terms < 1 or expected.is_empty() or any(expected.null_count().row(0))
             or expected["isomer_row"].is_duplicated().any()
@@ -240,7 +221,6 @@ def bounded_chunks(
 
 
 def pair_instances(rows: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Interleave both views by drawing so they can share graph encodes in a tile."""
     names = [name for name in ("right", "wrong") if name in rows.columns]
     widths = rows.select(pl.col(name).list.len() for name in names).to_numpy().astype(np.int64, copy=False)
     total = widths.sum(axis=1)
@@ -256,7 +236,6 @@ def pair_instances(rows: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
 def aggregate(rows: pl.DataFrame, ll: np.ndarray, cell: np.ndarray, wrong: np.ndarray, *,
               feature: str = "physics_v5") -> pl.DataFrame:
-    """Recover native bag-summed likelihoods, preserving exact fixed-slate identity."""
     if not np.isfinite(ll).all() or len(ll) != len(cell):
         raise ValueError("invalid native packed pair scores")
     paired = "wrong" in rows.columns
@@ -437,7 +416,6 @@ def h1_count_keys(slate: Path, bridge: pl.DataFrame, views: pl.DataFrame) -> np.
 
 
 def h1_order(mol: np.ndarray, scan: np.ndarray) -> np.ndarray:
-    """Make physical graph reads local while retaining the candidate-cell mapping."""
     return np.lexsort((scan, mol))
 
 
@@ -535,8 +513,6 @@ def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device,
 
 
 class _NativeCollator:
-    """Put native14 and packed graph data into the same preallocated host slot."""
-
     def __init__(self, shape, augmented, store, spectra, sidecar):
         from casmi.e2s.kpack import RaggedCollator
 
@@ -794,7 +770,7 @@ def run(data: Path, request: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--request", type=Path)

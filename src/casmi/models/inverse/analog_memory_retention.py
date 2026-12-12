@@ -1,5 +1,3 @@
-"""Once-per-peak occupancy and negative controls for two-boundary recognition."""
-
 from __future__ import annotations
 
 import math

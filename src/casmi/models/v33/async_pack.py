@@ -1,11 +1,3 @@
-"""Bounded CPU prefetch and store-free molecule subsetting for v33.
-
-The same instance buffer serves direct scoring, CPU workers and selected
-subsets. Worker reads lock only the size cache around shared state updates.
-Prepacked batches also retain a local molecule index so selected candidates
-and missed-truth auxiliaries can reuse sorted formulas and pair codes.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -64,12 +56,6 @@ def thread_safe_lookup_with_status(
     cache: MolGroupSizeCache,
     mols: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Thread-safe equivalent of ``MolGroupSizeCache.lookup_with_status``.
-
-    Reads and updates ``cache._keys`` / ``cache._sizes`` / ``cache._extra`` under a per-cache lock
-    while releasing the lock during ``ms.group_sizes`` calls so concurrent worker threads can run
-    ``Heavy3CutMolStore._upgrade_row`` in parallel without serialising on the cache lock.
-    """
     m = np.asarray(mols, dtype=np.int64).reshape(-1)
     n = int(m.size)
     if n == 0:
@@ -150,7 +136,6 @@ def prewarm_mol_group_sizes_parallel(
     threads: int | None = None,
     size_cache: MolGroupSizeCache | None = None,
 ) -> int:
-    """Pre-warm ``MolGroupSizeCache`` (and ``Heavy3CutMolStore`` 3-cut upgrades in parallel when present)."""
     r_arr = np.asarray(rows, dtype=np.int64).reshape(-1)
     if r_arr.size == 0:
         return 0
@@ -170,8 +155,6 @@ def prewarm_mol_group_sizes_parallel(
 
 @dataclass
 class HostPackedInstances(InstanceBuffer):
-    """A gathered CPU buffer with a molecule index for slicing without store reads."""
-
     mols: np.ndarray
     inst_to_mol: np.ndarray
     mol_to_local: dict[int, int]
@@ -185,8 +168,6 @@ class HostPackedInstances(InstanceBuffer):
 
 @dataclass
 class JointBatchInputs:
-    """Structure-independent CPU work shared by training, validation and serving."""
-
     inst_mc_rows: np.ndarray
     inst_scan_ids: np.ndarray
     eff_bags: list[JointBagSpec]
@@ -211,8 +192,6 @@ def _slate_signature(bags: Sequence[JointBagSpec]) -> tuple:
 
 @dataclass
 class PrepackedHostBatch(JointBatchInputs):
-    """Host inputs plus either the molecule pack or a verified frozen replay."""
-
     host_all: HostPackedInstances | None
     source: tuple
     joint_cfg: JointForwardPairformerConfig
@@ -260,7 +239,6 @@ def pack_mol_scan_host(
     edge_mult: int = 24,
     size_cache: MolGroupSizeCache | None = None,
 ) -> HostPackedInstances:
-    """CPU-only host packing matching ``pack_mol_scan_instances`` bit-for-bit, safe on worker threads."""
     mols, im, unique_sids, isp = instance_indices(inst_mc_rows, inst_scan_ids)
     cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
     na, nb, nu, nf, st_m = thread_safe_lookup_with_status(cache, mols)
@@ -298,7 +276,6 @@ def materialize_host_batch_to_device(
     host: InstanceBuffer | PrepackedHostBatch,
     device: torch.device,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
-    """Upload a CPU ``HostPackedInstances`` buffer to ``device`` and run ``gpumatch.expand`` + ``gpu_peak_features``."""
     h = host.molecules() if isinstance(host, PrepackedHostBatch) else host
     return h.to_device(device)
 
@@ -312,12 +289,6 @@ def pack_subset_from_host_batch(
     *,
     edge_mult: int = 24,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
-    """Pack a subset of ``(mol_row, scan_id)`` instances by slicing directly out of ``parent``'s host arrays.
-
-    Zero ``MolStore`` reads, zero ``Heavy3CutMolStore._upgrade_row`` calls, zero ``_sort_formulas`` /
-    ``_pair_codes`` recomputation. Produces bit-for-bit identical ``(batch, matching, meta)`` to
-    ``pack_mol_scan_instances(ms, spectra, sub_mc_rows, sub_scan_ids, device, edge_mult=edge_mult)``.
-    """
     h = parent.molecules() if isinstance(parent, PrepackedHostBatch) else parent
     sub_mols, sub_im, unique_sids, isp = instance_indices(sub_mc_rows, sub_scan_ids)
     sub_nm = int(sub_mols.shape[0])
@@ -360,7 +331,6 @@ def prepare_joint_inputs(
     batch_seed: int | None = None,
     generator: torch.Generator | None = None,
 ) -> JointBatchInputs:
-    """Apply one truncation, observed-peak and template policy on all paths."""
     if len(bags) == 0:
         raise ValueError("prepare_joint_inputs requires at least 1 bag")
 
@@ -506,11 +476,6 @@ def prepack_joint_batch_host(
     read_ahead: bool = False,
     frozen_reader: FrozenReader | None = None,
 ) -> PrepackedHostBatch:
-    """Prepare a complete ``PrepackedHostBatch`` purely on CPU (safe inside worker threads).
-
-    For reproducible multi-worker async execution, pass a per-batch ``batch_seed`` drawn sequentially
-    on the main thread rather than sharing a mutable ``torch.Generator`` across threads.
-    """
     inputs = prepare_joint_inputs(
         bags, spectra, joint_cfg, pairformer_cfg,
         training=training, batch_seed=batch_seed, generator=generator,
@@ -545,7 +510,6 @@ def candidate_scan_work(bag: JointBagSpec, k_total: int, max_scans_per_bag: int)
 
 
 def budgeted_slices(work: Sequence[int], max_bags: int, budget: int) -> Iterator[slice]:
-    """Greedy packing shared by the optimizer schedule and actual microbatches."""
     start, used = 0, 0
     for i, count in enumerate(work):
         if i > start and (i - start >= max_bags or (budget > 0 and used + count > budget)):
@@ -564,12 +528,6 @@ def build_budgeted_batches(
     k_total: int = 0,
     max_scans_per_bag: int = 4,
 ) -> list[list[JointBagSpec]]:
-    """Group ``bags`` sequentially under ``max_bags`` and an optional ``max_cand_scans`` budget.
-
-    Preserves input order (no sorting by size, so shuffled bag distributions remain unbiased).
-    A single bag whose ``eff_cands * eff_scans`` exceeds ``max_cand_scans`` is emitted alone as a
-    size-1 batch (never dropped). When ``max_cand_scans is None``, produces exact fixed-size slices.
-    """
     bs = max(1, int(max_bags))
     if max_cand_scans is None or int(max_cand_scans) <= 0:
         return [list(bags[i : i + bs]) for i in range(0, len(bags), bs)]
@@ -579,14 +537,6 @@ def build_budgeted_batches(
 
 
 class AsyncJointBatchPrefetcher:
-    """Bounded multi-worker CPU prefetcher yielding ``(sub_bags, PrepackedHostBatch)`` in exact input order.
-
-    Worker count is capped by ``casmi.compile_cache.grant()`` (respecting ``MLQ_CPUS`` / cpuset).
-    In-flight buffers are strictly bounded by ``prefetch_depth`` so host RSS never grows with shard size.
-    Per-batch RNG seeds are derived sequentially on the producer thread, making output 100% identical
-    regardless of ``num_workers`` (including ``num_workers=0`` synchronous mode).
-    """
-
     def __init__(
         self,
         batches: Sequence[Sequence[JointBagSpec]],

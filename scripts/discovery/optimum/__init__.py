@@ -1,9 +1,3 @@
-"""Score accounting for a fixed candidate policy and conditional counterfactuals.
-
-A missing answer can earn credit only if it enters and ranks. Improvements
-on answers already retained have a separate, finite remaining budget.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +45,6 @@ class Budget:
         return 1 - self.support
 
     def score_if(self, repair: Repair):
-        """Fractions are gross before the separately charged loss of existing credit."""
         return fsum(
             [
                 self.score * (1 - repair.loss),
@@ -61,7 +54,6 @@ class Budget:
         )
 
     def required_fraction(self, target, *, admit, rr_added, loss):
-        """Smallest fraction of the rank deficit to recover, or None if infeasible."""
         probabilities(target)
         fixed = self.score_if(Repair(0, admit, rr_added, loss))
         if fixed >= target:

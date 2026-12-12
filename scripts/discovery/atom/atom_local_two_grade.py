@@ -1,5 +1,3 @@
-"""All-owner diagnostics on independently sealed H1/NP500 price tapes."""
-
 import argparse
 
 import numpy as np
@@ -47,7 +45,6 @@ def read(name, model, pin):
 
 
 def labels(name, x):
-    """Only the grade stage joins truth and family."""
     actual = read_receipt(challenge.ROOT / f"{name}.json", STRESS[name])
     if name == "h1":
         path = prefix.d1.check_unsealed(prefix.d1.DATA / prefix.replay.REGISTRY_REL)

@@ -1,5 +1,3 @@
-"""Validate exact coverage diagnostics, negative controls and physical position locking."""
-
 from types import SimpleNamespace
 
 import numpy as np

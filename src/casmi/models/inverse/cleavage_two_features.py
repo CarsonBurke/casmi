@@ -1,12 +1,3 @@
-"""Fused physical features on two-boundary measurements.
-
-roots(b) gives local root fields for *every* ring bond. For an observed
-event, b.link identifies the two retained endpoints. sides(k1,b) gives
-actual retained inventory, then aggregate lost inventory. Two disconnected
-losses are never proposed as a product. marks(b,peaks,width) preserves K1
-units and uses the full two-boundary transfer range.
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -272,7 +263,6 @@ def _marks(HIT, MASK, CAND, PEAKS, OUT, N, WIDTH: tl.constexpr, BLOCK: tl.conste
 
 @torch.no_grad()
 def roots(b: Batch) -> Tensor:
-    """Local ring endpoint descriptors in the first sixteen K1 side units."""
     if b.ring.device.type == "cpu":
         return roots_reference(b)
     n = len(b.ring)
@@ -287,7 +277,6 @@ def roots(b: Batch) -> Tensor:
 
 @torch.no_grad()
 def sides(k1, b: Batch) -> Tensor:
-    """[E,2,16] retained product and aggregate neutral loss in K1 inventory units."""
     if b.hit.device.type == "cpu":
         return sides_reference(k1, b)
     n = len(b.hit)
@@ -313,7 +302,6 @@ def sides(k1, b: Batch) -> Tensor:
 
 @torch.no_grad()
 def marks(b: Batch, peaks: Tensor, width: int) -> Tensor:
-    """[E,32] signed event units from the K2 carrier and H-transfer code."""
     single._marks_check(peaks, width, b)
     if len(peaks) * width != len(b.whole):
         raise ValueError("different K2 observation order")

@@ -1,6 +1,3 @@
-"""`casmi.data.test_set`: a test molecule's query holds just its readable spectra (an adduct of the corpus
-vocabulary and at least one peak after cleaning); a molecule with none is no query."""
-
 import sys
 
 import numpy as np

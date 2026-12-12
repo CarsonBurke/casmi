@@ -1,9 +1,3 @@
-"""Count factual versus native expected mass in fixed evidence bins, before opening receiver labels.
-
-The diagnostic prices use a closed-form probability ratio from disjoint FIT
-queries. No learned ranker or score-grid choice participates in this assay.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -160,7 +154,6 @@ def ledger(pack, *, profile=False):
 
 
 def prices(pack, table):
-    """All 128-way prices on one fixed support. Outside events retain zero reward."""
     require(pack.menu.role == "receiver", "not a receiver assay")
     valid = pack.menu.valid
     z = pack.menu.scores
@@ -223,7 +216,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     args = parser.parse_args()
     with usage.Scope() as scope:

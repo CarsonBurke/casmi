@@ -1,5 +1,3 @@
-"""Tiny, answer-free adversarial pair and selection fixtures."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Keep inference and gate effects separate on arbitrary sparse structure pools."""
-
 import numpy as np
 
 from scripts.discovery import observed_issue_rank as rank
@@ -11,11 +9,6 @@ FIELDS = dict(
 
 
 def prices(native, graph, public, coeff, lengths, log_mass, *, arms=ARMS, adjustment=None):
-    """One owner. Return (selection priority, final logit) for each gate.
-
-    The same evidence recipe determines all final logits. A supplied formula
-    adjustment acts on the full model before selection and after selection.
-    """
     if not (
         native.shape == graph.shape == public.shape == (lengths.sum(),)
         and lengths.shape == log_mass.shape
@@ -54,13 +47,6 @@ def prices(native, graph, public, coeff, lengths, log_mass, *, arms=ARMS, adjust
 
 
 def order(bank, layout, z, graph, public, coeff, skeleton, resolve, *, arms=ARMS, depth=128, adjustment=None):
-    """Select over *every* eligible physical representative.
-
-    Return (arrays, audit). Arrays have axes [gate, owner, retained] in stable
-    selection order. Final decision score is 'scores', and 'gate' is the price
-    used to select. They agree for the full gate. A dict of additional, named
-    log-mass offsets can be supplied over the complete raw routes axis.
-    """
     n = len(bank.ids)
     routes = bank.search.routes
     if not (

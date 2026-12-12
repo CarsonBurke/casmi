@@ -1,4 +1,3 @@
-"""Measure conditional discrimination on fixed common product peaks."""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +21,6 @@ MEANS = ("yield_margin", "truth_kl", "rival_kl", "sqrt_yield_margin", "shared_si
 
 
 def mixture(signal, noise, log_range):
-    """Log density of the original observation-only gate mixture."""
     return np.logaddexp(signal - np.logaddexp(0., noise), -np.logaddexp(0., -noise) - log_range)
 
 
@@ -35,7 +33,6 @@ def conditional(left, right, weight):
 
 
 def linear_product(mz, intensity, a, b, mask):
-    """Coalesce duplicate observed coordinates with one predicted bin."""
     _, first = np.unique(mz[mask], return_index=True)
     if len(first) < 2:
         return None
@@ -249,7 +246,7 @@ def report(stage, replay, out):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--replay", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

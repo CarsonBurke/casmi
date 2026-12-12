@@ -1,5 +1,3 @@
-"""Replay 40688 and 40692 only on the predeclared FIT and two exposed controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -124,7 +122,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=["fit", *PREVIOUS])
     role = parser.parse_args().role
     path = fit.ROOT / (role + "_grade.json")

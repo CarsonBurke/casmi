@@ -1,10 +1,3 @@
-"""Original-order 39185 owner blocks with one physical posterior across all their pages.
-
-The source and each added block produce their own sparse mark states and
-one set of directed K1 messages. Added blocks are free to use a different
-budget. All source operations retain exactly their measured batch geometry.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,7 +15,6 @@ CONTROLS = ("plain", "split")
 
 
 def plans(cost, origin, owners, live, cap, *, target=1250000):
-    """Gather complete owner sets. Only additional events use variable capacities."""
     n = len(cost) - len(origin)
     old = trial.Batch(
         owners, owners, np.arange(len(owners), dtype=np.int32), np.zeros(len(owners), np.int32), cap
@@ -64,7 +56,6 @@ class Evidence:
 
 
 def partition(key, size):
-    """Map (...,96) mark keys to two disjoint (...,48) mark spaces."""
     return (key % 96 // 48) * (size * 48) + key // 96 * 48 + key % 48
 
 
@@ -100,7 +91,6 @@ def form(net, args, shift, *, split=False):
 
 
 def source(net, x, pooled, exposure, *, split=False):
-    """Exact original K1 second-pass and K2 sum at unmodified 39185 shapes."""
     context = torch.cat((pooled[x.side] - x.sent, pooled[x.side ^ 1]), dim=-1)
     hidden = F.silu(x.path + net.receive(context).tanh())
     mass = x.scale * (5 * (net.event(hidden).squeeze(1).float() * 0.2).tanh()).exp()
@@ -111,7 +101,6 @@ def source(net, x, pooled, exposure, *, split=False):
 
 
 def suffix(net, x, sent, pooled, weight):
-    """Project all reliability interventions at once on the additional events."""
     ctx = torch.cat((pooled[x.side] - sent, pooled[x.side ^ 1]), dim=-1)
     hidden = F.silu(x.path[:, None] + net.receive(ctx).tanh())
     mass = x.scale[:, None] * (5 * (net.event(hidden).squeeze(-1).float() * 0.2).tanh()).exp()
@@ -124,7 +113,6 @@ def suffix(net, x, sent, pooled, weight):
 
 
 def dose(net, table, plans):
-    """Use all measurements of each owner for the exposure cap."""
     layout = np.concatenate([np.stack((p.ids, p.group, p.shift)) for p in plans], axis=1)
     ids, groups, shift = torch.from_numpy(layout).to("cuda", non_blocking=True).unbind()
     width = len(plans[0].ids)

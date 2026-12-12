@@ -1,5 +1,3 @@
-"""Fresh PathIon law and donor-centred slate relative density scorer."""
-
 from __future__ import annotations
 
 import math
@@ -22,7 +20,6 @@ from casmi.omni.structure import FragmentEncoder
 
 
 def peak_marks(mz, weight, precursor, base, count):
-    """Four physical descriptors at a peak, with sqrt-intensity likelihood weights."""
     return torch.stack((
         mz / precursor.clamp_min(1),
         (precursor - mz) / 100,
@@ -32,8 +29,6 @@ def peak_marks(mz, weight, precursor, base, count):
 
 
 class ConditionedPathLaw(nn.Module):
-    """Model each drawn route with acquisition FiLM and independent transition logits."""
-
     def __init__(self, width, hidden):
         super().__init__()
         self.path = nn.Linear(width, hidden)
@@ -58,12 +53,10 @@ class ConditionedPathLaw(nn.Module):
 
 
 def parent_formula(v):
-    """The full neutral parent is the last mass-sorted formula of each graph."""
     return (v["m_formulas"].long().cumsum(0) - 1).clamp_min(0)
 
 
 def hard_slate_loss(scores, unit, mass):
-    """Mine the top eight rival scores as served, with crossed-scan margins."""
     cols = torch.arange(unit.live.shape[-1], device=mass.device)
     rivals = unit.live & (cols != unit.truth[..., None])
     order = torch.where(rivals, scores.raw.detach(), -torch.inf)
@@ -160,8 +153,6 @@ class PathIonScorer(nn.Module):
 
 
 class PathIonStep(nn.Module):
-    """Use the signed V4 unit, positive-scan and crossed donor grids unchanged."""
-
     def __init__(self, model, shape, hits):
         super().__init__()
         if model.readout is None:

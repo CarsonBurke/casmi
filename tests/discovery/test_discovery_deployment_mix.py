@@ -1,5 +1,3 @@
-"""Exact exposure, graph sharing and device-transfer schedule contracts."""
-
 from types import SimpleNamespace
 
 import numpy as np

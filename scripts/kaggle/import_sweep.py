@@ -1,9 +1,3 @@
-"""Import every `casmi` module of a source tree in this interpreter (the Kaggle-image venv: scripts/kaggle/kaggle_env.sh)
-and report the ones that fail, with the error's last line. One fresh process per tree, so trees don't share modules.
-
-usage: import_sweep.py SRC_DIR [SRC_DIR ...]   (each a directory holding casmi/; ahead of any inherited PYTHONPATH)
-"""
-
 from __future__ import annotations
 
 import json

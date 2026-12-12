@@ -1,5 +1,3 @@
-"""Audit signed 40469 predictions against identical tie rules and within-formula supports."""
-
 import json
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Synthetic measurement bags and temporary role receipts only."""
-
 import json
 from dataclasses import replace
 

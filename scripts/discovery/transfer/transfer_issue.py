@@ -1,5 +1,3 @@
-"""Issue the conditional error model on two fixed observation roles, without grade access."""
-
 from __future__ import annotations
 
 import argparse
@@ -219,7 +217,7 @@ def load(pin, fit, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--role", choices=ROLES, nargs="+", default=ROLES)
     args = parser.parse_args()

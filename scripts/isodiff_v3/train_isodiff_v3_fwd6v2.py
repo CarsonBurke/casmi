@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Train `IsoDiff-v3-Fwd6v2` (Direct Peak-Level Pairwise/Setwise Isomer Differentiator)
-on 100% H2-Alias-Clean frozen `Forward-v6b-v2-AliasClean` + H2-alias-filtered V4 hard-rival slates.
-
-Hard GPU efficiency design (targeting >= 480 W sustained on RTX 5090):
-  - Single clean Zero-CE backbone (`Forward-v6b-v2-AliasClean`, NO `Forward-v4.5` cliff).
-  - 2x packed tiles (`OWNERS=32`, `BASE_CAPS * tile_scale`) saturating RTX 5090 SMs.
-  - `torch.compile` on frozen trunk submodules + `IsoDiffV3Fwd6v2Arbitrator`.
-  - ZERO host syncs (`.item()`, `.cpu()`, `.any()`, `torch.nonzero`) inside the step loop.
-  - `pin_memory=True`, `non_blocking=True`, `prefetch(depth=4)`, BF16 Tensor Cores.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +58,6 @@ from scripts.specworld.train_fragment_reader import plateau_roles, prefetch  # n
 
 
 def scaled_tile_shapes(tile_scale: int = 2) -> tuple[IsoDiffTileShape, ...]:
-    """Build larger packed tile shapes (`OWNERS * tile_scale`) to saturate RTX 5090 SMs."""
     s = max(1, int(tile_scale))
     return tuple(
         IsoDiffTileShape(
@@ -89,8 +77,6 @@ def scaled_tile_shapes(tile_scale: int = 2) -> tuple[IsoDiffTileShape, ...]:
 
 
 class _PowerMonitor:
-    """Lightweight background nvidia-smi sampler to report mean/p90 GPU power (W) & util (%)."""
-
     def __init__(self, interval_s: float = 0.5):
         self.interval_s = interval_s
         self.watts: list[float] = []
@@ -144,10 +130,6 @@ def _filter_blocked_wrong_scans(
     donor_keys: np.ndarray,
     h2_blocked: set[str],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Rebuild CSR (wrong_offsets, wrong_scans) and donor_qids dropping any H2-blocked or unmapped donor.
-
-    Preserves exact CSR slices for all non-blocked owners without shifting subsequent owners' slices.
-    """
     n_owners = len(donor_keys)
     if len(wrong_offsets) != n_owners + 1 or len(donor_qids) != n_owners:
         raise ValueError(
@@ -181,7 +163,6 @@ def open_h2_clean_v4_feeds(
     tile_scale: int = 2,
     max_gen_rivals: int = 4,
 ) -> tuple[JoinedIsoDiffV3Feed, dict[str, int]]:
-    """Open 4-fold V4 hard-rival feeds with strict H2-alias-closure filtering on owners & rivals."""
     members = (
         pl.read_parquet(check_unsealed(V4_CORPUS / "members.parquet"), columns=["mol_id", "spectra"])
         .rename({"mol_id": "qid"})
@@ -443,7 +424,7 @@ def _save_trainable_ckpt(path: Path, model: IsoDiffV3Fwd6v2, ema: EMA, cfg: IsoD
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--forward-v6", type=Path, default=MAIN_ROOT / DEFAULT_FWD6V2_REL)
     ap.add_argument("--epoch-v2", type=Path, default=MAIN_ROOT / DEFAULT_EPOCH_V2_REL)
     ap.add_argument("--out", type=Path, required=True)

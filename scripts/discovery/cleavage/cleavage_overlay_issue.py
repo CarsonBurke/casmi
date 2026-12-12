@@ -1,5 +1,3 @@
-"""Gather only affected native atoms. Verify every bond by direct path enumeration."""
-
 from __future__ import annotations
 
 import json

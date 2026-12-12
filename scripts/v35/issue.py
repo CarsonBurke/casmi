@@ -1,5 +1,3 @@
-"""Issue precommitted neural comparisons on anonymous measured and Direct slates."""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +57,6 @@ def score(models, data, device):
 
 
 def verify(a, b, start):
-    """No rank reversals or creation or destruction of ties under rival permutation."""
     require(a.keys() == b.keys() and len(a) > 0, "changed arms")
     errors = {}
     for name, x in a.items():

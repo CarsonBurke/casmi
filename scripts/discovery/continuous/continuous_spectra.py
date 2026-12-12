@@ -1,5 +1,3 @@
-"""Role-isolated pooled spectra with linear interpolation on the fine mass grids."""
-
 from __future__ import annotations
 
 import hashlib
@@ -85,10 +83,8 @@ def _open(root, pin, role, expected):
 
 
 def load_fit() -> Spectra:
-    """Load only the signed 70,902 fitting owners. No other observation file is opened."""
     return _open(ROOT / "fit", FIT, "fit", EXPOSURE["fit"])
 
 
 def load_receiver() -> Spectra:
-    """Load the signed 18,038 TRAIN receiver owners for a separately frozen scoring task."""
     return _open(ROOT / "receiver", RECEIVER, "receiver", EXPOSURE["receiver"])

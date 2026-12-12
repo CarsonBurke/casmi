@@ -1,9 +1,3 @@
-"""Compare measured raw E likelihood order before and after changing the rival set.
-
-This separate consumer reads existing scores and routes, never an identification
-target. Source and outcome distinctions here do not feed the issuer.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -111,7 +105,7 @@ def check(arm, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("arm", choices=e.ARMS)
     parser.add_argument("pin")
     args = parser.parse_args()

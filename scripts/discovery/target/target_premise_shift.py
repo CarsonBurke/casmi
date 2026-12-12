@@ -1,5 +1,3 @@
-"""Conditional rank composition checks for the historical v7 rank-moment analysis."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,13 +17,6 @@ RANK = np.arange(1, MAX_RANK + 1)
 
 
 def decode_rr(rr):
-    """Invert an archive's expected RR under a single uniform tie block.
-
-    For fixed first rank i, a block ending before 25 has only 25-i choices.
-    All longer blocks have credit sum(1/r, i..25) / length. Check the nearest
-    length analytically and its neighbors, rejecting any ambiguous placement.
-    A zero has zero mass at every observed rank whatever the tie block.
-    """
     rr = np.asarray(rr)
     require(np.all(np.isfinite(rr) & (rr >= 0) & (rr <= 1)), "invalid original credit")
     values, inverse = np.unique(rr, return_inverse=True)
@@ -48,7 +39,6 @@ def decode_rr(rr):
 
 
 def w1_ranks(data=Path("data")):
-    """Project only original v7 RR from the registered W1 exact roster."""
     panel, masks, _ = deltas.exact_roster(*roster(data))
     indices = pl.read_parquet(checked(data / INDICES, deltas.SOURCES[INDICES]), columns=["mol_id"])
     grades = pl.read_parquet(checked(data / SCORES, deltas.SOURCES[SCORES]), columns=["qid", "rr_score_oof"])
@@ -62,14 +52,6 @@ def w1_ranks(data=Path("data")):
 
 
 def min_tv(histograms, low, high):
-    """Smallest total variation to any convex mixture of conditional tails.
-
-    The null can freely split each rank across channels, so only the conditional
-    tail mean RR constrains its shape. A compatible hidden mean can always be
-    achieved by a convex combination of the endpoint full distributions.
-    Replace their aggregate tail shape with any other having that mean and set
-    the generated share at each rank to generated credit / total credit.
-    """
     hist = np.atleast_2d(histograms)
     n, k = hist.shape
     require(n > 0 and k == MAX_RANK - 1 and np.all(hist >= 0), "invalid conditional histogram")

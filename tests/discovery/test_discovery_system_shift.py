@@ -1,5 +1,3 @@
-"""Small independent checks on released aggregate arithmetic."""
-
 import hashlib
 import itertools
 from fractions import Fraction

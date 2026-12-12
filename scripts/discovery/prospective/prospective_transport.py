@@ -1,5 +1,3 @@
-"""Chemistry and support census for GNPS/MassBank controls. No ranking or receiver-role assignment."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ def population():
 
 
 def neutral_eligible(parent):
-    """Require no seen elemental composition even via a charge suffix."""
     require(sha(custody.STRUCTURES) == custody.PINS[custody.STRUCTURES], "unknown formula source")
     raw = pl.read_parquet(custody.STRUCTURES, columns=["mol_id", "formula", "key", "train_ik14s"]).sort(
         "mol_id"
@@ -61,7 +58,6 @@ def neutral_eligible(parent):
 
 
 def literature(rows):
-    """Use only physical row correspondence, with an inverse-address equality check."""
     physical = catalogue._read("db_row")[rows]
     inverse = catalogue._read("db_to_row")
     require(np.array_equal(inverse[physical], rows), "mismatched public rows")
@@ -114,7 +110,6 @@ def lookup(data):
 
 
 def assignment(lit, absent, unknown, alternative):
-    """Candidate chemistry stratum. No assignment to a score or repeat condition."""
     strata = np.select([absent, lit > 10, lit >= 0], [0, 2, 1], default=3)
     unresolved = unknown | (alternative & (lit <= 10))
     return np.where(unresolved, -1, strata).astype(np.int8)

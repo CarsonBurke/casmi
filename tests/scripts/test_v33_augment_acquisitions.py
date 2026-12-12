@@ -1,5 +1,3 @@
-"""Small, owner-local measured scan and post-export quarantine fixtures."""
-
 import json
 from collections import Counter
 from types import SimpleNamespace

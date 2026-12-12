@@ -1,5 +1,3 @@
-"""Falsify candidate and route effects in reciprocal development comparisons."""
-
 from dataclasses import replace
 
 import numpy as np

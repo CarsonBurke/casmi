@@ -1,5 +1,3 @@
-"""Independent sparse reference and physical replay of recurrent device gathers."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +22,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def partition(key):
-    """Number distinct keys in first-observation order, independently of segment files."""
     _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
     order = np.argsort(first)
     numbering = np.empty_like(order, dtype=np.int32)
@@ -33,7 +30,6 @@ def partition(key):
 
 
 def reference(x, ids, cut, ring, capacity):
-    """Read the physical archive only. Ignore the precomputed family and bucket ids."""
     positions = (ids[:, None] * 128 + np.arange(128)).ravel()
     keep = positions < len(x.off) - 1
     slots = positions[keep]
@@ -96,7 +92,6 @@ def reference(x, ids, cut, ring, capacity):
 
 
 def check(x, store, cut, ring):
-    """Heavy, scattered, repeated and terminal dummy positions, then fail closed."""
     largest = int(np.diff(x.off[::128]).argmax())
     ids = np.arange(0, len(x.owner), len(x.owner) // 12, dtype=np.int32)
     ids = np.r_[ids, np.int32(largest), np.int32(store.max_id), np.int32(ids[0])]
@@ -121,7 +116,6 @@ def check(x, store, cut, ring):
 
 
 def expand(ids, owner, width):
-    """Independent expansion for the four physical schedules."""
     begin = np.flatnonzero(np.r_[True, np.diff(owner) != 0])
     lengths = np.diff(np.r_[begin, len(owner)])[ids]
     actual = lengths.sum(1)
@@ -228,7 +222,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("roles", nargs="+", choices=tuple(recurrence_batch.PINS))
     with usage.Scope() as scope:
         torch.use_deterministic_algorithms(True)

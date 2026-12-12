@@ -1,5 +1,3 @@
-"""Candidate-independent metadata shifts from exposed observed scans only."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,6 @@ def binding():
 
 
 def by_scan(peaks, count, ticks):
-    """Recover the independent observed scan ordinal without relying on ion order."""
     positive = peaks[..., 0] > 0
     row = np.nonzero(positive)[0]
     key = peaks[:, :, 5][positive]

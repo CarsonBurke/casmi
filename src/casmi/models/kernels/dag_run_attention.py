@@ -1,15 +1,3 @@
-"""SM75+ Triton FlashAttention over contiguous disjoint fragment runs with optional 128-bit DAG masks.
-
-Supports all three `FragmentCascadeBlock` inference modes in one zero-allocation, zero-sync,
-bitwise-deterministic FlashAttention kernel on Turing (Kaggle T4 SM75) through Blackwell (SM120):
-  - `dag_mode=0` (`exact_dag=False`): pure intra-run self-attention (SpecUni, Omni/E2E-v2, Forward-v4.0)
-  - `dag_mode=1` (`exact_dag=True`): 4-head 128-bit structural DAG mask (child, parent, disjoint, full)
-  - `dag_mode=2` (`exact_dag="hybrid"`): 2+2 hybrid DAG mask (child, parent, full, full; Forward-v5 & v4.5)
-
-Never materializes `(R, H, L, L)` masks or padded `(R, L_max, H, D)` buffers (0 MiB attention matrix VRAM),
-requires zero host-GPU synchronization, and works cleanly under `torch.use_deterministic_algorithms(True)`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -22,13 +10,10 @@ _LOG2_E = 1.4426950408889634
 
 
 def query_tile_for_head_dim(head_dim: int) -> int:
-    """Query tile size matching `_dag_run_flash_fwd_kernel`'s `BLOCK_M` for SM75 48 KiB smem safety."""
     return 32 if int(head_dim) >= 128 else 64
 
 
 class RunTilePlan(tuple):
-    """4-tuple `(q_start, q_end, k_start, k_end)` carrying its `query_tile` for zero-sync bounds checks."""
-
     query_tile: int
 
     def __new__(
@@ -51,12 +36,6 @@ def build_run_tile_plan(
     *,
     query_tile: int = 64,
 ) -> RunTilePlan:
-    """Device-only, zero-sync tile plan `(q_start, q_end, k_start, k_end)` for `triton_dag_run_attention`.
-
-    Each valid run `[s, e)` is partitioned into tiles of at most `query_tile` queries sharing the full
-    contiguous key span `[s, e)`. Empty tiles have `q_end <= q_start` and padding tiles have `k_end == 0`
-    so the Triton kernel handles them without any CPU-GPU sync.
-    """
     n = run.numel()
     dev = run.device
     if n == 0:
@@ -260,16 +239,6 @@ def triton_dag_run_attention(
     hi: torch.Tensor | None = None,
     exact_dag: bool | str = False,
 ) -> torch.Tensor:
-    """Run SM75+ Triton FlashAttention over contiguous fragment runs.
-
-    Args:
-        q, k, v: `(N, H, HD)` CUDA float16/bfloat16 tensors (HD in {16, 32, 64, 128}).
-        plan: `(q_start, q_end, k_start, k_end)` from `build_run_tile_plan` with matching `query_tile`.
-        lo, hi: `(N,)` int64 128-bit fragment atom masks (required when `exact_dag` is truthy).
-        exact_dag: `False`, `True`, or `"hybrid"`.
-    Returns:
-        `(N, H, HD)` tensor in `v.dtype` with invalid/padding slots strictly `0.0`.
-    """
     N, H, HD = q.shape
     if N == 0:
         return torch.empty_like(v)

@@ -1,5 +1,3 @@
-"""Spectrum-side per-peak noise model: candidate independence, the likelihood it defines, and fine-tuning plumbing."""
-
 from __future__ import annotations
 
 import math
@@ -40,7 +38,6 @@ def test_peak_features_describe_the_spectrum():
 
 
 def test_noise_is_candidate_independent(setup):  # noqa: F811 -- pytest fixture injection
-    """The same spectrum scored against different molecules gets the same per-peak noise logits."""
     store, spectra = setup
     torch.manual_seed(0)
     model = ForwardModel(replace(CFG, noise_gate="peak")).eval()
@@ -63,8 +60,6 @@ def test_noise_is_candidate_independent(setup):  # noqa: F811 -- pytest fixture 
 
 @pytest.mark.parametrize("autocast", [False, True])
 def test_noise_ignores_batch_position_and_neighbours(setup, autocast):  # noqa: F811 -- pytest fixture injection
-    """A spectrum's gate is the same wherever packing puts it and whatever it is packed with (also under BF16
-    autocast, where the gate runs in float32), so no batch composition reaches the candidates' scores."""
     store, spectra = setup
     torch.manual_seed(0)
     model = ForwardModel(replace(CFG, noise_gate="peak")).eval()
@@ -110,7 +105,6 @@ def test_starts_at_constant_gate_and_is_a_proper_mixture(setup):  # noqa: F811 -
 
 
 def test_per_peak_constant_gate_equals_spectrum_gate(setup):  # noqa: F811 -- pytest fixture injection
-    """With a constant gate the two likelihood forms agree."""
     store, spectra = setup
     n, batch = _peak_batch(store, spectra, [(1, [3, 4])])
     batch = {k: v.long() if v.dtype in (torch.int32, torch.uint8) else v for k, v in batch.items()}

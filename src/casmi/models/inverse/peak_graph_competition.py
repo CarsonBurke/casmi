@@ -1,11 +1,3 @@
-"""Learn a correction to a physical posterior on a set of distinct chemical drawings.
-
-The ion and molecule sets have different tokenizers and share the same attention
-stack. A measured ion's marked foreground likelihood is a bipartite edge, in
-both directions. Candidate order, raw indices and scan numbers never enter a
-learned projection. The prior selects the relevant disagreement between rivals.
-"""
-
 from __future__ import annotations
 
 import math
@@ -18,7 +10,6 @@ from casmi.inverse import rel_pool, relational
 
 
 def competition(marks: Tensor, valid: Tensor, prices: Tensor, available: Tensor):
-    """Two posterior moments, plus signed contrast against equally plausible drawings."""
     signal = marks.float().masked_fill(~(available[:, :, None] & valid[:, None, :]), 0)
     logp = prices.masked_fill(~available, -torch.inf).log_softmax(-1)
     weight = logp.exp()[:, None]
@@ -31,7 +22,6 @@ def competition(marks: Tensor, valid: Tensor, prices: Tensor, available: Tensor)
 
 
 def attention_bias(ions: Tensor, available: Tensor, diff: Tensor) -> Tensor:
-    """Conserve all valid edges. Missing marks are informative against positive rivals."""
     active = ions[..., 0] > 0
     same_scan = ions[:, None, :, 5] == ions[:, :, None, 5]
     n = available.shape[1]
@@ -68,8 +58,6 @@ class Block(nn.Module):
 
 
 class Reader(nn.Module):
-    """Joint listwise reader anchored at the exact frozen scalar score before training."""
-
     def __init__(self, width=384, depth=8):
         super().__init__()
         if width % 64 or not depth:

@@ -1,5 +1,3 @@
-"""Synthetic formula, proposal, nuisance and numerical checks for the groups comparison."""
-
 import json
 
 import numpy as np

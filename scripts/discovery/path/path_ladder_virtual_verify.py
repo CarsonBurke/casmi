@@ -1,5 +1,3 @@
-"""Replay the unchanged supplied and raw signed cut orders, without scores or labels."""
-
 from types import SimpleNamespace
 
 import numpy as np

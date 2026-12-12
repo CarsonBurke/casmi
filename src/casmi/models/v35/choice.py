@@ -1,5 +1,3 @@
-"""Physical evidence from a full competition. All keys share a measured peak axis."""
-
 from __future__ import annotations
 
 import torch
@@ -9,12 +7,6 @@ ARMS = ("unary", "pooled", "full", "context")
 
 
 class PeakCompetition(nn.Module):
-    """Pool a rival explanation of each peak and compare every candidate to it.
-
-    The scalar attention is over molecules at a fixed observed ion. Its cost
-    grows linearly with the number of structures, including for training.
-    """
-
     def __init__(self, arm: str, width: int = 32):
         super().__init__()
         if arm not in ARMS:
@@ -33,7 +25,6 @@ class PeakCompetition(nn.Module):
             self.summary[-1].weight.mul_(0.1)
 
     def forward(self, x: Tensor, g: Tensor, w: Tensor, valid: Tensor) -> Tensor:
-        """x [B,K,P,16], g [B,K,4], w [B,P], valid [B,K]. Higher wins."""
         h = self.encoder(x)
         y = self.local(h)
         if self.arm != "unary":

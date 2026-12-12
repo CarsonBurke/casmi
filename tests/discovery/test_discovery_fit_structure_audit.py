@@ -1,5 +1,3 @@
-"""The dense catalogue reference must be independent of the new sampler and its inputs."""
-
 from types import SimpleNamespace
 
 import numpy as np

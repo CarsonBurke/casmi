@@ -1,6 +1,3 @@
-"""Leave-one-scan predictive scoring and out-of-group prior transfer."""
-
-
 import numpy as np
 from scipy.special import softmax
 from threadpoolctl import threadpool_limits
@@ -94,7 +91,6 @@ def leave_one(owner, log_ion, n):
 
 
 def predictions(logits, offsets, log_ion, direction, permute):
-    """Return change in held log density and exact first derivatives at zero tilt."""
     q = softmax(logits[:, None, :] + offsets, axis=-1)
     transposed = log_ion.transpose(0, 2, 1)
     likelihood = np.exp(transposed.astype(float) - transposed.max(-1, keepdims=True))

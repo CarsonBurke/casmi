@@ -1,5 +1,3 @@
-"""Attribute fixed checkpoint identity decisions to explicit molecular coordinates."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +25,6 @@ N = 8
 
 
 def sample(width, truth):
-    """Evenly spaced in pseudo-random physical order, excluding only the answer."""
     m = min(N, width - 1)
     if not m:
         return np.array([], np.int64)
@@ -76,7 +73,6 @@ def queries(model, x, selected):
 
 
 def active_recall(logit, truth):
-    """Recall among the top k logits, k set to the true positive count for each owner."""
     out = np.empty(len(truth))
     for i in range(len(out)):
         k = int(truth[i].sum())
@@ -87,7 +83,6 @@ def active_recall(logit, truth):
 
 
 def margins(target, candidate, signal, prior):
-    """Candidate normalization and evidence attribution under one frozen spectrum."""
     nt = target.sum(1).astype(float)
     nc = candidate.sum(1).astype(float)
     scale = 40.0 / np.linalg.norm(signal, axis=1)

@@ -1,5 +1,3 @@
-"""Input directions available to the signed lineage response, without labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +50,7 @@ def audit(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     with usage.Scope() as scope:
         result = audit(parser.parse_args().fit)

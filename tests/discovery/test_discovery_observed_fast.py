@@ -1,5 +1,3 @@
-"""Independent compact rescue, duplicate and tie checks on deliberately small blocks."""
-
 from types import SimpleNamespace as NS
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Precision identification and proper-score diagnostics on tiny menus."""
-
 import numpy as np
 import pytest
 

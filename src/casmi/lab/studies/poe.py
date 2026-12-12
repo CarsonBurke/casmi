@@ -1,35 +1,3 @@
-"""A low-capacity, convex stage-2 combiner on a frozen shortlist: can about a thousand parameters replace the bag?
-
-Stage 2 is an 8-fit LightGBM lambdarank bag over about 140 hand-built features, trained on about 2,750
-simulated queries; single fits spread by SD .003–.01, so component effects under about .01 cannot be read
-in one fit. An earlier linear conditional logit on 25 raw features recovered all but .015 of the GBM
-(ABLATIONS "Stage-2 combiner", 2026-10-04): what it lacked was the query-relative, rank-based and
-formula-group reads, plus nonlinearity.
-
-This model keeps the per-query softmax and adds exactly those, while staying linear in its parameters:
-
-    s(row) = sum_j f_j(x_j(row)) + sum_b w_b * b(row)
-
-Each continuous feature x_j (an evidence score read within its query: z-score, gap to the formula's best,
-descending rank fraction; or a database prior) gets a piecewise-linear function f_j on a fixed knot grid; b are
-binary flags and one-hot kinds. The weighted per-query log-likelihood of the true rows is then convex in the
-parameters (a log-sum-exp of linear functions), so the optimum is unique: no seeds, no bags, no refit variance.
-Penalties: second differences of each f_j (smoothness) and an L2 ridge. Each f_j is parametrised by its slope
-and its second differences (`RAMPS`), not by its knot values: a constant shift of f_j cancels in the softmax, and
-with knot values that null direction plus a heavy smoothness penalty left L-BFGS ill-conditioned (no convergence
-in 3000 iterations at smooth 3). In this basis the smoothness penalty is a plain ridge on the curvature terms.
-
-Objective and readout follow the headline exactly: query weights `wh` (np/pub, obscurity 1), expected-tie
-MRR@25, and 0.22 of each query's RR with its truths' NP annotations cleared (`casmi.rank.as_non_np`); the loss
-mixes the as-is and cleared lists at the same 0.78/0.22. Clearing touches only truth rows' own columns, none of
-which enters a query-relative feature here (asserted), so the cleared list is the as-is list with the truth rows
-re-featurised. Folds are the stage-2 query folds of the A3 bag (`fold_map.parquet`), so the comparison with
-A3's out-of-fold `rank_score` is paired on identical queries and rows. Rows outside the shortlist rank below it
-in A3 too, so RR over the shortlist is the full-list RR.
-
-    uv run python -m casmi.studies.poe [--out DIR] [--drop PREFIX ...] [--only SCORE ...] [--extra TABLE ...] [--smooth S ...]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -80,15 +48,6 @@ def finite(x: pl.Expr) -> pl.Expr:
 
 
 def features(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (), absolute: list[str] = ()) -> pl.DataFrame:
-    """Continuous features (nulls kept) and flags for each row of `t` (sorted by qid).
-
-    `dbgap` evidence is also read as `<e>.dbgap`: a generated-only row's value minus the query's best database
-    candidate's, in query SDs (null on database rows). A database-membership intercept alone can only trade C2
-    against C3 (ABLATIONS November 8); this lets a generated row win only by out-explaining every known structure.
-
-    `absolute` evidence (calibrated scales such as spectral similarities) is also read on its own scale: `<e>.raw`
-    and `<e>.top`, the shortfall from the query's best. Query-relative reads cannot tell a near-exact match from
-    the best of weak ones."""
     q, f = ["qid"], ["qid", "formula"]
     ex = []
     db = pl.col("_db") if "_db" in t.columns else pl.any_horizontal([pl.col(c).fill_null(False) for c in DB_FLAGS])
@@ -122,7 +81,6 @@ def features(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (), absolu
 
 @njit(parallel=True, cache=True)
 def score_rows(theta, idx, frac, flags, rows, flag_off):
-    """s[i] = sum_j hat interpolation of theta at (idx, frac)[rows[i], j] + flags[rows[i]] . theta[flag_off:]."""
     n, F = len(rows), idx.shape[1]
     B = flags.shape[1]
     s = np.empty(n)
@@ -144,8 +102,6 @@ GRAD_BLOCK = 1 << 14
 
 
 def grad_rows(g, idx, frac, flags, rows, flag_off, n_params):
-    """The transpose of `score_rows`: d loss / d theta from d loss / d s. Partial sums over fixed blocks of rows,
-    added in block order (numpy, outside the parallel kernel): the same bits whatever the thread count."""
     return _grad_parts(g, idx, frac, flags, rows, flag_off, n_params, GRAD_BLOCK).sum(0)
 
 
@@ -172,9 +128,6 @@ def _grad_parts(g, idx, frac, flags, rows, flag_off, n_params, block):
 
 
 def list_nll(s, start, true, w, g):
-    """sum_q w_q (−log P(true | list q)) over the flat lists start[q]:start[q+1] of `s`; d/ds written to g.
-    Queries without a truth row (or with zero weight) contribute nothing. The per-query losses are summed by numpy,
-    outside the parallel kernel, whose own `sum` reduces in an order that varies from call to call."""
     return _list_nll(s, start, true, w, g).sum()
 
 
@@ -208,17 +161,11 @@ def _list_nll(s, start, true, w, g):
 
 
 def list_rank_loss(s, start, true, w, tau, kind, g):
-    """`_list_rank_loss`, its per-query losses summed by numpy (see `list_nll`)."""
     return _list_rank_loss(s, start, true, w, tau, kind, g).sum()
 
 
 @njit(parallel=True, cache=True)
 def _list_rank_loss(s, start, true, w, tau, kind, g):
-    """sum_q w_q f(r_q), r_q = 1 + sum over non-truth rows of sigmoid((s_i - s_t) / tau) the smooth rank of the
-    query's best truth row t; f = log r (kind 0) or 1 - 1/r (kind 1, smooth RR). d/ds written to g.
-
-    Unlike the list softmax, a rival far above the truth saturates, so a list whose truth cannot reach the top 25
-    (worth nothing to MRR@25) adds a bounded loss and little gradient."""
     Q = len(start) - 1
     loss = np.zeros(Q)
     for q in prange(Q):
@@ -251,8 +198,6 @@ def _list_rank_loss(s, start, true, w, tau, kind, g):
 
 @njit(parallel=True, cache=True)
 def list_hvp(s, z, start, true, w, c):
-    """Row coefficients c of the Hessian-vector product of `list_nll` at scores s along score direction z:
-    c_i = w (p_i (z_i − E_p z) − pt_i (z_i − E_pt z)), p the list softmax and pt its restriction to the truths."""
     Q = len(start) - 1
     for q in prange(Q):
         a, b = start[q], start[q + 1]
@@ -282,8 +227,6 @@ def list_hvp(s, z, start, true, w, c):
 
 
 class Design:
-    """One table's features as hat-basis coordinates: idx (flat index into theta of the lower knot), frac."""
-
     def __init__(self, feats: pl.DataFrame, cont: list[str], flags: list[str], stats: dict[str, tuple[float, float]]):
         n = feats.height
         self.idx = np.empty((n, len(cont)), np.int32)
@@ -301,8 +244,6 @@ class Design:
 
 
 class Lists:
-    """The queries `qsel` as padded softmax lists: positions of rows and of truth rows."""
-
     def __init__(self, qid: np.ndarray, true: np.ndarray, qsel: np.ndarray):
         keep = np.isin(qid, qsel)
         self.rows = np.flatnonzero(keep)
@@ -337,9 +278,6 @@ def expected_tie_rr(S: np.ndarray, L: Lists) -> np.ndarray:
 
 
 class Combiner:
-    """`share[q]` is query q's cleared-list share (`NON_NP_SHARE`, or 0 where clearing is not applied), indexed
-    by position in the sorted query ids `qids`; without them every query uses `NON_NP_SHARE`."""
-
     def __init__(self, asis: Design, cleared: Design, smooth: float, ridge: float, n_cont: int,
                  qids: np.ndarray | None = None, share: np.ndarray | None = None,
                  readout_share: np.ndarray | None = None, rank_loss: str | None = None, tau: float = 1.0):
@@ -351,7 +289,6 @@ class Combiner:
         self._hvp_cache: tuple[Lists, np.ndarray, np.ndarray, np.ndarray] | None = None
 
     def theta(self, u: np.ndarray) -> np.ndarray:
-        """Knot values and flag weights from the coordinates u (slopes, curvatures, flag weights)."""
         F = self.F * (KNOTS - 1)
         return np.concatenate([(u[:F].reshape(self.F, KNOTS - 1) @ RAMPS.T).ravel(), u[F:]])
 
@@ -359,7 +296,6 @@ class Combiner:
         return NON_NP_SHARE if self.share is None else self.share[np.searchsorted(self.qids, L.qids)]
 
     def scores(self, theta: np.ndarray, L: Lists) -> tuple[np.ndarray, np.ndarray]:
-        """Padded (as-is, cleared) score matrices for the lists L."""
         a, c = self.a, self.c
         S = L.pad(score_rows(theta, a.idx, a.frac, a.flags, L.rows, a.flag_off))
         Sc = S.copy()
@@ -389,12 +325,10 @@ class Combiner:
         return loss, gu
 
     def to_u(self, g_theta: np.ndarray) -> np.ndarray:
-        """The transpose of `theta`: a knot-value gradient as a coordinate gradient."""
         F = self.F
         return np.concatenate([(g_theta[: F * KNOTS].reshape(F, KNOTS) @ RAMPS).ravel(), g_theta[F * KNOTS:]])
 
     def hessp(self, u: np.ndarray, v: np.ndarray, L: Lists, w: np.ndarray) -> np.ndarray:
-        """Exact Hessian of `objective` at u times v (scores are linear in u, so H = J^T H_s J + penalties)."""
         a, c = self.a, self.c
         cached = self._hvp_cache
         if cached is None or cached[0] is not L or not np.array_equal(cached[1], u):
@@ -421,10 +355,6 @@ class Combiner:
         return self.to_u(h) / w.sum() + 2 * self.smooth * curv + 2 * self.ridge * v
 
     def fit(self, L: Lists, w: np.ndarray, u0: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
-        """Coordinates of the unique optimum by trust-region Newton (Krylov) on the exact Hessian; `u0` (e.g. the
-        neighbouring penalty's optimum) only changes the path. Converged: the gradient is within `GTOL`, whether or
-        not the optimizer said so (at the float floor trust-krylov can stop on "a bad approximation" after reaching
-        it, and which happens turns on the last bits of the sums)."""
         self._hvp_cache = None
         x0 = np.zeros(self.n_coef) if u0 is None else u0
         r = minimize(self.objective, x0, args=(L, w), jac=True, hessp=self.hessp, method="trust-krylov",
@@ -437,7 +367,6 @@ class Combiner:
                      "message": str(r.message), "grad_max": grad_max}
 
     def rank_objective(self, u: np.ndarray, L: Lists, w: np.ndarray) -> tuple[float, np.ndarray]:
-        """`objective` with the list softmax replaced by `list_rank_loss` (same penalties and normalisation)."""
         a, c = self.a, self.c
         theta = self.theta(u)
         s = score_rows(theta, a.idx, a.frac, a.flags, L.rows, a.flag_off)
@@ -465,23 +394,18 @@ class Combiner:
 
 
 def a3_rr(t: pl.DataFrame, L: Lists, share: np.ndarray | float = NON_NP_SHARE) -> np.ndarray:
-    """A3's own expected-tie RR on the same lists (its out-of-fold bag scores), with per-query cleared share."""
     a = L.pad(t["rank_score"].to_numpy()[L.rows])
     c = L.pad(t["rank_score_non_np"].to_numpy()[L.rows])
     return (1 - share) * expected_tie_rr(a, L) + share * expected_tie_rr(c, L)
 
 
 def lb_mix(q: pl.DataFrame) -> pl.DataFrame:
-    """`q` with `wh` rescaled so the classes carry the LB calibration's reachable mix (`LB_MIX`), pools kept
-    in their headline proportions within each class."""
     share = pl.col("wh").sum().over("cls") / pl.col("wh").sum()
     target = pl.col("cls").replace_strict(LB_MIX, return_dtype=pl.Float64)
     return q.with_columns(wh=(pl.col("wh") * target / share).fill_nan(0.0))
 
 
 def readout(q: pl.DataFrame, rr: np.ndarray, ref: np.ndarray, nboot: int = 4000, lb: bool = True) -> dict:
-    """Headline (sum of wh x RR), paired difference to `ref` with a (pool, cls)-stratified bootstrap, per cell
-    and per novelty bin; and, under `lb_mix`, the same headline, difference and interval."""
     wh = q["wh"].to_numpy()
     d = rr - ref
     rng = np.random.default_rng(0)
@@ -508,8 +432,6 @@ def readout(q: pl.DataFrame, rr: np.ndarray, ref: np.ndarray, nboot: int = 4000,
 
 
 def training_weights(q: pl.DataFrame, train_mix: str = "headline", e180: float = 0.0) -> np.ndarray:
-    """Per-query training weights (`q` sorted by qid): headline `wh`, optionally rescaled to the LB class mix, plus
-    e180 C1/C2 queries (zero in the headline) at `e180` times the mean positive weight. Readouts keep `wh`."""
     wt = (lb_mix(q) if train_mix == "lb" else q)["wh"].to_numpy().copy()
     if e180:
         e = ((q["pool"] == "e180") & (q["cls"] != "C3")).to_numpy()
@@ -518,10 +440,6 @@ def training_weights(q: pl.DataFrame, train_mix: str = "headline", e180: float =
 
 
 def cleared_shares(q: pl.DataFrame, clear: str = "all", readout: bool = False) -> np.ndarray:
-    """Per-query share of the NP-cleared list: everywhere, or only where the truth is a database member.
-
-    `none` trains on as-is lists only (real non-NP truths, e180, stand in for the cleared copies, whose nulled
-    annotations mark the truth); its readout keeps the members' share so arms stay comparable."""
     if clear == "all":
         return np.full(q.height, NON_NP_SHARE)
     if clear == "none" and not readout:
@@ -531,13 +449,11 @@ def cleared_shares(q: pl.DataFrame, clear: str = "all", readout: bool = False) -
 
 def designs(t: pl.DataFrame, evidence: list[str], dbgap: list[str] = (),
             absolute: list[str] = ()) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """As-is and NP-cleared feature tables, with database membership fixed on the as-is rows."""
     t = t.with_columns(_db=pl.any_horizontal([pl.col(c).fill_null(False) for c in DB_FLAGS]))
     return features(t, evidence, dbgap, absolute), features(as_non_np(t), evidence, dbgap, absolute)
 
 
 def route_count(t: pl.DataFrame, qids: np.ndarray) -> np.ndarray:
-    """Plain plus guided generation routes of each query's truth (max over its truth rows; −1 without a truth)."""
     r = (t.filter("is_true").group_by("qid")
          .agg((pl.col("n_routes").fill_null(0) + pl.col("guided_routes").fill_null(0)).max().alias("r")))
     out = np.full(len(qids), -1, np.int64)
@@ -546,8 +462,6 @@ def route_count(t: pl.DataFrame, qids: np.ndarray) -> np.ndarray:
 
 
 def strata(q: pl.DataFrame, routes: np.ndarray, rr: np.ndarray, ref: np.ndarray) -> dict:
-    """Unweighted mean RR by pool, class and whether the truth is regenerated (>= 2 routes), including the
-    zero-weight e180 pool: the test's truths need not have the eval truths' many routes (ABLATIONS November 8)."""
     d = q.select("pool", "cls").with_columns(rr=rr, ref=ref, many=routes >= 2, found=routes >= 0).filter("found")
     g = d.group_by("pool", "cls", "many").agg(n=pl.len(), arm=pl.col("rr").mean(), ref=pl.col("ref").mean())
     return {f"{p}/{c}/{'many' if m else 'few'}_routes": {"n": k, "arm": a, "ref": r, "delta": a - r}
@@ -555,7 +469,6 @@ def strata(q: pl.DataFrame, routes: np.ndarray, rr: np.ndarray, ref: np.ndarray)
 
 
 def resume_digest(paths: list[Path], recipe: dict) -> str:
-    """Bind finished fits to their exact inputs, implementation and penalty path."""
     inputs = []
     for path in paths:
         with path.open("rb") as stream:
@@ -565,11 +478,6 @@ def resume_digest(paths: list[Path], recipe: dict) -> str:
 
 def checkpoint_fit(comb: Combiner, L: Lists, w: np.ndarray, u0: np.ndarray | None,
                    path: Path, binding: str, fold: int, smooth: float, penalty: int = 0) -> tuple[np.ndarray, dict, bool]:
-    """Reuse completed coordinates, never partial optimizer work; save atomically after fitting.
-
-    Restoring coordinates (rather than knot values) preserves the next penalty's
-    warm start exactly. Held-out ranks are recomputed by the ordinary caller.
-    """
     if path.exists():
         try:
             saved = json.loads(path.read_text())
@@ -601,7 +509,6 @@ def checkpoint_fit(comb: Combiner, L: Lists, w: np.ndarray, u0: np.ndarray | Non
 
 def assert_clearing_unchanged(asis: pl.DataFrame, cleared: pl.DataFrame,
                             names: list[str], is_true: pl.Series) -> None:
-    """Compare one column pair at a time with the original Float64/sentinel semantics."""
     nontruth = ~is_true
     changed = False
     for name in names:
@@ -614,7 +521,7 @@ def assert_clearing_unchanged(asis: pl.DataFrame, cleared: pl.DataFrame,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/poe_20261105")
     ap.add_argument("--shortlist", type=Path, default=SHORT,
                     help="candidate table; defaults to the frozen A3 shortlist")

@@ -1,5 +1,3 @@
-"""Fit the whole-graph SpecWorld generator using only signed V4 measured owners."""
-
 from __future__ import annotations
 
 import argparse
@@ -102,8 +100,6 @@ def _mmap(path: Path, name: str) -> np.ndarray:
 
 
 class GeneratorData:
-    """View signed targets in packed graph order and preserve physical scan ownership."""
-
     def __init__(self):
         self.source = source = open_signed_fit(read_peak_features=False)
         members = source.members
@@ -222,7 +218,6 @@ def open_checkpoint(path: Path):
 
 
 def open_continuation(path: Path, expected: dict):
-    """Read the selected EMA of a completed, compatible signed V4 fit."""
     path = check_unsealed(path)
     checkpoint = check_unsealed(path.with_name("generator.pt"))
     fit = json.loads(path.read_text())
@@ -252,7 +247,6 @@ def open_continuation(path: Path, expected: dict):
 
 @torch.no_grad()
 def held_loss(model, data, args):
-    """Every look uses the entire fixed roster and identical posterior noise draws."""
     model.eval()
     total = torch.zeros((), device="cuda")
     with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
@@ -433,7 +427,7 @@ def _run(args, scope, throughput):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "train"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--continue-fit", type=Path, help="start a fresh optimizer from a previous signed train.json")

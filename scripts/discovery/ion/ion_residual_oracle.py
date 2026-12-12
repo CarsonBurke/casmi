@@ -1,5 +1,3 @@
-"""Empirical upper bounds for confidence-sensitive ion challenges. Never produces a fitted arm."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from casmi.eval.replay import require
 
 
 def breakpoints(gap, ion, value):
-    """Disjoint slot swaps. Equal breakpoints must enter the curve as a block."""
     require((gap > 0).all() and np.isfinite([gap, ion, value]).all(), "invalid challenger")
     rows = np.flatnonzero(ion < 0)
     ratio = gap[rows] / -ion[rows]
@@ -40,14 +37,6 @@ def linear(gap, ion, value):
 
 
 def monotone(gap, ion, value):
-    """Maximum utility when stronger incumbents can require stronger contrary evidence.
-
-    At each unique gap, j is the smallest opposing magnitude that would
-    justify a swap. j must be nondecreasing as we traverse increasing gaps.
-    Equal evidence and gap must receive the same decision. The last column
-    allows abstention. Zero utility can be dropped because the policy can
-    always be extended to the full set of gaps.
-    """
     relevant = (ion < 0) & (value != 0)
     if not relevant.any():
         return 0.0
@@ -62,7 +51,6 @@ def monotone(gap, ion, value):
 
 
 def shuffled(gap, ion, value, generated, draws=1024):
-    """Label-independent block shuffle. A search stress, not a significance test."""
     groups = []
     for channel in np.unique(generated):
         index = np.flatnonzero(generated == channel)

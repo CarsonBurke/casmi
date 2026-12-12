@@ -1,5 +1,3 @@
-"""Exercise the isolated negative proposer and the cross-arm failure path."""
-
 from __future__ import annotations
 
 import argparse

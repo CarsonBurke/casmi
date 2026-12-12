@@ -1,5 +1,3 @@
-"""Synthetic ragged Forward blocks, with an independent scan-major issue and rank oracle."""
-
 import hashlib
 import io
 from types import SimpleNamespace

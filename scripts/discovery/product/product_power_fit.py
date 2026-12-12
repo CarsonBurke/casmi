@@ -1,5 +1,3 @@
-"""Cross-formula physical fits with explicit competition for measured ion power."""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Bind exact Stage 3 scorer inputs and convert native bag scores into paired eval receipts."""
-
 from __future__ import annotations
 
 import argparse
@@ -169,7 +167,6 @@ def fit_inputs(train: dict, backbone: Path) -> dict:
 
 
 def fit_contract(comparative: Path, independent: Path) -> dict:
-    """Bind both saved training configurations and require one matched fit intervention."""
     import torch
 
     from casmi.isoformer.checkpoints import require_checkpoint
@@ -269,7 +266,7 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="phase", required=True)
     prep = sub.add_parser("stage")
     prep.add_argument("--table", type=Path, required=True)

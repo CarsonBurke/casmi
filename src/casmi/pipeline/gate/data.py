@@ -1,14 +1,3 @@
-"""Serving-time evidence for the write gate, aligned to the bench's development rows.
-
-Items are the rows the archived .510 release ordered (finite `release`, a competition key): catalogue rows (W1's
-shortlist after c2 fusion) and the writer's admitted structures. Evidence comes from the bench pack and the frozen
-evaluation manifest it was built from (`data/eval_lists/v1/rows.parquet`): listed rows join on (query, pool row),
-writes on (query, drawing). Nothing here reads the truth except `Items.cat_y`, `Items.w_y` and the fold key.
-
-Query evidence is grouped so that variants can drop a whole family (`GROUPS`); `membership` holds every
-catalogue-membership and popularity field, the shortcut the internal panels' selection rewards.
-"""
-
 from __future__ import annotations
 
 import re
@@ -45,8 +34,6 @@ def heavy_atoms(formula: str | None) -> float:
 
 @dataclass(frozen=True)
 class Items:
-    """Evidence in bench row order. `row` maps each item to its bench row; queries follow `queries`."""
-
     queries: pl.DataFrame
     cat_row: np.ndarray
     cat_q: np.ndarray
@@ -117,8 +104,6 @@ def load(bench: Bench, data: Path) -> Items:
 
 
 def query_evidence(bench: Bench, cat: pl.DataFrame, w: pl.DataFrame, written: pl.DataFrame, nq: int) -> pl.DataFrame:
-    """One row per bench query of the `GROUPS` columns; a missing channel takes its neutral value plus nothing else
-    (a query without writes has no write items, so the write offset never acts on it)."""
     top = pl.col("rank") == 1
     head = cat.group_by("qid").agg(
         c_s1=pl.col("s").first(),

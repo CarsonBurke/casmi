@@ -1,5 +1,3 @@
-"""Close the score-only nominations before looking at any owner answer."""
-
 from __future__ import annotations
 
 import argparse
@@ -184,7 +182,7 @@ def issue(head, products, scope):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--products", required=True)
     cli.add_argument("--head", required=True)
     args = cli.parse_args()

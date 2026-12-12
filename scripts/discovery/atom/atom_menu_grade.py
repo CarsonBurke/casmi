@@ -1,5 +1,3 @@
-"""Independent exposed-only grade for signed joint atom and peak decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -100,7 +98,6 @@ def historical(menu):
 
 
 def outcomes(ref, groups, score, support):
-    """Tie-aware exact catalogue grading, or literal archived lexical order, including empty rows."""
     hit = ref.hit & support
     require((hit.sum(1) <= 1).all(), "ambiguous answer")
     i = np.arange(len(hit))
@@ -133,7 +130,6 @@ def outcomes(ref, groups, score, support):
 
 
 def reprice(groups, base, effect, active):
-    """Add a logit to eligible choices without moving any source/formula mass."""
     from scripts.discovery.observed_transfer import _groups
 
     out = base.astype(np.float64, copy=True)
@@ -226,7 +222,7 @@ def grade(run, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("run")
     parser.add_argument("pin")
     args = parser.parse_args()

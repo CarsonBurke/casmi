@@ -1,10 +1,3 @@
-"""Fit one of three LR replacement controls on omni-full's fixed stage-2 roster.
-
-Pass the candidate-level LR scores as (qid UInt32, key String, lib_lr Float32).
-The held-negative filter changes fitting only. Scores retain the full shortlist
-and its original row order for omni-full's formula-fold and late-fusion reader.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +26,6 @@ FIT = {"folds": ro.FOLDS, "rounds": 600, "seed": 0, "max_neg": 2000, "hard_neg":
 
 
 def clean_guard():
-    """Read the active guard with this worktree's source-aware loader."""
     path = WORKTREE / "src/casmi/core/data/held_panels.py"
     name = "casmi._librival_held_panels"
     spec = spec_from_file_location(name, path)
@@ -45,7 +37,6 @@ def clean_guard():
 
 
 def banned_queries(bench, held, confirmation: pl.DataFrame) -> pl.Series:
-    """Queries with held owners, truth keys, scans or explicit outer embargo formulas."""
     q = bench.queries
     keys = pl.concat([held.keys, confirmation["key"]]).drop_nulls().unique()
     scan_rows = bench.scan_meta["spectrum_row"].to_numpy()
@@ -60,7 +51,6 @@ def banned_queries(bench, held, confirmation: pl.DataFrame) -> pl.Series:
 
 def training_mask(rows: pl.DataFrame, banned_qids: pl.Series, held_keys: pl.Series,
                   confirmation: pl.DataFrame) -> pl.Series:
-    """Only eligible canonical drawings enter training lists and within-query feature aggregates."""
     keys = pl.concat([held_keys, confirmation["key"]]).drop_nulls().unique()
     formulas = confirmation["formula"].drop_nulls().unique()
     return rows.select(
@@ -72,7 +62,6 @@ def training_mask(rows: pl.DataFrame, banned_qids: pl.Series, held_keys: pl.Seri
 
 
 def shortlist_keys(bench, candidates: pl.DataFrame) -> pl.Series:
-    """Bind packed metric keys to the physical shortlist ordinals consumed by rank.fit_boosters."""
     listed, idx = ro.shortlist_index(bench)
     order = np.argsort(idx)
     if not np.array_equal(idx[order], np.arange(len(candidates))):
@@ -85,7 +74,6 @@ def shortlist_keys(bench, candidates: pl.DataFrame) -> pl.Series:
 
 
 def attach_lr(candidates: pl.DataFrame, keys: pl.Series, lr: pl.DataFrame) -> pl.DataFrame:
-    """Overwrite the archived LM channel. Keep unsupported rows neutral via null."""
     if lr.schema != SCORE_COLUMNS:
         raise ValueError(f"expected LR columns {SCORE_COLUMNS}, got {lr.schema}")
     if (lr["qid"].null_count() or lr["key"].null_count() or (lr["key"] == "").any()
@@ -97,7 +85,6 @@ def attach_lr(candidates: pl.DataFrame, keys: pl.Series, lr: pl.DataFrame) -> pl
 
 
 def fit(arm_name: str, output: Path, lr_path: Path | None, lr_fit_path: Path | None, threads: int) -> dict:
-    """Persist the checked five-fold weights and one raw OOF score per shortlist row."""
     with usage.Scope(whole=True) as scope:
         bench = ro.bench()
         table = ro.OUT / f"cands_{NETWORK}.parquet"
@@ -193,7 +180,7 @@ def fit(arm_name: str, output: Path, lr_path: Path | None, lr_fit_path: Path | N
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--arm", choices=ARMS, required=True)
     parser.add_argument("--out", type=Path, required=True, help="directory for this one arm")
     parser.add_argument("--lr", type=Path, help="required for --arm lr")

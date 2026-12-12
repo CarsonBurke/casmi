@@ -1,5 +1,3 @@
-"""Publish pre-answer mixed prefixes and actual generated spellings for both roles."""
-
 from time import perf_counter
 
 import numpy as np
@@ -34,7 +32,6 @@ def binding():
 
 
 def prefixes(menu, ptr, doc, rows, skel):
-    """Only ever convert a possible winner or collision. Refill rejected prefixes."""
     raw, offset = ids.drawings(menu, doc)
     catalogue = rank.catalogue._read("skel")
     for key, pin in rank.KEY_TABLES.items():

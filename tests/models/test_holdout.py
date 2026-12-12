@@ -1,5 +1,3 @@
-"""An initialiser must have been kept from what the run it starts is kept from."""
-
 import json
 
 import numpy as np
@@ -35,8 +33,6 @@ def test_held_out_keys_are_every_query_key_and_every_excluded_molecule_key(tmp_p
     assert held_out_keys(splits, corpus).tolist() == ["KEYA", "KEYB", "KEYD"]
 
 def checkpoints(tmp_path, binding, splits="data/splits"):
-    """A pretraining and a forward checkpoint of one tiny tower graph, trained under `binding` (None: written
-    before checkpoints carried one)."""
     graph = nn.Linear(2, 2)
     extra = {} if binding is None else {"split_binding": binding}
     pretrain, forward = tmp_path / "pretrain.pt", tmp_path / "forward.pt"
@@ -106,7 +102,6 @@ def test_unbound_checkpoints_are_checked_on_what_they_record(tmp_path, corpus):
 
 
 def manifest(tmp_path, name, keys):
-    """A ranking manifest whose development queries have metric keys `keys`."""
     queries = tmp_path / f"{name}_dev.parquet"
     pl.DataFrame({"qid": np.arange(len(keys)), "key": list(keys)}).write_parquet(queries)
     path = tmp_path / f"{name}.json"

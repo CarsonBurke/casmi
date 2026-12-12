@@ -1,5 +1,3 @@
-"""Offline package for the original and conditional readers on split immutable sources."""
-
 from __future__ import annotations
 
 import json
@@ -82,7 +80,6 @@ def artifact(stage, name, bundle, doc, stamp):
 
 
 def probe(program, doc, members, bundle, stamp):
-    """Prove that assembly resolves to precisely the previously executed bytes."""
     with TemporaryDirectory(dir=ROOT) as tmp:
         work = Path(tmp)
         inputs = work / "input"

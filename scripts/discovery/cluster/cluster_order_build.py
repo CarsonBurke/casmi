@@ -1,5 +1,3 @@
-"""Pack only the authenticated 42022 physical slots into circuit inputs."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

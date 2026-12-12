@@ -1,5 +1,3 @@
-"""CPU integration verifier for a staged package. Only synthetic spectra and structures."""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +50,6 @@ def fixtures():
 
 
 def pair_reference(reader, grid, spectra, store, slots, names):
-    """Scalar reference using only the pre-existing pair issuer plus signed sums."""
     from casmi.forward.serve_scorer import _map_domain_name
 
     expected_domains = [_map_domain_name(i) for i in ("timsTOF", "Orbitrap", "QTOF", "Orbitrap")]
@@ -198,7 +195,7 @@ def run(package, identity, temp):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("package", type=Path)
     parser.add_argument("identity")
     args = parser.parse_args()

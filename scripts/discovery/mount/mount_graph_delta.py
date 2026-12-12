@@ -1,5 +1,3 @@
-"""Extract the clipped atom exceptions from verified native dictionary frames."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Synthetic slot exchange, ordered issuance and input checks."""
-
 from itertools import permutations, product
 
 import numpy as np

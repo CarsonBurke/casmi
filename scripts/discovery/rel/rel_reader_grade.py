@@ -1,5 +1,3 @@
-"""Adjudicate a frozen 128-way molecular reader with a genuine outside event."""
-
 from __future__ import annotations
 
 import argparse
@@ -41,7 +39,6 @@ DRAWS = round_grade.judge.DRAWS
 
 
 def verify_tape(tape, pin, menu):
-    """Authenticate the support and every mask before any answer attachment."""
     live = menu.valid
     require(
         menu.role == "receiver"
@@ -64,7 +61,6 @@ def verify_tape(tape, pin, menu):
 
 
 def positions(logits, target):
-    """The outside slot never displaces a molecule. Return its credit as zero."""
     n, k = logits.shape
     hit = target < k
     require(
@@ -80,7 +76,6 @@ def positions(logits, target):
 
 
 def posterior(logits, miss, target):
-    """Factor log loss into a support decision and a conditional key decision."""
     n, k = logits.shape
     hit = target < k
     shifted = logits.astype(float) - logits.max(1).astype(float)[:, None]
@@ -115,7 +110,6 @@ def evaluate(menu, labels, tape):
 
 
 def verify_reference(menu, labels, control):
-    """Reject even compensating changes that preserve an aggregate score."""
     ref, counts, order = join_decisions.control(read_depth.GRADE, len(menu.sid))
     require(
         np.array_equal(order[0], menu.sid[:, : metric.MAX_RANK])
@@ -127,7 +121,6 @@ def verify_reference(menu, labels, control):
 
 
 def verify_singletons(tape, singleton):
-    """Moving peak-to-scan assignments is an identity when the sole scan is fixed."""
     joint, scan = (tape.arms.index(k) for k in ("joint", "scans"))
     require(
         singleton.any()
@@ -138,7 +131,6 @@ def verify_singletons(tape, singleton):
 
 
 def rotation_rows(fit):
-    """Recover all sampled ordinals from the signed FIT witnesses, without touching fingerprints."""
     bank = fit.bits.bank
     source = {name: getattr(bank, name) for name in ("group", "formula", "off")}
     excluded = rel_bank_witness.exclusions(source, rel_bank.answers(bank))
@@ -163,14 +155,12 @@ def rotation_rows(fit):
 
 
 def contacts(rows, candidates):
-    """Membership by physical ID. Neither catalogue absence nor padding is a contact."""
     upper = np.searchsorted(candidates, rows, side="right")
     lower = np.searchsorted(candidates, rows)
     return np.where(rows >= 0, upper - lower, 0)
 
 
 def shared_support(group, target, reader, depth):
-    """Require exposed and unexposed returned keys at the same composition and control rank band."""
     hit = target < depth
     stratum = 3 * group + (target > 0) + (target >= metric.MAX_RANK)
     eligible = np.bincount(stratum, weights=hit)
@@ -255,7 +245,6 @@ def concentration(family):
 
 
 def paired(family, rank, risks, *, draws=DRAWS):
-    """Use one family draw for each comparison. Structure has no fitted null score."""
     pairs = tuple(combinations(range(len(ARMS)), 2))
     left, right = np.asarray(pairs).T
     delta = np.zeros((len(family), len(pairs), len(RANK) + len(RISK)))
@@ -278,7 +267,6 @@ def paired(family, rank, risks, *, draws=DRAWS):
 
 
 def calibration(probability, outside):
-    """Calibration of probability mass reserved for a missing key."""
     groups = np.minimum(9, (probability * 10).astype(int))
     output = {}
     for j in np.unique(groups):
@@ -309,7 +297,6 @@ def summarize(family, outside, rank, risks, probability, *, draws=DRAWS):
 
 
 def turnover(rank):
-    """Sum gains and losses on the original denominator, including censored observations."""
     result = {}
     for j, name in enumerate(READERS):
         d = rank[:, j, 0] - rank[:, -1, 0]
@@ -324,7 +311,6 @@ def turnover(rank):
 
 
 def omit_family(family, rank):
-    """Extremes of each reader's change vs Structure after leaving out one whole family."""
     _, index, counts = np.unique(family, return_inverse=True, return_counts=True)
     require(len(counts) >= 2, "no independent family")
     delta = rank[:, :-1, 0] - rank[:, -1:, 0]
@@ -399,7 +385,7 @@ def run(pin, fit_pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

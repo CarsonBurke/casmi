@@ -1,5 +1,3 @@
-"""Exposed development support and ranks of issued reference measurements."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ def resolve(role, ids):
 
 
 def audit(x):
-    """Rebuild every ordered identity before opening exposure labels."""
     for key, mask in (("order", True), ("external_order", x["external"])):
         proposed = issue.diagnostic_order({**x, "matched": x["matched"] * mask})
         require(np.array_equal(proposed, x[key]), "changed reference order")
@@ -148,7 +145,6 @@ def report(role, x):
 
 
 def check_alternate(x):
-    """Independently verify the owner's global veto and native recording address."""
     from scripts.discovery import panel_spectra
     from scripts.discovery import raw_references_library as source
 
@@ -207,6 +203,6 @@ def grade(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     grade(parser.parse_args().pin)

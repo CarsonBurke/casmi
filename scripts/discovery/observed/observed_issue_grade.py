@@ -1,5 +1,3 @@
-"""Grade frozen owner axes and rankings. No answer access at inference."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,6 @@ class Labels:
 
 
 def inventory(smiles, truth, banned):
-    """Search the entire key space after issuance, including other charge states."""
     path = catalogue.ISO / "ik14.npy"
     require(catalogue.sha(path) == RAW_KEY, "changed identity index")
     for name, sha in rank.KEY_TABLES.items():
@@ -82,7 +79,6 @@ def inventory(smiles, truth, banned):
 
 
 def addresses(bank, layout, visible):
-    """Recover score addresses through the issued inventory only. Never supply a missing inventory."""
     offering = []
     positions = []
     groups = []
@@ -140,7 +136,6 @@ def history(projection):
 
 
 def formula_group(names):
-    """Represent compositions absent from the physical index, including unsupported elements, as -1."""
     rows = []
     for name in names:
         counts = chem.parse_formula(name)
@@ -177,7 +172,6 @@ def prospective(projection):
 
 
 def closure():
-    """Refuse to attach any witness without the full set of precommitted rankings."""
     from scripts.discovery.observed_issue_release import PINS
 
     require(tuple(PINS) == issue.ROLES, "missing signed roles")
@@ -223,7 +217,6 @@ def labels(bank, layout, menus):
 
 
 def reciprocal(scores, position):
-    """Canonical comparison with actual serialized reciprocal rank as a secondary read."""
     above, tied = metric.place(scores, scores[position])
     better = int(above.sum())
     equal = int(tied.sum()) - 1
@@ -233,7 +226,6 @@ def reciprocal(scores, position):
 
 
 def compute(layout, z, menus, target):
-    """Attribute each answered owner's displacement to competitors outside its admitted formula."""
     n = len(target.family)
     rr = {k: np.zeros(n) for k in (*rank.POLICIES, "within")}
     deterministic = {k: np.zeros(n, np.int64) for k in rr}
@@ -347,7 +339,7 @@ def assessment(role, target, work):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=GRADE)
     role = p.parse_args().role
     root = issue.ROOT / role

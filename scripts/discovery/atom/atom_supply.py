@@ -1,5 +1,3 @@
-"""Train a production-only reader on signed catalogue and supplementary measurements."""
-
 import json
 import math
 import sys
@@ -41,7 +39,6 @@ WIDTHS = (*base.BUCKETS, 128)
 
 
 def combine(left, right):
-    """Append scan and peak address spaces independently, shift only the new table."""
     x, y = left.x, right.x
     fields = ("mz", "intensity", "pmz", "charge", "adduct", "ce")
     both = {k: torch.cat([getattr(x, k), getattr(y, k)]) for k in fields}
@@ -54,7 +51,6 @@ def combine(left, right):
 
 
 def schedule(rows, lengths):
-    """Keep each owner in exactly one batch, then complete the tail from earlier batches."""
     n = len(rows)
     bucket = torch.bucketize(lengths, torch.tensor(WIDTHS, device=rows.device))
     rand = torch.randperm(n, device=rows.device)

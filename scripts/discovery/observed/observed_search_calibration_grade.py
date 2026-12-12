@@ -1,5 +1,3 @@
-"""Evaluate both pre-registered calibration interventions after all rankings are signed."""
-
 from __future__ import annotations
 
 import argparse

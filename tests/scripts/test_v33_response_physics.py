@@ -1,5 +1,3 @@
-"""Only one acquisition contributes to each physical feature vector."""
-
 from types import SimpleNamespace
 
 import numpy as np

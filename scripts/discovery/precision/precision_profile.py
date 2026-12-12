@@ -1,5 +1,3 @@
-"""Time the complete per-batch ion precision operator on representative shapes."""
-
 import json
 
 import torch

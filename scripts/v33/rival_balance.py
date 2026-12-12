@@ -1,10 +1,3 @@
-"""Development-only covariate balance for the Arm A rival diagnostic.
-
-Run python -m scripts.v33.rival_balance under cpujob. The CLI never scores a
-model. For in-memory scores pass audit(scores=ScoreTape(...)) using the original
-dev shard order and metric-key sequences. No fitted corrections or gate changes.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,8 +35,6 @@ ROUTES = ("ADM", "BRICS", "move_regio", "beam2step", "guided", "isorefine")
 
 @dataclass(frozen=True)
 class ScoreTape:
-    """Physical scores in the same order as the explicitly supplied binding."""
-
     owner_ids: Sequence[str]
     metric_keys: Sequence[Sequence[str]]
     cleared_ll_phys: np.ndarray
@@ -67,11 +58,6 @@ class ScoreTape:
 
 
 def contrast_weights(seen: np.ndarray, strata: np.ndarray) -> np.ndarray:
-    """Signed overlap weights, +1 and −1 total per bag when there is support.
-
-    Within stratum s the seen slots get +n0_s / (n1_s+n0_s) each and the
-    unseen slots −n1_s / (n1_s+n0_s) each, before a common normalizer.
-    """
     if seen.dtype != np.bool_ or seen.ndim != 1 or len(strata) != len(seen):
         raise ValueError("Expected aligned binary membership and stratum rows")
     _, key = np.unique(strata, axis=0, return_inverse=True)
@@ -91,11 +77,6 @@ def _mean_difference(seen, unseen):
 
 
 def _bracket(seen, controls, strata, retrieval):
-    """Match each eligible positive using adjacent controls in the same stratum.
-
-    Do not extrapolate or use a positive of another fit role as a control.
-    Tied controls share weight equally. Their order in the bag is irrelevant.
-    """
     coeff = np.zeros(len(seen))
     for i in np.flatnonzero(seen):
         eligible = controls & (strata == strata[i]).all(axis=1)
@@ -115,7 +96,6 @@ def _bracket(seen, controls, strata, retrieval):
 
 
 def _bootstrap(groups, numer, denom, draws=2048):
-    """Paired formula bootstrap of mean contrasts, matching the query denominator each time."""
     _, ids = np.unique(groups, return_inverse=True)
     count = int(ids.max()) + 1
     sums = np.zeros((count, numer.shape[1]))
@@ -221,7 +201,6 @@ def _occurrences(counter):
 
 
 def analyze(bags, metas, forward, joint, negatives: Mapping[str, int], scores: ScoreTape | None = None):
-    """All score information enters after slot selection and is excluded from matching."""
     if not bags or len({b.owner_id for b in bags}) != len(bags):
         raise ValueError("Missing or duplicated development owners")
     if forward & joint:

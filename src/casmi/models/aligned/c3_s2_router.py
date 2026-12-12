@@ -1,21 +1,3 @@
-"""Zero-parameter Stage-2-native C3 absent-truth router using per-Dalton writer surprisal + E2E `p_absent`.
-
-Replaces the legacy `casmi.isoformer.c3_router` subprocess in `active-v7` at ZERO extra GPU compute:
-Stage-2 (`v7_stage2_infer.py`) already scores every DB candidate with `E2E-v10.2` (`e2e_p_absent`),
-`analog_v5_24k` (`writer_v5`), and `analog_v4_24k` (`writer`). Autoregressive writer log-likelihood
-sums over token length, so dividing each query's best DB negative log-likelihood by neutral precursor
-mass (`max(mass, 50.0)`) yields a length-normalized per-Dalton surprisal:
-
-    s2_router_score(q) = (
-        pct_rank(e2e_p_absent(q))
-        + pct_rank(-writer_v5_top1(q) / mass(q))
-        + pct_rank(-writer_v4_top1(q) / mass(q))
-    ) / 3.0
-
-Using tie-averaged within-batch percentile ranks in `[0, 1]` makes the score strictly order-invariant,
-outlier-proof, scale-invariant across labs/test batches, and completely free of fitted weights.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -32,11 +14,6 @@ MASS_FLOOR = 50.0
 
 
 def pct_rank(values: np.ndarray) -> np.ndarray:
-    """Tie-averaged, permutation-invariant percentile rank in `[0, 1]`.
-
-    Non-finite entries are imputed at the finite median (or `0.5` when all entries are non-finite)
-    so a single missing writer channel falls back neutrally without distorting the remaining channels.
-    """
     x = np.asarray(values, dtype=np.float64)
     n = len(x)
     if n == 0:
@@ -66,11 +43,6 @@ def query_neutral_mass(
     stage2_df: pl.DataFrame,
     spectra_dir: Path | None = None,
 ) -> np.ndarray:
-    """Return neutral precursor mass (Da, clamped `>= 50.0`) aligned to `queries['qid']`.
-
-    Uses `query_mass` (or `physical_neutral_mass` / `mass`) from `stage2_df` when finite, falling back
-    to adduct-corrected median neutral mass from `SpectrumStore(spectra_dir)` and finally `300.0 Da`.
-    """
     qids = queries["qid"].cast(pl.Int64).to_list()
     mass_map: dict[int, float] = {}
     for col in ("query_mass", "physical_neutral_mass", "mass"):
@@ -121,11 +93,6 @@ def s2_router_scores(
     v5_col: str = "writer_v5",
     v4_col: str = "writer",
 ) -> pl.DataFrame:
-    """Compute per-query Stage-2-native C3 router scores (`p_absent` in `[0, 1]`, `NaN` if unreadable).
-
-    Queries with zero finite rows in `stage2_df` receive `p_absent = NaN` so they are excluded by
-    `request_table` rather than falsely routed into C3.
-    """
     qid_dtype = queries.schema["qid"]
     q_base = queries.select("qid").unique("qid", maintain_order=False).sort("qid")
     if q_base.height != queries.height:
@@ -197,7 +164,6 @@ def route_stage2_c3(
     budget_pct: int = DEFAULT_BUDGET_PCT,
     stage2_proof: Path | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Select the top `budget_pct` C3 queries from Stage-2 scores, apply acquisition guard, and write receipt."""
     scored = s2_router_scores(stage2_df, queries, spectra_dir)
     guard = acquisition_guard(queries, spectra_dir)
     requests = request_table(scored.select("qid", "p_absent"), queries, guard, budget_pct=budget_pct)

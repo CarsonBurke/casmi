@@ -1,5 +1,3 @@
-"""Fixture checks for exact uniform-scan grades on the fixed Direct order."""
-
 from types import SimpleNamespace
 
 import numpy as np

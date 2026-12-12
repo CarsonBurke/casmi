@@ -1,10 +1,3 @@
-"""Bounded synthetic CPU microbenchmarks for V34 slate preparation.
-
-Run with python -m scripts.v34.slate_profile. Timings isolate operations, not
-an end-to-end step. Sampling and hashing model potential per-batch costs.
-One scan per owner isolates slot and peak permutations from scan selection.
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,16 +13,11 @@ from scripts.v34.slate_response import Partition
 
 
 def permutations(rng, counts):
-    """New position -> old position, independently inside each ragged segment."""
     starts = np.cumsum(counts) - counts
     return np.concatenate([start + rng.permutation(n) for start, n in zip(starts, counts, strict=True)])
 
 
 def remap(grid, slot_order, peak_order, peak_off):
-    """Permute offers and shared measured peaks without sorting the graphs again.
-
-    peak_order indexes packed scans. The returned indices address packed graph observations.
-    """
     slot_off, membership = slate_unary.gather(grid["slot_off"], slot_order)
     instance = grid["slot_instance"][membership]
     scan = grid["scan_ids"][instance]
@@ -39,7 +27,6 @@ def remap(grid, slot_order, peak_order, peak_off):
 
 
 def _measure(operations, repeats):
-    """Warm each path, then interleave samples. Keep checks and setup outside timing."""
     times = {name: [] for name in operations}
     for step in range(repeats + 1):
         for name, operation in operations.items():
@@ -53,7 +40,6 @@ def _measure(operations, repeats):
 
 
 def profile(slots, peaks, *, repeats=7):
-    """Use small, explicit shapes. A repeated graph exercises many-to-one membership."""
     slots, peaks = np.asarray(slots), np.asarray(peaks)
     if not (
         slots.ndim == 1

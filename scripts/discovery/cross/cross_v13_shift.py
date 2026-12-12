@@ -1,5 +1,3 @@
-"""Pre-outcome robustness panels for reference removal on the frozen owner axis."""
-
 import argparse
 import json
 

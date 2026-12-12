@@ -1,5 +1,3 @@
-"""Replay archived posterior selectors and reconstruct the development seed in memory."""
-
 import json
 from collections import Counter
 from pathlib import Path
@@ -23,7 +21,6 @@ def dense(x):
 
 
 def archive(data):
-    """Only project the W1 owner and family columns needed to link all panel views."""
     root = selection.ROOT
     require(not board._census(root) and verify_inputs(root)[1] == selection.PREP, "different archive")
     panel = pl.read_parquet(
@@ -73,7 +70,6 @@ def archive(data):
 
 
 def exposure(groups, merged, member):
-    """Count distinct owners, then selection exclusions with multiplicity across held blocks."""
     pairs = np.unique(np.column_stack((groups, merged)), axis=0)
     split = np.bincount(pairs[:, 1]) > 1
     hit = split[merged]

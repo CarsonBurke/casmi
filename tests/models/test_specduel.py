@@ -1,5 +1,3 @@
-"""Unit tests for SpecDuel: antisymmetry, permutation equivariance, absent-peak contrast, WL uniqueness, and custody."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -173,7 +171,6 @@ def test_step_zero_exact_forward_v4_parity_and_gradients():
 
 
 def test_comparative_absent_peak_falsification_and_shared_cancellation():
-    """Verify candidate-specific absent ion is flagged while shared absent ion cancels cleanly."""
     G, K, T, de = 1, 4, 8, 8
     top_mz = torch.zeros((G, K, T), dtype=torch.float64)
     top_p = torch.zeros((G, K, T), dtype=torch.float32)
@@ -238,7 +235,6 @@ def test_comparative_absent_peak_falsification_and_shared_cancellation():
 
 
 def test_wl_uniqueness_shared_vs_unique_atoms_and_fragment_projection():
-    """Two 4-atom isomers sharing a C-C-C chain, differing at atom 3 (O vs N)."""
     af = torch.zeros((8, 9), dtype=torch.uint8)
     af[[0, 1, 2, 4, 5, 6], 0] = 6
     af[3, 0] = 8

@@ -1,5 +1,3 @@
-"""Probe the strongest direct K1 competition within the joint visible support, including aliases."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

@@ -1,5 +1,3 @@
-"""Seal all policy scores and measure exact physical prefix work before export."""
-
 from time import perf_counter
 
 import numpy as np
@@ -83,7 +81,6 @@ def support(links, table):
 
 
 def initial(links, scores, sid, joint):
-    """Count molecules requiring actual export and catalogue conflicts, including boundary ties."""
     catalogue = index.catalogue._read("skel")
     spell, new, old_keys = set(), set(), set()
     for i, row in enumerate(sid):

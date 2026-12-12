@@ -1,5 +1,3 @@
-"""Pack static paired writer menus and their native measured evidence on the CPU."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ NP_SWITCH_WIDTH = 4
 
 def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int,
                 switches: dict | None = None) -> list[dict]:
-    """Match distinct truth keys within formula and ion, without reusing owners."""
     m_sp, sp_off = pack.m_sp, pack.sp_off
     remaining: list[dict] = []
     rng = np.random.default_rng(150)
@@ -80,7 +77,6 @@ def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int
 
 
 def menus(candidates: pl.DataFrame, cfg: writer.WriterConfig, minimum: int = CANDIDATES - 2) -> dict:
-    """Index candidate drawings on formula group at the native token limit."""
     ordered = (candidates.filter(pl.col("tokens").list.len().is_between(1, cfg.max_len - 2))
                .sort("group", "near_proxy", "np_member", "measured", "row",
                      descending=[False, True, True, True, False]))
@@ -92,7 +88,6 @@ def menus(candidates: pl.DataFrame, cfg: writer.WriterConfig, minimum: int = CAN
 
 
 def np_switch_menu(item: dict, peer: dict, switches: dict) -> list[dict] | None:
-    """Choose the closest certified NP row and a distinct owner-specific switch."""
     excluded = {item["key"], peer["key"]}
     catalog = sorted((c for c in item["menu"] if c["key"] not in excluded),
                      key=lambda c: c["near"] != item["mol_id"])
@@ -105,7 +100,6 @@ def np_switch_menu(item: dict, peer: dict, switches: dict) -> list[dict] | None:
 
 
 def split_pairs(pairs: list[dict]) -> tuple[list[dict], np.ndarray]:
-    """Partition on formulas before drawing complete batches of 16 queries."""
     rng = np.random.default_rng(218)
     counts = Counter(row["formula"] for row in pairs)
     formulas = sorted(counts)

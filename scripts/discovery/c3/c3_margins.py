@@ -1,9 +1,3 @@
-"""Fixed winner and full-roster controls for the signed Direct development issue.
-
-Read complete frozen slots and selectors before answers. No fitting, policy
-selection or owner rows in the aggregate release.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +38,6 @@ class Contest:
 
     @classmethod
     def bind(cls, start, owner, keys, score, truth):
-        """Use the actual panel leader or, if it wins, the strongest alternative."""
         n = len(start)
         sizes = np.diff(np.r_[start, len(owner)])
         require(
@@ -70,7 +63,6 @@ class Contest:
         return values[self.target] - values[self.rival]
 
     def standings(self, score):
-        """Pair crossing, expected top-one and expected capped RR on precisely the same slots."""
         require(score.shape == self.answer.shape and np.isfinite(score).all(), "invalid score intervention")
         above, level = metric.place(score, score[self.target][self.owner])
         strictly_beat = self.has & ~(above | level)[self.rival]
@@ -94,7 +86,6 @@ def aggregate_terms(data):
 
 
 def evidence_state(data, weight):
-    """Distinguish unobserved physical inputs from measured maxima and a raw search fallback."""
     selected = data["is_search"]
     writer = data["channel"] == 2
     shared = data["channel"] == 1
@@ -120,7 +111,6 @@ def evidence_state(data, weight):
 
 
 def check_packets(meta, data, ids):
-    """Independently bind each weighted slot to the saved receiver fold, never the deployment mean."""
     from scripts.v34 import slate_prior_inputs as source
 
     selected = source.slate_judge_inputs.panel_folds(ids)
@@ -160,7 +150,6 @@ def check_packets(meta, data, ids):
 
 
 def upstream(search, parts, data, group):
-    """Split nonlinear changes over all raw primary keys. The held roster cannot change."""
     from scripts.v34 import prior_limits_decompose as split
     from scripts.v34 import prior_limits_upstream as source
     from scripts.v35.pooled_terms import split_search
@@ -192,7 +181,6 @@ def upstream(search, parts, data, group):
 
 
 def bind():
-    """Only authenticated predictions and inputs enter this stage."""
     from scripts.v34 import prior_limits_upstream as source
 
     meta, data, search, _, parts = source.load_search()
@@ -269,7 +257,6 @@ def populations(panel, c, data, base):
 
 
 def change(base, alternative, include, has):
-    """A fixed pair can reverse even though some third key remains above the answer."""
     lost = include & has & (base["one"] == 0)
     defended = include & base["strict"]
     reversed_pair = lost & alternative["pair"]

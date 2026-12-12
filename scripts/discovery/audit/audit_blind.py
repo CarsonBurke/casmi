@@ -1,5 +1,3 @@
-"""Independent diagnostics for donor owner aliases and legacy checkpoint metadata."""
-
 import json
 import re
 from pathlib import Path

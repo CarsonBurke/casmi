@@ -1,5 +1,3 @@
-"""Empirical daughter spectra from held-family repetitions of one intermediate."""
-
 from time import perf_counter
 
 import numpy as np
@@ -45,7 +43,6 @@ def questions(x):
 
 @njit(cache=True)
 def match(a, b, cut, limit, off, mz, amp, assigned):
-    """Lower and higher regions, plus query residual after direct K1/K2 attribution."""
     query_ix, donor_ix = off[a], off[b]
     end, stop = off[a + 1], off[b + 1]
 

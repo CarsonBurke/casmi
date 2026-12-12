@@ -1,5 +1,3 @@
-"""Issue compressed local evidence without physical menu ranks or labels."""
-
 from pathlib import Path
 from time import perf_counter
 

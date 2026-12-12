@@ -1,5 +1,3 @@
-"""Test acquisition direction on exact attachment competitors within the signed ion roster."""
-
 from __future__ import annotations
 
 import json

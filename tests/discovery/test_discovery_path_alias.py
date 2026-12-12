@@ -1,5 +1,3 @@
-"""A second path counts once per measured peak, even with repeated assignments."""
-
 import numpy as np
 import pytest
 

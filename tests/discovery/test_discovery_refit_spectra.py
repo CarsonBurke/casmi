@@ -1,5 +1,3 @@
-"""Synthetic measured inputs and local release fixtures only."""
-
 import hashlib
 import json
 from dataclasses import replace

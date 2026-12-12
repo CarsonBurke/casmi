@@ -1,5 +1,3 @@
-"""Assemble only observable competition on the compact 41705 mixed examples."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -66,7 +64,6 @@ def axis(b):
 
 
 def topology():
-    """Only the active edit path's pre-transfer atom states. No reference graph comparison."""
     x = draw.p.load(draw.rank.producer.bits.PRODUCTS)
     rank, _ = draw.rank.load(draw.PIN)
     _, (ao, bo, atom, bond) = draw.p.read_geometry()
@@ -118,7 +115,6 @@ def topology():
 
 
 def observe(b, x):
-    """Feature construction has no target, role or removed-rank parameter."""
     owner = x.owners[:, None]
     db = x.position[:, :15] % 144
     donors = np.repeat(db[:, :2], 4, axis=1)

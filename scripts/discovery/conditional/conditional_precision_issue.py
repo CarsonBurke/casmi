@@ -1,9 +1,3 @@
-"""Supply within-menu precision only on archive rows, with matched physical controls.
-
-For true cross-formula odds use conditional_precision_raw. Do not use this
-one-group diagnostic to serve heterogeneous formula lists.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -61,7 +55,6 @@ def reference():
 
 
 def measurements(nets, table, ids, cap):
-    """Return all uncalibrated channels in the common measurement order."""
     physical = table.batch(ids, cap)
     args = (*physical, table.neighbors[ids], table.scan_context[ids])
     old = reference()

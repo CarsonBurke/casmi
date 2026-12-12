@@ -1,5 +1,3 @@
-"""Streaming projection on signed catalogues, historical overlays or serving tiles."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -19,8 +17,6 @@ ARGS = ("atom_off", "atom", "bond_off", "bond", "bond_feat")
 
 
 def parts(single, prefix: cache.Prefix, *, root=ROOT, pin=PIN, workers=None):
-    """One sequential scan of authenticated native graph tiles."""
-
     def process(chunk):
         span, cols = chunk
         slots = np.arange(span.start + 1, span.stop + 1, dtype=np.int32)
@@ -49,7 +45,6 @@ def parts(single, prefix: cache.Prefix, *, root=ROOT, pin=PIN, workers=None):
 
 
 def assemble(n, blocks):
-    """Assemble in-memory on historical, profile and deployment-sized axes."""
     exposure = np.zeros((n, 2), np.int32)
     counts = np.zeros(n, np.int32)
     for slots, (off, _, _, values) in blocks:

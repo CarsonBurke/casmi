@@ -1,10 +1,3 @@
-"""Stream K2 cache entries in source order without staging any mask table.
-
-The compact native graph projection (six atom bytes and five bond bytes)
-stays resident for the sparse gather. Only the O(bonds) ring coordinates
-survive it. Their concatenation restores the K1 drawing order.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,7 +36,6 @@ def binding():
 
 
 def native(single):
-    """Read each selected graph once, retaining only fields used for K2."""
     sid = single.sid[1:]
     ao = np.zeros(len(single.sid), np.int64)
     ao[1:] = single.whole[1:, 5].cumsum(dtype=np.int64)
@@ -181,7 +173,6 @@ def project(single, stage, stats, prefix=None):
 
 
 def check(role, n):
-    """Real projection profile with a cached-path fingerprint."""
     from scripts.discovery import ion_two_cut_match as match
     from scripts.discovery import ion_two_cut_profile as initial
 
@@ -216,7 +207,7 @@ def check(role, n):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=["fit", "receiver"])
     p.add_argument("--sample", type=int, default=384)
     args = p.parse_args()

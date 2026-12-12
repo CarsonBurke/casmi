@@ -1,5 +1,3 @@
-"""Matched effects of raw physical readers with erasures, before and after early joint selection."""
-
 import argparse
 import json
 
@@ -86,7 +84,6 @@ def reference(role, labels, owner, points):
 
 
 def outcomes(arms, m, target):
-    """All ranks include ties and every missing owner. Log loss is conditional on retention."""
     result = {}
     hit = target < m.sid.shape[1]
     i = np.flatnonzero(hit)
@@ -177,7 +174,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(REFERENCE))
     role = parser.parse_args().role
     with usage.Scope() as scope:

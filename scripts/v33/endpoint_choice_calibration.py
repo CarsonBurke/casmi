@@ -1,9 +1,3 @@
-"""Fit one shared calibration with an attachment-specific intensity contrast.
-
-The shared part follows physical_correction. Extra coefficients are active only
-on mapped one-end pairs. All peak features use a single acquisition.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +23,6 @@ GROUPS = ("global", "retained", "lost", "cleaved", "companion")
 
 
 def _preference(errors, confidence):
-    """Robust preference for the smaller absolute log ratio error."""
     x, y = errors.T
     score = np.stack(
         [
@@ -43,13 +36,6 @@ def _preference(errors, confidence):
 
 
 def relative(obs, paths, companions):
-    """Compare two graphs' log ratios to common anchors and displaced peers.
-
-    A peak pair (i, j) compares log(w_i/w_j) to log(p_i/p_j). Equivalently
-    compare the two log residuals after subtracting the one at j. The dense
-    anchor comparison uses a shared weighted geometric mean in place of j.
-    Counts saturate within each cut depth and do not weight repeated hits.
-    """
     w = obs[:, :, 7].astype(float).mean(1)
     p = obs[:, :, 4].astype(float)
     common = ((obs[:, :, 0] > 0) & (p > 0)).all(1) & (w > 0)
@@ -84,11 +70,6 @@ def relative(obs, paths, companions):
 
 
 def objective(beta, x, local, ids, offset, weight, midpoint):
-    """Same physical-correction loss on all rows plus a sparse site interaction.
-
-    Extra features are divided by two at training and inference, equivalent
-    to a fourfold penalty on their coefficients before this rescaling.
-    """
     n = x.shape[1]
     margin = offset + x @ beta[:n]
     margin[ids] += local @ beta[n:]
@@ -141,7 +122,6 @@ def _transformer(pairs, held, prior):
 
 
 def _fit(x, ids, weight, a, x_test, b):
-    """Train only on x and a, then apply to paired query rows x_test and b."""
     scale = np.sqrt(np.mean(x * x, axis=0))
     scale = np.where(scale > 1e-8, scale, 1.0)
     z, z_test = (np.ascontiguousarray((v / scale).clip(-8, 8)) for v in (x, x_test))
@@ -202,7 +182,6 @@ def _crossfit(p, x, selected, weight, a):
 
 
 def train(source, keep, relative, prior):
-    """Select training rows before feature normalization and fitting."""
     pairs, obs, g, off = source
     selected = np.zeros(len(pairs), bool)
     selected[keep] = True

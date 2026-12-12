@@ -1,10 +1,3 @@
-"""Project archived OOF score components on the exact Direct slate without grading.
-
-Run via cpujob from the repository root. The issuer reads only numeric OOF
-packets, prediction columns, proposal identities and preassigned selectors.
-Neither full-data coefficients nor a judge file enter the projection.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,8 +24,6 @@ SLOT = ["uid", "mk"]
 
 
 def library_folds(ids):
-    """Reproduce acquisition-defined holdouts, using library labels only to select packet rows."""
-
     def read(path, *names):
         return pl.read_parquet(checked(DATA / path, domains.INPUTS[path]), columns=list(names))
 
@@ -47,7 +38,6 @@ def library_folds(ids):
 
 
 def search_terms(primary, components, slots):
-    """Match winning raw drawings. Counterfactual ranks include *all* distinct raw-search keys."""
     require(
         not any(components.null_count().row(0))
         and components["is_c3"].dtype == pl.Boolean
@@ -117,7 +107,6 @@ def project_primary(ids, slots):
 
 
 def issue(packet, selectors, data, x, clear, clear_rank):
-    """Keep proposal availability fixed. The two search features change under prior clearing."""
     obj = json.loads(packet)
     require(direct_issue.pack_weights(obj["direct"], obj["global"]) == packet, "malformed Direct packet")
     weights = np.asarray(obj["direct"])

@@ -1,13 +1,3 @@
-"""Extend a pool's score table to a grown pool: the old rows' scores plus the new rows', in the new pool's order.
-
-A pool grown by `casmi.eval.pool --guided` keeps every old row; its new rows (`--new-rows`) are scored
-alone (`casmi.inverse.score --candidates new_rows.parquet`, ...) and joined here, so the old rows are
-never rescored and their scores stay bit-identical.
-
-    python -m casmi.eval.extend --pool data/eval_v2g/pool.parquet --tables data/eval_v2/scores/inv_v3_frag.parquet \\
-        data/eval_v2g/scores/new_inv_v3_frag.parquet --out data/eval_v2g/scores/inv_v3_frag.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -19,7 +9,6 @@ KEYS = ["qid", "ik14"]
 
 
 def extend(pool_keys: pl.DataFrame, tables: list[pl.DataFrame]) -> pl.DataFrame:
-    """The rows of `tables` (disjoint, same columns) in `pool_keys`' order; every pool row must be scored."""
     t = pl.concat([x.select(tables[0].columns).cast(tables[0].schema) for x in tables])
     assert t.select(KEYS).is_unique().all(), "the tables overlap"
     out = pool_keys.join(t, on=KEYS, how="left", maintain_order="left")

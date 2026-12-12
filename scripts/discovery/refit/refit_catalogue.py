@@ -1,9 +1,3 @@
-"""TRAIN fold 0 full indexed formula bank. Answer addresses use a separate receipt.
-
-Ordinal of slot i in compact group j = rep_start[j] + i - off[j]. All four packed
-channels are identical to refit_structure. No standard DB identifier is a metric label.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -133,7 +127,6 @@ class Catalogue:
 
 
 def load(*, verify_bits=False) -> Catalogue:
-    """CPU issuer verified the bit hash. Recheck the inode and nanosecond identity at every open."""
     doc = _header(ROOT, RECEIPT_SHA)
     return Catalogue(**_layout(ROOT, doc), bits=_bits(ROOT, doc, verify_bits), sha256=RECEIPT_SHA)
 
@@ -150,7 +143,6 @@ def _answer_axis(raw, group, off):
 
 
 def answers(bank: Catalogue) -> np.ndarray:
-    """For post-issue evaluation only. Absolute flat slots, −1 for catalogue misses."""
     _check(type(bank) is Catalogue and bank.sha256 == RECEIPT_SHA, "wrong catalogue")
     original = _layout(ROOT, _header(ROOT, RECEIPT_SHA))
     for name, axis in original.items():

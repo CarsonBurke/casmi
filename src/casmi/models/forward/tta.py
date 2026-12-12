@@ -1,25 +1,3 @@
-"""Test-Time Adaptation (TTA) for frozen ForwardModel checkpoints.
-
-Reuses the condition-independent molecule encoder, fragment pooling, fragment cascade
-blocks, and exact FP64 peak-to-ion matching ONCE per batch/tile, then evaluates a
-compact physics grid of (cond_domain, CE_eff, delta_ppm) conditions through the
-lightweight FiLM + item head + edge likelihood.
-
-Three zero-retraining physics mechanisms:
-1. Exact stepped-CE peak-level superposition: log sum_j w_j * P(mz_p | M, E_j) over
-   individual stepped collision energies [E_1, ..., E_m] (uniform or query-shared EM
-   weights; reduces identically to single-CE when m = 1).
-2. Query-shared latent nuisance marginalization / empirical-Bayes EM over:
-   - fragmentation domain d in {timstof, qtof, orbitrap} (decoupled from the true
-     instrument's mass-accuracy sigma_ppm and optionally PeakNoise),
-   - per-scan effective collision energy CE_eff(s),
-   - per-query mass calibration shift delta_ppm.
-   All posteriors are strictly invariant to candidate permutation and applied
-   identically across all K candidates of a query (preserving SwapGuard by construction).
-3. Candidate-blind grass-safe peak reweighting (clipping/downweighting low-intensity
-   noise grass on high-peak-count timsTOF spectra).
-"""
-
 from __future__ import annotations
 
 import math
@@ -46,8 +24,6 @@ DELTA_PPM_GRID: tuple[float, ...] = (-6.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0,
 
 @dataclass
 class EdgeCache:
-    """Condition-independent exact FP64 peak-to-ion matching results."""
-
     item_valid: torch.Tensor
     e_peak: torch.Tensor
     e_item: torch.Tensor
@@ -60,8 +36,6 @@ class EdgeCache:
 
 @dataclass
 class ForwardTrunkCache:
-    """Condition-independent molecule/fragment/cascade states and matched edges."""
-
     pair_x: torch.Tensor
     glob: torch.Tensor
     pair_spec: torch.Tensor
@@ -81,7 +55,6 @@ def _compute_edges(
     edges: int | None = None,
     hits: int = 4,
 ) -> EdgeCache:
-    """Compute or reuse exact peak-to-ion matching (independent of domain/CE)."""
     if all(k in batch for k in ("item_valid", "e_peak", "e_item", "e_dmz", "e_mz")):
         dev = batch["row_spec"].device
         z = torch.zeros((), dtype=torch.int64, device=dev)
@@ -147,7 +120,6 @@ def encode_trunk(
     edges: int | None = None,
     hits: int = 4,
 ) -> ForwardTrunkCache:
-    """Run the condition-independent molecule/fragment/cascade trunk and peak matching ONCE."""
     indexed = _indexed_batch(batch)
     frag, glob = model.fragment_states(indexed)
     row_spec = indexed["row_spec"]
@@ -190,7 +162,6 @@ def _peak_noise_from_cond(
     *,
     noise_cond: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Compute bounded noise-gate logits t in FP32, optionally reusing precomputed acquisition cond."""
     if model.per_peak_noise:
         acq = cond if noise_cond is None else noise_cond
         raw = model.peak_noise(batch["peak_feat"], batch["peak_spec"].long(), acq)
@@ -207,7 +178,6 @@ def _peak_ll_from_signal(
     *,
     per_peak: bool,
 ) -> torch.Tensor:
-    """Exact per-peak mixture log-likelihood from gate-free item signal u and noise logit t."""
     u32 = u.float()
     t32 = t.float()
     ps = peak_spec.long()
@@ -231,7 +201,6 @@ def evaluate_edges(
     return_peak_signal: bool = False,
     return_peak_ll: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Evaluate exact mixture likelihood on cached edges (zero neural-net work)."""
     ec = trunk.edges
     dom = batch["domain_id"] if meas_domain_id is None else meas_domain_id
     w = batch["peak_w"] if peak_w is None else peak_w
@@ -331,7 +300,6 @@ def decode_condition(
     return_peak_ll: bool = False,
     return_row_logits: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Decode one (cond_domain, ce, delta_ppm) condition reusing the cached trunk & edges."""
     dev_type = trunk.pair_x.device.type
     adduct_id = batch["adduct_id"].long()
     lib_id = batch["lib_id"].long()
@@ -384,14 +352,12 @@ def decode_condition(
 
 
 def single_ce_tensor(ce_scalar: torch.Tensor, max_ce: int = MAX_CE_VALUES) -> torch.Tensor:
-    """Pack a 1D (S,) scalar CE tensor into (S, max_ce) with NaN padding."""
     out = torch.full((ce_scalar.shape[0], max_ce), math.nan, dtype=torch.float32, device=ce_scalar.device)
     out[:, 0] = ce_scalar.float()
     return out
 
 
 def extract_stepped_components(ce: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, int]:
-    """Compact finite positive CE entries per spectrum to the left: returns (comp_ce (S, M), valid (S, M), max_m)."""
     finite = torch.isfinite(ce) & (ce > 0.0)
     counts = finite.sum(dim=1)
     max_m = max(1, int(counts.max().item())) if ce.numel() else 1
@@ -414,24 +380,6 @@ def peak_level_superposition(
     t_override: torch.Tensor | None = None,
     mix_mode: str = "signal",
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact peak-level mixture over M condition components.
-
-    Args:
-        u_stack: (M, Q) gate-free peak item log-densities (FP32).
-        t_stack: (M, Q) if per_peak else (M, S) noise-gate logits.
-        log_range: (S,) log(precursor_mz + 2).
-        peak_spec: (Q,) spectrum index per peak.
-        peak_w: (Q,) peak weights summing to 1 per spectrum.
-        spec_valid: (S,) bool valid spectrum mask.
-        weights: (M, S) nonnegative mixture weights per spectrum (sum to 1 over valid components).
-        t_override: optional (Q,) or (S,) noise-gate logits used when mix_mode == "signal".
-        mix_mode: "signal" mixes item density u_mix = logsumexp_j(log w_j + u_j) before the
-            noise floor; "full" mixes full peak likelihoods logsumexp_j(log w_j + peak_ll_j).
-
-    Returns:
-        (spec_ll (S,), peak_ll (Q,)) in FP32. Reduces identically to single-component
-        likelihood when M == 1 (or weights put 1.0 on a single component).
-    """
     S = spec_valid.shape[0]
     ps = peak_spec.long()
     w_p = weights.float()[:, ps]
@@ -480,11 +428,6 @@ def stepped_ce_superposition(
     mix_mode: str = "signal",
     include_stock: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Evaluate exact peak-level stepped-CE superposition for a batch, reusing trunk & edges.
-
-    For single-CE (m=1) or CE=NaN (m=0) spectra, evaluates the exact stock single condition
-    so the result reduces identically to stock ForwardModel when m <= 1.
-    """
     ce = batch["ce"]
     S = ce.shape[0]
     dev = ce.device
@@ -571,11 +514,6 @@ def grass_reweight_peak_w(
     threshold: float = 0.01,
     power: float = 0.75,
 ) -> torch.Tensor:
-    """Candidate-blind peak reweighting to suppress low-intensity noise grass.
-
-    Assumes input `peak_w` is proportional to I^0.5 (standard ForwardModel convention),
-    so relative intensity I / I_max = (peak_w / max_{p in s} peak_w)^2.
-    """
     w = peak_w.float()
     ps = peak_spec.long()
     max_w = torch.zeros(n_spectra, dtype=torch.float32, device=w.device)
@@ -620,18 +558,6 @@ def fit_stepped_ce_em_np(
     cand_temp: float = 1.0,
     prior_alpha: float = 0.5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Candidate-permutation-invariant peak-level EM for stepped-CE mixture weights.
-
-    Args:
-        peak_log_dens: (K, M, P) per-candidate, per-component, per-peak log-densities.
-        peak_w: (P,) nonnegative peak weights summing to 1.
-        n_iters: number of closed-form EM steps.
-        cand_temp: temperature scaling candidate responsibilities r_k = softmax(cand_temp * ll_k).
-        prior_alpha: Dirichlet pseudo-count shrinking w toward uniform 1/M.
-
-    Returns:
-        (w (M,), cand_ll (K,)) where every candidate is scored under the EXACT SAME w.
-    """
     arr = np.asarray(peak_log_dens, dtype=np.float64)
     pw = np.asarray(peak_w, dtype=np.float64)
     K, M, _ = arr.shape
@@ -663,24 +589,6 @@ def infer_scan_shared_em(
     n_iters: int = 3,
     score_mode: str = "expected",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per-scan query-shared EM over grid points theta, strictly invariant to candidate order.
-
-    Maximizes sum_s [ log sum_g pi_s(g) * (1/K) sum_k exp(beta * L[k, s, g])
-                      + prior_alpha * sum_g prior_s(g) * log pi_s(g) ].
-
-    Args:
-        scores: (K, S, G) log-likelihoods for K candidates, S scans, G grid points.
-        valid: optional (S, G) bool mask of active grid points per scan.
-        prior: optional (S, G) or (G,) prior distribution over grid points.
-        beta: likelihood inverse-temperature scale (note spec_ll has sum_p w_p = 1).
-        prior_alpha: Dirichlet strength pulling pi_s toward `prior`.
-        n_iters: closed-form EM steps.
-        score_mode: "expected" returns sum_s sum_g pi_s(g) * L[k, s, g];
-            "lse" returns sum_s (1/beta) * logsumexp_g(log pi_s(g) + beta * L[k, s, g]).
-
-    Returns:
-        (cand_scores (K,), pi (S, G)).
-    """
     L = np.asarray(scores, dtype=np.float64)
     K, S, G = L.shape
     v = np.ones((S, G), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
@@ -723,13 +631,6 @@ def infer_query_shared_em(
     n_iters: int = 3,
     score_mode: str = "expected",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Query-shared EM for a nuisance shared across ALL S scans of query q (e.g. domain or delta_ppm).
-
-    Args:
-        scores: (K, S, G) log-likelihoods; summed over scans S first -> (K, G) per query.
-    Returns:
-        (cand_scores (K,), pi_q (G,)).
-    """
     L_sum = np.sum(np.asarray(scores, dtype=np.float64), axis=1, keepdims=True)
     cand, pi = infer_scan_shared_em(
         L_sum,
@@ -756,22 +657,6 @@ def infer_hierarchical_em(
     n_iters: int = 3,
     score_mode: str = "expected",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Hierarchical query-shared EM: query-level domain alpha_q(d) + scan-level energy pi_s(c).
-
-    Args:
-        scores: (K, S, D, C) log-likelihoods for K candidates, S scans, D domains, C energies.
-        valid_sc: optional (S, C) bool mask of valid energy hypotheses per scan.
-        prior_d: optional (D,) domain prior.
-        prior_sc: optional (S, C) per-scan energy prior.
-        beta_d, beta_c: evidence inverse temperatures for domain and CE updates.
-        cand_temp: inverse temperature for candidate responsibilities r_k (symmetric in k).
-        alpha_d, alpha_c: Dirichlet smoothing strengths toward prior_d and prior_sc.
-        n_iters: EM iterations.
-        score_mode: "expected" or "lse".
-
-    Returns:
-        (cand_scores (K,), alpha_q (D,), pi_s (S, C)).
-    """
     L = np.asarray(scores, dtype=np.float64)
     K, S, D, C = L.shape
     v = np.ones((S, C), dtype=bool) if valid_sc is None else np.asarray(valid_sc, dtype=bool)
@@ -827,7 +712,6 @@ def marginalize_lse(
     prior: np.ndarray | None = None,
     beta: float = 1.0,
 ) -> np.ndarray:
-    """Candidate-independent per-scan log-sum-exp marginalization over grid points."""
     L = np.asarray(scores, dtype=np.float64)
     _, S, G = L.shape
     v = np.ones((S, G), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
@@ -844,12 +728,6 @@ def marginalize_lse(
 
 
 def instrument_domain_prior(major_tta_domain: int) -> tuple[np.ndarray, float]:
-    """Physics-grounded domain prior and Dirichlet strength by instrument family.
-
-    Orbitrap/ITFT (2) has zero synthetic-E180 bias (anchor at true domain).
-    QTOF (1) uses mild cross-domain regularization.
-    timsTOF (0) adapts between synthetic E180 (timstof) and natural-product (qtof/orbitrap) heads.
-    """
     if major_tta_domain == 2:
         return np.array([0.0, 0.0, 1.0], dtype=np.float64), 1e6
     if major_tta_domain == 1:
@@ -870,26 +748,6 @@ def score_bag_unified_tta(
     grass_weight: float = 0.5,
     use_ppm: bool = True,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Unified, strictly candidate-permutation-invariant Forward-TTA scoring rule for one query bag.
-
-    Combines all three physics mechanisms cleanly by instrument and CE regime:
-    - Orbitrap/ITFT: true domain (zero E180 bias); per-scan CE EM+LSE (beta=8 on CE=NaN, beta=4 on known-CE);
-      zero grass clipping (clean spectra); ppm EM on known-CE scans.
-    - QTOF/timsTOF: exact peak-level stepped-CE superposition on stepped scans; instrument-aware hierarchical
-      query-shared domain EM + per-scan CE EM+LSE (beta=4); query-shared delta_ppm EM (zero neural passes);
-      candidate-blind soft grass reweighting (`grass_weight * (grass_soft_01 - stock)`, zero neural passes).
-
-    Args:
-        L_4d: (K, S, 3, 7) per-(candidate, scan, domain, ce_slot) log-likelihoods.
-        L_step_d: (K, S, 3) peak-level stepped-CE superposition log-likelihoods per domain.
-        L_ppm: (K, S, P) delta_ppm log-likelihoods (corresponding to DELTA_PPM_GRID).
-        stock_ks: (K, S) stock log-likelihoods.
-        grass_soft_ks: (K, S) soft-grass-reweighted stock log-likelihoods.
-        n_ce_s: (S,) count of finite reported CE values per scan.
-        tta_d_s: (S,) mapped TTA domain index in {0: timstof, 1: qtof, 2: orbitrap}.
-        mode: "full" (all CE shifts on single-CE + stepped peak-mix + domain EM),
-              "fast" (no single-CE shifts: stock CE on single-CE, stepped peak-mix on stepped, 6-pt CE on NaN).
-    """
     K, S, D, C = L_4d.shape
     maj_dom = int(np.argmax(np.bincount(tta_d_s, minlength=3)))
     L_work = np.asarray(L_4d, dtype=np.float64).copy()

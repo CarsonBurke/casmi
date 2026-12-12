@@ -1,8 +1,3 @@
-"""`casmi.omni.query`, Q: shapes and initial outputs, permutation invariance over peaks within a spectrum and over
-spectra (and queries) within a batch, candidate independence (Q reads spectrum-side fields only, so any candidate
-set gives the same outputs), the packed batch against each query run alone, inert padding, and on CUDA the flex
-attention path (eager, compiled, captured) against the CPU's dense one, forward and gradients."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -26,8 +21,6 @@ SPECTRUM_SIDE = {"s_adduct", "s_lib", "s_domain", "s_charge", "s_ce", "s_pmz", "
 
 
 def random_queries(rng, n: int, max_spectra: int = 5, max_peaks: int = 300) -> list[list[dict]]:
-    """n queries of 1..max_spectra spectra: m/z-sorted peaks (some 13C partners), some tied intensities, an acquisition
-    (some stepped, some without an energy), a raw count at or above the kept one."""
     out = []
     for _ in range(n):
         pmz = float(rng.uniform(150, 900))
@@ -60,9 +53,6 @@ def shape_for(Su: int, Pu: int, Q: int, drop: bool = True) -> OmniShape:
 
 def pack(queries: list[list[dict]], slack_slots: int = 3, slack_peaks: int = 17, slack_queries: int = 2,
          fill: float = 0.0, drop: bool = True, caps: tuple[int, int, int] | None = None):
-    """The host fields Q reads for these queries, slots of a query contiguous, and their shape (capacities `caps`
-    (slots, peaks, queries), or the contents plus the slacks). Padding entries hold `fill` (any finite value is inert)
-    in value fields and 0 in index fields. A spectrum without peaks is an invalid slot inside its query."""
     specs = [s for q in queries for s in q]
     Su, Pu, Q = caps or (len(specs) + slack_slots, sum(len(s["mz"]) for s in specs) + slack_peaks,
                          len(queries) + slack_queries)
@@ -94,7 +84,6 @@ def run(q: Query, v, shape):
 
 
 def perturbed(seed: int = 0, d: int = 64, layers: int = 2, heads: int = 4) -> Query:
-    """A Q with every parameter moved off its initialisation (zero-initialised branches would hide the trunk)."""
     torch.manual_seed(seed)
     q = Query(d, layers, 8, 16, N_ADDUCTS, heads)
     with torch.no_grad():
@@ -104,7 +93,6 @@ def perturbed(seed: int = 0, d: int = 64, layers: int = 2, heads: int = 4) -> Qu
 
 
 def slots_and_peaks(queries):
-    """Per query, per spectrum: (slot index, first peak index) in `pack`'s layout."""
     out, s, p = [], 0, 0
     for qu in queries:
         row = []
@@ -116,8 +104,6 @@ def slots_and_peaks(queries):
 
 
 def assert_query_outputs_equal(a, ia, b, ib, queries_a, queries_b, qa: int, qb: int, atol=1e-5):
-    """Query qa of batch a equals query qb of batch b (the same spectra, maybe in another order: ia, ib map each
-    spectrum of the query to its (slot, peak offset) in each batch)."""
     torch.testing.assert_close(a.z[qa], b.z[qb], atol=atol, rtol=atol)
     for (sa, pa), (sb, pb), spec in zip(ia, ib, queries_a[qa], strict=True):
         for f in ("du1", "du2", "floor_shift", "log_rho"):
@@ -158,8 +144,6 @@ def test_shapes_and_initial_outputs():
 
 
 def test_peak_permutation_within_a_spectrum_permutes_the_peak_outputs():
-    """Peaks are shipped in m/z order, but nothing in Q may read the order: shuffled peaks give the same slot and
-    query outputs and the same peak outputs, shuffled alike."""
     rng = np.random.default_rng(2)
     queries = random_queries(rng, 5)
     v, shape = pack(queries)
@@ -186,7 +170,6 @@ def test_peak_permutation_within_a_spectrum_permutes_the_peak_outputs():
 
 
 def test_spectrum_and_query_permutation():
-    """Spectra reordered within each query and queries reordered within the batch: every query's outputs follow."""
     rng = np.random.default_rng(3)
     queries = random_queries(rng, 6)
     order = rng.permutation(len(queries))
@@ -204,8 +187,6 @@ def test_spectrum_and_query_permutation():
 
 
 def test_queries_are_independent_of_one_another():
-    """Each query of a packed batch equals that query run alone, in a batch of its own capacities: packing,
-    neighbours and padding enter no output (the per-query unpacked reference)."""
     rng = np.random.default_rng(4)
     queries = random_queries(rng, 7)
     net = perturbed()
@@ -236,8 +217,6 @@ def empty(spec: dict) -> dict:
 
 
 def test_slots_without_peaks_inside_and_between_queries_are_inert():
-    """Slots without peaks (invalid: `u_valid`) at the start, inside and at the end of queries, so between queries
-    too: every real slot's, peak's and query's outputs equal those of the batch without them."""
     rng = np.random.default_rng(10)
     queries = random_queries(rng, 6)
     holed = []
@@ -270,8 +249,6 @@ def test_backward_on_the_cpu_is_finite_and_reaches_the_trunk():
 
 
 class Recording(dict):
-    """A field dict that records what is read."""
-
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.read = set()
@@ -282,8 +259,6 @@ class Recording(dict):
 
 
 def test_candidate_independence():
-    """Q reads spectrum-side fields only, so its outputs are the same for any candidate set: random molecule,
-    instance and unit fields (the candidates and how they pair with the spectra) leave every output bit-identical."""
     rng = np.random.default_rng(6)
     queries = random_queries(rng, 5)
     v, shape = pack(queries)
@@ -306,8 +281,6 @@ def test_candidate_independence():
 
 
 def test_acquisition_dropout_bits():
-    """With `shape.drop`, a slot's s_drop bits replace its domain or adduct by the unknown; without, the field is
-    not read."""
     rng = np.random.default_rng(7)
     queries = random_queries(rng, 3)
     net = perturbed()
@@ -323,9 +296,6 @@ def test_acquisition_dropout_bits():
 
 
 def test_labels_reach_the_calibration_heads_alone():
-    """Q reads no library, and the domain only through the slot heads' per-domain offsets: another library leaves
-    every output bit for bit; another domain moves du1, du2, dr, floor_shift and rho but not the trunk's per-peak
-    outputs, the gate and q_p, which R and G read (module docstring, "Labels")."""
     rng = np.random.default_rng(9)
     net = perturbed()
     v, shape = pack(random_queries(rng, 3))
@@ -351,10 +321,6 @@ def to(v, dev):
 
 @needs_cuda
 def test_flex_attention_equals_the_dense_path():
-    """On CUDA Q attends with flex attention under run block masks; on the CPU densely. Many queries (several blocks,
-    a spectrum longer than a block, queries straddling blocks): fp32 outputs and gradients agree. Twelve queries
-    hold that (about 40 blocks); the dense reference's cost grows with the square of the token count (40 queries:
-    10 s of CPU, 0.65 s at twelve)."""
     from casmi.forward.fragset import BLOCK
 
     rng = np.random.default_rng(8)
@@ -382,8 +348,6 @@ def test_flex_attention_equals_the_dense_path():
 @pytest.mark.slow(reason="~14 s warm, its fullgraph compile: production compiles Q only inside the loss and the "
                   "reads (compile_static, not fullgraph), which test_omni_model_with_readout_on_the_gpu covers")
 def test_compiled_and_captured_equals_eager():
-    """Q compiled (fullgraph, static shapes) and replayed from a CUDA graph equals eager Q, on the captured batch and
-    on another batch copied into its inputs; bf16 autocast stays within bf16's error of fp32."""
     from casmi.cuda_graph import GraphedForward, StaticBatch  # noqa: F401  (the trainer's capture path)
 
     rng = np.random.default_rng(9)
@@ -438,8 +402,6 @@ def test_compiled_and_captured_equals_eager():
 
 
 def test_rotary_angles_are_the_float64_phases():
-    """The float32 phase-table angles equal float64's remainder(m * omega, 2 pi) (modulo 2 pi) over the m/z range, at
-    every frequency, the shortest period's (5 mDa) included."""
     q = Query(64, 1, 8, 16, N_ADDUCTS, 4)
     mz = torch.cat([torch.rand(5000, dtype=torch.float64) * 2500, torch.tensor([0.0, 1.0, 999.9999, 1000.0])])
     got = q.rotary_angles(mz).double()
@@ -449,9 +411,6 @@ def test_rotary_angles_are_the_float64_phases():
 
 
 def toy_layouts():
-    """Batches whose layouts stress Q's gathers: empty slots at a query's start, inside it and at its end (with
-    padding slots, peaks and queries after them), and an all-peak layout: one spectrum whose token and peaks fill
-    whole blocks exactly, with no padding position, padding slot or padding peak."""
     rng = np.random.default_rng(21)
     holed = [list(q) for q in random_queries(rng, 5, max_spectra=4, max_peaks=200)]
     holed[0].insert(0, empty(holed[0][0]))
@@ -465,8 +424,6 @@ def toy_layouts():
 
 
 def plain_gather(x, idx, inv, keep=None, inv_keep=None, dim=0):
-    """Q's gathers as autograd's plain indexing (a scatter in the backward): the reference `injective_gather`
-    replaces."""
     out = x.index_select(dim, idx)
     if keep is None:
         return out
@@ -476,9 +433,6 @@ def plain_gather(x, idx, inv, keep=None, inv_keep=None, dim=0):
 
 
 def test_layout_gathers_are_inverse_pairs():
-    """Each `injective_gather` in Q is one-to-one on its kept entries and the layout's inverse inverts it exactly
-    (as many kept sources as kept entries, each kept entry's source read back by that entry): what makes the backward
-    a gather. Also checked: swap (rotate) is an involution, and the all-peak layout has no padding at all."""
     for v, shape in toy_layouts():
         lay = Layout(v, shape, spectrum_index(v, shape))
         for idx, keep, inv, inv_keep in ((lay.seq_slot, lay.is_tok, lay.tok_pos, None),
@@ -498,9 +452,6 @@ def test_layout_gathers_are_inverse_pairs():
 
 
 def test_injective_gathers_equal_plain_indexing(monkeypatch):
-    """Q with its gathers' backward as gathers by the inverse equals Q with autograd's plain indexing, forward and
-    every parameter's gradient, on the toy layouts (empty slots, padding, all-peak). A peak's head input is now
-    exactly zero on padding peaks rather than a padding position's state, which every head masks."""
     def outputs(gather, v, shape):
         monkeypatch.setattr(query_module, "injective_gather", gather)
         net = perturbed(layers=2).train()
@@ -519,7 +470,6 @@ def test_injective_gathers_equal_plain_indexing(monkeypatch):
 
 
 def scatters(net, v, shape) -> list[str]:
-    """The source lines of the scatters (index_put, index_add) in Q's AOT backward graph, traced on the CPU."""
     from torch._dynamo.backends.common import aot_autograd
     from torch._functorch.aot_autograd import make_boxed_func
 
@@ -546,11 +496,6 @@ def scatters(net, v, shape) -> list[str]:
 
 
 def test_backward_has_no_scatter_from_the_layout_gathers(monkeypatch):
-    """Q's AOT backward graph holds no scatter from the sequence assembly, rotate or the token and peak reads: what
-    is left is z[qi], a many-to-one read (a query's latent to each of its slots) of a few rows. The plain-indexing
-    reference shows that the check catches the scatters (one per gather: two for the assembly, two per block for
-    rotate plus one for its key tokens, two for the heads). On the host: no device visible, as Dynamo saves CUDA's
-    RNG state around each frame it compiles when one is (initialising CUDA in a test without the gpu mark)."""
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     v, shape = toy_layouts()[0]
     layers = 2

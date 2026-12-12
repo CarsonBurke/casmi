@@ -1,21 +1,3 @@
-"""Shortcut-proof donor-centred matching loss + variance-weighted off-diagonal gauge pin for IsoFormer.
-
-Every score is structured as:
-    score(i, c) = ll_weighted(i, c) + r_iso(i, c)
-where
-    ll_weighted(i, c) = w(i) * sum_s p_scan(i, s) * spec_ll(i, c, s),
-    w(i) = w_ll(i) * eff_n(S_i),  sum_s p_scan(i, s) = 1.
-
-Because `Scores.w` equals `w(i)` identically, any per-spectrum candidate bias `f_spec(c)` (contributing
-`w(i) * f_spec(c)` to `ll_weighted(i, c)`) and any per-cell/per-list candidate bias `b(c, L_u)` (contributing
-`b(c, L_u)` to `r_iso(i, c)`) both cancel algebraically in `casmi.omni.objective.matching`.
-
-In addition, `offdiag_gauge` pins only the NON-MATCHING donor cells `{i : truth[i] != c}` of each column `c`
-to zero (weighted by `n_off(c) / k` so k=2 truth columns do not get double per-cell variance weight). Unlike
-`omni`'s full-column gauge, this produces zero downward shrinkage on true `(X_i, t_i)` margins while killing
-any additive `b(c)` under wrong same-formula spectra.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -42,18 +24,6 @@ class IsoLossOut(NamedTuple):
 
 
 def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
-    """Column-variance-weighted off-diagonal gauge pin on `r` (U, K, C).
-
-    For each live column `c` in unit `u` (with `k >= 2` real members):
-      - `off[u, i, c]` = `u.live[u, i, c]` AND (`c != u.truth[u, i]`).
-      - `n_off[u, c]` = number of real donor members for whom `c` is NOT their truth (`k - 1` if `c` is a
-        member's truth, else `k`).
-      - `m_off[u, c]` = mean of `r[u, i, c]` over `off[u, i, c]`.
-      - Column weight = `n_off[u, c] / k` (so k=2 truth columns with 1 donor get weight 0.5 vs 1.0 for decoys).
-
-    Returns summed `gauge` and detached `gauge_spread` scaled by `k` per unit (same per-term sum convention as
-    `casmi.omni.objective.gauge`).
-    """
     U, K, C = r.shape
     cols = u.live.any(1)
     pos = torch.arange(C, device=r.device)[None, None, :]
@@ -96,23 +66,6 @@ def isoformer_loss(
     r_only_weight: float = 0.0,
     single_query: bool = False,
 ) -> IsoLossOut:
-    """Compute per-term normalised IsoFormer loss over unit grids `(U, K, C)`.
-
-    Args:
-        ll_weighted: `(U, K, C)` float32, `w_eff * sum_s rho_s * spec_ll(i, c, s)`.
-        w_eff: `(U, K, C)` float32, total likelihood weight per cell (`w_ll(q) * eff_n(S_q)` on live cells).
-        r_iso: `(U, K, C)` float32, IsoFormer residual logit per cell.
-        u: `Units` metadata for the batch.
-        qce_weight: weight on double-difference query-direction CE.
-        gauge_weight: weight on `offdiag_gauge`.
-        hard_cols: optional `(U, C)` unit-shared bool mask (`{unit's truths} U top-k hardest rivals by omni-kin2 ll`).
-            Because `hard_cols` is identical across all `k` members of unit `u`, donor-centring cancels any candidate
-            bias `f(c)` algebraically exactly while focusing gradient on close-isomer tie-breaking.
-        hard_aux_weight: weight on the hard-sublist donor-centred CE (0.0 disables).
-        r_only_weight: weight on standalone donor-centred `r_iso`-only matching loss (`ll=0, w=1`), eliminating
-            in-sample `ll_weighted` gradient starvation while preserving exact candidate-prior cancellation (0.0 disables).
-        single_query: use issued-score list CE on signed one-query units without donors.
-    """
     sc = Scores(ll_weighted.float(), w_eff.float(), r_iso.float())
     if single_query:
         if sc.ll.shape[1] != 1:
@@ -172,11 +125,6 @@ def contrastive_s2_loss(
     gauge_weight: float = 0.05,
     truth_gauge_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Donor-centred S2 contrastive CE/QCE + detached-tau offdiag/truth gauge on `s_con` `(U, K, C)`.
-
-    Calibrates `tau_c` through matching CE/QCE while detaching `tau_c` in the gauge penalty so
-    `gauge_weight * tau_c^2` never crushes `log_tau_con` toward 0.
-    """
     s_scaled = s_con * tau_c
     lo = isoformer_loss(
         torch.zeros_like(s_scaled), torch.ones_like(s_scaled), s_scaled, u,
@@ -247,19 +195,6 @@ def stage3_bag_loss(
     ll_att_scale: float = 0.30,
     s3_gauge_weight: float = 0.0,
 ) -> Stage3LossOut:
-    """Unified Stage 3 `(K+1)`-way cross-entropy + explicit binary `P(ABSENT)` calibration loss.
-
-    Args:
-        score: `(B_q, K)` float32 total candidate logits (`ll_weighted + r_iso`).
-        z_absent: `(B_q,)` float32 calibrated null-candidate logit (`lse_ctx.detach() + delta_absent`).
-        cand_valid: `(B_q, K)` bool valid candidate slots.
-        truth_idx: `(B_q,)` int64 truth column index in `[0, K)` when `bag_has_truth`, else `-1`.
-        bag_has_truth: `(B_q,)` bool whether the true structure is in the candidate bag.
-        active: `(B_q,)` bool active non-padding bags.
-        absent_bce_weight: auxiliary BCE weight on `logit_absent = z_absent - logsumexp(score)` for sharp C3 calibration.
-        r_iso: optional `(B_q, K)` float32 residual logits for standalone present-bag ranking supervision.
-        r_only_weight: weight on standalone `r_iso`-only present-bag K-way CE (0.0 disables).
-    """
     sf = score.float()
     zf = z_absent.float()
     K = sf.shape[1]
@@ -358,14 +293,6 @@ def library_aux_loss(
     tau_analog: torch.Tensor | float = 1.0,
     tau_exact: torch.Tensor | float = 1.0,
 ) -> torch.Tensor:
-    """Zero-prior pure-library auxiliary CE eliminating in-sample `ll_weighted` gradient starvation.
-
-    Strictly masks on POST-DROPOUT live donor presence (`has_analog` / `has_exact`) among truth-present bags:
-      - `analog`: `CE(tau_a * s_analog, truth_idx)` on bags with >=1 live analog pair.
-      - `exact`: `CE(tau_e * (s_analog.detach() + s_exact), truth_idx)` on ALL bags with >=1 live exact pair
-        (both true C1 hits AND C2/C3 bags where a wrong rival has `same_key=True`, teaching the exact-hit
-        cosine/overlap threshold!).
-    """
     if s_analog is None or s_exact is None or has_analog is None or has_exact is None:
         return cand_valid.new_zeros((), dtype=torch.float32)
     K = s_analog.shape[1]
@@ -397,7 +324,6 @@ def intensity_aux_loss(
     *,
     tau_int: torch.Tensor | float = 1.0,
 ) -> torch.Tensor:
-    """Pure-spectral intensity auxiliary CE on truth-present S3 bags (breaks frozen-Omni gradient starvation)."""
     if s_int is None:
         return cand_valid.new_zeros((), dtype=torch.float32)
     K = s_int.shape[1]
@@ -422,13 +348,6 @@ def s3_con_perm_gauge_loss(
     *,
     truth_mult: float = 1.5,
 ) -> torch.Tensor:
-    """Cross-bag permuted-spectrum gauge on `MolContrastiveHead` `s_con_perm` `(B_q, K)`.
-
-    Pins `<z_spec(wrong_bag), z_mol(c)> * tau_c.detach()` toward 0 across all active bags (`B_q >= 2`),
-    with extra weight (`truth_mult`) on each present bag's own truth molecule (killing the global
-    NP-vs-PubChem CountFP cosine prior without shrinking true `(z_spec, z_mol_truth)` similarity).
-    Safely masks out any candidate whose `cand_mol` equals another active bag's truth molecule in the batch.
-    """
     if s_con_perm is None:
         return cand_valid.new_zeros((), dtype=torch.float32)
     B_q, K = s_con_perm.shape
@@ -473,17 +392,6 @@ def s3_r_iso_perm_loss(
     p_sd_floor: float = 0.05,
     z_clip: float = 0.0,
 ) -> torch.Tensor:
-    """Scale-normalized wrong-spectrum anti-prior loss on S3 `r_iso_perm` `(B_q, K_p)` (TreeCross-v7 `perm_scale_norm`).
-
-    Zero downward shrinkage on real `r_iso_right` (scales are detached). Combines:
-      1. `l_var`: wrong-spectrum variance + offset normalized by detached real `r_iso_right` per-bag std (floor 0.35).
-      2. `l_truth`: wrong-spectrum truth-vs-decoy z-score squared normalized by detached `r_iso_perm` std
-         (floor `p_sd_floor`, optional smooth `z_clip * tanh(z_t / z_clip)` bound), directly driving the
-         NP-vs-PubChem truth z-score under wrong spectra toward 0.00 SD without `1/p_sd^2` gradient spikes.
-      3. `l_cov`: squared correlation between normalized `r_iso_right` (detached) and normalized `r_iso_perm`,
-         directly suppressing right-vs-permuted Spearman correlation (`median_rho_r_iso`).
-    Excludes any candidate whose `cand_mol` equals another active bag's truth molecule in the batch.
-    """
     if r_iso_perm is None or perm_cols is None:
         return cand_valid.new_zeros((), dtype=torch.float32)
     B_q, K = cand_valid.shape

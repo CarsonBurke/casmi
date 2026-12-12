@@ -1,5 +1,3 @@
-"""Native positions and compressed reaction evidence share a physical row axis."""
-
 import numpy as np
 import torch
 

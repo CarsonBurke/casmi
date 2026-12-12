@@ -1,20 +1,3 @@
-"""Pack the pinned drawn atoms into local sites, indexed by physical structure id.
-
-Output uint8 [..., sites, 8]. Absent sites are all zero. A live row contains
-
-* 1 + casmi.chem.ELEMENT_INDEX
-* hydrogen count + 8 * (formal charge + 8)
-* degree + 8 * aromatic + 16 * ring count + 64 * adjacency overflow + 128 * merged
-* minimum ring size + 16 * hybridization
-* four slots, each 1-based neighbor + 64 * (bond order - 1), zero when absent.
-
-The degree, ring count, ring size and hybridization codes are those of the
-original drawing cache. No ordering of the four neighbors is implied. Each
-listed edge is reciprocal. Larger graphs use a marked quotient. The quotient
-keeps one original atom per cluster and its boundary edges. A marked site
-never claims to give the complete atom inventory of its cluster.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +20,6 @@ BLOCK = 16_384
 
 @njit(cache=True)
 def _quotient(atoms, edges, limit):
-    """Collapse bonds of least distinct environments first, keeping informative roots."""
     n = len(atoms)
     priority = np.empty(n, np.int32)
     for i in range(n):
@@ -174,7 +156,6 @@ def _gather(rows, slots, status, atom_off, atom, bond_off, bond, bond_feat, out)
 
 
 def _block_ranges(rows):
-    """Process duplicates together so their representation is computed only once."""
     begin = 0
     while begin < len(rows):
         end = min(begin + BLOCK, len(rows))
@@ -266,12 +247,10 @@ def _run(columns, sids, sites, stats, *, own_maps):
 
 
 def encode(columns, sids, sites=SITES, *, stats=None):
-    """Pack an already open drawing or overlay. Counts in stats refer to distinct live sids."""
     return _run(columns, sids, sites, stats, own_maps=False)
 
 
 def read(sids, sites=SITES, *, stats=None):
-    """Gather physical isomer-store or appended drawing sids. -1 alone denotes padding."""
     from casmi.structure.graph import graph_cache
 
     store = graph_cache()

@@ -1,5 +1,3 @@
-"""Adapt a pretrained ion model on mutually recoverable positional alternatives."""
-
 import json
 import math
 import sys

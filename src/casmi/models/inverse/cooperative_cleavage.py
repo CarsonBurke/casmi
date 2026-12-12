@@ -1,9 +1,3 @@
-"""Complementary roles for the two endpoints of a fragmentation path.
-
-Only observed paths need a pairwise lookup. Every absent path is charged
-by a first moment over bond roles followed by subtraction of the diagonal.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -26,7 +20,6 @@ DIM = 8
 def opportunity(
     left: Tensor, right: Tensor, group: Tensor, groups: int, candidate: Tensor, positions: int
 ) -> Tensor:
-    """Ordered off-diagonal sum for each candidate. Roles already include r."""
     aggregate = path_kernels.pool(group, right, groups)
     other = path_kernels.gather(aggregate, group) - right
     terms = (left * other).sum(-1)
@@ -34,7 +27,6 @@ def opportunity(
 
 
 def observed(left: Tensor, right: Tensor, link: Tensor) -> Tensor:
-    """Symmetrize the two possible initiating roles, keeping one intensity."""
     both = torch.cat((left, right), dim=-1)
     a, b = (link >> 1).unbind(-1)
     x = path_kernels.gather(both, a)
@@ -44,8 +36,6 @@ def observed(left: Tensor, right: Tensor, link: Tensor) -> Tensor:
 
 
 class Roles(nn.Module):
-    """Edge representation is independent of which side was serialized first."""
-
     def __init__(self, like=False):
         super().__init__()
         self.first = nn.Linear(2 * path_reader.DIM, DIM)
@@ -92,7 +82,6 @@ class Reader(conditional_cleavage.Reader):
         )
 
     def joint_rates(self, primary, peaks, environment, second):
-        """All K1 and K2 routes share a single marked point process."""
         b, sides, marks, _, width, n = primary
         state = self.states(sides, environment)
         integral, total, first, _ = self.primary(b, state, width, peaks, marks)

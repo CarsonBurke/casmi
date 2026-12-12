@@ -1,5 +1,3 @@
-"""Post-issuance diagnostic on the source prior and physical pricing of retained leaves."""
-
 import json
 
 import numpy as np
@@ -25,7 +23,6 @@ def openings():
 
 
 def attribution(db, prior, novel, at_p15, increments, correct, target, group, known):
-    """Remove the actual retained source offset on both arms of a fixed-support counterfactual."""
     live = np.isfinite(novel)
     old = np.where(np.isfinite(db), prior, -np.inf)
     before = novel - increments

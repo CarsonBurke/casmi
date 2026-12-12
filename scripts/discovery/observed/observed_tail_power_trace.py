@@ -1,5 +1,3 @@
-"""Trace shape dependence on deterministic held-out-free numerical controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def args(table, ids, cap):
 
 
 def capture(net, table, ids, cap, slot, shared=None):
-    """Capture the same physical row, at each layer, in two ambient shapes."""
     start = table.cost[ids[:slot]].sum(0)
     size = table.cost[ids[slot]]
     items = {}

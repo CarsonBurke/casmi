@@ -1,11 +1,3 @@
-"""Compare two live scorers on identical, prepacked questions, without weight updates.
-
-Pass --device cpu for bounded real-input correctness checks, --device cuda for
-the registered BF16 timing profile. No optimization, label grading or file
-outputs. The original scorer comes from the pinned local git blob. Both use
-the same current dependencies, input stores and randomly initialized judge.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +91,6 @@ def _hashes() -> dict[str, str]:
 
 
 def _cases(pc, jc, ms, *, training: bool, small: bool):
-    """The CPU correctness sample is deliberately smaller than the hardware roster."""
     spectra = load_packed_spectra((DATA / "pretrain_25k" if training else _shard(False).parent) / "spectra")
     rows = load_joint_bags(_shard(training))
     required = 2 if small else (8 if training else 3)
@@ -142,7 +133,6 @@ def _products(a: torch.Tensor, b: torch.Tensor) -> np.ndarray:
 
 
 def _rank_delta(a: torch.Tensor, b: torch.Tensor) -> dict:
-    """Raw candidate slots in stable order. This checks parity, not task accuracy."""
     if a.ndim != 1 or not a.numel() or a.shape != b.shape:
         raise ValueError("Expected matching nonempty score vectors")
     first = torch.argsort(a, descending=True, stable=True)
@@ -239,7 +229,7 @@ def _describe(index, packed):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     parser.add_argument("--check-inputs", action="store_true", help="Validate the full CUDA roster on the host only")
     args = parser.parse_args()

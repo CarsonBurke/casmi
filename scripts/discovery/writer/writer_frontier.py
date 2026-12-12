@@ -1,5 +1,3 @@
-"""Measure how much a correct source probability can buy on a frozen writer slate."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +33,6 @@ def interventions(z):
 
 
 def oracle(z, truth, split):
-    """A source oracle earns zero on a miss, and never changes same-source ordering."""
     blocks = np.arange(z.shape[1]) // 128
     if not split:
         blocks = blocks > 0
@@ -122,7 +119,7 @@ def study(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     role = parser.parse_args().role
     ROOT.mkdir(exist_ok=True)

@@ -1,5 +1,3 @@
-"""Mass support, nuisance alternatives, learnable priors and physical parity."""
-
 from types import SimpleNamespace
 
 import numpy as np

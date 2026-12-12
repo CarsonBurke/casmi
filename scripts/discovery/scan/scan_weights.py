@@ -1,5 +1,3 @@
-"""Frozen-weight and activation tests of the scan projection after 38138."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ ROOT = weight_pairs.ROOT
 
 
 def profile(matrix):
-    """Participation ratio of the eigenvalues of W Wᵀ."""
     w = matrix.detach().double()
     power = torch.linalg.eigvalsh(w @ w.T).clamp_min(0)
     return {

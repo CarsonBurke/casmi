@@ -1,5 +1,3 @@
-"""Exhaustive small graph controls for molecular bridge completion."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

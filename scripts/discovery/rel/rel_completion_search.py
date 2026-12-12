@@ -1,5 +1,3 @@
-"""Freeze a formula-disjoint owner challenge before generating with the same Structure model."""
-
 import hashlib
 from pathlib import Path
 from time import perf_counter

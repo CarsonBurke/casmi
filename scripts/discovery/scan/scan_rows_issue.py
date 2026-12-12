@@ -1,5 +1,3 @@
-"""Project approved measurements to two disjoint per-acquisition TRAIN releases."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ BINS = m.WIDTH // 2
 
 @njit(cache=True)
 def _project(off, pmz, charge, mz, power):
-    """Forward mass and reverse loss are monotone. Coalesce adjacent equal bins."""
     cols = np.empty(2 * len(mz), np.int32)
     values = np.empty(len(cols), np.float32)
     ptr = np.zeros(len(off), np.int64)
@@ -204,7 +201,6 @@ def build(stage, groups, stream):
 
 @njit(cache=True)
 def _duplicates(off, p, i, v):
-    """Multi-scan owners whose physical rows are all identical after encoding."""
     identical = 0
     for owner in range(len(off) - 1):
         a, b = off[owner], off[owner + 1]
@@ -274,7 +270,7 @@ def issue():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("issue", "verify"))
     args = parser.parse_args()
     with usage.Scope() as scope:

@@ -1,12 +1,3 @@
-"""Graph-capturable companion to cleavage_pack.Store for two-boundary events.
-
-Directed address 2*c+d refers to retained endpoint d of a bond in
-cat([k1.cut, two.ring]), including the static padding in k1.cut. The far
-endpoint is address ^ 1. For a ring, .group is local to the candidate.
-Only observed pair assignments expand per event. All boundaries and both
-theoretical opportunity counts survive even for candidates without a hit.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -79,7 +70,6 @@ def _layout(k1, bridge, two, sites):
 
 
 def reference(bridge, two, sites, ids, max_cuts, max_ring, max_hits):
-    """Independent physical gather for CPU fixtures and parity checks."""
     width = bridge.index.shape[1]
     slots = len(ids) * width
     r, e = max_ring, max_hits
@@ -316,8 +306,6 @@ def _pad(SIZES, RING, ROOTS, RC, GROUP, LIVE_R, HITS, CAND, LINK, LIVE_H, R, E, 
 
 
 class Store:
-    """Static K2 arrays sharing the uploaded K1 inventory and menu indices."""
-
     def __init__(self, k1_store, bridge, two, sites):
         expanded, self.cost = _layout(k1_store, bridge, two, sites)
         self.width = k1_store.width
@@ -353,7 +341,6 @@ class Store:
             self.hits = upload(two.hits).view(torch.int64)
 
     def batch(self, ids: Tensor, max_cuts: int, max_ring: int, max_hits: int) -> Batch:
-        """Align with k1.batch(ids,max_cuts,...). Capacity failures set overflow."""
         c, r, e = map(int, (max_cuts, max_ring, max_hits))
         if ids.ndim != 1 or not ids.is_contiguous() or ids.dtype != torch.int32 or ids.device != self.device:
             raise ValueError("expected int32 owner ids on the store device")

@@ -1,7 +1,3 @@
-"""The fragment-kinetics trainer (`casmi.e2s.ktrain`) and its reads (`casmi.e2s.kread`): whole-item packing against
-`Costs.pack` and a brute-force recount, the model's split forward against `ForwardModel`, the collated rank fields,
-the loss's CE and prior CE against a per-(row, spectrum) reference, and the read metrics on hand-built lists."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -38,7 +34,6 @@ C = 4
 
 @pytest.fixture(scope="module")
 def toy(packed):  # noqa: F811
-    """Two list groups over the packed toy store (rows 0-5; molecules 2, 0, 1, 0, 2, 1) and four R members."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     a = lambda *x: np.array(x, np.int64)  # noqa: E731
@@ -51,7 +46,6 @@ def toy(packed):  # noqa: F811
 
 
 def holding_shape(store, ps, i_mol, i_spec) -> RaggedShape:
-    """A shape holding all of these instances in one batch, edges counted."""
     costs = Costs.of(store, ps, i_mol, i_spec)
     budget = int(costs.inst[:, INST_COSTS.index("pairs")].sum())
     probe = RaggedShape.fit(costs, budget, 1.0, 64, 16)
@@ -85,8 +79,6 @@ def test_edge_archive_arrays_load_once_on_first_count_lookup(toy, tmp_path, monk
 
 
 def test_pack_items_of_single_instances_is_costs_pack(toy):
-    """One instance per item and no item dimensions: the same batches and totals as `Costs.pack`, with and without
-    token-row placement."""
     store, ps, _, _ = toy
     rng = np.random.default_rng(0)
     i_mol, i_spec = rng.integers(0, len(store), 40), rng.integers(0, len(ps.off) - 1, 40)
@@ -99,8 +91,6 @@ def test_pack_items_of_single_instances_is_costs_pack(toy):
 
 
 def test_pack_items_keeps_items_whole_under_limits():
-    """Random multi-instance items: every batch's totals, recounted with molecules and spectra once per batch, equal
-    the packer's and stay under the limits, except a lone item flagged over."""
     rng = np.random.default_rng(1)
     n_mol, n_spec = 30, 50
     mol_cost, spec_cost = rng.integers(1, 9, (n_mol, 2)), rng.integers(1, 5, (n_spec, 1))
@@ -126,9 +116,6 @@ def test_pack_items_keeps_items_whole_under_limits():
 
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_kread_equals_ragged_forward_model(packed, frag_layers):  # noqa: F811
-    """`KForward.parts` copies `ForwardModel._forward_tensor`'s body with fused matching and likelihood: a read
-    (`KRead`) gives the outputs of `RaggedModel` over `ForwardModel` (match, then `mixture_likelihood`) from the same
-    weights."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     torch.manual_seed(0)
@@ -150,7 +137,6 @@ def test_kread_equals_ragged_forward_model(packed, frag_layers):  # noqa: F811
 
 
 def rank_case(toy):
-    """An NLL batch (two items) and a rank batch (both units of group 0, one of group 1), collated in one KShape."""
     store, ps, g, n_adducts = toy
     nll = (np.array([1, 5]), np.array([0, 2, 3]), np.array([0, 1, 2]))
     rank = (np.array([0, 1, 2]), np.array([0, 2, 3, 5]), np.array([0, 2, 3, 6, 8]))
@@ -181,8 +167,6 @@ def test_kcollator_rank_fields(toy):
 
 
 def test_kloss_ce_and_prior_against_reference(toy):
-    """KLoss's NLL, CE over raw u and prior CE equal sums over per-(row, spectrum) likelihoods and per-row prior
-    scores computed one instance at a time."""
     store, ps, g, n_adducts = toy
     shape, nll, rank, (n_mol, r_mol, r_spec, item_off, cell) = rank_case(toy)
     torch.manual_seed(0)
@@ -217,7 +201,6 @@ def test_kloss_ce_and_prior_against_reference(toy):
 
 
 def test_kloss_gradients_flow_only_where_meant(toy):
-    """The prior CE reaches the prior head and not the likelihood model; the ranking CE reaches the likelihood model."""
     store, ps, g, n_adducts = toy
     shape, nll, rank, _ = rank_case(toy)
     torch.manual_seed(0)
@@ -236,9 +219,6 @@ def test_kloss_gradients_flow_only_where_meant(toy):
 
 
 def test_gate_detach_stops_only_the_ce_path_into_the_gate(toy):
-    """With `gate_detach` the rank instances' noise gate reads their molecules' states detached: the forward is the
-    same, the NLL's gradient is the same everywhere (an NLL instance of a molecule that a list also holds keeps its
-    path), the CE's gradient on the gate's own weights is the same, and its gradient on the trunk changes."""
     store, ps, g, n_adducts = toy
     shape, nll, rank, _ = rank_case(toy)
     torch.manual_seed(0)
@@ -267,7 +247,6 @@ def test_gate_detach_stops_only_the_ce_path_into_the_gate(toy):
 
 
 def s1_case(u_own, u_donors, kinds, prior=None, donor_row=None):
-    """One query per list; lists given as score vectors with the truth first."""
     q = np.concatenate([np.full(len(k), i) for i, k in enumerate(kinds)])
     kind = np.concatenate(kinds)
     true = kind == 0
@@ -307,8 +286,6 @@ def test_swap_is_the_mean_over_donors_and_missing_donors_are_nan():
 
 
 def test_swap_leaves_the_donor_structure_out():
-    """Under a donor's spectra its own structure (listed as a rival) outscores the truth by construction; the swap
-    read leaves that row out."""
     kinds = [np.array([0, 1, 2])]
     donor_row = np.zeros((3, 2), bool)
     donor_row[1, 1] = True
@@ -335,8 +312,6 @@ def test_s1_held_marks_queries_by_their_corpus_structure_or_listed_truth_key(tmp
 
 
 def test_subset_sel_reads_and_pairs_only_the_kept_queries():
-    """The truth ranks first in queries 0-3 and last in 4-7 (two e180, two other each); kept 0-3, sel is 1 and the
-    pairing with a read that ranks it last there gains 1-1/3."""
     nq = 8
     kinds = [np.array([0, 1, 2])] * nq
     win, lose = np.array([1.0, 0, 0]), np.array([-1.0, 0, 0])
@@ -353,7 +328,6 @@ def test_subset_sel_reads_and_pairs_only_the_kept_queries():
 
 
 def test_held_free_reads_count_only_the_queries_a_read_covered(tmp_path):
-    """A fast read (NaN off its queries) is reported on the queries it read, with and without the held ones."""
     nq = 8
     index, raw = s1_case([np.array([1.0, 0, 0])] * nq, [], [np.array([0, 1, 2])] * nq)
     index |= {"nll_q": np.arange(nq), "probe_rows": np.zeros(0, np.int64)}
@@ -371,8 +345,6 @@ def test_held_free_reads_count_only_the_queries_a_read_covered(tmp_path):
 
 
 def test_lambda_is_cross_fitted_over_query_halves():
-    """Each half is read at the lambda the other half chose: a prior that helps only one half's queries moves
-    the other half's lambda, not its own."""
     nq = 40
     kinds = [np.array([0, 1, 2])] * nq
     own = [np.array([0.0, 0.5, -1]) for _ in range(nq)]
@@ -436,7 +408,6 @@ def test_nll_noise_is_the_se_of_a_mean():
 
 
 def test_s2_swap_leaves_both_truths_out():
-    """Two members of one list: under the other's spectra, the truth ranks among rivals that exclude the donor's truth."""
     index = {"s2_m": np.repeat([0, 1], 3), "s2_pos": np.tile([0, 1, 2], 2), "s2_truth": np.repeat([0, 1], 3),
              "s2_group": np.zeros(6, np.int64), "s2_kind": np.tile([0, 0, 1], 2), "s2_drawn": np.tile([1, 0, 0], 2),
              "s2_row": np.tile([7, 8, 9], 2), "s2_nspec": np.full(6, 2)}
@@ -448,7 +419,6 @@ def test_s2_swap_leaves_both_truths_out():
 
 
 def _s2_reads_loop(index, raw):
-    """`kread.s2_reads` member by member, pair by pair (its definition, as it was first written)."""
     df = kread.group_reads(index, raw, "s2")
     members = {int(d["m"][0]): d for d in df.partition_by("m", maintain_order=True)}
     groups: dict[int, list[int]] = {}
@@ -475,8 +445,6 @@ def _s2_reads_loop(index, raw):
 
 
 def test_s2_reads_are_the_member_by_member_definition():
-    """The vectorised S2 reads equal the loop over members and donor pairs: groups of one to five members (one alone:
-    no swap), lists of two to eight, members out of group order, tied and missing scores."""
     rng = np.random.default_rng(3)
     cols = {k: [] for k in ("s2_m", "s2_pos", "s2_truth", "s2_group", "s2_kind", "s2_drawn", "s2_row", "s2_nspec")}
     u = []
@@ -505,8 +473,6 @@ def test_s2_reads_are_the_member_by_member_definition():
 
 
 def test_step_batches_come_out_in_step_order_from_any_start():
-    """Round-robin over the DataLoader's workers, which it reads in turn from worker 0: worker w must take the steps
-    start + w + k * workers, whatever start is mod the number of workers (a resumed run or phase B)."""
     from types import SimpleNamespace
 
     from torch.utils.data import DataLoader
@@ -542,8 +508,6 @@ def test_step_batches_come_out_in_step_order_from_any_start():
 
 @pytest.fixture(scope="module")
 def step_plan(toy, tmp_path_factory):
-    """Two alternating combined steps over the toy groups, one shape holding either, and the toy spectra saved and
-    memory-mapped as a run maps them: (store, spectra, g, shape, plan, each step's store rows)."""
     from types import SimpleNamespace
 
     store, ps, g, _ = toy
@@ -567,9 +531,6 @@ def step_plan(toy, tmp_path_factory):
 
 
 class ZeroedCollator(KCollator):
-    """Collates into a zeroed buffer: collation writes only up to its counts, so two collations of a batch compare
-    byte for byte only so."""
-
     def __call__(self, nll, rank=None, out=None):
         return super().__call__(nll, rank, np.zeros(self.nbytes, np.uint8))
 
@@ -594,9 +555,6 @@ def test_step_batches_read_ahead_yields_the_same_batches_byte_for_byte(step_plan
 
 
 def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(step_plan, monkeypatch):
-    """In one process: each step's rows and spectra asked for exactly once, in step order, right before it collates
-    and not before the step is asked of the worker (its pages would wait out the prefetch limit in the page cache);
-    and nothing without read-ahead."""
     from casmi.e2s.ktrain import StepBatches
 
     store, ps, g, shape, plan, mols = step_plan
@@ -628,8 +586,6 @@ def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(st
 
 
 def test_bucket_caps_is_the_optimal_partition():
-    """Against brute force over every choice of caps among the values: the least padded total, the largest value
-    always a cap."""
     import itertools
 
     from casmi.e2s.ktrain import bucket_caps
@@ -647,8 +603,6 @@ def test_bucket_caps_is_the_optimal_partition():
 
 
 def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
-    """A read set packs its unique keys in key order (by row, then spectrum: a row's spectra share its encoding);
-    `index` gives each (row, spectrum)'s position."""
     from casmi.e2s.ktrain import ReadSet, keys_of
 
     store, ps, _, _ = toy
@@ -660,8 +614,6 @@ def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
 
 
 def test_layout_need_is_what_the_collator_lays_out(toy):
-    """A batch's token rows and fragment chunks by `_combined_layout` (no rank part, as `Reader` sizes its read shapes):
-    the collator fits it in a shape of exactly those, and not in one chunk fewer."""
     from dataclasses import replace
 
     from casmi.e2s.kpack import BatchOverflow
@@ -849,9 +801,6 @@ def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
 @pytest.mark.gpu
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
-    """The read path: `KRead` compiled and captured, in fp32 (the agreement read; autocast to fp32 must be fp32) and
-    bf16, against the eager fp32 forward, on two batches through the same graphs sharing one pool. With fragment
-    context layers too, whose projection stays fp32 under bf16 autocast."""
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, ps, _, n_adducts = toy
@@ -881,12 +830,6 @@ def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
 
 @pytest.mark.gpu
 def test_captured_kstep_follows_uncaptured_steps(toy):
-    """The training step: compiled `KLoss` equals eager in fp32; the captured step differs from the same compiled
-    step uncaptured no more than two uncaptured runs differ from each other (atomics), and far less than a change of
-    alpha (a device tensor, which the replays must read) moves the weights; its totals count what the loss saw.
-    AdamW alone: (Nor)Muon's orthogonalisation amplifies atomics' noise to the size of alpha's effect within a few
-    steps (job 19941: mean gap 2.2e-4 between identical uncaptured runs, 4.4e-4 for the alpha change; AdamW 1.1e-5
-    and 3.9e-4). Muon under capture is `test_forward.test_captured_step_matches_eager_steps`'s."""
     from casmi.cuda_graph import StaticBatch, compile_static
     from casmi.forward.train import TrainConfig
     from casmi.training import EMA, make_optimizers
@@ -927,9 +870,6 @@ def test_captured_kstep_follows_uncaptured_steps(toy):
 
 @pytest.mark.gpu
 def test_prior_trains_in_phase_a_and_is_frozen_in_phase_b(toy):
-    """The real optimisers (`KNet.optimizers`: NorMuon + AdamW on the likelihood model, AdamW on the prior): captured
-    steps on a rank batch move the prior; then steps on an NLL-only batch leave it and its average bitwise as they
-    were, and Muon's stacks never change (it would raise)."""
     from casmi.cuda_graph import StaticBatch, compile_static
     from casmi.forward.train import TrainConfig
     from casmi.training import EMA
@@ -973,7 +913,6 @@ S1_QUERIES = [
 
 @pytest.fixture(scope="module")
 def kdirs(setup, tmp_path_factory):  # noqa: F811
-    """kgroups, ksel and a fwd-v2-like checkpoint (a small model's configuration) over the toy store."""
     from test_e2s_kpack import ORDER
 
     from casmi.e2s.kpack import pack_store
@@ -1013,12 +952,6 @@ def kdirs(setup, tmp_path_factory):  # noqa: F811
 
 @pytest.mark.gpu
 def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
-    """`prepare`, then `train` of the mle arm, a killed and resumed copy of it, and the full arm, on the toy stores:
-    41 steps (phase B from step 31), reads at 10, 20, 30, 31, 40 and 41 (full at 30, 31 and 41), gradient cosines every 5 phase-A steps. A
-    correctness test of the loop (step order, the phase switch, the prior's optimiser, the reads against the mle arm,
-    run directories opened fresh, resume), not of what the model learns. Deterministic kernels (no atomics, no
-    on-device autotuning), so a resumed run must match the uninterrupted one exactly: with atomics, NorMuon amplifies
-    their noise past any tolerance that would still catch a lost optimiser or average state."""
     import json
 
     import torch._inductor.config

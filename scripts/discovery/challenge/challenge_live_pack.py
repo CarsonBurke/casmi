@@ -1,5 +1,3 @@
-"""Bind the historical peak encoder to the already authorized raw acquisitions."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,8 +22,8 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = challenge_live.ROOT / "perturb"
 PACK = ROOT / "pack"
-RAW_READER = "88b3164f0b9f21cdef07ed701f0c3af5e79c79449f0586a4697e33f81253679c"
-SCORER = "2e60fe50621da4def868aa5796e68461cdc4a549b355b0a2595238ab4fcf8d8a"
+RAW_READER = "c2a52936fb175a26008a623f04ae7d220cb3bcbf98c06ccf667727eada731565"
+SCORER = "a86c3b5bacba3c39702310967d9a1e77ace8c2f9124e30fa1246696aaec9d352"
 
 
 def binding():

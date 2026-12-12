@@ -1,5 +1,3 @@
-"""Missing absolute terms for the one-choice questions, using already scored recipients first."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -44,7 +42,6 @@ def load(pin):
 
 @njit(cache=True, nogil=True)
 def lookup(g, u, ptr, recipients, slot):
-    """Representative conditional position for each existing graph and observation, or −1."""
     found = np.full(len(g), -1, np.int32)
     marker = np.full(len(recipients), -1, np.int32)
     for i, graph in enumerate(g):
@@ -106,7 +103,6 @@ def previous(rows, prior, g, user, who):
 
 
 def active_descriptors(ids, bits, cells):
-    """Sparse extraction from both immutable tile sets without recreating their descriptors."""
     if not len(ids):
         return 0
     tile = ids // TILE

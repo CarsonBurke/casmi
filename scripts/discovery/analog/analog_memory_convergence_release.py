@@ -1,5 +1,3 @@
-"""Candidate-local verified parent support on 39503's frozen 128+128 positions."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,7 +24,6 @@ class Support:
 
 
 def load():
-    """Columns 0..127 are omitted DB addresses, 128..255 are active H offers."""
     values = np.empty((2283, 256, len(NAMES)), np.float32)
     incidence = np.empty((2283, 256, 16), np.uint8)
     seen = np.zeros(2283, bool)

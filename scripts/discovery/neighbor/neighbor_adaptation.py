@@ -1,5 +1,3 @@
-"""Seal strict donor addresses by spectrum alone before transferring any OOF gradient."""
-
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace

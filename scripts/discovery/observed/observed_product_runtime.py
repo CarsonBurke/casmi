@@ -1,5 +1,3 @@
-"""One signed chemical-affinity reader with full raw acquisition and exact native geometry."""
-
 from __future__ import annotations
 
 import io
@@ -47,7 +45,6 @@ def network(state, arm):
 
 
 def fixed(root, pins, grid, bank, chosen):
-    """Leave membership and order unchanged. Each correction enters once in FP64."""
     raw = bank.search
     density = None
     if "density" in pins:

@@ -1,5 +1,3 @@
-"""Estimate a conditional molecular distribution on FIT only. Seal all transfer positions."""
-
 import numpy as np
 from scipy.optimize import minimize
 from threadpoolctl import threadpool_limits

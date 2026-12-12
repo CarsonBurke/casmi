@@ -1,5 +1,3 @@
-"""Selection and credit contracts for the fixed candidate-pair diagnostic."""
-
 import numpy as np
 import pytest
 

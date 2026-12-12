@@ -1,5 +1,3 @@
-"""Incremental exact menu. Reuse old physical candidates across formulas, never query choices."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 
@@ -55,7 +53,6 @@ def proxy(n, count):
 
 
 def merge(old, drawn):
-    """Both inputs are integer certificates. Use bytewise order from the previous publisher."""
     dtype = f"V{old.shape[1] * 4}"
     view = old.view(dtype).ravel()
     rows = drawn.view(dtype).ravel()

@@ -1,5 +1,3 @@
-"""Canonical H dictionary and skeleton ambiguities for every potential winner."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
@@ -58,7 +56,6 @@ def dictionary(x, r, graph):
 
 
 def ambiguities(index, keys, sk, old_id, old_sk):
-    """One union for resolution work. Actual alias removal uses visible slots only."""
     new = np.r_[np.uint64(0), keys][index]
     skeleton = np.r_[np.uint64(0), sk][index]
     require(old_sk.all() and old_id.all(), "unresolved public chemistry")

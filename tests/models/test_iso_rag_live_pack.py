@@ -1,5 +1,3 @@
-"""Bind blind live-sidecar inputs to the native scorer's candidate and scan order."""
-
 import json
 
 import numpy as np

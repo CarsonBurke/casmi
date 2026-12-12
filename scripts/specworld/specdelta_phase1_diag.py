@@ -1,23 +1,3 @@
-"""Phase 1 CPU Signal, Coverage & Causal-Control Diagnostic for SpecDelta v1.
-
-Measures on H1-k128, NP500-k128, W1 Strict (2,736q), and SwapGuard (k64 & k128):
-  1. Analog witness coverage (all queries AND specifically on Fwd6b errors where rank > 1):
-     - Narrow ModiFinder (`|Delta_m| >= 0.5`, `>=2` conserved & `>=1` shifted peaks)
-     - Broad multi-donor (`M=6`: conserved + shifted + novel + vanished-ion witnesses)
-  2. Zero-parameter physical consistency score (`sdelta_raw`, `sdelta_with_expl`):
-     - Standalone MRR@25 & within-formula isomer AUC
-     - Orthogonal blend gain on top of `Fwd6b` (`fwd6_lce_bilat`)
-  3. Causal controls on H1 & NP500:
-     - `mirror_shift` (`Delta_m -> -Delta_m`)
-     - `shuffle_atoms` (random permutation of candidate `atom_cons`)
-  4. Strict SwapGuard (`k64 & k128` right vs matched different-formula/mass `perm`):
-     - `right_mrr`, `perm_mrr`, `med_rho`, `z_perm_true`
-
-STRICT COMPLIANCE: ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO `in_library`,
-strict V4 + SHA-256-verified opaque-H2 embargo (`data/splits/h2_embargo_mask_library_open_v2.npy`),
-NEVER touching sealed H2.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +63,6 @@ def within_formula_auc(
     formula_col: str = "formula",
     key_col: str = "ik14",
 ) -> tuple[float, int]:
-    """Mean per-query pairwise AUC of truth vs same-formula rivals (ties = 0.5)."""
     agg = df.group_by([q_col, key_col]).agg(
         pl.col(sc_col).max().alias("_sc"),
         pl.col(t_col).any().alias("_t"),
@@ -109,7 +88,6 @@ def within_formula_auc(
 
 
 def _topk_cpu(z_q: np.ndarray, emb_mmap: np.ndarray, blocked: np.ndarray, top_n: int = 24, chunk: int = 65536) -> tuple[np.ndarray, np.ndarray]:
-    """Chunked exact cosine top-K on CPU (float32 matmul)."""
     n_q = z_q.shape[0]
     best_v = np.full((n_q, top_n), -1e9, dtype=np.float32)
     best_i = np.zeros((n_q, top_n), dtype=np.int64)
@@ -138,8 +116,6 @@ def _topk_cpu(z_q: np.ndarray, emb_mmap: np.ndarray, blocked: np.ndarray, top_n:
 
 
 class LibraryAnalogBank:
-    """Strictly V4+H2-embargoed library_open_v2 analog bank with lazy WL-hash + peak caching."""
-
     def __init__(self, data_root: Path) -> None:
         self.forbid, self.sha_info = load_v4_h2_embargo_keys(data_root, verify_sha256=True)
         validate_specembed_index_compatibility(check_unsealed(LIB_SE3_DIR), se_ckpt_path=check_unsealed(SE3_CKPT))
@@ -442,7 +418,6 @@ def eval_orthogonal_vs_fwd6(
     denom: int,
     id_col: str = "bag_id",
 ) -> dict:
-    """Measure orthogonal lift on top of Fwd6b (`fwd5_lce_bilat`) and coverage on Fwd6b errors."""
     f6 = pl.read_parquet(check_unsealed(fwd6_path)).select("qid", "ik14", fwd6=pl.col("fwd5_lce_bilat"))
     f6 = f6.group_by(["qid", "ik14"]).agg(pl.col("fwd6").max())
     j = sd_df.join(f6, on=["qid", "ik14"], how="inner")
@@ -515,7 +490,7 @@ def eval_orthogonal_vs_fwd6(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/specdelta_v1_20261205/phase1")
     ap.add_argument("--top-m", type=int, default=6)
     ap.add_argument("--skip-w1", action="store_true")

@@ -1,5 +1,3 @@
-"""Serve the conditional inverse correction on complete, restored physical offers."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,7 +8,6 @@ def _normalizer(x, start, length):
 
 
 def _conditional(prior, native, effect, start, length, sigma):
-    """Ragged, same-formula only. Process similar widths together to bound scratch."""
     result = native.copy()
     for bound in range(1, int(length.max()).bit_length() + 1):
         hi = 1 << bound
@@ -34,7 +31,6 @@ def _conditional(prior, native, effect, start, length, sigma):
 
 
 def price(groups, native, prior, physical, calibration):
-    """Return FP64 scores, zero on padding. Prior includes weighted native."""
     if (
         groups.ndim != 2
         or groups.shape != native.shape

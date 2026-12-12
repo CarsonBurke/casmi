@@ -1,5 +1,3 @@
-"""Synthetic acquisition contract of the frozen 37178 reader. No archive or model access."""
-
 import numpy as np
 import polars as pl
 

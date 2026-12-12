@@ -1,5 +1,3 @@
-"""Load one authenticated role's complete V35 grid before independent permutations."""
-
 import hashlib
 from pathlib import Path
 
@@ -19,7 +17,6 @@ HELD = "c803065d25ab3f39a9a60bb64c9da108f39ac8b944888fd40dfc5dd8a799a698"
 
 
 def load(role, sha):
-    """Same candidate and ion axes as the signed nomination grid, without source fields."""
     require(role in HISTORICAL and sha and sha == {"fit": FIT, "held": HELD}[role], "unregistered role")
     root = ROOT / role
     meta = tape.receipt(root, sha)

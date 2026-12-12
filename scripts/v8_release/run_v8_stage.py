@@ -1,16 +1,3 @@
-"""Standalone `v8-release` Stage-B Kaggle serving runner (invoked after proven `fsi-fix` `w1.py`).
-
-Given the directory layout left on disk by `casmi-arm-fsi-fix` (`w1.py`):
-  1. Locates (or concatenates across 2xT4 `part*/` shards) `slot_fill.parquet` + `ranked.parquet`.
-  2. Selects exact top-64 union (`release` U `s2`) and builds a compact `iso_pack` (`omni.pack` +
-     `omni.count`) with extreme multi-scan bags (>32 scans) deterministically stratified for
-     E2E/TreeCross VRAM safety while keeping 100% of all scans for Forward-TTA v4.0/v4.5!
-  3. Runs `serve_v8_on_v7fix.py` (`--live-engines --prebuilt-pack --e2e-tta-mode fast_v1
-     --e2e-max-candidates 64 --e2e-anchor 16`) across all visible GPUs (`--devices 0,1` on 2xT4).
-  4. Validates `v8_release_receipt.json` + `submission.csv` (zero NaNs, exact sample IDs/count,
-     zero duplicate `metric_key`s per row) before returning exit 0.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -47,10 +34,6 @@ def resolve_c1_corpus_dir(
     c1_gate_exact_eligible: bool,
     bundle_raw: Mapping[str, object] | None = None,
 ) -> Path | None:
-    """Resolve the C1 corpus directory fail-closed when a pinned corpus (e.g. `library_open_v2`) is configured.
-
-    NEVER silently substitutes the Stage-A `--corpus-dir` when C1 gating pins a dedicated corpus!
-    """
     if c1_ckpt is None:
         return None
     pinned = resolve_pinned_c1_corpus_name(
@@ -96,7 +79,6 @@ def resolve_c1_corpus_dir(
 
 
 def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
-    """Locate single-GPU `slot_fill.parquet` or concat 2xT4 `part*/slot_fill.parquet` shards."""
     direct = writer_work / "slot_fill.parquet"
     if direct.is_file():
         return direct
@@ -126,7 +108,6 @@ def build_compact_iso_pack(
     workers: int = 4,
     force_fp16: bool = True,
 ) -> dict:
-    """Build compact top-K union `iso_pack` (`omni.pack` + `omni.count`) and `drawings.parquet`."""
     import torch
 
     from casmi.config import apply_overrides
@@ -233,11 +214,6 @@ def build_compact_iso_pack(
 
 
 def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4) -> dict:
-    """Strictly verify submission CSV: exact sample IDs & order, 1..25 valid SMILES, 0 duplicate metric_keys.
-
-    Resolves unique SMILES once through the cached parallel `casmi.eval.candidates.metric_keys` helper
-    (<1s cache hit instead of single-threaded RDKit tautomer enumeration across 50k+ rows).
-    """
     from casmi.eval.candidates import metric_keys
 
     with sample_path.open(newline="") as f:
@@ -298,7 +274,7 @@ def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
     ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
     ap.add_argument("--corpus-dir", type=Path, required=True, help="TREE/data/corpus (spectra_store, structures.parquet)")

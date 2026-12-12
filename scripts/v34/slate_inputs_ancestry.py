@@ -1,5 +1,3 @@
-"""Private owner and candidate ancestry, independent of candidate predictions or rank."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,6 @@ def challenge(owners, endpoints, pairs):
 
 
 def complete(flags, exact, fitted, unknown_formula, *, formula):
-    """A resolved, disjoint heavy-atom certificate suffices to rule out identity."""
     if (fitted == 0).any():
         raise ValueError("uncertified fit skeleton")
     blocked = (exact == 0) | np.isin(exact, fitted)
@@ -47,7 +44,6 @@ def complete(flags, exact, fitted, unknown_formula, *, formula):
 
 
 def certificates(names, keys):
-    """Fill just the heavy-atom certificates missing from the drawn digest store."""
     drawn = audit.graph_ids(names)[1].copy()
     registered = forward.resolve_ik14_to_skel([keys.to_numpy().astype("S14")])[0]
     absent = drawn == 0

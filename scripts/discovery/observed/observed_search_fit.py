@@ -1,5 +1,3 @@
-"""Fit and issue separately audited likelihood increments from measured spectra."""
-
 from __future__ import annotations
 
 import argparse
@@ -133,7 +131,7 @@ def price(grid, stage, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("fit", "issue"))
     parser.add_argument("--fit")
     args = parser.parse_args()

@@ -1,9 +1,3 @@
-"""Full-production-shape FCP compute feasibility; run exclusively through mlq.
-
-Use a separate process per arm/mode to isolate CUDA allocator and compiler state:
-  python tests/benchmark_forward_model.py --arm control --mode train --out ...
-This changes disposable random weights during profiling and supplies no quality evidence.
-"""
 from __future__ import annotations
 
 import argparse

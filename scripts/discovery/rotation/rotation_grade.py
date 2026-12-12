@@ -1,5 +1,3 @@
-"""Grade rotating catalogue samples against the identical fixed-arm spectrum fits."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,11 +15,10 @@ from scripts.discovery.refit_model_data import require
 
 REFERENCE = "9405efa699d54fcb74957fc16f79668eea98468e4f4fed76fe0bdbee19a5f95f"
 PARENTS = ("catalogue", "pair")
-PARENT_JUDGE = "74948f8773ec9ff16e3014df6d88255b7deba4947446ab378a2b8d7276aad4c9"
+PARENT_JUDGE = "45546490498f996d7c80b9d783f80592d3185473485865be0e7131baafe3c0e6"
 
 
 def comparisons(arms):
-    """Each rotated fit gets exactly one control. Catalogue is always the first comparator."""
     names = tuple(a[4:] for a in arms if a.startswith("rot_"))
     fixed = ("catalogue", *(a for a in names if a != "catalogue"))
     paired = tuple(("rot_" + a, a) for a in names)
@@ -36,7 +33,6 @@ def comparisons(arms):
 
 
 def contrast(arms, paired, family, values, *, bootstrap=True):
-    """Pair every rotating treatment with its own fixed counterpart on the same clusters."""
     result = lab.judge.summarize(family, arms, paired, values, intervals=False)
     if bootstrap:
         array = np.stack(tuple(values.values()), axis=2).astype(float)
@@ -51,7 +47,6 @@ def contrast(arms, paired, family, values, *, bootstrap=True):
 
 
 def owner_comparisons(c, arms, paired, cells, counts, uniform, nearest, restricted):
-    """Reuse the original strata and recompute paired intervals on matched differences."""
     credit, placebo = (lab.frozen.credit(*arr.reshape(-1, 2).T).reshape(*arr.shape[:2], 3) for arr in counts)
     width = np.diff(c.layout.scores)
     groups = c.bank.group
@@ -102,7 +97,6 @@ def pair_comparisons(arms, paired, cells, measurements, family, subsets):
 
 
 def check_matches(paired, cells):
-    """Check matched identities and signs against the complete unpaired means."""
     for cell in cells.values():
         scores = cell["scores"]
         for a, b in paired:
@@ -117,7 +111,6 @@ def check_matches(paired, cells):
 
 
 def verify_arrays(root, reference, fixed, order, counts):
-    """The signed first issue determines all original representative and target orders."""
     require(tuple(reference["arms"]) == lab.ARMS, "unexpected parent arm order")
     take = [lab.ARMS.index(a) for a in fixed]
     n = len(fixed)
@@ -231,7 +224,7 @@ def run(pin, fit, reference):
 def main():
     from scripts.discovery import rotation_grade_issue as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     parser.add_argument("--fit", required=True)
     parser.add_argument("--reference", default=REFERENCE)

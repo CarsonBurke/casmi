@@ -1,9 +1,3 @@
-"""Answer-assisted ceilings and exact attribution of rank movements on a fixed menu.
-
-These are retrospective statistics. No ordering, choice flag or owner-level signal
-is returned by the aggregate read.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,7 +13,6 @@ EPS = 1e-13
 
 
 def formula_axis(index, vectors, group, slots, support):
-    """Decode signed owner/formula addresses, retaining absent rows as unknown."""
     live = index >= 0
     require(
         index.shape == slots.shape == support.shape
@@ -44,7 +37,6 @@ def formula_axis(index, vectors, group, slots, support):
 
 
 def literal(rank):
-    """Deterministic paid credit, with 0 denoting an unavailable answer."""
     return ((rank > 0) & (rank <= metric.MAX_RANK)) / np.maximum(rank, 1)
 
 
@@ -112,7 +104,6 @@ class Rank:
     literal: np.ndarray
 
     def within(self, s, mask):
-        """Delete all rivals outside the condition. Keep unsupported answers at zero."""
         return self.eligible * metric.expected_rr(s.count(self.above & mask), s.count(self.tied & mask))
 
 
@@ -144,7 +135,6 @@ def rank(s, score):
 
 
 def drift(s, old, selected):
-    """Count unordered pairs by contingency without enumerating the Cartesian square."""
     require(old.shape == s.owner.shape and (old >= 0).all(), "invalid old formula")
     rows = selected[s.owner]
     known = rows & (s.formula >= 0)
@@ -175,11 +165,6 @@ def drift(s, old, selected):
 
 
 def shapley(before, after):
-    """RR movement by rival group, conditional on each group's better and tied counts.
-
-    The partial coalition uses post-change counts for its members and pre-change
-    counts for everyone else. Each replacement order receives equal weight.
-    """
     require(
         before.shape == after.shape
         and before.ndim == 3
@@ -207,7 +192,6 @@ def shapley(before, after):
 
 
 def decompose(s, d, w, source):
-    """Two independent views, each grouping by composition and one source axis."""
     require(d.valid.all() and not (w.valid & (s.formula < 0)).any(), "unidentified supported reversal")
     group = 2 * ~s.equal(s.formula) + (~s.equal(source)).astype(np.int64)
     group[~w.valid] = len(GROUPS) - 1
@@ -230,7 +214,6 @@ def decompose(s, d, w, source):
 
 
 def exchanges(s, d, w):
-    """Best paid RR from moving up once over an explicitly reversed rival."""
     require(d.valid.all(), "transpositions require full Direct")
     reversal = d.above & w.below
 
@@ -263,7 +246,6 @@ def exchanges(s, d, w):
 
 
 def head_conflicts(s, d, w):
-    """Partition literal head conflicts using leader descriptors, without truth."""
     live = (d.head >= 0) & (w.head >= 0)
     changed = live & (d.head != w.head)
     old, new = np.maximum(d.head, 0), np.maximum(w.head, 0)
@@ -335,7 +317,6 @@ def effects(s, ranks, arm):
 
 
 def summarize(ranks, arm, e, weights):
-    """Report owner counts and per-scope contributions, including conditional denominators."""
     d, w = ranks["D"], ranks[arm]
     delta = w.rr - d.rr
     gain, loss = e["expected"]["gain"], e["expected"]["loss"]

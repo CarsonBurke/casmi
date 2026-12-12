@@ -1,5 +1,3 @@
-"""Focused unit tests for v8-unify: exact v7-fix issuance parity, zero-pc_sids ban, plugins, Arm 1 & Arm 2."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,7 +32,6 @@ from casmi.v8_unify.replay import (
 
 
 def _synthetic_slots() -> tuple[pl.DataFrame, slotfill.Weights]:
-    """Small valid-SMILES synthetic slot_fill fixture (2 queries, listed members + listed hyps + writes)."""
     smiles_pool = [
         ("CCCCCCCC", "F1", "IK000000000001"),
         ("CCCCCCC(C)", "F1", "IK000000000002"),
@@ -106,7 +103,6 @@ def test_zero_pc_sids_ban_enforced_everywhere(tmp_path: Path) -> None:
 
 
 def test_plugin_interface_attaches_new_engines(tmp_path: Path) -> None:
-    """Verify drop-in plugin hooks for Forward-TTA, IonizeBayes, Forward-v5, SpecDuel."""
     slots, _ = _synthetic_slots()
     plugins = []
     for name, col in (
@@ -154,7 +150,6 @@ def test_exact_v7fix_baseline_replay_and_dedupe(tmp_path: Path) -> None:
 
 
 def test_centered_residual_zero_tail_inversion() -> None:
-    """Unscored rows get exactly 0 residual (never demoted below tail, never overtaking head)."""
     df = pl.DataFrame(
         {
             "qid": [1] * 6,
@@ -219,7 +214,6 @@ def test_arm1_and_arm2_end_to_end_invariants() -> None:
 
 
 def test_redteam_regressions_nan_coalesce_bilat_monotone_bundle(tmp_path: Path) -> None:
-    """Regressions for C3 (NaN sort), C4 (bilat partial offset), C5 (coalesce+sign), M3 (group), M4 (bundle), M5 (monotone)."""
     tiny = pl.DataFrame(
         {"qid": [1, 1, 1], "ik14": ["A", "B", "C"], "smiles": ["CCC", "CCCC", "CCCCC"]}
     )

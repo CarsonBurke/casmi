@@ -1,5 +1,3 @@
-"""Project a single compact physical matrix for both loss interpretations."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ PIN = "4f666a12a954a0100863f8f6759e34bbd6e2824333994bb279a510e61873c39f"
 
 
 def variant_layout(bank, intact):
-    """One contiguous owner block per treatment, same physical matrix."""
     panel = bank.search
     n = len(panel)
     a, b = intact, panel.sparse

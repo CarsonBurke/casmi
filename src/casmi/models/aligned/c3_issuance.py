@@ -1,5 +1,3 @@
-"""Validate acquisition identity and apply C3 in the final answer ordering."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -13,7 +11,6 @@ VALIDATED_DOMAINS = ("qtof", "timstof")
 
 
 def acquire(route: pl.DataFrame, queries: pl.DataFrame, domains: np.ndarray, ce: np.ndarray) -> pl.DataFrame:
-    """Check live route identities and evaluate the measured-domain fallback."""
     reference = queries.select("qid", pl.col("spectra").alias("measured"))
     selected = route.select("qid", "spectra", "p_absent").join(
         reference, on="qid", how="left", validate="1:1", maintain_order="left",
@@ -34,7 +31,6 @@ def acquire(route: pl.DataFrame, queries: pl.DataFrame, domains: np.ndarray, ce:
 
 
 def head(ranked: pl.DataFrame, requests: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """Read the same measured-key head as the frozen top_answers seam."""
     shelf = (ranked.join(requests.filter("admit").select("qid"), on="qid", how="semi")
              .filter(pl.col("score").is_finite())
              .sort(["qid", "score", "ik14"], descending=[False, True, False])
@@ -60,11 +56,6 @@ def gaps(incumbent: pl.DataFrame, requests: pl.DataFrame) -> pl.DataFrame:
 
 def issue(plain: pl.DataFrame, ranked: pl.DataFrame, candidates: pl.DataFrame, route: pl.DataFrame,
           placement: Placement, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Replace only admitted answer lists, preserving their incumbent order and tie blocks.
-
-    `plain` comes directly from the incumbent answer function. The generated table
-    has already been checked for exact-key novelty on the full parent slate.
-    """
     if plain["qid"].is_duplicated().any():
         raise ValueError("the incumbent answer table repeats a query")
     incumbent = head(ranked, route, workers)

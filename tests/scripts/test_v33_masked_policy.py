@@ -1,5 +1,3 @@
-"""Adversarial identities cross the boundaries between curated, isomer and reference stores."""
-
 import numpy as np
 import polars as pl
 import pytest

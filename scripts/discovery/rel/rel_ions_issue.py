@@ -1,5 +1,3 @@
-"""Issue separate and independently verifiable FIT and TRAIN ion tuples from approved scans."""
-
 from __future__ import annotations
 
 import hashlib

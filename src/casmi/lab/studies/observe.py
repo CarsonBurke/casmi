@@ -1,26 +1,3 @@
-"""Observability of a structure against its same-formula rivals at replicate noise (toy T-A, docs/toys.md).
-
-The question: when two distinct structures (distinct metric keys) of one formula are measured under one
-condition (library, adduct, collision energy), can a spectrum of one be told from the other at the noise with
-which the same structure's spectrum repeats? A query spectrum q of truth T is compared with templates: the other
-spectra of T under the condition (replicates) and the spectra of each rival R under it. A scorer s(q, t) ranks the
-templates' structures; T is separable from R on q when s(q, T's templates) > s(q, R's templates).
-
-The template is a measured spectrum, i.e. a forward model as good as a replicate. A scorer with a noise-free
-template (the expected spectrum) and the right noise model would do at least as well, so confusions counted here
-are an upper bound on true indistinguishability for this statistic, with one bias the other way: replicates
-measured in one run share run noise and look closer than a fresh acquisition (`replicate_kind`).
-
-The statistic is learned, not fixed: `pair_features` describes (q, t) by the joint histogram of aligned peak
-intensity classes (template class x query class, 35 cells; a linear score over it is a per-cell log-likelihood of a
-peak-independent noise model), plus cosine and entropy similarity. `fit` learns weights from the margin between
-the truth's and a rival's mean features, cross-fitted over formula folds, per spectral domain.
-
-Structure side (`annotate`, `relation`): per-structure parts computed once into a keyed cache (sugar units,
-aglycone, Murcko scaffold, substituent multiset, a substructure family), and the relation type of a same-formula
-pair from them (glycoside position, substituent position, side-chain isomer, ...).
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -44,7 +21,6 @@ NF = len(FEATURES)
 
 @njit(cache=True)
 def _kept(mz, inten, prec):
-    """Peaks at or below precursor + 0.5 with relative intensity >= EDGES[0], and their intensity class."""
     keep = mz <= prec + 0.5
     m, x = mz[keep], inten[keep].astype(np.float64)
     if len(m) == 0 or x.max() <= 0:
@@ -62,7 +38,6 @@ def _kept(mz, inten, prec):
 
 @njit(cache=True)
 def _features(mq, xq, cq, mt, xt, ct, out):
-    """Fill out[:NF] for one (query, template) pair: greedy two-pointer m/z alignment within tolerance."""
     hist = np.zeros((NB, NB))
     i = j = 0
     dot = nq = nt = 0.0
@@ -107,8 +82,6 @@ def _features(mq, xq, cq, mt, xt, ct, out):
 
 @njit(parallel=True, cache=True)
 def pair_features(qi, ti, mz, inten, off, prec):
-    """(n, NF) float32 features of spectrum pairs (qi[k], ti[k]) of one store (`casmi.spectra.SpectrumStore`
-    arrays). Both are cleaned the same way (`_kept`); the query's precursor m/z bounds both."""
     n = len(qi)
     out = np.zeros((n, NF), np.float32)
     for k in prange(n):
@@ -147,9 +120,6 @@ def _patterns():
 
 
 def _sugar_units(mol):
-    """Atom sets of sugar units: non-fused 5/6-rings of sp3 carbons and exactly one ring O, carrying at least two
-    exocyclic O, plus their exocyclic carbons (C6 of hexoses) and those carbons' and ring carbons' hydroxyl O that
-    lead nowhere else. The glycosidic O (bonded to another non-sugar heavy atom) stays with its partner."""
     ri = mol.GetRingInfo()
     rings = [set(r) for r in ri.AtomRings()]
     units = []
@@ -187,7 +157,6 @@ def _sugar_units(mol):
 
 
 def _decorations(mol, core):
-    """Canonical SMILES multiset of the pieces left when every bond between `core` atoms and other atoms is cut."""
     from rdkit import Chem
     bonds = [b.GetIdx() for b in mol.GetBonds()
              if (b.GetBeginAtomIdx() in core) != (b.GetEndAtomIdx() in core)]
@@ -215,8 +184,6 @@ def _formula(smiles: str) -> str:
 
 
 def annotate_one(smiles: str) -> tuple:
-    """(family, n_sugar, sugars, aglycone, scaffold, generic, decorations, decoration_formulas, n_rings, acyclic)
-    of one structure; strings are canonical SMILES ('|'-joined for multisets). None fields when unparsable."""
     from rdkit import Chem
     from rdkit.Chem.Scaffolds import MurckoScaffold
     mol = Chem.MolFromSmiles(smiles)
@@ -288,14 +255,12 @@ def annotate_chunk(smiles: list[str]) -> list[tuple]:
 
 
 def annotation_cache_name() -> str:
-    """Cache directory name: carries the code that defines the values."""
     src = "".join(inspect.getsource(f) for f in (_sugar_units, _decorations, _formula, annotate_one))
     src += repr(FAMILIES)
     return "observe_parts_" + hashlib.sha256(src.encode()).hexdigest()[:12]
 
 
 def annotate(smiles: list[str], workers: int = 8):
-    """Per distinct SMILES, the `annotate_one` fields, read from (and added to) the keyed cache."""
     import polars as pl
 
     from casmi.cache import CACHE, cached_values
@@ -309,17 +274,6 @@ RELATIONS = ("glycoside position", "substituent position", "side-chain isomer", 
 
 
 def relation(a: dict, b: dict) -> str:
-    """Relation type of two same-formula structures from their `annotate_one` fields (dicts), most specific first.
-
-    - glycoside position: same aglycone and same sugar units, attached differently (or linked differently).
-    - substituent position: same scaffold, same substituent multiset, attached at different positions.
-    - side-chain isomer: same scaffold, substituents differ in topology but not in formula multiset (chain
-      branching, unsaturation or functional-group position inside a side chain).
-    - substituent exchange: same scaffold, different substituent formulas (e.g. OMe+OH vs Me+2 OH... at equal total).
-    - chain isomer: both acyclic.
-    - ring heteroatom/unsaturation: same generic scaffold, different exact scaffold.
-    - skeletal: different ring framework.
-    """
     if a["n_sugar"] and b["n_sugar"] and a["aglycone"] == b["aglycone"] and a["sugars"] == b["sugars"]:
         return "glycoside position"
     if a["acyclic"] and b["acyclic"]:
@@ -342,8 +296,6 @@ MAX_TEMPLATES = 4
 
 
 def conditions(store, structures):
-    """One row per usable spectrum: store row, key, formula, condition (lib, instrument domain, adduct, ce).
-    Usable: high resolution, a collision energy recorded, at least 3 peaks."""
     import polars as pl
     ce = store.ce
     ce_s = [",".join(f"{v:g}" for v in x[~np.isnan(x)]) for x in ce]
@@ -355,9 +307,6 @@ def conditions(store, structures):
 
 
 def tasks(spec):
-    """(q, t, qkey, tkey, cond) pairs: for every (key, cond) with two or more spectra, up to MAX_QUERIES query
-    spectra, each against the key's other spectra (up to MAX_TEMPLATES) and every other key's spectra under the
-    cond (up to MAX_TEMPLATES each). Rows are taken in store order (deterministic)."""
     import polars as pl
     g = (spec.sort("row").group_by("cond", "key", maintain_order=True)
          .agg(pl.col("row").head(MAX_TEMPLATES + 1).alias("rows"), pl.len().alias("n")))
@@ -375,10 +324,6 @@ IDENTICAL = 0.9999
 
 
 def margins(p, feats):
-    """Per (query spectrum, rival key): the truth's and the rival's mean template features.
-
-    Copies are dropped first: a truth template identical to the query (a duplicated record, not a replicate) and a
-    rival template identical to it (one record filed under two structures; counted by the caller)."""
     import polars as pl
     cos = feats[:, FEATURES.index("cosine")]
     keep = cos <= IDENTICAL
@@ -397,16 +342,11 @@ FOLDS = 5
 
 
 def fold_of(formula):
-    """Fold of a formula group (stable across runs): every query and rival of one formula share a fold."""
     import polars as pl
     return (formula.hash(seed=0) % FOLDS).cast(pl.Int8)
 
 
 def cross_fit(m, family):
-    """Margins s(q, truth) - s(q, rival) of a learned scorer, cross-fitted over formula folds within each spectral
-    domain. `family`: "linear" (logistic regression on the difference of mean features, so s is linear in the
-    peak-class histogram: a learned per-cell log-likelihood) or "pairwise" (gradient-boosted comparator on both
-    feature vectors, antisymmetrised: margin = logit g(T, R) - logit g(R, T), not a per-candidate score)."""
     from sklearn.ensemble import HistGradientBoostingClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler

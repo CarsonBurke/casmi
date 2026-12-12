@@ -1,9 +1,3 @@
-"""Scatter a compact drawing layout into existing physical packed addresses.
-
-C and R include their captured-graph padding. Descriptors for other native
-bonds follow the padded ring range, without altering any previous address.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -137,8 +131,6 @@ def _segments(WHO, LINK, LIVE, TABLE, START, SPAN, OUT, ERROR, N, B: tl.constexp
 
 
 class Store:
-    """One read-only context per drawing, shared by every observed excitation."""
-
     def __init__(self, index, words, span, degree, one, two, draws, schedule):
         device = words.device
         if not (

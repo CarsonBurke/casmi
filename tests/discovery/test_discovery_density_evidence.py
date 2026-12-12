@@ -1,5 +1,3 @@
-"""Owner/formula evidence batches on synthetic acquisitions, tokens and analogs."""
-
 from types import SimpleNamespace
 
 import numpy as np

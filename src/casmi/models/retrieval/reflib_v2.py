@@ -1,23 +1,3 @@
-"""The reference library (`reflib_v2/`, scripts/data/build_reflib_v2.py) as evidence: C1 library-match features,
-offline C1 injection, and reference spectra for E's reference channel.
-
-Similarity is v13's (`casmi.eval.library`): weighted entropy similarity on all peaks, greedy one-to-one matching at
-max(.01 Da, 10 ppm), a full variant and a fragment variant (peaks below precursor - 1.6 Da). Per candidate metric key,
-over its visible same-polarity reference spectra: `c1_sim_max`, `c1_sim_mean` (mean over query scans of the best
-match), `c1_frag_max`, `c1_lib_n`, `c1_n_matched` (matched peaks of the best pair), `c1_isomer_density` (visible
-library keys within 5 ppm), and `c1_log_lr`: a calibrated log likelihood ratio, P(features | answer) /
-P(features | decoy), of the spectral evidence alone (`calib_design`, scripts/data/fit_reflib_v2_calibration.py),
-0 where the candidate has no visible reference spectrum: absence from the library is prior information.
-
-Masks. On the board a query's own measurement is never in the library, so offline queries must not see it in any
-form (`eval_exclusions`): its own source rows; every spectrum of the answer's metric key in the query's polarity with
-full or fragment similarity >= `MIRROR_SIM` to a query scan (v13's mirror rule, plus the fragment variant so a
-re-deposit with the precursor peak stripped is caught); and copies of a query scan filed under any structure (public
-libraries re-deposit each other's records, `casmi.data.mirrors`): a spectrum of the query's polarity with precursor
-within `COPY_PREC` Da, full similarity >= `COPY_SIM` and >= `COPY_MIN_PEAKS` matched peaks. C2/C3 queries withhold their structure entirely
-(`withhold_structure`). Decoys keep their matches, as on the board. Serving passes no exclusions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -49,11 +29,6 @@ _CANONICAL_COPY_ADDUCTS: tuple[str, ...] = (*TEST_ADDUCTS, "[M+C2H4O2-H]-")
 
 
 def canonical_adduct_shift_deltas(adduct_names: tuple[str, ...] = _CANONICAL_COPY_ADDUCTS) -> tuple[np.ndarray, np.ndarray]:
-    """Derive all distinct same-polarity pairwise ``|delta_mass_a - delta_mass_b| > COPY_PREC`` automatically.
-
-    Covers both positive mode (e.g. Na-H, K-H, NH4-H, H2O losses) and negative mode (e.g. Cl, formate,
-    acetate, H2O loss) strictly from ``casmi.chem.parse_adduct`` without hardcoded mass tables.
-    """
     pos_m: list[float] = []
     neg_m: list[float] = []
     for name in adduct_names:
@@ -89,7 +64,6 @@ COPY_ADDUCT_DELTAS_POS, COPY_ADDUCT_DELTAS_NEG = canonical_adduct_shift_deltas()
 
 @njit(cache=True)
 def _prep(mz, intensity, cut):
-    """Peaks below `cut`, centroided at TOL_DA / 2 and entropy-weighted, as `entropy_similarity` prepares them."""
     k = mz < cut
     m = mz[k].astype(np.float64)
     y = intensity[k].astype(np.float64)
@@ -101,7 +75,6 @@ def _prep(mz, intensity, cut):
 
 @njit(cache=True)
 def _match(ma, pa, mb, pb):
-    """Entropy similarity of two prepared spectra and the number of matched peaks (greedy by intensity product)."""
     na, nb = len(ma), len(mb)
     if na == 0 or nb == 0:
         return 0.0, 0
@@ -147,8 +120,6 @@ def _match(ma, pa, mb, pb):
 
 @njit(parallel=True, cache=True)
 def _ref_sims(refs, roff, pq, qf_off, qf_mz, qf_p, qg_off, qg_mz, qg_p, r_off, r_mz, r_in, r_pmz, want_frag):
-    """Pairs grouped by reference: pairs roff[u]:roff[u+1] compare reference refs[u] with query scans pq[...].
-    Each reference is prepared once. Returns full, fragment similarity and matched peaks of the full one."""
     n = len(pq)
     full = np.zeros(n)
     frag = np.zeros(n)
@@ -169,11 +140,6 @@ def _ref_sims(refs, roff, pq, qf_off, qf_mz, qf_p, qg_off, qg_mz, qg_p, r_off, r
 
 @njit(parallel=True, cache=True)
 def _loss_sims(q_mz, q_p, refs, r_off, r_mz, r_in, r_pmz, frag_mz=None, frag_p=None):
-    """Neutral-loss similarity, optionally maximized with fragment similarity in the same pass.
-
-    Analog ranking never uses full-spectrum similarity. Keep the two centroiding
-    directions separate: reversal after centroiding changes near-tied clusters.
-    """
     out = np.zeros(len(refs))
     for t in prange(len(refs)):
         r = refs[t]
@@ -192,7 +158,6 @@ def _loss_sims(q_mz, q_p, refs, r_off, r_mz, r_in, r_pmz, frag_mz=None, frag_p=N
 
 @njit(cache=True)
 def _index_scores(q_bins, q_w, bins, off, spec, w, n_spec):
-    """Dense shared-peak score sum_q w_q * w_r over references with a peak in bin b - 1, b or b + 1 of a query peak."""
     acc = np.zeros(n_spec, np.float32)
     for i in range(len(q_bins)):
         for d in (-1, 0, 1):
@@ -205,8 +170,6 @@ def _index_scores(q_bins, q_w, bins, off, spec, w, n_spec):
 
 def build_inverted_index(peak_off: np.ndarray, mz: np.ndarray, it: np.ndarray, pmz: np.ndarray, n_index: int,
                          loss: bool, chunk: int = 100_000) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """CSR over .01 Da bins of the top `n_index` fragment peaks per spectrum (or their neutral losses):
-    (bins, bin_off, spec, w) with w the sqrt-intensity, L2-normalised over the indexed peaks of the spectrum."""
     n = len(pmz)
     parts = []
     for c0 in range(0, n, chunk):
@@ -237,7 +200,6 @@ def build_inverted_index(peak_off: np.ndarray, mz: np.ndarray, it: np.ndarray, p
 
 
 def write_reflib(out: Path, **arrays: np.ndarray) -> None:
-    """One .npy per array, so `Reflib` can memory-map the large ones."""
     out.mkdir(parents=True, exist_ok=True)
     for k, v in arrays.items():
         np.save(out / f"{k}.npy", np.asarray(v))
@@ -248,18 +210,11 @@ def lib_n_bucket(lib_n) -> np.ndarray:
 
 
 def calib_base(lib_n) -> np.ndarray:
-    """Baseline columns: one indicator per lib_n bucket after the first (the fit adds the intercept)."""
     b = lib_n_bucket(lib_n)
     return np.stack([(b == i).astype(np.float64) for i in range(1, len(LIB_N_BUCKETS))], 1)
 
 
 def calib_design(sim_max, frag_max, sim_mean, n_matched, lib_n) -> tuple[np.ndarray, np.ndarray]:
-    """Full-model columns and sign constraints (+1: coefficient >= 0, 0: free). Per lib_n bucket, hinge bases on the
-    three similarities with non-negative weights: the log-LR is monotone non-decreasing in each similarity within
-    every bucket, and its shape may differ with the number of references (a best-of-n match is higher for decoys
-    with many references). The bucket indicators are shared with `calib_base`, whose fit is subtracted, so what
-    remains is the spectral evidence. Isomer density is not an input: how many rivals a slate has is the slate's
-    normalisation, not this candidate's likelihood."""
     b = lib_n_bucket(lib_n)
     cols, sign = [], []
     for i in range(len(LIB_N_BUCKETS)):
@@ -277,8 +232,6 @@ def calib_design(sim_max, frag_max, sim_mean, n_matched, lib_n) -> tuple[np.ndar
 
 @dataclass
 class Scan:
-    """One query MS2 scan: m/z, intensity, precursor m/z, polarity."""
-
     mz: np.ndarray
     intensity: np.ndarray
     precursor_mz: float
@@ -287,8 +240,6 @@ class Scan:
 
 @dataclass
 class Prepared:
-    """Query scans prepared once: full and fragment spectra (flat, by scan), precursor m/z, polarity."""
-
     f_off: np.ndarray
     f_mz: np.ndarray
     f_p: np.ndarray
@@ -325,12 +276,6 @@ def prepare(scans: list[Scan]) -> Prepared:
 
 @njit(cache=True)
 def _can_match_entropy(masses, weights, order, raw, max_missing):
-    """Upper bound using a superset of all possible one-to-one matches.
-
-    For normalized spectra the entropy contribution of (x,y) is at most
-    (x+y)/2. Centroiding only selects observed masses. Reusing a raw peak
-    and allowing precursor peaks in fragment matches both relax the bound.
-    """
     if not len(masses) or not len(raw):
         return False
     missing = 0.0
@@ -367,16 +312,6 @@ def is_query_copy_mask(
     *,
     scan_idx: int | None = None,
 ) -> np.ndarray:
-    """Shared unified copy predicate called by BOTH ``Reflib.eval_exclusions`` and ``retrieve_top_templates_pure_sim``.
-
-    Flags any candidate reference spectrum ``r`` in ``cand_specs`` that duplicates ANY query scan ``s``
-    (or ``scan_idx`` when given) under EITHER:
-      1. Same-precursor copy: ``|pmz_ref - pmz_q| <= COPY_PREC (1.5 Da)``, OR
-      2. Cross-adduct duplicate: ``min_delta ||pmz_ref - pmz_q| - delta| <= COPY_ADDUCT_TOL (0.05 Da)``
-         over all canonical same-polarity adduct mass deltas (derived from ``casmi.chem.parse_adduct``),
-    AND ``max(full_sim, frag_sim) >= COPY_SIM (0.99)``
-    AND ``n_matched >= min(COPY_MIN_PEAKS, max(1, min(n_q_frag, n_ref_frag)))``.
-    """
     r_arr = np.asarray(cand_specs, dtype=np.int64)
     n_c = int(r_arr.size)
     mask = np.zeros(n_c, dtype=np.bool_)
@@ -436,8 +371,6 @@ def is_query_copy_mask(
 
 
 class Reflib:
-    """`reflib_v2/` loaded for matching. `exclude` arguments are arrays of spectrum indices to ignore."""
-
     def __init__(self, root: Path | str, calibration: Path | str | None = None):
         root = Path(root)
         for f in sorted(root.glob("*.npy")):
@@ -490,13 +423,11 @@ class Reflib:
         return bytes(self.mol_smiles_heap[self.mol_smiles_off[mol]:self.mol_smiles_off[mol + 1]]).decode()
 
     def keys_near_mass(self, mass: float, ppm: float) -> np.ndarray:
-        """Metric-key ids with neutral mass within `ppm` of `mass`."""
         d = mass * ppm * 1e-6
         a, b = np.searchsorted(self._mass_sorted, (mass - d, mass + d))
         return self._mass_order[a:b]
 
     def hidden_keys(self, exclude: np.ndarray | None) -> np.ndarray:
-        """Key ids all of whose spectra are excluded: absent from the library as the query sees it."""
         if exclude is None or not len(exclude):
             return np.zeros(0, np.int64)
         n_ex = np.bincount(self.spec_mk[exclude], minlength=len(self.mk_keys))
@@ -504,7 +435,6 @@ class Reflib:
 
     def isomer_density(self, masses: np.ndarray, exclude: np.ndarray | None = None,
                        ppm: float = DENSITY_PPM) -> np.ndarray:
-        """Visible library keys within `ppm` of each neutral mass."""
         m = np.asarray(masses, np.float64)
         d = m * ppm * 1e-6
         n = np.searchsorted(self._mass_sorted, m + d, "right") - np.searchsorted(self._mass_sorted, m - d)
@@ -514,7 +444,6 @@ class Reflib:
         return n.astype(np.int64)
 
     def precursor_window(self, pmz: float, neg: bool, da: float | None = None, ppm: float = TOL_PPM) -> np.ndarray:
-        """Spectra of the polarity with precursor within `da` (default max(.01 Da, ppm)) of `pmz`."""
         lo, hi = (int(self.pos_end), self.n_spec) if neg else (0, int(self.pos_end))
         d = max(TOL_DA, pmz * ppm * 1e-6) if da is None else da
         sub = self.precursor_mz[lo:hi]
@@ -528,7 +457,6 @@ class Reflib:
         return v
 
     def _sims(self, q: Prepared, pq: np.ndarray, pr: np.ndarray, frag: bool = True):
-        """Similarities of pairs (scan pq[t], reference pr[t]), in the given order."""
         n = len(pq)
         if n == 0:
             return np.zeros(0), np.zeros(0), np.zeros(0, np.int32)
@@ -550,11 +478,6 @@ class Reflib:
         *,
         withhold_structure: bool = True,
     ) -> np.ndarray:
-        """O(log N) exact own-scan + truth-structure spectrum exclusions (no 1.5 Da copy scan).
-
-        When combined with post-retrieval copy filtering (`COPY_PREC`, `COPY_SIM`, `COPY_MIN_PEAKS`)
-        on top-ranked hits, yields bit-identical top-M templates to `eval_exclusions` at ~100x speed.
-        """
         out: list[np.ndarray] = []
         if len(own_rows):
             or_parts = []
@@ -580,12 +503,6 @@ class Reflib:
     def eval_exclusions(self, scans: list[Scan], truth_mk, own_rows=(), *, withhold_structure: bool = False,
                         truth_libs=(), exclude_libs=(), embargo: bool = False,
                         mirror_sim: float | None = None) -> np.ndarray:
-        """Spectrum indices an offline query must not see (module docstring). `truth_mk`: the answer's metric key,
-        or several (aliases, e.g. tautomer keys that differ between keyings). `withhold_structure`: every spectrum
-        of the answer (C2/C3 queries). `truth_libs`: also the answer's spectra in these libraries (a same-lab
-        bound). `exclude_libs`: whole libraries. `embargo`: H2-embargoed keys. `mirror_sim`: optional legacy
-        truth-structure mirror cutoff (default ``None``, using unified ``is_query_copy_mask`` so legitimate
-        cross-lab C1 replicates in ``[0.95, 0.99)`` are kept)."""
         q = prepare(scans)
         out: list[np.ndarray] = []
         if len(own_rows):
@@ -645,9 +562,6 @@ class Reflib:
 
     def features(self, scans: list[Scan], cand_mks, cand_masses=None, exclude: np.ndarray | None = None,
                  q: Prepared | None = None) -> dict[str, np.ndarray]:
-        """Per candidate metric key: c1_has_lib, c1_lib_n, c1_sim_max, c1_sim_mean, c1_frag_max, c1_n_matched,
-        c1_isomer_density, c1_log_lr (NaN without a calibration). `cand_masses` (NaN where unknown) default to the
-        library's key masses."""
         q = q or prepare(scans)
         K = len(cand_mks)
         vis = self.visible(exclude)
@@ -691,8 +605,6 @@ class Reflib:
         return out
 
     def log_lr(self, f: dict[str, np.ndarray]) -> np.ndarray:
-        """Calibrated log likelihood ratio: full-model logit minus the baseline logit (`calib_design`); 0 without
-        reference spectra, NaN without a calibration."""
         if self.calib is None:
             return np.full(len(f["c1_has_lib"]), np.nan)
         X, _ = calib_design(f["c1_sim_max"], f["c1_frag_max"], f["c1_sim_mean"], f["c1_n_matched"], f["c1_lib_n"])
@@ -704,10 +616,6 @@ class Reflib:
 
     def inject(self, scans: list[Scan], hypotheses, ppm: float = TOL_PPM, exclude: np.ndarray | None = None,
                min_sim: float = 0.0) -> list[dict]:
-        """Library structures visible to the query (>= 1 non-excluded spectrum) whose neutral mass is within `ppm`
-        of a hypothesis mass, with their C1 features. `hypotheses`: iterable of (hyp_id, neutral_mass). Keyed by
-        structure mass, not precursor m/z, so a structure recorded only as another adduct still enters. A key
-        matching several hypotheses keeps the first."""
         if not scans:
             return []
         q = prepare(scans)
@@ -734,11 +642,6 @@ class Reflib:
 
     def refs(self, scans: list[Scan], R: int = 8, n_prefilter: int = 256, exclude: np.ndarray | None = None,
              c1_share: float = 0.5, n_index: int = 16) -> list[dict]:
-        """Top-R reference spectra for the bag: the best precursor-matched ones (route "c1": same polarity, precursor
-        within max(.01 Da, 10 ppm), any structure) and the best analogs (route "analog": any precursor, prefiltered
-        by shared fragment / neutral-loss bins, rescored by max(fragment, neutral-loss) entropy similarity), up to
-        round(R * c1_share) c1 rows first, the rest analogs, deduplicated. Each row: spec, sim, route, neutral_mass
-        (exact, of the reference structure), adduct, mol."""
         refs, _ = search_references(
             self, scans, R=R, c1_share=c1_share, n_prefilter=n_prefilter, n_index=n_index, exclude=exclude,
             templates=False,
@@ -755,11 +658,6 @@ class _Prefilter:
 
 def _quota_analogs(analog: dict[int, float], blocked: dict, limit: int,
                    selections: list[_Prefilter]) -> list[tuple[int, float]]:
-    """Restore dense first-mention order only when it can affect a returned analog.
-
-    A later scan can improve an earlier spectrum into a tie, without changing
-    its insertion order. Check final maxima, including the first omitted row.
-    """
     if limit <= 0:
         return []
     ranked = sorted(((r, v) for r, v in analog.items() if r not in blocked), key=lambda t: -t[1])
@@ -795,8 +693,6 @@ def _quota_refs(lib: Reflib, R: int, share: float, window: dict[int, float], ana
 
 @dataclass
 class TemplateMatches:
-    """Bag-local template scores after exclusion and before optional copy filtering."""
-
     lib: Reflib
     query: Prepared
     best: dict[int, tuple[float, str]]
@@ -831,7 +727,6 @@ class TemplateMatches:
 
 def _analog_prefilter(lib: Reflib, fragment: np.ndarray, intensity: np.ndarray, pmz: float, neg: bool,
                       exclude: np.ndarray | None, n_index: int, n_prefilter: int, quota: bool, templates: bool) -> _Prefilter:
-    """Each selector keeps its historical partition. Dense and positive-only ties can pick different spectra."""
     top = np.argsort(-intensity)[:n_index]
     w = np.sqrt(intensity[top])
     w = (w / max(np.linalg.norm(w), 1e-12)).astype(np.float32)
@@ -884,11 +779,6 @@ def _analog_scores(lib: Reflib, q: Prepared, s: int, gm: np.ndarray, gy: np.ndar
 def search_references(lib: Reflib, scans: list[Scan], *, R: int | None = 8, templates: bool = True,
                       n_prefilter: int = 256, exclude: np.ndarray | None = None, c1_share: float = 0.5,
                       n_index: int = 16) -> tuple[list[dict], TemplateMatches | None]:
-    """Retrieve quota references and/or pure template matches with one index traversal per scan.
-
-    R=None skips quota retrieval. Both selectors use the same query and exclusions.
-    Their C1 metrics, analog prefilter tie behavior, and final ordering are distinct.
-    """
     quota = R is not None
     q = prepare(scans)
     pool = TemplateMatches(lib, q, {}) if templates else None

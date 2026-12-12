@@ -1,5 +1,3 @@
-"""Batch adjudication on fixed ragged submission prefixes, including ties at slot 25."""
-
 import numpy as np
 
 from casmi import metric
@@ -8,7 +6,6 @@ from scripts.discovery.frontier_real import require
 
 
 def partial(off, scores, correct):
-    """Each issued prefix has at most one copy of the answer's equivalence class."""
     n = len(off) - 1
     row = np.repeat(np.arange(n), np.diff(off))
     require(
@@ -34,7 +31,6 @@ def catalogue(indexed, targets):
 
 
 def outputs(issued, scores, links, indexed, targets, hits, *, mixed):
-    """Map local candidate addresses to signed graph slots without sampling nonwinners."""
     n, width = indexed.shape
     k = len(scores)
     p = issued["shift"].shape[-1] if mixed else 1

@@ -1,5 +1,3 @@
-"""Extend physical evidence to the new early-menu pairs, without recomputing old drawings."""
-
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +49,6 @@ def proof():
 
 
 def alignment(old, new):
-    """New position to old position on a per-owner basis. -1 indicates an added pair or padding."""
     require(old.sid.shape == new.sid.shape, "different owner axis")
     n, k = old.sid.shape
     order = np.argsort(old.sid, axis=1)
@@ -69,7 +66,6 @@ def alignment(old, new):
 
 
 def requested(new, prior):
-    """Add one shared numerical control per owner, irrespective of rank correctness."""
     copied = prior >= 0
     want = (new.sid >= 0) & ~copied
     owners = np.flatnonzero(copied.any(1))
@@ -78,7 +74,6 @@ def requested(new, prior):
 
 
 def inventory(sid, sources):
-    """Assemble a single sorted physical dictionary from disjoint verified arrays."""
     chosen = np.full(len(sid), -1, np.int32)
     row = np.zeros(len(sid), np.int32)
     for i, source in enumerate(sources):

@@ -1,5 +1,3 @@
-"""Condition only on the predeclared historical and receiver competitors."""
-
 from types import SimpleNamespace
 
 import numpy as np

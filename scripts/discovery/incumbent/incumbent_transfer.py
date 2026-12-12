@@ -1,10 +1,3 @@
-"""Literal, canonical fixed-support transfers from the historical W1 issuer.
-
-Development diagnostics only. Run with cpujob from the repository root.
-The interventions consume scores and proposal metadata. Truth and the exposed
-family mask enter only the external grader, after every order has been fixed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +51,6 @@ class Donor:
 
 
 def donor(rows, issued, f0_weight):
-    """Read in descending score, ik14 ascending. Normalize before alias removal."""
     order, seen, hyp, evidence = [], set(), set(), {}
     mass, leader, dup = [0.0, 0.0], [None, None], 0
     count = [0, 0]
@@ -94,7 +86,6 @@ def _finite(x):
 
 
 def switches(base, historical):
-    """Each switch changes one decision on the same shared slots, including the tail."""
     b = set(base)
     shared = [k for k in historical.order if k in b]
     pool = set(shared)
@@ -116,7 +107,6 @@ def switches(base, historical):
 
 
 def component_orders(base, historical):
-    """The same slots for each measured column. Missing evidence keeps the original rank."""
     evidence = historical.evidence
     ranks = {k: i for i, k in enumerate(historical.order)}
     measured = [i for i, k in enumerate(base) if k in evidence and _finite(evidence[k][0])]
@@ -139,7 +129,6 @@ def component_orders(base, historical):
 
 
 def price_orders(base, scores, db, historical):
-    """Transplant four scalar log odds onto the recipient's own two channel distributions."""
     h = np.array([k not in db for k in base])
     if historical.odds is None or not h.any() or h.all():
         return dict.fromkeys(CHANNELS, base), False
@@ -156,7 +145,6 @@ def price_orders(base, scores, db, historical):
 
 
 def marginals(rr):
-    """Two convex mixtures per Shapley contrast, preserving paired resampling."""
     contrasts = []
     for j, label in enumerate(("pattern", "hyp", "member")):
         active, inactive = f"on_{label}", f"off_{label}"
@@ -277,7 +265,6 @@ def grade(recipients, donors, truth):
 
 
 def decomposition(rr, events, mask):
-    """On shared answers this residual measures the unshared distractors and their positions."""
     base, donor = events["recipient"], events["donor"]
     cells = {
         "shared": base & donor,

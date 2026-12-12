@@ -1,5 +1,3 @@
-"""Teach the molecular index vectors to predict retained fine ions during fitting."""
-
 import sys
 from pathlib import Path
 
@@ -38,7 +36,6 @@ def make(arm):
 
 
 def marginal(ptr, cols, amp, width):
-    """Mean of normalized owner distributions, including empty rows as zero."""
     freq = np.zeros(width, np.float64)
     for i in range(0, len(ptr) - 1, 4096):
         offsets = ptr[i : i + 4097]
@@ -57,7 +54,6 @@ def upload(original, device):
 
 
 def decoder_loss(keys, dictionary, prior, index, amplitude, live):
-    """Only gather labelled ions. Do not materialize a dense target."""
     width = len(prior)
     w = amplitude.float().masked_fill(index >= width, 0.0)
     w = w / w.sum(1, keepdim=True).clamp_min(1.0e-12)

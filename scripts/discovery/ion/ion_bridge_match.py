@@ -1,11 +1,3 @@
-"""Sparse measured-ion incidence indexed by exact neutral-side masses.
-
-For raw side F and complement G, signed atomic adduct A and product carrier
-C, a hydrogen transfer h corresponds to product F+C+h*H-z*electron and
-loss G+A-C-h*H. Their residuals sum to the measured parent residual up to
-the rounding of the signed ion tuples. Both witnesses describe one event.
-"""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -32,7 +24,6 @@ BLOCK = 256
 
 @lru_cache(maxsize=1)
 def carriers():
-    """Signed elemental delta and charge on the authenticated observation axis."""
     path = panel_spectra.CORPUS / "adducts.txt"
     require(digest(path) == panel_spectra.ADDUCTS_SHA, "changed carrier axis")
     labels = path.read_text().splitlines()
@@ -62,7 +53,6 @@ def _bucket(x):
 
 @njit(cache=True)
 def _index(peaks, table, heads, links, metadata, keys):
-    """Index both measurements once per owner, independently of any formula."""
     heads.fill(-1)
     count = aliases = 0
     for p, peak in enumerate(peaks):

@@ -1,10 +1,3 @@
-"""Measured parent equations, exact disjoint agreement and private acquisition.
-
-Only admitted representative addresses enter parent grouping. Each equation is
-a physical parent and a signed composition displacement. A query may share its
-expansion with another query but never its score or source votes.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -36,7 +29,6 @@ class Routes:
 
 
 def routes(admitted, grid, projection):
-    """Invert observed channels only. An unsupported or empty composition keeps its owner."""
     parents = law.inventory(grid, admitted, projection.banned)
     parts = []
     counts = np.zeros(len(projection), np.int32)
@@ -50,7 +42,6 @@ def routes(admitted, grid, projection):
 
 
 def spans(plans, tile):
-    """Group queries sharing parent rows across all requested panels for one Structure call."""
     active = []
     for p in plans:
         use = np.zeros(len(p.sid) + 1, np.int32)
@@ -80,7 +71,6 @@ def _top(score, candidates, k):
 
 
 def nominate(plan, values, skeleton, natural):
-    """Choose a 16+8 equation prefix and 512+256 distinct-skeleton expansion independently."""
     off = np.r_[0, plan.width.cumsum()]
     if values.shape != (off[-1],) or values.dtype != np.float32 or not np.isfinite(values).all():
         raise ValueError("missing parent scores")
@@ -117,7 +107,6 @@ def nominate(plan, values, skeleton, natural):
 
 
 def combine(nominations, admitted, classes):
-    """Join physical expansions without merging masks or owner evidence."""
     rows = {}
     for key in nominations[0]:
         arrays = [item[key] for item in nominations]
@@ -165,7 +154,6 @@ def _votes(offsets, req, eq, score, skeleton, legal):
 
 
 def agreements(rows, products):
-    """Price verified owner-product classes using every original legal sibling count."""
     ptr, slots, legal = products["ptr"], products["slots"], products["legal"]
     broad, broad_req = _incidence(rows["ptr"], rows["eq"], ptr, slots)
     narrow, narrow_req = _incidence(rows["narrow_ptr"], rows["narrow_eq"], ptr, slots)
@@ -214,7 +202,6 @@ def agreements(rows, products):
 
 
 def prefix(ptr, structure, precursor, log_mass, gain, width):
-    """Private source log probabilities with the unobserved tail left in the denominator."""
     if width <= 0 or len(structure) != ptr[-1] or structure.dtype != np.float32:
         raise ValueError("invalid writer score axis")
     price = (structure + precursor) + log_mass

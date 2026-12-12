@@ -1,5 +1,3 @@
-"""Evaluate the proposal on its FIT-only teacher, before any held target association."""
-
 import json
 
 import numpy as np

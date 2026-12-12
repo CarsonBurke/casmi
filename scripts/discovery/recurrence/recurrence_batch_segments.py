@@ -1,10 +1,3 @@
-"""Dense segment addresses over the two useful projections of recurrent witnesses.
-
-Distinct route aliases for one candidate and measured component collapse to
-one family. Each observed displacement within that family is one bucket.
-Both ids are local to the ordered candidate until offset by its span.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +33,6 @@ def binding(role):
 
 @njit(cache=True, nogil=True)
 def segments(owner, off, events, axis, support, span, local):
-    """One linear scatter, with generation markers for sparse slots."""
     n = np.diff(axis).max()
     seen = np.full((n, 4), -1, np.int32)
     ordinal = np.empty_like(seen)

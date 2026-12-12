@@ -1,11 +1,3 @@
-"""IsoFormer trainer and profiler with optional kinetic-backbone fine-tuning.
-
-Commands:
-    python -m casmi.isoformer.train profile --comparative 0 --steps 20
-    python -m casmi.isoformer.train train --run-dir runs/isoformer/stage1-1a --comparative 0 --epochs 2
-    python -m casmi.isoformer.train train --run-dir runs/isoformer/stage1-1b --comparative 1 --epochs 2
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -164,7 +156,6 @@ class TrainConfig:
 
 
 def load_splits(cfg: TrainConfig):
-    """Load strict Stage 3 bags or the legacy kmine2 formula-group units."""
     options = {"n_val_groups": cfg.n_val_groups, "seed": cfg.seed}
     if cfg.strict_pack:
         from casmi.isoformer.stage3 import load_stage3_splits
@@ -181,7 +172,6 @@ def load_splits(cfg: TrainConfig):
 
 
 def _epoch_batch_order(g, ct, us: odata.UnitStream, *, rebalance: bool, seed: int) -> np.ndarray:
-    """Return micro-batch index order for one epoch; when `rebalance=True`, give heavy public batches (>=32 atoms) 2x exposure."""
     n_batches = len(us.ends)
     base = np.arange(n_batches, dtype=np.int64)
     if not rebalance or n_batches == 0:
@@ -231,7 +221,6 @@ def _plan_binding(cfg: TrainConfig) -> dict:
 
 
 def _load_or_pack_plan(splits, cfg: TrainConfig, *, require_cached: bool = False):
-    """Load pre-packed train/val UnitStreams + bucket shapes from `cfg.plan_cache` if present, else pack & save."""
     cache_path = Path(cfg.plan_cache) if cfg.plan_cache else None
     binding = _plan_binding(cfg) if cache_path is not None else None
     if cache_path is not None and cache_path.exists():
@@ -294,11 +283,6 @@ def _load_or_pack_plan(splits, cfg: TrainConfig, *, require_cached: bool = False
 
 
 def shuffle_unit_stream_candidates(us: odata.UnitStream, rng: np.random.Generator) -> odata.UnitStream:
-    """Randomly permute candidate columns within each unit of `us` and remap `truth` accordingly.
-
-    Eliminates `odata.Lists` truth-at-column-0 ordering during training/validation so no block can learn
-    a position-0 or `mol_idx == 0` shortcut even in principle.
-    """
     n_u = len(us)
     if n_u == 0:
         return us
@@ -340,9 +324,6 @@ def run_plan(cfg: TrainConfig) -> None:
 
 
 class UnitBatchDataset(Dataset):
-    """Collates one packed `UnitStream` batch into its tight bucketed `OmniShape` AND precomputes PeakBag + Numba
-    subformula annotations inside background DataLoader workers (zero main-thread CPU/sync stalls)."""
-
     def __init__(
         self,
         store,
@@ -426,8 +407,6 @@ class UnitBatchDataset(Dataset):
 
 
 class _BatchPrefetcher:
-    """Overlaps pinned-host -> GPU async H2D transfers on a dedicated CUDA stream with the current step's compute."""
-
     def __init__(self, loader, device: torch.device):
         self.loader = loader
         self.device = device
@@ -782,7 +761,6 @@ def _dispatch_op(name: str, op):
 
 
 def _write_dispatch_trace(prof, path: Path) -> int:
-    """Publish a complete Chrome trace and report CUDA kernels separately from copies."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".dispatch-", dir=path.parent) as work:
         staged = Path(work) / path.name
@@ -794,7 +772,6 @@ def _write_dispatch_trace(prof, path: Path) -> int:
 
 
 def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = None, trace_updates: int = 3) -> None:
-    """Profile scheduled optimizer updates on the same ordered, compiled batches as training."""
     if steps < 1 or cfg.resume:
         raise ValueError("profile requires a positive number of updates and a fresh initializer")
     warm = min(5, steps - 1)

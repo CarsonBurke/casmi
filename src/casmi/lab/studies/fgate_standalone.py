@@ -1,23 +1,3 @@
-"""Standalone same-formula RR@25 of a per-peak-gate forward model against fwd_ll and fixed-gate profiles.
-
-Population and metric are the gate profile study's (`casmi.studies.gate_profile.standalone`). The rows are the
-frozen A3 shortlist rows of truth-present formula groups, with frozen is_true labels. RR is unweighted and
-expected over ties. Supported scores are query-centred and unsupported rows take the neutral value. The cells
-are np/pub/e180 x C1-C3. Every cell, macro and paired interval is also read without the queries used for
-checkpoint selection (`casmi.studies.fgate_dev`: FCP's np/pub dev queries and the e180 sample), as "unselected".
-
-`export` scores one query partition with `casmi.forward.predict.forward_scores_with_peaks` (GPU via mlq). It
-writes fwd_ll, gate-free densities and per-peak noise logits. `report` (CPU) derives these from the exports:
-- the model's own likelihood;
-- its gate shifted by a constant delta (candidate-independent, a scoring-time noise prior);
-- fixed-gate profiles on the new densities;
-- the invariance check that a query peak's noise logit is the same for every candidate.
-It reads fwd-v2's fwd_ll and gf_ll_* from the gate profile export as the baselines on identical rows.
-
-    .venv/bin/python -m casmi.studies.fgate_standalone export --ckpt runs/forward/fgate_v1/best.pt --part 0 --parts 4
-    .venv/bin/python -m casmi.studies.fgate_standalone report --parts 4
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,13 +23,11 @@ CELLS = [(pool, cls) for pool in ("np", "pub", "e180") for cls in ("C1", "C2", "
 
 
 def rows() -> pl.DataFrame:
-    """A3 shortlist rows in truth-present formula groups, in shortlist order."""
     short = pl.read_parquet(SHORT, columns=["qid", "ik14", "smiles", "formula", "is_true"])
     return short.filter(pl.col("is_true").any().over("qid", "formula"))
 
 
 def partition(table: pl.DataFrame, parts: int) -> np.ndarray:
-    """Part of each row: whole queries, balanced by candidate-spectrum count."""
     from casmi.queries import read_queries
 
     ns = read_queries(ROOT / "data/splits/queries.parquet").select("qid", pl.col("spectra").list.len().alias("ns"))
@@ -81,8 +59,6 @@ def export(args) -> None:
 
 @njit(parallel=True, cache=True)
 def gated(dens, noise, w, poff, qoff, npk, deltas, eps):
-    """Per row: sum_p w_p log(sigmoid(t_p + delta) + sigmoid(-t_p - delta) exp(dens_p)) for each delta, and
-    the fixed-gate profile log(eps + (1 - eps) exp(dens)) for each eps (relative to uniform density)."""
     out = np.full((len(poff), len(deltas) + len(eps)), np.nan)
     for i in prange(len(poff)):
         if npk[i] == 0:
@@ -103,7 +79,6 @@ def gated(dens, noise, w, poff, qoff, npk, deltas, eps):
 
 @njit(parallel=True, cache=True)
 def noise_spread(noise, poff, qoff, npk, n_query_peaks):
-    """Largest |difference| between any candidate's noise logit at a query peak and the first candidate's."""
     first = np.full(n_query_peaks, np.nan)
     for i in range(len(poff)):
         for p in range(npk[i]):
@@ -136,7 +111,6 @@ def part_scores(path: Path) -> tuple[pl.DataFrame, float]:
 
 
 def selected_queries() -> set[int]:
-    """Queries read during checkpoint selection: the dev manifest's ids (FCP np/pub dev and the e180 sample)."""
     ids = set(pl.read_parquet(SAMPLE)["qid"].to_list()) if SAMPLE.exists() else set()
     if MANIFEST.exists():
         ids |= set(json.loads(MANIFEST.read_text())["dev_ids"])
@@ -144,15 +118,12 @@ def selected_queries() -> set[int]:
 
 
 def macros(out: dict, suffix: str = "") -> dict:
-    """np/pub and e180 C2/C3 equal-cell macros of per-cell results (`suffix` selects e.g. the unselected cells)."""
     def mean(pools):
         return {"rr25": float(np.mean([out[f"{p}/{k}{suffix}"]["rr25"] for p in pools for k in ("C2", "C3")]))}
     return {f"headline np/pub C2/C3 macro{suffix}": mean(("np", "pub")), f"e180 C2/C3 macro{suffix}": mean(("e180",))}
 
 
 def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame, selected: set[int]) -> dict:
-    """`casmi.studies.gate_profile.standalone` over np/pub/e180 x C1-C3, every cell and macro also without the
-    queries read for checkpoint selection (`selected_queries`, suffix " unselected")."""
     g = ["qid", "formula"]
     present = t.filter(pl.col("is_true").any().over(g))
     result = {}
@@ -177,8 +148,6 @@ def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame, selected:
 
 
 def paired_cells(t: pl.DataFrame, arm: str, ref: str, meta: pl.DataFrame, selected: set[int], rng) -> dict:
-    """Mean per-query RR difference arm - ref with its 90% paired bootstrap interval: all queries, each C2/C3
-    cell, and the pooled np/pub and e180 C2/C3 queries, each also without the selection queries."""
     d = per_query(t, arm).join(per_query(t, ref), on="qid", suffix="_ref").join(meta, on="qid")
     c23 = pl.col("cls").is_in(["C2", "C3"])
     cells = {"all": pl.lit(True), "np/pub C2/C3": pl.col("pool").is_in(["np", "pub"]) & c23,
@@ -196,13 +165,10 @@ def paired_cells(t: pl.DataFrame, arm: str, ref: str, meta: pl.DataFrame, select
 
 
 def truth_scale(raw: pl.Expr) -> pl.Expr:
-    """The scale of the truth's tie tolerance (`casmi.metric.place_expr`) for query-centred scores: its raw score,
-    or for an unscored truth (neutral, centred 0) the mean it stands at."""
     return raw.filter(pl.col("is_true")).max().fill_null(raw.mean())
 
 
 def per_query(t: pl.DataFrame, c: str) -> pl.DataFrame:
-    """Per-query RR of score `c` (same policy as `standalone`), for paired intervals."""
     g = ["qid", "formula"]
     raw = pl.col(c).cast(pl.Float64).fill_nan(None)
     x = (raw - raw.mean().over("qid")).fill_null(0.0)
@@ -252,7 +218,7 @@ def report(args) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("export")
     e.add_argument("--ckpt", type=Path, required=True)

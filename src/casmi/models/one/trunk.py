@@ -1,34 +1,3 @@
-"""The one model's network: a graph transformer over a structure's heavy atoms, optionally conditioned.
-
-    trunk(graph, t, cond) -> TrunkOut(atoms (B, N, d), pairs (B, N, N, d_pair), molecule (B, d))
-
-One network, read three ways (`docs` of the target model, agents/lead/TARGET.md):
-  t = 0, cond None     the structure encoder T(G): query-free states of a whole graph, cacheable per structure
-  t > 0, cond given    the writer's denoiser q(G | Q, formula) (`casmi.one.diffusion`)
-  t > 0, cond None     the same denoiser with the condition dropped: the chemistry prior p_chem(G | formula)
-
-Inputs (`Graph`): per atom slot its element (-1: padding) and node class (`casmi.one.graphs`; `NODE_MASK` when the
-variable is hidden), per pair its bond class (`BOND_MASK` when hidden), the formula's element counts and the
-molecule's net charge. What is known of the graph is also read structurally: per atom the summed order of its
-visible bonds, its visible and hidden bond counts, and random-walk probabilities over the visible bonds (`walks`
-steps; per atom the return probability, per pair the walk probability), which tell atoms of one element apart by
-where they sit. Nothing depends on the atom order: every operation is per atom, per pair, or a sum over atoms, so
-permuting the atoms permutes the outputs (tests/test_one_trunk.py).
-
-A block: a triangle multiplicative update and a transition on the pairs (symmetrised, so pair (i, j) and (j, i)
-stay equal); self-attention over the atoms and a molecule token, biased per head by the pairs; cross-attention
-from the atoms and the molecule token to the condition (`Condition`); a transition on the atoms; the atoms'
-outer sum and product back into the pairs. The noise level enters at the input, a vector added to the atoms and
-the molecule token.
-
-The condition (`Condition`) is a set of tokens of width d with a mask, preceded always by one learned null token,
-so a row without any condition attends to the null token alone and is the unconditioned network exactly. Two
-sources fill it: the spectra (`Evidence`, the SMILES writer's evidence encoder with every collision energy,
-`casmi.aligned.writer.Writer.encode`), and, in the memory arm, retrieved structures' states (not built yet: a
-memory row is its trunk states at t = 0 brought to width d with a type embedding, appended to the same token set,
-so the model can attend from an atom to a remembered atom and copy what helps; the objective sets how much).
-"""
-
 from __future__ import annotations
 
 import math
@@ -76,10 +45,6 @@ class TrunkConfig:
 
 @dataclass
 class Graph:
-    """A batch of (partly hidden) graphs over `N` atom slots, as tensors: element (B, N) long (-1: no atom), node
-    (B, N) long node class or `NODE_MASK`, edge (B, N, N) long bond class or `BOND_MASK` (symmetric), formula (B, E)
-    element counts, charge (B,) the molecule's net charge."""
-
     element: torch.Tensor
     node: torch.Tensor
     edge: torch.Tensor
@@ -93,9 +58,6 @@ class Graph:
 
 @dataclass
 class Condition:
-    """Tokens (B, M, d) a graph attends to and their mask (B, M), True = attend. A row with no condition has no
-    true entry (it then attends to the null token alone)."""
-
     tokens: torch.Tensor
     mask: torch.Tensor
 
@@ -108,12 +70,6 @@ class TrunkOut:
 
 
 class Evidence(nn.Module):
-    """A query's spectra as condition tokens: one per spectrum (adduct, collision energies, precursor m/z, measured
-    or synthesised) and one per kept peak (m/z, loss from its precursor, weight, its subformula annotation under the
-    hypothesised formula and its spectrum's token), through `enc_layers` transformer blocks. The features are those
-    of `casmi.aligned.writer.Writer.encode` (energies > 1), the SMILES writer's, so the two writers read the same
-    evidence and differ in what they write."""
-
     def __init__(self, c: TrunkConfig):
         super().__init__()
         self.c = c
@@ -175,8 +131,6 @@ class Evidence(nn.Module):
 
 
 def walk_features(edge: torch.Tensor, real: torch.Tensor, steps: int) -> torch.Tensor:
-    """Random-walk probabilities over the visible bonds, (B, N, N, steps) fp32: entry (i, j, k) is the probability
-    that a walk of k + 1 steps from atom i ends at atom j (an atom without a visible bond: zeros)."""
     with torch.autocast("cuda", enabled=False):
         pair = real[:, :, None] & real[:, None, :]
         adjacency = ((edge > 0) & (edge < BOND_MASK) & pair).float()
@@ -191,8 +145,6 @@ BOND_ORDER = (0.0, 1.0, 2.0, 3.0, 1.5)
 
 
 class TriangleUpdate(nn.Module):
-    """Pair (i, j) from the products of pairs (i, k) and (j, k) over third atoms k, symmetrised."""
-
     def __init__(self, d: int, hidden: int):
         super().__init__()
         self.ln, self.ln_out = nn.LayerNorm(d), nn.LayerNorm(hidden)
@@ -234,8 +186,6 @@ class Block(nn.Module):
 
     def forward(self, x: torch.Tensor, z: torch.Tensor, pair: torch.Tensor, keys: torch.Tensor,
                 cond: Condition) -> tuple[torch.Tensor, torch.Tensor]:
-        """x (B, 1 + N, d): the molecule token then the atoms; z (B, N, N, dp); pair (B, N, N) float, 1 for two
-        real atoms; keys (B, 1, 1 + N, 1 + N) additive attention mask; cond the condition with its null token."""
         B, L, d = x.shape
         z = z + self.tri(z, pair)
         z = z + self.pair_ffn(z) * pair[..., None]
@@ -261,9 +211,6 @@ class Block(nn.Module):
 
 
 class Trunk(nn.Module):
-    """The network (module docstring). `evidence` makes spectrum conditions; `forward` takes a `Graph`, the noise
-    level t (B,) in [0, 1] (0: the whole graph visible) and a `Condition` or None."""
-
     def __init__(self, c: TrunkConfig):
         super().__init__()
         self.config = c
@@ -283,7 +230,6 @@ class Trunk(nn.Module):
         self.register_buffer("order", torch.tensor(BOND_ORDER), persistent=False)
 
     def hidden_matrices(self) -> list[nn.Parameter]:
-        """The weight matrices NorMuon takes: every Linear inside the blocks and the evidence encoder's blocks."""
         stacks = (self.blocks, self.evidence.blocks)
         return [m.weight for s in stacks for m in s.modules() if isinstance(m, nn.Linear) and min(m.weight.shape) >= 16]
 

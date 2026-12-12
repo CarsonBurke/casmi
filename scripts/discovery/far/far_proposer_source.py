@@ -1,5 +1,3 @@
-"""Acquisition domains of the existing far panel. Private custody. No source is a scoring feature."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -30,7 +28,6 @@ def family(lib):
 
 
 def project(q, panel):
-    """Check every acquisition and identity again. All other owners disappear before scoring."""
     owners = load("fit/owners.parquet")
     eligible = q.filter(pl.col("opaque").is_in(owners["molecule_id"].implode())).sort("opaque")
     require(

@@ -1,5 +1,3 @@
-"""Single-source elemental policy controls on the already exposed opportunity assays."""
-
 import json
 
 import numpy as np

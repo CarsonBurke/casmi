@@ -1,5 +1,3 @@
-"""Origin-free one-scan fits. Pair margin is an optional training term only."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,7 +13,6 @@ ARMS = ("full", "unlocalized", "shift", "no_counterpart", "no_intensity", "one_c
 
 
 def design(values, contexts, arm):
-    """Input axes pair, scan, hypothesis, pooling, depth, feature."""
     require(arm in ARMS and values.shape[1:] == (2, 2, 2, 3, W), "bad endpoint feature shape")
     require(contexts.shape[:2] == (len(values), 2), "bad site context")
     x = values
@@ -52,7 +49,6 @@ class Fit:
 
 
 def objective(weight, data, penalty, aux):
-    """Mirror copies give an identical logistic loss and are folded analytically."""
     margin = data @ weight
     x, y = margin[:, 0], margin[:, 1]
     value = np.logaddexp(0, -x) + np.logaddexp(0, y)

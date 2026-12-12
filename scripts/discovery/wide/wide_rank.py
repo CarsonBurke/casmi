@@ -1,5 +1,3 @@
-"""Cross training and inference support on the locked Direct + V5 candidate census."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +64,6 @@ def judge(ids, menu, keys, folds):
 
 
 def summary(menu, truth, cells, score, outside, slopes):
-    """Grade identical held scores on each support, preserving every missing answer."""
     member = cells["v13_C1C2"]
     weights = np.where(member, 0.85 / member.sum(), 0.15 / (~member).sum())
     late = truth & ~menu.retain

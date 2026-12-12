@@ -1,7 +1,3 @@
-"""IsoDiff-v3: Latent-CE + Dual-Backbone (Forward-v5 + Forward-v4.5) + 50% CE-Dropout
-Strictly Antisymmetric Differential Top-8 Finalist Arbitrator.
-"""
-
 from casmi.isodiff_v3.extractor import (
     ANCHORED_CE_GRID,
     N_LCE_HYPS,

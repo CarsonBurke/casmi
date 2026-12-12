@@ -1,5 +1,3 @@
-"""Only the tiny two-store fixture, including out-of-role sentinel acquisitions."""
-
 import hashlib
 import json
 import pickle

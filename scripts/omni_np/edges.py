@@ -1,5 +1,3 @@
-"""Stage only missing kinetic pair counts for the sealed six-epoch Omni plan."""
-
 from __future__ import annotations
 
 import argparse
@@ -312,7 +310,7 @@ def merge(spec: Path, root: Path, data: Path = Path("data")) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("plan", "count", "merge"))
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--recipe", type=Path, required=True)

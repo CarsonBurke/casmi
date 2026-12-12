@@ -1,5 +1,3 @@
-"""Literal alias movement and moment-constrained sensitivity."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Synthetic full-search menus. No archived predictions, fitted weights or responses."""
-
 import hashlib
 from dataclasses import replace
 
@@ -29,7 +27,6 @@ def tiny(n, writers=0):
 
 
 def population():
-    """Same visible evidence in each stratum. Only the two discarded measurements differ."""
     menus, labels, family, expected = {}, {}, {}, {}
     for f in range(3):
         for scenario in range(2):

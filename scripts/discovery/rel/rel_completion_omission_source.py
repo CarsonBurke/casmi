@@ -1,5 +1,3 @@
-"""Counterfactual omission of observed candidates. This stage reads no outcome ledger."""
-
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path

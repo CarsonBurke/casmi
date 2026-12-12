@@ -1,5 +1,3 @@
-"""Matched raw outcomes of independent, complementary and tied pair propensity models."""
-
 from __future__ import annotations
 
 import argparse
@@ -111,7 +109,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=event.ROLES)
     args = cli.parse_args()
     run = event.trial(TRIAL)

@@ -1,5 +1,3 @@
-"""Materialise only K4 winners with the shared spelling cache and drawing overlay."""
-
 import argparse
 import json
 from time import perf_counter

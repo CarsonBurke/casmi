@@ -1,5 +1,3 @@
-"""Literal small populations for exact heads, stratified heads and cyclic offsets."""
-
 from itertools import combinations, product
 
 import numpy as np

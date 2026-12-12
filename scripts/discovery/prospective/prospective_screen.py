@@ -1,5 +1,3 @@
-"""Post-draw sensitivity masks for physical-copy exposure. No internal score or response reads."""
-
 from __future__ import annotations
 
 import json

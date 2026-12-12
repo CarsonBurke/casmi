@@ -1,12 +1,3 @@
-"""Training & profiling CLI for SpecUni v1 (profile, stage1, stage2a, stage2b).
-
-All training uses strictly V4 zero-exposure sealed packs with ZERO data rebuilds:
-  - Warm-start: `runs/forward/v5-physics-v3/ema_fixed.pt`
-  - Stage 1:    `data/tmp/ionize_bayes_20261129/sidecar/` + `data/molstore/corpus/`
-  - Stage 2a:   `data/tmp/iso_unified_20261124/lists-s3-strict/` + `data/e2s/kmine2/{packed,spectra}`
-  - Stage 2b:   `data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r25`
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -72,7 +63,6 @@ FIT_R4_SIDECAR = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r4"
 
 
 def _build_adduct_map(spectra: PackedSpectra, target_adducts: list[str]) -> np.ndarray | None:
-    """Map PackedSpectra adduct IDs to Forward-v5-Physics-v3's adduct vocabulary."""
     if not target_adducts or not hasattr(spectra, "adducts") or spectra.adducts is None:
         return None
     t2i = {a: i for i, a in enumerate(target_adducts)}
@@ -82,7 +72,6 @@ def _build_adduct_map(spectra: PackedSpectra, target_adducts: list[str]) -> np.n
 
 
 def _apply_c1_gate_exact_eligible(lib_ev):
-    """Gate `same_key` by confirmed C1 evidence (`active & n_matched >= 2`, fail-closed when C1 is absent)."""
     if lib_ev is None:
         return lib_ev
     if lib_ev.c1_feat is None:
@@ -93,7 +82,6 @@ def _apply_c1_gate_exact_eligible(lib_ev):
 
 
 def _load_v4_fit_veto_ids(root: Path = ROOT) -> set[int]:
-    """Fail-closed load of V4 copy-witness `blocked-fit-bags.parquet` bag_ids."""
     blk_path = root / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
     if not blk_path.is_file():
         raise FileNotFoundError(f"Required V4 fit-bag veto file missing: {blk_path}")
@@ -106,7 +94,6 @@ def verify_sidecar_embargo_manifest(
     require_v4_clean: bool = True,
     require_h2_mask_sha256: str | None = None,
 ) -> dict:
-    """Fail-closed verification of sidecar `manifest.json` V4 & opaque-H2 donor-owner/scan embargo receipts."""
     mf_path = Path(sidecar_dir) / "manifest.json"
     if not mf_path.is_file():
         raise FileNotFoundError(f"Sidecar manifest missing (fail-closed): {mf_path}")
@@ -137,7 +124,6 @@ def plan_frag_bounded_pass0_units(
     max_bags: int,
     max_frags: int = 160_000,
 ) -> list[dict]:
-    """Plan Pass-0 bag units capping BOTH multi-bag slices AND oversized singleton bags at `<= max_frags`."""
     if frag_off is None:
         return [
             {"kind": "range", "i0": i0, "i1": min(i0 + max_bags, len(bags))}
@@ -225,7 +211,6 @@ def _load_s3_bags(
     blocked_bag_ids: set[int] | None = None,
     blocked_keys: frozenset[str] | None = None,
 ) -> list[dict]:
-    """Load `lists-s3-strict` bags into compact dicts ready for `pack_bags_to_raw`."""
     b_df = pl.read_parquet(s3_dir / "bags.parquet")
     if "split" in b_df.columns and split:
         b_df = b_df.filter(pl.col("split") == split)
@@ -348,8 +333,6 @@ def _ema_update(
 
 
 class _AsyncDevicePrefetcher:
-    """Double-buffered async H2D prefetcher on a dedicated CUDA transfer stream (0 ms H2D wait)."""
-
     def __init__(self, cpu_prefetcher: _PrefetchBatches, device: torch.device):
         self._pf = cpu_prefetcher
         self._dev = device
@@ -387,7 +370,6 @@ class _AsyncDevicePrefetcher:
 
 
 def _parse_domain_weights(spec: str | None) -> dict[str, float]:
-    """Parse `'timstof=0.85,qtof=1.40,orbitrap=1.15,itft=1.25'` over defaults."""
     out = dict(DOMAIN_REBALANCE_WEIGHTS)
     if not spec:
         return out
@@ -407,7 +389,6 @@ def _load_writer_hn_bags(
     max_scans: int = 12,
     seed: int = 42,
 ) -> list[dict]:
-    """Load strictly V4-clean writer-generated same-formula hard-negative bags."""
     df = pl.read_parquet(Path(hn_dir) / "bags.parquet")
     rng = np.random.default_rng(seed)
     bags: list[dict] = []
@@ -437,8 +418,6 @@ def _load_writer_hn_bags(
 
 
 class _PrefetchBatches:
-    """Background multi-threaded prefetcher using FastBagPacker with pinned host buffers (0 ms main-thread wait)."""
-
     def __init__(
         self,
         packer: FastBagPacker,
@@ -713,7 +692,6 @@ class _PrefetchBatches:
 
 
 def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
-    """Full-graph compile all dense trunk, Head-2 pre/layers/post, full SpecUniDuelHead, Head-4, and IonizeSubHead."""
     if not enable or not torch.cuda.is_available():
         return
     torch._dynamo.config.recompile_limit = max(getattr(torch._dynamo.config, "recompile_limit", 8), 32)
@@ -764,7 +742,6 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
 
 
 def run_profile(args: argparse.Namespace) -> None:
-    """Gate 2 / make-fast benchmark: 20-step 5090 training profile + K=128, S=12, P=160 FP16 inference VRAM check."""
     import subprocess
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1012,7 +989,6 @@ def run_profile(args: argparse.Namespace) -> None:
 
 
 def run_stage1(args: argparse.Namespace) -> None:
-    """Stage 1 (~0.12 GPU-h): Warm-start from Forward-v5-v3, jointly calibrate IonizeSubHead + A_states."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)
@@ -1237,7 +1213,6 @@ def run_stage1(args: argparse.Namespace) -> None:
 
 
 def run_stage2a(args: argparse.Namespace) -> None:
-    """Stage 2a: Joint unified training on sealed V4 lists-s3-strict with dual SwapGuard & <28m resume."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)
@@ -1772,13 +1747,6 @@ def run_stage2a(args: argparse.Namespace) -> None:
 
 
 def run_stage2b(args: argparse.Namespace) -> None:
-    """Stage 2b (~0.08 GPU-h): Fast cached frozen-trunk Flash v3 RAG + p_absent for full epochs on V4 fit-r25.
-
-    Precomputes the 100%-frozen shared trunk + Head 1 + Head 2 base (`h_base`) + Head 3 (`s_duel`)
-    ONCE across all V4-embargoed `fit-r25` bags (~3.5 min on 5090), then trains ONLY `lib_readout.*`
-    and `absent_*` for `args.epochs` full epochs (~30 s on 5090). Because `post_cand`, `cross_score_head`,
-    `duel_head`, and both trunks remain strictly frozen, `norag` and SwapGuard `table_perm` stay bit-exact.
-    """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)

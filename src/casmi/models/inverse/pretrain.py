@@ -1,43 +1,3 @@
-"""LeJEPA pretraining of the inverse model's graph tower on unlabelled structures: masked-subgraph
-prediction with SIGReg in place of a teacher.
-
-Every training structure, same-formula, near-mass and hard decoy (`casmi.inverse.train.MoleculeData`;
-millions of database structures, all already featurised) is a pretraining example, once per metric
-key, except the held-out validation and evaluation structures (by metric key, as decoys are kept from
-training), so C3-like evaluation stays novel to the tower.
-
-Each molecule is encoded twice by the same tower (`GraphTower.tokens`), from its structure alone:
-  target   the whole molecule;
-  context  a connected subgraph of about `mask_rate` of its atoms masked: their features are hidden
-           (each replaced by a learned "unknown" vector), every bond touching one loses its type, and
-           so do the bond-revealing features of the unmasked atoms bonded to one (hydrogens, charge,
-           aromaticity, hybridisation, valence: from those and its visible bonds, an edge atom's
-           hidden bond order follows by arithmetic). Distances, elements and degrees outside the
-           region stay visible, the masked atoms' positions among them (`context_view`); the region's
-           elements, hydrogens, unsaturation and aromaticity are what is left to predict.
-One predictor maps the context states of the masked atoms to the target's projections of them, another
-the context's global token to the target's (the global token is what fine-tuning reads). With bond
-types visible the task was nearly solved (validation error 0.0006 against unit-variance projections:
-masked atoms were mostly told apart by their bond patterns alone). A predictive objective, not view invariance: masked views of two isomers that differ only in the masked
-part are identical, so invariance to masking would merge exactly the isomers the inverse model has
-to separate, while prediction keeps the target's information. Neither view sees the fingerprint: it
-would leak the masked atoms into the context, and in the target alone it would be information the
-context cannot predict, which the shared tower would learn to suppress. Fine-tuning trains the
-fingerprint MLP that starts the global tokens.
-
-Nothing stops gradients: as in LeJEPA (Balestriero and LeCun, 2025, arXiv:2511.08544), SIGReg keeps
-the projections from collapsing by pulling them towards an isotropic Gaussian (an Epps-Pulley test
-of the characteristic function along random directions), on sampled atom tokens and on molecules'
-global tokens. The loss is (1 - lambda) prediction (squared error per projection dimension, atoms and
-molecules weighted by `mol_pred_weight`) + lambda SIGReg; validation also reports the effective rank of
-the projections. No dropout: on the target it would add noise to the regression target that no
-prediction can remove.
-
-The pretrained tower initialises the joint model (`casmi.inverse.train`, `init_tower`).
-
-    uv run python -m casmi.inverse.pretrain --set run_dir=runs/pretrain/jepa
-"""
-
 from __future__ import annotations
 
 import json
@@ -103,10 +63,6 @@ class PretrainConfig:
 
 @dataclass(frozen=True)
 class TowerShape:
-    """Static dimensions of a pretraining batch: `mols` molecule slots (the last a dummy that is never
-    valid) packed into `graph_rows` token rows of `graph_row_len` (`casmi.molgraph`); `atoms` atom
-    tokens sampled for SIGReg."""
-
     mols: int
     graph_rows: int
     graph_row_len: int
@@ -129,9 +85,6 @@ class TowerShape:
         return views(buf, self.layout()[0])
 
     def collate(self, graphs: GraphStore, rows: np.ndarray, mask_rate: float, seed: int) -> tuple[torch.Tensor, int]:
-        """One flat uint8 batch of the molecules of graph `rows` (into slots 0 .. n - 1), masks and SIGReg
-        samples drawn from `seed`, and how many molecules fit no graph row (left out). The SIGReg
-        samples are permutations, cycled to their static sizes where there are fewer."""
         assert len(rows) < self.mols, "molecules exceed the batch shape"
         buf = np.zeros(self.layout()[1], np.uint8)
         v = self.views(buf)
@@ -149,10 +102,6 @@ class TowerShape:
 
 @njit(cache=True)
 def _mask_subgraphs(data, off, tok, rate, seed, masked):
-    """Marks in `masked` the tokens of a connected subgraph of round(rate * atoms) (at least 1, unless it
-    has none) atoms of each gathered molecule i (token of atom a: tok[i, 1 + a]), grown breadth-first
-    from a random atom, restarting at a random unvisited atom when a component is exhausted. Returns
-    every atom token."""
     np.random.seed(seed)
     n_tok = 0
     for i in range(len(off) - 1):
@@ -209,11 +158,6 @@ BOND_REVEALING = (2, 3, 4, 7, 8)
 
 
 def context_view(pair: torch.Tensor, masked: torch.Tensor, hide_bonds: bool) -> tuple[torch.Tensor, torch.Tensor]:
-    """The context view of pair codes `pair` (rows, L, L) under the flat atom-token mask `masked`: its
-    pair codes and which atom features (flat tokens, N_ATOM_FEAT) are hidden. Masked atoms hide every
-    feature. With `hide_bonds`, bonded pairs (shortest-path distance 1) touching a masked atom take bond
-    code 0, a combination no real pair has, so they read as bonded with the type hidden, and their
-    unmasked ends hide `BOND_REVEALING`."""
     rows, L, _ = pair.shape
     code = pair.long()
     hide = masked[:, None].expand(-1, N_ATOM_FEAT)
@@ -232,17 +176,12 @@ def mlp(d_in: int, hidden: int, d_out: int) -> nn.Sequential:
 
 
 def effective_rank(z: torch.Tensor) -> float:
-    """exp of the entropy of the normalised covariance spectrum of z (N, D): D for isotropic samples, 1
-    for samples on a line."""
     ev = torch.linalg.eigvalsh(torch.cov(z.double().T)).clamp(min=0)
     p = ev / ev.sum()
     return math.exp(-(p * p.clamp(min=1e-30).log()).sum().item())
 
 
 class TowerJEPA(nn.Module):
-    """The graph tower with the pretraining heads: the hidden-feature vectors, a projector of target states and
-    predictors of the projections from context states (atoms, molecules' global tokens)."""
-
     def __init__(self, cfg: PretrainConfig):
         super().__init__()
         d = cfg.model.graph_d
@@ -255,7 +194,6 @@ class TowerJEPA(nn.Module):
         self.sigreg_weight, self.mol_pred_weight, self.hide_bonds = cfg.sigreg_weight, cfg.mol_pred_weight, cfg.hide_bonds
 
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """The loss, its parts (STATS) and the projections SIGReg saw (atom tokens, molecules)."""
         valid = batch["mol_valid"]
         masked = batch["g_masked"]
         pair = graph_pairs(batch)
@@ -281,10 +219,6 @@ STATS = ["loss", "pred_atoms", "pred_mols", "sigreg_atoms", "sigreg_mols"]
 
 
 def pretrain_pool(mols: MoleculeData, held_out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(source, row) of every metric key with a graph that is not a held-out structure's: corpus
-    structures outside `held_out`, then decoys of every kind kept from training (`decoy_ok`,
-    `foreign_ok`, `hard_ok`), the first row of each key (the decoy tables repeat corpus structures and
-    one another)."""
     owner = mols.usable[OWNER].copy()
     owner[held_out] = False
     parts = [(OWNER, owner), (DECOY, mols.decoy_ok), (FOREIGN, mols.foreign_ok), (HARD, mols.hard_ok)]
@@ -296,12 +230,6 @@ def pretrain_pool(mols: MoleculeData, held_out: np.ndarray) -> tuple[np.ndarray,
 
 
 class PretrainBatches(IterableDataset):
-    """Pretraining molecules (graph rows), shuffled each epoch into batches of `batch_mols`; batch b of
-    epoch e and its masks come from the stream (seed, e, b), whatever the worker count. Iterating yields
-    `steps` batches, epoch after epoch (one loader, its workers alive for the whole run). The first
-    `val_batches` batches' worth of a fixed shuffle are held out for validation: one pass, in a fixed
-    order (epoch -1)."""
-
     def __init__(self, graph_rows: np.ndarray, cfg: PretrainConfig, train: bool):
         perm = np.random.default_rng((cfg.seed, 1 << 20)).permutation(len(graph_rows))
         n_val = cfg.val_batches * cfg.batch_mols
@@ -323,7 +251,6 @@ class PretrainBatches(IterableDataset):
         return self._order[1]
 
     def plan(self, g: int) -> tuple[np.ndarray, int]:
-        """Rows and mask seed of the `g`-th batch of the stream."""
         epoch, b = divmod(g, len(self)) if self.train else (-1, g)
         B = self.cfg.batch_mols
         seed = hash((self.cfg.seed, epoch, b)) & 0x7FFFFFFF
@@ -342,8 +269,6 @@ class PretrainBatches(IterableDataset):
 
 
 def fit_shape(ds: PretrainBatches, n: int = 64) -> TowerShape:
-    """Graph rows the fullest of the first `n` batches of epoch 0 needs, plus 3 % (molecules of a batch
-    that still fit none are left out, and counted)."""
     cfg = ds.cfg
     graph_rows = 0
     for b in range(min(n, len(ds))):
@@ -354,9 +279,6 @@ def fit_shape(ds: PretrainBatches, n: int = 64) -> TowerShape:
 
 
 class PretrainStep(GraphedStep):
-    """One optimisation step on a batch buffer (after `warmup` eager steps, a CUDA graph replay); sums
-    the loss parts (STATS) and steps into `totals`."""
-
     def __init__(self, model: TowerJEPA, fwd, opts: list[torch.optim.Optimizer], batch: StaticBatch,
                  max_grad_norm: float, warmup: int = 3):
         super().__init__(batch, warmup)
@@ -387,8 +309,6 @@ class PretrainStep(GraphedStep):
 
 @torch.no_grad()
 def validate(fwd, model: TowerJEPA, ds: PretrainBatches, batch: StaticBatch, seed: int) -> dict[str, float]:
-    """Mean loss parts over the validation batches (eval mode, fixed SIGReg directions) and the
-    effective rank of the projections SIGReg sees."""
     model.eval()
     device = batch.buf.device
     totals = torch.zeros(len(STATS), device=device, dtype=torch.float64)
@@ -408,14 +328,10 @@ def validate(fwd, model: TowerJEPA, ds: PretrainBatches, batch: StaticBatch, see
 
 
 def kept_from(cfg: PretrainConfig, structures: Path = STRUCTURES) -> dict:
-    """The split binding of a pretraining run of `cfg` (`casmi.holdout`): its decoys are drawn under
-    MoleculeData's held-out-key masks, and it picks its weights on held-out batches of its own pool."""
     return split_binding(ROOT / cfg.splits, structures=structures)
 
 
 def tower_record(model: TowerJEPA, cfg: PretrainConfig, binding: dict, step: int, metrics: dict[str, float]) -> dict:
-    """A pretraining checkpoint. The tower initialises fine-tuning (`casmi.inverse.train.init_graph_tower`, which
-    checks `split_binding`); the whole model (heads, hidden-feature vectors) is kept for inspection."""
     return {"tower": model.tower.state_dict(), "jepa": model.state_dict(), "config": asdict(cfg),
             "split_binding": binding, "step": step, "metrics": metrics}
 

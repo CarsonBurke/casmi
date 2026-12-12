@@ -1,5 +1,3 @@
-"""Explain archived 48-to-eligible changes. No new predictions, fitting or selections."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,6 @@ def terms(model, names, x):
 
 
 def decomposition(names, old, expanded, base_model, refit, margins):
-    """The order is input change at fixed coefficients, then refit at fixed inputs."""
     a = terms(base_model, names, old)
     b = terms(base_model, names, expanded)
     c = terms(refit, names, expanded)

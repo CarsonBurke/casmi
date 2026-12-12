@@ -1,5 +1,3 @@
-"""Adversarial checks on the boundary between single-query scores and paired supervision."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Project and freeze the mixed-chemistry comparison. No grading or answer queries."""
-
 from __future__ import annotations
 
 import json

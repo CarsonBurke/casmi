@@ -1,5 +1,3 @@
-"""Check delay, branch averaging, direction, finite support, and exact erasure."""
-
 import numpy as np
 import pytest
 import torch

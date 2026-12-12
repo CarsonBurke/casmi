@@ -1,5 +1,3 @@
-"""A shared spectrum encoder for nested observations of one acquisition series."""
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,7 +11,6 @@ def visible(context):
 
 
 def masks(scan, keep):
-    """Inactive queries attend to visible points, but can never serve as keys."""
     same = scan[:, :, None] == scan[:, None, :]
     pooled = keep[:, None, None, :]
     local = (same | ~keep[:, :, None])[:, None] & pooled
@@ -27,7 +24,6 @@ def attend(block, x, mask):
 
 
 def encode(net, observation, features, scan, keep, pooled_only=False):
-    """Unshared features are computed separately for every reveal level."""
     p = observation
     fragments = core.fine(p.mz, 500, 1200, 32768)
     losses = (32768 + core.fine(p.loss, 250, 600, 16384)).masked_fill(p.loss <= 0.55, 49152)

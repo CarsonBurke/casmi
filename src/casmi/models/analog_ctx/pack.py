@@ -1,5 +1,3 @@
-"""CPU preparation of typed atom correspondence and spectrum-alignment arrays."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -73,7 +71,6 @@ def _seed(t_hash, r_hash, mapping, used):
 
 @njit(cache=True, nogil=True)
 def atom_map(target, donor, atoms, n_atoms, adjacent, bonds, hashes, mapping, changed):
-    """Align unique WL seeds and grow a one-to-one typed bonded correspondence."""
     nt, nr = int(n_atoms[target]), int(n_atoms[donor])
     if not nt or not nr:
         return
@@ -152,7 +149,6 @@ def pack_flat_correspondence(candidates, context, donors, eligible, atoms, n_ato
 
 def peak_features(query: np.ndarray, donor: np.ndarray, query_precursor: float, donor_precursor: float,
                   query_adduct: str, donor_adduct: str, exact_delta: float, limit: int) -> np.ndarray:
-    """Selected query peaks with explicit direct, exact-shift and neutral-loss channels."""
     order = np.sort(np.argsort(-query[:, 1], kind="stable")[:limit])
     qm = query[order, 0].astype(np.float64)
     measured = query_precursor - donor_precursor

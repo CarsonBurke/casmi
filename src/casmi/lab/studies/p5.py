@@ -1,28 +1,3 @@
-"""List-conditional forward evidence (P5): which candidate explains each peak better than its rivals do?
-
-The forward score of a candidate is a weighted sum of per-peak log likelihoods, so subtracting a per-peak
-list mixture from it shifts every candidate of the list by the same constant: an additive likelihood ratio
-against the list cannot reorder it. Explaining away has to be non-additive. Within each (query, formula)
-group of the shortlist (rows with cached peaks only; the decision is same-formula ordering, and isomers
-reach almost the same peaks, ABLATIONS "Same-formula losses: representation or intensity?") each candidate
-i gets, from its per-peak log likelihood L[i, p] and the peak weights w (summing to one per spectrum):
-
-    resp_u   sum_p w_p * M * exp(L[i,p] - logsumexp_j L[j,p]) / W      share of each peak i claims, uniform prior
-    resp_f   sum_p w_p * r[i,p] / W, r = posterior responsibilities with prior pi ∝ exp(sum_p w_p L[i,p])
-    borda    sum_p w_p * (rank of L[i,p] among the group, 0 worst .. 1 best, ties averaged) / W
-
-with M the group size and W the summed weight (the number of spectra). L is the cached fwd-v2 density
-against uniform (`write_peaks` of the W1 tree's `casmi.forward.score`, `data/tmp/fcp_transfer_v3/w1_source`;
-it saves no noise gate) mixed with one global noise share eps: L = log(eps + (1 - eps) exp(dens)),
-unreached peaks log(eps). fwd-v2's gate depends on the candidate and the spectrum, so groups where no
-candidate reaches any peak, which `fwd_ll` still orders through the gate, get identical features here. eps is
-the grid value whose sum best tracks the cached `fwd_ll` within (query, formula) groups. Singleton groups get
-resp 1 and borda 1. The standalone readout is each score's expected-tie RR@25 of the best-scored truth
-within its formula group (groups with rivals), unweighted over queries.
-
-    CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.p5 [--out data/tmp/p5_20261106/p5.parquet]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +24,6 @@ def _ll(d, log_eps, log_keep):
 
 @njit(parallel=True, cache=True)
 def loglik(dens, w, poff, qoff, npk, eps):
-    """sum_p w_p L[i, p] per row (nan without peaks)."""
     log_eps, log_keep = np.log(eps), np.log1p(-eps)
     out = np.full(len(poff), np.nan)
     for i in prange(len(poff)):
@@ -64,8 +38,6 @@ def loglik(dens, w, poff, qoff, npk, eps):
 
 @njit(parallel=True, cache=True)
 def group_features(dens, w, starts, poff, qoff, npk, eps):
-    """The `COLUMNS` per row; rows sorted by group, `starts` the group boundaries (all rows of a group share
-    their query's peak layout)."""
     log_eps, log_keep = np.log(eps), np.log1p(-eps)
     out = np.full((len(poff), 3), np.nan)
     for g in prange(len(starts) - 1):
@@ -120,14 +92,12 @@ def group_features(dens, w, starts, poff, qoff, npk, eps):
 
 
 def within_group_corr(t: pl.DataFrame, x: np.ndarray) -> float:
-    """Mean Pearson correlation of `x` with the cached `fwd_ll` within (query, formula) groups."""
     d = t.select("qid", "formula", "fwd_ll").with_columns(pl.Series("x", x).fill_nan(None)).drop_nulls()
     c = d.group_by("qid", "formula").agg(r=pl.corr("fwd_ll", "x"))["r"]
     return float(c.filter(c.is_finite()).to_numpy().mean())
 
 
 def standalone(t: pl.DataFrame, scores: list[str]) -> dict[str, float]:
-    """Each score's same-formula expected-tie RR@25 of the truth (see the module docstring)."""
     g = ["qid", "formula"]
     t = t.filter(pl.col("is_true").any().over(g) & (pl.len().over(g) > 1))
     neg = ~pl.col("is_true")
@@ -143,7 +113,7 @@ def standalone(t: pl.DataFrame, scores: list[str]) -> dict[str, float]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/p5_20261106/p5.parquet")
     args = ap.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)

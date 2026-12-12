@@ -1,5 +1,3 @@
-"""One pass over unlabeled geometry for complete and incumbent-selected contests."""
-
 import sys
 
 import torch

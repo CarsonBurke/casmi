@@ -1,5 +1,3 @@
-"""Focused unit tests for SpecUni v31-FullCorpus Tanimoto hard rivals, embargo, big-endian FP, and L2-SP scaling."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,7 +14,6 @@ from casmi.specworld.specmaster_physics_data import pack_morgan_bits_big_endian
 
 
 def test_pack_morgan_matches_big_endian_u64() -> None:
-    """casmi.chem.pack_morgan must be bit-identical to big-endian uint64 Morgan packing (NEVER little-endian)."""
     rng = np.random.default_rng(7)
     n = 5
     bits = rng.random((n, 2048)) < 0.05
@@ -38,7 +35,6 @@ def test_pack_morgan_matches_big_endian_u64() -> None:
 
 
 def test_canonical_embargo_catches_tautomer_leak() -> None:
-    """Acetone & propen-2-ol share canonical metric_key; blocking acetone MUST drop its enol tautomer."""
     acetone = "CC(=O)C"
     enol = "CC(=C)O"
     ethanol = "CCO"
@@ -52,7 +48,6 @@ def test_canonical_embargo_catches_tautomer_leak() -> None:
 
 
 def test_libopen2_tanimoto_hard_interleaving_single_and_recip() -> None:
-    """LibOpen2RecipBagSource._fill_rivals interleaves Top-24 hard rivals cleanly with zero duplicate keys."""
     empty_i32 = np.zeros(0, dtype=np.int32)
     empty_i64 = np.zeros(0, dtype=np.int64)
     empty_f64 = np.zeros(0, dtype=np.float64)
@@ -111,7 +106,6 @@ def test_libopen2_tanimoto_hard_interleaving_single_and_recip() -> None:
 
 
 def test_l2sp_scaling_matches_frag_attr_v1() -> None:
-    """l2sp_weight=1500.0 with compute_l2sp equals FragAttrScorer v1's w_l2sp=1.5 * 1e3 mean-squared scale."""
     ref = torch.zeros(1000, dtype=torch.float32)
     p = torch.nn.Parameter(torch.full((1000,), 1e-3, dtype=torch.float32))
     anchors = _L2SPAnchors([(p, ref)])
@@ -120,7 +114,6 @@ def test_l2sp_scaling_matches_frag_attr_v1() -> None:
 
 
 def test_validate_tanimoto_hard_cache_fail_closed() -> None:
-    """P1-1: Cached Tanimoto hard index must fail closed on v4_blocked_sha256 mismatch, blocked kh, or out-of-pool row."""
     import pytest
 
     from casmi.specuni.expanded_data import LIBOPEN2_TANIMOTO_HARD_VERSION, validate_tanimoto_hard_cache
@@ -195,7 +188,6 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
 
 
 def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s(tmp_path) -> None:
-    """P1-2: Pinned H2 digest check cannot be bypassed by editing sidecar JSON; train_ik14s aliases are included."""
     import hashlib
     import json
 
@@ -242,7 +234,6 @@ def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s
 
 
 def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
-    """P1-3: k128 SwapGuard derangement is a strict 1-to-1 per-stratum bijection and excludes singletons cleanly."""
     from casmi.specuni.eval import build_acquisition_matched_derangement
 
     spectra_lists = [[0, 1], [2, 3], [4, 5], [10, 11], [12, 13], [14, 15], [99]]
@@ -281,7 +272,6 @@ def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
 
 
 def test_mrr25_non_finite_truth_never_beats_finite_rival() -> None:
-    """P1-4: NaN / +inf / -inf / null truth scores MUST receive RR=0.0 and never outrank finite rivals."""
     from casmi.specuni.eval import mrr25_per_query
 
     df = pl.DataFrame(

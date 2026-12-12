@@ -1,5 +1,3 @@
-"""Two separate interventions at the full physical gate and the frozen path read."""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +38,6 @@ def proof(pin):
 
 
 def branches(layout, routes, menu):
-    """Check sparse addresses against committed owner and group witnesses."""
     live = menu.sid >= 0
     q, k = np.nonzero(live)
     boundaries = layout.slot[1:]

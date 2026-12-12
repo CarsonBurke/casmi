@@ -7,7 +7,6 @@ from scripts.bench import refit_evidence_run
 
 
 def test_follow_outlasts_a_daemon_restart(monkeypatch):
-    """A subscription the daemon closes exits 1 while the job still runs: follow again until the job is terminal."""
     states = iter(["running", "succeeded"])
     calls = []
 
@@ -42,7 +41,6 @@ def test_a_lease_declares_its_resources_and_no_job_count_cap():
 
 
 def shows(monkeypatch, *replies):
-    """`mlq show` answers in turn: a state, or ("error", stderr). `mlq follow` exits 1."""
     answers = iter(replies)
 
     def run(args, **_):

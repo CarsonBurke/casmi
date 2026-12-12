@@ -1,5 +1,3 @@
-"""Versioned source flags and six log-count priors for whole-catalogue candidates."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,6 @@ def check_context(value: str | None) -> None:
 
 
 def load_np_likeness(index: Path, priors: Path | None) -> np.ndarray:
-    """Validate the original, unmasked row space once before applying any exclusions."""
     if priors is None:
         raise ValueError(f"{A1_CONTEXT} requires A1 priors")
     sidecar = priors.with_name("a1_priors_meta.json")
@@ -56,7 +53,6 @@ def load_np_likeness(index: Path, priors: Path | None) -> np.ndarray:
 
 
 def populate(rows: list[dict], db) -> None:
-    """Gather the same physical columns for selected declared and alternative precursors."""
     ids = np.fromiter((row["_isomer_row"] for row in rows), dtype=np.int64, count=len(rows))
     flags = db.flags[ids]
     npl = db.np_likeness[ids]

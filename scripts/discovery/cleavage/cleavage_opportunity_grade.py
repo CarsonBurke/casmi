@@ -1,5 +1,3 @@
-"""Study the physical reader's chance processes after locking predictions."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ MEASURES = (*audit.RANK, "same_auc", "other_auc", "conditional_nll")
 
 
 def proximity(p):
-    """Measured maxima on the available historical catalogue subset only."""
     root = Path("data/tmp")
     reference = root / "discovery_observed_anatomy_20261212/fit/history.parquet"
     path = root / "discovery_observed_search_20261212/history/projection.npz"
@@ -137,7 +134,6 @@ def intervals(p, masks, scores):
 
 
 def pair_masks(p, ix, count):
-    """Rival partitions. All refer to retained targets and exclude the target itself."""
     valid = p.valid & (p.target < p.valid.shape[1])[:, None]
     valid[ix] = False
     more = count["cuts"].astype(np.int32) - count["cuts"][ix][:, None]
@@ -167,7 +163,6 @@ def joint(p, name):
 
 
 def comparisons(p, masks, counts, changes):
-    """Each owner gets equal weight irrespective of its number of qualifying rivals."""
     ix = target(p)
     features = dict(counts)
     features.update(
@@ -212,7 +207,6 @@ def comparisons(p, masks, counts, changes):
 
 
 def turnover(p, masks, kind, metrics, leaders, counts):
-    """Top positions in the historical menu have a deterministic lexical tiebreak."""
     result = {}
     before, source = audit.ordered(getattr(p.base, kind), p.target, p.keys)
     incumbent = metrics[:, 0, 0]
@@ -324,7 +318,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=list(PINS))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

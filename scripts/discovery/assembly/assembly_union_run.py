@@ -1,5 +1,3 @@
-"""Bind every source projection, stage two independent rank-only workers, then freeze outputs."""
-
 from __future__ import annotations
 
 import json

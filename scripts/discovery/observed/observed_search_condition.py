@@ -1,5 +1,3 @@
-"""Owner-order adapter for earlier signed raw panels without reading target data."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +15,6 @@ class Chemistry:
     parity: np.ndarray
 
     def project(self, owner, formula):
-        """Unsupported owners have no correction. Caller retains their coverage flags."""
         result = code.transport(self.parity, owner, formula)
         result[~self.observed[owner]] = 0.0
         return result

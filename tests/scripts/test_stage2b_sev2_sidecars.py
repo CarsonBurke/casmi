@@ -1,5 +1,3 @@
-"""Unit tests for V4-clean SpecEmbed-v2 Union-RAG sidecar builder & Stage-2b/Eval CLI flags."""
-
 from __future__ import annotations
 
 import sys

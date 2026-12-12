@@ -1,5 +1,3 @@
-"""TRAIN-only signed sample validating exact sparse reuse and isotope handling."""
-
 from __future__ import annotations
 
 import json

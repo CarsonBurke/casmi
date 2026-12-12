@@ -1,5 +1,3 @@
-"""Check whether the archived hybrid channel does more than shift generated odds."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ OUTPUT = base.OUTPUT.parent / "channels.json"
 
 
 def offsets(owner, generated, hybrid):
-    """Recover an owner-level log shift from raw score rows, verifying constancy."""
     require(
         owner.ndim == 1
         and owner.shape == generated.shape == hybrid.shape

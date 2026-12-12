@@ -1,18 +1,3 @@
-"""Fit & evaluate Track E: Regime-Conditioned Non-Scalar Engine Trust + Fresh `v12` Engines
-(`SpecUni v29-CleanScratch` + `Forward-v5 Anchored Latent-CE`).
-
-Cleanly separates:
-  (a) Engine upgrades (`+SpecUni v29` 6m budget-matched swap & 7m, `+Forward-v5 Anchored Latent-CE`)
-      under static weights vs learned static weights (`B = 0`), AND
-  (b) Strictly candidate-symmetric query-level regime gating (`w_m(q) = softmax(a_m + delta_clip * tanh(B_m @ z_regime(q) / delta_clip))`)
-      fit strictly inside 5-fold W1 family-grouped OOF CV and evaluated zero-shot on `H1`, `NP500`, and `SwapGuard`.
-
-Strict compliance:
-  - ZERO sealed H2 access (`check_unsealed` on every path),
-  - ZERO NIST, ZERO `pc_sids`, ZERO DB popularity priors (`assert_no_forbidden_features`),
-  - Exact 5,000-draw paired family-cluster bootstraps vs BOTH `v11-Unify` (`configs/v11_unify_bundle.json`)
-    AND `v12_blend75` (`configs/v12_unify_bundle.json`) + `v8-release` (`0.526` LB).
-"""
 from __future__ import annotations
 
 import argparse
@@ -190,7 +175,6 @@ def _load_per_model_with_v29(
     v12_cache: Path,
     panel: str,
 ) -> tuple[pl.DataFrame, dict[str, dict[str, np.ndarray]]]:
-    """Load `(keys_df, per_model_dict)` merging v11 SpecUni caches + v28 + fresh v29."""
     v28_dir = v11_cache / "su1m_v28"
     if panel == "w1":
         k96_dir = v11_cache / "su7m_w1_k96"
@@ -518,7 +502,6 @@ def _eval_standalone_phys_mrr(
     owners: pl.DataFrame,
     truth_mask: np.ndarray,
 ) -> np.ndarray:
-    """Per-query MRR aligned to `owners['qid']` for standalone PurePhysicsModel evaluation."""
     sub = df.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)).with_columns(
         pl.Series("__t", truth_mask.astype(bool)),
         pl.Series("__sc", np.asarray(scores, dtype=np.float64)).fill_nan(None),
@@ -535,7 +518,6 @@ def _eval_standalone_phys_mrr(
 
 
 def _summarize_regime_weights(phys: PurePhysicsModel, df: pl.DataFrame) -> dict:
-    """Summarize learned query-level engine trust weights across physical strata."""
     W = phys.compute_regime_weights(df, group=("qid",))
     q_df = df.select(
         "qid",
@@ -773,7 +755,7 @@ def _evaluate_track_e_arm(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--v11-cache-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/caches")
     ap.add_argument("--v12-cache-dir", type=Path, default=DATA / "tmp/v12_engines_20261203")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_engines_20261203/regime_eval")

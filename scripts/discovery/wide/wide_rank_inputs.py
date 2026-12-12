@@ -1,5 +1,3 @@
-"""Materialize every omitted Direct observation before attaching any training answers."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ def binding(data):
 
 
 def direct(fp, enc, z):
-    """Compute score, cosine, bit sum and Tanimoto using the cached binary arrays."""
     x = csr_matrix(np.unpackbits(fp, axis=1, bitorder="big"), dtype=np.float32)
     latent = x @ enc["mol_m2_weight_t"] + enc["mol_bias"]
     latent /= np.maximum(np.linalg.norm(latent, axis=1, keepdims=True), 1e-6)

@@ -1,5 +1,3 @@
-"""Fixed-support evidence subtraction in conditional structure comparisons."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,13 +8,6 @@ POLICIES = ("unchanged", "half", "anchor", "exact", "context", "tail", "shapley"
 
 
 def _perpendicular(groups, half, full, delta):
-    """Remove the owner's local temperature direction under the half posterior.
-
-    A direction's conditional log-odds derivative has its within-formula
-    expectation removed. The Fisher metric on those centered derivatives is
-    the expectation over the owner's complete posterior. Scaling every
-    position of an owner equally therefore leaves the projection unchanged.
-    """
     residual = np.zeros_like(delta)
     slope = np.zeros(len(half), np.float64)
     r, c = np.nonzero(groups >= 0)
@@ -49,12 +40,6 @@ def _perpendicular(groups, half, full, delta):
 
 
 def prices(groups, native, base, physical, views):
-    """Apply a single calibrated inverse to the four nested inputs.
-
-    The last argument holds raw anchor, complement and acquisition-only
-    responses on the original score scale. Context is included in both
-    partial views. Every operation preserves the original composition totals.
-    """
     values = np.asarray(views, dtype=np.float64)
     if (
         values.shape != (3, *np.shape(groups))

@@ -1,5 +1,3 @@
-"""Fit and evaluate formula ranking on signed, disjoint C3 feature tapes."""
-
 from __future__ import annotations
 
 import argparse
@@ -161,7 +159,6 @@ def _matrix(frame: pl.DataFrame, columns: tuple[str, ...]) -> np.ndarray:
 
 
 def _error_weights(frame: pl.DataFrame) -> tuple[np.ndarray, list[int]]:
-    """Mix the empirical owner distribution equally with a uniform error-band distribution."""
     residual = frame.filter(pl.col("label") == 1)["abs_ppm"].to_numpy()
     bands = np.searchsorted(ERROR_BANDS, residual, side="left")
     counts = np.bincount(bands, minlength=len(ERROR_BANDS) + 1)
@@ -305,7 +302,6 @@ def _mixture(components: np.ndarray, drift: float, spectral: float) -> np.ndarra
 
 
 def mix(data: Path, features_root: Path, baseline: Path, drift: Path, out: Path) -> None:
-    """Mix calibrated posteriors on independent selection, then seal held ranks."""
     feature_path = features_root / "manifest.json"
     stamp = read_json(feature_path)
     c3 = require_digest(data / C3 / "manifest.json", stamp["inputs"]["c3"])
@@ -463,7 +459,7 @@ def read(data: Path, diagnosis: Path, features_root: Path, fitted: Path, previou
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     sub = parser.add_subparsers(dest="phase", required=True)
     for phase in ("fit", "read"):

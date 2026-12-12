@@ -1,5 +1,3 @@
-"""Unit tests for `SpecUni v35-Unfrozen-PeakXAttn` (PeakAtomCrossAttnV2, unfrozen GNN LRs, shared-scan CE fix, l_shuf_batch_var)."""
-
 from __future__ import annotations
 
 import sys

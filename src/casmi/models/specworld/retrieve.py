@@ -1,5 +1,3 @@
-"""Exact peak-to-slot retrieval and wrong-spectrum supervision."""
-
 from __future__ import annotations
 
 import math
@@ -19,12 +17,6 @@ def score_slots(
     chunk_size: int = 512,
     scale: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Score all candidate slots with bounded (B, chunk_size, slots, peaks) workspace.
-
-    Peak weights are normalized once per query by the caller. The slot reduction
-    uses float32 log-sum-exp. With gradients enabled, autograd saves each
-    chunk for backward. The chunk bound applies to inference workspace.
-    """
     if phi.ndim != 3 or weights.shape != phi.shape[:2] or slots.ndim != 4:
         raise ValueError("expected query (B,P,D), weights (B,P), and molecule slots (B,K,S,D)")
     if slots.size(0) != phi.size(0) or slots.size(-1) != phi.size(-1) or slots.size(-2) < 1:
@@ -46,8 +38,6 @@ def score_slots(
 
 
 class CosineSlots(nn.Module):
-    """Length-invariant slot readout with a learned logit scale of at least two."""
-
     def __init__(self, initial_scale: float = 16.0):
         super().__init__()
         if not math.isfinite(initial_scale) or initial_scale <= 2:
@@ -64,12 +54,6 @@ class CosineSlots(nn.Module):
 
 
 class CenteredSlotReadout(CosineSlots):
-    """Route peaks to slot channels before subtracting a fit-only query reference.
-
-    The final score is bilinear in the routed query and cached molecule. A zero-mean
-    routed query therefore gives zero reference-mean score for every molecule.
-    """
-
     def __init__(self, d_slot: int, k_slots: int):
         super().__init__()
         self.route = nn.Linear(d_slot, k_slots, bias=False)
@@ -94,7 +78,6 @@ class CenteredSlotReadout(CosineSlots):
 
 
 def masked_score_variance(scores: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """Float32 population variance on the active columns of each query."""
     x = scores.float()
     count = valid.sum(-1, keepdim=True).clamp_min(1)
     mean = x.masked_fill(~valid, 0).sum(-1, keepdim=True) / count
@@ -103,7 +86,6 @@ def masked_score_variance(scores: torch.Tensor, valid: torch.Tensor) -> torch.Te
 
 
 def relative_null_penalty(right, wrong, safe):
-    """Suppress null-score spread relative to a detached right-view reference."""
     if right.shape != wrong.shape or right.shape != safe.shape:
         raise ValueError("right scores, null scores and mask must align")
     real_var = masked_score_variance(right.detach(), safe)
@@ -115,11 +97,6 @@ def relative_null_penalty(right, wrong, safe):
 
 
 def null_covariance_penalty(right, wrong, safe):
-    """Squared masked Pearson correlation with only the right view detached.
-
-    Differentiating the null norm prevents reduction of the null amplitude alone
-    from lowering the penalty, apart from the numerical epsilon at zero spread.
-    """
     if right.shape != wrong.shape or right.shape != safe.shape:
         raise ValueError("right scores, null scores and mask must align")
     count = safe.sum(-1, keepdim=True).clamp_min(1)
@@ -139,14 +116,12 @@ def null_covariance_penalty(right, wrong, safe):
 
 
 def peak_weights(spec: SpecAnalogState) -> torch.Tensor:
-    """Normalize valid peak weights and return zeros for an empty acquisition."""
     weights = spec.peak_intensity.float().masked_fill(~spec.peak_valid, 0)
     total = weights.sum(-1, keepdim=True)
     return weights / torch.where(total > 0, total, 1)
 
 
 def retrieve(molecules: MolState, spec: SpecAnalogState, *, chunk_size: int = 512) -> torch.Tensor:
-    """Return retrieval logits aligned to the candidate bag, with padding at -inf."""
     phi = spec.phi_query.masked_fill(~spec.peak_valid[..., None], 0)
     logits = score_slots(phi, peak_weights(spec), molecules.psi_slots, chunk_size=chunk_size)
     return logits.masked_fill(~molecules.cand_valid, -torch.inf)
@@ -160,11 +135,6 @@ def retrieval_loss(
     *,
     perm_weight: float = 0.25,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Listwise CE plus a uniform cross-entropy on signed wrong-spectrum roles.
-
-    Wrong cells containing an equivalent donor truth must be excluded by the
-    caller. Unmatched rows (fewer than two safe rivals) contribute zero.
-    """
     if scores.shape != wrong_scores.shape or scores.shape != wrong_valid.shape or truth_idx.shape != scores.shape[:1]:
         raise ValueError("retrieval scores, wrong-spectrum mask and truth indices must align")
     rank = F.cross_entropy(scores.float(), truth_idx)

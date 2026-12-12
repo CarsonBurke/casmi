@@ -1,5 +1,3 @@
-"""Joint measured owner and formula lookup for generated and catalogue rows."""
-
 from __future__ import annotations
 
 import json

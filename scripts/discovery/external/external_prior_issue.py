@@ -1,5 +1,3 @@
-"""Custodian for the signed independent training-only observations."""
-
 from __future__ import annotations
 
 import json

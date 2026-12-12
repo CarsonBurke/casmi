@@ -1,10 +1,3 @@
-"""Reusable CUDA-graph workspaces for formula-constrained autoregressive decoding.
-
-One replay consumes a fixed chunk of tokens and updates persistent sequence state.
-The default chunk is one token. A query's encoder projections are shared across all draws/beams. Beam
-ancestry gathers through temporary graph-owned buffers before copying back into
-the existing KV cache; no cache object or device allocation changes at replay.
-"""
 from __future__ import annotations
 
 import math
@@ -22,8 +15,6 @@ from casmi.writer.constrained import FormulaConstrainedGrammar
 
 
 class DecodeWorkspace:
-    """Mutable, single-stream decoding state reused by one generator instance."""
-
     def __init__(self, model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.Tensor,
                  atoms: torch.Tensor, width: int, length: int, method: str,
                  temperature: float = 1.0, graph_chunk: int = 1, *, fp32: bool = False):
@@ -122,16 +113,12 @@ class DecodeWorkspace:
         self.ids[:, 0] = self.vocab.bos
 
     def _new_graph(self) -> torch.cuda.CUDAGraph:
-        """A graph to capture the decode into, with the sampling generator registered: a graph advances only the
-        generators registered with it on replay. Torch 2.10 (Kaggle's image) refuses to capture a draw from any other
-        ("Attempt to increase offset for a CUDA generator not in capture mode"); 2.14 captured it unregistered."""
         graph = torch.cuda.CUDAGraph()
         if self.rng is not None:
             graph.register_generator_state(self.rng)
         return graph
 
     def capture(self, heavy: torch.Tensor):
-        """Compile/warm/capture without consuming the caller's sampling RNG state."""
         if self.graph is not None:
             return
         if self.dtype is None:
@@ -174,7 +161,6 @@ class DecodeWorkspace:
         self.cache.mask[:1].copy_(mask)
 
     def close(self):
-        """Release graph pools immediately when evicting a static shape."""
         self.graph = None
         self.remainder_graph = None
         self.rng = None
@@ -218,7 +204,6 @@ def _validate_graph_chunk(graph_chunk: int, length: int):
 def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.Tensor,
               atoms: torch.Tensor, width: int, length: int, method: str,
               temperature: float = 1.0, graph_chunk: int = 1) -> DecodeWorkspace:
-    """Cache graph workspaces by static shape/settings; query values are mutable buffers."""
     _validate_graph_chunk(graph_chunk, length)
     prefix = model.config.cond_tokens + 1
     capacity = prefix if memory.shape[1] == prefix else prefix + model.config.relatives * (model.config.rel_len + 1)
@@ -248,16 +233,6 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
 
 
 class GuidedDecodeWorkspace:
-    """Dual-cache (or cond-only when `use_prior=False`) CUDA-graph workspace for PMI-guided formula-constrained
-    sampling over `q_batch` queries simultaneously (`batch = q_batch * width`):
-
-        p_w(y_t | y_{<t}, S, F) proportional to p(y_t | y_{<t}, S, F)^(1+w) / p(y_t | y_{<t}, F)^w
-
-    Runs both the conditional memory (Q, M, d) and (when `use_prior=True`) the formula-only prior memory (Q, 1, d) in
-    lockstep on the exact same sampled token sequence, returning exact `score_cond = log p(y|S,F)` and `score_prior =
-    log p(y|F)` for every draw at zero extra scoring passes. `guidance` is a mutable GPU scalar so one captured graph
-    serves all `w >= 0`."""
-
     def __init__(self, model: Generator, vocab: Vocab, memory_cond: torch.Tensor, mask_cond: torch.Tensor,
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
@@ -442,7 +417,6 @@ class GuidedDecodeWorkspace:
             self.finish_sample(logp_cond, logp_prior, self._sample_tokens(probs))
 
     def _sample_tokens(self, probs: torch.Tensor) -> torch.Tensor:
-        """One draw per trajectory. Specialized workspaces may own fixed random inputs."""
         return torch.multinomial(probs, 1, generator=self.rng)[:, 0]
 
     def set_guidance(self, guidance: float) -> None:
@@ -451,7 +425,6 @@ class GuidedDecodeWorkspace:
         self.guidance.fill_(float(guidance))
 
     def set_temperature(self, temperature: float) -> None:
-        """Update sampling temperature in-place without re-capturing CUDA graphs."""
         t = float(temperature)
         if not (t > 0.0):
             raise ValueError(f"temperature must be positive, got {temperature!r}")

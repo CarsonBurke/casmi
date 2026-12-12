@@ -1,5 +1,3 @@
-"""Qualify resident collation against full-size native guarded forward batches."""
-
 from __future__ import annotations
 
 import argparse
@@ -47,7 +45,6 @@ def _sorted_mass(values, offsets):
 
 @njit(cache=True)
 def _raw_windows(owners, acquisitions, mass, formula_off, mz, peak_off, charge, carrier, shifts, losses, kinds):
-    """Count the widened GPU window before ion-validity filtering, using monotone mass merges."""
     total = widest = wide = tail = 0
     for instance, (owner, scan) in enumerate(zip(owners, acquisitions)):
         first, end = formula_off[owner], formula_off[owner + 1]
@@ -334,7 +331,7 @@ def profile(a) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("prepare", "profile", "census"))
     for name in ("fit", "reference", "resident", "initial", "output"):
         parser.add_argument(f"--{name}", type=Path, required=name == "fit")

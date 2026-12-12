@@ -1,9 +1,3 @@
-"""Path accounting and response to a promoted alternative in the fixed 35964 context head.
-
-No answer indices enter this experiment. All opposing pairs in every mixed formula
-are counted with equal weight per formula occurrence. Physical logits are simulated.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,13 +51,6 @@ def _score(head, physical, comparisons, decompose):
 
 
 def contest(head, state, mask, advantage, variants):
-    """Only two candidate physical states per mixed formula are needed.
-
-    For one promoted row, all rivals inside that formula share identical physical
-    statistics. Moving the promotion leaves the same two states, assigned to
-    different alternatives. The context comparisons are independent of it.
-    Per-bag centering cancels in each comparison.
-    """
     if not (mask.sum(1) >= 2).all() or (mask & ~state.valid).any():
         raise ValueError("Missing or incomplete group")
     i, j = mask.int().topk(2, dim=1).indices.unbind(1)
@@ -83,7 +70,6 @@ def contest(head, state, mask, advantage, variants):
 
 
 def comparisons(mask, generated, high, low):
-    """Equally weight source pairs inside each formula occurrence."""
     cross = (mask & generated)[:, :, None] & (mask & ~generated)[:, None, :]
     n = cross.sum((1, 2))
     if not (n > 0).all():

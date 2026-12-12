@@ -1,5 +1,3 @@
-"""Read the authenticated FIT distribution independently of answer and receiver access."""
-
 from __future__ import annotations
 
 import json

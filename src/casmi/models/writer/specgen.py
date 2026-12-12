@@ -1,17 +1,3 @@
-"""SpecGen v1: Zero-DPO Open-NP Pretrained + Frozen SpecUni-Trunk Formula-Constrained Generator.
-
-Architecture:
-  - Base `Writer` (lossless encoder + 8L formula-constrained SMILES decoder + 4 analog `ctx_attn` slots).
-  - `SpecUniMemoryAdapter`: projects frozen `SpecUni v7-arch` `MultiScanBagEncoder` peak tokens
-    `qp (B, P<=160, 384)` -> `Linear(384, 512) + LayerNorm` with a zero-initialized output gate
-    into `Writer`'s decoder cross-attention memory (`extra_memory`, with `extra_mask = peak_valid`).
-  - `SpecUniTrunkWrapper`: loads ONLY the frozen `MultiScanBagEncoder` from `SpecUni v7-arch`
-    (`runs/specuni/v7_arch_rag6ep/ema_stage2b.pt`) and converts `Writer` evidence batches on-GPU
-    into `MultiScanBagEncoder` inputs with soft grass (`tau=0.01`), dead-scan veto, and `s_prec_iso`.
-  - Strict V4 zero-exposure guard (`collect_specgen_forbidden_keys` + `assert_zero_exposure`),
-    never touching sealed `H2`.
-"""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +38,6 @@ def collect_specgen_forbidden_keys(
     pack: WriterPack,
     an_store_dir: Path,
 ) -> dict[str, set[str]]:
-    """Collect all V4-embargoed and held-out evaluation keys (NEVER touching sealed H2)."""
     sources = collect_v4_forbidden_keys(data_root, pack, an_store_dir)
 
     q_path = data_root / "data/splits/queries.parquet"
@@ -90,8 +75,6 @@ def collect_specgen_forbidden_keys(
 
 
 class OpenNPCorpus:
-    """Memory-mapped V4-clean open-NP structure corpus built by Stage 0."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.tok = np.load(self.path / "tok.npy", mmap_mode="r")
@@ -118,7 +101,6 @@ class OpenNPCorpus:
         *,
         pad_id: int = 0,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Draw `count` rows from length bucket `bucket_len` -> `(tokens [B, L] uint8, formula [B, 16] int16)`."""
         pool = self.buckets[bucket_len]
         idx = pool[rng.integers(0, len(pool), size=count)]
         toks = np.full((count, bucket_len), pad_id, dtype=np.uint8)
@@ -131,13 +113,6 @@ class OpenNPCorpus:
 
 
 class SpecUniMemoryAdapter(nn.Module):
-    """Projects frozen `SpecUni v7-arch` peak tokens `qp (B, P, 384)` into `Writer` memory `(B, P, 512)`.
-
-    Output is gated by a zero-initialized vector `gate` (`nn.Parameter(torch.zeros(d_writer))`),
-    ensuring exact zero-init parity (`adapter(qp) == 0` for all `qp`) while preserving clean
-    first-step gradients `d(out)/d(gate) = LayerNorm(Linear(qp))`.
-    """
-
     def __init__(self, d_spec: int = 384, d_writer: int = 512):
         super().__init__()
         self.d_spec = d_spec
@@ -155,7 +130,6 @@ class SpecUniMemoryAdapter(nn.Module):
 
 
 def _adduct_abs_charge(adduct: str) -> int:
-    """Parse absolute charge magnitude from adduct string (e.g., '[M+2H]2+' -> 2, '[M+H]+' -> 1)."""
     s = adduct.strip()
     if s.endswith(("+", "-")):
         s = s[:-1]
@@ -181,11 +155,6 @@ def apply_spec_denoise_abc_torch(
     *,
     abs_charge: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pure-physics vectorized GPU `SpecDenoise ABC` with per-scan `min_peaks_keep` safety fallback.
-
-    Matches `casmi.specuni.denoise.scan_keep_mask` (Filter A precursor ringing, Filter B above-precursor,
-    Filter C impossible mass-defect for `|z| == 1`) and renormalizes kept weights per scan.
-    """
     if not cfg.enabled:
         return w_in, peak_valid
 
@@ -226,8 +195,6 @@ def apply_spec_denoise_abc_torch(
 
 
 class SpecUniTrunkWrapper(nn.Module):
-    """Frozen `SpecUni` `MultiScanBagEncoder` wrapper operating directly on `Writer` evidence tensors."""
-
     def __init__(
         self,
         ckpt_path: Path = DEFAULT_SPECUNI_DATA10X,
@@ -286,7 +253,6 @@ class SpecUniTrunkWrapper(nn.Module):
         self._compiled_spec = None
 
     def compile_trunk(self, *, mode: str = "default", dynamic: bool = False) -> None:
-        """Compile the frozen `MultiScanBagEncoder` with `torch.compile` for fast training/eval."""
         if self._compiled_spec is None:
             self._compiled_spec = torch.compile(self.spec, mode=mode, dynamic=dynamic)
 
@@ -297,11 +263,6 @@ class SpecUniTrunkWrapper(nn.Module):
         *,
         chunk_size: int = 64,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Convert a `Writer` evidence dict into frozen `SpecUni` peak tokens `(qp, pv_in)`.
-
-        Applies `SpecDenoise ABC` automatically when the loaded checkpoint was trained with it,
-        and micro-chunks along batch dim (`chunk_size=64`) to keep `NeutralLossPairBias` VRAM < 0.5 GiB.
-        """
         B = int(evidence["s_adduct"].shape[0])
         if B > chunk_size > 0:
             qps, pvs = [], []
@@ -414,11 +375,6 @@ def apply_analog_dropout(
     *,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Randomly mask out all analog slots (`c_tok -> pad_id`, `p_analog -> 0.0`) per row with probability `drop_prob`.
-
-    Zero CPU-GPU sync: always executes vectorized `torch.where` on-device.
-    Returns a shallow copy of `evidence` with masked `c_tok` and `p_analog` when active.
-    """
     if drop_prob <= 0.0 or "c_tok" not in evidence:
         return evidence
     c_tok = evidence["c_tok"]
@@ -436,8 +392,6 @@ def apply_analog_dropout(
 
 
 class SpecGenWriter(Writer):
-    """`Writer` extended with `SpecUniMemoryAdapter` for frozen `SpecUni v7-arch` peak conditioning."""
-
     def __init__(self, config: WriterConfig, vocab: Vocab, *, d_specuni: int = 384):
         super().__init__(config, vocab)
         self.vocab = vocab
@@ -445,7 +399,6 @@ class SpecGenWriter(Writer):
         self.specuni_adapter = SpecUniMemoryAdapter(d_spec=self.d_specuni, d_writer=config.d)
 
     def prior_logits(self, tokens: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
-        """Pure formula-conditioned sequence logits (Stage 1 prior pretraining)."""
         memory, mask = self.encode_formula(formula)
         tokens = tokens.long()
         remaining = self.heavy(formula)[:, None] - self.token_atoms[tokens].cumsum(1)
@@ -486,7 +439,6 @@ class SpecGenWriter(Writer):
         device: torch.device | str = "cpu",
         d_specuni: int = 384,
     ) -> tuple[SpecGenWriter, dict]:
-        """Load either a `SpecGenWriter` or legacy `Writer` (`analog_v5_24k`) checkpoint."""
         state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         cfg = config_of(state["config"])
         vocab = Vocab(tuple(state["vocab"]))
@@ -505,12 +457,6 @@ def build_v4_clean_wpack_filter(
     *,
     save_path: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Build strictly V4-clean `(mols, off, rows)` filter over `WriterPack` real MS/MS owners & scans.
-
-    Enforces the union of `casmi.treecross.bienc._build_strict_v4_blocked` (W1, NP500, H1, z_np,
-    CLEAN_SERIES, Omni-V4 blocked keys/owners/copy scans) AND `collect_specgen_forbidden_keys`
-    (never touching sealed H2), and verifies 0 overlap via `assert_zero_exposure`.
-    """
     import pyarrow.parquet as pq
 
     from casmi.treecross.bienc import _build_strict_v4_blocked
@@ -587,12 +533,6 @@ def build_v4_clean_wpack_filter(
 
 
 class V4CleanBatches(Batches):
-    """`Batches` subclass restricted to strictly V4-clean real MS/MS owners & scans, with in-worker Open-NP replay.
-
-    Performing the Open-NP `alone` replacement inside the DataLoader worker keeps the returned flat uint8
-    buffer 100% pinned for zero-copy async H2D transfer and eliminates CPU work in the main training loop.
-    """
-
     def __init__(
         self,
         *args,
@@ -671,7 +611,6 @@ _NP_TO_TORCH_DTYPE = {
 
 
 def gpu_buf_views(gpu_buf: torch.Tensor, layout_spec: dict) -> dict[str, torch.Tensor]:
-    """Zero-copy tensor views from a single contiguous flat uint8 batch buffer."""
     out: dict[str, torch.Tensor] = {}
     for name, (dt, shape, off) in layout_spec.items():
         ndt = np.dtype(dt)
@@ -691,7 +630,6 @@ def compute_specgen_v2_loss(
     formula: torch.Tensor | None = None,
     vocab: Vocab | None = None,
 ) -> torch.Tensor:
-    """Fused hard cross-entropy when `eps == 0.0` (zero grammar-mask overhead), else grammar-smoothed NLL."""
     if eps <= 0.0:
         return F.cross_entropy(
             logits.reshape(-1, logits.shape[-1]),

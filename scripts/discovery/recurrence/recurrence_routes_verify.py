@@ -1,5 +1,3 @@
-"""Confirm sparse addresses and the independent phase and support totals."""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +81,7 @@ def verify(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("roles", nargs="+", help="One or more role=pin pairs")
     args = parser.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Preserve the direction of ion trajectories along observed fragmentation depth."""
-
 import sys
 from pathlib import Path
 
@@ -42,7 +40,6 @@ def declaration(root):
 
 @njit(cache=True)
 def moments(offsets, ptr, columns, values):
-    """Scan-unit L2 pooling and regularized standardized depth covariance."""
     result = np.zeros((len(offsets) - 1, 2, WIDTH), np.float32)
     for i in range(len(offsets) - 1):
         lo, hi = offsets[i], offsets[i + 1]

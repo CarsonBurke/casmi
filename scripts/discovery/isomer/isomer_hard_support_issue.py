@@ -1,5 +1,3 @@
-"""Exact training-only nearest isomers, then a common uniform tail per formula."""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +20,7 @@ from scripts.discovery.refit_catalogue_build import Projection, require, sha
 
 H = 16
 DOMAIN = b"casmi.isomer-hard-support.tail.v1/"
-BASE_CODE = "953bb158412033572eff51d9721677d7e813da97b32ee5e2862e41f84d8fe42a"
+BASE_CODE = "f57fb20b72899d67554cbba060155e80cb7bc650027fe6dd538c7d1f79fcd270"
 
 
 def _inputs():
@@ -58,7 +56,6 @@ def _intersection(x, y):
 
 @njit(nogil=True, cache=True)
 def _rank(fp, anchors, owners, lo, n, forbidden, near, scores, counts):
-    """Native representatives arrive sorted. Earlier addresses win exact rational ties."""
     sizes = np.empty(n, np.int32)
     for j in range(n):
         sizes[j] = _bits(fp[lo + j])
@@ -153,7 +150,6 @@ def _rank_groups(projection, bank, anchors, local, excluded, profile=False):
 
 
 def _select(formula, old_rows, nearest, scores, population):
-    """One nomination per owner at each rank. Ignore duplicate identities across nominations."""
     h = min(H, population)
     require(
         len(old_rows) == min(32, population) and nearest.shape == scores.shape and nearest.shape[1] == H,

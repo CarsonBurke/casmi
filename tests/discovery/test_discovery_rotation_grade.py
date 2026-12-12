@@ -1,5 +1,3 @@
-"""Changing a matched control, sign or reference file must not be silent."""
-
 from types import SimpleNamespace
 
 import numpy as np

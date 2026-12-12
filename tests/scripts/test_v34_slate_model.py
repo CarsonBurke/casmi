@@ -1,5 +1,3 @@
-"""Every calibrated coordinate against a direct edge solve on a tiny ragged grid."""
-
 import hashlib
 import json
 
@@ -50,7 +48,6 @@ def sample():
 
 
 def solve(issuer, off, obs, g, indices):
-    """Independent edge incidence matrix with Moore–Penrose solution."""
     n = len(indices)
     i, j = np.triu_indices(n, 1)
     which = indices[np.column_stack((i, j))]

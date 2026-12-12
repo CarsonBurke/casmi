@@ -1,54 +1,3 @@
-"""The hidden public population's joint posterior from the board's reads of .510 (CPU only).
-
-The board reads, on the same 133 molecules:
-
-  T   .510 itself (58583159): the .510 credit, a * RR_a + (1 - a) * RR_p
-  A   rows_not_pubchem (58641629): the credit of truths absent from PubChem, a * RR_a
-  N   np_head (58645536): the credit of queries whose .510 head is a COCONUT/LOTUS row
-  S   (optional) the .498 -> .510 step, +.012: what c2's writes added (a difference of two runs)
-
-Population model. The board is a mixture of eval's three pools (pub, np, e180) with weights w; within every pool a
-share a of truths is absent from PubChem (eval's own pools are .39-.49, so one board-wide a). Each eval query keeps its
-per-query reads (its .510 RR, its head's NP flag, its .498 -> .510 change) inside its (pool, absent/present) cell, and
-the board's deficit against eval is a zero stratum per truth status: a share z_a of absent truths and z_p of present
-truths score nothing (wrong formula, unreadable input, a truth past every list, or a harder truth than eval's), the rest
-read as eval's. Then
-
-  RR_a = (1 - z_a) * sum_k w_k RR_a,k      RR_p = (1 - z_p) * sum_k w_k RR_p,k      e = w_e180
-
-and every read's expectation and its board covariance (per-query moments of the cell mixture / 133) follow from
-(w, a, z_a, z_p). The likelihood is Gaussian in the reads with that covariance plus the run-to-run term (.002 a read,
-its sqrt 2 for S). Priors: w ~ Dirichlet(1, 1, 1), a ~ U(0, 1), z_a, z_p ~ U(0, 1); posterior by importance sampling
-from the prior, pooled over bootstrap resamples of eval's queries within cells (the np cells hold 97 and 153 queries,
-so their mean RR is as uncertain as A's read).
-
-What the reads identify, and what they do not:
-  - A fixes a * RR_a; a and RR_a separately only through z_a - z_p, the absent truths' deficit against the present
-    truths', which no read constrains. Untied, the U(0, 1) prior on z_a sets where on the ridge a falls, so the report
-    profiles a over that gap (z_a = z_p + gap), with each gap's marginal likelihood; the tied variant is gap 0, absent
-    truths exactly as much harder than eval's as present ones.
-  - N / T fixes 1 - e, through eval's NP-head rates (about .01 in e180, .45-.97 in pub and np); the pub/np split is
-    not identified. `--nh-scale` moves the pub and np cells' NP-head rate to show how e follows it.
-  - The step S is nearly redundant with A: c2's writes gain on absent truths, so A already caps it.
-
-The floor probe (`floor_probe.py`: .510's answers only on queries whose every scan's minimum relative intensity
-clears a mask, the rest blank) is predicted under the posterior: a share phi of the board floored (every query kept,
-its RR less the floor's cost, .02), the rest kept at its cell's natural pass rate, so
-
-  probe(phi) = phi * F + (1 - phi) * M        F, M: the board's floored and masked credit (zero strata included)
-
-reported per mask and phi as the read's posterior predictive (the posterior's spread, the board's sampling noise and
-the run-to-run term). The natural pass rate differs about tenfold between pub and np, whose split the reads leave
-open, so M carries that split.
-
-What it cannot represent: hidden truths easier than eval's within a cell (RR above eval's), and chemistry outside the
-three pools; the zero stratum stands in for every kind of deficit (a uniform demotion moves the means alike and the
-variances less, so its intervals are a little wide). N's mask is read with the fused head's flags, which differ from
-the issued head's on 4 of 2,749 eval queries.
-
-    python scripts/kaggle/population_posterior.py --np-head SCORE [--boot 32] [--draws 150000] [--out FILE]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +30,6 @@ SUMMARISED = ("a", "RR_a", "RR_p", "e_w_e180", "w_pub", "w_np", "z_a", "z_p", "F
 
 
 def frame() -> pl.DataFrame:
-    """Per eval query: pool, absent (truth not in PubChem), rr (.510), nh (its head an NP row), d (.510 - .498)."""
     df, _ = lb_power.load()
     truth = population_probes.load().select(pl.col("qid").cast(pl.UInt32), "truth_pubchem")
     masks = pl.read_parquet(FLOOR, columns=["qid", *FLOOR_MASKS]).with_columns(pl.col("qid").cast(pl.UInt32))
@@ -92,10 +40,6 @@ def frame() -> pl.DataFrame:
 
 
 def cells(df: pl.DataFrame, rng: np.random.Generator | None = None, nh_scale: float = 1.0) -> tuple:
-    """Per (pool, status) cell, pools x (absent, present): E[v] and E[v v'] of v = (rr, rr * absent, rr * nh, d, the
-    floored RR max(rr - FLOOR_COST, 0), then rr * mask for each of FLOOR_MASKS), and the cell's mean RR. `rng`: each cell's queries resampled with replacement. `nh_scale`: the pub and np cells'
-    NP-head rate scaled by flipping queries' flags at random (down: NP heads cleared; up: others set, at most all),
-    so the moments stay those of a real set of queries."""
     flips = np.random.default_rng([SEED, int(nh_scale * 1000)])
     m1, m2, rr = [], [], []
     for pool in POOLS:
@@ -121,8 +65,6 @@ def cells(df: pl.DataFrame, rng: np.random.Generator | None = None, nh_scale: fl
 
 def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Generator,
            gap: float | None = None, *, include_floor: bool = True) -> dict:
-    """Prior draws, their log-likelihoods and derived quantities. `gap`: z_a = z_p + gap (z_p uniform on where both are
-    in [0, 1]); None: z_a and z_p independent."""
     m1, m2, rr = cell
     use = [READS.index(k) for k in READS if k in reads]
     y = np.array([reads[READS[i]] for i in use])
@@ -157,9 +99,6 @@ def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Gene
 
 
 def pooled(samples: list[dict]) -> dict:
-    """The posterior pooled over `samples` (each its own resample of eval, weighted equally): weighted quantiles, the
-    effective sample size, the log marginal likelihood (mean over the pool's prior draws) and the spread of the
-    posterior median across resamples."""
     weights = []
     for s in samples:
         p = np.exp(s["loglik"] - s["loglik"].max())
@@ -192,7 +131,7 @@ def pooled(samples: list[dict]) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--np-head", type=float, required=True, help="the np_head probe's public score")
     ap.add_argument("--boot", type=int, default=32, help="bootstrap resamples of eval within cells")
     ap.add_argument("--draws", type=int, default=150_000, help="prior draws per resample")

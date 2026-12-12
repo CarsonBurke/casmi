@@ -1,5 +1,3 @@
-"""Independent FIT-only donor and recipient audit for blind structural assembly."""
-
 import numpy as np
 from numba import njit
 
@@ -19,7 +17,6 @@ ROOT = va.ROOT / "grade"
 
 
 def frequencies(archive):
-    """Distinct owner support from the union of open cells and both terminal orientations."""
     n, size = len(archive["route"]), len(archive["off"]) - 1
     incidence = []
     for field, width in (("block", 1), ("terminal", 2)):

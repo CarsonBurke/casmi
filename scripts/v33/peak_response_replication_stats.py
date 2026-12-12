@@ -1,5 +1,3 @@
-"""Density interaction and pooled descriptive changes for the peak replication."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -17,7 +15,6 @@ def _point_and_intervals(point, draws):
 
 
 def density(arms, formulas, high):
-    """Common cluster weights for high and low strata, including shared formulas."""
     high = np.asarray(high, bool)
     if high.all() or not high.any():
         raise ValueError("Expected both observation strata")
@@ -53,7 +50,6 @@ def density(arms, formulas, high):
 
 
 def pool(prior, new, unchanged):
-    """Pool disjoint owner means only. The first read retained no owner-level labels or scores."""
     if prior["n"] <= 0 or new["n"] <= 0 or unchanged < 0:
         raise ValueError("Invalid roster sizes")
     m, n = prior["n"], new["n"]

@@ -1,5 +1,3 @@
-"""Receipt and plateau checks for a lattice EMA continuation."""
-
 import numpy as np
 import pytest
 import torch

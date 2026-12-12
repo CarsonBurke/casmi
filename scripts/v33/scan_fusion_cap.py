@@ -1,5 +1,3 @@
-"""Measure extra fragment support at the serving scan limit on the pinned observations."""
-
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +17,6 @@ CAP = 4
 
 
 def _covered(ev: ScanEvidence, selected: np.ndarray) -> np.ndarray:
-    """Which fragment bins have a selected supporting peak of the same source?"""
     return ev.same_source[:, selected] @ (ev.fragments[selected] > 0)
 
 

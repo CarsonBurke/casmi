@@ -1,5 +1,3 @@
-"""Exact on-support pressure, factor attribution and rival accounting."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ def probabilities(groups, logits):
 
 
 def integrate(groups, start, end):
-    """Mean softmax along a straight path. Validate the log-partition increment in every group."""
     movement = end - start
     exact = groups.total(end) - groups.total(start)
     for terms in (8, 16, 32, 64, 128):
@@ -45,7 +42,6 @@ def likelihood(segments, start, end, truth):
 
 
 def rivals(segments, truth, score):
-    """The strongest non-answer alternative per matched owner, stable on exact ties."""
     active = segments.length[segments.index[truth]] > 1
     other = score.copy()
     other[truth] = -np.inf
@@ -93,7 +89,6 @@ def variance(segments, score):
 
 
 def measure(g, axes, slot):
-    """Terms indexed by retained owners, with separate eligibility for paired competitions."""
     owner, target = endpoints(g, slot)
     levels, summary = {}, {}
     for level, pos in target.items():

@@ -1,5 +1,3 @@
-"""Index signed FIT bridge witnesses by donor peak. Reuse exact physical menu occurrences."""
-
 from __future__ import annotations
 
 import io
@@ -60,7 +58,6 @@ def contract():
 
 
 def join(n, parts):
-    """Join disjoint gathers of an identical ragged column family in physical ordinal order."""
     sizes = np.full(n, -1, np.int32)
     for rows, source, off, _ in parts:
         require(np.all(sizes[rows] == -1) and len(rows) == len(source), "crossed partitions")

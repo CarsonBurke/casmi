@@ -1,5 +1,3 @@
-"""Replay a complete physical schedule with the angular AdamW chemistry update."""
-
 from __future__ import annotations
 
 from time import perf_counter

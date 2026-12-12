@@ -1,12 +1,3 @@
-"""Durable LightGBM fold ensembles, independent of optional out-of-fold evaluation.
-
-A fit claims its directory with a content receipt before training. Each finished fold is published
-atomically with its digest, so a failed fit can reuse completed folds only under the same contract.
-The final manifest marks a complete inference ensemble; a directory of partial weights is never an
-inference model. Existing unmanaged fold directories can still be read, but cannot be resumed or
-silently adopted as a new fit.
-"""
-
 from __future__ import annotations
 
 import fcntl
@@ -30,7 +21,6 @@ _FOLD = re.compile(r"fold(0|[1-9][0-9]*)\.txt")
 
 
 def _sync(path: Path) -> None:
-    """Persist the published bytes and directory entry before reporting completion."""
     with path.open("rb") as file:
         os.fsync(file.fileno())
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -79,14 +69,6 @@ def _check_files(path: Path, folds: int) -> None:
 
 
 class RankerArtifact:
-    """A resumable fit with immutable inputs/settings/code, fold count and feature order.
-
-    Call ``save_fold`` as soon as each fold finishes, then ``complete`` before doing optional scoring.
-    Different folds may finish concurrently, and identical overlapping retries reuse completed
-    folds. Existing completed folds are immutable. A crash between a model and its sidecar leaves an uncommitted fold, which
-    ``load_fold`` returns as missing and a resumed fit may recompute.
-    """
-
     def __init__(self, path: Path, made: Mapping[str, Any], folds: int, features: Sequence[str]):
         self.path = Path(path)
         self.contract = {"format": FORMAT, "folds": folds, "features": list(features), "receipt": dict(made)}
@@ -107,7 +89,6 @@ class RankerArtifact:
             raise ValueError(f"fold must be in 0..{self.folds - 1}: {fold}")
 
     def load_fold(self, fold: int) -> lgb.Booster | None:
-        """The verified completed fold, or None if its atomic sidecar was never published."""
         self._index(fold)
         if not (self.path / f"fold{fold}.json").exists():
             return None
@@ -127,7 +108,6 @@ class RankerArtifact:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def save_fold(self, fold: int, booster: lgb.Booster) -> None:
-        """Publish this fold atomically; an identical concurrent retry reuses the committed weights."""
         self._index(fold)
         if booster.feature_name() != self.features:
             raise ValueError(f"ranker fold {fold} has other features: {self.path}")
@@ -152,7 +132,6 @@ class RankerArtifact:
             staged.unlink(missing_ok=True)
 
     def complete(self) -> None:
-        """Publish the inference manifest only after every declared fold is present."""
         with self._publication():
             _check_files(self.path, self.folds)
             records = [_record(self.path, f, self.features) for f in range(self.folds)]
@@ -162,12 +141,6 @@ class RankerArtifact:
 
 
 def load_boosters(path: Path, *, allow_legacy: bool = True) -> list[lgb.Booster]:
-    """Load a complete, integrity-checked ensemble in numeric fold order.
-
-    Legacy directories have no provenance/integrity claim. For existing frozen release weights only,
-    accepting them preserves their inference behavior while rejecting gaps and inconsistent features.
-    Newly managed directories require a complete manifest even when some fold files are present.
-    """
     path = Path(path)
     if (path / CONTRACT).exists() or (path / MANIFEST).exists() or any(path.glob("fold*.json")):
         contract = _contract(path)

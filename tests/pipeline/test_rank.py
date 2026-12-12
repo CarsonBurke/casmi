@@ -39,8 +39,6 @@ def test_features_relative_to_query():
 
 
 def test_missing_scores_stay_missing():
-    """An unscored candidate (NaN, as older forward score tables have, or null) gets no relative feature,
-    rather than the query's best percentile or a NaN query maximum."""
     cands, _ = _synthetic(n_q=1, n_c=5)
     for missing in (float("nan"), None):
         c = cands.with_columns(pl.when(pl.col("ik14") == "K000").then(missing).otherwise(pl.col("inv_mean")).alias("inv_mean"))
@@ -110,8 +108,6 @@ def test_saved_boosters_predict_like_the_folds(tmp_path):
 
 
 def test_non_np_truths_scored_and_trained_on():
-    """Truths are NP-database members in 90 % of queries and the spectral score is weak, so a ranker
-    trained as is leans on membership; training copies with cleared truths recover the cleared case."""
     cands, queries = _synthetic(n_q=400, n_c=30, seed=1)
     rng = np.random.default_rng(1)
     member_q = rng.random(400) < 0.9
@@ -189,8 +185,6 @@ def test_shortlist_view_scores_as_the_whole_table():
 
 
 def test_fold_map_splits_by_identity():
-    """Without a map the split depends on which queries a table holds: one query fewer moves about half the
-    others. A fold map keeps every remaining query's fold, and the default map is the default split."""
     from casmi.rank import fold_table, folds_of, query_folds
 
     qids = np.arange(100, dtype=np.uint32)
@@ -210,8 +204,6 @@ def test_fold_map_splits_by_identity():
 
 
 def test_fit_oof_follows_the_fold_map():
-    """The default map reproduces the unmapped fit exactly; on a subset of the queries, the map's split (not a
-    fresh one) decides which booster scores each query."""
     from casmi.rank import fold_table
 
     cands, queries = _synthetic(n_q=60, n_c=10)

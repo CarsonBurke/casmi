@@ -1,5 +1,3 @@
-"""Aggregate window and polarity checks for the two locked four-ballot releases."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,6 @@ ACCESS = (system_shift.MEMBERS, system_shift.MASKED)
 
 
 def possible(n, mean, hits, heads):
-    """Necessary bounds on (hit count, rank-one count) given an aggregate RR@25."""
     if not (0 <= mean <= 1 and isfinite(mean) and n > 0 and 0 <= heads <= hits):
         raise ValueError("invalid aggregate")
     rr = n * mean
@@ -31,7 +28,6 @@ def possible(n, mean, hits, heads):
 
 
 def partition(cells, total):
-    """Possible marginal hit ranges after enforcing the complete partition totals."""
     if sum(n for n, _ in cells.values()) != total["n"]:
         raise ValueError("partition count mismatch")
     hits, heads = total["hits"], total["head"]
@@ -47,7 +43,6 @@ def partition(cells, total):
 
 
 def span(n, hits, selected):
-    """No cross-table is assumed. All out-of-window owners might be hits."""
     if not (0 < selected <= n and 0 <= hits <= n):
         raise ValueError("invalid support")
     return max(0, hits - (n - selected)), min(hits, selected)

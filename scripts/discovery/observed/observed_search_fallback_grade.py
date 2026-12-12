@@ -1,5 +1,3 @@
-"""Score only after the full and both charge-aware prefixes have closed."""
-
 from __future__ import annotations
 
 import json

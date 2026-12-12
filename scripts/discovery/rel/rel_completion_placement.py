@@ -1,5 +1,3 @@
-"""Condition on authenticated FIT donors and operators. Issue all site choices before labels."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -57,7 +55,6 @@ def binding():
 
 
 def nominations():
-    """Reduce both labelled searches to their conditioning axes, excluding the true site."""
     _, x = novel.load(NOVEL)
     public = x["contacts"][:, :3].copy()
     del x
@@ -213,6 +210,6 @@ def run(profile_pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile-pin")
     run(parser.parse_args().profile_pin)

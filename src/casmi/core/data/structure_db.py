@@ -1,13 +1,3 @@
-"""Unified candidate structure database: PubChem ∪ COCONUT ∪ LOTUS, one row per InChIKey14.
-
-Each row carries a representative 2D SMILES, neutral formula, monoisotopic mass, source flags and
-prior signals (PubChem literature / patent / synonym / deposited-substance counts, COCONUT NP-likeness and organism
-counts, LOTUS organism counts). Rows are sorted by mass so a precursor window is a binary search.
-A generation-bound drawing sidecar preserves omitted COCONUT and ChEBI competition identities.
-
-    uv run python -m casmi.data.structure_db
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +13,6 @@ ALLOWED = r"(Cl|Br|C|H|N|O|P|S|F|I)\d*"
 
 
 def pubchem_cids(con: duckdb.DuckDBPyConnection, pc: Path) -> None:
-    """Table `pc` (cid, formula, mono, smiles, ik14): the PubChem compounds the database admits."""
     con.execute(f"""
         CREATE OR REPLACE TABLE pc_mass AS
         SELECT cid, formula, mono FROM {tsv(pc / 'CID-Mass.gz', {'cid': 'BIGINT', 'formula': 'VARCHAR', 'mono': 'DOUBLE', 'exact': 'DOUBLE'})}

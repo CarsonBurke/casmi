@@ -1,5 +1,3 @@
-"""Signed opt-in IsoRefine intervention for masked paired development only."""
-
 from __future__ import annotations
 
 import hashlib
@@ -10,12 +8,6 @@ POLICIES = ("batch-v1", "acquisition-v1")
 
 
 class IsoRefineReplay:
-    """Trace ordered decoder inputs before it can mutate the offered candidates.
-
-    The raw acquisitions are pinned by the outer catalogue and test receipts.
-    Batch boundaries matter for the historical RNG. Only hashes leave the runner.
-    """
-
     def __init__(self, policy: str):
         if policy not in POLICIES:
             raise ValueError("Unknown IsoRefine sampling policy")
@@ -60,7 +52,6 @@ class IsoRefineReplay:
 
 
 def check_sampling(requested: str | None, policy: dict, report: dict, n: int) -> None:
-    """All three assertions (issue receipt, actual CLI, observed run) must agree."""
     if requested is None:
         if "isorefine_sampling" in policy or "isorefine_sampling" in report:
             raise ValueError("Unexpected IsoRefine sampling evidence")

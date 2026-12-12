@@ -1,5 +1,3 @@
-"""One predeclared family complement. Use profile, plan, fit, then refit_model_grade."""
-
 from __future__ import annotations
 
 import argparse
@@ -50,7 +48,6 @@ def _start(arm, prior):
 
 
 def compare_projection(table, prior, ids):
-    """Interleave real forward and gradient projections. No checkpoint or grade."""
     model = _start("joint", prior)
     directions = torch.randn(data.BATCH, refit.HIDDEN, device="cuda", dtype=torch.bfloat16)
 
@@ -202,7 +199,6 @@ def prepare(plan, teacher, root):
 
 
 def fit(plan, teacher, root, pin):
-    """A reusable nested producer. Never consume a receiver or selector stream."""
     contract = data.contract()
     stats = {}
 
@@ -220,7 +216,7 @@ def fit(plan, teacher, root, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "plan", "fit"))
     parser.add_argument("--pin")
     args = parser.parse_args()

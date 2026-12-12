@@ -1,5 +1,3 @@
-"""Isolate same-source rival exposure from reversing the acquisition split."""
-
 import argparse
 import json
 from pathlib import Path

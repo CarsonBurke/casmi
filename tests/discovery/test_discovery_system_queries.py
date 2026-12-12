@@ -1,5 +1,3 @@
-"""Synthetic W1 acquisition checks, without archive or cache access."""
-
 from __future__ import annotations
 
 import numpy as np

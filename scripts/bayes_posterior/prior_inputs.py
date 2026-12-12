@@ -1,5 +1,3 @@
-"""Bind frozen Stage 3 slates to archived catalogue evidence and comparators."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +37,6 @@ class PriorInputs:
 
 
 def _attach(rows: pl.DataFrame, extra: pl.DataFrame, on: tuple[str, ...]) -> pl.DataFrame:
-    """Require one source record for every exact issued identity, even if its features are null."""
     result = rows.join(extra.with_columns(pl.lit(True).alias("_matched")), on=on, how="left",
                        validate="m:1", maintain_order="left")
     if result["_matched"].null_count():
@@ -136,7 +133,6 @@ def _compact(data: Path, panel: str, slate: dict, paths: dict[str, Path]) -> pl.
 
 
 def _drawings(rows: pl.DataFrame, compact: pl.DataFrame, path: Path) -> pl.DataFrame:
-    """Compare the physical native drawing with the compact metric-key witness."""
     drawing = pl.read_parquet(path, columns=["row", "smiles"]).rename({"smiles": "native_smiles"})
     rows = _attach(rows, drawing, ("row",))
     rows = _attach(rows, compact, (*JOIN, "key"))
@@ -158,7 +154,6 @@ def _h1(data: Path, rows: pl.DataFrame, slate: dict, paths: dict[str, Path]) -> 
 
 
 def _project_db(source: pq.ParquetFile, positions: np.ndarray) -> pl.DataFrame:
-    """Project three catalogue fields and formula through occupied DB row groups only."""
     offsets = np.cumsum([0] + [source.metadata.row_group(i).num_rows for i in range(source.num_row_groups)])
     parts = []
     if len(positions) == 0 or positions[0] < 0 or positions[-1] >= offsets[-1] or (np.diff(positions) <= 0).any():
@@ -201,7 +196,6 @@ def _np500(data: Path, rows: pl.DataFrame, slate: dict, paths: dict[str, Path]) 
 
 
 def load(data: Path, panel: str) -> PriorInputs:
-    """Project label-independent prior metadata and matched comparators on fixed primary bags."""
     if panel not in PANELS:
         raise ValueError(f"{panel}: no compatible no-library Stage 3 V2 and exact-candidate prior tape")
     data = data.resolve()

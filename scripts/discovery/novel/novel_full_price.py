@@ -1,5 +1,3 @@
-"""Structure nominations for measured source compositions, with per-role exclusions."""
-
 import argparse
 import os
 from collections import deque
@@ -173,8 +171,6 @@ def project(query, stems, counts, shifts, packed, verify):
 
 
 class Prefix:
-    """Stable tie resolution by compact representative position for all roles."""
-
     def __init__(self, n):
         self.score = torch.full((2, n, KEEP), -torch.inf, device="cuda")
         self.address = torch.full_like(self.score, -1, dtype=torch.int32)
@@ -336,7 +332,7 @@ def load(pin, profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "remaining"))
     args = parser.parse_args()
     refit_model.configure()

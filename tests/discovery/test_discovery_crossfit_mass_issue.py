@@ -1,5 +1,3 @@
-"""No hidden scoring input, swapped ancestor or altered observation axis in the catalogue issue."""
-
 from types import SimpleNamespace
 
 import numpy as np

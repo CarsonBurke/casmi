@@ -1,5 +1,3 @@
-"""Measured and placebo evidence for every position from the same fragment masks."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ OFF_MASS = 0.371
 
 
 def observed(real, shuffled):
-    """Mass columns in the neutral fragment convention, then matched neutral losses."""
     masses, values, channels = [], [], []
     for (precursor, sign, mz, y), (_, _, same, control) in zip(
         observations(real), observations(shuffled), strict=True
@@ -40,7 +37,6 @@ def observed(real, shuffled):
 
 @njit(cache=True, nogil=True)
 def evidence(n, masses, mask, observations):
-    """Union equivalent peak explanations before voting. One scan peak is one witness per channel."""
     mz, weights, kind, off = observations
     marks = np.zeros((2, 2, len(mz), 4), np.int64)
     for i in range(len(masses)):

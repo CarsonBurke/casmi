@@ -1,9 +1,3 @@
-"""Custody-only chemistry closure on the full open library.
-
-Every entry receives its existing opaque sanctions before saturation. All
-fixed blockers are absorbing. Only live/live pairs need a union operation.
-"""
-
 from __future__ import annotations
 
 import json
@@ -115,7 +109,6 @@ def static(table, canonical, cert, scaffold):
 
 
 def hits(left, right):
-    """Profile actual rows once and reuse their decisions in the result."""
     if not len(left) or not len(right):
         return np.zeros(len(left), bool), {}
     a, b = [np.bitwise_count(x).sum(axis=1, dtype=np.int64) for x in (left, right)]
@@ -148,7 +141,6 @@ def hits(left, right):
 
 
 def close(initial, denied, cert, bits, prefix):
-    """Only the components disjoint from all known denials survive."""
     veto = families.touches(initial, denied)
     live = np.flatnonzero(~veto)
     require(len(live) > 0, "no eligible component")

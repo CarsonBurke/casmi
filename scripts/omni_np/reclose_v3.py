@@ -1,5 +1,3 @@
-"""Seal the Omni fit against the later W1 containment and reserve copy witnesses."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ from scripts.omni_np.reclose import RAG
 
 
 def registered_copy_components(data: Path) -> tuple[np.ndarray, pl.DataFrame, pl.DataFrame, np.ndarray, np.ndarray, list[Path]]:
-    """Reconstruct full physical-library roots from the signed V3 witnesses."""
     root = data / RAG
     issued = root / "fit-input/input.json"
     meta = census.read(issued)
@@ -174,7 +171,7 @@ def projected(data: Path, parent: Path, archive: Path, terminal: Path, out: Path
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     for name in ("recipe", "archive", "terminal", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     args = ap.parse_args()

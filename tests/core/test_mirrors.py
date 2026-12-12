@@ -56,8 +56,6 @@ def test_mirrors_copies_mask():
 
 
 class _Store:
-    """The arrays of a spectrum store that `pairs_with` reads."""
-
     def __init__(self, spectra, precursor, mode):
         self.mz, self.intensity, self.peak_off = csr(spectra)
         self.precursor_mz = np.asarray(precursor, np.float64)
@@ -68,7 +66,6 @@ class _Store:
 
 
 def test_pairs_with_new_spectra_are_the_extended_store_pairs():
-    """A store of the first rows and the rest as new spectra: the pairs of the whole set that touch a new one."""
     for split in (3, 6, 8):
         store = _Store(SPECTRA[:split], PRECURSOR[:split], MODE[:split])
         mz, it, off = csr(SPECTRA[split:])
@@ -84,7 +81,6 @@ def test_pairs_with_new_spectra_are_the_extended_store_pairs():
 
 
 def test_copies_of_store_rows_under_the_rule():
-    """The rows that copy given store rows: 1 copies 0; 5 copies 1 only; 4 is below N_MIN peaks."""
     store = _Store(SPECTRA, PRECURSOR, MODE)
     assert copies_of(store, np.array([0])).tolist() == [1]
     assert copies_of(store, np.array([1])).tolist() == [0, 5]

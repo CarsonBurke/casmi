@@ -1,8 +1,3 @@
-"""Replay both locked policies without source identifiers and issue two matched controls.
-
-Only the routes and an aggregate receipt leave this process. The judge runs separately.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +32,6 @@ POLICIES = ("query", "placebo", "visible", "precursor")
 
 
 def shuffle_visible(scans):
-    """Hold excluded peaks fixed. Positivity, norm, range and count in each window are conserved."""
     rng = np.random.default_rng(834731)
     stream = []
     for precursor, mz, y in scans.select("precursor_mz", "ms2_mzs", Y).iter_rows():
@@ -49,14 +43,11 @@ def shuffle_visible(scans):
 
 
 def anonymous(scans):
-    """Order, source IDs and auxiliary columns are disposable. The owner partition must survive."""
     _, groups = owner_index(scans)
     return scans.select(*PHYSICAL).with_columns(pl.Series("molecule_id", groups)).reverse()
 
 
 def peak_overlap(query, fit, width=8):
-    """No polarity or precursor filtering. Compare position and intensity runs across roles."""
-
     def fingerprints(scans):
         for mz, y in scans.select("ms2_mzs", Y).iter_rows():
             mz, y = np.asarray(mz), np.asarray(y)
@@ -86,7 +77,6 @@ def peak_overlap(query, fit, width=8):
 
 
 def rebuild(fit, owners):
-    """Check that every side, list of donors, attachment prior and cosine input is reproducible."""
     names, groups = owner_index(fit)
     require(names.equals(owners["molecule_id"]), "fit owner mismatch")
     x = spectra(fit.select(*PHYSICAL))
@@ -103,7 +93,6 @@ def rebuild(fit, owners):
 
 
 def ranking(spec, scans, cosine):
-    """The precursor baseline retains the same side prevalence and bridge compatibility terms."""
     centres = centroids(scans)
     if not len(centres):
         return [], 0

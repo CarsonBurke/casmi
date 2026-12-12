@@ -1,5 +1,3 @@
-"""Fail closed on label/location fields, bad masks or a swapped release."""
-
 import hashlib
 import json
 

@@ -1,5 +1,3 @@
-"""Remove the active-count term from frozen Stage-A scores at each fingerprint width."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +24,6 @@ SIZES = (2048, 4096, 2048, 1024)
 
 
 def terms(model, logits, spec, bits, counts, means):
-    """The original score, removing within-channel constants, removing all logit evidence."""
     cosine = model.tau_joint() * (spec @ model.encode_mol_fp(bits).T)
     scale, alpha = model.nb_scale(), model.alpha_nb()
     native = cosine + alpha * (scale * (logits @ bits.T))

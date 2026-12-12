@@ -1,6 +1,3 @@
-"""Per-query withholding for held-out rehearsals: retrieval drops what a hidden-test query could not find, and
-generation keeps what it could still make."""
-
 import polars as pl
 import pytest
 
@@ -44,8 +41,6 @@ def test_table_maps_molecules_onto_queries_and_rejects_ambiguity():
 
 @pytest.fixture
 def retrieved(monkeypatch):
-    """Two queries at the C3H6O mass: acetone under two tautomeric records, and propanal; library structures
-    5 (acetone) and 6 (propanal) attach to both."""
     db = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": ["ACE", "ENOL", "PROP", "ACE", "PROP"],
                        "smiles": [ACETONE, ENOL, PROPANAL, ACETONE, PROPANAL], "formula": ["C3H6O"] * 5,
                        "mono": [58.04] * 5, "cid": [1, 2, 3, 1, 3], "in_pubchem": [True] * 5,

@@ -1,12 +1,3 @@
-"""Project a large, authenticated assembly increment with one graph-cache fill.
-
-Job 37302 started a fresh featurisation pool for every 32,768-drawing shard.
-Keep those shard boundaries for packed responses, while the shared graph
-store handles its own chunking, commits, locking and pool for the whole request.
-Only the controller may call this, after subtracting the exact signed banks.
-The issuer still gets the rows for its own approved request only.
-"""
-
 from collections.abc import Iterator
 
 import numpy as np
@@ -40,12 +31,6 @@ def _project_shard(names, rows, cols, cache):
 
 
 def project_blocks(names: pl.Series, block: int = 32768) -> Iterator[tuple[pl.DataFrame, int]]:
-    """Yield the same frames and stored-fragment counts as successive project calls.
-
-    The input and row index scale with the number of distinct missing spellings.
-    Fragment payloads and the optional MolStore lookup stay local to each shard.
-    A caller consuming a stream should release each frame after writing it.
-    """
     require(block > 0, "invalid projection block size")
     require(
         names.dtype == pl.String

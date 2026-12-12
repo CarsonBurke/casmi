@@ -1,5 +1,3 @@
-"""Independent readback of native v8 evidence and its acquisition identities."""
-
 from __future__ import annotations
 
 import json

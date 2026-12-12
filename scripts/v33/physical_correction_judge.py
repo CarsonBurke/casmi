@@ -1,5 +1,3 @@
-"""One signed read of a frozen physical correction on training-only component fold zero."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,6 @@ DRAWS = 4096
 
 
 def measures(score):
-    """Positive x-y is correct on s, negative on t. Neither side affects the other's call."""
     z = np.asarray(score).reshape(-1, 2) * np.array([1.0, -1.0])
     require(np.isfinite(z).all(), "nonfinite margin")
     credit = (z > 0) + 0.5 * (z == 0)
@@ -34,7 +31,6 @@ def measures(score):
 
 
 def intervals(values, components, draws=DRAWS):
-    """Sample formula-skeleton components with replacement, retaining all paired rows."""
     _, ids = np.unique(components, return_inverse=True)
     n = int(ids.max()) + 1
     sums = np.column_stack([np.bincount(ids, weights=x) for x in values.T] + [np.bincount(ids)])

@@ -1,5 +1,3 @@
-"""Issue acquisition-conditioned recurrent branches from immutable exposed inputs."""
-
 from __future__ import annotations
 
 import argparse
@@ -146,7 +144,6 @@ def _piece(archive, groups, diag, sl, batch, table):
 
 
 def _jobs(function, items):
-    """Ordered stream with at most one future of slack beyond active jobs."""
     workers = min(4, grant())
     pending = deque()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -339,7 +336,7 @@ def issue(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=(*ROLES, "panels"))
     role = parser.parse_args().role
     with usage.Scope() as scope:

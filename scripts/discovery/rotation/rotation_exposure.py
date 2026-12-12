@@ -1,5 +1,3 @@
-"""Post-grade attribution of exact TRAIN answer exposure to fitting denominators."""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +21,6 @@ ARMS = ["catalogue", "pair", "rot_catalogue", "rot_pair"]
 
 
 def read_grade():
-    """Use the immutable grade, including all ties and catalogue misses."""
     raw = (GRADE / "grade.json").read_bytes()
     require(hashlib.sha256(raw).hexdigest() == GRADE_SHA, "wrong grade")
     doc = json.loads(raw)
@@ -49,7 +46,6 @@ def read_grade():
 
 
 def lookup(source, targets):
-    """Exact row indices or −1, without materializing a dense native index."""
     pos = np.searchsorted(source, targets)
     valid = pos < len(source)
     result = np.full(len(targets), -1, np.int64)
@@ -121,7 +117,6 @@ def cohorts(pop, original, times, covered):
 
 
 def estimates(values, family, columns, comparisons, draws=4096):
-    """Bootstrap weighted paired changes and differences jointly by molecular family."""
     groups, code = np.unique(family, return_inverse=True)
     names = list(columns)
     weights = np.column_stack(list(columns.values())).astype(float)

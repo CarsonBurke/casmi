@@ -1,5 +1,3 @@
-"""Join metric answers after sealing ranked, rendered and independently deduplicated offers."""
-
 import argparse
 import dataclasses
 import json

@@ -1,21 +1,3 @@
-"""Production FP16 live Pass-2 C3 (`IsoRefine v2 + SpecGen v4 + Modular NP v2`) +
-`SpecWorld GraphCompletionDecoder v2` serving adapter for `v14-specworld-clean-issuer`.
-
-Strictly invoked AFTER Pass-1 `score_bundle(..., arm="arm2")` and strictly BEFORE
-`apply_top25_displacement_policy(...)` / `issue_top25_from_scores(...)`.
-
-Key contracts:
-  1. Gating uses ONLY `compute_clean_c3_gate_features` + `predict_clean_c3_gate` (DB-only,
-     RAG-free, C1-confirmed excluded, empty-DB queries always gated, capped at `c3_gate_max_frac`).
-  2. Generation runs ONLY on gated queries (<= 40-45% of test queries on DB-present panels) in
-     FP16 (`force_fp16=True`, peak <= 4.5 GiB VRAM on T4 SM75) with explicit GPU memory cleanup
-     between engines.
-  3. Scoring uses strictly pairwise pure-physics Forward models (`Fwd5-LCE + Fwd6b-LCE + Fwd4.5`)
-     anchored per-query to Pass-1 DB members (`anchor_pass2_pure_physics`, 0.0 ULP batch-size
-     invariant, zero cohort contamination).
-  4. ZERO NIST, ZERO `pc_sids`, ZERO sealed H2 access (`check_unsealed`).
-"""
-
 from __future__ import annotations
 
 import gc
@@ -52,8 +34,6 @@ from casmi.v8_unify.replay import resolve_metric_keys
 
 @dataclass(frozen=True)
 class LivePass2Artifacts:
-    """Explicit paths for live Pass-2 C3 + `GraphCompletionDecoder v2` serving."""
-
     fwd5_ckpt: Path | None = None
     fwd6_ckpt: Path | None = None
     fwd45_ckpt: Path | None = None
@@ -197,10 +177,6 @@ def run_live_pass2_v14(
     slots_su29_out: list[pl.DataFrame] | None = None,
     slots_anc_out: list[pl.DataFrame] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict]:
-    """Run live gated Pass-2 C3 + `GraphCompletionDecoder v2` and pure-physics anchoring.
-
-    Returns ``(pass2_anchored_df, phys_scores_for_slots, updated_key_map, telemetry)``.
-    """
     t0 = time.monotonic()
     km = {} if key_map is None else dict(key_map)
     qdf_norm = queries_df.with_columns(pl.col("qid").cast(pl.Int64))

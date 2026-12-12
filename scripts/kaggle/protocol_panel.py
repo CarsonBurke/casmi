@@ -1,5 +1,3 @@
-"""Profile the visible acquisitions and gate paired W1 changes across board mixtures."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ SCAN_COLUMNS = ("adduct", "precursor_mz", "instrument", "ce", "n_peaks")
 
 
 def acquisition_cells(scans: pl.DataFrame, query: str) -> pl.DataFrame:
-    """Summarize original scan metadata once per query, matching the served neutral-mass median."""
     adducts = {a: parse_adduct(a) for a in scans["adduct"].drop_nulls().unique().to_list()}
     ions = [adducts.get(a) for a in scans["adduct"]]
     mass = [i.neutral_mass(m) if i and m is not None and np.isfinite(m) else None
@@ -156,7 +153,6 @@ def timstof(panel: pl.DataFrame) -> pl.DataFrame:
 
 def evaluate(panel: pl.DataFrame, ranks: pl.DataFrame, visible_mass: np.ndarray, *,
              same_instrument: bool = True, draws: int = 10_000) -> dict:
-    """Bootstrap complete families across the declared joint class/mass mixtures."""
     paired = pl.concat(paired_cells(panel, ranks)).sort("qid")
     if same_instrument:
         paired = timstof(paired)
@@ -211,7 +207,7 @@ def evaluate(panel: pl.DataFrame, ranks: pl.DataFrame, visible_mass: np.ndarray,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--probe-weights", type=Path, required=True)
     ap.add_argument("--host-description", type=Path, required=True, help="Archived competition data description")

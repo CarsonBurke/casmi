@@ -1,5 +1,3 @@
-"""Witness the isolated raw program once. Retain its proposal evidence for independent checks."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,9 +1,3 @@
-"""Candidate-only public evidence, keyed by the physical catalogue representative.
-
-The six A1 bytes encode log1p counts in steps of 15/255. Membership is
-independent evidence from curated databases, never inferred from counts.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +17,7 @@ CACHE = Path("data/cache")
 A1 = CACHE / "a1_priors_u8.npy"
 CURATED = CACHE / "curated_prior_v2.parquet"
 CURATED_HASH = "48acbeee9f685fb5c62201b1e49d7f65b713f614dabcc8ef077af64fa3a1090d"
-A1_CODE = "c8ca431ade91662ee436be87cbcecac632d88bb45319243b0236a23b60273a13"
+A1_CODE = "f7c63938cbea21e1cf9a1566adbb171fb91b64451ced6214106e017829276915"
 MASK = Path("data/tmp/v33_masked_20261211/inputs/catalogue.json")
 MASK_HASH = "701d07a6beaff50040b18312e723a5a8146fac656841cfd259c435bf3bdd9f63"
 EXCEPTIONS = ((32661968, 32662086), (32662088, 32662240), (37652557, 37652610), (37652676, 37653091))
@@ -68,7 +62,6 @@ def mask_rows():
 
 
 def pack_members(frame, blocked):
-    """Union the six permitted bits across duplicate public annotations, after masking."""
     require(
         tuple(frame.columns) == ("ik14", *MEMBERS)
         and not any(frame.null_count().row(0))
@@ -134,7 +127,6 @@ class PublicIndex:
         self.ht, self.bits = pack_members(frame, deleted)
 
     def packed(self, sid):
-        """Map copies, permutations and padding without using any owner-dependent metadata."""
         sid = np.asarray(sid)
         require(
             sid.dtype.kind == "i" and np.all((sid >= -1) & (sid < len(self.keys))),
@@ -164,5 +156,4 @@ def index(masked=False):
 
 
 def project(sid, *, masked=False):
-    """Use masked=True on all historical 845 acquisitions, including proposed structures."""
     return decode(index(masked).packed(sid))

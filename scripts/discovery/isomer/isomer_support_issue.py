@@ -1,5 +1,3 @@
-"""Issue one formula-shared, without-replacement catalogue sample for fixed TRAIN teacher (0,)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -19,10 +17,10 @@ from scripts.discovery.refit_catalogue_build import require
 K = 32
 PROTOCOL = b"casmi.isomer-support.uniform.v1/"
 SOURCES = {
-    "refit_catalogue_build.py": "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd",
-    "panel_targets_issue.py": "c0da201472a2ffde1537751db3079de61f7f68a82f59e86d78279cfd33f492cb",
-    "refit_structure.py": "7f57789f39f04aeda61a9e82bd333f8465770506596cc78a30aa13a1d90b602b",
-    "refit_model_data.py": "c48309a9ab80fc0720044e125c92ea7cb1157b242192f606a8764bad361956eb",
+    "refit_catalogue_build.py": "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5",
+    "panel_targets_issue.py": "9d959bdad1aa378250f50123aa1fe9573f1ea8078070d756da6839f0cb61cc18",
+    "refit_structure.py": "f73acb910d8a75851cffbaa24984ebee3868685b4efa9a906106c7818360626e",
+    "refit_model_data.py": "f6a6da3277da4283e1abeac6ee5b65521b7f975ed449b89cea5d81b46366f7f9",
 }
 
 
@@ -107,7 +105,6 @@ def _exclude(layout, target_rows, labels):
 
 
 def _draw(vector, size, excluded):
-    """Draw ranks in the eligible prefix, then skip all forbidden indices exactly."""
     n = int(size) - len(excluded)
     require(
         n >= 0

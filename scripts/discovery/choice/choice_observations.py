@@ -1,5 +1,3 @@
-"""Recover direct spectrum evidence for every accepted writer structure."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ TARGET = base.ROOT / "choice_observations.npz"
 
 
 def fingerprints(tab, writer):
-    """Read exact search drawings, using the already resolved V5 drawings for new keys."""
     s = tab.filter(pl.col("score").is_not_null())
     fp = np.zeros((len(tab), 256), np.uint8)
     path = checked(base.DATA / "tmp/v32_full_run_20261211/fp_cache_eval_1012_v13cond.npz", FP)
@@ -48,7 +45,6 @@ def fingerprints(tab, writer):
 
 
 def inverse(fp, z, enc):
-    """Reproduce Spec2FPv4WindowScorer and expose its independent bit terms."""
     a = np.unpackbits(fp, axis=1, bitorder="big").astype(np.float32)
     v = a @ enc["mol_m2_weight_t"] + enc["mol_bias"]
     v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)

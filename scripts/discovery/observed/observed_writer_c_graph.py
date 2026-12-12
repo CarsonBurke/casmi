@@ -1,5 +1,3 @@
-"""Join disjoint rooted fragments and enumerate legal bridge edits once per physical formula."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -111,7 +109,6 @@ def parents(inventory, seed):
 
 
 def combine(lex, seed, parents, choices, ids):
-    """One dictionary per composition. Pool execution only after censoring private routes."""
     pool = np.unique(np.concatenate([choices[j][0] for j in ids]))
     width = max(
         [
@@ -187,7 +184,6 @@ def bounded(executor, fn, groups, workers):
 
 
 def build(lex, req, plan, prices, inventory, workers, store, *, start=0, proof=None):
-    """The caller can consume each packed block immediately or stage it for a GPU-only lease."""
     stop = start + len(req.ptr) - 1
     sl = slice(*np.searchsorted(plan.owner, [start, stop]))
     require(

@@ -1,9 +1,3 @@
-"""Frozen support projection, likelihood parity and active-bit attribution.
-
-Only the historical controls use their own archived queries. Every new
-network is scored from its own encoder and fitted fingerprint prior.
-"""
-
 import json
 
 import numpy as np
@@ -73,7 +67,6 @@ def release():
 
 
 def archived(ids, owner, fp):
-    """Project the archived logit vector using the same active Morgan-2 positions."""
     path = checked(
         source.base.DATA / "tmp/v32_full_slates_20261211/spec2fp_query_cache_1012q.npz",
         choice_observations.ENC,
@@ -104,7 +97,6 @@ def archived(ids, owner, fp):
 
 
 def additions(scores, stats, owner, count):
-    """Test each network individually after removing or rescaling the count contribution."""
     require((count > 0).all() and (count <= issue.M2).all(), "invalid Morgan count")
     scores["negative_count"] = -count.astype(float)
     for name, x in stats.items():

@@ -1,5 +1,3 @@
-"""Provenance, physical integrity and censoring precede any contact with existing spectra."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Fit-only molecular decomposition controls."""
-
 import numpy as np
 from rdkit import Chem
 

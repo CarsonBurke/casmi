@@ -1,5 +1,3 @@
-"""Direct raw signal preservation on both roles and recovery of repeated FIT coordinates."""
-
 import numpy as np
 from numba import njit
 
@@ -18,7 +16,6 @@ from scripts.discovery.refit_spectra import _require
 
 @njit(cache=True)
 def retained(old, new):
-    """Count exact matches, even when new entries interleave old coordinates."""
     p, i, v = old
     q, j, w = new
     count = 0

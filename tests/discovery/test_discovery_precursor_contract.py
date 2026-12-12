@@ -1,5 +1,3 @@
-"""Synthetic scans through the actual serving reader, filters and ion likelihood."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

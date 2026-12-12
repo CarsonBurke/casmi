@@ -1,5 +1,3 @@
-"""Unit and bit-exact serving parity tests for `v8-release` (`serve_v8_on_v7fix.py` + `serve_engines.py`)."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,6 @@ DATA = Path("/home/marvin/Documents/repositories/casmi/data")
 
 
 def _synthetic_fixture(tmp_path: Path):
-    """Build a minimal v7-fix (slot_fill + ranked + flags + bundle + slot_fill.json) fixture."""
     rows_slots = []
     rows_ranked = []
     smiles_pool = ["CCO", "CCC", "CCN", "CC=O", "CCC(=O)O", "CCCO", "CCCN", "CCCC"]
@@ -135,7 +132,6 @@ def _synthetic_fixture(tmp_path: Path):
 
 
 def test_serve_v8_on_v7fix_synthetic_bit_exact_and_zero_nan(tmp_path: Path):
-    """Verify serve_v8_on_v7fix matches direct score_bundle + issue_top25_from_scores bit-for-bit."""
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
     from casmi.v8_unify.replay import EnginePlugin, apply_plugins
     from scripts.v8_release.serve_v8_on_v7fix import prepare_v7fix_slots
@@ -181,7 +177,6 @@ def test_serve_v8_on_v7fix_synthetic_bit_exact_and_zero_nan(tmp_path: Path):
 
 
 def test_select_top64_union_preserves_members_and_listed_hypotheses(tmp_path: Path):
-    """Top-K union preserves both member=True and non-member listed rows while excluding written rows."""
     slots_p, ranked_p, flags_p, _, _ = _synthetic_fixture(tmp_path)
     from scripts.v8_release.serve_v8_on_v7fix import prepare_v7fix_slots
 
@@ -194,7 +189,6 @@ def test_select_top64_union_preserves_members_and_listed_hypotheses(tmp_path: Pa
 
 
 def test_serve_rejects_pc_sids_and_h2_seal(tmp_path: Path):
-    """Runtime guards must hard-fail on pc_sids columns and sealed H2 paths."""
     slots_p, ranked_p, flags_p, _, bundle_p = _synthetic_fixture(tmp_path)
     bad_slots = pl.read_parquet(slots_p).with_columns(pc_sids=pl.lit(1.0))
     bad_p = tmp_path / "bad_slots.parquet"
@@ -219,7 +213,6 @@ def test_serve_rejects_pc_sids_and_h2_seal(tmp_path: Path):
 
 
 def test_plugin_manifest_supports_all_tta_and_v5(tmp_path: Path):
-    """Plugin manifest wires E2E-TTA (prod_v1/fast_v1), TreeCross-TTA, Forward-TTA, Forward-v5, and IonizeBayes."""
     dummy = tmp_path / "x.parquet"
     dummy.write_bytes(b"")
     m = build_plugin_manifest(
@@ -239,7 +232,6 @@ def test_plugin_manifest_supports_all_tta_and_v5(tmp_path: Path):
 
 
 def test_centered_tta_upgrade_zero_partial_bias_and_full_coverage_equivalence():
-    """Centered TTA delta induces exact 0.0 mean offset under partial coverage and exact TTA ranking at 100% coverage."""
     from casmi.v8_unify.decision import add_bilat_forward_column
 
     df_part = pl.DataFrame({
@@ -267,7 +259,6 @@ def test_centered_tta_upgrade_zero_partial_bias_and_full_coverage_equivalence():
 
 
 def test_margin_gated_ionize_permutation_invariance(tmp_path: Path):
-    """Margin-gated IonizeBayes residual is strictly candidate-permutation-invariant and zero when inactive."""
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
     from casmi.v8_unify.replay import EnginePlugin, apply_plugins
     from scripts.v8_release.serve_v8_on_v7fix import prepare_v7fix_slots
@@ -295,7 +286,6 @@ def test_margin_gated_ionize_permutation_invariance(tmp_path: Path):
 
 
 def test_serve_submission_csv_contract_and_qid_dtype_safety(tmp_path: Path):
-    """Verify submission.csv emission handles Int32 queries.parquet and emits distinct metric_key SMILES."""
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
     from casmi.chem import metric_key
     from casmi.v8_unify.replay import EnginePlugin
@@ -344,7 +334,6 @@ def test_serve_submission_csv_contract_and_qid_dtype_safety(tmp_path: Path):
 
 
 def test_chunk_e2e_slate_and_merge_parity():
-    """Verify <=64 E2E chunking enforces max_chunk strictly and matches unchunked scores (<1e-4) under gauge shift."""
     rng = np.random.default_rng(20261130)
     rows = []
     for qid, k_q in ((1, 40), (2, 95), (3, 140)):
@@ -391,7 +380,6 @@ def test_chunk_e2e_slate_and_merge_parity():
 
 
 def test_cap_query_spectra_for_pack():
-    """Verify extreme multi-scan bags are deterministically stratified to <= max_scans while normal bags stay untouched."""
     from types import SimpleNamespace
 
     n_scans = 100
@@ -415,7 +403,6 @@ def test_cap_query_spectra_for_pack():
 
 
 def test_verify_submission_csv_cached_and_dedup_check(tmp_path: Path):
-    """Verify run_v8_stage.verify_submission_csv validates schema, cached metric_keys, and catches duplicates."""
     from scripts.v8_release.run_v8_stage import verify_submission_csv
 
     samp = tmp_path / "sample.csv"
@@ -435,7 +422,6 @@ def test_verify_submission_csv_cached_and_dedup_check(tmp_path: Path):
 
 @pytest.mark.slow(reason="Reads archived H1 154q slot table to prove 0.00e+00 offline/serving parity")
 def test_archived_h1_bit_exact_parity_against_offline_v8_unify(tmp_path: Path):
-    """Prove exact 0.00e+00 per-query MRR and score parity on H1 (154q) between serve_v8_on_v7fix and offline v8-unify."""
     bundle_p = DATA / "tmp/v8_unify_20261129/v7_clean/model_bundle.json"
     base_dir = DATA / V7A_REL / "h1"
     if not (bundle_p.is_file() and (base_dir / "scores/base-slots.parquet").is_file()):

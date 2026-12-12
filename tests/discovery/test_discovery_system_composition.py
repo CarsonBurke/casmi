@@ -1,5 +1,3 @@
-"""Tiny finite populations checking sharpness without any grading archive."""
-
 from fractions import Fraction
 from itertools import product
 

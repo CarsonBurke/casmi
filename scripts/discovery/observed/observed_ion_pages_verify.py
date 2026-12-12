@@ -1,5 +1,3 @@
-"""Check occurrence conservation, selected rows, cross-page links and prescore cost."""
-
 import numpy as np
 
 from casmi import usage

@@ -1,5 +1,3 @@
-"""Native Omni differentiation through an IsoFormer candidate-list loss."""
-
 from dataclasses import asdict, replace
 
 import numpy as np

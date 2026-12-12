@@ -1,22 +1,3 @@
-"""Factorial 5-Fold W1 OOF + Zero-Shot H1 / NP500 / SwapGuard Evaluation for `v13-v8contract-cleanlib`.
-
-Reproduces exact deployed `v8-release` (`0.526` LB) and tests clean combinations of:
-  - Literal `v8-release` decision contract (`UnifiedBundle`: `PurePhysicsModel` + native WF
-    `Arm1WithinFormulaModel` [`cross_formula_member=False`, `score_written_hyp_phys=False`,
-    ZERO `FormulaHead` null-penalty] + 6-feature RAG-free `Arm2CrossChannelInterleave`
-    [`e2e_only_p_absent=True`, ZERO `_center_global_scale` leakage into `p_absent`]),
-  - Upgraded pure-physics Stage-B engines:
-      * Dual-Forward `fwd_v13_family` = 50/50 (`Fwd5-LCE` + `Fwd6b-LCE 9.61M`) @ 0.65 + `Fwd4.5` @ 0.35
-      * `E2E-v2 stepped-CE` (`e2e_score` + `e2e_p_absent`)
-      * `TreeCross-v3` (`tc_v3_norag` 100% library-free vs `tc_v3_rag_eff`)
-      * Clean A/B: Zero-`SpecUni` (`ZeroSU`) vs `+ SpecUni 5m` (`NoRAG`, clean-corpus `su6m_w1`, `K=96`)
-      * Optional `IsoDiff-v2 ep1` (within-formula `Arm1` plugin & strictly within-channel post-Arm2 Top-8)
-  - Arm 4: `Union(Top-64 release, Top-64 s2)` vs `K=96` parity gate.
-
-STRICT COMPLIANCE: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`,
-strict 5-fold family-grouped OOF CV on W1, zero tuning on H1 or NP500.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -125,7 +106,6 @@ class V13ArmSpec:
 
 
 def _attach_fwd_lce_col(df: pl.DataFrame, path: Path, *, dst_prefix: str) -> pl.DataFrame:
-    """Attach `fwd5_lce_bilat` or `fwd6_lce_bilat` cleanly by `(qid, ik14)`."""
     src = pl.read_parquet(check_unsealed(path))
     sub = (
         src.select(
@@ -165,7 +145,6 @@ def _attach_isodiff_ik14(df: pl.DataFrame, iso_path: Path) -> pl.DataFrame:
 
 
 def _load_clean_corpus_su_w1() -> pl.DataFrame:
-    """Load clean `data/corpus` Flash-RAG `SpecUni 6m` (`su6m_w1`) on W1."""
     base_dir = check_unsealed(V11_CACHE / "su6m_w1/w1")
     keys_df = pl.read_parquet(base_dir / "cands_keys.parquet")
     lists = pl.read_parquet(
@@ -195,7 +174,6 @@ def _load_clean_corpus_su_w1() -> pl.DataFrame:
 
 
 def _load_clean_corpus_su_panel(panel: str) -> pl.DataFrame:
-    """Load `SEV2_6M_NAMES` SpecUni (without `specuni_p_absent`) on H1/NP500."""
     base_dir = check_unsealed(V11_CACHE / f"su6m_{panel}/{panel}")
     slate = pl.read_parquet(base_dir / "scored_slate.parquet", columns=["qid", "ik14"]).with_columns(
         pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)
@@ -225,7 +203,6 @@ def _channel_mix_stats(
     top_df: pl.DataFrame,
     km: dict[str, str],
 ) -> dict[str, float]:
-    """Compute exact hyp@1 (edit@1, wri@1) and mean@25 mem/hyp from issued top-25."""
     n_q = top_df.height
     if n_q == 0:
         return {"hyp_at_1": 0.0, "edit_at_1": 0.0, "wri_at_1": 0.0, "mean25_mem": 0.0, "mean25_hyp": 0.0}
@@ -282,7 +259,6 @@ def _apply_within_channel_isodiff(
     *,
     top_k: int = 8,
 ) -> np.ndarray:
-    """Strictly within-channel Top-K IsoDiff-v2 Bayes renormalization (0.000 cross-channel mass drift)."""
     if alpha == 0.0 or "iso_delta" not in slots.columns or "iso_gate" not in slots.columns:
         return log_probs
     out = np.asarray(log_probs, dtype=np.float64).copy()
@@ -419,7 +395,6 @@ def _avg_bundle(
 
 
 def _mask_scores_to_union64(slots: pl.DataFrame, score_cols: list[str]) -> pl.DataFrame:
-    """Zero-out (null) Stage-B engine scores on rows outside `select_top64_union(slots, k=64)` (exact v8 live slate)."""
     u64 = select_top64_union(slots, k=64).with_columns(pl.lit(True).alias("__in_u64"))
     j = slots.join(u64, on=["qid", "ik14"], how="left", maintain_order="left")
     in_u64 = pl.col("__in_u64").fill_null(False) & (~pl.col("written").fill_null(False))
@@ -428,7 +403,7 @@ def _mask_scores_to_union64(slots: pl.DataFrame, score_cols: list[str]) -> pl.Da
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v13_v8contract_cleanlib_20261204")

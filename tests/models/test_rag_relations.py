@@ -41,9 +41,6 @@ def test_relations(ctx):
 
 
 def test_local_shift_reaches_a_moved_site_counterpart(ctx):
-    """Fisetin referencing kaempferol (delta = 0): fisetin's catechol B-ring fragment (C6H5O2) has its
-    counterpart in kaempferol's phenol B ring (C6H5O). Neither whole-molecule channel reaches it (same: a
-    different formula; shifted: empty); a local shift does."""
     store, c = ctx
     s = sites(store, FISETIN, c, KAEMPFEROL)
     rows, keys = local_shift_keys(store, FISETIN, c, KAEMPFEROL, s)

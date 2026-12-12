@@ -1,5 +1,3 @@
-"""Development-only emission of reachable balanced rooted-fragment logits."""
-
 from __future__ import annotations
 
 from time import perf_counter

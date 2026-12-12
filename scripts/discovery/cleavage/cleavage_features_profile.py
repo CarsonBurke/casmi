@@ -1,5 +1,3 @@
-"""Signed receiver bandwidth and BF16 parity for both directed feature decoders."""
-
 from __future__ import annotations
 
 import json

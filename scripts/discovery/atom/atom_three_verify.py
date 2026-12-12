@@ -1,5 +1,3 @@
-"""Read-only signed release check by direct disconnection of all three stored bonds."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Portable C completion from measured queries, a raw sweep and a mounted fragment bank."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -14,7 +12,6 @@ WIDTH = 128
 
 
 def seeds(sid, groups, score, route):
-    """Best joint and strongest other native survivor within the attempted formulas."""
     out = np.full((len(route), 2), -1, np.int64)
     valid = np.flatnonzero((sid >= 0) & np.isin(groups, route))
     if len(valid):
@@ -25,7 +22,6 @@ def seeds(sid, groups, score, route):
 
 
 def prepare(search):
-    """Retain only sufficient statistics of the full native catalogue per attempted inventory."""
     r, layout, z, menu = search.routes, search.layout, search.z, search.menu
     x = completion_raw.select(r)
     n = len(search.ids)
@@ -50,7 +46,6 @@ def prepare(search):
 
 
 def observations(db, raw, splice, mass, duplicate):
-    """Exactly calibration.observations after reducing the entire catalogue to five numbers."""
     from scipy.special import logsumexp
 
     n, z, peak, gap, entropy = db
@@ -90,7 +85,6 @@ def observations(db, raw, splice, mass, duplicate):
 
 
 def price(db, raw, splice, mass, duplicate, cut, models):
-    """Price both retained branches, with each branch relative to its own DB volume."""
     from scipy.special import expit
 
     source, retention = models
@@ -112,8 +106,6 @@ def price(db, raw, splice, mass, duplicate, cut, models):
 
 
 class Projection:
-    """Fold formula blocks into exact Structure tiles and scatter costs back into request order."""
-
     def __init__(self, req, scorer, tile=8192):
         self.owner = req.owner
         self.scorer = scorer
@@ -164,7 +156,6 @@ class Projection:
 
 
 def rank(grid, req, ledger, raw, models):
-    """Acquire the p15 prefix before re-pricing its exact addresses under training odds."""
     from casmi.inverse.local_drawings import trim
 
     n = len(req.ptr) - 1
@@ -211,7 +202,6 @@ def rank(grid, req, ledger, raw, models):
 
 
 def propose(root, pins, grid, search, scorer, inventory, workers):
-    """Produce one spelling-independent C menu from the live measured state."""
     from scripts.discovery import analog_memory_portable_plan as planner
     from scripts.discovery import observed_writer_c_graph as graph
 

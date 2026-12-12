@@ -1,38 +1,3 @@
-"""`OmniModel`: S, Q, E, R, G and the prior wired into one network, each part behind a switch
-(`docs/history/omni-model-2026-11-15.md`, "The network" and "Build"). Shared: changes go through the lead.
-
-Every switch off is rung 1 (`casmi.e2s.ktrain.KNet`): fwd-v2's network split into S's `FragmentEncoder` and E's
-`PairHead` (the same modules under the same names, the same computation: `casmi.forward.model.FragmentEncoding`,
-`casmi.e2s.ktrain.FusedPairHead`), so a fwd-v2 checkpoint loads into it (`OmniModel.load_forward`) and computes what
-`KNet` computes, operation for operation, with the same losses and the same optimiser split. `tests/models/test_omni.py`
-asserts equal outputs and gradients on the toy packed batches of `tests/models/test_e2s_ktrain.py`, and that a fresh model
-of a seed is a fresh `KNet` of that seed (rung 1 trains from its seed: `casmi.forward.model.build_forward`).
-The one difference: no arm embeds the spectrum's library (`ForwardConfig.library` False; `casmi.omni.query`,
-"Labels"), the control included, so the control is rung 1 without fwd-v2's library embedding (`KNet` of the same
-config), and a fwd-v2 checkpoint's library rows are dropped on load. Rung 1 as trained (with them) is not
-reproduced bit for bit. That control is what each ladder step (control; + E; + matching; + Q; + R; + prior; + G) and each removal arm is
-read against.
-
-  switch      off (rung 1)                                     on
-  emission    "pair": fwd-v2's FiLM pair head, its gate         "kinetics": per-row kinetic numbers under the
-                                                                observation model (isotopes, detection floor)
-  lattice     fragment formula rows only                       + lattice rows (psi(c) x e(u, a)); needs kinetics
-  query       spectra independent, rho = 1, the emission's     Q: z, u-axis offsets, rho_x, per-peak gate and q_p;
-              own gate
-  readout     R = 0                                            R(i, c) from (row, peak) edges; needs Q (q_p);
-                                                                readout_list adds the list term R_list
-  edit        no edit stream                                   G's (seed, cut, delta) logits (not built: H1);
-                                                                needs Q
-  matching    "list": per member a raw-s CE over its list      "donor": query direction + donor-centred
-                                                                candidate direction (C1)
-  prior       "head" (full arm) / "none" (mle arm)             "scalar": beta_class + gamma min(log1p(lit), cap)
-
-The step modules (`OmniLoss`, `OmniRead`) are `RaggedModel`s like `KLoss` and `KRead`: they take the host buffer's
-device views, expand them inside the compiled, captured step and return dicts of tensors, so `GraphedForward` and
-`compile_static` run them unchanged. `KStep` runs rung 1 only; the omni step (`OmniStep`, summing every loss
-`OmniLoss` returns) is the trainer builder's.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -76,11 +41,6 @@ PRIORS = ("none", "head", "scalar")
 
 @dataclass
 class OmniConfig:
-    """The network (module docstring). `model`: fwd-v2's trunk config (`KConfig.model` of the checkpoint's), taken
-    without the library embedding whatever it says (`ForwardConfig.library`: the network reads no library). Part
-    sizes: d_row the structure table rows' state; d_psi the lattice's molecule factor; Q's token width, layers,
-    latent and peak state; R's and G's hidden widths."""
-
     model: ForwardConfig
     emission: str = "pair"
     lattice: bool = False
@@ -161,14 +121,11 @@ class OmniConfig:
 
     @property
     def rung1(self) -> bool:
-        """Whether every switch is off: the network is `KNet`'s."""
         return (self.emission, self.lattice, self.query, self.readout, self.edit, self.matching) == (
             "pair", False, False, False, False, "list") and self.prior != "scalar" and not self.neutral_domain
 
 
 def _fresh(on: bool, part, *args, **kwargs):
-    """`part(*args)` built in a fork of the RNG (None if not `on`): it draws from the state it found and leaves it
-    as it was, so no part's initialisation depends on which other parts exist."""
     if not on:
         return None
     with torch.random.fork_rng(devices=[]):
@@ -179,22 +136,12 @@ LOSSES = frozenset({"nll", "units", "edit"})
 
 
 class ParamSet(NamedTuple):
-    """Parameters every one of `losses` reaches, and no other loss: stepped exactly in the steps carrying one of
-    them, so an optimiser never sees a parameter without its gradient (Muon stacks its matrices; a captured step
-    fixes its parameter list). `hidden`: those of `params` Muon takes (`hidden_matrices`' rule)."""
-
     params: list[nn.Parameter]
     hidden: list[nn.Parameter]
     losses: frozenset[str]
 
 
 class OmniModel(nn.Module):
-    """The parts (module docstring), initialised as rung 1 is: S's encoder and the pair head in fwd-v2's one stream
-    (`build_forward`), then the prior head (`KNet`'s order), so a fresh all-off model is a fresh `KNet` of the same
-    seed parameter for parameter (rung 1 trains from its seed, not from a checkpoint). The pair head is drawn in
-    every config (the kinetics emission discards it; Q drops its gate), so the encoder's initialisation never
-    depends on the switches; the new parts each draw from the state the prior head leaves (`_fresh`)."""
-
     def __init__(self, cfg: OmniConfig):
         super().__init__()
         self.cfg = cfg
@@ -240,14 +187,6 @@ class OmniModel(nn.Module):
         return "scatter"
 
     def load_forward(self, state: dict[str, torch.Tensor]) -> None:
-        """A fwd-v2 checkpoint's weights (`ForwardModel.state_dict()`, the arms' start): the encoder's keys into S's
-        encoder, the pair head's into E's `PairHead`, each loaded strictly, so a key that belongs to neither, or a
-        module missing from the checkpoint, is an error; the noise gate's keys are dropped where Q supplies the
-        gate (the head has none). The kinetics emission has no pair head; its own gate (Q off) is fwd-v2's per-peak
-        gate by construction (`ConditionEncoder` `cond`, `PeakNoise` `peak_noise`), so each of the two the
-        checkpoint holds loads strictly (a molecule-gated checkpoint has no `peak_noise`: that one starts fresh) and
-        the rest of the head's keys are dropped. The condition's library embedding (`cond.lib`, fwd-v2's) is dropped
-        in every arm: none reads the library (`OmniConfig`)."""
         enc = set(self.structure.encoder.state_dict())
         with torch.random.fork_rng(devices=[]), torch.device("meta"):
             head = {k for g in NOISE_GATES
@@ -266,22 +205,6 @@ class OmniModel(nn.Module):
                 m.load_state_dict(sub)
 
     def param_sets(self) -> dict[str, ParamSet]:
-        """The trained parameters partitioned by the losses that reach them (`ParamSet`):
-          core     S's encoder and kinetic rows, E, Q's trunk and gate (and, under the kinetics emission, its
-                   spectrum heads): the emission reads them, so every loss (the matching and edit scores are built
-                   from the same log-likelihoods)
-          q_rho    under the pair emission, Q's latent and spectrum heads: the pair head reads Q's gate alone, so
-                   only log rho reaches them, in the matching
-          s_state  what only S's row states reach (`Structure.state_only`): R's loss with `readout_grad` (else R
-                   reads them detached), G's
-          q_state  Q's per-peak state projection (q_p): R's, G's
-          readout  R: the matching
-          inverse  J: the matching (Q's trunk, which J also reads, is core's)
-          edit     G: the edit CE
-          prior    rung 1's prior head: its CE, in unit steps
-        A set no loss reaches is left out, untrained: S's row head under the pair emission with R reading its states
-        detached and no G (a fixed random projection of the trained fragment states). The scalar prior is fitted,
-        not trained (`ScalarPrior.fit`). With every switch off: core and prior, `KNet.optimizers`' two sides."""
         cfg, q = self.cfg, self.query
         edit = {"edit"} if cfg.edit else set()
         s_state = self.structure.state_only()
@@ -305,26 +228,17 @@ class OmniModel(nn.Module):
                 for k, (ps, ls) in sets.items() if ps and ls}
 
     def _rung1_ordered(self, params: list[nn.Parameter]) -> list[nn.Parameter]:
-        """`params` with fwd-v2's (the encoder's and pair head's) in `ForwardModel`'s registration order, the rest
-        after them as given: the order a step sums gradient norms and an optimiser stacks its matrices in, so the
-        all-off step is `KStep`'s bit for bit, not only to rounding."""
         with torch.random.fork_rng(devices=[]), torch.device("meta"):
             order = {n: i for i, (n, _) in enumerate(ForwardModel(self.cfg.model).named_parameters())}
         name = {id(p): n for m in (self.structure.encoder, self.emission) for n, p in m.named_parameters()}
         return sorted(params, key=lambda p: order.get(name.get(id(p)), len(order)))
 
     def optimizers(self, tcfg, lr_scale: dict[int, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
-        """Per `param_sets` set its optimisers, as `KNet.optimizers`' sides: NorMuon on the hidden matrices (Linear
-        layers between hidden states: fwd-v2's `hidden_matrices` rule, each part declaring its output layers),
-        AdamW on the rest; the prior head's own AdamW (`prior_optimizers`). A step steps the sets whose losses it
-        carries (`ParamSet.losses`). `lr_scale`: `make_optimizers`' (parameter id -> learning-rate factor, in groups
-        of their own)."""
         return {k: prior_optimizers(self.prior, tcfg) if k == "prior"
                 else make_optimizers(self, s.hidden, tcfg, lr_scale=lr_scale, params=s.params)
                 for k, s in self.param_sets().items()}
 
     def spectral_views(self, v: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Use the same learned domain row for all acquisitions when the checkpoint requests it."""
         if not self.cfg.neutral_domain:
             return v
         return v | {"s_domain": torch.full_like(v["s_domain"], DOMAIN_UNKNOWN)}
@@ -332,8 +246,6 @@ class OmniModel(nn.Module):
     def forward_parts(self, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
                       gate_detach: torch.Tensor | None = None, read: bool = False, *,
                       intensity_only: bool = False) -> OmniOut:
-        """The network on a batch's device views `v`: expand, S, Q, E, prior, R, G (`OmniOut`). `gate_detach`, `read`:
-        `KForward.parts`' (rung 1's molecule gate read detached by some instances; the fused read head)."""
         cfg = self.cfg
         v = self.spectral_views(v)
         b, x = expand(v, shape)
@@ -378,8 +290,6 @@ class OmniModel(nn.Module):
         return OmniOut(s, e, prior, readout, edit, q.log_rho, torch.exp(q.log_rho)[batch["inst_spec"]], lists)
 
     def scores(self, out: OmniOut, v: dict[str, torch.Tensor], shape: OmniShape) -> Scores:
-        """The unit grids (`contracts.Scores`, (U, K, C) each): per cell the rho-weighted sum of member i's
-        log-likelihoods under c, the sum of the weights, and R."""
         ll = out.e.spec_ll.float()
         w = torch.ones_like(ll) if out.rho is None else out.rho
         if out.rho is not None:
@@ -390,7 +300,6 @@ class OmniModel(nn.Module):
 
 
 def _check(cfg: OmniConfig, shape: OmniShape) -> None:
-    """The fields a config's parts read must be in the shape (else a KeyError deep inside a compiled step)."""
     if cfg.prior == "scalar" and not shape.prior_inputs:
         raise ValueError("the scalar prior reads m_class and m_lit: the shape needs prior_inputs")
     if cfg.query and not shape.queries:
@@ -405,11 +314,6 @@ def _check(cfg: OmniConfig, shape: OmniShape) -> None:
 def mask_ce_by_query(
     v: dict[str, torch.Tensor], p: float, n_queries: int = 0
 ) -> dict[str, torch.Tensor]:
-    """Randomly mask `v["s_ce"]` to `NaN` with probability `p` per query (falling back to per-slot for solo scans).
-
-    Zero host syncs and CUDA-graph safe (on-device Philox RNG). Drops all scans belonging to the same query
-    together so training matches 0%-CE held-out queries (H1 / NP500).
-    """
     if p <= 0.0:
         return v
     ce = v["s_ce"]
@@ -430,9 +334,6 @@ def load_cascade_warm_start(
     fwd_state: dict[str, torch.Tensor],
     omni_state: dict[str, torch.Tensor] | None = None,
 ) -> dict[str, int | dict[str, int] | list[str]]:
-    """Strictly load 100% of `structure.encoder` (`mol`, pooling, `frag_proj`, `frag_set`, `cascade_byte_table`)
-    from a `Forward-v4-cascade` / `Forward-v4.1-disc` state dict, and optionally load `query`/`emission`/`readout`
-    from an existing kinetic `OmniModel` state dict while leaving `structure.rows` (`RowHead(d_frag=d_pair)`) fresh."""
     if net.cfg.emission != "kinetics" or not net.cfg.model.frag_layers:
         raise ValueError("Omni-v5-Cascade requires emission='kinetics' and frag_layers > 0")
     enc_keys = set(net.structure.encoder.state_dict())
@@ -464,9 +365,6 @@ def load_physics_warm_start(
     fwd_state: dict[str, torch.Tensor],
     omni_state: dict[str, torch.Tensor] | None = None,
 ) -> dict[str, int | dict[str, int] | list[str]]:
-    """Warm-start `Omni-v6-Physics` from `Forward-v5-Physics-v3` (100% of `structure.encoder` + low-DOF `obs.*`
-    mass/CE calibration) and an optional kinetic `OmniModel` (`query`/`emission`/`readout`), broadcasting
-    `DOMAIN_UNKNOWN` rows across domains when transitioning from `neutral_domain=True`."""
     if net.cfg.emission != "kinetics" or not net.cfg.model.frag_layers:
         raise ValueError("Omni-v6-Physics requires emission='kinetics' and frag_layers > 0")
     enc_keys = set(net.structure.encoder.state_dict())
@@ -547,9 +445,6 @@ def cascade_optimizers(
     qer_lr_scale: float = 0.50,
     warm_qer: bool = True,
 ) -> dict[str, list[torch.optim.Optimizer]]:
-    """Build NorMuon + AdamW optimizer sets with differential LR scales for `Omni-v5-Cascade`:
-    loaded `structure.encoder.*` at `encoder_lr_scale`, fresh `structure.rows.*` at `1.0`,
-    and warm-loaded `query`/`emission`/`readout` at `qer_lr_scale` (or `1.0` when fresh)."""
     if not (0.0 < encoder_lr_scale <= 1.0 and 0.0 < qer_lr_scale <= 1.0):
         raise ValueError("encoder_lr_scale and qer_lr_scale must be in (0, 1]")
     lr_scale: dict[int, float] = {}
@@ -562,13 +457,6 @@ def cascade_optimizers(
 
 
 class OmniLoss(RaggedModel):
-    """The training step's forward on an `OmniShape` batch (`KLoss`'s, generalised): sums of the NLL over the
-    likelihood's instances, the matching CEs (`objective.list_ce` or `objective.matching`), rung 1's prior CE, G's
-    edit CE; and the counts and diagnostics a step totals. Keys: nll, n_nll, ce, units, top1, prior_ce (rung 1's);
-    with units unit_nll, n_unit_nll (the NLL of the units' truth cells, as nll; a loss only with the trainer's
-    `unit_nll`); qce (donor matching); edit_ce, edit_pairs (G); logit_absmax, logit_cap and gate_cap (where E reports them:
-    `EmissionOut`) and `MATCH_INFO`."""
-
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int, donor_readout_weight: float = 0,
                  blocker_readout_weight: float = 0, *, broader_challengers: bool = False,
                  intensity_only: bool = False, ce_missing: float = 0.0):
@@ -629,10 +517,6 @@ class OmniLoss(RaggedModel):
 
 
 class OmniRead(RaggedModel):
-    """The read forward (`KRead`'s): per instance its log-likelihood and gate; per distinct molecule its state and
-    log prior; with Q per slot its log rho; with R per cell its logit (R_cell alone with the list term, whose inputs
-    per instance peak are "list_<field>" of `ListInputs`: the reader adds R_list over whole lists, `list_post`)."""
-
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int):
         super().__init__(net, shape, hits)
         _check(net.cfg, shape)

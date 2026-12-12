@@ -1,5 +1,3 @@
-"""Synthetic CPU Writer, retrieval model and complete-v32-rows fixture."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

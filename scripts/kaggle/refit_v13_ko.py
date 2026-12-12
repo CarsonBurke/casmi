@@ -1,10 +1,3 @@
-"""Rebuild D1 ko_fwd5 from the original archived panels. Run via cpujob.
-
-D1 never serialized this arm. Fit only Arm1 on five W1 training splits, as in
-run_stack_knockout_s2_audit.py (3b38bcf47b16), lines 441–449 and 532–615.
-The v13 family renormalizes over available engines, so the consumer must also
-omit Forward-v5 inputs. Only publish after replay at the recorded precision.
-"""
 from __future__ import annotations
 
 import hashlib

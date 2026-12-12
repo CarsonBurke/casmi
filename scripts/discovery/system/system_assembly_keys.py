@@ -1,5 +1,3 @@
-"""Post-freeze canonical keys. Never alter a charged slot because two structures share a key."""
-
 import json
 from pathlib import Path
 

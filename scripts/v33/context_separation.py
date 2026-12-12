@@ -1,9 +1,3 @@
-"""Learn and stress-test conditional context on the same signed 35964 development task.
-
-The fixed physical logits and bag summaries isolate the context network. This
-is never a fitted joint evaluator. No weights or owner-level outputs persist.
-"""
-
 from __future__ import annotations
 
 import json
@@ -84,7 +78,6 @@ def _inputs():
 
 
 def readers(base):
-    """Install identical local weights without allowing incomplete checkpoint loads."""
     models = {"original": base.eval()}
     for name in ARMS[1:]:
         m = StreamBContextHead(
@@ -104,7 +97,6 @@ def readers(base):
 
 
 def fit(models, train):
-    """One matched epoch with identical shuffling and dropout draws."""
     opts = {k: torch.optim.AdamW(m.train().parameters(), lr=1e-3) for k, m in models.items()}
     order = np.random.default_rng(SEED).permutation(len(train))
     totals = dict.fromkeys(models, 0.0)
@@ -144,7 +136,6 @@ def fit(models, train):
 
 
 def _rank_rows(state, logits, targets):
-    """Exact expected RR@25 for a uniform tie break, source probability and NLL."""
     scores = logits.double().masked_fill(~state.valid, -torch.inf)
     answer = scores.gather(1, targets[:, None])
     better = (scores > answer).sum(1)

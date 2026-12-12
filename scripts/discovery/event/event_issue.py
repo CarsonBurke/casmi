@@ -1,5 +1,3 @@
-"""Issue, validate and re-open fixed posterior experiments on signed physical menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ ROLES = ("receiver", "historical")
 
 
 def decisions(arms, transfer, joint, transfer_miss, joint_miss, effects):
-    """Return conditional rank energies, preserving unconditional missing odds."""
     joint_mask = torch.tensor([k.endswith("_joint") for k in arms], device=transfer.device)
     offsets = torch.where(joint_mask[:, None, None], joint, transfer)
     null = torch.where(joint_mask[:, None], joint_miss, transfer_miss)
@@ -38,7 +35,6 @@ def decisions(arms, transfer, joint, transfer_miss, joint_miss, effects):
 
 @torch.no_grad()
 def increments(trial, nets, table):
-    """All paths share one physical batch, including the counterfactuals."""
     rows, live, cap = cleavage_fit.schedule(table.cost, 1, trial.TRAIN.BATCH)
     order, active = rel_reader_data.upload(rows[0]), rel_reader_data.upload(live[0])
     ids = torch.empty_like(order[0])
@@ -167,7 +163,7 @@ def load(trial, pin, fit, role):
 
 
 def main(trial):
-    parser = argparse.ArgumentParser(description=trial.__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--role", choices=ROLES)
     args = parser.parse_args()

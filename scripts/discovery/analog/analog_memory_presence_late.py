@@ -1,5 +1,3 @@
-"""Let competing charge states both receive full formula information before key collapse."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +21,6 @@ def binding():
 
 
 def conditional(p, db, raw):
-    """Condition within formula, collapse cross-formula keys, restore the exact formula volumes."""
     ids = p.index[:, p.w :]
     anchor = model._grouped(db, p.index[:, : p.w], p.size)
 

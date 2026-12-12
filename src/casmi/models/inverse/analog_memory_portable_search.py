@@ -1,5 +1,3 @@
-"""Exact source-disjoint joins, with search memory proportional to the retained prefix."""
-
 from __future__ import annotations
 
 import heapq
@@ -75,7 +73,6 @@ def _matches(inventory, index, targets):
 
 
 def pairs(inventory, targets):
-    """Find exact complement shapes, retaining canonical order and multiplicity."""
     if inventory.ndim != 2 or targets.ndim != 2 or targets.shape[1] != inventory.shape[1]:
         raise ValueError("unmatched composition coordinates")
     return _matches(inventory, table(inventory), targets)
@@ -83,7 +80,6 @@ def pairs(inventory, targets):
 
 @njit(cache=True, nogil=True)
 def active(n, owner, request, starts, matches, ptr, order):
-    """Sorted participating rooted fragment IDs per query. Captures unsupported owners too."""
     epoch = np.full(len(ptr) - 1, -1, np.int64)
     off = np.zeros(n + 1, np.int64)
     for j, i in enumerate(owner):
@@ -122,7 +118,6 @@ def active(n, owner, request, starts, matches, ptr, order):
 
 @njit(cache=True, nogil=True)
 def collect(out, cursors, ptr, addresses, tile, begin):
-    """Contract a dense tile once and store only chemically reachable addresses."""
     end = begin + tile.shape[1]
     for i in range(len(cursors)):
         r = cursors[i]
@@ -136,7 +131,6 @@ def collect(out, cursors, ptr, addresses, tile, begin):
 
 @njit(cache=True, nogil=True)
 def best(options, ptr, order, source, freq, values, limit):
-    """Prune a whole Cartesian row with its upper bound, never on a tied price."""
     if limit <= 0:
         raise ValueError("no proposal budget")
     heap = [(0.0, np.int64(0))]

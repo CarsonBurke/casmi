@@ -1,5 +1,3 @@
-"""Independent physical deletion fixtures for the K3 adapter."""
-
 from itertools import combinations
 
 import numpy as np

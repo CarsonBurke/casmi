@@ -1,12 +1,3 @@
-"""SpecEmbed-ANN v1: Tanimoto-Supervised Multi-Scan / Single-Scan Spectral Analog Encoder.
-
-Replaces `FlashEntropySearch` (`_clean` 82.7% peak loss, fixed 0.02 Da tolerance, 0% cross-polarity)
-with a lightweight (~4M param), `torch.compile`-friendly 4L Transformer + 2-slot PMA encoder reading
-`SpecDenoise ABC` peaks (`m/z`, `neutral_loss = pmz - mz`, `log_int`, `rel_int`, `is_precursor`,
-`adduct_emb`, `polarity_emb`, `neutral_mass`) and producing L2-normalized `256-d` embeddings `z`
-whose cosine similarity directly approximates Morgan2-2048 Tanimoto similarity.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -34,8 +25,6 @@ MAX_ADDUCT_ID = 63
 
 @dataclass(frozen=True)
 class SpecEmbedConfig:
-    """Architecture configuration for SpecEmbed-ANN v1 (~4.0M parameters)."""
-
     d_model: int = 256
     n_layers: int = 4
     n_heads: int = 8
@@ -54,8 +43,6 @@ class SpecEmbedConfig:
 
 @dataclass(frozen=True)
 class SpecEmbedV2Config:
-    """Architecture configuration for SpecEmbed-ANN v2 (Mass-Invariant Dual-Channel Encoder, ~6.9M params)."""
-
     d_model: int = 256
     n_layers: int = 3
     n_heads: int = 8
@@ -75,8 +62,6 @@ class SpecEmbedV2Config:
 
 @dataclass(frozen=True)
 class SpecEmbedV3Config:
-    """Architecture configuration for SpecEmbed-ANN v3 (CE-Aware Mass-Invariant Dual-Channel Encoder, ~9.5M params)."""
-
     d_model: int = 256
     n_layers: int = 4
     n_heads: int = 8
@@ -96,10 +81,6 @@ class SpecEmbedV3Config:
 
 
 def extract_mean_ce_ev(ce_arr: np.ndarray | None) -> np.ndarray:
-    """Extract per-scan mean positive finite collision energy (eV) from `(N, K)` or `(N,)` `SpectrumStore.ce`.
-
-    Missing / non-finite / `<= 0.0` entries map identically to `0.0` (bit-exact `CE=0.0 == CE=NaN` sentinel).
-    """
     if ce_arr is None:
         return np.zeros(0, dtype=np.float32)
     a = np.asarray(ce_arr, dtype=np.float32)
@@ -114,11 +95,6 @@ def extract_mean_ce_ev(ce_arr: np.ndarray | None) -> np.ndarray:
 
 
 def adduct_neutral_offset_lut(adduct_names: list[str] | tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
-    """Build `(offset_lut, polarity_lut)` indexed by `adduct_id` (`0..len-1`).
-
-    `offset_lut[aid]` is `neutral_mass(0)` so `neutral_mass = pmz + offset_lut[aid]`.
-    `polarity_lut[aid]` is `1` for positive, `2` for negative, `0` for unknown.
-    """
     n = max(len(adduct_names), 1)
     offsets = np.zeros(n, dtype=np.float32)
     pols = np.zeros(n, dtype=np.int64)
@@ -154,15 +130,6 @@ def tokenize_single_scan(
     denoise_cfg: DenoiseConfig = DENOISE_ABC,
     charge: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Apply `SpecDenoise ABC` and extract top-`max_peaks` peak arrays for one scan.
-
-    Returns `(p_mz, p_nl, p_int, p_mask, n_valid)` where:
-      - `p_mz`: `(max_peaks,)` float32 peak m/z
-      - `p_nl`: `(max_peaks,)` float32 neutral loss `pmz - mz`
-      - `p_int`: `(max_peaks,)` float32 normalized intensity (`sum = 1` over kept peaks)
-      - `p_mask`: `(max_peaks,)` bool valid peak mask
-      - `n_valid`: number of valid peaks in `[0, max_peaks]`
-    """
     p_mz = np.zeros(max_peaks, dtype=np.float32)
     p_nl = np.zeros(max_peaks, dtype=np.float32)
     p_int = np.zeros(max_peaks, dtype=np.float32)
@@ -210,7 +177,6 @@ def pack_scans_batch(
     denoise_cfg: DenoiseConfig = DENOISE_ABC,
     charge_arr: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Tokenize a batch of scans into contiguous numpy arrays ready for `SpecEmbedEncoder`."""
     b = len(mz_list)
     p_mz = np.zeros((b, max_peaks), dtype=np.float32)
     p_nl = np.zeros((b, max_peaks), dtype=np.float32)
@@ -251,8 +217,6 @@ def pack_scans_batch(
 
 
 class SinusoidalMassEncoder(nn.Module):
-    """Multi-scale sinusoidal encoder spanning 0.02 Da (exact mass defect) to 1000 Da."""
-
     def __init__(self, n_freq: int = 32, min_period: float = 0.02, max_period: float = 1000.0) -> None:
         super().__init__()
         freqs = torch.exp(
@@ -266,8 +230,6 @@ class SinusoidalMassEncoder(nn.Module):
 
 
 class _TransformerBlock(nn.Module):
-    """Pre-norm Transformer block using fused `F.scaled_dot_product_attention`."""
-
     def __init__(self, d_model: int, n_heads: int, ffn_mult: int = 4, dropout: float = 0.05) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -296,8 +258,6 @@ class _TransformerBlock(nn.Module):
 
 
 class _PMAPooling(nn.Module):
-    """2-slot Pooling by Multihead Attention (Set Transformer PMA) with fused SDPA."""
-
     def __init__(self, d_model: int, n_heads: int, n_slots: int = 2, ffn_mult: int = 4) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -327,8 +287,6 @@ class _PMAPooling(nn.Module):
 
 
 class SpecEmbedEncoder(nn.Module):
-    """SpecEmbed-ANN v1: 4L Transformer + 2-slot PMA -> L2-normalized 256-d embedding."""
-
     def __init__(self, cfg: SpecEmbedConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg or SpecEmbedConfig()
@@ -390,21 +348,6 @@ class SpecEmbedEncoder(nn.Module):
         adduct_id: torch.Tensor,
         polarity_id: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode a batch of scans into `(z_norm, scan_weight_logit)`.
-
-        Args:
-            p_mz: `(B, P)` peak m/z
-            p_nl: `(B, P)` neutral loss `pmz - mz`
-            p_int: `(B, P)` normalized intensity
-            p_mask: `(B, P)` bool valid peak mask
-            pmz: `(B,)` precursor m/z
-            neutral_mass: `(B,)` adduct-invariant neutral mass
-            adduct_id: `(B,)` int64 in `[0, n_adducts)`
-            polarity_id: `(B,)` int64 in `[0, n_polarities)`
-        Returns:
-            z: `(B, D)` L2-normalized embedding
-            gate: `(B,)` scan quality logit for multi-scan pooling
-        """
         b, p = p_mz.shape
         dtype = p_mz.dtype
 
@@ -460,16 +403,6 @@ class SpecEmbedEncoder(nn.Module):
 
 
 class SpecEmbedEncoderV2(nn.Module):
-    """SpecEmbed-ANN v2: Mass-Invariant Dual-Channel (Fragment-m/z + Neutral-Loss) Transformer Encoder.
-
-    Eliminates the `p_mz + p_nl = pmz` exact-mass shortcut of v1 by:
-      1. Taking ZERO precursor mass (`pmz`) or `neutral_mass` global features.
-      2. Masking unfragmented precursor peaks (`p_nl <= prec_mask_da`, fallback to all peaks if <2 remain)
-         and re-normalizing fragment intensities over kept peaks for collision-energy invariance.
-      3. Encoding fragment m/z (`p_mz`) and neutral losses (`p_nl`) in two completely separate Transformer
-         streams (no token ever sees both `p_mz` and `p_nl` together), fused only after PMA pooling.
-    """
-
     def __init__(self, cfg: SpecEmbedV2Config | None = None) -> None:
         super().__init__()
         self.cfg = cfg or SpecEmbedV2Config()
@@ -612,18 +545,6 @@ class SpecEmbedEncoderV2(nn.Module):
 
 
 class SpecEmbedEncoderV3(nn.Module):
-    """SpecEmbed-ANN v3: CE-Aware Mass-Invariant Dual-Channel Transformer with Trained Bag Gate.
-
-    Preserves strict v2 mass invariance (ZERO `pmz`/`neutral_mass` features, separate Fragment-m/z &
-    Neutral-Loss Transformer streams, unfragmented precursor peak masking `p_nl <= prec_mask_da`) while adding:
-      1. Optional collision-energy conditioning (`ce` in eV) with bit-exact `ce=None == ce<=0 == ce=NaN`
-         missing-CE parity (trained with 50% CE-dropout so 0%-CE Orbitrap H1 maps into the exact same space).
-      2. Deeper 4L per-stream Transformers + 4-slot PMA pooling (~9.5M params, same 256-d output embedding).
-      3. Balanced `std=0.02` context embedding initialization and a 2-layer `scan_gate` MLP trained end-to-end
-         via multi-scan `pool_bag_embeddings`.
-      4. Dedicated C1 contrastive temperature `log_temp_c1` alongside cross-mass analog temperature `log_temp`.
-    """
-
     accepts_ce: bool = True
 
     def __init__(self, cfg: SpecEmbedV3Config | None = None) -> None:
@@ -809,7 +730,6 @@ def pool_bag_embeddings(
     bag_ids: torch.Tensor,
     n_bags: int,
 ) -> torch.Tensor:
-    """Attention-weighted pooling of variable-length scan embeddings per bag -> `(n_bags, D)` unit norm."""
     d = z_scans.shape[-1]
     device = z_scans.device
     w = torch.sigmoid(gate_scans.float()).clamp_min(1e-3).unsqueeze(-1)
@@ -825,7 +745,6 @@ def search_specembed_ann(
     top_k: int = 32,
     chunk_size: int = 512,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact GPU cosine ANN retrieval (`z_query @ z_lib.T`), returning `(indices, sims)` of shape `(Q, top_k)`."""
     q = z_query.shape[0]
     k = min(top_k, z_lib.shape[0])
     out_idx = np.empty((q, k), dtype=np.int64)
@@ -851,7 +770,6 @@ def merge_union_rankings(
     out_top: int = 25,
     rrf_k: float = 10.0,
 ) -> list[list[str]]:
-    """Merge `SpecEmbed-ANN` top-`se_top` + `FlashHybrid` top-`fl_top` into top-`out_top` unique keys via RRF + score tie-break."""
     merged: list[list[str]] = []
     for sk, ss, fk, fs in zip(se_keys, se_sims, fl_keys, fl_sims, strict=True):
         scores: dict[str, float] = {}
@@ -865,7 +783,6 @@ def merge_union_rankings(
 
 
 def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn.Module, dict]:
-    """Load a trained `SpecEmbedEncoder` (v1), `SpecEmbedEncoderV2` (v2), or `SpecEmbedEncoderV3` (v3) onto `device`."""
     import hashlib
 
     p = Path(ckpt_path)
@@ -910,13 +827,6 @@ def encode_query_bags_specembed(
     use_fp16: bool = True,
     force_zero_ce: bool = False,
 ) -> tuple[torch.Tensor, np.ndarray, np.ndarray]:
-    """Encode query scan bags into L2-normalized FP16 `(Q, D)` embeddings on `device`.
-
-    Handles empty bags (`0` scans), empty spectra (`0` peaks), unknown adducts, and
-    non-finite precursors without NaNs.
-
-    Returns ``(z_q_fp16, qids, q_is_neg_only)``.
-    """
     n_q = pack_queries.height
     d = int(model.cfg.d_model)
     p_max = int(max_peaks if max_peaks is not None else model.cfg.max_peaks)
@@ -1060,7 +970,6 @@ def encode_query_bags_specembed(
 
 
 def read_specembed_cache_meta(index_dir: Path) -> dict[str, object]:
-    """Read and parse `meta.json` from a SpecEmbed embedding cache directory (fails closed if missing)."""
     meta_path = Path(index_dir) / "meta.json"
     if not meta_path.is_file():
         raise FileNotFoundError(
@@ -1079,11 +988,6 @@ def validate_specembed_index_compatibility(
     se_ckpt_path: Path | None = None,
     se_model_meta: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Verify that a SpecEmbed embedding cache (`meta.json`) matches the encoder checkpoint's SHA-256 & metadata.
-
-    Always fails CLOSED if `meta.json` is missing or lacks a recorded encoder checkpoint SHA-256 digest,
-    preventing silent mixing of v1/v2 or mismatched encoder checkpoints with an incompatible ANN index.
-    """
     meta = read_specembed_cache_meta(index_dir)
     m_sub = meta.get("model") if isinstance(meta.get("model"), Mapping) else {}
     ckpt_dig = meta.get("ckpt_digest") if isinstance(meta.get("ckpt_digest"), Mapping) else {}
@@ -1199,12 +1103,6 @@ def build_union_rag_hits(
     rrf_k: float = 10.0,
     use_fp16: bool = True,
 ) -> tuple[Path, dict]:
-    """Build V4-clean Union RAG hits (`SpecEmbed-ANN v1` top-32 + `FlashHybrid` top-16 -> top-`out_top`).
-
-    Writes a `build_live_library`-compatible `(qid, mol_id, lib_row, sim)` parquet referencing
-    `reference_root` (`data/library_gnps` 404k), strictly enforcing `exclude_keys` (`v4_leak_check == 0`)
-    and selecting polarity-matched `lib_row`s when available.
-    """
     t0 = time.monotonic()
     idx_dir = Path(specembed_index_dir)
     emb_path = idx_dir / "embeddings.npy"

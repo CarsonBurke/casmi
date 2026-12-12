@@ -1,5 +1,3 @@
-"""Frozen comparison of source-disjoint parent ranking. No feedback to training or issue."""
-
 from __future__ import annotations
 
 import hashlib

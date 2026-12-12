@@ -1,9 +1,3 @@
-"""Score all one-end bridge moves from an intact slate before truncating by parent.
-
-Graph indices follow the cached drawn arrays. A selected action contains the source
-drawing, bond, departing site and destination. A parent carries no action.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -24,12 +18,6 @@ from scripts.discovery.frontier_repair import Start, _atom_label, _component
 
 @njit(cache=True)
 def _bits(atoms, edges, feats, hs):
-    """Morgan2 on a bridge-edited drawing. Use pickled._morgan's exact atom and bond rules.
-
-    The only changed element of the radius-zero label is H. Ring membership
-    and total degree including H are invariant to a single bridge relocation.
-    Deduplicate equal bond neighborhoods before folding a code into 2,048 bits.
-    """
     n, m = len(atoms), len(edges)
     off, nbr, edge = csr_of(n, edges, np.arange(m))
     cur = np.empty(n, np.uint64)
@@ -96,7 +84,6 @@ def _bits(atoms, edges, feats, hs):
 
 @njit(cache=True)
 def _moves(atoms, ends, feats):
-    """Enumerate one fixed endpoint at a time, with no two-moving-end Cartesian product."""
     n, m = len(atoms), len(ends)
     edges = ends.astype(np.int64)
     labels = np.empty(n, np.int64)
@@ -144,7 +131,6 @@ class Action(NamedTuple):
     dest: int
 
     def apply(self, graph):
-        """Edited heavy-atom bonds and H counts, preserving bond order, charge and atom indices."""
         atoms, ends, feats = graph
         k, side, target = self.edge, self.side, self.dest
         old = ends[k, side]
@@ -202,7 +188,6 @@ class Menu:
     fingerprints: csr_matrix
 
     def direct(self, enc, owners):
-        """Frozen Spec2FP heads. Resolve all queries sharing this proposed set in one sparse projection."""
         fp = self.fingerprints
         emb = fp @ enc["mol_m2_weight_t"] + enc["mol_bias"]
         emb /= np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-6)
@@ -212,7 +197,6 @@ class Menu:
 
 
 def pool(starts: list[Start], expansions: dict[str, Expansion], graphs) -> Menu:
-    """Deduplicate first. Compute a fingerprint exactly once for each distinct product in the union."""
     ids, parents, actions = {}, {}, {}
     jobs = defaultdict(list)
     for s in starts:
@@ -247,7 +231,6 @@ class Slate:
     keys: list[bytes]
 
     def shortlist(self, policy: str, budget: int):
-        """Use certificate order within score ties, irrespective of parent or atom ordering."""
         scores = self.scores[policy]
         require(budget >= 0 and np.isfinite(scores).all(), "invalid edit budget or scores")
         order = sorted(range(len(scores)), key=lambda i: (-float(scores[i]), self.keys[i]))
@@ -262,7 +245,6 @@ def score(
     *,
     diagnostics: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> Slate:
-    """Score new graphs, optionally evaluating the embedding and paired foreign controls."""
     require(bit_scores.shape == (len(menu.ids),), "missing site evidence")
     parents = np.unique([menu.parents[s.smiles] for s in starts])
     seen = set(parents)
@@ -307,7 +289,6 @@ def score(
 def edit_queue(
     starts: list[Start], menu: Menu, expansions: dict[str, Expansion], logits: np.ndarray
 ) -> Slate:
-    """Reserve every parent, then combine consensus and query-specific site evidence."""
     require(logits.shape == (2048,) and np.isfinite(logits).all(), "invalid inverse head")
     full = score(starts, menu, expansions, menu.fingerprints @ logits)
     first = {menu.ids[key] for s in starts if s.rank == 1 for key in expansions[s.smiles].actions}

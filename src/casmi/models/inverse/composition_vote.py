@@ -1,9 +1,3 @@
-"""Condition emitted drawings on physical donor priors, operator and exact site.
-
-All laws differ by a single offset per composition. Each target's conditional
-order is shared and only its next unseen item needs to enter the active heap.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -68,11 +62,6 @@ def _groups(index):
 
 
 def allocate(target, native, offer, address, logp, widths, n_targets):
-    """Allocate choices of a complete owner. `offer` maps each operator to its donor.
-
-    Arguments carry no source/target membership or answer identity. Repeated
-    operators and converging donors retain only one physical decision.
-    """
     if (
         native.shape != target.shape
         or (target < 0).any()
@@ -199,7 +188,6 @@ def _merge(entries, identity, values, tie, offsets, adjust, depth):
 
 
 def rank(choice, tie, adjust, normalizer, *, depth=128, within=8, verify=False):
-    """Return policy × law × rank ordered choices and within-target leaders."""
     n, k = adjust.shape
     if (
         tie.shape != choice.address.shape

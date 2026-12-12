@@ -1,5 +1,3 @@
-"""Frozen candidate-local ion measurements on 39334 and 39503 exchange positions."""
-
 from __future__ import annotations
 
 import argparse
@@ -170,7 +168,6 @@ def issue(role, scope):
 
 
 def load(role, pin):
-    """DB then H [N,256,C]. Completion is the old 128 private positions from 39334."""
     spec = binding(role)
     root = ROOT / role
     require(
@@ -210,7 +207,7 @@ def load(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=PREVIOUS)
     with usage.Scope() as scope:
         issue(parser.parse_args().role, scope)

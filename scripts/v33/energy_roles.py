@@ -1,5 +1,3 @@
-"""One measurement of each owner per exact acquisition condition in the signed ion study."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -36,7 +34,6 @@ def conditions(measured, sp):
 
 
 def nominate(pairs, scans):
-    """One aligned pair, never a Cartesian product of independent replicates."""
     table = (
         scans.group_by("pair", *CHANNEL, *DOSE)
         .agg(

@@ -1,13 +1,3 @@
-"""Unit tests for shared-structure IsoFormer E2E-TTA (`casmi.isoformer.tta`).
-
-Verifies:
-1. Exact parity when TTA is disabled (`stock` view vs `extract_backbone` + `build_peak_bag` + `IsoFormer`).
-2. Exact single-pass structure trunk reuse across multiple physics views.
-3. Exact candidate-permutation invariance (`atol <= 1e-6`) across views, dead-scan veto, per-scan CE EM, and pooling.
-4. Zero-NaN safety across FP32 and FP16/BF16 autocast on sparse, grass-heavy, NaN-CE, stepped-CE, and dead-scan inputs.
-5. Zero in-place mutation of frozen weights or input batch buffers.
-"""
-
 from __future__ import annotations
 
 import math
@@ -44,7 +34,6 @@ from casmi.spectra import MAX_CE_VALUES
 
 
 def _make_tiny_e2e_fixture(seed: int = 0):
-    """Build a deterministic tiny OmniModel (kinetics + Q + R) + IsoFormer + synthetic batch."""
     torch.manual_seed(seed)
     adducts = ("[M+H]+", "[M-H]-", "[M+Na]+")
     fcfg = ForwardConfig(
@@ -239,7 +228,6 @@ def _make_tiny_e2e_fixture(seed: int = 0):
 
 
 def test_stock_parity_and_single_structure_reuse():
-    """Stock view must match extract_backbone+build_peak_bag+model exactly and run net.structure once."""
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=7)
     hits = 16
 
@@ -286,7 +274,6 @@ def test_stock_parity_and_single_structure_reuse():
 
 
 def test_candidate_permutation_invariance_end_to_end():
-    """Permuting candidates must permute scores identically (atol <= 1e-5) across views, CE EM, and pooling."""
     net, model, buf, v, sh, pre = _make_tiny_e2e_fixture(seed=11)
     hits = 16
     perm = [2, 0, 3, 1]
@@ -340,7 +327,6 @@ def test_candidate_permutation_invariance_end_to_end():
 
 
 def test_dead_scan_veto_permutation_invariance_and_safety():
-    """Dead-scan veto must drop unexplained scans in multi-scan bags, stay perm-invariant, and never empty a bag."""
     B_q, K, P, S = 1, 3, 6, 2
     ann_tbl = torch.zeros((3, N_ANN + 2), dtype=torch.int16)
     ann_tbl[1, A_MATCHED] = 1
@@ -377,7 +363,6 @@ def test_dead_scan_veto_permutation_invariance_and_safety():
 
 
 def test_grass_and_ce_transforms_edge_cases():
-    """Verify grass transforms preserve normalization & min_peaks, and CE transforms handle NaN/single/stepped."""
     p_w = torch.tensor([0.5, 0.4, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.6, 0.3, 0.1, 0.0])
     up_spec = torch.tensor([0] * 10 + [1] * 3 + [2])
     up_valid = torch.tensor([True] * 13 + [False])
@@ -402,7 +387,6 @@ def test_grass_and_ce_transforms_edge_cases():
 
 
 def test_mixed_precision_bf16_zero_nan():
-    """Verify zero-NaN stability under BF16 autocast across all physics view transforms."""
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=19)
     with torch.autocast("cpu", dtype=torch.bfloat16):
         scache = encode_e2e_structure(net, model, v, sh, pre=pre)
@@ -420,7 +404,6 @@ def test_mixed_precision_bf16_zero_nan():
 
 
 def test_ll_only_view_parity_and_invariance():
-    """Decoupled-LL views must match stock ll_weighted & score exactly, and be strictly permutation-invariant."""
     net, model, buf, v, sh, pre = _make_tiny_e2e_fixture(seed=23)
     hits = 16
     scache = encode_e2e_structure(net, model, v, sh, pre=pre)
@@ -466,7 +449,6 @@ def test_ll_only_view_parity_and_invariance():
 
 
 def test_score_e2e_tta_prod_v1_parity_and_invariance():
-    """Verify disabled parity, single structure call, and exact permutation invariance for prod_v1/fast_v1."""
     net, model, buf, v, sh, pre = _make_tiny_e2e_fixture(seed=31)
     hits = 16
     bb_ref = extract_backbone(net, v, sh, hits, read=True, intensity_physics=True, omni_readout=True)
@@ -508,7 +490,6 @@ def test_score_e2e_tta_prod_v1_parity_and_invariance():
 
 
 def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
-    """Make-Fast v3: inline stock anchor + `q_precomputed` + `need_table=False` are 0.0 ULP identical."""
     import casmi.isoformer.tta as iso_tta
 
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=41)

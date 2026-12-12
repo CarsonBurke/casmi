@@ -1,5 +1,3 @@
-"""Separate incumbent prefix reordering from all-offer standalone measurements."""
-
 import argparse
 import json
 

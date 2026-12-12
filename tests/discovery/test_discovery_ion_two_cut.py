@@ -1,5 +1,3 @@
-"""Exhaustive synthetic bond-cut, charge, order and event oracle."""
-
 from itertools import combinations
 from types import SimpleNamespace
 
@@ -14,7 +12,6 @@ from scripts.discovery import ion_two_cut_match as match
 
 
 def connected_parts(n, edge, i, j):
-    """Enumerate connected components with exactly the selected boundary."""
     adj = [set() for _ in range(n)]
     for k, (a, b) in enumerate(edge.tolist()):
         if k not in (i, j):
@@ -227,7 +224,6 @@ def test_every_charge_and_transfer_against_independent_oracle():
 
 
 def products(atoms, edges, feat, adduct):
-    """Neutral connected sets with both cuts as the boundary, once per chemical product."""
     delta = adduct[:16].astype(int)
     z = int(adduct[16])
     mass = chem.ELEMENT_MASSES

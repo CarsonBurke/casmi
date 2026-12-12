@@ -1,5 +1,3 @@
-"""Index measured alternatives by compact packed-fingerprint tile without expanding prices."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ N = observed_bank.ROWS
 
 @njit(cache=True, nogil=True)
 def spans(owner, group, off, tile):
-    """A stable counting sort preserves ascending owner, then physical order on every tile."""
     n = (off[-1] + tile - 1) // tile
     ptr = np.zeros(n + 1, np.int64)
     for g in group:

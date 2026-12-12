@@ -1,5 +1,3 @@
-"""Compare nested Direct pair offsets and prior removal with the fixed 37842 controls."""
-
 from __future__ import annotations
 
 import json
@@ -70,7 +68,6 @@ def prepare():
 
 
 def no_prior(edges, truth, family, axis, active, direct, fixed):
-    """Reconstruct archived R, then change only its two prior columns and refit once."""
     left, right, owner = edges.left, edges.right, edges.owner
     rows = owner[left]
     arm = rival_order.MODELS["rival"]

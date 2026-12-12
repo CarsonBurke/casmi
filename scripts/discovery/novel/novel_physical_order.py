@@ -1,5 +1,3 @@
-"""Seal measured-menu competition, including exact aliases and missing catalogue formulas."""
-
 from time import perf_counter
 
 import numpy as np
@@ -40,7 +38,6 @@ def binding():
 
 
 def controls(m, db, before, delta, alias, corrected, preserved):
-    """Validate against the original single-candidate-set rule away from empty reference sets."""
     chosen = np.flatnonzero(m.valid.any(1))[::53]
     for i in chosen:
         live = m.valid[i]

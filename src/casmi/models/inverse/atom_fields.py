@@ -1,5 +1,3 @@
-"""Deterministic lookup and adjoint for nine disjoint per-atom vocabularies."""
-
 import torch
 import triton
 import triton.language as tl
@@ -48,10 +46,6 @@ class _Fields(torch.autograd.Function):
 
 
 def lookup(atom, weight):
-    """Return [N,L,144] matching the dtype consumed by the subsequent linear layer.
-
-    Input is the authenticated graph batch atom field. Each category in [0,32).
-    """
     if atom.shape[-1] != 9 or weight.shape != (288, 16) or atom.device != weight.device:
         raise ValueError("wrong atom categories")
     device = atom.device.type

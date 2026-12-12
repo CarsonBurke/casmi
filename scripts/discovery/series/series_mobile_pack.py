@@ -1,5 +1,3 @@
-"""Build mass-sorted missing-edge proposals independent of all recipient panels."""
-
 import hashlib
 import json
 

@@ -1,11 +1,3 @@
-"""Screen shared edits by an isomorphism invariant, then certify every admitted reconstruction.
-
-A single-parent proposal is eligible only on the narrow beam. On the wide
-beam a drawing needs two different equations, so an equation with no shared
-signature cannot contribute. False positives cost extra certification, while
-symmetries and sibling counts are resolved only by exact canonical comparison.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -20,7 +12,6 @@ from casmi.structure import certify, pickled
 
 @njit(cache=True, nogil=True)
 def compact(ao, atom, bo, bond, bond_feat):
-    """Keep only the columns used by legal edit generation for the two passes."""
     labels = np.empty(len(atom), np.int32)
     for j, a in enumerate(atom):
         labels[j] = (
@@ -84,7 +75,6 @@ def screen(index, shift, native):
 
 @njit(cache=True, nogil=True)
 def common(ptr, eq, narrow_ptr, narrow_eq, access, signature):
-    """Find any possible same-owner agreement and keep all singleton beam actions."""
     hit = np.zeros(len(signature), np.bool_)
     for e in narrow_eq:
         hit[access[e] : access[e + 1]] = True
@@ -125,7 +115,6 @@ def common(ptr, eq, narrow_ptr, narrow_eq, access, signature):
 
 @njit(cache=True, nogil=True)
 def exact(index, shift, native, access, hit):
-    """Count all certified siblings of a relevant parent, keeping only required products."""
     ao, _, bo, _, _ = native
     capacity = count = 0
     for i, row in enumerate(index):
@@ -185,7 +174,6 @@ def exact(index, shift, native, access, hit):
 
 @njit(cache=True, nogil=True)
 def encode(raw, off, indices):
-    """One compact representation per distinct unlisted graph."""
     result = np.zeros((len(indices), 1152), np.uint8)
     counts = np.zeros(pickled.FP_DIM, np.int64)
     touched = np.zeros_like(counts)

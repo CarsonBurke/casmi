@@ -1,9 +1,3 @@
-"""Bound missing scaffold overlap without generating chemistry or retraining.
-
-This pass also binds simulated *inputs* to their graph catalogue addresses. An
-identity can have a different drawing in the prior used for output supervision.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -44,7 +38,6 @@ ISOMERS = DATA / "e2s/isomers"
 
 
 def simulation_lookup(keys, catalogue):
-    """Recover graph row ordinals with the archived 14-byte lookup in one scan."""
     check(keys.dtype == catalogue.dtype == np.dtype("S14"), "bad key width")
     targets = np.ascontiguousarray(keys).view(np.uint8).reshape(-1, 14)
     ht = _build_ik14_ht(targets)

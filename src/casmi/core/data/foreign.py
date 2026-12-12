@@ -1,22 +1,3 @@
-"""Near-mass decoys of other formulas: database structures that a test query of each corpus structure
-would retrieve alongside it, for training the inverse model to compare candidates across formulas.
-
-A test query's candidates are every database structure within the retrieval window of its mass
-(`casmi.eval.candidates.build_candidates`, 10 ppm), a median of ~31 formulas. Same-formula decoys
-(`casmi.data.decoys`) only teach ranking within one formula; these teach the rest. For each corpus
-structure, up to `--per-mol` database structures within `--ppm` of its mass with another formula, drawn
-uniformly from the window (as retrieval would return them), deterministically.
-
-Each structure carries its metric key (`casmi.eval.candidates.metric_keys`; structures without one are
-left out), so training can exclude held-out structures exactly: the database writes SMILES differently
-from the corpus, so SMILES equality misses them.
-
-Output: data/decoys/foreign.parquet sorted by mol_id (mol_id, formula, key, smiles), data/decoys/foreign_fp/
-(inverse-model fingerprints, same row order) and their graphs in the graph cache.
-
-    uv run python -m casmi.data.foreign
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,8 +16,6 @@ OUT = ROOT / "data/decoys"
 
 def sample_windows(mono: np.ndarray, formula: np.ndarray, mass: np.ndarray, own: np.ndarray, ppm: float, k: int,
                    rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """(query index, row) pairs: for each query mass `mass[i]`, up to `k` distinct rows of the ascending
-    `mono` within `ppm` whose `formula` code differs from `own[i]`, uniformly at random."""
     lo = np.searchsorted(mono, mass * (1 - ppm * 1e-6), side="left")
     hi = np.searchsorted(mono, mass * (1 + ppm * 1e-6), side="right")
     qs, rows = [], []

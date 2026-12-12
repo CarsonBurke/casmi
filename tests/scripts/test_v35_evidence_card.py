@@ -1,5 +1,3 @@
-"""Small synthetic summaries, no model or development inputs."""
-
 import copy
 import hashlib
 import json

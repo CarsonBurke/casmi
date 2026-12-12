@@ -1,8 +1,3 @@
-"""Dispatch frozen transfer workers onto GPU queue or bounded CPU scopes.
-
-The packet's scientific worker sources and recipes are unchanged. The operator
-requested CPU-only work outside the machine's single GPU queue lease.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -21,7 +16,6 @@ def module(path, name):
 
 
 def declared(spec: dict, where: str) -> str:
-    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
     if not spec.get("memory"):
         raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
     return str(spec["memory"])

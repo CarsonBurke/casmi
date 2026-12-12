@@ -1,5 +1,3 @@
-"""Unpack frozen 40469 menus to public, graph, route, native and chemical terms."""
-
 import json
 from types import SimpleNamespace
 
@@ -20,7 +18,6 @@ PARAMS = physical.reader.PARAMETERS
 
 
 def restore(groups, native, base, corrected):
-    """Reconstruct the unweighted FP32 response of an overlap-corrected formula group."""
     a, b, sigma = PARAMS
     require(sigma == 0, "conditional kernel is not invertible this way")
     i, j = np.nonzero(groups >= 0)
@@ -64,7 +61,6 @@ def component(x, mask, k, alt):
 
 
 def score(x, mask=63, alt=None):
-    """Intervene before applying both scalar normalizers."""
     if alt is not None:
         keys = {NAMES.index(name) for i, name in enumerate(ALTERNATE) if mask & (1 << i)}
         mask = 63

@@ -1,5 +1,3 @@
-"""Portable complete K1–K3 geometry for the distinct molecules in a live prefix."""
-
 import ast
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +58,6 @@ def _supported(record):
 
 
 def _drawings(names):
-    """Exact spelling only. Decode the original handedness of every stored bond."""
     from rdkit import Chem
 
     drawn = graph.graph_cache()
@@ -207,8 +204,6 @@ def build(smiles, positions, *, device="cuda"):
 
 
 def modules():
-    """Stage only graph kernels and tensor adapters. No training file or state enters the bundle."""
-
     def extract(module, names):
         parsed = ast.parse(sibling(f"{module}.py").read_text())
         want = set(names.split())

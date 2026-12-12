@@ -1,5 +1,3 @@
-"""Bind signed V4 offer tapes to exact packed three-cut drawings."""
-
 from __future__ import annotations
 
 import argparse
@@ -72,7 +70,6 @@ class RepairedDrawings:
 
 
 def choose_proposals(negatives: pl.DataFrame, per_source: tuple[int, int, int]) -> pl.DataFrame:
-    """Take source-local proposals and return their union in canonical owner/key order."""
     if any(n < 2 for n in per_source):
         raise ValueError("the rotating pool needs at least two positions per available source")
     order = negatives.select("qid", "source_flags", "catalogue_rank", "writer_rank", "edit_moves")
@@ -114,7 +111,6 @@ def load_truth_repairs(path: Path, packed_rows, fold: int = 0) -> tuple[PackedSt
 
 
 def previous_repairs(bank: Path, roster_root: Path, fold: int, packed_rows) -> RepairedDrawings:
-    """Read the exact overflow records already present in a sealed drawing bank."""
     bank = check_unsealed(bank)
     manifest = json.loads((bank / "manifest.json").read_text())
     roster = check_unsealed(roster_root / f"fold-{fold}")
@@ -148,7 +144,6 @@ def previous_repairs(bank: Path, roster_root: Path, fold: int, packed_rows) -> R
 
 
 def native_drawings(native: PackedStore, names: pl.Series) -> tuple[np.ndarray, dict]:
-    """Recover exact SMILES matches against existing kmine2 geometry."""
     paths = [check_unsealed(native.path.parent / name) for name in ("smiles.parquet", "pool.parquet")]
     candidates = pl.concat([pl.scan_parquet(p).select("smiles", "row") for p in paths])
     wanted = names.to_frame().lazy()
@@ -162,7 +157,6 @@ def native_drawings(native: PackedStore, names: pl.Series) -> tuple[np.ndarray, 
 
 
 def exact_proposal_repairs(path: Path, names: pl.Series, stores: list[MolStore], refs: np.ndarray, workers: int):
-    """Re-enumerate only drawn candidates whose cached geometry used fewer cuts."""
     cache = graph_cache()
     graph_rows = cache.rows(names, workers=workers)
     graphs = cache.columns()
@@ -188,11 +182,6 @@ def exact_proposal_repairs(path: Path, names: pl.Series, stores: list[MolStore],
 
 def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[int, int, int], *,
           fold: int = 0, reuse: tuple[Path, ...] = (), near_first: tuple[int, int] | None = None) -> dict:
-    """Pack one fold's truths and admitted proposals with exact three-cut geometry.
-
-    Proposal drawings already repaired in a sealed `reuse` bank are copied, not re-enumerated. `near_first`
-    (depth, validation depth) takes Arm B's near-first rivals instead of the bounded per-source challengers.
-    """
     workers = min(8, grant())
     signed = open_signed_fit(read_peak_features=False)
     native = PackedStore(signed.packed)
@@ -332,7 +321,6 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
 
 
 def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawings:
-    """Open the sealed array view used by the live native loader."""
     path = check_unsealed(directory / "manifest.json")
     info = json.loads(path.read_text())
     if (info["format"] not in (FORMAT, FULL_FORMAT, NEAR_FORMAT) or info["format"] == FORMAT and info["fold"] != 0
@@ -372,7 +360,7 @@ def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawin
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--roster-root", type=Path, default=ROSTER_ROOT)

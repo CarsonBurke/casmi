@@ -1,5 +1,3 @@
-"""Canonical ranking and paired, whole-component bootstrap for compact-only comparisons."""
-
 from functools import lru_cache
 
 import numpy as np
@@ -8,7 +6,6 @@ from casmi import metric
 
 
 def metrics(logits, correct, same_formula, keys=None):
-    """Expected RR with one representative per key. The paid read keeps every position."""
     scores = np.asarray(logits, float)
     truth = np.asarray(correct)
     formula = np.asarray(same_formula)
@@ -69,7 +66,6 @@ def _draws(k):
 
 
 def paired(delta, family):
-    """Resample whole families and retain owner weighting within each draw."""
     delta = np.asarray(delta, float)
     family = np.asarray(family)
     if (

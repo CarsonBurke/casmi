@@ -1,5 +1,3 @@
-"""Negative controls for the fixed-slate judge and release-family backtest."""
-
 import hashlib
 from dataclasses import replace
 

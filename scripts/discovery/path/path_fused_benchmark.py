@@ -1,9 +1,3 @@
-"""Blocked comparison of the immutable reader, row adjoints and paired kernels.
-
-Both score replays use the same physical batch, BF16 path and module weights.
-Only deterministic accumulation changes. No labels and no optimizer updates.
-"""
-
 from __future__ import annotations
 
 import json

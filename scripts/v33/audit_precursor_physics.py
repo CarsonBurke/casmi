@@ -1,5 +1,3 @@
-"""Count masked catalogue support for precursor hypotheses without reading labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -164,7 +162,7 @@ def _restored_channels(bags, store, curated):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--paired", action="store_true")
     parser.add_argument("--restored", action="store_true")

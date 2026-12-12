@@ -1,5 +1,3 @@
-"""Supplementary training with physical fragment bias."""
-
 import json
 import sys
 from pathlib import Path

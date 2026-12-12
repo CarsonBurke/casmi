@@ -1,5 +1,3 @@
-"""Candidate-local physical events and donor conservation on original menu positions."""
-
 import sys
 
 import numpy as np
@@ -16,8 +14,6 @@ DEPENDENCIES = (context_issue,)
 
 
 class Table:
-    """The endpoint dictionary and physical cuts refer to the same source drawing."""
-
     def __init__(self, virtual):
         table = observed_cleavage.adapter(virtual)
         self.store = table.store
@@ -49,7 +45,6 @@ def corrections(nets, table, ids, cap):
 
 @torch.no_grad()
 def add(nets, physical, support):
-    """No centered offsets or formula normalization. Inputs share the restored owner axis."""
     require(
         physical.shape == (len(ARMS), *support.shape[:2])
         and support.ndim == 3
@@ -75,7 +70,6 @@ def add(nets, physical, support):
 
 @torch.no_grad()
 def parity(nets, table, virtual, physical):
-    """Independently replay the unmodified trained model on the full historical bridge."""
     from scripts.discovery import analog_memory_raw, event_issue
 
     channels = analog_memory_raw.load("history")

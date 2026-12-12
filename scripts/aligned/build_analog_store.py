@@ -1,15 +1,3 @@
-"""Build the leak-free carrier-class peak store, clean training neighbor table, and query-level eval analog
-tables for Stage 2 `writer-analog` (CPU only, run via `cpujob --mem 6G --threads 4 --vram 0`).
-
-Zero unseen-spectra leakage:
-- `clean_lib` excludes ALL keys in `holdout_z_np500.parquet` (`structure + twin + prior_variant`), ALL `eval`/`s1`
-  query keys in `wpack2`, and ALL `H1` (CASMI 2022) truth keys.
-- Carrier-class merged peak store (`pos_H`, `pos_Na`, `pos_K`, `neg_H`, top-64 ions per `(mol, carrier)`) is built
-  strictly from `ROLE_TRAIN` spectra of `clean_lib` molecules in `wpack2_p128`.
-- Evaluation panels (`s1`, `eval`, `clean_z`, `np500`, `h1`) NEVER touch `nb.npy`: they run exact query-level hybrid
-  fragment + neutral-loss cosine using ONLY each query's actual exposed `<= 9` spectra against `clean_lib`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -44,7 +32,6 @@ MAX_BIN = 250000
 
 @njit(cache=True, nogil=True)
 def _merge_cc_peaks(mzs: np.ndarray, ws: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray]:
-    """Merge sorted/unsorted peaks within `max(15 ppm, 5 mDa)`, keep top `cap` by max weight, sorted by m/z."""
     n = len(mzs)
     if n == 0:
         return np.empty(0, np.float32), np.empty(0, np.float32)
@@ -126,7 +113,6 @@ def _build_cc_chunk(
 
 @njit(cache=True, nogil=True)
 def _build_inverted(off: np.ndarray, keys: np.ndarray, ws: np.ndarray, keep_mol: np.ndarray):
-    """Build 0.01 Da binned inverted index over `keep_mol` molecules."""
     n_mols = len(keep_mol)
     counts = np.zeros(MAX_BIN, np.int64)
     for m in range(n_mols):
@@ -175,7 +161,6 @@ def _query_hybrid_batch(
     drop_e180: bool,
     k_top: int,
 ):
-    """Exact 0.01 Da fragment + neutral-loss cosine query against clean library inverted index."""
     nq = len(q_f_norm)
     n_mols = len(m_key)
     out_mol = np.full((nq, k_top), -1, np.int32)
@@ -265,7 +250,6 @@ def _query_hybrid_batch(
 
 
 def _pack_query_spectra_for_hybrid(spectra_list: list[tuple[np.ndarray, np.ndarray, float]]):
-    """Merge each query's exposed spectra into fragment and neutral-loss (mz, sqrt(w)) vectors (matching neighbours)."""
     f_mzs, f_ws, f_off, f_norm = [], [], [0], []
     l_mzs, l_ws, l_off, l_norm = [], [], [0], []
     for scans in spectra_list:
@@ -312,7 +296,7 @@ def _pack_query_spectra_for_hybrid(spectra_list: list[tuple[np.ndarray, np.ndarr
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, default=ROOT / "data/tmp/writer_lossless_20261123/wpack2_p128")
     ap.add_argument("--holdout", type=Path, default=ROOT / "data/tmp/writer_lossless_20261123/holdout_z_np500.parquet")
     ap.add_argument("--out", type=Path, default=ROOT / "data/tmp/writer_analog_20261124/analog_store")

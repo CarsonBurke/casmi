@@ -1,5 +1,3 @@
-"""Support for one proposal from genuinely different parent equations within one query."""
-
 import numpy as np
 from numba import njit
 
@@ -8,7 +6,6 @@ from casmi.metric import TIE_RTOL
 
 @njit(cache=True)
 def merge(classes, i, j):
-    """Transitive closure is conservative when one equivalence bridges two others."""
     source = classes[j]
     dest = classes[i]
     if source != dest:
@@ -27,11 +24,6 @@ def effective(classes, width):
 
 @njit(cache=True, nogil=True)
 def count(skeleton, price, width):
-    """One support unit per independent class. Cap its weight at its strongest path.
-
-    Equality of the drawn heavy skeleton conservatively contains metric aliases.
-    Separately collapse parents the retrieval model cannot distinguish on this query.
-    """
     n = len(width)
     physical = np.arange(n)
     latent = np.arange(n)
@@ -58,11 +50,6 @@ def count(skeleton, price, width):
 
 @njit(cache=True, nogil=True)
 def join(start, stop, equation, score, skeleton, source, first, width, control, profile, screen, base, prior):
-    """Per-query merge. Digests are a prefilter and must be verified before pricing.
-
-    One private slot of the old writer marks a known product, even when none
-    of the new parents are eligible. Every novel product needs two witnesses.
-    """
     full = len(prior)
     for r in range(start, stop):
         full += width[equation[r]]

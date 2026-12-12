@@ -1,10 +1,3 @@
-"""Evidence for one fragmentation state across an acquisition.
-
-Each row compares the same measurements under eight positive reallocations
-of the same chemical rates. The mean response gives the one-ion evidence.
-A correction computed at fixed mean measures their joint compatibility.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -16,7 +9,6 @@ STATES = 8
 
 
 def reference(mass: Tensor, area: Tensor, weight: Tensor) -> tuple[Tensor, Tensor]:
-    """Independent baseline and joint correction. Includes the unit background."""
     a, s = 1 + area, 1 + mass
     prior = a / a.sum(-1, keepdim=True)
     mean = s.mean(-1)

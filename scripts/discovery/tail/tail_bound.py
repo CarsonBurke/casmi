@@ -1,5 +1,3 @@
-"""Upper bounds conditional on the literal held-library orders. No fitting or policy export."""
-
 from __future__ import annotations
 
 import json
@@ -21,21 +19,13 @@ from scripts.discovery import rank_interaction_oracle as archive
 from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_tail_bound_20261211")
-READER = "0b098120cabeb5d21b2686c4913192451a22cdbb07a48a3cd2b57fdf1227bda7"
+READER = "e41548d56972f712129e79e9b1a9e5d3cc6089709d51fae635730bfdccfb13a6"
 SCALE = 0.31
 SPLIT = "libraries"
 
 
 @cache
 def cost(r: int, t: int) -> float:
-    """Infimum squared norm to move rank r to t, with position 1 frozen.
-
-    Passing a larger initial margin cannot be cheaper than passing a smaller
-    one. The cheapest r-t rivals thus occupy positions t..r-1. For fixed z_r,
-    each rival receives min(0, z_r - required_margin). At the joint optimum
-    z_r equals the average of the active margins plus one zero observation,
-    so the entries already sum to zero. Equal-cost ties preserve old order.
-    """
     require(2 <= t <= r <= metric.MAX_RANK, "invalid promotion")
     active = []
     c = 0.0
@@ -49,7 +39,6 @@ def cost(r: int, t: int) -> float:
 
 
 def ceiling(r: int, k: int) -> float:
-    """Zero denotes any unpaid answer. A tied challenger cannot pass."""
     require(0 <= r <= k <= metric.MAX_RANK, "invalid paid position")
     if r < 2:
         return float(r)

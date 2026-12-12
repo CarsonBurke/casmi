@@ -1,5 +1,3 @@
-"""Compact exact conditional rosters. The unit of choice is (parent, operator, product)."""
-
 import numpy as np
 from numba import njit
 
@@ -21,7 +19,6 @@ def expand(shift):
 
 
 def plan(owner, sid, shift):
-    """One projection per physical operator even across policies and observations."""
     if (
         owner.ndim != 1
         or owner.shape != sid.shape
@@ -54,7 +51,6 @@ def plan(owner, sid, shift):
 
 @njit(cache=True)
 def unique(codes, keys, handles, target):
-    """Preserve the first symmetry representative exactly, including atom ordering."""
     count = refused = 0
     seen = {np.uint64(0): -1}
     seen.clear()
@@ -82,7 +78,6 @@ def unique(codes, keys, handles, target):
 
 @njit(cache=True, nogil=True)
 def batch(sid, rule, graph):
-    """The operation changes composition, so identity cannot equal the parent."""
     n = len(sid)
     stats = np.zeros((n, 3), np.int32)
     data = np.empty((n * 16, 2), np.uint64)

@@ -1,5 +1,3 @@
-"""CSR reconstruction, exact source projection and role-specific tamper guards."""
-
 from __future__ import annotations
 
 import json

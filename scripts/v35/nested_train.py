@@ -1,5 +1,3 @@
-"""Train the escape probability on anonymous withheld proposals from the fit grid alone."""
-
 from __future__ import annotations
 
 import hashlib
@@ -67,7 +65,6 @@ class Batch(NamedTuple):
 
 
 def _indices(slots, start):
-    """Map first flattened slot back to its anonymous query after width bucketing."""
     ids = np.searchsorted(start[:-1], slots[:, 0])
     if not np.array_equal(start[:-1][ids], slots[:, 0]):
         raise ValueError("First slot does not begin a query")

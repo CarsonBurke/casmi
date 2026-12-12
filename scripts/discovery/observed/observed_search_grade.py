@@ -1,5 +1,3 @@
-"""Historical formula ledger and independent projection parity. Never needed at inference."""
-
 from __future__ import annotations
 
 import json

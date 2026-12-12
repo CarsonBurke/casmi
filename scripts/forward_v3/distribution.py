@@ -1,11 +1,3 @@
-"""Project the frozen monoisotopic ion distribution onto measured peaks and one other bin.
-
-Each valid ion contributes its probability exactly once. The signed native
-matching geometry defines eligible edges. Among overlapping windows an ion
-goes to the smallest absolute calibrated error, then the earlier peak. This
-is a discrete partition rather than a density sampled at peak centroids.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -204,7 +196,6 @@ def _distribution(
     peak_ptr: torch.Tensor,
     edge_ptr: torch.Tensor,
 ) -> torch.Tensor:
-    """Reuse compact matches, valid-item bits and complete native ion normalizers."""
     owner = torch.full((logits.numel(),), torch.iinfo(torch.int64).max, device=logits.device, dtype=torch.int64)
     projected = torch.empty_like(peak_weight)
     moment = torch.empty_like(z)
@@ -228,8 +219,6 @@ def _distribution(
 
 
 class DistributionTile(AugmentedForward):
-    """Frozen peak-gate Forward-v3 likelihood plus a mass-preserving readout."""
-
     def __init__(self, model, shape, hits=4):
         super().__init__(model, shape, hits)
         if not model.per_peak_noise or model.residual is not None:

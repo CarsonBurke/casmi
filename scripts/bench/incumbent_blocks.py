@@ -1,5 +1,3 @@
-"""Stage native inverse batches on disk before leasing CUDA."""
-
 from __future__ import annotations
 
 import hashlib

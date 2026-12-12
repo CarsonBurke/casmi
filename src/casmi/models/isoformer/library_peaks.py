@@ -1,4 +1,3 @@
-"""Translate measured reference peaks without using a query structure or formula."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ from casmi.studies.netseed import modified_cosine
 
 @dataclass(frozen=True)
 class Ion:
-    """Measured precursor and the carrier of its recorded adduct."""
     mz: float
     charge: int
     carrier_mass: float
@@ -40,7 +38,6 @@ class PreparedReference:
 
 
 def prepare_reference(mz: np.ndarray, sqrt_weight: np.ndarray, ion: Ion) -> PreparedReference:
-    """Normalize product ions while preserving their native acquisition indices."""
     idx = np.flatnonzero((mz < ion.mz - 1.6) & (sqrt_weight > 0))
     weight = sqrt_weight[idx].astype(np.float64)
     if len(weight):
@@ -64,7 +61,6 @@ def _cosines(query: PreparedReference, donor: PreparedReference, loss: float | N
 
 
 def reference_cosines(query: PreparedReference, donor: PreparedReference) -> tuple[float, float, int]:
-    """Measure direct and precursor-shift agreement without per-peak alignment tensors."""
     if query.ion.charge * donor.ion.charge <= 0 or not len(query.mz) or not len(donor.mz):
         return 0.0, 0.0, 0
     return _cosines(query, donor, _loss_shift(query.ion, donor.ion))
@@ -78,15 +74,6 @@ def align_reference(
     donor_sqrt_weight: np.ndarray,
     donor_ion: Ion,
 ) -> AlignedReference:
-    """Aligned rows in native query peak order, including zeros at unmatched local positions.
-
-    The query weights are square-root intensities as stored by the native
-    PackedSpectra builder. The donor uses the same power after cleaning away
-    its precursor region. In addition to invariant m/z, equal neutral losses
-    match donor peaks at query m/z minus the measured precursor difference.
-    Across different carriers, also test the carrier-adjusted neutral mass
-    shift. Candidate elemental deltas travel separately in pair features.
-    """
     return align_prepared_reference(prepare_reference(query_mz, query_sqrt_weight, query_ion),
                                     prepare_reference(donor_mz, donor_sqrt_weight, donor_ion))
 

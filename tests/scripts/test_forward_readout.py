@@ -1,5 +1,3 @@
-"""Layout/features/precision only: no neural network executes on CPU."""
-
 import importlib.util
 import json
 import os
@@ -138,7 +136,6 @@ def test_tile_capacity_bounds_memory_without_truncating():
 @pytest.mark.skipif(os.environ.get("CASMI_GPU_QUALIFY") != "1", reason="requires explicit queued GPU lease")
 @torch.inference_mode()
 def test_queued_current_head_parity_and_streaming_ensemble(tmp_path):
-    """Actual asset, native CUDA precision and fullgraph; no eager reference."""
     root = Path(__file__).resolve().parents[2]
     asset = root / "data/tmp/w2_p1_20261022/models/readout_fwd_v2_mined8x_g.pt"
     spec = importlib.util.spec_from_file_location("readout_reference", root / "scripts/fcp/transfer_readout.py")

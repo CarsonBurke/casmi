@@ -1,33 +1,3 @@
-"""Parts-Not-Wholes modular natural-product & conjugate de novo assembler.
-
-Two orthogonal, strictly leak-free CPU lanes bounded to ``<= 32`` unique ``metric_key``
-proposals per query (zero NIST, zero ``pc_sids``, strict truth/embargo exclusion):
-
-1. **Lane 1 (Neutral-Loss Ladder + Core Lookup + Site-Constrained Tailoring):**
-   Detects 1-step and 2-step exact biosynthetic neutral losses, adduct-independent core
-   ions (``M_target - delta +/- H+``), hydrated/radical losses, and diagnostic appendage
-   reporter ions (``<= 15 ppm``), plus sub-spectrum library analogs whose formula differs
-   from a target precursor formula by 1 or 2 canonical tailoring blocks (hexose,
-   deoxyhexose, pentose, glucuronide, coumaroyl, caffeoyl, feruloyl, sinapoyl, galloyl,
-   benzoyl, acetyl, malonyl, prenyl, methyl, sulfate, phosphate, hexosamine,
-   N-acetylhexosamine). Ranks inferred cores via direct + shifted (modified) sub-spectrum
-   cosine against strictly V4-clean ``library_open_v2`` donors plus NP/literature prior,
-   and enumerates chemoselective, symmetry-deduplicated regioisomeric attachments
-   (including disaccharides and 6''-O-acylated glycosides).
-
-2. **Lane 2 (Two-Donor Complementary Piece Completion for Amide/Ester/Acetal Conjugates):**
-   Combines two discovery paths:
-     - *Path 2A (Sub-Spectrum Library Anchor):* retrieves top sub-spectrum matching V4-clean
-       donors ``A``, computes the exact complementary formula ``F_B = T - F_A + H2O``, and
-       pairs ``A`` with complementary-role donors ``B`` (whole molecules + V4-clean hydrolyzed
-       building-block parts).
-     - *Path 2B (Cleavage Ion / Neutral-Loss Pair Scan):* maps dominant query peaks across
-       available polarities to protonated/deprotonated, acylium (``-H2O``), and neutral-loss
-       piece hypotheses via ``O(log N)`` mass lookup, infers ``F_B = T - F_A + H2O``, awards
-       a complementary-pair bonus when both halves appear in the MS2 spectrum, and forms
-       exact-formula amide (including imide fallback), ester, or glycosidic bonds.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -63,7 +33,6 @@ _NEG_CARRIER_SLOTS: tuple[int, ...] = (carrier_of_adduct("[M-H]-"),)
 
 
 def _carrier_slots_for_polarity(polarity: int) -> tuple[int, ...]:
-    """Map scan polarity (+1 / -1) to shared carrier CSR slots (`pos_H/Na/K` vs `neg_H`)."""
     return _POS_CARRIER_SLOTS if polarity >= 0 else _NEG_CARRIER_SLOTS
 
 PROTON = 1.007276467
@@ -90,7 +59,6 @@ def _cached_metric_key(canonical_smiles: str) -> str | None:
 
 @functools.lru_cache(maxsize=65536)
 def formula_to_vec(formula: str) -> tuple[int, ...] | None:
-    """Parse a Hill formula string into a fixed-length tuple over ``ELEMENTS``."""
     parsed = parse_formula(formula)
     if not parsed:
         return None
@@ -104,7 +72,6 @@ def formula_to_vec(formula: str) -> tuple[int, ...] | None:
 
 
 def vec_to_hill(vec: Sequence[int]) -> str | None:
-    """Convert an element-count vector back to a Hill formula string (None if any count < 0)."""
     counts: dict[str, int] = {}
     for el, cnt in zip(_ELEM_LIST, vec, strict=True):
         c = int(cnt)
@@ -118,7 +85,6 @@ def vec_to_hill(vec: Sequence[int]) -> str | None:
 
 
 def vec_sub(a: Sequence[int], b: Sequence[int]) -> tuple[int, ...] | None:
-    """Return ``a - b`` if every count is non-negative, else None."""
     out = [int(x) - int(y) for x, y in zip(a, b, strict=True)]
     if any(v < 0 for v in out):
         return None
@@ -126,7 +92,6 @@ def vec_sub(a: Sequence[int], b: Sequence[int]) -> tuple[int, ...] | None:
 
 
 def vec_add(a: Sequence[int], b: Sequence[int]) -> tuple[int, ...]:
-    """Return element-wise ``a + b``."""
     return tuple(int(x) + int(y) for x, y in zip(a, b, strict=True))
 
 
@@ -136,13 +101,6 @@ assert _H2O_VEC is not None
 
 @dataclass(frozen=True)
 class TailoringBlock:
-    """One canonical biosynthetic appendage added to a core scaffold.
-
-    ``attach_smiles`` has a single dummy atom ``[*]`` marking the bond formed to the core
-    atom (replacing one implicit H on the core attachment site, so net added formula equals
-    ``delta_formula`` exactly).
-    """
-
     name: str
     delta_formula: str
     delta_vec: tuple[int, ...]
@@ -424,7 +382,6 @@ _BLOCK_MOL_LOCK = threading.Lock()
 
 
 def _block_template(block: TailoringBlock) -> tuple[Chem.Mol, int]:
-    """Return ``(mol_without_dummy, attach_atom_idx)`` cached per block (thread-safe)."""
     cached = _BLOCK_MOL_CACHE.get(block.name)
     if cached is not None:
         return cached
@@ -457,7 +414,6 @@ def _block_template(block: TailoringBlock) -> tuple[Chem.Mol, int]:
 
 
 def compute_role_mask(mol: Chem.Mol) -> int:
-    """Fast reactive-role bitmask for a molecule."""
     mask = 0
     if mol.HasSubstructMatch(_PATT_ACID):
         mask |= ROLE_ACID
@@ -488,7 +444,6 @@ def _ranked_tailoring_sites(
     prefer_sugar_oh: bool = False,
     max_sites: int = 8,
 ) -> list[tuple[int, float]]:
-    """Return symmetry-deduplicated ``(atom_idx, site_priority)`` sites on ``mol`` for ``block``."""
     sym = _canonical_sym_classes(mol)
     chelated = {m[0] for m in mol.GetSubstructMatches(_PATT_CHELATED_5OH)}
     acid_oh = {m[2] for m in mol.GetSubstructMatches(_PATT_ACID)}
@@ -559,7 +514,6 @@ def _ranked_tailoring_sites(
 
 
 def attach_tailoring_block(core_mol: Chem.Mol, site_idx: int, block: TailoringBlock) -> Chem.Mol | None:
-    """Attach ``block`` to ``core_mol`` at ``site_idx`` (replacing 1 H on ``site_idx``)."""
     frag_mol, frag_attach_idx = _block_template(block)
     n_core = core_mol.GetNumAtoms()
     combo = Chem.CombineMols(core_mol, frag_mol)
@@ -586,15 +540,6 @@ def enumerate_tailoring_products(
     max_products: int = 8,
     compute_metric_key: bool = True,
 ) -> list[tuple[str, str, float]]:
-    """Enumerate 1-step or 2-step tailored products matching ``target_formula`` exactly.
-
-    Returns list of ``(canonical_smiles, metric_key_str, site_priority)``. When
-    ``compute_metric_key=False``, skips RDKit ``TautomerEnumerator`` during inner
-    enumeration (deduplicating by canonical SMILES and returning ``""`` for the key so
-    callers can resolve exact ``metric_key`` only for the surviving top candidates).
-    For 2-step ladders involving a glycosyl block, step 2 prioritizes sugar 6'-OH/2'-OH
-    alongside remaining core hydroxyls (unlocking disaccharides & 6''-O-acylated glycosides).
-    """
     core_mol = Chem.MolFromSmiles(core_smiles)
     if core_mol is None:
         return []
@@ -676,7 +621,6 @@ def enumerate_tailoring_products(
 
 
 def _electrophile_sites(mol: Chem.Mol, bond_kind: str, max_sites: int = 3) -> list[tuple[int, int, float]]:
-    """Return ``(e_carbon_idx, leaving_oh_idx, prio)`` for amide/ester (carboxylic acid) or acetal (hemiacetal)."""
     sym = _canonical_sym_classes(mol)
     out: dict[int, tuple[int, int, float]] = {}
     if bond_kind in ("amide", "ester"):
@@ -695,7 +639,6 @@ def _electrophile_sites(mol: Chem.Mol, bond_kind: str, max_sites: int = 3) -> li
 
 
 def _nucleophile_sites(mol: Chem.Mol, bond_kind: str, max_sites: int = 5) -> list[tuple[int, float]]:
-    """Return ``(n_atom_idx, prio)`` for amide (amine + imide fallback), ester, or acetal."""
     sym = _canonical_sym_classes(mol)
     acid_oh = {m[2] for m in mol.GetSubstructMatches(_PATT_ACID)}
     chelated = {m[0] for m in mol.GetSubstructMatches(_PATT_CHELATED_5OH)}
@@ -749,8 +692,6 @@ def couple_donors(
     max_products: int = 4,
     compute_metric_key: bool = True,
 ) -> list[tuple[str, str, float]]:
-    """Condense electrophile donor ``e_smiles`` (losing ``-OH``) with nucleophile ``n_smiles``
-    (losing ``-H``) via ``amide``, ``ester``, or ``acetal`` bond to match ``target_formula``."""
     e_mol = Chem.MolFromSmiles(e_smiles)
     n_mol = Chem.MolFromSmiles(n_smiles)
     if e_mol is None or n_mol is None:
@@ -811,13 +752,6 @@ _MAX_BIN = 160000
 
 
 class SpectralDonorIndex:
-    """Compact CSR inverted peak index over strictly V4-clean ``library_open_v2`` donors.
-
-    Uses vectorized numpy accumulation (``np.add.at``) with thread-local score buffers
-    for thread-safe ``< 3 ms / query`` CPU sub-spectrum retrieval across 380k donors,
-    plus vectorized exact direct & shifted (modified) cosine scoring.
-    """
-
     def __init__(
         self,
         donor_ik14: list[str],
@@ -859,11 +793,6 @@ class SpectralDonorIndex:
         return buf
 
     def _merged_donor_peaks(self, didx: int, polarity: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return merged (mz, l2_norm_sqrt_w) for donor ``didx`` in ``polarity`` (+1 or -1).
-
-        Uses the shared ``casmi.aligned.analog_store`` carrier mapping so ``pos_H/Na/K``
-        (slots 0, 1, 2) stay positive and only ``neg_H`` (slot 3) is negative.
-        """
         mzs = []
         ws = []
         for c in _carrier_slots_for_polarity(polarity):
@@ -965,7 +894,6 @@ class SpectralDonorIndex:
         top_k: int = 64,
         max_peaks_q: int = 36,
     ) -> list[tuple[int, float]]:
-        """Thread-safe vectorized sparse inverted-index retrieval (< 3 ms / query on CPU)."""
         if len(q_mz) == 0 or len(self.donor_ik14) == 0:
             return []
         pol = 1 if polarity >= 0 else -1
@@ -1065,7 +993,6 @@ class SpectralDonorIndex:
         mass_shift: float = 0.0,
         tol_da: float = 0.015,
     ) -> tuple[float, float]:
-        """Vectorized ``(direct_cosine, shifted_cosine)`` between sorted query and donor ``ik14``."""
         didx = self.ik14_to_didx.get(ik14)
         if didx is None or len(q_mz_sorted) == 0:
             return 0.0, 0.0
@@ -1093,10 +1020,6 @@ class SpectralDonorIndex:
 
 
 def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
-    """Load the verified V4 embargo canonical ``metric_key`` set (NEVER touches sealed H2).
-
-    Raises ``FileNotFoundError`` if any required V4 embargo artifact is missing.
-    """
     data_path = Path(data_dir)
     data_root = data_path.parent if data_path.name == "data" else data_path
 
@@ -1198,7 +1121,6 @@ def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
 
 
 def _lookup_held_metric_keys(smiles_series: pl.Series) -> dict[str, str]:
-    """Read cached canonical ``metric_key`` values from the shared ``MetricKeys`` store."""
     uniq = smiles_series.drop_nulls().unique()
     if uniq.len() == 0:
         return {}
@@ -1214,8 +1136,6 @@ def _lookup_held_metric_keys(smiles_series: pl.Series) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class DonorRecord:
-    """One candidate core or building-block donor (strictly zero ``pc_sids``)."""
-
     ik14: str
     smiles: str
     formula: str
@@ -1235,8 +1155,6 @@ class DonorRecord:
 
 
 class ModularNPIndex:
-    """Indexed open core & building-block store for Lane 1 and Lane 2 assembly."""
-
     def __init__(
         self,
         records: Sequence[DonorRecord],
@@ -1304,7 +1222,6 @@ class ModularNPIndex:
                 self._hydro_surviving[id(r)] = (n_orig, surv)
 
     def get_metric_key(self, rec: DonorRecord) -> str:
-        """Return canonical tautomer ``metric_key`` for ``rec`` (cached / lazy RDKit)."""
         if rec.metric_key:
             return rec.metric_key
         cached = self._mk_cache.get(rec.smiles)
@@ -1316,7 +1233,6 @@ class ModularNPIndex:
         return mk
 
     def bank_key(self, rec: DonorRecord) -> str:
-        """Key used to address ``rec`` in ``DonorEmbeddingBank`` without lazy RDKit calls."""
         return rec.metric_key or rec.ik14
 
     def _hydro_parent_counts(
@@ -1324,7 +1240,6 @@ class ModularNPIndex:
         rec: DonorRecord,
         exclude_keys: set[str] | frozenset[str],
     ) -> tuple[int, int]:
-        """Return ``(original_parent_count, remaining_non_excluded_parent_count)`` for a hydrolysis part."""
         pre = self._hydro_surviving.get(id(rec))
         if pre is not None:
             n_orig, surv = pre
@@ -1365,12 +1280,6 @@ class ModularNPIndex:
         *,
         exclude_formulas: frozenset[str] | None = None,
     ) -> bool:
-        """Check whether ``rec`` is excluded by canonical ``metric_key``, raw ``ik14``, or
-        exhausted/ineligible hydrolysis parents.
-
-        Uses exact formula conservation under tautomerization so uncached records whose
-        formula cannot match any excluded molecule avoid redundant RDKit tautomerization.
-        """
         g_excl = self._global_exclude_keys
         if exclude_keys and rec.ik14 in exclude_keys:
             return True
@@ -1404,7 +1313,6 @@ class ModularNPIndex:
         rec: DonorRecord,
         exclude_keys: set[str] | frozenset[str],
     ) -> float:
-        """Prior of ``rec`` after removing excluded parents from hydrolysis parts."""
         if rec.is_hydro_part and (rec.parent_mkeys or rec.only_parent_ik14 is not None):
             n_orig, n_rem = self._hydro_parent_counts(rec, exclude_keys)
             if n_rem < n_orig:
@@ -1553,17 +1461,6 @@ class ModularNPIndex:
         hydrolysis_dir: Path | str | None = None,
         donor_bank_dir: Path | str | None = None,
     ) -> ModularNPIndex:
-        """Load open curated DB (COCONUT|LOTUS|pc_literature>=min_pc_lit, ZERO pc_sids)
-        + strictly V4-clean ``library_open_v2`` donor store (379,638 keys + peak CSR)
-        + optional V4-clean hydrolyzed building-block parts.
-
-        By default (``v4_clean=True``), loads and verifies the full V4 embargo set BEFORE
-        indexing any library/DB structures or deriving hydrolysis parts, and raises
-        ``FileNotFoundError`` on missing required assets unless ``allow_degraded=True``.
-        Optional explicit path overrides (`donor_store_dir`, `library_structures_path`,
-        `db_structures_path`, `hydrolysis_dir`, `donor_bank_dir`) support localized Kaggle
-        live serving without hardcoded repository paths.
-        """
         data_path = Path(data_dir)
         excl: set[str] = set()
         if v4_clean:
@@ -1871,8 +1768,6 @@ class ModularNPIndex:
 
 @dataclass(frozen=True)
 class QueryScan:
-    """One MS2 scan of a query molecule."""
-
     precursor_mz: float
     polarity: int
     mz: np.ndarray
@@ -1882,8 +1777,6 @@ class QueryScan:
 
 @dataclass(frozen=True)
 class ModularCandidate:
-    """One assembled exact-formula candidate structure."""
-
     smiles: str
     metric_key: str
     ik14: str
@@ -1895,8 +1788,6 @@ class ModularCandidate:
 
 @dataclass(frozen=True)
 class ModularNPConfig:
-    """Configuration for bounded modular NP assembly."""
-
     max_candidates: int = 32
     nl_ppm: float = 15.0
     nl_min_da: float = 0.008
@@ -1917,7 +1808,6 @@ class ModularNPConfig:
 
 
 def _merge_query_scans(scans: Sequence[QueryScan], polarity: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Merge scans of the requested polarity into sorted ``(mz, max_rel_intensity, l2_norm_sqrt_w)``."""
     bins: dict[int, tuple[float, float]] = {}
     for sc in scans:
         if sc.polarity != polarity or len(sc.mz) == 0:
@@ -1963,8 +1853,6 @@ def _detect_nl_ladders(
     target_mass: float,
     cfg: ModularNPConfig,
 ) -> dict[tuple[str, ...], tuple[float, bool]]:
-    """Detect 1-step and 2-step biosynthetic neutral losses, adduct-independent core ions
-    (``target_mass - delta +/- H+``), and diagnostic reporter ions."""
     evidence: dict[tuple[str, ...], tuple[float, bool]] = {}
 
     def _update(path: tuple[str, ...], sc: float, c_glyc: bool = False) -> None:
@@ -2057,7 +1945,6 @@ def assemble_lane1_tailoring(
     ret_nuc_hits: Sequence[tuple[str, float]] = (),
     z_nuc: np.ndarray | None = None,
 ) -> list[ModularCandidate]:
-    """Lane 1: Neutral-Loss Ladder + Sub-Spectrum / Cross-Modal Retriever Core Lookup + Tailoring."""
     t_vec = formula_to_vec(target_formula)
     if t_vec is None:
         return []
@@ -2226,7 +2113,6 @@ def assemble_lane1_tailoring(
 def _match_peak_with_mz(
     mz: np.ndarray, rel: np.ndarray, target_mz: float, ppm: float, min_da: float
 ) -> tuple[float, float]:
-    """Return ``(max_rel_intensity, matched_peak_mz)`` within tolerance, or ``(0.0, 0.0)``."""
     if len(mz) == 0 or target_mz < 35.0:
         return 0.0, 0.0
     tol = max(min_da, target_mz * ppm * 1e-6)
@@ -2244,11 +2130,6 @@ def _cleavage_evidence_peaks(
     piece_mass: float,
     cfg: ModularNPConfig,
 ) -> list[tuple[float, int, float]]:
-    """Measure MS2 cleavage ion or neutral-loss support with observed peak identities.
-
-    Returns deduplicated ``(score, polarity, matched_mz)`` entries so complementary pieces
-    can verify distinct observed peak support instead of double-counting one peak.
-    """
     by_peak: dict[tuple[int, int], tuple[float, int, float]] = {}
     for mz, rel, pmz, pol in scans_sorted:
         ref_pmz = target_mass + (PROTON if pol >= 0 else -PROTON)
@@ -2282,7 +2163,6 @@ def _cleavage_evidence_peaks(
 def _peaks_are_distinct(
     pol_a: int, mz_a: float, pol_b: int, mz_b: float, cfg: ModularNPConfig
 ) -> bool:
-    """Return True iff two matched peaks represent distinct observed ions."""
     if pol_a != pol_b:
         return True
     tol = 2.0 * max(cfg.nl_min_da, max(mz_a, mz_b) * cfg.nl_ppm * 1e-6)
@@ -2294,11 +2174,6 @@ def _resolve_pair_cleavage_support(
     ev_b: Sequence[tuple[float, int, float]],
     cfg: ModularNPConfig,
 ) -> tuple[float, float, bool]:
-    """Resolve ``(cl_a, cl_b, has_distinct_two_piece_support)`` for a complementary pair.
-
-    Requires distinct observed peak support for both pieces before setting
-    ``has_distinct_two_piece_support=True`` and avoids double-counting a single shared peak.
-    """
     best_pair_obj = -1.0
     best_pair = (0.0, 0.0)
     for sc_a, pol_a, mz_a in ev_a:
@@ -2335,7 +2210,6 @@ def assemble_lane2_conjugates(
     z_elec: np.ndarray | None = None,
     z_nuc: np.ndarray | None = None,
 ) -> list[ModularCandidate]:
-    """Lane 2: Two-Donor Complementary Piece Completion for Amide / Ester / Acetal Conjugates."""
     t_vec = formula_to_vec(target_formula)
     if t_vec is None:
         return []
@@ -2715,7 +2589,6 @@ def assemble_lane2_conjugates(
 
 
 def _resolve_metric_key_chunk(smiles_chunk: list[str]) -> list[tuple[str, str]]:
-    """Process-pool worker for parallel tautomer-canonical ``metric_key`` resolution (bypasses GIL)."""
     RDLogger.DisableLog("rdApp.*")
     return [(s, metric_key(s) or "") for s in smiles_chunk]
 
@@ -2725,11 +2598,6 @@ def _merge_lane_candidates(
     l2_all: Sequence[ModularCandidate],
     cfg: ModularNPConfig,
 ) -> list[ModularCandidate]:
-    """Merge Lane 1 and Lane 2 proposals with separate quota accounting and global best-score
-    representative selection per admitted ``metric_key`` (resolving ``metric_key`` lazily only
-    on candidates within the merge window to avoid wasting tautomer canonicalization on
-    discarded proposals)."""
-
     def _pre_dedup_sort(cands: Sequence[ModularCandidate]) -> list[ModularCandidate]:
         best: dict[str, ModularCandidate] = {}
         for c in cands:
@@ -2843,9 +2711,6 @@ def finalize_batch_candidates(
     *,
     workers: int = 4,
 ) -> list[list[ModularCandidate]]:
-    """Batch-resolve exact tautomer-canonical ``metric_key``s in parallel across CPU processes
-    (bypassing RDKit's GIL during ``TautomerEnumerator`` and checking ``MetricKeys`` cache first),
-    then apply exact P2-3 lane-quota + max-score deduplication per query."""
     need_smis: list[str] = []
     seen_s: set[str] = set()
     for batch in raw_batches:
@@ -2904,11 +2769,6 @@ def assemble_query(
     ret_elec_hits: Sequence[tuple[str, float]] | None = None,
     ret_nuc_hits: Sequence[tuple[str, float]] | None = None,
 ) -> list[ModularCandidate]:
-    """Assemble up to ``cfg.max_candidates`` (default ``<= 32``) unique exact-formula proposals
-    for a single query by combining Lane 1 (biosynthetic tailoring) and Lane 2 (two-donor
-    amide/ester/acetal conjugates), optionally guided by the cross-modal
-    ``ConjugateDonorRetriever`` (``query_donor_embs = (z_whole, z_elec, z_nuc)`` +
-    ``index.donor_bank``)."""
     if cfg is None:
         cfg = ModularNPConfig()
     excl = exclude_ik14s if exclude_ik14s is not None else set()

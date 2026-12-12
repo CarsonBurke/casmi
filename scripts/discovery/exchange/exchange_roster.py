@@ -1,5 +1,3 @@
-"""Separate, independently sorted physical spectrum and drawing axes for the diagnostic."""
-
 from pathlib import Path
 
 import numpy as np

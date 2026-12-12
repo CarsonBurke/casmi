@@ -1,11 +1,3 @@
-"""Own the literal drawing index, metric keys and physical view for live V35.
-
-Use one `with LiveStore(scratch_dir) as store` for the entire run. The
-directory is a parent for a private temporary deployment store. Only the
-supplied draws enter it. No shared training caches, prior slates or caller
-row numbers enter this path. Reuse store.key_of in upstream search.
-"""
-
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
@@ -25,7 +17,6 @@ from scripts.v35 import live_roster
 
 
 def _committed(index: KeyedStore, start: int, expected: set[str]) -> dict[str, int]:
-    """Verify only newly appended records against their literal commit order."""
     end = start + len(expected)
     part = index.index().slice(start, len(expected) + 1).collect()
     if (
@@ -38,7 +29,6 @@ def _committed(index: KeyedStore, start: int, expected: set[str]) -> dict[str, i
 
 
 def _validate_view(view, cache, size):
-    """Require V34's base view with one correctly aligned axis per stored column."""
     if type(view) is not MolStore or view.root != cache.root or view.computed != cache.computed:
         raise ValueError("Unexpected physical molecule view")
 
@@ -70,8 +60,6 @@ def _validate_view(view, cache, size):
 
 
 class LiveStore:
-    """Fresh append-only store. A score call holds one view until the reader returns."""
-
     def __init__(self, scratch_dir: Path, *, workers: int = 1):
         if type(workers) is not int or workers < 1:
             raise ValueError("Expected a positive worker count")
@@ -143,7 +131,6 @@ class LiveStore:
     def score(
         self, observations: pl.DataFrame, *, inverse, writer, search, issuer, reader, challenger="full"
     ) -> live_roster.Roster:
-        """Run the complete live roster handoff using the owned mapping and keys."""
         with self._exclusive():
             return live_roster.score(
                 observations,

@@ -1,31 +1,3 @@
-"""Pure-physics MS/MS spectrum denoising filters (ZERO learned parameters).
-
-Targets two exact physical failure modes discovered in Forward-v6 Phase 0 forensic anatomy
-(`docs/experiments/2026-12-01_forward-v6_richlosses-phase0.md`):
-  1. Filter A — Precursor Ringing / Saturation Sidelobes:
-     Peaks with `0.05 Da < |mz - pmz| < 0.55 Da` are physically impossible neutral losses or
-     gains (smallest real neutral loss is H = 1.0078 Da) and represent QTOF/Orbitrap ringing.
-  2. Filter B — Above-Precursor Noise / Isotopes:
-     Peaks with `mz > pmz + 0.45 Da` are not monoisotopic MS2 fragment ions (primarily
-     `[M+Na+1]` / `[M+H+1]` C13 precursor isotopes at `pmz + 1.003 Da` and above-precursor noise).
-  3. Filter C — Chemically Impossible Mass-Defect FT Electronic Noise:
-     For singly-charged (`|charge| == 1`) organic + halogenated + sodiated/potassiated ions
-     (`C, H, N, O, P, S, F, Cl, Br, I, Na, K`), exact monoisotopic masses are bounded in
-     fractional mass `frac = mz - floor(mz)` by:
-       - Positive defect (max H/C saturated alkanes/amines): `frac <= 0.00112 * mz + 0.04`
-       - Negative defect (brominated/iodinated/chlorinated/phosphorylated):
-         `frac >= 1.0 - (0.00105 * mz + 0.04)`
-     Peaks strictly inside the forbidden gap `(max_pos, 1.0 - max_neg)` (which exists for
-     `mz < ~424 Da`) are chemically impossible non-organic FT/electronic noise peaks.
-     Multiply-charged spectra (`|charge| != 1`) are exempt from Filter C because `1/z`
-     fractional masses are physically valid.
-
-Safety guard:
-  Never drop a scan below `min_peaks_keep` (default 2) peaks or zero total weight; if a
-  filter would do so, fall back to the unfiltered scan. Remaining peaks are cleanly
-  renormalized to `sum(w) = 1.0` BEFORE `p_max = 160` peak selection.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -47,8 +19,6 @@ DEFECT_NEG_INTERCEPT: float = 0.04
 
 @dataclass(frozen=True)
 class DenoiseConfig:
-    """Configuration for pure-physics MS/MS spectrum denoising."""
-
     filter_ringing: bool = False
     filter_above_pmz: bool = False
     filter_mass_defect: bool = False
@@ -105,7 +75,6 @@ def ringing_valid_mask(
     min_da: float = RINGING_MIN_DA,
     max_da: float = RINGING_MAX_DA,
 ) -> np.ndarray:
-    """Filter A: True for peaks NOT in the precursor ringing sidelobe band `min_da < |mz - pmz| < max_da`."""
     mz_f = np.asarray(mz, dtype=np.float64)
     if not np.isfinite(pmz) or pmz <= 0.0:
         return np.ones(mz_f.shape, dtype=bool)
@@ -120,7 +89,6 @@ def above_pmz_valid_mask(
     *,
     above_da: float = ABOVE_PMZ_DA,
 ) -> np.ndarray:
-    """Filter B: True for peaks with `mz <= pmz + above_da`."""
     mz_f = np.asarray(mz, dtype=np.float64)
     if not np.isfinite(pmz) or pmz <= 0.0:
         return np.ones(mz_f.shape, dtype=bool)
@@ -136,7 +104,6 @@ def mass_defect_valid_mask(
     neg_slope: float = DEFECT_NEG_SLOPE,
     neg_intercept: float = DEFECT_NEG_INTERCEPT,
 ) -> np.ndarray:
-    """Filter C: True for peaks inside the chemically allowed mass-defect envelope for `|charge| == 1`."""
     mz_f = np.asarray(mz, dtype=np.float64)
     if abs(int(charge)) != 1:
         return np.ones(mz_f.shape, dtype=bool)
@@ -153,7 +120,6 @@ def scan_keep_mask(
     *,
     charge: int = 1,
 ) -> np.ndarray:
-    """Compute boolean keep mask for a single scan BEFORE safety fallback."""
     mz_f = np.asarray(mz, dtype=np.float64)
     keep = np.ones(mz_f.shape, dtype=bool)
     if cfg.filter_ringing:
@@ -180,12 +146,6 @@ def denoise_scan(
     *,
     charge: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Apply pure-physics denoising to a single scan with `< min_peaks_keep` safety guard.
-
-    Returns `(mz_kept, w_kept_renorm, keep_local_idx)` where `sum(w_kept_renorm) == 1.0`
-    (when input weights are positive) and `keep_local_idx` maps each kept peak back to its
-    0-based index in the input scan.
-    """
     mz_arr = np.asarray(mz, dtype=np.float64)
     w_arr = np.asarray(w, dtype=np.float32)
     n = len(mz_arr)
@@ -212,17 +172,6 @@ def denoise_packed_spectra(
     spectra: PackedSpectra,
     cfg: DenoiseConfig,
 ) -> tuple[PackedSpectra, np.ndarray | None, dict[str, float]]:
-    """Apply pure-physics denoising to every kept scan in a `PackedSpectra` in memory.
-
-    Returns `(denoised_spectra, orig_local_idx, stats)`:
-      - `denoised_spectra`: new `PackedSpectra` with dropped peaks removed, weights cleanly
-        renormalized to `sum(w) = 1.0` per scan, and `feat=None` (so Head 1 recomputes exact
-        peak features on the denoised peaks on GPU if needed).
-      - `orig_local_idx`: 1D `int64` array aligned with `denoised_spectra.mz` giving each kept
-        peak's original 0-based local index inside its scan (for `LibrarySidecar` RAG lookup).
-        `None` when `not cfg.enabled`.
-      - `stats`: summary dict of scans processed, safety fallbacks, peak drop %, weight drop %.
-    """
     if not cfg.enabled:
         return spectra, None, {
             "mode": "raw",

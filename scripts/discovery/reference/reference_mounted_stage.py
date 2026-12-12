@@ -1,5 +1,3 @@
-"""Stage an ordinal lookup and any independently public acquisitions outside competition train."""
-
 import argparse
 import json
 import sys
@@ -90,7 +88,7 @@ def stage(work, sidecar):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["profile", "stage"])
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

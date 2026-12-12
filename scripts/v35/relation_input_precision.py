@@ -1,5 +1,3 @@
-"""Attribute extra equalities to saturation, masking or finite precision on the signed grid."""
-
 from __future__ import annotations
 
 import json
@@ -15,12 +13,6 @@ BASE = "5b12c0a7fd9f4d103a06e9b8b0f51758ed54cb515a69a5acde037c46f15f0c43"
 
 
 def clipped(raw, g, w):
-    """Class membership after ideal exact normalization, preserving monotone coordinates.
-
-    A positive linear scale or a square root does not change equality in exact
-    arithmetic. The final two x channels are deterministic functions of retained
-    residual, predicted probability and the shared measurement.
-    """
     x = raw[..., :14].copy()
     support = (x[..., 0] > 0) & (x[..., 6] == 0) & (x[..., 4] > 0) & (w > 0)
     x[..., 6] = support
@@ -41,7 +33,6 @@ def round_bf16(x):
 
 
 def project(raw, g):
-    """One unpadded complete scan. Peak-free scans retain their actual globals."""
     k, p = raw.shape[:2]
     x, y, w = audit.lineage.rounded_inputs(
         torch.from_numpy(raw)[None],
@@ -114,7 +105,6 @@ def components(masks, support, start):
 
 
 def attribution(data, assigned, table):
-    """Count which raw coordinates varied in a newly collapsed all-scan class."""
     absorbed = table["normal"] & ~table["shared"]
     difference = {}
     maximum = {}

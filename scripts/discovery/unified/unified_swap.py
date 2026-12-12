@@ -1,5 +1,3 @@
-"""Single-model cross-scoring of generated structures between equal-inventory queries."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ ROOT = Path("data/tmp/discovery_unified_swap_20261212")
 
 
 def axes(groups, off):
-    """Compress the physical bank to shared groups only. Query blocks keep owner order."""
     counts = np.bincount(groups, minlength=len(off) - 1)
     kept = counts > 1
     sizes = np.diff(off)
@@ -35,7 +32,6 @@ def axes(groups, off):
 
 
 def project(query, packed, ptr, slots, embed, bits, tile=8192):
-    """Evaluate both terms using the same candidate projection, one graph encoding per row."""
     require(
         len(ptr) == len(query) + 1 and ptr[-1] == len(slots) and ptr[0] == 0 and (np.diff(ptr) > 0).all(),
         "bad axis",

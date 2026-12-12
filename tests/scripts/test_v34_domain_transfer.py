@@ -1,5 +1,3 @@
-"""Ragged projection, sign control and judge fixtures on synthetic comparisons."""
-
 from __future__ import annotations
 
 import numpy as np

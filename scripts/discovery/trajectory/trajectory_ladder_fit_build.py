@@ -1,5 +1,3 @@
-"""Issue only additional FIT support, aligned to the signed 38696 native cuts."""
-
 from __future__ import annotations
 
 import argparse
@@ -85,7 +83,7 @@ def run(sink, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue", "verify"))
     parser.add_argument("--pin")
     args = parser.parse_args()

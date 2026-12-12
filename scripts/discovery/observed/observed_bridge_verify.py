@@ -1,5 +1,3 @@
-"""Compare the mounted deployment-only graph path to the signed, cached physical projection."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,7 @@ def verify(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=signed.ROLES)
     with usage.Scope() as scope:
         verify(p.parse_args().role)

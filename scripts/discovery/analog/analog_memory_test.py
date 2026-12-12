@@ -1,5 +1,3 @@
-"""Physical parity reference for the visible 400. No answers or outcome columns."""
-
 from __future__ import annotations
 
 import argparse
@@ -208,7 +206,7 @@ def verify():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("issue", "verify"))
     args = parser.parse_args()
     with usage.Scope() as scope:

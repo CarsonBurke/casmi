@@ -1,5 +1,3 @@
-"""Frozen raw v10 plus odd single-acquisition residuals trained on paired observations."""
-
 from __future__ import annotations
 
 import json
@@ -27,12 +25,10 @@ ARMS = STARTS + PHYS + ("raw_graph", "conditional_graph")
 
 
 def coordinates(values):
-    """Response and common preference from X-minus-Y predictions on s and t."""
     return (values[::2] - values[1::2]) * 0.5, (values[::2] + values[1::2]) * 0.5
 
 
 def objective(beta, a, b, r0, v0, w, arm):
-    """Convex objective. Counterpart evidence enters only while constructing the loss."""
     r = r0 if a is None else r0 + a @ beta
     v = v0 + b @ beta
     loss = np.zeros_like(r)
@@ -101,7 +97,6 @@ def fit(control, names, x, graph_diff, weight):
 
 
 def score(model, control, names, x, graph_diff):
-    """Each row stands alone. The same drawing potential applies under every spectrum."""
     require(len(x) == len(graph_diff) and np.isfinite(graph_diff).all(), "Misaligned graph control")
     out, z = design(control, names, x)
     for arm in PHYS:

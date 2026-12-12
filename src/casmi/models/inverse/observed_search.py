@@ -1,11 +1,3 @@
-"""Expand measured precursor ions into a ragged inventory of physical formula groups.
-
-Selection is a union of indexed mass intervals. Scoring is a different operation.
-For each admitted formula we marginalize the alternative channels of each distinct
-measurement, including channels that did not originally retrieve the formula.
-This keeps the energy continuous across assignment and window boundaries.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
@@ -22,7 +14,6 @@ ALIASES = np.array(
 
 
 def exclusions(removed, aliases=ALIASES):
-    """Return all disallowed physical rows, closing the mask over equivalent rows."""
     rows = np.asarray(removed, dtype=np.int64)
     if rows.ndim != 1 or np.any(rows < 0):
         raise ValueError("invalid excluded positions")
@@ -39,12 +30,6 @@ class Inventory:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Routes:
-    """One row per owner/formula in physical order with no per-structure expansion.
-
-    Probability is conditional on a represented inventory being correct. Unknown
-    marks no visible inventory. This is not a posterior on an answer being present.
-    """
-
     owner: np.ndarray
     group: np.ndarray
     start: np.ndarray
@@ -67,12 +52,6 @@ class Routes:
         return np.r_[0, np.bincount(self.owner, minlength=len(self.unknown)).cumsum()]
 
     def select(self, cost, *, exponent=1.0):
-        """Smallest prefix reaching a work target, without splitting any formula.
-
-        At exponent one, order by estimated mass captured per candidate scored.
-        At exponent zero, order by marginal formula probability. Use the actual
-        count of retained representative comparisons when comparing policies.
-        """
         if not 0 <= exponent <= 1 or not np.isfinite(cost) or cost < 0:
             raise ValueError("invalid selection budget")
         live = np.flatnonzero(self.active)
@@ -87,7 +66,6 @@ class Routes:
         return keep
 
     def layout(self, keep=None):
-        """Return kept incidence indices, compact formula IDs and visible starts."""
         selected = self.active if keep is None else self.active & keep
         indices = np.flatnonzero(selected)
         _, witnesses, groups = np.unique(self.group[indices], return_index=True, return_inverse=True)
@@ -141,11 +119,6 @@ class Channel:
 
 @lru_cache(maxsize=64)
 def channels(adduct):
-    """Declared M0, carrier reassignment, and exact isotope-resolved precursor picks.
-
-    Alternative prior odds are the existing Stage-1 engineering prior. They are
-    not estimated error frequencies. Divide each family's odds over its channels.
-    """
     ion = parse_adduct(adduct)
     if ion is None or not ion.charge or ion.n_mol < 1:
         raise ValueError("unsupported carrier")
@@ -183,7 +156,6 @@ def intervals(mass, centers, ppm=20.0, floor=0.004):
 
 
 def measurements(batch):
-    """A repeated CE on the same reported adduct and mass is one precursor observation."""
     q = np.repeat(np.arange(len(batch.owner_offsets) - 1), np.diff(batch.owner_offsets))
     pmz = batch.precursor_mz
     ad = batch.adduct_id
@@ -204,7 +176,6 @@ def measurements(batch):
 
 
 def retrieve(grid, q, ad, pmz, names):
-    """Collect all physical intervals with exact charge, multiplicity and shift."""
     codes, channels_seen = [], []
     for a in np.unique(ad):
         origin = np.flatnonzero(ad == a)
@@ -223,7 +194,6 @@ def retrieve(grid, q, ad, pmz, names):
 
 
 def evidence(grid, owner, group, q, ad, pmz, names):
-    """Log opinion pool over unique reported pairs. Marginalize within each pair."""
     n = q.max() + 1
     off = np.r_[0, np.bincount(owner, minlength=n).cumsum()]
     lengths = (off[1:] - off[:-1])[q]

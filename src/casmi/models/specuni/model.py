@@ -1,26 +1,3 @@
-"""SpecUni v1: Unified domain-free MS/MS molecular identification model.
-
-Architecture (~27.8M parameters, 100% pure-graph chemistry, ZERO domain_id/lib_id/CountFP in chemistry):
-  1. Shared Molecule & Fragment-Tree Trunk (O(N_mol), computed ONCE per unique candidate):
-     - Pure-graph 6L Graphormer (`MoleculeEncoder`, d_mol=256, n_heads=8)
-     - `FragmentEncoding` + 2L `FragmentCascadeBlock` (warm-started from Forward-v5-Physics-v3)
-     - `IonizeSubHead` (`MultiSiteGraphPool` + 54 zero-RDKit `physchem` -> 33-float coupled-latent `theta_ion`)
-     - Zero-RDKit WL-subtree uniqueness `u_k(a)` (r=0..3) projected onto fragments `(F, 16)` AND 4-dim on `A_states`
-  2. Shared Multi-Scan Spectrum Trunk (O(B_q), computed ONCE per query bag):
-     - Candidate-independent `dead_scan_veto` (`min_expl=0.10, good_thresh=0.25`)
-     - Soft `<1%` grass (`tau=0.0005` in Head 1, `tau=0.01` in Head 2/3)
-     - `MultiScanBagEncoder` (`s_max=12, p_max=160, d_spec=384, n_fourier=64`, Mass-RoPE, stepped flag)
-     - Scale-invariant within-bag `BagObservation` (zero raw BPI) -> zero-init bag conditioning to `MultiScanBagEncoder`
-  3. Four Jointly-Trained Heads with strict anti-interference detach firewalls:
-     - Head 1: `ForwardPhysicsV5` bilateral `LL_fwd` + per-peak residuals + top-32 absent `U[g, j, k]` + `LL_ion`
-     - Head 2: 3L `TreeCrossAxialLayer` + `PeakCompHead` + `FormulaCandComparativeBlock` + `CleavedBond`
-               + `IntensityBudget` + Flash v3 `LibraryDonorReadout` -> `h_cand (B_q, C, 256)` & `r_cross`
-     - Head 3: `SpecDuel` antisymmetric pairwise arbitrator over detached `O[p, k]` + `U[g, j, k]` + `h_cand` diffs
-               -> bounded spectrum-gated `A_neural(i, j | S)` -> zero-sum `s_duel(i)`
-     - Head 4: Calibrated `p_absent` null-candidate head over pooled `qp` + top-candidate fit summary
-  4. Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel` (`beta_fwd >= 1.0`).
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -94,8 +71,6 @@ from casmi.treecross.rag import FormulaDonorDiffRefiner
 
 
 class MolTrunkOut(NamedTuple):
-    """Outputs of the shared molecule & fragment-tree trunk (computed ONCE per unique molecule)."""
-
     atom_states: torch.Tensor
     atom_valid: torch.Tensor
     glob: torch.Tensor
@@ -104,8 +79,6 @@ class MolTrunkOut(NamedTuple):
 
 
 class Head1Out(NamedTuple):
-    """Outputs of Head 1 (Forward-v5-v3 Emission + IonizeBayes)."""
-
     ll_fwd: torch.Tensor
     ll_ion: torch.Tensor
     spec_ll: torch.Tensor
@@ -137,8 +110,6 @@ class Head1Out(NamedTuple):
 
 
 class SpecUniOut(NamedTuple):
-    """Complete output of SpecUni v1."""
-
     score: torch.Tensor
     ll_fwd: torch.Tensor
     ll_ion: torch.Tensor
@@ -185,14 +156,6 @@ def compute_bilat_unmatched_features(
     eps: float = 0.02,
     presorted: bool = True,
 ) -> torch.Tensor:
-    """Compute 4-dim smooth bilateral unexplained-peak log-penalties `(S, 4)` from Head-1 outputs.
-
-    Channels (each in `[log(eps/(1+eps)), 0.0]`, exact `0.0` when all observed peaks are explained):
-      0: `log(1 - unm_obs_lin + eps) - log(1 + eps)`   (linear-intensity soft unexplained fraction)
-      1: `log(1 - unm_obs_sqrt + eps) - log(1 + eps)`  (sqrt-intensity soft unexplained fraction)
-      2: `log(1 - unm_hard_lin + eps) - log(1 + eps)`  (linear-intensity zero-match hard unexplained fraction)
-      3: `log(1 - max_unm_lin + eps) - log(1 + eps)`   (brightest unexplained observed peak veto)
-    """
     S = int(spec_valid.shape[0])
     ps = peak_spec.long().clamp(0, max(0, S - 1))
     pv = spec_valid[ps] & (ps < S - 1) & (w_safe > 0.0)
@@ -240,10 +203,6 @@ def compute_scan_obs_stats(
     *,
     presorted: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute candidate-independent, domain-free per-scan breakdown (9) & precursor/isotope (6) stats.
-
-    Returns `(breakdown_feat (S, 9), prec_iso_feat (S, 6))` in float32, guaranteed finite on empty/pad scans.
-    """
     dev = peak_mz.device
     ps = peak_spec.long().clamp(0, max(0, n_specs - 1))
     pv = peak_valid.bool()
@@ -324,11 +283,6 @@ def compute_scan_obs_stats(
 
 
 class LatentCEEstimator(nn.Module):
-    """Amortized per-scan latent CE_eff quadrature estimator from observable breakdown statistics.
-
-    Zero-initialized residual heads guarantee exact step-0 parity with fixed quadrature nodes/weights.
-    """
-
     def __init__(self, n_energies: int = 3, in_dim: int = N_BREAKDOWN_FEATURES, hidden: int = 64):
         super().__init__()
         self.n_energies = int(n_energies)
@@ -372,15 +326,6 @@ def compute_mass_self_cal(
     supported: torch.Tensor,
     spec_valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per-(candidate, scan) robust intensity-and-probability-weighted signed-PPM self-calibration.
-
-    100% torch.compile-friendly (zero .item(), zero host-GPU syncs, strictly detached).
-    Returns:
-        dmz_ppm_cal:  (Q,) float32 calibrated |ppm| / 15.0 per peak (same scale as dmz_ppm)
-        delta_s_hat:  (S,) float32 estimated signed ppm shift in [-15, +15] (0 when <2 supported peaks)
-        ppm_mad:      (S,) float32 weighted MAD of calibrated residual in [0, 30] (0 when <2 supported peaks)
-        ppm_cal_gain: (S,) float32 raw_ppm_inst - ppm_mad in [-15, +15] (0 when <2 supported peaks)
-    """
     Q = peak_spec.shape[0]
     S = spec_valid.shape[0]
     e_peak_s = e_peak.clamp(0, max(0, Q - 1))
@@ -414,7 +359,6 @@ def compute_mass_self_cal(
 
 
 def _leave_one_out_max(x: torch.Tensor, cand_valid: torch.Tensor) -> torch.Tensor:
-    """Exact O(B * C * P) leave-one-out max across valid candidates along dim=1 (100% permutation-equivariant)."""
     B, C, P = x.shape
     if C <= 1:
         return torch.zeros_like(x)
@@ -428,15 +372,6 @@ def _leave_one_out_max(x: torch.Tensor, cand_valid: torch.Tensor) -> torch.Tenso
 
 
 class PeakDuelBlock(nn.Module):
-    """Per-peak competitive explanation differential block for SpecUniDuelHead (`use_peak_duel=True`).
-
-    Computes leave-one-out competitive differentials on Head-1 per-peak explanation `resp` and `gain`:
-      `delta_E_max = E_{c,p} - max_{c' != c} E_{c',p}`
-      `delta_E_mean = E_{c,p} - mean_{c'} E_{c',p}`
-    and pools them over `P` using intensity weights + contextualized spectrum peak tokens `qp` into a
-    zero-initialized residual added to `Z (B, K, d_duel)` before antisymmetric pairwise arbitration.
-    """
-
     def __init__(self, d_spec: int, d_duel: int, d_pd: int = 64):
         super().__init__()
         self.d_pd = int(d_pd)
@@ -512,17 +447,6 @@ class PeakDuelBlock(nn.Module):
 
 
 class FragTreeCascadePairBias(nn.Module):
-    """Candidate-specific fragmentation-tree parent-child + neutral-loss cascade pairwise peak bias (`O(N_pair)`).
-
-    Combines ONE BF16 GEMM (`overlap = M @ M.T`, ~0.08 ms) over candidate `c`'s real Head-1 fragment
-    atom bitmasks with exact FP64 O(B_q) chemical neutral-loss bank matching (32 universal + NP losses):
-      - Graph parent-child containment (`cont_ji`, `cont_ij`), Jaccard core overlap, complementary halves
-      - Directed cleavage cascade (`mz_i > mz_j` & `M_j subset M_i`, and reverse)
-      - Chemical-NL-verified graph cascade (`nl_hit(|mz_i - mz_j|) * cascade_ij / ji`)
-      - Signed fragment atom-count drop `(sz_i - sz_j) / n_atoms`
-    Strictly zero-init last layer -> exact step-0 identity, 100% candidate-permutation equivariant.
-    """
-
     N_FEAT = 10
 
     def __init__(self, n_heads: int):
@@ -594,16 +518,6 @@ class FragTreeCascadePairBias(nn.Module):
 
 
 class PeakResidualDuelBlock(nn.Module):
-    """PeakDuel v2 (`use_peak_residual_duel=True`): O(K x P) per-peak explanation-residual comparative attention.
-
-    Directly compares per-peak explanation residuals across all `K` candidates in the same bag:
-      - Linear-intensity unexplained residual `U_lin = w_lin * (1 - resp)` & leave-one-out best rival diff
-      - Responsibility, gain, hard support, `log_p_det`, calibrated `dmz_ppm` & cross-candidate disagreement `std_k`
-      - 1-layer `CandidateAxisBlock` along `K` independently at every peak `p` fused with spectrum peak context `qp`
-      - 4-head diagnostic-peak attention pooling biased by linear intensity + cross-candidate disagreement
-    Strictly candidate-permutation equivariant & mean-centered across `K`.
-    """
-
     N_PK_FEAT = 18
 
     def __init__(self, d_spec: int, d_duel: int, d_pd: int = 64, n_heads: int = 4, gate_init: float = 0.05):
@@ -745,13 +659,6 @@ class PeakResidualDuelBlock(nn.Module):
 
 
 class AtomPeakCrossAttn(nn.Module):
-    """Fine-grained Atom-to-Peak Cross-Attention (`use_atom_peak=True`).
-
-    Lets every molecule atom embedding `mol_atoms (N_mol, A, d_mol)` directly attend to all spectrum
-    peak + neutral-loss tokens `qp (B_q, P, d_spec)` via one fused SDPA call (not restricted to
-    2-bond MAGMa fragment masks!), pooling into a strictly zero-initialized residual added to `h_base`.
-    """
-
     def __init__(
         self,
         d_mol: int,
@@ -832,18 +739,6 @@ class AtomPeakCrossAttn(nn.Module):
 
 
 class PeakAtomCrossAttnV2(nn.Module):
-    """2-Layer Zero-Prior-Bypass Peak-to-Atom Cross-Attention over Top-K observed & unexplained MS/MS peaks.
-
-    Design guarantees (SpecUni v35-Unfrozen-PeakXAttn):
-      1. Atoms query Top-K observed MS/MS peaks encoded with `(m/z, log_int, neutral_loss = pmz - mz, qp)`
-         modulated by candidate-specific unexplained Head-1 residuals `(1 - resp, w_norm*(1 - resp), 1 - supp)`.
-      2. Zero static-atom bypass: `u` accumulates strictly peak-retrieved context (`ctx`), preventing static
-         molecular complexity priors from leaking into SwapGuard when the GNN trunk is unfrozen.
-      3. Exact `0.0 ULP` candidate-permutation equivariance (no cross-candidate reduction inside the block).
-      4. Feeds BOTH `h_base` (`r_cross` / `h_cand`) and `SpecUniDuelHead`'s `Z` (`s_duel`).
-      5. T4-safe FP16 via fused `F.scaled_dot_product_attention` with QK RMSNorm and Top-K peak cap (`K <= 48`).
-    """
-
     def __init__(
         self,
         d_mol: int,
@@ -1032,15 +927,6 @@ class PeakAtomCrossAttnV2(nn.Module):
 
 
 class RegimeScoreScales(nn.Module):
-    """Acquisition-conditioned 4-regime `beta_fwd(has_ce, is_multi)` & `beta_duel(has_ce, is_multi)` (SpecUni v36).
-
-    Regimes (100% observable candidate-independent bag metadata, exact 0.0 ULP candidate-permutation invariant):
-      0: `ce_present & multi_scan` -> `beta_fwd` init `1.00` (preserves razor-sharp multi-CE Head-1 `ll_fwd`!)
-      1: `ce_present & 1_scan`     -> `beta_fwd` init `0.40`
-      2: `ce_absent  & multi_scan` -> `beta_fwd` init `0.40`
-      3: `ce_absent  & 1_scan`     -> `beta_fwd` init `0.40`
-    """
-
     def __init__(self) -> None:
         super().__init__()
         inv100 = math.log(math.expm1(1.00))
@@ -1056,10 +942,6 @@ class RegimeScoreScales(nn.Module):
 
 
 def compute_bag_regime_id(s_ce: torch.Tensor, sv_in: torch.Tensor) -> torch.Tensor:
-    """Compute candidate-independent 4-regime index `(B_q,) in {0, 1, 2, 3}` from `(s_ce, sv_in)`.
-
-    0: ce_present & multi_scan, 1: ce_present & 1_scan, 2: ce_absent & multi_scan, 3: ce_absent & 1_scan.
-    """
     sv = sv_in.bool()
     is_multi = sv.sum(dim=-1) > 1
     ce_valid = torch.isfinite(s_ce) & (s_ce > 0.0)
@@ -1069,15 +951,6 @@ def compute_bag_regime_id(s_ce: torch.Tensor, sv_in: torch.Tensor) -> torch.Tens
 
 
 class SpecUniDuelHead(nn.Module):
-    """Head 3: Spectrum-gated antisymmetric pairwise arbitrator over detached O[p,k], U[g,j,k], and h_cand diffs.
-
-    Guarantees:
-      - Exact algebraic antisymmetry: `A_neural(i, j | S) == -A_neural(j, i | S)`
-      - Exact candidate-permutation equivariance
-      - Bounded by `duel_bound = 3.0` and gated by candidate-symmetric `bag_spec_gate(S)`
-      - Zero-init last layer -> exact step-0 parity (`s_duel == 0`)
-    """
-
     def __init__(self, cfg: SpecUniConfig):
         super().__init__()
         self.cfg = cfg
@@ -1743,11 +1616,6 @@ def compute_mol_spd_and_arom(
     mol_bond_adj: torch.Tensor,
     atom_valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute exact clamped shortest-path distance `spd in {0..7}` and `same_arom_sys` on GPU via batched BMM.
-
-    Zero RDKit, zero host-GPU syncs, `torch.compile(..., dynamic=True)` friendly.
-    `spd == 0` for valid self-pairs, `1..6` for exact shortest path length, `7` for `>= 7` / unreachable / padded.
-    """
     dev = mol_bond_adj.device
     A = mol_bond_adj.shape[1]
     valid_pair = atom_valid[:, :, None] & atom_valid[:, None, :]
@@ -1787,8 +1655,6 @@ def compute_mol_spd_and_arom(
 
 
 class AtomGraphormerBlock(nn.Module):
-    """Pre-Norm Global Atom Self-Attention with QK-Norm, additive pair bias, and zero-init SwiGLU FFN."""
-
     def __init__(self, d_model: int, n_heads: int = 8, ffn_mult: int = 4, dropout: float = 0.10):
         super().__init__()
         if d_model % n_heads != 0:
@@ -1841,12 +1707,6 @@ class AtomGraphormerBlock(nn.Module):
 
 
 class MolGraphormer(nn.Module):
-    """Global Graph-Transformer on dense heavy-atom states `(N_mol, A_max, d_mol)` with SPD + bond + aromatic + hetero pair bias.
-
-    Exact identity at initialization (all block residual output projections are zero-initialized), so warm-starting
-    a converged SpecUni checkpoint with `use_mol_graphormer=True` is bit-exact at step 0.
-    """
-
     def __init__(self, d_model: int, n_layers: int = 2, n_heads: int = 8, ffn_mult: int = 4, dropout: float = 0.10):
         super().__init__()
         self.n_heads = n_heads
@@ -1899,20 +1759,6 @@ class MolGraphormer(nn.Module):
 
 
 class GrammarFreeNLChannel(nn.Module):
-    """Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (`SpecUni v11-grammarfree`).
-
-    Attacks 2-cut enumerator blindness (3+-cut cascades, ring rearrangements, retro-Diels-Alder,
-    `[M+Na]+`/`[M+NH4]+` carrier-retaining losses, M+1/M+2 isotopes) via:
-      1. `O(B_q)` rich continuous peak-loss query (`mz`, exact FP64 `nl = pmz - mz`, `mz/pmz`,
-         exact Fourier features, `adduct`, `polarity`, `ce`, and multi-scan `qp` context).
-      2. `O(N_mol)` K/V projection on `mol_atoms` + unmasked 4-head peak-to-atom SDPA over ALL
-         valid candidate atoms (ZERO 2-cut `frag_atoms` mask!).
-      3. Dual zero-init injection (exact step-0 warm-start parity):
-         (a) `gf_to_x(h_gf)` residual into `x` right before `cross_layers[0]`;
-         (b) `alpha_gf * sum_p(w_norm_p * delta_ll_gf)` candidate-centered log-likelihood
-             residual into `r_cross` (automatically SwapGuard-regularized via `r_cross_perm`).
-    """
-
     def __init__(
         self,
         d_spec: int,
@@ -2088,7 +1934,6 @@ class GrammarFreeNLChannel(nn.Module):
 def _presorted_pair_chunks(
     pair_row: torch.Tensor, eff_n: int, pair_chunk: int
 ) -> list[tuple[int, int, int, int]]:
-    """Compute row-aligned `(p0, p1, r_lo, r_hi)` slices over non-decreasing `pair_row[:eff_n]`."""
     if eff_n <= 0:
         return []
     pr_eff = pair_row[:eff_n]
@@ -2126,8 +1971,6 @@ def _presorted_pair_chunks(
 
 
 class SpecUni(nn.Module):
-    """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
-
     _INFER_PAIR_CHUNK: int = 32_768
 
     def __init__(self, cfg: SpecUniConfig):
@@ -2445,7 +2288,6 @@ class SpecUni(nn.Module):
         self._latent_ce_frozen = False
 
     def freeze_head1(self, *, freeze_latent_ce: bool = False) -> int:
-        """Freeze Head-1 (`self.forward_v5`, and optionally pretrained `self.latent_ce_est`) so `ll_fwd` runs under `torch.no_grad()`."""
         n_frozen = 0
         for p in self.forward_v5.parameters():
             p.requires_grad_(False)
@@ -2489,11 +2331,6 @@ class SpecUni(nn.Module):
         return F.softplus(self.beta_ion_raw)
 
     def load_forward_v5_warm_start(self, ckpt_path: Path) -> None:
-        """Warm-start the shared molecule/fragment trunk & Head 1 from Forward-v5/v6 (`ema_fixed.pt` / `ema_best.pt`).
-
-        If the checkpoint was trained with `ForwardPhysicsV5(use_latent_ce=True)` (e.g. `Forward-v6b`),
-        transfers its 10 `latent_ce.*` tensors cleanly into `self.latent_ce_est` when enabled.
-        """
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["weights"] if isinstance(ck, dict) and "weights" in ck else (
             ck["model"] if isinstance(ck, dict) and "model" in ck else ck
@@ -2516,11 +2353,6 @@ class SpecUni(nn.Module):
             raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
 
     def load_head1_from_specuni_ckpt(self, ckpt_path: Path, *, include_latent_ce: bool = False) -> int:
-        """Load Head-1 (`forward_v5.*`) weights from a SpecUni checkpoint, leaving other modules freshly initialized.
-
-        When `include_latent_ce=True` and `self.latent_ce_est` is enabled, also transfers `latent_ce_est.*`
-        strictly when present with matching shapes (independent of `d_cross`).
-        """
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
         prefix = "forward_v5."
@@ -2554,7 +2386,6 @@ class SpecUni(nn.Module):
         return len(fwd_sd)
 
     def load_latent_ce_from_specuni_ckpt(self, ckpt_path: Path) -> int:
-        """Load shape-matching `latent_ce_est.*` weights from a SpecUni checkpoint (returns tensor count)."""
         if self.latent_ce_est is None:
             return 0
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -2581,7 +2412,6 @@ class SpecUni(nn.Module):
         bilat_bag: torch.Tensor | None,
         cand_valid: torch.Tensor,
     ) -> torch.Tensor | None:
-        """Compute non-positive calibrated bilateral unexplained-peak penalty `(B_q, C)`."""
         if self.bilat_w_raw is None or bilat_bag is None:
             return None
         w = F.softplus(self.bilat_w_raw.float())
@@ -2589,11 +2419,6 @@ class SpecUni(nn.Module):
         return torch.where(cand_valid, sc, torch.zeros_like(sc))
 
     def load_head1_and_duel_from_specuni_ckpt(self, ckpt_path: Path) -> tuple[int, int, list[str]]:
-        """Load `forward_v5.*` (strictly) AND compatible `duel_head.*` weights from a SpecUni checkpoint.
-
-        New submodules (e.g. `duel_head.peak_duel.*`) and all other modules (`cross_layers.*`, `atom_peak.*`,
-        `spec.*`, `absent_*`, `ionize_head.*`, etc.) remain freshly initialized.
-        """
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
 
@@ -2629,7 +2454,6 @@ class SpecUni(nn.Module):
         return len(fwd_sd), len(duel_sd), list(missing_d)
 
     def enable_library_rag(self) -> None:
-        """Attach Flash v3 LibraryDonorReadout (Stage 2b) + optional FormulaDonorDiffRefiner if not already enabled."""
         if self.lib_readout is None:
             self.cfg.use_library_rag = True
             self.lib_readout = LibraryDonorReadout(
@@ -2664,10 +2488,6 @@ class SpecUni(nn.Module):
         mol_is_hetero: torch.Tensor | None = None,
         precomputed_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> MolTrunkOut:
-        """Run shared pure-graph MoleculeEncoder + optional MolGraphormer + FragmentCascade + IonizeSubHead ONCE (`O(N_mol)`).
-
-        ZERO `domain_id`, ZERO `lib_id`, ZERO `CountFP` enter this method.
-        """
         fwd = self.forward_v5
         head1_frozen = bool(getattr(self, "_head1_frozen", False))
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in mol_batch.items()}
@@ -2794,7 +2614,6 @@ class SpecUni(nn.Module):
         *,
         nl_static_feat: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run candidate-independent dead-scan veto, soft grass (tau=0.01), and MultiScanBagEncoder ONCE (`O(B_q)`)."""
         mz = spec_batch["mz"]
         w_in = spec_batch["w"]
         pv_in = spec_batch["peak_valid"]
@@ -2855,7 +2674,6 @@ class SpecUni(nn.Module):
         precomputed_match=None,
         overflow_stats: dict[str, int] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
         if (
             (not self.cfg.clean_head1_math)
             and getattr(self, "_head1_frozen", False)
@@ -3577,7 +3395,6 @@ class SpecUni(nn.Module):
         pair_row: torch.Tensor | None = None,
         presorted: bool = True,
     ):
-        """Compiled Head-1 post-processing: per-peak residuals, fragment emb, top-T absent ions, scan features."""
         dev = peak_spec.device
         S = spec_valid.shape[0]
         Q = peak_spec.shape[0]
@@ -3721,7 +3538,6 @@ class SpecUni(nn.Module):
         hits: int = 8,
         presorted: bool = True,
     ) -> torch.Tensor:
-        """Ultra-fast (~1.5 ms) Head-1 bilateral_ll at shifted `delta_ppm`, reusing cached `log_p_all` & `noise`."""
         fwd = self.forward_v5
         full = fwd_batch | fwd_physical
         row_spec = fwd_batch["row_spec"].long()
@@ -3816,7 +3632,6 @@ class SpecUni(nn.Module):
         scale_precomputed: bool = False,
         overflow_stats: dict[str, int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Eval-only Head-1 Multi-CE {10,20,40,60} eV views for missing-CE scans reusing `projected` ONCE."""
         fwd = self.forward_v5
         row_spec = indexed["row_spec"]
         pair_row = indexed["pair_row"]
@@ -4424,7 +4239,6 @@ class SpecUni(nn.Module):
         )
 
     def _pool_peaks(self, x: torch.Tensor, p_valid_pair: torch.Tensor) -> torch.Tensor:
-        """Pool peak states `(N_pair, P, d)` -> `(N_pair, d)` via 4-slot Peak PMA or 4-head peak_pool."""
         N_pair = p_valid_pair.shape[0]
         x_ln = self.peak_ln(x)
         if self.cfg.use_attn_pooling and self.peak_pma_q is not None and self.peak_pma_cross is not None:
@@ -4514,13 +4328,6 @@ class SpecUni(nn.Module):
         B_q: int,
         C: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Peak-level In-Context Library cross-attention + Rank-4 Co-Variation pair bias.
-
-        Fully torch.compile-friendly (zero .item(), zero host-GPU syncs):
-          - Independent bag-level conditioning dropout (p=in_ctx_drop_prob) on analog_ok and exact_ok.
-          - Strict same_metric_key masking on the analog branch (`analog_ok &= ~same_metric_key`).
-          - Exact NoRAG parity when donor_valid=False or step-0 zero-init.
-        """
         assert self.in_ctx_fusion is not None and self.in_ctx_cov_proj is not None
         P = peak_valid.shape[1]
         r_peak = lib_peak.shape[2]
@@ -4624,7 +4431,6 @@ class SpecUni(nn.Module):
         tta_h2_cache: dict | None = None,
         nl_static_feat: torch.Tensor | None = None,
     ) -> tuple:
-        """Head 2: TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
         B_q = mz.shape[0]
         C = cand_mol.shape[1]
 
@@ -4808,13 +4614,6 @@ class SpecUni(nn.Module):
         cand_formula_id: torch.Tensor | None,
         checkpoint_layers: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """1-Step Analysis-by-Synthesis Recycling (SpecUni v8-recycle).
-
-        Computes the detached Pass-0 posterior & consensus peak explanation, feeds the 6-dim
-        unexplained/rival residual into one comparative `TreeCrossAxialLayer` (with strict
-        stop-grad on Pass-0 states), and returns `(h_rec, r_rec)`. At eval time when
-        `C > recycle_eval_k > 0`, runs only on the top-`recycle_eval_k` finalists by `score_0`.
-        """
         assert self.recycle_in is not None and self.recycle_layer is not None
         assert self.recycle_ln is not None and self.recycle_head is not None
         B_q, C, P = resp_p.shape
@@ -4931,7 +4730,6 @@ class SpecUni(nn.Module):
 
     @staticmethod
     def _max_valid_lib_sim(library: LibraryEvidence | None, cand_valid: torch.Tensor) -> torch.Tensor | None:
-        """Return masked per-query max library similarity `(B_q,)` without leaking padded/quarantined donor slots."""
         if library is None:
             return None
         max_lib_sim = None
@@ -4976,7 +4774,6 @@ class SpecUni(nn.Module):
         score_0_c1: torch.Tensor | None = None,
         regime_id: torch.Tensor | None = None,
     ) -> SpecUniOut:
-        """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
         need_s0 = bool(
             self.lib_readout is not None
@@ -5079,7 +4876,6 @@ class SpecUni(nn.Module):
         bag_spec_gate: torch.Tensor,
         max_lib_sim: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        """Head 4: Calibrated null-candidate logit `z_absent` and `p_absent = sigmoid(z_absent - lse_cand)`."""
         if self.absent_q_att is None or self.absent_q_proj is None or self.absent_mlp is None:
             return None, None
         dev = qp.device
@@ -5148,7 +4944,6 @@ class SpecUni(nn.Module):
         s_bilat: torch.Tensor | None = None,
         regime_id: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + beta_duel * s_duel (+ s_bilat)`."""
         if self.beta_regime is not None and regime_id is not None:
             bf, bd = self.beta_regime(regime_id)
         else:
@@ -5170,7 +4965,6 @@ class SpecUni(nn.Module):
         cand_valid: torch.Tensor,
         ion_obs: dict[str, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Compute `LL_ion (B_q, C)` from `theta_ion` and scale-invariant `BagObservation` tensors."""
         B_q, C = cand_mol.shape
         if ion_obs is None or not ion_obs:
             return torch.zeros((B_q, C), dtype=torch.float32, device=cand_mol.device)
@@ -5222,7 +5016,6 @@ class SpecUni(nn.Module):
         tta_h2_cache: dict | None = None,
         nl_static_feat: torch.Tensor | None = None,
     ) -> SpecUniOut:
-        """Full unified forward pass combining Shared Trunks + Heads 1, 2, 3, 4."""
         B_q, C = cand_mol.shape
         spec_batch["mz"].shape[1]
         dev = cand_mol.device

@@ -1,5 +1,3 @@
-"""Validate reconstruction on fitting molecules and save the first complete projected shard."""
-
 from time import perf_counter
 
 import numpy as np

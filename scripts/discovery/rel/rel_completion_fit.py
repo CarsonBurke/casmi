@@ -1,5 +1,3 @@
-"""Training labels only. Census of exact inverse legal edits on the 70,902 FIT graphs."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -55,7 +53,6 @@ def load(pin, stage="contacts"):
 
 
 def evidence():
-    """Check menu seals before opening the FIT-only graph and physical witness labels."""
     from scripts.discovery import fit_routes_menu, fit_structure_issue
 
     for root, pin in ((fit_routes_menu.ROOT, RAW), (fit_structure_issue.ROOT / "fit", SUPPLIED)):
@@ -218,6 +215,6 @@ def issue(profile_pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--profile-pin")
     issue(p.parse_args().profile_pin)

@@ -1,5 +1,3 @@
-"""Index every legal TRAIN formula offer. No answer or prediction is opened."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +46,6 @@ class Block:
 
 @njit(cache=True, nogil=True)
 def hit_counts(start, code, alias, off):
-    """Each occurrence contributes the entire list of hits of its mass class."""
     count = np.empty(len(start) - 1, np.uint16)
     for i in range(len(count)):
         n = 0
@@ -62,7 +59,6 @@ def hit_counts(start, code, alias, off):
 
 
 def compare(sid, inv, sites, old, old_sites):
-    """Compare every native field on the intersection, before compression."""
     a, b = np.searchsorted(old.sid, [sid[0], sid[-1] + 1])
     draw = np.searchsorted(sid, old.sid[a:b])
     local = np.flatnonzero(sid[draw] == old.sid[a:b])
@@ -228,7 +224,7 @@ def append(sink, item):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue", "verify"))
     parser.add_argument("--pin")
     a = parser.parse_args()

@@ -1,12 +1,3 @@
-"""Preflight a proposed outer cohort using owner metadata only.
-
-Use the complete W1 owner axis and *all* panel views, including aliases and
-views outside the exact mix. Supply the union of upstream fits (including
-null targets), selection reads and prior disclosures on that same axis.
-A cumulative interval never refunds a disclosed family. This checks declared
-exposure only. It cannot establish that the caller's history is complete.
-"""
-
 import numpy as np
 
 from casmi.eval.replay import require
@@ -29,11 +20,6 @@ def _families(values):
 
 
 def require_clean_candidate(original, view_qids, view_families, *, held, fit, selection, disclosed):
-    """Reject the entire proposed cohort on overlap. Never trim it after selection.
-
-    Masks are boolean per original owner. Include the whole roster behind each
-    disclosed aggregate, even for failed gates and unpublished losing arms.
-    """
     original = _families(original)
     links = _families(view_families)
     qids = _array(view_qids)

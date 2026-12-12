@@ -1,5 +1,3 @@
-"""One-shot exact owner/digest lookup. The executable benchmark reads synthetic inputs only."""
-
 from __future__ import annotations
 
 import time
@@ -13,7 +11,6 @@ DIGEST = KEYS[1]
 
 
 def direct(ranked, targets):
-    """Reference left join. Per-owner candidate digests are unique in the signed ranking."""
     result = targets.join(ranked, on=KEYS, how="left", maintain_order="left")["rank"].fill_null(0)
     if len(result) != len(targets):
         raise ValueError("duplicate candidate for owner and digest")
@@ -21,7 +18,6 @@ def direct(ranked, targets):
 
 
 def reversed_join(ranked, targets):
-    """Build on the smaller inputs and scatter matched ranks back to the original slots."""
     hits = ranked.join(targets.with_row_index("slot"), on=KEYS, how="inner")
     result = np.zeros(len(targets), dtype=np.int32)
     result[hits["slot"].to_numpy()] = hits["rank"].to_numpy()
@@ -33,7 +29,6 @@ def hash16(values):
 
 
 def prefix16(values):
-    """Use the four-byte inline prefix of each Arrow string view, honoring sliced offsets."""
     import pyarrow as pa
 
     parts = []
@@ -51,7 +46,6 @@ def prefix16(values):
 
 
 def filter_join(ranked, targets, pack):
-    """Equal strings have equal short hashes. A positive filter response never decides a match."""
     keep = np.zeros(1 << 16, bool)
     keep[pack(targets[DIGEST])] = True
     selection = np.flatnonzero(keep[pack(ranked[DIGEST])])
@@ -59,7 +53,6 @@ def filter_join(ranked, targets, pack):
 
 
 def first_ranks(ranked, targets):
-    """Return a rank per target in original order, with zero for all nonmatches."""
     return filter_join(ranked, targets, hash16)
 
 
@@ -68,7 +61,6 @@ def prefix_ranks(ranked, targets):
 
 
 def synthetic(case):
-    """Exactly 60,183 positions. Only the last two owners are empty."""
     if case not in ("sparse", "dense", "fragmented", "prefix_collision"):
         raise ValueError("unknown workload")
     rng = np.random.default_rng(37485)

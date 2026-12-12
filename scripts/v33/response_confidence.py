@@ -1,9 +1,3 @@
-"""Fit calibrated likelihood ratios, then issue frozen held and transfer votes.
-
-The fitter reads only the measured training projection. Publication reads
-ordered anonymous candidate columns. Direct and correctness are judge-only.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -50,7 +44,6 @@ def array(root, meta, key):
 
 
 def independent(raw, obs, q, off, graph, scans, reverse=False, chunk=512):
-    """Only gather requested scans. Caller excludes empty scans before reduction."""
     require(
         len(off) == len(raw) + 1
         and off[0] == 0
@@ -183,7 +176,7 @@ def issue(frozen):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     command = p.add_subparsers(dest="command", required=True)
     command.add_parser("fit")
     command.add_parser("issue").add_argument("--frozen", required=True)

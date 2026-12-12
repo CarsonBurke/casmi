@@ -1,5 +1,3 @@
-"""Audit the private, guarded v1 rehearsal. Never grades a competition query."""
-
 import argparse
 import csv
 import inspect
@@ -231,7 +229,6 @@ def check(output, spec):
 
 
 def kernel_identity():
-    """Run inside the interpreter of the authenticated Kaggle CLI."""
     import json
     import sys
 
@@ -295,7 +292,7 @@ def fetch(output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--status", action="store_true")
     group.add_argument("--source-only", action="store_true")

@@ -1,5 +1,3 @@
-"""Prespecified sensitivity masks. Use only after the full issuance is signed."""
-
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +23,6 @@ def _masks(ids, doc):
 
 
 def masks(ids, pin):
-    """Negative controls only. Never use a sensitivity result to redefine the primary denominator."""
     raw = SCREEN.read_bytes()
     require(not SCREEN.is_symlink() and hashlib.sha256(raw).hexdigest() == DIGEST, "changed screen")
     doc = json.loads(raw)
@@ -43,7 +40,6 @@ def masks(ids, pin):
 
 
 def counts(ids, pin):
-    """Projection of the old pack selector against the signed, unfiltered query roster."""
     from io import BytesIO
 
     excluded = masks(ids, pin)

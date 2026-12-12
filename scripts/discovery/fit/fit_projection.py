@@ -1,9 +1,3 @@
-"""Read the fixed (0,) TRAIN complement without opening any whole-TRAIN data.
-
-The trusted issuer is fit_projection_build. Only its checked release belongs
-in the model worker. The parent still verifies the raw stream with Plan.fit.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -87,7 +81,6 @@ def _pairs(root, binding):
 
 
 def fit_rows():
-    """Exact signed physical pairs, in the order checked by Plan.fit."""
     return _pairs(ROOT, _binding())
 
 
@@ -130,5 +123,4 @@ def _open(root, pin):
 
 
 def load() -> data.Inputs:
-    """The exact 38057 Inputs for the model worker. No role choice or caller pin."""
     return _open(ROOT, RECEIPT_SHA)

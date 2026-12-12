@@ -1,5 +1,3 @@
-"""Independent tiny Gaussian checks of the shared acquisition-slope model."""
-
 import math
 
 import numpy as np
@@ -9,7 +7,6 @@ from scripts.v35 import replicate_noise_slope as slope
 
 
 def dense(model, d, z):
-    """Marginalize one Gaussian slope as a full covariance and whiten literally."""
     mean = model["beta"] * d
     covariance = model["sigma2"] * np.eye(len(d)) + model["tau2"] * np.outer(d, d)
     chol = np.linalg.cholesky(covariance)

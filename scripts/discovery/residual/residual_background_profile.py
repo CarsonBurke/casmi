@@ -1,5 +1,3 @@
-"""Profile signed FIT training with no publication. Check live residual parity first."""
-
 from __future__ import annotations
 
 import argparse
@@ -100,7 +98,7 @@ class Profile:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sources", required=True)
     with usage.Scope() as scope:
         _, report = route_training.run(Profile(), parser.parse_args().sources, profile=True)

@@ -1,5 +1,3 @@
-"""Reconstruct mid-training states without changing the original 40921 trajectory."""
-
 import json
 import sys
 from pathlib import Path

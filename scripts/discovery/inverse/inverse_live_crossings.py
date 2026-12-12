@@ -1,5 +1,3 @@
-"""Decompose frozen rank changes by origin for the open development sample."""
-
 import json
 from pathlib import Path
 

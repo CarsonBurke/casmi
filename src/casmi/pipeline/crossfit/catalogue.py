@@ -1,17 +1,3 @@
-"""The intact catalogue every judged list is read from, with per-row prior features computed the same way for every row.
-
-Rows 0:N are the isomer store (`data/e2s/isomers`: PubChem, COCONUT, LOTUS; mass-sorted formula groups). Rows N:N+X
-are the extension: structures of the curated catalogues (HMDB, ChEBI, LIPID MAPS, NPAtlas, COCONUT 2026, LOTUS) that
-the store lacks, charged ones included, sorted by mass. Spectral-library sources (`massbank_2026`, `massspecgym_15`,
-`train:*`) are not catalogues: a row that exists because the structure was measured is evidence for a judged
-structure, so none is here. Nothing is ever deleted for a query.
-
-`prior` (rows, len(PRIOR)) float16 holds database facts only (membership flags and annotation counts); no column
-depends on the corpus, a split or a query.
-
-    uv run python -m casmi.crossfit.catalogue      # writes OUT/catalogue/
-"""
-
 from __future__ import annotations
 
 import json
@@ -62,13 +48,12 @@ def build(workers: int = 4) -> dict:
         prior[:n, col[f"log1p_{c}"]] = np.log1p(np.maximum(v[db_row], 0))
         del v
     flags = np.load(STORE / "flags.npy", mmap_mode="r")[:]
-    for bit, name in enumerate(FLAGS):  # the store's bits: a representative carries its tautomers' sources too
+    for bit, name in enumerate(FLAGS):
         prior[:n, col[name]] = (flags >> bit) & 1
     npl = np.load(STORE / "np_likeness.npy", mmap_mode="r")[:]
     prior[:n, col["np_likeness"]] = np.nan_to_num(npl, nan=0.0)
     prior[:n, col["has_np_likeness"]] = np.isfinite(npl)
     prior[:n, col["atoms"]] = np.load(STORE / "atoms.npy", mmap_mode="r")[:] / 32.0
-    # curated membership of store rows, by the database key
     cur = pl.read_parquet(CURATED_PRIOR, columns=["ik14", *CURATED_FLAGS]).group_by("ik14").agg(pl.col(CURATED_FLAGS).any())
     keys = np.asarray(cur["ik14"].to_numpy().astype("S14"))
     order = np.argsort(keys)
@@ -80,7 +65,6 @@ def build(workers: int = 4) -> dict:
         hit = keys[at] == part
         for name in CURATED_FLAGS:
             prior[lo:lo + len(part), col[name]] = hit & cur[name].to_numpy()[order][at]
-    # the extension
     smiles = ext["smiles"].to_list()
     bits = morgan_fingerprints(smiles, workers)
     ok = bits.any(axis=1)
@@ -88,7 +72,7 @@ def build(workers: int = 4) -> dict:
     for i, f in enumerate(ext["formula"].to_list()):
         try:
             formula[i] = formula_vector(parse_formula(f.split("+")[0].split("-")[0]))
-        except Exception:  # noqa: BLE001  an element outside the store's 16: the row keeps a zero formula
+        except Exception:  # noqa: BLE001
             ok[i] = False
     e = prior[n:]
     e[:] = 0
@@ -110,7 +94,6 @@ def build(workers: int = 4) -> dict:
 
 
 class Catalogue:
-    """Memory-mapped arrays over rows 0:N+X. A mass window is two contiguous ranges (store rows, extension rows)."""
 
     def __init__(self):
         self.manifest = json.loads((DIR / "manifest.json").read_text())
@@ -133,7 +116,6 @@ class Catalogue:
         return pl.read_parquet(DIR / "ext.parquet")
 
     def window(self, mass: np.ndarray, ppm: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Per query mass: store rows lo:hi and extension rows lo:hi (extension rows are N + index) within `ppm`."""
         mass = np.asarray(mass, np.float64)
         lo, hi = mass * (1 - ppm * 1e-6), mass * (1 + ppm * 1e-6)
         g_lo, g_hi = np.searchsorted(self.group_mass, lo, "left"), np.searchsorted(self.group_mass, hi, "right")
@@ -141,7 +123,6 @@ class Catalogue:
                 np.searchsorted(self.ext_mass, lo, "left"), np.searchsorted(self.ext_mass, hi, "right"))
 
     def ext_row_of(self, metric_keys: list[str]) -> np.ndarray:
-        """Extension index of each metric key, -1 if none."""
         index = {k: i for i, k in enumerate(self.ext["metric_key"].to_list())}
         return np.array([index.get(k, -1) for k in metric_keys], np.int64)
 

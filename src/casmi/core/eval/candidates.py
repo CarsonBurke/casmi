@@ -1,15 +1,3 @@
-"""Candidate retrieval: every database structure within a ppm window of each query's neutral mass.
-
-Queries come from the eval splits (or the test set). The query mass is the median neutral mass
-implied by its spectra's precursor m/z and adducts. Candidates from PubChem ∪ COCONUT ∪ LOTUS and
-the reference library (`casmi.data.library`) use standard InChIKey14 rows. The signed drawing catalogue adds
-separate row IDs for alternate exact scoring identities. The competition's metric key (the
-InChIKey14 of the RDKit tautomer-canonical form) is expensive, so it is computed only where needed:
-to label the truth (rows at the true mass) and, later, to merge tautomers within a ranked shortlist.
-
-    uv run python -m casmi.eval.candidates --queries data/splits/queries.parquet --out data/eval/candidates.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +23,6 @@ LEGACY_KEY_CACHE = CACHE / "metric_keys_nostereo"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
-    """Median neutral mass per query from its spectra (`spectra` holds spectrum-store row indices), by qid."""
     adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list()}
     rows = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "idx"})
     sel = meta.with_row_index("idx").join(rows, on="idx").select("qid", "adduct", "precursor_mz")
@@ -53,12 +40,6 @@ MEASURED_POOLS = ("np", "e180")
 
 
 def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.DataFrame:
-    """Query masses for the eval (qid, query_mass): `query_masses`, except that queries of
-    `EXACT_PRECURSOR_POOLS` get their truth's mass shifted by a ppm error drawn from the test
-    instrument's query-mass errors (`MEASURED_POOLS`). Their recorded precursors would otherwise put the
-    truth within 0.5 ppm in half the queries (an eighth on the test instrument), making mass evidence
-    far stronger than on the test. `queries` has qid, pool, mass (the truth's neutral mass), spectra.
-    """
     masses = query_masses(queries, meta).join(queries.select("qid", "pool", "mass"), on="qid").sort("qid")
     measured = masses.filter(pl.col("pool").is_in(MEASURED_POOLS))
     errors = ((measured["query_mass"] - measured["mass"]) / measured["mass"] * 1e6).to_numpy()
@@ -70,10 +51,6 @@ def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.
 
 def metric_keys(smiles: list[str], workers: int, *, store: Path | None = None,
                 counts: dict[str, int] | None = None, require_cached: bool = False) -> pl.DataFrame:
-    """(smiles, key) of each distinct entry of `smiles`: metric keys (null where RDKit gives none) from the
-    project-wide key store (`casmi.chem.metric_keys`), or from the `chem.MetricKeys` store at `store` (another
-    checkout's shared one, say). Optional `counts` records hits and misses for
-    the distinct SMILES at the store lookup."""
     want = pl.Series("smiles", smiles, dtype=pl.String).drop_nulls().unique()
     keys = chem.MetricKeys(store).keys(want.to_list(), workers, counts=counts, require_cached=require_cached)
     return pl.DataFrame({"smiles": want, "key": pl.Series(keys, dtype=pl.Binary).cast(pl.String)}).with_columns(
@@ -84,11 +61,6 @@ BUCKET = 100.0
 
 
 def window_buckets(windows: pl.DataFrame) -> pl.DataFrame:
-    """Expand (lo, hi) mass windows into the integer buckets they overlap (column `bucket`).
-
-    A range join of many windows against the 91M-row DB is super-linear in DuckDB; joining on the
-    bucket is a hash join in one scan, followed by the exact window filter.
-    """
     return windows.with_columns(
         pl.int_ranges((pl.col("lo") * BUCKET).floor().cast(pl.Int64), (pl.col("hi") * BUCKET).floor().cast(pl.Int64) + 1)
         .alias("bucket")
@@ -98,7 +70,6 @@ def window_buckets(windows: pl.DataFrame) -> pl.DataFrame:
 def retrieve(
     masses: pl.DataFrame, ppm: float, library: pl.DataFrame, threads: int = 16, *, database: Path | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """DB rows (one per query × ik14) and library rows within `ppm` of each query mass."""
     q = masses.with_columns(lo=pl.col("query_mass") * (1 - ppm * 1e-6), hi=pl.col("query_mass") * (1 + ppm * 1e-6))
     with duckdb.connect(config={"threads": threads}) as con:
         con.register("q", window_buckets(q).to_arrow())
@@ -117,7 +88,6 @@ def retrieve(
 
 
 def _hill(formula: str | None) -> str | None:
-    """Canonical neutral Hill string, so formulas written by different sources compare equal."""
     try:
         counts = parse_formula(formula)
     except (ValueError, TypeError):
@@ -127,14 +97,6 @@ def _hill(formula: str | None) -> str | None:
 
 
 def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Series:
-    """`is_true` for (qid, smiles, formula) rows given truth (qid, true_key, true_formula, true_smiles).
-
-    Exact and cheap: the metric key (tautomer canonicalisation, ~ms per structure) is computed only for
-    rows sharing the truth's formula and skeleton (`casmi.structure.skeleton`), both of which every tautomer
-    shares. The skeleton is a prefilter only: a structure with an id in the structure stores reads its stored one;
-    the rest (most generated candidates) get `skeleton_digest` on the spot, for the same-formula rows alone, and
-    are not added to the stores. A structure with no skeleton (RDKit cannot parse it) matches nothing.
-    """
     forms = pl.concat([rows["formula"], truth["true_formula"]]).unique().drop_nulls()
     hill = pl.DataFrame({"formula": forms, "hill": [_hill(f) for f in forms.to_list()]})
     truth = truth.join(hill.rename({"formula": "true_formula", "hill": "true_hill"}), on="true_formula")
@@ -153,8 +115,6 @@ def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Ser
 
 
 def library_structures(exclude_mols: np.ndarray | None = None) -> pl.DataFrame:
-    """Reference-library structures (`casmi.data.library`: lib_mol_id, smiles, formula, mono, train_ik14s), minus
-    `exclude_mols`."""
     structures = reference_structures(["mol_id", "key", "smiles", "formula", "mass", "train_ik14s"])
     if exclude_mols is not None:
         structures = structures.filter(~pl.col("mol_id").is_in(exclude_mols.tolist()))
@@ -163,7 +123,6 @@ def library_structures(exclude_mols: np.ndarray | None = None) -> pl.DataFrame:
 
 
 def drawing_variants(path: Path | None = None, *, database: Path | None = None) -> DrawingVariants | None:
-    """Open the signed companion when installed. An explicit path is required to exist."""
     database = DB if database is None else database
     candidate = path or database.with_name(FILENAME)
     if path is None and not candidate.exists():
@@ -174,7 +133,6 @@ def drawing_variants(path: Path | None = None, *, database: Path | None = None) 
 def alternate_candidates(
     masses: pl.DataFrame, variants: DrawingVariants, ppm: float, workers: int, exclusions: Exclusions | None,
 ) -> pl.DataFrame:
-    """Alternate drawings in the same precursor windows, with real source evidence and distinct row IDs."""
     resolved = variants.windows(masses, ppm, workers=workers)
     if exclusions is not None and not exclusions.absent.is_empty():
         absent = exclusions.absent.select(pl.col("qid").cast(resolved.schema["qid"]), metric_key="key")
@@ -190,11 +148,6 @@ def build_candidates(
     exclusions: Exclusions | None = None, *, database: Path | None = None,
     variants: DrawingVariants | None = None,
 ) -> pl.DataFrame:
-    """Retrieve every primary, library and admitted alternate drawing within `ppm` of neutral query mass.
-
-    The scorer's `(qid, ik14)` is a row key. Alternates carry an independent signed row identifier plus their
-    real source and metric keys. Library evidence is exact-metric-key joined for alternate rows.
-    """
     database = DB if database is None else database
     if variants is not None and variants.database != database.resolve():
         raise ValueError("candidate retrieval and drawing variants refer to different databases")
@@ -231,8 +184,6 @@ def build_candidates(
 
 
 def dedupe_tautomers(rows: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
-    """Keep the best-scored row per (qid, metric key), as the metric merges tautomers; rows whose
-    SMILES RDKit cannot key are dropped. Meant for shortlists: keys cost ~ms per structure."""
     keys = metric_keys(rows["smiles"].unique().to_list(), workers)
     return (rows.join(keys, on="smiles", how="left").drop_nulls("key")
             .sort(score, descending=True, nulls_last=True).unique(["qid", "key"], keep="first", maintain_order=True)

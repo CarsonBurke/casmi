@@ -1,5 +1,3 @@
-"""Test whether a top catalogue answer should yield to a structural neighbour."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from casmi.eval.replay import paired, require
 
 
 def nominee(order):
-    """One proposal before seeing any label. Ignore non-catalogue incumbents."""
     if order[0].source == "db":
         return next((i for i, r in enumerate(order) if r.source != "db"), None)
     return None

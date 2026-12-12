@@ -1,5 +1,3 @@
-"""Exposed-set diagnostic of the frozen H incidence and density controls."""
-
 from __future__ import annotations
 
 import json

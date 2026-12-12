@@ -1,5 +1,3 @@
-"""Issue any signed recipe requiring the three-cut top-15 store."""
-
 import numpy as np
 import torch
 

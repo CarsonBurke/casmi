@@ -1,5 +1,3 @@
-"""Issue the two new fits and controls. Restore signed ancestors at pricing."""
-
 from __future__ import annotations
 
 import torch

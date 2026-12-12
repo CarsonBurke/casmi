@@ -1,5 +1,3 @@
-"""Batch compile fixed connectivity programs with independent provenance per block."""
-
 import hashlib
 import json
 import sys

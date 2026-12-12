@@ -1,15 +1,3 @@
-"""Leak-safe evaluation & reporting for IsoFormer on `np500` (+ `table_perm`) and `data/e2s/omni/w1`.
-
-Commands:
-    python -m casmi.isoformer.eval score-table --ckpt runs/isoformer/stage1-1a/ema_best.pt \
-        --table data/tmp/verifier_20261122/np500/table --out data/tmp/gemini_20261124/stage1/1a_np500.parquet \
-        --pool db --mode full
-    python -m casmi.isoformer.eval score-table --ckpt runs/isoformer/stage1-1b/ema_best.pt \
-        --table data/tmp/verifier_20261122/np500/table --out data/tmp/gemini_20261124/stage1/1b_np500_k64.parquet \
-        --pool db --mode topk --proposal data/tmp/verifier_20261122/np500/table/scores/kin2.parquet --topk 64
-    python -m casmi.isoformer.eval report-np500 --scores 1a_np500.parquet --perm 1a_np500_perm.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +57,6 @@ def _backbone_path(ck: Mapping) -> Path:
 
 def load_isoformer(ckpt_path: Path, device: torch.device, *,
                    frozen_only: bool = False) -> tuple[IsoFormer, IsoFormerConfig, Path]:
-    """Load the axial model and its base checkpoint path for callers that only inspect the axial model."""
     ck = load_checkpoint(ckpt_path)
     if frozen_only:
         require_frozen_backbone(ck, ckpt_path)
@@ -83,7 +70,6 @@ def load_scoring_models(
     *,
     backbone_ckpt: Path | None = None,
 ) -> tuple[IsoFormer, IsoFormerConfig, OmniModel]:
-    """Load the axial and kinetic weights as a matched pair, including the trained Omni overlay."""
     ck = load_checkpoint(ckpt_path)
     base_path = backbone_ckpt if backbone_ckpt is not None else _backbone_path(ck)
     backbone = _load_scoring_backbone(ck, ckpt_path, base_path, device)
@@ -137,12 +123,6 @@ def _pack_read_batches(
     n_buckets: int = 3,
     edge_counts: np.ndarray | None = None,
 ) -> tuple[tuple[OmniShape, ...], np.ndarray]:
-    """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
-
-    Bucketing batches into `n_buckets` tight `OmniShape`s (by per-batch instance/edge volume) eliminates 5-10x padding
-    waste on small 1-3 scan queries while keeping exact `QueryReadSet` unit ordering. Capping `max_inst` isolates
-    50-106 scan monster queries into 1-unit batches, cutting peak eval VRAM from ~15 GiB to ~8.5 GiB.
-    """
     pairs_per_inst = ct.frags[rs.i_mol].astype(np.int64)
     unit_pairs = np.add.reduceat(pairs_per_inst, rs.item_off[:-1]) if len(rs) else np.zeros(0, np.int64)
     unit_inst = np.diff(rs.item_off).astype(np.int64) if len(rs) else np.zeros(0, np.int64)
@@ -279,14 +259,6 @@ def _pack_read_batches(
 
 def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64,
                               *, by_formula: bool = False) -> pl.DataFrame:
-    """Chunk scorable rows by query, or by query and formula, with repeated context.
-
-    Returns a DataFrame with columns `(orig_idx, qid, row, unit_q, is_primary)` where:
-    - Chunk 0 holds `[ctx + first (cands - ctx_k) tail]` with `is_primary = True` for all rows.
-    - Chunk `j >= 1` holds `[ctx + next (cands - ctx_k) tail]` with `is_primary = True` ONLY for tail rows.
-    Every `ok` row has `is_primary == True` in exactly one chunk. If `ctx_anchor` is present, `_rk` must put
-    exactly the frozen anchors first, and the returned selection marks them in every chunk.
-    """
     group = ["qid", "formula"] if by_formula else ["qid"]
     ok_df = df.filter(pl.col("ok")).sort(*group, "_rk")
     qids = ok_df["qid"].to_numpy()
@@ -370,7 +342,6 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
 
 def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 32, cands: int = 64,
                           *, by_formula: bool = False) -> pl.DataFrame:
-    """Order candidate groups around frozen, evidence-ranked anchors shared by every chunk."""
     keys = ["qid", "ik14"]
     if not 0 <= ctx_k < cands:
         raise ValueError("fixed context must leave room for candidate tails")
@@ -392,7 +363,6 @@ def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 
 
 
 def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max_units):
-    """Pack the selected physical cells using the same geometry on CPU and in native scoring."""
     sel = sel.with_row_index("sel_cell")
     q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
     uq_stats = (
@@ -416,7 +386,6 @@ def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max
 
 
 def _transfer_scores(res, cands: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
-    """Coalesce per-batch GPU score tensors into one device-to-host transfer."""
     stacked = torch.stack(
         (
             res.score.reshape(-1),
@@ -443,7 +412,6 @@ def _load_compiled_scoring_bundle(
     backbone_ckpt: Path | None = None,
     backbone_sha256: str | None = None,
 ) -> tuple[IsoFormer, IsoFormerConfig, OmniModel, Path]:
-    """Load axial model + backbone overlay once (optionally verifying a relocated SHA-256) and compile hot blocks."""
     ck = load_checkpoint(ckpt_path)
     bb_path = _backbone_path(ck)
     if backbone_sha256 is not None and backbone_ckpt is None:
@@ -484,7 +452,6 @@ def score_table(
     fp_sidecar_path: Path | None = None,
     loaded_models: tuple[IsoFormer, IsoFormerConfig, OmniModel, Path] | None = None,
 ) -> None:
-    """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi.isoformer.fp_sidecar import FpSidecar
@@ -746,7 +713,6 @@ def score_table(
 
 def bag_absent_probabilities(scores: np.ndarray, bags: np.ndarray,
                              logits: Mapping[int, float]) -> tuple[np.ndarray, np.ndarray]:
-    """Finalize native routing in float64, preserving physical row order within each bag."""
     z = np.full(len(bags), np.nan, dtype=np.float64)
     p = np.full(len(bags), np.nan, dtype=np.float64)
     if not logits or not len(bags):
@@ -791,13 +757,6 @@ def score_bags(
     also_norag_out: Path | None = None,
     loaded_models: tuple[IsoFormer, IsoFormerConfig, OmniModel, Path] | None = None,
 ) -> None:
-    """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
-
-    Defaults to `cands=128, max_units=1` so K<=128 views (`w1`, `np500-k128`, `h1-k128`) run as a SINGLE unchunked
-    full bag with exact `ctx_mask`, `z_absent`, and `p_absent`. For wider views (`> cands`), bags are chunked into
-    `[global top-ctx_k anchors + tail]` with `ctx_mask` explicitly pinned to the repeated top-`ctx_k` anchor slots so
-    tail rows can NEVER displace global anchors across chunks.
-    """
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi.isoformer.fp_sidecar import FpSidecar
@@ -1160,7 +1119,6 @@ def score_suite(
     backbone_ckpt: Path | None = None,
     backbone_sha256: str | None = None,
 ) -> None:
-    """Run multiple `score_bags` / `score_table` jobs in one process reusing compiled axial + backbone weights."""
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1235,7 +1193,6 @@ def score_suite(
 
 
 def merge_w1(w1_path: Path, w1_rest_path: Path, out_path: Path) -> None:
-    """Merge `w1` (truth-formula) and `w1-rest` (non-truth-formula) score parquets 1:1 for `lab.py`."""
     d1 = pl.read_parquet(w1_path)
     dr = pl.read_parquet(w1_rest_path)
     merged = pl.concat([d1, dr], how="vertical_relaxed").unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
@@ -1250,7 +1207,6 @@ def merge_w1(w1_path: Path, w1_rest_path: Path, out_path: Path) -> None:
 
 
 def _eval_rr_per_query(df: pl.DataFrame, score_col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Strict metric-key deduped `grouped_rr` per query -> `(qids, rr, rank)`."""
     d = df.sort("qid")
     qids = d["qid"].to_numpy()
     is_true = d["is_true"].to_numpy().astype(bool)
@@ -1272,11 +1228,6 @@ def _paired_boot(a: np.ndarray, b: np.ndarray, n_boot: int = 2000, seed: int = 0
 
 
 def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> dict:
-    """Cross-list calibration of top-1 softmax probability across queries (ECE, Brier, AUROC, acc@conf).
-
-    Uses 2-fold out-of-fold temperature scaling (`tau`) fitted by NLL over each query's candidate list so
-    different scorers' raw logit scales compare fairly for pseudo-labelling confidence (`data/raw/gems`).
-    """
     from scipy.optimize import minimize_scalar
     from sklearn.metrics import roc_auc_score
 
@@ -1352,7 +1303,6 @@ def report_np500(
     lists_audit_path: Path | None = None,
     max_perm_mrr: float | None = 0.11,
 ) -> None:
-    """Comprehensive report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
     from scipy.stats import spearmanr
 
     rows = pl.read_parquet(NP500 / "rows.parquet").filter(pl.col("pool") == "db")
@@ -1484,7 +1434,6 @@ def report_np500(
 
 
 def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
-    """Standalone same-formula report on `data/e2s/omni/w1` by `(pool, class)` and mass band (`>=650 Da`)."""
     t = pl.read_parquet(W1 / "table.parquet", columns=["qid", "ik14", "formula", "is_true", "ok"])
     k2 = pl.read_parquet(W1 / "scores/omni-kin2.parquet", columns=["qid", "ik14", "score"]).rename({"score": "k2_score"})
     sc = pl.read_parquet(scores_path)
@@ -1559,8 +1508,6 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
 
 
 def report_h1(scores_path: Path, bags_dir: Path, out_json: Path | None = None) -> None:
-    """Report IsoFormer standalone performance on frozen `h1-k128` / `h1-full` (primary multi-formula + same_formula,
-    >=550 Da, minor adducts) against `omni_total`, `h1_release_stage2_2q`, and `stage2_score`."""
     bags = pl.read_parquet(bags_dir / "bags.parquet")
     lists = pl.read_parquet(bags_dir / "lists_s3.parquet")
     base = pl.read_parquet(bags_dir / "baselines.parquet")

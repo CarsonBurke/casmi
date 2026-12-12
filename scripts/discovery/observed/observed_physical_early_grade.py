@@ -1,5 +1,3 @@
-"""Open physical early interventions on the signed development populations only."""
-
 from __future__ import annotations
 
 import argparse

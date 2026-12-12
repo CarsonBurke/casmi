@@ -1,5 +1,3 @@
-"""Authenticated, answer-free FIT product menus with both conditional offsets."""
-
 from __future__ import annotations
 
 import json

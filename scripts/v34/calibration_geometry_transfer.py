@@ -1,5 +1,3 @@
-"""Check pair integrability on the fixed, unlabeled transfer acquisition grid."""
-
 from __future__ import annotations
 
 import json

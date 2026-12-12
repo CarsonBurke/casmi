@@ -1,5 +1,3 @@
-"""Compact reach audit, only after the paired lists, scoring and disposition are locked."""
-
 from __future__ import annotations
 
 import json

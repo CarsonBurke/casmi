@@ -1,5 +1,3 @@
-"""Independent adduct arithmetic, sparse truth regression and detached centers."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

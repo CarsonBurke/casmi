@@ -1,5 +1,3 @@
-"""Calibrate the expected change in RR@25 of one write promotion on full .510 issued lists."""
-
 import argparse
 import hashlib
 import json
@@ -26,7 +24,6 @@ MIN_GAIN = [0.0, 0.002, 0.005, 0.01, 0.02, 0.05, float("inf")]
 
 
 def release_order(rows, queries):
-    """Replay with frozen serving features alone; validate complete top-25 keys against the separate native replay."""
     from casmi.aligned.serve import INSERT, INTERCEPT, insert_columns
     from casmi.fusion import z
 
@@ -114,7 +111,6 @@ BIND_COLUMNS = [
 
 
 def build_roster(rows, old, queries, f, side=None):
-    """Build the blind identity features from physical source rows, complete pre-policy order and frozen scores."""
     actual = old.join(rows.select(BIND_COLUMNS), on=[*SOURCE, "metric_key"], validate="1:1")
     w1_head = (
         rows.filter((pl.col("source") == "listed") & pl.col("metric_key").is_not_null())
@@ -256,8 +252,6 @@ def prepare(aprime=False):
 
 
 class Lists:
-    """Observed alternatives and one implicit outside option per acquisition bag."""
-
     def __init__(self, name):
         tab = pl.read_parquet(OUT / f"{name}_features.parquet")
         self.q = (
@@ -374,7 +368,6 @@ def fit(data, ids):
 
 
 def policy_options(rank, write, agree, keys, prob, *, incumbent_count=None):
-    """Best conservative mutation before labels are joined. Indices are local and zero-based."""
     no = dict(candidate=-1, dest=0, pred_gain=0.0, p_selected=0.0)
     n_base = len(rank) if incumbent_count is None else incumbent_count
     head = float(prob[0]) if n_base else 0.0
@@ -434,7 +427,6 @@ def probabilities(features, coef):
 
 
 def admission(old_order, query_features, coeff, gate, threshold):
-    """Price exactly one action; genuinely new proposal keys may have a virtual original rank beyond 25."""
     if threshold == "abstain":
         threshold = float("inf")
     old_order = list(old_order)
@@ -476,7 +468,6 @@ def admission(old_order, query_features, coeff, gate, threshold):
 
 
 def serve_query(old_order, query_features, coeff, gate, threshold):
-    """Return the entire order; unselected external draws cannot take an unoccupied tail slot."""
     choice = admission(old_order, query_features, coeff, gate, threshold)
     out = list(old_order)
     if choice["action"] != "abstain":
@@ -491,12 +482,6 @@ def protected_f0_order(
     incumbent_f0: Mapping[str, float | None],
     edits: Iterable[tuple[str, float | None]],
 ) -> list[str]:
-    """Insert one new identity second if its complete physical F0 beats every incumbent top-25 score.
-
-    Supply competition keys and full native-bag scores for the actual issuing drawings.
-    The first blind drawing for each of the first 16 new keys is binding, even if its score is missing.
-    Return the entire order so the caller can issue its first 25 keys.
-    """
     order = list(old_order)
     seen = set(order)
     if len(seen) != len(order):
@@ -768,7 +753,6 @@ def fixtures():
 
 
 def reliability(frame):
-    """Descriptive calibration on already fixed out-of-source decisions."""
     records = []
     a = frame.filter(pl.col("arm") == "conditional").sort("qid")
     for pool in ["all", "np", "pub", "e180"]:
@@ -929,7 +913,7 @@ def report(name):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["fixtures", "prepare", "evaluate", "report"])
     parser.add_argument("--aprime", action="store_true")
     args = parser.parse_args()

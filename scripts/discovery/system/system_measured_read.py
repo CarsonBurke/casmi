@@ -1,5 +1,3 @@
-"""Replay both locked 25-position listings from the unpadded routes, without labels."""
-
 from __future__ import annotations
 
 import hashlib

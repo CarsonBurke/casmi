@@ -1,5 +1,3 @@
-"""Reconstruct the public training interface and check cross-fitting and paired outcomes."""
-
 import argparse
 import json
 

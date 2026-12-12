@@ -1,9 +1,3 @@
-"""Pack and score sealed np500 candidates with the guarded Stage 2 IsoFormer.
-
-Pack the graph and acquisition tables in a CPU scope. The GPU scope counts kinetic
-edges and reads candidate chunks against the same frozen baseline anchors.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +53,6 @@ def _acquisitions() -> Path:
 
 
 def bound_queries(inputs: Path) -> tuple[pl.DataFrame, Path]:
-    """Read the acquisition list from the sealed C3 panel and match every row to the certified roster."""
     stage = inputs / "panels.json"
     manifest = json.loads((inputs / "manifest.json").read_text())
     stage_digests = [d for p, d in manifest["inputs"].items() if Path(p).name == stage.name]
@@ -248,7 +241,7 @@ def score(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(required=True)
     for name, function in (("prepare", prepare), ("score", score)):
         stage = sub.add_parser(name)

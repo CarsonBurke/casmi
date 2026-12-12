@@ -1,5 +1,3 @@
-"""Test structural response geometry beyond the two inverse donors' formula inventories."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,6 @@ WIDTH = 256
 
 
 def support(seed, donor, grid):
-    """Each released ID denotes a distinct composition present in neither training source."""
     require(seed.shape[1] == donor.shape[1] == 16, "invalid formula axes")
     offered = np.unique(source.lookup(donor, grid))
     delta = np.arange(-3, 4, dtype=np.int16)
@@ -169,7 +166,6 @@ def shapes(sid, formula):
 
 
 def capped(labels, group, limit=32):
-    """Physical pair order is stable within each class. Preserve at most limit per composition."""
     keys = group.astype(np.int64) * 3 + labels
     order = np.argsort(keys, kind="stable")
     cuts = np.r_[0, np.flatnonzero(np.diff(keys[order])) + 1, len(keys)]

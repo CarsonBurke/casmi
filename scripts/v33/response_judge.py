@@ -1,10 +1,3 @@
-"""Independent paired read of a frozen V34 response tape.
-
-Run with cpujob. Rows follow the training-only paired-ion file filtered to local
-component fold zero. Each row is X minus Y on X's scan, then on Y's scan.
-No model, fit, or threshold selection is allowed in this reader.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +51,6 @@ def read_tape(path, digest, n):
 
 
 def measures(values):
-    """Strict both and exchange preserve the original judge. Single splits exact ties."""
     x, y = np.asarray(values, dtype=float).T
     strict = ((x > 0).astype(float) + (y < 0)) / 2
     tied = ((x == 0).astype(float) + (y == 0)) / 2
@@ -117,7 +109,6 @@ def verify_control(observed, ref):
 
 
 def shared_fraction(off, labels, held):
-    """Retrospective strata only, after the predictions and baseline have been authenticated."""
     selected = np.repeat(held, 2)
     lengths = np.diff(off)
     y = labels[np.repeat(selected, lengths)]
@@ -255,7 +246,6 @@ def component_draws(groups, draws):
 
 
 def joint_sensitivity(cells, series):
-    """Centered maximum of absolute standardized bootstrap effects across overlapping cells."""
     active = []
     for (cell, label), draw in series.items():
         sd = float(draw.std(ddof=1))
@@ -333,7 +323,7 @@ def evaluate(tape, groups, masks, draws=DRAWS):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--predictions", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--roster-sha256", required=True)

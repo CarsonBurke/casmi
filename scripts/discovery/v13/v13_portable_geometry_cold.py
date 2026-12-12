@@ -1,5 +1,3 @@
-"""Replay a signed H1 prefix with the sealed package and empty cache under python -I."""
-
 import json
 import os
 import sys

@@ -1,17 +1,3 @@
-"""Production FP16/BF16-safe live serving engines for the `v8-release` Kaggle 2xT4 stage.
-
-Runs strictly AFTER `v7-fix`'s proven `c2 + A' + F0 + slot_fill` stage on the top-64 union
-(`release` U `s2`, ~85 rows/query, preserving BOTH `member=True` and written/generated listed
-hypotheses), with zero `pc_sids`, zero library-ID shortcuts, and clean GPU memory reclamation
-between engines:
-  1. `score_forward_tta_live`: exact shared-trunk `Forward-TTA v1_fast` (`score_bag_unified_tta`,
-     mode="fast") + optional zero-FLOP 15ppm `unmatched_sum` (`bilat_log`) on `Forward-v4.0` / `v4.5`.
-  2. `score_e2e_tta_live`: `E2E v10.2` with shared-structure `E2E-TTA` (`prod_v1` or `fast_v1`).
-  3. `score_treecross_tta_live`: `TreeCross-v7b` with shared-molecule `TreeCross-TTA` + full-bag RAG.
-  4. `score_forward_v5_live`: optional `Forward-v5-Physics` (`bilateral_ll`, domain-blind).
-  5. `score_ionize_bayes_live`: optional `IonizeBayesNet` (<5s T4 FP16).
-"""
-
 from __future__ import annotations
 
 import gc
@@ -62,10 +48,6 @@ FAST_IDX = {name: i for i, name in enumerate(FAST_COLS)}
 
 
 def select_top64_union(slots: pl.DataFrame, *, k: int = 64) -> pl.DataFrame:
-    """Select exact top-`k` union (`release` U `s2`) on listed rows, preserving members & listed hypotheses.
-
-    Returns unique `(qid, ik14)` sorted deterministically.
-    """
     assert_no_forbidden_features(slots.columns, context="select-top64-union")
     listed = slots.filter(~pl.col("written")).with_columns(
         pl.col("release").cast(pl.Float64).fill_nan(None),
@@ -92,17 +74,6 @@ def chunk_e2e_slate(
     max_chunk: int = 64,
     anchor: int = 16,
 ) -> list[pl.DataFrame]:
-    """Split a candidate slate into anchored chunks of at most ``max_chunk`` candidates per query.
-
-    Guarantees `E2E-TTA` never receives more than ``max_chunk`` candidates in any comparative unit
-    (bounding 15 GiB T4 VRAM safely below 12 GiB even on heavy multi-scan bags):
-      - Within each query, candidates are ordered deterministically by ``release`` desc, ``s2`` desc,
-        ``ik14`` asc (when present) so chunk 0 contains the exact top-``max_chunk`` incumbent roster.
-      - Queries with ``K <= max_chunk`` appear only in chunk 0 (exact zero-diff unchunked path).
-      - Queries with ``K > max_chunk`` emit overflow chunks ``[0:anchor] + [start:start+step]``
-        (``step = max_chunk - anchor``) sharing the top ``anchor`` candidates with chunk 0 so
-        per-query logit gauge offsets can be aligned cleanly in :func:`merge_chunked_e2e_scores`.
-    """
     if max_chunk < 2:
         raise ValueError(f"max_chunk must be >= 2, got {max_chunk}")
     if not (0 <= anchor < max_chunk):
@@ -155,13 +126,6 @@ def merge_chunked_e2e_scores(
     score_col: str = "score",
     absent_col: str | None = "p_absent",
 ) -> pl.DataFrame:
-    """Merge anchored ``E2E-TTA`` chunk score tables onto chunk 0's per-query logit gauge.
-
-    - Chunk 0 scores (top-``max_chunk`` per query) are kept bit-for-bit untouched.
-    - For chunk ``j >= 1``, each query's overflow candidates are shifted by
-      ``median(chunk0_score[anchors] - chunkj_score[anchors])`` over shared finite anchor keys,
-      and inherit chunk 0's ``absent_col`` probability when present.
-    """
     if not chunk_dfs:
         raise ValueError("merge_chunked_e2e_scores requires at least one chunk DataFrame")
     if len(chunk_dfs) == 1:
@@ -226,13 +190,6 @@ def cap_query_spectra_for_pack(
     *,
     max_scans: int = 32,
 ) -> pl.DataFrame:
-    """Deterministically cap extreme multi-scan query bags for compact ``iso_pack`` E2E/TreeCross serving.
-
-    Queries with ``<= max_scans`` spectra are returned untouched. Queries with ``> max_scans`` scans
-    are stratified using the exact same ``(polarity, adduct_id, mean_finite_ce, -n_peaks, scan_id)``
-    order as ``casmi.isoformer.data.precompute_peak_bag_cpu`` so E2E's ``s_max=12`` and TreeCross's
-    ``S_MAX=16`` preserve full polarity/adduct/CE diversity while bounding peak T4 VRAM safely.
-    """
     if max_scans < 1:
         raise ValueError(f"max_scans must be >= 1, got {max_scans}")
     add_arr = np.asarray(spectra_store.adduct_id)
@@ -267,7 +224,6 @@ def cap_query_spectra_for_pack(
 
 
 def _write_live_topology_companion(sidecar_dir: Path) -> str:
-    """Create a valid signed ``iso-rag-topology-v2`` companion binding a live v3 ``LibrarySidecar``."""
     from casmi import receipt
 
     base_manifest = sidecar_dir / "manifest.json"
@@ -303,11 +259,6 @@ def _write_live_topology_companion(sidecar_dir: Path) -> str:
 
 
 def upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int) -> tuple[str, str]:
-    """Upgrade a live v2 ``LibrarySidecar`` into signed ``iso-rag-sidecar-v3`` + ``iso-rag-topology-v2``.
-
-    Preserves exact ``candidate_keys.npy`` row order via ``maintain_order="left"`` and verifies
-    literal alignment before writing ``same_metric_key.npy``.
-    """
     import json
 
     from casmi import receipt
@@ -400,7 +351,6 @@ def _sum_peak_ll(
 
 
 def _load_raw_centroids_from_store(spectra_store, used_scans: np.ndarray, device: torch.device):
-    """Extract sorted unique finite raw centroids for ``used_scans`` directly from a ``SpectrumStore``."""
     raw_off = spectra_store.peak_off
     raw_mz = spectra_store.mz
     raw_int = spectra_store.intensity
@@ -480,7 +430,6 @@ def _absent_15ppm_gpu(
     obs_off: torch.Tensor,
     obs_mz: torch.Tensor,
 ) -> torch.Tensor:
-    """Exact 15ppm raw-centroid absence test via in-package Triton kernel (CPU fallback for tests)."""
     if masses.device.type == "cuda":
         return _get_absent_15ppm_triton()(masses, valid, row_spec, raw_scan, obs_off, obs_mz)
     off_np = obs_off.cpu().numpy()
@@ -511,8 +460,6 @@ def _absent_15ppm_gpu(
 
 
 class _PackedTrunkModule(torch.nn.Module):
-    """Compiled condition-independent trunk on static `PackedItems` buffers."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -544,8 +491,6 @@ class _PackedTrunkModule(torch.nn.Module):
 
 
 class _PackedHeadModule(torch.nn.Module):
-    """Compiled FiLM + item decoder + scatter_lse + _edge_op reused across all TTA views."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -621,7 +566,6 @@ def _eval_packed_fast_tta_batch(
     spec_pmz_f64: torch.Tensor | None = None,
     allow_orb_only_shortcut: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Run exact compiled shared-trunk minimal fast-mode Forward-TTA on one static ``PackedItems`` batch."""
     dev = inputs["peak_w"].device
     S = int(inputs["spec_valid"].shape[0])
     pair_x, glob = trunk_fn(inputs)
@@ -829,7 +773,6 @@ def _filter_valid_forward_scans(
     q_to_spectra: Mapping[int, list[int]],
     spectra_store,
 ) -> dict[int, list[int]]:
-    """Filter per-query scans to Collator-safe |charge|==1, known-adduct, non-empty, positive-intensity spectra."""
     n_scans = len(spectra_store.adduct_id)
     add_arr = np.asarray(spectra_store.adduct_id)
     charges = np.asarray(spectra_store.adducts.charge)
@@ -874,10 +817,6 @@ def score_forward_tta_live(
     pair_budget: int = 512_000,
     preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, dict]:
-    """Live FP16/BF16-safe shared-trunk `Forward-TTA v1_fast` (+ optional zero-FLOP `unmatched_sum`).
-
-    Returns `(tta_ll, stock_ll, unmatched_sum_or_None, report_dict)` aligned 1-to-1 with `cands_df`.
-    """
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi.batchbuf import views
@@ -1148,7 +1087,6 @@ def score_treecross_tta_live(
     tta_enabled: bool = True,
     c1_store=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Live FP16/BF16-safe `TreeCross-v7b` scoring with optional shared-molecule `TreeCross-TTA`."""
     from casmi.treecross.eval import score_panel
     from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
 
@@ -1219,7 +1157,6 @@ def score_treecross_tta_live(
 
 
 def is_forward_v5_state(state: dict) -> bool:
-    """Return True if a loaded checkpoint dict is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
     config = state.get("config", {})
     fmt = str(config.get("format", ""))
     if fmt.startswith("casmi-forward-v5-"):
@@ -1231,7 +1168,6 @@ def is_forward_v5_state(state: dict) -> bool:
 
 
 def is_forward_v5_checkpoint(ckpt_path: Path) -> bool:
-    """Return True if `ckpt_path` is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
     return is_forward_v5_state(torch.load(ckpt_path, map_location="cpu", weights_only=False))
 
 
@@ -1242,12 +1178,6 @@ def _eb_ppm_aggregate_bag(
     ppm_grid: tuple[float, ...] = DELTA_PPM_GRID,
     prior_sigma_ppm: float = 4.0,
 ) -> np.ndarray:
-    """Candidate-permutation-invariant empirical-Bayes `delta_ppm` marginalization over a query bag `(K, S, D)`.
-
-    Because `log_q_ppm[d] = logsumexp_k(sum_s L_ppm[k, s, d]) + prior[d]` sums symmetrically over all
-    candidates `k = 0..K-1`, the posterior `w_ppm[d]` is strictly invariant to candidate permutation
-    (SwapGuard-safe by construction).
-    """
     bag_ppm = np.sum(ppm_ll_ksd, axis=1)
     grid = np.asarray(ppm_grid, dtype=np.float64)
     log_prior = -0.5 * (grid / float(prior_sigma_ppm)) ** 2
@@ -1261,8 +1191,6 @@ def _eb_ppm_aggregate_bag(
 
 
 class _V5EnergyStep(torch.nn.Module):
-    """Compiled per-energy FiLM + item decoder on static `PackedItems` buffers."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -1278,8 +1206,6 @@ class _V5EnergyStep(torch.nn.Module):
 
 
 class _V5GridEnergyStep(torch.nn.Module):
-    """Compiled broadcast scalar-CE FiLM + item decoder (zero `(N_pairs, 2*D)` gather allocation)."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -1304,14 +1230,6 @@ _UNSET = object()
 
 
 class _V5PackedModule(torch.nn.Module):
-    """Exact pre-matched `ForwardPhysicsV5` bilateral scorer on `Collator`/`PackedItems` buffers.
-
-    Uses `Collator`'s exact FP64 pre-matched edges (`item_valid`, `e_peak`, `e_item`, `e_dmz`, `e_mz`)
-    rather than re-running `_compact_op` (which requires mass-sorted `row_mass`), eliminating any
-    binary-search miss or edge overflow while remaining 100% faithful to `ForwardPhysicsV5`
-    (including `SpecDenoise ABC`, `ForwardLatentCEEstimator`, and optional zero-NN-FLOP `delta_ppm` TTA).
-    """
-
     def __init__(
         self,
         model,
@@ -1603,7 +1521,6 @@ def _run_forward_v5_live_core(
     ce_posteriors_out: dict[int, np.ndarray] | None = None,
     preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Shared FP16/BF16-safe `Forward-v5-Physics` live scorer returning `(tta_bilat, stock_bilat, mean_unm, report)`."""
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi import compile_cache
@@ -1956,10 +1873,6 @@ def score_forward_v5_tta_live(
     pair_budget: int = 512_000,
     preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Drop-in `ForwardPhysicsV5` live scorer with optional `delta_ppm` TTA or anchored trunk-once Latent-CE.
-
-    Returns `(tta_bilat, stock_bilat, mean_unmatched, report)` matching `score_forward_tta_live`'s 4-tuple API.
-    """
     return _run_forward_v5_live_core(
         fwd5_ckpt,
         cands_df,
@@ -1989,7 +1902,6 @@ def score_forward_v5_live(
     *,
     pair_budget: int = 512_000,
 ) -> tuple[np.ndarray, dict]:
-    """Live FP16/BF16-safe `Forward-v5-Physics` (`bilateral_ll`) scorer on candidate slates."""
     _, stock_full, _, report = _run_forward_v5_live_core(
         fwd5_ckpt,
         cands_df,

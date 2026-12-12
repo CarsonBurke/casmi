@@ -1,5 +1,3 @@
-"""Issue 70,902 TRAIN menus from the two Structure models with donor-only negatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ PROJECTIONS = 52_155_788
 
 
 def binding(fit, bank, layout):
-    """Verify training and score lineage without opening a single witness column."""
     from scripts.discovery import fit_structure, fit_structure_bank
     from scripts.discovery import fit_structure_issue_release as release
 
@@ -138,7 +135,6 @@ def score(fit, scope):
 
 
 def tape(fit=None, pin=None):
-    """Query-major 360,990,403-price tape, authenticated separately from the menu."""
     from scripts.discovery import fit_structure_issue_release as release
 
     proof = binding(release.OOF if fit is None else fit, *rel_bank.open_bank())
@@ -164,7 +160,6 @@ def menu_binding(bank, layout, fit, pin):
 
 
 def boundary(bank, layout, z, sid, scores):
-    """Count every higher-ranked position directly, including earlier cutoff ties."""
     for i, g in enumerate(bank.group):
         row = z[layout.scores[i] : layout.scores[i + 1]]
         k = min(len(row), sid.shape[1])
@@ -223,7 +218,7 @@ def load_fit():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("issue", "select"))
     parser.add_argument("--fit", required=True)
     parser.add_argument("--tape")

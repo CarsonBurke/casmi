@@ -1,5 +1,3 @@
-"""Exercise the independently rendered v13 provider against signed acquisition coordinates."""
-
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,7 +61,7 @@ def run(gpu):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--gpu", action="store_true")
     with usage.Scope() as scope:
         run(parser.parse_args().gpu)

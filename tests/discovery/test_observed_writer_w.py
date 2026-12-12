@@ -1,5 +1,3 @@
-"""Compact W delivery keeps masks, order and probabilities on the original axes."""
-
 from types import SimpleNamespace
 
 import numpy as np

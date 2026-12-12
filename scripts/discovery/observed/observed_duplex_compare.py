@@ -1,5 +1,3 @@
-"""Compare isolated Duplex proposals with independent C and W acquisition and reprice."""
-
 from __future__ import annotations
 
 import argparse
@@ -68,7 +66,7 @@ def compare(result, completion, donor):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for key in ("result", "completion", "donor"):
         parser.add_argument(key)
     with usage.Scope() as scope:

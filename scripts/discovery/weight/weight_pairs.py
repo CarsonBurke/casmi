@@ -1,5 +1,3 @@
-"""Measured-drawing roster for post-grade TRAIN weight attribution only."""
-
 import hashlib
 import io
 from pathlib import Path
@@ -16,7 +14,6 @@ PIN = "75c64b8cff258f817280d000e157cab4006b021da86266bc83bb4261308f8323"
 
 
 def build(bits, groups):
-    """Use the first 2,048 bits, the Morgan-2 block, on the drawn identities."""
     left, right, _ = exchange.pairs(groups, np.arange(len(groups)))
     word = bits[:, :256]
     count = np.bitwise_count(word).sum(axis=1, dtype=np.int32)

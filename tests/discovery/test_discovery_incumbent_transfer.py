@@ -1,5 +1,3 @@
-"""Canonical key, channel and fixed-support regression checks on synthetic rankings."""
-
 import math
 
 import numpy as np

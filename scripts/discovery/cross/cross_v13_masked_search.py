@@ -1,5 +1,3 @@
-"""Fresh frozen search with near-unit per-acquisition donor and alias exclusion."""
-
 import json
 import os
 from collections import defaultdict
@@ -24,7 +22,6 @@ STARTS = [0, *range(PROFILE, 730, 32)]
 
 
 def collapse(mols, sims, rows, blocked=(), limit=25):
-    """Apply exclusion before the scan cut, then best spectrum and structure tie order."""
     eligible = mols >= 0
     if blocked:
         eligible &= ~np.isin(mols, list(blocked))

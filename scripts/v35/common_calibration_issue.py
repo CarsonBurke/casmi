@@ -1,5 +1,3 @@
-"""Issue calibrated common evidence. Only raw log_L_E bypasses development label calibration."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def _array(folder, meta, name):
 
 
 def aggregate(values, start, mh):
-    """Reduce ordered scan values to sum, max and two adduct means."""
     require(
         values.ndim == 1
         and np.isfinite(values).all()
@@ -120,12 +117,6 @@ def validate(scores, n):
 
 
 def load(receipt_sha, arm="v8", *, engineering=False):
-    """Default OOF coefficients match the original five-fold selection.
-
-    Both ll_E and the optional all-data control full_ll_E are engineering
-    diagnostics only. log_L_E is verified against the original E source.
-    For explicit isolation from calibration use common_e.load directly.
-    """
     require(arm in common_e.ARMS, "unknown E arm")
     root = cal.ROOT / arm
     meta = json.loads(checked(root / "receipt.json", receipt_sha).read_bytes())
@@ -183,7 +174,6 @@ def issue(arm, evidence):
 
 
 def comparison(p, new):
-    """Measure likelihood transfer on known keys, independently of outcomes."""
     from scripts.v35 import likelihood_proxy as lp
 
     known = p["channel"] != 2
@@ -242,7 +232,7 @@ def comparison(p, new):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("arm", choices=common_e.ARMS)
     parser.add_argument("evidence")
     args = parser.parse_args()

@@ -1,10 +1,3 @@
-"""Draw each Structure replica's catalogue alternatives from its own donors only.
-
-The complete native FIT catalogue is indexed by physical slot. The pair of
-samplers share that index and no mutable state. Each signed map addresses
-only its own release. No proposal is conditioned on a recipient witness.
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +32,6 @@ class Draw:
 
 
 def _groups(bank, donors):
-    """Global formula ordinals are only join keys. Sampling uses physical intervals."""
     ids = np.searchsorted(bank.owners, donors)
     require(
         donors.dtype == np.dtype("<u4")
@@ -57,7 +49,6 @@ def _groups(bank, donors):
 
 
 def draw(bank, donor_owners, donor_slots):
-    """Return a 24-pass schedule. -1 means the donor is absent from its native inventory."""
     lex, groups = _groups(bank, donor_owners)
     active, local = np.unique(groups, return_inverse=True)
     physical = lex[active]
@@ -152,7 +143,6 @@ def _write(root, i, table, role, donors):
 
 
 def publish():
-    """Restrict signed FIT witnesses by physical donor identity before each draw."""
     started = perf_counter()
     require(ROOT.resolve() == Path.cwd() / ROOT and not ROOT.exists(), "existing or aliased release")
     ROOT.parent.mkdir(parents=True, exist_ok=True)

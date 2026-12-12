@@ -1,9 +1,3 @@
-"""Local V35 CSV issuance for a supplied, authenticated candidate roster.
-
-Only a reader result with an explicit rank order is eligible. A missing slot,
-invalid key or changed drawing must never move a later prediction up a rank.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -130,18 +124,6 @@ def write_submission(
     challenger: str = "full",
     fallback_ids: Collection[str] = (),
 ) -> Submission:
-    """Issue one row per required ID, in exact roster order, after full validation.
-
-    Pass the packed owner order and the original LiveReader input frame with
-    columns slot (zero-based original ordinal), molecule_id, smiles, key and
-    direct (Float64). Use the run's cached_metric_key_fn() as key_of.
-
-    Explicitly name every missing owner, short slate or owner with unsupported
-    slots in fallback_ids. Unsupported positions retain Direct order. Only
-    missing trailing positions receive V33's curated fallback. The return
-    value records padding counts and one-based retained Direct ranks separately.
-    The caller authenticates the inputs, including the SMILES-to-store mapping.
-    """
     required = _ids(required_ids, "required")
     owners = _ids(owner_ids, "reader")
     allowed = set(_ids(fallback_ids, "fallback"))

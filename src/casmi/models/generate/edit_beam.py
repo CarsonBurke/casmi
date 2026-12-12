@@ -1,5 +1,3 @@
-"""Spectrum-guided preselection for an edit beam. Only nominated graphs need drawings and keys."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -33,7 +31,6 @@ class Neighbour:
 
 @lru_cache(maxsize=1024)
 def parent_graph(smiles: str) -> Graph | None:
-    """Live graph cache for the bounded beam. Unsupported neutral graphs cannot start a path."""
     try:
         graph = from_smiles(smiles)
     except (ValueError, RuntimeError):
@@ -45,12 +42,6 @@ def parent_graph(smiles: str) -> Graph | None:
 
 def shift_sites(graph: Graph, query: np.ndarray, donor: np.ndarray, precursor: float, delta: float,
                 query_adduct: str, donor_adduct: str) -> np.ndarray:
-    """Soft site evidence from donor bridge fragments observed unchanged or shifted in the query.
-
-    A cut ion reports on the side carrying it. If several sides explain the same peak, average their
-    votes. Peaks with both direct and shifted matches are ambiguous and do not vote. Only compare
-    matching singly charged monomers whose measured shift agrees with the neutral formula delta.
-    """
     scores = np.zeros(len(graph), np.float64)
     if not shift_usable(query_adduct, donor_adduct, delta) or not len(query) or not len(donor):
         return scores
@@ -81,7 +72,6 @@ def shift_sites(graph: Graph, query: np.ndarray, donor: np.ndarray, precursor: f
 
 
 def graph_refs(drawings: list[str]) -> np.ndarray:
-    """Cheap graph guide based on the first few spectrum-selected writer drawings."""
     graphs = [parent_graph(s) for s in drawings]
     return np.asarray([fingerprint(g.element, g.hs, g.bonds) for g in graphs if g is not None],
                       dtype=np.uint64).reshape((-1, FP_WORDS))
@@ -89,7 +79,6 @@ def graph_refs(drawings: list[str]) -> np.ndarray:
 
 def neighbours(graph: Graph, target: tuple[int, ...], remaining: int, references: np.ndarray,
                 sites: np.ndarray, limit: int) -> Iterator[Neighbour]:
-    """Bounded ranked expansion, stratified by move family and then merged by cheap spectral evidence."""
     delta = subtract(target, graph_counts(graph))
     choices = tuple(planned(delta, remaining))
     cuts = tuple(bridges(graph)) if any(m.kind in ("detach", "exchange", "move") for m in choices) else ()
@@ -135,7 +124,6 @@ def neighbours(graph: Graph, target: tuple[int, ...], remaining: int, references
 
 
 def masked_neighbours(graph: Graph, spectra: list[tuple[str, np.ndarray]], limit: int) -> Iterator[Neighbour]:
-    """Keep the core and its attachment fixed, and propose isomers inside its least supported peripheral group."""
     atom_mass = ELEMENT_MASSES[graph.element] + graph.hs * ELEMENT_MASSES[H]
     options = []
     for cut in bridges(graph):

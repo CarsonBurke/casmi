@@ -1,5 +1,3 @@
-"""Validate the frozen K128 W1 score tapes and exact donor coverage."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -67,7 +65,6 @@ def _guards(data: Path, queries: pl.DataFrame, paths: dict[str, Path]) -> pl.Dat
 
 
 def _exact_coverage(queries: pl.DataFrame, candidates: pl.DataFrame, same_key: np.ndarray) -> pl.DataFrame:
-    """Aggregate same-key donor exposure across live rows and the exact truth candidate."""
     matched = candidates.select("bag_id", "qid", "key", "ok").with_columns(
         has_exact=pl.Series(same_key.any(axis=1)),
     )
@@ -81,7 +78,6 @@ def _exact_coverage(queries: pl.DataFrame, candidates: pl.DataFrame, same_key: n
 
 
 def _donor_identity(queries: pl.DataFrame, candidates: pl.DataFrame, donors: pl.DataFrame) -> pl.DataFrame:
-    """Audit candidate-donor metric identity across slots, including cross-ion analog slots."""
     keys = ["bag_id", "key"]
     matches = (candidates.filter("ok").select("bag_id", "key").join(donors.select(keys), on=keys, how="semi")
                .join(queries.select("bag_id", "truth_key"), on="bag_id", validate="m:1")
@@ -208,7 +204,6 @@ def _rankers(
 
 
 def load(data: Path, *, include_v3: bool = False) -> AutopsyInputs:
-    """Open the common W1 lists before attaching archive scores and exposure labels."""
     data = data.resolve()
     queries, rows, slate, paths = _open(data, "w1")
     queries = _guards(data, queries, paths)

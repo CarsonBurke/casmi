@@ -1,5 +1,3 @@
-"""Check the visible scan-copy screen on physical links only. No training identities or answers."""
-
 import hashlib
 import json
 import os

@@ -1,5 +1,3 @@
-"""F's table read (`casmi.one.fread`) and ftrain's run bindings, on small fixtures."""
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +16,6 @@ SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "CCN(CC)CCOC(=O)c1ccc(N)cc1", "C[N+](C)(C)CC(
 
 
 def graph_cols(smiles) -> dict[str, np.ndarray]:
-    """A drawn-graph store's columns (`casmi.structure.graph.GROUPS`) over these SMILES."""
     gs = [drawn_graph(Chem.MolFromSmiles(s)) for s in smiles]
     return {"status": np.zeros(len(gs), np.uint8), "atom": np.concatenate([a for a, _, _ in gs]),
             "atom_off": np.r_[0, np.cumsum([len(a) for a, _, _ in gs])], "bond": np.concatenate([b for _, b, _ in gs]),
@@ -26,8 +23,6 @@ def graph_cols(smiles) -> dict[str, np.ndarray]:
 
 
 class Packed:
-    """A `PackedStore`'s reads of `process_smiles` records, formulas in mass order as `pack_store` lays them out."""
-
     def __init__(self, smiles, *, sort_mass=True):
         self.recs = []
         for s in smiles:
@@ -56,8 +51,6 @@ class Packed:
 
 @pytest.mark.parametrize("max_frags", [64, 4096])
 def test_graph_record_is_the_packed_record(max_frags):
-    """A record made from the drawn graph is field for field the one a packed store of the same SMILES gives,
-    capped or not (so F reads a table's structures as it read its training structures)."""
     recs, packed = fread.GraphRecords(graph_cols(SMILES)), Packed(SMILES)
     registered = fread.RegisteredRecords(Packed(SMILES[::-1], sort_mass=False),
                                          {i: len(SMILES) - 1 - i for i in range(len(SMILES))})
@@ -75,7 +68,6 @@ def test_graph_record_is_the_packed_record(max_frags):
 
 
 def test_graph_support():
-    """Charge beyond +-1 or more hydrogens than the trunk's node classes leave a graph unread; the rest read."""
     cols = graph_cols(("CCO", "[O-2]", "C[N+](C)(C)C", "[NH4+]"))
     assert fread.graph_supported(cols, np.arange(4)).tolist() == [True, False, True, True]
     cols["status"][0] = 1
@@ -144,7 +136,6 @@ def test_holdout_bound_by_content(tmp_path, monkeypatch):
 
 
 def test_drawing_smiles_is_the_writers_canonical_string():
-    """The string `casmi.aligned.pack._spell` spells canonically: canonical drawing, stereo removed."""
     from casmi.chem import canonical_drawing
     from casmi.denovo.tokens import stereo_free
 

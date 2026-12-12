@@ -1,5 +1,3 @@
-"""Reference diagnostic shields. Retain every potentially reserved control."""
-
 import numpy as np
 import polars as pl
 

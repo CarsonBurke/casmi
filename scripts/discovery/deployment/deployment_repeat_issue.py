@@ -1,5 +1,3 @@
-"""Lock all raw deployment-reader contrasts before joining any exposed outcomes."""
-
 from __future__ import annotations
 
 import argparse
@@ -108,7 +106,6 @@ def corrections(models, table, ids, capacity):
 
 
 def prices(menu, base, responses):
-    """All prices share the issued positions. The physical-only view has zero offset."""
     require(
         tuple(base) == inputs.OFFSETS
         and responses.shape == (len(READERS), 2, *menu.sid.shape)
@@ -248,7 +245,6 @@ def run(fit):
 
 
 def load(fit, pin):
-    """Validate all exposed populations, estimands and hashes before permitting a grade."""
     require(ROOT.resolve() == ROOT.absolute(), "indirect release")
     doc = train.read(ROOT, pin)
     require(
@@ -280,7 +276,7 @@ def load(fit, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     with usage.Scope() as scope:
         run(parser.parse_args().fit)

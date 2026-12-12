@@ -1,5 +1,3 @@
-"""The raw intervention must travel with signed products through to the paired ledger."""
-
 from __future__ import annotations
 
 import json

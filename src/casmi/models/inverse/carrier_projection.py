@@ -1,10 +1,7 @@
-"""Integrate antisymmetric contact-margin changes under the frozen conditional offer mass."""
-
 import torch
 
 
 def corrections(signal, counts, prices, groups):
-    """One row per owner, evidence [models, owner, candidate, peak], paired multiplicities."""
     n, m = counts.long().unbind(-1)
     code = (n << 32) | m
     same = (code[:, :, None] == code[:, None, :]) & (code[:, :, None] > 0)

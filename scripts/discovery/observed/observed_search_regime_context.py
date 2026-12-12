@@ -1,5 +1,3 @@
-"""Observed calibration context for unique (owner, declared carrier, m/z) values."""
-
 from __future__ import annotations
 
 import json

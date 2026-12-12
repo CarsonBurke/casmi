@@ -1,17 +1,3 @@
-"""Linear ring coordinates for every connected two-boundary fragment.
-
-Two non-bridges form a cut iff they are traversed by the same fundamental
-cycles. A class of s such bonds cuts the graph into a cycle of s blocks.
-Remove the lowest-id bond in a class. The other s-1 bonds are now bridges,
-and their components on the same side of the removed bond are nested. This
-supplies every one of the s(s-1) directed products with s prefix rows.
-
-For an existing MolStore entry we consume s-1 source masks, indexed by the
-same lexicographic boundary ordering as fragments.enumerate_fragments.
-Only a missing entry needs native graph floods. Every pair of bridges uses
-the signed K1 inventory and is handled directly by ion_two_cut_match.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -25,7 +11,6 @@ from scripts.discovery import rel_sites
 
 @njit(cache=True)
 def _labels(n, edges):
-    """Exact fundamental-cycle membership. Each back edge owns a distinct bit."""
     m = len(edges)
     if not 1 <= n <= 128 or m < n - 1 or m > 256:
         raise ValueError("unsupported physical ring topology")
@@ -110,7 +95,6 @@ def _row(row, edges, feat, mapping, j, forward):
 
 @njit(cache=True)
 def _ring(atoms, edges, feat, cached, lo, hi, n_bridges, result, group):
-    """Populate the coordinates of one physical molecule."""
     n, m = len(atoms), len(edges)
     labels = _labels(n, edges)
     bridges = 0
@@ -197,11 +181,6 @@ def _ring(atoms, edges, feat, cached, lo, hi, n_bridges, result, group):
 
 @njit(cache=True, nogil=True)
 def block(atom_off, atoms, bond_off, bonds, feat, draw, slots, whole, cut_off, row, prefix, low, high):
-    """Gather given physical graph addresses and corresponding signed K1 slots.
-
-    row is the role-local mapping to packed K2 cache entries, -1 for
-    uncovered molecules. prefix excludes the whole and K1 pivots.
-    """
     cap = 0
     for i in draw:
         if not 0 <= i < len(bond_off) - 1:

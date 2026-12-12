@@ -1,5 +1,3 @@
-"""Put generated keys into Direct's generated slots. NumPy only, no grader inputs."""
-
 from typing import NamedTuple
 
 import numpy as np
@@ -12,12 +10,6 @@ class Assignment(NamedTuple):
 
 
 def assign(start, keys, generated, direct, evidence):
-    """Return integer row permutations and the inherited logits in input key order.
-
-    For owner q, slice order[start[q]:start[q+1]] to index its original keys.
-    Use this explicit permutation for output. Sorting inherited logits by key
-    after assignment can disturb a catalogue position in a tied block.
-    """
     start, keys, generated, direct, evidence = map(np.asarray, (start, keys, generated, direct, evidence))
     if not (
         keys.ndim == 1

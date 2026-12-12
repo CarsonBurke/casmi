@@ -1,5 +1,3 @@
-"""Issue all four decisions together from their frozen common support."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,5 +1,3 @@
-"""Use the exact represented ions for acquisition diagnostics."""
-
 import numpy as np
 import pytest
 import torch

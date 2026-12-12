@@ -1,5 +1,3 @@
-"""casmi.generate.morgan_rows: gap encoding round trip into pack_morgan's layout, and the hash check."""
-
 import numpy as np
 
 from casmi.chem import MORGAN_BITS, pack_morgan

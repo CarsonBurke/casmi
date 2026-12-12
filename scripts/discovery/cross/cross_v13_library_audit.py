@@ -1,5 +1,3 @@
-"""Aggregate near-unit analogs and byte-identical pilot scan overlaps. No query identity joins."""
-
 import argparse
 import json
 

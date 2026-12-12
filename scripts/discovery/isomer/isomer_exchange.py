@@ -1,9 +1,3 @@
-"""Measured same-formula exchange on frozen TRAIN inverse scores.
-
-The population is finalized before opening the model tapes. Each query keeps
-its entire original scan bundle. No model evaluation or new fingerprint pass.
-"""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +34,6 @@ class Acquisitions:
 
 
 def signatures(owner, n, metadata, ce):
-    """Compare multisets of complete scan protocols, retaining multiplicity."""
     require(len(owner) == len(metadata) == len(ce) and np.isfinite(ce[~np.isnan(ce)]).all(), "invalid scans")
     raw = [[] for _ in range(n)]
     for i, args, row in zip(owner, metadata, ce, strict=True):
@@ -68,7 +61,6 @@ def signatures(owner, n, metadata, ce):
 
 
 def measurements(owners):
-    """Only physical receiver rows, using the common corpus/library acquisition map."""
     role = panel_nested.Plan()
     require(role.sha256 == data.PLAN, "changed TRAIN roles")
     rows = role.rows(0)
@@ -102,7 +94,6 @@ def measurements(owners):
 
 
 def pairs(group, answers):
-    """One row per unordered pair. No ranking or similarity filter."""
     order = np.argsort(group, kind="stable")
     cuts = np.r_[0, np.bincount(group).cumsum()]
     require(len(np.unique(answers[answers >= 0])) == (answers >= 0).sum(), "repeated answer")
@@ -124,7 +115,6 @@ def slots(c, row, key):
 
 
 def similarities(edges, row, address):
-    """Only similarities ≥.65 are retained. Lower values use -1."""
     i = np.searchsorted(edges.slot, address)
     hit = (i < len(edges.slot)) & (edges.slot[np.minimum(i, len(edges.slot) - 1)] == address)
     result = np.full(len(row), -1.0)
@@ -199,7 +189,6 @@ def roster(c, obs):
 
 
 def component_labels(families):
-    """Dependence can pass from one pair to another via either endpoint."""
     _, nodes = np.unique(families, return_inverse=True)
     nodes = nodes.reshape(families.shape)
     graph = coo_matrix((np.ones(len(nodes)), nodes.T), shape=(nodes.max() + 1,) * 2)
@@ -208,7 +197,6 @@ def component_labels(families):
 
 
 def independent(families):
-    """Fixed permutation independent of accuracy and molecule identity order."""
     seen = set()
     keep = []
     for k in np.random.default_rng(37807).permutation(len(families)):
@@ -234,7 +222,6 @@ class Margins:
 
 
 def donor_preference(c, scores, a, b, condition=None):
-    """Mean A−B on other observations in the formula. O(number of owner pairs)."""
     covered = np.flatnonzero(c.answers >= 0)
     group = c.bank.group[covered]
     size = np.bincount(c.bank.group)[group]
@@ -275,7 +262,6 @@ def margins(c, pairs_, instrument, scores):
 
 
 def first_support(c, p, scores, grading):
-    """Coverage only. An observed error may be a scored peer in the other direction."""
     path = prior.ROOT / "grade" / "order.i32"
     require(not path.is_symlink() and data.digest(path) == grading["order"], "wrong top choices")
     order = np.fromfile(path, dtype="<i4").reshape(2, len(c.answers), metric.MAX_RANK)[0, :, 0]

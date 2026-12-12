@@ -1,5 +1,3 @@
-"""Match the chemistry shared by complementary acquisitions to the structure kernel."""
-
 import sys
 from pathlib import Path
 
@@ -45,7 +43,6 @@ def upload(original, device):
 
 
 def sample(ids, n, draw, coin):
-    """Draw exactly B/2 rows without replacement, then pick the exposed half."""
     positions = draw.argsort()[: len(ids) // 2]
     owner = ids[positions]
     return positions, owner + n * coin.long(), owner + n * (~coin).long()

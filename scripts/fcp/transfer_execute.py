@@ -1,7 +1,3 @@
-"""Resume preparation, GPU contracts, and the frozen FCP stage-2 transfer chain.
-
-This coordinator owns no compute lease. Every expensive operation uses mlq.
-"""
 from __future__ import annotations
 
 import argparse
@@ -23,7 +19,6 @@ def module(path, name):
 
 
 def declared(spec: dict, where: str) -> str:
-    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
     if not spec.get("memory"):
         raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
     return str(spec["memory"])
@@ -31,7 +26,7 @@ def declared(spec: dict, where: str) -> str:
 
 def main():
     global ROOT
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--out', type=Path)
     parser.add_argument('--posterior-job', type=int, required=True)

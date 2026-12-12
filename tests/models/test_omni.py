@@ -1,8 +1,3 @@
-"""`casmi.omni`: the reduction (every switch off is rung 1's `KNet` without fwd-v2's library embedding, which no arm
-reads, output for output and gradient for gradient, on `tests/models/test_e2s_ktrain.py`'s toy packed batches), the batch layout's compatibility with `KShape`, and the loss
-contract (the donor-centred candidate direction and the query direction are unchanged by any added f(c); each
-objective against a brute-force reference)."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -38,7 +33,6 @@ from casmi.spectra import LIBS
 
 
 def rung1_name(name: str) -> str:
-    """An omni parameter's `KNet` name: S's encoder and E's pair head are `KNet.f` split in two, same names."""
     for part in ("structure.encoder.", "emission."):
         if name.startswith(part):
             return "f." + name.removeprefix(part)
@@ -46,9 +40,6 @@ def rung1_name(name: str) -> str:
 
 
 def pair(n_adducts: int, prior_hidden: int = 32, frag_layers: int = 0, gate_detach: bool = False):
-    """KNet without the library embedding and the all-off OmniModel of one config, both holding a rung 1 KNet's
-    weights (perturbed: zero-initialised outputs would hide differences) but its library rows: the omni model
-    loads them as an arm loads fwd-v2's (`load_forward`, which drops the library), then the prior's."""
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=n_adducts, frag_layers=frag_layers)
     torch.manual_seed(0)
     rung1 = KNet(cfg, prior_hidden)
@@ -85,11 +76,6 @@ def test_omni_shape_is_kshape_byte_for_byte(toy):  # noqa: F811
 
 @pytest.fixture
 def one_thread():
-    """Bitwise comparisons on the CPU run at one intra-op thread. Reductions split across threads may sum in another
-    order on each run: backward kernels (index_add's and scatter's: KLoss against itself differs by ~1e-8 at 8
-    threads), and the read forward once the process has compiled and run CUDA work (after `test_omni_train`'s GPU
-    tests, `KRead` against `OmniRead` differed by 7e-7 in 2 of 64 spec_ll at 12 threads, under deterministic
-    algorithms too; never in a fresh process). One thread fixes the order."""
     n = torch.get_num_threads()
     torch.set_num_threads(1)
     yield
@@ -98,8 +84,6 @@ def one_thread():
 
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_all_off_read_is_rung1_read(packed, frag_layers, one_thread):  # noqa: F811
-    """`OmniRead` with every switch off returns `KRead`'s (without the library embedding) outputs exactly (no
-    tolerance) from the same weights, whatever the spectra's libraries (at one thread: `one_thread`)."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     net, omni = pair(len(spectra.adducts), frag_layers=frag_layers)
@@ -120,8 +104,6 @@ def test_all_off_read_is_rung1_read(packed, frag_layers, one_thread):  # noqa: F
 
 @pytest.mark.parametrize("gate_detach", [False, True])
 def test_all_off_loss_and_gradients_are_rung1(toy, gate_detach, one_thread):  # noqa: F811
-    """`OmniLoss` with every switch off returns `KLoss`'s sums exactly on a combined NLL + rank batch (KCollator's
-    buffer, read through the `OmniShape` of the same `KShape`), and the same gradient on every parameter."""
     store, ps, g, n_adducts = toy
     shape, nll, rank, _ = rank_case(toy)
     net, omni = pair(n_adducts, gate_detach=gate_detach)
@@ -152,8 +134,6 @@ def test_all_off_optimizers_split_like_knet(toy):  # noqa: F811
     fb, pb = sets["core"], sets["prior"]
 
     def split(model, opts, rename=lambda n: n):
-        """Per parameter (by its KNet name): its optimiser, slot and group hyperparameters (the order of a group's
-        parameters is the modules' and differs: Muon and AdamW act per matrix, so it is not the optimiser's)."""
         name = {id(p): rename(n) for n, p in model.named_parameters()}
         return {name[id(p)]: (slot, type(o).__name__, repr({k: x for k, x in g.items() if k != "params"}))
                 for slot, side in enumerate(opts) for o in side for g in o.param_groups for p in g["params"]}
@@ -183,9 +163,6 @@ def test_step_modules_refuse_shapes_missing_what_the_config_reads(toy):  # noqa:
 
 @pytest.mark.parametrize("query", [False, True])
 def test_kinetics_model_has_no_pair_head_and_loads_the_encoder(query):
-    """With the kinetics emission there is no pair head anywhere (rung 2 needs no module deletion); a fwd-v2 state
-    dict loads its encoder and, Q off, its per-peak gate into the emission's own (Q on: no own gate) and drops the
-    rest of its head; every parameter is in exactly one optimiser."""
     from casmi.forward.model import ForwardModel
     from casmi.forward.train import TrainConfig
 
@@ -219,8 +196,6 @@ KIN = dataclasses.replace(CFG, noise_gate="peak")
 
 @pytest.mark.parametrize("prior_hidden", [0, 16])
 def test_fresh_all_off_model_is_a_fresh_knet_of_the_seed(prior_hidden):
-    """Rung 1 trains from its seed, so the control must too: the trunk and the pair head drawn in fwd-v2's one stream
-    (`build_forward`), then the prior head, parameter for parameter by KNet's name."""
     torch.manual_seed(0)
     net = KNet(CFG, prior_hidden)
     torch.manual_seed(0)
@@ -232,8 +207,6 @@ def test_fresh_all_off_model_is_a_fresh_knet_of_the_seed(prior_hidden):
 
 
 def test_the_all_off_core_set_is_knets_likelihood_side_in_its_order():
-    """The order a step sums gradient norms and a Muon stacks its matrices in: KNet's, parameter for parameter and
-    hidden matrix for hidden matrix, so the control's step is rung 1's bit for bit and not only to rounding."""
     net, omni = KNet(CFG, 32), OmniModel(OmniConfig(CFG, prior="head", prior_hidden=32))
     name = {id(p): rung1_name(n) for n, p in omni.named_parameters()}
     ref = {id(p): "f." + n for n, p in net.f.named_parameters()}
@@ -257,9 +230,6 @@ def test_the_switches_never_move_the_encoders_initialisation():
     *(dict(emission="kinetics", readout=True, readout_grad=g, edit=e) for g in (False, True) for e in (False, True)),
 ], ids=str)
 def test_param_sets_partition_by_the_losses_that_reach_them(cfg):
-    """Every trained parameter is in exactly one set and each set's losses are those that reach it (from what the
-    parts read: the pair head reads Q's gate alone, R reads S's states detached unless readout_grad, G reads q_p
-    and the row states); a set no loss reaches is built only where the config leaves it so (none here)."""
     names = ("[M+H]+", "[M-H]-")
     kinetics = cfg["emission"] == "kinetics"
     omni = OmniModel(OmniConfig(KIN if kinetics else CFG, adducts=names if kinetics else (), query=True, **cfg))
@@ -298,8 +268,6 @@ def test_lattice_rows_decode_to_their_instances():
 
 
 def test_spectrum_index_is_what_expand_computes(packed):  # noqa: F811
-    """Q's standalone index (spectrum fields only, so Q runs without candidates) and the model's (`expand`'s fields
-    of the same names) agree: the two sources cannot drift."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     i_mol, i_spec = np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8])
@@ -324,8 +292,6 @@ def test_check_units_refuses_what_the_objective_cannot_read():
 
 
 def test_row_terms_layout():
-    """The kinetic numbers' layout (rung 2's `casmi.forward.kinetics.ROW_TERMS`): five classes of alpha, kappa
-    (ITEMS each) and E, then eta and w (8)."""
     assert ROW_TERMS == 5 * (2 * ITEMS + 1) + 1 + 8
     t = torch.arange(3 * ROW_TERMS, dtype=torch.float32).view(3, ROW_TERMS)
     r = RowTerms.of(t)
@@ -334,9 +300,6 @@ def test_row_terms_layout():
 
 
 def grid(seed: int, U: int = 6, K: int = 4, C: int = 9, weighted: bool = True, readout: bool = True):
-    """Random unit grids: unit sizes k in 0..K (a unit of one member and a padding unit included), list lengths
-    n >= k with each member's truth a distinct column, log-weights 0 on the members' columns; scores whose weights
-    are a member's 1-4 spectra times a rho in (.3, 1) (so members differ), an R term, and dead cells left at zero."""
     rng = np.random.default_rng(seed)
     base = OmniShape(rows=1, row_len=64, chunks=1, chunk_len=16, mols=64, atoms=64, bonds=64, formulas=64, frags=64,
                      codes=64, uspectra=64, upeaks=64, spectra=64, item_rows=64, pairs=64, peaks=64, edges=64,
@@ -360,9 +323,6 @@ def grid(seed: int, U: int = 6, K: int = 4, C: int = 9, weighted: bool = True, r
 
 
 def shifted(sc: Scores, u, rng) -> Scores:
-    """sc plus the structure-only terms C1 must cancel, on live cells: per spectrum f1(c) (w f1 into ll: ll is a sum
-    over spectra, so this is the only way a term reaches it), per cell f2(c) (into R's r), and per query g(i) (into ll,
-    constant over c: a spectrum's own scale)."""
     U, K, C = sc.ll.shape
     live = u.live.to(torch.float64)
     f1, f2 = (torch.tensor(rng.normal(size=(U, 1, C)) * 10) for _ in range(2))
@@ -400,9 +360,6 @@ def test_likelihood_blocker_readout_is_centred_and_independent_of_likelihood():
 
 @pytest.mark.parametrize("readout", [True, False])
 def test_any_f_of_c_leaves_both_matching_directions_unchanged(readout):
-    """C1: structure-only terms (a per-spectrum f(c), entering ll weighted by each member's spectra; a per-cell f(c);
-    a per-query g(i)) change neither the donor-centred candidate direction nor the query direction, loss or gradient;
-    rung 1's raw list CE moves."""
     for seed in range(5):
         u, sc, rng = grid(seed, readout=readout)
         moved = shifted(sc, u, rng)
@@ -420,9 +377,6 @@ def test_any_f_of_c_leaves_both_matching_directions_unchanged(readout):
 
 
 def test_plain_donor_centring_misses_a_per_spectrum_f():
-    """Why the weights are in the contract: with members of unequal spectrum counts, the design's plain
-    s - mean_{j != i} s keeps (w_i - mean w_j) f(c) of a per-spectrum f; with equal weights it is the same score as
-    the weighted centring."""
     u, sc, rng = grid(1, readout=False)
     moved = shifted(sc, u, rng)
     plain = lambda x: x.raw - objective._others_mean(x.raw, u)  # noqa: E731
@@ -471,9 +425,6 @@ def test_matching_against_a_brute_force_reference():
 
 
 def test_the_gauge_pin_moves_only_what_the_centring_cancels():
-    """The pin reads only R's member-mean m(c): it is 0 on member-centred logits, and its gradient is the same for
-    every member of a cell (so it has no component along any centred direction, and adding it moves neither CE's
-    optimum); dead cells and units of fewer than two members get none."""
     u, sc, _ = grid(3)
     out = objective.matching(sc, u)
     assert out["gauge"] > 0 and not out["gauge_spread"].requires_grad
@@ -493,8 +444,6 @@ def test_the_gauge_pin_moves_only_what_the_centring_cancels():
 
 
 def test_list_ce_is_per_member_rung1_and_finite_on_padding():
-    """The list CE over a K-member grid is the sum of each member's own raw-score CE over its list; dead members and
-    padding units add nothing and leave a finite gradient."""
     u, sc, _ = grid(3, weighted=False, readout=False)
     s = sc.ll
     out = objective.list_ce(s, u)
@@ -526,9 +475,6 @@ def test_edit_ce_against_a_brute_force_reference():
 
 @pytest.mark.gpu
 def test_all_off_on_the_gpu_is_rung1_compiled_and_captured(toy):  # noqa: F811
-    """On CUDA (the fused fragment, pair and match kernels `KForward.emit` dispatches to): the all-off `OmniRead`,
-    compiled and captured in fp32, and the all-off `OmniLoss`, compiled, equal rung 1's eager outputs; the eager
-    gradients agree. Tolerances are atomics' (`test_e2s_ktrain`'s), not exactness: the CPU tests carry that."""
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, ps, g, n_adducts = toy

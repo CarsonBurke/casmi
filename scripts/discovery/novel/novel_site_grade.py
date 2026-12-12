@@ -1,5 +1,3 @@
-"""Open only the fixed FIT targets after graph probabilities have been issued."""
-
 import numpy as np
 
 from casmi import metric, usage

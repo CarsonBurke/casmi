@@ -1,12 +1,3 @@
-"""Portable W1 five-head forward readout inference.
-
-The eight inputs and head arithmetic match ``scripts/fcp/transfer_readout.py``.
-Query contrasts use the entire supplied candidate list, excluding unsupported
-forward scores. Peak caches remain memory mapped on the host; fixed GPU tiles
-bound neural activation memory independently of list size. This is an ensemble
-production readout, rather than the single held-out head used by OOF studies.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +15,6 @@ N_DESCRIPTORS = 4
 
 
 def inference_precision(device: torch.device | str) -> torch.dtype:
-    """Require native CUDA mixed precision, without CPU or eager fallbacks."""
     device = torch.device(device)
     if device.type != "cuda" or not torch.cuda.is_available():
         raise ValueError("forward readout requires CUDA; no CPU fallback")
@@ -37,7 +27,6 @@ def inference_precision(device: torch.device | str) -> torch.dtype:
 
 
 def tile_shape(max_peak_cells: int) -> tuple[int, int]:
-    """Fixed dimensions, with exact splitting rather than truncation."""
     if max_peak_cells < 1:
         raise ValueError("max_peak_cells must be positive")
     candidates = min(128, max_peak_cells)
@@ -45,7 +34,6 @@ def tile_shape(max_peak_cells: int) -> tuple[int, int]:
 
 
 def peak_features(density, best, reach, descriptors):
-    """Pure feature arithmetic shared with qualification; no neural operation."""
     d = density.float()
     relative = torch.where(torch.isfinite(d), d - torch.where(torch.isfinite(best), best, 0), -torch.inf)
     return torch.cat([
@@ -56,8 +44,6 @@ def peak_features(density, best, reach, descriptors):
 
 
 class Readout(nn.Module):
-    """Checkpoint-compatible head; inference has no dependency on training data."""
-
     def __init__(self, hidden: int = 32):
         super().__init__()
         self.h = nn.Sequential(nn.Linear(8, hidden), nn.GELU(), nn.Linear(hidden, hidden),
@@ -99,8 +85,6 @@ def _unique(table: pl.DataFrame, keys: list[str], name: str):
 
 
 class PeakCache:
-    """Validated current-list layout with lazy density access."""
-
     def __init__(self, peaks: Path | str, fwd: pl.DataFrame):
         peaks = Path(peaks)
         _unique(fwd, KEYS, "forward table")
@@ -171,7 +155,6 @@ class PeakCache:
         return values
 
     def context(self, offsets, n_peaks: int, shape: tuple[int, int]):
-        """Compute full-list context in bounded tiles before any neural scoring."""
         nc, npk = shape
         best = np.full(n_peaks, -np.inf, np.float32)
         reached = np.zeros(n_peaks, np.int64)
@@ -188,14 +171,6 @@ class PeakCache:
 def readout_scores(model_path: Path | str, peaks_path: Path | str, fwd_table: pl.DataFrame, *,
                    device: torch.device | str = "cuda", max_peak_cells: int = 1_048_576,
                    held_out: np.ndarray | None = None) -> pl.DataFrame:
-    """Return input-ordered keys and nullable Float32 ``fwd_readout``.
-
-    Five raw head scores are averaged, then the ensemble is centered once over
-    supported candidates per query. Unsupported forward scores and queries with
-    no measured peaks remain null. Missing supported cache rows are errors.
-    `held_out` (per input row: the fold that held out its query, or -1) scores an
-    eval query by its held-out head alone, as its out-of-fold readout.
-    """
     if held_out is not None and (len(held_out) != fwd_table.height or held_out.min(initial=-1) < -1
                                  or held_out.max(initial=-1) > 4):
         raise ValueError("held-out folds must be one per forward row, in -1..4")
@@ -248,7 +223,7 @@ def readout_scores(model_path: Path | str, peaks_path: Path | str, fwd_table: pl
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--peaks", type=Path, required=True)
     parser.add_argument("--scores", type=Path, required=True)

@@ -1,19 +1,3 @@
-"""Build `analog_store_v4_clean`: 100% self-contained, zero-taint carrier-matched Stein-Scott + Exact Bipartite
-Modified Cosine & Modified Spectral Entropy analog store strictly from `wpack2_p128_guarded` (CPU only, via `cpujob`).
-
-Zero legacy taint & strict C3/series/processed-copy embargo:
-  - Reads ONLY the cryptographically signed `wpack2_p128_guarded` view (`fit_guard.json` enforcing `holdout_z_np500`
-    U `guard_rows.npy` U `guard_keys.parquet`).
-  - Rebuilds `cc_off`, `cc_mz`, `cc_w` from scratch strictly using unguarded `ROLE_TRAIN` scans of `clean_lib`
-    molecules (ZERO cloning of v1 carrier arrays!).
-  - Excludes ALL `holdout_z_np500.prior U eval U s1 U H1 U guard_keys.parquet` keys AND all molecules that owned
-    any `guard_rows.npy` scan (`mols["train"] == False` in `wpack2_p128_guarded`).
-  - ZERO dependency on legacy `nb.npy` (`v1`) or `fp_retriever.pt` (`v2`): Stage 1 uses pure carrier-specific 0.01 Da
-    Stein-Scott (`mz^0.5 * I^0.5`) fragment + neutral-loss (`>= 18 Da`) inverted index (`k_s1 = 256` eval, `128` train),
-    Stage 2 rescores with exact 1-to-1 greedy bipartite `(0.5 * ModCos + 0.5 * ModEnt) * (nm / (nm + 2)) - 0.0005 * min(|dm|, 200)`
-    (100% formula-free across both `train_nb` and all 9 eval panels).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -300,7 +284,7 @@ def _build_ss_index(clean_lib, cc_off, cc_mz, cc_w, m_mass, max_peaks_per_cc):
 def main() -> None:
     from scripts.editsearch.c3_mixed_pack import copy_guard
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--holdout", type=Path, default=DEFAULT_HOLDOUT)
     ap.add_argument("--guard-rows", type=Path, default=DEFAULT_GUARD_ROWS)

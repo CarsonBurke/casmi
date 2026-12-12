@@ -1,9 +1,3 @@
-"""Measure native compact scoring, ordered sums, and ordered sums with retention.
-
-Use the training inputs, physical shapes, timer and parity criteria of 36497.
-No ranking evaluation, optimizer step or weights change.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +85,7 @@ def profile(model, case, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cuda", "cpu"), required=True)
     device = torch.device(parser.parse_args().device)
     small = device.type == "cpu"

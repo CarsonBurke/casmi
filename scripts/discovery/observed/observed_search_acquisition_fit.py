@@ -1,5 +1,3 @@
-"""Family-excluded mass likelihood with a nuisance fit on exactly the same families."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ def proof():
 
 
 def partition(target, folds, exclude):
-    """An excluded family cannot contribute a target or a derivative."""
     require(
         target.shape == folds.shape
         and target.ndim == 1

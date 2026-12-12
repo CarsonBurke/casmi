@@ -1,5 +1,3 @@
-"""One shared physical FIT read, independent fresh optimizers and distinct catalogue objectives."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -30,7 +28,6 @@ BUCKET = "fbb9cd139f9b4c39204f7ad1abb4ccee7568404365d399d05ae119114e7884b0"
 
 
 def shared_offsets(ids, groups, off, neg):
-    """Locate the 0..32 live positions per query inside its compact formula batch."""
     selected = groups[ids]
     starts = off[selected].astype(np.int32)
     sizes = np.diff(off)[selected]
@@ -55,7 +52,6 @@ def shared_offsets(ids, groups, off, neg):
 
 
 def rotating_head(prefix, turn):
-    """One exact representative per rank interval per epoch with balanced full cycles."""
     start = np.array(bank.BOUNDARIES[:-1])
     width = np.diff(bank.BOUNDARIES)
     require(
@@ -190,7 +186,6 @@ class Update(adaptive_fit.Update):
 
 @torch.no_grad()
 def check_gather(train):
-    """Check active groups, private scores and the 64-bit projection beyond 4 GiB."""
     table = train.table
     border = 2**32 // table.bits.shape[1]
     probe = torch.tensor(

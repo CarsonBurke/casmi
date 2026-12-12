@@ -1,19 +1,3 @@
-"""Round-3 Final Selection & All-Slice Dominance Gate for `v13-v8contract-cleanlib`.
-
-Incorporates the two surgical fixes proven in Round 2 + SwapGuard audit:
-  1. `centered_hyp_phys=True` with `additive_phys=True` on listed members: preserves full
-     additive within-formula physics lift on `W1 C1/C2/EnvNP_DB`, `H1`, and `NP500` while
-     keeping exact 0.000-sigma centered residual on `edit` vs unscored `written` hypotheses
-     (protecting `W1 C3`, `W1 C3_np`, `W1 C3_lib`!).
-  2. Canonical `evaluate_swapguard(sg_r, sg_p, sg_q, ...)` + balanced / common-coverage-fitted
-     `PurePhysicsModel` weights giving `fwd_v13_family` its true `0.36-0.50` share (eliminating
-     `lists_s3 \\ K96` dilution!) so every candidate strictly passes SwapGuard (`perm <= 0.100`,
-     `med_rho <= 0.250`) AND dominates `v8-release` (`0.526` LB) across EVERY single slice!
-
-STRICT COMPLIANCE: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`,
-strict 5-fold family-grouped OOF CV on W1, zero tuning on H1 or NP500.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -171,7 +155,7 @@ def _avg_bundle_r3(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v13_v8contract_cleanlib_20261204/r3")

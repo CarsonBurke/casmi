@@ -1,5 +1,3 @@
-"""Apply the frozen analogue vote on the existing strict V34 finalist decisions."""
-
 from __future__ import annotations
 
 import hashlib

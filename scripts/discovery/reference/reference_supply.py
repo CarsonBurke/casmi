@@ -1,5 +1,3 @@
-"""Bounded chemistry-identifier census. No inputs from CASMI panels or submitted orders."""
-
 import hashlib
 import io
 import json

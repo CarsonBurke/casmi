@@ -1,9 +1,3 @@
-"""Typed native edges to symmetric dense adjacency, with sparse deterministic weight gradients.
-
-Requires a simple undirected graph, one record per edge, nonzero codes 1..16.
-Use the atom_context_store contract. Row zero is hardwired to zero.
-"""
-
 import torch
 import triton
 import triton.language as tl
@@ -99,7 +93,6 @@ class _Links(torch.autograd.Function):
 
 
 def adjacency(g, weight, dtype):
-    """[17,H] bond weights and native graph batch → [N,H,L,L], cast once."""
     n, L = g.valid.shape
     if (
         weight.ndim != 2

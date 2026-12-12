@@ -1,5 +1,3 @@
-"""A zero-fit test of canonical search/writer agreement as an absence signal."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ PRIMARY_TRANSFER = "48d04edf088c288c6e0821e89a29bdf26bd0335549eb72ec6b47958bf151
 
 
 def evidence(search, writer, generated, depth=K):
-    """Expected endorsement of one draw from the search head, with a neutral abstention."""
     require(
         search.shape == writer.shape == generated.shape
         and generated.dtype == bool
@@ -55,7 +52,6 @@ def evidence(search, writer, generated, depth=K):
 
 
 def intervention(keys, scores, search, writer, generated):
-    """Every treatment changes only the offset between the two modern channels."""
     require(len(set(keys)) == len(keys) == len(scores) and np.isfinite(scores).all(), "bad union")
     base = np.lexsort((keys, -scores))
     orders = {"base": keys[base].tolist()}
@@ -75,7 +71,6 @@ def intervention(keys, scores, search, writer, generated):
 
 
 def provenance(search):
-    """A generated alias can never remove evidence that the same canonical key was retrieved."""
     require(set(search["is_c3"].unique()) <= {0, 1}, "invalid route")
     group = search.group_by("uid", "mk").agg(
         db=pl.col("is_c3").min() == 0,

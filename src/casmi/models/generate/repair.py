@@ -1,23 +1,3 @@
-"""Repair round: isomers of each query's best-ranked candidates, as new candidates.
-
-Generation (`casmi.generate.pipeline`, `casmi.generate.guided`) edits database seeds chosen before the final
-ranking; a truth the pool lacks is often an isomer of what the final ranking puts on top instead
-(`casmi.studies.repair_reach`). This round takes each query's top `--k` candidates of a ranking as seeds
-and applies the isomerising edits (`casmi.generate.isomers`: re-attached substituents, re-wired rings,
-shifted double bonds and carbonyls, and the vocabulary's moves). Every product keeps its seed's formula,
-so it stays in the query's mass window (checked to `--ppm` of the query mass, as the pool's retrieval is).
-
-Products are identified by the metric key (`casmi.chem.metric_key`): one row per (query, key), with the
-best route's provenance (the seed's rank, the edit, its span) and the number of routes. A product already
-a candidate of the query (same InChIKey14, or a tautomer of one: the same metric key) is dropped. The key
-(tens of ms a structure) is computed only where a tautomer could share it (`tautomer_keys`); elsewhere the
-InChIKey14 stands in, as in `casmi.eval.pool.dedupe_tautomers`. `--max-group`
-and `--ring-reach` cap the round's size (`span` of `move:any` and `rewire:ring`).
-
-    python -m casmi.generate.repair --pool data/eval_v2g/pool.parquet \\
-        --ranked data/eval_v2g/ranked_v3_frag_s2_readout_bag8.parquet --out data/eval_v2g/repair.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -57,8 +37,6 @@ def _bounded_key(smiles: str) -> str | None:
 
 
 def _identities_and_skeletons(smiles: list[str]) -> list[tuple[str | None, str | None, float | None, int]]:
-    """(standard ik14, formula, monoisotopic mass, skeleton digest `casmi.structure.skeleton.skeleton_digest`;
-    0: none) of each product. Computed here, not read from the structure stores: products are seen once."""
     RDLogger.DisableLog("rdApp.*")
     return [(*ident, skeleton_digest(s)) for ident, s in zip(_identities(smiles), smiles, strict=True)]
 
@@ -73,17 +51,12 @@ def _limit_heap() -> None:
 
 
 def _map(fn: Callable[[list[str]], list], items: list[str], workers: int, chunk: int = 512) -> list:
-    """`fn` over chunks of `items` in `workers` processes, results in order.
-
-    Products are novel structures, seen once: unlike the identities and keys of database structures they are
-    not worth the shared caches (`casmi.cache.cached_values`), whose lookups cost more than they save here."""
     chunks = [items[i : i + chunk] for i in range(0, len(items), chunk)]
     with mp.get_context("forkserver").Pool(workers, initializer=_limit_heap, maxtasksperchild=50) as pool:
         return [r for part in pool.imap(fn, chunks, chunksize=1) for r in part]
 
 
 def _isomer_lists(smiles: list[str]) -> list[tuple[list[str] | None, list[str] | None, list[int] | None]]:
-    """(products, edits, spans) of each seed (`casmi.generate.isomers.isomers`); None when RDKit rejects it."""
     RDLogger.DisableLog("rdApp.*")
     out = []
     for s in smiles:
@@ -97,8 +70,6 @@ def _isomer_lists(smiles: list[str]) -> list[tuple[list[str] | None, list[str] |
 
 
 def top_seeds(pool: pl.LazyFrame, ranked: pl.LazyFrame, k: int, score: str = "rank_score") -> pl.DataFrame:
-    """(qid, seed_rank, seed_ik14, seed_smiles, query_mass): each query's top `k` candidates of `pool` (qid,
-    ik14, smiles, query_mass) by `score` of `ranked` (qid, ik14, score); ties by ik14."""
     top = (ranked.select("qid", "ik14", score).sort(["qid", score, "ik14"], descending=[False, True, False])
            .group_by("qid", maintain_order=True).head(k)
            .with_columns(seed_rank=pl.int_range(1, pl.len() + 1, dtype=pl.UInt32).over("qid")).collect())
@@ -111,8 +82,6 @@ def top_seeds(pool: pl.LazyFrame, ranked: pl.LazyFrame, k: int, score: str = "ra
 
 def isomer_routes(seeds: pl.DataFrame, workers: int, max_group: int = MAX_GROUP,
                   ring_reach: int = RING_REACH) -> pl.DataFrame:
-    """Every route (one per seed row and product) of `seeds` (qid, seed_rank, seed_ik14, seed_smiles, ...):
-    the seed columns plus `smiles`, `edit_name` and `span`, within the caps."""
     done = cached_values(ISOMER_CACHE, seeds["seed_smiles"].unique().to_list(), _isomer_lists,
                          {"products": pl.List(pl.String), "ops": pl.List(pl.String), "spans": pl.List(pl.Int32)},
                          workers, chunk=8)
@@ -133,11 +102,6 @@ def _with_hill(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def tautomer_keys(products: pl.DataFrame, pool: pl.LazyFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Metric keys where they can matter, as `casmi.eval.candidates.label_truth` computes them: tautomers share
-    the formula and skeleton (`casmi.structure.skeleton`; the pool's by structure id), so the key (tens of ms a structure) is computed only for products
-    (qid, ik14, smiles, formula, skel) sharing both with another product of the query or with a candidate of
-    the query in `pool` (qid, smiles, formula), and for those candidates. Returns (qid, ik14, key) of those
-    products and the (qid, key) of those candidates."""
     p = _with_hill(products)
     shared = (p.group_by("qid", "hill", "skel").agg(pl.col("ik14").n_unique().alias("n"))
               .filter(pl.col("n") > 1).drop("n"))
@@ -162,10 +126,6 @@ def tautomer_keys(products: pl.DataFrame, pool: pl.LazyFrame, workers: int) -> t
 
 def new_routes(seeds: pl.DataFrame, pool: pl.LazyFrame, ppm: float, workers: int, max_group: int = MAX_GROUP,
                ring_reach: int = RING_REACH) -> pl.DataFrame:
-    """The routes (`isomer_routes`) of `seeds` (`top_seeds`) to products within `ppm` of the query mass that
-    are not already candidates of the query in `pool` (qid, ik14, smiles, formula), with the product's
-    identity (ik14, formula, mono, heavy-atom skeleton `skel`) and `key`: the metric key where a tautomer of
-    another product or candidate could share it (`tautomer_keys`), else the ik14 (which then identifies it)."""
     pool = pool.filter(pl.col("qid").is_in(seeds["qid"].unique().implode()))
     routes = isomer_routes(seeds, workers, max_group, ring_reach)
     print(f"routes: {routes.height} from {seeds.height} seeds over {seeds['qid'].n_unique()} queries", flush=True)
@@ -185,9 +145,6 @@ def new_routes(seeds: pl.DataFrame, pool: pl.LazyFrame, ppm: float, workers: int
 
 
 def best_routes(routes: pl.DataFrame) -> pl.DataFrame:
-    """One row per (qid, key) of `routes` (`new_routes`), with the best route's provenance (lowest seed rank,
-    then span, edit) and the number of routes; at most one per (qid, ik14), the pool's identity (distinct
-    metric keys under one InChIKey14 are rare: the first is kept)."""
     gen = (routes.with_columns(op_order=pl.col("edit_name").replace_strict(OP_ORDER, return_dtype=pl.Int32))
            .sort(["qid", "seed_rank", "span", "op_order", "smiles"])
            .group_by("qid", "key", maintain_order=True).agg(
@@ -198,8 +155,6 @@ def best_routes(routes: pl.DataFrame) -> pl.DataFrame:
 
 def repair(seeds: pl.DataFrame, pool: pl.LazyFrame, ppm: float, workers: int, max_group: int = MAX_GROUP,
            ring_reach: int = RING_REACH, chunk: int = 250) -> pl.DataFrame:
-    """The round's new candidates (`best_routes` of `new_routes`), `chunk` queries at a time (the pool's rows
-    of a product's formula are tens of millions over all queries)."""
     qids = seeds["qid"].unique().sort()
     gen = pl.concat([best_routes(new_routes(seeds.filter(pl.col("qid").is_in(qids[c : c + chunk].implode())), pool, ppm,
                                             workers, max_group, ring_reach))

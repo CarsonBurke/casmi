@@ -1,9 +1,3 @@
-"""Exact hit-rate composition bounds for the two published assembly populations.
-
-Use only aggregate owner and top-25 hit counts. Standardized hit masses use
-fractional weights. Source successes and target sizes are integers throughout.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +28,6 @@ def total(cells):
 
 
 def unrestricted(cell, low, high):
-    """Minimum mass with a free rate in [0,1] plus arbitrary source-class mixing."""
     if not 0 <= low <= high <= 1:
         raise ValueError("invalid source interval")
     if cell.rate < low:
@@ -45,7 +38,6 @@ def unrestricted(cell, low, high):
 
 
 def decompose(source, target, bounds):
-    """Signed counterfactual minus source, then observed minus counterfactual."""
     lo, hi = bounds
     return {
         "reach": (lo, hi),
@@ -63,7 +55,6 @@ class ScanTotals:
 
     @classmethod
     def from_cells(cls, cells, multi):
-        """Frechet bounds on source hits with a single scan, pooled after conditioning."""
         low = high = singles = many = 0
         for k, c in cells.items():
             m = multi[k]
@@ -81,7 +72,6 @@ class ScanTotals:
         return Fraction(single_hits, self.single), Fraction(self.hits - single_hits, self.multiple)
 
     def standardize(self, single, n):
-        """An affine objective on a contiguous integer interval has endpoint extrema."""
         if not 0 <= single <= n or not n:
             raise ValueError("invalid target scan margins")
         endpoints = []
@@ -92,7 +82,6 @@ class ScanTotals:
 
 
 def reverse(source, later):
-    """Standardize later rates to earlier weights and minimize the largest cell drop."""
     n = source.single + source.multiple
     size = later.single + later.multiple
     envelope = later.standardize(source.single, n)
@@ -119,13 +108,6 @@ def reverse(source, later):
 
 
 def overlap_interval(cell, single, new, rates, *, new_hits=None, single_hits=None):
-    """Feasible count of single acquisitions outside the new instrument.
-
-    The new instrument has free rates. For x singletons on old instruments,
-    their standardized hits a and the old multiple-scan hits b are known.
-    The total singleton hits must fit both residual new-instrument cells.
-    Every constraint is affine in x. Intersect the integer intervals exactly.
-    """
     if not 0 <= single <= cell.n or not 0 <= new <= cell.n or not all(0 <= r <= 1 for r in rates):
         raise ValueError("invalid target margins or rates")
     n, hits, old = cell.n, cell.hits, cell.n - new
@@ -152,7 +134,6 @@ def overlap_interval(cell, single, new, rates, *, new_hits=None, single_hits=Non
 
 
 def compatible(source, members, single, new, **constraints):
-    """Enumerate possible aggregate source hit totals, never owners or assignments."""
     possible = {}
     for h in range(source.feasible[0], source.feasible[1] + 1):
         span = overlap_interval(members, single, new, source.rates(h), **constraints)

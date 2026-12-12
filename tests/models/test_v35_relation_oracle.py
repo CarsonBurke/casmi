@@ -1,5 +1,3 @@
-"""Literal three-edge walks on tiny masked candidate-by-ion grids."""
-
 import itertools
 
 import numpy as np
@@ -10,7 +8,6 @@ from casmi.v35.relational import exchange
 
 
 def _walks(a, b, v, valid, live, weights, paired):
-    """Enumerate walks, accumulating their value and three partials by hand."""
     out, da, db, dv = (np.zeros_like(a) for _ in range(4))
     for scan, head in np.ndindex(a.shape[:2]):
         keys = np.flatnonzero(valid[scan])

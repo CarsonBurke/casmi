@@ -1,5 +1,3 @@
-"""Shared exact-key C3 draw statistics for archival and live requests."""
-
 from __future__ import annotations
 
 import polars as pl
@@ -11,7 +9,6 @@ DESCENDING = [False, False, True, False]
 
 
 def draw_mass(draws: pl.DataFrame, group: list[str]) -> pl.DataFrame:
-    """Exact-key empirical mass within a query or a formula prompt, before filtering copies."""
     return (
         draws.group_by(*group, "key").len(name="n_draws")
         .with_columns(share=pl.col("n_draws") / pl.col("n_draws").sum().over(group))

@@ -1,5 +1,3 @@
-"""`casmi.eval.pool.merge_guided` and the `--guided` path of the pool CLI."""
-
 import sys
 
 import polars as pl

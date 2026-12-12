@@ -1,5 +1,3 @@
-"""Isolate evidence preservation, online competitor replay and model capacity."""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +79,6 @@ def make(arm):
 
 
 def upload(original, new, device):
-    """The ablation changes evidence while holding all physical exposures fixed."""
     require(
         new.sha256 == recurrence_spectra.FIT
         and new.width == recurrence_spectra.WIDTH
@@ -94,8 +91,6 @@ def upload(original, new, device):
 
 
 class Update:
-    """One training graph with mutable inputs and all cross-step state held externally."""
-
     def __init__(self, arm, table, alternate):
         torch.manual_seed(37883)
         self.net = make(arm).cuda()
@@ -259,7 +254,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

@@ -1,10 +1,3 @@
-"""Test acquired precision at the endpoints of signed predictions.
-
-No refit or new decision rule. The signed untempered branch exposes the
-reaction evidence before the multiplier. Contrast its directional score
-derivative against the achieved change in conditional likelihood.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,13 +20,6 @@ def norm(x):
 
 
 def powers(base, erased, issued):
-    """Estimate positive powers without targets, allowing for FP32 rounding.
-
-    Centering removes per-owner additive shifts. If a = erasure minus
-    offset and b = scaled minus offset, rounding of the final multiplier
-    and the two additions bounds ||b - true_power * a|| <= c0 + power*c1.
-    Projection onto a then gives a bracket for the power when ||a|| > c1.
-    """
     require(base.dtype == erased.dtype == issued.dtype == np.float32, "wrong precision")
     x, y = (old.centered(z, base) for z in (erased, issued))
     ok = np.isfinite(base)
@@ -59,7 +45,6 @@ def powers(base, erased, issued):
 
 
 def derivatives(erased, scaled, target):
-    """Exact conditional NLL directional derivatives along the actual score change."""
     ok = np.isfinite(erased)
     n, k = ok.shape
     require(
@@ -171,7 +156,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()

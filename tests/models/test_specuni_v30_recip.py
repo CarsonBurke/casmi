@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v30 (Hybrid-DAG Forward-v6b init, reciprocal isomer loss, perm-bag safety, C1v4 gate, H2 embargo)."""
-
 from __future__ import annotations
 
 import math
@@ -18,7 +16,6 @@ from casmi.specuni.train import _apply_c1_gate_exact_eligible
 
 
 def test_reciprocal_isomer_loss_invariance_and_convexity() -> None:
-    """Verify reciprocal_isomer_loss cancels static priors in double-diff and strictly penalizes bias b(A) != b(B)."""
     B, C = 4, 6
     cand_valid = torch.ones((B, C), dtype=torch.bool)
     bag_has_truth = torch.ones((B,), dtype=torch.bool)
@@ -59,7 +56,6 @@ def test_reciprocal_isomer_loss_invariance_and_convexity() -> None:
 
 
 def test_make_perm_bags_respects_reciprocal_groups() -> None:
-    """Ensure SwapGuard perm bags never pair a bag with its reciprocal mate or a bag whose truth is in rows."""
     bags = [
         {"bag_id": -1, "qid": 1, "rows": [10, 20, 30], "formula_ids": [0, 0, 0], "spectra": [101], "truth_idx": 0, "bag_has_truth": True, "recip_group": 1},
         {"bag_id": -2, "qid": 2, "rows": [20, 10, 30], "formula_ids": [0, 0, 0], "spectra": [102], "truth_idx": 0, "bag_has_truth": True, "recip_group": 1},
@@ -83,7 +79,6 @@ def test_make_perm_bags_respects_reciprocal_groups() -> None:
 
 
 def test_c1_gate_exact_eligible_masks_only_unconfirmed_same_key() -> None:
-    """Verify _apply_c1_gate_exact_eligible gates same_key while preserving same_metric_key (anti-analog-leak)."""
     B, K, P, R = 2, 3, 4, 5
     sk = torch.ones((B, K, R), dtype=torch.bool)
     smk = torch.ones((B, K, R), dtype=torch.bool)
@@ -114,7 +109,6 @@ def test_c1_gate_exact_eligible_masks_only_unconfirmed_same_key() -> None:
 
 
 def test_forward_v6b_warm_start_hybrid_dag_and_latent_ce() -> None:
-    """Verify SpecUniConfig.from_v5_run_dir + load_forward_v5_warm_start loads Forward-v6b Hybrid-DAG + LatentCE cleanly."""
     v6b_dir = ROOT / "runs/forward/v6b_9p6m_libopen2_zeroce"
     v6b_ckpt = v6b_dir / "ema_best.pt"
     if not v6b_ckpt.is_file():
@@ -138,7 +132,6 @@ def test_forward_v6b_warm_start_hybrid_dag_and_latent_ce() -> None:
 
 
 def test_h2_embargo_keys_sha_verified() -> None:
-    """Verify blind opaque H2 embargo mask loads and passes cryptographic SHA-256 verification."""
     mask_path = ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy"
     if not mask_path.is_file():
         pytest.skip("H2 embargo mask not present")
@@ -151,7 +144,6 @@ def test_h2_embargo_keys_sha_verified() -> None:
 
 
 def test_p1_1_sidecar_embargo_manifest_fail_closed(tmp_path: Path) -> None:
-    """P1-1: verify_sidecar_embargo_manifest fails closed on missing manifest, missing H2 receipt, or wrong SHA."""
     import json
 
     from casmi.specuni.train import verify_sidecar_embargo_manifest
@@ -180,7 +172,6 @@ def test_p1_1_sidecar_embargo_manifest_fail_closed(tmp_path: Path) -> None:
 
 
 def test_p1_2_canonical_metric_key_filters_acetone_enol_tautomer() -> None:
-    """P1-2: Acetone/propen-2-ol enol tautomer with different drawn ik14 is caught by canonical metric_key."""
     import polars as pl
 
     from casmi.chem import metric_key
@@ -207,7 +198,6 @@ def test_p1_2_canonical_metric_key_filters_acetone_enol_tautomer() -> None:
 
 
 def test_p1_3_prefetch_propagates_worker_exception_without_deadlock() -> None:
-    """P1-3: Stage-2a _PrefetchBatches propagates pack worker exceptions to next_batch() immediately."""
     from casmi.specuni.train import _PrefetchBatches
 
     class _BoomPacker:
@@ -224,7 +214,6 @@ def test_p1_3_prefetch_propagates_worker_exception_without_deadlock() -> None:
 
 
 def test_p1_4_skipped_target0_swap_aligns_right_arm_by_perm_target_idx() -> None:
-    """P1-4: Skipping target 0 in make_perm_bags carries perm_target_idx=[1, ...] and aligns r_cross_swapguard_loss."""
     from casmi.specuni.losses import r_cross_swapguard_loss
 
     bags = [
@@ -255,7 +244,6 @@ def test_p1_4_skipped_target0_swap_aligns_right_arm_by_perm_target_idx() -> None
 
 
 def test_p1_5_and_p1_6_c1_fail_closed_and_rag_swapguard_requires_perm_sidecar(tmp_path: Path) -> None:
-    """P1-5 & P1-6: Missing offline C1 cache fails closed; absent c1_feat zeros same_key; RAG SwapGuard refuses graft."""
     from dataclasses import asdict
 
     from casmi.isoformer.library import LibraryEvidence
@@ -287,7 +275,6 @@ def test_p1_5_and_p1_6_c1_fail_closed_and_rag_swapguard_requires_perm_sidecar(tm
 
 
 def test_p2_1_detach_fwd_zero_grad_when_beta_fwd_neq_one() -> None:
-    """P2-1: detach_fwd_from_list=True gives EXACT zero grad to ll_fwd even when beta_fwd != 1.0."""
     from casmi.specuni.losses import compute_specuni_loss
     from casmi.specuni.model import SpecUniOut
 
@@ -340,7 +327,6 @@ def test_p2_1_detach_fwd_zero_grad_when_beta_fwd_neq_one() -> None:
 
 
 def test_p2_2_oversized_singleton_bag_split_in_eval_and_stage2b_pass0() -> None:
-    """P2-2: Oversized singleton bags (>160k frags) are split into <=160k-frag sub-bags in both eval and Pass-0."""
     from casmi.specuni.eval import split_eval_bags_by_frags
     from casmi.specuni.train import plan_frag_bounded_pass0_units
 
@@ -379,7 +365,6 @@ def test_p2_2_oversized_singleton_bag_split_in_eval_and_stage2b_pass0() -> None:
 
 
 def test_p1_3_stage2b_pass0_cuda_event_sync_before_commit_including_final_slice() -> None:
-    """P1-3: Verify Pass-0 commit calls done_ev.synchronize() BEFORE reading tensors on every slice incl. final."""
     events_log: list[str] = []
 
     class _FakeEvent:

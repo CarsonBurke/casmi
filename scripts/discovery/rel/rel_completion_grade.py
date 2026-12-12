@@ -1,5 +1,3 @@
-"""Evaluate sealed open completions against exact catalogue and graph witnesses."""
-
 from __future__ import annotations
 
 import argparse
@@ -238,7 +236,7 @@ def evaluate(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("prices")
     pin = parser.parse_args().prices
     with usage.Scope() as scope:

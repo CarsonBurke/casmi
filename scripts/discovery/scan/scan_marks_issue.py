@@ -1,5 +1,3 @@
-"""Retain exact earlier chemical controls and expose both measurement interventions."""
-
 from __future__ import annotations
 
 import sys

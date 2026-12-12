@@ -1,5 +1,3 @@
-"""Synthetic checks for direct key identity, exact class accounting, and rank envelopes."""
-
 from __future__ import annotations
 
 import hashlib

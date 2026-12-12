@@ -1,18 +1,3 @@
-"""Stage 3 unified bag dataset & packer (`lists-s3` multi-formula + certified-edit + ABSENT bags).
-
-Reads `b61b422b`'s sealed `lists-s3/` pack (`bags.parquet`, `lists_s3.parquet`, `edges.npz`) against the existing
-`data/e2s/kmine2/{packed,spectra}` stores, enforcing disjoint train/val formula-group splits matching Stage 2's
-`val_groups` so Stage 3 training never touches any Stage 2 validation group.
-
-Key safety invariants:
-  - Auto-audits every external chemistry channel (`ana_wmean`, `lib_sim_max`, `writer_pmi`, `s1p_xe`) on the
-    training split before enabling it: any channel with `pos_coverage < 0.25 * neg_coverage` (e.g. strictly
-    self-excluded `lib_sim_max` having 0% truth coverage) is masked `valid=False` so the model can never learn
-    an inverted/spurious negative weight on library hits.
-  - Precomputes `PeakBag` + Numba `annotate` inside DataLoader workers (`PrecomputedBagCPU`) and calls
-    `release_random()` periodically so host page cache stays bounded.
-"""
-
 from __future__ import annotations
 
 from copy import copy
@@ -45,8 +30,6 @@ EV_CHANNELS: tuple[str, ...] = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_x
 
 
 class Stage3MetaBatch(NamedTuple):
-    """Per-batch Stage 3 metadata aligned 1:1 with the `(B_q, C)` candidate grid."""
-
     cand_formula_id: torch.Tensor
     cand_ev: torch.Tensor
     cand_ev_valid: torch.Tensor
@@ -92,7 +75,6 @@ def save_stage3_plan(path: Path, train: Stage3Pack, val: Stage3Pack) -> None:
 
 
 def audit_ev_channels(lists_df: pl.DataFrame, channels: tuple[str, ...] = EV_CHANNELS) -> tuple[str, ...]:
-    """Enable only external chemistry channels with verified non-degenerate positive coverage on training rows."""
     if "is_true" not in lists_df.columns or lists_df.height == 0:
         return ()
     pos = lists_df.filter(pl.col("is_true"))
@@ -126,7 +108,6 @@ def build_stage3_pack(
     n_buckets: int = 3,
     seed: int = 0,
 ) -> Stage3Pack:
-    """Pack Stage 3 `bags_df` + `lists_df` into a bucketed `QueryReadSet` with per-cell metadata arrays."""
     b_live = bags_df.filter(pl.col("spectra").list.len() > 0)
     l_live = lists_df.join(b_live.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
     ties = [name for name in ("rank", "row", "ik14", "key") if name in l_live]
@@ -225,8 +206,6 @@ def load_stage3_splits(
     extra_selection_keys: pl.Series | None = None,
     raw_spectra_store: Path | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
-    """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
-    and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
     import json
 
     manifest_p = s3_dir / "manifest.json"
@@ -305,8 +284,6 @@ def load_stage3_splits(
 
 
 class Stage3BagDataset(Dataset):
-    """Collates packed Stage 3 `QueryReadSet` batches + CPU `PrecomputedBagCPU` + `Stage3MetaBatch` in worker threads."""
-
     def __init__(
         self,
         store: PackedStore,

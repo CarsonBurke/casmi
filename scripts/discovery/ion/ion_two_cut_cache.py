@@ -1,5 +1,3 @@
-"""Sparse, globally ordered gathers of K2 coordinates from MolStore."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,11 +26,6 @@ class Prefix:
 
 
 def layout(single, rows, frag):
-    """Bound the K2 suffix without reading any out-of-window masks.
-
-    Each bridge pair contributes one fragment. Each unordered ring pair
-    contributes at most two. Skip all trees and disconnected mixtures.
-    """
     all_bridges = np.diff(single.cut_off)[1:].astype(np.int64)
     n = single.whole[1:, 5]
     require(len(rows) == len(n), "missing source address")
@@ -59,7 +52,6 @@ def layout(single, rows, frag):
 
 
 def stage(root, single, stats, *, names=None):
-    """Temporarily map sorted lower words and sparse high words."""
     store = mol_cache()
     frag = store.columns()
     begin = perf_counter()

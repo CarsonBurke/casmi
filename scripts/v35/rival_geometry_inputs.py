@@ -1,5 +1,3 @@
-"""Read only measured scores, candidate structures, proposal routes and endpoint flags."""
-
 from __future__ import annotations
 
 import json
@@ -21,8 +19,6 @@ FIT_SHA = "6e4de7cba2cfd365bbbc0dfbda08fd6e07ce2ef02b926698a80c49b74dc4b28c"
 
 @dataclass(frozen=True)
 class Menu:
-    """One score row per acquisition. Columns index the corresponding cell of t."""
-
     score: np.ndarray
     group: np.ndarray
     t: np.ndarray
@@ -165,7 +161,6 @@ def _direct_similarity(width, digest):
 
 
 def endpoint():
-    """No owner flags or answer fields are accessed."""
     meta = json.loads(checked(grid.ROOT / "ancestry.json", binding.ANCESTRY).read_bytes())
     require(
         meta["projection"] == slates.PROJECTION

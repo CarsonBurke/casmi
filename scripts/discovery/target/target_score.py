@@ -1,10 +1,3 @@
-"""What would .650 or .700 require? Use existing public and local aggregates only.
-
-Run python -m scripts.discovery.target_score for tables or add --json for all
-pairs, input fingerprints, optimization results and the current register head.
-Conditional sensitivity analysis. No new grades, forecast or release decision.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,12 +48,6 @@ def composition(q):
 
 
 def public_hurdle(q, target):
-    """Sharp two-group capacity bounds conditional on q and assigned credit.
-
-    A group with share q and aggregate credit c can add at most q-c.
-    Crediting each release's public route as a fixed truth partition is an
-    added assumption in the second case only.
-    """
     weights = composition(q)
     gap = target - PUBLIC
     require(0 < gap <= 1 - PUBLIC, "invalid public target")
@@ -96,7 +83,6 @@ class Pairs:
 
 
 def history_pairs(history, paired):
-    """Every within-lineage, matching-condition pair except the fitted comparator."""
     by_pair = {tuple(row["pair"]): row for row in paired["pairs"]}
     n = len(history.names)
     expected = {(history.names[i], history.names[j]) for i, j in combinations(range(n), 2)}
@@ -135,7 +121,6 @@ def history_pairs(history, paired):
 
 
 def historical_summary(pairs):
-    """Describe all registered pairs, retaining the discordant ones."""
     exact = np.array([cells["exact"] for cells in pairs.cells])
     informative = (exact[:, 1] > 0) | (exact[:, 2] < 0)
     signs = pairs.public * exact[:, 0]
@@ -167,8 +152,6 @@ def _minimum(cost, lhs, rhs, caps):
 
 @dataclass(frozen=True)
 class Compatible:
-    """All slopes b satisfying abs(public shift - local shift @ b) <= radius."""
-
     lhs: np.ndarray
     rhs: np.ndarray
     weights: np.ndarray
@@ -193,7 +176,6 @@ class Compatible:
         return cls(a, b, w, t + ROUNDING)
 
     def support(self, direction):
-        """Extrema of the structural shift before residuals."""
         require(np.isfinite(self.radius) and self.radius >= 0, "invalid discrepancy")
         v = np.asarray(direction, dtype=float)
         require(v.shape == self.weights.shape and np.all(np.abs(v) <= 1), "invalid direction")
@@ -201,7 +183,6 @@ class Compatible:
         return low, -high
 
     def required_discrepancy(self, direction, gain):
-        """Fit all old pairs, adding a hard *future* movement floor without residual credit."""
         require(np.isfinite(gain) and gain > 0, "invalid requested gain")
         if direction @ self.weights < gain - 1e-12:
             return None
@@ -215,7 +196,6 @@ class Compatible:
 
 
 def stress(pairs, weights):
-    """Every held comparison excludes both endpoints and their entire lineage."""
     held, omissions = [], {}
     worst = 0.0
     for family in sorted(set(pairs.family)):
@@ -247,12 +227,10 @@ def stress(pairs, weights):
 
 
 def requirement(hurdle, potential):
-    """Fraction of a path that must be realized. Null means no positive shift."""
     return float(hurdle / potential) if potential > 1e-12 else None
 
 
 def frontier(public, levels, fit, adverse):
-    """Move a fraction of selected baseline cell deficits to perfect RR, holding others fixed."""
     require(levels.shape == fit.weights.shape and np.all((levels >= 0) & (levels <= 1)), "bad baseline")
     rows = {}
     for name, cols in CHANNELS.items():
@@ -283,7 +261,6 @@ def frontier(public, levels, fit, adverse):
 
 
 def local_scale(atlas, choice, weights):
-    """Separate diagnostics on v32 slates. These have no public level anchor."""
     views = atlas["views"]
     require(
         choice["n"] == 845
@@ -420,7 +397,7 @@ def table(report):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true", help="All comparisons and stress assumptions")
     args = parser.parse_args()
     report = run()

@@ -1,5 +1,3 @@
-"""Judge the signed old and fresh writer distributions at measured exposure."""
-
 import argparse
 
 import numpy as np
@@ -321,7 +319,7 @@ def summaries(a, b):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     pin = parser.parse_args().pin
     with usage.Scope() as scope:

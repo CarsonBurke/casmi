@@ -1,6 +1,3 @@
-"""Batches as one flat byte buffer of named fixed-shape fields, so a batch moves to the GPU in one copy
-and a CUDA graph reads it through fixed views."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,7 +13,6 @@ TORCH_DTYPES = {np.dtype(k): v for k, v in (
 
 
 def layout(fields: Fields) -> tuple[Layout, int]:
-    """(name -> (dtype, shape, byte offset)), total bytes; offsets are 64-byte aligned."""
     out, off = {}, 0
     for name, (dtype, shape) in fields.items():
         out[name] = (np.dtype(dtype), shape, off)
@@ -25,7 +21,6 @@ def layout(fields: Fields) -> tuple[Layout, int]:
 
 
 def views(buf: np.ndarray | torch.Tensor, lay: Layout) -> dict:
-    """Named views into a flat uint8 buffer (numpy array or torch tensor)."""
     if isinstance(buf, np.ndarray):
         return {k: buf[o : o + int(np.prod(s)) * d.itemsize].view(d).reshape(s) for k, (d, s, o) in lay.items()}
     return {k: buf[o : o + int(np.prod(s)) * d.itemsize].view(TORCH_DTYPES[d]).view(s) for k, (d, s, o) in lay.items()}

@@ -1,5 +1,3 @@
-"""Numerical and structural tests for the same formula normalization."""
-
 import numpy as np
 import pytest
 import torch

@@ -1,9 +1,3 @@
-"""Retrospective calibration of the forecast's fractional gain assumption.
-
-Only the three already published, SHA-pinned aggregates are inputs. No owner
-table, score tape, selection, or parameter fit. All score pairs share releases.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,13 +31,6 @@ class Score:
 
 
 def envelope(x, z, y, ratio, damage):
-    """Outer public score bounds given an offline x→z improvement and baseline y.
-
-    Each panel's gross credit per available point is a convex combination
-    of the two recovery rates. Let the unknown rates be a and ratio*a.
-    Given the offline gross fraction g, a is in [g/ratio, g], with
-    ratio*a <= 1. Support can switch to either extreme on the other panel.
-    """
     if not (0 <= x < z <= 1 and 0 <= y <= 1 and ratio >= 1 and 0 <= damage <= 1):
         raise ValueError("expected increasing development scores, ordered recovery rates and valid damage")
     g = (z - (1 - damage) * x) / (1 - x)
@@ -54,15 +41,6 @@ def envelope(x, z, y, ratio, damage):
 
 
 def uncertain(first, second, ratio, damage, jitter):
-    """Rounding sensitivity for the registered archive and a free-damage lower bound.
-
-    For fixed y, h the gross fraction is linear-fractional in x and
-    increasing in z. At fixed x and z the lower score is affine in y and
-    damage h separately. The largest feasible h is (1-z)/x on these data.
-    At that h the lower endpoint is (1-h)y + (1-y)/ratio, monotone in
-    x and z for fixed y. Hence extrema at box corners suffice. For the
-    upper endpoint, clipping at unit recovery preserves monotonicity.
-    """
     lows, highs, free = [], [], []
     for a, b, c in product((-1, 1), repeat=3):
         x, z, y = first.dev + a * 5e-5, second.dev + b * 5e-5, first.public + c * jitter
@@ -124,7 +102,6 @@ def summarize(rows):
 
 
 def stress(judge, table):
-    """Apply the old paired C2 scale with each endpoint's own clearing procedure."""
     if judge["allow_promotion"] is not False:
         raise ValueError("unexpected aggregate")
     report = judge["paired"]
@@ -151,7 +128,6 @@ def stress(judge, table):
 
 
 def point_forecast(history, dev, delta, slope):
-    """Subjective public anchors. Heavy-tailed uncertainty is stipulated, never fitted."""
     anchors = {
         family: median(s.public + 0.25 * (dev - s.dev) for s in history if s.family == family)
         for family in sorted(FRONT)

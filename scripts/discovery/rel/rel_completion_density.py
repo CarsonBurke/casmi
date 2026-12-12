@@ -1,5 +1,3 @@
-"""Issue a single-model splice correction from FIT chemistry for two immutable generated sets."""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +47,6 @@ def reference():
 
 
 def correction(scores, adjustment, fresh):
-    """Conserve the exponentiated energy of the fresh lists under every correction."""
     logits = np.asarray(scores, np.float64)
     lift = np.asarray(adjustment, np.float64)
     require(lift.shape[0] == len(logits) == len(fresh) and fresh.dtype == bool, "invalid fresh list")
@@ -62,7 +59,6 @@ def correction(scores, adjustment, fresh):
 
 
 def positions(menu, prior):
-    """Use each prior drawing's ratio once whether a new owner chose that drawing or not."""
     current = np.unique(menu["novel_slots"][-1 - menu["choices"][0][menu["choices"][0] < 0]])
     reuse = np.full(len(menu["exact"]), -1, np.int64)
     for k, (a, b) in enumerate(zip(menu["off"][:-1], menu["off"][1:], strict=True)):
@@ -143,7 +139,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     profile = parser.parse_args().mode == "profile"
     with usage.Scope() as scope:

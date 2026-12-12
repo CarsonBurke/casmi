@@ -1,5 +1,3 @@
-"""Seal physical prices before top-k filtering or reading any outcome."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -54,7 +52,6 @@ def binding():
 
 
 def assert_history(sid):
-    """The public archive is reusable only when all removed annotations are invisible."""
     blocked, deleted = lookup.mask_rows()
     proof = lookup.provenance(True)
     path = lookup.ISO / "ik14.npy"

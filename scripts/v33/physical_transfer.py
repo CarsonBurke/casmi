@@ -1,5 +1,3 @@
-"""Verify signed deployment outputs before the unchanged Direct physics judge."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,7 @@ PHYSICAL_SHA = "8e8652b29982bac24e0511f31ff5a4c8c1a9753d97771979dc1d526901708672
 VOTES_SHA = "0165946e1283a3770082a9624e8d8c6cd6e5d8d7f836ed72787242e05850a6ff"
 CLOSURE_SHA = "bca481eda0acbd4529cde20f48d0c1b62f16841e661265649d8fe3a1bc254a39"
 ISSUE_SHA = "b35f36adcdb1962c768e3950420b917f24d5271dadffca4391751ed4beaee8b7"
-MATCH_SHA = "37d2c6b25fdafdc36ea9aee9ca325463d39b0d2f3513627d6c37d5b5036daa80"
+MATCH_SHA = "09b61c3b35fe339dfbcd51cc77183aebce19538d5f2c76d4f2d65c4875e2a2a9"
 ARMS = {"raw": "raw", "conditional": "conditional", "shared": "drop_unique"}
 
 
@@ -31,7 +29,6 @@ def load(root, manifest, name):
 
 
 def compare(issued, reference, sign):
-    """Require exact decisions including ties even if the value discrepancy is tiny."""
     require(set(issued) == set(ARMS) and sign in (-1, 1), "unknown arms or orientation")
     errors = {}
     for key, arm in ARMS.items():
@@ -116,7 +113,6 @@ def verify(digest, receipt_digest):
 
 
 def transitions(truth, pairs, baseline, new):
-    """A tied margin keeps Direct order. A negative margin exchanges endpoints."""
     _, a, b = pairs.T
     first, second = truth[a], truth[b]
     require(not (first & second).any(), "two truths in a duel")
@@ -251,7 +247,7 @@ def grade(digest, receipt_digest, out, replay_digest):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--receipt", required=True)
     parser.add_argument(

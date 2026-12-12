@@ -1,33 +1,4 @@
 #!/usr/bin/env python3
-"""Production GPU Scorer & Bilateral Slate-Union Packer for `E-v33-full` (`BilateralPairformerV33`).
-
-Turns ANY slate parquet or sharded directory (`eval_1012_v13cond`, `eval_1012`, `extra_2148`,
-`pretrain_slates_25k`, `pretrain_slates_80k`) into compact, sparse-indexed `.npz` (or `.pt`) packs
-directly consumable by `scripts/v33/train_e_v33.py`.
-
-Key Guarantees:
-  1. **Zero-leak 2-fold OOF routing** (`--oof-mode oof2fold`): fail-closed verification that `foldA`
-     excludes skeleton folds `{0,1}` and `foldB` excludes `{2,3}`, routing bags via canonical
-     `casmi.oof_folds` (`skeleton_disjoint_v1`). On eval/test (`--oof-mode ensemble_mean`),
-     computes the exact 2-fold ensemble mean across both folds.
-  2. **Single-pass GPU scoring** per unique `(smiles, adduct)` via `score_bags_v33_single_pass`,
-     strictly preserving per-candidate adducts (`cand_adducts`, NEVER overwriting with `[M+H]+`),
-     extracting `cand_phys_feat (C, 16)`, per-scan observed scores + 6-ch posterior attribution +
-     `r1+r2` WL 32-dim sketch, AND sparse predicted-fragment pools (`p_pred >= 1e-3`) for
-     disagreement-ranked `P_pred_absent` tested against RAW pre-denoising peaks!
-  3. **C3 `curated_missing` leak guard**: on any bag with `regime == "C3"` or `is_c3_query == True`,
-     explicitly strips any `is_c3 == 0` candidate whose `ik14` or `metric_key` matches truth BEFORE
-     scoring/packing.
-  4. **Pure spectral-similarity template retrieval** (`--templates-store` + `--reflib-v2-dir`):
-     retrieves top `M=8` templates across ALL non-excluded `reflib_v2` spectra (strict
-     `eval_exclusions` on eval + same-`ik14`/mirror exclusion on pretrain; NO hardcoded `c1_share`
-     or `|dM|` cutoff; optional `--min-abs-dm` ablation flag defaulting to `0.0`). Graceful empty
-     fallback when `--templates-store` is omitted.
-  5. **Optional `--context-parquet`, `--extra-gen-parquet`, and `--export-pass1-ll-parquet`**:
-     enforces strict Rule-5 `np_likeness == 0` on `is_c3 == 1` in all cases; optionally exports
-     lean `(query_id, metric_key, ll_fwd)` parquet for downstream CPU union-generator seeding.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -106,10 +77,6 @@ def strip_c3_curated_missing_leaks(
     df: pl.DataFrame,
     q_info_by_id: Mapping[str, Mapping[str, Any]],
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Strip any DB (`is_c3 == 0`) candidate whose `ik14` or `metric_key` matches truth on a C3 bag.
-
-    Guards against the 43 `curated_missing` C3-regime leaked rows found in `pretrain_slates_20261211`.
-    """
     if df.height == 0 or "is_c3" not in df.columns:
         return df, {"n_c3_leaked_rows_stripped": 0, "n_c3_leaked_bags": 0}
 
@@ -188,7 +155,6 @@ def strip_c3_curated_missing_leaks(
 
 
 def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) -> pl.DataFrame:
-    """Merge union-generator negatives into base slate BEFORE scoring (deduplicating on `(query_id, metric_key)`)."""
     if extra_df.height == 0:
         return base_df
     q_set = set(base_df["query_id"].unique().to_list())
@@ -211,7 +177,6 @@ def merge_extra_gen_candidates(base_df: pl.DataFrame, extra_df: pl.DataFrame) ->
 
 
 def extract_cand_adducts_from_df(df: pl.DataFrame) -> list[str | None] | None:
-    """Preserve per-candidate adducts (`hyp_adduct` when `is_alt_precursor_hyp != 0`, or `cand_adduct`)."""
     cols = set(df.columns)
     if "is_alt_precursor_hyp" in cols and "hyp_adduct" in cols:
         out: list[str | None] = []
@@ -245,7 +210,6 @@ def build_cand_phys_feat_16(
     s2fp_prob: np.ndarray | None = None,
     cand_fp_u8: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Build exact 16-dim `cand_phys_feat` matching `CAND_PHYS_DIM_V32` bit-for-bit."""
     C = g.height
     out = np.zeros((C, CAND_PHYS_DIM_V32), dtype=np.float32)
     if C == 0:
@@ -269,21 +233,6 @@ def build_cand_phys_feat_16(
 
 
 def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
-    """Build exact 24-dim `ctx_feat` aligned with `BilateralPairformerConfig` + strict Rule-5 enforcement.
-
-    Exact column indices (matching `scripts/v33/train_e_v33.py` defaults):
-      - `0`: `is_c3` (`is_c3_col_idx = 0`)
-      - `1`: `np_likeness` STRICTLY forced to `0.0` whenever `is_c3 == 1` (`np_likeness_col_idx = 1`)
-      - `2..5` (`prior_clear_col_indices = (2, 3, 4, 5)`): DB membership / curated flags:
-        `in_coconut`, `in_lotus`, `in_coconut_or_lotus`, `log1p(n_curated_dbs)` (DB-only)
-      - `6..11`: DB-only popularity/occurrence priors: `in_pubchem`, `log1p(pc_lit)`, `log1p(synonyms)`,
-        `log1p(n_cids)`, `log1p(organism_count)`, `log1p(patents)`
-      - `12..17`: Continuous C1 library match context: `c1_sim_max`, `c1_frag_max`, `log1p(c1_n_matched)/4`,
-        `c1_log_lr`, `log1p(c1_lib_n)/4`, `log1p(c1_isomer_density)/4`
-      - `18..22`: C3 generator provenance indicators & seed sim: `in_isorefine`, `in_analog_delta_m`,
-        `in_brics`, `log1p(in_move_regio + in_beam2step + in_guided)`, `c3_seed_sim`
-      - `23`: Precursor hypothesis indicator (`is_alt_precursor_hyp` or `hyp_log_prior`)
-    """
     C = g.height
     ctx = np.zeros((C, CTX_DIM_V33), dtype=np.float32)
     if C == 0:
@@ -339,7 +288,6 @@ def build_ctx_feat_24(g: pl.DataFrame) -> np.ndarray:
 
 
 def _build_cand_spos_index(pp: Mapping[str, Any]) -> dict[tuple[int, int], int]:
-    """Map `(cand_idx, scan_pos) -> instance_idx` for O(1) per-scan bilateral assembly."""
     ic = pp["inst_cand"]
     isp = pp["inst_spos"]
     return {(int(c), int(sp)): ii for ii, (c, sp) in enumerate(zip(ic.tolist(), isp.tolist(), strict=True))}
@@ -359,12 +307,6 @@ def pack_scored_bags_bilateral(
     pack_cfg: BilateralPackConfig | None = None,
     adduct_vocab_map: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Pack scored bags into complete v33 bilateral dicts using `build_bilateral_peak_grid`.
-
-    `scored_passes` has length 1 (single / OOF fold) or length 2 (`ensemble_mean` of foldA + foldB);
-    when length 2, averages `ll_fwd`, absence scalars, per-peak scores, 6-ch attribution, sketches,
-    and performs exact probability-weighted Bayesian mixture over both folds' predicted-absent pools!
-    """
     assert len(scored_passes) >= 1
     cfg = pack_cfg if pack_cfg is not None else BilateralPackConfig()
     n_passes = len(scored_passes)
@@ -626,7 +568,6 @@ def retrieve_templates_for_queries(
     is_pretrain: bool = False,
     allow_missing_truth: bool = False,
 ) -> dict[str, list[TemplateSpectrum]]:
-    """Retrieve top-M templates per query via pure spectral similarity with strict leak exclusions."""
     from casmi.retrieval.reflib_v2 import Scan as RefScan
 
     out: dict[str, list[TemplateSpectrum]] = {}
@@ -758,7 +699,6 @@ def resolve_bag_oof_folds(
     *,
     isomers_dir: Path = DATA / "e2s/isomers",
 ) -> dict[str, int]:
-    """Resolve canonical 4-fold `skeleton_disjoint_v1` fold IDs for every bag."""
     out: dict[str, int] = {}
     need_resolve: list[str] = []
     need_ik14: list[bytes] = []
@@ -784,7 +724,6 @@ def resolve_bag_oof_folds(
 
 
 def _join_optional_table(df: pl.DataFrame, table_path: Path, part_name: str | None = None) -> pl.DataFrame:
-    """Left-join an optional parquet file or matching shard from a directory on `(query_id, metric_key)`."""
     src: Path | None = None
     if table_path.is_file():
         src = table_path

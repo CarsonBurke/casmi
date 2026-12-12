@@ -1,5 +1,3 @@
-"""Fit nonnegative score updates without the receiving panel and bound common ranking capacity."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,7 +22,6 @@ def prices(p, names):
 
 
 def task(panels, names):
-    """Optimistic ties. A true win can be declared only with nonpositive rival margin."""
     dim = len(names) + 1
     n = dim + 1
     row_ids, columns, coefficients, upper = [], [], [], []
@@ -120,7 +117,6 @@ def task(panels, names):
 
 
 def supported(problem, w):
-    """Maximize strict separation for wins claimed by the optimistic solver."""
     d = problem.dim
     selected = problem.M[w[problem.binary] > 0.5]
     if not len(selected):

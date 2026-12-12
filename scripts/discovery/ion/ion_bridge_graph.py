@@ -1,11 +1,3 @@
-"""Directional bridge inventory from native graph rows and cached K1 memberships.
-
-Both caches use the same ordering of atoms and bonds for an exact spelling. A
-connected graph's K3 record begins with the full molecule followed by the two
-sides of each non-ring bond, in bond order. Fetch only that prefix. Flood only
-a cache miss, on the native graph. Never materialize K2/K3 or call a parser.
-"""
-
 from __future__ import annotations
 
 import mmap
@@ -52,7 +44,6 @@ def _gather_strings(sid, src, off):
 
 
 def catalogue(sid):
-    """Physical catalogue addresses only. Read the exact spellings in bulk."""
     from casmi.e2s.isomers import STORE
 
     fields = [np.load(STORE / f"smiles_{k}.npy", mmap_mode="r") for k in ("heap", "off")]
@@ -246,7 +237,6 @@ def _finish(whole, atoms, off, cuts, mask):
 
 
 def _prefetch(column, first, stop):
-    """Exact 4K requests. The usual 64KiB rounding reads most of a 267GB file."""
     mapped = getattr(column, "_mmap", None)
     if mapped is None or not len(first):
         return
@@ -297,7 +287,6 @@ def _part(sid, mrow, graph, frag, own):
 
 
 def parts(sid, *, names=None, graph=None, stats=None):
-    """Stream sorted unique physical addresses in bounded blocks. No padding."""
     require(
         sid.ndim == 1 and sid.dtype == np.int32 and np.all(sid >= 0) and np.all(sid[1:] > sid[:-1]),
         "expected sorted unique physical addresses",

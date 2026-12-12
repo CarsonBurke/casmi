@@ -1,4 +1,3 @@
-"""Exact score-ordered chemistry selection with a bound on unseen candidates."""
 from __future__ import annotations
 
 import math
@@ -22,7 +21,6 @@ class _Candidate:
 
 @lru_cache(maxsize=32768)
 def _canonical_formula(smiles: str) -> tuple[str, tuple[tuple[str, int], ...]] | None:
-    """Cache strings/counts, never mutable RDKit molecules or sequence scores."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -36,7 +34,6 @@ def _canonical_key(canonical: str) -> str | None:
 
 
 def formula_drawing(smiles: str, expected: str | tuple[tuple[str, int], ...]) -> tuple[str, str | None]:
-    """Return the same stereo-free, formula-exact drawing before tautomer keying."""
     chemistry = _canonical_formula(smiles)
     if chemistry is None:
         return 'invalid', None
@@ -47,7 +44,6 @@ def formula_drawing(smiles: str, expected: str | tuple[tuple[str, int], ...]) ->
 
 
 def classify_smiles(smiles: str, formula: str) -> tuple[str, str | None, str | None]:
-    """Formula-first chemistry for both raw accounting and legacy selection."""
     status, canonical = formula_drawing(smiles, formula)
     if canonical is None:
         return status, None, None
@@ -56,14 +52,6 @@ def classify_smiles(smiles: str, formula: str) -> tuple[str, str | None, str | N
 
 
 def select_valid(smiles_scores: dict[str, float], formula: str, limit: int) -> list[tuple[str, str, float]]:
-    """Preserve exhaustive selection, including its first-seen metric-key tie order.
-
-    Stop only when every returned score is distinct, the cutoff has no tie just
-    outside the result, and all unseen sequence scores are strictly below it.
-    Lower-scoring identity variants then cannot change a winner or its position.
-    Ties require exhaustive validation because a low-scoring variant encountered
-    earlier in the original input can change the metric key's tie order.
-    """
     if limit == 0:
         return []
     expected = tuple(sorted(parse_formula(formula).items()))

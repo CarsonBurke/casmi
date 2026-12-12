@@ -1,5 +1,3 @@
-"""Issue FIT or two exposed monomer cohorts. No identity targets or rank values."""
-
 import argparse
 import hashlib
 import json
@@ -202,7 +200,7 @@ def issue(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("cohort", choices=["fit", "observed"])
     args = parser.parse_args()
     store.ROOT.mkdir(exist_ok=True, parents=True)

@@ -1,22 +1,3 @@
-"""Negative-exclusion manifests for decoy tables (`casmi.inverse.provenance.negative_exclusion_masks`).
-
-A held-out structure (`train_excluded_mols`: validation and C2/C3 query structures) must never be trained as a
-wrong answer. MoleculeData masks decoy rows whose stored key equals a held-out structure's stored key; stored keys
-can be stale or computed under another canonicalisation, so the audited manifest adds an exact mask per table: a
-row is excluded when the metric key of its SMILES, computed now (`casmi.eval.candidates.metric_keys`), is the
-metric key of a held-out structure's SMILES. Only rows whose heavy-atom composition (formula without H or charge)
-is a held-out structure's can share its key, so only those are keyed.
-
-`extend` writes a manifest that keeps every source of a base manifest as it is (same tables, same masks, same
-corrected splits) and adds new tables audited the same way, e.g. the mined and generated decoy tables the
-same-formula list objective samples (`casmi.inverse.train`).
-
-    uv run python -m casmi.inverse.exclusions \
-        --base data/tmp/inverse_architecture_packed_v1/audit/negative_identity_audit.json \
-        --table mined=data/decoys/mined.parquet --table generated=data/decoys/generated_far.parquet \
-        --out data/tmp/inv_sameformula_20261108/exclusions
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 def heavy_composition(formula: str | None) -> tuple[tuple[str, int], ...] | None:
-    """Elements other than H with their counts; None for an unparseable formula (always keyed)."""
     try:
         return tuple(sorted((element, count) for element, count in parse_formula(formula).items()
                             if element != "H" and count))
@@ -47,7 +27,6 @@ def entry(path: Path, root: Path = ROOT) -> dict[str, str]:
 
 
 def held_out_keys(held_out: np.ndarray, structures: Path, workers: int) -> tuple[set[str], set[str], set]:
-    """Metric keys (fresh, of their SMILES), stored keys and heavy compositions of the held-out structures."""
     corpus = pl.read_parquet(structures, columns=["mol_id", "smiles", "key", "formula"])
     held = corpus.filter(pl.col("mol_id").is_in(np.asarray(held_out).tolist()))
     keys = metric_keys(held["smiles"].unique().to_list(), workers)
@@ -56,7 +35,6 @@ def held_out_keys(held_out: np.ndarray, structures: Path, workers: int) -> tuple
 
 
 def audit_table(path: Path, keys: set[str], stored: set[str], compositions: set, workers: int) -> tuple[np.ndarray, dict]:
-    """The exclusion mask of a decoy table (rows: those of the table) and its audit counts."""
     frame = pl.read_parquet(path, columns=["smiles", "formula", "key"]).with_row_index("row")
     formulas = frame["formula"].unique().to_list()
     possible = {f for f in formulas if (c := heavy_composition(f)) is None or c in compositions}
@@ -72,8 +50,6 @@ def audit_table(path: Path, keys: set[str], stored: set[str], compositions: set,
 
 
 def extend(base: Path, tables: dict[str, Path], out: Path, workers: int, root: Path = ROOT) -> dict:
-    """Manifest `out`/negative_identity_audit.json: the base manifest's corrected splits and sources, plus each of
-    `tables` (name -> decoy table) with its fresh exclusion mask under `out`/masks."""
     manifest = json.loads((root / base).read_text()) if not base.is_absolute() else json.loads(base.read_text())
     clash = set(tables) & set(manifest["sources"])
     if clash:

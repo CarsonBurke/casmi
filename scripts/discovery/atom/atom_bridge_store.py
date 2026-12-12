@@ -1,11 +1,3 @@
-"""Native endpoint masses for authenticated GraphTable._ids.
-
-Each raw undirected bridge is stored once. mass[e, 0] belongs to u[e] and
-mass[e, 1] belongs to v[e]. Native atom and attached-H masses, no H
-transfer, electron, proton or adduct adjustments. Drawing 0 is padding.
-The production supplement is only available via deployment().
-"""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -36,7 +28,6 @@ class BridgeTable(NamedTuple):
     total: torch.Tensor
 
     def check(self, graph):
-        """Before graph capture, ensure candidate IDs and bridge rows share a device and extent."""
         require(
             graph.atom_off.shape == self.offsets.shape
             and all(x.device == graph.index.device and x.is_contiguous() for x in self),
@@ -142,7 +133,6 @@ def load(role, pin, device="cuda"):
 
 
 def deployment(pin, device="cuda"):
-    """Combined FIT and B4 coordinates for production training only."""
     from scripts.discovery import atom_deployment_release
 
     require(pin == DEPLOYMENT and len(pin) == 64, "invalid supplement")

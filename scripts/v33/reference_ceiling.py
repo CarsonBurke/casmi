@@ -1,9 +1,3 @@
-"""Query-only reference retrieval, then aggregate coverage and frozen Direct pair decisions.
-
-Uses only the public, visible competition inputs for spectrum-only descriptive statistics.
-No competition predictions or inferred labels are produced.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -76,7 +70,6 @@ def observable(lib, q, hits):
 
 
 def issue(lib, scans, *, excluded=None):
-    """No answer keys, training policy labels or offered candidate structures enter this step."""
     templates, metrics = [], []
     copies = 0
     digest = hashlib.sha256()
@@ -107,7 +100,6 @@ def summary(records, masks):
 
 
 def choices(starts, formula, score, keys):
-    """One same-formula rival to the first answer, even when both would score zero."""
     out = []
     for lo, hi in zip(starts, np.r_[starts[1:], len(keys)], strict=True):
         order = lo + np.lexsort((keys[lo:hi], -score[lo:hi]))
@@ -126,7 +118,6 @@ def bits_for(words, names):
 
 
 def scorecard(margins, correct, reversed_correct):
-    """Positive evidence favours the original best. Ties keep its answer."""
     sign = np.asarray(margins)
     require(np.isfinite(sign).all() and not (correct & reversed_correct).any(), "invalid graded choice")
     eligible = correct | reversed_correct

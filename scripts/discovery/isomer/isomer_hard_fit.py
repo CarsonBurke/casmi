@@ -1,5 +1,3 @@
-"""Repeat 38057's catalogue training with two weightings of the same mined rows."""
-
 from __future__ import annotations
 
 import argparse
@@ -60,7 +58,6 @@ def declaration(root):
 
 
 def proposal(bank):
-    """Verify inverse inclusion factors and build the equal-weight view for 38057."""
     draw = np.diff(bank.off)
     eligible = bank.population
     hard = bank.hard_count
@@ -163,7 +160,6 @@ def run(inputs):
 
 
 def worker(sources, out_fd):
-    """The process with model access only consumes explicitly scoped assets."""
     from scripts.discovery import fit_projection, fit_worker
 
     data.require(sources == contract_digest(contract()), "changed worker inputs")
@@ -194,7 +190,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

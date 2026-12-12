@@ -1,4 +1,3 @@
-"""CPU algebra and indexing contracts; no neural model executes on CPU."""
 import importlib.util
 import os
 import subprocess

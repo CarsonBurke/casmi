@@ -1,5 +1,3 @@
-"""Event issuer for the frozen native-atom substitution on observed physical axes."""
-
 from casmi.inverse import cleavage_overlay
 from scripts.discovery import cleavage_overlay_issue, cleavage_overlay_table, observed_event
 

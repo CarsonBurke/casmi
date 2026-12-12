@@ -1,5 +1,3 @@
-"""Open only two exposed roles after the adaptive support and all prices are sealed."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ PAID = issued.budget.PAID
 
 
 def slots(role, m, reference, keys):
-    """Only order indices leave the existing judge. Do not serialize them."""
     require(role in ANCHORS, "not an exposed role")
     bank, layout, z, raw = judge.rank.open_all(role, *judge.judge.closure()[role])
     require(sha(bank.ids) == m.owners == reference["owners"], "changed exposed roster")
@@ -52,8 +49,6 @@ def slots(role, m, reference, keys):
 
 
 class Panel:
-    """Prefix-summed competitor counts avoid B x max(depth) padding and repeated sorting."""
-
     def __init__(self, m, d, target):
         self.target = target
         self.off = m.offset

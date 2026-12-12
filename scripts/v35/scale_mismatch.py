@@ -1,9 +1,3 @@
-"""Independent raw-to-Forward checks on anonymized single-scan competitions.
-
-The source weights and denoising implementations here are reference checks.
-The candidate arrays carry scores and physical evidence only.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -13,7 +7,6 @@ from scripts.v34.slate_physics import require
 
 
 def packing(mz, intensity, *, serve_pmz=None):
-    """Map back to source centroids, keeping the production argpartition tie rule."""
     valid = np.ones(len(mz), bool)
     if serve_pmz is not None:
         valid = (mz > 0) & (mz <= serve_pmz + 2) & (intensity > 0)
@@ -29,7 +22,6 @@ def packing(mz, intensity, *, serve_pmz=None):
 
 
 def denoised(mz, w, pmz, z):
-    """FoldA ABC with sparse fallback, then grass_tau=.0005 on relative intensity."""
     d = np.abs(mz - pmz)
     keep = (w > 0) & ((d <= 0.05) | (d >= 0.55)) & (mz <= pmz + 0.45)
     if abs(z) == 1:
@@ -44,7 +36,6 @@ def denoised(mz, w, pmz, z):
 
 
 def select(mz, w, pmz):
-    """Apply the 48-row export cap to packed weights before ABC masking."""
     ordinals = np.flatnonzero((mz > 1) & (mz < pmz - 1.5) & (w > 0))
     if len(ordinals) > 48:
         ordinals = np.sort(ordinals[np.argsort(-w[ordinals], kind="stable")[:48]])
@@ -97,7 +88,6 @@ def scan(mz, intensity, pmz, charge, packed_mz, packed_w):
 
 
 def gaps(start, raw):
-    """Top spacing and full range, invariant to scan-specific additive shifts."""
     width = np.diff(start)
     require(
         width.size
@@ -118,7 +108,6 @@ def gaps(start, raw):
 
 
 def audit(data, selected, weights):
-    """Check all slots in bounded blocks, including scans without selected ions."""
     start, off, obs, g = (data[k] for k in ("start", "ion_off", "obs", "global"))
     owner = np.repeat(np.arange(len(selected)), np.diff(start))
     require(
@@ -171,8 +160,6 @@ def audit(data, selected, weights):
 
 
 def match(reference, target, *, include_weights):
-    """Nearest acquisition, without scores, answers, owner identities or width in the distance."""
-
     def coordinates(d):
         numeric = [np.log(d["pmz"]) / np.log(1.10), d["ce"] / 5]
         if include_weights:

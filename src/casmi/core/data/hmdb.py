@@ -1,38 +1,3 @@
-"""HMDB's experimental MS/MS release, read into the competition training file's columns, with each record's
-admissibility traced to the record HMDB copied.
-
-Inputs (data/raw/hmdb/):
-  msms_experimental/hmdb_experimental_msms_spectra.zip  one XML file per spectrum (HMDB 5.0, 2023-07-01;
-                                                       CC BY-NC 4.0, allowed by the host's Oct 17 clarification)
-  structures.zip                                        structures.sdf: each metabolite's SMILES by HMDB id
-and, to trace the records HMDB copied, MassBank's release (`casmi.data.massbank.read_release`) and MoNA's LC-MS/MS
-export (data/raw/mona/MoNA-export-LC-MS-MS_Spectra-msp.zip), read for the referenced records only.
-
-HMDB measured few of these spectra itself. A record names where it came from in `data-source`/`data-source-id`
-(MoNA, MassBank, GNPS, iTree, HMDB) or only in free text (`notes`, its references: CannabisDB spectra "from NIST14",
-the Bruker-Sumner MetaboBASE library, MoNA, MassBank, GNPS, HMDB's own triple-quadrupole runs). Only the first kind
-carries a precursor m/z (`adduct-mass`) and an ion type (`adduct`, [M+H]+ or [M-H]-). A record is admissible when
-(`REFUSALS`, in order):
-  * it is experimental (`predicted` false);
-  * nothing names NIST (`NIST_ORIGIN`, release numbers included) or a vendor or commercial library (`VENDOR`) in its own text or in
-    the copied record's (MoNA comments, MassBank accession, name and citation), and its source is not iTree;
-  * the copied record is found: by accession in MassBank's catalog (its id is a MassBank accession's last part,
-    unambiguous), else by DB# in the MoNA export; HMDB's own records (source HMDB) are their own origin. A record
-    that names no source id is untraced, whatever its text says: its provenance cannot be checked;
-  * the copied record grants use: MassBank's admissibility (`massbank.OPEN_LICENSES`, no NIST), or a MoNA
-    `license=` comment among `MONA_LICENSES` (no ND: a library entry is a derivative; none given is refused, as
-    MassBank's unlicensed records are);
-  * HMDB's structure is the copied record's (InChIKey first block) and its ion type is the copied record's: a
-    relabelled copy is a second label of one measurement;
-  * it has a precursor m/z and an ion type.
-Collision energies and the instrument come from the copied record where it has them (HMDB's XML keeps only a bare
-number and an analyser class), converted as MassBank's (`massbank.collision_energy`).
-
-Every record is labelled by the release it was copied from (`LIBS`), whose conventions (and model conditioning row,
-`casmi.spectra.LIB_ALIASES`) it shares. `high_res_only` asks `casmi.data.library_build` to keep only high-resolution
-spectra of this release.
-"""
-
 from __future__ import annotations
 
 import io
@@ -76,8 +41,6 @@ def _text(node: ET.Element, tag: str) -> str | None:
 
 
 def spectra(path: Path = ZIP) -> Iterator[dict]:
-    """Each XML file of the release, one at a time, as a dict of its fields and peaks. Files declaring a DTD or
-    entities (none does) are an error: the parser expands no external entity, and none is expected."""
     with zipfile.ZipFile(path) as archive:
         for info in archive.infolist():
             data = archive.read(info)
@@ -102,7 +65,6 @@ def spectra(path: Path = ZIP) -> Iterator[dict]:
 
 
 def structures(path: Path = STRUCTURES, ids: Iterable[str] | None = None) -> pl.DataFrame:
-    """(hmdb_id, smiles) of structures.sdf's metabolites (those of `ids`)."""
     wanted = None if ids is None else set(ids)
     rows, record, key = [], {}, None
     with zipfile.ZipFile(path) as archive, archive.open("structures.sdf") as raw:
@@ -122,7 +84,6 @@ def structures(path: Path = STRUCTURES, ids: Iterable[str] | None = None) -> pl.
 
 
 def mona_records(path: Path, ids: Iterable[str]) -> pl.DataFrame:
-    """Metadata (`_MONA_FIELDS`, no peaks) of the MoNA export's records whose DB# is in `ids`, streamed."""
     wanted = set(ids)
     rows, meta, in_peaks = [], {}, False
     with zipfile.ZipFile(path) as archive:
@@ -145,8 +106,6 @@ def mona_records(path: Path, ids: Iterable[str]) -> pl.DataFrame:
 
 
 def _sources(records: pl.DataFrame, massbank: pl.DataFrame, mona: pl.DataFrame) -> pl.DataFrame:
-    """`records` with the copied record's fields (src_*): MassBank's by accession suffix (unambiguous ones), else
-    MoNA's by DB#."""
     suffix = pl.col("accession").str.extract(r"-([^-]+)$")
     mb = (massbank.with_columns(source_id=suffix).filter(pl.col("source_id").is_unique())
           .select("source_id", src_found=pl.lit("massbank"), src_name=pl.col("name"), src_accession=pl.col("accession"),
@@ -170,8 +129,6 @@ def _sources(records: pl.DataFrame, massbank: pl.DataFrame, mona: pl.DataFrame) 
 
 def read_release(path: Path = ZIP, structures_path: Path = STRUCTURES, massbank: pl.DataFrame | None = None,
                  mona_path: Path = MONA, adduct_spellings: list[str] = ()) -> pl.DataFrame:
-    """Every record of the release, in its order, as competition-file rows with admissibility (module docstring).
-    `massbank` is `casmi.data.massbank.read_release`'s records (with their `name` and `citation`)."""
     records = pl.DataFrame(list(spectra(path)), schema_overrides={
         "ms2_mzs": pl.List(pl.Float64), "intensity": pl.List(pl.Float64)}, infer_schema_length=None
     ).with_row_index("row")
@@ -245,14 +202,12 @@ def read_release(path: Path = ZIP, structures_path: Path = STRUCTURES, massbank:
 
 
 def _energy(src_energy, src_units, src_text, hmdb_energy, precursor, instrument) -> tuple[list[float] | None, str]:
-    """Collision energies (eV) and original unit: MassBank's parsed ones, else MoNA's or HMDB's text."""
     if src_energy is not None:
         return src_energy, src_units
     return collision_energy(src_text or hmdb_energy, precursor, instrument_domain(instrument))
 
 
 def admissibility(records: pl.DataFrame) -> dict:
-    """Counts of what `read_release` admits and why it refuses the rest (in `REFUSALS` order), by source."""
     refused = records.filter(~pl.col("admissible"))
     return {
         "records": records.height,

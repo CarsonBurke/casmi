@@ -1,15 +1,3 @@
-"""Optional, conservative next-token constraints for the V5 sample workspace.
-
-Use FeasibleWorkspace in place of GuidedDecodeWorkspace at construction. The
-native score, temperature, RNG, guidance and failure handling remain in charge.
-The mask renormalizes probabilities, so changing it does change the sampling law.
-
-Soundness is relative to complete, valid Writer SMILES at this heavy inventory
-and sequence length. No neutrality, valence, organic-only chemistry, hydrogen
-target or connectedness assumptions are imposed on the generated molecule.
-This is a necessary check. A permitted prefix need not have a valid completion.
-"""
-
 from __future__ import annotations
 
 import re
@@ -38,7 +26,6 @@ def _classify(token):
 
 
 def _syntax(kinds, cost):
-    """Extra outstanding slots after the choice. Impossible states use infinity."""
     debit = np.full((5, len(kinds)), np.inf, np.float32)
     state = np.zeros_like(debit, dtype=np.int64)
     atom = kinds == _ATOM
@@ -55,15 +42,6 @@ def _syntax(kinds, cost):
 
 
 class CompletionMask:
-    """References the native remaining [rows, elements] and next slot scalar.
-
-    Position p is post-step: BOS occupies 0, the first sample fills 1. After
-    choosing at p there are L - 1 - p slots left. In every completion a heavy
-    atom, a closing parenthesis, each open ring digit and EOS use separate
-    tokens. Opening a branch or ring creates one more such obligation.
-    Unsupported lexical alphabets fall back to the heavy-capacity bound alone.
-    """
-
     def __init__(
         self, vocab: Vocab, remaining: torch.Tensor, position: torch.Tensor, length: int, *, syntax=True
     ):
@@ -129,13 +107,6 @@ class CompletionMask:
                 buf.zero_()
 
     def _room(self, depth, left):
-        """Upper bound on distinct future ring partners of the current atom.
-
-        Each open label from this atom must end on a different atom. Only
-        ancestors on the branch stack or future atoms can become current.
-        With an empty stack and no dot, the very first new atom is already
-        joined to this one by a chain bond and cannot be a ring partner.
-        """
         room = depth + left
         if not self.disconnected:
             room = room - ((depth == 0) & (left > 0)).long()
@@ -192,7 +163,6 @@ class CompletionMask:
         return ok
 
     def advance(self, token, active):
-        """Update exactly the rows that accepted a token, before native heavy subtraction."""
         if not self.syntax:
             return
         kind = self.kind[token]
@@ -216,13 +186,6 @@ class CompletionMask:
 
 
 class FeasibleWorkspace(GuidedDecodeWorkspace):
-    """Opt-in replacement using the GuidedDecodeWorkspace sampling ABI.
-
-    Construct before graph capture. The existing strict_smiles modes remain
-    separate. A zero placeholder satisfies the optional grammar lifecycle API
-    for callers that only supply heavy counts.
-    """
-
     def __init__(self, *args, syntax=True, strict_smiles=False, **kwargs):
         if strict_smiles not in (False, None, "none"):
             raise ValueError("choose one grammar mode")

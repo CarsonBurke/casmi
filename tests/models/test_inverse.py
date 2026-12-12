@@ -1,6 +1,3 @@
-"""Inverse-model plumbing: fingerprint rows, the dense first layer, molecular graphs, peak annotation,
-static batches, the joint loss and the captured step."""
-
 from __future__ import annotations
 
 from functools import partial
@@ -53,7 +50,6 @@ SMILES_FORMULAS = np.stack([formula_vector(parse_formula(f)) for f in
 
 
 def slot_formulas(rows: np.ndarray, slots: np.ndarray, spectra: int, per: int) -> np.ndarray:
-    """(spectra, per, elements) formulas of SMILES `rows` in molecule `slots` (zeros elsewhere)."""
     out = np.zeros((spectra * per, SMILES_FORMULAS.shape[1]), SMILES_FORMULAS.dtype)
     out[slots] = SMILES_FORMULAS[rows]
     return out.reshape(spectra, per, -1)
@@ -85,7 +81,6 @@ def test_gather_and_concat_match_rowwise(store):
 
 
 def test_dense_first_layer_matches_embedding_bag(store):
-    """The densified GEMM computes what the sparse bag did: sum over entries of log1p(count) * table row."""
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(d_model=32, n_layers=1, n_heads=4, d_embed=16, mol_hidden=64, dropout=0.0))
     fps = store.gather(np.arange(len(SMILES)))
@@ -135,7 +130,6 @@ def test_collate_packs_spectra_and_pads_onto_the_dummy(store):
 
 
 def test_block_diagonal_attention_is_each_spectrum_alone():
-    """A block over packed rows computes, for each spectrum, the block over that spectrum on its own."""
     torch.manual_seed(0)
     block = TransformerBlock(32, 4, 2, zero_init=False).double().eval()
     seg = torch.tensor([[0, 0, 0, 1, 1, -1], [2, 2, 2, 2, 2, -1]])
@@ -149,8 +143,6 @@ def test_block_diagonal_attention_is_each_spectrum_alone():
 
 
 def test_block_without_recipe_is_the_torch_layer():
-    """With the recipe off, the block is nn.TransformerEncoderLayer (pre-norm, GELU) under renamed
-    parameters, the layout old inverse checkpoints are migrated to."""
     torch.manual_seed(0)
     ref = torch.nn.TransformerEncoderLayer(32, 4, 64, 0.0, activation="gelu", batch_first=True, norm_first=True)
     block = TransformerBlock(32, 4, 2, qk_norm=False, zero_init=False, relu2=False)
@@ -171,7 +163,6 @@ def test_zero_init_blocks_start_as_the_identity():
 
 
 def test_spectrum_embeddings_do_not_depend_on_packing():
-    """The same spectra packed into rows of different lengths or in another order embed identically."""
     torch.manual_seed(0)
     spectra = ToySpectra(9, np.random.default_rng(3))
     model = InverseModel(InverseConfig(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, dropout=0.0,
@@ -221,8 +212,6 @@ def test_unseen_libraries_are_conditioned_as_unknown_or_a_proxy():
 
 
 def test_physics_conditioning_cannot_read_the_library_or_domain():
-    """condition="physics": no library or domain parameters, embeddings blind to both fields, the conditioning API
-    refused."""
     torch.manual_seed(0)
     spectra = ToySpectra(4, np.random.default_rng(5))
     cfg = InverseConfig(**TOY, zero_init=False, condition="physics", lib_dropout=0.0)
@@ -253,8 +242,6 @@ JOINT = dict(mol_tower="graph", graph_d=32, graph_layers=2, graph_heads=4, cross
 
 def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0,
                  fragment_alternatives: int = 0) -> tuple[InverseShape, list[torch.Tensor]]:
-    """`n` training-layout batches of 3 spectra, each owning C = 2 slots: its positive, then a decoy;
-    with fragment evidence, half the spectra carry fragment ions of a molecule."""
     spectra = ToySpectra(12, np.random.default_rng(1))
     for s in range(0, 12, 2):
         plant_fragment_ions(spectra, s, SMILES[[1, 4, 6][s % 3]], 4, np.random.default_rng(s))
@@ -280,9 +267,6 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
                           ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
 def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimizer, joint, fragment_cuts,
                                           fragment_alternatives):
-    """The CUDA-graph train step does exactly what the same steps do eagerly (bitwise), and so does the
-    graphed evaluation forward; for the fingerprint model and the joint one (graph tower, cross head,
-    optionally fragment evidence)."""
     from casmi.cuda_graph import GraphedForward, StaticBatch
     from casmi.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss, stats_names
     from casmi.training import EMA, make_optimizers, set_lr_scale
@@ -324,8 +308,6 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
 
 @pytest.mark.gpu
 def test_dropout_masks_change_between_replays(store, deterministic):
-    """Captured dropout (and library dropout) draws fresh masks on every replay: at learning rate 0 the
-    same batch gives a new gradient each step with dropout, and the same gradient without."""
     from casmi.cuda_graph import StaticBatch
     from casmi.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss
     from casmi.training import make_optimizers, set_lr_scale
@@ -354,9 +336,6 @@ def test_dropout_masks_change_between_replays(store, deterministic):
 
 
 def test_graphs_pack_as_the_forward_model_lays_them_out(graphs):
-    """Packed graphs: each molecule a global token then its atoms, pair codes from RDKit's topological
-    distances and bond types, global-token codes both ways, everything across molecules masked; slots
-    that do not fit are reported and keep the empty layout."""
     rows = np.array([4, 0, 1, 2, 6, 5])
     shape = InverseShape(spectra=1, rows=1, row_len=8, peaks=4, mols=8, entries=64, ce_values=MAX_CE_VALUES,
                          graph_rows=2, graph_row_len=16)
@@ -411,7 +390,6 @@ def test_graph_rows_overflow_leaves_molecules_out(graphs, store):
 
 
 def _brute_annotation(formula: np.ndarray, mz: float, deltas: np.ndarray, tol_ppm: float, tol_abs: float):
-    """(matches, best |error|, its subformula) over every subformula and ion delta, by enumeration."""
     tol = max(tol_ppm * 1e-6 * mz, tol_abs)
     found = []
     for f in np.ndindex(*(formula + 1)):
@@ -427,8 +405,6 @@ def _brute_annotation(formula: np.ndarray, mz: float, deltas: np.ndarray, tol_pp
 
 
 def test_annotation_equals_brute_force():
-    """Every subformula of C5H9NO2S within tolerance is counted and the closest is reported, for peaks at
-    true fragment ions (protonated and sodiated), near misses and nothing."""
     formula = formula_vector(parse_formula("C5H9NO2S")).astype(np.int64)
     def ion(counts: dict, delta: float) -> float:
         return sum(MONOISOTOPIC[e] * c for e, c in counts.items()) + delta
@@ -452,8 +428,6 @@ def test_annotation_equals_brute_force():
 
 
 def test_joint_loss_layout():
-    """Retrieval: each spectrum's positive is slot i * C among all valid slots not sharing its key; cross
-    head: among its own valid slots only. Uncounted spectra (invalid, or an invalid positive) add nothing."""
     from casmi.inverse.train import contrastive_loss
 
     torch.manual_seed(0)
@@ -482,8 +456,6 @@ def test_joint_loss_layout():
 
 @pytest.mark.parametrize("fragment_cuts", [0, 2])
 def test_joint_scores_do_not_depend_on_the_batch(store, graphs, fragment_cuts):
-    """A (spectrum, molecule) pair's cross logit and the molecule's embedding are the same whatever else
-    is in the batch and wherever it is packed."""
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**TOY, dropout=0.0, zero_init=False, **JOINT, fragment_cuts=fragment_cuts)).eval()
     spectra = ToySpectra(4, np.random.default_rng(7))
@@ -526,9 +498,6 @@ def test_peak_dropout_keeps_the_base_peak_and_matches_capacity_sizes():
 @pytest.mark.gpu
 @pytest.mark.parametrize("fragment_cuts", [0, 2])
 def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragment_cuts):
-    """`score_candidates` for the joint model (blocks of distinct molecules, per-pair annotations) gives
-    what the training forward gives for each (spectrum, candidate) pair, averaged and maxed per query
-    (both in float32: CUDA autocast to float32 is disabled autocast)."""
     import polars as pl
 
     import casmi.inverse.score as score
@@ -574,8 +543,6 @@ def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragmen
 
 
 def test_batched_annotation_equals_per_spectrum():
-    """`annotate_keys` (every (spectrum, formula) key in parallel) writes what `annotate_spectrum` writes
-    for each key, with ragged peak counts and adducts with and without a carrier."""
     from casmi.inverse.annotate import annotate_keys, annotate_spectrum, formula_counts
 
     rng = np.random.default_rng(4)
@@ -599,9 +566,6 @@ def test_batched_annotation_equals_per_spectrum():
 
 
 def test_cross_annotations_follow_each_slot_formula(store):
-    """Each (spectrum, slot) pair is annotated against that slot's formula: the precursor as an ion of
-    it (matched, with its mass error, for the right formula only) and the peaks; slots sharing a formula
-    share the annotation."""
     from casmi.inverse.annotate import KIND_PRECURSOR, annotate_spectrum
 
     spectra = ToySpectra(1, np.random.default_rng(3))
@@ -706,8 +670,6 @@ def _graph_store(smiles: list[str]) -> GraphStore:
 
 
 def test_fragments_equal_the_reference_enumeration():
-    """From graph records: the fragments `casmi.fragments` enumerates from the RDKit molecule (atom
-    sets, neutral masses, cuts), mass-sorted; atoms past 64 use the second mask word."""
     from casmi.fragments import fragment, mol_graph
     from casmi.inverse.fragments import molecule_fragments
 
@@ -724,10 +686,6 @@ def test_fragments_equal_the_reference_enumeration():
 
 
 def test_fragment_matches_equal_brute_force():
-    """Each m/z's evidence is the brute force over all fragments, both ion deltas and hydrogen shifts
-    within tolerance: the code of the least-error match among those of the fewest cuts plus |shift|, the
-    union of those fragments' atoms, the count of all matches, the union's share of the atoms and the
-    error over the tolerance; m/z values past n_mz stay unmatched."""
     from casmi.inverse.annotate import TOL_ABS, TOL_PPM
     from casmi.inverse.fragments import (
         MAX_DH,
@@ -779,7 +737,6 @@ def test_fragment_matches_equal_brute_force():
 
 
 def test_fragment_atoms_expand_the_masks():
-    """Atom a is bit a % 64 of word a // 64, unpacked alike on the CPU (collation) and the GPU (scoring)."""
     from casmi.inverse.data import _scatter_fragment_atoms
     from casmi.inverse.fragments import unpack_atoms
     from casmi.inverse.model import fragment_atoms
@@ -799,8 +756,6 @@ def test_fragment_atoms_expand_the_masks():
 
 
 def plant_fragment_ions(spectra, s: int, smiles: str, k: int, rng) -> None:
-    """Makes `k` of spectrum `s`'s peaks [M+H]+ ions of fragments of `smiles` (single cuts, shifted by up
-    to one hydrogen) and the most intense, so they are cross queries."""
     from casmi.inverse.fragments import molecule_fragments
 
     off, masses, cuts, _ = molecule_fragments(*_graph_store([smiles]).gather(np.array([0])), 1)
@@ -813,8 +768,6 @@ def plant_fragment_ions(spectra, s: int, smiles: str, k: int, rng) -> None:
 
 
 def test_collated_fragment_evidence_is_each_slot_molecules(store, graphs):
-    """x_frag, x_fstat and x_fatoms of each (spectrum, slot) pair: the queries (precursor, then the cross peaks)
-    matched against that slot's molecule; a planted fragment ion is matched."""
     from casmi.inverse.data import cross_top
     from casmi.inverse.fragments import match_fragments, molecule_fragments, unpack_atoms
 

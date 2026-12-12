@@ -1,5 +1,3 @@
-"""Observation-only guard against displaced controls entering retained mark neighborhoods."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ SHIFT = rr.SHIFT
 
 @njit(cache=True)
 def collisions(axis, starts, member_scan, mark, scans, scan, retained):
-    """Return bits of retained collision rules in each raw mass window."""
     flags = np.zeros((len(starts) - 1, 3), np.uint8)
     for q in range(len(axis) - 1):
         for g in range(axis[q], axis[q + 1]):

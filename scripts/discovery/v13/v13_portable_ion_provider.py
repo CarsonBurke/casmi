@@ -1,5 +1,3 @@
-"""Emit the pinned ion provider into the standard v13 post-calibration interface."""
-
 import base64
 import inspect
 import json

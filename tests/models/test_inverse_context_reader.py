@@ -1,5 +1,3 @@
-"""Candidate-set, orientation, support and learning invariants."""
-
 import pytest
 import torch
 

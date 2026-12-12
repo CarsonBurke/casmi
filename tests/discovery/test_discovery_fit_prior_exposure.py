@@ -1,5 +1,3 @@
-"""FIT-only adversarial examples for shared negative exclusion and partial wraps."""
-
 from types import SimpleNamespace
 
 import numpy as np

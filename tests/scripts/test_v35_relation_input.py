@@ -1,5 +1,3 @@
-"""Tiny controlled losses of distinguishability, with no fitted models or labels."""
-
 import numpy as np
 import pytest
 

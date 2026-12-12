@@ -1,5 +1,3 @@
-"""End-to-end scorer fixtures, including missed truths that turn up only in CSV padding."""
-
 import copy
 import json
 

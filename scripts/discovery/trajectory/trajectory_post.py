@@ -1,5 +1,3 @@
-"""Static post-training comparison of all three fitted transfer maps."""
-
 import argparse
 import json
 
@@ -30,7 +28,7 @@ def inspect(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()
     out = trajectory_fit.ROOT / "post.json"

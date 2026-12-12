@@ -1,5 +1,4 @@
 # ruff: noqa: E402
-"""Small CPU probe of the pinned raw producers. Never loads answer tables or ranks answers."""
 
 import hashlib
 import json

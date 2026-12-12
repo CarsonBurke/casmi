@@ -1,19 +1,3 @@
-"""Comprehensive single-run GPU evaluator for Stage1-Unified v1.
-
-NEVER touches sealed H2 (`data/splits/h2_frozen_20261127/`).
-
-Evaluates:
-  1. NP500 SwapGuard (`table` vs `table_perm`, kin2 top-64): `table MRR@25`, `table_perm <= 0.100`, `med_rho <= 0.25`
-     + Full NP500 (`500q`, `815k` DB rows): `R@128`, `R@500`, `MRR@25` standalone & blended with `kin2`
-  2. H1 Orbitrap (`154q`, `0%-CE`):
-     - `H1-K128`: `ALL / heavy` MRR@25
-     - `H1 Full Wide Pool` (`2.69M` candidates): `R@128`, `R@500`, `MRR@25` standalone & blended, miss rescues
-  3. W1 `disjoint_1713` Full 10-ppm DB (`953` truth-in-DB queries, `ZEXP n=886`, `7.86M` cands) + `pool/np` (EnvNP):
-     - Standalone & blended with `inv_max`, `joint_max`, `s1_non_np`
-     - Slice breakdowns (`PUB_LP`, `NP`, `>=550`, `[M+Na]+`, `1-scan`, `2-4 scans`, `5+ scans`)
-     - Exact RTX 5090 throughput (`mols/s`, gate `>= 100k mols/s`)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +32,6 @@ STAGE1_REF = ROOT / "data/tmp/stage1_ret_20261127"
 
 
 def _amp_dtype(device: torch.device, amp_dtype: torch.dtype | None = None) -> torch.dtype:
-    """Select T4-safe autocast dtype: BF16 when CUDA supports it natively, else FP16."""
     if amp_dtype is not None:
         return amp_dtype
     if device.type == "cuda" and torch.cuda.is_bf16_supported():
@@ -62,7 +45,6 @@ def _load_adducts_vocab(
     store_dir: Path | None = None,
     extra_search_paths: tuple[Path, ...] = (),
 ) -> list[str]:
-    """Load corpus adduct vocabulary without assuming `ROOT / data/corpus/spectra_store/adducts.txt` exists."""
     candidates: list[Path] = []
     if adducts_path is not None:
         candidates.append(Path(adducts_path))
@@ -130,7 +112,6 @@ def encode_scans_packed(
     batch_size: int = 256,
     amp_dtype: torch.dtype | None = None,
 ) -> dict[int, torch.Tensor]:
-    """Encode every individual scan for each query from a packed `spectra/` dir -> `{qid: (S_q, D) float32}`."""
     sp_off = np.load(spectra_dir / "off.npy", mmap_mode="r")
     sp_mz = np.load(spectra_dir / "mz.npy", mmap_mode="r")
     sp_w = np.load(spectra_dir / "w.npy", mmap_mode="r")
@@ -238,7 +219,6 @@ def encode_scans_spectrum_store(
     adducts_path: Path | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> dict[int, torch.Tensor]:
-    """Encode every individual scan for each query from a `SpectrumStore` dir (e.g. H1 wide)."""
     st = SpectrumStore(store_dir)
     meta = pl.read_parquet(store_dir / "meta.parquet")
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)
@@ -353,7 +333,6 @@ def encode_molecules_cached(
     graph_row_len: int = 136,
     amp_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, float]:
-    """Encode arbitrary `(fp_rows, g_rows)` using `MoleculeTable` + `chunk_plan` -> `(N, D)` fp16 + gpu_s."""
     N = len(fp_rows)
     fp_r = fp_rows.astype(np.int64, copy=False)
     g_r = g_rows.astype(np.int64, copy=False)
@@ -458,7 +437,6 @@ def _score_df_per_scan(
     agg: str = "max",
     alpha_form: float = 0.0,
 ) -> np.ndarray:
-    """Compute per-scan `max`/`mean`/`lse`/`colbert` (+ formula) scores for every row in `df`."""
     q_arr = df[id_col].to_numpy()
     if len(q_arr) == 0:
         return np.empty(0, dtype=np.float32)
@@ -485,7 +463,6 @@ def _score_df_per_scan(
 
 
 def eval_np500_swapguard_and_full(model: Stage1UnifiedModel, device: torch.device, agg: str = "max") -> dict:
-    """NP500 SwapGuard (`table` vs `table_perm`, kin2 top-64) + Full NP500 (`815k` DB rows R@128/R@500)."""
     res: dict = {"agg": agg}
     arch = ROOT / "data/tmp/verifier_20261122/np500"
     fp_sidecar = ROOT / "data/tmp/gemini_20261125/fp_sidecars/np500"
@@ -573,7 +550,6 @@ def eval_np500_swapguard_and_full(model: Stage1UnifiedModel, device: torch.devic
 
 
 def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.device, agg: str = "max") -> dict:
-    """Evaluate H1 Orbitrap (0%-CE): H1-K128 MRR@25 + H1 Full Wide Pool (2.69M rows)."""
     res: dict = {"agg": agg}
     tau = float(model.tau().item())
 
@@ -705,7 +681,6 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
 def eval_w1_full_db(
     model: Stage1UnifiedModel, graph_fn, device: torch.device, out_dir: Path, *, agg: str = "colbert", block_queries: int = 128
 ) -> dict:
-    """Evaluate W1 disjoint_1713 full 10-ppm DB (953 truth-in-DB queries, ZEXP n=886, 7.86M cands)."""
     t0 = time.monotonic()
     tau = float(model.tau().item())
     if str(ROOT) not in sys.path:
@@ -923,7 +898,7 @@ def eval_w1_full_db(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--agg", type=str, default="colbert", choices=("colbert", "max", "mean", "lse"))

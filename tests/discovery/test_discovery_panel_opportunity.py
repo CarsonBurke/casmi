@@ -1,5 +1,3 @@
-"""Exhaustive synthetic oracle for the prospective panel's label-free bounds."""
-
 import itertools
 import json
 from dataclasses import replace
@@ -26,7 +24,6 @@ def _issue(rows, fallback):
 
 
 def _oracle(scores):
-    """Repeat the complete slate and call the standard judge once per hypothetical key."""
     n = len(scores)
     if not n:
         return np.empty(0)

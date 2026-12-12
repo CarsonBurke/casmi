@@ -1,5 +1,3 @@
-"""Audit the physical-key retrieval comparison on resolved canonical ancestors."""
-
 import json
 from types import SimpleNamespace
 

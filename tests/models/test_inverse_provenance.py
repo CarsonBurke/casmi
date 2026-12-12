@@ -1,4 +1,3 @@
-"""Append-only cache provenance preserves exactly the bytes used by training."""
 import pytest
 
 from casmi.inverse.provenance import file_digest, file_stat, verify_data_inputs
@@ -81,8 +80,6 @@ def test_negative_masks_bound_to_owner_ids_and_table_bytes(tmp_path):
 
 
 def test_selection_masks_are_separate_and_optional(tmp_path):
-    """A source's `selection_exclusion_mask` is read beside its training mask, verified the same way; a source
-    without one has none (validation then ranks against every usable row)."""
     import json
 
     import numpy as np

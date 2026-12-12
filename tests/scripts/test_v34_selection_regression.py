@@ -1,5 +1,3 @@
-"""Training-only checks against explicit marker posteriors from the v34 nomination protocol."""
-
 import numpy as np
 import pytest
 from scipy.optimize import root

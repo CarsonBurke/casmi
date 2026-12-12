@@ -1,5 +1,3 @@
-"""Isolate the exact-support fixture's query-cast and logsumexp shape effects."""
-
 from __future__ import annotations
 
 from pathlib import Path

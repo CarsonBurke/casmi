@@ -1,5 +1,3 @@
-"""Fit the PathIon physical law by NLL on five complete guarded corpus passes."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,8 +22,6 @@ EPOCHS = 5
 
 
 class PositiveStep(nn.Module):
-    """Observation likelihood over all retained peaks of each positive scan."""
-
     def __init__(self, net, shape, hits, average_batch_scans):
         super().__init__()
         if net.readout is not None:
@@ -44,7 +40,6 @@ class PositiveStep(nn.Module):
 
 
 def qualify_checkpoint(config, finish):
-    """The v3 scorer requires a completed exact-coverage pure-NLL checkpoint."""
     scans, moves = int(config["fit_scans"]), int(config["steps_per_epoch"])
     if (config["objective"] != "generative-nll" or config["epochs"] != EPOCHS
             or config["fixed_steps"] != EPOCHS * moves or finish["step"] != EPOCHS * moves
@@ -176,7 +171,7 @@ def train(audit_path: Path, epoch_dir: Path, out: Path, workers: int):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--audit", type=Path, required=True)
     p.add_argument("--epoch", type=Path, required=True)
     p.add_argument("--out", type=Path)

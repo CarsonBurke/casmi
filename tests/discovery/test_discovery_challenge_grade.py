@@ -1,5 +1,3 @@
-"""Challenge comparisons preserve the paired controls, paid rank and assignment semantics."""
-
 from types import SimpleNamespace
 
 import numpy as np

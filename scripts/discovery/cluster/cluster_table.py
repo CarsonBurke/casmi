@@ -1,5 +1,3 @@
-"""Bound register and tape allocations by a signed per-molecule cost class."""
-
 import numpy as np
 import torch
 

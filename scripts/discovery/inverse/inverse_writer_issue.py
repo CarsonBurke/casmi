@@ -1,5 +1,3 @@
-"""Issue all legal TRAIN drawings. The receiver only supplies its formula."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

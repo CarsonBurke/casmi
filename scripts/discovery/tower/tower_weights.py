@@ -1,5 +1,3 @@
-"""Signed weight spectra of the inverse, without spectra, catalogues or model inference."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,7 +16,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def energy(gram, *, keep=256):
-    """Squared singular value participation and best rank-keep approximation error."""
     values = torch.linalg.eigvalsh(gram.double()).flip(0)
     require(torch.isfinite(values).all() and values[0] > 0 and values[-1] >= -1e-5 * values[0], "bad Gram")
     values = values[values > 0]
@@ -31,13 +28,11 @@ def energy(gram, *, keep=256):
 
 
 def product(left, right, *, keep=256):
-    """Given AᵀA and BBᵀ, summarize AB in the common inner dimension."""
     root = torch.linalg.cholesky(left.double())
     return energy(root.T @ right.double() @ root, keep=keep)
 
 
 def residual(m, initial):
-    """Remove the scalar remnant of the initialized table, including isotropic shrinkage."""
     initial_flat = initial.view(-1)
     scale = m.view(-1).dot(initial_flat) / initial_flat.dot(initial_flat)
     direction = m - scale * initial

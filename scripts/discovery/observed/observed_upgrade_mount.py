@@ -1,5 +1,3 @@
-"""Rehearse the released split mount in an isolated process, under both immutable pins."""
-
 from __future__ import annotations
 
 import io

@@ -1,5 +1,3 @@
-"""Assemble signed out-of-family conditional logits for the second physical reader."""
-
 import sys
 
 import numpy as np

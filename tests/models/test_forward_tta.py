@@ -1,5 +1,3 @@
-"""Unit tests for Forward-TTA (`casmi.forward.tta`)."""
-
 from __future__ import annotations
 
 import math
@@ -59,7 +57,6 @@ def _make_toy_model(*, frag_layers: int = 2, noise_gate: str = "peak") -> Forwar
 
 
 def _make_toy_batch(ce_rows: list[list[float]], *, device: str = "cpu") -> dict[str, torch.Tensor]:
-    """Build a valid BatchShape-compatible synthetic batch with 2 molecules and S spectra (last is dummy)."""
     rows, L = 1, 12
     T = rows * L
     tok_feat = torch.zeros((T, 9), dtype=torch.int64, device=device)
@@ -343,7 +340,6 @@ def test_exact_candidate_permutation_invariance():
 
 @pytest.mark.parametrize("amp_dtype", [torch.bfloat16, torch.float16])
 def test_low_precision_numerical_safety(amp_dtype: torch.dtype):
-    """Verify BF16 and FP16 autocast produce finite outputs (zero NaNs) incl. unmatched peaks and NaN CE."""
     model = _make_toy_model(frag_layers=2, noise_gate="peak")
     batch = _make_toy_batch([[20.0, 40.0, 60.0], [math.nan], [35.0]])
 

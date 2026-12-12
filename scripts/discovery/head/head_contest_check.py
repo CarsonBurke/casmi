@@ -1,5 +1,3 @@
-"""Test incumbent-origin arbitration separately from within-formula same-route contests."""
-
 import json
 
 import numpy as np

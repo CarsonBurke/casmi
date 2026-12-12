@@ -1,5 +1,3 @@
-"""Acquire one tuple per observed ion without breaking scan or loss correspondence."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -48,7 +46,6 @@ class Ions:
 
 @lru_cache(maxsize=4)
 def _adducts(vocab):
-    """Express all inputs on the authenticated adduct axis, including smaller live vocabularies."""
     raw = (panel_spectra.CORPUS / "adducts.txt").read_bytes()
     _require(_sha(raw) == panel_spectra.ADDUCTS_SHA, "changed adduct axis")
     names = raw.decode().splitlines()
@@ -61,7 +58,6 @@ def _adducts(vocab):
 
 @njit(cache=True)
 def _select(offsets, starts, pmz, adduct, ce, mz, power):
-    """Top fraction subject to maximal scan coverage. No pair matrix, binning or mass exclusions."""
     out = np.zeros((len(offsets) - 1, PEAKS, FEATURES), np.float32)
     for owner in range(len(out)):
         first, stop = offsets[owner], offsets[owner + 1]
@@ -104,7 +100,6 @@ def _select(offsets, starts, pmz, adduct, ce, mz, power):
 
 
 def encode(batch: panel_spectra.TrainingBatch) -> Ions:
-    """Encode complete owners. Scan ordinals only express equality within an owner."""
     n = len(batch)
     offsets, starts = batch.owner_offsets, batch.peak_off
     _require(

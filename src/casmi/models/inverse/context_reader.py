@@ -1,10 +1,3 @@
-"""Directed chemical context and reference evidence for the same event likelihood.
-
-The root codes are shared across molecules. Reference terms are monotone in
-physical support because a split excluding the true family must never teach
-the model to penalize an exact spectrum. Neither head sees outcome metadata.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -20,7 +13,6 @@ CHANNELS = 21
 
 
 def endpoints(batch: Batch, index: Tensor, codes: Tensor) -> Tensor:
-    """Look up each orientation in the source drawing, never by relative rank."""
     molecule = index.flatten()[batch.candidate]
     ends = batch.cut[:, :2].int()
     flat = codes.view(-1, 2)
@@ -28,8 +20,6 @@ def endpoints(batch: Batch, index: Tensor, codes: Tensor) -> Tensor:
 
 
 class Neighborhood(nn.Module):
-    """Inject bond-aware rooted chemical states into the directed rate and mark."""
-
     def __init__(self):
         super().__init__()
         self.codebook = nn.Parameter(torch.zeros(10240, DIMENSION))
@@ -42,8 +32,6 @@ class Neighborhood(nn.Module):
 
 
 class Conservation(nn.Module):
-    """Monotone diminishing returns for repeated evidence on a shared donor set."""
-
     def __init__(self):
         super().__init__()
         self.raw = nn.Parameter(torch.full((CHANNELS, 3), -2.4))
@@ -80,7 +68,6 @@ class Reader(nn.Module):
 
 @torch.no_grad()
 def coverage(batch: Batch, shape: tuple[int, int], peaks: int) -> Tensor:
-    """Peak-identity sets. A second witness cannot increase a peak's incidence."""
     b, width = shape
     keys = batch.candidate[batch.edge] * peaks + batch.hit[:, 0].int()
     dense = torch.zeros(b * width * peaks, device=keys.device, dtype=torch.int32)
@@ -89,12 +76,6 @@ def coverage(batch: Batch, shape: tuple[int, int], peaks: int) -> Tensor:
 
 
 def class_loss(logits: Tensor, support: Tensor, target: Tensor, active: Tensor) -> Tensor:
-    """Proper conditional likelihood within the true key's incidence class.
-
-    Class membership is computed on every drawing before consulting the
-    outcome. The target participates only in this training loss. Missing
-    outcomes have a zero gradient even when the first slot is padded.
-    """
     keep = active & (target < logits.shape[1])
     safe = torch.where(keep, target, 0)
     own = support.gather(1, safe[:, None, None].expand(-1, 1, support.shape[2]))

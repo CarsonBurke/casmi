@@ -1,5 +1,3 @@
-"""Compare fixed hypergraph support priors on 39914's published measured product set."""
-
 from types import SimpleNamespace
 
 import numpy as np

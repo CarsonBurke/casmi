@@ -1,5 +1,3 @@
-"""Score immutable selection policies on all exposed product-policy measurements."""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +57,6 @@ def losses(scores, truth, groups):
 
 
 def summary(mask, family, y, cost, chain, controls):
-    """Family simultaneous confidence intervals apply to all declared contrasts per cell."""
     compare = tuple((a, b) for a, b in controls.items() if a != b)
     merge = np.column_stack([y[a][:, 0] - y[b][:, 0] for a, b in compare])
     draws = np.unique(family[mask]).size

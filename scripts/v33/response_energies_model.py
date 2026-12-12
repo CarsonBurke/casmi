@@ -1,9 +1,3 @@
-"""Score a single owner's dose series against two graphs, with no comparative spectrum.
-
-The columns are signed differences. Swapping x and y negates every feature.
-Scans within each series must share library, domain, adduct and charge.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,7 +25,6 @@ BASIS = (
 
 @njit(cache=True)
 def _nearest(mz, start, stop, value):
-    """Return the earliest nearest position. The caller excludes empty ranges."""
     lo, hi = start, stop
     while lo < hi:
         mid = (lo + hi) // 2
@@ -48,7 +41,6 @@ def _nearest(mz, start, stop, value):
 
 @njit(cache=True)
 def links(mz, off, series, energy):
-    """Mutual nearest peaks of adjacent energies and endpoints, with stable duplicate ties."""
     found = np.empty((2 * len(mz), 3), np.int64)
     count = 0
     for k in range(len(series) - 1):
@@ -70,7 +62,6 @@ def links(mz, off, series, energy):
 
 
 def trajectory(obs, mz, off, series, energy):
-    """Compare predicted intensity response to observed changes on recurring ions."""
     group, left, right = links(mz, off, series, energy).T
     n = len(series) - 1
 
@@ -128,7 +119,6 @@ class Evidence:
 
 
 def features(obs, g, off, mz, ce, series):
-    """A serving adapter for ragged score groups, including singletons and stepped doses."""
     n = len(g)
     require(
         n > 0
@@ -181,7 +171,6 @@ def features(obs, g, off, mz, ce, series):
 
 
 def calibrate(names, x, labels, weight):
-    """The signed conditional objective, evaluated only on the columns of one arm."""
     from scipy.optimize import minimize
     from scipy.special import expit
 
@@ -223,7 +212,6 @@ def calibrate(names, x, labels, weight):
 
 
 def predict(model, names, x):
-    """Raw score plus a learned correction. No fit moments come from serving data."""
     width = len(model["names"])
     require(list(names[:width]) == model["names"] and x.shape[1] >= width, "wrong model columns")
     z = (x[:, :width] / np.asarray(model["scale"])).clip(-8, 8)
@@ -233,6 +221,5 @@ def predict(model, names, x):
 
 
 def score(model, obs, g, off, mz, ce, series):
-    """T4-compatible serving readout from the existing per-scan Forward outputs."""
     x = features(obs, g, off, mz, ce, series)
     return predict(model, x.names, x.grouped)

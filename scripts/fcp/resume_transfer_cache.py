@@ -1,9 +1,3 @@
-"""Recover durable chemical cache preparation in a bounded CPU resource scope.
-
-Worker source, chemistry and quality recipes stay frozen. This changes only CPU
-session scheduling; cancellation history is retained in the existing journal.
-The machine's single mlq lease is reserved for GPU work after operator coordination.
-"""
 from __future__ import annotations
 
 import argparse
@@ -23,7 +17,7 @@ def load(path, name):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--resume-cancelled', action='store_true')

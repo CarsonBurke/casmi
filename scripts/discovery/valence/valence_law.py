@@ -1,5 +1,3 @@
-"""Whole-graph local recurrence and signed K1/K2 ion support on blind assemblies."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

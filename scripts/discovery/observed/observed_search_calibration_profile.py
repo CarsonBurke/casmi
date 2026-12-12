@@ -1,5 +1,3 @@
-"""Size and bind the disjoint FIT atlas before full accumulation."""
-
 from __future__ import annotations
 
 import json

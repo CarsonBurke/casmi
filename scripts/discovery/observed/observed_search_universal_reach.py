@@ -1,5 +1,3 @@
-"""Post-grade upper bounds for composition reach on the two exposed ledgers only."""
-
 from __future__ import annotations
 
 import json
@@ -23,11 +21,6 @@ def feasible(v):
 
 
 def predecessors(target, delta=DELTA):
-    """Enumerate one-step and strictly new two-step reverse elemental addresses.
-
-    Exclude any path through a negative intermediate, the target itself, and
-    direct neighbors. A single surviving order is sufficient for potential reach.
-    """
     one = target[None, :] - delta
     one = one[feasible(one)]
     two = (one[:, None, :] - delta[None, :, :]).reshape(-1, len(target))
@@ -70,7 +63,6 @@ def bound(target, mask, locate, grid):
 
 
 def alternative_roots(role, v, valid):
-    """Recover the exact signed broad observations, including unsupported-only queries."""
     all_rows, batch = inventory.arms.load(role, "all", inventory.PIN, batch=True)
     q, ad, mz = inventory.arms.search.measurements(batch)
     q = np.flatnonzero(all_rows.counts > 0)[q]

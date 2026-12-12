@@ -1,10 +1,3 @@
-"""Independent reconstruction of the fixed Direct physical and pooled logits.
-
-No scorer, answer file, training fit, or origin-specific eligibility enters this
-module. Only finite score support constrains a row. Work on measured scans and
-frozen drawing slots throughout.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -54,7 +47,6 @@ def _reweight(logits, incumbent, start, counts):
 
 
 def expected(data, prior, model, support):
-    """Project each published treatment from first principles, selecting rows before arithmetic."""
     n = len(data["owner"])
     require(support.shape == (n,) and support.dtype == bool, "wrong score support")
     answer = {k: np.full(n, np.nan) for k in (*MIXES, *DIRECT)}
@@ -89,7 +81,6 @@ def expected(data, prior, model, support):
 
 
 def order_changes(owner, a, b):
-    """Count strict reversals of adjacent slots ordered by owner then a. Ignore ties in either."""
     take = np.lexsort((b, a, owner))
     left, right = take[:-1], take[1:]
     flips = (owner[left] == owner[right]) & (a[left] < a[right]) & (b[left] > b[right])
@@ -124,7 +115,6 @@ def check_combined(data, prior, model, actual):
 
 
 def check_geometry(data):
-    """Check all scan × drawing pairs and their inverse, without the original scheduler."""
     ids, rows = data["scan_ids"], data["rows"]
     start, owner, graph = data["start"], data["owner"], data["mol_rows"]
     scan_owner, instance = data["scan_owner"], data["slot_instance"]
@@ -189,10 +179,6 @@ def slot_mean(data, values):
 
 
 def potentials(ids, edges, allowed=None):
-    """Project signed upper triangles independently as (A - A.T) @ ones / n.
-
-    Optional vertex deletion is only for post-issue dependence diagnostics.
-    """
     if allowed is not None:
         require(allowed.dtype == np.bool_ and allowed.shape == ids.shape, "bad physical mask")
     cuts = _scan_ranges(ids)

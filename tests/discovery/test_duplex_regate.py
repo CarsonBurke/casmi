@@ -1,5 +1,3 @@
-"""The same query must have the same evidence at every shared raw address."""
-
 from types import SimpleNamespace
 
 import numpy as np

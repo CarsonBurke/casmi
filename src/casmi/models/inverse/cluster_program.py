@@ -1,5 +1,3 @@
-"""Compile and replay elimination circuits for charged connected fragments."""
-
 import ctypes
 import hashlib
 import os
@@ -74,7 +72,6 @@ def build(atom_off, bond_off, src, dst, order):
 
 
 def replay(code, phase, charge, keep, exchange, h):
-    """Differentiable slow replay, including zero adjoints for edgeless graphs."""
     one = phase[0] * 0 + 1
     zero = one * 0
     acc = zero + 0 * (keep.sum() + exchange.sum())
@@ -104,7 +101,6 @@ def replay(code, phase, charge, keep, exchange, h):
 
 
 def pack(offsets, code):
-    """Allocate per-frequency registers, first-write flags and tape addresses."""
     if (
         offsets.ndim != 1
         or code.ndim != 1

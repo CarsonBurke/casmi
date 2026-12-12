@@ -1,5 +1,3 @@
-"""Open signed orders and audit exposed targets, ancestor contacts and products coverage."""
-
 import argparse
 import json
 
@@ -34,7 +32,6 @@ PAIRS = (("three", "free"), ("three", "duplex"), ("four", "three"), ("rank", "fr
 
 
 def audit(labels):
-    """Report contact with any admitted target representation, regardless of its final rank."""
     n = len(labels.family)
     lengths = np.array([len(v) for v in labels.offered])
     ids = np.repeat(np.arange(n), lengths)
@@ -217,7 +214,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=issue.source.ROLES)
     p.add_argument("--gate", required=True)
     args = p.parse_args()

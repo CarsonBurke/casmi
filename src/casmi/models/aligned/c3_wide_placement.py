@@ -1,5 +1,3 @@
-"""Aggregate-only placement for the score-routed C3 suffix."""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +38,6 @@ def feature_names(readers: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str,
 
 def feature_arrays(rows: pl.DataFrame, requests: pl.DataFrame,
                    readers: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
-    """Use the same retained-key features for held replay and live inference."""
     cand_names, query_names = feature_names(readers)
     channels = ("writer", *readers)
     rows = rows.with_columns(
@@ -75,8 +72,6 @@ def feature_arrays(rows: pl.DataFrame, requests: pl.DataFrame,
 
 
 class WidePlacement:
-    """Issue calibrated keys with aggregate coefficients and no fitted query bank."""
-
     def __init__(self, config: dict):
         if config.get("format") != FORMAT or config.get("width") != WIDTH:
             raise ValueError("invalid widened C3 placement format or candidate width")
@@ -110,7 +105,6 @@ class WidePlacement:
         return p, cost, log_z
 
     def plan(self, candidates: pl.DataFrame, requests: pl.DataFrame) -> pl.DataFrame:
-        """Use signed runtime admissions and intact incumbent tie boundaries."""
         if candidates.select(KEYS).is_duplicated().any() or requests["qid"].is_duplicated().any():
             raise ValueError("C3 plan requires unique query/key pairs")
         query = requests.sort("qid")

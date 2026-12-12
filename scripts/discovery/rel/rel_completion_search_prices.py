@@ -1,5 +1,3 @@
-"""Project new products only. The prior action replay must yield the original slots exactly."""
-
 import argparse
 from time import perf_counter
 
@@ -79,7 +77,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     refit_model.configure()
     with usage.Scope() as scope:

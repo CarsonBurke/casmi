@@ -1,5 +1,3 @@
-"""Threshold replication on site-pair feedback."""
-
 from scripts.discovery import atom_trace as trace
 from scripts.discovery import atom_triangle as parent
 

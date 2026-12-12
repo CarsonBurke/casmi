@@ -1,9 +1,3 @@
-"""Change only the generated versus member ordering on the archived W1 release.
-
-No fitted SlotFill, Arm1, Arm2 or historical final scores are consumed.
-The fixed proposal set and the Stage-A release still include the old writer.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +27,6 @@ RIDGE = 0.02
 
 
 def archive_inputs(qids):
-    """Project the unpriced offer set and join only pre-calibration evidence."""
     ids = pl.Series(qids, dtype=pl.Int64).implode()
     join = ["qid", "lane", "ik14", "member", "written"]
     source = (
@@ -83,14 +76,12 @@ class Heads:
     design: np.ndarray
 
     def targets(self, truth):
-        """Training labels exist only for two-sided decisions with a reachable answer."""
         require(len(truth) == len(self.offset) and all(k and len(k) == 14 for k in truth), "bad truth keys")
         hit = self.keys == np.asarray(truth, dtype="S14")[:, None]
         require((hit.sum(axis=1) <= 1).all(), "duplicate judged key")
         return (hit & self.generated).any(axis=1), self.mixed & hit.any(axis=1)
 
     def issue(self, correction):
-        """Stable ties preserve release order. No labels enter ordering."""
         require(correction.shape == self.offset.shape and np.isfinite(correction).all(), "bad correction")
         score = -np.log(self.rank) + correction[:, None] * self.generated
         order = np.argsort(-score, axis=1, kind="stable")[:, :K]
@@ -98,7 +89,6 @@ class Heads:
 
 
 def build_heads(qids, source):
-    """One canonical key in at most one source. Preserve even owners with no surviving rows."""
     index = pl.DataFrame({"qid": qids}).with_row_index("i")
     require(
         len(qids) == index["qid"].n_unique()
@@ -163,11 +153,6 @@ def build_heads(qids, source):
 
 
 def fit(x, base, y):
-    """Regularized Bernoulli likelihood with a known release log odds offset.
-
-    Standardization and all sufficient statistics are local to the training rows.
-    Return coefficients in the original feature units so a replay needs no fit data.
-    """
     require(set(np.unique(y)) == {0, 1} and x.shape[0] == len(base) == len(y), "training needs two sources")
     center = x.mean(0)
     scale = x.std(0)
@@ -200,7 +185,6 @@ def fit(x, base, y):
 
 
 def crossfit(x, offset, y, eligible, families, qids):
-    """Predict each question once, excluding its complete merged family before fitting."""
     n = len(x)
     require(
         all(z.shape == (n,) for z in (offset, y, eligible, families, qids))
@@ -233,7 +217,6 @@ def crossfit(x, offset, y, eligible, families, qids):
 
 
 def summarize(families, cells, rr, nll, eligible, draws=8192):
-    """Use a shared merged-family bootstrap across arms, endpoints and populations."""
     unique, inverse = np.unique(families, return_inverse=True)
     n = len(unique)
     count = np.random.default_rng(20261211).multinomial(n, np.full(n, 1 / n), size=draws).astype(float)

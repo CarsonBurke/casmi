@@ -1,5 +1,3 @@
-"""Conditional site likelihood for a proposed local edit of a measured parent."""
-
 from __future__ import annotations
 
 import math
@@ -121,7 +119,6 @@ def evaluate(query, library, donor, rows, assigned, owner, column, off, moves):
 
 
 def groups(formula, neighborhood, archive, ids):
-    """Partition matches by parent and exact formula displacement."""
     q, j = np.nonzero(neighborhood.rows[ids] >= 0)
     owner = ids[q]
     d = neighborhood.rows[owner, j]

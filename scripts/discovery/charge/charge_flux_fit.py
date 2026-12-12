@@ -1,5 +1,3 @@
-"""Joint contact-free FIT training with a differentiable charge population."""
-
 from __future__ import annotations
 
 import sys

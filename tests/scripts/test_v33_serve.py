@@ -1,5 +1,3 @@
-"""Unit tests for the v33 JointForwardPairformerV33 Kaggle serving pipeline & staging closure."""
-
 from __future__ import annotations
 
 import inspect

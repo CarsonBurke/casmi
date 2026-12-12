@@ -1,5 +1,3 @@
-"""Issue base, aligned and within-scan reversed terms without labels."""
-
 from __future__ import annotations
 
 from functools import lru_cache

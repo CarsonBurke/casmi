@@ -1,5 +1,3 @@
-"""Whole-bag assignment and fixed-energy placebo controls."""
-
 from itertools import permutations
 from types import SimpleNamespace
 

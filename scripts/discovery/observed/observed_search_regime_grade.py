@@ -1,5 +1,3 @@
-"""Authorized post-issuance read of signed mass and declaration effects."""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +47,6 @@ def score(role, labels, early, late):
 
 
 def responsibilities(positions, branch):
-    """Report source-weighted mean responsibilities without assigning true carrier labels."""
     live = positions >= 0
     require((positions[live] < len(branch)).all(), "unknown branch")
     weight = branch[positions[live], 1:]

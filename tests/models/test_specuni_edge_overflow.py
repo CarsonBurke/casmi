@@ -1,16 +1,3 @@
-"""Unit tests for SpecUni silent edge_overflow / hit_overflow fix and fail-safe retry.
-
-Verifies:
-  1. `FastBagPacker.pack` scales `shape.edges >= max(peaks * max(hits * 4, 24), item_rows * 2)` (power-of-2 bucketed).
-  2. `compact_match_exact` reproduces heavy-molecule edge_overflow + hit_overflow under tight caps, retries cleanly
-     along power-of-2 ladders until `edge_overflow_remaining == 0` and `hit_overflow_remaining == 0`, and matches
-     unconstrained `compact_match(..., edges=65536, hits=32)` at 0.0 ULP.
-  3. End-to-end `SpecUni` (`prepare_shared_chunk_gpu`, `run_head1_forward`, `run_unified_step_from_raw`,
-     `score_head1_delta_ppm_only`) achieves `edge_overflow_remaining == 0` even when `shape.edges` is artificially
-     undersized, logs `edge_overflow_retries` / `hit_overflow_retries`, and keeps exact `ll_fwd` parity between
-     `k=12` and `k=32` chunks on dense heavy-fragment molecules.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -38,8 +25,6 @@ N_ELEMENTS = len(ELEMENTS)
 
 
 class _SyntheticHeavyStore:
-    """In-memory `PackedStore`-compatible heavy natural-product store with dense near-isobaric subformulas."""
-
     def __init__(self, n_mols: int = 32, n_formulas: int = 64, n_atoms: int = 12):
         self._n = n_mols
         self.part = None
@@ -100,7 +85,6 @@ class _SyntheticHeavyStore:
 
 
 def _make_dense_spectra(n_peaks_per_scan: int = 20) -> PackedSpectra:
-    """Create 2 scans whose peaks hit the 6-formula near-isobaric clusters (including H-shift columns)."""
     mzs_list = []
     for g in range(min(10, n_peaks_per_scan // 2)):
         center = 300.0 + 35.0 * g
@@ -260,7 +244,6 @@ def test_compact_match_exact_retries_edge_and_hit_overflow_0ulp():
 
 
 def test_specuni_head1_chunk_k12_vs_k32_parity_and_retry_telemetry():
-    """Verify SpecUni Head-1 ll_fwd matches between k=12 and k=32 chunks and survives forced tiny shape.edges."""
     torch.manual_seed(7)
     store = _SyntheticHeavyStore(n_mols=32, n_formulas=64, n_atoms=12)
     spectra = _make_dense_spectra(n_peaks_per_scan=10)
@@ -310,12 +293,6 @@ def test_specuni_head1_chunk_k12_vs_k32_parity_and_retry_telemetry():
 
 
 def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
-    """Verify `gpu_peak_features` and `prepare_shared_chunk_gpu` are 0.0 ULP immune to `RaggedCollator` padding garbage.
-
-    Previously, `segments(s_peaks, shape.upeaks)` clamped padding peak indices to `S - 1` (the last REAL spectrum)
-    while `peak_features` checked `valid = spec < S`, leaking uninitialized `np.empty` garbage from `raw['p_w']`
-    and `raw['p_mz']` padding slots into the last spectrum's `rel_w`/`rank`/13C features.
-    """
     from casmi.e2s.gpumatch import segments
     from casmi.forward.kinetics import peak_features as gpu_peak_features
 
@@ -359,7 +336,6 @@ def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
 
 
 def test_compact_match_exact_exceeds_32_hits_uses_packed_window_fallback():
-    """When >32 formula rows fall inside one (peak, item_column) window, compact_match_exact falls back cleanly."""
     import math
 
     from casmi.forward.data import ITEMS, M_H
@@ -439,7 +415,6 @@ def test_compact_match_exact_exceeds_32_hits_uses_packed_window_fallback():
 
 
 def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
-    """Verify kinetics.peak_features matches CPU data.peak_features with 10+ peaks in the C13 window."""
     from casmi.forward.data import C13_SHIFT, MATCH_ABS, MATCH_PPM
     from casmi.forward.data import peak_features as cpu_peak_features
     from casmi.forward.kinetics import peak_features as gpu_peak_features
@@ -516,7 +491,6 @@ def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
 
 
 def test_serve_gates_hit_overflow_remaining_loudly():
-    """Verify serve.py gates BOTH edge_overflow_remaining AND hit_overflow_remaining."""
     import inspect
 
     from casmi.v10_native.serve import score_v10_native_specuni

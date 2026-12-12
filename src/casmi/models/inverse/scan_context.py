@@ -1,17 +1,3 @@
-"""Conditional acquisition evidence for fixed measured events.
-
-No candidate, library or owner identity enters this calculation. All admitted
-peaks enter exposure, fractional intensity and the scan-pair calibration pass.
-Each query is a physical occurrence, with -1 for missing slots. The ordering
-of occurrences inside an acquisition has to be increasing in measured mass.
-
-The compact kernel has width sqrt(2) * hypot(1 mDa, 5 ppm) at the query mass,
-smoothly reaching zero at four widths. Independent scan support is a noisy OR
-over *all* occurrences in the band. A broad shoulder at ±9 widths measures
-clutter. These are sufficient statistics for specified kernels, not a lossless
-encoding of the spectrum. Raw occurrence addresses remain the source of truth.
-"""
-
 from __future__ import annotations
 
 import math
@@ -143,12 +129,6 @@ def _evidence(d, s, m, width, exclude):
 
 @njit(cache=True)
 def _alignment(d, a, b, remove, audit):
-    """One reciprocal-nearest linear merge. Fit mDa = offset + ppm * kDa.
-
-    In 1D a reciprocal pair can only occur at a boundary between the two
-    sorted scans. Check both neighbours, with ties going to lower addresses.
-    Store each retained endpoint's own normal-equation term for deletion.
-    """
     start, end = d.peaks[a], d.peaks[a + 1]
     first, stop = d.peaks[b], d.peaks[b + 1]
     xx, xy, yy, dx, dy = 1.0, 0.0, 0.04, 0.0, 0.0
@@ -230,7 +210,6 @@ def _predict(fit, exclude, x, sign, audit):
 
 @njit(cache=True)
 def _direct(d, b, m, f, offset, slope, reliability, same_parent, energy, row, ce):
-    """One scan contributes at most one success, irrespective of peak density."""
     width = math.sqrt(2.0 * _variance(m))
     shift = (offset + slope * m * 0.001) * 0.001
     target = m + shift
@@ -422,12 +401,6 @@ def _readonly(x, dtype):
 
 
 def project(scans, peaks, parent, polarity, ce, mz, power, retained, *, pool=None):
-    """Return float32 [owners, slots, 48] and diagnostics on physical occurrences.
-
-    scans and peaks are cumulative offsets, including the last endpoint.
-    ce is [scans, observed CE slots], NaN for missing values. No absolute scan
-    ID is used. The caller can supply a bounded thread pool with map().
-    """
     scans, peaks, retained = (np.asarray(x) for x in (scans, peaks, retained))
     n = len(parent)
     if not (
@@ -495,7 +468,6 @@ def project(scans, peaks, parent, polarity, ce, mz, power, retained, *, pool=Non
 
 
 def bf16(x):
-    """Little-endian bfloat16 storage words, IEEE nearest with ties to even."""
     if x.dtype != np.float32 or not np.isfinite(x).all():
         raise ValueError("expected finite float32 features")
     u = x.view(np.uint32)

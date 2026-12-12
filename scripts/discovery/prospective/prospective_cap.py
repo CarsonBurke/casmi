@@ -1,5 +1,3 @@
-"""Aggregate diagnostics on existing receipts. No decision vectors are published."""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +56,6 @@ def inputs(role):
 
 
 def decompose(x):
-    """Identify explicit public offsets. Read only this roster's structure prices."""
     src = sweep.ROOT / "receipt.json"
     require(sha(src) == early.SWEEP, "changed early score provenance")
     doc = json.loads(src.read_bytes())
@@ -102,7 +99,6 @@ def decompose(x):
 
 
 def feasible(price, delta, valid, target, *, radius=1.0, signed=False):
-    """Exact existence of a strict win against every valid rival at one common scalar."""
     n = len(price)
     active = valid.copy()
     idx = np.arange(n)
@@ -139,7 +135,6 @@ def grade_summary(x, rows):
 
 
 def cell_intervals(family, cells, rr, compare):
-    """Same paired family draws as round_grade, shared across every prospective cell."""
     delta = np.column_stack([rr[a] - rr[b] for a, b in compare])
     _, unit = np.unique(family, return_inverse=True)
     size = int(unit.max()) + 1
@@ -260,7 +255,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ORIGINAL)
     role = parser.parse_args().role
     dest = ROOT / (role + "_supplement.json")

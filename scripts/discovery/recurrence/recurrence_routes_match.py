@@ -1,12 +1,3 @@
-"""One direct mass lookup per directed branch on a virtual receptor.
-
-Each projected measurement is indexed once across all its possible H
-transfers. Its three shifted windows share one search and one physical
-admissibility check. The complementary error is looked up only for direct
-contacts. The original K1/K2 geometry, isotope accounting and H budgets
-are immutable. There is no clipping or top-k on matched routes.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -61,7 +52,6 @@ class Index(NamedTuple):
 
 
 def profiles(virtual, batch, x, carriers):
-    """Preserve the existing candidate order even when a missing scan splits it."""
     cells = np.zeros(len(virtual.index) + 1, np.int32)
     address = np.full_like(virtual.index, -1)
     choices = []
@@ -99,7 +89,6 @@ def geometry(virtual, k2):
 
 @njit(cache=True, nogil=True)
 def _index(q, cell, source, data, chemistry, head):
-    """Keys are neutral fragment masses. Each key spans all three controls."""
     head.fill(-1)
     a, b = data.starts[data.axis[q]], data.starts[data.axis[q + 1]]
     span = (2 * two.TRANSFER + 1) * 2 * max(1, b - a)
@@ -268,7 +257,6 @@ def _search(draw, inventory, search, x, mass, events):
 
 @njit(cache=True, nogil=True)
 def project(rows, index, source, data, inventory, table):
-    """All selected slots in precisely their original signed virtual order."""
     width = index.shape[1]
     x = cluster.scratch(data.row)
     events = np.empty((256, 6), np.int64)

@@ -1,5 +1,3 @@
-"""Cost a deterministic physical window spread over the supplied formula archive."""
-
 from __future__ import annotations
 
 import json

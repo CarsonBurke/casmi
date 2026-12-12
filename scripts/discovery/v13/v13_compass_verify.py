@@ -1,5 +1,3 @@
-"""Compare one staged Compass issue against archived origins and an independent permutation."""
-
 import json
 import os
 import runpy

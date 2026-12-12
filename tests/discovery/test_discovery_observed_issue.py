@@ -1,5 +1,3 @@
-"""Sparse inventory accounting, joint projection and independent tape authority."""
-
 from types import SimpleNamespace
 
 import numpy as np

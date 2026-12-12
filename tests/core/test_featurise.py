@@ -1,6 +1,3 @@
-"""`casmi.structure.featurise`: the one path into the shared stores gives each store exactly its own records, from
-one parse a structure or from the drawn store's graph."""
-
 import numpy as np
 import polars as pl
 import pytest
@@ -33,7 +30,6 @@ SEED = "OCCCCCCCCCCO"
 
 
 def _molgraph_reference(smiles: str) -> np.ndarray:
-    """A molgraph record from RDKit directly (`atom_features`, `bond_features`), not through the drawn graph."""
     from casmi.chem import ELEMENT_INDEX
 
     mol = Chem.MolFromSmiles(smiles)
@@ -46,8 +42,6 @@ def _molgraph_reference(smiles: str) -> np.ndarray:
 
 
 def _reference(name: str, smiles: list[str], full: bool = False):
-    """Each store's records of `smiles` made without `casmi.structure.featurise`: RDKit's fingerprints, `drawn_graph`,
-    molgraph from RDKit's features, molstore from `process_smiles` (with `fragments.mol_graph`'s exact hydrogens)."""
     if name == "drawn":
         return drawn_columns([drawn_graph(Chem.MolFromSmiles(s)) for s in smiles])
     if name == "fp":
@@ -83,8 +77,6 @@ def test_features_of_several_stores_are_each_alone():
 
 
 def _stores(root, database: bool, full: bool = False) -> dict[str, CSRCache]:
-    """Fresh stores at `root`: the drawn one with its database rows in (`database`), a molstore of full records
-    (`full`: as before `compact`, made by appending `SEED`) or of graph columns (every new one)."""
     drawn = DrawnCache(root / "drawn")
     if database:
         drawn.root.mkdir(parents=True)
@@ -107,7 +99,6 @@ def _record(cache: CSRCache, row: int) -> dict[str, np.ndarray]:
 
 
 def _holds_references(stores: dict[str, CSRCache], rows: dict[str, np.ndarray], smiles: list[str], full=False):
-    """Each store's row of each of `smiles` holds `_reference`'s record of it."""
     for name, r in rows.items():
         cache = stores[name]
         for s, row in zip(smiles, r.tolist(), strict=True):
@@ -122,9 +113,6 @@ def _holds_references(stores: dict[str, CSRCache], rows: dict[str, np.ndarray], 
 @pytest.mark.slow(reason="~5 CPU-s: a pool, and every store's references to compare with")
 @pytest.mark.parametrize(("database", "held", "full"), [(True, True, False), (False, False, False), (True, False, True)])
 def test_ensure_rows_hold_each_stores_own_records(tmp_path, monkeypatch, database, held, full):
-    """`ensure`'s rows, in one pass, hold each store's own records, in the molstore's layout (`full`, or graph
-    columns), on a held pool or one it starts (made to, for so few structures); repeats and a second call add
-    nothing; the drawn store is written only with its database rows in."""
     monkeypatch.setattr(featurise, "PER_WORKER", 1)
     monkeypatch.setattr(featurise, "grant", lambda: 2)
     mine = _stores(tmp_path, database, full)
@@ -147,8 +135,6 @@ def test_ensure_rows_hold_each_stores_own_records(tmp_path, monkeypatch, databas
 
 
 def test_derived_records_come_from_the_drawn_store_without_a_parse(tmp_path, monkeypatch):
-    """A structure the drawn store holds gets its molgraph and molstore records from the stored graph: no parse,
-    the same records; one it lacks is parsed once and fills the drawn store too."""
     stores = _stores(tmp_path, True)
     held = CASES[:20]
     featurise.ensure(held, {"drawn": stores["drawn"]}, workers=1)
@@ -162,9 +148,6 @@ def test_derived_records_come_from_the_drawn_store_without_a_parse(tmp_path, mon
 
 
 def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeypatch):
-    """One chunk of every source: graphs from the drawn store (some of them parsed for their fingerprints alone),
-    fp and molgraph records the catalogue holds (interleaved by it, not made), and structures parsed for all.
-    Each store gets its own records of exactly the structures it asked, in order, and only those are parsed."""
     from casmi.inverse import catalogue
 
     stores = _stores(tmp_path, True)
@@ -196,8 +179,6 @@ def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeyp
 
 
 def test_each_stores_own_rows_is_ensure_of_it(tmp_path):
-    """A store's `rows` appends its own records through `ensure`: the drawn store's whenever it is not a mount, a
-    derived store's filling the drawn store only once it holds its database rows."""
     stores = _stores(tmp_path, False)
     for name in ("fp", "molgraph", "molstore"):
         rows = stores[name].rows(pl.Series(CASES[:6]), workers=1)
@@ -271,8 +252,6 @@ def test_a_mounted_drawn_store_is_read_not_written(tmp_path):
 
 
 def test_a_molstore_whose_layout_moved_is_never_appended_to(tmp_path):
-    """A compact molstore opened, then its layout reads full (a rollback stopped after `frag_lo.bin` moved back):
-    every append refuses it, `ensure`'s and the store's own `rows`."""
     stores = _stores(tmp_path, True)
     featurise.ensure(["CCO"], stores, workers=1)
     molstore = stores["molstore"]
@@ -285,7 +264,6 @@ def test_a_molstore_whose_layout_moved_is_never_appended_to(tmp_path):
 
 
 def test_a_run_that_waited_for_the_locks_computes_only_what_is_still_missing(tmp_path, monkeypatch):
-    """Another run commits the same structures while this one waits for the stores' locks: none is computed again."""
     stores = _stores(tmp_path, True)
     smiles = [f"C{'C' * i}O" for i in range(10)]
     real_order, real_task, computed = featurise._lock_order, featurise._task, []

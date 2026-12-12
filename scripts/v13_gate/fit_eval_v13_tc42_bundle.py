@@ -1,23 +1,3 @@
-"""Strict 5-fold family-grouped OOF `v13` CommonKey assembly with `TreeCross-v4.2c` (100% CPU).
-
-Compares `TreeCross-v4.2c` arms against:
-  - `v8_release` (0.526 LB)
-  - `v12_grand_base` (`grand_5m_rf_k96_c18` w/ `TC-v3`)
-  - `v13_hyb_ep1` (`v12_grand_base` + channel-factored hybrid `IsoDiff-v2 ep1`)
-
-Arms evaluated (all 100% RAG-free novelty, exact live K=96 fit, `_fit_arm1_wf` `cf=False`, `require_fwd5_latent_ce=True`):
-  1. `v13_tc42_base_w10`: `grand_5m_rf_k96_c18` refit w/ `TC-v4.2c` at `(0.25, 0.25, 0.10, 0.40)`
-  2. `v13_tc42_base_w15`: `grand_5m_rf_k96_c18` refit w/ `TC-v4.2c` at `(0.25, 0.22, 0.15, 0.38)`
-  3. `v13_tc42_hyb_ep1_w10`: `v13_tc42_base_w10` + channel-factored hybrid `IsoDiff-v2 ep1` (OOF `alpha`)
-  4. `v13_tc42_hyb_ep1_w15`: `v13_tc42_base_w15` + channel-factored hybrid `IsoDiff-v2 ep1` (OOF `alpha`)
-  5. `v13_tc42_zerosu_w15`: strictly Zero-`SpecUni` (`E2E-v2 + TC-v4.2c + Fwd5-LCE + Fwd4.5`, `(0.35, 0.15, 0.50)`)
-  6. `v13_tc42_zerosu_w22`: strictly Zero-`SpecUni` (`E2E-v2 + TC-v4.2c + Fwd5-LCE + Fwd4.5`, `(0.32, 0.22, 0.46)`)
-  7. `v13_tc42_zerosu_hyb_ep1`: best Zero-`SpecUni` + channel-factored hybrid `IsoDiff-v2 ep1` (OOF `alpha`)
-
-Exports the winning SwapGuard-PASS bundle to `configs/v13_grand_tc42_bundle.json`.
-ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -153,7 +133,6 @@ def _fit_ck_oof_and_full(
     gamma_h_floor: float = 0.60,
     version: str = "v13-tc42",
 ) -> tuple[CommonKeyBundle, dict[str, np.ndarray], dict[str, pl.DataFrame], dict[str, object]]:
-    """Strict 5-fold family-grouped OOF fit on W1 + full fit for zero-shot H1/NP500."""
     phys = PurePhysicsModel(
         engine_cols=engine_cols,
         weights=weights,
@@ -540,7 +519,7 @@ def _apply_hyb_ep1_oof(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--tc42-dir", type=Path, default=DEFAULT_TC42_DIR)
     ap.add_argument("--tc42-live-dir", type=Path, default=DEFAULT_TC42_LIVE_DIR)
     ap.add_argument("--bundle-out", type=Path, default=DEFAULT_BUNDLE_OUT)

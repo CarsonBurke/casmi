@@ -1,5 +1,3 @@
-"""Synthetic metadata only. No archive, journal or holdout reads."""
-
 import numpy as np
 import pytest
 

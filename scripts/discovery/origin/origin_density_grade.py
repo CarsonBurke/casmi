@@ -1,5 +1,3 @@
-"""Read-only 37744 density application on the archived Direct menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,13 +29,13 @@ from scripts.v34 import slate_prior
 TAPE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
 DENSITY_GRADE = "edd9c5683cae1cd5c57272232f2ca7f39c6dde5459cf59beca39b76b42b9156a"
 PINS_CODE = {
-    origin_density: "b12cc88c1983f8715069e3091fcb561aeb188aeba979513b1f2278bd312f5410",
-    density_grade: "d73d2711d5e6cf3ac6c1e2cfb4459371e27ec006dc237baf4dcd77a17abc4cbf",
-    origin_tilt: "34a3194defee03d57ba327cb55f28d85b41e1815c5d6afc1b75610d82e979d31",
-    system_grade: "d6e63c69103c8b70d1c3b845f7820b0f55baea01ccbc9ee5a0a99f59828336b1",
+    origin_density: "19887fe7f38e1ce0f0e680fb12675e7a7cfa1e1f1e1ed5216c9e1bf1f6b684df",
+    density_grade: "ec318ae8cc1c4963016868c560ee8b8004214308dfb576a2d93a48ed6a9aaed3",
+    origin_tilt: "72bdbc8f43072d7ae8478e6bb72692c7657ad661ba3031a38f1bce99f3496544",
+    system_grade: "98b2df2274445ff46a93f8112dc3b8cd4f313965911cf2a8c7cb38dede5e25c2",
     free_pricing: density_grade.POPULATION,
-    free_grade: "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921",
-    slate_prior: "fd1b7b8e91a413dc0e18c70af79a892a9dcdc35481f503b9dc2c973fbb028b36",
+    free_grade: "356b2e6d34ac26502f10a1d7f811262900b58f79666b5f31f2fd0e611e8089d1",
+    slate_prior: "7b8b293954c41988bb6587f8a85e7f4c71e91b356e96fa77a426c7b6514e0427",
 }
 OUT = Path("data/tmp/discovery_origin_density_20261211/receipt.json")
 PRIMARY = "libraries/route_lift - libraries/direct"
@@ -50,7 +48,6 @@ WITHIN = [(f"{s}_{name}", f"{s}_direct") for s in origin_density.SOURCES for nam
 
 
 def prepare(sha):
-    """Build fresh likelihood contrasts without answer, calibration or roster fields."""
     require(sha == TAPE, "unexpected score release")
     for module, digest in PINS_CODE.items():
         checked(Path(module.__file__), digest)
@@ -96,7 +93,6 @@ def prepare(sha):
 
 
 def movements(menu, keys, target, truth, d, scores, active, group, cells, expected=None):
-    """Post-score truth-origin read. A missing truth gets zero in every view."""
     direct = scores["direct"]
     full, within, rank, orders, loss = {}, {}, {}, {}, {}
     represented = np.logical_or.reduceat(truth, menu.start)
@@ -249,7 +245,7 @@ def run(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", choices=[TAPE], required=True)
     args = parser.parse_args()
     require(not OUT.parent.exists() and not OUT.parent.is_symlink(), "refuse replacement")

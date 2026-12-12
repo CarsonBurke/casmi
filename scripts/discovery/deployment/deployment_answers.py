@@ -1,5 +1,3 @@
-"""The post-menu target axis, unusable as a physical acquisition projection."""
-
 from __future__ import annotations
 
 import json

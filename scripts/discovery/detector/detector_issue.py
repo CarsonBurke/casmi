@@ -1,5 +1,3 @@
-"""Cross-detector controls on the same four tree and acquisition draws as 42056."""
-
 import sys
 from time import perf_counter
 

@@ -1,5 +1,3 @@
-"""Unit tests for SpecEmbed-ANN v2 (Mass-Invariant Dual-Channel Spectral-Analog Encoder)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -38,7 +36,6 @@ def _sample_inputs(batch: int = 4, peaks: int = 16) -> dict[str, torch.Tensor]:
 
 
 def test_specembed_v2_strict_pmz_invariance() -> None:
-    """Changing global pmz and neutral_mass must produce bit-identical embeddings."""
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8)
     model = SpecEmbedEncoderV2(cfg).eval()
     inp = _sample_inputs()
@@ -54,7 +51,6 @@ def test_specembed_v2_strict_pmz_invariance() -> None:
 
 
 def test_specembed_v2_precursor_peak_masking_invariance() -> None:
-    """Unfragmented precursor peak (p_nl <= prec_mask_da) must be ignored when >=2 fragments exist."""
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8, prec_mask_da=1.5)
     model = SpecEmbedEncoderV2(cfg).eval()
     inp = _sample_inputs()
@@ -74,7 +70,6 @@ def test_specembed_v2_precursor_peak_masking_invariance() -> None:
 
 
 def test_specembed_v2_fallback_on_sparse_and_empty_spectra() -> None:
-    """0-peak, 1-peak, and precursor-only spectra must produce finite unit-norm outputs."""
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8)
     model = SpecEmbedEncoderV2(cfg).eval()
     inp = _sample_inputs(batch=3, peaks=16)
@@ -94,7 +89,6 @@ def test_specembed_v2_fallback_on_sparse_and_empty_spectra() -> None:
 
 
 def test_specembed_v2_checkpoint_roundtrip(tmp_path: Path) -> None:
-    """load_specembed_checkpoint must dispatch on arch='specembed_ann_v2' cleanly."""
     cfg = SpecEmbedV2Config(d_model=64, n_layers=2, n_heads=4, max_peaks=16, n_freq=8)
     model = SpecEmbedEncoderV2(cfg).eval()
     ckpt = tmp_path / "best.pt"

@@ -1,5 +1,3 @@
-"""Synthetic physical owners, native training and all directed feature cells."""
-
 import json
 from dataclasses import replace
 from pathlib import Path

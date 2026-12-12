@@ -1,5 +1,3 @@
-"""Explicit GPU fixtures, launched only inside an admitted GPU scope."""
-
 import pytest
 import torch
 import torch.utils._triton  # noqa: F401 -- shared GPU fixture clears its probe cache

@@ -1,5 +1,3 @@
-"""The replacement scorer is sealed independently from the inherited FIT release."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

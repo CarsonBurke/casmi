@@ -1,5 +1,3 @@
-"""Generated beam products, with no scans or stored candidate tables."""
-
 from types import SimpleNamespace
 
 import numpy as np

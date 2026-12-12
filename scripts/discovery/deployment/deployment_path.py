@@ -1,10 +1,3 @@
-"""Standalone training inputs for path_reader_fit. No assignment or control queries.
-
-The public pin authenticates the final offsets, which bind coordinates, which
-bind the full proposal order and detached observations. Row selections are
-zero-based ordinals. Physical owner IDs are opaque and never used as offsets.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +25,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def capacity(n, width, distinct, cuts, rings, hits, events):
-    """Exact static device payload in Physical, including both stores and training prior."""
     fixed = 24 * n * width + 16
     geometry = 424 * distinct + 8
     return fixed + geometry + 6144 * n + 32 * cuts + 33 * rings + 8 * (hits + events)
@@ -103,7 +95,6 @@ class Inputs:
         )
 
     def subset(self, rows):
-        """Densely renumber retained drawings, preserving every original ragged slot and orientation."""
         rows = _rows(rows, len(self))
         if len(rows) == len(self):
             return self
@@ -165,7 +156,6 @@ def load(pin):
 
 
 def training_prior(offsets):
-    """An empty set has no ranking target. Keep masked CE and its gradient finite."""
     return torch.where(torch.isneginf(offsets).all(dim=1, keepdim=True), 0.0, offsets)
 
 
@@ -210,7 +200,7 @@ class Table(path_reader_fit.Physical):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

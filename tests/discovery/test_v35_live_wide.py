@@ -1,5 +1,3 @@
-"""Generated slates through the real packer, physical readout and all V35 arms."""
-
 from types import SimpleNamespace
 
 import numpy as np

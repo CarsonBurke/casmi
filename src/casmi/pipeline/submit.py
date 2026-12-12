@@ -1,41 +1,3 @@
-"""Test-time prediction: candidates for the competition test queries, ranked and written as a submission.
-
-The test spectra are first converted by `casmi.data.test_set`. Candidate retrieval is the eval's
-(`casmi.eval.candidates.build_candidates`), with the whole reference library (`casmi.data.library`: the training
-corpus plus MassBank spectra it lacks) as reference.
-
-Modes:
-
-* `ranker`: the two-stage pipeline. Stage 1: retrieved candidates plus generated analogs
-  (`casmi.generate.pipeline`), scored by the inverse model, library matches and spectral analogs
-  (`casmi.analogs`), and ranked by the saved fold boosters of `casmi.rank`. Optional `--ranker-guided`
-  restores W1's guided pass, reusing evidence for existing candidates. Stage 2, when a forward model
-  is present (`--forward`): each query's stage-1 top `--top` scored by the forward model
-  (`casmi.forward.score`), ranked by the requested `--stage2-backend` and placed above the rest.
-  New PoE releases explicitly select `poe` and carry a portable five-fold artifact. `lightgbm`
-  retains the existing benchmark. `--readout` and `--envprior` supply the trained evidence a
-  selected artifact requires; missing required evidence fails before inference. `--prior-shift` (a
-  `casmi.prior_shift` artifact calibrated on the selected combiner's held-out scores) re-estimates the truths'
-  prior over candidate patterns on all served queries at once, without labels, and ranks the shortlist by the
-  adapted posterior. `--writer RUN` then fuses the writer's likelihood into the final ranking's shortlist, one
-  formula group at a time (`casmi.aligned.serve`), with `--writer-weight`.
-* `prior`: database popularity only (`casmi.eval.report.prior_score`), a leaderboard calibration probe. Its
-  score measures how well studied the hidden test's class-2 structures are, which sets the eval's
-  obscurity weight (`casmi.eval.report`).
-* `np-prior`: COCONUT/LOTUS members first, each group by popularity, a probe of how many hidden class-1/2
-  structures are natural-product database members. Every eval C2 truth is one (the `pub` pool is drawn
-  from them), the ranker relies on it (`np_likeness`, `in_coconut`), and the `prior` probe cannot see it.
-* `np-last`: the reverse, members last. Its score comes from truths outside both databases; a popular
-  one scores about 0.74 in class 1 and 0.08 in class 2, so with the other two probes it separates
-  popular from unpopular non-members and places them by class (`NON_NP_SHARE` in `casmi.eval.report`).
-
-`--gate-library T` leaves queries whose best library spectral similarity is >= T (likely class 1)
-without an answer, so the probe's score comes from classes 2 and 3 only.
-
-    uv run python -m casmi.submit --mode ranker --out data/submissions/ranker.csv
-    uv run python -m casmi.submit --mode prior --gate-library 0.7 --out data/submissions/prior_gated.csv
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -77,9 +39,6 @@ FALLBACK = "CCO"
 
 def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
                             lstore: SpectrumStore, exclusions: Exclusions | None = None) -> pl.DataFrame:
-    """(qid, lib_best): best entropy similarity of any query spectrum to a library spectrum of any
-    candidate structure (all within the mass window); 0 without library candidates. `cands` must have been
-    retrieved under `exclusions`, whose withheld spectra are never matched."""
     lib = library_features(cands.filter(pl.col("in_library")), queries, qstore, lstore, np.ones(len(lstore), bool),
                            None if exclusions is None else exclusions.spectra)
     best = lib.group_by("qid").agg(pl.col("lib_sim_max").max().alias("lib_best"))
@@ -87,8 +46,6 @@ def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: 
 
 
 def inverse_models(specs: list[str] | None) -> dict[str | None, Path]:
-    """Inverse checkpoints by ensemble name (`casmi.rank.named_scores`) from `name=path` or `path` (unnamed)
-    specs; by default `data/models/inverse.pt` (unnamed) and every `data/models/inverse_<name>.pt`."""
     if specs is None:
         models = ROOT / "data/models"
         return {None: models / "inverse.pt"} | {p.stem.removeprefix("inverse_"): p for p in sorted(models.glob("inverse_*.pt"))}
@@ -108,8 +65,6 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
                     inverse: dict[str | None, Path], unseen_lib: str, work: Path, workers: int,
                     done: Callable[[str], None], analogs: pl.DataFrame | None = None,
                     exclusions: Exclusions | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Score candidate-local evidence; reuse the same analog search for guided additions. With `exclusions`,
-    a query's withheld library spectra and structures are neither library matches nor analogs."""
     import torch
 
     from casmi.inverse.score import load_inverse, score_candidates
@@ -146,13 +101,10 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
 
 
 def held_out(exclusions: Exclusions | None, qid: pl.Series) -> np.ndarray | None:
-    """Per row, the fold whose ensemble members never trained on its query (`Exclusions.held_out`); None for
-    test queries, which every member scores."""
     return None if exclusions is None else exclusions.held_out(qid)
 
 
 def poe_scores(model, sub: pl.DataFrame, folds: np.ndarray | None) -> pl.DataFrame:
-    """The PoE `model`'s scores of complete candidate sets, each query by its held-out fold if it has one."""
     if folds is None:
         return model.score_candidates(sub)
     return pl.concat([model.score_candidates(sub.filter(pl.Series(folds == fold)), fold=None if fold < 0 else int(fold))
@@ -163,8 +115,6 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
                   inverse: dict[str | None, Path], unseen_lib: str, ranker: Path, work: Path,
                   workers: int, ppm: float, *, guided_ranker: Path | None = None,
                   guided_k: int = 20, guided_refs: int = 5, exclusions: Exclusions | None = None) -> pl.DataFrame:
-    """Existing LightGBM Stage 1, optionally followed by the W1 guided pass. `exclusions` withholds what each
-    held-out query must not see (`casmi.exclusions`); `cands` must have been retrieved under them."""
     t0 = time.time()
 
     def done(stage: str) -> None:
@@ -207,7 +157,6 @@ CURATED_COLUMNS = curated.COLUMNS
 
 def stage2_model(backend: str, ranker: Path, forward: Path, readout: Path | None,
                  envprior: Path | None, *, inverse_names: Iterable[str | None] = (None,)):
-    """Admit the requested backend and its required assets before neural inference."""
     if backend not in {"lightgbm", "poe"}:
         raise ValueError(f"unknown Stage-2 backend: {backend}")
     for name, path in (("readout", readout), ("envprior", envprior)):
@@ -251,7 +200,6 @@ def stage2_model(backend: str, ranker: Path, forward: Path, readout: Path | None
 
 
 def join_stage2_evidence(candidates: pl.DataFrame, evidence: pl.DataFrame) -> pl.DataFrame:
-    """Attach a complete keyed producer output without changing candidate membership or order."""
     keys = ["qid", "ik14"]
     if evidence.select(pl.struct(keys).is_duplicated().any()).item() or evidence.select(keys).null_count().row(0) != (0, 0):
         raise ValueError("Stage-2 evidence has null or duplicate candidate keys")
@@ -270,10 +218,6 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
            workers: int, *, backend: str = "lightgbm", readout: Path | None = None,
            envprior: Path | None = None, work: Path | None = None, poe_ranker=None,
            exclusions: Exclusions | None = None, prior_shift=None) -> pl.DataFrame:
-    """Rank a complete Stage-1 shortlist with the selected evidence combiner, above its tail. With `exclusions`,
-    a query's absent structures are members of no curated database either, and an eval query is scored by the
-    combiner and readout members that held it out. With `prior_shift` (`casmi.prior_shift.PriorShift`), the
-    combiner's scores are adapted to the served queries' estimated prior over candidate patterns."""
     from casmi.forward.score import forward_scores
 
     if top < MAX_RANK or workers < 1:
@@ -357,9 +301,6 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
 
 
 def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 4 * MAX_RANK) -> pl.DataFrame:
-    """(qid, smiles list): the best MAX_RANK distinct metric keys per query, best first.
-
-    Ties are broken by ik14 so the output is deterministic."""
     short = (cands.sort("qid", score, "ik14", descending=[False, True, False], nulls_last=True)
              .group_by("qid", maintain_order=True).head(shortlist))
     ranked = dedupe_tautomers(short, score, workers)
@@ -367,7 +308,6 @@ def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 
 
 
 def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
-    """Rows in `sample`'s order; `answers` has qid and a smiles list, `queries` qid and molecule_id."""
     order = pl.read_csv(sample, columns=["molecule_id"])
     for frame, column, label in ((order, "molecule_id", "sample"), (queries, "molecule_id", "queries"),
                                  (queries, "qid", "queries"), (answers, "qid", "answers")):

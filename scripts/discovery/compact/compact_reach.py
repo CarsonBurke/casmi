@@ -1,8 +1,3 @@
-"""Exact structural witnesses before truncation for the frozen compact 304 release.
-
-Only the compact training split is admitted. The caller obtains no ranked proposals.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +43,6 @@ FAMILIES = ("bridge", "ring", "mixed", "pure")
 
 
 def responsibility():
-    """Verify the raw read and projection, before any post-lock target access."""
     summary = json.loads(checked(grade.OUT, GRADE).read_bytes())
     require(
         summary["issue"] == grade.ISSUE
@@ -96,7 +90,6 @@ def projected(table, labels, keep, expected, root):
 
 
 def bridges(graph):
-    """Retain all orientations and ignore bond order in the necessary heavy test."""
     atoms, edges, feat = graph
     kind = feat[:, 0].copy()
     off, nbr, _ = csr_of(len(atoms), edges, kind)
@@ -117,7 +110,6 @@ def bridges(graph):
 
 
 def middle(graph):
-    """Remove the terminal OH of a primitive parent and mark both external bonds."""
     atoms, ends, _ = graph
     terminal = len(atoms) - 1
     (bond,) = np.flatnonzero((ends == terminal).any(axis=1))
@@ -129,8 +121,6 @@ def middle(graph):
 
 
 class Pure:
-    """Invert Policy.write on terminal roles and the optional oriented residue."""
-
     def __init__(self, spec, tables, parents):
         self.left, self.right = postings(tables)
         self.spec = spec
@@ -220,7 +210,6 @@ class Grammar:
 
 
 def cached_keys(candidates, store, cap):
-    """At most cap new spellings, one batched shared-store call across all owners."""
     spells = sorted(set(candidates))
     if not spells:
         return {}, {"distinct": 0, "new": 0, "unresolved": 0}

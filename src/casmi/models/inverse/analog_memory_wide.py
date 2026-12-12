@@ -1,11 +1,3 @@
-"""Candidate-local evidence from independent edit paths in an observed parent inventory.
-
-For k independent parents, there are k(k-1)/2 unordered pairs. A pair
-whose two members also share J−1 other children contributes 1/J, split by
-provenance and transition. Background agreement is measured on other
-products each donor admits, counting singletons without materializing them.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -33,7 +25,6 @@ NAMES = (
 
 
 def endpoints(groups, req, moves, left, right, shift):
-    """Resolve emitted representative directions in native motion order."""
     stride = len(shift)
     if len(req) != len(moves) or np.any(req < 0) or np.any(req >= stride):
         raise ValueError("invalid action address")
@@ -60,11 +51,6 @@ def endpoints(groups, req, moves, left, right, shift):
 
 
 def decompose(counts, ptr, key, pairs, natural, tier, width, shift, groups, req, moves):
-    """Read pair keys from convergent_rank.representatives in its native product order.
-
-    The concentration covariates apply to multi-parent proposals only.
-    Zero means no independent agreement comparison was observed.
-    """
     n, stride = len(counts), len(width)
     owner = np.repeat(np.arange(n), np.diff(ptr))
     if (
@@ -132,7 +118,6 @@ def decompose(counts, ptr, key, pairs, natural, tier, width, shift, groups, req,
 
 
 def features(candidates, source, in_natural, rows):
-    """Return columns in NAMES, indexed by private price position before alias removal."""
     counts = candidates["counts"][:, -1]
     req = candidates["request"]
     eq = source["eq"]

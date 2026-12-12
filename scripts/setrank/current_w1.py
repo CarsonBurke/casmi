@@ -1,5 +1,3 @@
-"""Bind W1 top-64 nominations to one reader and the current physical acquisitions."""
-
 from __future__ import annotations
 
 import argparse
@@ -102,7 +100,7 @@ def plan(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()

@@ -1,5 +1,3 @@
-"""Unit tests for casmi.ionize: scale invariance, zero-RDKit acid-base motifs, and model/scorer parity."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -21,7 +19,6 @@ IDX = {name: i for i, name in enumerate(PHYSCHEM_NAMES)}
 
 
 def test_bpi_scale_invariance():
-    """Multiplying all raw BPIs by any positive constant must produce identical observations and scores."""
     base_scans = [
         ScanInput("[M+H]+", "positive", 8.4e5, (20.0,), prec_tic=0.45),
         ScanInput("[M+H]+", "positive", 5.1e5, (40.0,), prec_tic=0.08),
@@ -57,7 +54,6 @@ def test_bpi_scale_invariance():
 
 
 def test_single_scan_zero_fallback():
-    """A single [M+H]+ scan with no CE produces exact 0.0 on all BPI-ratio, CE, and minor-presence channels."""
     obs = extract_bag_observation([ScanInput("[M+H]+", "positive", 5e5, (), prec_tic=float("nan"))])
     assert not obs.has_bpi_ratio
     assert obs.presence_bits == (1, 0, 0, 0, 0, 0)
@@ -71,7 +67,6 @@ def test_single_scan_zero_fallback():
 
 
 def test_gnps_sentinel_filter():
-    """GNPS sentinel BPIs (1, 100, 999, 1000, 10000) are rejected; valid BPIs are accepted."""
     for v in (1.0, 50.0, 100.0, 999.0, 1000.0, 10000.0, 0.0, -5.0, float("nan")):
         assert not is_valid_bpi(v, is_gnps=True)
     assert is_valid_bpi(25432.0, is_gnps=True)
@@ -80,7 +75,6 @@ def test_gnps_sentinel_filter():
 
 
 def test_physchem_acid_base_and_lability_motifs():
-    """Zero-RDKit Numba extractor detects canonical acidic, basic, chelating, and labile motifs from packed graphs."""
     mols = [
         "O=C(O)c1ccccc1",
         "Oc1ccccc1",
@@ -120,7 +114,6 @@ def test_physchem_acid_base_and_lability_motifs():
 
 
 def test_model_forward_and_anchor_pinning():
-    """IonizeBayesNet runs cleanly on packed graphs (including an empty graph) and pins enveda-180 offset to 0."""
     mols = ["O=C(O)c1ccccc1", "CCN(CC)CC", "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O", ""]
     g = graph_from_smiles(mols)
     rows = np.arange(len(mols), dtype=np.int64)

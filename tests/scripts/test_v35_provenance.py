@@ -1,5 +1,3 @@
-"""Uniform measurement and authoritative assembly retain every requested position."""
-
 import numpy as np
 import pytest
 

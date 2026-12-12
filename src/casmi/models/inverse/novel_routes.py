@@ -1,5 +1,3 @@
-"""One exact precursor likelihood per projected target formula in the uncurated parent inventory."""
-
 import math
 from functools import lru_cache
 
@@ -22,7 +20,6 @@ for _i, _counts in enumerate(DELTA):
 
 @njit(cache=True, nogil=True)
 def signature(formulas):
-    """Unsigned additive hash, used only to shortlist exact count-vector comparisons."""
     keys = np.zeros(len(formulas), np.uint64)
     for i in range(len(formulas)):
         for j in range(formulas.shape[1]):
@@ -32,7 +29,6 @@ def signature(formulas):
 
 @njit(cache=True, nogil=True)
 def eligibility(off, reps, flags, banned):
-    """Count exactly the eligible physical parents without expanding the global SID list."""
     n = np.empty(len(reps), np.int32)
     for i in range(len(n)):
         v = 0
@@ -94,7 +90,6 @@ def _same(vectors, j, formula, g, k):
 
 @njit(cache=True, nogil=True)
 def collect(lo, hi, params, formula, hashed, width):
-    """Address target compositions once while retaining every eligible measured channel witness."""
     capacity = (hi - lo).sum()
     bucket = 1
     while bucket < 2 * capacity:
@@ -140,7 +135,6 @@ def collect(lo, hi, params, formula, hashed, width):
 
 @njit(cache=True, nogil=True)
 def evidence(vectors, mass, pmz, ptr, params):
-    """Marginalize all legal carrier alternatives. One Student-t integral per measured pair."""
     result = np.zeros(len(mass))
     for i in range(len(pmz)):
         for j, m in enumerate(mass):

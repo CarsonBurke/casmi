@@ -1,5 +1,3 @@
-"""Evaluate only sealed direct-factor predictions, on 41217/18's exact two exposures."""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +97,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

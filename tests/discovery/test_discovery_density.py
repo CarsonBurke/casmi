@@ -1,5 +1,3 @@
-"""Issuer and input guards on synthetic data. The independent logits oracle lives separately."""
-
 from types import SimpleNamespace
 
 import numpy as np

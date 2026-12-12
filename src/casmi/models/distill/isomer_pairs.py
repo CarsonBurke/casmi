@@ -1,24 +1,3 @@
-"""Same-formula near-miss isomer-pair mining & exact FindMCS wrong-atom mask caches for `IsoRefine v1`.
-
-Builds TWO strictly V4-clean memory-mapped stores under `data/tmp/distill_20261203/isomer_pairs/`:
-  1. `distill_pairs/`:
-     - All `~426k` V4-clean distilled COCONUT+LOTUS NPs (`data/cache/distill_coconut_lotus_fwd5_v4clean`),
-       canonicalized stereo-free and pre-tokenized in `SpecGen v4` 52-token `Vocab`.
-     - Top-`K=8` highest-Tanimoto same-formula COCONUT+LOTUS isomers per molecule via cached
-       `data/cache/rdkit-2026.03.3/morgan2-2048` + Numba `_mine_topk_tanimoto_same_formula` (`< 15s`!).
-     - Exact RDKit `FindMCS` per-atom wrong masks (`p_wrong = 1 - y_atom`, `(M, 80) float16`, aligned 1-to-1
-       with the seed's stereo-free canonical SMILES heavy-atom order!) for up to `max_distill_mcs` (`150,000`)
-       high-Tanimoto near-miss pairs (`0.05 <= frac_wrong <= 0.85`), prioritizing heavy/medium NPs!
-  2. `real_pairs/`:
-     - Strictly V4-clean `WriterPack` real MS/MS training owners (`build_v4_clean_wpack_filter` ∩
-       `_build_strict_v4_blocked`, `0` overlap across all 9 forbidden sets & NEVER touching sealed H2)
-       joined with `data/cache/specuni_tanimoto_hard_v4_k24/`.
-     - Reconstructs up to `K=8` high-Tanimoto same-formula DB isomer seeds from `switch-pack/packed`,
-       canonicalizes stereo-free and pre-tokenizes into `SpecGen v4` `Vocab`.
-     - Computes exact RDKit `FindMCS` per-atom wrong masks (`(M, 80) float16`) for up to `max_real_mcs`
-       (`75,000`) high-Tanimoto near-miss pairs (prioritizing Enveda-180 + heavy `>= 25` atom NPs!).
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -61,7 +40,6 @@ _WORKER_PACKED_STORE: PackedStore | None = None
 
 
 def formula_to_vec(formula: str) -> np.ndarray | None:
-    """Convert formula string to `(16,) int16` `ELEMENTS` count vector, or None if unknown element."""
     try:
         parsed = parse_formula(formula)
     except Exception:
@@ -82,7 +60,6 @@ def _init_canon_worker(vocab_tokens: tuple[str, ...]) -> None:
 
 
 def _canon_tokenize_chunk(smiles_list: list[str]) -> list[tuple[str, bytes, int]]:
-    """Convert SMILES -> `(stereo_free_canonical_smiles, tok_bytes_uint8, n_heavy)` with 1-to-1 atom parity check."""
     vocab = Vocab(_WORKER_VOCAB_TOKENS)
     idx_map = vocab.index
     bos, eos = vocab.bos, vocab.eos
@@ -119,7 +96,6 @@ def _init_mcs_worker() -> None:
 def _mcs_smiles_chunk(
     tasks: list[tuple[int, int, str, str, float, int]],
 ) -> list[tuple[int, int, float, float, int, np.ndarray]]:
-    """Compute exact FindMCS wrong-atom masks for `(true_idx, seed_idx, true_csmi, seed_csmi, tanimoto, max_rot)`."""
     from rdkit.Chem import rdMolDescriptors
 
     out: list[tuple[int, int, float, float, int, np.ndarray]] = []
@@ -155,7 +131,6 @@ def _init_real_worker(packed_dir_str: str, vocab_tokens: tuple[str, ...]) -> Non
 def _real_owner_chunk(
     tasks: list[tuple[int, str, list[tuple[int, float]], bool]],
 ) -> list[dict[str, Any]]:
-    """Reconstruct up to `NB_K` seed SMILES from `PackedStore`, tokenize, and optionally run exact FindMCS."""
     assert _WORKER_PACKED_STORE is not None
     store = _WORKER_PACKED_STORE
     vocab = Vocab(_WORKER_VOCAB_TOKENS)
@@ -249,7 +224,6 @@ def build_distill_isomer_pairs(
     max_mcs_pairs: int = 120_000,
     min_tan_mcs: float = 0.35,
 ) -> dict[str, Any]:
-    """Mine Top-8 same-formula isomers & exact FindMCS wrong-atom masks for all distilled COCONUT+LOTUS NPs."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     n_workers = max(1, min(int(workers), grant()))
@@ -506,7 +480,6 @@ def build_real_isomer_pairs(
     workers: int = 4,
     max_mcs_owners: int = 45_000,
 ) -> dict[str, Any]:
-    """Build strictly V4-clean real `WriterPack` same-formula isomer pairs + exact FindMCS masks."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     n_workers = max(1, min(int(workers), grant()))
@@ -649,8 +622,6 @@ def build_real_isomer_pairs(
 
 
 class DistillPairsStore:
-    """Memory-mapped reader for `distill_pairs/`."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())
@@ -675,8 +646,6 @@ class DistillPairsStore:
 
 
 class RealPairsStore:
-    """Memory-mapped reader for `real_pairs/`."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())

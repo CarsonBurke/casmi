@@ -1,5 +1,3 @@
-"""V35 training inputs on the signed complete-cell roster. No development role or score reader."""
-
 from __future__ import annotations
 
 import hashlib
@@ -58,7 +56,6 @@ def _contract():
 
 
 def _axes(meta, parent, owner_digest):
-    """Filter before materializing. Only selected acquisition IDs address the spectrum store."""
     require(digest(nomination.PAIR_PATH) == meta["pairs"], "different role census")
     p = (
         pl.scan_parquet(nomination.PAIR_PATH, row_index_name="archive")
@@ -123,7 +120,6 @@ def _axes(meta, parent, owner_digest):
 
 
 def _shuffle(d):
-    """Independent draws unrelated to scores, owners, cell similarity or the label."""
     start, candidate = d["start"], d["candidate"]
     width = np.diff(start)
     require(
@@ -146,7 +142,6 @@ def _shuffle(d):
 
 
 def _pack(d, archive, extra):
-    """Scatter directly into the shuffled output. Keep one resident observation matrix."""
     slots, out = _shuffle(d)
     off = out["ion_off"]
     dest = np.empty_like(slots)
@@ -248,7 +243,6 @@ def _pack_uniform(d, source):
 
 
 def fit(*, uniform=False, grid_sha=None):
-    """All training cells, raw physics and a relative truth index. No acquisition or proposal IDs."""
     if uniform:
         from scripts.v35 import provenance
 

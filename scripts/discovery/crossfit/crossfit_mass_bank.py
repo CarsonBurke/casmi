@@ -1,9 +1,3 @@
-"""Physical addresses for an independent uniform tail and a family-blind head.
-
-Only positions and inclusion metadata are released. Training can read the
-same packed catalogue for every arm without opening the OOF search prices.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -67,7 +61,6 @@ class Bank:
 
 
 def parents():
-    """Both underlying Structure producers must exclude their own recipients and fold 0."""
     doc = read_receipt(fit_structure.ROOT / "fit.json", release.OOF)
     plan = fit_structure._plan()
     require(
@@ -102,7 +95,6 @@ def _rng(domain):
 
 
 def rotate(vector, n, holes):
-    """One random permutation prefix, cycled with a different random domain than the search."""
     require(
         n >= 0 and holes.ndim == 1 and np.all(np.diff(holes) > 0) and np.all((holes >= 0) & (holes < n)),
         "invalid excluded positions",
@@ -120,7 +112,6 @@ def rotate(vector, n, holes):
 
 
 def prefix(bank, targets, sid, *, complete=None):
-    """The released menu is ordered by price, breaking ties by physical representative."""
     n = len(bank.owners)
     require(len(targets) == len(sid) == n, "wrong witness population")
     eligible = np.ones(bank.off[-1], dtype=bool)

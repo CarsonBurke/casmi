@@ -1,5 +1,3 @@
-"""Canonical corrected v13 replay on exposed panels. Never promote or train from outputs."""
-
 import argparse
 
 import numpy as np
@@ -15,7 +13,6 @@ data = issue.data
 
 
 def mass(source, raw):
-    """The dense group rank already includes query, formula and original source."""
     return w1.reprice(
         source.group[None].astype(np.int64),
         source.z[None],

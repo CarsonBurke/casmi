@@ -1,14 +1,3 @@
-"""Fused fragment MLP: precision boundaries, every gradient, skew, capture.
-
-FP32 uses the same GEMMs; small GELU/reduction-order differences allow 5e-5
-relative L2 error. BF16 rounds before and after GELU and at each GEMM: a small
-FP32 erf error can cross one BF16 rounding boundary, then affect later GEMMs.
-We allow 1.5% relative L2 to the current path (including all parameter/table
-adjoints), and 3% to an unquantized FP64 oracle. These are normwise bounds,
-not elementwise relative bounds at cancellations. Max errors are bounded too.
-The deterministic two-pass sums include empty rows and a dominant dummy row.
-"""
-
 import pytest
 import torch
 import torch.nn.functional as F
@@ -181,7 +170,6 @@ def test_rejects_unsupported_metadata():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_fp32_sum_order_before_activation_rounding(dtype):
-    """Cancellation must use FP32 and keep the three-cut sum separate from h."""
     args, idx = case(dtype=dtype, slots=7)
     h = torch.full((7, 512), 2., device="cuda", dtype=dtype, requires_grad=True)
     cut, form, mol, counts = args[3:7]
@@ -235,7 +223,6 @@ def test_strided_weight_and_bias(fuse_first):
 
 
 def test_shared_first_parameter_and_table_builders():
-    """The seven blocks stay one original parameter, including the shared table paths."""
     args, idx = case(dtype=torch.bfloat16)
     d = args[7].shape[0]
     sources = [torch.randn((rows, d), device="cuda", requires_grad=True) * .1 for rows in (37, 29, 9, 4)]

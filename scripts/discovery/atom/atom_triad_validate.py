@@ -1,5 +1,3 @@
-"""Intervene only on reaction association at the selected checkpoint."""
-
 from pathlib import Path
 
 import torch

@@ -1,5 +1,3 @@
-"""Evaluate each complete second-boundary path against the two signed raw controls."""
-
 import argparse
 import json
 
@@ -34,7 +32,7 @@ def verify(role, report):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("module")
     p.add_argument("fit")
     p.add_argument("pin")

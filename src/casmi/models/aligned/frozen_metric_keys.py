@@ -1,10 +1,3 @@
-"""Let an authenticated frozen writer replay use the current metric-key store.
-
-Load this adapter by file path in the process that imported the frozen writer.
-The cache worker runs under the current checkout. It never changes the frozen
-source files or handles the frozen scorer's stereo-preserving issuance keys.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,15 +18,6 @@ import rdkit
 @contextmanager
 def use_shared_metric_keys(serve, metric_key, *, python: Path, source: Path, cache_root: Path, scratch: Path,
                            require_cached: bool = False):
-    """Resolve the frozen metric-key calls in the current checkout, by original SMILES.
-
-    The caller supplies the authenticated frozen module and metric-key function.
-    `source` is the current checkout's src directory and `cache_root` is its
-    shared data/cache directory, before the RDKit version component.
-    Yields a receipt accumulated over the delegated calls. Its source digest
-    binds this adapter. Wall time includes child startup and Arrow transfer.
-    A hit may be a cached invalid drawing.
-    """
     keyed = serve.keyed
     with Path(__file__).open("rb") as handle:
         sha = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -83,7 +67,7 @@ def use_shared_metric_keys(serve, metric_key, *, python: Path, source: Path, cac
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("request", type=Path)
     parser.add_argument("result", type=Path)
     parser.add_argument("workers", type=int)

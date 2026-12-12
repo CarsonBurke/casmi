@@ -1,4 +1,3 @@
-"""Re-qualify the realized V4 joint tape against the full PathIon exposure embargo."""
 from __future__ import annotations
 
 import argparse
@@ -30,7 +29,6 @@ def read(path: Path) -> dict:
 
 
 def open_archive(archive_path, plan_digest, steps_digest):
-    """Open the exact prepacked tape with the original plan and file-identity checks."""
     archive = read(signed(archive_path, plan_digest))
     plan = startup.load_plan(archive_path.parent, archive)
     directory = archive_path.parent / "steps-0"
@@ -53,7 +51,6 @@ def open_archive(archive_path, plan_digest, steps_digest):
 
 
 def open_fit(path: Path):
-    """Reopen the guarded batch stream without loading a model checkpoint."""
     guard = read(path)
     if (guard["format"] != FORMAT or guard["initializer"] is not None or set(guard["overlap"]) != {
         "copy_scans", "positive_keys", "negative_keys", "wrong_owner", "wrong_source", "admissibility", "outer_keys",
@@ -90,7 +87,6 @@ def panel_keys(data: Path, base: dict, blocked: pl.Series):
 
 
 def realized_roles(plan, cfg, blocked: pl.Series, forbidden: np.ndarray, meta: pl.DataFrame, keys: pl.DataFrame):
-    """Reconstruct the realized graph and scan roles from packed row and stream ordinals."""
     groups, listed = train.training_lists(cfg)
     if listed is None or plan.nll is None or plan.rank is None or plan.rank.matched is None:
         raise ValueError("the guarded archive requires all V4 objective lanes")
@@ -200,7 +196,7 @@ def build():
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

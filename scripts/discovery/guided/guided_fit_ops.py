@@ -1,5 +1,3 @@
-"""Six composition-changing v13 guided operators on packed, neutral reaction centres."""
-
 import numpy as np
 from numba import njit
 
@@ -8,7 +6,6 @@ from casmi.inverse.local_transduction import AROMATIC, H, NEUTRAL
 
 @njit(cache=True)
 def sites(z, e, b, op):
-    """Skip charged centres. Avoid shifts on conjugated aromatic carbon and alternate valences."""
     if not 1 <= op <= 6:
         raise ValueError("unknown operator")
     out = np.empty(max(len(z), len(b)), np.int16)

@@ -1,5 +1,3 @@
-"""Verify the transfer grid against signed physical evidence, with no labels or rankings."""
-
 from __future__ import annotations
 
 import argparse
@@ -95,7 +93,6 @@ def reader_check(grid, data, obs, params, device):
 
 @torch.no_grad()
 def direct_check(data, desc):
-    """Use one small scan group. Distinguish same output parity from a changed packing layout."""
     ids, rows = data["scan_ids"], data["rows"]
     _, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
     group = next(
@@ -160,7 +157,7 @@ def direct_check(data, desc):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     device = torch.device(parser.parse_args().device)
     torch.set_num_threads(1)

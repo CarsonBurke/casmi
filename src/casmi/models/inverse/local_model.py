@@ -1,5 +1,3 @@
-"""Factorized catalogue scoring with interactions before the first channel sum."""
-
 from __future__ import annotations
 
 import torch
@@ -12,8 +10,6 @@ SPECTRAL_CHANNELS = (32768, 16384, 4096, 12288)
 
 
 class ChannelCross(nn.Module):
-    """Keep the additive path and expose three distinct second-order features."""
-
     def __init__(self, norm: nn.LayerNorm):
         super().__init__()
         (hidden,) = norm.normalized_shape
@@ -32,8 +28,6 @@ class ChannelCross(nn.Module):
 
 
 class _StructureInput(nn.Module):
-    """Reuse each first-layer weight once across a full fingerprint projection."""
-
     def __init__(self, sizes: tuple[int, ...], first: nn.Linear, norm: nn.LayerNorm):
         super().__init__()
         self.sizes = sizes
@@ -46,8 +40,6 @@ class _StructureInput(nn.Module):
 
 
 class LocalModel(isomer.Isomer):
-    """Two independent encoders with the catalogue score and negative gradient."""
-
     def __init__(
         self,
         *,

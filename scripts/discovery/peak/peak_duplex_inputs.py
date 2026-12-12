@@ -1,5 +1,3 @@
-"""Restore deleted Duplex geometry archives from signed immutable menus and graph arrays."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

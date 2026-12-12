@@ -1,5 +1,3 @@
-"""Sealed inputs in observation, score, ordered prefix order."""
-
 PINS = {
     "history": (
         "3ca1f9a7650adac7c2c380bac85f925109bd1294b58ac05fbd026f04a10268f5",

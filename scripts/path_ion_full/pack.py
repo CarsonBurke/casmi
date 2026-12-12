@@ -1,4 +1,3 @@
-"""Stage exactly one positive draw per signed V4 physical spectrum for generative PathIon."""
 from __future__ import annotations
 
 import argparse
@@ -51,7 +50,6 @@ def read_json(path: Path) -> dict:
 
 
 def open_epoch(path: Path, *, expected_corpus: dict | None = None, expected_scans: int = N_SCANS) -> Epoch:
-    """Bind the ordered epoch without reading its compressed bytes on a GPU lease."""
     path = path.resolve()
     manifest = read_json(path / "manifest.json")
     if manifest["format"] != FORMAT or manifest["codec"] != list(STEP_CODEC):
@@ -100,7 +98,6 @@ def open_epoch(path: Path, *, expected_corpus: dict | None = None, expected_scan
 
 
 def ordered_instances(groups) -> tuple[np.ndarray, np.ndarray]:
-    """Order local drawing windows deterministically and preserve all of each owner's acquisitions."""
     active = np.flatnonzero(groups.trains)
     by_row = active[np.argsort(groups.row[active], kind="stable")]
     windows = np.arange((len(by_row) + LOCALITY - 1) // LOCALITY)
@@ -113,7 +110,6 @@ def ordered_instances(groups) -> tuple[np.ndarray, np.ndarray]:
 
 
 def lookup_edges(edge_path: Path, i_mol: np.ndarray, i_spec: np.ndarray) -> np.ndarray:
-    """Read incumbent counted support for the full physical generation."""
     with np.load(edge_path, allow_pickle=False) as data:
         keys, edges = data["keys"], data["edges"]
     if not len(keys) or edges.shape != keys.shape or (np.diff(keys) <= 0).any() or (edges < 0).any():
@@ -185,7 +181,6 @@ def source_binding(data: Path, corpus: Path, edges: Path) -> dict:
 
 
 def select_instances(i_mol: np.ndarray, i_spec: np.ndarray, scans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Project an ordered physical epoch without changing eligible drawings or scan order."""
     if (scans.ndim != 1 or not 0 < len(scans) < len(i_spec) or scans.dtype != np.int64
             or np.any(scans[1:] <= scans[:-1])):
         raise ValueError("subset scans must be distinct, sorted signed physical ordinals")
@@ -287,7 +282,7 @@ def stage(data: Path, corpus: Path, edge_path: Path, out: Path, config: dict,
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--edges", type=Path, default=Path("runs/e2s/ktrain/kin_counts/kgroups.npz"))

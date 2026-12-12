@@ -1,5 +1,3 @@
-"""Small independent drawing checks. No TRAIN cache or physical role."""
-
 import itertools
 
 import numpy as np

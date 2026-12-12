@@ -1,5 +1,3 @@
-"""Aggregate hit bounds expose no individual assignments."""
-
 import pytest
 
 from scripts.discovery.system_mass import partition, possible, span

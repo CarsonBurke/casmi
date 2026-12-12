@@ -1,5 +1,3 @@
-"""One physical pass. Keep absolute responses separate until every offer is restored."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,7 +35,6 @@ class Contract:
 
 
 def shift(values, groups, density):
-    """One FP64 update, either on unpruned formula routes or on restored slots."""
     if density is None:
         return values
     require(
@@ -48,7 +45,6 @@ def shift(values, groups, density):
 
 
 def prices(groups, base, absolute, mode):
-    """Consume two FP32 absolute channels. Preserve the original FP64 price baseline."""
     require(
         mode in MODES
         and groups.ndim == 2
@@ -77,7 +73,6 @@ def network(state, arm):
 
 
 def emission(reader, packed, neighbors):
-    """Only this adapter depends on the particular reader's sufficient statistics."""
     if isinstance(reader, cross_formula.Reader):
         nominal, difference = reader.response(*packed, neighbors).unbind(0)
     else:
@@ -89,7 +84,6 @@ def emission(reader, packed, neighbors):
 
 @torch.no_grad()
 def read(exposure, reader, *, native_bf16=None):
-    """The two output channels carry one physical model on each virtual carrier."""
     from scripts.discovery.observed_physical_runtime import _portable
 
     virtual, two = exposure

@@ -1,9 +1,3 @@
-"""Freeze interventions on the deployed products-128 acquisition and chemical paths.
-
-No answer source is used. Resolve all products positions under their own coherent
-carrier profile before calculating any statistic of the competitors.
-"""
-
 from __future__ import annotations
 
 import json
@@ -153,15 +147,10 @@ def contract():
 
 
 def likelihood(mass, integral, weight):
-    """Untempered event likelihood. Input mass has axes [owner, slot, ion]."""
     return (mass.log1p() * weight[:, None, :]).sum(2) - integral.log1p() * weight.sum(1, keepdim=True)
 
 
 def integrated(mass, integral, weight, scans):
-    """A single latent relative activity for this drawing and acquisition.
-    Each atom of the prior changes all intensities including the opportunity
-    denominator. The mark state and assignment feedback remain fixed.
-    """
     scale = scans.float().clamp_min(1).rsqrt()[:, None]
     common = mass / integral[:, :, None].clamp_min(1e-12)
     observed = integral > 0
@@ -185,7 +174,6 @@ def integrated(mass, integral, weight, scans):
 
 
 def readout(net, old, inputs, peaks, environment, freq, offered):
-    """Signed ion_hazard equation with explicit handles on its already fitted parameters."""
     b, s, m, scans, width, n = inputs
     size = len(scans) * width
     bound = 2 * b.edge + b.hit[:, 2].int()
@@ -352,7 +340,6 @@ def readout(net, old, inputs, peaks, environment, freq, offered):
 
 
 def incidence(v):
-    """Coverage on all offers for one acquisition, including other virtual carrier branches."""
     n, k = v.source.index.shape
     p = v.values.shape[1]
     pos = np.repeat(v.position.ravel(), np.diff(v.hit_off))
@@ -383,7 +370,6 @@ def corrections(nets, table, ids, cap):
 
 
 def peer(z, exposure, hit, valid):
-    """Leave-one-out corrections. All candidates even on multi-carrier queries."""
     exposure = exposure.double() * valid
     z = z.double() * valid
     signal = z.sum(1, keepdim=True) - z
@@ -456,7 +442,6 @@ def project(role, nets, menu, owner, ref, paired):
 
 
 def weights(net):
-    """Columns of the actual linear geometry, plus physical reliability coefficients."""
     arrays = {
         "rate": net.rate.weight.detach(),
         "event": net.event.weight.detach(),

@@ -1,5 +1,3 @@
-"""Focused unit tests for SpecUni v3 upgrades (4L cross, 3L duel, freeze_bottom_gnn=2, warm-start, TTA)."""
-
 from __future__ import annotations
 
 import torch
@@ -73,7 +71,6 @@ def test_v3_architecture_depth_and_freeze_bottom_gnn_2() -> None:
 
 
 def test_v3_warm_start_from_v1_stage1_state_dict() -> None:
-    """Loading a 3L-cross / 2L-duel Stage-1 checkpoint into 4L-cross / 3L-duel v3 loads trunk+Head1 cleanly."""
     cfg_v1 = _tiny_v3_cfg()
     cfg_v1.cross_layers = 3
     cfg_v1.duel_axial_layers = 2

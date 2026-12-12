@@ -1,5 +1,3 @@
-"""Conditional loss floor for one global head preserving every 37958 perfect first."""
-
 from __future__ import annotations
 
 import json
@@ -22,12 +20,6 @@ OUT = read.ROOT / "joint.json"
 
 
 def joint(p, designs, q, deadline):
-    """Condition on the union of strict firsts across all test libraries.
-
-    Every exact primal from the base model is also a witness with a zero
-    product coefficient. Conversely, every failure forced in the larger
-    class is forced in the smaller one. Never add counts across models.
-    """
     first = p["rr"] == 1
     locked = np.flatnonzero(first[q])
     gap = p["held"][designs[0].truth] - p["held"][designs[0].other]

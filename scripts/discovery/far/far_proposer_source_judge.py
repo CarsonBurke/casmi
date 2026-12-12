@@ -1,5 +1,3 @@
-"""Compare source exclusion to the locked baseline and to analytical size controls."""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +59,6 @@ def sealed():
 
 @lru_cache(maxsize=8192)
 def miss(n, d, k):
-    """Chance that a uniform d-subset of n owners excludes all k specified owners."""
     if k > n - d:
         return 0.0
     return float(np.prod((n - d - np.arange(k)) / (n - np.arange(k))))
@@ -74,7 +71,6 @@ def survive(n, d, left, right):
 
 
 def coverage(table, winners, variants, sources):
-    """Restrict frozen witnesses. Every projection removes or retains parts, never adds."""
     n = len(sources)
     base = {name: np.array([name in record for record in sources]) for name in ("gnps", "enveda")}
     aux = {**base, "other": ~base["gnps"] & ~base["enveda"], "non_enveda": ~base["enveda"]}

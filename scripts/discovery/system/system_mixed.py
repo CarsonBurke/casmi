@@ -1,9 +1,3 @@
-"""Project the frozen mixed primitive worker onto the approved factual 845 measurements.
-
-Only the controller sees deployments. The existing isolated worker sees a
-single physically filtered dictionary, recording bank and five scan fields.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,14 +22,13 @@ from scripts.discovery.parent_rank_run import SIGNAL_SHA, signal
 
 ROOT = Path("data/tmp/discovery_system_mixed_20261211")
 ORIGINAL = "434528a90c19988514d5cd74ffbd823b43f5af309b5ffbd9109be225d47b41c6"
-KERNELS = "e1e420d45927893047556d708f4df7ac12fbf0de5c54197e6c04aa7b2502e922"
-PADDING = "bbb6e33a12d0921ab5c63e045c520618c14bcb6bd239ee855bb5334248a6e6f7"
+KERNELS = "5061c5ae8714b019030a2b7df113095be983de73e0274ae55d232dd960ff7c16"
+PADDING = "74603bb2925979a46c9c1fdcb37dd1ecb3cc9e90b1c7b45d07133378b85cfab2"
 QUERIES = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 DONORS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"
 
 
 def matched_views():
-    """Map fingerprints of old matched masks to their exact projected artifacts."""
     source = json.loads(checked(mixed.RESULT / "issue.json", ORIGINAL).read_bytes())
     checked(Path(__file__).parents[1].joinpath("cross/cross_source_search.py"), KERNELS)
     checked(Path(__file__).parents[1].joinpath("assembly/assembly_union.py"), PADDING)
@@ -111,7 +104,6 @@ def inputs():
 
 
 def project(batch, keep, refs, spectra, expected):
-    """Delete all owner-specific incidences before scoring site novelty."""
     table = subset(*refs, keep).drop("skeleton")
     require(table["mass"].is_sorted(), "unsorted projected masses")
     table.write_ipc(batch / "parts.arrow")
@@ -128,7 +120,6 @@ def project(batch, keep, refs, spectra, expected):
 
 
 def ballot(ids, response):
-    """Consume the mixed stream only. Keep blank slots and unsupported owners."""
     require(
         response["molecule_id"].equals(ids)
         and response["smiles"].dtype == pl.List(pl.String)

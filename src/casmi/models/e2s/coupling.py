@@ -1,67 +1,3 @@
-"""Atom couplings between two molecules, of one formula or a small group apart: the source of E2S's seed-coupled
-bond flow.
-
-The stage-2 flow starts from a retrieved real molecule of the target's formula (a seed) instead of noise, so it
-has to move only what differs. What differs depends on which seed atom is called which target atom: `couple`
-finds an element-preserving bijection between the heavy atoms of two molecules that minimises the number of
-graph variables that differ under it,
-
-    n_diff = n_bond + n_node
-    n_bond   atom pairs whose bond type differs (`casmi.e2s.graphs.BOND_TYPES`: none, single, double, triple,
-             aromatic; an aromatic bond against a single or double one is a difference)
-    n_node   atoms' hydrogen counts that differ, plus atoms' formal charges that differ
-
-which is a graph edit distance restricted to substitutions (both graphs have the same atoms). Bonds and elements
-alone do not determine a structure (the metric key is recovered from them for .874 of structures, and for all
-with hydrogens and charges), so the node variables are part of the flow's state and of the count.
-
-Conventions.
-- The molecules are E2S's graphs (`casmi.e2s.graphs`): the tensors of the SMILES as drawn, stereo removed, atoms
-  in its parse order, RDKit's perceived aromaticity as its own bond type. Training couples the
-  tensors the model sees, read from the graph cache (`casmi.e2s.graphs.Graphs.tensors`): `align`,
-  `couple_tensors` and `sample_seed` take `MolTensors` and parse nothing. SMILES (`couple`, `mol_tensors`, the
-  `pairs` command) are for studies. `perm[i]` is the atom of `b` coupled to atom i of `a`; `permuted(b, perm)`
-  is `b` in `a`'s atom order.
-- Tautomers. Molecules are read as drawn, so two tautomers of one metric key are two graphs and couple at the
-  bond, hydrogen and charge entries where their drawings differ. Over eval, temporal and mined pairs the drawn
-  and the canonical-tautomer readings gave the same n_diff distribution (the coupling measurement's report);
-  the canonical one moved some one-move neighbours further apart (7 % above the best of four readings).
-- Other formulas. `couple_across` couples molecules whose heavy atoms differ: the atoms one side lacks are left
-  unmatched (`perm` -1) and counted, with their bonds and node variables (`Coupling.n_atom`). The padded
-  problem is larger and less constrained than an isomer pair's: beyond what exhaustive search covers (8 atoms)
-  the count is an upper bound whose tightness is not known (in 36 of 170 unrelated pairs of up to 30 atoms at 3
-  rounds, coupling a to b and b to a gave different counts, by at most 4).
-- Hydrogens are implicit. A neutral atom's hydrogen count is its valence minus its bond orders, so between
-  neutral molecules of one formula hydrogen differences sit only on atoms whose bonds differ; they are counted
-  because the flow has to change them, and each charge that moves is counted once more per atom. Elements are
-  the only constraint on the bijection: a charged atom may be coupled to a neutral one of its element.
-- Ties (symmetric atoms, equal-cost couplings) are broken by `rng`: both atom orders are shuffled before
-  solving, so a coupling carries nothing of either SMILES's atom order beyond what the minimum forces
-  (automorphic couplings come out uniformly). Distinct couplings of equal count are not equally likely: a
-  hydroxyl moved along a chain is read as the chain re-aligned (4 bonds) 19 times in 20, as the oxygen moved
-  (2 bonds, 2 hydrogen counts) otherwise. Without an `rng` the generator is `default_rng(0)` on every call.
-- Only heavy atoms have to agree: molecules that differ in hydrogens alone (C=C, C#C) are coupled, and differ
-  in node variables. Molecules above `casmi.e2s.graphs.MAX_ATOMS` have no tensors, as there.
-
-Solver. The minimum is NP-hard. `couple_tensors` (1) starts from an assignment (`scipy`'s
-`linear_sum_assignment`) on Weisfeiler-Lehman neighbourhood agreement plus the row bound below, (2) alternates
-assignment steps given the current coupling (each atom re-coupled against where its neighbours are) with
-pairwise swaps inside element classes until no swap lowers the count, (3) restarts until `budget` seconds are
-spent (or `rounds` rounds are run: the clock makes a result depend on the machine's load, a round count does
-not) or the count meets the lower bound, alternately from common subgraphs grown breadth-first from an anchor
-at an atom that still differs (re-anchored when growth stops, completed by assignment) and from perturbed
-couplings (swaps at such atoms). The growth is what finds a chain or repeated unit coupled one position off,
-where no swap helps; with it, starting from a maximum common substructure (rdRascalMCES, rdFMCS) found nothing
-better on eval pairs and is not used. `lower` is the row bound: an atom coupled to another differs from it in at least the entries their sorted rows
-cannot share, each differing pair is seen from both ends, so the minimum assignment of those row costs, halved,
-is below every coupling's count. `proven` couplings (n_diff == lower) are optimal, about one in ten eval pairs;
-`exact` is a branch and bound for checking the rest. A round is not interrupted, so above ~100 atoms a call
-outlasts its budget (0.2 s at 120 atoms).
-
-    python -m casmi.e2s.coupling pairs --pairs pairs.parquet --out DIR    # (a, b) SMILES -> n_diff, chunked
-    python -m casmi.e2s.coupling pairs --pairs pairs.parquet --out DIR --across   # of any two formulas
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -97,9 +33,6 @@ _REANCHORS = 6
 
 @lru_cache(maxsize=1 << 14)
 def mol_tensors(smiles: str) -> MolTensors | None:
-    """Tensors of a SMILES in its own atom order: E2S's graph (`casmi.e2s.graphs.tensors`); None where E2S has no
-    graph (unparsable, an element outside `casmi.chem.ELEMENTS`, more than `casmi.e2s.graphs.MAX_ATOMS` atoms).
-    The arrays are shared by every caller and read-only."""
     t = graphs.tensors(smiles)
     if isinstance(t, str):
         return None
@@ -118,13 +51,11 @@ def _tensors(mol: str | MolTensors) -> MolTensors:
 
 
 def permuted(t: MolTensors, perm: np.ndarray) -> MolTensors:
-    """`t` with its atoms reordered so that atom i is its atom `perm[i]`."""
     return MolTensors(t.element[perm], t.charge[perm], t.hs[perm], t.bonds[np.ix_(perm, perm)])
 
 
 @njit(cache=True)
 def _counts(a, b, node, perm):
-    """(bond entries, node variables) differing under `perm`."""
     n = len(perm)
     bond = nodes = 0
     for i in range(n):
@@ -136,7 +67,6 @@ def _counts(a, b, node, perm):
 
 @njit(cache=True)
 def _row_costs(a, b, node, perm, out):
-    """Per atom of a: its bond entries and node variables differing under `perm`."""
     n = len(perm)
     for i in range(n):
         c = node[i, perm[i]]
@@ -147,7 +77,6 @@ def _row_costs(a, b, node, perm, out):
 
 @njit(cache=True)
 def _swap_gain(a, b, node, perm, i, j):
-    """How much the count falls when atoms i and j of a exchange their partners."""
     pi, pj = perm[i], perm[j]
     g = node[i, pi] + node[j, pj] - node[i, pj] - node[j, pi]
     for k in range(len(perm)):
@@ -160,8 +89,6 @@ def _swap_gain(a, b, node, perm, i, j):
 
 @njit(cache=True)
 def _descend(a, b, node, el, perm, rows):
-    """Swaps partners inside element classes while a swap lowers the count; returns the total gain. A swap of two
-    atoms whose rows agree everywhere cannot gain, so only atoms that differ somewhere are tried as the first."""
     n = len(perm)
     total = 0
     improved = True
@@ -184,7 +111,6 @@ def _descend(a, b, node, el, perm, rows):
 
 @njit(cache=True)
 def _step_costs(a, b, node, el, el_b, perm):
-    """(n, n) cost of coupling atom i to atom k while every other atom keeps its partner."""
     n = len(perm)
     out = np.full((n, n), _FORBIDDEN, np.int64)
     for i in range(n):
@@ -201,9 +127,6 @@ def _step_costs(a, b, node, el, el_b, perm):
 
 @njit(cache=True)
 def _bound_costs(a, b, node, el, el_b, n_el):
-    """(n, n) twice the least number of variables in which atom i can differ from atom k of its element under
-    any element-preserving coupling of the others, bond entries counted once: per element of the other atom, the
-    bond types of row i and row k that cannot be paired equal."""
     n = len(el)
     ca = np.zeros((n, n_el, N_BOND_TYPES), np.int64)
     cb = np.zeros((n, n_el, N_BOND_TYPES), np.int64)
@@ -230,8 +153,6 @@ def _bound_costs(a, b, node, el, el_b, n_el):
 
 @njit(cache=True)
 def _wl(bonds, el, rounds):
-    """(rounds + 1, n) uint64 Weisfeiler-Lehman colours: round 0 the element, each later round an atom's colour
-    with the multiset of its neighbours' (bond type, colour)."""
     n = len(el)
     h = np.zeros((rounds + 1, n), np.uint64)
     for i in range(n):
@@ -252,7 +173,6 @@ def _wl(bonds, el, rounds):
 
 @njit(cache=True)
 def _wl_costs(ha, hb):
-    """(n, n) rounds, from the first, at which two atoms' colours stop agreeing: 0 for equal neighbourhoods."""
     rounds, n = ha.shape
     out = np.zeros((n, n), np.int64)
     for i in range(n):
@@ -266,14 +186,6 @@ def _wl_costs(ha, hb):
 
 @njit(cache=True)
 def _grow(a, b, el, el_b, wl, i0, k0, anchors, seed, perm, used, queue):
-    """Couples atom i0 to k0 and grows the coupling along bonds of equal type, breadth first: each uncoupled
-    neighbour of a coupled atom takes the free neighbour of its partner, across a bond of the same type, that
-    agrees best with the atoms coupled so far (then in neighbourhood colour). Where growth stops with atoms
-    left, it resumes (up to `anchors` times) from the uncoupled atom with the fewest equally good partners, on
-    one of them drawn at random. Atoms never reached stay -1.
-
-    This is the move the swaps lack: a repeated unit or a chain coupled one position off is a local optimum of
-    swaps, and is found whole from an anchor on each side of the difference."""
     np.random.seed(seed)
     n = len(perm)
     perm[:] = -1
@@ -336,8 +248,6 @@ def _grow(a, b, el, el_b, wl, i0, k0, anchors, seed, perm, used, queue):
 
 @njit(cache=True)
 def _completion_costs(a, b, node, el, el_b, wl, perm, used):
-    """(n, n) assignment costs that keep a partial coupling (-1: uncoupled) and couple the rest by their
-    agreement with it."""
     n = len(perm)
     out = np.full((n, n), _FORBIDDEN, np.int64)
     for i in range(n):
@@ -357,8 +267,6 @@ def _completion_costs(a, b, node, el, el_b, wl, perm, used):
 
 @njit(cache=True)
 def _restarts(a, b, node, el, classes, class_off, perm, cost, lower, iters, seed, rows):
-    """Iterated local search from `perm` (updated in place to the best found): perturb the current coupling by
-    one to three swaps at atoms that differ, descend, keep it if no worse. Returns the best count."""
     np.random.seed(seed)
     n = len(perm)
     cur, cur_cost = perm.copy(), cost
@@ -395,8 +303,6 @@ def _restarts(a, b, node, el, classes, class_off, perm, cost, lower, iters, seed
 
 @njit(cache=True)
 def _exact(a, b, node, el, el_b, order, upper, max_nodes):
-    """Depth-first branch and bound over a's atoms in `order`: the least count below `upper` and its coupling, or
-    (`upper`, no coupling) when there is none; the third value is False when `max_nodes` ran out first."""
     n = len(el)
     perm = np.full(n, -1, np.int64)
     best = np.full(n, -1, np.int64)
@@ -443,11 +349,6 @@ def _exact(a, b, node, el, el_b, order, upper, max_nodes):
 
 @dataclass(frozen=True)
 class Coupling:
-    """`perm[i]`: the atom of b coupled to atom i of a (-1: none, `couple_across` only). `n_diff` = `n_bond` +
-    `n_node` + `n_atom` differing variables under it, at least `lower` under any coupling; `n_atom` atoms of
-    either molecule are unmatched (their bonds are in `n_bond`, their hydrogens and charges in `n_node`);
-    `restarts` rounds of restarts were run."""
-
     perm: np.ndarray
     n_bond: int
     n_node: int
@@ -465,8 +366,6 @@ class Coupling:
 
 
 def _problem(a: MolTensors, b: MolTensors, rng: np.random.Generator | None):
-    """Both molecules in shuffled atom orders (`rng`; as given without) with elements renumbered from 0, their
-    node-variable differences, and the shuffles."""
     n = len(a)
     if n != len(b) or not np.array_equal(np.sort(a.element), np.sort(b.element)):
         raise ValueError("couplings are between molecules with the same heavy atoms")
@@ -484,12 +383,6 @@ def _assign(costs: np.ndarray) -> np.ndarray:
 
 def couple_tensors(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np.random.Generator | None = None,
                    start: np.ndarray | None = None, rounds: int | None = None) -> Coupling:
-    """The best coupling of `b`'s atoms to `a`'s found within about `budget` seconds of restarts (the first
-    descent and a round under way are not interrupted: milliseconds at 40 atoms), or in exactly `rounds` rounds
-    of them when given, whatever the clock says. `rng` breaks ties and drives the restarts
-    (`np.random.default_rng(0)` without one); the result is a function of it only under `rounds`, since how
-    many rounds fit a budget depends on the machine. `start` is a coupling to start from instead of the
-    neighbourhood assignment (an element-preserving one, e.g. from a common substructure)."""
     rng = np.random.default_rng(0) if rng is None else rng
     ba, bb, node, el, el_b, n_el, sa, sb = _problem(a, b, rng)
     n = len(el)
@@ -503,7 +396,6 @@ def couple_tensors(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np
     rows = np.empty(n, np.int64)
 
     def polish(perm: np.ndarray) -> tuple[np.ndarray, int]:
-        """Descents alternated with assignment steps against the current coupling, while they lower the count."""
         cost = sum(_counts(ba, bb, node, perm)) - _descend(ba, bb, node, el, perm, rows)
         while cost > lower:
             step = _assign(_step_costs(ba, bb, node, el, el_b, perm))
@@ -544,8 +436,6 @@ def couple_tensors(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np
 
 def exact(a: MolTensors, b: MolTensors, upper: int | None = None, max_nodes: int = 50_000_000
           ) -> tuple[int | None, np.ndarray | None, bool]:
-    """(least n_diff below `upper`, its coupling, whether the search finished) by branch and bound; (None, None,
-    finished) when no coupling is below `upper` (default: any). For checking `couple_tensors`."""
     ba, bb, node, el, el_b, _, _, _ = _problem(a, b, None)
     n = len(el)
     adjacency = ba > 0
@@ -564,7 +454,6 @@ def exact(a: MolTensors, b: MolTensors, upper: int | None = None, max_nodes: int
 
 
 def _padded(t: MolTensors, extra: np.ndarray) -> MolTensors:
-    """`t` followed by bare atoms of elements `extra`: no bond, no hydrogen, no charge."""
     n, k = len(t), len(extra)
     bonds = np.zeros((n + k, n + k), np.uint8)
     bonds[:n, :n] = t.bonds
@@ -575,14 +464,6 @@ def _padded(t: MolTensors, extra: np.ndarray) -> MolTensors:
 
 def couple_across(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np.random.Generator | None = None,
                   rounds: int | None = None) -> Coupling:
-    """`couple_tensors` for molecules whose heavy atoms may differ (a seed one small group away from the
-    target's formula). Each molecule is completed with bare atoms (no bond, hydrogen or charge) of the elements
-    the other has more of, the two are coupled, and an atom coupled to a bare one is unmatched: `perm` is -1
-    for an atom of `a` without partner, and of `b`'s atoms those `perm` does not name have none. An unmatched
-    atom costs 1 (`n_atom`), each of its bonds 1 (`n_bond`) and its hydrogen count and charge 1 each when not
-    zero (`n_node`), so an added methyl or hydroxyl is 4 with its neighbour's hydrogen. Matching as many atoms
-    as the elements allow loses nothing: coupling two atoms never costs more than leaving both unmatched. With
-    the same atoms on both sides this is `couple_tensors`."""
     ea, eb = (np.bincount(t.element, minlength=len(ELEMENT_INDEX)) for t in (a, b))
     lack_a = np.repeat(np.arange(len(ea)), np.maximum(eb - ea, 0))
     lack_b = np.repeat(np.arange(len(ea)), np.maximum(ea - eb, 0))
@@ -595,9 +476,6 @@ def couple_across(a: MolTensors, b: MolTensors, budget: float = BUDGET, rng: np.
 
 
 def placed(target: MolTensors, seed: MolTensors, perm: np.ndarray) -> MolTensors:
-    """The seed in the target's atom order under `perm`: `permuted(seed, perm)`, and where an atom of the target
-    has no partner (-1, `couple_across`) a bare atom of its element. Seed atoms without partner are dropped: this
-    is the seed as a state over the target's atoms."""
     perm = np.asarray(perm, np.int64)
     has = perm >= 0
     if has.all():
@@ -609,8 +487,6 @@ def placed(target: MolTensors, seed: MolTensors, perm: np.ndarray) -> MolTensors
 
 
 def _read(target: MolTensors, seed: MolTensors, perm: np.ndarray, across: bool = False) -> Coupling:
-    """The counts of a given coupling (no lower bound: 0), which has to be one: an integer per atom of the
-    target, a seed atom of its element named once or -1, and -1 (or a seed of other atoms) only `across`."""
     perm = np.asarray(perm)
     ok = perm.dtype.kind in "iu" and perm.shape == (len(target),) and (across or len(seed) == len(target))
     if ok and perm.dtype.kind == "u":
@@ -634,16 +510,6 @@ def _read(target: MolTensors, seed: MolTensors, perm: np.ndarray, across: bool =
 
 @dataclass(frozen=True)
 class Aligned:
-    """A seed (or rival) coupled to a target: the `coupling` (`.perm`, `.n_diff` and its parts), the `seed` in
-    the target's atom order (`placed`), and where the two differ there: `pairs` (n, n) bool, the atom pairs whose
-    bond type differs (symmetric: each pair twice), `nodes` (n,) bool, the atoms whose hydrogen count or charge
-    differs (one flag where both do, so the masks hold `coupling.n_diff` variables or one fewer per such atom),
-    and `unmatched` (n,) bool, the target's atoms the seed has no partner for (none for one formula). Such an
-    atom is bare in `seed` and in `nodes` only if the target's has a hydrogen or a charge, so a consumer that
-    must regenerate it reads `unmatched`. Across formulas the masks cover the target's atoms only: the seed's
-    dropped atoms and their bonds are in `coupling.n_diff` and in no mask, so what the masks hold depends on
-    which molecule is the target."""
-
     coupling: Coupling
     seed: MolTensors
     pairs: np.ndarray
@@ -653,12 +519,6 @@ class Aligned:
 
 def align(target: MolTensors, seed: MolTensors, budget: float = BUDGET, rng: np.random.Generator | None = None,
           rounds: int | None = None, perm: np.ndarray | None = None, across: bool = False) -> Aligned:
-    """The training-time entry point: two graphs as the model sees them (`casmi.e2s.graphs.Graphs.tensors`) to the
-    seed's coupling, the seed in the target's order and the region where they differ. `perm` is a coupling
-    already found (a cached one), read instead of solving: two solves of one pair may return different couplings
-    of equal or, under a time budget, unequal count (`rounds` makes a solve a function of `rng`). `across`
-    allows a seed of another formula (`couple_across`) and a `perm` with unmatched atoms; otherwise either is a
-    ValueError, as is a `perm` that is not a coupling of the two."""
     if perm is None:
         c = (couple_across if across else couple_tensors)(target, seed, budget, rng, rounds=rounds)
     else:
@@ -669,9 +529,6 @@ def align(target: MolTensors, seed: MolTensors, budget: float = BUDGET, rng: np.
 
 def couple(mol_a: str | MolTensors, mol_b: str | MolTensors, budget: float = BUDGET,
            rng: np.random.Generator | None = None) -> tuple[np.ndarray, int]:
-    """(perm, n_diff): an element-preserving bijection from `mol_a`'s heavy atoms to `mol_b`'s (SMILES or
-    tensors) with few differing graph variables, and how many (see the module docstring). `couple_tensors`
-    returns the bond/node split and the lower bound as well."""
     c = couple_tensors(_tensors(mol_a), _tensors(mol_b), budget, rng)
     return c.perm, c.n_diff
 
@@ -679,22 +536,11 @@ def couple(mol_a: str | MolTensors, mol_b: str | MolTensors, budget: float = BUD
 def diff_region(target: str | MolTensors, rival: str | MolTensors, budget: float = BUDGET,
                 rng: np.random.Generator | None = None, perm: np.ndarray | None = None,
                 across: bool = False) -> tuple[np.ndarray, np.ndarray]:
-    """(pair mask (n, n) bool, node mask (n,) bool) in the target's atom order: `align`'s `pairs` and `nodes`
-    for SMILES or tensors (`across`: of another formula; `align` also gives the unmatched atoms). A rival
-    already in the target's order (`sample_seed`'s) takes `perm=np.arange(n)`."""
     a = align(_tensors(target), _tensors(rival), budget, rng, perm=perm, across=across)
     return a.pairs, a.nodes
 
 
 class CouplingCache:
-    """Couplings by (target key, seed key), in memory, and under `root` when given: every part file there is read
-    at construction and `flush` writes the couplings added since as a new part (`casmi.cache.write_part`), so
-    loader workers can share what a precompute or an earlier epoch found. A key names one atom order: use the
-    SMILES string (or the row of a table of them), not an InChIKey, whose stereoisomers are drawn in different
-    orders. A cached coupling fixes its tie-breaks; they were drawn at random once. The couplings handed out are
-    read-only. A part with a `tautomer` column predates the drawn reading (its couplings may be of canonical
-    tautomers) and is refused."""
-
     SCHEMA = {"target": pl.String, "seed": pl.String, "perm": pl.List(pl.Int16), "n_diff": pl.Int32}
 
     def __init__(self, root: Path | None = None):
@@ -739,17 +585,6 @@ def sample_seed(target: str | MolTensors, isomer_candidates: Sequence[str | MolT
                 allowed: np.ndarray | None = None, cache: CouplingCache | None = None, budget: float = BUDGET,
                 keys: tuple[str, Sequence[str]] | None = None
                 ) -> tuple[MolTensors, int] | None:
-    """A flow source for `target`: one of `isomer_candidates` (structures of the target's formula) drawn uniformly
-    among the `allowed` (a boolean mask over all of them; the caller's split decides what may be a seed, nothing
-    here does), as tensors in the target's atom order (`.bonds` is x0's bond matrix, `.hs` and `.charge` its node
-    variables) and its n_diff to the target. None when no allowed candidate has the target's atoms.
-
-    Target and candidates are graphs (`MolTensors` of the graph cache: training) or SMILES (read by
-    `mol_tensors`). Couplings are kept in `cache` under `keys` = (the target's name, one name per candidate,
-    allowed or not), which default to the SMILES and must be given with tensors: a name stands for one atom
-    order (the stored SMILES string or the graph cache row, as text). A cached coupling that is not one of the
-    two molecules at its recorded count (a name reused for another order) is a ValueError. The seed's region is
-    `align(target, seed, perm=np.arange(n))`."""
     n = len(isomer_candidates)
     if allowed is not None:
         allowed = np.asarray(allowed)
@@ -790,11 +625,6 @@ PAIR_SCHEMA = {"n_diff": pl.Int32, "n_bond": pl.Int32, "n_node": pl.Int32, "lowe
 
 
 def _pair_rows(task: tuple[list[tuple[str, str]], float, int, bool]) -> list[tuple | None]:
-    """One row of `PAIR_SCHEMA` per (a, b) SMILES pair; None where a molecule has no tensors or, unless `across`,
-    the atoms differ. `n_atoms` is a's; `n_presence` counts the differing bond entries over a's atoms where one
-    side has no bond (the others differ in type only: bond order, or aromatic against single or double);
-    `n_unmatched` the unmatched atoms of both (`Coupling.n_atom`) and `n_target` the variables differing over
-    a's atoms (`Aligned`): n_diff for one formula, and across formulas not the same for (a, b) and (b, a)."""
     pairs, budget, seed, across = task
     RDLogger.DisableLog("rdApp.*")
     rng = np.random.default_rng(seed)
@@ -816,16 +646,12 @@ RECORD = "pairs.json"
 
 
 def _peak_rss(_: int = 0) -> int:
-    """This process's peak resident set, KiB."""
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 
 def couple_pairs(pairs: list[tuple[str, str]], workers: int = 16, budget: float = BUDGET, chunk: int = 64,
                  seed: int = 0, pool: mp.pool.Pool | None = None, across: bool = False
                  ) -> pl.DataFrame:
-    """`PAIR_SCHEMA` rows of (a, b) SMILES pairs, in order (nulls where there is no coupling), over `workers`
-    processes; `across` couples pairs of different formulas too (`couple_across`). Pairs of one molecule should
-    be adjacent: each worker keeps the tensors it has read."""
     tasks = [(pairs[i:i + chunk], budget, seed + i, across) for i in range(0, len(pairs), chunk)]
     if pool is not None:
         parts = pool.map(_pair_rows, tasks)
@@ -839,7 +665,7 @@ def couple_pairs(pairs: list[tuple[str, str]], workers: int = 16, budget: float 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pairs", help="couple the (a, b) SMILES pairs of a table; resumable by part")
     p.add_argument("--pairs", type=Path, required=True, help="parquet with columns a, b (others are carried)")

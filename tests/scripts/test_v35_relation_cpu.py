@@ -1,5 +1,3 @@
-"""FP64 values, ties and masks against the original complete-batch model."""
-
 import pytest
 import torch
 

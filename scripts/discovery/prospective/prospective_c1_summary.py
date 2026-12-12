@@ -1,5 +1,3 @@
-"""Grade-only source support for a fixed, identity-independent acquisition veto."""
-
 import numpy as np
 import polars as pl
 

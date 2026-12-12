@@ -1,5 +1,3 @@
-"""Frozen score geometry for the old and new chemistry on identical physical offers."""
-
 from __future__ import annotations
 
 import json
@@ -32,8 +30,6 @@ ATTRIBUTION = (
 
 @dataclass(frozen=True)
 class Segments:
-    """Nonempty contiguous segments with uncoupled normalization."""
-
     starts: np.ndarray
     length: np.ndarray
     index: np.ndarray
@@ -55,8 +51,6 @@ class Segments:
 
 
 class Geometry:
-    """Column order is arbitrary. A group can appear under multiple owners."""
-
     def __init__(self, groups, base):
         require(
             base.ndim == 2
@@ -90,7 +84,6 @@ class Geometry:
         return dx, self.structure.total(value) - self.mass
 
     def compose(self, formula, within, partition):
-        """The first vector controls only group probabilities, the second only isomer odds."""
         q = self.base + within
         m = self.mass + formula
         conditional = q - self.structure.total(q)[self.structure.index]
@@ -105,7 +98,6 @@ class Geometry:
 
 
 def transform(segments, original, changed):
-    """Positive RMS matching on logit differences. Constants carry no direction."""
     first, second = segments.center(original), segments.center(changed)
     a = np.sqrt(segments.mean(first**2))
     b = np.sqrt(segments.mean(second**2))
@@ -136,7 +128,6 @@ def transform(segments, original, changed):
 
 
 def scale(geometry, old, new):
-    """Return diagnostic controls in original physical order, anchored to old logZ."""
     g = geometry
     before, first = g.response(old)
     after, last = g.response(new)

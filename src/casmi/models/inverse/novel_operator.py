@@ -1,12 +1,9 @@
-"""Owner-exact physical graph closure and evidence for competing edit choices."""
-
 import numpy as np
 from numba import njit
 
 
 @njit(cache=True, nogil=True)
 def project(ptr, origin, width, parent, physical, n_global):
-    """Assign dense owner-local product labels. Each parent votes once per product."""
     n = len(origin)
     if len(width) != n or len(parent) != n or ptr[0] != 0 or ptr[-1] != n:
         raise ValueError("wrong question axis")
@@ -67,7 +64,6 @@ def project(ptr, origin, width, parent, physical, n_global):
 
 @njit(cache=True, nogil=True)
 def resolve(ptr, offsets, code, graph_index, digest, truth):
-    """Identify final drawn graph positions independently of reverse action positions."""
     hit = np.full(len(offsets) - 1, -1, np.int16)
     assigned = np.full(len(ptr) - 1, -1, np.int32)
     for u in range(len(ptr) - 1):
@@ -84,7 +80,6 @@ def resolve(ptr, offsets, code, graph_index, digest, truth):
 
 @njit(cache=True, nogil=True)
 def uniform(ptr, offsets, code, by_graph, logits):
-    """Marginalize all loaded parent assignments under an exchangeable site prior."""
     n = len(logits)
     if ptr[-1] != n or len(offsets) != n + 1 or len(by_graph) != len(ptr):
         raise ValueError("incompatible projections")

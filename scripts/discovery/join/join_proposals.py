@@ -1,5 +1,3 @@
-"""Rerun independent fragment search and whole-graph pricing with one checkpoint per arm."""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +71,6 @@ def network(name, fit, plan):
 
 
 def validate_database(name, fit, database, menu, model, query):
-    """Verify the same network against the first physical row, independent of rank and target."""
     require(name != "structure" or database == DATABASE, "different control database")
     source_module = source(name, fit)
     prices, proof = source_module.tape(database, fit)
@@ -209,7 +206,7 @@ def issued(name, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("fragments", "menus", "prices"))
     parser.add_argument("name", choices=NAMES)
     parser.add_argument("pin", help="fit, fragment receipt or menu receipt, respectively")

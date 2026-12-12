@@ -1,17 +1,3 @@
-"""Sparse exact matching on the precursor subformula count box.
-
-The residue index enumerates only heavy combinations. A mass window solves the
-integer hydrogen interval for each compatible residue, including isotope-only
-matches. Nodes are unique (neutral composition, carrier) paths. The likelihood
-may sum distinct paths reaching the same ion. Neither the observed peaks nor
-this sparse view define the full support of the count distribution.
-
-Isotope masses and relative weights follow the native M, M+1 and M+2
-centroid convention. Full carrier-specific centroids are used independently.
-Weights are natural-order probabilities conditional on the three represented
-orders, without instrument-specific precursor isolation.
-"""
-
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -56,16 +42,6 @@ def _adduct(name):
 
 @lru_cache(maxsize=4096)
 def ion_carriers(adduct: str, *, include_partial_carriers: bool = True) -> tuple[np.ndarray, int]:
-    """Signed offsets in default, intact retained, bare, then partial order.
-
-    The default carrier has one proton or deprotonation per charge. The
-    bare state preserves the observed sign without any elemental addition.
-    Retained
-    states remove any explicit precursor water-loss term because that loss is
-    already a neutral subformula. Optional partial states independently
-    retain each of the positive additions, with subtractive deltas fixed.
-    The returned carrier table is read-only and has a stable order.
-    """
     a = _adduct(adduct)
     full = np.zeros(N_ELEM, np.int64)
     _, retained = adduct_carrier(adduct)
@@ -94,7 +70,6 @@ def ion_carriers(adduct: str, *, include_partial_carriers: bool = True) -> tuple
 
 
 def neutral_precursor_counts(formula, adduct: str) -> np.ndarray:
-    """Neutral precursor reservoir, including the multiplicity of a multimer."""
     counts = np.asarray(formula)
     if counts.shape != (N_ELEM,) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any():
         raise ValueError("expected one nonnegative integral precursor composition")
@@ -107,12 +82,6 @@ def neutral_precursor_counts(formula, adduct: str) -> np.ndarray:
 def ion_count_bounds(
     formula, adduct: str, *, include_partial_carriers: bool = True,
 ) -> tuple[np.ndarray, int, np.ndarray, np.ndarray]:
-    """Return carrier offsets, charge, and inclusive lower/upper neutral counts.
-
-    A carrier is invalid if any lower bound exceeds the upper bound. Joint
-    normalization can condition each carrier's count distribution on these
-    bounds before matching.
-    """
     carriers, q = ion_carriers(adduct, include_partial_carriers=include_partial_carriers)
     upper = np.broadcast_to(neutral_precursor_counts(formula, adduct), carriers.shape)
     return carriers, q, np.maximum(-carriers, 0), upper
@@ -120,8 +89,6 @@ def ion_count_bounds(
 
 @dataclass(frozen=True)
 class LatticeEdges:
-    """Unique matching nodes and COO edges to the original peak ordinals."""
-
     counts: np.ndarray
     carrier: np.ndarray
     node: np.ndarray
@@ -146,7 +113,6 @@ class _HeavyIndex:
 
 @njit(cache=True, nogil=True)
 def _heavy_table(counts, heavy, combinations):
-    """Count-sort heavy masses into circular residue buckets, as in omni.lattice."""
     mass = np.empty(combinations, np.float64)
     residue = np.empty(combinations, np.float64)
     slot = np.empty(combinations, np.int64)
@@ -181,7 +147,6 @@ def _heavy_table(counts, heavy, combinations):
 
 @njit(cache=True, inline="always")
 def _weights_shifts(r1, s1, r1sq, s1r1, r2, s2, order):
-    """Native isotope order weight and centroid above the monoisotope."""
     pairs = .5 * (r1 * r1 - r1sq)
     if abs(pairs) <= 1e-12 * (r1 * r1 + r1sq):
         pairs = 0.
@@ -305,12 +270,6 @@ def _match(upper, carriers, charge, peaks, cap, ppm, absolute, mass, offsets, re
 
 
 class LatticeGeometry:
-    """Per-worker mass matcher with a bounded, formula-local heavy-index cache.
-
-    Cache admission does not affect matches. A formula whose index exceeds the
-    cache budget is indexed transiently without truncating its support.
-    """
-
     def __init__(self, tol_ppm=MATCH_PPM, tol_abs=MATCH_ABS, *, include_partial_carriers=True,
                  cache_bytes=32 << 20):
         if not np.isfinite((tol_ppm, tol_abs)).all() or min(tol_ppm, tol_abs, cache_bytes) < 0:
@@ -342,12 +301,6 @@ class LatticeGeometry:
         return table
 
     def match(self, formula, adduct: str, peaks, precursor_mz: float | None = None) -> LatticeEdges:
-        """Find every supported carrier/order in the native peak windows.
-
-        When supplied, the precursor bound applies to monoisotope m/z, so
-        an in-range precursor isotope may lie above the bound. Peaks retain
-        their original scan-local ordinals and need not be sorted.
-        """
         carriers, q = ion_carriers(adduct, include_partial_carriers=self.include_partial_carriers)
         upper = neutral_precursor_counts(formula, adduct)
         peaks = np.asarray(peaks, dtype=np.float64)

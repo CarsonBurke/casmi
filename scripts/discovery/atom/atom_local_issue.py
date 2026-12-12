@@ -1,5 +1,3 @@
-"""Issue the two six-arm endpoint tapes jointly against 41372 native graph and acquisition axes."""
-
 import sys
 
 import numpy as np

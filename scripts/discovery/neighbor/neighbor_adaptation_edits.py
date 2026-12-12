@@ -1,5 +1,3 @@
-"""Transfer only intact K2 teacher contests through matched bidirectional edits."""
-
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -103,7 +101,6 @@ def inputs(pool, spec):
 
 @njit(cache=True)
 def count(mask, v):
-    """All ordered receiver changes that gain this token."""
     for i in range(len(v)):
         if mask & (1 << i):
             for j in range(len(v)):
@@ -113,7 +110,6 @@ def count(mask, v):
 
 @njit(cache=True)
 def compare(keys, masks, s, x, c):
-    """Count additions s minus x in an ordered donor comparison."""
     j = n = 0
     for token in s:
         while j < len(x) and x[j] < token:

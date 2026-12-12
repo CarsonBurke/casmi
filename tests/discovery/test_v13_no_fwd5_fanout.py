@@ -1,10 +1,3 @@
-"""Exercise the staged v13 two-worker route with the archived, label-free H1 inputs.
-
-See docs/experiments/2026-12-11_kaggle_v13-no-fwd5.md.  H1 ran 0,0 and
-96-wide E2E. Verify the live 0,1 / 64-wide argv separately from decision
-equivalence on fixed H1 scores. No GPU, raw spectrum, grade or issuance.
-"""
-
 from __future__ import annotations
 
 import importlib.util

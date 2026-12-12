@@ -1,5 +1,3 @@
-"""Post-issue catalogue decisions and the formula support available to a future writer."""
-
 from __future__ import annotations
 
 import json
@@ -20,8 +18,6 @@ REFERENCES = {
 
 
 class Compositions:
-    """One latent position per real represented owner-composition pair."""
-
     def __init__(self, groups, known):
         require(groups.ndim == 2 and known.shape == (len(groups),) and (groups >= -1).all(), "invalid groups")
         i, j = np.nonzero(groups >= 0)

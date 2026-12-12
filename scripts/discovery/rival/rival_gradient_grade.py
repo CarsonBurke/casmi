@@ -1,5 +1,3 @@
-"""Compare two training gradients to three signed controls on the exposed catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,8 +35,6 @@ PRESSURE_PAIRS = tuple((a, b) for a in issue.NAMES for b in ("uniform", "leaders
 
 @dataclass(frozen=True, slots=True)
 class Rows:
-    """A logical stack over the three sources with no stacked price tensor."""
-
     sources: tuple[tuple[np.memmap, int], ...]
 
     @property
@@ -74,8 +70,8 @@ def check_issuance(old, current):
 
 def release(pin, fit):
     require(
-        digest(previous.__file__) == "8b89348ee672cae5582d1e9c16f2557f0273756dc442f8248a5cb5d85f437651"
-        and digest(pressure.__file__) == "0c6453e8f8debfaf5d28a21b8a5225f3da2218c63dd173da477389996c77c24b",
+        digest(previous.__file__) == "25c31c9b5b640d0454ebd24513795b1a1ea69956b6046a72a0584b82711a92f7"
+        and digest(pressure.__file__) == "08eaacd02555f13aaa1365c5ec95fad7dff2ce0367248c57da2c57f51fe1e219",
         "changed grading protocol",
     )
     current, proof = issue.tape(pin, fit)
@@ -186,7 +182,6 @@ def populations(c, pin):
 
 
 def support_masks(receiver, fitted, scans, extra):
-    """A lone FIT owner cannot receive a nonzero centered adjustment within its inventory."""
     roles = challenge_grade.training_slices(
         receiver.formula[receiver.group], fitted.formula, np.bincount(fitted.group), scans
     )
@@ -311,7 +306,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     args = parser.parse_args()

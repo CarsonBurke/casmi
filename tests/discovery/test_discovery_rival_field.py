@@ -1,5 +1,3 @@
-"""Exercise posterior edge arithmetic and both layers of family exclusion."""
-
 import numpy as np
 import pytest
 

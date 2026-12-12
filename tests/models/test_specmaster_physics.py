@@ -1,5 +1,3 @@
-"""Comprehensive unit tests for SpecMaster-Physics v1 (data embargo, invariants, losses, chunked FP16)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -275,11 +273,6 @@ def test_chunked_inference_parity_and_full_param_count():
 
 @pytest.mark.slow(reason="Loads Forward-v6b checkpoint and real H1 bags for exact CPU parity check")
 def test_head1_matches_native_forward_v6b_and_edge_cap_invariance():
-    """MANDATORY P0 GATE:
-    1. Frozen SpecMasterPhysicsV1 Head-1 `ll_fwd` matches native `ForwardPhysicsV5` (`Forward-v6b`) to <= 1e-4 on real bags.
-    2. Real scores & gradients are 0.0 invariant to edge capacity (`edges` vs `edges * 2`).
-    3. `frag_to_peak` receives non-zero gradient in Stage 1 when `freeze_head1()` is active.
-    """
     from dataclasses import replace
 
     import polars as pl

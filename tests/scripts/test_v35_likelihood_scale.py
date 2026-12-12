@@ -1,5 +1,3 @@
-"""Synthetic log-mixture accounting. No external scoring files or spectra."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,12 +1,3 @@
-"""One mounted graph scan for both primary and two-boundary ion evidence.
-
-build(root, sid, pin, values) returns (virtual, two). Feed the same virtual
-query indices to both model stores. Restore response corrections through
-virtual.restore before comparing offers in different carrier groups. The
-original measured tuples remain in virtual.source.values. Only the virtual
-profile carries measured events.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,7 +41,6 @@ def _tile(span, cols):
 
 
 def _project(chunks, workers):
-    """Overlap one sequential verified tile reader with bounded native transforms."""
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = deque()
         for span, cols in chunks:
@@ -62,7 +52,6 @@ def _project(chunks, workers):
 
 
 def drawings(root, sid, pin, *, workers=None):
-    """Sorted physical ids, including pad -1, to aligned site and incidence tables."""
     count = min(4, grant()) if workers is None else min(workers, grant())
     n = len(sid)
     require(count > 0 and n and sid[0] == -1, "expected positive workers and drawing pad")
@@ -96,7 +85,6 @@ def drawings(root, sid, pin, *, workers=None):
 
 
 def build(root, sid, pin, values, *, workers=None, stats=None):
-    """Physical menu ids [N,K] (-1 for padding), signed float32 ion tuples [N,96,16]."""
     start = perf_counter()
     sid = np.asarray(sid)
     require(

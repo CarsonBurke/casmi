@@ -1,5 +1,3 @@
-"""Bind the Arm A training path to the predeclared split before loading validation."""
-
 from __future__ import annotations
 
 import hashlib
@@ -42,7 +40,6 @@ def verify_arm_a_split(
     warm_start: bool,
     init_split_sha256: str | None,
 ) -> str | None:
-    """Only the frozen Arm A inputs may use its development roster and claim its split."""
     forward = Path(forward_ckpt).resolve()
     validation = Path(val_bags).resolve() if val_bags else None
     paired = _matches(forward.parent, FORWARD.parent) and any(

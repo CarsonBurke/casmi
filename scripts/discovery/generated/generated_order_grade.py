@@ -1,5 +1,3 @@
-"""External readout of fixed-position permutations on the 37789 and 37803 controls."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,7 @@ from scripts.discovery import origin_density_parts as parts
 
 OUT = Path("data/tmp/discovery_generated_order_20261211/receipt.json")
 PARTS = "684b2be439a66338b09ff88b7223f5562f17b36f48150b8279a4746be020ab48"
-RUNNER = "9e64e29a1663a3aab80038d22443480329130de8627ce79ef13879b85b13566b"
+RUNNER = "e99f3091d8beeb9d27d23e16013077899809ec3eb0b56887684ae14f00de97b5"
 PAIRS = [
     ("slots", "direct"),
     ("slots", "generated"),
@@ -37,7 +35,6 @@ PAIRS = [
 
 
 def positions(menu, keys, generated, base, updated, active):
-    """Assert exact support, identity, source sequence and inherited logit multiset."""
     start, owner = menu.start, menu.owner
     p = generated_order.assign(start, keys, generated, base, updated)
     before, after = p.direct, p.order
@@ -80,7 +77,6 @@ def positions(menu, keys, generated, base, updated, active):
 
 
 def probabilities(menu, route, z, axis, weights):
-    """Source probability conditional on the slate, and with the fitted outside outcome."""
     mass = np.logaddexp.reduceat(z, menu.start)
     gen = np.logaddexp.reduceat(np.where(route, z, -np.inf), menu.start)
     outside = np.empty(len(menu.start))
@@ -93,7 +89,6 @@ def probabilities(menu, route, z, axis, weights):
 
 
 def ceiling(menu, truth, route, direct, order):
-    """Best attainable rank by arbitrary rearrangement of generated keys, oracle only."""
     owner, start = menu.owner, menu.start
     present = np.logical_or.reduceat(truth, start)
     requested = np.logical_or.reduceat(truth & route, start)
@@ -114,7 +109,6 @@ def ceiling(menu, truth, route, direct, order):
 
 
 def geometry(menu, route, assignment, prob, truth, active, views, rr, ranks):
-    """Answer-independent availability and answer-dependent oracle are reported separately."""
     start, owner = menu.start, menu.owner
     source = route[assignment.direct]
     has_first = source[start][active]

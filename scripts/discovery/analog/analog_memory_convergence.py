@@ -1,9 +1,3 @@
-"""Exact incidence of exchange offers in the observed donor neighbourhood.
-
-Use all authorized donors, never truth keys. New action certificates are
-stored as a sparse extension of the already published exchange dictionary.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -65,7 +59,6 @@ def _lookup(table, ids):
 
 
 def cold_codes(idx, ids):
-    """Sorted physical ids keep the graph store read in monotonically increasing order."""
     parent = np.searchsorted(idx["offset"], ids, side="right") - 1
     sid = idx["physical"][parent]
     cols = MENU.grammar.model.store_columns()
@@ -79,7 +72,6 @@ def cold_codes(idx, ids):
 
 
 def compact(ids, ptr, raw, prior, remap):
-    """Store one physical code per new action or reuse a positively matched earlier one."""
     address = np.arange(len(ids))
     fresh = -1 - prior - address
     keep = remap == fresh
@@ -287,7 +279,7 @@ def issue(profile, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile")
     with usage.Scope() as scope:
         issue(parser.parse_args().profile, scope)

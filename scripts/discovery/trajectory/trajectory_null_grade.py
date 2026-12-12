@@ -1,5 +1,3 @@
-"""Exposed role-only comparison against signed K2 conditional and marginal decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -114,7 +112,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=REF)
     a = parser.parse_args()
     with usage.Scope() as scope:

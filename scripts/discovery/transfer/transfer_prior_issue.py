@@ -1,5 +1,3 @@
-"""Materialize candidate-only public evidence on each frozen native search menu."""
-
 from __future__ import annotations
 
 import json
@@ -67,7 +65,7 @@ def run(profile):
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     with usage.Scope() as scope:
         run(parser.parse_args().profile)

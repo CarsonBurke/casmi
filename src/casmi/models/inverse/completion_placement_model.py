@@ -1,5 +1,3 @@
-"""Conditional edit likelihood on unique legal products, with a ragged CUDA solver."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -52,7 +50,6 @@ class Label:
 
 
 def design(raw: Tensor, lists: Lists) -> Tensor:
-    """Within-set contrasts. Counts and positions never enter as donor identifiers."""
     if raw.ndim != 2 or raw.shape[1] != 56:
         raise ValueError("other physical placement basis")
     x = raw[:, 1:].clone(memory_format=torch.contiguous_format)
@@ -69,7 +66,6 @@ def design(raw: Tensor, lists: Lists) -> Tensor:
 
 
 def moments(score: Tensor, labels: Label) -> tuple[Tensor, Tensor]:
-    """Weighted conditional negative log likelihood and unweighted event probabilities."""
     lists = labels.choices
     top = lists.reduce(score, "max")
     shifted = score - lists.expand(top)
@@ -97,7 +93,6 @@ def objective(z: Tensor, labels: Label, coeff: Tensor):
 
 
 def solve(x: Tensor, labels: Label) -> tuple[Tensor, dict]:
-    """Full covariance Newton solve with a unit prior on physical feature scales."""
     if not x.is_cuda:
         raise ValueError("conditional placement fitting requires CUDA")
     effective = float(labels.weight.sum())
@@ -141,7 +136,6 @@ def solve(x: Tensor, labels: Label) -> tuple[Tensor, dict]:
 
 
 def apply(x: Tensor, coefficients: Tensor) -> Tensor:
-    """Unnormalized log likelihood in a shared roster. Normalize on all legal products."""
     if not x.is_cuda:
         raise ValueError("conditional placement scoring requires CUDA")
     if coefficients.shape != (len(ARMS) - 1, 64):

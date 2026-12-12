@@ -1,5 +1,3 @@
-"""Train the mixed-slate spectral update against a conditional frozen incumbent."""
-
 import torch
 
 from scripts.discovery import atom_intervene as mixed

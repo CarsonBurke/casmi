@@ -1,5 +1,3 @@
-"""Counterfactual support tests on signed pairs and whole Direct slates, without grades."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,12 +46,6 @@ def archive():
 
 
 def owner_matrices(edges, start, slot_off, slot_instance, scan_ids, rows, scan_owner):
-    """Mean signed edges over acquisitions and restore slot order.
-
-    Every observed acquisition on the pinned complete roster has exactly one
-    row per slot. Validate this bijection before grouping. Scan IDs need not be
-    contiguous within a query and graph row order need not equal slot order.
-    """
     n = len(slot_off) - 1
     require(
         edges.ndim == 1
@@ -173,7 +165,7 @@ def issue(model_sha, stage):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--archive", action="store_true")
     mode.add_argument("--model-sha", help="Signed physical whole-slate model receipt SHA256")

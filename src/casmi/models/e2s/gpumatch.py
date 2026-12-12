@@ -1,22 +1,3 @@
-"""A ragged batch (`casmi.e2s.kpack.RaggedShape`) laid out on the device, inside the compiled step: the padded
-`casmi.forward.data.BatchShape` a forward model reads, then the item tables and peak-item matches that
-`casmi.forward.data.Collator` makes per (molecule, spectrum) on the CPU. Static shapes throughout, no
-synchronisation and no input mutation (CUDA-graph and compile safe).
-
-`expand` scatters each distinct molecule's compact arrays (atoms, bonds, fragments, pair codes) into its token
-row and fragment slots, and builds everything shaped by instances: each instance's item rows (its molecule's
-formula table), its pairs (its molecule's fragments against those rows) and its peaks (its spectrum's). A
-position's segment (molecule, instance, spectrum) is a `searchsorted` over the segments' cumulative counts.
-
-An item's m/z is its formula's neutral mass plus a constant per item column for a given spectrum (H shift, water
-loss, proton or carrier). The batch's item rows are sorted by (spectrum, formula mass): `SliceCollator` writes
-each spectrum's rows contiguously, in the packed store's mass order. Every column of the item m/z table is
-therefore sorted along the rows. Each peak's candidates per column are then a `searchsorted` window, of at
-most `hits` rows. The matches are compacted into the static edge arrays in (peak, column, row) order. Both caps
-are hard: `count_edges` measures each instance's edges and the largest window once, `pack_instances` packs
-batches under the edge capacity, and every step returns its overflow counts (zero, asserted by the caller).
-"""
-
 from __future__ import annotations
 
 import math
@@ -60,9 +41,6 @@ from casmi.molstore import MAX_K, N_ATOM_FEAT
 
 
 def columns(device, dtype=torch.float64) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per item column: H shift, water losses, carrier (0: proton), on `device` (made there: a CPU constant copied
-    in would break CUDA-graph capture), in `dtype`: float64 so that every product with them is float64, or an
-    integer type for exact counting."""
     j = torch.arange(ITEMS, device=device)
     return tuple(c.to(dtype) for c in (j // (N_LOSS * N_CARRIER) - N_H // 2, j // N_CARRIER % N_LOSS, j % N_CARRIER))
 
@@ -72,9 +50,6 @@ COL_ALL, COL_PROTON, COL_CARRIER, COL_EITHER, COL_PLAIN = -1, 0, 1, 2, 4
 
 
 def item_mz(mass, charge, carrier_mass, shift, loss, k):
-    """Item m/z of rows of neutral `mass` (float64) in item columns (`columns`' shift, loss, carrier), for a
-    spectrum's float64 charge and carrier mass (NaN: none), all broadcast: `item_table`'s, element by element (so a
-    row's m/z here is bitwise its table entry)."""
     has_carrier = ~torch.isnan(carrier_mass)
     carrier = torch.where(has_carrier, carrier_mass, torch.zeros_like(carrier_mass))
     delta = torch.where(k == 0, torch.sign(charge) * M_H, carrier)
@@ -82,7 +57,6 @@ def item_mz(mass, charge, carrier_mass, shift, loss, k):
 
 
 def item_mz_v10(mass, charge, carrier_mass, device):
-    """Exact FP64 item m/z for all 64 lanes of `v10_64` (lanes 0..41 bit-identical to `item_mz`)."""
     shift42, loss42, k42 = columns(device)
     m42 = item_mz(mass, charge, carrier_mass, shift42, loss42, k42)
     nl_delta = torch.as_tensor(LANE64_NL_MASS_DELTA[ITEMS_V8:ITEMS_V10], device=device, dtype=torch.float64)
@@ -94,9 +68,6 @@ def item_mz_v10(mass, charge, carrier_mass, device):
 def item_table(mass, h, o, charge, carrier_mass, carrier_h, p_mz, max_water: int = N_LOSS - 1,
                tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS, cap_shift=None, cols=None,
                *, n_items: int = ITEMS, c=None, n=None):
-    """Per row (float64 mass, H and O counts; optional C and N counts for n_items=64; its spectrum's charge,
-    carrier mass (NaN: none), carrier H and precursor m/z): item m/z (R, n_items), monotone in mass along every
-    column, and validity, as `casmi.forward.data.item_table` plus the precursor cap of `Collator.match`."""
     if n_items not in (ITEMS_V8, ITEMS_V10):
         raise ValueError(f"Unsupported n_items={n_items}; expected {ITEMS_V8} or {ITEMS_V10}")
     dev = mass.device
@@ -147,8 +118,6 @@ def item_table(mass, h, o, charge, carrier_mass, carrier_h, p_mz, max_water: int
 
 
 def segments(counts: torch.Tensor, cap: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Positions 0..cap-1 of the concatenation of segments of `counts` (int64): each position's segment
-    (clamped to the last), its index within it and whether it is real; and the segments' starts."""
     ends = torch.cumsum(counts, 0)
     starts = ends - counts
     pos = torch.arange(cap, device=counts.device)
@@ -165,7 +134,6 @@ def _put(
     *puts: tuple[torch.Tensor, torch.Tensor | int | float],
     trail: tuple[int, ...] = (),
 ) -> torch.Tensor:
-    """A new (n, *trail) tensor of `fill` with each (index, values) of `puts` written in turn (index n: dropped)."""
     dev = puts[0][0].device
     can_triton = (
         dev.type == "cuda"
@@ -189,10 +157,6 @@ def _put(
 
 def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
           ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    """What a ragged batch's matching reads, from its per-molecule formulas, its instances and its distinct spectra
-    alone (`count_rows`), as `expand` lays it out, and the segment indices `expand` builds the rest on.
-    `native_order`: the batch's formulas are in the store's order, not sorted by mass (`kpack.pack_store`'s
-    `sort_formulas=False`), so `row_order` gives the item rows in (instance, mass) order, which `_search` reads."""
     S, R, Q, U = shape.spectra, shape.item_rows, shape.peaks, shape.formulas
     dev = v["n"].device
     n_inst = v["n"][1]
@@ -234,21 +198,12 @@ def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
 
 
 def count_rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False) -> dict[str, torch.Tensor]:
-    """The fields of `expand`'s two dicts (merged) that the matching reads (`count_edges`, `_search`, the kinetics
-    head's isotope and lattice rows), equal to `expand`'s, from a batch's per-molecule formulas, instances and
-    distinct spectra alone: a `casmi.e2s.kpack.CountShape` batch, or any ragged batch (which holds the same
-    fields)."""
     b, x, _ = _rows(v, shape, native_order=native_order)
     return b | x
 
 
 def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
            ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    """The `BatchShape` fields of a `RaggedShape` batch (`shape`), but for `item_valid` and the edges (`match`),
-    in `BatchShape`'s dtypes and laid out as `Collator` lays out the same items (but for the order of an
-    instance's pairs: by formula row here, so each row's pairs are contiguous); and what `match` needs besides:
-    per item row its formula's mass, H and O counts; per peak its m/z; per instance its charge, carrier and
-    precursor m/z (float64)."""
     bs = shape.batch_shape()
     L, LL, rows = shape.row_len, shape.row_len * shape.row_len, shape.rows
     T, SL, M = bs.tokens, bs.slots, shape.mols
@@ -349,7 +304,6 @@ MATCHED = ("item_valid", "e_peak", "e_item", "e_dmz", "e_mz")
 
 
 def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float, *, n_items: int = ITEMS):
-    """Item validity and each peak's window per column: (valid, at, lo, hi, mz, w, peak_real)."""
     if n_items not in (ITEMS_V8, ITEMS_V10):
         raise ValueError(f"Unsupported n_items={n_items}; expected {ITEMS_V8} or {ITEMS_V10}")
     S = v["spec_valid"].shape[0]
@@ -409,7 +363,6 @@ def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float, *, n_ite
 
 
 def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: float, *, n_items: int = ITEMS):
-    """Item validity and each real peak's candidate rows per column: (valid, cand, col, val, ok, count, peak_real)."""
     R = v["row_mass"].shape[0]
     valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs, n_items=n_items)
     dev = valid.device
@@ -425,7 +378,6 @@ def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: flo
 
 
 def _packed_windows(v: dict[str, torch.Tensor], capacity: int, tol_ppm: float, tol_abs: float, *, n_items: int = ITEMS):
-    """Gather only actual raw window rows in peak-major order, up to the signed capacity."""
     valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs, n_items=n_items)
     counts = torch.where(peak_real[:, None], (hi - lo).T, 0).reshape(-1)
     window, offset, real, starts = segments(counts, capacity)
@@ -440,8 +392,6 @@ def _packed_windows(v: dict[str, torch.Tensor], capacity: int, tol_ppm: float, t
 def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float = MATCH_PPM,
           tol_abs: float = MATCH_ABS, *, window_capacity: int | None = None, n_items: int = ITEMS
           ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-    """`item_valid` and the `edges` edge fields (`MATCHED`, int64 / float64) of an expanded batch (`expand`'s
-    two dicts, merged), and {"edges", "edge_overflow", "hit_overflow"} as device tensors (no sync)."""
     R, Q, E = v["row_mass"].shape[0], v["peak_mz"].shape[0], edges
     dev = v["row_mass"].device
     if window_capacity is None:
@@ -489,11 +439,6 @@ TRIM = 4
 
 def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,
                tol_abs: float = MATCH_ABS, *, n_items: int = ITEMS) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per peak of an expanded batch (`expand`'s two dicts, merged, item rows replaced as `count_edges`' `rows` do),
-    its edges (Q,) int64, exactly as `match` makes them at any window cap; the largest window over the real peaks
-    (`match`'s `hits` must be at least that); and the windows whose end rows failed the exact bounds past `TRIM`
-    (zero, or a count may be short: the caller asserts). A window's matches are its valid rows (a prefix sum along
-    each sorted column) less the valid rows at its ends outside [mz - w, mz + w]: no per-candidate gather."""
     valid, at, lo, hi, mz, w, peak_real = _search(bx, tol_ppm, tol_abs, n_items=n_items)
     R, dev = valid.shape[0], valid.device
     prefix = torch.nn.functional.pad(torch.cumsum(valid.T.to(torch.int32), 1), (1, 0))
@@ -515,10 +460,6 @@ def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,
 
 def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float = MATCH_PPM,
                 tol_abs: float = MATCH_ABS) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per instance of a ragged batch (a `casmi.e2s.kpack.CountShape`'s, or any `RaggedShape`'s), its edges (S,)
-    int64 (`peak_edges`), the widest window and the windows trimmed past `TRIM`. `rows`: a function of the matching's
-    fields (`count_rows`) replacing its item rows (`casmi.forward.kinetics.isotope_rows`: the rows the kinetics
-    head's likelihood matches; `casmi.omni.emission.Emission.edge_rows`, with lattice rows)."""
     bx = count_rows(v, shape)
     bx = bx if rows is None else bx | rows(bx)
     per_peak, widest, trimmed = peak_edges(bx, tol_ppm, tol_abs)
@@ -529,12 +470,6 @@ def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float 
 
 
 class EdgeCount(GraphedStep):
-    """`count_edges` at one ragged shape (`casmi.e2s.kpack.CountShape`: the count's columns alone, so a batch's host
-    gather and copy carry nothing it does not read), compiled and replayed from one CUDA graph: a batch costs one host-to-device copy and one launch, and never synchronises.
-    Per call, a host batch buffer in; `counts` (S,), `widest` and `trimmed` (device, valid until the next call) out,
-    and `widest_max`, `trimmed_total` accumulated over every call (device scalars). `rows_of`: a function of the
-    batch's views giving `count_edges`' `rows` (`casmi.omni.emission.Emission.edge_rows`; None: the formula rows)."""
-
     def __init__(self, shape, device: torch.device, rows_of=None):
         super().__init__(StaticBatch(shape, device), warmup=2)
         self.shape = shape
@@ -547,8 +482,6 @@ class EdgeCount(GraphedStep):
         self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
 
     def reset(self) -> None:
-        """`widest_max` and `trimmed_total` to zero, in place (the captured graph's own tensors): a held counter's
-        next pass accumulates its own batches alone."""
         self.widest_max.zero_()
         self.trimmed_total.zero_()
 
@@ -564,11 +497,6 @@ class EdgeCount(GraphedStep):
 
 
 class RaggedModel(torch.nn.Module):
-    """A forward model (`casmi.forward.model.ForwardModel` or one with its static-forward protocol, scatter
-    reduction) on `RaggedShape` batches: `expand` and `match` run inside the same compiled, captured step
-    (`casmi.cuda_graph.compile_static` / `GraphedForward`). Outputs gain "edges", "edge_overflow" and
-    "hit_overflow", which the caller must find zero."""
-
     def __init__(self, model: torch.nn.Module, shape, hits: int = 4, *, native_order: bool = False):
         super().__init__()
         if getattr(model, "pair_lse_backend", "scatter") != "scatter":
@@ -578,7 +506,6 @@ class RaggedModel(torch.nn.Module):
         self.dtypes = {k: TORCH_DTYPES[np.dtype(d)] for k, (d, _) in shape.batch_shape().fields().items()}
 
     def expanded(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        """The `BatchShape` batch the model reads, and the overflow counts."""
         b, x = expand(v, self.shape, native_order=self.native_order)
         fields, info = match(b | x, self.shape.edges, self.hits)
         return b | {k: t.to(self.dtypes[k]) for k, t in fields.items()}, info

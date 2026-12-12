@@ -1,5 +1,3 @@
-"""Bind the exact FIT reference universe to cache rows and independent scan provenance."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

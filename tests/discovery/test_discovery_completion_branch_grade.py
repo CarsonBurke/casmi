@@ -1,5 +1,3 @@
-"""Conditional grading distinguishes a lost edit from a different parent or composition."""
-
 import numpy as np
 
 from scripts.discovery import rel_completion_branch_grade as g

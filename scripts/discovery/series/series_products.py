@@ -1,5 +1,3 @@
-"""Assemble only nominated pairs and merge independent cuts by exact product certificate."""
-
 import json
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor

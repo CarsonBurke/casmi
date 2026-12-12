@@ -1,5 +1,3 @@
-"""Post-closure certificate census and source-pricing counterfactual for H edits."""
-
 import json
 
 import numpy as np
@@ -39,7 +37,6 @@ def reconstruct(graph, info):
 
 
 def proof(graph, idx, columns, parents, target_skeleton, sk):
-    """Six-hop address is a necessary prefilter only. Count independently certified donors."""
     target = grade.certificates.key(graph)
     if target is None or not 1 <= len(graph[0]) <= 128:
         return None

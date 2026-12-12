@@ -1,5 +1,3 @@
-"""Bind the compact-only generated competition to its pre-registered assignment."""
-
 from __future__ import annotations
 
 import tempfile

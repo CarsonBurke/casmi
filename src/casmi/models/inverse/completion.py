@@ -1,11 +1,3 @@
-"""Open rooted graph completion from a spectrum's learned Morgan coordinates.
-
-For each prospective residual atom the messages that cross the new bond in a
-radius-two environment depend on the retained root and its immediate neighbours.
-Evaluate only those residual environments before spending an entire graph call.
-The final score is always the original all-channel molecular energy.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +15,6 @@ ARMS = ("conditioned", "methyl", "retrieve")
 
 @njit(cache=True)
 def graph(code):
-    """Decode a rooted bridge half, keeping the occupied valence at its open port."""
     n = code[0]
     labels = code[1 : n + 1].astype(np.int64)
     root = np.flatnonzero(labels & PORT)
@@ -55,7 +46,6 @@ def _atoms(labels, off, root):
 
 @njit(cache=True)
 def _invariant(layer, center, neighbors):
-    """Sorted (bond order, neighbor hash) messages in the fitted Morgan basis."""
     h = _combine(np.uint64(layer), center)
     for i in range(1, len(neighbors)):
         item = neighbors[i]
@@ -71,7 +61,6 @@ def _invariant(layer, center, neighbors):
 
 @njit(cache=True)
 def context(code):
-    """Everything crossing a retained single bond up to radius two."""
     labels, ends, order, root = graph(code)
     order[order == 4] = 12
     off, nbr, bond = csr_of(len(labels), ends, order)
@@ -86,14 +75,6 @@ def context(code):
 
 @njit(cache=True)
 def residual_evidence(labels, edges, orders, root, retained, blind, query):
-    """Two sparse likelihoods in the same spectrum, with real and methyl boundary conditions.
-
-    Pool each distinct bit once and divide by square root support, as in
-    the explicit cosine. Count residual-centered environments plus the
-    retained root's first crossing environment. A terminal leaf's radius
-    two is the neighbour's radius one and is excluded. Equal-radius
-    redundant ring environments need not be exact in this search proxy.
-    """
     n = len(labels)
     off, nbr, order = csr_of(n, edges, orders)
     order[order == 4] = 12
@@ -159,7 +140,6 @@ def _connected(start, off, nbr, edge, skip, seen, queue):
 
 @njit(cache=True)
 def repairs(labels, edges, orders, root, internal):
-    """Exchange one residual bond with a hydrogen. Keep ring bonds and the retained half fixed."""
     n = len(labels)
     moves = [(-1, np.int64(0), root, root)]
     moves.pop()
@@ -186,7 +166,6 @@ def repairs(labels, edges, orders, root, internal):
 
 @njit(cache=True)
 def trial(labels, edges, orders, root, move):
-    """Write an uncanonicalized route. The whole graph is certified after search."""
     j, side, old, dest = move
     out = np.empty(len(labels) + len(edges) + 1, np.int32)
     n = len(labels)
@@ -204,7 +183,6 @@ def trial(labels, edges, orders, root, move):
 
 @njit(cache=True, nogil=True)
 def rank_residuals(key, residuals, lengths, n_rewrite, query):
-    """Return actual and root-hidden preferences over an identical residual search."""
     if len(query) != 2048 or not 0 <= n_rewrite <= len(residuals):
         raise ValueError("unexpected residual input")
     retained = context(key)

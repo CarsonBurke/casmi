@@ -1,5 +1,3 @@
-"""Frozen, literal top-25 policy comparisons on exposed historical questions."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ UNIT = math.lcm(*range(1, 26))
 
 
 def consensus(old, new, weight=1, expand=True):
-    """Exact reciprocal ranks in half-units, stable in incumbent insertion order."""
     require(weight in (0.5, 1, 2) and max(len(old), len(new)) <= 25, "unsupported rank law")
     values = {k: 2 * (UNIT // i) for i, k in enumerate(old, 1)}
     for i, key in enumerate(new, 1):
@@ -34,7 +31,6 @@ def consensus(old, new, weight=1, expand=True):
 
 
 def policies(old, new):
-    """Preserve non-overlap positions exactly when reordering the intersection."""
     require(all(len(x) == len(set(x)) <= 25 for x in (old, new)), "invalid slate")
     a = set(old)
     b = set(new)
@@ -114,7 +110,7 @@ if __name__ == "__main__":
 
     from casmi.receipt import file_digest
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin")
     pin = parser.parse_args().pin
     ROOT.mkdir(exist_ok=True)

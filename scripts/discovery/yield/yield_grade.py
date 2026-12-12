@@ -1,5 +1,3 @@
-"""Audit relative product opportunities, after primary grading on the frozen offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -78,7 +76,6 @@ def offerings(table, target, valid, *, full):
 
 
 def conditions(offers):
-    """Report only ordinary RR in subsets, retaining the primary mixtures in event_grade."""
     for name in ("strong", "public"):
         use = offers.peers[name]
         row = offers.rows[use]
@@ -154,7 +151,6 @@ def subsets(offers, masks):
 
 
 def pair_stats(rows, margin, n):
-    """Keep owner weights equal when conditioning on many distinct offers."""
     owners, local, count = np.unique(rows, return_inverse=True, return_counts=True)
     require(len(owners) and owners.min() >= 0 and owners.max() < n, "invalid pair population")
     weight = 1 / count[local] / len(count)
@@ -249,7 +245,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument(
         "--grade", help="Yield primary grade SHA256. Omit only for the signed 39199–200 benchmark."

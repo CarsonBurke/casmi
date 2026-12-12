@@ -1,5 +1,3 @@
-"""`casmi.rank.main`: stage 1 over a pool with score tables, and stage 2 (`--rerank`) over its shortlist."""
-
 import json
 import sys
 
@@ -16,9 +14,6 @@ N_Q, N_C, TOP, FOLDS = 120, 20, 8, 3
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
-    """A pool sorted by (qid, ik14) with one truth per query, two score tables holding its candidates in its
-    order (`inv_mean`: weakly informative; `fwd_ll`: strongly), and the queries. Some truths are COCONUT
-    members, so their queries change when cleared (`rank_score_non_np`)."""
     monkeypatch.setitem(rank.PARAMS, "num_threads", FOLDS)
     rng = np.random.default_rng(0)
     qid = np.repeat(np.arange(N_Q, dtype=np.uint32), N_C)
@@ -110,7 +105,6 @@ def test_rerank_lifts_the_shortlist_above_the_rest(inputs, tmp_path, monkeypatch
 
 
 def test_rerank_keeps_the_stage1_split(inputs, tmp_path, monkeypatch):
-    """Stage 2 takes each query's fold from the stage-1 table by identity, not a fresh split of its shortlist."""
     s1 = _stage1(inputs, tmp_path, monkeypatch)
     carried = s1.with_columns(fold=((pl.col("qid") * 7) % FOLDS).cast(pl.Int8))
     assert not carried["fold"].equals(s1["fold"])
@@ -123,7 +117,6 @@ def test_rerank_keeps_the_stage1_split(inputs, tmp_path, monkeypatch):
 
 
 def test_model_only_resumes_exact_folds_and_later_scores_without_refit(inputs, tmp_path, monkeypatch):
-    """Inference export skips OOF/report work, and that retained fit can later supply identical OOF."""
     from casmi.ranker_artifact import load_boosters
 
     models, out = tmp_path / "model_only", tmp_path / "resumed.parquet"
@@ -217,8 +210,6 @@ def test_partial_fit_retry_trains_only_uncommitted_fold(inputs, tmp_path, monkey
 
 
 def test_train_folds_spreads_one_fit_over_invocations(inputs, tmp_path, monkeypatch):
-    """--train-folds trains only the named folds and leaves the ensemble incomplete; the plain rerun trains the
-    rest under the same receipt and scores exactly as a single-invocation fit."""
     from casmi.ranker_artifact import load_boosters
 
     split_dir, whole_dir = tmp_path / "split", tmp_path / "whole"
@@ -284,8 +275,6 @@ def test_factorized_constraints_place_shared_and_shape(shape, in_spectral, in_pr
 
 
 def test_factorize_fits_each_tree_on_one_block(inputs, tmp_path, monkeypatch):
-    """--factorize: no tree splits on both a spectral and a prior feature (where an unconstrained fit of the same
-    data does), both blocks are used, and the receipt records the setting."""
     from casmi.ranker_artifact import load_boosters
 
     pool = pl.read_parquet(inputs["pool"])

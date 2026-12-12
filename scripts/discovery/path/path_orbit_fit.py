@@ -1,5 +1,3 @@
-"""Train the effective likelihood of interpretations sharing a retained product."""
-
 from __future__ import annotations
 
 import sys

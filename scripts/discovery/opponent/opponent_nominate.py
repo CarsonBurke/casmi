@@ -1,5 +1,3 @@
-"""Seal a FIT-only queue of close competitors before reading any answer fields."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 
@@ -15,7 +13,6 @@ PENALTY = 0.04 * np.log1p(np.arange(128))
 
 
 def choose(pair, accepted):
-    """Return at most four same-composition positions. Never use the head as its own rival."""
     score = 0.5 * (pair[..., 0] + pair[..., 1]) - pair[..., 6] - PENALTY[: pair.shape[-2]]
     score = np.where(accepted, score, -np.inf)
     score[..., 0] = -np.inf

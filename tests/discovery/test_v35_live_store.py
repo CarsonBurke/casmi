@@ -1,5 +1,3 @@
-"""Exercise real private metric-key, molecule-record and reader paths on tiny draws."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -38,8 +36,6 @@ def issue(store, *spellings, reader=None, claim=None):
 
 
 class Reader(LiveReader):
-    """Read atom order directly from each supplied MolStore row."""
-
     def __init__(self):
         self.raw = RawReader.__new__(RawReader)
         self.raw.adducts = ["[M+H]+"]

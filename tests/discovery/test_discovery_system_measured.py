@@ -1,5 +1,3 @@
-"""The measured release uses source-specific supervision and immutable 25-slot lists."""
-
 import numpy as np
 import polars as pl
 import pytest

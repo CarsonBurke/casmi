@@ -1,5 +1,3 @@
-"""After all four runs are frozen, evaluate exact ranks and structural coverage over all legal routes."""
-
 from __future__ import annotations
 
 import hashlib
@@ -97,7 +95,6 @@ def postings(tables):
 
 
 def compatible(policy, index, graph, ids):
-    """On a successful graph each terminal is a rooted side of a heavy bridge."""
     ends = set()
     for split in cuts(graph, judge=True):
         for part, _ in split:

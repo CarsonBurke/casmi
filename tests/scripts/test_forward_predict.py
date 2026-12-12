@@ -1,5 +1,3 @@
-"""Portable peak layout/math tests. Neural qualification is opt-in queued CUDA only."""
-
 from __future__ import annotations
 
 import json
@@ -235,7 +233,6 @@ def toy_config(architecture="graph", pair_budget=1024):
 
 
 def roster(n=24):
-    """Many small candidates over the toy store's three spectra: enough collation units for several parts."""
     smiles = ["CCO", "CC", "CCC", "CCN", "CCCO", "OCCO", "CC(C)O", "CCOC"]
     return pl.DataFrame({"qid": [97] * n, "ik14": [f"k{i:03d}" for i in range(n)],
                          "smiles": [smiles[i % len(smiles)] + "C" * (i // len(smiles)) for i in range(n)]})
@@ -401,7 +398,6 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
     reason="root must admit a queued CUDA lease explicitly",
 )
 def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatch):
-    """The streamed protocol (seeded order, three leases resuming one `.partial`) publishes the same payload."""
     from dataclasses import asdict
 
     from casmi.forward import predict
@@ -487,8 +483,6 @@ def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatc
     reason="root must admit a queued CUDA lease explicitly",
 )
 def test_queued_packed_slices_export_equals_the_plain_one(tmp_path):
-    """Each lease reads the slice a CPU job packed ahead (`stage_native` with the lease), not the live collation, and
-    the export equals the plain one; a slice packed for another lease is refused."""
     from dataclasses import asdict
 
     from polars.testing import assert_frame_equal

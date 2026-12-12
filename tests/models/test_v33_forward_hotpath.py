@@ -1,5 +1,3 @@
-"""The joint model can skip empty energy lanes and check drift as a batch."""
-
 from dataclasses import replace
 
 import numpy as np

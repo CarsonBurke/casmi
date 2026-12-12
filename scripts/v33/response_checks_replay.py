@@ -1,5 +1,3 @@
-"""Rebuild the V34 held features with no second spectrum or original position in the scorer."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ MASKS = "5891f7cbd9b1f9b0963bc61aba4b763d5e882d7450ab7d92aefcb7ecac9c4035"
 
 
 def packed(sp, ids, slot):
-    """Admit one physical scan per case. The companion slot has no peak or acquisition."""
     start, stop = sp.off[ids], sp.off[ids + 1]
     lengths = stop - start
     local = 2 * np.arange(len(ids)) + slot
@@ -101,7 +98,6 @@ def replay(pairs, sp, issued):
 
 
 def target_access(y, off, held):
-    """This is a deliberately forbidden control. The target file must stay outside prediction."""
     exclusive = np.r_[0, np.cumsum(y != 2)]
     known = np.diff(exclusive[off]).reshape(-1, 2)[held] > 0
     return {

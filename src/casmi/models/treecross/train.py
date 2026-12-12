@@ -1,5 +1,3 @@
-"""Training loop for TreeCrossFormer v3 (BF16, torch.compile, NorMuon/AdamW, EMA, Q=2048 bi queue, checkpointed perm)."""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +32,6 @@ from casmi.usage import Scope
 
 
 def _patch_inductor_sdpa_bias_constraint() -> None:
-    """Fix PyTorch Inductor sdpa_constraint bug where aligned transposed attn_bias skips stride[-1]==1."""
     import torch._inductor.ir as ir
     import torch._inductor.lowering as L
     from torch._inductor.virtualized import V

@@ -1,5 +1,3 @@
-"""Production v3_frag reductions. Each initial and newly guided drawing priced once."""
-
 import argparse
 import json
 import time

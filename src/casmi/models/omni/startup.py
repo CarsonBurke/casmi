@@ -1,9 +1,3 @@
-"""CPU-staged Omni training: the plan, every training step collated and stored (`Steps`), and the readers' warmup
-batches, under a key binding the recipe, the source that makes them and the input files (`binding`).
-
-Every run's plan, staged or not, also comes from `PlanStore`: built once per input snapshot and source, and per value
-of the configuration fields its build read (`recording`), so the sibling arms of a ladder (other model fields, the
-same data recipe) and every rerun load it instead of building it again (49 s of omnirow-c's 68 s startup)."""
 from __future__ import annotations
 
 import ast
@@ -64,14 +58,10 @@ GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train
 
 
 def _module_file(name: str) -> Path | None:
-    """The source file of casmi module `name` (its __init__.py for a package), or None if there is none."""
     return module_file(name, PACKAGE.parent)
 
 
 def _imports(name: str, file: Path) -> set[str]:
-    """The casmi modules module `name` (at `file`) imports, its statements inside functions too, with the packages
-    each import runs on the way (their __init__.py). `from m import x` counts m.x where x is a module. Parsed once
-    per version of the file in a process (`_parsed_imports`: keyed by its size and mtime, so an edit is read)."""
     st = file.stat()
     return set(_parsed_imports(name, str(file), st.st_size, st.st_mtime_ns))
 
@@ -100,9 +90,6 @@ def _parsed_imports(name: str, path: str, size: int, mtime_ns: int) -> frozenset
 
 
 def source_closure(seeds=SEEDS) -> dict[str, str]:
-    """{source file relative to the package: digest} of the `seeds` modules and every casmi module they import,
-    however deep: a static walk of their import statements, conservative (an import that a branch never takes still
-    counts). What only a dynamic import (`importlib`) reaches is not seen; nothing on this path imports so."""
     seen, todo = set(), list(seeds)
     while todo:
         if (name := todo.pop()) in seen:
@@ -114,7 +101,6 @@ def source_closure(seeds=SEEDS) -> dict[str, str]:
 
 
 def glue_source(glue=GLUE) -> dict[str, str]:
-    """{"module:name": digest of its source} of the `glue` objects."""
     out = {}
     for ref in glue:
         module, _, name = ref.partition(":")
@@ -124,8 +110,6 @@ def glue_source(glue=GLUE) -> dict[str, str]:
 
 
 def package_source() -> dict[str, str]:
-    """{source file relative to the package: digest} of every module of the package: what the readers' warmup
-    batches are bound to (the readers' layouts live with the trainer; they restage in seconds)."""
     return {p.relative_to(PACKAGE).as_posix(): receipt.file_digest(p) for p in sorted(PACKAGE.rglob("*.py"))}
 
 
@@ -187,7 +171,6 @@ def _digest(source: dict | None) -> str | None:
 
 
 def save_plan(plan: odata.OmniPlan, stage: Path) -> dict:
-    """Writes `plan`'s arrays to `stage`/plan.npz; returns the rest of it and the payload's digest (`load_plan`'s)."""
     arrays, record = {}, {}
     for name in ("nll", "rank"):
         stream = getattr(plan, name)
@@ -207,7 +190,6 @@ def save_plan(plan: odata.OmniPlan, stage: Path) -> dict:
 
 
 def load_plan(path: Path, meta: dict) -> odata.OmniPlan:
-    """The plan `save_plan` wrote to `path`, `meta` its return; refused if the payload is not the one written."""
     plan = path / "plan.npz"
     if receipt.file_digest(plan) != meta["plan"]:
         raise ValueError("Omni startup plan payload changed")
@@ -233,9 +215,6 @@ def load_plan(path: Path, meta: dict) -> odata.OmniPlan:
 
 
 def recording(cfg):
-    """A view of dataclass `cfg` that reads as it does, and the set of the names of the fields read on it: read
-    directly, through its methods and properties, or on a config `dataclasses.replace` derives from it (which reads
-    every field it copies). What a build read is what its result can depend on."""
     names, seen = {f.name for f in fields(cfg)}, set()
 
     class Recorded(type(cfg)):
@@ -266,16 +245,6 @@ def _jsonable(value):
 
 
 class PlanStore:
-    """Plans by what makes them: under `root`, one directory per binding less its config (the input files'
-    identities, the plan source, the library versions: `binding`), and in it one entry per plan built, keyed by the
-    values of the config fields that build read (`recording`). A build reads a field or it cannot depend on it, so
-    a config agreeing with an entry on every field it lists would build the same plan: it loads that entry. Builds
-    and lookups under one binding serialise (siblings queued together build once). An entry unused for `KEEP`
-    seconds is deleted when another is stored (each about 20 MB at omnirow-c's size).
-
-    `view` is the config as the build must read it: everything that feeds the plan (the training lists, say) reads
-    `view`, from the store's construction on, so its reads are the entry's fields."""
-
     KEEP = 14 * 86400
 
     def __init__(self, root: Path, cfg):
@@ -288,18 +257,12 @@ class PlanStore:
         return {k: v for k, v in binding(self.cfg, setting_files=False).items() if k != "config"}
 
     def _value(self, k: str):
-        """Field `k` as an entry records it: its value, and for a setting naming a file (`binding`'s rule) the
-        file's identity too, so a file rewritten in place builds afresh while siblings naming files the build never
-        reads (`--init`, say) still share."""
         v = _jsonable(getattr(self.cfg, k, _ABSENT))
         if isinstance(v, str) and os.sep in v and Path(v).is_file():
             return {"path": v, "file": file_identity(Path(v))}
         return v
 
     def plan(self, build, log=None) -> odata.OmniPlan:
-        """The stored plan this config would build, else `build()`'s (reading `view`), stored. An entry whose
-        payload no longer matches its manifest is deleted and rebuilt; a plan whose inputs changed while it was
-        built serves this run (as a build without the store would) but is not stored."""
         say = log or (lambda m: None)
         start = time.perf_counter()
         with locked(self.path.with_suffix(".lock")):
@@ -334,8 +297,6 @@ class PlanStore:
             return plan
 
     def prune(self) -> None:
-        """Deletes the entries unused for `KEEP` seconds: this binding's (its lock held) and, under their locks, the
-        others' (one busy now is skipped: it is in use)."""
         cutoff = time.time() - self.KEEP
         for base in [p for p in self.root.iterdir() if p.is_dir()]:
             with contextlib.ExitStack() as held:
@@ -377,13 +338,9 @@ class Cache:
             return plan
 
     def _group(self, group: str, source: dict | None) -> Path:
-        """Where group `group` bound to `source` is staged: a directory of its own per source, so a prepare under
-        edited source never touches the group a live trainer reads lazily (`Warmup.load`)."""
         return self.path / (group if source is None else f"{group}-{_digest(source)[:16]}")
 
     def save_batches(self, group: str, make_batches, cfg, source: dict | None = None) -> None:
-        """Group `group`'s warmup batches, (name, buffer) from `make_batches()`, staged once, bound to `source` (a
-        digest map, `package_source`'s say; None: the plan's own binding alone): other source stages its own."""
         path = self._group(group, source)
         with locked(path.with_suffix(".lock")):
             if path.exists():
@@ -403,11 +360,6 @@ class Cache:
                 stage.rename(path)
 
     def save_steps(self, cursor: int, make_steps, cfg, plan, sized, stop: int | None = None) -> Steps:
-        """Steps [cursor, stop) of `plan` stored once (`Steps`), from `make_steps()`: (step, bucket, nbytes,
-        compressed buffer) in step order. A store that already holds them (one from this cursor, or an earlier one a
-        resume reads on in) is opened, not packed again. `cfg` is the configuration the cache binds, `sized` the run's
-        (`OConfig.sized`, which `Steps.check` reads). A short explicit stop stages a profile window on the full plan.
-        """
         path = self.path / (f"steps-{cursor}" if stop is None else f"steps-{cursor}-{stop}")
         with locked(self.path / "steps.lock"):
             try:
@@ -443,7 +395,6 @@ class Cache:
             return stored
 
     def open_steps(self, cursor: int, *, stop: int | None = None) -> Steps:
-        """Read an exact profiling window if present, else a full store starting at or before the cursor."""
         path = self.path / f"steps-{cursor}-{stop}"
         if stop is None or not path.is_dir():
             firsts = (p.name.removeprefix("steps-") for p in self.path.glob("steps-*") if p.is_dir())
@@ -462,7 +413,6 @@ class Cache:
             return Steps(path, meta["first"], meta["stop"], index["offsets"], index["bucket"], index["nbytes"])
 
     def open_batches(self, group: str, source: dict | None = None) -> Warmup:
-        """Group `group`'s staged warmup batches, checked against the plan and against `source` (`save_batches`)."""
         path = self._group(group, source)
         try:
             meta = json.loads((path / "manifest.json").read_text())
@@ -505,10 +455,6 @@ def step_codec() -> pa.Codec:
 
 
 class PackedSteps(odata.OmniStepBatches):
-    """`odata.OmniStepBatches` (its order, workers and read-ahead), each step collated into a zeroed buffer
-    (`odata.fresh`: the padding past each field's count is zeros, not a previous step's bytes, so a step's buffer is
-    one value) and compressed whole, for `Cache.save_steps`."""
-
     def __iter__(self):
         codec = step_codec()
         for s, b, buf in super().__iter__():
@@ -521,11 +467,6 @@ class PackedSteps(odata.OmniStepBatches):
 
 
 class Steps:
-    """A run's training steps [first, stop), each collated once on CPU (`prepare-startup`, `PackedSteps`) and stored
-    compressed in step order (steps.bin, offsets in index.npz): a step is one sequential read and one decompression
-    (~11 ms a 24 MB buffer on one loaded core) rather than the collation's gathers from a molecule store larger than the page cache
-    (~0.4 s a step under load, most of it blocked on reads). Byte for byte what the collators make (`fresh`)."""
-
     def __init__(self, path: Path, first: int, stop: int, offsets: np.ndarray, bucket: np.ndarray, nbytes: np.ndarray):
         self.path, self.first, self.stop = path, first, stop
         self.offsets, self.bucket, self.nbytes = offsets, bucket, nbytes
@@ -535,7 +476,6 @@ class Steps:
         return self.__dict__ | {"_map": None}
 
     def check(self, plan, cfg, *, stop: int | None = None) -> None:
-        """The store's index must cover the requested steps and match the plan's buckets."""
         required = cfg.steps if stop is None else stop
         if not self.first < required <= self.stop <= cfg.steps or (stop is None and self.stop != cfg.steps):
             raise ValueError(f"Omni step store {self.path} does not hold the plan's steps [{self.first}, {required})")
@@ -546,7 +486,6 @@ class Steps:
             raise ValueError(f"Omni step store {self.path} is indexed by different plan buckets")
 
     def load(self, s: int, nbytes: int) -> torch.Tensor:
-        """Step s's buffer, which must be `nbytes` long (its shape's)."""
         if not self.first <= s < self.stop:
             raise IndexError(f"step {s} is outside the stored steps [{self.first}, {self.stop})")
         i = s - self.first
@@ -559,14 +498,10 @@ class Steps:
         return torch.from_numpy(np.frombuffer(out, np.uint8))
 
     def batches(self, start: int, stop: int, nbytes: list[int]) -> StoredSteps:
-        """Steps [start, stop) as `odata.OmniStepBatches` yields them, for shapes of `nbytes` (a bucket's)."""
         return StoredSteps(self, start, stop, nbytes)
 
 
 class StoredSteps(IterableDataset):
-    """(step, bucket, {"buf"}) for steps [start, stop) of a `Steps`, round-robin over loader workers as
-    `ktrain.StepBatches`."""
-
     def __init__(self, steps: Steps, start: int, stop: int, nbytes: list[int]):
         self.steps, self.start, self.stop, self.nbytes = steps, start, stop, nbytes
 
@@ -584,7 +519,6 @@ def phases(cfg, cursor: int = 0):
 
 
 def checkpoint_cursor(path: Path) -> int:
-    """Read the cursor on the host without paging in the weight and optimizer tensors."""
     return int(torch.load(path, weights_only=False, map_location="cpu", mmap=True)["state"]["step"])
 
 

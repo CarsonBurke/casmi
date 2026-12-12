@@ -1,11 +1,3 @@
-"""CPU inference for the v32 search / V5 writer contrast.
-
-This module can ship as a single file alongside the numeric weights. Inputs
-are already canonical metric keys. Search scores are larger-is-better v32
-logits, and writer keys are in the native V5 order. Absolute search score
-offsets are irrelevant except in the empty-writer fallback.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,13 +40,6 @@ def _matrix(values: list, width: int) -> np.ndarray:
 
 
 class WriterArbiter:
-    """Rank unique keys with one immutable global or gated coefficient vector.
-
-    Supply the matching held-out fold for an external cross-fit check. With
-    fold=None, average the five logits for new owners. The latter must never
-    score the development roster, since other folds can have seen that owner.
-    """
-
     __slots__ = ("_weights",)
 
     def __init__(
@@ -83,14 +68,6 @@ class WriterArbiter:
         *,
         limit: int | None = DEPTH,
     ) -> list[list[RankedKey]]:
-        """Rank aligned batches by descending score and then ascending key.
-
-        Search duplicates take their best score. Writer duplicates keep
-        their first occurrence and ranks are compacted. At most 16 distinct
-        writer keys are allowed. An empty source preserves the other list.
-        limit=None returns the entire union. No score tolerance is applied
-        to issued order. Expected ties are a separate offline judgment.
-        """
         if limit is not None and (type(limit) is not int or limit <= 0):
             raise ValueError("invalid result depth")
         return [self._rank(a, b, limit) for a, b in zip(search, writer, strict=True)]

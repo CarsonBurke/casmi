@@ -1,5 +1,3 @@
-"""Apply every frozen reliability law to both predeclared raw controls without labels."""
-
 from __future__ import annotations
 
 import json

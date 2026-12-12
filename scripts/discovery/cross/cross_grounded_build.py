@@ -1,5 +1,3 @@
-"""Join 41207/41382 catalogue coordinates, packing only the absent drawings."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -24,7 +22,6 @@ OFFSETS = {"atom_off": ("atom",), "bond_off": ("bond",), "offsets": ("u", "v", "
 
 
 def plan(x, original, prior=None):
-    """Score each owner and drawing once. Restore all eligible slots in release order."""
     valid = x.member & x.allowed
     require(np.array_equal(x.owners, original.owners) and valid.any(), "empty or foreign axis")
     sid, owner = x.sid[valid], x.owner[valid]
@@ -173,7 +170,6 @@ def binding(literal=None):
 
 
 def validate(graph, names):
-    """Check the joined columns for every coordinate source, including previously unseen graphs."""
     for off, fields in OFFSETS.items():
         ptr = graph[off]
         require(

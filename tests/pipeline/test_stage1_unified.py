@@ -1,5 +1,3 @@
-"""Fast unit tests for Stage1-Unified v1 (multi-query attention pooling + ColBERT late interaction)."""
-
 from __future__ import annotations
 
 import ast
@@ -186,7 +184,6 @@ def test_no_pc_sids_no_domain_no_lib_in_model():
 
 
 def test_pma_and_spectrum_slots_non_collapsed():
-    """Verify orthogonal slot init + independent per-slot projections prevent v1/v2 slot collapse."""
     torch.manual_seed(7)
     cfg = Stage1UnifiedConfig(
         d_spec=128,
@@ -236,7 +233,6 @@ def test_pma_and_spectrum_slots_non_collapsed():
 
 
 def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
-    """Verify corpus-vs-corpus hard negatives strictly respect active clean owners, zero self-collisions, and 15-ppm priority."""
     n_owners = 7
     owner_uid = np.array([10, 11, 12, 13, 14, 15, 16], dtype=np.int32)
     owner_hash = np.array([100, 101, 102, 103, 104, 105, 106], dtype=np.int64)
@@ -281,7 +277,6 @@ def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
 
 
 def test_extract_mol_formula_features_exact_physics():
-    """Verify exact elemental counts, H-sum, RDBE, N-parity, heteroatom presence, and empty-graph masking."""
     M_cap, R, L = 3, 1, 10
     g_feat = torch.zeros((R * L, 9), dtype=torch.uint8)
     g_kind = torch.zeros((R, L), dtype=torch.uint8)
@@ -319,7 +314,6 @@ def test_extract_mol_formula_features_exact_physics():
 
 
 def test_v4_formula_head_end_to_end_and_scoring():
-    """Verify v4 formula-consistency head gradients, aux loss, SwapGuard integration, and multi-scan scoring."""
     torch.manual_seed(11)
     cfg = _tiny_cfg()
     cfg.d_form = 16
@@ -394,9 +388,6 @@ def test_v4_formula_head_end_to_end_and_scoring():
 
 
 def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
-    """Verify v5 fixes: (1) loss_hub_global is zero-mean variance (ignores constant ColBERT mean offset),
-    (2) loss_form_ce masks same-formula isomers and supervises wrong-formula decoys cleanly,
-    (3) loss_form_cond_hub penalizes wrong-spectrum formula variance with finite gradients."""
     torch.manual_seed(19)
     B, K, N, Q, M, D, Df = 8, 3, 12, 2, 2, 8, 6
     z_spec_const = F.normalize(torch.ones(B, Q, D), dim=-1)
@@ -455,7 +446,6 @@ def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
 
 
 def test_minor_adduct_sampling_weights():
-    """Verify non-[M+H]+/non-[M-H]- adducts get exact minor_adduct_mult upweight on scans & owners without leaking zero-weight owners."""
     import pytest
 
     idx_h = CORPUS_ADDUCT_ORDER.index("[M+H]+")

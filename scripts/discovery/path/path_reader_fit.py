@@ -1,5 +1,3 @@
-"""Fit a single joint assignment model on physical first and second products."""
-
 from __future__ import annotations
 
 import sys
@@ -65,7 +63,6 @@ def contract():
 
 
 def budget(cost1, cost2, epochs, batch=BATCH):
-    """Use the two-axis scheduler, then bound each physical address axis exactly."""
     cost = cost1 + cost2
     ids, _, sentinel = cleavage_fit.schedule(cost, epochs, batch)
     sizes = np.concatenate((cost1, cost2), axis=1)[ids].sum(2)
@@ -74,8 +71,6 @@ def budget(cost1, cost2, epochs, batch=BATCH):
 
 
 class Physical:
-    """Shared device store for masked menus and raw acquisition hypotheses."""
-
     def __init__(self, bridge, two, sites, *, epochs=1):
         self.store = cleavage_pack.Store(bridge, sites, "cuda")
         self.extra = cleavage_two_pack.Store(self.store, bridge, two, sites)

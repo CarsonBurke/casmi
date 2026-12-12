@@ -21,12 +21,10 @@ def table(rows: list[tuple], columns: list[str]) -> pl.DataFrame:
 
 
 def scores(rows: list[tuple]) -> pl.DataFrame:
-    """(qid, ik14, score) rows with the twin equal to the score, as `read_scores` gives a table without one."""
     return table(rows, ["qid", "ik14", "score"]).with_columns(pl.col("score").cast(pl.Float64), score_non_np=pl.col("score"))
 
 
 def position(cands: pl.DataFrame, score: str = "rank_score") -> dict[int, tuple[int, int]]:
-    """qid -> (negatives above, negatives tied with) its best true row."""
     return {q: (b, t) for q, b, t in tie_counts(cands.with_columns(mkey=pl.col("ik14")), score).iter_rows()}
 
 

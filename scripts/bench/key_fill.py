@@ -1,10 +1,3 @@
-"""Fill exact missing competition keys for the frozen historical C2 W1-formula pool.
-
-Prepare a bounded, disk-backed worklist under --work. Fill it in durable row
-groups using the stock metric and the existing literal key cache. Project the
-complete physical row-to-key sidecar after all worklist groups have committed.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -60,7 +53,6 @@ def _db(path: Path, scratch: Path, *, read_only: bool = False) -> duckdb.DuckDBP
 
 
 def _write_sparse(data: Path, path: Path) -> None:
-    """Use the exact physical drawings attached to the existing sparse metric keys."""
     _, rowfile, keyfile, offfile, heapfile = SPARSE_INPUTS
     rows, keys, off, heap = (np.load(data / p, mmap_mode="r") for p in (rowfile, keyfile, offfile, heapfile))
     if rows.shape != keys.shape or keys.dtype != np.dtype("S14"):
@@ -299,7 +291,6 @@ def _file_stamp(path: Path) -> tuple:
 
 
 def project(data: Path, work: Path, out: Path) -> dict:
-    """Project the sealed physical roster once from the append-only literal cache."""
     plan = work / "plan"
     out.parent.mkdir(parents=True, exist_ok=True)
     with locked(work / ".run.lock"), locked(out.with_name(f".{out.name}.lock")), usage.Scope(whole=True) as scope:
@@ -399,7 +390,7 @@ def project(data: Path, work: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("prepare", "fill", "project"))
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)

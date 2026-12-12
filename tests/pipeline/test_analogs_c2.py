@@ -1,5 +1,3 @@
-"""Unit tests for `C2-SpecEmbed-404k` (`casmi.analogs_c2`)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,7 +13,6 @@ from casmi.chem import morgan_fingerprints
 
 
 def test_withhold_own_masks_exact_self_match() -> None:
-    """When `withhold_own=True`, a candidate sharing a donor's `metric_key` must NOT self-match (T=1.0)."""
     slate = pl.DataFrame(
         {
             "qid": [1, 1, 1],
@@ -52,7 +49,6 @@ def test_withhold_own_masks_exact_self_match() -> None:
 
 
 def test_withhold_own_single_donor_returns_nan_for_self() -> None:
-    """If the only donor for a query is the candidate itself, `withhold_own=True` returns NaN."""
     slate = pl.DataFrame({"qid": [1, 1], "smiles": ["CCO", "CCCO"], "metric_key": ["K1", "K2"]})
     donors = pl.DataFrame({"qid": [1], "key": ["K1"], "mol_id": [1], "sim": [0.8], "smiles": ["CCO"]})
     c_fp = morgan_fingerprints(slate["smiles"].to_list())
@@ -89,7 +85,6 @@ def test_aggregations_monotone_and_finite(agg: str) -> None:
 
 
 def test_swapguard_permuted_donors_break_true_ranking() -> None:
-    """Scoring candidates against unrelated permuted donors must drop true-candidate advantage."""
     slate = pl.DataFrame(
         {
             "qid": [1, 1, 2, 2],
@@ -121,7 +116,6 @@ def test_swapguard_permuted_donors_break_true_ranking() -> None:
 
 
 def test_hinge_t_min_zeroes_unrelated_background_hubness() -> None:
-    """`t_min=0.30` zeroes out weak unrelated background Tanimoto while preserving real analogs."""
     t = np.array([[0.75, 0.20], [0.22, 0.18]], dtype=np.float64)
     s = np.array([0.80, 0.60], dtype=np.float64)
     sc = _aggregate_donor_tanimoto(t, s, agg="max_st", t_min=0.30)
@@ -130,7 +124,6 @@ def test_hinge_t_min_zeroes_unrelated_background_hubness() -> None:
 
 
 def test_v10_native_allocate_with_ana_tan_gate_and_invariance() -> None:
-    """`allocate_v10_native_slots` applies gated `ana_tan` cleanly and stays finite & zero-dup."""
     from casmi.v10_native.serve import V10NativeDecisionParams, allocate_v10_native_slots
 
     smiles = [

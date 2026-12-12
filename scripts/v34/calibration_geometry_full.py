@@ -1,5 +1,3 @@
-"""Independent explicit score decomposition on deterministic acquisition subsets."""
-
 from __future__ import annotations
 
 import argparse
@@ -42,8 +40,6 @@ def family(name):
 
 
 class Observe:
-    """Track term groups while reducing the same signed edge once."""
-
     def __init__(self, reader):
         self.reader = reader
         self.package = reader.package
@@ -125,6 +121,6 @@ def main(physics):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--physics-sha", required=True)
     main(parser.parse_args().physics_sha)

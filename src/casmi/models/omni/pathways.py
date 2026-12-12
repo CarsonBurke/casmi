@@ -1,5 +1,3 @@
-"""Acquisition-conditioned fragment contributions before a shared formula row."""
-
 from __future__ import annotations
 
 import torch
@@ -19,15 +17,6 @@ def _log_weight(h: torch.Tensor, film: torch.Tensor, value: torch.Tensor) -> tor
 
 
 class FragmentPathways(nn.Module):
-    """Low-rank nonlinear FiLM of each cleavage fragment by CE and adduct class.
-
-    Each physical formula/acquisition pair receives the log-mean-exp of its fragments'
-    scores. A mean avoids giving multiplicity an independent prior. That scalar moves the
-    entire formula row before the kinetic normalizers. Carrier and isotope ratios within
-    the row retain their learned native model. No query embedding, observed peak, library
-    or domain enters this correction. Fragment states and matching geometry are fixed.
-    """
-
     def __init__(self, d_model: int, adducts: tuple[str, ...], before_pooling: bool, width: int = 8):
         super().__init__()
         self.before_pooling = before_pooling
@@ -78,13 +67,6 @@ class FragmentPathways(nn.Module):
 
 
 class FragmentEnergyPathways(nn.Module):
-    """Trainable fragment FiLM at each native energy node, before formula log-mean-exp.
-
-    The kinetic row keeps V4's item and isotope terms at initialization. Its learned correction marginalizes
-    competing fragments at each energy before that node's item normalizer. Resolved and unknown energies both use
-    the acquisition model and Q's live offsets. Gradients reach the fragment encoder, acquisition and Q.
-    """
-
     def __init__(self, d_model: int, adducts: tuple[str, ...], width: int = 8):
         super().__init__()
         self.fragment = nn.Linear(d_model, width)

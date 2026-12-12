@@ -1,9 +1,3 @@
-"""Coherent slate utility from anonymous single-acquisition physical arrays.
-
-All alternatives see the same measured peaks. No candidate identity, original
-slot, other spectrum, nomination marker or acquisition metadata reaches predict.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +37,6 @@ def load(fit_path_or_str, sha256):
 
 
 def _block(start, off, obs, raw):
-    """Reduce ions in a bounded collection of slates, never across acquisitions."""
     width = np.diff(start)
     which = np.repeat(np.arange(len(width)), width)
     n = np.diff(off)
@@ -173,7 +166,6 @@ def design(values, scale):
 
 
 def predict(model, start, ion_off, obs, global_scores):
-    """One float64 score per slot. Scores are comparable only within a query."""
     _require(tuple(model) == ARMS[1:], "missing arm")
     x = features(start, ion_off, obs, global_scores)
     result = {"raw": global_scores[:, 0].astype(float)}

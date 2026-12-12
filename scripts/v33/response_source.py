@@ -1,10 +1,3 @@
-"""Role contract for source-excluded V34 acquisition generalization.
-
-The original training-only fold zero remains in diagnosis order. Owners,
-source and scan IDs must never enter the learned scorer. Run as a module
-under cpujob to reproduce the published input audit.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,13 +27,11 @@ class Roles:
     target: np.ndarray
 
     def validate(self, indices):
-        """Require every approved pair exactly once, in canonical order before shuffling."""
         ix = np.asarray(indices)
         require(ix.dtype.kind in "iu" and np.array_equal(ix, np.flatnonzero(self.fit)), "wrong fit indices")
 
 
 def source_flags(rows):
-    """Embargo the entire instrument as well as case-insensitive Enveda source names."""
     require(rows["domain"].null_count() == rows["lib"].null_count() == 0, "missing provenance")
     return (
         rows["lib"].str.contains("(?i)enveda") | rows["domain"].str.to_lowercase().eq("timstof")
@@ -48,7 +39,6 @@ def source_flags(rows):
 
 
 def assign(pairs, embargo):
-    """Purge the entire connected component of a source or physical overlap."""
     require(embargo.dtype == np.bool_ and embargo.shape == (len(pairs), 2), "invalid source embargo")
     require((~source_flags(pairs) | embargo[:, 0]).all(), "unmarked source")
     comp = pairs["component"].to_numpy()
@@ -73,7 +63,6 @@ def row_sha(pairs):
 
 
 def roles(pairs: pl.DataFrame) -> Roles:
-    """Authenticate full pair order and published input exclusions before training."""
     original = pl.read_parquet(checked(PAIRS, PAIR_SHA))
     require(pairs.schema == original.schema and pairs.equals(original), "pair roster changed")
     embargo = np.load(checked(OUT / "embargo.npy", MASK_SHA), allow_pickle=False)
@@ -85,7 +74,6 @@ def roles(pairs: pl.DataFrame) -> Roles:
 
 
 def matched(pairs, assigned, copied_fit, lengths):
-    """One deterministic mixed training control, matched before looking at any label or prediction."""
     component = pairs["component"].to_numpy()
     pool = ~assigned.diagnose & ~np.isin(component, component[copied_fit])
     require(pool[assigned.fit].all(), "fit escaped the copy embargo")

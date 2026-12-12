@@ -1,5 +1,3 @@
-"""External development judge for the blind one-end policies. No model fit, external release or RR."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ BUDGETS = (1, 8, 24, 128)
 
 
 def coverage(slate, target, parent_count):
-    """Expected recovery under uniform boundary ties. The last slot budget includes the starts."""
     rows = np.flatnonzero(slate.ids == target)
     out = {"n": 1, "reach": int(len(rows) > 0)}
     for method, values in slate.scores.items():
@@ -42,7 +39,6 @@ def coverage(slate, target, parent_count):
 
 
 def promotion(slate, target, old_correct, keep_score, margin):
-    """Score the stop action and the best new proposal on the same direct scale."""
     scores = slate.scores["direct"]
     moved = bool(len(scores) and scores.max() > keep_score + margin)
     success = float(old_correct)
@@ -58,7 +54,6 @@ def promotion(slate, target, old_correct, keep_score, margin):
 
 
 def reference_bits(smiles):
-    """Audit cached fingerprints where available, with no cache hit information in the selection policy."""
     store = morgan_cache()
     ids = store.found(pl.Series(sorted(smiles), dtype=pl.String))
     ix, _, off = store.arrays()
@@ -66,7 +61,6 @@ def reference_bits(smiles):
 
 
 def displaced_owners(starts, graphs, enc):
-    """Nearest different query by the first V5 prediction's mass, without using any reference answers."""
     mapping = {int(m): i for i, m in enumerate(enc["mol_ids"])}
     require(len(mapping) == len(enc["mol_ids"]) == 954, "bad spectrum bindings")
     owners = [mapping[int(uid.split(":")[1])] for uid in starts]

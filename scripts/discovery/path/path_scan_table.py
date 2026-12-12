@@ -1,10 +1,3 @@
-"""Bind full-scan statistics once. No extra ion slots, rates or graph work.
-
-Table and EventTable add table.scan_context[ids] with shape [B,96,48] in
-bfloat16. All existing tables and the original batch tuple are unchanged.
-Use attach() on another authenticated physical table to skip the ladder.
-"""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -41,7 +34,6 @@ def binding(role):
 
 
 def columns(role):
-    """Return verified receipt and named physical columns. Data read checks its own SHA."""
     require(role in (*issue.SUPPLIED, *issue.RAW), "unexpected scan role")
     source = "history" if role == "historical" else role
     root = issue.ROOT / source
@@ -94,7 +86,6 @@ def _mount(column, device, index):
 
 
 def attach(table, role, virtual=None, *, policy=None):
-    """Add scan_context only, preserving the table's proof and existing fields."""
     require(not hasattr(table, "scan_context"), "scan context already present")
     doc, fields = columns(role)
     if role in issue.RAW:

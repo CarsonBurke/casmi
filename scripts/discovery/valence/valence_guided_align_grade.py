@@ -1,5 +1,3 @@
-"""Independent rank read of source-aligned prices at equal guided support."""
-
 import argparse
 
 import numpy as np

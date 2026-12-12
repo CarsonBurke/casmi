@@ -1,11 +1,3 @@
-"""Unseeded best-first decoding under a fixed table of categorical scores.
-
-Every heavy pair takes exactly one order including zero. A suffix budget
-bounds undecided edges before charges are fixed. After the last positive order,
-an exact atom DP conditions charges, valences and H on the chosen topology.
-This is a reference search over integer drawings, not a sanitization test.
-"""
-
 from __future__ import annotations
 
 import heapq
@@ -29,7 +21,6 @@ class Drawing(NamedTuple):
     score: float
 
     def key(self):
-        """Exact constitutional drawing under these labels, no tautomer merge."""
         z = np.array(self.atoms, np.int64)
         zero = np.zeros_like(z)
         label = atom_label(z, self.charges, self.hydrogen, zero, zero)
@@ -67,7 +58,6 @@ class _Sites(NamedTuple):
 
 @njit(cache=True)
 def _bounds(scores, budget):
-    """Best unconstrained remaining logit sum at each exact bond-unit count."""
     n = len(scores)
     best = np.full((n + 1, budget + 1), -np.inf)
     best[n, 0] = 0.0
@@ -134,12 +124,6 @@ def _scores(data, n, width):
 
 
 def _row_ceiling(edges, u, v):
-    """An interchangeable atom cannot outrank an indistinguishable predecessor.
-
-    In upper-triangle row order, if consecutive columns share their prior
-    history, a larger order in the second column would improve the entire
-    prefix by exchanging the two atoms. A lexicographic maximum survives.
-    """
     if v == u + 1:
         return 3
     first, second, order = [], [], 0
@@ -189,12 +173,6 @@ def _histogram(edges, degree, depth, width):
 
 
 def distance_counts(drawing: Drawing, depth: int, *, width: int = 7) -> np.ndarray:
-    """Local graph supervision invariant to atom ordering.
-
-    Bin [d-1,a,b] counts unordered pairs at shortest path length d through
-    heavy-atom edges whose total occupied orders are a <= b. Disconnected
-    pairs and distances greater than depth are omitted.
-    """
     if any(not isinstance(v, int) or v <= 0 for v in (depth, width)):
         raise ValueError("expected positive depth and histogram width")
     degree = [0] * len(drawing.atoms)
@@ -225,23 +203,6 @@ def decode(
     limit: int = 16,
     max_nodes: int = 10000,
 ) -> Result:
-    """Rank unique exact drawings from an inventory, without a required scaffold.
-
-    Atoms are atomic numbers in the same order as symmetric [n,n,4] bond
-    logits. Optional charge scores index q+2, valence and H scores index their
-    counts. Neutral total charge and one component are the defaults. Select
-    other charge/component counts independently of the candidate graph.
-
-    Scores sum categorical logits after subtracting row maxima. Optional
-    symmetric nonpositive degree_pair_scores add one term per occupied edge,
-    indexed by the total occupied bond order at either endpoint. Optional
-    predicted distance_counts incur one unit of cost per absolute count error.
-    Supply only predictions from observable inputs at inference. Quotient
-    prunes redundant prefixes only under complete slot exchangeability.
-    Each drawing receives the score of its best ordering. Ties may be output
-    in any order. remaining_upper bounds the score of every unexplored state
-    and is -inf only on exhaustion. Nodes count search expansions, not DP work.
-    """
     z = np.asarray(atoms)
     if z.ndim != 1 or not len(z) or z.dtype.kind not in "iu" or int(z.min()) < 2 or int(z.max()) > 255:
         raise ValueError("expected a nonempty heavy inventory")

@@ -1,5 +1,3 @@
-"""Compare catalogue rank, retention, and direct native-energy transfer on a frozen reader."""
-
 import argparse
 import json
 from itertools import combinations
@@ -94,7 +92,7 @@ def run(trial, pin, fit):
 
 
 def main(trial):
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)
     args = p.parse_args()

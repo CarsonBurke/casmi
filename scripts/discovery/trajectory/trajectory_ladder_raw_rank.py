@@ -1,5 +1,3 @@
-"""Make each physical intervention before and after the 128-public-offer bottleneck."""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +67,6 @@ def menu(pack, index):
 
 
 def controls(role):
-    """Open the control for just the requested development role."""
     require(role in ROLES, "development only")
     doc = json.loads(rel_issue._read(original.ROOT / "receipt.json", products.PRODUCTS, 1 << 20))
     require(doc["binding"] == original.binding(), "other prior")
@@ -99,7 +96,6 @@ def energies(key):
 
 
 def prices(bank, layout, z, graph, public, coeff, cert, physical, adjustment, *, depth=rank.DEPTH):
-    """All arms share one products logit. Physical comparison changes the selection before truncation."""
     r = bank.search.routes
     live = layout.routes
     mass = np.log(r.probability[live]) - np.log(r.visible[live])
@@ -247,7 +243,7 @@ def read(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--input", required=True)
     p.add_argument("--issue", required=True)
     args = p.parse_args()

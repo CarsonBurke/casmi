@@ -1,5 +1,3 @@
-"""Mass-constrained bridge assembler for one isolated arm. No panel modules or global chemical lookup."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,6 @@ N_BIN = 250_000
 
 
 def centroids(scans):
-    """Observed neutral masses only. Multiple distinct acquisitions are alternate constraints."""
     masses = []
     for adduct, precursor in scans.select("adduct", "precursor_mz").iter_rows():
         a = parse_adduct(adduct)
@@ -54,7 +51,6 @@ def observations(scans):
 
 
 def spectra(scans):
-    """Square-root intensities. A scan and its neutral losses share unit norm."""
     cols, weights, starts = [], [], [0]
     for precursor, sign, mz, y in observations(scans):
         ids = np.rint(50 * np.r_[mz, precursor - mz]).astype(np.int32)
@@ -80,7 +76,6 @@ def owner_index(scans):
 
 
 def prepare_spectra(fit, destination):
-    """Cache only training features. No test-side transforms shared across the two issuers."""
     scans, labels = fit / "scans.parquet", fit / "owners.parquet"
     require(sha(scans) == SCAN_SHA and sha(labels) == OWNER_SHA, "unbound fit")
     raw = pl.read_parquet(scans)
@@ -97,7 +92,6 @@ def prepare_spectra(fit, destination):
 
 
 def donor_cosines(raw, archive):
-    """Best observed scan pair by owner. Sparse reduction precedes the dense owner matrix."""
     _, qi = owner_index(raw)
     with np.load(archive) as z:
         ti = z["owner"]
@@ -119,7 +113,6 @@ def _record(grid, candidate, intensity, weights):
 
 
 def support(scans, grid):
-    """Ion from an open part R or hydrogen transfer, and neutral losses R+H or R-H."""
     direct = np.zeros(len(grid))
     loss = np.zeros(len(grid))
     for precursor, sign, mz, y in observations(scans):
@@ -135,7 +128,6 @@ def support(scans, grid):
 
 @njit(cache=True)
 def _pair_ranges(mass, centres):
-    """One sorted union of all precursor windows. Enumerate each unordered pair once."""
     n = len(mass)
     rows = np.empty((len(centres) * n, 3), np.int64)
     num = 0
@@ -162,7 +154,6 @@ def _pair_ranges(mass, centres):
 
 @njit(cache=True)
 def _score(ranges, size, mass, centres, atom, allowed, side, donor):
-    """Keep a score per legal arc, with no molecule materialisation in the search."""
     score = np.empty(size)
     pair = np.empty(size, np.int64)
     k = 0
@@ -183,7 +174,6 @@ def _score(ranges, size, mass, centres, atom, allowed, side, donor):
 
 @lru_cache(maxsize=2048)
 def decode(raw):
-    """The grammar marks a single site in the rooted canonical certificate."""
     vec = np.frombuffer(raw, np.uint32).astype(np.int64)
     n = vec[0]
     label = vec[1 : n + 1]
@@ -207,7 +197,6 @@ def atom_text(v):
 
 @lru_cache(maxsize=8192)
 def spelling(raw):
-    """A complete rooted side. All branches close back at the open atom before joining."""
     root, label, ends, kind = decode(raw)
     edges = [[] for _ in label]
     for (a, b), bond in zip(ends.tolist(), kind.tolist(), strict=True):
@@ -250,7 +239,6 @@ def product(a, b):
 
 
 def identity(a, b):
-    """Merge attachment histories reaching the same drawn graph before consuming rank slots."""
     ai, al, ae, ak = decode(a)
     bi, bl, be, bk = decode(b)
     labels = np.concatenate((al, bl))
@@ -262,7 +250,6 @@ def identity(a, b):
 
 
 def ordered(score, pairs, drawings, limit=25):
-    """Partial sort with all cutoff ties included. Order equal scores by ascending route id."""
     take = limit * 2
     n = len(drawings)
     while True:
@@ -308,7 +295,6 @@ class Search:
 
 
 def issue(root, destination, signal):
-    """One isolated run. Only opaque IDs, physical scans and the signed training projection."""
     import json
 
     require(

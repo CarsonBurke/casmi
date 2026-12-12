@@ -1,5 +1,3 @@
-"""Fixed per-operation inputs and reach summaries. No labels or target-conditioned positions."""
-
 import numpy as np
 
 from casmi import usage

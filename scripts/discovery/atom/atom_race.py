@@ -1,5 +1,3 @@
-"""Conditional-choice training with probability-proportional exponential clocks."""
-
 import argparse
 import json
 import math
@@ -24,7 +22,6 @@ def rates(price, valid):
 
 
 def race(weight, target, k=8, *, clocks=None):
-    """Return eligible slots and *training-only* logit offsets for each sampled set."""
     if clocks is None:
         clocks = torch.empty_like(weight).exponential_()
     times = (clocks / weight).masked_fill(weight == 0, torch.inf)

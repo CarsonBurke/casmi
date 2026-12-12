@@ -1,5 +1,3 @@
-"""Pure chemistry and index operations shared with the frozen Writer tree."""
-
 from __future__ import annotations
 
 import os
@@ -22,8 +20,6 @@ def check(ok, message):
 
 @intrinsic
 def _popcount(typingctx, x):
-    """Express the exact integer reduction so LLVM can vectorize the word axis."""
-
     def codegen(context, builder, signature, args):
         return builder.ctpop(args[0])
 
@@ -51,7 +47,6 @@ def _score(target, other, nt, no, role, blocked, n_roles):
 
 
 def nearest(target, other, roles):
-    """Both directions for exact Morgan Tanimoto, including integer .65 ties."""
     check(target.dtype == other.dtype == np.uint64, "bad bit type")
     check(target.shape[1:] == other.shape[1:] == (32,), "bad bit shape")
     check(roles.dtype == bool and roles.ndim == 2 and roles.shape[1] == len(other), "bad roles")
@@ -63,7 +58,6 @@ def nearest(target, other, roles):
 
 
 def occupied(ids, scores, lengths, capacity, slots=4):
-    """Slot order of fill_analog_slots(..., preserve_slots=False)."""
     check(ids.ndim == 2 and scores.shape == (*ids.shape, 2), "bad nomination shape")
     check(ids.min() >= -1 and ids.max() < len(lengths), "bad nomination index")
     keep = (ids >= 0) & (lengths[ids] > 0) & (lengths[ids] <= capacity)
@@ -79,7 +73,6 @@ def occupied(ids, scores, lengths, capacity, slots=4):
 
 
 def filtered_index(index, allowed):
-    """Rebuild both sorted postings after global deletion, preserving rank ties."""
     check(len(index) == 10 and allowed.dtype == bool, "bad index layout")
     fields = []
     for start in (0, 5):

@@ -1,5 +1,3 @@
-"""Independently grade all blind Direct policies. Keep only aggregated readouts."""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +34,6 @@ PAIRS = (
 
 
 def place(prior, issued, d, key, usable):
-    """A local reorder can draw only its own eligible source-and-formula destinations."""
     from scripts.v34.slate_judge import Slots
 
     generated, owner = prior["generated"], prior["owner"]

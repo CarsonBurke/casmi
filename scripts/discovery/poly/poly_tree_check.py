@@ -1,5 +1,3 @@
-"""Replay every public gather against original drawing rows independently of the builder."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Resolve missing Fold A heavy-atom keys without recomputing registered identity stores."""
-
 from __future__ import annotations
 
 import json

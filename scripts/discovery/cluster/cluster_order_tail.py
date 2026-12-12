@@ -1,5 +1,3 @@
-"""Bound the two unresolved graph widths without changing the 42074 exposure."""
-
 import math
 import random
 

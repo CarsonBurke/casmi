@@ -1,5 +1,3 @@
-"""Authenticate the original two Structure checkpoints and score every unique product exposure."""
-
 import argparse
 import json
 from time import perf_counter

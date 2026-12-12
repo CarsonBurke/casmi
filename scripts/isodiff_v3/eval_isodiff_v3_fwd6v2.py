@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Gate 1, Gate 2, & Stage-A Finalist Export for `IsoDiff-v3-Fwd6v2`.
-
-Scores Top-K (`K=16` default) Stage-A finalists (`DB + SA_edit + SA_wri`) across all 5 canonical
-slates (`w1`, `h1`, `np500`, `sg_right`, `sg_perm`) using 100% H2-alias-clean `IsoDiff-v3-Fwd6v2`
-in FP16 micro-batches, measuring:
-  - Gate 1: Standalone Top-K MRR & Pairwise AUC vs frozen `Forward-v6b-v2` LCE across
-            `W1 ALL`, `W1 C2`, `W1 C3`, `W1 EnvNP`, `W1 0%-CE`, `H1`, `NP500` (ALL/DP/Na+/0%-CE),
-            PLUS exact rescue rate on `W1 C2` all-5-engine misses!
-  - Gate 2: Standalone SwapGuard (`sg_right` vs registered `sg_perm`: `perm_mrr`, `med_rho`,
-            `|delta|` suppression ratio, `diff_frac > 0.99`).
-  - `2xT4` FP16 Serving Contract: Peak FP16 VRAM and projected `2,000q` wall time.
-  - Gate 3 Export: Writes `{w1,h1,np500,sg_right,sg_perm}.parquet` (`isodiff_v3_{delta,score,gate}`)
-            and merges them with `equal_stagea_su33_sdelta_v2_20261206/export` for `Issuer v3.2 + 5-Eng`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -109,11 +94,6 @@ def _score_stagea_panel(
     max_scans: int = 16,
     fixed_topk_pairs: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Any]]:
-    """Score Top-K Stage-A finalists on `panel`, returning `(full_scores_df, topk_scored_df, timing)`.
-
-    When `fixed_topk_pairs` (columns `qid`, `ik14`) is provided (e.g. for `sg_perm` using `sg_right`'s
-    exact candidate slates), scores the exact same candidate slates for apples-to-apples SwapGuard!
-    """
     t0 = time.monotonic()
     stagea = _load_stagea_candidates(panel)
     fwd6_p = FWD6V2_SCORES_DIR / f"{panel}.parquet"
@@ -229,11 +209,6 @@ def _score_fixed_roster_under_panel_spectra(
     top_k: int = 16,
     max_scans: int = 16,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score an EXACT fixed `(qid, ik14, smiles)` candidate roster under `spectra_panel`'s spectra.
-
-    Never inner-joins another panel's candidate table and never zero-fills missing candidates:
-    every query in `roster_df` is scored on the exact same candidates for apples-to-apples SwapGuard.
-    """
     t0 = time.monotonic()
     work = roster_df.select("qid", "ik14", "smiles").with_row_index("__rid")
     uniq_smis = work["smiles"].drop_nulls().unique().to_list()
@@ -302,7 +277,6 @@ def _score_fixed_roster_under_panel_spectra(
 
 
 def _clear_stale_provenance(out_dir: Path, reuse_from: Path | None = None) -> None:
-    """Prevent a diagnostic (--reuse-from) or failed rerun from leaving a stale certified provenance.json visible."""
     prov_p = out_dir / "provenance.json"
     if reuse_from is not None and prov_p.exists() and out_dir.resolve() == reuse_from.resolve():
         raise RuntimeError(
@@ -320,7 +294,6 @@ def _validate_reuse_report(
     max_scans: int,
     fwd6_input_sha256: dict[str, str],
 ) -> None:
-    """Fail-closed cache-key validation for `--reuse-from` (verifies ckpt SHA-256, top_k, max_scans, fwd6 inputs)."""
     rec_ckpt_sha = prior_rep.get("ckpt_sha256")
     if not isinstance(rec_ckpt_sha, str) or rec_ckpt_sha != ckpt_sha256:
         raise RuntimeError(
@@ -344,7 +317,6 @@ def _validate_reuse_report(
 
 
 def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[str, Any]:
-    """Measure exact IsoDiff-v3-Fwd6v2 rescue rate on W1 C2 queries missed at Rank 1 by ALL 5 pointwise engines."""
     su33_df = pl.read_parquet(DEFAULT_SU33_SDELTA_DIR / "export/w1.parquet")
     e2e_df = pl.read_parquet(E2E_EQ_DIR / "w1.parquet")
     fwd6_df = pl.read_parquet(FWD6V2_SCORES_DIR / "w1.parquet", columns=["qid", "ik14", "fwd6v2_lce_bilat"])
@@ -400,7 +372,7 @@ def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[s
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--forward-v6", type=Path, default=_DATA_ROOT / DEFAULT_FWD6V2_REL)
     ap.add_argument("--epoch-v2", type=Path, default=_DATA_ROOT / DEFAULT_EPOCH_V2_REL)

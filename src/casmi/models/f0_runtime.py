@@ -1,10 +1,3 @@
-"""Static ahead-of-time executables for the frozen forward scorer.
-
-The executables take per-batch acquisition/noise values and checkpoint tensors as
-inputs. One executable per wire shape serves all panels, with one copy of the
-weights on the device. The caller owns lookup tables and CUDA graph capture.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -42,7 +35,6 @@ MODEL_MODULES = (
 
 
 def load_ema(run, device):
-    """Load the frozen EMA directly, without bringing optimiser state into RAM."""
     from casmi.one.forward import ForwardConfig
     from casmi.one.ftrain import FModel
     from casmi.one.trunk import TrunkConfig
@@ -63,8 +55,6 @@ class Precomputed(nn.Module):
 
 
 class Core(nn.Module):
-    """Export the native cached-acquisition path with one fixed-size input per field."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -92,7 +82,6 @@ def input_fields(wire):
 
 
 def package_path(root, shape, cond_dim, *, device):
-    """Bind the executable to the model implementation, layout, checkpoint and runtime ABI."""
     import triton
 
     wire = importlib.import_module("casmi.one.fdata").wire_of(shape)
@@ -118,7 +107,6 @@ def package_path(root, shape, cond_dim, *, device):
 
 @torch.no_grad()
 def build_package(path, model, shape, cond_dim, device):
-    """Build one static bucket and publish only a complete package."""
     from torch._inductor import aoti_compile_and_package
 
     from casmi.one import fdata
@@ -157,7 +145,6 @@ def load_package(path, model, acquisition, device):
 
 
 def lookup_forward(model):
-    """Keep table gathers in the legacy Dynamo graph and wire conversion outside it."""
     def forward(batch, slot, cond, noise):
         ids = slot[batch["slot"]]
         batch["lib"], batch["peak_feat"] = cond[ids], noise[ids]

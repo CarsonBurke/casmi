@@ -1,5 +1,3 @@
-"""Freeze unmodified 39963 prices, counters and all decisions before the judge."""
-
 from __future__ import annotations
 
 import json
@@ -79,7 +77,6 @@ def compose(menus, layout, owner, slot, out, source):
 
 
 def scheduling(m, owner, pos, cost, profile, depth, *, pilot):
-    """Exact carrier counts; capacities estimated under the signed balanced scheduler."""
     stages = []
     total = np.zeros(4, np.int64)
     measured = np.zeros(4, np.int64)

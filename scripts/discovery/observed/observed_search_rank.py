@@ -1,5 +1,3 @@
-"""Apply one signed composition likelihood per route before the physical top-128 gate."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

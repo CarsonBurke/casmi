@@ -1,10 +1,3 @@
-"""Zero-RDKit mmap CSR CountFP sidecar (`Morgan r<=3 4096 + AtomPair 2048 + Torsion 1024`, dim=7168) for `IsoFormer-E2E`.
-
-Maps `PackedMols.row -> (fp_off, fp_idx, fp_val)` via a compact `row_to_local.npy (int32)` table and CSR payload
-copied once from the shared `fp_cache()` (`casmi.inverse.fingerprint.fp_cache`), with `@njit` batch gathering in
-`< 0.05 ms` per batch and `< 10 MB` mmap RSS.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -60,8 +53,6 @@ def _count_nnz(local_rows: np.ndarray, src_off: np.ndarray) -> int:
 
 
 class FpSidecar:
-    """Memory-mapped CSR CountFP sidecar indexed by `PackedMols` row ID."""
-
     def __init__(self, root: Path):
         self.root = Path(root)
         self._open()
@@ -87,7 +78,6 @@ class FpSidecar:
         self._open()
 
     def gather(self, mol_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Gather `(fp_idx[uint16], fp_val[uint8], fp_off[int64])` for `M` packed molecule row IDs."""
         rows = np.asarray(mol_rows, dtype=np.int64)
         M = len(rows)
         if self.n_packed_mols == 0 or M == 0:
@@ -105,12 +95,6 @@ class FpSidecar:
 
 
 class FpCacheSidecar:
-    """Zero-duplication CountFP sidecar backed directly by persistent `fp_cache()` mmap via `row_to_cache.npy`.
-
-    Matches `FpSidecar.gather(mol_rows)` bit-for-bit while avoiding copying gigabytes of CSR arrays
-    for 3.58M-molecule training packs (`28 MB` index on disk, `< 50 MB` mmap RSS).
-    """
-
     def __init__(self, index_path: Path):
         self.index_path = Path(index_path)
         self._open()
@@ -162,7 +146,6 @@ def build_fp_sidecar(
     workers: int = 4,
     packed_header: Path | None = None,
 ) -> dict:
-    """Build CSR CountFP; a bound build needs the pack's authoritative row-to-drawing projection."""
     out_dir = Path(out_dir)
     packed = None
     if packed_header is not None:

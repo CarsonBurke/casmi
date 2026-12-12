@@ -1,5 +1,3 @@
-"""Expand each generated constituent into masses of distal sides of internal single bonds."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ def verify(folder):
 
 @njit(cache=True)
 def internal(root, label, ends, kinds):
-    """Keep only the side beyond an actual bridge. Its mass is independent of the unknown partner."""
     n = len(label)
     off, nbr, bond = csr_of(n, ends, kinds)
     queue = np.empty(n, np.int64)

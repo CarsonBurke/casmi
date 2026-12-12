@@ -1,5 +1,3 @@
-"""Reuse certified graph features after choosing candidates from one arm's own fragment scores."""
-
 import json
 import mmap
 from concurrent.futures import ThreadPoolExecutor
@@ -34,14 +32,12 @@ def binding():
 
 
 def aligned_rows(reference, k, exact):
-    """Map new physical addresses to earlier rows by exact bytes within this formula."""
     a, b = reference["off"][k : k + 2]
     seen, where = graphs.reuse.merge(reference["exact"][a:b], exact)
     return np.where(seen, where + a, -1)
 
 
 def resolve(k, rows, fresh, left, right, base, prior, reference, lex):
-    """Resolve the negative local handles from expand and keep the graph draw policy invariant."""
     selected = np.concatenate(list(rows.values()))
     cached = np.unique(selected[selected >= 0])
     n = len(fresh)

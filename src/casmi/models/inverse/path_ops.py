@@ -1,11 +1,3 @@
-"""Differentiable many-to-one message operations on compact event addresses.
-
-A 1-D vector of row indices is a gather, not an arbitrary indexed slice.
-Choosing this operation explicitly avoids aten.index_put in the adjoint.
-The reduction returning messages to repeated endpoints is accumulated in
-FP32 even for BF16 hidden states. All operations support CUDA graph capture.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -29,7 +21,6 @@ class _LowPrecisionGather(torch.autograd.Function):
 
 
 def gather(source: Tensor, address: Tensor) -> Tensor:
-    """Read rows, with at least FP32 precision in the repeated-address adjoint."""
     if address.ndim != 1:
         raise ValueError("expected one row address per message")
     address = address.contiguous()
@@ -39,7 +30,6 @@ def gather(source: Tensor, address: Tensor) -> Tensor:
 
 
 def pair_sum(source: Tensor, link: Tensor) -> Tensor:
-    """Sum incoming directed endpoint states, preserving their two gradients."""
     if link.ndim != 2 or link.size(1) != 2:
         raise ValueError("expected two directed links per event")
     a, b = link.unbind(1)
@@ -47,7 +37,6 @@ def pair_sum(source: Tensor, link: Tensor) -> Tensor:
 
 
 def pool(address: Tensor, value: Tensor, rows: int, weight: Tensor | None = None) -> Tensor:
-    """Sum posterior-weighted messages at a peak or endpoint, accumulating in FP32."""
     if address.ndim != 1 or value.ndim not in (1, 2) or len(value) != len(address):
         raise ValueError("inconsistent event addresses and messages")
     data = value.float()

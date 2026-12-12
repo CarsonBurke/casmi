@@ -1,12 +1,3 @@
-"""Local, reversible graph edits with known exact changes in elemental composition.
-
-A precursor channel and an edit imply a mass interval for the *parent*. There is
-no requirement that another isomer of the proposed molecule be in a catalogue.
-Atom order is the parent's native order, compressed if a vertex is deleted.
-A certificate is the drawing, not evidence of a sanitizable export. Check actual
-exports with completion_raw_export before issuing or evaluating a string.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -54,7 +45,6 @@ MASS = DELTA @ ELEMENT_MASSES
 
 @njit(cache=True)
 def _cycles(n, ends, off, nbr, idx):
-    """Mark edges on cycles using low links in one pass. Reject disconnected parents."""
     cycle = np.ones(len(ends), np.bool_)
     parent_edge = np.full(n, -1, np.int64)
     enter = np.full(n, -1, np.int64)
@@ -87,7 +77,6 @@ def _cycles(n, ends, off, nbr, idx):
 
 @njit(cache=True)
 def _sites(labels, ends, order, rules):
-    """(rule, primary vertex, secondary vertex, affected bond) for valid valence edits."""
     moves = [(-1, -1, -1, -1)]
     moves.pop()
     n = len(labels)
@@ -167,7 +156,6 @@ def _valence(z):
 
 @njit(cache=True)
 def _edit(labels, ends, order, move):
-    """Apply one enumerated site. Recompute cycle flags only when projecting features."""
     k, u, v, j = move
     op, old, new, b, dh = RULES[k]
     n, m = len(labels), len(ends)
@@ -224,7 +212,6 @@ def _edit(labels, ends, order, move):
 
 @njit(cache=True, nogil=True)
 def materialize(labels, ends, order, move):
-    """Construct a product for fingerprint projection, updating ring membership exactly."""
     atom, edges, kinds = _edit(labels, ends, order, move)
     op = RULES[move[0], 0]
     if op in (OPEN, CLOSE, INSERT):
@@ -247,7 +234,6 @@ def code(labels, ends, order):
 
 @njit(cache=True, nogil=True)
 def products(labels, ends, order, rules):
-    """Return certificates, digests and move handles. A zero length marks a refused certificate."""
     moves = _sites(labels, ends, order, rules)
     rows = np.zeros((len(moves), len(labels) + len(ends) + 4), np.int32)
     addresses = np.zeros(len(moves), np.uint64)

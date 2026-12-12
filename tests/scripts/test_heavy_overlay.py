@@ -1,5 +1,3 @@
-"""Sparse three-cut cache parity, single-flight publication and invalidation."""
-
 from __future__ import annotations
 
 import multiprocessing as mp

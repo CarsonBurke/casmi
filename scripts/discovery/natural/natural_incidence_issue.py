@@ -1,5 +1,3 @@
-"""One blind physical arm. Inputs are the coefficient packet, fixed formula index and raw scans."""
-
 from __future__ import annotations
 
 import argparse

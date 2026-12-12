@@ -1,5 +1,3 @@
-"""Freeze catalogue prices without accessing the receiver answer ledger."""
-
 from scripts.discovery import catalogue_trial, isomer_fit, join_issue
 from scripts.discovery import round_grade_issue as kernel
 from scripts.discovery import split_moment as trainer
@@ -70,4 +68,4 @@ if __name__ == "__main__":
             json.dump(report, f, allow_nan=False, indent=2)
         print(path, digest(path), report["cells"]["all"]["scores"], report["scope"])
     else:
-        TRIAL.run(description=__doc__, binding=binding, load=load)
+        TRIAL.run(binding=binding, load=load)

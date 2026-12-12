@@ -1,10 +1,3 @@
-"""Joint logit component on the authenticated physical FIT + deployment axis.
-
-Use exactly once before training: table.native = weighted(table, slopes()).
-The caller supplies conditional_innovation_fit.slopes from the four held-out
-calibrators. B4 uses the single full FIT calibration bound to its energy release.
-"""
-
 from __future__ import annotations
 
 import numpy as np

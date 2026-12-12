@@ -1,5 +1,3 @@
-"""Authenticate controls and reductions for a two-menu competition audit."""
-
 from __future__ import annotations
 
 import json
@@ -130,11 +128,6 @@ def load(pin):
 
 
 def increment(groups, scores, common, truth, counts):
-    """Add the exclusive isomers, then their rival compositions, to the common menu.
-
-    All numbers are per retained owner. Rival burden is integrated over the
-    line taking all weights from zero to their actual values together.
-    """
     valid = groups >= 0
     same = valid & (groups == truth[:, None])
     require((common & same).any(1).all() and not common[~valid].any(), "missing common target")

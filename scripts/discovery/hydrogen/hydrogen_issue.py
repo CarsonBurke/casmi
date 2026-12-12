@@ -1,5 +1,3 @@
-"""Integrate spanning-tree and charge variation before scoring real ions."""
-
 import sys
 from time import perf_counter
 

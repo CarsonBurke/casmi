@@ -1,10 +1,3 @@
-"""Formula-Exact Guided 2-Step Biosynthetic + BRICS Beam Search (`C3-Beam-2Step`).
-
-Pure-CPU, 0 GPU-h, zero-leakage C3 generator targeting 2-step biosynthetic tailoring
-edits, same-formula 2-step substituent shifts (-X -> +X), and hybrid 1-step ADM ->
-1-step BRICS recombinations locked strictly to the query's top-K candidate formulas.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -50,8 +43,6 @@ _ISOMER_SHIFT_OP_NAMES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class BeamSeed:
-    """One input DB or analog seed structure."""
-
     smiles: str
     score: float
     source: str = "db"
@@ -59,8 +50,6 @@ class BeamSeed:
 
 @dataclass(frozen=True)
 class Beam2StepCandidate:
-    """One formula-exact 2-step beam search C3 candidate."""
-
     smiles: str
     metric_key: str
     ik14: str
@@ -75,8 +64,6 @@ class Beam2StepCandidate:
 
 
 class Spec2FPv4FastScorer:
-    """Fast sparse-bit CPU Spec2FP-v4 scorer (<3.5e-6 float32 parity with Spec2FPv4WindowScorer)."""
-
     def __init__(
         self,
         mol_m2_weight_t: np.ndarray,
@@ -91,7 +78,6 @@ class Spec2FPv4FastScorer:
 
     @classmethod
     def from_query_cache(cls, npz_path: Path | str) -> tuple[Spec2FPv4FastScorer, dict[int, tuple[np.ndarray, np.ndarray]]]:
-        """Load scorer weights and per-mol_id (z_spec, z_rank) encodings from spec2fp_query_cache.npz."""
         z = np.load(Path(npz_path))
         scorer = cls(
             mol_m2_weight_t=z["mol_m2_weight_t"],
@@ -107,7 +93,6 @@ class Spec2FPv4FastScorer:
 
     @classmethod
     def from_window_scorer(cls, window_scorer: Any) -> Spec2FPv4FastScorer:
-        """Create a fast sparse scorer sharing weights with a live Spec2FPv4WindowScorer."""
         return cls(
             mol_m2_weight_t=window_scorer.mol_m2_weight_t,
             mol_bias=window_scorer.mol_bias,
@@ -121,7 +106,6 @@ class Spec2FPv4FastScorer:
         z_spec: np.ndarray,
         z_rank: np.ndarray,
     ) -> np.ndarray:
-        """Score a batch of RDKit Mols -> float32 s_ret array of shape (len(mols),)."""
         n = len(mols)
         if n == 0:
             return np.zeros(0, dtype=np.float32)
@@ -210,7 +194,6 @@ _ONE_STEP_OPS, _TWO_STEP_OPS, _SHIFT_OP_IDXS = _build_op_tables()
 
 
 def _order_pair_for_step1(p1: tuple[int, int], p2: tuple[int, int]) -> list[tuple[tuple[int, int], tuple[int, int]]]:
-    """Order a 2-step op pair so detaches (-1) run before attaches (+1) to minimize branching."""
     if p1 == p2:
         return [(p1, p2)]
     if p1[1] == -1 and p2[1] == 1:
@@ -256,7 +239,6 @@ def generate_beam_2step_candidates(
     exclude_seed_keys: bool = True,
     inter_seeds_out: list[tuple[str, float]] | None = None,
 ) -> list[Beam2StepCandidate]:
-    """Run formula-exact Spec2FP-v4-guided 2-step biosynthetic + BRICS beam search."""
     norm_targets: list[tuple[str, dict[str, int], float]] = []
     seen_tf: set[str] = set()
     for tf in target_formulas:

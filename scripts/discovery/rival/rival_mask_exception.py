@@ -1,5 +1,3 @@
-"""Diagnose the single raw parent control mismatch, independent of labels."""
-
 import numpy as np
 
 from casmi import usage

@@ -1,5 +1,3 @@
-"""Learn how formula, proposal and within-formula comparisons change source odds."""
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -8,11 +6,6 @@ from casmi.rival import RivalPosterior, objective
 
 
 def group_partition(scores, group, valid):
-    """Log sum of scores' exponentials in each key's own formula and source.
-
-    Group numbers are gather indices only. Floating point reductions take
-    place in fp32, even under automatic mixed precision.
-    """
     s = scores.float().masked_fill(~valid, -torch.inf)
     empty = torch.full_like(s, -torch.inf)
     center = empty.scatter_reduce(1, group, s.detach(), "amax").gather(1, group)
@@ -23,7 +16,6 @@ def group_partition(scores, group, valid):
 
 
 def within_group(scores, delta, group, valid):
-    """Redistribute conditional probability without changing any group's mass."""
     proposed = scores + delta
     shift = group_partition(scores, group, valid) - group_partition(proposed, group, valid)
     return (proposed + shift).masked_fill(~valid, -torch.inf)
@@ -35,11 +27,6 @@ def _route_partition(scores, masks):
 
 
 def update_source(scores, evidence, delta, generated, valid):
-    """Give each source its expected likelihood ratio under *spectral* weights.
-
-    The within-source correction uses the full context. Replacing its
-    partition shift prevents a popular rival from changing source odds.
-    """
     masks = torch.stack((valid & ~generated, valid & generated), dim=1)
     proposal = scores + delta
     conditional = _route_partition(proposal, masks) - _route_partition(scores, masks)
@@ -55,13 +42,6 @@ def _residual(inputs, width):
 
 
 class RivalPosteriorV3(RivalPosterior):
-    """Distinguish a good formula from evidence unique to one of its isomers.
-
-    Formula observations pool *both* sources. The partition for a local
-    correction uses their intersection, so an isomer preference changes
-    neither a formula's marginal mass nor the probability of discovery.
-    """
-
     def __init__(self, width: int = 64):
         super().__init__(width)
         self.family = _residual(8, width)
@@ -98,11 +78,6 @@ class RivalPosteriorV3(RivalPosterior):
 
 
 def member_weights(x, generated, target):
-    """Equal aggregate training weight in each observed NP x literature cell.
-
-    Training targets only. These scalars enter the conditional loss and are
-    never part of the model input or present at inference.
-    """
     row = torch.arange(len(target), device=x.device)
     index = torch.where((target >= 0) & (target < x.size(1)), target, 0)
     db = (index == target) & ~generated[row, index]
@@ -115,7 +90,6 @@ def member_weights(x, generated, target):
 
 
 def grouped_objective(scores, evidence, outside, target, include, generated, weights, keep, balance):
-    """Balance the DB conditional term only, preserving all other objectives."""
     base = objective(scores, evidence, outside, target, include)
     present = (target >= 0) & (target < scores.size(1))
     members = scores.masked_fill(generated, -torch.inf)

@@ -1,5 +1,3 @@
-"""Exact physical, common-H and asymmetric isotope ambiguity cases."""
-
 from itertools import product
 from types import SimpleNamespace
 

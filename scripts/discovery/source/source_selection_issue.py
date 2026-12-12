@@ -1,5 +1,3 @@
-"""Freeze public chemistry scores independent of all held outcomes and positions."""
-
 from __future__ import annotations
 
 import json

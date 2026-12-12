@@ -1,5 +1,3 @@
-"""Origin and rank diagnostics only on compact synthetic menus."""
-
 import json
 
 import numpy as np

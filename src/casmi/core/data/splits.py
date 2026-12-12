@@ -1,34 +1,3 @@
-"""Held-out evaluation queries and the matching training exclusions.
-
-Pools (molecule-level, by metric key):
-  np    every enveda-np-examples structure, queried with its timsTOF spectra
-  e180  random enveda-180-only structures, queried with timsTOF spectra. enveda-180 is a synthetic
-        screening library (~0.03% COCONUT/LOTUS members), so this pool matches the test instrument
-        and pipeline but not its chemistry; it is reported separately.
-  pub   natural products (COCONUT/LOTUS members) measured only outside the Enveda libraries, queried
-        with one library's high-resolution spectra: the test's chemistry on other instruments.
-
-Simulated classes:
-  C1  only the query spectra are withheld; the structure's other spectra stay in training and library
-  C2  every spectrum of the structure is withheld; the structure stays in the candidate databases
-  C3  as C2, and the structure is also removed from candidate retrieval (done by the eval harness)
-
-Model selection uses separate validation structures: natural products from the non-Enveda libraries
-and enveda-180 structures, disjoint from every query, held out of training (never the eval queries,
-which would leak model selection into the eval).
-
-Query spectra are subsampled to the test's spectra-per-molecule distribution (`subsample_spectra`).
-Each query records `nn_lib`, its structure's library coverage (`casmi.eval.coverage`), which the
-headline reweights by (`casmi.eval.report`).
-
-Outputs (data/splits/): queries.parquet; train_excluded_mols.npy (C2/C3 query and validation
-structures); train_excluded_spectra.npy (C1 query spectra and their mirrors, the same measurement
-deposited in another library; `casmi.eval.library.c1_mirrors`); val_spectra.npy (the validation
-structures' spectra).
-
-    uv run python -m casmi.data.splits
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +23,6 @@ CLASS_MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
 
 
 def np_keys() -> set[str]:
-    """Standard InChIKey14s of COCONUT and LOTUS structures."""
     coconut = pl.scan_csv(RAW / "coconut/coconut_csv-10-2026.csv", infer_schema=False).select(
         pl.col("standard_inchi_key").str.slice(0, 14)
     )
@@ -66,7 +34,6 @@ def np_keys() -> set[str]:
 
 
 def assign(rng: np.random.Generator, n: int, mix: dict[str, float]) -> np.ndarray:
-    """Exact-proportion class labels in random order."""
     counts = np.floor(np.array(list(mix.values())) * n / sum(mix.values())).astype(int)
     counts[np.argmax(counts)] += n - counts.sum()
     labels = np.repeat(list(mix), counts)
@@ -74,11 +41,6 @@ def assign(rng: np.random.Generator, n: int, mix: dict[str, float]) -> np.ndarra
 
 
 def subsample_spectra(queries: pl.DataFrame, seed: int = SUBSAMPLE_SEED) -> pl.DataFrame:
-    """Each query keeps a random subset of its spectra, of a size drawn from `TEST_SPECTRA_COUNTS`
-    (all of them when it has fewer). The pools hold 4.7 (`np`, `e180`) and 10.7 (`pub`, up to 24 at the
-    90th percentile) spectra per query against 3.0 in the test, and more spectra make the inverse
-    mean and analog search stronger. Exclusions are computed from the full lists: a query's other
-    spectra are the same measurement."""
     rng = np.random.default_rng(seed)
     sizes, counts = zip(*TEST_SPECTRA_COUNTS.items(), strict=True)
     k = rng.choice(sizes, size=queries.height, p=np.array(counts) / sum(counts))

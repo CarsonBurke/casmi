@@ -1,5 +1,3 @@
-"""Frozen Stage 1 reference evidence in each signed pilot pool's exact row order."""
-
 import argparse
 import json
 from time import perf_counter

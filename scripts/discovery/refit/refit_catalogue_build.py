@@ -1,5 +1,3 @@
-"""Physical catalogue coverage and input-only feature projection on TRAIN fold 0."""
-
 from __future__ import annotations
 
 import hashlib
@@ -74,7 +72,6 @@ def _groups(vectors):
 
 
 def support():
-    """Only formula and owner grouping can influence catalogue slots."""
     p = panel_nested.Plan()
     require(p.sha256 == refit_structure.PLAN, "changed TRAIN role plan")
     owners = np.unique(p.rows(0)[:, 1])
@@ -95,7 +92,6 @@ def addresses(layout, a, b):
 
 
 def _possible(layout, truth, skels):
-    """Every representative sharing a skeleton with any target of this formula."""
     order = np.argsort(layout["group"])
     split = np.searchsorted(layout["group"][order], np.arange(len(layout["off"])))
     result = []
@@ -127,7 +123,6 @@ def _keys(rows):
 
 
 def _lookup(layout, possible, words, truth, skels, labels):
-    """Join only after fixing the candidate support. Unresolved keys never count as confirmed absences."""
     require(
         len(possible) == len(words) and np.array_equal(np.unique(possible), possible), "invalid candidates"
     )

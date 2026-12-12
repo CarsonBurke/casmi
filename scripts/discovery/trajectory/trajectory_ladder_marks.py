@@ -1,10 +1,3 @@
-"""Exact mass-equivalence groups and neutral transition statistics.
-
-The signed H count, carrier and both sides determine which assignments are
-legal. Atom environments can change the probability of that assignment,
-not the mass equation. Share only the mass calculations over these groups.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -18,12 +11,6 @@ DIM = 32
 
 @njit(cache=True, nogil=True)
 def _group(off, cut, whole, slots, paired):
-    """Build collision-checked classes, retaining instance-to-class incidence.
-
-    With paired=True, cut and parent occupy the same 56 byte record,
-    independent of native drawing addresses. Otherwise slots select the
-    original FIT drawing, and CSR gives its bridge interval.
-    """
     count = 0
     if paired:
         n = len(cut)
@@ -139,7 +126,6 @@ def moments(groups, values):
 def _check(
     slots, source, orig_cut, orig_off, orig_hit, actual_slot, indexed, start, code, alias, direct_off, direct
 ):
-    """Strict equality on native order, both orientations and every residual."""
     count = events = 0
     for i in range(len(slots)):
         src = source[i]

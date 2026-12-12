@@ -1,9 +1,3 @@
-"""Bind extra proposal observations to the exact canonical training and development rows.
-
-Run once via cpujob as python -m scripts.posterior.prepare_groups ROOT. The GPU
-trainer reads only the resulting pinned tensors, never the exclusion registry.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +29,6 @@ SUPPORT = (
 
 
 def recover_formulas(rows: pl.DataFrame) -> pl.DataFrame:
-    """Use cached atom counts where the library injected a drawing without its formula."""
     missing = rows.filter(pl.col("formula").fill_null("") == "")["smiles"].unique()
     if not len(missing):
         return rows
@@ -78,11 +71,6 @@ def recover_formulas(rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def observations(rows: pl.DataFrame, original: dict[str, np.ndarray]) -> tuple[dict, dict]:
-    """Common formula statistics and a compact, arbitrary ID per source/formula pair.
-
-    Only the equality relation of IDs is used. Unavailable formulas are
-    singleton unknown alternatives and do not pool with each other.
-    """
     valid = original["valid"]
     x = original["x"][valid][:, :3]
     generated = original["gen"][valid]
@@ -131,7 +119,6 @@ def observations(rows: pl.DataFrame, original: dict[str, np.ndarray]) -> tuple[d
 
 
 def audit_support(tensors: dict, extras: np.ndarray) -> dict:
-    """Train-only conditional truth-vs-rival AUROC and same-bag permuted controls."""
     target = tensors["target"]
     active = tensors["valid"] & tensors["gen"]
     bag, col = np.nonzero(active & (np.arange(active.shape[1]) == target[:, None]))
@@ -215,6 +202,6 @@ def prepare(root: Path, source: Path = Path("data/tmp")):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     prepare(parser.parse_args().root)

@@ -1,5 +1,3 @@
-"""Issue depth and separation controls on fixed physical likelihood supports."""
-
 from __future__ import annotations
 
 import sys

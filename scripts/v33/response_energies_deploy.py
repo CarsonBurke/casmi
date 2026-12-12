@@ -1,10 +1,3 @@
-"""Price the sealed energy readout on existing corrected scan-graph scores, without a judge.
-
-The raw challenge has no library identity. The grouped pass is a timing stress
-test using observed instrument, charge and adduct as a weaker grouping. No
-predictions, performance claim or eligibility decision is issued from it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +20,6 @@ PHYSICS = "38cf4d55239d5543f18601734e0833817b2d0b1ee8c3e1ec95c0d4a8dc3c772f"
 
 
 def schedule(off, ids, adduct, charge, domain, levels):
-    """Never join different duels or different measured channels. Retain repeats as singletons."""
     owner = np.repeat(np.arange(len(off) - 1), np.diff(off))
     n = len(ids)
     require(

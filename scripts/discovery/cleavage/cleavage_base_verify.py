@@ -1,5 +1,3 @@
-"""Independent consumer checks for the three calibrated energy roles."""
-
 from __future__ import annotations
 
 import os

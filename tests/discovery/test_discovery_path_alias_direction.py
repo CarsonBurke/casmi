@@ -1,5 +1,3 @@
-"""Count replicated paths only when evidence is new and scans differ."""
-
 from types import SimpleNamespace
 
 import numpy as np

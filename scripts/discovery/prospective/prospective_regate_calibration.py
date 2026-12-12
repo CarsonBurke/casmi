@@ -1,5 +1,3 @@
-"""Register FIT-derived conditional scales on fixed, previously exposed balanced offers."""
-
 from __future__ import annotations
 
 import json

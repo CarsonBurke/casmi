@@ -1,5 +1,3 @@
-"""Input parsing, scan sanitization, deduplication, and output helpers for v32-full serving."""
-
 from __future__ import annotations
 
 import logging
@@ -89,7 +87,6 @@ def _scan_input_markers(
     wanted: Collection[str],
     max_depth: int = _DEFAULT_MAX_SCAN_DEPTH,
 ) -> dict[str, list[Path]]:
-    """Symlink-following, cycle-safe read-only `/kaggle/input` marker scanner."""
     wanted_set = set(wanted)
     found: dict[str, list[Path]] = {w: [] for w in wanted_set}
     root_path = Path(root)
@@ -134,7 +131,6 @@ def _scan_input_markers(
 
 
 def discover_input_file(input_dir: Path, filename: str) -> Path | None:
-    """Locate ``filename`` under ``input_dir`` following symlinks cleanly."""
     direct = input_dir / filename
     if direct.is_file():
         return direct
@@ -158,11 +154,6 @@ def _training_key_tail(
     parts: tuple[str, ...],
     limit: int,
 ) -> dict[str, np.ndarray] | None:
-    """Index one committed training suffix in memory, keyed by the immutable part list and generation.
-
-    Use the shared index's 128-bit key format with absolute row numbers. Keep 24 bytes per
-    appended key (48 MiB at KEY_TAIL) and materialize only one batch of strings at a time.
-    """
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -205,14 +196,6 @@ def _training_key_tail(
 
 
 class CachedMetricKeys:
-    """Exact memoized keys, optionally backed by the shared literal-SMILES index.
-
-    Ordinary serving uses only the immutable indexed prefix. An explicitly shared
-    training cache also admits a bounded snapshot of committed appends, once per
-    generation and part list. Other spellings take the same RDKit path.
-    No writes or lookups by catalogue identifiers.
-    """
-
     _WINDOW = 65536
 
     def __init__(self, store: MetricKeys, *, training: bool = False):
@@ -244,7 +227,6 @@ class CachedMetricKeys:
                 self._arrays = self._tail = None
 
     def prefetch(self, smiles: Iterable[str]) -> None:
-        """Probe each active index once, preserving callback order on misses."""
         if self._arrays is None:
             return
         if len(self._hits) >= self._WINDOW:
@@ -279,17 +261,11 @@ class CachedMetricKeys:
 
 
 def cached_metric_key_fn(*, cache_root: Path | None = None) -> CachedMetricKeys:
-    """Open one read-only exact-key resolver per run.
-
-    A training export supplies the same unversioned cache root as mol_cache().
-    Other runs retain their own process-local cache, including isolated replays.
-    """
     root = cache_root / CACHE.name / MetricKeys.NAME if cache_root is not None else None
     return CachedMetricKeys(MetricKeys(root), training=cache_root is not None)
 
 
 def elem16_to_hill(counts: np.ndarray) -> str:
-    """Convert 16-element count vector into canonical Hill formula string."""
     parts: list[str] = []
     c = int(counts[0])
     h = int(counts[1])
@@ -307,8 +283,6 @@ def elem16_to_hill(counts: np.ndarray) -> str:
 
 @dataclass(frozen=True)
 class CleanScan:
-    """Sanitized single MS2 scan retaining both raw (pre-ABC), uncut isotope, and cleaned peaks."""
-
     raw_mzs: np.ndarray
     raw_ints: np.ndarray
     clean_mzs: np.ndarray
@@ -325,8 +299,6 @@ class CleanScan:
 
 @dataclass(frozen=True)
 class CleanQueryBag:
-    """Sanitized multi-scan query bag for one ``molecule_id``."""
-
     molecule_id: str
     scans: tuple[CleanScan, ...]
     precursor_mz: float | None
@@ -337,7 +309,6 @@ class CleanQueryBag:
 
 
 def parse_collision_energy(ce_ev: Any, ce_orig: Any) -> tuple[float, ...]:
-    """Parse scalar, list, or stepped-string CE (e.g. ``'10;20;40'`` or ``'-60,-40,-20'``) with ``abs()``."""
     vals: list[float] = []
     if isinstance(ce_ev, (list, tuple, np.ndarray)):
         for v in ce_ev:
@@ -363,7 +334,6 @@ def parse_collision_energy(ce_ev: Any, ce_orig: Any) -> tuple[float, ...]:
 
 
 def sanitize_scan(row: Mapping[str, Any], *, max_peaks: int = 512) -> CleanScan:
-    """Sanitize one raw MS2 scan, keeping uncut ``[pmz-0.5, pmz+4.5]`` isotope peaks and ``<= pmz+2.0`` MS2 peaks."""
     pmz_raw = row.get("precursor_mz")
     pmz: float | None = None
     if pmz_raw is not None:
@@ -467,7 +437,6 @@ def sanitize_scan(row: Mapping[str, Any], *, max_peaks: int = 512) -> CleanScan:
 
 
 def neutral_mass_from_precursor(precursor_mz: float | None, adduct: str) -> float | None:
-    """Convert ``(precursor_mz, adduct)`` to neutral monoisotopic mass safely."""
     if precursor_mz is None or not math.isfinite(precursor_mz) or precursor_mz <= 0.0:
         return None
     compact_low = re.sub(r"\s+", "", str(adduct or "")).lower()
@@ -539,7 +508,6 @@ def _cluster_neutral_masses(
 
 
 def group_rows_to_bags(rows: Sequence[Mapping[str, Any]], *, max_peaks: int = 512) -> list[CleanQueryBag]:
-    """Group scan rows by ``molecule_id``, deduplicating scans, dropping ``|charge|!=1`` when ``±1`` exist, and clustering neutral masses."""
     by_mid: dict[str, list[CleanScan]] = {}
     order: list[str] = []
     for row in rows:
@@ -630,7 +598,6 @@ def load_test_bags(
     max_queries: int | None = None,
     max_peaks: int = 512,
 ) -> list[CleanQueryBag]:
-    """Read a competition ``test.parquet`` into sanitized ``CleanQueryBag`` objects."""
     df = pl.read_parquet(test_parquet)
     bags = group_rows_to_bags(df.to_dicts(), max_peaks=max_peaks)
     if max_queries is not None and max_queries > 0:
@@ -639,7 +606,6 @@ def load_test_bags(
 
 
 def strip_stereo_smiles(smi: str) -> str:
-    """Return canonical stereo-stripped SMILES (falling back to input on parse error)."""
     s = (smi or "").strip()
     if not s:
         return s
@@ -659,7 +625,6 @@ def strip_stereo_smiles(smi: str) -> str:
 
 
 def bag_iso_scans(bag: CleanQueryBag) -> list[tuple[np.ndarray, np.ndarray, float]]:
-    """Return ``(mzs, ints, pmz)`` tuples for precursor isotope scoring using uncut ``[pmz-0.5, pmz+4.5]`` window."""
     def _xy(s: CleanScan) -> tuple[np.ndarray, np.ndarray]:
         if s.iso_mzs is not None and s.iso_ints is not None and s.iso_mzs.size > 0:
             return s.iso_mzs, s.iso_ints
@@ -681,7 +646,6 @@ def bag_iso_scans(bag: CleanQueryBag) -> list[tuple[np.ndarray, np.ndarray, floa
 
 
 def bag_to_serve_scans(bag: CleanQueryBag) -> list[ServeScanRecord]:
-    """Convert ``CleanQueryBag`` scans to ``ServeScanRecord`` objects for Forward-v8 scoring."""
     out: list[ServeScanRecord] = []
     for s in bag.scans:
         if s.precursor_mz is None or s.raw_mzs.size == 0:
@@ -707,7 +671,6 @@ def guarantee_unique_top_k(
     mk_fn: Any,
     strip_stereo: bool = True,
 ) -> list[str]:
-    """Return exactly ``top_k`` valid SMILES with strictly unique ``metric_key``s."""
     out: list[str] = []
     seen_mk: set[str] = set()
     for smi in ranked_smiles:

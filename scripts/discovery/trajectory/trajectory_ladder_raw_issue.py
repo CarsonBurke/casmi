@@ -1,5 +1,3 @@
-"""Apply the frozen 39158 likelihood to each position before any ordering."""
-
 from __future__ import annotations
 
 import argparse
@@ -178,7 +176,7 @@ def read(pin, source):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=("profile", "issue"))
     p.add_argument("--input", required=True)
     args = p.parse_args()

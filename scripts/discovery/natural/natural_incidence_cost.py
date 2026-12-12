@@ -1,5 +1,3 @@
-"""Profile the exact fit path on 1/32 of the fit roster. No evaluation data."""
-
 import json
 from time import process_time
 

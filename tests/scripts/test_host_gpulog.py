@@ -1,5 +1,3 @@
-"""scripts/host/gpulog: the report's idle-while-queued share must count awake GPU-queue time only. A suspend once
-read as a single 9 h, 25 W sample and as most of a day's idle; queued CPU jobs read as GPU work waiting."""
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path

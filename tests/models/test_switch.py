@@ -107,9 +107,6 @@ def test_expand_matches_the_reference_switches(smiles):
 
 
 def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key():
-    """The graph search's prefilter: the truth drawn without stereo and its tautomers, including one RDKit's
-    enumeration from the truth does not reach (guanosine's C5-H form), share the truth's skeleton hash, and the metric
-    key then confirms them; a constitutional isomer is off the skeleton."""
     from casmi.chem import TruthMatch
 
     def sk(smiles):
@@ -129,9 +126,6 @@ def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key()
 
 
 def test_expand_skeletons_on_toy_graphs():
-    """`expand`'s skeleton hash, against `skeleton_hash` of each applied switch: the parent's wherever a switch keeps
-    every heavy-atom bond (enol to keto moves a hydrogen and two bond orders), and a fresh one where it makes or
-    breaks a bond (propanol's re-pairings reach other skeletons)."""
     none = np.zeros((0, FP_WORDS), np.uint64)
     enol, keto = from_smiles("C=CO"), from_smiles("CC=O")
     parent = skeleton_hash(enol.element, enol.hs, enol.bonds)

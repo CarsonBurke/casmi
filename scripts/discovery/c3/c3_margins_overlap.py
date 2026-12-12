@@ -1,5 +1,3 @@
-"""Intersect previously registered winner changes without combining any score interventions."""
-
 import json
 from pathlib import Path
 
@@ -18,7 +16,6 @@ OUT = prior.OUT.with_name("intersections.json")
 
 
 def intersect(a, b, include):
-    """Disjoint counts for two independent changes on a fixed starting group."""
     counts = np.bincount(a[include].astype(int) + 2 * b[include], minlength=4)
     require(len(counts) == 4 and sum(counts) == include.sum(), "non-binary change")
     return dict(zip(("neither", "first_only", "second_only", "both"), map(int, counts), strict=True))

@@ -1,5 +1,3 @@
-"""Evaluate only the production environmental event law on novel physical exposures."""
-
 import json
 import os
 from pathlib import Path

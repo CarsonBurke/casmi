@@ -1,10 +1,3 @@
-"""Price recurrent ion trajectories excluded by the retained measurement axis.
-
-Each observed or displaced location can have several admissible charge,
-isotope and path assignments. They compete additively before log scoring.
-Displacement enters only the randomization likelihood, never the rate map.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -17,7 +10,6 @@ ARMS = ("direct", "centered", "chemical", "conditional")
 
 
 def compare(events, mass: Tensor, positions: int, *, center: int = 0, normalize: bool = True) -> Tensor:
-    """Return summed log likelihood against the average of the three locations."""
     if center not in (0, 1, 2):
         raise ValueError("invalid central mass window")
     intensity = mass.float() * events.live
@@ -30,8 +22,6 @@ def compare(events, mass: Tensor, positions: int, *, center: int = 0, normalize:
 
 
 class Observation(nn.Module):
-    """Distinct effects of beam settings, process context and ambiguity."""
-
     def __init__(self, arm):
         super().__init__()
         if arm not in ARMS:
@@ -101,7 +91,6 @@ class Reader(scan_marks.Reader):
         self.normalize = arm != "direct"
 
     def rates_and_sites(self, primary, peaks, environment, second):
-        """Share the actual endpoint states across retained and omitted marks."""
         b, sides, marks, _, width, n = primary
         state = self.states(sides, environment)
         integral, total, first, _ = self.primary(b, state, width, peaks, marks)

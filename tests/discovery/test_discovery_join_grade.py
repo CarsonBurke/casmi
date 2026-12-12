@@ -1,5 +1,3 @@
-"""Verify fixed-capacity objective comparisons and inherited control identity."""
-
 import json
 from copy import deepcopy
 

@@ -1,15 +1,3 @@
-"""Trained Atom-pLDDT Error-Map 1-Edit 2-Switch Search & Scoring Helpers.
-
-Supports BOTH:
-  1. `mode="plddt_dropin"`: Exact drop-in replacement of `error-map-v1`'s `e(a)` with
-     trained `1 - p_atom(a)` inside the identical `propose_edits_for_query` protocol
-     (`top_k_atoms=4`, `budget=64`, identical Top-4 DB + Top-4 Writer V5 seeds).
-  2. `mode="plddt_refined"`: pLDDT-aware multi-endpoint 2-switch ranking combining
-     mean + max `p_wrong` across all touched endpoints AND a fast graph-only small-ring
-     strain penalty (penalizing switches that introduce strained 3- or 4-membered rings
-     not present in the seed), still strictly under `<= 64` cands/q on identical seeds.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -36,7 +24,6 @@ from casmi.specuni.train import _build_adduct_map, _move_to_dev
 
 
 def load_plddt_head(ckpt_path: Path, device: torch.device) -> tuple[AtomPLDDTHead, dict]:
-    """Load a trained `AtomPLDDTHead` EMA checkpoint."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     hcfg = AtomPLDDTConfig(**ck["head_config"])
     head = AtomPLDDTHead(hcfg).to(device)
@@ -46,7 +33,6 @@ def load_plddt_head(ckpt_path: Path, device: torch.device) -> tuple[AtomPLDDTHea
 
 
 def _creates_small_ring(adj: np.ndarray, u: int, v: int) -> bool:
-    """Return True if adding bond `(u, v)` closes a 3- or 4-membered ring (graph distance 2 or 3)."""
     if u < 0 or v < 0 or u == v:
         return False
     nu = np.flatnonzero(adj[u] > 0)
@@ -66,9 +52,6 @@ def score_switches_plddt_refined(
     top_k_atoms: int = 8,
     strain_penalty: float = 0.25,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Rank formula-neutral 2-switches `(K, 7)` using trained `p_wrong = 1 - p_atom` over endpoints
-    plus a gentle 3/4-ring strain penalty (no chemical labels, pure graph geometry).
-    """
     K = int(sw.shape[0])
     if K == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float32)
@@ -120,7 +103,6 @@ def propose_edits_plddt_refined_for_seed(
     strain_penalty: float = 0.25,
     exclude_mkeys: set[str] | None = None,
 ) -> list[EditProposal]:
-    """Generate up to `max_candidates` formula-neutral 1-edit 2-switches from one seed using refined pLDDT ranking."""
     g = from_smiles(seed_smiles)
     if g is None or len(g) == 0:
         return []
@@ -198,7 +180,6 @@ def propose_edits_plddt_refined_for_query(
     top_k_atoms: int = 8,
     strain_penalty: float = 0.25,
 ) -> list[EditProposal]:
-    """Propose up to `budget` unique formula-neutral 1-edit candidates across a query's seeds."""
     if not seeds or budget <= 0:
         return []
     seed_mkeys = {mk for smi, _ in seeds if (mk := _fast_ik14(Chem.MolFromSmiles(smi))) is not None}
@@ -254,7 +235,6 @@ def score_smiles_bags_plddt(
     s_max: int = 12,
     need_atom_maps: bool = True,
 ) -> dict[int, dict[str, dict]]:
-    """Score arbitrary SMILES bags with frozen `SpecUni v29` Head-1 + trained `AtomPLDDTHead`."""
     all_smiles: list[str] = []
     for b in bags_smiles:
         all_smiles.extend(b["smiles"])

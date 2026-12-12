@@ -1,5 +1,3 @@
-"""Measurement normalization, derivatives, overlays and signed trainer ancestry."""
-
 from types import SimpleNamespace
 
 import pytest

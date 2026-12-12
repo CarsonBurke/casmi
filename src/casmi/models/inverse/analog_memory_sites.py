@@ -1,11 +1,3 @@
-"""Place an edit in a measured donor without access to the completed graph.
-
-A direct pair suggests preserving the donor product. A shifted pair suggests
-preserving the donor complement. Multiple possible origins share that pair's
-weight, including symmetry-related sites. No drawing's origin count or
-position in a search menu appears in the evidence.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -45,12 +37,6 @@ def ambiguous(left, right, loss):
 
 @njit(cache=True)
 def allocation(na, first, masks, origins, loss, mass, amount, out, active, weights):
-    """Allocate one oriented pair to chemically distinct possible cut sides.
-
-    An alternate hydrogen or adduct interpretation of the exact same cut
-    side is one atom-level origin. Retain its best reliability. Bound all
-    sites by the pair's best reliable contribution before summation.
-    """
     size = 0
     best = 0.0
     for h in origins:
@@ -157,11 +143,6 @@ def locate(query, library, archive, neighbors):
 
 
 def single_edit(delta):
-    """Necessary composition condition for one addition, deletion or atom exchange.
-
-    Hydrogen counts remain unfiltered. Redox and ring opening or closure
-    preserve heavy counts. Topology and valence are decided by the writer.
-    """
     if delta.ndim != 2 or delta.shape[1] != len(ELEMENTS) or delta.dtype.kind != "i":
         raise ValueError("expected signed formula displacement")
     heavy = np.delete(delta, H, axis=1)
@@ -169,7 +150,6 @@ def single_edit(delta):
 
 
 def edges(sid, formula, routes, reference):
-    """Sparse owner, measured donor, represented physical branch opportunities."""
     if (
         sid.shape != (len(routes.unknown), KEEP)
         or formula.shape != (*sid.shape, len(ELEMENTS))

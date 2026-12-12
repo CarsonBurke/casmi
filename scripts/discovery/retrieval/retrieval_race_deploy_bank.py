@@ -1,5 +1,3 @@
-"""Direct-only deployment rival sets, in the signed compressed catalogue's row coordinates."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

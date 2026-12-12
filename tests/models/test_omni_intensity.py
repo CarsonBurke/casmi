@@ -1,5 +1,3 @@
-"""Intensity marks use the assigned peaks, physical acquisition and fragment states."""
-
 import math
 
 import torch
@@ -9,7 +7,6 @@ from casmi.omni.intensity import IntensityHead, relative_intensity
 
 
 def case():
-    """Two candidate instances of one scan, then one dummy instance. One structure reverses the marks."""
     batch = {
         "peak_spec": torch.tensor([0, 0, 0, 1, 1, 1, 2, 2]),
         "peak_w": torch.tensor([0.6, 0.3, 0.1, 0.6, 0.3, 0.1, math.nan, math.inf]),

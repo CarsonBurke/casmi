@@ -1,5 +1,3 @@
-"""Locate how structural contrasts move the frozen reader through two attention blocks."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ ROUTES = ("local", "routing", "values")
 
 
 def capture(model, inputs):
-    """Record Q,K,V before any interventions, in native scan and candidate order."""
     states = []
 
     def save(_layer, _args, out):
@@ -38,7 +35,6 @@ def capture(model, inputs):
 
 
 def patch(model, inputs, routing, values):
-    """Clamp both layers. The later layer must not recompute routes from hybrid states."""
     with ExitStack() as scope:
         for block, (qk, _), (_, v) in zip(model.exchange, routing, values, strict=True):
             fixed = torch.cat((qk, v), -1)
@@ -69,7 +65,6 @@ def factorial(full, donors, inputs, check=False):
 
 
 def allocate(table):
-    """Three exact factorial Shapley effects, including all interaction terms."""
     require(len(table) == 8, "three-factor table required")
     out = {}
     for i, name in enumerate(ROUTES):
@@ -84,7 +79,6 @@ def allocate(table):
 
 
 def explain(table):
-    """A signed share is the inner product with total change divided by its energy."""
     result = {}
     for name, series in (
         ("margin", table),
@@ -108,7 +102,6 @@ def explain(table):
 
 
 def gather(blocks, off, query, ids):
-    """Gather only close pairs in original s,t order. Each scan is a separate batch row."""
     scans = (torch.as_tensor(ids)[:, None] * 2 + torch.arange(2)).flatten()
     index, valid = fit.positions(off, scans)
     features = [fit.standardize(x[index], mu, scale).bfloat16() for x, mu, scale in blocks]

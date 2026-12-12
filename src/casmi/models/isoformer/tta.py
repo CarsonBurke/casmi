@@ -1,28 +1,3 @@
-"""Shared-structure Test-Time Adaptation (TTA) for frozen IsoFormer-E2E checkpoints.
-
-Reuses the condition-independent Omni structure trunk (Graphormer + Fragment encoder +
-Cascade + RowHead) and IsoFormer molecule projections (mol_tokens, row_h, struct_bias)
-ONCE per batch, then evaluates compact physical nuisance views through the lightweight
-Query + Emission + Readout + IsoFormer head:
-
-1. Mass calibration (`delta_ppm`, `sigma_scale`): compensates for neutral-domain
-   E180 offset (+2.181 ppm pos / -1.019 ppm neg) and tight sigma_ppm (3.018 ppm)
-   on QTOF, Orbitrap, and timsTOF NP spectra.
-2. Grass-safe peak filtering / reweighting (`soft`, `clip`, `power`): removes or
-   downweights <0.5% / <1% / <2% timsTOF noise grass while keeping peak indices
-   100% aligned with precomputed subformula annotations, RAG library sidecars, and
-   library topology routes, and updating the kinetic detection floor physically.
-3. Collision-energy physics (`CE_eff` per-scan EM for CE=NaN on H1/NP500; low-E
-   stepped-CE mixture weights, individual stepped views, and CE-drop energy inference
-   on stepped [20, 40, 60] timsTOF NPs).
-4. Candidate-permutation-invariant dead/ringing scan veto: suppresses scans with
-   near-zero subformula/kinetic explanation across ALL K candidates of a bag before
-   Q_bag, scan_smin veto pooling, and all-scan likelihood aggregation.
-
-All cross-candidate reductions (EM weights, dead-scan scores, view weights) are
-strictly symmetric in candidate order, preserving SwapGuard by construction.
-"""
-
 from __future__ import annotations
 
 import math
@@ -71,8 +46,6 @@ from casmi.spectra import MAX_CE_VALUES
 
 @dataclass(frozen=True)
 class E2EViewSpec:
-    """One physical test-time nuisance view for E2E-TTA."""
-
     name: str
     delta_ppm: float = 0.0
     sigma_scale: float = 1.0
@@ -88,8 +61,6 @@ class E2EViewSpec:
 
 
 class E2EStructureCache(NamedTuple):
-    """Condition-independent Omni structure + IsoFormer molecule states cached ONCE per batch."""
-
     v_base: dict[str, torch.Tensor]
     b_base: dict[str, torch.Tensor]
     x_base: dict[str, torch.Tensor]
@@ -121,7 +92,6 @@ def encode_e2e_structure(
     pre: PrecomputedBagCPU | None = None,
     cand_formula_id: torch.Tensor | None = None,
 ) -> E2EStructureCache:
-    """Run the condition-independent Omni structure trunk and IsoFormer molecule unpack ONCE per batch."""
     cfg = net.cfg
     v_base = net.spectral_views(v)
     b_base, x_base = expand(v_base, shape)
@@ -231,7 +201,6 @@ def transform_ce_slots(
     ce_value: float = 0.0,
     inferred_ce: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Transform `(Su, MAX_CE_VALUES)` collision energy tensor according to `ce_mode`."""
     if inferred_ce is not None:
         return inferred_ce.to(device=s_ce.device, dtype=s_ce.dtype)
     if ce_mode == "stock" or ce_mode in ("step_low_pi", "step_high_pi"):
@@ -277,10 +246,6 @@ def transform_grass_peaks(
     grass_param: float = 0.01,
     grass_min_peaks: int = 8,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Candidate-blind grass filtering/reweighting on distinct spectrum peaks `(Pu,)`.
-
-    Returns `(w_new (Pu,) float32, keep_mask (Pu,) bool)`.
-    """
     if grass_mode == "none":
         return p_w.float(), up_valid.clone()
 
@@ -327,7 +292,6 @@ def _run_query_with_peak_mask(
     q_index: dict[str, torch.Tensor],
     keep_mask: torch.Tensor,
 ) -> QueryOut:
-    """Run `net.query` on kept peaks only (compacted layout) and scatter outputs back to full `Pu`."""
     up_valid = q_index["up_valid"]
     if torch.equal(keep_mask, up_valid):
         return net.query(v_view, shape, q_index)
@@ -393,7 +357,6 @@ def _override_stepped_log_pi(
     *,
     mode: str,
 ):
-    """Adjust stepped-CE mixture weights `log_pi` (e.g. low-energy or high-energy tilted)."""
     if mode not in ("step_low_pi", "step_high_pi"):
         return spec
     finite = torch.isfinite(s_ce) & (s_ce > 0.0)
@@ -429,7 +392,6 @@ def _run_emission_view(
     ce_mode: str = "stock",
     need_table: bool = True,
 ) -> EmissionOut:
-    """Run `net.emission` with view-specific `(offset_ppm, log_sigma_ppm)` and optional stepped `log_pi`."""
     em = net.emission
     per_peak, gate_cap = q.gate.float(), q.gate_cap
     gate = gather(per_peak[:, None], batch_view["peak_u"])[:, 0]
@@ -481,7 +443,6 @@ def _peak_evidence_offset_view(
     *,
     sigma_scale: float = 1.0,
 ) -> torch.Tensor:
-    """Exact `peak_evidence_offset` with view `sigma_scale`."""
     if sigma_scale == 1.0:
         return peak_evidence_offset(net, batch_view, gate)
     with torch.autocast(gate.device.type, enabled=False):
@@ -504,13 +465,6 @@ def compute_dead_scan_mask(
     min_expl: float = 0.10,
     good_thresh: float = 0.25,
 ) -> torch.Tensor:
-    """Strictly candidate-permutation-invariant dead/ringing scan mask `(B_q, S_bag)` bool (True = keep).
-
-    For every bag `b` and scan `s` in `0..S_bag-1`, computes the maximum across all valid
-    candidates `k` of the subformula-explained peak weight fraction on scan `s`.
-    A scan is vetoed ONLY if the bag has >=2 valid scans, the bag's best scan reaches
-    `>= good_thresh`, and this scan's best candidate explanation is `< min_expl`.
-    """
     B_q, K, P = bag.inst_peak.shape
     S_bag = bag.scan_valid.shape[1]
     dev = bag.mz.device
@@ -552,7 +506,6 @@ def _forward_isoformer_cached(
     edge_limit: int | None = None,
     capture_rho_out: list[torch.Tensor] | None = None,
 ) -> IsoFormerOut:
-    """Run IsoFormer forward reusing `tok_adapt`, `mol_tokens`, `row_h`, and `struct_bias` from `scache`."""
     B_q, K, P = bag.inst_peak.shape
     dev = bag.mz.device
 
@@ -640,7 +593,6 @@ def _forward_active_cached(
     edge_limit: int | None = None,
     capture_rho_out: list[torch.Tensor] | None = None,
 ) -> IsoFormerOut:
-    """Exact replica of `IsoFormer._forward_active` reusing cached molecule states."""
     B_q, K, P = bag.inst_peak.shape
     d, H = model.cfg.d_model, model.cfg.n_heads
     dev = bag.mz.device
@@ -883,7 +835,6 @@ def evaluate_e2e_view(
     return_backbone_ll: bool = False,
     capture_stock_out: dict | None = None,
 ) -> tuple[IsoFormerOut, BackboneOut | None]:
-    """Evaluate one `E2EViewSpec` reusing the cached Omni structure and IsoFormer molecule states."""
     mcfg = model.cfg
     v_view = dict(scache.v_base)
     batch_view = dict(scache.batch_base)
@@ -1088,13 +1039,6 @@ def evaluate_e2e_view(
 
 
 class E2EStockAnchor(NamedTuple):
-    """Cached stock IsoFormer residual & scan-aggregation weights for ultra-fast LL-only TTA views.
-
-    Because `IsoFormerOut.score == ll_weighted + r_iso` with `ll_weighted = w_eff * sum_s rho_all[s] * spec_ll[s]`,
-    evaluating decoupled physical likelihood views via lightweight `Query + Emission` ONLY (zero Structure trunk,
-    zero OmniReadout, zero IsoFormer!) keeps `r_iso` 100% in-distribution while running at ~5% the cost of a stock pass.
-    """
-
     w_eff: torch.Tensor
     rho_all: torch.Tensor
     r_iso: torch.Tensor
@@ -1116,10 +1060,6 @@ def evaluate_e2e_ll_only_view(
     inferred_ce: torch.Tensor | None = None,
     q_precomputed: QueryOut | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Ultra-fast decoupled-LL TTA view: runs ONLY `Query + Emission` (zero Structure/Readout/IsoFormer!).
-
-    Returns `(score (B_q, K), ll_weighted (B_q, K))` where `score = anchor.r_iso + ll_weighted`.
-    """
     v_view = dict(scache.v_base)
     batch_view = dict(scache.batch_base)
     q_index_view = dict(scache.q_index)
@@ -1190,7 +1130,6 @@ def capture_stock_anchor(
     p_max: int | None = None,
     ctx_mask_override: torch.Tensor | None = None,
 ) -> E2EStockAnchor:
-    """Capture `E2EStockAnchor` (`w_eff, rho_all, r_iso, inst_for_all`) from the stock pass."""
     mcfg = model.cfg
     eff_p_max = mcfg.p_max if p_max is None else p_max
     bag, _ = build_peak_bag(
@@ -1249,7 +1188,6 @@ def capture_stock_anchor(
 
 
 def default_ll_only_tta_views() -> tuple[E2EViewSpec, ...]:
-    """Ultra-fast decoupled-LL views (`Query + Emission` only, ~5% of stock cost each)."""
     return (
         E2EViewSpec(name="llonly_sig_2p0", sigma_scale=2.0),
         E2EViewSpec(name="llonly_sig_3p0", sigma_scale=3.0),
@@ -1283,14 +1221,6 @@ def infer_per_scan_ce_em_e2e(
     prior_alpha: float = 0.5,
     n_iters: int = 3,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Candidate-permutation-invariant per-scan latent CE_eff inference for CE=NaN scans.
-
-    Runs ONLY lightweight `net.query + net.emission` (zero Structure trunk, zero Readout,
-    zero IsoFormer!) at each `ce in ce_grid` for bags that contain at least one `CE=NaN` scan,
-    infers the strictly candidate-order-invariant posterior `pi_s(c)` per scan, and returns
-    `inferred_ce (Su, MAX_CE_VALUES)` with `CE_eff*(s) = sum_c pi_s(c) * ce_grid[c]` filled
-    into every `CE=NaN` scan slot (leaving known-CE scans unchanged!).
-    """
     s_ce = scache.v_base["s_ce"]
     u_valid = scache.q_index["u_valid"]
     n_ce = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)
@@ -1368,7 +1298,6 @@ def infer_per_scan_ce_em_e2e(
 
 
 def z_standardize_bag(scores: np.ndarray, valid: np.ndarray | None = None) -> np.ndarray:
-    """Strictly candidate-permutation-invariant per-bag z-standardization."""
     x = np.asarray(scores, dtype=np.float64)
     m = np.isfinite(x) if valid is None else (np.asarray(valid, dtype=bool) & np.isfinite(x))
     if m.sum() < 2:
@@ -1390,13 +1319,6 @@ def pool_views_em(
     n_iters: int = 3,
     score_mode: str = "expected",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Candidate-permutation-invariant query-shared EM across V views of one bag.
-
-    Args:
-        view_scores: (K, V) scores for K candidates across V views.
-    Returns:
-        (pooled_scores (K,), view_weights (V,)).
-    """
     arr = np.asarray(view_scores, dtype=np.float64)
     if arr.ndim != 2:
         raise ValueError(f"expected (K, V) array, got {arr.shape}")
@@ -1417,7 +1339,6 @@ def pool_views_weighted(
     *,
     z_norm: bool = False,
 ) -> np.ndarray:
-    """Strictly candidate-permutation-invariant weighted average across views `(K, V)`."""
     arr = np.asarray(view_scores, dtype=np.float64)
     w = np.asarray(weights, dtype=np.float64)
     if arr.shape[1] != len(w):
@@ -1429,7 +1350,6 @@ def pool_views_weighted(
 
 
 def default_e2e_tta_views() -> tuple[E2EViewSpec, ...]:
-    """Comprehensive diagnostic + production view grid for E2E-TTA evaluation."""
     return (
         E2EViewSpec(name="stock"),
         E2EViewSpec(name="ppm_m2", delta_ppm=-2.0),
@@ -1478,23 +1398,6 @@ def score_e2e_tta_prod_v1(
     cand_formula_id: torch.Tensor | None = None,
     ctx_mask_override: torch.Tensor | None = None,
 ) -> IsoFormerOut:
-    """Production shared-structure E2E-TTA (`prod_v1` / `fast_v1` / `fast_v2_step_e3` / `fast_v2_step_e3_nan`).
-
-    Runs `OmniModel.structure` + IsoFormer molecule unpack ONCE per batch, computes stock `IsoFormer`
-    (preserving `r_iso` in-distribution and exact `z_absent` C3 calibration), and applies strictly
-    candidate-permutation-invariant, query-only CE-regime physical nuisance marginalization:
-      - `stepped-CE` (`>=2` finite CEs on any scan):
-        - `prod_v1` / `fast_v1`: `0.40 * llonly_sig3_ppmm2 + 0.30 * step_low_pi + 0.30 * step_nan`
-        - `fast_v2_step_e3`: `(step_e0 + step_e1 + step_e2) / 3` (uniform 3-energy readout over stepped components)
-        - `fast_v2_step_e3_nan`: `0.25 * (step_e0 + step_e1 + step_e2 + step_nan)` (3-energy + NaN hedge)
-      - `single-CE`:
-        - `prod_v1`: `0.50 * llonly_sig3_ppmm2 + 0.50 * grass_soft_01`
-        - `fast_v1` / `fast_v2_*`: `0.50 * llonly_sig3_ppmm2 + 0.50 * llonly_grass_soft_01_sig3_ppmm2`
-      - `CE=NaN`:
-        `0.50 * llonly_sig3_ppmm2 + 0.50 * llonly_grass_soft_01_sig3_ppmm2`
-
-    When `enabled=False`, executes exact stock scoring with zero overhead.
-    """
     if enabled and mode not in E2E_TTA_MODES:
         raise ValueError(f"unknown E2E-TTA mode={mode!r}; expected one of {E2E_TTA_MODES}")
     scache = encode_e2e_structure(net, model, v, shape, pre=pre, cand_formula_id=cand_formula_id)

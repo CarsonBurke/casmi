@@ -1,5 +1,3 @@
-"""Judge sealed, disjoint source likelihoods on every supplied-formula placement."""
-
 import argparse
 import json
 
@@ -22,7 +20,6 @@ EPS = 1e-12
 
 
 def ranks(db, novel, answer, hits, log_events):
-    """Count complete cross-source placements under all locked odds, including ties."""
     w = log_events.reshape(-1, 3)
     shape = (*log_events.shape[:-1], 2)
     if answer < 0 and not hits.any():
@@ -55,7 +52,6 @@ def rotation(bank, answers):
 
 
 def levels(exposed):
-    """Reconstruct the incidental negative breakdown for the retained-catalogue control."""
     menu = rel_issue.load_receiver()
     labels = rel_issue_grade.attach(menu)
     density = rw.receiver(fit.search_issue.REWIRE)
@@ -229,7 +225,7 @@ def report(rows, scores):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("pin")
     pin = cli.parse_args().pin
     with usage.Scope() as scope:

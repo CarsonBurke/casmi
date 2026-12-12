@@ -1,5 +1,3 @@
-"""Evaluate presentations where the primary matched checkpoint is the only required baseline."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def describe(cell, rows, losses, pairs):
-    """Name the verifiable primary comparator explicitly, even if there is no cross arm."""
     ref = pairs[0][1]
     result = objective.earlier.describe(cell, rows, losses, ref)
     result["decisions"] = {

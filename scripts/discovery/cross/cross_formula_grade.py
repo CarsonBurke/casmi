@@ -1,5 +1,3 @@
-"""After issue, distinguish training exposure from changed chemical discrimination."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,12 +34,6 @@ PAIRS = (
 
 
 def exposure(truth, sid, groups, target):
-    """Count exact SID occurrences in four disjoint sets of training slots.
-
-    A missed owner gives no conditional ranking gradient. Its choices are
-    negative examples only in the outside arm. On reached owners, extra
-    formula competitors enter the cross objective but not the restricted one.
-    """
     n, k = sid.shape
     valid = sid >= 0
     require(
@@ -76,7 +68,6 @@ def exposure(truth, sid, groups, target):
 
 
 def groups(p, use):
-    """Owner estimates with family bands per subgroup, never used as decisions."""
     out = dict(n=int(use.sum()))
     if not out["n"]:
         return out
@@ -88,11 +79,6 @@ def groups(p, use):
 
 
 def matched(group, target, contact, width, delta):
-    """Contrast groups sharing the same composition and original rank band.
-
-    Weight each common stratum equally. Other properties of the answer and
-    query can still differ between contacted and uncontacted owners.
-    """
     yes, no = reader.shared_support(group, target, contact, width)
     out = dict(contact=int(yes.sum()), uncontacted=int(no.sum()))
     if not out["contact"]:
@@ -149,7 +135,6 @@ def supplied(p, ref):
 
 
 def compositions(formula, valid, target):
-    """Identify heterogeneous historical menus. An empty formula is unknown."""
     n, k = valid.shape
     require(
         formula.shape == valid.shape
@@ -169,7 +154,6 @@ def compositions(formula, valid, target):
 
 
 def within(z, target, lexical, same):
-    """Conditional on reach, remove all different formulas and split the log loss exactly."""
     hit = target < z.shape[1]
     row = np.flatnonzero(hit)
     col = target[row]
@@ -187,7 +171,6 @@ def within(z, target, lexical, same):
 
 
 def decomposition(p, history, tape, ref):
-    """Audit formula metadata with the authenticated raw atom inventory on all archived menus."""
     selected = history.selected()
     valid = selected >= 0
     formula = transfer_exchange.historical_formula(history, selected)
@@ -284,7 +267,6 @@ def historical(p, history, tape):
 
 
 def chemistry(tape, baseline):
-    """Separate owner-constant shifts from relative chemical score variation."""
     valid = np.isfinite(baseline)
     size = valid.sum(1)
     norms, offsets, centered = {}, {}, {}
@@ -332,7 +314,7 @@ def run(role, *, decompose=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--decompose", action="store_true")
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Single-use in-memory contrasts against a final v13 issue. Never writes candidate data."""
-
 from __future__ import annotations
 
 import json
@@ -11,7 +9,6 @@ import polars as pl
 
 
 def change(base, arm, keys):
-    """Count ordered metric changes even if providers choose different literal spellings."""
     if not base["qid"].equals(arm["qid"]):
         raise ValueError("different owner axes")
     first = lists = replacements = positions = 0

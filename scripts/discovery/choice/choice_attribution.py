@@ -1,5 +1,3 @@
-"""Post-read accounting of reciprocal-rank changes on the fixed 845 cross-fits."""
-
 from __future__ import annotations
 
 import json
@@ -33,8 +31,6 @@ def counts(menu, truth, score, origin):
 
 
 def attribute(old, new, present):
-    """Integrate marginal rank effects over all orders of rival replacement."""
-
     def rr(bin_counts):
         return expected_rr(*bin_counts) * present
 

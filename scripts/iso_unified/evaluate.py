@@ -1,5 +1,3 @@
-"""Freeze Stage 3 evaluation slates and read paired standalone rankings on CPU."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def attach(rows: pl.DataFrame, extra: pl.DataFrame, keys: tuple[str, ...] = KEY)
 
 
 def apply_2q(rows: pl.DataFrame, score: str, writer: str, name: str) -> pl.Series:
-    """Frozen within-formula +2q over the source scorer's entire finite support."""
     value = rows[score].cast(pl.Float64).to_numpy()
     use = np.flatnonzero(np.isfinite(value))
     out = np.full(len(rows), np.nan)
@@ -235,7 +232,6 @@ def acquisition_adducts(q: pl.DataFrame, meta: Path) -> pl.DataFrame:
 
 
 def build_bags(panel: Panel, secondary: str | None) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Build an immutable primary roster plus optional minimal truth-removal twins."""
     q = panel.queries.sort("qid").with_row_index("bag_id")
     if len(q) != q["qid"].n_unique() or q["truth_key"].null_count():
         raise ValueError("query identities are incomplete")
@@ -276,7 +272,6 @@ def build_bags(panel: Panel, secondary: str | None) -> tuple[pl.DataFrame, pl.Da
 
 
 def nearest_rivals(q: pl.DataFrame, rows: pl.DataFrame, *, cache_only: bool = False) -> pl.DataFrame:
-    """Reuse cached Morgan r2 bits, scoring one truth-to-rival comparison per physical row."""
     anchor = q.select("qid", "truth_key", "truth_smiles").with_row_index("anchor")
     rivals = (rows.filter("ok").select("qid", "key", "smiles", "formula").join(
         anchor.join(q.select("qid", "truth_formula"), on="qid", validate="1:1"), on="qid", validate="m:1")
@@ -312,7 +307,6 @@ def nearest_rivals(q: pl.DataFrame, rows: pl.DataFrame, *, cache_only: bool = Fa
 
 
 def nominate(rows: pl.DataFrame, reader: str, limit: int) -> pl.DataFrame:
-    """Freeze candidate membership using a preexisting independent reader and stable physical ties."""
     return (rows.with_columns(_proposal=pl.when(pl.col(reader).is_finite()).then(pl.col(reader)))
             .sort(["qid", "_proposal", "ik14"], descending=[False, True, False], nulls_last=True)
             .unique(["qid", "key"], keep="first", maintain_order=True)
@@ -370,7 +364,6 @@ def prepare(data: Path, name: str, out: Path, limit: int | None = None, *,
 
 def load_arm(directory: Path, arm: str, slate: dict, evidence: dict,
              bags: pl.DataFrame, candidates: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Require the scorer's physical input, fit protocol, checkpoint and explicit A/B flag."""
     info = json.loads((directory / "score.json").read_text())
     model = info.get("model", {})
     if (info.get("format") != 1 or info.get("arm") != arm or type(model.get("comparative")) is not bool
@@ -401,7 +394,6 @@ def load_arm(directory: Path, arm: str, slate: dict, evidence: dict,
 
 
 def external_baseline(directory: Path, slate: dict, candidates: pl.DataFrame) -> tuple[str, pl.DataFrame, dict]:
-    """Bind a separately produced frozen ranker read without substituting another panel or model."""
     info = json.loads((directory / "baseline.json").read_text())
     name = info.get("name")
     if (info.get("format") != 1 or not isinstance(name, str) or not name
@@ -468,7 +460,6 @@ def expected_rr(bags: pl.DataFrame, rows: pl.DataFrame, arms: tuple[str, ...]) -
 
 
 def baseline_summary(bags: pl.DataFrame, rows: pl.DataFrame, arms: tuple[str, ...]) -> dict:
-    """Archive baseline-only reads over the same query denominators used by the model report."""
     out = {}
     for variant in ("primary", "same_formula"):
         query = bags.filter(pl.col("variant") == variant)
@@ -533,7 +524,6 @@ def rank_sections(bags: pl.DataFrame, rows: pl.DataFrame, arms: tuple[str, ...])
 
 
 def absence_metrics(target: np.ndarray, prob: np.ndarray, threshold: float) -> dict:
-    """Fixed model probabilities, with equal-width ECE and strict coverage."""
     ok = np.isfinite(prob)
     result = {"bags": len(prob), "p_absent_covered": int(ok.sum())}
     if not len(prob) or not ok.all():
@@ -631,7 +621,7 @@ def report(directory: Path, evidence: Path, comparative: Path, independent: Path
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="command", required=True)
     prep_opt = sub.add_parser("prepare", help="freeze physical eval bags, rows and archived baselines")
     prep_opt.add_argument("--data", type=Path, default=Path("data"))

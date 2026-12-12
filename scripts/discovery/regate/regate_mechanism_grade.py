@@ -1,5 +1,3 @@
-"""Grade preregistered chemistry decompositions on exposed production competitions only."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ def attach(role, owner):
 
 
 def paired(values):
-    """Return the two-order attribution for each factor using the frozen price substitutions."""
     output = dict(values)
     for a, b in issue.FACTORS:
         check = np.zeros_like(values["old"])
@@ -198,7 +195,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=issue.ROLES)
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

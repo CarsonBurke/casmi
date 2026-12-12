@@ -1,5 +1,3 @@
-"""Count losses from the already signed sparse contacts, independently of the portable runtime."""
-
 from __future__ import annotations
 
 import hashlib

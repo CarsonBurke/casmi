@@ -1,12 +1,9 @@
-"""Training observations with missing/stepped energies and detector censoring."""
-
 from __future__ import annotations
 
 import torch
 
 
 def _uniform(specs: torch.Tensor, step: torch.Tensor, stream: int) -> torch.Tensor:
-    """One counter-based draw per acquisition, independent of graph capture or resumption."""
     mask = (1 << 32) - 1
     x = (specs + step * 0x9E3779B9 + stream * 0x85EBCA6B) & mask
     x = ((x ^ (x >> 16)) * 0x45D9F3B) & mask
@@ -15,11 +12,6 @@ def _uniform(specs: torch.Tensor, step: torch.Tensor, stream: int) -> torch.Tens
 
 
 def augment(batch: dict[str, torch.Tensor], step: torch.Tensor) -> dict[str, torch.Tensor]:
-    """Censor weak peaks in a quarter of scans and train both missing and single-CE conditions.
-
-    Thresholds are in fraction of raw base-peak intensity, mapped onto sqrt-intensity
-    weights. Censoring preserves the strongest peak and renormalises each scan's target.
-    """
     ce, w = batch["ce"], batch["peak_w"]
     specs = torch.arange(len(ce), device=ce.device, dtype=torch.long)
     peak_spec = batch["peak_spec"].long()

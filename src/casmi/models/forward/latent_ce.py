@@ -1,18 +1,3 @@
-"""Candidate-blind physical spectrum breakdown features and effective-CE inference utilities.
-
-Strictly candidate-blind (SwapGuard-safe) and domain-clean:
-1. `extract_breakdown_features_batch`: fast Numba-accelerated 44-dim physical breakdown feature
-   extractor matching `SpecDenoise ABC` + grass suppression (`tau=0.0005`), covering multi-tolerance
-   precursor survival (0.015/0.05/0.5/1.5 Da), fractional neutral-loss depth, fragment-only
-   mass-ratio quantiles, 7-bin relative m/z histogram, small/medium neutral-loss & low-mass ring
-   fractions, linear & sqrt entropy / N_eff, precursor mass defect (saturation/lability proxy),
-   and adduct/polarity/domain metadata.
-2. `SpectrumCEPredictor`: ultra-lightweight (~50K params, <1 ms/400q) PyTorch MLP predicting
-   `(ce_eff_mu, ce_eff_sigma, ce_raw_mu, ce_raw_sigma, log_p_grid)` over a discrete CE grid.
-3. Query-shared per-scan latent-CE posterior & marginalization estimators (`infer_latent_ce_bag`),
-   strictly invariant to candidate permutation (NEVER per-candidate `max_ce`).
-"""
-
 from __future__ import annotations
 
 import math
@@ -52,7 +37,6 @@ def extract_features_numba(
     spec_charge: np.ndarray,
     grass_tau: float = 0.0005,
 ) -> np.ndarray:
-    """Extract 44 strictly candidate-blind physical breakdown features per scan in `spec_indices`."""
     n_s = len(spec_indices)
     out = np.zeros((n_s, N_PHYS_FEATURES), dtype=np.float32)
 
@@ -325,7 +309,6 @@ def extract_features_numba(
 
 
 def extract_features_from_store(store, spec_indices: np.ndarray, *, grass_tau: float = 0.0005) -> np.ndarray:
-    """Extract 44 physical features from either `SpectrumStore` or `PackedSpectra`."""
     idx = np.asarray(spec_indices, dtype=np.int64)
     if hasattr(store, "peak_off"):
         if hasattr(store, "charge"):
@@ -366,14 +349,6 @@ class SpectrumCEConfig:
 
 
 class SpectrumCEPredictor(nn.Module):
-    """Compact heteroscedastic spectrum-only effective-CE estimator (`<1 ms / 400q`).
-
-    Outputs:
-      - `ce_eff_mu` (S,), `ce_eff_sigma` (S,) in Forward-v5 calibrated `CE_eff` space
-      - `ce_raw_mu` (S,), `ce_raw_sigma` (S,) in instrument raw `CE` space (eV / NCE)
-      - `log_p_grid` (S, G) calibrated discrete prior over `cfg.ce_grid` in `CE_eff` space
-    """
-
     def __init__(self, cfg: SpectrumCEConfig):
         super().__init__()
         self.cfg = cfg
@@ -446,21 +421,6 @@ def infer_query_shared_ce_bag(
     score_mode: str = "expected",
     L_score_kse: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Strictly candidate-permutation-invariant per-scan latent-CE inference on one query bag.
-
-    Args:
-        L_kse: `(K, S, E)` log-likelihood tensor used to infer per-scan posterior `q_s(e)`.
-        log_prior_se: optional `(S, E)` scan-level log-prior `log p(e | S_s)` (uniform if None).
-        beta: scalar or `(S,)` per-scan inverse temperature (e.g., `N_eff(s)` or constant).
-        cand_temp: inverse temperature for candidate posterior `pi(c)` in EM (`0.0` = uniform `1/K`!).
-        n_iters: number of EM iterations (`1` with `cand_temp=0.0` = closed-form uniform-shortlist posterior).
-        prior_strength: multiplier on `log_prior_se`.
-        score_mode: `"expected"` (`sum_e q_s(e) * L_score[k, s, e]`) or `"map"` (plug-in argmax_e q_s(e)).
-        L_score_kse: optional `(K, S, E)` scores to evaluate under `q_s(e)` (defaults to `L_kse`).
-
-    Returns:
-        `(bag_scores (K,), q_se (S, E))`.
-    """
     L = np.asarray(L_kse, dtype=np.float64)
     L_sc = L if L_score_kse is None else np.asarray(L_score_kse, dtype=np.float64)
     K, S, E = L.shape
@@ -502,11 +462,6 @@ def marginalize_ce_bag_lse(
     log_prior_se: np.ndarray | None = None,
     beta: float = 1.0,
 ) -> np.ndarray:
-    """Exact Bayesian per-scan marginal likelihood `sum_s (1/beta) * log sum_e p(e|S_s) exp(beta * L(c, s, e))`.
-
-    NOTE: `beta = 1.0` is exact marginalization over `p(e | S_s)`. Large `beta` approaches per-candidate
-    maximization (which can leak on SwapGuard); always verify against SwapGuard!
-    """
     L = np.asarray(L_kse, dtype=np.float64)
     _, S, E = L.shape
     if log_prior_se is None:
@@ -521,14 +476,6 @@ def marginalize_ce_bag_lse(
 
 @dataclass(frozen=True)
 class AnchoredLatentCEConfig:
-    """Zero-parameter anchored query-shared per-scan latent-CE configuration for Forward-v5.
-
-    Evaluates `[native, *ce_grid]` sharing the molecule/DAG/matching trunk ONCE per batch,
-    then computes a strictly candidate-permutation-invariant per-scan posterior `q_s(e)` with
-    prior mass `p_native_ce` on `native` when scan metadata CE is present and `p_native_nan`
-    when CE is missing/<=0.
-    """
-
     ce_grid: tuple[float, ...] = CE_GRID_COMPACT
     p_native_ce: float = 0.50
     p_native_nan: float = 0.20
@@ -555,17 +502,6 @@ def infer_anchored_latent_ce_bag(
     has_ce_s: np.ndarray,
     cfg: AnchoredLatentCEConfig = DEFAULT_ANCHORED_LATENT_CE_CONFIG,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Candidate-permutation-invariant anchored per-scan latent-CE scoring for one bag.
-
-    Args:
-        L_kse: `(K, S, 1 + G)` bilateral log-likelihoods where index 0 is `native` and `1..G`
-            are sharp single-energy hypotheses at `cfg.ce_grid` (`has_ce = 1.0`).
-        has_ce_s: `(S,)` bool array (`True` if scan has finite CE > 0).
-        cfg: `AnchoredLatentCEConfig`.
-
-    Returns:
-        `(bag_scores (K,), q_se (S, 1 + G))`.
-    """
     L = np.asarray(L_kse, dtype=np.float64)
     _, S, E = L.shape
     G = E - 1

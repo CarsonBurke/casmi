@@ -1,5 +1,3 @@
-"""Compatibility corrections for connector classes before expansion into distinct isomers."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -53,7 +51,6 @@ def terms(ends, tables):
 
 @njit(cache=True)
 def vector(u, t, g, k, m, z, total, x, y, bins):
-    """Return the fixed route score excluding terminal isomer terms, analog, 2.2 and precursor error."""
     acid = t.code[g] >= 16
     oxygen = (t.first[k] == 3) if acid else (t.code[g] == 3)
     gm, lm = t.mass[g], t.lm[k]
@@ -147,7 +144,6 @@ def encode(t, g, k):
 
 
 def offsets(t, weights):
-    """Separate projected chemical intercepts for each generated role and each connector."""
     require(weights.shape == (2, width(t)), "incompatible model axes")
     a = FEATURES + len(t.mass)
     b = a + len(t.lm)

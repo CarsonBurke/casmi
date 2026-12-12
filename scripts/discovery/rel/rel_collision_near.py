@@ -1,5 +1,3 @@
-"""How different are the actual rivals ahead of a retained answer in each signed ordering?"""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ from scripts.discovery.refit_model_data import digest, require
 
 @njit(cache=True)
 def _distance(sorted_words, a, b):
-    """Width minus multiset intersection, including matched zeros in the padded width."""
     width = sorted_words.shape[1]
     d = np.empty(len(a), np.int16)
     for p in range(len(a)):
@@ -123,7 +120,6 @@ def ordered_rows(menu):
 
 
 def width_probe(menu, target):
-    """Target only the two oversized drawings identified in 38579, by verified sid."""
     from casmi.structure.graph import graph_cache
 
     (row,) = np.flatnonzero(menu.owners == 62537)

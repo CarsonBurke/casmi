@@ -1,5 +1,3 @@
-"""Generate only synthetic token IDs and fake worker reports, never a chemical parse."""
-
 import hashlib
 from concurrent.futures import Future
 
@@ -210,7 +208,6 @@ def test_synthetic_full_geometry(tmp_path):
 
 
 def test_synthetic_issue_verify_cli_with_partial_slab(tmp_path, monkeypatch, capsys):
-    """Exercise the real command and tape reader. Replace only the loader, pool and key store."""
     import sys
     from contextlib import nullcontext
 

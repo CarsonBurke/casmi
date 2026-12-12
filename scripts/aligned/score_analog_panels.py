@@ -1,17 +1,3 @@
-"""Score an analog-conditioned writer checkpoint across all 5 evaluation panels in multiple analog modes
-(`analog_mixed`, `analog_noe180`, `blind`, `placebo`) in a single GPU lease (one model load, shared CUDA graph pool):
-
-  1. `w1_all`: W1 shortlist (1.37M rows, `writer_canon`) -> board-matched dev mix (`boardw` + `+2q`)
-  2. `clean_z`: novel_z `z_np + z_other` whole buckets (1.91M rows, `writer_canon`, `writer_prior`, `writer_pmi`)
-  3. `np500`: np500 DB same-formula pools (303k rows: right spectra with prior, plus `perm` & `top30` on `analog_mixed` and `blind`)
-  4. `h1`: CASMI 2022 external panel (52k rows across 105 queries: full spectra with prior, plus `top30` on `analog_mixed` and `blind`)
-
-Every analog lookup uses the leak-free query-level `eval_analogs/*.parquet` tables built strictly from each query's
-exposed `<= 9` spectra against `clean_lib`. `placebo` cyclically shifts the query analog list by +17 queries (so every
-query receives real-distribution analogs from a different query) to separate true ModiFinder/scaffold transfer from
-any prior/distribution shift.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -251,7 +237,7 @@ def score_h1(model, pack: WriterPack, cands_dir: Path, reader_prior: ListReader,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--pack", type=Path, required=True)
     ap.add_argument("--cands", type=Path, required=True)

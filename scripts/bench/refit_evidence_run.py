@@ -1,5 +1,3 @@
-"""Prepare and lease guarded donor evidence in bounded, resumable parts."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,19 +30,12 @@ JOB_SCOPES = ("/agents-casmi.slice/cpujob-", "/mlqueue.slice/mlq-")
 
 
 def in_job_scope() -> bool:
-    """Whether this process runs in a job's own scope: a `scripts/host/cpujob` scope or an mlq attempt's. A CPU stage
-    started from one stays in it: a transient scope of its own would sit outside the job's cgroup, uncapped by its
-    declaration and unseen by its measurement (np-rank, 2026-11-22: cpujob measured 0.2 GB of a 13G job)."""
     cgroup = Path("/proc/self/cgroup").read_text()
     return any(scope in cgroup for scope in JOB_SCOPES)
 
 
 def scoped(module: str, *args, gpu: bool = False, memory_max: str | None = None, vram: float | None = None,
            source: Path = ROOT / "src", polars_threads: int = 2, job_scope: bool | None = None) -> list[str]:
-    """A bounded command for one stage. A GPU stage declares its measured host memory and VRAM to gpuscope, which
-    admits it beside other mlq jobs and runs it in its own capped scope. A CPU stage gets an idle-weight scope of its
-    own, or, inside a cpujob, runs in the job's scope. `job_scope` says the command will run in a job's scope (a
-    cpujob this process submits) whatever this process's own."""
     target = 10 if gpu else 19
     if gpu:
         if memory_max is None or vram is None:
@@ -67,14 +58,10 @@ def _terminate(signum, _frame):
 
 
 def exit_on_sigterm() -> None:
-    """mlq cancels a job with SIGTERM, whose default action skips every `finally` and context exit. As SystemExit it
-    unwinds them, so a cancelled stage removes its scratch and temporary directories."""
     signal.signal(signal.SIGTERM, _terminate)
 
 
 def stage(command: list[str], out: Path) -> None:
-    """Run a CPU stage unless its output is signed. If the driver is stopped, the child gets SIGTERM (its own
-    cleanup runs), not subprocess.run's SIGKILL."""
     if (out / "manifest.json").is_file():
         return
     with subprocess.Popen(command, cwd=ROOT) as child:
@@ -93,7 +80,6 @@ def stage(command: list[str], out: Path) -> None:
 
 def submission(key: str, name: str, limit_s: int, command: list, *, memory: str, vram: int, cpus: int,
                priority: int = REFIT_PRIORITY) -> list[str]:
-    """The `mlq submit` argv of a refit GPU lease. No job-count cap: mlq sizes concurrency from the declarations."""
     uid = os.getuid()
     return ["mlq", "--idempotency-key", key, "submit", "--json", "--name", name, "--priority", str(priority),
             "--memory", memory, "--vram", f"{vram}G", "--cpus", str(cpus), "--cwd", str(ROOT),
@@ -105,8 +91,6 @@ REACH_TRIES, REACH_EVERY_S = 60, 10
 
 
 def job_state(job: int) -> str | None:
-    """The job's mlq state, or None if mlq does not know it (never submitted, or pruned: in neither case running).
-    An unreachable daemon is waited out for REACH_TRIES checks, then an error: never taken for either answer."""
     for _ in range(REACH_TRIES):
         shown = subprocess.run(["mlq", "show", str(job), "--json"], capture_output=True, text=True, check=False)
         if shown.returncode == 0:
@@ -118,8 +102,6 @@ def job_state(job: int) -> str | None:
 
 
 def follow(job: int) -> subprocess.CompletedProcess:
-    """`mlq follow` until the job is terminal. A daemon restart ends a subscription with an error while the job lives
-    on, so an exit is believed only once `mlq show` reports a terminal state. A job mlq does not know is an error."""
     while True:
         finished = subprocess.run(["mlq", "follow", str(job)], check=False)
         state = job_state(job)
@@ -241,7 +223,7 @@ def evidence(a) -> None:
 
 def main() -> None:
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--checkpoint", type=Path)

@@ -1,11 +1,3 @@
-"""CUDA-graph-ready path inputs on complete cross-formula FIT menus.
-
-Schedule and train on physical owners. For each batch expand only those
-owners to the signed K1 carrier profiles. Restore every physical offer
-before applying any cross-offer competition, loss or decision. Padding
-uses a dedicated empty virtual row and contributes no derivative.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -23,7 +15,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def addresses(v):
-    """Build the inverse permutation and verify every real slot exactly once."""
     real = v.source.index
     n, width = real.shape
     count = len(v.index)
@@ -67,7 +58,6 @@ def addresses(v):
 
 
 def budget(one, two, starts, lengths, epochs, batch):
-    """Compute the exact maximum of each span under the physical schedule."""
     require(
         one.shape == two.shape == (int(lengths.sum()), 2)
         and np.all(lengths > 0)
@@ -92,7 +82,6 @@ class Rows(NamedTuple):
     overflow: torch.Tensor
 
     def restore(self, logits):
-        """Restore the last two axes to physical order. Real padding is exactly zero."""
         require(
             logits.ndim >= 2 and logits.shape[-2:] == (len(self.ids), self.valid.size(1)),
             "wrong virtual logits",
@@ -103,8 +92,6 @@ class Rows(NamedTuple):
 
 
 class Router:
-    """Map physical indices to a bounded ragged expansion without host sync."""
-
     def __init__(self, starts, lengths, back, maximum, device):
         self.start, self.length, self.back = (
             torch.as_tensor(x, device=device) for x in (starts, lengths, back)
@@ -133,7 +120,6 @@ class Router:
 
 
 def padded(data):
-    """Add a terminal empty CSR row without copying a single incidence payload."""
     bridge = data.bridge
     width = bridge.index.shape[1]
 
@@ -166,7 +152,6 @@ def _peaks(x, device):
 
 
 def _verify(table, data, starts, lengths):
-    """Check representative virtual and terminal packed rows against CPU semantics."""
     pos = np.argmax(lengths)
     owners = np.array([0, pos, len(lengths) - 1], np.int32)
     ids = np.r_[starts[owners], starts[pos] + lengths[pos] - 1, np.int32(len(data.bridge.index) - 1)]
@@ -191,8 +176,6 @@ def _verify(table, data, starts, lengths):
 
 
 class Table(path_reader_fit.Physical):
-    """Use cleavage_fit.schedule(cost,epochs,batch) and call batch(real_ids,sentinel)."""
-
     def __init__(
         self,
         role="fit",

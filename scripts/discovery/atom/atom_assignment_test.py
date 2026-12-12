@@ -1,5 +1,3 @@
-"""Compare the device kernel to a dense oracle on ragged graphs."""
-
 import torch
 
 from casmi import usage

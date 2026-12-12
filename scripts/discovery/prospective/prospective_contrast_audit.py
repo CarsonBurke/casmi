@@ -1,5 +1,3 @@
-"""Inspect fixed public menu discrimination. Emit only aggregate measurements."""
-
 from __future__ import annotations
 
 import json
@@ -80,7 +78,6 @@ def marks(packed):
 
 
 def raw_gram(group, marks):
-    """Subtract an arbitrary row in each group to remove exact constants before rounding."""
     _, first, index = np.unique(group, return_index=True, return_inverse=True)
     a = np.column_stack((marks & 1, marks >> 1)).astype(np.float64)
     a -= a[first[index]]
@@ -88,7 +85,6 @@ def raw_gram(group, marks):
 
 
 def centered(group, p, raw):
-    """Trace equals sum p_i p_j ||x_i - x_j||² over unordered within-group pairs."""
     weights = (group[:, None] == group[None, :]) * p[None, :]
     total = weights.sum(axis=1)
     weights /= np.where(total > 0, total, 1)[:, None]
@@ -125,7 +121,6 @@ def rank_mass(menu, tie, p):
 
 
 def refinement(menu, extra, order):
-    """How many initial ties do the first b queried marks actually break?"""
     i, j = menu.i[menu.tie], menu.j[menu.tie]
     live = extra[:, order[: BUDGETS[-1]]]
     hit = live[i] != live[j]
@@ -136,8 +131,6 @@ def refinement(menu, extra, order):
 
 
 def alternative(menu, pos, left, right):
-    """Local and global swaps must preserve selected slots and negate only swapped contrasts."""
-
     def select(first, second):
         return menu.choose(pos, first, BUDGETS[-1], shadow=second)
 

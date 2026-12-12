@@ -1,5 +1,3 @@
-"""Immutable external transfer-only measurements, independent of main model roles."""
-
 from __future__ import annotations
 
 import io

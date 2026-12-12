@@ -1,5 +1,3 @@
-"""The same chemical class may recur in several slots for several owners."""
-
 import numpy as np
 import pytest
 import torch

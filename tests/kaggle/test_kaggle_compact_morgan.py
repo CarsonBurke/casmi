@@ -1,5 +1,3 @@
-"""Exercise the compact reader through the frozen guided and inverse-cache entry points."""
-
 import os
 import shutil
 import subprocess

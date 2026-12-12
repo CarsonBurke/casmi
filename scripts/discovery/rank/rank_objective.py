@@ -1,9 +1,3 @@
-"""Separately test search trust, observation compression and ranking utility.
-
-The judge binds the proposal list, physical arrays and fitting masks. Fitting
-receives numerical arrays only. This module never opens an outcome ledger.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -49,11 +43,6 @@ CONTEXT = (
 
 
 def _context(d, x):
-    """Trust search less or more depending on agreement with independent readings.
-
-    No look at the true key. The search nominee is defined by rank. Average
-    tied nominations. The contest uses the same measured columns on both sides.
-    """
     start, owner = d.start, d.owner
     rank, gap, novel, shared = x[:, 0], x[:, 1], x[:, 2], x[:, 4]
     top = np.maximum.reduceat(np.where(novel == 0, rank, -np.inf), start)
@@ -145,12 +134,6 @@ def design(menu, tape, common_e):
 
 @njit(cache=True)
 def _discount(scores, offsets, target):
-    """Expected RR@25 and its exact logit gradient in O(25 * slots).
-
-    Independently sample each rival's victory against the answer. Keep only
-    0..24 losses, since additional losses can never restore credit. Reverse
-    differentiation propagates the utility of the last row back to each duel.
-    """
     size = np.max(np.diff(offsets))
     prob = np.empty(size)
     f = np.empty((size + 1, 25))
@@ -190,7 +173,6 @@ def _discount(scores, offsets, target):
 
 
 def _focused(x, start, y, *, utility):
-    """Conditional log loss fit, and optionally a warm-started paid utility fit."""
     group = np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(x)]))
     target = np.flatnonzero(y)
     edges = np.r_[start, len(x)]

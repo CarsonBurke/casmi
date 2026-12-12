@@ -1,5 +1,3 @@
-"""Synthetic contracts for the paired V5 judge. No archives or external labels."""
-
 import json
 
 import numpy as np

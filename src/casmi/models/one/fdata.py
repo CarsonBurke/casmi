@@ -1,31 +1,3 @@
-"""Batches of the forward readout F = p(Q | G, acquisition) (`casmi.one.forward`), from stored arrays only.
-
-Structures come from `casmi.e2s.kpack.PackedStore` records (the shared molecule cache's `molstore_k3` rows re-laid
-for kgroups and ksel, docs/data.md): atoms (element, hydrogens, charge), bonds and their type, every bond-cleavage
-fragment of at most 3 cuts as an atom mask with its cut bonds and its formula, and the molecule's distinct fragment
-formulas. The graph the trunk reads (`casmi.one.trunk.Graph`) is made from the same record, so fragment masks and
-trunk atoms share one atom order by construction. Spectra come from `casmi.e2s.kpack.PackedSpectra` (the 128
-strongest peaks of a spectrum, weights sqrt(intensity) summing to 1, its adduct, library, domain, energies and
-precursor). No RDKit and no SMILES anywhere here.
-
-Items are fwd-v2's (`casmi.forward.data.item_table`): per fragment formula u, hydrogen shift h in -3..+3, water
-losses 0..2 and carrier (protonation, or the adduct's own ion), at the ion m/z
-mass(u) + h m_H - l m_H2O + carrier - charge m_e (`item_delta` per spectrum: everything after mass(u)), and valid
-only up to the precursor m/z (within tolerance; fwd-v2's rule). A peak is matched to every valid item of its
-structure within `MATCH_PPM` / `MATCH_ABS` (an edge, with the m/z difference). A formula's items exist only if a
-kept fragment has it.
-
-Fragment cap. A structure keeps at most its bucket's `frags` fragments: first one fragment of every distinct formula
-(its fewest-cut one), then the rest fewest cuts first. So the item support, and with it what the normalisation is
-over, is the whole structure's whenever its formulas fit (always in buckets 0 and 2, all but the largest tails in
-1 and 3: `SHAPES`); what a cap drops is extra bond sets of formulas already present.
-
-A batch (`Batch`) is one atom bucket (`SHAPES`): `rows` structures over `atoms` atom slots, each with up to `frags`
-fragments (the cap above) and `formulas` formulas, and up to `spectra` (structure,
-spectrum) instances with `peaks` peaks each and `edges` (peak, item) edges in all. Shapes are static per bucket so
-each compiles once. A structure enters a batch with all of its instances or not at all.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -80,8 +52,6 @@ SHAPES = (
 
 
 def scaled(scale, shapes: tuple[Shape, ...] = SHAPES) -> tuple[Shape, ...]:
-    """The shapes with `scale` (one factor, or one per bucket) x the rows, spectra and edges: the same per-structure
-    capacities in bigger batches."""
     scale = [float(scale)] * len(shapes) if np.isscalar(scale) else [float(x) for x in scale]
     return tuple(s if f == 1 else Shape(s.atoms, round(s.rows * f), s.frags, s.formulas, round(s.spectra * f),
                                         round(s.edges * f), s.peaks) for s, f in zip(shapes, scale, strict=True))
@@ -96,7 +66,6 @@ def bucket_of(n_atoms: int) -> int:
 
 @dataclass
 class Record:
-    """One structure's arrays as the batch needs them (`record`)."""
     element: np.ndarray
     node: np.ndarray
     bonds: np.ndarray
@@ -132,8 +101,6 @@ def _cut_sides(lo, hi, cut_bonds, bonds, cut_in, cut_out):
 
 
 def record(store, i: int, max_frags: int) -> Record | None:
-    """Row i of a `PackedStore` as a `Record`, `max_frags` fragments kept (the module docstring's cap; None: unusable
-    record, or an atom outside the trunk's support: more than `MAX_HS` hydrogens or a charge beyond +-1)."""
     if store.status[i] == 2:
         return None
     atoms = store.atoms(i)
@@ -167,7 +134,6 @@ def record(store, i: int, max_frags: int) -> Record | None:
 
 
 def cap_order(cuts: np.ndarray, formula: np.ndarray) -> np.ndarray:
-    """Fragment order under the cap: each formula's fewest-cut fragment (fewest cuts first), then the rest."""
     order = np.lexsort((np.arange(len(cuts)), cuts))
     _, first = np.unique(formula[order], return_index=True)
     lead = np.zeros(len(order), bool)
@@ -177,14 +143,6 @@ def cap_order(cuts: np.ndarray, formula: np.ndarray) -> np.ndarray:
 
 @njit(cache=True)
 def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_peak, out_item, out_dmz, start):
-    """Edges (peak index, flat item index, peak m/z - item m/z) of every valid item within tolerance of each peak,
-    per peak in ascending (item m/z, item), written from `start`; returns the new end (or -1 past the output's
-    capacity, the edges up to it written).
-
-    An item's m/z is its formula's mass `base` plus a constant per item column (to rounding), so `order` (the
-    argsort of `base`, one per structure) sorts every column: the peaks in ascending m/z sweep each column once
-    with two pointers over a window widened by 1e-6 (the rounding), each candidate tested exactly. No sort of the
-    (U, ITEMS) table per spectrum."""
     U, J = item_mz.shape
     P = len(peak_mz)
     sb = base[order]
@@ -256,15 +214,12 @@ def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_pe
 
 
 def item_deltas(mz: np.ndarray, ok: np.ndarray, u_mass: np.ndarray) -> np.ndarray:
-    """(ITEMS,) each item's m/z minus its formula's mass (the same for every formula: h shift, water, carrier and
-    electrons), from any formula where the item is valid (0 where none is)."""
     d = np.where(ok, mz - u_mass[:, None], -np.inf).max(0) if len(mz) else np.full(ITEMS, -np.inf)
     return np.where(np.isfinite(d), d, 0.0).astype(np.float32)
 
 
 @dataclass
 class Spectrum:
-    """One spectrum's arrays (`spectrum`)."""
     mz: np.ndarray
     w: np.ndarray
     feat: np.ndarray
@@ -279,9 +234,6 @@ class Spectrum:
 
 
 class Spectra:
-    """A `casmi.e2s.kpack.PackedSpectra`'s columns as plain ndarray views of their maps (indexing a `np.memmap`
-    costs microseconds of subclass bookkeeping a call; collation makes several a spectrum)."""
-
     def __init__(self, packed):
         self.packed = packed
         for k in ("mz", "w", "off", "adduct_id", "lib_id", "domain_id", "ce", "precursor_mz", "charge", "carrier_mass",
@@ -310,8 +262,6 @@ WIRE_DROP = ("item_valid", "pmz")
 
 
 def wire_bounds(shape: Shape) -> dict[str, int]:
-    """The largest magnitude each narrowed structure-side field can hold in a batch of this shape (atoms carry at most
-    `MAX_HS` hydrogens and a charge of +-1, `record`). The spectra's ids and charges are checked as they are added."""
     n = shape.atoms
     return {"element": N_EL - 1, "node": 3 * (MAX_HS + 1) - 1, "edge": 4, "formula": n * (MAX_HS + 1), "charge": n,
             "cut_in": n - 1, "cut_out": n - 1, "frag_cuts": 3, "frag_u": shape.formulas - 1, "u_h": n * MAX_HS,
@@ -320,7 +270,6 @@ def wire_bounds(shape: Shape) -> dict[str, int]:
 
 
 def batch_fields(shape: Shape, wire: bool = False) -> dict[str, tuple[np.dtype, tuple[int, ...], float]]:
-    """Every field of a `Batch` of this shape: dtype, shape, fill (`wire`: as sent, see `WIRE`)."""
     B, N, F, U, S, P, E = shape.rows, shape.atoms, shape.frags, shape.formulas, shape.spectra, shape.peaks, shape.edges
     fields = _fields(B, N, F, U, S, P, E)
     if not wire:
@@ -333,11 +282,6 @@ def batch_fields(shape: Shape, wire: bool = False) -> dict[str, tuple[np.dtype, 
 
 
 class Wire:
-    """A bucket's wire batches as one flat byte buffer (`casmi.batchbuf`): one tensor for a worker to share, the
-    loader to pin and the device to take in one copy, read there through fixed views (it is the shape
-    `casmi.cuda_graph.StaticBatch` takes). Fields: `batch_fields(shape, wire=True)` and `slot` (S,), the caller's
-    id of each spectrum slot (-1 none)."""
-
     def __init__(self, shape: Shape):
         self.shape = shape
         self.fields = batch_fields(shape, wire=True) | {"slot": (np.int64, (shape.spectra,), -1)}
@@ -390,7 +334,6 @@ class Batch:
 
     @classmethod
     def empty(cls, shape: Shape, wire: bool = False) -> Batch:
-        """An empty batch: plain (a field an array), or wire (the fields views of one flat buffer, `Wire`)."""
         if not wire:
             return cls(shape, {k: np.full(s, fill, dt) for k, (dt, s, fill) in batch_fields(shape).items()})
         w = wire_of(shape)
@@ -406,7 +349,6 @@ class Batch:
         return cls(shape, v, buf=buf)
 
     def add(self, key, rec: Record, specs: list[Spectrum]) -> bool:
-        """Adds a structure and its instances; False (nothing added) when the batch lacks room."""
         sh, v = self.shape, self.v
         if self.rows >= sh.rows or self.spectra + len(specs) > sh.spectra or len(rec.u_mass) > sh.formulas:
             return False
@@ -479,14 +421,10 @@ class Batch:
         return True
 
     def padded(self) -> dict[str, np.ndarray]:
-        """The fields, with the unused spectrum slots pointing at row 0 (inert: no peaks, masked out)."""
         return self.v
 
 
 def device_item_valid(t: dict) -> torch.Tensor:
-    """(S, U, ITEMS) bool on the device, equal to a plain batch's `item_valid`: `item_table`'s validity (water
-    losses the formula's oxygens allow, a carrier the spectrum has, hydrogens left, m/z above 1) and the precursor
-    bound `Batch.add` applies, in the same float64 operations in the same order (eager kernels: nothing fused)."""
     dev = t["u_mass"].device
     row = t["spec_row"].long()
     U = t["u_mass"].shape[1]
@@ -513,9 +451,6 @@ def device_item_valid(t: dict) -> torch.Tensor:
 
 
 def on_device(t: dict) -> dict:
-    """A batch's tensors on the device as the plain batch's: for a wire batch each field in its plain dtype,
-    `item_valid` recomputed (`device_item_valid`), `pmz` the float32 of the float64 precursor. A plain batch (no
-    wire fields) is returned as is."""
     if "u_h" not in t:
         return t
     B, N = t["element"].shape

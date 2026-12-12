@@ -1,5 +1,3 @@
-"""The issuer sees only synthetic, anonymous grids in these tests."""
-
 import json
 
 import numpy as np

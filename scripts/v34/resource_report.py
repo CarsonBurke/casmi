@@ -1,5 +1,3 @@
-"""Report recorded CASMI job resources from the repository root. No model imports or tape reads."""
-
 import json
 import math
 from pathlib import Path
@@ -32,7 +30,6 @@ def count(value):
 
 
 def traffic(real, packed, passes, duration):
-    """The trainer's padded_* counts include real cells."""
     extra = count(packed) - count(real)
     if extra < 0 or not packed:
         raise ValueError("invalid packed size")

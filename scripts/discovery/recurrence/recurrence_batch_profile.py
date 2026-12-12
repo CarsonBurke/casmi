@@ -1,5 +1,3 @@
-"""Measure scheduled recurrent widths from authenticated row offsets only."""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +87,7 @@ def profile(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("roles", nargs="+", choices=("fit", "history", "prospective"))
     with usage.Scope() as scope:
         for role in parser.parse_args().roles:

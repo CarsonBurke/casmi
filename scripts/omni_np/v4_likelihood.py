@@ -1,9 +1,3 @@
-"""Fit the V4 kinetic precursor from signed positives, with no initializer or evaluation feedback.
-
-A CPU plan records the native four-scan A (non-R) and B (all) draws and their exact exposures. Each
-phase has a bounded tape of shuffled native epochs; the GPU replays that phase's tape, with one fixed
-cosine schedule and one native step graph. Archive rotations and lease boundaries never reset training.
-"""
 from __future__ import annotations
 
 import argparse
@@ -151,7 +145,6 @@ def phase_boundary(updates: int) -> int:
 
 
 def tally(prefix: np.ndarray, a_steps: int, updates: int, done: int) -> np.ndarray:
-    """Exact cumulative scan opportunities with both tapes rotated independently."""
     boundary = phase_boundary(updates)
     a_repeats, a_tail = divmod(min(done, boundary), a_steps)
     b_repeats, b_tail = divmod(max(done - boundary, 0), len(prefix) - 1 - a_steps)
@@ -160,7 +153,6 @@ def tally(prefix: np.ndarray, a_steps: int, updates: int, done: int) -> np.ndarr
 
 
 def fixed_updates(prefix: np.ndarray, a_steps: int) -> int:
-    """Lowest fixed horizon meeting the prespecified opportunities, using training counts only."""
     def enough(n: int) -> bool:
         scans, public = tally(prefix, a_steps, n, n)[:2]
         return scans >= MIN_SCANS and public >= MIN_PUBLIC
@@ -275,7 +267,6 @@ def plan_metadata(path: Path, archive: dict | None = None) -> dict:
 
 
 def completed_archive(checkpoint: Path) -> tuple[dict, dict]:
-    """Permit byte-for-byte tape replay from a completed native precursor, with no initializer."""
     proof = read_json(checkpoint.with_name("likelihood-ancestry.json"))
     if (proof.get("format") != FORMAT or proof.get("stage_complete") is not True
             or proof.get("initializer", False) is not None or proof.get("checkpoint") != receipt.file_digest(checkpoint)):
@@ -365,8 +356,6 @@ def pack(args) -> None:
 
 
 class Replay(IterableDataset):
-    """Round-robin loader workers over global steps, including tape and phase rollovers."""
-
     def __init__(self, steps: startup.Steps, first: int, stop: int, a_steps: int, boundary: int, nbytes: int):
         self.steps, self.first, self.stop = steps, first, stop
         self.a_steps, self.boundary, self.nbytes = a_steps, boundary, nbytes
@@ -543,7 +532,7 @@ def run(args) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     sub = p.add_subparsers(required=True)
     plan = sub.add_parser("prepare")
     plan.add_argument("--data", type=Path, default=Path("data"))

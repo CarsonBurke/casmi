@@ -1,5 +1,3 @@
-"""Training-only projection for source vetoes absent from the 739 fitted family."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ from scripts.discovery.far_proposer_grammar import require
 
 
 def train_parent(rows, bank, contacts, idx, disjoint, train, keep, evidence):
-    """The signed parent recipe, with projection both on targets and on their contributors."""
     examples = []
     rings = arcs = 0
     for projected, q, ring, truth in parent.group_rows(rows, bank, contacts, idx, disjoint, train, keep):

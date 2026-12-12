@@ -1,5 +1,3 @@
-"""Exercise isolated raw-to-CSV inference with generated inputs and fresh on-disk stores."""
-
 import inspect
 import json
 import os
@@ -26,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _parent(root):
-    """Keep V34's loader, checks, scan packer and projections. Stub only Forward weights."""
     payload(root, "assets/forward.pt", "synthetic forward")
     payload(root, "assets/config.json", json.dumps({"adducts": ["[M+H]+"]}))
     forward = digest(root / "assets/forward.pt")
@@ -75,7 +72,6 @@ def _load_forward(root, device):
 
 
 def _fit(template, root):
-    """A known active V35 path. Only the full arm promotes oxygen-first spellings."""
     weights = torch.load(template / "weights.pt", map_location="cpu", weights_only=True)
     for arm in weights.values():
         for parameter in arm.values():
@@ -119,7 +115,6 @@ def _build(tmp_path, template):
 
 
 def _exercise():
-    """This entire function runs under -I -B -S, without the source checkout."""
     import csv
     import hashlib
     import json

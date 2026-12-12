@@ -1,10 +1,3 @@
-"""Grade two v33 development receipts under a fixed roster and controls.
-
-Run python -m casmi.eval.screen CONTROL.receipt.json TRIAL.receipt.json.
-This cannot authorize submission, consume a confirmation or select a different
-population. A score change on a fixed historical slate has no such authority.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +22,7 @@ PINS = {
     "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
     "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
     "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
-    "evaluator": "ed1c7fba3060054f2c484f357424dd7cfae4e70764a4250aee275727b38f9b78",
+    "evaluator": "e431f012586fb9d90a43b09143e105752441e729f210f84fbf80d44f804d833a",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -43,7 +36,6 @@ N_BAGS = 1012
 
 
 def decision_exposure(data: Path, exact: pl.DataFrame) -> dict:
-    """Bind the historical comparator to its label use, including supervised nulls."""
     path = checked(data / "tmp/historical_exposure_20261211/decision.parquet", DECISION_SHA)
     ledger = pl.read_parquet(path).sort("uid")
     ids = ["uid", "truth_key", "masked_c3"]
@@ -89,7 +81,6 @@ def anchors(data: Path, panel: pl.DataFrame) -> dict[str, np.ndarray]:
 
 
 def _issue_context(m: dict, report: dict) -> str:
-    """Bind a checkpoint's execution and comparators, excluding output paths and timing."""
     policy = report["training_policy"]
     context = dict(
         inputs={
@@ -111,7 +102,6 @@ def _issue_context(m: dict, report: dict) -> str:
 
 
 def register_publication(data, bindings, report, cells, outcomes):
-    """Register every development headline before disclosure, including failed diagnostics."""
     pinned = any(
         (bindings.get(k) or {}).get("sha256") == PINS[k] for k in ("packer_meta", "panel_meta", "issued_keys")
     )
@@ -180,7 +170,6 @@ def _verify_file(entry: dict, pin: str | None = None) -> Path:
 
 
 def check_report(m: dict, report: dict) -> None:
-    """Recheck material numeric gates even if the run was started with relaxed cutoffs."""
     require(m["schema"] == "casmi.v33.panel.v1" and m["diagnostic_only"] is True, "unknown panel")
     gates = report["validation_gates"]
     require(
@@ -235,7 +224,6 @@ def scoring_code(files: dict) -> dict[str, str]:
 
 
 def panel_protocol(m: dict, report: dict) -> dict:
-    """Check the feature row space and effective gate and scoring settings."""
     required = {"v13_C1": 48, "v13_C2": 559, "v13_C3": 405, "c3": 238, "all_1012": N_BAGS}
     require(required.items() <= report["cell_counts"].items(), "changed panel denominator")
     store = m.get("molecule_store")
@@ -359,7 +347,6 @@ def development_views(data: Path) -> tuple[pl.DataFrame, dict]:
 
 
 def anchor_check(data: Path) -> dict:
-    """Reproduce v32's archived scores from the census before comparing either reference."""
     panel, cells = development_views(data)
     canon = checked(data / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])
     raw = pl.read_parquet(canon, columns=["uid", "metric_key", "mk", "score", "is_alt_precursor_hyp"])
@@ -381,7 +368,6 @@ def anchor_check(data: Path) -> dict:
 
 
 def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dict, dict, dict]:
-    """Bind both complete tapes to the same roster and validate before any contrast."""
     panel, cells = development_views(data)
     canon = checked(data / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])
     census = pl.read_parquet(canon, columns=["uid", "metric_key", "mk", "smiles"]).sort("uid", "metric_key")
@@ -461,7 +447,7 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("control", type=Path, nargs="?")
     p.add_argument("trial", type=Path, nargs="?")
     p.add_argument(

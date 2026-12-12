@@ -1,10 +1,3 @@
-"""Predict release scores by conditioning on matched rank errors.
-
-Retrospective diagnostics only. Every map from public scores to predictions
-is built with the target lineages absent. Neither the covariance model nor
-the archive is a substitute for a blind public or acquisition replay.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +20,6 @@ PUBLIC_SIZE = 133
 
 
 def mechanisms(data: Path, panel: pl.DataFrame) -> np.ndarray:
-    """The popularity probes identify owners, without their public scores."""
     frame = pl.read_parquet(
         transfer.checked(data / W1, deltas.SOURCES[W1]),
         columns=["qid", "prior", "np_prior", "n_rows", "query_mass"],
@@ -54,13 +46,6 @@ def mechanisms(data: Path, panel: pl.DataFrame) -> np.ndarray:
 
 
 def covariance_components(rr, member, c2, attributes):
-    """Sampling covariance and a public-blind subspace of mechanism shifts.
-
-    For the latter, Q spans the centered covariates on C2. A random unit
-    vector u in that subspace shifts C2 means by u' Q' RR / sqrt(n).
-    Its covariance is invariant to units or duplicated features. No score
-    from another release is needed to construct an individual embedding.
-    """
     require(rr.ndim == 2 and np.all((rr >= 0) & (rr <= 1)), "invalid reciprocal ranks")
     require(
         member.shape == c2.shape == (len(rr),)
@@ -94,20 +79,16 @@ def covariance_components(rr, member, c2, attributes):
 
 @dataclass(frozen=True)
 class Forecast:
-    """A conditional forecast on all releases for one fixed training block."""
-
     train: np.ndarray
     offset: np.ndarray
     weights: np.ndarray
     covariance: np.ndarray | None = None
 
     def predict(self, y):
-        """Accept a vector of outcomes or columns of permutations."""
         return self.offset.reshape((-1,) + (1,) * (y.ndim - 1)) + self.weights @ y[self.train]
 
 
 def condition(train, mean, cov):
-    """Universal kriging with an unknown common offset and known covariance."""
     require(train.dtype == bool and train.shape == mean.shape and train.any(), "empty or invalid fit")
     block = cov[np.ix_(train, train)]
     ones = np.ones(train.sum())
@@ -183,7 +164,6 @@ def build_design(data, h, masks, rr, knockout, attributes):
 
 
 def choice_loss(pred, actual):
-    """Prespecified loss for choosing among transfer recipes, one family at a time."""
     i, j = np.triu_indices(len(actual), 1)
     d = pred[i] - pred[j]
     y = actual[i] - actual[j]
@@ -191,7 +171,6 @@ def choice_loss(pred, actual):
 
 
 def select(design, train, y):
-    """Inner holdouts see only still-available families. No outer labels enter."""
     losses = {k: [] for k in MENU}
     for group in np.unique(design.family[train]):
         validation = train & (design.family == group)
@@ -219,7 +198,6 @@ class Held:
 
 
 def crossfit(design, public, *, drop=None) -> Held:
-    """Withhold both endpoint lineages before forecasting a contrast."""
     family = design.family
     groups = sorted(set(family))
     i, j = np.triu_indices(len(family), 1)
@@ -268,7 +246,6 @@ def _matched(x, n):
 
 
 def summary(held: Held, use, actual):
-    """Use a common query and release denominator for all paired comparisons."""
     y = actual[use]
     if not len(y):
         return {"n": 0}
@@ -305,7 +282,6 @@ def cohorts(design, y):
 
 
 def _selection_loss(held, family, public):
-    """The apparent winner and choice made on independent inner folds."""
     loss = {}
     for key in (*MENU, "nested"):
         loss[key] = float(
@@ -349,11 +325,6 @@ def deletion_stress(design, public, held, actual, masks):
 
 
 def permutation_stress(design, public, draws=4096):
-    """Shuffle only within each lineage and recondition each forecast.
-
-    The primary kernel never reads public scores, so one matrix multiply
-    per held lineage refits all draws. Comparisons remain paired.
-    """
     rng = np.random.default_rng(20261211)
     f = design.family
     permuted = np.broadcast_to(public[:, None], (len(public), draws + 1)).copy()

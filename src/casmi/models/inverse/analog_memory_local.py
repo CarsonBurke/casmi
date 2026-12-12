@@ -1,11 +1,3 @@
-"""Evidence for a localized chemical edit supported by the same measured ion.
-
-A direct alignment constrains the product side of an observed cleavage. A
-neutral-loss alignment constrains its complement instead. Compare the whole
-rooted fragment, and allocate a measured pair once even when symmetric cuts,
-carrier hypotheses or hydrogen transfers offer repeated explanations.
-"""
-
 from __future__ import annotations
 
 import math
@@ -106,13 +98,6 @@ def _back_edges(a, b, map_a):
 
 @njit(cache=True)
 def same_root(a, b, x, y, ax, by, temp):
-    """Exact isomorphism of two connected fragments rooted at their cut ports.
-
-    Traverse the first graph from the port. On the second graph try eligible
-    children of each matched parent and backtrack on missing cycle edges.
-    Both fragments are native sides of one cut, so each rooted component has
-    one outgoing edge. The caller already checked identical atom counts.
-    """
     if not _typed(a[x], b[y]) or not (ax & _bit(x) and by & _bit(y)):
         return False
     order, parent, kind, cursor, map_a = temp
@@ -173,7 +158,6 @@ def same_root(a, b, x, y, ax, by, temp):
 
 @njit(cache=True, inline="always")
 def _agreement(hit, loss, value):
-    """Continuous weight from the residual on the aligned, unchanged side."""
     k = 6 if loss else 4
     z = np.int32(hit[k]) + 256 * np.int32(hit[k + 1])
     if z >= 32768:
@@ -193,7 +177,6 @@ def _total(values):
 
 @njit(cache=True)
 def _pairs(q, library, donor, rows, aligned, options, ends, links, amounts):
-    """Only donor peaks with a recorded cleavage need enter candidate loops."""
     qa = _total(q)
     if qa == 0:
         return
@@ -228,7 +211,6 @@ def _pairs(q, library, donor, rows, aligned, options, ends, links, amounts):
 
 @njit(cache=True)
 def _resolve(graph, donor, slot, d, hit, q, library, p, link, support, cover, temp):
-    """Track the best witness and its multiplicity for one assigned pair."""
     ip, loss = link[2], link[3]
     a, b = graph.whole[slot], donor.whole[d]
     at = graph.cut_off[slot] + hit[1]
@@ -350,7 +332,6 @@ def _batch(ids, graph, index, donor, query, library, rows, aligned):
 
 
 def measure(ids, graph, sites, archive, library, neighbors):
-    """Apply to a signed role or an inference-time collection of drawings."""
     n, k = graph.index.shape
     rows, aligned = neighbors.rows, neighbors.assignments
     if (

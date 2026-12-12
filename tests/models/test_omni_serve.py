@@ -1,6 +1,3 @@
-"""`casmi.omni.serve`: fwd-v2's spectrum handling as the evaluation's, the queries' readable spectra, and a store
-whose adduct ids would index other adducts refused before anything is packed."""
-
 import json
 from types import SimpleNamespace
 
@@ -174,7 +171,6 @@ POOL_KEYS = [(1, "A", 0), (1, "B", 1), (2, "C", 2), (2, "A", 0), (3, "D", 3), (3
 
 @pytest.fixture(scope="module")
 def cache(tmp_path_factory):
-    """The molecule cache as serve opens it (`MolStore` over its `CSRCache`: a root, so a pack names it)."""
     from casmi import molstore
     from casmi.cache import CSRCache
 
@@ -186,8 +182,6 @@ def cache(tmp_path_factory):
 
 
 def built_pool(cache, out, keys=POOL_KEYS, build=None, sourced=True):
-    """A built table's directory (`evaluate.pack`'s) over `cache`: keys (qid, ik14, cache row). `sourced` false: a
-    pool built before packs named their rows' cache rows."""
     from casmi.e2s.kpack import _drop_source, pack_store
 
     pack_store([(cache, i) for i in POOL_ORDER], out / "packed")
@@ -201,7 +195,6 @@ def built_pool(cache, out, keys=POOL_KEYS, build=None, sourced=True):
 
 
 def call_of(keys, rows):
-    """A prepared call (`ev.prepare`'s t, rows): keys (qid, ik14, the call's record), rows the records' cache rows."""
     t = pl.DataFrame({"qid": [k[0] for k in keys], "ik14": [k[1] for k in keys], "row": [k[2] for k in keys]},
                      schema={"qid": pl.Int32, "ik14": pl.String, "row": pl.Int64})
     return t, np.array(rows, np.int64)
@@ -209,9 +202,6 @@ def call_of(keys, rows):
 
 @pytest.mark.parametrize(("sourced", "how"), [(True, "source rows"), (False, "graphs")])
 def test_a_pools_records_gather_as_the_windows_byte_for_byte(cache, tmp_path, sourced, how):
-    """The call's records read from the pool's packed store in place equal the window's (`molstore_window`), every
-    packed column, the pair codes included, whether the pool names its rows' cache rows or not; a cache row two of
-    the call's SMILES name is one pool row."""
     from casmi.e2s.graphtable import molstore_window
     from casmi.e2s.kpack import GatheredStore
 
@@ -245,16 +235,12 @@ def test_a_pool_that_is_not_exactly_the_calls_is_refused(cache, tmp_path, monkey
 
 @pytest.mark.parametrize(("sourced", "how"), [(True, "source rows, 1 by graphs"), (False, "graphs")])
 def test_another_cache_row_holding_the_same_record_is_the_pools(cache, tmp_path, sourced, how):
-    """The call's (2, C) is the pool's alanine's enantiomer: another cache row, the same graph arrays and so the same
-    record, byte for byte; read from the pool."""
     pool, (t, rows) = serve.Pool(built_pool(cache, tmp_path, sourced=sourced)), call_of([(1, "A", 0), (2, "C", 1)],
                                                                                           [0, 6])
     assert pool.rows(t, cache, rows)[1] == how
 
 
 def test_a_pool_over_a_rebuilt_cache_is_checked_by_its_graphs(cache, tmp_path):
-    """A cache rewritten under a pool that names its rows (another generation of row numbers, `cache.generation_of`:
-    a rebuild writes another first index part) is not trusted to hold them: every record is checked by its graph."""
     import os
 
     out = built_pool(cache, tmp_path)
@@ -270,9 +256,6 @@ def test_a_pool_over_a_rebuilt_cache_is_checked_by_its_graphs(cache, tmp_path):
 
 
 def test_a_call_over_a_rebuilt_cache_takes_the_window_where_a_record_is_not_the_pools(cache, tmp_path):
-    """Source rows of another generation are not trusted, and a record whose graph is not the pool's then sends the
-    call to the window: the call's (2, C) is alanine drawn in another atom order, whose cache row the stale source
-    rows cannot speak for."""
     import os
 
     out = built_pool(cache, tmp_path)
@@ -290,8 +273,6 @@ def test_a_call_over_a_rebuilt_cache_takes_the_window_where_a_record_is_not_the_
 
 
 def test_a_pool_from_another_cache_is_checked_by_its_graphs(cache, tmp_path):
-    """A pool naming another cache's rows (a copy of the cache elsewhere, as a kernel mounts it) is checked as one
-    that names none: by every record's graph arrays."""
     out = built_pool(cache, tmp_path)
     meta = json.loads((out / "packed" / "packed.json").read_text())
     (out / "packed" / "packed.json").write_text(json.dumps(meta | {"source": str(tmp_path / "elsewhere")}))

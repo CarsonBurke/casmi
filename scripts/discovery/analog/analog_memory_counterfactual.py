@@ -1,5 +1,3 @@
-"""Issue counterfactual K1 support in the exact signed local-transducer offer order."""
-
 from __future__ import annotations
 
 import argparse
@@ -115,7 +113,6 @@ def open_all():
 
 
 def layout(owners, slots, tables, values):
-    """One virtual choice per physical equation, replicated for its two side and split bands."""
     owner, reverse, width = np.unique(owners, return_inverse=True, return_counts=True)
     start = np.repeat(width.cumsum() - width, width)
     index = np.zeros((len(owner), width.max(), 3), np.int32)
@@ -298,7 +295,7 @@ def load():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     with usage.Scope() as scope:

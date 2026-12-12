@@ -1,13 +1,3 @@
-"""Part 1 Track D: Full-coverage IonizeBayes audit on live v11-Unify & v12-Unify + SwapGuard + Miss Diagnosis.
-
-Strict compliance:
-  - ZERO sealed H2 access (`check_unsealed` on all paths),
-  - ZERO NIST, ZERO `pc_sids`, ZERO raw BPI (strictly within-molecule log-ratios & presence),
-  - Strict V4 zero-exposure (`v1-v4-full` & `v3-coupled` checkpoints trained V4-clean),
-  - Uses MolStore memmaps directly (zero RDKit hotpath; lazy RDKit fallback only for uncached written SMILES),
-  - Saves Top-16 v11/v12 finalists for W1/H1/NP500/SwapGuard to `--out-dir` for Part 2 sub-ppm audit.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -92,7 +82,6 @@ def _build_obs_from_parquet(
     *,
     is_corpus: bool = False,
 ) -> tuple[dict[int, BagObservation], dict[int, dict]]:
-    """Build per-qid BagObservation & stratum metadata from query spectra lists."""
     qids = queries_df["qid"].cast(pl.Int64).to_list()
     sps_list = queries_df["spectra"].to_list()
     needed = np.unique(np.concatenate([np.asarray(s, np.int64) for s in sps_list if len(s) > 0]))
@@ -164,7 +153,6 @@ def _predict_unique_smiles_both(
     models: dict[str, tuple[torch.nn.Module, dict]],
     device: torch.device,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Predict `(U, 33)` params for each model AND `(U, 54)` physchem via MolStore + lazy RDKit fallback."""
     t0 = time.monotonic()
     n = len(uniq_smiles)
     cache = mol_cache()
@@ -238,7 +226,6 @@ def _score_df_channels(
     *,
     group_by_formula: bool = True,
 ) -> dict[str, np.ndarray]:
-    """Score rows of `df` with IonizeBayes channels, centered within `(qid, formula)` or `(qid,)`."""
     n = df.height
     ch_names = (
         "ll_pol",
@@ -311,7 +298,6 @@ def _within_group_auc_mrr(
     *,
     by_formula: bool = True,
 ) -> dict:
-    """Compute mean within-group AUC (truth vs rivals in same formula or query) and standalone active MRR@25."""
     qids = df["qid"].to_numpy()
     forms = df["formula"].fill_null("").to_list() if ("formula" in df.columns and by_formula) else None
     aucs: list[float] = []
@@ -359,7 +345,6 @@ def _within_group_auc_mrr(
 
 
 def _eval_swapguard_vec(sg_r: pl.DataFrame, sg_p: pl.DataFrame, sc_r: np.ndarray, sc_p: np.ndarray) -> dict:
-    """Exact SwapGuard evaluation matching `_eval_swapguard` (expected-ties grouped_rr AND tie-break MRR)."""
     def _mrr_tiebreak(df: pl.DataFrame, sc: np.ndarray) -> float:
         sub = df.select("qid", "ik14", "is_true").with_columns(pl.Series("__sc", sc).fill_nan(None))
         ranked = (
@@ -422,7 +407,6 @@ def _compute_margin_z_and_z_ion(
     *,
     by_formula: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute per-row incumbent top1-top2 margin_z and zero-mean z-scored ionize channel (0 when inactive)."""
     grp = ["qid", "formula"] if by_formula else ["qid"]
     work = slots.select("qid", "formula").with_columns(
         pl.Series("__b", base_score).fill_nan(None),
@@ -468,7 +452,6 @@ def _fast_panel_rr(
     owners: pl.DataFrame,
     is_true: np.ndarray,
 ) -> np.ndarray:
-    """Fast exact MRR@25 (deduplicated by ik14/metric_key on top-K subset) aligned to `owners["qid"]`."""
     df = slots_sub.select("qid", "ik14").with_columns(
         pl.Series("__sc", scores),
         pl.Series("__t", is_true),
@@ -499,7 +482,6 @@ def _miss_diagnosis(
     meta_by_q: dict[int, dict],
     owners: pl.DataFrame,
 ) -> dict:
-    """Diagnose Top-8 misses: do truth and Rank-1 rival differ in acid/base functional groups?"""
     fg_cols = {
         "COOH": PHYSCHEM_NAMES.index("n_carboxylic_acid"),
         "phenol": PHYSCHEM_NAMES.index("n_phenol"),
@@ -594,7 +576,7 @@ def _miss_diagnosis(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--cache-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/caches")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/physics_trackd_20261203")
     ap.add_argument("--workers", type=int, default=4)

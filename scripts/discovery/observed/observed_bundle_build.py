@@ -1,5 +1,3 @@
-"""Build a query-independent serving asset using the existing signed physical arrays."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ def digest(path):
 
 @njit(cache=True)
 def ambiguous(skels, off, reps, capacity):
-    """Open addressing on the precomputed 64-bit certificate. Only representative rows matter."""
     slot = np.zeros(capacity, np.uint32)
     same = np.zeros(len(skels), np.uint32)
     for i in range(len(reps)):

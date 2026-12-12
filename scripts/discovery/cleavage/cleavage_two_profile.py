@@ -1,5 +1,3 @@
-"""Profile K2 decoding without reading any ranking outcome or training target."""
-
 from __future__ import annotations
 
 import json

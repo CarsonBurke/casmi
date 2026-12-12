@@ -1,5 +1,3 @@
-"""Matched Structure training with private sampling masks over immutable catalogue features."""
-
 from __future__ import annotations
 
 import os
@@ -28,7 +26,6 @@ TILE = 65_536
 
 
 def _addresses(active):
-    """Return compact physical slots and a reverse index with -1 for never-used slots."""
     slots = np.flatnonzero(active).astype(np.int32)
     index = np.full(len(active), -1, dtype=np.int32)
     index[slots] = np.arange(len(slots), dtype=np.int32)
@@ -36,13 +33,11 @@ def _addresses(active):
 
 
 def _cuts(slots, rows, tile):
-    """Locate all stream boundaries at once, keeping billion-byte offsets off the host."""
     ends = np.minimum(np.arange(tile, rows + tile, tile, dtype=np.int32), rows)
     return np.searchsorted(slots, ends)
 
 
 def _upload(source, slots):
-    """One sequential feature read for both replicas. Compact on GPU into the shared cache."""
     n = len(slots)
     bits = torch.empty((n + 1, rel_bank.WIDTH), dtype=torch.uint8, device="cuda")
     bits[-1].zero_()
@@ -79,7 +74,6 @@ def _upload(source, slots):
 
 @cache
 def _cache():
-    """Only persistent state across replicas is a public slot-to-bit lookup."""
     start = perf_counter()
     base.configure()
     bank, _ = rel_bank.open_bank()
@@ -97,7 +91,6 @@ def _cache():
 
 
 def _private(table, bits, index, signature):
-    """Hide all non-drawn rows, even if the other replica happened to draw them."""
     n = len(bits) - 1
     addresses = np.empty(len(table.slots) + 1, dtype=np.int32)
     addresses[:-1] = index[table.slots]
@@ -126,7 +119,6 @@ def _private(table, bits, index, signature):
 
 
 def run(i, role_path, expected, output):
-    """Enter with the physical role and an optional file descriptor from the trusted parent."""
     start = perf_counter()
     proof = fit_structure_bank.receipt(BANK)["draws"][i]
     require(proof["pairs"] == expected, "wrong physical donor")

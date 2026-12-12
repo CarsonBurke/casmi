@@ -1,5 +1,3 @@
-"""Fixed-coefficient accounting, intervention invariants and before/after ordering."""
-
 from itertools import permutations
 
 import numpy as np

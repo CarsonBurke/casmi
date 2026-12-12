@@ -1,5 +1,3 @@
-"""Exact elemental routes and array-only tailoring for neutral edit search."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -80,7 +78,6 @@ del _FIRST, _a, _b
 
 
 def source_formulas(target: str, depth: int = 2) -> frozenset[str]:
-    """Neutral donor formulas whose signed delta is supported by the requested tailoring depth."""
     if depth not in (1, 2):
         raise ValueError("tailoring depth must be 1 or 2")
     try:
@@ -95,7 +92,6 @@ def source_formulas(target: str, depth: int = 2) -> frozenset[str]:
 
 
 def planned(delta: Delta, remaining: int) -> Iterator[Move]:
-    """One-step commits and viable first legs. The final round emits only the requested formula."""
     yield from DIRECT.get(delta, ())
     if remaining > 1:
         if delta != ZERO and delta in DIRECT:
@@ -106,8 +102,6 @@ def planned(delta: Delta, remaining: int) -> Iterator[Move]:
 
 @dataclass(frozen=True)
 class Bridge:
-    """One directed bridge cut with original atom indices on the detached side."""
-
     anchor: int
     root: int
     side: np.ndarray
@@ -135,7 +129,6 @@ def _component(bonds, anchor, root):
 
 
 def bridges(graph: Graph) -> Iterator[Bridge]:
-    """Both sides of each single bridge, computed once for a parent."""
     anchors, roots = np.nonzero(np.triu(graph.bonds == 1, 1))
     for a, b in zip(anchors.tolist(), roots.tolist(), strict=True):
         side = _component(graph.bonds, a, b)
@@ -164,7 +157,6 @@ def templates() -> dict[str, Template]:
 
 @njit(cache=True)
 def _rooted_match(element, hs, bonds, target_element, target_hs, target_bonds, root):
-    """Exact rooted labelled-graph match. Tailoring templates have at most 16 heavy atoms."""
     n = len(element)
     if element[root] != target_element[0] or hs[root] != target_hs[0]:
         return False
@@ -260,7 +252,6 @@ def _redox(graph: Graph, kind: str) -> Iterator[tuple[Graph, tuple[int, ...]]]:
 
 
 def tailor(graph: Graph, cuts: tuple[Bridge, ...], move: Move) -> Iterator[tuple[Graph, tuple[int, ...]]]:
-    """Products with touched parent atoms, for spectral site localization before certification."""
     if move.kind == "redox":
         yield from _redox(graph, move.target)
         return

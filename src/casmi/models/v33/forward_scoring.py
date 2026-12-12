@@ -1,21 +1,3 @@
-"""Shared Forward-v10/v8 GPU single-pass scoring, basis-invariant sketches, OOF routing, and compact `.npz` pack I/O.
-
-Designed for zero-stall GPU throughput and bounded host RSS:
-  - Reuses ``casmi.forward.serve_scorer`` (``load_native_forward_v5``, ``_ServeTrunkMod``,
-    ``_ServeEnergyMod``, ``compute_peak_posterior_attribution``, ``infer_query_shared_em``).
-  - Extracts in ONE GPU forward pass per unique molecule / scan:
-      1. Bag-joint ``ll_fwd`` + separate absence scalars (``ll_obs, unmatched_mass, smooth_log_m``).
-      2. Per-observed-peak ``peak_ll, peak_explained, peak_llr, peak_matched, obs_p_pred``,
-         exact 6-ch ``obs_attrib``, and basis-invariant 32-dim posterior-weighted
-         ``(obs_frag_sketch_32, obs_comp_sketch_32)``.
-      3. Sparse predicted-fragment pool (``p_pred >= min_p_pred``, top-K per ``(cand, scan)``)
-         with exact FP64 ion m/z matching ``item_table_v10``, 6-ch predicted attribution,
-         and 32-dim ``(frag_sketch_32, comp_sketch_32)`` for disagreement-ranked ``P_pred_absent``.
-  - Provides mmap-backed ``ReflibV10SketchStore`` for O(1) template sketch lookup.
-  - Provides sparse-indexed lossless ``.npz`` v33 pack serialization (~10x smaller than dense
-    ``(C, P, 32)`` on disk) directly consumable by ``scripts/v33/train_e_v33.py``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -96,7 +78,6 @@ _K_R2 = 0x4CF5AD432745937F
 
 
 def _mix64_torch(x: torch.Tensor) -> torch.Tensor:
-    """Deterministic unsigned-equivalent 64-bit integer mixer in PyTorch (CPU & CUDA identical)."""
     z = x ^ ((x >> 30) & _MASK34)
     z = z * _K_MUL1
     z = z ^ ((z >> 31) & _MASK33)
@@ -111,16 +92,6 @@ def compute_token_sketch_basis_torch(
     bond_tok: torch.Tensor,
     bond_feat: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute strictly basis-invariant, permutation-invariant per-token 32-dim sketch basis `(T, 32)` fp32.
-
-    Layout of the 32 channels (identical across molecules, checkpoints, folds, CPU & GPU):
-      - ``[0..15]`` (16 dims): Signed CountSketch of permutation-invariant WL/Morgan radius-0,1,2
-        atom-environment hashes (weights 0.5, 1.0, 1.0).
-      - ``[16..23]`` (8 dims): Chemical substructure provenance indicators:
-        ``[is_arom, is_ring, is_hetero, is_sp2, is_sp3, is_fused_ring, degree/4, atom_count_one]``.
-      - ``[24..31]`` (8 dims): Scale-free elemental composition indicators:
-        ``[is_C, is_N, is_O, is_S, is_P, is_Halogen, total_H/4, other_or_charged]``.
-    """
     dev = tok_feat.device
     T = int(tok_feat.shape[0])
     basis = torch.zeros((T, SKETCH_FULL_DIM), device=dev, dtype=torch.float32)
@@ -190,7 +161,6 @@ def compute_token_sketch_basis_torch(
 
 @njit(cache=False, nogil=True)
 def _mix64_i64(x: np.int64) -> np.int64:
-    """Bit-for-bit identical 64-bit integer mixer to ``_mix64_torch`` in Numba (signed int64 wrap)."""
     m34 = np.int64((1 << 34) - 1)
     m33 = np.int64((1 << 33) - 1)
     k1 = np.int64(0x2545F4914F6CDD1D)
@@ -209,7 +179,6 @@ def compute_mol_atom_sketch_basis_numba(
     bonds: np.ndarray,
     bond_feat: np.ndarray,
 ) -> np.ndarray:
-    """Numba CPU implementation bit-for-bit matching ``compute_token_sketch_basis_torch`` (r1+r2 WL + prov + elem)."""
     n = atom_feat.shape[0]
     basis = np.zeros((n, SKETCH_FULL_DIM), dtype=np.float32)
     if n == 0:
@@ -339,11 +308,6 @@ def compute_peak_q_unif_sketches_numba(
     ppm: float = 15.0,
     abs_tol: float = 0.005,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Track 245 winning ``q_unif`` min-cut uniform per-peak 32-dim ``(frag_sketch_32, comp_sketch_32)`` kernel.
-
-    Zero GPU required, 100% fold-invariant, exact basis alignment with ``compute_token_sketch_basis_torch``.
-    Returns ``(frag_sk (P, 32) f16, comp_sk (P, 32) f16, matched (P,) u8, entropy (P,) f16)``.
-    """
     n_p = peak_mz.shape[0]
     n_atoms = atom_basis.shape[0]
     n_u = formula_mass.shape[0]
@@ -527,14 +491,6 @@ def retrieve_top_templates_pure_sim(
     min_abs_dm: float = 0.0,
     filter_query_copies: bool = False,
 ) -> list[dict[str, Any]]:
-    """Retrieve top-M templates by PURE spectral similarity across ALL non-excluded ``reflib_v2`` spectra.
-
-    - Zero hardcoded ``c1_share=0.5`` quota and zero hardcoded ``|dM| >= 0.05`` cutoff (default
-      ``min_abs_dm=0.0``; set ``> 0.0`` only for ablation).
-    - Pools BOTH precursor-matched same-formula isomers (``dM ≈ 0``) AND fragment/neutral-loss
-      inverted-index shifted analogs (``|dM| > 0``), deduplicates by ``spec_id``, and takes the
-      top-``max_templates`` strictly by descending spectral similarity!
-    """
     from casmi.retrieval.reflib_v2 import search_references
 
     if not scans or max_templates <= 0:
@@ -551,7 +507,6 @@ def normalize_subset_sketch_torch(
     raw_sum: torch.Tensor,
     n_mol_atoms: torch.Tensor,
 ) -> torch.Tensor:
-    """Convert raw summed atom-basis vector into bounded scale-free 32-dim sketch in `[-1, 1]`."""
     out = torch.zeros_like(raw_sum, dtype=torch.float32)
     cs = raw_sum[..., :_COUNT_SKETCH_DIM]
     cs_norm = torch.linalg.vector_norm(cs, dim=-1, keepdim=True).clamp(min=1e-6)
@@ -570,7 +525,6 @@ def normalize_subset_sketch_torch(
 
 
 def normalize_subset_sketch_np(sketch_32: np.ndarray) -> np.ndarray:
-    """Re-normalize the 16-dim CountSketch block of an averaged 32-dim sketch (e.g. after 2-fold mean)."""
     arr = np.nan_to_num(np.asarray(sketch_32, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0).copy()
     if arr.size == 0:
         return arr
@@ -582,7 +536,6 @@ def normalize_subset_sketch_np(sketch_32: np.ndarray) -> np.ndarray:
 
 
 def _fold_32_to_16_np(sk32: np.ndarray) -> np.ndarray:
-    """Deterministic basis-invariant compression from 32-dim sketch -> 16-dim half-sketch."""
     s = np.nan_to_num(np.asarray(sk32, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     out = np.zeros(s.shape[:-1] + (16,), dtype=np.float32)
     if s.size == 0:
@@ -606,12 +559,6 @@ def pack_frag_comp_sketch(
     comp_32: np.ndarray,
     sketch_dim: int = DEFAULT_SKETCH_DIM,
 ) -> np.ndarray:
-    """Pack `(frag_sketch_32, comp_sketch_32)` into unified `sketch_dim` tensor in the exact shared basis.
-
-    - ``sketch_dim == 64``: exact concatenation ``[frag_32, comp_32]``.
-    - ``sketch_dim == 32`` (default): exact basis-invariant ``[fold16(frag_32), fold16(comp_32)]``
-      so unshifted peaks align via the first 16 dims and ``+ΔM`` shifted peaks via the last 16 dims!
-    """
     d = int(sketch_dim)
     f = np.nan_to_num(np.asarray(frag_32, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
     c = np.nan_to_num(np.asarray(comp_32, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
@@ -638,7 +585,6 @@ def _compute_slot_frag_comp_sketches(
     indexed: Mapping[str, torch.Tensor],
     chunk_slots: int = 2048,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute per-fragment-slot `(SL, 32)` normalized `(frag_sketch_32, comp_sketch_32)` on GPU."""
     tok_feat = indexed["tok_feat"]
     bond_tok = indexed["bond_tok"]
     bond_feat = indexed["bond_feat"]
@@ -692,7 +638,6 @@ def _compute_slot_frag_comp_sketches(
 
 
 def _lane_mz_tables(n_items: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Precompute lane mass offsets & carrier/dehydration/NL64 flags matching ``item_table_v10`` bit-for-bit."""
     base_delta = np.zeros(n_items, dtype=np.float64)
     is_c1 = np.zeros(n_items, dtype=np.bool_)
     is_h2o = np.zeros(n_items, dtype=np.float32)
@@ -730,7 +675,6 @@ def _compute_row_sketches_and_cuts(
     slot_comp_sk: torch.Tensor | None,
     n_rows: int,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-    """Aggregate fragment-level sketches (salience-softmax within each formula row) and min-cuts `(R,)`."""
     dev = pair_row.device
     pr = pair_row.long().clamp(0, max(n_rows - 1, 0))
     pf = pair_frag.long()
@@ -782,9 +726,6 @@ def _compute_obs_p_pred_and_sketches(
     row_frag_sk: torch.Tensor | None,
     row_comp_sk: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
-    """Compute exact per-observed-peak `obs_p_pred (Q,)`, `obs_ent (Q,)`, posterior-weighted
-    `obs_frag_sketch_32 (Q, 32)` & `obs_comp_sketch_32 (Q, 32)`, and per-spectrum partition `z_s_safe (S,)`.
-    """
     dev = log_p_det.device
     Q = int(peak_spec.shape[0])
     R, n_items = int(log_p_det.shape[0]), int(log_p_det.shape[1])
@@ -882,11 +823,6 @@ def _extract_sparse_predicted_peaks_gpu(
     min_p_pred: float = 1e-3,
     top_k_per_spec: int = 48,
 ) -> dict[str, np.ndarray]:
-    """Extract top-K sparse predicted-fragment peaks `(p_pred >= min_p_pred)` per spectrum on GPU.
-
-    Returns compact CPU numpy arrays grouped in ascending ``spec_idx`` order so callers can slice
-    each ``(cand, scan)`` in O(1) via ``pred_off[s] : pred_off[s+1]``.
-    """
     dev = p_rj_nd.device
     R, n_items, D_dom = p_rj_nd.shape
     S_v = int(n_valid_specs)
@@ -979,7 +915,6 @@ def _forward_v33_batch(
     top_k_pred: int = 48,
     allow_overflow: bool = False,
 ) -> dict[str, Any]:
-    """Single-pass GPU forward for one ragged batch returning ll, per-peak, 6-ch attrib, sketches & sparse pred peaks."""
     full = batch | matching
     indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
     dev = indexed["row_spec"].device
@@ -1394,12 +1329,6 @@ def score_bags_v33_single_pass(
     min_shape: RaggedShape | None = None,
     shape_headroom: float = 1.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Single-pass GPU scorer extracting ll_fwd, absence scalars, per-peak scores, 6-ch attrib,
-    32-dim (frag, comp) sketches, and sparse predicted-absent peaks in ONE trunk pass!
-
-    Strictly preserves per-candidate adducts (``cand_adducts``) without overwriting with query-level
-    ``[M+H]+``, deduplicating molecules across queries via ``first_unique``.
-    """
     t0 = time.monotonic()
     cand_mol_idx = np.asarray(cand_mol_idx, dtype=np.int64)
     cand_q_idx = np.asarray(cand_q_idx, dtype=np.int64)
@@ -1961,7 +1890,6 @@ def score_bags_v33_single_pass(
 
 
 def _extract_excluded_folds_from_cfg(raw_cfg: Mapping[str, Any], *, source_label: str) -> set[int]:
-    """Extract & audit OOF excluded skeleton folds from a Forward config dict (fail-closed on overlap)."""
     found: set[int] = set()
     oof_blocks: list[Mapping[str, Any]] = []
     if isinstance(raw_cfg.get("oof_exclusion"), Mapping):
@@ -1994,7 +1922,6 @@ def _extract_excluded_folds_from_cfg(raw_cfg: Mapping[str, Any], *, source_label
 
 
 def verify_oof_ckpt_excluded_folds(ckpt_path: Path | str, required_folds: set[int]) -> set[int]:
-    """Fail-closed verification that ``ckpt_path`` (and any Stage-1 ``init_ckpt``) excludes ``required_folds``."""
     ckpt_p = Path(ckpt_path)
     raw_cfg: dict[str, Any] = {}
     sib = ckpt_p.parent / "config.json"
@@ -2033,7 +1960,6 @@ def verify_oof_ckpt_excluded_folds(ckpt_path: Path | str, required_folds: set[in
 
 
 def route_fold_to_group(fold_id: int) -> str:
-    """Map canonical 4-fold skeleton-disjoint ``fold_id`` -> ``'foldA'`` ({0,1}) or ``'foldB'`` ({2,3})."""
     f = int(fold_id)
     if f in (0, 1):
         return "foldA"
@@ -2043,8 +1969,6 @@ def route_fold_to_group(fold_id: int) -> str:
 
 
 class ReflibV10SketchStore:
-    """Memory-mapped reader for ``data/cache/reflib_v2_v10_sketches/``."""
-
     def __init__(self, store_dir: Path | str) -> None:
         self.root = Path(store_dir)
         self.spec_off = np.load(self.root / "spec_off.npy", mmap_mode="r")
@@ -2092,7 +2016,6 @@ class ReflibV10SketchStore:
 
 
 def _same_formula_to_ids(sf: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray | None, bool]:
-    """Compress transitive equivalence relation ``same_formula (C, C)`` into ``formula_id (C,) int32``."""
     C = int(sf.shape[0])
     if C == 0:
         return np.zeros(0, dtype=np.int32), True
@@ -2106,12 +2029,6 @@ def _same_formula_to_ids(sf: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray | N
 
 
 def save_v33_pack_npz(path: Path | str, bags: Sequence[Mapping[str, Any]], *, compress: bool = False) -> Path:
-    """Save a list of v33 bags into a compact, zero-pickle, sparse-indexed `.npz` archive.
-
-    Stores ``attrib (C, P, 6)`` and ``cand_sketch (C, P, D_sk)`` strictly on active ``(c, p)``
-    cells (typically ~20-30% of cells), saving ~8-10x disk & I/O while reconstructing identical
-    v33 bag dicts for ``collate_v33_bags`` and ``scripts/v33/train_e_v33.py``.
-    """
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     N = len(bags)
@@ -2366,7 +2283,6 @@ def save_v33_pack_npz(path: Path | str, bags: Sequence[Mapping[str, Any]], *, co
 
 
 def load_v33_pack_npz(path: Path | str) -> list[dict[str, Any]]:
-    """Load a compact sparse-indexed `.npz` v33 pack into standard bag dicts for ``collate_v33_bags``."""
     with np.load(Path(path), allow_pickle=False) as z:
         header = json.loads(bytes(z["meta_json_u8"].tobytes()).decode("utf-8"))
         N = int(header["n_bags"])

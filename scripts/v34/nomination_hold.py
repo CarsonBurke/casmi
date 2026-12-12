@@ -1,5 +1,3 @@
-"""Acquisition-matched multiway choices on the paired study's internal held role."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ def separate(pairs):
 
 
 def roster():
-    """Generate cells only on held rows. Authenticate and inspect fit IDs for embargoes."""
     parent = json.loads(checked(META, MANIFEST).read_bytes())
     require(parent["sha256"] == PAIR_SHA, "wrong paired population")
     pairs = pl.read_parquet(checked(PAIRS, PAIR_SHA))

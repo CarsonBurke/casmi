@@ -1,9 +1,3 @@
-"""Score the two sets of six published forecasts against independent aggregate grades.
-
-No per-query or training data are opened. The no-change forecast uses the
-results available at prediction time, including the original support.
-"""
-
 from __future__ import annotations
 
 import hashlib

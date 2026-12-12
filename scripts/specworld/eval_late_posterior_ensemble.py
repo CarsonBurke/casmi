@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Evaluate zero-retraining Late Issuer-Level Posterior Ensembles (Arm 9A 2-way & Arm 9B 3-way)
-strictly OOF on W1 (fold f only on val-fold f) and full 5-fold on blind H1, blind NP500,
-official protocol_panel vs .526 v8, and 3/3 SwapGuard.
-"""
 from __future__ import annotations
 
 import argparse
@@ -73,7 +69,6 @@ def _score_member_w1_oof(
     w1_owners: pl.DataFrame,
     folds: dict[int, int],
 ) -> np.ndarray:
-    """Strict 100% OOF W1 log-posteriors: fold f scores ONLY val-fold f queries."""
     w1_c1 = _panel_df_with_c1(w1_base, spec.c1_scores_dir, "w1")
     plugs = _panel_plugs(spec, "w1")
     qids_arr = w1_c1["qid"].to_numpy()
@@ -110,7 +105,6 @@ def _blend_log_posteriors(
     *,
     mode: str = "linear_prob",
 ) -> np.ndarray:
-    """Exact per-query canonical-`metric_key`-deduplicated `log_softmax` late posterior ensemble."""
     return blend_multi_issuer_log_posteriors(
         log_ps,
         weights,
@@ -121,7 +115,6 @@ def _blend_log_posteriors(
 
 
 def _is_c1_counterfactual_zeroed(df: pl.DataFrame) -> bool:
-    """Detect when `_count_c1_counterfactual_r1_flips` has zeroed C1 columns so we never reload C1 sidecars."""
     if df.is_empty() or "c1_prob" not in df.columns:
         return False
     max_p = float(df["c1_prob"].cast(pl.Float64).fill_null(0.0).max() or 0.0)
@@ -134,8 +127,6 @@ def _is_c1_counterfactual_zeroed(df: pl.DataFrame) -> bool:
 
 
 class _LateEnsembleSwapGuardAdapter:
-    """Minimal adapter exposing `.issue_top25()` so official `_run_terminal_swapguard` runs unmodified."""
-
     def __init__(
         self,
         models: list[Any],
@@ -330,7 +321,7 @@ def _eval_and_save(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument(
         "--suite",
         choices=("v17", "v18", "v18_champions"),

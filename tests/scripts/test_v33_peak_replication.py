@@ -1,5 +1,3 @@
-"""Independent-arm, batching, support and paired density checks with miniature models."""
-
 from dataclasses import replace
 
 import numpy as np

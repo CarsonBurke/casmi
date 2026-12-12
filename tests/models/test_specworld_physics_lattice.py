@@ -1,5 +1,3 @@
-"""Verify lattice normalization and the sparse likelihood on exact small graphs."""
-
 import torch
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS

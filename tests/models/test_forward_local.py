@@ -1,5 +1,3 @@
-"""Local forward model: same likelihood contract as the graph model on the shared toy data."""
-
 from __future__ import annotations
 
 import torch
@@ -42,7 +40,6 @@ def test_local_normalised_and_trainable(setup):  # noqa: F811
 
 
 def test_local_padding_and_pair_codes_inert(setup):  # noqa: F811
-    """Outputs and gradients do not depend on padding, placement, or whether pair codes were collated."""
     store, spectra = setup
     items = [(1, [3, 4]), (0, [0, 1, 2]), (2, [7])]
     tight = _shape(store, spectra, items)

@@ -1,5 +1,3 @@
-"""Training labels only. Locate authenticated donor contacts after pre-menu key removal."""
-
 from argparse import ArgumentParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,7 +26,6 @@ K = 128
 
 @njit(cache=True, nogil=True)
 def rank_supplied(positions, start, offset, values, pairs, truth, duplicates):
-    """Use physical id to break exact price ties. Scan covered owners alone."""
     out = np.empty(len(pairs), np.int32)
     for p in range(len(pairs)):
         i, sid = pairs[p, 0], pairs[p, 1]
@@ -58,7 +55,6 @@ def rank_supplied(positions, start, offset, values, pairs, truth, duplicates):
 
 @njit(cache=True, nogil=True)
 def rank_measured(prefix, tail, pairs, hidden):
-    """Raw frozen-price ordering with exact refill from the next issued slot."""
     out = np.zeros(len(pairs), np.int32)
     for t in range(len(pairs)):
         i, sid = pairs[t, 0], pairs[t, 1]
@@ -174,6 +170,6 @@ def issue(pin):
 
 
 if __name__ == "__main__":
-    p = ArgumentParser(description=__doc__)
+    p = ArgumentParser()
     p.add_argument("pin")
     issue(p.parse_args().pin)

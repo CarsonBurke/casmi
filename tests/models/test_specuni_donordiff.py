@@ -1,14 +1,3 @@
-"""Unit tests for SpecUni Stage-2b FormulaDonorDiffRefiner integration.
-
-Verifies:
-  1. 100% backward compatibility with existing checkpoints (no `use_regio_donor_refiner` key -> bit-exact `0.0` diff).
-  2. Zero-init step-0 exact identity (`r_regio == 0.0` bit-exact on attachment).
-  3. Absent donors (`library=None`, `R=0`, masked donors) -> bit-exact `0.0` diff vs NoRAG even after training.
-  4. Exact within-formula zero-mean, singleton formula exact `0.0`, and zero self-match leak (`same_metric_key`).
-  5. Candidate permutation equivariance & formula-ID relabeling invariance (`atol=1e-5`) + `score_0` / `score_0_c1` isolation.
-  6. `CE <= 0.0 == CE = NaN` invariance + finite nonzero gradients across all `lib_readout` and `regio_refiner` params.
-"""
-
 from __future__ import annotations
 
 from dataclasses import asdict

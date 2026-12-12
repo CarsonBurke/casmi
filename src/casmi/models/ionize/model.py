@@ -1,9 +1,3 @@
-"""IonizeBayesNet: fast hybrid Edge-Aware GINE + Sparse WL Count-FP + Acid-Base PhysChem model.
-
-Predicts a compact 33-float physical ionization/lability parameter vector per molecule M, completely
-independent of the query spectrum so candidate inference runs once per unique structure (~10k mols/s).
-"""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -89,8 +83,6 @@ class SwiGLUBlock(nn.Module):
 
 
 class AtomBondEncoder(nn.Module):
-    """Embeds the 9 discrete atom features and 3 discrete bond features from PackedGraphs."""
-
     ATOM_VOCABS = (32, 8, 8, 8, 2, 4, 12, 8, 8)
     BOND_VOCABS = (8, 2, 2)
 
@@ -119,8 +111,6 @@ class AtomBondEncoder(nn.Module):
 
 
 class GINELayer(nn.Module):
-    """Residual Edge-Aware GINE layer with LayerNorm and SwiGLU FFN."""
-
     def __init__(self, d: int, dropout: float = 0.10):
         super().__init__()
         self.norm1 = nn.LayerNorm(d)
@@ -153,13 +143,6 @@ class GINELayer(nn.Module):
 
 
 class MultiSiteGraphPool(nn.Module):
-    """Multi-scale pooling: mean + max + log1p-sum + H learned attention heads.
-
-    Physically critical: gas-phase acidity, proton affinity, Na+ chelation, and CID lability are
-    dominated by the SINGLE strongest acidic/basic/chelating/labile site (`max` + attention heads),
-    not just the molecular mean.
-    """
-
     def __init__(self, d: int, n_heads: int = 4):
         super().__init__()
         self.d = d
@@ -281,20 +264,17 @@ class IonizeBayesNet(nn.Module):
         self.lib_pres_off = nn.Parameter(torch.zeros((c.n_train_libs, N_PRESENCE), dtype=torch.float32))
 
     def get_lib_alpha_off(self) -> torch.Tensor:
-        """Library adduct log-BPI offsets with enveda-180 (row 0) and [M+H]+ (col 0) pinned to 0."""
         off = self.lib_alpha_off.clone()
         off[0, :] = 0.0
         off[:, 0] = 0.0
         return off
 
     def get_lib_prec_off(self) -> torch.Tensor:
-        """Library precursor-logit offsets with enveda-180 (row 0) pinned to 0."""
         off = self.lib_prec_off.clone()
         off[0, :] = 0.0
         return off
 
     def get_lib_pres_off(self) -> torch.Tensor:
-        """Library presence logit offsets with enveda-180 (row 0) pinned to 0."""
         off = self.lib_pres_off.clone()
         off[0, :] = 0.0
         return off
@@ -314,7 +294,6 @@ class IonizeBayesNet(nn.Module):
         wl_off: torch.Tensor,
         physchem: torch.Tensor,
     ) -> torch.Tensor:
-        """Return `(B, 33)` physical parameter tensor in fp32."""
         n_mols = physchem.shape[0]
         if atom_feat.shape[0] > 0:
             h = self.ab_enc.encode_atoms(atom_feat)
@@ -363,7 +342,6 @@ def student_t_log_prob(
     log_scale: torch.Tensor,
     df: torch.Tensor,
 ) -> torch.Tensor:
-    """Exact Student-t log-density `log p(y | loc, scale, df)` (broadcast-safe, fp32)."""
     scale = torch.exp(log_scale.clamp(-3.0, 3.0))
     z = (y - loc) / scale
     half_df = 0.5 * df
@@ -382,7 +360,6 @@ def eval_ce_curve_torch(
     c1: torch.Tensor,
     c2: torch.Tensor,
 ) -> torch.Tensor:
-    """Evaluate `g(CE) = c1 * x + c2 * x^2` with `x = (CE - 20.0) / 40.0` (clamped CE in [5, 120])."""
     x = (ce.clamp(5.0, 120.0) - 20.0) / 40.0
     return c1 * x + c2 * (x * x)
 
@@ -392,7 +369,6 @@ def eval_step_curve_torch(
     c2: torch.Tensor,
     dstep: torch.Tensor,
 ) -> torch.Tensor:
-    """Canonical stepped 20/40/60 eV log-BPI relative to 20 eV."""
     g20 = torch.zeros_like(c1)
     g40 = c1 * 0.5 + c2 * 0.25
     g60 = c1 * 1.0 + c2 * 1.0

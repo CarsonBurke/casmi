@@ -1,12 +1,3 @@
-"""Spectra of every roster bag as fixed-width arrays a GPU indexes directly: no per-step host work for peaks.
-
-Per scan: its `PEAKS` most intense peaks, sorted by m/z (`mz` float32, `inten` float16 relative to the scan's base
-peak, zero-padded), the measured precursor m/z, adduct id, adduct-corrected neutral mass, polarity and collision
-energies (min, mean, max eV; NaN -> 0 with `has_ce`). `row_of[scan]` maps a spectrum-store row to its pack row.
-
-    uv run python -m casmi.crossfit.pack
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,10 +17,7 @@ def _top(mz_all, it_all, off, scans, mz, inten, count):
         a, b = off[scans[i]], off[scans[i] + 1]
         n = b - a
         it = it_all[a:b]
-        if n > PEAKS:
-            keep = np.sort(np.argsort(-it)[:PEAKS])  # the store keeps peaks in m/z order
-        else:
-            keep = np.arange(n)
+        keep = np.sort(np.argsort(-it)[:PEAKS]) if n > PEAKS else np.arange(n)
         top = it.max() if n else 1.0
         for j, k in enumerate(keep):
             mz[i, j] = mz_all[a + k]

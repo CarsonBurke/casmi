@@ -1,5 +1,3 @@
-"""Answer-free upper bounds on rank sensitivity to post-issue rival deletion on fixed Direct slates."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ MAX_WEIGHT = max(0.85 / 607, 0.15 / 238)
 
 
 def _destinations(base, positions, proposal, rr):
-    """Give each candidate its interval over any unresolved key tie."""
     x = proposal[positions]
     d = base[positions]
     order = np.lexsort((-d, -x))
@@ -31,7 +28,6 @@ def _destinations(base, positions, proposal, rr):
 
 
 def worst_case(base, eligible, before, after, formula=None):
-    """Maximum for any hypothetical true slot with all incumbent keys present, including fixed rivals."""
     above, tied = place(base[None, :], base[:, None])
     rr = expected_rr(above.sum(1), tied.sum(1) - 1)
     selected = np.flatnonzero(eligible)

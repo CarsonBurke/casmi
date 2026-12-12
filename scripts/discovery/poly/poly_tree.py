@@ -1,5 +1,3 @@
-"""Sparse original-slot lookup of signed postorder fragmentation schedules."""
-
 from pathlib import Path
 from typing import NamedTuple
 
@@ -24,8 +22,6 @@ class Schedule(NamedTuple):
 
 
 class Trees:
-    """One word per postorder vertex and tree, shared by all slots of each graph."""
-
     def __init__(self, position, start, size, words, device):
         self.position = torch.tensor(position, device=device, dtype=torch.int64)
         self.start = torch.tensor(start, device=device, dtype=torch.int32)
@@ -45,12 +41,6 @@ class Trees:
         return self.size[self._rows(positions)].abs()
 
     def gather(self, positions, length, variant=0):
-        """Postorder to original local atom, postorder parent, native bond, child count.
-
-        All fields are contiguous int32 with shape [len(positions),length].
-        A root has parent -1 and bond 0. Padding slots are addressed by -1,
-        with output (atom=0,parent=-1,bond=0,children=0).
-        """
         if not 1 <= length <= 128:
             raise ValueError("invalid atom bucket")
         if isinstance(variant, int):

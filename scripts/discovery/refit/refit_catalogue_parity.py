@@ -1,5 +1,3 @@
-"""Drawing drift at fixed catalogue identity. No scores or spectrum inputs."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ from scripts.discovery.refit_structure_build import _packed
 
 
 def _compare(left, right, multiple):
-    """Tanimoto in each bit family. Treat equal empty torsion sets as a full match."""
     a = left.view(np.uint64)
     b = right.view(np.uint64)
     intersection = np.bitwise_count(a & b).sum(1)

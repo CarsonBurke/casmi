@@ -1,5 +1,3 @@
-"""Issue measured parent and protected-site ballots from the isolated 739 worker."""
-
 from __future__ import annotations
 
 import json

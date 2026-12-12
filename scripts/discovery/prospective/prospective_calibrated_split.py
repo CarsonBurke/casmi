@@ -1,5 +1,3 @@
-"""Prepare two family-disjoint physical training projections on FIT only."""
-
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +23,6 @@ GRANTS = dict(allow_promotion=False, allow_evaluation=False, fit_only=True)
 
 
 def split(folds, family):
-    """Cut by family before looking at retention, scores or acquisition content."""
     require(
         family.ndim == 1 and folds.shape == family.shape and np.isin(folds, [1, 2, 3, 4]).all(),
         "wrong fitting rows",

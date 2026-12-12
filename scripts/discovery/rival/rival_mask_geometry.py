@@ -1,5 +1,3 @@
-"""Count all H-bridge products without materializing the complete edit expansion."""
-
 import json
 from time import perf_counter
 

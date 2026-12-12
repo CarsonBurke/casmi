@@ -1,5 +1,3 @@
-"""Scale-only and direction-only diagnostics, restricted to the exposed answer side."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +10,6 @@ from scripts.discovery.prospective_frame import require
 
 
 def known_group(readers, labels, supplied):
-    """After grading only, recover each offered native top-128 at its original composition."""
     bank, layout, z, _ = readers
     idx = np.flatnonzero(labels.cells["offered"])
     depth = rel_issue.DEPTH
@@ -51,8 +48,6 @@ def known_group(readers, labels, supplied):
 
 
 def calibration(p, term, valid, truth, family):
-    """Score derivative and a descriptive fixed-margin optimum. This never sets a price."""
-
     def g(beta):
         return control.moments(p, term, valid, truth, beta - 1.0)
 
@@ -80,7 +75,6 @@ def calibration(p, term, valid, truth, family):
 
 
 def movements(n, m, s):
-    """Disposition of one named energy n with respect to comparator m."""
     return dict(
         favorable=int((s & (n > 1e-5)).sum()),
         adverse=int((s & (n < -1e-5)).sum()),
@@ -93,7 +87,6 @@ def movements(n, m, s):
 
 
 def response(z, terms, valid, mask, target, labels):
-    """Test each competitive claim against every rival and also the fixed strongest one."""
     r = np.arange(len(z))
     eligible = mask.sum(1) > 1
     others = mask.copy()

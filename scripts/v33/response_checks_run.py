@@ -1,5 +1,3 @@
-"""Audit the published 16,850-pair training-only acquisition split. Judge use only."""
-
 from __future__ import annotations
 
 import hashlib

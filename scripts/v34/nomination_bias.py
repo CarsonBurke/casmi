@@ -1,5 +1,3 @@
-"""Training-only shortcut controls on balanced acquisitions with multiway alternatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,8 +15,6 @@ from scripts.v34 import nomination_bias_features as features
 
 @dataclass(frozen=True)
 class Grid:
-    """The candidate array contains indices into the same roster as the queries."""
-
     start: np.ndarray
     candidate: np.ndarray
     cell: np.ndarray
@@ -48,7 +44,6 @@ class Grid:
 
 
 def credits(start, score):
-    """Expected top-1 and reciprocal rank per candidate under uniform tie breaking."""
     k = np.diff(start)
     require(
         len(start) > 1
@@ -73,12 +68,6 @@ def credits(start, score):
 
 
 def conditional(grid, credit, mask):
-    """Observed and null scores after any query selection with all rival columns intact.
-
-    Shuffle the retained correct identities among retained scans within the same
-    cell. Since each candidate is the truth of exactly one scan in the cell,
-    the marginal assignment is uniform over the selected candidate indices.
-    """
     require(mask.dtype == bool and mask.shape == grid.cell.shape and mask.any(), "bad query mask")
     q, c = grid.query, grid.candidate
     eligible = mask[c]
@@ -89,7 +78,6 @@ def conditional(grid, credit, mask):
 
 
 def check_shuffle(grid, score, credit):
-    """Reindex queries and each candidate list independently of score or answer."""
     generator = np.random.default_rng(271828)
     query_order = generator.permutation(len(grid.cell))
     inverse = np.argsort(query_order)
@@ -107,7 +95,6 @@ def check_shuffle(grid, score, credit):
 
 
 def bounds(delta, component):
-    """Resample connected components, preserving every query and competition."""
     _, group = np.unique(component, return_inverse=True)
     n = group.max() + 1
     table = np.column_stack((np.bincount(group, weights=delta), np.bincount(group)))
@@ -123,7 +110,6 @@ def bounds(delta, component):
 
 
 def fit_scores(x, start, label, fold):
-    """Equal total weight per acquisition, half for its positive and half for rivals."""
     k = np.diff(start)
     require(
         set(fold) == {1, 2, 3, 4}
@@ -333,7 +319,7 @@ def run(grid_sha, reconstruct=False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--grid-sha", help="Authenticated incremental receipt. Omit for the metadata study.")
     parser.add_argument(
         "--reconstruct", action="store_true", help="Compare log arithmetic on the signed grid."

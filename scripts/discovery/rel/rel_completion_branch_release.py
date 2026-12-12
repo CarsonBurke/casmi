@@ -1,9 +1,3 @@
-"""Authenticated FIT-only operator rosters with addresses into a physical legal product stream.
-
-Within one operator all products are distinct. Across operators, digest equality is
-provisional until every proposed merge has passed the separate certificate check.
-"""
-
 from dataclasses import dataclass
 
 import numpy as np

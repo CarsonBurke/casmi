@@ -1,5 +1,3 @@
-"""Signed FIT-only comparison of two measured residual backgrounds."""
-
 from __future__ import annotations
 
 import sys

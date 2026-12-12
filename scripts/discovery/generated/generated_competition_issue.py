@@ -1,5 +1,3 @@
-"""One isolated view of held physical evidence and funded proposals only."""
-
 import sys
 from pathlib import Path
 

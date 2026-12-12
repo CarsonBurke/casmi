@@ -1,5 +1,3 @@
-"""Charge controls use the joint overlap calibration of their own training fit."""
-
 import pytest
 
 from scripts.discovery import charge_flux_prices as prices

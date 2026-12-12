@@ -1,9 +1,3 @@
-"""Forecast signed log ion heights from structural paths, with no intensity inputs.
-
-The fit sees matched targets. The decision takes two graphs at a single
-measurement, and reads its intensities only after forecasting both heights.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,12 +10,6 @@ WIDTH = LOCAL + 40
 
 
 def design(path, edit, context):
-    """An even midpoint and odd contrast under graph exchange.
-
-    Each depth contains log1p path count, mass fit and 18 log1p sums.
-    Separate average chemistry from multiplicity. No linked intensities,
-    mass-loss series, count of measured peaks or library features enter.
-    """
     n = len(path)
     depth = path.reshape(n, 2, 3, 20)
     count = np.expm1(depth[..., 0])
@@ -42,7 +30,6 @@ def design(path, edit, context):
 
 
 def center(values, owner):
-    """Within-scan centering. Independent reductions avoid leaking a preceding large scan."""
     start = np.r_[0, 1 + np.flatnonzero(np.diff(owner))]
     lengths = np.diff(np.r_[start, len(owner)])
     shape = (-1,) + (1,) * (values.ndim - 1)
@@ -58,7 +45,6 @@ class Observations:
     q: np.ndarray
 
     def batches(self, scans, eligible=None):
-        """Process complete queries in bounded memory. Only fitting restricts rows by label availability."""
         for lo in range(0, len(scans), 512):
             ids = scans[lo : lo + 512]
             length = self.off[ids + 1] - self.off[ids]
@@ -81,8 +67,6 @@ class Observations:
 
 
 class Moments:
-    """One pass over the active rows supplies nested regressions and sign controls."""
-
     def __init__(self, width):
         self.gram = np.zeros((width, width))
         self.xy = np.zeros((width, 2))
@@ -112,7 +96,6 @@ class Forecast:
 
 
 def fit(data, fit_pairs, valid, ratio):
-    """Estimate heights only on measured, mutually supported training ions."""
     if fit_pairs.dtype != bool or valid.dtype != bool or len(data.off) != 2 * len(fit_pairs) + 1:
         raise ValueError("Expected paired scan offsets and boolean masks")
     fit_rows = np.repeat(np.repeat(fit_pairs, 2), np.diff(data.off))
@@ -147,7 +130,6 @@ def fit(data, fit_pairs, valid, ratio):
 
 
 def predict(data, scans, models):
-    """Independent X-minus-Y scores, without pair identity or target columns."""
     scores = {name: np.zeros(len(scans)) for name in (*models, "flat", "no_midpoint")}
     for lo, ids, owner, _, mid, gap, height in data.batches(scans):
         observed = center(height, owner)

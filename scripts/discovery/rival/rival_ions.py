@@ -1,9 +1,3 @@
-"""Keep one rival across the observed ions before pooling a Direct contest.
-
-Only the listwise head learns coefficients. Its input is the full native v8
-per-acquisition tape, the matched comparative E, and formula equivalences.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -41,7 +35,6 @@ class Bag:
 
 
 def bags(menu, tape, common_e, d, sp):
-    """Yield just one measurement table at a time. Sort by graph to avoid origin-order ties."""
     n = len(menu.owner)
     ll = common_e["ll_fwd"]
     energy = common_e["log_L_E"]
@@ -88,7 +81,6 @@ def bags(menu, tape, common_e, d, sp):
 
 
 def _nearest(x, y):
-    """Nearest neighbor in a sorted spectrum. Prefer the lower mass at a tie."""
     loc = np.searchsorted(y, x)
     lo = np.maximum(loc - 1, 0)
     hi = np.minimum(loc, len(y) - 1)
@@ -96,7 +88,6 @@ def _nearest(x, y):
 
 
 def links(bag, live):
-    """Mutual nearest observed fragments, restricted to like adducts and Forward tolerance."""
     rows = [np.flatnonzero(live[a:b]) + a for a, b in zip(bag.off[:-1], bag.off[1:], strict=True)]
     edges = []
     for i, left in enumerate(rows):
@@ -116,12 +107,6 @@ def links(bag, live):
 
 
 def _contrast(value, w, degree):
-    """Signed support divided by the size of its individual ion contributions.
-
-    Sum(g_a-g_b)/sqrt(sum(degree*(g_a-g_b)**2)+floor), g=w*value.
-    Equal independent positive differences scale with sqrt(count). A clique
-    of exact repeats counts as one. The floor discounts tiny differences.
-    """
     g = w * value
     g -= g.mean(axis=0)
     margin = g.sum(axis=1)
@@ -138,7 +123,6 @@ def _against(z, rival):
 
 
 def raw(bag):
-    """Five coverage/profile contrasts and four contests, all higher-is-better."""
     k = len(bag.energy)
     matched, p, llr, ll, safe = np.moveaxis(bag.obs.astype(np.float64, copy=False), -1, 0)
     w = safe.mean(axis=0)
@@ -208,5 +192,4 @@ def transform(menu, tape, common_e, d, sp):
 
 
 def features(menu, tape, common_e):
-    """Frozen v8 only. Return ridge coordinates in the caller's original slot order."""
     return transform(menu, tape, common_e, *common_forward.load(FORWARD))

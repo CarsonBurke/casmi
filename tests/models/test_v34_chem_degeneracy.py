@@ -1,5 +1,3 @@
-"""A same-formula collision in Forward's molecule and fragment states."""
-
 import numpy as np
 import torch
 

@@ -1,5 +1,3 @@
-"""Product-ion features for exactly the original FIT one-edit precursor hypotheses."""
-
 from __future__ import annotations
 
 import json
@@ -73,7 +71,6 @@ def validate(h, x):
 
 
 def indexed(counts, groups, owners, query):
-    """Gather only exact recipient × group pairs. No match remains a fresh calculation."""
     if not np.array_equal(owners, np.sort(owners)) or (owners < 0).any() or (owners >= len(counts)).any():
         raise ValueError("unordered owners")
     off = np.r_[0, counts.cumsum()]

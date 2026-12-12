@@ -1,5 +1,3 @@
-"""Numerical recovery and rejection checks with no archive reads."""
-
 import numpy as np
 import pytest
 

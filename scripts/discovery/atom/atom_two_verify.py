@@ -1,5 +1,3 @@
-"""Check the concatenated GPU CSR and all product references."""
-
 from time import perf_counter
 
 import torch

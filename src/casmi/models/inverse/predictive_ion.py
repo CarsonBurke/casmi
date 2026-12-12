@@ -1,5 +1,3 @@
-"""Direct ion evidence relative to structures supported before the ion was added."""
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -14,7 +12,6 @@ POLICIES = ("list", "predictive", "inclusive", "solo")
 
 @torch.no_grad()
 def contributions(mass, area, weight, scans):
-    """Hold retrieval, transition and acquisition evidence fixed in every deletion."""
     signal = mass.reshape(*area.shape, -1).log1p()
     share = weight * scans.clamp_min(1).rsqrt()[:, None]
     return (signal - area.log1p()[..., None]) * share[:, None]
@@ -22,11 +19,6 @@ def contributions(mass, area, weight, scans):
 
 @torch.no_grad()
 def innovation(posterior, h, sign):
-    """Use sign=-1 for one direct factor removed, +1 for a second copy.
-
-    The matrix contains repeated rows inside each formula. This avoids forming
-    the four-dimensional array of pairwise posterior weights at every ion.
-    """
     ratio = (h * sign).exp()
     normalizer = torch.bmm(posterior, ratio)
     d = h - sign * normalizer.log()
@@ -63,8 +55,6 @@ def spectrum(peaks, context):
 
 
 class Reader(list_calibration.Reader):
-    """One unchanged scalar trajectory and four pre-update decision rules."""
-
     def __init__(self, arm):
         if arm != "shared":
             raise ValueError("unsupported training trajectory")

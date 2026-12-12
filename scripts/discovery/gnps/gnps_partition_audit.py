@@ -1,9 +1,3 @@
-"""Aggregate naming conventions in public GNPS2 metadata only.
-
-Partition 7 has no confirmed depositor trail in our sources. Never request
-peak data or retain a catalogue row, structure, owner key or accession.
-"""
-
 from __future__ import annotations
 
 import codecs
@@ -27,7 +21,6 @@ COUNT = 133671
 
 
 def catalogue(stream, digest, chunk=1 << 19):
-    """Stream a single JSON array of metadata objects. Discard consumed text."""
     decoder = json.JSONDecoder()
     utf = codecs.getincrementaldecoder("utf-8")()
     buf, pos, expect = "", 0, "["

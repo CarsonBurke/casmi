@@ -1,5 +1,3 @@
-"""Numerical source controls on synthetic slates, independent of development scores."""
-
 import json
 
 import numpy as np

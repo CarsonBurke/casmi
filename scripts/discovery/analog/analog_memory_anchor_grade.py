@@ -1,5 +1,3 @@
-"""Contrast reference-free coverage against reference-conditioned support on the same menu."""
-
 from __future__ import annotations
 
 import argparse
@@ -222,7 +220,7 @@ def grade(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--grade")
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

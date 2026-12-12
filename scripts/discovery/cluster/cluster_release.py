@@ -1,5 +1,3 @@
-"""Compile all authenticated molecular graphs with bounded separators."""
-
 import json
 
 import numpy as np

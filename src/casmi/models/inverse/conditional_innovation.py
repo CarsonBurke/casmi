@@ -1,5 +1,3 @@
-"""Estimate the part of an inverse energy explained by the measured path likelihood."""
-
 from __future__ import annotations
 
 import torch
@@ -11,7 +9,6 @@ ARMS = ("angular", "half", "scalar", "conditional")
 
 
 def familiar(prior: Tensor, native: Tensor, effect: Tensor, same: Tensor, sigma: Tensor) -> Tensor:
-    """Local marginal of exp(native), under the prior before native was added."""
     distance = (effect[:, :, None] - effect[:, None, :]) / sigma
     joint = (prior[:, None, :] - 0.5 * distance.square()).masked_fill(~same, -torch.inf)
     return joint.logsumexp(-1) - (joint - native[:, None, :]).logsumexp(-1)
@@ -26,11 +23,6 @@ def adjust(
     beta: Tensor,
     sigma: Tensor | None,
 ) -> Tensor:
-    """Keep native contrasts local to the formula and the physical resolution.
-
-    All tensors are on the restored (owner, offer) axis. Padding is a separate
-    group of finite placeholders until after all differences of log partitions.
-    """
     valid = groups >= 0
     same = groups[:, :, None] == groups[:, None, :]
     prior = torch.where(valid, prior, 0)
@@ -48,8 +40,6 @@ def adjust(
 
 
 class Reader(cooperative_cleavage.Reader):
-    """Calibrate the shared input evidence in the same objective as bond chemistry."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown native response")

@@ -1,5 +1,3 @@
-"""Opt-in admission for the guarded synthetic writer in the blind C3 comparison."""
-
 from pathlib import Path
 
 import numpy as np
@@ -195,7 +193,6 @@ def admit(path: Path, expected: str, baseline: Path, root: Path, out: Path) -> N
 
 
 def open_admitted_writer(path: Path, admission: Path) -> dict:
-    """Use the CPU-certified ancestry and recheck the files read by the GPU."""
     seal = read_json(admission)
     release = read_json(require_digest(path, seal["inputs"]["release"]))
     if (seal.get("format") != ADMISSION or release.get("format") not in (RELEASE, RELEASE_V4)

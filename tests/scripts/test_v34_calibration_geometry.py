@@ -1,5 +1,3 @@
-"""Exact rank geometry, subset invalidation and physical slate edge cases."""
-
 from itertools import combinations
 
 import numpy as np

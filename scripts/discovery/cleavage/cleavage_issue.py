@@ -1,5 +1,3 @@
-"""Issue physical order on conditioned menus before any answer is opened."""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +62,6 @@ def models(pin):
 
 
 def decisions(transfer, joint, transfer_miss, joint_miss, effects):
-    """Apply each evidence increment with its original outside probability."""
     single, paired, rewired = effects.unbind(0)
     offsets = torch.stack((transfer, transfer, joint, transfer, joint))
     miss = torch.stack((transfer_miss, transfer_miss, joint_miss, transfer_miss, joint_miss))
@@ -204,7 +201,7 @@ def load(pin, fit, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--role", choices=ROLES)
     args = parser.parse_args()

@@ -1,10 +1,3 @@
-"""Signed FIT training with arbitrary precursor groups and full physical targets.
-
-Keep the established worker separation, graph replay loop, holdout ancestry
-and model reader. A conventional same-inventory target is not a valid index
-after restoring raw carrier guesses, even for the same training owner.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +26,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def extras(menu, names=("groups", "mass")):
-    """Verify only columns needed beyond the table's signed physical data."""
     root = fit_routes_menu.ROOT
     raw = (root / "receipt.json").read_bytes()
     require(data.sha(np.frombuffer(raw, np.uint8)) == menu, "changed ancillary menu")
@@ -55,7 +47,6 @@ def extras(menu, names=("groups", "mass")):
 
 
 def linked_targets(table, labels, pin):
-    """No inference-time role may supply labels to the cross-formula optimizer."""
     n, k = fit_routes_menu.N, fit_routes_menu.K
     y = labels.target
     valid = np.isfinite(table.offsets.joint)
@@ -121,7 +112,7 @@ def run(trial, sources, *, profile):
 
 
 def main(trial):
-    parser = argparse.ArgumentParser(description=trial.__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

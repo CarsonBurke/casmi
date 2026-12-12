@@ -1,10 +1,3 @@
-"""Family-disjoint selection across fixed, acquisition-defined development domains.
-
-Run under cpujob from the main checkout with python -m scripts.posterior.domains.
-No model fitting. The selector receives only source ranks and source library IDs.
-Held outcomes are used by the external judge after model choice.
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +52,6 @@ DRAWS = 4096
 
 
 def family_union(original, qids, links):
-    """Transitive closure of the W1 family map and the panel's own map."""
     _, family = np.unique(original, return_inverse=True)
     roots = np.arange(family.max() + 1)
 
@@ -78,7 +70,6 @@ def family_union(original, qids, links):
 
 
 def acquisition_axes(queries: pl.DataFrame, spectra: pl.DataFrame):
-    """No class, answer identity, synthetic neutral mass or score inputs."""
     owners = queries.select("qid", "mol_id", "spectra").explode("spectra", empty_as_null=True)
     rows = owners["spectra"].to_numpy()
     require(
@@ -212,7 +203,6 @@ def _weighted(w, group, values):
 
 
 def choose(values, libraries, group, weights):
-    """Select without accepting target values or target membership as parameters."""
     totals = np.zeros((len(weights), values.shape[1] + 1))
     worst = np.zeros((len(weights), values.shape[1]))
     for lib in np.unique(libraries):
@@ -265,7 +255,6 @@ def _read_target(names, predicted, source, test, test_group, weights, control):
 
 
 def _slices(results, y, weights, families, choices, control, refs, slices):
-    """Secondary diagnostics, joined after choices. Refit the selector in every resample."""
     rows = np.arange(len(weights))
     for name, mask in slices.items():
         if not np.any(mask):
@@ -294,11 +283,6 @@ def _slices(results, y, weights, families, choices, control, refs, slices):
 
 
 def benchmark(frame, scores, control, *, panel_transfer=False, refs=None, slices=None, draws=DRAWS):
-    """Score any *complete* frozen score ledger with externally assigned acquisition axes.
-
-    Rows are joined in checked qid order. Column order defines tie breaking.
-    Optional reference and supporting slice arrays must also follow the qid order.
-    """
     require(
         frame["qid"].equals(scores["qid"]) and frame["qid"].n_unique() == frame.height,
         "different or repeated owner IDs",

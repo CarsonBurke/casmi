@@ -1,9 +1,3 @@
-"""Numeric V4/V5 writer retrieval shared by offline bank builders and live inference.
-
-All donor arrays and measured scans come from the caller. This module opens no
-files and has no dependency on training scripts, query rosters or stores.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +13,6 @@ ADDUCT_SHIFTS = np.array([1.007276, 22.989218, 38.963158, -1.007276], dtype=np.f
 
 @njit(cache=True, nogil=True)
 def merge_carrier_peaks(mzs: np.ndarray, ws: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray]:
-    """Merge within the carrier tolerance of the first peak. Retain the strongest representative."""
     n = len(mzs)
     if n == 0:
         return np.empty(0, np.float32), np.empty(0, np.float32)
@@ -160,11 +153,6 @@ def query_batch(
     k_out,
     n_threads,
 ):
-    """Nominate by fragment and loss cosine, then rerank with carrier-specific matched peaks.
-
-    The guarded trainer supplies owner exclusions. For an unknown query use
-    zero exclusion keys and drop_e180=False. Output is padded with index -1.
-    """
     nq = len(q_neutral)
     n_mols = len(m_key)
     out_mol = np.full((nq, k_out), -1, np.int32)
@@ -360,7 +348,6 @@ def query_batch(
 
 
 def pack_queries(scans_per_q, max_s1: int = 32):
-    """Pack groups of (carrier, m/z, weight, precursor) scans in the two retrieval formats."""
     nq = len(scans_per_q)
     s1_off = np.zeros(nq * N_CARRIERS + 1, np.int64)
     s2_off = np.zeros(nq * N_CARRIERS + 1, np.int64)

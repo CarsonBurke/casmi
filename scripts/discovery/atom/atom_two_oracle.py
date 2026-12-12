@@ -1,5 +1,3 @@
-"""Evaluate every edge-pair deletion directly on selected native graphs and fixtures."""
-
 from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 from types import SimpleNamespace
@@ -16,7 +14,6 @@ build = make.build
 
 
 def delete(masses, edges):
-    """Reference products keyed by the directed cut bonds, retained endpoint first."""
     graph = [set() for _ in masses]
     for a, b in edges:
         graph[a].add(b)

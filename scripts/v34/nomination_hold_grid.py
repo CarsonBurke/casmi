@@ -1,5 +1,3 @@
-"""Build and authenticate only the missing positions of the held acquisition grid."""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +99,6 @@ def key_checks(d, pos, work):
 
 
 def verify_merged(d, data, archive, extra):
-    """Recover the exact physical input for each reused and supplemental column."""
     off, obs, g = data["ion_off"], data["obs"], data["global"]
     require(
         np.array_equal(data["start"], d["start"])
@@ -232,7 +229,7 @@ def run(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     subs = parser.add_subparsers(dest="action", required=True)
     subs.add_parser("proof")
     for action in ("issue", "verify"):

@@ -1,5 +1,3 @@
-"""Grade an issued physical reader against both fixed offsets, including peak-coverage aliases."""
-
 from __future__ import annotations
 
 import argparse
@@ -41,7 +39,6 @@ REPEATED, SELF_CROSS = 32, 64
 
 @njit(cache=True)
 def _signatures(off, hits, scan, width):
-    """Stream physical events once. A multiply assigned peak cannot witness both ends."""
     words = np.zeros((len(off) - 1, 3), np.uint32)
     flags = np.zeros(len(words), np.uint8)
     epoch = np.full(96, -1, np.int64)
@@ -93,7 +90,6 @@ def _signatures(off, hits, scan, width):
 
 
 def signatures(bridge, valid):
-    """Three exact 32-bit words per slot, preserving distinct peaks across scans."""
     n, k = valid.shape
     off, hits = bridge.hit_off, bridge.hits
     require(
@@ -144,7 +140,6 @@ def population(bridge, valid, words, flags):
 
 
 def support(words, flags, valid, target):
-    """Partition reached truths by their exact coverage. A unique set need not contain a private peak."""
     n, k = valid.shape
     row = np.arange(n)
     reached = target < k
@@ -189,7 +184,6 @@ def support(words, flags, valid, target):
 
 
 def merge(base, tape, pin, role, menu, valid):
-    """Extend the price axis with the two original controls, never mixing their scores."""
     stats.verify_tape(tape, pin, menu, valid)
     require(
         base.menu == menu and base.sha256 == cleavage_base.pin(role) and set(tape.arms) == set(ARMS),
@@ -207,13 +201,11 @@ def merge(base, tape, pin, role, menu, valid):
 
 
 def null_odds(logits, miss):
-    """Log missing-key odds are invariant to the choice of conditional ranking scores."""
     top = logits.max(1).astype(float)
     return miss - top - np.log(np.exp(logits - top[:, None]).sum(1))
 
 
 def invariants(tape, valid, fixed):
-    """Constrain the two paths to the same learned increment and original outside odds."""
     scores = dict(zip(tape.arms, tape.logits, strict=True))
     out = {k: null_odds(z, miss) for k, z, miss in zip(tape.arms, tape.logits, tape.miss, strict=True)}
     require(fixed.shape == valid.shape and not fixed[~valid].any(), "invalid invariant mask")
@@ -262,7 +254,6 @@ def census(role, valid, tape, menu):
 
 
 def turnover(m, family_weights, same, target):
-    """Report gains and losses on the signed denominator. First identity uses issued tie order."""
     out = {}
     for name, ref in (
         ("single", "transfer"),
@@ -300,7 +291,6 @@ def archive(role, menu, base):
 
 
 def confirm(doc, role, ref):
-    """Match ordered receiver credits or deterministic historical ranks and both frozen offsets."""
     for name in ("transfer", "joint", "structure"):
         for k, v in ref["cells"]["all"]["scores"][name].items():
             require(abs(doc["cells"]["all"]["scores"][name][k] - v) < 1e-12, "changed baseline endpoint")
@@ -499,7 +489,7 @@ def run(role, pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     parser.add_argument("--role", choices=REFERENCES, required=True)

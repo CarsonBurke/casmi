@@ -1,5 +1,3 @@
-"""Cross-count exact global series discoveries against older emitted raw and gated supports."""
-
 import json
 
 import numpy as np

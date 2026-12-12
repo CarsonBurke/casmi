@@ -1,5 +1,3 @@
-"""Read frozen posterior scores and compare against identical anchors."""
-
 import sys
 
 import numpy as np

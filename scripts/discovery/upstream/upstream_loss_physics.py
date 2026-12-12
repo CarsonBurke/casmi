@@ -1,9 +1,3 @@
-"""Observed precursor support in the v33 development policy, before any learned selection.
-
-Exposure to labels is confined to the external judge. A catalogue window hit is
-necessary for the corresponding retrieval route, insufficient for retaining a key.
-"""
-
 from __future__ import annotations
 
 import json
@@ -47,8 +41,6 @@ def matches(mass: float, center: float | None, ppm: int = 20, floor: float = 0.0
 
 @dataclass(frozen=True)
 class Target:
-    """All physical catalogue forms of this canonical key, including charged aliases."""
-
     db: list[tuple[float, np.ndarray]]
     curated: list[float]
 
@@ -64,7 +56,6 @@ class Target:
 
 
 def inventory(index, owners, mask):
-    """Find exact matches across all formula groups using the store's skeleton invariant."""
     wanted = skeletons(owners["smiles"].to_list(), workers=grant(), extend=False)
     near = skeleton_candidates(index.skel, wanted)
     direct = hits(index.ik14, {x.encode() for x in owners["truth_key"]})
@@ -101,7 +92,6 @@ def inventory(index, owners, mask):
 
 
 def window(index, centers, ppm: int, banned: np.ndarray) -> tuple[int, int]:
-    """Count physical rows in the union after numeric deletions, before any top-K."""
     groups = set()
     budget = 0
     for h in centers:
@@ -125,7 +115,6 @@ def window(index, centers, ppm: int, banned: np.ndarray) -> tuple[int, int]:
 
 
 def raw_owners(panel, data, scratch):
-    """Use exactly the signed 845. Reconstruct spectra only for the 109 additional owners."""
     core = panel.filter(pl.col("cell") != "extra")
     more = panel.filter((pl.col("cell") == "extra") & ~pl.col("repeated"))
     raw = pl.read_parquet(checked(INPUTS / "test.parquet", PINS["test_sha256"]))
@@ -156,7 +145,6 @@ def hypotheses(bag):
 
 
 def packed_evidence(bag, mass: float, packer):
-    """Selection in the actual packer. This acts *after* retrieval."""
     from casmi.v33.scan_fusion import scan_evidence, select_scans
 
     scans = bag_to_serve_scans(bag)

@@ -1,18 +1,3 @@
-"""Generative training of the forward model: maximise log P(spectrum | molecule, conditions).
-
-Molecules are the sampling unit (every eligible molecule once per epoch, with up to R of its spectra),
-so heavily re-measured library compounds do not dominate. Shuffled molecules are packed greedily into
-batches of a static shape (BatchShape, fitted to a budget of (spectrum, fragment) pairs, which dominate
-compute), and the whole train step runs as one CUDA graph (casmi.forward.graph).
-
-The schedule counts planned batches (`Progress`): a batch that overflows the static shape trains as several
-physical updates, and the run still trains every planned batch whole. Until 2026-10-24 the schedule's length,
-warmup, evaluations and end were planned batches but its position was physical updates, so each overflow part
-put a run's schedule one batch ahead of its data and the run ended that many batches short of its epochs (the
-FCP control was two ahead at its cull, the query arm one); those checkpoints lack `batches` and are not resumed
-under this schedule.
-"""
-
 from __future__ import annotations
 
 import json
@@ -121,11 +106,6 @@ class TrainConfig:
 
 @dataclass(frozen=True)
 class Schedule:
-    """An epoch's batches as flat arrays: item i is molecule `mol[i]` with spectra
-    `spec[spec_off[i]:spec_off[i + 1]]`, batch j items `ends[j - 1]:ends[j]`. Forked loader workers share it
-    through copy-on-write: arrays carry no per-object reference counts, so reading them dirties no pages,
-    and a batch's Python lists exist only while it is collated."""
-
     mol: np.ndarray
     spec_off: np.ndarray
     spec: np.ndarray
@@ -153,17 +133,6 @@ class Schedule:
 
 
 class MoleculeBatchSampler:
-    """Shuffles molecules each epoch, samples up to `spectra_per_mol` spectra each, and packs them in that
-    order into batches: a batch closes when the next molecule would exceed one of `limits` (per COSTS
-    dimension; set from the BatchShape before use).
-
-    The training loop sets `epoch` and `skip` (batches already consumed in that epoch, for exact
-    resumption); workers receive a fresh copy every epoch. An epoch's schedule is a pure function of
-    (seed, epoch, limits) and is kept once built: `make_loader`'s loader builds it in the main process
-    before its workers start, so they inherit it rather than each rebuilding it. With `all_spectra` (evaluation,
-    no shuffle), every spectrum is used: a molecule's spectra are split into items of `spectra_per_mol`.
-    """
-
     def __init__(self, groups: dict[int, np.ndarray], store: MolStore, n_peaks: np.ndarray, cfg: TrainConfig, seed: int,
                  shuffle: bool = True, all_spectra: bool = False):
         self.mols = np.array(sorted(groups))
@@ -200,7 +169,6 @@ class MoleculeBatchSampler:
         return item_costs(self.store, self.n_peaks, items, self.cfg.max_peaks)
 
     def batches(self) -> Schedule:
-        """This epoch's batches (built once per (epoch, limits))."""
         key = (self.epoch, None if self.limits is None else self.limits.tobytes())
         if self._schedule is None or self._schedule[0] != key:
             items = self.items()
@@ -209,13 +177,10 @@ class MoleculeBatchSampler:
 
 
 def fit_shape(sampler: MoleculeBatchSampler, cfg: TrainConfig) -> BatchShape:
-    """The static batch shape for this data (deterministic, so a resumed run gets the same one)."""
     return fit_batch_shape(sampler.costs(sampler.items()), cfg, cfg.pair_budget)
 
 
 def fit_batch_shape(costs: np.ndarray, cfg: TrainConfig, pair_budget: int) -> BatchShape:
-    """`BatchShape.fit` for items of these costs under `cfg`'s recipe (with the reference fields for "rag", the
-    per-peak spectrum features for a per-peak noise model)."""
     shape = BatchShape.fit(costs, pair_budget, cfg.shape_quantile, cfg.row_len, cfg.chunk_len, cfg.edges_per_peak)
     if cfg.architecture != "local" and cfg.model.noise_gate == "peak":
         shape = replace(shape, peak_feats=N_PEAK_FEATURES)
@@ -223,8 +188,6 @@ def fit_batch_shape(costs: np.ndarray, cfg: TrainConfig, pair_budget: int) -> Ba
 
 
 def collate_fitting(collator: Collator, items: list[tuple[MoleculeSource, list[int]]]) -> list[tuple[list, dict]]:
-    """(items, batch) parts covering `items`: one batch unless they overflow the static shape (edges or
-    row packing, which the sampler cannot see), then halves, recursively, down to single spectra."""
     try:
         return [(items, collator(items))]
     except BatchOverflow:
@@ -239,8 +202,6 @@ def collate_fitting(collator: Collator, items: list[tuple[MoleculeSource, list[i
 
 
 class StoreCollator:
-    """Maps a sampler batch (index, molecule ids) to {"index", "parts": [batch, ...]}; picklable for workers."""
-
     def __init__(self, store: MolStore, collator: Collator):
         self.store = store
         self.collator = collator
@@ -252,9 +213,6 @@ class StoreCollator:
 
 
 class _SamplerDataset(torch.utils.data.IterableDataset):
-    """Yields the sampler's (index, batch) pairs from `skip` on, sharded round-robin across loader workers
-    (order preserved); a worker materialises only its own batches."""
-
     def __init__(self, sampler: MoleculeBatchSampler):
         self.sampler = sampler
 
@@ -267,9 +225,6 @@ class _SamplerDataset(torch.utils.data.IterableDataset):
 
 
 class ScheduledLoader:
-    """A `DataLoader` over a sampler's epoch that builds the epoch's schedule in this process before each
-    pass starts its workers (forked, they inherit it; `MoleculeBatchSampler.batches`)."""
-
     def __init__(self, loader: DataLoader, sampler: MoleculeBatchSampler):
         self.loader = loader
         self.sampler = sampler
@@ -289,9 +244,6 @@ def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) ->
 
 
 class ReplayLoader:
-    """A loader over a fixed input (the validation set): the first pass collates through `loader` and keeps
-    the items, later passes replay them, so repeated evaluations never re-collate identical batches."""
-
     def __init__(self, loader: Iterable[dict]):
         self.loader = loader
         self.items: list[dict] | None = None
@@ -316,8 +268,6 @@ def build_model(cfg: TrainConfig, pair_lse_backend: str = "scatter") -> ForwardM
 
 def make_collator(spectra: SpectrumStore, shape: BatchShape, cfg: TrainConfig,
                   neighbours: Neighbours | None = None) -> Collator:
-    """The recipe's collator. For "rag", `neighbours` are the target store's (default: the training corpus's,
-    `cfg.rag.neighbours`)."""
     kwargs = {"max_peaks": cfg.max_peaks, "intensity_power": cfg.intensity_power}
     if cfg.architecture == "rag":
         if neighbours is None:
@@ -327,22 +277,12 @@ def make_collator(spectra: SpectrumStore, shape: BatchShape, cfg: TrainConfig,
 
 
 def hidden_matrices(model: ForwardModel | LocalForwardModel) -> list[torch.nn.Parameter]:
-    """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
-    layer over a large vocabulary) and not the narrow score / gate projections. A model declares its output layers
-    (`output_layers`); one that does not has the item head alone."""
     outs = model.output_layers if hasattr(model, "output_layers") else (model.item_out,)
     return [m.weight for m in model.modules()
             if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and not any(m is out for out in outs)]
 
 
 def initialise(model: ForwardModel | LocalForwardModel, ckpt: Path, cfg: TrainConfig, binding: dict) -> None:
-    """Loads the weights of `ckpt` into `model`, a model of the same recipe kept from what this run (of split binding
-    `binding`) is kept from (`casmi.holdout.require_kept_from`; the forward trainer sees no negatives).
-
-    A retrieval-augmented run also starts from a plain graph model of its `model` recipe: its reference modules
-    enter at zero, so it starts as exactly that model. A run may also replace the noise model (`ForwardConfig.
-    noise_gate`) of an otherwise identical recipe: the old gate's parameters are dropped and the new gate starts
-    from its own initialisation."""
     state = torch.load(ckpt, map_location="cpu", weights_only=False)
     recorded = state["config"]
     architecture = recorded.get("architecture", "graph")
@@ -373,9 +313,6 @@ def initialise(model: ForwardModel | LocalForwardModel, ckpt: Path, cfg: TrainCo
 
 
 def train_only_lib_row(model: ForwardModel | LocalForwardModel, lib: str) -> None:
-    """Freezes every parameter of `model` but its library embedding, whose gradient is masked to the row of `lib`.
-    Embeddings take no weight decay (`casmi.training.param_groups`), so AdamW leaves every other row bitwise as it
-    was: their moments stay zero."""
     for p in model.parameters():
         p.requires_grad_(False)
     weight = model.cond.lib.weight
@@ -387,14 +324,6 @@ def train_only_lib_row(model: ForwardModel | LocalForwardModel, lib: str) -> Non
 
 @dataclass
 class Progress:
-    """A run's place in its schedule. The schedule (warmup, cosine decay, evaluations, the end) counts planned
-    batches, `total` of them (`epochs` times the first epoch's count): a planned batch that overflows the static
-    shape (`collate_fitting`) trains as several physical updates, each at its share of the batch's position, so
-    every planned batch trains whole and a run's exposure does not depend on how much of it overflowed.
-
-    `step` counts physical (optimizer) updates and `batches` completed planned batches; `in_epoch` and `in_part`
-    are the next update's batch of the epoch (`MoleculeBatchSampler.epoch`) and part of that batch."""
-
     step: int = 0
     batches: int = 0
     in_epoch: int = 0
@@ -403,9 +332,6 @@ class Progress:
 
 def physical_updates(loader: Iterable[dict], sampler: MoleculeBatchSampler, progress: Progress,
                      total: int) -> Iterator[tuple[dict, float, bool]]:
-    """(part, schedule position in planned batches, whether it completes its planned batch) of each physical
-    update until `total` planned batches have trained, from `progress` on; `progress` (and `sampler.epoch`)
-    already count an update when it is yielded, so a checkpoint taken after training it resumes after it."""
     while progress.batches < total:
         sampler.skip = progress.in_epoch
         for item in loader:
@@ -427,16 +353,11 @@ def physical_updates(loader: Iterable[dict], sampler: MoleculeBatchSampler, prog
 
 
 def evaluates(progress: Progress, completes: bool, eval_every: int, total: int) -> bool:
-    """Whether the update just trained (`progress` already counts it) is followed by an evaluation: once the last
-    part of every `eval_every`-th planned batch, and of the last, has trained."""
     return completes and (progress.batches % eval_every == 0 or progress.batches == total)
 
 
 def after_update(status: str, progress: Progress, total: int, *, evaluated: bool, culled: bool,
                  session_due: bool) -> tuple[str, bool]:
-    """(status, whether last.pt is saved now) after an update: culled by the evaluation that followed it,
-    completed at the end of the schedule, paused when a running session is due. last.pt is saved at every
-    evaluation, at a session's end and at a terminal status, and otherwise when the checkpointer is due."""
     if culled:
         status = "culled"
     elif progress.batches >= total:
@@ -447,16 +368,12 @@ def after_update(status: str, progress: Progress, total: int, *, evaluated: bool
 
 
 def kept_from(cfg: TrainConfig, structures: Path = STRUCTURES) -> dict:
-    """The split binding of a run of `cfg` (`casmi.holdout`): it trains on no negatives, and its best weights are
-    picked by its ranking manifest, if any."""
     return split_binding(ROOT / cfg.splits, negatives=False,
                          selection=ROOT / cfg.ranking_manifest if cfg.ranking_manifest else None, structures=structures)
 
 
 def model_record(model: dict, cfg: TrainConfig, shape: BatchShape, progress: Progress, binding: dict,
                  **extra) -> dict:
-    """A checkpoint of the model state `model` after `progress`, with `extra`: what scores, initialises or resumes
-    from it reads (`config`, `split_binding`)."""
     return {"model": model, "config": asdict(cfg), "shape": asdict(shape), "step": progress.step,
             "batches": progress.batches, "split_binding": binding, **extra}
 
@@ -464,7 +381,6 @@ def model_record(model: dict, cfg: TrainConfig, shape: BatchShape, progress: Pro
 def resume_record(model: ForwardModel | LocalForwardModel, opts: list, hook: AutoCullHook, ema: EMA | None, progress: Progress,
                   sampler: MoleculeBatchSampler, best: float, status: str, selection_metric: str,
                   evaluations: list[dict], cfg: TrainConfig, shape: BatchShape, binding: dict) -> dict:
-    """last.pt: everything a session resumes from, at its place in the schedule and in every random stream."""
     return model_record(
         model.state_dict(), cfg, shape, progress, binding, opt=[opt.state_dict() for opt in opts],
         hook=hook.state_dict(), ema=ema.state_dict() if ema is not None else None, in_epoch=progress.in_epoch,
@@ -474,7 +390,6 @@ def resume_record(model: ForwardModel | LocalForwardModel, opts: list, hook: Aut
 
 
 def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
-    """Mean spectrum log-likelihood and explained intensity over the loader's spectra."""
     sums = torch.zeros(3, device=forward.batch.buf.device, dtype=torch.float64)
     for item in loader:
         for part in item["parts"]:
@@ -487,7 +402,6 @@ def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
 
 @contextmanager
 def preserve_rng():
-    """Evaluation and its loaders/compilation cannot change subsequent training random draws."""
     cpu = torch.get_rng_state()
     cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
     numpy = np.random.get_state()
@@ -503,7 +417,6 @@ def preserve_rng():
 
 
 def terminal_checkpoint_status(state: dict, total: int) -> str | None:
-    """Never continue a completed or culled run just because another session was requested."""
     if state.get("status") in ("completed", "culled"):
         return state["status"]
     if state.get("hook", {}).get("culled"):
@@ -515,11 +428,6 @@ def terminal_checkpoint_status(state: dict, total: int) -> str | None:
 
 def publish_run_state(run: Path, state: dict, total: int, selection_metric: str,
                       *, status: str | None = None) -> None:
-    """Publish small orchestration metadata from an already completed checkpoint write.
-
-    Also used on terminal resume: last.pt is authoritative if a process died between
-    its atomic rename and this metadata's rename.
-    """
     best = state["best"]
     metadata = run / "run_state.json"
     temporary = metadata.with_suffix(".json.tmp")

@@ -1,5 +1,3 @@
-"""Project the signed joint holdout and NP source mixture onto kgroups training members."""
-
 from __future__ import annotations
 
 import argparse
@@ -41,7 +39,6 @@ CUT_COMMIT = 1 << 13
 
 
 def cut_cores_chunk(drawings: list[str]) -> list[tuple[bool, list[str]]]:
-    """Registered canonical single cuts, keeping only the distinct marked cores."""
     from rdkit import RDLogger
 
     from casmi.generate.products import cuts
@@ -60,7 +57,6 @@ def cut_holds(cores: pl.DataFrame, wanted: pl.Series) -> pl.DataFrame:
 
 
 def extension_holds(drawings: pl.Series, wanted: pl.Series) -> pl.DataFrame:
-    """Read and append missing drawings to the shared exact cut store in bounded commits."""
     store = ValueStore(CACHE / CUT_CORES, CUT_SCHEMA)
     reports, todo = [], []
     for start in range(0, len(drawings), CUT_COMMIT):
@@ -85,7 +81,6 @@ def extension_holds(drawings: pl.Series, wanted: pl.Series) -> pl.DataFrame:
 
 
 def half_core_holds(data: Path, candidates: pl.DataFrame) -> tuple[pl.Series, int, list[Path]]:
-    """Check distinct actual drawings by the simdata half-core rule plus exact cuts of missing spellings."""
     candidates = candidates.select("smiles", "metric_key").unique()
     if candidates["smiles"].null_count():
         raise ValueError("a half-core check needs the actual packed SMILES")
@@ -114,7 +109,6 @@ def half_core_holds(data: Path, candidates: pl.DataFrame) -> tuple[pl.Series, in
 
 
 def packed_keys(path: Path) -> pl.DataFrame:
-    """Reuse ktrain's shared row-key cache with a worker count bounded by the CPU lease on a cache miss."""
     def compute() -> dict[str, np.ndarray]:
         drawings = pl.read_parquet(path)
         return {"row": drawings["row"].to_numpy(),
@@ -138,7 +132,6 @@ def signed_scope(data: Path, guard: Path) -> tuple[dict, dict[str, Path]]:
 
 
 def choose_members(group: np.ndarray, e180: np.ndarray, n_scans: np.ndarray, share: float) -> np.ndarray:
-    """Keep all allowed public owners, then admit a repeatable sequence of intact synthetic group cohorts."""
     if not 0 < share <= MAX_E180_SHARE:
         raise ValueError("e180 share must be positive and at most 25%")
     public = ~e180 & (n_scans > 0)
@@ -169,7 +162,6 @@ def choose_members(group: np.ndarray, e180: np.ndarray, n_scans: np.ndarray, sha
 
 
 def scan_rows(members: pl.DataFrame, scan_meta: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Return physical scan rows and their member positions, with exact owner parity."""
     counts = members["spectra"].list.len().to_numpy()
     rows = members["spectra"].explode(empty_as_null=False).to_numpy()
     member_position = np.repeat(np.arange(len(members)), counts)
@@ -182,13 +174,11 @@ def scan_rows(members: pl.DataFrame, scan_meta: pl.DataFrame) -> tuple[np.ndarra
 
 
 def spectrum_lists(scans: np.ndarray, counts: np.ndarray) -> pl.Series:
-    """Build one physical scan list per owner, preserving the existing member and scan order."""
     offsets = pa.array(np.r_[0, np.cumsum(counts)], type=pa.int64())
     return pl.from_arrow(pa.LargeListArray.from_arrays(offsets, pa.array(scans))).alias("spectra")
 
 
 def close_owner_copies(data: Path, scan_meta: pl.DataFrame, held: np.ndarray, base: dict) -> tuple[np.ndarray, dict]:
-    """Close the final exact-key and series owner embargo over the already signed mirror graph."""
     origin = held[scan_meta["mol_id"].to_numpy()]
     copied, binding = selection_copy_mask(data, scan_meta, np.flatnonzero(origin))
     expected = base["outer_mirrors"]
@@ -223,7 +213,6 @@ def strata(members: pl.DataFrame, count: np.ndarray) -> list[dict]:
 def projection(data: Path, guard: Path, stage: Path, share: float | None, *,
                extra_keys: pl.Series | None = None,
                close_copies: Callable[[Path, pl.DataFrame, np.ndarray, dict], tuple[np.ndarray, dict]] = close_owner_copies) -> dict:
-    """Project every safe member when share is None, or preserve the original pure-source cohort policy."""
     base, files = signed_scope(data, guard)
     corpus = pl.read_parquet(data / CORPUS, columns=["mol_id", "smiles", "key", "formula", "mass", "libs"])
     corrected = pl.read_parquet(data / CORPUS_KEYS)
@@ -406,7 +395,7 @@ def membership(data: Path, guard: dict, members: pl.DataFrame) -> np.ndarray:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--guard", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

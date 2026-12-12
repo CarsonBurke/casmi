@@ -1,5 +1,3 @@
-"""Native fragment-route probabilities over sparse library-supported peaks."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -12,8 +10,6 @@ from casmi.omni.readout import Responsibilities
 
 
 class NativeRouteIndex(NamedTuple):
-    """Sorted geometry for the expanded native instance and fragment rows."""
-
     row_key: torch.Tensor
     pair_row: torch.Tensor
     pair_frag: torch.Tensor
@@ -21,7 +17,6 @@ class NativeRouteIndex(NamedTuple):
 
 
 def _span_indices(start: torch.Tensor, end: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compact ragged spans into their original indices and sorted span owners."""
     count = end - start
     owner = torch.repeat_interleave(torch.arange(len(count), device=start.device), count)
     offsets = count.cumsum(0) - count
@@ -32,7 +27,6 @@ def _uniform_site_probabilities(
     routes: NativeRouteIndex, row: torch.Tensor, candidate: torch.Tensor, frag_lo: torch.Tensor, frag_hi: torch.Tensor,
     core: torch.Tensor, modified: torch.Tensor, pair_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Uniformly average entire-core and touches-modification events over each row's drawn routes."""
     keys = row.to(routes.pair_row.dtype)
     start = torch.searchsorted(routes.pair_row, keys).clamp(max=routes.n_pairs)
     end = torch.searchsorted(routes.pair_row, keys, right=True).clamp(max=routes.n_pairs)
@@ -120,16 +114,6 @@ def joint_fragment_events(
     core: torch.Tensor, modified: torch.Tensor, pair_valid: torch.Tensor,
     *, formula_stride: int, live_pi: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return exact joint core and modification events as two (B, K, P, L) grids.
-
-    Only signed active peaks enter the join. An edge's instance and native formula
-    locate the expanded physical row, whose fragment slots have uniform weight.
-    Each edge retains its responsibility over all of the peak's items. Lattice
-    items and rows without drawn routes contribute zero to the events.
-
-    Event counts depend on fixed geometry. The two comparison arms share the
-    same forward values, with only the live arm differentiating through pi.
-    """
     trace = _trace_joint_routes(
         routes, frag_lo, frag_hi, peak_spec, t_live, rp, inst_peak, active, core, modified, pair_valid, formula_stride,
     )

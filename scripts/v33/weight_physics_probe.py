@@ -1,5 +1,3 @@
-"""Construct pair contrasts at the 35964 physical-head input and decompose their readout."""
-
 from __future__ import annotations
 
 import math
@@ -26,7 +24,6 @@ GROUPS = ("observed", "absent", "learned", "summary", "scalars")
 
 
 def allocate(score, reference, treatment, widths):
-    """Exact block Shapley values for a batch of deterministic per-row score contrasts."""
     n = len(widths)
     if reference.shape != treatment.shape or reference.ndim != 2 or sum(widths) != reference.shape[-1]:
         raise ValueError("Expected aligned row vectors and widths")
@@ -48,12 +45,6 @@ def allocate(score, reference, treatment, widths):
 
 
 def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain=3.0, edge=None):
-    """Eight one-scan artificial contexts. Candidates 1..K-1 are identical controls.
-
-    The isomers have identical mass, isotope, formula and input to every
-    branch except those altered by 'case'. The absent panel is held fixed.
-    The two supported adduct ids are 6 ([M+H]+) and 19 ([M-H]-).
-    """
     if case not in CASES or k < 2:
         raise ValueError("Unknown contrast or missing rival")
     b, p = 8, 6
@@ -170,7 +161,6 @@ def inputs(k, case, absence_weight, floor, *, template=False, adduct=6, llr_gain
 
 @torch.no_grad()
 def measure(model, data):
-    """Use the actual post-pool map including RMSNorm, GELU and tanh clipping."""
     fused = []
 
     def capture(_, xs):
@@ -221,7 +211,6 @@ def describe(x):
 
 @torch.no_grad()
 def contrast(model, data, intervention):
-    """Test candidate-axis dependence and specific input channels at fixed scores."""
     groups = {
         "detector": slice(30, 33),
         "intensity": slice(34, 35),
@@ -252,7 +241,6 @@ def contrast(model, data, intervention):
 
 
 def gaussian_edge(data, params, p, sigma_distance):
-    """One candidate's four Gaussian edges using the measurement model in 35964."""
     from casmi.forward.data import MATCH_ABS, MATCH_PPM
     from casmi.forward.likelihood import measurement_log_density
 

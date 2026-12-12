@@ -1,5 +1,3 @@
-"""Evaluate the same fitted physical responses with and without the learned displacements."""
-
 from __future__ import annotations
 
 import sys

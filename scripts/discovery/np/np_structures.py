@@ -1,5 +1,3 @@
-"""Classify literal structures after frozen historical and Direct issuance on masked NP97."""
-
 from __future__ import annotations
 
 import argparse
@@ -272,7 +270,7 @@ def examples(groups):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--all-cases", action="store_true", help="Print each of the 97 graded cases as JSON.")
     args = parser.parse_args()
     cases, panel, orders, base = inputs()

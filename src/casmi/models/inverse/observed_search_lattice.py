@@ -1,11 +1,3 @@
-"""Exact bounded subformula witnesses for every product peak and complementary loss.
-
-The atomic formula of a product ion includes its carrier. Removing that formula
-from the measured precursor ion must leave a nonnegative atom inventory. A
-memoized search over every non-CH subcomposition shares the expensive spectral
-lookup among roots, leaving only integer bounds and residuals per event.
-"""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -52,13 +44,6 @@ TABLE = 16384
 
 @njit(cache=True)
 def _hydrogen(masses, active, hydrogen):
-    """Index possible hydrogen counts by the residual modulo carbon-12.
-
-    Let r = measured_atom_mass - h*m_H - m_heavy. For any legal carbon
-    count r must equal 12*c within tolerance. Index the first two terms
-    modulo 12 once and gather all possible peak/H pairs in a circular
-    neighborhood of m_heavy. A final exact comparison uses float64 masses.
-    """
     band = 0.0
     for i in active:
         band = max(band, WINDOW / masses[i, 1])
@@ -207,7 +192,6 @@ def _matches(
 
 @njit(cache=True)
 def _scan(masses, measured, atoms, delta, trust, out, workspace, required, element, shift):
-    """A single product-charge hypothesis over every competing ion composition."""
     keys, age, starts, stops, records = workspace
     carbon = int(np.max(atoms[:, 0]))
     hydrogen = int(np.max(atoms[:, 1]))
@@ -334,7 +318,6 @@ def _workspace(limit):
 
 @lru_cache(maxsize=16)
 def assignments(names):
-    """Alternative probabilities are defined once in the raw observation model."""
     carrier_counts = []
     encoding = []
     for name in names:
@@ -381,11 +364,6 @@ def _envelope(mz, values, pmz, z):
 
 @njit(cache=True)
 def _ions(channels, formula, mass, pmz, envelope, atoms, delta, trust, branches, out, weight):
-    """The full prior stays marginalized. Use its leading carrier for product matching.
-
-    Attenuate product evidence by carrier responsibility when poorly identified.
-    Product witnesses must conserve every isotope selected in this channel.
-    """
     peak, m0, m1, m2 = envelope
     z = int(channels[0, 1])
     measured = pmz * abs(z) + z * ELECTRON
@@ -506,7 +484,6 @@ def _project(max_h, channels, formula, mass, off, owners, ad, pmz, po, mz, inten
 
 
 def project(batch, grid, owner, group):
-    """Single chemistry path for raw inference, development replay and FIT issuance."""
     owner = np.asarray(owner, dtype=np.int64)
     group = np.asarray(group, dtype=np.int64)
     if (

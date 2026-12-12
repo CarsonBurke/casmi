@@ -1,5 +1,3 @@
-"""Propagate the batch-estimated incidence uncertainty with fixed upstream coefficients."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ RECEIPT = "f43e2be05a97edaa2e3a6d3e1bfaf15edf95379607299d0af71f56cc7f51041d"
 
 
 def rates(counts, wins):
-    """Evaluate the same posterior at family-bootstrap multiplicities."""
     top, tail = wins.T
     a = counts[:, top & ~tail].sum(axis=1) + 0.5
     b = counts[:, tail & ~top].sum(axis=1) + 0.5
@@ -30,7 +27,6 @@ def rates(counts, wins):
 
 
 def shifts(counts, logits, rate):
-    """Solve weighted logistic roots with bounded Newton steps."""
     n = counts.sum(axis=1)
     require((n > 0).all() and len(rate) == len(counts), "empty or mismatched batch")
     target = logit(rate)
@@ -57,7 +53,6 @@ def shifts(counts, logits, rate):
 
 
 def rerank(scores, new, truth, offset):
-    """Apply canonical tie tolerance, including when the truth itself moves."""
     require(truth.sum() <= 1, "noncanonical keys")
     if not truth.any():
         return np.zeros(len(offset))

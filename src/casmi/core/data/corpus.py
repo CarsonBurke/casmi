@@ -1,12 +1,3 @@
-"""Build the cleaned spectrum corpus and the structure table from the competition training file.
-
-Outputs (under data/corpus/):
-  structures.parquet  one row per structure identity (the metric key), with a representative SMILES
-  spectra.parquet     one row per usable spectrum, peaks cleaned, adduct parsed, signed ppm error
-
-    uv run python -m casmi.data.corpus
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -79,7 +70,6 @@ def _clean_peaks(offsets, mz, inten, prec, max_peaks, above):
 
 
 def precise_mz(offsets: np.ndarray, mz: np.ndarray) -> np.ndarray:
-    """Per spectrum: whether its peaks carry sub-0.01 Da information (at least half of them, and one)."""
     frac = (mz * 100.0) % 1.0
     has_decimals = np.minimum(frac, 1 - frac) > 1e-6
     counted = np.concatenate([[0], np.cumsum(has_decimals, dtype=np.int64)])
@@ -89,17 +79,11 @@ def precise_mz(offsets: np.ndarray, mz: np.ndarray) -> np.ndarray:
 
 def clean_peaks(offsets: np.ndarray, mz: np.ndarray, intensity: np.ndarray, precursor_mz: np.ndarray
                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Cleaned peak lists (offsets, m/z, intensity) of spectra given as flat arrays with int64 `offsets`:
-    finite positive peaks up to the precursor + ABOVE_PRECURSOR, the strongest MAX_PEAKS, sorted by m/z and
-    normalised to the base peak."""
     return _clean_peaks(offsets, mz.astype(np.float64), intensity.astype(np.float64),
                         np.asarray(precursor_mz, np.float64), MAX_PEAKS, ABOVE_PRECURSOR)
 
 
 def acquisition(meta: pl.DataFrame, masses: pl.DataFrame) -> pl.DataFrame:
-    """`meta` (adduct, instrument_type, precursor_mz, mol_id) with the parsed adduct (n_mol, charge, delta_mass),
-    instrument `domain` and the precursor's signed error `ppm` against its structure's mass (`masses`: mol_id,
-    mol_mass)."""
     adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list() if a is not None}
     ad_df = pl.DataFrame(
         [
@@ -125,8 +109,6 @@ def acquisition(meta: pl.DataFrame, masses: pl.DataFrame) -> pl.DataFrame:
 
 
 def usable(meta: pl.DataFrame) -> pl.DataFrame:
-    """The spectra a library keeps: a known structure, a singly charged single-molecule ion, at least one peak
-    and a tandem-MS instrument; `high_res` when the analyser and the m/z (`precise_mz`) are precise."""
     return (
         meta.filter(
             pl.col("mol_id").is_not_null()
@@ -142,8 +124,6 @@ def usable(meta: pl.DataFrame) -> pl.DataFrame:
 
 
 def spectra_table(keep: pl.DataFrame, offsets: np.ndarray, mz: np.ndarray, intensity: np.ndarray) -> pa.Table:
-    """Corpus-format rows (`spectra.parquet`) of the `keep` spectra (raw-file columns, mol_id, the `acquisition`
-    and `usable` columns), whose `row`s index the cleaned peak arrays."""
     rows = keep["row"].to_numpy()
     starts, ends = offsets[rows], offsets[rows + 1]
     lens = ends - starts
@@ -176,7 +156,6 @@ _INFO = {"formula": pl.String, "mass": pl.Float64, "charge": pl.Int64, "n_heavy"
 
 
 def _structure_info(smiles: str) -> tuple:
-    """`_INFO` of a SMILES; all null when RDKit cannot parse it or it has an element outside `ELEMENTS`."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return (None,) * len(_INFO)
@@ -195,8 +174,6 @@ def _structure_infos(smiles: list[str]) -> list[tuple]:
 
 
 def build_structures(smiles_by_ik: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """One row per distinct training SMILES -> metric key (`casmi.eval.candidates.metric_keys`) and structure info
-    (`INFO_CACHE`), both read from the cross-run caches and computed only for SMILES no run has seen."""
     from casmi.eval.candidates import metric_keys
 
     smiles = smiles_by_ik["normalized_smiles"].unique().to_list()
@@ -209,10 +186,6 @@ def build_structures(smiles_by_ik: pl.DataFrame, workers: int) -> pl.DataFrame:
 
 
 def identities(per_smiles: pl.DataFrame) -> pl.DataFrame:
-    """One row per metric key of `build_structures` rows (with `n`, spectra per spelling): the most frequently
-    measured spelling as its representative SMILES, its InChIKey14s (`train_ik14s`) and spectra (`n_spectra_raw`).
-    Ties go to the smallest spelling: the order is total, so the representative (and its mass, which the spellings of
-    one key need not share) does not follow the input's row order."""
     return (
         per_smiles.sort(["n", "normalized_smiles", "inchikey14"], descending=[True, False, False])
         .group_by("key", maintain_order=True)

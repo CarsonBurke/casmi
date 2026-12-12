@@ -1,5 +1,3 @@
-"""Verified donor-only search calibration for raw TRAIN menus."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,15 +16,12 @@ from scripts.discovery.refit_model_data import require
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Bank(prior.Bank):
-    """The menu and paired Structure release are part of this calibration's identity."""
-
     menu: str
     oof: str
     projection: str
 
 
 def load(pin, device="cuda"):
-    """Load all four roots only after checking the new negative sampler and ancestry."""
     doc, folds, identities = fit.verify(pin)
     models = {}
     for k, stats in zip(fit.FOLDS, doc["fits"], strict=True):

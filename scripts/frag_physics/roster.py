@@ -1,4 +1,3 @@
-"""Seal metric-key truth and rival draws before inspecting physical emission evidence."""
 from __future__ import annotations
 
 import argparse
@@ -283,7 +282,6 @@ def fwd_exposure(data: Path, pairs: pl.DataFrame, inputs: Inputs) -> tuple[pl.Da
 
 
 def fold_groups(pairs: pl.DataFrame, folds: int = 5) -> pl.DataFrame:
-    """Keep families, endpoint keys, and shared scans inside indivisible folds."""
     components = list(range(pairs.height))
 
     def find(i):
@@ -357,7 +355,7 @@ def run(data: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()

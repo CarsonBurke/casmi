@@ -1,5 +1,3 @@
-"""Exact two-group expected RR@25 arithmetic. Run as a module for the report table."""
-
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -13,7 +11,6 @@ def _unit(value: Fraction) -> Fraction:
 
 
 def score(reach: Fraction, ordering: Fraction) -> Fraction:
-    """Ordering is mean RR@25 conditional on truth reaching the scoring slate."""
     return _unit(reach) * _unit(ordering)
 
 
@@ -28,32 +25,23 @@ class Frontier:
             raise ValueError("need two nonempty groups and 0 <= baseline <= target <= 1")
 
     def member_needed(self, absent: Fraction) -> Fraction:
-        """Minimum final member score. Values above one mean infeasible."""
         return max(F(0), (self.target - self.weight * _unit(absent)) / (1 - self.weight))
 
     @property
     def absent_range(self) -> tuple[Fraction, Fraction]:
-        """Sharp baseline absent interval given only the aggregate."""
         w = self.weight
         return max(F(0), (self.baseline + w - 1) / w), min(F(1), self.baseline / w)
 
     @property
     def absent_gain(self) -> Fraction:
-        """Required gain if the member score stays fixed, even if impossible."""
         return (self.target - self.baseline) / self.weight
 
     def absent_only(self) -> tuple[Fraction, Fraction] | None:
-        """Baseline absent scores that permit the target with members fixed."""
         low, high = self.absent_range
         upper = min(high, 1 - self.absent_gain)
         return (low, upper) if low <= upper else None
 
     def member_gain_bounds(self, cap: Fraction) -> tuple[Fraction, Fraction] | None:
-        """Range of minimum member gains over feasible baseline splits.
-
-        Absent score may improve by up to cap, truncated at one. Return None
-        if no split can hit the target even with perfect members.
-        """
         low, high = self.absent_range
         low = max(low, (self.target + self.weight - 1) / self.weight - _unit(cap))
         if low > high:

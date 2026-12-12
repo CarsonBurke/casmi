@@ -1,5 +1,3 @@
-"""Restore the monotone reference response on both physical menus, without outcome access."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -65,7 +63,6 @@ def binding():
 
 
 def models(train, fit):
-    """Load the verified fit on CPU for the pointwise conservation terms."""
     doc = event_fit.verify(train, fit)
     path = Path(doc["parent"]["artifact"])
     identity = panel_ancestry._identity(path)
@@ -123,7 +120,6 @@ def controls(role, old, new, late, full):
 
 
 def decisions(base, control, increments):
-    """Use the same physical increment on both original offsets, with no mass adjustment."""
     result = {}
     for name in BASES:
         z = base[name]

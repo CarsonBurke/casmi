@@ -1,17 +1,3 @@
-"""Query-local Writer V5 inference on the raw competition measurements.
-
-LiveWriter(root, manifest_sha256=pin).stream(frame.iter_rows(named=True))
-yields (molecule_id, tuple[Proposal, ...]) in physical order, including empty
-answers. The caller supplies the SHA-256 pinned by an independent release
-review. That review must establish fit and donor provenance. A file checksum
-alone cannot establish how weights or a reference library were built.
-
-The development projection and historical training checkpoints are not
-inputs. The only identifiers retained are for contiguous grouping and output.
-One CUDA workspace is reused across routes and queries, with fresh random
-streams per route so shard boundaries cannot change the samples.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -116,7 +102,6 @@ def _unique(pairs):
 
 
 def _verify(root: Path, pin: str) -> dict:
-    """Flat closed release. No extra sidecars, source paths, train tables or owner masks."""
     _require(root.is_dir() and not root.is_symlink(), "invalid bundle root")
     paths = list(root.iterdir())
     _require(
@@ -433,7 +418,6 @@ def _resolve(vocab, draws, formulas):
 
 
 def _sample_cpu(ws, heavy, rounds):
-    """Small FP32 reference fixtures use the same token step without a CUDA graph."""
     blocks = []
     for _ in range(rounds):
         ws.reset(heavy)
@@ -446,8 +430,6 @@ def _sample_cpu(ws, heavy, rounds):
 
 
 class LiveWriter:
-    """Issue a bounded ordered stream. CPU is an eager FP32 reference only."""
-
     def __init__(self, root: Path, *, manifest_sha256: str, device: str = "cuda"):
         root = Path(root)
         spec = _verify(root, manifest_sha256)
@@ -459,7 +441,6 @@ class LiveWriter:
         self.workspace = None
 
     def stream(self, rows: Iterable[Row]) -> Iterator[tuple[Id, tuple[Proposal, ...]]]:
-        """Give exactly the raw acquisition columns, grouped contiguously by molecule."""
         try:
             for uid, scans in _groups(rows, self.adducts, self.cfg.spectra):
                 with torch.inference_mode():

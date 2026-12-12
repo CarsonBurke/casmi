@@ -1,5 +1,3 @@
-"""Compact-only controller roles. No source, owner or split fields belong in a predictor."""
-
 from __future__ import annotations
 
 import json
@@ -37,13 +35,11 @@ class Roles:
             getattr(self, field.name).flags.writeable = False
 
     def single_source(self, fold):
-        """Most frequent eligible singleton in the fixed fold. Break ties by contributor tuple."""
         single = self.test(fold) & (self.source_count == 1)
         require(single.any(), "no eligible single-source owner")
         return int(np.bincount(self.source_ids[single]).argmax())
 
     def train(self, fold, excluded_source_id=None):
-        """Withhold the entire evaluation block and every contributor to the selected source."""
         require(fold in (1, 2, 3), "invalid compact fold")
         fit = self.eligible & (self.fold != fold)
         if excluded_source_id is not None:
@@ -52,7 +48,6 @@ class Roles:
         return fit
 
     def test(self, fold, source_id=None):
-        """Evaluate exact contributor sets only. A partly overlapping source stays withheld."""
         require(fold in (1, 2, 3), "invalid compact fold")
         use = self.eligible & (self.fold == fold)
         if source_id is not None:
@@ -61,7 +56,6 @@ class Roles:
         return use
 
     def donors(self, q, train_keep):
-        """Remove the whole component and every contributing source of each pseudoquery."""
         require(
             0 <= q < len(self.owner)
             and self.eligible[q]
@@ -74,7 +68,6 @@ class Roles:
 
 
 def roles(owner, family, fold, sources):
-    """Construct the compact source intersection map in original owner order."""
     n = len(owner)
     require(
         n > 0
@@ -111,7 +104,6 @@ def roles(owner, family, fold, sources):
 
 
 def load():
-    """Verify signed compact roster, source memberships and the archived component split."""
     from scripts.discovery import attachment_rank_split as split
 
     release = json.loads(checked(FIT.parent / "release.json", PINS["release"]).read_bytes())

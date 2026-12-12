@@ -1,19 +1,3 @@
-"""How much can the offline headline be trusted? Sampling noise and the two unmeasured shifts.
-
-For one ranked candidate table (rank.py --out), the popularity prior and optionally a baseline
-ranked table (an ablation), reports:
-  noise      the headline with 90 % bootstrap intervals and paired differences to the first score
-             (the baseline if given, else the prior); the per-cell effective query counts behind them
-  obscurity  the headline at obscurity 0 / 0.5 / 1 (see casmi.eval.report)
-  C3 shift   the headline when the C3 cells keep only truths whose nearest COCONUT/LOTUS relative
-             (casmi.studies.c3_realism) is below a Tanimoto ceiling: what the score would be if the
-             hidden C3 molecules were that novel. Also C3 MRR and candidate recall per similarity band.
-Reciprocal ranks are midrank throughout (`casmi.eval.report`'s default, the recorded definition).
-
-    uv run python -m casmi.studies.validation --ranked data/eval_v2/ranked.parquet \
-        [--baseline data/eval_v2/ranked_noana.parquet]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +26,6 @@ def load(ranked: Path, pool: Path, queries: Path, baseline: Path | None = None) 
 
 
 def c3_bands(cands: pl.DataFrame, queries: pl.DataFrame, realism: pl.DataFrame, score: str) -> pl.DataFrame:
-    """C3 MRR@25 and candidate recall per (pool, nearest-relative similarity band)."""
     ranks = true_ranks(cands, score)
     return (queries.filter(pl.col("cls") == "C3").select("qid").join(realism.select("qid", "pool", "band"), on="qid")
             .join(ranks, on="qid", how="left")

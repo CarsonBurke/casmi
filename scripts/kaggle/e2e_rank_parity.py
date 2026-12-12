@@ -1,17 +1,3 @@
-"""Does a local e2e of the release rank as dev does? (CPU only.) The lead's first condition for the e-m1:mk@300 submit.
-
-The e2e's stage-2 rows (`e2e_dump/casmi_e2e_dump.py`: the S2o overlay's shortlist, as the kernel built it, beside
-the scores its boosters returned) are rescored by the dev path. That is the code omni-full's `score_served` came
-from (`casmi.rank.predict` of main's tree: omni-full's src/casmi/pipeline/rank.py is byte-identical to it) with the managed
-r300 boosters, in a child process on that tree alone. Pass:
-  - the scores are bit-equal, with nulls in the same rows;
-  - every query's ranks are identical (descending score, ties by ik14, as `top_answers` orders them);
-  - the W1 ranking the e2e wrote before the writer stage (`tree/writer/work/ranked.parquet`) orders each query's
-    shortlist rows exactly as the dumped scores do, which ties the dump to the run's output.
-
-usage: e2e_rank_parity.py E2E_DIR   (writes E2E_DIR/rank_parity.json; exits 1 unless every check passes)
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +22,6 @@ print(rank.__file__)
 
 
 def ranks(qid: pl.Series, ik14: pl.Series, score: np.ndarray) -> np.ndarray:
-    """Each row's 1-based rank within its query: descending score (nulls last), ties by ik14."""
     t = pl.DataFrame({"qid": qid, "ik14": ik14, "s": score}).with_row_index("i").with_columns(
         pl.col("s").fill_nan(None))
     order = t.sort("qid", "s", "ik14", descending=[False, True, False], nulls_last=True)
@@ -45,7 +30,6 @@ def ranks(qid: pl.Series, ik14: pl.Series, score: np.ndarray) -> np.ndarray:
 
 
 def boosters(e2e: Path) -> Path:
-    """The managed fit the mounted overlay's stage 2 was staged from (its header's `stage2_omni.boosters`)."""
     headers = [json.loads(h.read_text()) for h in (e2e / "input").glob("*/casmi-overlay.json")]
     assert len(headers) == 1, f"{len(headers)} overlays mounted under {e2e / 'input'}"
     return M / headers[0]["stage2_omni"]["boosters"]

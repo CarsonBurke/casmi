@@ -1,5 +1,3 @@
-"""Oracle disconnection census on the previously graded 40890 development role only."""
-
 from pathlib import Path
 
 import numpy as np

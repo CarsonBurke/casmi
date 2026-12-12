@@ -1,13 +1,3 @@
-"""Recover signed measurement deviations and heavy-isotope allocations.
-
-Mass deviations are measured minus calculated, in Da. Direct and loss
-values use the two int16 ticks of the signed K1/K2 evidence after
-distributing the parent isotope shift. A one-sided clipped residual is
-flagged. Precursor error is derived independently from the original
-measured m/z and complete parent inventory, with the chosen carrier,
-electron and isotope mass. It is never clipped.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -43,7 +33,6 @@ class Calibration(NamedTuple):
 
 
 def profiles(virtual):
-    """One bounded channel lookup per measured virtual tuple, plus an empty pad."""
     offsets, table, ids = channel.channels()
     require(len(table) <= 256, "channel code exceeds uint8")
     code = np.zeros((len(virtual.owner) + 1, 96), np.uint8)
@@ -72,7 +61,6 @@ def profiles(virtual):
 
 
 def _base(off, ids, width):
-    """Global label row = this offset for the virtual query + packed event ordinal."""
     first = off.index_select(0, ids * width)
     end = off.index_select(0, (ids + 1) * width)
     return end - (end - first).cumsum(0, dtype=torch.int32)
@@ -169,8 +157,6 @@ def _decode(
 
 
 class Store:
-    """Optional resident calibration data. The physical reader ABI stays unchanged."""
-
     def __init__(self, virtual, iso_one, iso_two, h_off, e_off):
         code, params = profiles(virtual)
         self.device = h_off.device
@@ -190,7 +176,6 @@ class Store:
 
     @classmethod
     def from_inputs(cls, virtual, paths, one, two):
-        """Direct serving or fixture path, without an archive dependency."""
         require(
             len(virtual.isotope) == len(virtual.hits) and len(paths.isotope) == len(paths.hits),
             "unaligned assignment labels",

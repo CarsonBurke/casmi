@@ -1,10 +1,3 @@
-"""Zero-RDKit hot-path data/cache bridge for SpecWorld (`MolBatch`, `SpecAnalogBatch`, `PhysicsChemistry`).
-
-Packs signed V4 `molstore`/`PackedStore`, `spectra_store`, exact 2-cut fragment tables, cached
-canonical WL radius-0..R-1 atom hashes, and leave-self-out top-L library analogs (with training
-similarity-radius dropout) directly into `contracts.py` tensors. Strictly blocks sealed H2 paths.
-"""
-
 from __future__ import annotations
 
 from bisect import bisect_right
@@ -40,7 +33,6 @@ DEFAULT_LIBRARY_SPECTRA = Path("data/library/spectra_store")
 
 
 def resolve_donor_reference_store(donors_path: Path) -> Path:
-    """Resolve the exact reference `SpectrumStore` that `donors.parquet` `lib_row` IDs address."""
     import json
 
     dp = check_unsealed(donors_path)
@@ -56,7 +48,6 @@ def resolve_donor_reference_store(donors_path: Path) -> Path:
 
 
 def check_unsealed(path: Path) -> Path:
-    """Reject both declared and symlink-resolved paths addressing sealed H2 panels."""
     def _check(p: Path) -> None:
         if any(part.lower().startswith("h2_frozen_") for part in p.parts):
             raise ValueError(f"SpecWorld data path cannot address sealed H2 artifact: {p}")
@@ -69,8 +60,6 @@ def check_unsealed(path: Path) -> Path:
 
 @dataclass(frozen=True)
 class PadCaps:
-    """Fixed bucket widths when positive, or power-of-two dynamic padding when zero."""
-
     atoms: int = 0
     fragments: int = 0
     peaks: int = 0
@@ -95,7 +84,6 @@ def _pad_width(name: str, cap: int, observed: int, minimum: int) -> int:
 
 
 def _fragment_buckets(indices, widths, batch_size, candidates, max_cells):
-    """Group similar slates and use the largest feasible prefix of each group."""
     order = np.argsort(widths, kind="stable")
     indices, widths = indices[order], widths[order]
     start = 0
@@ -109,7 +97,6 @@ def _fragment_buckets(indices, widths, batch_size, candidates, max_cells):
 
 
 def move_dataclass(obj, device: torch.device | str):
-    """Move all tensor fields of a frozen dataclass to `device`."""
     return replace(
         obj,
         **{
@@ -121,7 +108,6 @@ def move_dataclass(obj, device: torch.device | str):
 
 
 def _pair_codes_from_bonds(n_atoms: int, bonds: np.ndarray, bond_type: np.ndarray) -> np.ndarray:
-    """Compute exact `spd * N_BOND_CODES + bond_code` pair matrix matching `kpack._pair_codes`."""
     if n_atoms == 0:
         return np.zeros((0, 0), dtype=np.int64)
     spd = np.empty((n_atoms, n_atoms), dtype=np.int64)
@@ -143,12 +129,6 @@ class _MolRecord(NamedTuple):
 
 
 class SpecWorldMolCollator:
-    """Zero-RDKit hot-path collator over one or more immutable `PackedStore`s (plus optional `MolStore`).
-
-    Reads cached atom features, shortest-path+bond pair codes, exact 2-cut subgraphs/subformulas,
-    and LRU-cached canonical WL radius-0..R-1 hashes. Supports unified `{C_DB U C_Gen}` packs.
-    """
-
     def __init__(
         self,
         stores: PackedStore | tuple[PackedStore, ...],
@@ -197,7 +177,6 @@ class SpecWorldMolCollator:
         return _MolRecord(atoms, pair_code, wl, fragments)
 
     def prefetch(self, rows: np.ndarray) -> None:
-        """Start reading candidate records from the same mapped stores used by collation."""
         unique = np.unique(rows)
         begin = 0
         for store, end in zip(self.stores, self.ends, strict=True):
@@ -216,7 +195,6 @@ class SpecWorldMolCollator:
         caps: PadCaps = DEFAULT_PAD_CAPS,
         include_fragments: bool = True,
     ) -> tuple[MolBatch, torch.Tensor]:
-        """Pack `(B, K)` molecule row IDs into `MolBatch` + `frag_counts (B, K, F, E)`."""
         rows = np.asarray(rows, dtype=np.int64)
         formula_id = np.asarray(formula_id, dtype=np.int64)
         cand_valid = np.asarray(cand_valid, dtype=bool)
@@ -266,7 +244,6 @@ class SpecWorldMolCollator:
         return mol, count
 
     def formula_item_representatives(self, rows, valid, fragment_width):
-        """Copy compact formula representatives from the cached graph records."""
         positions = np.argwhere(valid)
         records = [self._get_record(int(rows[i, j]), True).fragments.formula_representatives for i, j in positions]
         width = max(map(len, records), default=0)
@@ -288,11 +265,6 @@ def pack_smiles_to_molbatch(
     caps: PadCaps = DEFAULT_PAD_CAPS,
     source_feat: np.ndarray | None = None,
 ) -> tuple[MolBatch, torch.Tensor]:
-    """Pack novel generated SMILES (`C_Gen`, `list[list[str]]`) via shared persistent `mol_cache()`.
-
-    Every distinct structure is featurized by RDKit at most once ever; repeats read cached arrays.
-    Emits `source_feat = [0, 0, 0]` by default (generated candidate provenance).
-    """
     b = len(smiles_nested)
     k = max((len(row) for row in smiles_nested), default=0)
     if b == 0 or k == 0:
@@ -375,7 +347,6 @@ def merge_mol_batches(
     left_counts: torch.Tensor | None = None,
     right_counts: torch.Tensor | None = None,
 ) -> tuple[MolBatch, torch.Tensor | None]:
-    """Concatenate two `MolBatch`es (e.g. `C_DB` and `C_Gen`) along candidate axis `K`, padding `A` & `F`."""
     b = left.atom_mask.shape[0]
     if right.atom_mask.shape[0] != b:
         raise ValueError("merge_mol_batches requires equal batch sizes")
@@ -450,8 +421,6 @@ def merge_mol_batches(
 
 
 class AnalogIndex:
-    """Fast in-memory donor table for leave-self-out top-L spectral analog retrieval with radius dropout."""
-
     def __init__(
         self,
         donors: pl.DataFrame,
@@ -482,7 +451,6 @@ class AnalogIndex:
         max_sim: float | None = None,
         drop_all: bool = False,
     ) -> list[tuple[int, float]]:
-        """Return up to `max_analogs` `(lib_row, sim)` pairs respecting leave-self-out & radius dropout."""
         if drop_all:
             return []
         entries = self._by_id.get(int(query_id))
@@ -510,7 +478,6 @@ class AnalogIndex:
         max_sim: float | None = None,
         drop_all: bool = False,
     ) -> list[tuple[int, float]]:
-        """Merge top-L unique donors across multiple scan IDs (e.g. multi-scan `query_row` lookup)."""
         if drop_all or not query_ids:
             return []
         best: dict[int, float] = {}
@@ -532,8 +499,6 @@ class AnalogIndex:
 
 
 class SpecWorldSpecCollator:
-    """Zero-RDKit multi-scan spectrum + top-L library analog collator."""
-
     def __init__(
         self,
         store: SpectrumStore,
@@ -567,7 +532,6 @@ class SpecWorldSpecCollator:
         self._charges = charges
 
     def _select_stratified_scans(self, sids: list[int]) -> list[int]:
-        """Pick up to `max_scans` scans stratified across distinct (adduct, CE) buckets."""
         raw = self.store
         valid = [int(s) for s in sids if 0 <= int(s) < len(raw)]
         if len(valid) <= self.max_scans:
@@ -614,7 +578,6 @@ class SpecWorldSpecCollator:
         radius_drop_prob: float = 0.35,
         caps: PadCaps = DEFAULT_PAD_CAPS,
     ) -> tuple[SpecAnalogBatch, torch.Tensor, torch.Tensor]:
-        """Pack multi-scan queries + optional top-L analogs into `(SpecAnalogBatch, scan_delta, scan_charge)`."""
         raw = self.store
         b = len(scan_lists)
         trimmed = [self._select_stratified_scans(list(sids)) for sids in scan_lists]
@@ -765,8 +728,6 @@ class SpecWorldSpecCollator:
 
 
 class SpecWorldBatch(NamedTuple):
-    """Unified training/evaluation batch ready for `SpecWorld` joint forward + SwapGuard loss."""
-
     mol: MolBatch | ResidentMolPlan
     spec: SpecAnalogBatch
     chemistry: PhysicsChemistry
@@ -822,7 +783,6 @@ def make_physics_chemistry(
     formula_groups: torch.Tensor | None = None,
     formula_representatives: torch.Tensor | None = None,
 ) -> PhysicsChemistry:
-    """Assemble validated `PhysicsChemistry` directly from collator outputs."""
     return PhysicsChemistry(
         frag_counts=frag_counts,
         peak_scan_id=spec.peak_scan_id,
@@ -837,8 +797,6 @@ def make_physics_chemistry(
 
 
 class SpecWorldV4Dataset:
-    """Signed V4 zero-exposure joint dataset emitting `SpecWorldBatch` with multi-scan + wrong controls."""
-
     def __init__(
         self,
         *,
@@ -960,7 +918,6 @@ class SpecWorldV4Dataset:
             self.train_indices = self.active_indices
 
     def selected_molecules(self, rivals: int) -> np.ndarray:
-        """Native rows touched by the signed training and validation candidate policy."""
         selected = np.zeros(self.mol_collator.total_molecules, dtype=bool)
         for idx in self.active_indices:
             selected[list(self._select_bag_rivals(idx, rivals).values())] = True
@@ -997,7 +954,6 @@ class SpecWorldV4Dataset:
         caps: PadCaps = DEFAULT_PAD_CAPS,
         max_frag_cells: int = 65_536,
     ):
-        """Deterministic held-out V4 validation batches (disjoint from training pool) for plateau checking."""
         if len(self.val_indices) == 0:
             return
         rng = np.random.default_rng(self.seed + 9973)
@@ -1028,7 +984,6 @@ class SpecWorldV4Dataset:
         max_frag_cells: int = 65_536,
         tight_fragment_buckets: bool = False,
     ):
-        """Yield size-bucketed, VRAM-bounded `SpecWorldBatch`es with exact 2-cut frags (zero truncation)."""
         rng = np.random.default_rng(self.seed)
         offsets = rng.integers(self.scan_counts)
         emitted = 0
@@ -1108,7 +1063,6 @@ class SpecWorldV4Dataset:
         rng: np.random.Generator,
         max_frag_cells: int,
     ):
-        """Pre-check exact 2-cut fragment width before collating so heavy rivals split without double-collation."""
         if max_frag_cells > 0 and len(indices) > 1:
             k = rivals + 1
             f_pad = max(self._slate_fragment_width(idx, rivals, caps) for idx in indices)

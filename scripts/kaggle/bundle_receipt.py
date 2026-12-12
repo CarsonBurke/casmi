@@ -1,32 +1,3 @@
-"""Receipts that a Kaggle bundle passed its local end-to-end run, and the check a push makes against them.
-
-A bundle is the kernel file and the datasets it mounts. Its identity (`bundle_id`) is the SHA-256 of the kernel and of
-each dataset's `casmi-release.json` (the manifest that pins every file's digest), keyed by the dataset's Kaggle id:
-on Kaggle the slug the kernel attaches, locally the id in the staged copy's `dataset-metadata.json` (a local copy's
-directory may have another name, e.g. `data/kaggle/assets` is `marvintmb/casmi-assets`).
-
-- `write SCRATCH`: run by `local_e2e.sh` once the kernel exits 0. It requires the submission the run wrote to answer
-  every row of the test cut's sample, then records the receipt at `RECEIPTS/<bundle id>.json`, or for a stress set
-  (`STRESS_SET=NAME`, `STRESS`) at `RECEIPTS/<bundle id>.<NAME>.json`, once the run's test set is that set's pinned one.
-- `check KERNEL_METADATA KERNEL_FILE`: run by `push_arm.sh` before it pushes. It downloads each attached dataset's
-  `casmi-release.json` from Kaggle, the version the push would mount, and exits non-zero unless receipts hold that
-  exact bundle: its e2e and every stress set's. A local copy that differs from the upload, or a dataset never uploaded,
-  fails it.
-
-Added after probe C (2026-11-22): its kernel was pushed while its local e2e (23157) was still queued. The e2e then
-failed on omni's config validation, and the Kaggle run had already spent 2 T4-h on the same failure.
-
-The stress sets were added after v7 (58747217): it passed this e2e and its commit run, then raised on the scoring
-rerun's hidden set. They are `scripts/kaggle/stress_sets.py`'s, which regenerates them byte for byte:
-- `ood`: hidden-like adducts and edge cases;
-- `big`: 3x the visible size.
-A stress run is a commit run, and a commit run with any stage fallen back fails (`casmi_w1_writer.py`). So a stress
-receipt says the bundle answered the set with every stage it has.
-
-usage: bundle_receipt.py write SCRATCH
-       bundle_receipt.py check KERNEL_METADATA KERNEL_FILE
-"""
-
 from __future__ import annotations
 
 import csv
@@ -64,7 +35,6 @@ def matches_file(path: Path, receipt: dict) -> bool:
 
 
 def replace_dataset(sources: list[str], prefix: str, slug: str) -> list[str]:
-    """Select a replacement for the one inherited dataset matched by prefix."""
     if not slug:
         return sources
     matched = [s for s in sources if s.startswith(f"marvintmb/{prefix}")]
@@ -74,10 +44,6 @@ def replace_dataset(sources: list[str], prefix: str, slug: str) -> list[str]:
 
 
 def prefer_compact_morgan(sources: list[str], root: Path) -> list[str]:
-    """Omit the default dense attachment only for a locally sealed, database-bound compact overlay.
-
-    The subsequent upload check still requires the exact dataset manifests and a passing e2e receipt.
-    """
     overlay = [s.removeprefix("marvintmb/") for s in sources if s.startswith("marvintmb/casmi-overlay-")]
     if DENSE_MORGAN not in sources or len(overlay) != 1 or Path(overlay[0]).name != overlay[0]:
         return sources
@@ -105,13 +71,11 @@ def prefer_compact_morgan(sources: list[str], root: Path) -> list[str]:
 
 
 def bundle_id(kernel: str, datasets: dict[str, str]) -> str:
-    """The identity of a kernel (its SHA-256) mounting `datasets` (name -> its release manifest's SHA-256)."""
     text = json.dumps({"kernel": kernel, "datasets": dict(sorted(datasets.items()))}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def answered(submission: Path, sample: Path) -> None:
-    """Raises unless `submission` answers every row `sample` asks for."""
     with sample.open() as f:
         reader = csv.reader(f)
         key = next(reader)[0]
@@ -155,8 +119,6 @@ def write(scratch: Path) -> Path:
 
 
 def kaggle_release(slug: str, scratch: Path) -> str:
-    """The SHA-256 of `slug`'s current casmi-release.json on Kaggle (the version a push mounts), or of its
-    `CATALOGUE` manifest for a sealed inverse catalogue."""
     out = scratch / slug.replace("/", "__")
     out.mkdir()
     tried = []
@@ -209,7 +171,7 @@ def main() -> None:
     elif len(sys.argv) == 4 and sys.argv[1] == "check":
         check(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
-        sys.exit(__doc__)
+        sys.exit("usage: bundle_receipt.py write SCRATCH | check KERNEL_METADATA KERNEL_FILE")
 
 
 if __name__ == "__main__":

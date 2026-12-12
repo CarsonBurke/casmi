@@ -1,5 +1,3 @@
-"""Sign sparse products-menu increments without reissuing either physical inventory."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def axes(v, two, role):
 
 
 def records(v, x, axis):
-    """Represent partner direction by (original occurrence, absolute local mark)."""
     flat = np.full(len(x.flags), -1, np.int32)
     owner, peak = np.nonzero(x.retained >= 0)
     flat[x.retained[owner, peak]] = peak

@@ -1,5 +1,3 @@
-"""Site equivalence classes and internal pieces independent of an observed attachment."""
-
 from __future__ import annotations
 
 from functools import lru_cache
@@ -39,7 +37,6 @@ TOPOLOGY = (
 
 
 def unmark(raw):
-    """Remove the root and close its valence. Recompute order before seeing any spectra."""
     root, original, ends, kind = decode(raw)
     if (original[root] >> 8) & 63 != 16:
         return None
@@ -53,7 +50,6 @@ def unmark(raw):
 
 @lru_cache(maxsize=8192)
 def sites(cap, atom):
-    """The exact same alternatives and coordinates for every source root in this class."""
     v = np.frombuffer(cap, np.uint32).astype(np.int64)
     n = int(v[0])
     label = v[1 : n + 1].copy()
@@ -179,11 +175,6 @@ def _side(start, adj, skip, skip2, stack):
 
 @njit(cache=True, nogil=True)
 def pieces(labels, ends, kind):
-    """Connected fragments whose boundary is exactly one or two specified bonds.
-
-    Include the middle piece of a chain after two cuts and both sides
-    of a two-cut ring opening. Discard pieces detachable by fewer cuts.
-    """
     n, m = len(labels), len(ends)
     if n > 63:
         raise ValueError("at most 63 core atoms")
@@ -212,7 +203,6 @@ def pieces(labels, ends, kind):
 
 @njit(cache=True, nogil=True)
 def options(labels, ends, kind, roots, shift):
-    """Predict base and retained masses once. Masks index alternative attachment positions."""
     parts = pieces(labels, ends, kind)
     masks = np.empty((2 * len(parts), 4), np.int64)
     masses = np.empty(len(masks), np.float64)

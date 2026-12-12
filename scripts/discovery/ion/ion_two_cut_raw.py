@@ -1,11 +1,3 @@
-"""Two-boundary incidence on arbitrary signed physical catalogue offers.
-
-Consume the K1 public graph and peak axes. Set cached=False on deployment:
-the full calculation then uses the portable graph tiles and no MolStore or
-training evidence. To reuse the same graphs on multiple or alternative
-peak axes call inventory once, then assign for each resolved axis.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -21,7 +13,6 @@ PIN = codec.PIN
 
 
 def inventory(single, *, cached=True, root=ROOT, pin=PIN, stats=None):
-    """K1 native physical ids, whole and cut_off → K2 sufficient coordinates."""
     sid = single.sid
     n = len(sid)
     require(
@@ -91,7 +82,6 @@ def _validate(single, inv):
 
 
 def assign(single, inventory, table=None):
-    """Assign measurements on the provided physical graph axis, preserving all positions."""
     _validate(single, inventory)
     if table is None:
         table = observed_bridge.carriers()

@@ -1,5 +1,3 @@
-"""Post-issue checks of search support, stored candidate identities and confidence transfer."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ GAP = (0.25, 0.5, 1.0, 2.0, 4.0)
 
 
 def boundary(sid, scores, tape, layout, starts):
-    """Directly count rank at the selected boundary without calling any top-k algorithm."""
     for i, (lo, hi) in enumerate(zip(layout.scores[:-1], layout.scores[1:], strict=True)):
         row = np.asarray(tape[lo:hi])
         n = min(len(row), sid.shape[1])
@@ -48,7 +45,6 @@ def identities(sid, ident):
 
 
 def conditional(scores, valid, target):
-    """Population-optimal inverse temperature, for comparing the two recorded energy scales only."""
     live = target < scores.shape[1]
     raw = scores[live].astype(float)
     x = np.where(valid[live], raw - raw[:, :1], -np.inf)
@@ -131,7 +127,6 @@ def read(role):
 
 
 def standardized(a, b):
-    """Weight FIT strata by receiver owner counts on the same mass and width cells."""
     _, cells, rr = a
     _, other, y = b
     counts = np.bincount(cells, minlength=int(other.max()) + 1)

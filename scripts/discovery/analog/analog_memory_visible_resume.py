@@ -1,5 +1,3 @@
-"""Finish 40064 after JSON serialization failed on an otherwise verified integer row count."""
-
 import hashlib
 
 import numpy as np

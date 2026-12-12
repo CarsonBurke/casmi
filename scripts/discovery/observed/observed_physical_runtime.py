@@ -1,5 +1,3 @@
-"""Raw spectrum to distinct structure proposals, using only a mounted asset and model state."""
-
 from __future__ import annotations
 
 import io
@@ -104,7 +102,6 @@ def search(root, pins, grid, bank, cert, gate):
 
 
 def physical(root, pins, sid, values):
-    """Project only K1 events at the selected carrier, keeping measured ion tuples intact."""
     unique, index = np.unique(np.r_[np.int32(-1), sid.ravel()], return_inverse=True)
     sites, inv = observed_bridge.drawings(root / "graph", unique, pins["graph"])
     raw = SimpleNamespace(
@@ -136,8 +133,6 @@ def features(packed, x, width, bf16):
 
 
 class _RoundedLinear(torch.nn.Module):
-    """Emulate autocast operand and output rounding on cards without BF16 GEMM."""
-
     def __init__(self, layer):
         super().__init__()
         self.weight = layer.weight.bfloat16().float()

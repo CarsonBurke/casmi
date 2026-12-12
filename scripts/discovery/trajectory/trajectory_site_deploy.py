@@ -1,10 +1,3 @@
-"""Attach a lossless directed traversal to an authorized deployment mixture.
-
-Use activate(table, prepared) for the existing 39954 conditional mixture.
-Call reschedule(table) after any update to its mixing schedule. The joint
-raw-carrier mixture uses project(...) below with its incremental native axis.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor

@@ -1,9 +1,3 @@
-"""Exact reached-risk derivatives for a fixed two-boundary spectrum reader.
-
-No optimizer or new ranks. The pre-reader distribution is an observed covariate.
-The truth is needed only to choose an owner’s derivative in two nested softmaxes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +26,6 @@ CHECKS = ("trial_mix", "trial_half_primary", "trial_stopping", "trial_saturated_
 
 
 def geometry(groups):
-    """Compact owner and formula axes. Empty owners have no row or target."""
     require(groups.ndim == 2 and groups.dtype.kind == "i" and (groups >= 0).any(), "no offers")
     i, j, lo = observed_transfer._groups(groups)
     counts = np.diff(np.r_[lo, len(i)])
@@ -56,7 +49,6 @@ def geometry(groups):
 
 
 def probabilities(g, score):
-    """Log normalizers within and across groups with stable rare-group arithmetic."""
     x = score[g.pos].astype(np.float64)
     require(np.isfinite(x).all(), "nonfinite price")
     f = np.logaddexp.reduceat(x, g.lo)
@@ -100,7 +92,6 @@ def slopes(g, fields, scores):
 
 
 def moments(g, p, z):
-    """Model-weighted derivatives and the two terms in total Fisher variance."""
     conditional = np.add.reduceat(z * p.local[:, None], g.lo, axis=0)
     avg = average(g, conditional, p.pf, formulas=True)
     require(np.allclose(avg, average(g, z, p.p), atol=2e-10), "incorrect weighted derivative")
@@ -113,8 +104,6 @@ def moments(g, p, z):
 
 
 def visible(g, p0, p, a, primary, fields, peaks, vectors):
-    """All regimes use only measurement, prices, published physics and formulae."""
-
     def base_price(x):
         return average(g, x[g.pos], p0.p)
 
@@ -170,11 +159,6 @@ def loss(p, truth):
 
 
 def residual(g, p, a, truth, derivative):
-    """Fisher projection off the two score temperatures.
-
-    The coefficients are pure model moments over the reached candidate sets.
-    This excludes response labels from centering. A singular temperature pair is allowed.
-    """
     active = np.zeros(g.n, bool)
     active[truth.rows] = True
     n = len(truth.rows)
@@ -309,7 +293,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    options = argparse.ArgumentParser(description=__doc__)
+    options = argparse.ArgumentParser()
     options.add_argument("role", choices=tuple(AUTHORITY))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(options.parse_args().role, scope)

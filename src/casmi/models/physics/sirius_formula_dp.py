@@ -1,33 +1,3 @@
-"""SIRIUS-style Soft-Tree DAG DP formula posterior & candidate budget allocator.
-
-Scores candidate molecular formulas within ``±20 ppm`` of a query precursor m/z
-at millisecond CPU cost by combining:
-
-1. **Single-pass subformula decomposition:** Computes the union of candidate-dominated
-   heteroatom sub-vectors ``(N, O, P, S, F, Cl, Br, I)``, solves ``(C, H)`` in closed
-   form via exact mass-defect arithmetic (``m_C = 12.0`` exact, ``m_H = 1 + δ_H``),
-   enforces Senior/RDBE valence validity (``RDBE >= -0.5``), and tests subset inclusion
-   ``sub <= F_ion`` vectorized across all candidate formulas at once.
-2. **Descending-mass Soft-Tree DAG DP:** Orders matched ``(peak, subformula)`` nodes in
-   descending mass order (guaranteed DAG) and evaluates the soft fragmentation tree
-   recurrence vectorized across all candidate formulas simultaneously:
-
-       V(f) = node_score(f) + logsumexp_{g ⊃ f} [ edge_score(g -> f) + log_sigmoid(V(g)) ]
-       S_frag(F) = sum_{peaks p} softplus(logsumexp_{f explaining p} V(f))
-
-   with Gaussian/erfc mass-error scoring, Pareto noise log-odds per peak, fragment
-   mass/size term, log-normal neutral-loss size, common-loss bonus table (H2O, CO, CO2,
-   NH3, CH3, CH2O, C2H2O, HCOOH, SO3, hexose, pentose, deoxyhexose), per-edge penalty,
-   and collision-energy (CE) monotonicity penalty.
-3. **Null-shift bias correction:** Subtracts the expected ``S_frag(F)`` on mass-shifted
-   decoy peak lists (``mz + 1.37 Da``, ``mz - 1.37 Da``) so element-rich or larger
-   formulas cannot win merely by accumulating random subformula matches.
-4. **Posterior budget allocation (`allocate_formula_budget`):** Combines corrected
-   fragmentation evidence with precursor ``log_p_ppm``, ``log_p_iso``, and isomer-count
-   prior ``log1p(n_iso(F))`` via softmax, returning the minimal formula set covering
-   ``>= 1 - eps`` (default ``99.9%``) posterior mass together with per-formula budgets.
-"""
-
 from __future__ import annotations
 
 import math
@@ -80,7 +50,6 @@ DEFAULT_COMMON_LOSS_BONUSES: dict[str, float] = {
 
 
 def _formula_to_elem10_vec(formula: str | Mapping[str, int] | np.ndarray) -> np.ndarray:
-    """Convert a Hill formula string, count dict, or array to int16 ``(10,)`` ELEM10 counts."""
     if isinstance(formula, np.ndarray):
         arr = np.asarray(formula, dtype=np.int16)
         if arr.shape[-1] == 11:
@@ -98,7 +67,6 @@ def _formula_to_elem10_vec(formula: str | Mapping[str, int] | np.ndarray) -> np.
 
 
 def _pack_loss_keys(vecs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Pack ``(..., 10)`` non-negative element vectors into int64 keys for common-loss lookup."""
     in_range = np.all((vecs >= 0) & (vecs <= _LOSS_PACK_MAX), axis=-1)
     clamped = np.clip(vecs, 0, _LOSS_PACK_MAX).astype(np.int64, copy=False)
     keys = np.sum(clamped << _LOSS_PACK_SHIFTS, axis=-1, dtype=np.int64)
@@ -108,7 +76,6 @@ def _pack_loss_keys(vecs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _compile_common_loss_table(
     bonuses: Mapping[str, float],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compile a mapping of neutral-loss formula -> bonus into sorted ``(keys, values)``."""
     if not bonuses:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
     vecs = np.stack([_formula_to_elem10_vec(f) for f in bonuses], axis=0)
@@ -122,8 +89,6 @@ def _compile_common_loss_table(
 
 @dataclass(frozen=True)
 class SiriusDPConfig:
-    """Physical and algorithmic parameters for the SIRIUS-style Soft-Tree DAG DP."""
-
     max_peaks: int = 40
     min_peak_mz: float = 30.0
     frag_ppm_tol: float = 10.0
@@ -153,8 +118,6 @@ class SiriusDPConfig:
 
 @dataclass(frozen=True)
 class FormulaPosteriorConfig:
-    """Weights and truncation parameters for ``allocate_formula_budget``."""
-
     w_frag: float = 1.0
     w_ppm: float = 1.0
     w_iso: float = 1.0
@@ -170,8 +133,6 @@ class FormulaPosteriorConfig:
 
 @dataclass(frozen=True)
 class SubformulaDecomposition:
-    """Result of single-pass subformula decomposition across a peak list."""
-
     peak_idx: np.ndarray
     elem10: np.ndarray
     exact_mass: np.ndarray
@@ -182,8 +143,6 @@ class SubformulaDecomposition:
 
 @dataclass(frozen=True)
 class FormulaBudgetAllocation:
-    """Minimal posterior-mass formula set and per-formula candidate budgets."""
-
     selected_indices: np.ndarray
     selected_formulas: tuple[str, ...]
     selected_posteriors: np.ndarray
@@ -196,8 +155,6 @@ class FormulaBudgetAllocation:
 
 @dataclass(frozen=True)
 class FormulaDPResult:
-    """End-to-end formula scoring and budget allocation result for a query bag."""
-
     formulas: tuple[str, ...]
     s_frag_raw: np.ndarray
     s_frag_null: np.ndarray
@@ -211,7 +168,6 @@ class FormulaDPResult:
 
 
 def compute_rdbe(elem10: np.ndarray) -> np.ndarray:
-    """Compute RDBE = C - 0.5*(H + F + Cl + Br + I) + 0.5*(N + P) + 1.0."""
     e = np.asarray(elem10, dtype=np.float64)
     return (
         e[..., 0]
@@ -225,11 +181,6 @@ def _adduct_ion_transform(
     cand_elem10: np.ndarray,
     adduct: str | None,
 ) -> tuple[np.ndarray, int, float, Adduct | None]:
-    """Map neutral candidate formulas ``(K, 10)`` to precursor ion formulas and mass offset.
-
-    Returns ``(ion_elem10, charge, extra_carrier_mass, parsed_adduct)`` where
-    ``extra_carrier_mass`` is the mass of any adduct atoms outside ``ELEM10`` (e.g. Na, K).
-    """
     parsed = parse_adduct(adduct) if adduct else parse_adduct("[M+H]+")
     if parsed is None:
         return cand_elem10.astype(np.int16, copy=True), 1, 0.0, None
@@ -249,7 +200,6 @@ def _adduct_ion_transform(
 
 
 def _pareto_maximal_rows(arr: np.ndarray) -> np.ndarray:
-    """Return unique rows of ``arr`` (int16, shape ``(K, D)``) not dominated by any other row."""
     if arr.shape[0] <= 1:
         return arr.copy()
     uniq = np.unique(arr, axis=0)
@@ -273,11 +223,6 @@ def _enumerate_dominated_heteroatoms(
     max_mass: float,
     max_het_vectors: int = 20_000,
 ) -> np.ndarray:
-    """Enumerate all unique heteroatom vectors ``h <= F_ion[k, 2:10]`` with ``mass(h) <= max_mass``.
-
-    Uses Pareto-maximal candidate heteroatom upper bounds so sparse heteroatoms (P, S, F,
-    Cl, Br, I) never cause a Cartesian explosion across unrelated candidate formulas.
-    """
     if ion_elem10.shape[0] == 0 or max_mass < 0.0:
         return np.zeros((1, 8), dtype=np.int16)
 
@@ -336,13 +281,6 @@ def decompose_peaks_single_pass(
     max_het_vectors: int = 20_000,
     het_vectors: np.ndarray | None = None,
 ) -> SubformulaDecomposition:
-    """Single-pass vectorized subformula decomposition + candidate subset inclusion test.
-
-    Given ``P`` target fragment neutral masses and ``K`` candidate precursor ion formulas
-    ``ion_elem10`` of shape ``(K, 10)``, solves all valid ``ELEM10`` subformulas within
-    ``max(mass * ppm_tol * 1e-6, min_da_tol)`` and ``RDBE >= min_rdbe`` in one pass, then
-    computes the exact ``(N, K)`` boolean inclusion matrix ``sub <= ion_elem10[k]``.
-    """
     masses = np.asarray(peak_neutral_masses, dtype=np.float64)
     ions = np.asarray(ion_elem10, dtype=np.int16)
     P = masses.shape[0]
@@ -535,7 +473,6 @@ def _lookup_common_loss_bonus(
     table_keys: np.ndarray,
     table_vals: np.ndarray,
 ) -> np.ndarray:
-    """Vectorized O(log |table|) common neutral-loss bonus lookup."""
     if table_keys.size == 0 or loss_vecs.shape[0] == 0:
         return np.zeros(loss_vecs.shape[0], dtype=np.float64)
     keys, in_range = _pack_loss_keys(loss_vecs)
@@ -560,7 +497,6 @@ def _compute_edge_scores(
     table_keys: np.ndarray,
     table_vals: np.ndarray,
 ) -> np.ndarray:
-    """Compute edge_score(g -> f) vectorized over a batch of edges."""
     log_m = np.log(np.maximum(loss_masses, 1.0))
     z_loss = (log_m - cfg.loss_lognorm_mu) / max(cfg.loss_lognorm_sigma, 1e-6)
     s_loss_size = -0.5 * cfg.loss_size_weight * (z_loss * z_loss)
@@ -580,12 +516,10 @@ def _compute_edge_scores(
 
 
 def _log_sigmoid(x: np.ndarray) -> np.ndarray:
-    """Numerically stable log(sigmoid(x)) = -logaddexp(0, -x), mapping -inf -> -inf."""
     return -np.logaddexp(0.0, -x)
 
 
 def _logsumexp_axis0(x: np.ndarray) -> np.ndarray:
-    """Numerically stable logsumexp along axis 0, preserving -inf columns."""
     m = np.max(x, axis=0)
     finite = np.isfinite(m)
     out = np.full(m.shape, -np.inf, dtype=np.float64)
@@ -604,19 +538,6 @@ def score_soft_tree_dp(
     *,
     cfg: SiriusDPConfig | None = None,
 ) -> np.ndarray:
-    """Evaluate descending-mass Soft-Tree DAG DP ``S_frag(F)`` for all ``K`` candidates at once.
-
-    Args:
-        peak_mzs: ``(P,)`` filtered MS2 peak m/z values.
-        peak_rel_intens: ``(P,)`` peak intensities normalized to ``(0, 1]``.
-        peak_ces: ``(P,)`` collision energy per peak (``0.0`` or ``nan`` if unknown).
-        ion_elem10: ``(K, 10)`` int16 candidate precursor ion element counts.
-        decomp: Output of :func:`decompose_peaks_single_pass` for these peaks.
-        cfg: Optional :class:`SiriusDPConfig`.
-
-    Returns:
-        ``(K,)`` float64 array of raw soft-tree fragmentation scores ``S_frag(F)``.
-    """
     c = cfg or SiriusDPConfig()
     K = ion_elem10.shape[0]
     N = decomp.peak_idx.shape[0]
@@ -754,7 +675,6 @@ def _filter_top_peaks(
     precursor_mz: float,
     cfg: SiriusDPConfig,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Filter, normalize, and retain up to ``cfg.max_peaks`` brightest MS2 peaks."""
     mzs = np.asarray(peak_mzs, dtype=np.float64)
     intens = np.asarray(peak_intens, dtype=np.float64)
     if mzs.shape != intens.shape:
@@ -809,20 +729,6 @@ def allocate_formula_budget(
     eps: float | None = None,
     total_budget: int | None = None,
 ) -> FormulaBudgetAllocation:
-    """Compute formula posterior and allocate candidate budgets covering ``>= 1 - eps`` mass.
-
-    Combines::
-
-        logit(F) = w_frag * S_frag_corr(F)
-                 + w_ppm  * log_p_ppm(F)
-                 + w_iso  * log_p_iso(F)
-                 + w_prior * log1p(n_iso(F))
-        P(F | Bag) = softmax(logit(F))
-
-    Returns the minimal prefix of formulas (in descending posterior order) whose cumulative
-    posterior mass reaches ``>= 1 - eps`` (default ``eps = 1e-3``, i.e. ``99.9%``), together
-    with integer per-formula candidate budgets.
-    """
     c = cfg or FormulaPosteriorConfig()
     eff_eps = c.eps if eps is None else float(eps)
     eff_budget = c.total_budget if total_budget is None else int(total_budget)
@@ -902,7 +808,6 @@ def _apportion_budgets(
     total_budget: int,
     min_per_formula: int = 1,
 ) -> np.ndarray:
-    """Water-filling + largest-remainder integer budget apportionment."""
     m = weights.shape[0]
     if m == 0 or total_budget <= 0:
         return np.zeros(m, dtype=np.int64)
@@ -979,27 +884,6 @@ def score_candidate_formulas(
     cand_elem10: np.ndarray | None = None,
     cand_elem16: np.ndarray | None = None,
 ) -> FormulaDPResult:
-    """End-to-end SIRIUS-style Soft-Tree DP formula posterior & budget allocator.
-
-    Args:
-        peak_mzs: Merged MS2 peak m/z array.
-        peak_intens: Merged MS2 peak intensity array.
-        precursor_mz: Observed precursor m/z.
-        candidate_formulas: Candidate neutral molecular formulas (Hill strings).
-        peak_ces: Optional per-peak collision energy array (e.g. eV).
-        adduct: Precursor adduct string (e.g. ``"[M+H]+"``, ``"[M-H]-"``).
-        iso_obs: Optional :class:`PrecursorIsotopeObs` for ``log_p_iso``.
-        n_iso: Optional isomer count per candidate formula for ``log1p(n_iso)`` prior.
-        delta_ppm_offset: Optional systematic precursor ppm offset.
-        dp_cfg: Optional :class:`SiriusDPConfig`.
-        post_cfg: Optional :class:`FormulaPosteriorConfig`.
-        iso_cfg: Optional :class:`IsotopeLikelihoodConfig`.
-        cand_elem10: Optional pre-parsed ``(K, 10)`` int16 array for ``candidate_formulas``.
-
-    Returns:
-        :class:`FormulaDPResult` with raw/null/corrected DP scores, precursor likelihoods,
-        and minimal ``99.9%`` posterior-mass formula budget allocation.
-    """
     d_cfg = dp_cfg or SiriusDPConfig()
     p_cfg = post_cfg or FormulaPosteriorConfig()
 

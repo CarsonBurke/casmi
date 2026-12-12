@@ -1,5 +1,3 @@
-"""Find a legal atom permutation that reproduces each differing torsion channel."""
-
 import json
 from graphlib import CycleError, TopologicalSorter
 from itertools import product
@@ -32,7 +30,6 @@ def triangles(edges):
 
 
 def permutations(n, cycles):
-    """Root choices are legal exactly when their lower-index constraints are acyclic."""
     for roots in product(*cycles):
         order = TopologicalSorter()
         for root, loop in zip(roots, cycles, strict=True):

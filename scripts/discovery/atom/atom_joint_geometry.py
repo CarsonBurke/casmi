@@ -1,5 +1,3 @@
-"""Merge public, local-move and cross-formula FIT graph stores once per fit."""
-
 from pathlib import Path
 from time import perf_counter
 

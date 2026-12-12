@@ -1,25 +1,3 @@
-"""Batches of bags with their whole mass windows: the list a bag is scored against is everything a server could list
-within `WINDOW_PPM` of its measured mass, never a learned shortlist and never edited for the answer.
-
-A list has three contiguous slices of the batch's rows: catalogue store rows, catalogue extension rows, and library
-rows: structures of measured molecules that no catalogue holds, which a server lists because it owns their spectra.
-Bags of one batch are neighbours in mass, so the batch reads one merged row range per slice (`rows`), encoded once.
-Tautomeric duplicate rows (`ident != row`) are masked: one outcome per identity.
-
-Two per-row fold bitmasks say what a bag may not see, by the bag's fold alone:
-
-  hide   library rows of the bag's own fold and of that fold's buffer. A judged molecule is unmeasured as far as its
-         fold's model knows, so neither it nor its relatives have a library row; fit bags are shown the same thing
-         (their own fold's library rows hidden), so "in no catalogue" means "not listed" in training as in judging.
-         Library rows of folds held out of the fit are not loaded at all (`library`).
-  skel   catalogue rows whose heavy-atom skeleton is the skeleton of a molecule of that fold. Applied only to bags
-         marked `withheld`: simulated absence. The rule removes a fold's skeletons wholesale, so the list does not
-         depend on which of the fold's molecules is the answer. Families never cross folds, so a skeleton has one fold.
-
-`Batch.target` is the batch row of the truth if the bag may see it, or -1: "the truth is not listed" (in no
-catalogue, outside the window, or withheld). That is the only place a label is read.
-"""
-
 from __future__ import annotations
 
 import queue
@@ -38,27 +16,26 @@ DOMAINS = ("timstof", "orbitrap", "qtof", "itft")
 
 @dataclass
 class Batch:
-    bag: np.ndarray        # (B,) roster bag ids, ascending query mass
-    scans: np.ndarray      # (B, MAX_SCANS) pack rows, -1 padded
-    mass: np.ndarray       # (B,) float64 query neutral mass
-    domain: np.ndarray     # (B,) index into DOMAINS
-    bit: np.ndarray        # (B,) uint8 1 << fold of the bag (0: a served query, nothing hidden)
-    withheld: np.ndarray   # (B,) bool: the bag's fold's skeletons are withheld from its list
-    fp: np.ndarray         # (R, 32) uint64 packed Morgan bits of the batch's rows
-    prior: np.ndarray      # (R, P) float16
-    formula: np.ndarray    # (R, 16) int16
-    row_mass: np.ndarray   # (R,) float64
-    valid: np.ndarray      # (R,) bool: an identity's representative, readable
-    hide: np.ndarray       # (R,) uint8 folds whose bags never see the row
-    skel: np.ndarray       # (R,) uint8 folds whose withheld bags do not see the row
-    rows: np.ndarray       # (R,) row ids: store rows, N + extension index, N + X + library index
-    lo: np.ndarray         # (B, 3) start of the bag's store, extension and library slices, in batch rows
-    hi: np.ndarray         # (B, 3)
-    target: np.ndarray     # (B,) batch row of the truth, -1: not listed
-    truth_fp: np.ndarray   # (B, 32) uint64 the truth's fingerprint (fit only: the auxiliary target)
+    bag: np.ndarray
+    scans: np.ndarray
+    mass: np.ndarray
+    domain: np.ndarray
+    bit: np.ndarray
+    withheld: np.ndarray
+    fp: np.ndarray
+    prior: np.ndarray
+    formula: np.ndarray
+    row_mass: np.ndarray
+    valid: np.ndarray
+    hide: np.ndarray
+    skel: np.ndarray
+    rows: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+    target: np.ndarray
+    truth_fp: np.ndarray
 
     def seen(self) -> np.ndarray:
-        """(B, R) bool: the rows of each bag's list."""
         at = np.arange(len(self.rows))
         inside = ((at >= self.lo[:, :, None]) & (at < self.hi[:, :, None])).any(axis=1)
         gone = (self.hide & self.bit[:, None]) | np.where(self.withheld[:, None], self.skel & self.bit[:, None], 0)
@@ -79,7 +56,6 @@ def _ext_skeletons(cat: catalogue.Catalogue) -> np.ndarray:
 
 
 def _merge(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Merged intervals of [lo, hi) given in ascending lo."""
     if not len(lo):
         return lo[:0], hi[:0]
     reach = np.maximum.accumulate(hi)
@@ -88,17 +64,12 @@ def _merge(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _locate(x: np.ndarray, m_lo: np.ndarray, m_hi: np.ndarray, base: int) -> np.ndarray:
-    """Batch-row coordinate of catalogue positions `x` lying in the merged intervals (or at an interval's end)."""
     offset = base + np.r_[0, np.cumsum(m_hi - m_lo)[:-1]]
     i = np.clip(np.searchsorted(m_lo, x, "right") - 1, 0, max(len(m_lo) - 1, 0))
     return offset[i] + (x - m_lo[i]) if len(m_lo) else np.full(len(x), base)
 
 
 class Lists:
-    """Builds `Batch`es for bags of the roster. Fit mode samples scans and masses; judge mode reads the judged view.
-
-    `library`: per molecule, whether its library row may be listed (a fit's `folds.fit_mask`; None: all, as served).
-    """
 
     def __init__(self, table: pl.DataFrame | None = None, library: np.ndarray | None = None):
         from casmi.chem import formula_vector, parse_formula
@@ -119,7 +90,6 @@ class Lists:
         self.take = np.repeat(list(roster.TEST_SPECTRA_COUNTS), list(roster.TEST_SPECTRA_COUNTS.values()))
         rel = folds.relations()
         self.mol_fp = rel["bits"]
-        # skeleton -> the one fold that owns it
         f = folds.load().sort("mol_id")
         mol_fold, mol_buffer = f["fold"].to_numpy(), f["buffer"].to_numpy()
         has = rel["skeleton"] != 0
@@ -136,7 +106,7 @@ class Lists:
         for i, text in enumerate(mols["formula"].to_list()):
             try:
                 formula[i] = formula_vector(parse_formula(text.split("+")[0].split("-")[0]))
-            except Exception:  # noqa: BLE001  an element outside the store's 16
+            except Exception:  # noqa: BLE001
                 ok[i] = False
         self.lib_mol, self.lib_mass, self.lib_formula, self.lib_ok = ids, mols["mass"].to_numpy(), formula, ok
         self.lib_hide = ((1 << mol_fold[ids]) | mol_buffer[ids]).astype(np.uint8)
@@ -144,7 +114,7 @@ class Lists:
         self.lib_prior[:, c.manifest["prior"].index("atoms")] = mols["n_heavy"].to_numpy() / 32.0
         at = np.full(int(self.mol_id.max()) + 1, -1, np.int64)
         at[ids] = c.n + c.x + np.arange(len(ids))
-        self.library_row = at[self.mol_id]  # per bag: its molecule's library row, -1 if catalogued
+        self.library_row = at[self.mol_id]
 
     def _skel_bit(self, skel: np.ndarray) -> np.ndarray:
         at = np.minimum(np.searchsorted(self.skel_key, skel), len(self.skel_key) - 1)
@@ -152,10 +122,6 @@ class Lists:
 
     def view(self, bags: np.ndarray, rng: np.random.Generator | None, withheld: np.ndarray | None = None,
              ppm_pool: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Per bag: pack rows of the scans read (padded) and the query mass. `rng` None: the judged view. Otherwise a
-        fit view: a random scan subset of the test's size distribution (never a scan of the bag's judged view where
-        `withheld`), and for instruments whose recorded precursors are theoretical a mass drawn around the truth with
-        the test instrument's errors (`ppm_pool`)."""
         scans = np.full((len(bags), MAX_SCANS), -1, np.int32)
         mass = np.empty(len(bags))
         for i, b in enumerate(bags.tolist()):
@@ -211,8 +177,6 @@ class Lists:
                      rows, lo, hi, target, truth_fp)
 
     def plan(self, bags: np.ndarray, mass: np.ndarray, max_bags: int, max_rows: int) -> list[np.ndarray]:
-        """Split bags (positions into `bags`) into mass-contiguous batches of at most `max_bags` bags whose merged
-        store range is at most about `max_rows` rows."""
         order = np.argsort(mass, kind="stable")
         s_lo, s_hi, _, _ = self.cat.window(mass[order], WINDOW_PPM)
         out, start = [], 0
@@ -228,13 +192,12 @@ class Lists:
 
 
 def prefetch(make, items, workers: int = 3, depth: int = 6):
-    """`make(item)` for each item, in order, computed ahead on threads (memmap reads release the GIL)."""
     slots: queue.Queue = queue.Queue(depth)
 
     def work(item, box):
         try:
             box.append(make(item))
-        except BaseException as e:  # noqa: BLE001  surfaced to the consumer
+        except BaseException as e:  # noqa: BLE001
             box.append(e)
 
     def feed():

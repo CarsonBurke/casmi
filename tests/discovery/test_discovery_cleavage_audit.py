@@ -1,5 +1,3 @@
-"""Synthetic fixtures for the score and intervention accounting."""
-
 import numpy as np
 import torch
 

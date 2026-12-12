@@ -1,9 +1,3 @@
-"""Freeze query × whole-catalogue scores before the isomer answer lookup.
-
-Only the measured input projection is given to the query encoder. Each structure
-tower sees the same cached bits, once per physical candidate for each model.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +22,7 @@ from scripts.discovery.refit_model_data import require
 ROOT = Path("data/tmp/discovery_isomer_grade_20261211/issue")
 ARMS = ("catalogue", "contrast")
 BANK = "7ba25b150e2454d89ab73dd2e59dd47599ba664841ff5b32e6f7bdb547cda902"
-READER = "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d"
+READER = "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4"
 
 
 def models_from_bytes(payload, pin, device):
@@ -109,7 +103,6 @@ def binding(fit, bank, layout):
 
 
 def queries(models, table, order):
-    """Projection in exactly the archived ragged query order."""
     ids = torch.as_tensor(order, device=table.indices.device)
     d = models[ARMS[0]].log_odds.out_features + models[ARMS[0]].query.out_features
     out = torch.empty((len(ARMS), len(order), d), device=ids.device)
@@ -205,7 +198,7 @@ def tape(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

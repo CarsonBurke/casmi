@@ -1,5 +1,3 @@
-"""Frozen, sampled and full-gradient Forward must train the same ranking bridge."""
-
 import test_joint_forward_pairformer_v33 as joint_fixture
 import torch
 from torch import nn

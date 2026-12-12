@@ -1,5 +1,3 @@
-"""SpecWorld editor for the formula-indexed discrete graph bridge."""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -20,8 +18,6 @@ from casmi.specworld.generator import GeneratorRollout, _formula_slots
 
 @dataclass(frozen=True)
 class DiscreteDonors:
-    """Admitted query donors in atomic-number order, zero-padded along atoms."""
-
     elements: torch.Tensor
     bonds: torch.Tensor
     charges: torch.Tensor
@@ -39,7 +35,6 @@ def formula_hypothesis_counts(formulas: Sequence[Sequence[str]], cap: int, devic
 
 @njit(cache=True, nogil=True)
 def align_bridge(elements, donor_elements, donor_charges, donor_bonds):
-    """Align each donor to known elemental slots. Mask every pair without a transferred bond."""
     batch, width = elements.shape
     mapping = np.full(donor_elements.shape, -1, np.int16)
     charges = np.zeros((batch, width), np.uint8)
@@ -80,8 +75,6 @@ def align_bridge(elements, donor_elements, donor_charges, donor_bonds):
 
 
 class DiscreteSpecWorldGenerator(nn.Module):
-    """Serve a fitted Pairformer with the shared spectrum state and optional V4 donors."""
-
     def __init__(self, model: DiscretePairformer, *, steps: int = 3):
         super().__init__()
         if not 2 <= steps <= 4:

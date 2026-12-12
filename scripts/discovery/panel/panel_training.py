@@ -1,11 +1,3 @@
-"""Drive a prospective producer from complete, verified TRAIN acquisitions.
-
-The trainer gets a one-shot iterator over the pinned role schedule. Returning
-a function that writes a native model to a binary stream defers publication
-until every step has been consumed. A restart is a new run with explicit
-parents. The adjacent recipe is part of the producer's ancestry.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +36,6 @@ def _sha(path):
 
 
 def _recipe(*, producer, output, receipt, roles, parents, schedule):
-    """Bind role bytes and epoch order before the trainer can see a single block."""
     _require(type(roles) is dict and roles and set(roles) <= ancestry.ROLES, "unknown training roles")
     _require(
         type(schedule) is tuple and all(type(k) is str for k in schedule) and set(schedule) == set(roles),
@@ -73,7 +64,6 @@ def _recipe(*, producer, output, receipt, roles, parents, schedule):
 
 
 def plan_sha256(**declaration) -> str:
-    """Freeze this value before fitting. Planning neither loads spectra nor writes files."""
     return hashlib.sha256(ancestry._encode(_recipe(**declaration))).hexdigest()
 
 
@@ -101,7 +91,6 @@ def _offsets(lengths):
 
 
 def _subset(batch, keep, counts):
-    """Project whole owners, carrying their ragged CE and peak rows together."""
     if keep.all():
         return batch
     scans = np.repeat(keep, counts)
@@ -149,7 +138,6 @@ def _steps(data, guard, schedule, layout):
 
 
 def _write(stack, path, write):
-    """Roll back only files this run created, even after a failed serializer."""
     with path.open("xb") as stream:
         stat = os.fstat(stream.fileno())
 
@@ -173,7 +161,6 @@ def fit(
     expected_plan_sha256: str,
     train: Callable[[Iterator[Step]], Callable[[BinaryIO], None]],
 ) -> ancestry.Parent:
-    """Fit one producer. Return the trusted upstream pin only after a complete iteration."""
     declaration = dict(
         producer=producer, output=output, receipt=receipt, roles=roles, parents=parents, schedule=schedule
     )

@@ -1,5 +1,3 @@
-"""Small measured-spectrum controls for the acquisition-only audit."""
-
 from types import SimpleNamespace
 
 import numpy as np

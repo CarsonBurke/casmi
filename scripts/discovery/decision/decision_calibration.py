@@ -1,10 +1,3 @@
-"""Direct probabilities on retained search, new writer, pruned search and absent answers.
-
-The caller supplies the complete primary search after removal of alternative
-precursors, and evidence from the winning drawing of each canonical key.
-No response, family, estimator fit or owner metadata enters the menu features.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -57,7 +50,6 @@ def _measure(row, writer_only):
 
 
 def _block(score, data):
-    """Shape of each available feature distribution and within-source logit features."""
     n = len(score)
     if not n:
         return np.zeros(len(SUMMARY)), np.empty((0, 2 * len(EVIDENCE)))
@@ -75,8 +67,6 @@ def _block(score, data):
 
 @dataclass(frozen=True, slots=True)
 class Menu:
-    """Keys begin in exact Direct order. Exclusive pruned keys follow them."""
-
     keys: tuple[str, ...]
     widths: tuple[int, int, int]
     context: np.ndarray
@@ -108,13 +98,6 @@ def prepare(
     *,
     primary_count: int,
 ) -> Menu:
-    """Construct one query. Require an external count of distinct pre-cut primary keys.
-
-    Aliases share a best search score and one caller-resolved evidence row.
-    Use the primary winner for a shared key and first distinct writer order.
-    Every union key needs a mapping entry. Use None for unobserved evidence,
-    including individual missing fields. A zero is an actual measurement.
-    """
     if isinstance(primary, Mapping) or isinstance(writer, (set, frozenset, Mapping, str, bytes)):
         raise ValueError("Expected primary pairs and ordered writer keys")
     best = {}
@@ -163,7 +146,6 @@ def prepare(
 
 
 def from_observation(observed, primary, discarded, *, primary_count):
-    """Extend a live Direct observation with full search scores and omitted evidence."""
     slate = observed.slate
     retained = set(slate.keys)
     if (
@@ -210,7 +192,6 @@ def batch(menus: Mapping[str, Menu], *, tail_context: bool) -> Batch:
 
 
 def ragged_logsoftmax(values, sizes):
-    """Normalize contiguous nonempty segments, returning one log probability per row."""
     if not len(sizes):
         return np.empty(0)
     start = sizes.cumsum() - sizes
@@ -288,7 +269,6 @@ class Calibrator:
 
 
 def pack_weights(model: Calibrator) -> bytes:
-    """Canonical numerical payload, no responses, cached features or owner identifiers."""
     doc = dict(
         schema="casmi.discovery.decision-calibration.v1",
         routes=ROUTES,
@@ -306,7 +286,6 @@ def pack_weights(model: Calibrator) -> bytes:
 
 
 def load_weights(payload: bytes, sha256: str) -> Calibrator:
-    """Require caller-authenticated bytes and exact feature order, signs and units."""
     if type(payload) is not bytes or hashlib.sha256(payload).hexdigest() != sha256:
         raise ValueError("Different calibration digest")
     doc = json.loads(payload)

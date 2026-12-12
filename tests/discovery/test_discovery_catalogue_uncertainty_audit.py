@@ -1,5 +1,3 @@
-"""Literal-subset and derivative checks, independent of the count-state formulas."""
-
 import itertools
 from collections import Counter
 

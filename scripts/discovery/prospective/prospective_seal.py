@@ -1,10 +1,3 @@
-"""One private assignment and a public design summary. No inference or grading endpoint.
-
-The two prospective cohorts remain closed. A future comparison requires a
-separate preregistered release against this exact receipt. Never project a
-cohort by joining broad control masks to model inputs.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -79,7 +72,6 @@ def preflight():
 
 
 def entropy(path):
-    """An interrupted publication resumes the same draw. Exclusive creation prevents races."""
     require(not path.is_symlink(), "invalid entropy custody")
     if not path.exists():
         with path.open("xb") as stream:
@@ -94,7 +86,6 @@ def entropy(path):
 
 
 def draw(secret, domain, identifier, size):
-    """Uniform integer without reducing nonmultiples of 'size' modulo 'size'."""
     require(len(secret) == 32 and 0 < size < 2**64, "invalid sampling range")
     modulus = 1 << 128
     limit = modulus - modulus % int(size)
@@ -113,7 +104,6 @@ def draw(secret, domain, identifier, size):
 
 
 def select(data, secret):
-    """Equal chance for each identity in a component and each source within that identity."""
     owner = data["parent"]
     unit = data["unit"]
     values, first, index, ns = np.unique(owner, return_index=True, return_inverse=True, return_counts=True)
@@ -135,7 +125,6 @@ def select(data, secret):
 
 
 def pair(data, chosen, secret):
-    """Sort within source and chemistry, then pair odd residues globally."""
     count = len(chosen)
     polarity = (data["positive"] > 0).astype(np.int32) + 2 * (data["negative"] > 0)
     cell = data["source"].astype(np.int32) * len(transport.STRATA) + data["stratum"]
@@ -233,7 +222,6 @@ def checked(data, results):
 
 
 def design_power(weights):
-    """Conditional on independent selected units and illustrative paired SD, no hidden calibration."""
     weights = weights / weights.sum()
     effective = float(1 / np.dot(weights, weights))
     z = NormalDist().inv_cdf(0.975)
@@ -249,7 +237,6 @@ def design_power(weights):
 
 
 def marginal_support(mass, scans):
-    """Minimal entropy tilt matching only mass/count margins. Sensor support remains absent."""
     ix = (mass >= 157) & (mass <= 1159) & (scans >= 1) & (scans <= 16)
     n = int(ix.sum())
     if not n:

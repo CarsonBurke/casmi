@@ -1,5 +1,3 @@
-"""Late judge for applying the deployed alternative menu to one additional blind center."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,6 @@ def extended(bag, p, reflected=False):
 
 
 def nominations(index, atoms, keys, *, aliases=False):
-    """Locate only the observed formula group. Sparse resolved keys take priority over source spelling."""
     mass = formula_mass(atoms)
     a, b = np.searchsorted(index.group_mass, [mass - 1e-6, mass + 1e-6])
     groups = np.flatnonzero((index.group_formula[a:b] == formula_vector(atoms)).all(axis=1)) + a
@@ -62,7 +59,6 @@ def nominations(index, atoms, keys, *, aliases=False):
 
 
 def witnesses(owners, index, excluded, *, aliases=False):
-    """Resolve just nominated positions via the immutable indexed prefix, with no fallback."""
     arrays = {
         name: np.load(STORE / f"{name}.npy", mmap_mode="r")
         for name in ("key", "key_rows", "ik14", "smiles_off", "smiles_heap")
@@ -188,7 +184,7 @@ def audit():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--aliases", action="store_true")
     args = parser.parse_args()
     with Scope() as scope:

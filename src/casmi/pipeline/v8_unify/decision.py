@@ -1,25 +1,3 @@
-"""Low-DOF, query-calibrated 3-Pillar Final Cross-Channel Decision Layer for v8-unify.
-
-Factorizes final issuance cleanly into three orthogonal, zero-pc_sids pillars:
-  1. ``PurePhysicsModel``: strictly monotone consensus over spectrum-only physics engines
-     (E2E v10.2, TreeCross-v7b, Forward-v4.0 + bilat_log, Forward-v4.4/4.5, + pure-physics plugins),
-     hard-gated on NP500 SwapGuard (``perm_mrr <= 0.100``, ``median_rho <= 0.250``).
-  2. ``Arm1WithinFormulaModel``: replaces v7-fix's blind ``z(s2) + 2*z(c2_q)`` on listed members
-     with a scale-invariant, query-reliability-gated low-DOF logit over:
-       - ``z(s2)`` + scale-invariant ``s2_gap_z``,
-       - reliability-gated decomposed ``c2`` (``w_c2(query) * (alpha*z_q + (1-alpha)*z_pmi)``
-         where ``w_c2(query)`` adapts smoothly from ~0.5 when c2 is OOD to ~2.0 when confident,
-         using ONLY instrument-free query reliability: ``pmi_med``, ``pmi_max``, ``corr(s2, q)``, ``q_max``),
-       - our SwapGuard-verified ``PurePhysicsModel`` injected as ONE uncorrupted expert via its
-         zero-tail-inversion centered residual ``resid_phys = z(P_phys) - z_s2_on_P``,
-       - clean Writer V5 residual ``resid_w5``, plus any dropped-in plugin residuals.
-     Arm 1a preserves member slots strictly (zero member-to-hypothesis leakage); Arm 1b also
-     upgrades hypothesis ordering ``m`` using mask-robust F0 boost + ``resid_phys``.
-  3. ``Arm2CrossChannelInterleave``: breaks ``slot_fill``'s rigid member/hypothesis channel wall
-     with calibrated ``(1 - pi(q)) * p^M_i`` vs ``pi(q) * p^H_j``, strictly preserving Arm 1's
-     within-member and within-hypothesis orders while reading ONLY genuine-absence-safe signals.
-"""
-
 from __future__ import annotations
 
 import json
@@ -56,16 +34,6 @@ def _centered_tta_upgrade_expr(
     stock_col: str,
     grp: list[str],
 ) -> pl.Expr | None:
-    """Zero-offset-bias centered TTA upgrade within ``grp``.
-
-    When both ``tta_col`` and ``stock_col`` are present alongside ``base_col``, adds the
-    within-group centered TTA shift ``(tta - tta_stock) - mean(tta - tta_stock).over(grp)``
-    to ``base_col`` on overlapping rows (and falls back to ``tta_col`` where ``base_col`` is null).
-    Properties:
-      - Exact zero mean shift (0.000 sigma) between TTA-covered and stock-only rows under partial coverage.
-      - Eliminates cross-run / cross-sidecar calibration offsets between ``tta_stock`` and ``base_col``.
-      - Mathematically identical to raw ``tta_col`` (up to an irrelevant group constant) under 100% group coverage.
-    """
     has_base = base_col in work.columns
     has_tta = tta_col in work.columns
     has_stock = stock_col in work.columns
@@ -100,14 +68,6 @@ def _centered_z_upgrade_expr(
     *,
     clip_val: float = 4.5,
 ) -> pl.Expr | None:
-    """Zero-offset-bias within-group z-score upgrade / blend of ``base_col`` with ``new_col``.
-
-    Computes ``z(base) + weight * (z_new_on_overlap - z_base_on_overlap)``:
-      - At 100% coverage & ``weight=1.0``: exact ``z(new_col)`` (replacement).
-      - At 100% coverage & ``weight in (0, 1)``: exact ``(1-w)*z(base) + w*z(new)`` (blend).
-      - At partial coverage: exact 0.000-sigma mean shift between covered and uncovered rows,
-        falling back cleanly to ``z(base)`` on uncovered rows and ``z(new)`` where base is null.
-    """
     has_base = base_col in work.columns
     has_new = new_col in work.columns
     if not has_new or weight <= 0.0:
@@ -152,13 +112,6 @@ def add_bilat_forward_column(
     tc_v8_phys_weight: float = 0.0,
     e2e_v11_weight: float = 0.0,
 ) -> pl.DataFrame:
-    """Apply zero-offset-bias TTA/v8.1 upgrades (E2E, TreeCross, Forward v4.0/v4.5) and compute ``fwd40_bilat`` & ``fwd_family``.
-
-    ``log_seen = log(clamp(1 - fwd40_unm_sum, eps, 1))`` and every partial-coverage TTA/v8.1 delta
-    are centered within the finite subset of each ``group`` before addition so partial coverage
-    induces **exact zero** offset bias against uncovered rows, while remaining mathematically
-    identical to raw TTA + ``bilat_log`` under 100% group coverage.
-    """
     work = df
     grp = list(group) if group is not None else (["qid", "formula"] if "formula" in work.columns else ["qid"])
 
@@ -339,11 +292,6 @@ def compute_su_inv_ortho(
     fwd_col: str = "specuni_fwd",
     clip_val: float = 4.5,
 ) -> np.ndarray:
-    """Compute per-group orthogonalized Head-2 inverse residual ``z(z_norag - beta_g * z_fwd)``.
-
-    Zero on rows where either ``norag_col`` or ``fwd_col`` is non-finite (exact 0.0 on unscored
-    tail rows and when ``specuni_fwd`` is absent).
-    """
     n = df.height
     if n == 0 or norag_col not in df.columns or fwd_col not in df.columns:
         return np.zeros(n, dtype=np.float64)
@@ -406,12 +354,6 @@ def compute_formula_gap(
     clip_lo: float = -4.0,
     null_when_covered: float = 0.0,
 ) -> np.ndarray:
-    """Compute per-query non-positive formula log-prob/LL gap ``clip((x - max_q(x)) / scale, clip_lo, 0)``.
-
-    If ``null_when_covered < 0`` (e.g. ``-4.0`` for blind ``FormulaHead ±20ppm``), rows missing ``col``
-    in queries that have at least one finite ``col`` receive ``null_when_covered``; rows in queries
-    without any finite ``col`` receive ``0.0`` (clean neutral fallback).
-    """
     if col not in df.columns or df.height == 0:
         return np.zeros(df.height, dtype=np.float64)
     x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
@@ -435,7 +377,6 @@ def z_within_group(
     *,
     clip_val: float | None = 5.0,
 ) -> np.ndarray:
-    """Within-group standardized score (0 where missing or degenerate)."""
     if col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
@@ -451,7 +392,6 @@ def pct_within_group(
     col: str,
     group: Sequence[str] = ("qid", "formula"),
 ) -> np.ndarray:
-    """Within-group centered rank percentile in ``[-1, +1]`` (0 where missing)."""
     if col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
@@ -470,11 +410,6 @@ def centered_residual_within_group(
     *,
     clip_val: float = 4.0,
 ) -> np.ndarray:
-    """Zero-tail-inversion centered residual ``clip(z_E - z_ref_on_E, -clip, +clip)``.
-
-    Exact zero mean shift between scored and unscored rows (prevents unscored tail inversion
-    AND prevents demoting unscored truths). Reduces to exact convex combination at 100% coverage.
-    """
     if col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
@@ -491,17 +426,6 @@ def centered_residual_within_group(
 
 
 def query_c2_reliability_features(listed: pl.DataFrame, *, ref_col: str = "s2") -> np.ndarray:
-    """Instrument-free query-level c2 reliability context mapped to every row of ``listed``.
-
-    Reads ONLY top-20 (by ``ref_col``) c2 self-diagnostics & agreement with ``ref_col``, centered at
-    dataset-free information-theoretic zero landmarks (``pmi = 0``, ``spearman = 0``;
-    ``gate_bias`` absorbs any global offset strictly on W1 OOF):
-      0. ``q_pmi_med``: ``clip(median(pmi) / 4.0, -3, 3)``
-      1. ``q_pmi_max``: ``clip(max(pmi) / 5.0, -2, 3)``
-      2. ``q_corr_s2_q``: ``clip(spearman(ref_col, q) / 0.25, -3, 4)``
-      3. ``q_qmax``: ``clip(max(q) / 5.0, -4, 2)``
-    Zero library, zero instrument, zero provenance shortcut.
-    """
     if ref_col != "s2" and ref_col in listed.columns:
         if "s2" in listed.columns:
             ref_expr = pl.coalesce(
@@ -551,7 +475,6 @@ def query_c2_reliability_features(listed: pl.DataFrame, *, ref_col: str = "s2") 
 
 
 def make_family_folds(families: np.ndarray, n_folds: int = 5, seed: int = 20261129) -> np.ndarray:
-    """Deterministic family-grouped fold assignment (zero family leakage across folds)."""
     uniq = np.unique(families)
     rng = np.random.default_rng(seed)
     perm = rng.permutation(len(uniq))
@@ -630,10 +553,6 @@ SUPPORTED_REGIME_FEATURES: frozenset[str] = frozenset({
 
 
 def extract_query_acquisition_features(queries_df: pl.DataFrame, spectra_store) -> pl.DataFrame:
-    """Compute strictly query-only acquisition & ion-chemistry regime features from a `SpectrumStore`.
-
-    Zero candidate dependence (trivially candidate-permutation invariant and SwapGuard-safe).
-    """
     adducts = spectra_store.meta["adduct"].to_list()
     modes = spectra_store.meta["mode"].to_list()
     pmz_arr = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
@@ -681,7 +600,6 @@ def extract_query_acquisition_features(queries_df: pl.DataFrame, spectra_store) 
 
 
 def _canonical_specuni_basin_tag(name: str) -> str:
-    """Normalize a checkpoint path or staging tag to the canonical SpecUni basin name."""
     s = Path(str(name)).parent.name if ("/" in str(name) or str(name).endswith(".pt")) else str(name)
     sl = s.lower()
     if sl in (
@@ -708,11 +626,6 @@ def compute_specuni_basin_std_from_ckpts(
     per_norag: Sequence[np.ndarray],
     group_ids: np.ndarray,
 ) -> np.ndarray:
-    """Compute `su_basin_std` directly from live SpecUni checkpoint paths & per-model NoRAG arrays.
-
-    Matches offline `compute_specuni_basin_std(per_model, group_ids, field='norag')` bit-for-bit
-    regardless of whether checkpoints are addressed by full run dir or staged short tag.
-    """
     if len(ckpt_paths) != len(per_norag):
         raise ValueError(f"ckpt_paths ({len(ckpt_paths)}) != per_norag ({len(per_norag)})")
     pm: dict[str, dict[str, np.ndarray]] = {}
@@ -733,10 +646,6 @@ def compute_specuni_basin_std(
     ),
     field: str = "norag",
 ) -> np.ndarray:
-    """Per-candidate std across independent Head-1 SpecUni basins (within-query z-scored).
-
-    Strictly candidate-permutation invariant; returns zeros when fewer than 2 basins are available.
-    """
     n = len(group_ids)
     if n == 0:
         return np.zeros(0, dtype=np.float64)
@@ -769,12 +678,6 @@ def extract_regime_features(
     work: pl.DataFrame,
     feature_names: Sequence[str],
 ) -> np.ndarray:
-    """Compute strictly candidate-permutation-invariant query-level regime features ``(N, D)``.
-
-    Every feature is aggregated symmetrically over ``qid`` (never over candidate order or formula
-    subset) and defaults cleanly to ``0.0`` when its underlying column is absent (ensuring
-    zero-shift SwapGuard and partial-column fallback).
-    """
     n = work.height
     d = len(feature_names)
     if d == 0 or n == 0:
@@ -1047,7 +950,6 @@ def _simplex_regime_weights(
     min_share: float = 0.04,
     delta_clip: float = 1.5,
 ) -> np.ndarray:
-    """Compute bounded, strictly positive query-level engine trust weights ``W (N, M)`` on simplex."""
     m = len(bias)
     min_s = min(float(min_share), 0.85 / max(1, m))
     free_m = 1.0 - m * min_s
@@ -1062,18 +964,6 @@ def _simplex_regime_weights(
 
 @dataclass(frozen=True)
 class PurePhysicsModel:
-    """Strictly monotone consensus over spectrum-only physics engines (E2E, TreeCross, Forward+bilat).
-
-    Combines standardized z-scores with bounded rank percentiles (``pct_mix``) and explicit
-    absent-predicted-peak disproof (``-fwd40_unm_sum``) when available, returning NaN on rows
-    where none of the physics engines are finite.
-
-    Optional strictly candidate-symmetric query-level regime gating:
-        ``u_m(q) = regime_bias[m] + delta_clip * tanh((B[m] @ z_regime(q)) / delta_clip)``
-        ``w_m(q) = min_share + (1 - M * min_share) * softmax_m(u(q))``
-    When ``regime_feature_names`` is empty, reduces bit-identically (0.0 ULP) to static ``weights``.
-    """
-
     engine_cols: tuple[str, ...]
     weights: tuple[float, ...]
     alpha_bilat: float = 1.0
@@ -1112,7 +1002,6 @@ class PurePhysicsModel:
         return bool(self.regime_feature_names) and bool(self.regime_weights)
 
     def compute_regime_weights(self, df: pl.DataFrame, *, group: Sequence[str] = ("qid",)) -> np.ndarray:
-        """Return per-row strictly positive engine weights ``W (N, M)`` (rows sum to 1)."""
         m = len(self.engine_cols)
         n = df.height
         if n == 0:
@@ -1280,7 +1169,6 @@ class PurePhysicsModel:
         w_su_inv_ortho: float = 0.0,
         formula_local_cols: Sequence[str] = (),
     ) -> PurePhysicsModel:
-        """Fit strictly positive, diversified physics consensus weights on W1 disjoint listed rows."""
         assert_no_forbidden_features(df.columns, context="pure-physics-fit")
         work = add_bilat_forward_column(
             df,
@@ -1441,14 +1329,6 @@ class PurePhysicsModel:
         bias_bound: float = 0.85,
         regime_bound: float = 1.5,
     ) -> PurePhysicsModel:
-        """Fit strictly candidate-symmetric query-level regime engine trust ``w_m(q)`` via L-BFGS-B.
-
-        Parameterizes strictly positive, bounded simplex weights:
-            ``u_m(q) = a_m + delta_clip * tanh((B_m @ z_regime(q)) / delta_clip)``
-            ``w_m(q) = min_share + (1 - M * min_share) * softmax_m(u(q))``
-        with exact analytic gradients over one or more ranking groupings (e.g. joint full-query
-        ``("qid",)`` and within-formula ``("qid", "formula")``).
-        """
         assert_no_forbidden_features(df.columns, context="pure-physics-fit-regime")
         work_base = add_bilat_forward_column(
             df,
@@ -1694,26 +1574,6 @@ class PurePhysicsModel:
 
 @dataclass(frozen=True)
 class Arm1WithinFormulaModel:
-    """Factorized low-DOF within-formula final decision layer.
-
-    Logit on listed rows inside ``(qid, formula)``:
-        u(i) = z_s2(i)
-             + w_s2_gap_z * s2_gap_z(i)
-             + w_c2(query) * (alpha_q * z_q(i) + (1 - alpha_q) * z_pmi(i))
-             + w_phys * resid_phys(i)
-             + w_w5 * resid_w5(i)
-             + sum_{plugin} w_p * resid_p(i)
-
-    where:
-      - ``w_c2(query) = w_c2_lo + (w_c2_hi - w_c2_lo) * sigmoid(gate_bias + gate_weights @ r_c2(query))``
-        smoothly scales c2 weight in v7-fix units (where v7-fix uses constant 2.0 everywhere)
-        from ``w_c2_lo`` on OOD spectra up to ``w_c2_hi`` on confident in-distribution spectra,
-      - ``resid_phys(i) = clip(z(P_phys) - z_s2_on_P(i), -4, +4)`` injects the SwapGuard-clean
-        Pure-Physics Consensus as ONE unified expert with zero tail inversion,
-      - Arm 1a preserves member slots strictly (``member_only_within_formula=True``);
-      - Arm 1b also applies mask-robust F0 + ``resid_phys`` upgrade on hypothesis slots.
-    """
-
     w_s2_gap_z: float
     w_c2_lo: float
     w_c2_hi: float
@@ -1776,12 +1636,6 @@ class Arm1WithinFormulaModel:
         *,
         valid_mask: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Top-25 query std-normalized non-positive gap (eliminates flat +6.0 head clipping).
-
-        When `valid_mask` is provided, masked-out rows (e.g. rescued rows carrying synthetic `s`)
-        are nulled BEFORE sorting and computing per-query `head(25).std()` so they cannot perturb
-        real Stage-A candidates' normalization scale.
-        """
         if work.is_empty() or col not in work.columns:
             return np.zeros(work.height, dtype=np.float64)
         v_raw = pl.col(col).cast(pl.Float64).fill_nan(None)
@@ -1815,7 +1669,6 @@ class Arm1WithinFormulaModel:
 
     @staticmethod
     def _within_formula_neg_gap(work: pl.DataFrame, col: str, clip_lo: float = -6.0) -> np.ndarray:
-        """Non-positive within-(qid, formula) gap (zero wrong-formula top-isomer inflation)."""
         if work.is_empty() or col not in work.columns:
             return np.zeros(work.height, dtype=np.float64)
         x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
@@ -2022,12 +1875,10 @@ class Arm1WithinFormulaModel:
         }
 
     def score_listed(self, listed: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return ``(u_listed, w_c2_per_row, p_phys_per_row)``."""
         u, w_c2, p_phys, _ = self.score_listed_with_gate(listed)
         return u, w_c2, p_phys
 
     def score_listed_with_gate(self, listed: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Return ``(u_listed, w_c2_per_row, p_phys_per_row, g_c2_per_row)``."""
         assert_no_forbidden_features(listed.columns, context="arm1-score-listed")
         d = self._design_listed(listed)
         g = _sigmoid(self.gate_bias + d["R_c2"] @ np.asarray(self.gate_weights, dtype=np.float64))
@@ -2064,10 +1915,6 @@ class Arm1WithinFormulaModel:
         upgrade_hypotheses: bool = True,
         member_only_within_formula: bool = True,
     ) -> tuple[pl.DataFrame, np.ndarray, np.ndarray, dict[str, float]]:
-        """Apply Arm 1 to a v7-fix slot table.
-
-        Returns ``(mod_slots, final_scores, hyp_m_scores, diagnostics)``.
-        """
         assert_no_forbidden_features(slots.columns, context="arm1-apply-slots")
         if slots.is_empty():
             empty_arr = np.zeros(0, dtype=np.float64)
@@ -2281,7 +2128,6 @@ class Arm1WithinFormulaModel:
         cf_blend_base: float = 0.0,
         cf_blend_ood: float = 0.0,
     ) -> Arm1WithinFormulaModel:
-        """Fit Arm 1 strictly on W1 held-fold training rows (exact listwise softmax NLL)."""
         assert_no_forbidden_features(slots.columns, context="arm1-fit")
         if cross_formula_member:
             listed_mask = ((~slots["written"]) & slots["member"]).to_numpy()
@@ -2747,19 +2593,6 @@ class ChannelArrays(TypedDict):
 
 @dataclass(frozen=True)
 class Arm2CrossChannelInterleave:
-    """Calibrated cross-channel merger: ``(1 - pi(q)) * p^M_i`` vs ``pi(q) * p^H_j``.
-
-    Mathematically guarantees strict within-member and within-hypothesis order preservation
-    (via monotonic cumulative gap envelope along ``rank_ch``) for ANY input scores.
-    Reads ONLY zero-library, scale-invariant, genuine-absence-safe query features for ``pi(q)``.
-
-    ``use_post_slotfill_h1_rel`` chooses each channel's best release position instead
-    of the reranked leader's position. It affects inc_slot1_hyp, inc_rank_adv and inc_g.
-    Independently, ``first_non_null_p_absent`` allows a missing member leader's
-    absence read to fall through to the next covered member in Arm 1 order.
-    The optional SpecUni fallback is applied within each row before this choice.
-    """
-
     tau_m: float
     gamma_m: float
     tau_h: float
@@ -2793,7 +2626,6 @@ class Arm2CrossChannelInterleave:
 
     @staticmethod
     def _monotone_envelope(df: pl.DataFrame, gap_col: str) -> np.ndarray:
-        """Enforce non-increasing gap along sorted ``(qid, rank_ch)`` so within-channel order is strictly preserved."""
         qids = df["qid"].to_numpy()
         g = df[gap_col].fill_null(-6.0).fill_nan(-6.0).to_numpy().astype(np.float64, copy=True)
         n = len(qids)
@@ -3065,7 +2897,6 @@ class Arm2CrossChannelInterleave:
         arm1_scores: np.ndarray,
         hyp_m: np.ndarray,
     ) -> ChannelArrays:
-        """Extract the same channel inputs for scoring and coefficient replays."""
         assert_no_forbidden_features(mod_slots.columns, context="arm2-score")
         return self._extract_channel_arrays(
             mod_slots,
@@ -3358,8 +3189,6 @@ def save_artifact(path: Path, payload: dict) -> None:
 
 @dataclass(frozen=True)
 class UnifiedBundle:
-    """Serialized serving bundle combining PurePhysics, Arm 1, Arm 2, and optional Top-25 Displacement Policy."""
-
     version: str
     pure_physics: PurePhysicsModel
     arm1_within_formula: Arm1WithinFormulaModel
@@ -3384,7 +3213,6 @@ class UnifiedBundle:
 
 
 def load_bundle(path: Path) -> UnifiedBundle:
-    """Load a saved ``model_bundle.json`` artifact for live serving or replay."""
     raw = json.loads(Path(path).read_text())
     disp_raw = raw.get("displacement_policy")
     disp_cfg = None
@@ -3409,7 +3237,6 @@ def score_bundle(
     *,
     arm: str = "arm2",
 ) -> tuple[np.ndarray, dict]:
-    """Single-call serving entrypoint returning final per-row scores and diagnostics."""
     assert_no_forbidden_features(slots.columns, context="score-bundle")
     if arm == "arm1a":
         _, sc, _, diag = bundle.arm1_within_formula.apply_to_slots(
@@ -3537,7 +3364,6 @@ _ENGINE_REQUIRED_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 
 def _harmonize_v11_slate_scores(slate: pl.DataFrame) -> pl.DataFrame:
-    """Coalesce live `serve_v10_native` (`phys_*`) and offline canonical score column names."""
     exprs: list[pl.Expr] = []
     for canon, aliases in _V11_CANONICAL_ALIASES.items():
         present = [a for a in aliases if a in slate.columns]
@@ -3552,7 +3378,6 @@ def _harmonize_v11_slate_scores(slate: pl.DataFrame) -> pl.DataFrame:
 
 
 def _fill_missing_formulas_by_smiles(df: pl.DataFrame) -> pl.DataFrame:
-    """Populate null/empty `formula` strings using RDKit `CalcMolFormula` once per distinct SMILES."""
     if df.is_empty() or "smiles" not in df.columns:
         return df
     if "formula" not in df.columns:
@@ -3593,14 +3418,6 @@ def _append_rescued_slate_rows(
     *,
     return_split: bool = False,
 ) -> tuple[pl.DataFrame, int] | tuple[pl.DataFrame, int, int]:
-    """Append `FormulaHead ±20ppm` DB-rescued rows AND `SpecGen v4` written rows present in `slate` and absent from `work`.
-
-    Returns ``(work_augmented, n_total)`` by default (or ``(work_augmented, n_rescued_db, n_rescued_written)``
-    when ``return_split=True``).
-    - Non-written rows (`~written`) are DB-rescued members (`member=True, written=False, hyp=False`, `s2=None`).
-    - Written rows (`written=True`) are `SpecGen v4` hypotheses (`member=False, written=True, generated=True, hyp=True`)
-      with valid RDKit `CalcMolFormula` fallback and Pass-1-safe `release` anchoring.
-    """
     if slate.is_empty():
         return (work, 0, 0) if return_split else (work, 0)
     existing = work.select("qid", join_key).unique()
@@ -3770,7 +3587,6 @@ def validate_required_physics_engines(
     available_cols: Sequence[str] | None = None,
     context: str = "v11-unify-serve",
 ) -> None:
-    """Fail loudly if any configured PurePhysicsModel engine (or required sub-engine) is missing or all-null."""
     if pure_physics is None:
         return
     missing_engs: list[str] = []
@@ -3824,12 +3640,6 @@ def prepare_slot_fill_with_scored_slate(
     strict_required_engines: bool = True,
     context: str = "v11-unify-serve",
 ) -> tuple[pl.DataFrame, dict[str, str], str, int, int]:
-    """Harmonize live `phys_*` scores, resolve canonical `(qid, metric_key)`, preserve genuine `s2=NULL` rescues,
-    attach FormulaHead + physics scores onto `full_slots`, and validate required engines.
-
-    Shared by BOTH `score_v11_unify_on_slot_fill` and `v12-CommonKey` (`score_common_key_on_slot_fill`).
-    Returns ``(work, km, join_key, n_rescued_db, n_written_added)``.
-    """
     from casmi.v8_unify.replay import resolve_metric_keys
 
     assert_no_forbidden_features(full_slots.columns, context=f"{context}-slots")
@@ -4111,14 +3921,6 @@ def score_v11_unify_on_slot_fill(
     use_e2e_p_absent: bool | None = None,
     strict_required_engines: bool = True,
 ) -> tuple[pl.DataFrame, np.ndarray, dict]:
-    """Production serving entrypoint for `v11-Unify`: merges scored `v11` physics onto FULL `slot_fill`.
-
-    Preserves 100% of Stage-A `slot_fill` (`member` + `edit` + `written`, zero `k_edit=8, k_written=8`
-    truncation), preserves `FormulaHead ±20ppm` live DB-rescued rows, harmonizes `phys_*` and offline
-    canonical engine columns with loud missing-engine checks, joins by `(qid, metric_key)` (zero
-    stereoisomer `ik14` collision), runs exact `Arm1 + Arm2CrossChannelInterleave`, and verifies
-    `dup_metric_key_qids == 0` on emitted top-`k` SMILES.
-    """
     from casmi.v8_unify.replay import issue_top25_from_scores
 
     assert_no_forbidden_features(full_slots.columns, context="v11-unify-serve-slots")

@@ -1,4 +1,3 @@
-"""`casmi.rank.aligned`: the sparse-table path equals the plain left join."""
 import numpy as np
 import polars as pl
 

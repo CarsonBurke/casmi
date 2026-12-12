@@ -1,10 +1,3 @@
-"""One ordered physical projection over both exposed raw diagnostic populations.
-
-The control stays in its original signed release. Each of the two independent
-trained arms sees only the packed catalogue and its own spectrum encodings.
-The score contractions retain the original role-specific owner and tile axes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +39,6 @@ COUNT = 65_049_779
 
 
 def windows(stream, profile):
-    """Representative contiguous windows and both terminal role tiles."""
     if not profile:
         return [(0, len(stream.bits))]
     n = len(stream.copies)
@@ -68,7 +60,6 @@ def windows(stream, profile):
 
 
 def project(models, packed, shifts, scratch):
-    """Unpack and normalize the query-independent coordinates once per physical row."""
     bits = refit.unpack(packed, shifts).float()
     fixed = F.normalize(bits)
     out = scratch[:, : len(bits)]
@@ -79,7 +70,6 @@ def project(models, packed, shifts, scratch):
 
 
 def prices(query, code, split):
-    """Retain the native single contraction rather than summing separately rounded terms."""
     return torch.stack(
         (
             query @ code.T,
@@ -91,8 +81,6 @@ def prices(query, code, split):
 
 
 class Receiver:
-    """Reassemble the original local tile before scoring any of its requested pairs."""
-
     def __init__(self, plan, size, queries, models, tile=TILE, width=observed_bank.WIDTH):
         self.plan, self.models, self.queries = plan, models, queries
         device = queries[0].device
@@ -231,7 +219,6 @@ def sweep(stream, sources, models, *, profile):
 
 
 def _contract(fit):
-    """No production training module is imported for the frozen-clone profile."""
     from scripts.discovery import deployment_inverse_restore as trainer
 
     return dict(
@@ -318,8 +305,6 @@ def _prices(root, role, proof, size):
 
 
 def load(role, fit_sha, issue_sha):
-    """Read one diagnostic role only, with the untouched baseline and both new price tapes."""
-
     require(role in ROLES, "unauthorized diagnostic inventory")
     from scripts.discovery import deployment_inverse_restore as trainer
 
@@ -394,7 +379,7 @@ def run(fit, *, profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit")
     args = parser.parse_args()

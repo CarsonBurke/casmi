@@ -1,5 +1,3 @@
-"""Synthesised evidence (`casmi.aligned.synth`) on small fixtures: ions, conditions, transient records, alignment (CPU)."""
-
 import numpy as np
 import polars as pl
 import pytest
@@ -39,7 +37,6 @@ SMILES = ["CCO", "CC(=O)Oc1ccccc1C(=O)O", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C", "OCC1O
 
 
 def reference_ions(logp, mz, top_items, k, ppm, tol_abs):
-    """One spectrum's ions, item by item: normalise, the heaviest items, merge neighbours in m/z, the heaviest runs."""
     valid = np.isfinite(logp)
     p, m = np.exp(logp[valid].astype(np.float64)), mz[valid]
     p /= p.sum()
@@ -147,8 +144,6 @@ def test_graph_record_checks_the_formula():
 
 
 class Records:
-    """Unit i's record from a list (None: not usable), as `GraphRecords` gives them."""
-
     def __init__(self, records):
         self.records = records
 
@@ -189,8 +184,6 @@ def test_record_cost_is_item_costs():
 
 @pytest.mark.parametrize("per,pair_budget", [(2, 150), (3, 100_000)])
 def test_packed_records_cover_every_spectrum_with_its_item_masses(per, pair_budget):
-    """Every spectrum of every usable unit is in exactly one batch; each batch's `row_mass` plus the adduct's item
-    offsets is the collator's item table wherever the batch says an item is valid; failures are reported once."""
     records, conds, ds = packed(per, pair_budget, missing=(3,))
     shape, offsets = ds.collator.shape, item_offsets(ADDUCTS)
     carrier_h = synth.carrier_hydrogens(ADDUCTS)
@@ -241,8 +234,6 @@ def test_packed_records_drop_a_structure_no_batch_holds():
 
 
 def test_model_ions_on_cpu():
-    """A small untrained forward model through the stream and `select_ions`: each spectrum's kept ions are a
-    sub-distribution at masses of its own item table."""
     from casmi.forward.model import ForwardConfig, ForwardModel
 
     records, conds, ds = packed(2, 100_000)

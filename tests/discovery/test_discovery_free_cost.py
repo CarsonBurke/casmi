@@ -1,5 +1,3 @@
-"""Synthetic stop and prefix accounting. No collections or acquisition inputs."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Exhaustive CPU reference for the charged component of a small undirected multigraph."""
-
 from collections import defaultdict
 from itertools import product
 
@@ -7,7 +5,6 @@ import torch
 
 
 def _components(n, edges, retained):
-    """Traverse the graph after thinning. Parallel edges have independent states."""
     neighbors = [[] for _ in range(n)]
     for (u, v), live in zip(edges, retained, strict=True):
         if live:
@@ -25,17 +22,6 @@ def _components(n, edges, retained):
 
 
 def polynomial(phase, charge, keep, src, dst, exchange, hydrogen):
-    """Return the complex characteristic [F] of one charge-selected fragment.
-
-    phase[L,F] and charge[L] describe the unpadded atoms. keep[E] is the
-    probability of retaining each src[E] -> dst[E] bond. Conditional on a
-    boundary cut, exchange[E,2] gives the probabilities of +H and -H to dst
-    with the opposite shift at src. hydrogen[F] is the phase of one H.
-
-    Enumerate all 2**E retention masks. A component's boundary is determined
-    by its vertices alone, so sum its probability before applying transfers.
-    A severed edge inside a connected ring contributes no transfer.
-    """
     if any(x.device.type != "cpu" for x in (phase, charge, keep, src, dst, exchange, hydrogen)):
         raise ValueError("CPU oracle only")
     if phase.ndim != 2 or not len(phase) or keep.ndim != 1:

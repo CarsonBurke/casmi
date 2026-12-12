@@ -1,15 +1,3 @@
-"""Signed conditional site odds. Compare only roots of one cap with one fixed partner.
-
-For a measured scan frame and grammar drawings a and b:
-
-    ranker = AttachmentScorer.load()
-    result = ranker.predict(a, b, ranker.observations(scans))
-
-a supplies an arbitrary representative drawing with the desired site atom
-class, b is the rooted partner. No comparison between different pairs of
-pieces is implied. Bytes refer to far_proposer_grammar rooted certificates.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,8 +12,8 @@ from scripts.discovery.far_proposer_grammar import require, sha
 
 PATH = Path("data/tmp/discovery_attachment_rank_20261211/odds.npz")
 WEIGHTS = "d7ef5d194949812d69eb250ca37890eddc3333446326219e83be0045ac7532a6"
-GRAPH = "c47c4dca6745e58b3c44a32be6b7851f5db2b953a46c861f7bb827e948e9e6b8"
-ION = "6c896b33992e44f99b0d30bead29fed1644f7a788a4089c58425e827a3eefd01"
+GRAPH = "c74cee871fe7522015962bc4f5af09da73a03e1a2fba2b906e302e46acac35ad"
+ION = "75b8b470a6b65144ac97adce448371cbf66d0128b90b01e16a4a477152f26efa"
 
 
 @dataclass(frozen=True)
@@ -36,7 +24,6 @@ class Choice:
     equal_one_cut: bool
 
     def suggestion(self, offered):
-        """Optional conservative suggestion among already proposed positions in this cell."""
         available = frozenset(offered)
         require(available.issubset(self.keys), "mixed attachment classes")
         if len(available) < 2 or self.equal_one_cut:
@@ -66,7 +53,6 @@ class AttachmentScorer:
 
     @staticmethod
     def observations(scans):
-        """Raw measurements only. Reuse this result over all candidate groups of a query."""
         return ions.observed(scans, scans)
 
     def predict(self, representative, partner, observations):

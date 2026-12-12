@@ -1,5 +1,3 @@
-"""Tiny counterfactuals for the acquisition-to-retrieval judge."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Direct training-state witness on signed visible placements, including the scalar normalizers."""
-
 from __future__ import annotations
 
 import io
@@ -48,7 +46,6 @@ def state():
 
 
 def check_formula(menu, energy, weighted, settings):
-    """Independent FP64 reconstruction in original offer order, without a sorted reduceat."""
     g = menu["groups"]
     require(np.all(g >= 0) and g.shape == (400, 128), "unexpected support")
     a, b, sigma = settings

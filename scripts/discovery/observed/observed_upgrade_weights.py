@@ -1,5 +1,3 @@
-"""Export exactly one state from verified event-fit ancestry."""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +97,7 @@ def export(arm, scope):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("arm")
     args = cli.parse_args()
     with usage.Scope() as resources:

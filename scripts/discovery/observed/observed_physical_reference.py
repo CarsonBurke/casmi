@@ -1,5 +1,3 @@
-"""Offline physical parity reference. All receipts and query-specific values stay out of the package."""
-
 from __future__ import annotations
 
 import argparse

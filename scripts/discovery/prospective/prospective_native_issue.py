@@ -1,5 +1,3 @@
-"""Precompute intervention digests on two previously exposed, observed products releases."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,8 +30,6 @@ digest = activation.data.sha
 
 
 class FixedGroups:
-    """Keep total score mass fixed in each owner-specific composition segment."""
-
     def __init__(self, groups, prices):
         require(
             groups.shape == prices.shape and np.isfinite(prices).all() and not prices[groups < 0].any(),
@@ -74,7 +70,6 @@ def variants(groups, prices, terms):
 
 
 def composition(m, raw):
-    """Authenticate the release-specific inventory convention, including charged variants."""
     require(np.array_equal(m.sid, raw.sid[raw.index]), "wrong physical row")
     keep = m.sid >= 0
     column = m.groups[keep]
@@ -193,7 +188,7 @@ def issue(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ROLES)
     role = parser.parse_args().role
     ROOT.mkdir(parents=True, exist_ok=True)

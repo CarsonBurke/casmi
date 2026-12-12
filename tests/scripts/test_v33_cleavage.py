@@ -1,5 +1,3 @@
-"""Candidate-local alternative cleavage assignments and the alignment intervention."""
-
 from contextlib import closing
 from dataclasses import replace
 from itertools import permutations

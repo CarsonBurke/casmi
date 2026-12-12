@@ -1,10 +1,3 @@
-"""Authenticated physical TRAIN targets. Use for_fit before constructing any model inputs.
-
-Four presence channels are packed MSB-first. Features, class frequencies, negatives,
-normalizers and calibration must all be restricted to the declared fit complement.
-No learning occurs here and no scoring target lives in the structure pack.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,8 +54,6 @@ def _read(path, expected, limit):
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class Structure:
-    """Byte-backed values. A caller can reshape its own view only."""
-
     _owners: bytes
     _formula: bytes
     _bits: bytes
@@ -80,7 +71,6 @@ class Structure:
 
     @property
     def mass(self):
-        """Neutral monoisotopic mass of the target formula, never an observation."""
         mass = np.einsum("ij,j->i", self.formula, ELEMENT_MASSES, dtype=np.float64)
         mass.flags.writeable = False
         return mass
@@ -106,7 +96,6 @@ class Structure:
         return self.bits[:, 1024:]
 
     def for_fit(self, rows, *, teacher=None):
-        """Only a complete, signed physical fit complement in sorted scan order."""
         _check(self.fit_pairs_sha256 is None, "already projected")
         _check(
             type(rows) is np.ndarray
@@ -172,7 +161,6 @@ def _open(root, sha):
 
 
 def load(sha=None):
-    """Require agreement with the separately released TRAIN owner → target projection."""
     _check(RECEIPT_SHA and (sha is None or sha == RECEIPT_SHA), "untrusted structural receipt")
     data, meta = _open(ROOT, RECEIPT_SHA)
     from scripts.discovery import panel_targets

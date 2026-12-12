@@ -1,5 +1,3 @@
-"""Synthetic equivalence checks. Run directly for the warmed differential profile."""
-
 from statistics import median
 from time import perf_counter, process_time
 
@@ -58,7 +56,6 @@ def test_many_overlapping_and_disjoint_windows():
 
 
 def _bank(n, distinct, contributors, donors):
-    """Construct just the projected numeric columns consumed by Parts.space."""
     rng = np.random.default_rng(211)
     bank = object.__new__(Parts)
     bank.grid = np.sort(rng.uniform(30, 550, distinct))

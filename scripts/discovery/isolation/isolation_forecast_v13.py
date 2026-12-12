@@ -1,5 +1,3 @@
-"""Compare fixed independent reporting hypotheses on 41540 exposed head contests."""
-
 import argparse
 
 import numpy as np
@@ -61,7 +59,7 @@ def transfer(name):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("panel", choices=judge.PINS)
     args = parser.parse_args()
     with usage.Scope() as scope, judge.threadpool_limits(limits=1):

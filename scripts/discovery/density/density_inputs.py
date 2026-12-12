@@ -1,5 +1,3 @@
-"""Label-free V5 targets in occupied Direct slot order, with opaque query addresses."""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +18,7 @@ from scripts.discovery import leader_channel_writer as lexical
 from scripts.discovery.choice_observations import slot_hash
 
 FIT = "8bed6d3381a0c9372ab2792330ca34e14d4ce29db7ae7096719aef08c4cf108b"
-LEXICAL = "e12dbac32d714baef78bcf5d981245df7923a6c735cf0d9646ce936d1bf91353"
+LEXICAL = "34e4cea4c29bd62f1680c2682224330e4fc802d24e5f2514ef41bac966bfb767"
 LIMIT = 162
 COLUMNS = [ELEMENT_INDEX[e] for e in HEAVY]
 
@@ -57,7 +55,6 @@ def _manifest():
 
 
 def _representatives(tab, written, query):
-    """Bind every writer row, including shared offers. Keep the search literal intact."""
     read = written.with_row_index("wrow").select(
         "wrow", "molecule_id", "rank", wmk="metric_key", literal="smiles", elemental="formula"
     )
@@ -86,7 +83,6 @@ def _representatives(tab, written, query):
 
 
 def _missing(names):
-    """Only empty formulas are resolved from the candidate's existing as-drawn graph."""
     from casmi.structure.graph import graph_cache
 
     cache = graph_cache()
@@ -104,7 +100,6 @@ def _missing(names):
 
 
 def _encode(rows, vocab, max_len):
-    """One lexical encoding per distinct literal. Preserve all invalid rows as zeros."""
     require(
         vocab.tokens[:3] == SPECIALS and len(vocab.tokens) == len(vocab.index) <= 256 and max_len >= 3,
         "wrong vocabulary or limit",

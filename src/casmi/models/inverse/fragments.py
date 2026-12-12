@@ -1,19 +1,3 @@
-"""Per-candidate fragment evidence for the cross head: which peaks a candidate structure explains.
-
-Subformula annotation (`casmi.inverse.annotate`) is the same for every isomer of a formula, so alone it
-cannot say which isomer a spectrum came from. Here each structure's fragments are the connected atom
-sets freed by cutting at most `max_cuts` bonds (`casmi.fragments.enumerate_fragments`: ring openings
-take two cuts; the whole molecule is the fragment of zero cuts), and each peak is matched to the
-fragments whose ion explains it with the fewest cuts plus hydrogen shifts (shifts of up to MAX_DH
-hydrogens cover rearrangements and radical ions). The cross head embeds the match (cuts,
-shift, ion, ambiguity, size, error) and reads the tower states of the matched fragment's atoms and of
-the rest of the molecule (the neutral loss): a learned MetFrag.
-
-Fragments come from the graph records of `casmi.molgraph` (heavy atoms with their hydrogen counts, which
-the record caps at 4, and bonds), so the evidence is computed where batches are collated: in the
-training loader and the scoring workers.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -38,7 +22,6 @@ F_ELEMENT, F_HS = 0, 2
 
 @njit(cache=True)
 def _record_fragments(data, o, max_cuts):
-    """(masses ascending, cuts, masks (F, 2)) of the graph record at offset `o`."""
     n = np.int64(data[o])
     m = np.int64(data[o + 1]) + 256 * np.int64(data[o + 2])
     at = o + HEADER
@@ -100,15 +83,11 @@ def _fragments(data, off, max_cuts):
 
 
 def unpack_atoms(mask: np.ndarray) -> np.ndarray:
-    """Atom membership (..., 128) bool of fragment atom masks (..., 2) uint64 (atom a is bit a % 64 of
-    word a // 64)."""
     assert mask.dtype == np.uint64 and np.little_endian
     return np.unpackbits(np.ascontiguousarray(mask).view(np.uint8), axis=-1, bitorder="little").astype(bool)
 
 
 def molecule_fragments(data: np.ndarray, off: np.ndarray, max_cuts: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Fragments of gathered graph records (`casmi.molgraph.GraphStore.gather`): (CSR offsets per
-    molecule, neutral masses ascending within each molecule, cuts, atom masks (F, 2) uint64)."""
     assert 1 <= max_cuts <= MAX_CUTS
     return _fragments(data, off.astype(np.int64), max_cuts)
 
@@ -124,14 +103,6 @@ def _popcount(x):
 @njit(cache=True, nogil=True)
 def match_fragments(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas, out_code, out_mask, out_stat,
                     tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
-    """For each pair p of molecule pair_mol[p] and spectrum pair_spec[p], and each of the spectrum's m/z
-    values q < n_mz[s] (mz[s, q]: the precursor, then the queried peaks; ion deltas deltas[s] as
-    `casmi.inverse.annotate.ion_deltas`): the fragments whose ion, shifted by up to MAX_DH hydrogens, is
-    within tolerance. The best are those of the fewest cuts plus |shift| (shifts are rarer than
-    cleavages); of them, the one of the smallest mass error gives the code. Writes into the zeroed
-    out_code[p, q] (`fragment_code`; 0 unmatched), out_mask[p, q] (the atoms of any best fragment: their
-    union, two words) and out_stat[p, q] (N_FRAGMENT_STATS: log1p of the matches of any penalty, the
-    union's share of the molecule's atoms, the code's mass error over the tolerance)."""
     for p in range(len(pair_mol)):
         i, s = pair_mol[p], pair_spec[p]
         lo, hi = frag_off[i], frag_off[i + 1]
@@ -171,14 +142,11 @@ def match_fragments(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz
 
 @njit(cache=True)
 def fragment_code(cuts, dh, delta):
-    """Code of a match by `cuts` bonds, shift `dh` and ion delta `delta` (0 protonation, 1 the adduct
-    carrier); 0 is no match."""
     return 1 + 2 * (cuts * N_DH + dh + MAX_DH) + delta
 
 
 @njit(cache=True, nogil=True)
 def fragment_windows(mz, n_mz, deltas, tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
-    """Compute each spectrum's search bounds once, in legacy ion and hydrogen-shift order."""
     windows = np.empty((*mz.shape, deltas.shape[1] * N_DH, 3), np.float64)
     tolerance = np.empty(mz.shape, np.float64)
     for s in range(len(mz)):
@@ -195,7 +163,6 @@ def fragment_windows(mz, n_mz, deltas, tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
 @njit(cache=True, nogil=True)
 def match_fragment_windows(frag_off, masses, cuts, masks, pair_mol, pair_spec, n_mz, windows, tolerance,
                            out_code, out_mask, out_stat):
-    """The legacy matcher with prepared windows and an early rejection outside the fragment mass span."""
     for p in range(len(pair_mol)):
         i, s = pair_mol[p], pair_spec[p]
         lo, hi = frag_off[i], frag_off[i + 1]
@@ -236,14 +203,6 @@ def match_fragment_windows(frag_off, masses, cuts, masks, pair_mol, pair_spec, n
 def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas,
                        out_query, out_code, out_mask, out_error, out_count,
                        tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
-    """Best-penalty explanations, packed into a fixed capacity per pair.
-
-    Each explanation is a unique (atom mask, ion code); fragment enumeration already deduplicates
-    masks. Within a query, order by absolute mass error, retaining enumeration order on exact ties.
-    Pack round-robin across queries, so overflow cannot consume all slots on the first peak. Query
-    indices of unused slots are -1; count reports the full number before capacity truncation. The
-    legacy matcher remains responsible for union statistics, unchanged in both experimental arms.
-    """
     capacity = out_query.shape[1]
     out_query[:] = -1
     out_code[:] = 0
@@ -315,7 +274,6 @@ def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n
 
 
 def alternative_buffers(pairs: int, queries: int, capacity: int) -> dict[str, np.ndarray]:
-    """CPU matching outputs, shared by training, inference and diagnostic callers."""
     return {"query": np.full((pairs, capacity), -1, np.int16),
             "code": np.zeros((pairs, capacity), np.uint8),
             "mask": np.zeros((pairs, capacity, 2), np.uint64),
@@ -324,7 +282,6 @@ def alternative_buffers(pairs: int, queries: int, capacity: int) -> dict[str, np
 
 
 def alternatives(fragments, pair_mol, pair_spec, mz, n_mz, deltas, capacity: int) -> dict[str, np.ndarray]:
-    """Match into bounded buffers; count always reports full support, even on overflow."""
     if not 1 <= capacity <= np.iinfo(np.int16).max:
         raise ValueError("alternative capacity must fit positive int16")
     out = alternative_buffers(len(pair_mol), mz.shape[1], capacity)

@@ -1,5 +1,3 @@
-"""Post-issue FIT-only source supervision. No development contacts are opened."""
-
 import numpy as np
 
 from casmi import usage

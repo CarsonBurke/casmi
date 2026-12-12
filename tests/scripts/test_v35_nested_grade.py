@@ -1,5 +1,3 @@
-"""Tiny numerical oracles for the sealed nested-view judge."""
-
 import math
 
 import numpy as np

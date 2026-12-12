@@ -1,5 +1,3 @@
-"""Freeze the eight fixed-menu posterior comparisons before further outcome joins."""
-
 from __future__ import annotations
 
 import json

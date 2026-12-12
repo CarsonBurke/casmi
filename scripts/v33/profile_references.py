@@ -1,5 +1,3 @@
-"""Paired CPU timing on the 96 fixed fold-1 training owners and their global masks."""
-
 from __future__ import annotations
 
 import argparse
@@ -96,7 +94,6 @@ def _profile(lib, scans, exclude, refs, templates, *, fused):
 
 
 def _baseline(module, name):
-    """Read the two original selectors from the exact commit, sharing loaded kernels, storage and process."""
     root = Path(__file__).resolve().parents[2]
     path = Path(module.__file__).resolve().relative_to(root)
     source = subprocess.check_output(["git", "show", f"08163b4a8:{path}"], cwd=root, text=True)
@@ -210,7 +207,7 @@ def _guided(root, lib, bags, exclude, refs):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--profile", choices=["original", "combined"])
     args = parser.parse_args()

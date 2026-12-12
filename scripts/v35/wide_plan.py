@@ -1,9 +1,3 @@
-"""Opt-in V35 inference batches for Direct shortlists enlarged by cutoff ties.
-
-The signed training planner and all fits stay unchanged. One owner here is
-one acquisition with distinct drawings, after Forward deduplication.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -25,11 +19,6 @@ def _budget(value):
 
 
 def plan(start, ion_off, budget=DEFAULT_BUDGET):
-    """Plan whole scans within a padded slot budget (batch size times max K).
-
-    Preserve the signed width buckets through 42, even in mixed rosters. Keep
-    the same padding objective above 42, extending the 32/48/64 pattern.
-    """
     budget = _budget(budget)
     start, off = choice_plan._axes(start, ion_off)
     width = np.diff(start)
@@ -63,7 +52,6 @@ def plan(start, ion_off, budget=DEFAULT_BUDGET):
 
 
 def boundaries(start, ion_off, owners, *, budget=DEFAULT_BUDGET):
-    """Gather global slot and ion indices. Charge padding before allocation."""
     budget = _budget(budget)
     start, off = choice_plan._axes(start, ion_off)
     ids = choice_plan._vector(owners, "owners")
@@ -94,11 +82,6 @@ def boundaries(start, ion_off, owners, *, budget=DEFAULT_BUDGET):
 
 
 def prepare(data, device, *, training=False, budget=DEFAULT_BUDGET):
-    """Inference-only substitute for train.prepare after live_model._check.
-
-    The live caller still validates finite evidence and model provenance.
-    A width over budget fails before any device allocation.
-    """
     import torch
 
     from scripts.v35 import features, train

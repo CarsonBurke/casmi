@@ -1,5 +1,3 @@
-"""Verify a pair of small synthetic stores with sentinel measurements outside fit."""
-
 import hashlib
 import pickle
 

@@ -1,5 +1,3 @@
-"""Preserve the Forward attribution order through the sparse packer."""
-
 import numpy as np
 
 from casmi.forward.serve_scorer import POST_ATTR_CHANNELS

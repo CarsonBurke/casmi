@@ -1,5 +1,3 @@
-"""Sparse owner-formula energies and stable physical nomination over a streaming catalogue."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -144,7 +142,6 @@ class Priors:
 
 
 def dual(bank, rows, *, verify):
-    """One ion-memory projection, two donor-only linear forms on exactly the same codes."""
     out = torch.empty((len(rows), observed_early.VOCAB, 2), dtype=torch.float32, device="cuda")
     arms = ("joint", "transfer")
     for k in range(1, 5):
@@ -204,7 +201,6 @@ class Prefix:
         self.flags[owners] = torch.where(valid, members, 0)
 
     def outside(self, rows, ions, coeff):
-        """Only complete retained supports may enter the transported miss model."""
         joint = self.score[:, :DEPTH].float()
         alt = self.transfer[:, :DEPTH]
         live = self.address[:, :DEPTH] >= 0
@@ -241,7 +237,6 @@ def projection(query, models, shifts, packed, split, *, verify=False):
 
 
 def compare(frame, bias, native, score, transfer):
-    """Independent float64 NumPy composition over sampled real sparse spans."""
     probe = frame.jobs[np.linspace(0, len(frame.jobs) - 1, min(1024, len(frame.jobs)), dtype=int)]
     u, branch, j, end = probe.T
     ix = (j + end - 1) // 2

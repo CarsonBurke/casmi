@@ -1,5 +1,3 @@
-"""Check attested inference bindings and conditioning on answer availability."""
-
 import json
 from types import SimpleNamespace
 

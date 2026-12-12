@@ -1,5 +1,3 @@
-"""Index owner-specific neutral transition measurements jointly across C, H and W."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -138,7 +136,6 @@ def registrations(fields, measured):
 
 @njit(cache=True, nogil=True)
 def recover(entry, starts, code, signature, mass, profile, owners, key, by_parent, by_key, found, n):
-    """Read each original cut signature at most once per inspected formula entry."""
     mask = len(by_key) - 1
     seen = np.full(len(signature), -1, np.int32)
     visits = checked_rows = 0
@@ -190,7 +187,6 @@ def recover(entry, starts, code, signature, mass, profile, owners, key, by_paren
 
 
 def profiles(ions, measured):
-    """Nearest-carrier grouping never mixes acquisitions. Exclude only carrier byte."""
     names = census.owners(measured)
     groups = {}
     for i, k in enumerate(names):

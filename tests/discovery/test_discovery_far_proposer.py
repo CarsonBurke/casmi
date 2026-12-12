@@ -1,5 +1,3 @@
-"""Tiny chemistry fixtures. Production uses the drawn graph store, never reparses a product."""
-
 import numpy as np
 import polars as pl
 import pytest

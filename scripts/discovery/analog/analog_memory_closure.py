@@ -1,5 +1,3 @@
-"""Bind cross-route alias checks to the existing K2 acquisitions and precursor census."""
-
 from __future__ import annotations
 
 from pathlib import Path

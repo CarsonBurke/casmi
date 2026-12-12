@@ -1,5 +1,3 @@
-"""Reprice the complete physical pool, then separately the unmodified path menu."""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +36,6 @@ def proof():
 
 
 def rescore(layout, routes, menu, current, increments):
-    """Apply once per physical assignment, never charge padding or select a new row."""
     live, rows = gate.branches(layout, routes, menu)
     require(current.shape == live.shape, "wrong path scores")
     costs = np.broadcast_to(current, (len(ARMS), *current.shape)).astype(np.float64)

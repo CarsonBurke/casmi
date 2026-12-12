@@ -1,9 +1,3 @@
-"""Opt-in measured Writer V5 rows with extra responses on existing ion tokens.
-
-The trained response distribution changes even when all native peaks survive.
-Use for paired research reads with a fixed acquisition order and donor policy.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,7 +31,6 @@ def _queries(spectra, cfg, size):
 
 
 def _uncapped(src, ids):
-    """Run the native alignment before either quota, one query at a time."""
     k = len(ids)
     sizes = src.peak_off[ids + 1] - src.peak_off[ids]
     n = int(sizes.sum())
@@ -69,7 +62,6 @@ def _uncapped(src, ids):
 
 
 def _unique(slots, mz):
-    """Join only unambiguous native (representative scan, exact float32 m/z) keys."""
     keys = (slots.astype(np.uint64) << 32) | mz.view(np.uint32)
     key, pos, count = np.unique(keys, return_index=True, return_counts=True)
     return key[count == 1], pos[count == 1]
@@ -102,13 +94,6 @@ def _complete(v, i, src, ids, pool):
 
 @dataclass(frozen=True)
 class Breakdown:
-    """Prepare a measured batch once, then reuse it for blind and formula reads.
-
-    Use `source` and the corresponding local `spectra` for native analog
-    retrieval. Each `rows()` call returns independent writable arrays ready
-    for analog context filling, with the same fields as `hypothesis_rows`.
-    """
-
     source: Acquired
     spectra: list[np.ndarray]
     _template: dict[str, np.ndarray]
@@ -122,13 +107,11 @@ class Breakdown:
 
     @classmethod
     def from_acquired(cls, source: Acquired, config: WriterConfig, spectra):
-        """Recover only the responses present in an already packed acquisition."""
         ids = _queries(spectra, config, len(source.s_pmz))
         return cls._prepare(source, config, ids, source)
 
     @classmethod
     def from_raw(cls, store, config: WriterConfig, spectra, vocab):
-        """Build both views from the same SpectrumStore rows, preserving caller slot order."""
         physical = _queries(spectra, config, len(store.precursor_mz))
         rows = np.unique(np.concatenate(physical))
         ids = [np.searchsorted(rows, q) for q in physical]
@@ -139,7 +122,6 @@ class Breakdown:
         return cls._prepare(src, config, ids, pool)
 
     def rows(self, formulas: np.ndarray | None = None) -> dict[str, np.ndarray]:
-        """Return fresh measurement tensors, with native isotope annotation if requested."""
         v = {key: value.copy() for key, value in self._template.items()}
         if formulas is not None:
             if formulas.shape != (len(self.spectra), N_ELEMENTS):

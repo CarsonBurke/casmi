@@ -1,5 +1,3 @@
-"""Materialize a self-contained offline competition input as reflinks and a code closure."""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +99,6 @@ def source_file(name):
 
 
 def selected(path, names, imports):
-    """Take named definitions together with their decorators. Missing or renamed symbols fail the build."""
     raw = path.read_text()
     lines = raw.splitlines(keepends=True)
     missing = set(names.split())
@@ -144,7 +141,6 @@ def code(path):
 
 
 def install(stage, graph):
-    """Never copy the physical data or mix in training-time metadata."""
     runtime = json.loads(verified(MODEL / "receipt.json", RUNTIME))
     memory = json.loads(verified(MEMORY / "fit.json", TRANSFER))
     require(memory["allow_promotion"] is False, "changed training contract")

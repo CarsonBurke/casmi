@@ -1,5 +1,3 @@
-"""Fit-only conditional attachment discriminator. Read only signed training-site inputs."""
-
 from __future__ import annotations
 
 import json

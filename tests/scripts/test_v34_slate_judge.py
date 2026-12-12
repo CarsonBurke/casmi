@@ -1,5 +1,3 @@
-"""The independent judge keeps all proposals and checks signed slot ownership."""
-
 import json
 from functools import partial
 from types import SimpleNamespace

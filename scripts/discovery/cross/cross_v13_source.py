@@ -1,5 +1,3 @@
-"""Opaque exposed pilot only. Use the frozen v13 overlay for scan and reference conversion."""
-
 import argparse
 import json
 import sys

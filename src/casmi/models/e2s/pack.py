@@ -1,45 +1,3 @@
-"""The serving pack: what a kernel reads of the isomer store (`casmi.e2s.isomers`), with every row's graph.
-
-A query retrieves the formulas of its precursor window, a contiguous run of store rows. Scoring them needs their
-graphs, which a kernel cannot compute for the millions of rows 400 windows hold. So they are computed once here,
-by store row, and shipped: they depend on RDKit and the store alone, not on a checkpoint.
-
-A row's graph is `casmi.e2s.graphs.tensors` of its SMILES as the store holds it: read as drawn, stereo removed,
-no tautomer search (`casmi.e2s.graphs.READING`, which `meta.json` records; `Pack` refuses a pack of another
-reading). 0.26 ms a row, 7 core-hours for the store; a generated row is graphed the same way. The store's Morgan
-fingerprints (22 GB), its anchors, masks and strata are not read at serving and are not in the pack.
-
-Layout (a directory; N store rows, the store's row order):
-  meta.json            the store build it indexes, its skeleton definition (`casmi.structure.skeleton.SKELETON`;
-                       `Pack` refuses another), RDKit's version, how many chunks hold graphs (`complete`)
-  group_off, group_rep, group_formula, group_mass, formula_key, formula_group   the store's (lookup by mass or formula)
-  flags, atoms, np_likeness, skel, ident, key_rows, key, smiles_off, smiles_heap  the store's (per row; `ident`:
-                       its identity's representative row, so a product matched to a tautomeric duplicate's drawing
-                       is that identity, as `casmi.generate.reach.ServedRows` matches it)
-  identity (N,) uint64 each row's identity digest as drawn (`casmi.structure.digests.DigestStore.identity`, the
-                       certificate's; a tautomeric duplicate's is its own drawing's), the digest products carry, so
-                       serving reads it with no RDKit. `meta.json` records the digests' code (`identity.code`, and
-                       in `identity.equal_under` later code shown to give these rows the same digests); `Pack`
-                       refuses digests of other code
-  g_status (N,) uint8  `casmi.e2s.graphs.STATUS` index; `DUPLICATE`: a tautomeric duplicate (never scored: its
-                       identity's representative is); `ABSENT`: its chunk was not built
-  g_atom_off (N+1,), g_atom (A, 3) int8; g_bond_off (N+1,), g_bond (B, 3) uint8   the graphs, as the graph cache
-                       keeps them
-
-Build (heavy CPU, 90.4M representatives):
-
-    python -m casmi.e2s.pack graphs --out data/e2s/pack --workers 8                 # resumes
-    python -m casmi.e2s.pack graphs --out data/e2s/pack --test data/test         # the chunks a test set's windows touch
-    python -m casmi.e2s.pack assemble --out data/e2s/pack                        # the arrays, from the chunks built
-
-`graphs` writes one file per `CHUNK` rows under `<out>/chunks`, each whole or not at all; `assemble` may run on a
-partial set (rows of chunks not built are `ABSENT`) and links the store's arrays (`--copy`: copies, for staging).
-
-`graph_digest` names the featurisation by what it does (the graphs of fixed store rows under this RDKit);
-`assemble` records it and checks the pack's own rows against it, a checkpoint records the one its training
-graphs had, and a server refuses a pack of another.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -70,8 +28,6 @@ GRAPH = ("g_status", "g_atom_off", "g_atom", "g_bond_off", "g_bond")
 
 
 class Pack:
-    """The pack, memory-mapped. `cols` is the graphs as `casmi.e2s.graphs.Graphs.cols` holds them, by store row."""
-
     def __init__(self, path: Path | str = PACK):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())
@@ -91,12 +47,10 @@ class Pack:
         return self.meta["rows"]
 
     def window(self, mass: float, ppm: float) -> tuple[int, int]:
-        """The groups lo:hi whose mass is within `ppm` of `mass` (`casmi.e2s.isomers.IsomerStore.window`)."""
         lo, hi = np.searchsorted(self.group_mass, [mass * (1 - ppm * 1e-6), mass * (1 + ppm * 1e-6)], side="left")
         return int(lo), int(hi)
 
     def groups_of(self, vectors: np.ndarray) -> np.ndarray:
-        """The group of each atom-count vector (n, len(ELEMENTS)); -1 where the store has no such formula."""
         vectors = np.asarray(vectors, np.int16).reshape(-1, N_ELEMENTS)
         key = formula_keys(vectors)
         at = np.minimum(np.searchsorted(self.formula_key, key), len(self.formula_key) - 1)
@@ -114,13 +68,10 @@ class Pack:
         return [heap[off[r]:off[r + 1]].tobytes().decode() for r in np.asarray(rows).tolist()]
 
     def graph_atoms(self, rows: np.ndarray) -> np.ndarray:
-        """Heavy atoms of each row's graph; 0 for a row without one."""
         rows = np.asarray(rows, np.int64)
         return self.g_atom_off[rows + 1] - self.g_atom_off[rows]
 
     def stored_keys(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """(has, key): the stored metric key (S14) of each row that has one (the rows that share formula and
-        skeleton with another)."""
         rows = np.asarray(rows, np.int64)
         at = np.minimum(np.searchsorted(self.key_rows, rows), len(self.key_rows) - 1)
         has = self.key_rows[at] == rows
@@ -135,7 +86,6 @@ DIGEST_ROWS = 2048
 
 
 def digest_rows(n: int) -> np.ndarray:
-    """The store rows whose graphs name the featurisation: evenly spaced over the store (so over mass)."""
     return np.linspace(0, n - 1, DIGEST_ROWS).astype(np.int64)
 
 
@@ -147,8 +97,6 @@ def _digest(status: np.ndarray, n_atoms: np.ndarray, n_bonds: np.ndarray, atom: 
 
 
 def graph_digest(store: IsomerStore) -> str:
-    """The featurisation's name: a digest of the graphs of the store's `digest_rows` (their SMILES as stored,
-    duplicates included) under this RDKit."""
     fixed, var = _graph_chunk(store.smiles(digest_rows(len(store))))
     return _digest(fixed["status"], var["atom_off"], var["bond_off"], fixed["atom"], fixed["bond"])
 
@@ -157,7 +105,6 @@ _STORE: IsomerStore | None = None
 
 
 def _build_chunk(task: tuple[str, str, int]) -> tuple[int, int, float]:
-    """Chunk `c`'s graphs to its file; (chunk, representatives, seconds)."""
     global _STORE
     store_path, out, c = task
     if _STORE is None:
@@ -177,7 +124,6 @@ def _build_chunk(task: tuple[str, str, int]) -> tuple[int, int, float]:
 
 
 def window_chunks(store: IsomerStore, masses: np.ndarray, ppm: float) -> np.ndarray:
-    """The chunks that hold a row of any of the masses' windows, ascending."""
     lo = np.searchsorted(store.group_mass, masses * (1 - ppm * 1e-6), side="left")
     hi = np.searchsorted(store.group_mass, masses * (1 + ppm * 1e-6), side="left")
     wanted = np.zeros(-(-len(store) // CHUNK), bool)
@@ -214,8 +160,6 @@ def _place(src: Path, dst: Path, copy: bool) -> None:
 
 
 def place_identity(store: IsomerStore, out: Path) -> dict:
-    """Writes `out`/identity.npy, the store rows' identity digests (`DigestStore`: of this store build, of the
-    skeleton definition `store` has), and returns what `meta.json` records of them."""
     digests = DigestStore()
     digests.check()
     if digests.meta.get("store_build") != store.meta["build"] or digests.meta.get("database_rows") != len(store):
@@ -287,7 +231,7 @@ def assemble(store_path: Path, out: Path, copy: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=("graphs", "assemble"))
     ap.add_argument("--store", type=Path, default=STORE)
     ap.add_argument("--out", type=Path, default=PACK)

@@ -1,5 +1,3 @@
-"""Fingerprint parity by channel on the unlabelled pilot of actual edit choices."""
-
 import numpy as np
 
 from casmi import cache, usage

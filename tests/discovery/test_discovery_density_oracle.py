@@ -1,5 +1,3 @@
-"""Check grouped V5 likelihoods against the public teacher-forced forward pass."""
-
 from itertools import pairwise
 
 import numpy as np

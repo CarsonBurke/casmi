@@ -1,5 +1,3 @@
-"""Guard the exact offline Triad package without modifying any signed source or weight."""
-
 import base64
 import inspect
 import json

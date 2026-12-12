@@ -1,5 +1,3 @@
-"""End-to-end unresolved product inference on the signed 40469 training competitions."""
-
 from __future__ import annotations
 
 import sys
@@ -35,7 +33,6 @@ def contract():
 
 @torch.no_grad()
 def verify(table):
-    """Validate every carrier's acquisition axes and one measured packed forward."""
     router = table.router
     rows = router.length.sum().item()
     require(rows + 1 == len(table.peaks), "wrong number of virtual carriers")

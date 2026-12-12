@@ -1,5 +1,3 @@
-"""Offline CP312 qualification against signed whole physical chemistry."""
-
 from __future__ import annotations
 
 import hashlib

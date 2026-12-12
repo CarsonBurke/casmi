@@ -1,4 +1,3 @@
-"""Audit blind exact-key reference opportunities on frozen native Stage 3 slates."""
 from __future__ import annotations
 
 import argparse
@@ -273,7 +272,7 @@ def run(data: Path, lane: str, slate: Path, out: Path, replay_limit: int, cross_
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--slate", type=Path)
     parser.add_argument("--lane", choices=("fit", "w1"), required=True)

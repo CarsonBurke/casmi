@@ -1,5 +1,3 @@
-"""Sparse file access during frozen Forward proposal scoring on a shared store."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -14,7 +12,6 @@ from casmi.v33.joint_forward_pairformer import fragment_chunks
 
 
 def _offsets(ms: MolStore, rows: np.ndarray) -> None:
-    """Hint unique graph/fragment bounds before the size pass first touches them."""
     if (rows < 0).any() or (rows >= len(ms)).any():
         raise ValueError("Invalid molecule row in Pass-1")
     rows = np.unique(rows)
@@ -34,12 +31,6 @@ def visit_pass1_chunks(
     max_instances: int,
     sparse_reads: bool,
 ) -> None:
-    """Overlap one chunk of mmap advice with live packing and Forward.
-
-    The caller still performs the original gather and any OOM bisections on
-    the main thread. The worker sees only immutable row IDs and source maps,
-    never touches a device, and cannot retain any host batches.
-    """
     if sparse_reads:
         _offsets(ms, rows)
     chunks = fragment_chunks(ms, rows, max_slots=max_slots, max_pairs=max_pairs, max_instances=max_instances)

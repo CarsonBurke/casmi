@@ -1,5 +1,3 @@
-"""Count orientation disagreements without ever changing a measured carrier."""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +31,6 @@ def mismatch(mode, adduct):
 
 
 def support(neutral, reported, measured, adduct, options):
-    """Physical agreement with recorded carrier or a reported-mode alternative."""
     direct = np.zeros(len(neutral), bool)
     other = np.zeros(len(neutral), bool)
     tolerance = np.maximum(0.002, 1e-5 * measured)

@@ -1,33 +1,3 @@
-"""Verify absent-truth hypotheses on evidence independent of the writer, and place them among catalogue rows.
-
-One normalised distribution per query (`casmi.gate.model`) over three outcomes: a catalogue row, an absent
-hypothesis, or neither. It differs from the write gate (`casmi.gate`) in two ways.
-
-1. **What counts as an absent hypothesis.** The gate put every shortlist row in the catalogue channel, whose order
-   is fixed to the release's. But a third of the shortlist is edit products (NP-seed and guided edits) that no
-   database lists, and they hold most public C3 truths (.60 of pub C3 queries; c2's writes hold .12). Here the
-   catalogue channel is database members only (PubChem, COCONUT or LOTUS); edit products join c2's admitted writes
-   as hypotheses, scored on one scale.
-2. **Independent verification.** The gate's hypotheses were scored by the writer's own evidence (its q, sampled
-   score and sample rank), and c2 prefers its own writes. Here each hypothesis also carries evidence no proposer
-   produced: the forward model F0's full-bag log-likelihood (`data/eval_lists/v1/f0_step4737`), the alternate
-   series-held-out writer A′'s teacher-forced log-likelihood (`q_aprime_step15000`), and c2's spectrum-specific part,
-   PMI = q - q(formula alone) (`data/aligned/c2tables/v1/eval` tok column 1). The prior and A′ are kept on the rows
-   serving reads them on: W1's formula and the writes. Every feature is a within-query gap to
-   the best of the query's rows, so absolute levels that move with the lab do not enter. Kind-specific terms let
-   the fit price c2's self-preference on its own writes instead of trusting q at face value.
-
-Query evidence (what moves mass between channels) adds independent margins: the best hypothesis's F0, A′ and PMI
-against the best of the top 25 catalogue members'. No membership or popularity input (the gate showed they do not
-transfer across labs). Read on bench v3 dev against the archived .510 order, cross-fitted over truth-formula folds
-and leave-one-panel-out, by the gate's machinery.
-
-    python -m casmi.absent.place /abs/data/bench/v3 --out /abs/data/tmp/writer_20261120/place [--hybrid-only]
-
-`slot_fill` reads a fitted model inside the release's slots: hypotheses reordered by the model, members and the
-member/hypothesis split as released (`hybrid.json`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -94,9 +64,6 @@ CONTRASTS = (*((f"{v}{s}", "release") for v in VARIANTS for s in ("", "_lopo")),
 
 
 def evidence(bench: Bench, data: Path, gaps: Path | None = None) -> pl.DataFrame:
-    """One row per packed bench row the release ordered: membership, provenance and independent scores. `gaps`
-    (qid, drawing_id, a, prior): the serve path's A' and prior of served-formula rows the archived tables lack (c2tables
-    holds key-rep drawings alone), so that the fit sees the coverage serving has."""
     rows = bench.rows
     nq = len(bench.queries)
     qi = np.repeat(np.arange(nq), np.diff(bench.query_off)).astype(np.int64)
@@ -143,8 +110,6 @@ def evidence(bench: Bench, data: Path, gaps: Path | None = None) -> pl.DataFrame
 
 
 def query_margins(e: pl.DataFrame, nq: int) -> pl.DataFrame:
-    """Independent query evidence: best hypothesis vs best of the top 25 catalogue members, per score; the member
-    head's gap to the query's best row."""
     hyp = ~pl.col("member") | pl.col("written")
     top = pl.col("member") & ~pl.col("written") & (pl.col("rank") <= 25)
     head = pl.col("member") & ~pl.col("written")
@@ -159,8 +124,6 @@ def query_margins(e: pl.DataFrame, nq: int) -> pl.DataFrame:
 
 
 def build(bench: Bench, data: Path, gaps: Path | None = None) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
-    """The gate's items re-partitioned: catalogue = database members, hypotheses = edit products + admitted writes.
-    Returns the base items (hypothesis features unset), the hypothesis evidence frame and the query evidence."""
     base = load(bench, data)
     e = evidence(bench, data, gaps)
     nq = len(bench.queries)
@@ -216,11 +179,6 @@ def run_task(items: Items, hyp: pl.DataFrame, variant: str, splits: str) -> dict
 
 
 def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.ndarray:
-    """The release's slots with the hypothesis slots refilled in model order (`slotfill.refill`).
-
-    Which positions of a query's list hold a catalogue member and which a hypothesis stays the release's; the
-    hypotheses (`hyp`: bench_row, qid) take those positions in the order of `scores`. Only the within-hypothesis
-    order changes, so the channel split, which a placement model fitted on other labs does not transfer, is kept."""
     rows = hyp["bench_row"].to_numpy()
     out = release.copy()
     out[rows] = slotfill.refill(hyp["qid"].to_numpy(), release[rows], np.ones(len(rows), bool), scores[rows])
@@ -228,7 +186,6 @@ def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.
 
 
 def release_stage(data: Path) -> dict:
-    """The stage arguments (`slotfill.STAGE`) of the writer release the dev lists were made from."""
     header = data / RELEASE_HEADER
     inputs = json.loads((data / LISTS_BUILD).read_text())["inputs"]
     bound = next((v for k, v in inputs.items() if Path(k).resolve() == header.resolve()), {})
@@ -240,9 +197,6 @@ def release_stage(data: Path) -> dict:
 
 def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, variant: str,
                 reader: Reader, inputs: dict) -> tuple[slotfill.Weights, dict]:
-    """The ship fit: `variant` on every dev query, L2 by the formula folds, exported as `slotfill.Weights`. Parity:
-    the model's own hypothesis log-probabilities and `slotfill.serve` on the raw evidence must give the same slot
-    fill, row for row. `inputs` (the release `stage`, the evidence's `gaps` receipt) go into the weights' provenance."""
     families, columns = VARIANTS[variant]
     items, names = with_features(items, hyp, families)
     folds = items.queries["fold"].to_numpy()
@@ -284,7 +238,6 @@ def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, 
 
 
 def hybrid_read(out: Path, bench: Bench, hyp: pl.DataFrame, cells: pl.DataFrame, reader: Reader) -> dict:
-    """`slot_fill` of every saved variant's scores against the release: RR and paired contrasts (hybrid.json)."""
     release = bench.rows["release"]
     rr = {"release": reader.rr(release)}
     for path in sorted(out.glob("scores_*.npy")):
@@ -301,7 +254,7 @@ def hybrid_read(out: Path, bench: Bench, hyp: pl.DataFrame, cells: pl.DataFrame,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("pack", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--tasks", nargs="+", help="variant:formula|panel subset of TASKS (default: all)")

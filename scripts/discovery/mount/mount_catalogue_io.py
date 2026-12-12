@@ -1,5 +1,3 @@
-"""Read authenticated immutable native records using only forward file streams."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,6 @@ def require(valid, message):
 
 
 def roots(mount):
-    """Handle old, dataset-qualified and archive-qualified Kaggle paths."""
     yield from mount.glob("*")
     yield from mount.glob("datasets/*")
     yield from mount.glob("datasets/*/*")
@@ -141,8 +138,6 @@ def compact(root):
 
 
 class Forward:
-    """Hash through the full file as it moves in increasing 64 MiB spans."""
-
     def __init__(self, path, pin, size):
         require(path.stat().st_size == size, f"wrong file extent {path.name}")
         self.path, self.pin, self.size = path, pin, size

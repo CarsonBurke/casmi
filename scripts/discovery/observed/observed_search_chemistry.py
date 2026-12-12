@@ -1,10 +1,3 @@
-"""Recover physically interpretable acquisitions outside the signed reader vocabulary.
-
-The comparison adds measurements only to the formula likelihood. A [2M+Na]+
-measurement remains a dimer at its recorded m/z. It is never disguised as the
-monomer input the structural reader was trained to accept.
-"""
-
 from __future__ import annotations
 
 import json
@@ -43,8 +36,6 @@ def admits(name, arm, known):
 
 @dataclass(frozen=True, eq=False, slots=True)
 class Evidence:
-    """Values in raw owner order. Empty rows remain in the denominator."""
-
     ids: np.ndarray
     counts: np.ndarray
     precursors: np.ndarray
@@ -80,7 +71,6 @@ def on_full_axis(batch, selected, n, catalogue, banned):
 
 
 def restore(old, expanded, changed):
-    """Scatter complete replacement rows. Preserve every unaffected route bitwise."""
     require(changed[expanded.owner].all(), "inconsistent mask")
     a = np.flatnonzero(~changed[old.owner])
     owners = np.r_[old.owner[a], expanded.owner]

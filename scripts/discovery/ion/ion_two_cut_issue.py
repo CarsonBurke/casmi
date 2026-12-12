@@ -1,5 +1,3 @@
-"""Publish and validate two-boundary incidence on a signed physical menu."""
-
 from __future__ import annotations
 
 import argparse
@@ -310,7 +308,7 @@ def load(role, bridge=None):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=ROLES)
     p.add_argument("--prefix")
     p.add_argument("--verify", action="store_true")

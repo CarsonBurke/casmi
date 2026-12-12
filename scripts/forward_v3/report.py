@@ -1,5 +1,3 @@
-"""Read signed Forward-v3 likelihood scores without changing held slates."""
-
 from __future__ import annotations
 
 import argparse
@@ -206,7 +204,6 @@ def transfer(data: Path, panel: str, bags: pl.DataFrame, rows: pl.DataFrame,
 
 
 def within_query_spearman(right: pl.DataFrame, perm: pl.DataFrame) -> dict:
-    """Evaluate matched real drawing scores, with average rank for ties."""
     keys = ("qid", "ik14")
     fixed.validate_keys(right, keys, "NP500 right")
     fixed.validate_keys(perm, keys, "NP500 perm")
@@ -356,7 +353,7 @@ def run(data: Path, fit: Path, audit: Path, endpoints: Path, scores: Path, stage
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--audit", type=Path, required=True)

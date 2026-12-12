@@ -1,15 +1,3 @@
-"""CPU Stage 1 & Stage 2 reach + provenance-free C3 MRR@25 evaluation (`cpujob --vram 0 --threads 3`).
-
-Phase A (`--prep-rescore`): Canonicalizes decoded `.npz` token archives with RDKit, computes exact `metric_key`
-matching via `skeleton_digest` pre-filter (80x faster than tautomerizing every non-truth decoy), reports pure de novo
-reach@1/@10/@25/@100/@512 and generated-only MRR@25 (ranked by `score_cond` and `score_pmi`), and spells top-`keep`
-canonical generated structures via `write_candidates` for fast GPU canonical rescoring on identical footing with DB decoys.
-
-Phase B (`--with-canon`): Merges canonically rescored generated structures with DB decoys (`clean_z.parquet` and
-`np500_db.parquet`, STRICTLY EXCLUDING `is_true` from DB so truths can only enter if generated!), deduplicates by
-`ik14`, and reports provenance-free C3 MRR@25 + paired bootstrap 95% CIs across guidance weights and arms.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -197,7 +185,6 @@ def _eval_npz(npz_path: Path, meta: pl.DataFrame, vocab: Vocab, workers: int, ke
 
 
 def _spell_rescore_store(df: pl.DataFrame, out_dir: Path, vocab: Vocab, workers: int) -> None:
-    """Spell deduplicated canonical generated structures into a `Candidates` store via `write_candidates`."""
     if (out_dir / "build.json").exists():
         return
     t_q, t_k, t_s, t_f = [], [], [], []
@@ -219,7 +206,6 @@ def _spell_rescore_store(df: pl.DataFrame, out_dir: Path, vocab: Vocab, workers:
 
 
 def _c3_mrr25(gen_canon: pl.DataFrame, db_df: pl.DataFrame, meta: pl.DataFrame, score_col: str) -> dict[str, np.ndarray]:
-    """True C3 provenance-free MRR@25: DB decoys EXCLUDING truth metric_key + generated structures (canonical scores)."""
     truth_map = meta.select(pl.col("qid").cast(pl.Int64), "pool", truth_key=pl.col("key"))
     db_clean = (
         db_df.select(pl.col("qid").cast(pl.Int64), "ik14", score=pl.col(score_col).cast(pl.Float64))
@@ -260,7 +246,7 @@ def _c3_mrr25(gen_canon: pl.DataFrame, db_df: pl.DataFrame, meta: pl.DataFrame, 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--root", type=Path, required=True, help="Root containing arm dirs (e.g. ctrl_s0, lossless_s0)")
     ap.add_argument("--db-eval", type=Path, required=True, help="Path to DB eval dir containing arm subdirs or direct parquet")
     ap.add_argument("--pack", type=Path, required=True)

@@ -1,5 +1,3 @@
-"""Compare joint bond propensities and fixed single-model interventions."""
-
 from __future__ import annotations
 
 import sys

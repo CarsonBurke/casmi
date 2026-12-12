@@ -1,5 +1,3 @@
-"""Conditional support on the reciprocal intersection of two frozen measured menus."""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +27,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True)
 def reciprocal(sid, target, a, b):
-    """Map the genuine offers by address. A one-sided appearance is insufficient."""
     found = np.zeros(len(a), np.bool_)
     slots = np.full((len(a), 2, 2), -1, np.int64)
     for j in range(len(a)):

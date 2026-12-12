@@ -1,5 +1,3 @@
-"""Checks on the source factorization, including the joint and OOF paths."""
-
 from dataclasses import asdict
 
 import pytest

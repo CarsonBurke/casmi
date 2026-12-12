@@ -1,5 +1,3 @@
-"""Append generated FIT rivals to atom_segment.Inputs, preserving native coordinate order."""
-
 from pathlib import Path
 
 import torch
@@ -37,7 +35,6 @@ def source(pin):
 
 
 def _join(base, tail, first, second):
-    """Each local table includes one sentinel. Discard the repeated one."""
     graph = base.table
     old_one, old_two, _ = base.physical
 
@@ -95,7 +92,6 @@ def _local(doc, device):
 
 
 def append(base, pin):
-    """Return segment.Inputs with row-major [70902,144] slots, caller may release old inputs."""
     doc = read_receipt(ROOT / "receipt.json", pin)
     native = read_receipt(graphs.ROOT / "fit" / "receipt.json", graphs.PINS["fit"])
     require(

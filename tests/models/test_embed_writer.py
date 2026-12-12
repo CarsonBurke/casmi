@@ -1,6 +1,3 @@
-"""`casmi.inverse.embed.RowWriter`: items land in their rows, commits follow the writes, a failure stops later
-writes and commits (a resume must never skip an unwritten item)."""
-
 from __future__ import annotations
 
 import numpy as np

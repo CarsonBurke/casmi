@@ -1,5 +1,3 @@
-"""Preserve each eligible formula volume or every eligible C score position."""
-
 import argparse
 
 import numpy as np
@@ -14,7 +12,6 @@ PAIRS = tuple((name, "external") for name in ARMS[2:]) + (("both", "chemistry"),
 
 
 def reprice(price, group, increments):
-    """Normalize inside the supported subset. No mass flows between chemical compositions."""
     n, width = price.shape
     require(group.shape == price.shape and increments.shape == (3, n, width), "changed input geometry")
     valid = np.isfinite(increments[0])

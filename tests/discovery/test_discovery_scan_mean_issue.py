@@ -1,5 +1,3 @@
-"""Two independent scan projections and their exact repeated reader controls."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

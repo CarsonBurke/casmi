@@ -1,5 +1,3 @@
-"""FIT-only oracle for open-branch reconstruction. Proposers may not consume this output."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -45,8 +43,6 @@ class Vocabulary:
 
 
 def availability(archive):
-    """Presence by donor route. Preserve orientation without any hashes."""
-
     def seen(field, columns):
         owners = np.repeat(archive["route"], np.diff(archive[field + "_off"]))
         ids = archive[field]
@@ -72,7 +68,6 @@ def mass(archive, j):
 
 
 def evidence(ions, masses):
-    """Directed support from either exact loss or product. Allow one net charge and up to 2 H shifts."""
     measured = np.sort(np.r_[ions[:, 1], ions[:, 0] + ELECTRON * ions[:, 7]].astype(np.float64))
     target = (
         masses[:, None, None]
@@ -84,7 +79,6 @@ def evidence(ions, masses):
 
 
 def shortest_residual(pairs, allowed, sizes, n):
-    """Two directed pieces are disjoint precisely when the two cuts both point outwards."""
     choices = np.flatnonzero(allowed & (sizes >= 3))
     if not len(choices):
         return n

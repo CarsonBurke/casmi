@@ -1,12 +1,3 @@
-"""Authenticated, memory-mapped graph inputs for CPU connectivity circuits.
-
-Each .bin has a little-endian int32 header (graphs, atoms, bonds), then
-position[i32; graphs], atom_off[i32; graphs+1], bond_off[i32; graphs+1],
-src[u8; bonds], dst[u8; bonds], order[u8; atoms], width[u8; graphs].
-Original flat positions are strictly ascending with no padding sentinel.
-Order lists original local atoms from first eliminated to last.
-"""
-
 import hashlib
 import json
 from pathlib import Path

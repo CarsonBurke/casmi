@@ -1,5 +1,3 @@
-"""Held compact control. No model fitting or checkpoint selection."""
-
 from __future__ import annotations
 
 from pathlib import Path

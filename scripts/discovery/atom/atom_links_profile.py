@@ -1,5 +1,3 @@
-"""Symmetry and gradient accuracy on directed, padded and reversed chain fixtures."""
-
 from time import perf_counter
 
 import torch

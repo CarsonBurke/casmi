@@ -1,5 +1,3 @@
-"""Exercise the controller and the paid key prefix with synthetic owners only."""
-
 import hashlib
 import io
 import json
@@ -61,7 +59,6 @@ def _inputs(root):
 
 @contextmanager
 def _local_worker(folder):
-    """Keep the actual IPC protocol, replacing only the process launch."""
     folder.mkdir()
 
     def receive():

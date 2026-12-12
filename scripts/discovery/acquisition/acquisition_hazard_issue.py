@@ -1,5 +1,3 @@
-"""Issue learned formation responses with matched mass and event opportunities."""
-
 from __future__ import annotations
 
 import sys

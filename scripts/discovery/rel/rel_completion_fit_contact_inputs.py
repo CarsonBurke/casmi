@@ -1,5 +1,3 @@
-"""Authenticated physical FIT menu slice, plus separate post-omission labels for supervised learning."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,7 +35,6 @@ def binding():
 
 
 def split(family):
-    """Stable halves independent of labels, owner count and menu contents."""
     a = np.asarray(family, np.uint64)
     a = (a ^ (a >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     a = (a ^ (a >> 27)) * np.uint64(0x94D049BB133111EB)

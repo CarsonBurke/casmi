@@ -1,5 +1,3 @@
-"""Exact parity of opt-in V5 response tensors against the prior blind input audit."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

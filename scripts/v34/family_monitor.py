@@ -1,31 +1,3 @@
-"""Metered direction disclosures for prospective paired family draws.
-
-casmi.eval.cumulative estimates simultaneous uncertainty for a fixed development
-menu. Retrospective reuse of a fixed panel is invalid here, even if repartitioned.
-Use one trusted, serial, in-memory monitor for the whole search. Never restart or
-fork its budget. Only return the verdict to the proposer. This limits feedback
-but offers no formal privacy guarantee.
-
-Before drawing, freeze the sampling law, family closure, scoring and comparison
-budget. Pass the full set of previously exposed family IDs as exposed. Freeze
-the trial/control receipt before sampling, then register ordered batches before
-scoring. Never select or reorder batches using outcomes or family attributes.
-Supply one trial minus control delta per family (e.g. mean paired expected RR@25
-including misses). The target is the equal-family mean under that draw law.
-Require independent fresh families with common conditional mean given all earlier
-feedback. A new receipt may depend on past verdicts. Within a receipt neither arm
-may adapt. Check fit, selection and disclosure ancestry upstream (holdout_budget).
-Canonical IDs detect repeats only, they cannot prove independence or provenance.
-
-For X in [-1,1], m in (-1,1) and each stake b in (0,1), the product of
-1 + b*(X-m)/(1+m) starts at one and is a nonnegative supermartingale
-under mean <= m.
-Mixing stakes preserves this. Inverting the tests gives a confidence sequence.
-We need only its test at m=0 and the reflected test on -X. By Ville's inequality
-and a union bound over both directions and all slots, probability of any false
-direction at any stopping time is at most alpha. Zero changes cost no wealth.
-"""
-
 import math
 from collections import deque
 from collections.abc import Iterable, Mapping
@@ -59,10 +31,6 @@ class FamilyMonitor:
         self._active: str | None = None
 
     def register(self, receipt: str, batches: Iterable[Iterable[str]]) -> None:
-        """Spend a slot and reserve every declared family, even on early stop.
-
-        Registering the next comparison abandons the previous one permanently.
-        """
         if not self._remaining:
             raise ValueError("comparison budget exhausted")
         if not isinstance(receipt, str) or not receipt or receipt.strip() != receipt:
@@ -87,7 +55,6 @@ class FamilyMonitor:
         self._logs = [[0.0] * len(_STAKES) for _ in range(2)]
 
     def disclose(self, receipt: str, deltas: Mapping[str, float]) -> Literal["gain", "loss", "abstain"]:
-        """Consume the next whole batch. Invalid grades close the comparison."""
         if self._active is None or receipt != self._active:
             raise ValueError("inactive comparison")
         self._active = None

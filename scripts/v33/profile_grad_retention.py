@@ -1,10 +1,3 @@
-"""Paired Forward checkpointing profile on pinned pretraining bags only.
-
-The same live model scores immutable host inputs with zero or 1 GiB of
-activation retention. Per-question warmups count replayed modules. The
-timed ABBA calls have no hooks, optimizer, or gradient update.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +62,6 @@ def _phases():
 
 @contextmanager
 def _diagnostics(model):
-    """Count actual padded rows at the beginning of each module, including backward replay."""
     counts = _phases()
     current = counts["replay"]
     score = p.live.score_bag_candidates_differentiable
@@ -109,7 +101,6 @@ def _diagnostics(model):
 
 
 def _replay_delta(a, b):
-    """An elapsed-time change is uninterpretable if discovery or the gradient pass changed."""
     for name in ("discovery", "selected", "aux"):
         for key in ("cascade_slots", "energy_pairs"):
             if a[name][key] != b[name][key] or (name != "aux" and not a[name][key]):
@@ -128,8 +119,6 @@ def _replay_delta(a, b):
 
 
 class _Clock:
-    """Record stream boundaries without an extra synchronization between stages."""
-
     def __init__(self, device):
         self.device = device
         self.events = []
@@ -277,7 +266,7 @@ def _profile_case(model, case, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     args = parser.parse_args()
     device = torch.device(args.device)

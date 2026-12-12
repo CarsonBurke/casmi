@@ -1,5 +1,3 @@
-"""Paired ancestry interventions and fixed physical controls on the same offers."""
-
 from __future__ import annotations
 
 import sys

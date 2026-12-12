@@ -1,4 +1,3 @@
-"""Exact ion evidence, residual peak compatibility, and atom-level discrepancy."""
 from __future__ import annotations
 
 import math
@@ -27,13 +26,6 @@ SCAN_STRIDE = 65_536
 
 @dataclass(frozen=True)
 class PhysicsChemistry:
-    """Exact physical metadata alongside the frozen latent-state contracts.
-
-    Fragment counts describe neutral formulas (B,K,F,E). Acquisition values
-    are indexed by peak_scan_id (B,P): signed charge and precursor m/z (B,S)
-    and the signed neutral-element adduct delta (B,S,E).
-    """
-
     frag_counts: torch.Tensor
     peak_scan_id: torch.Tensor
     scan_charge: torch.Tensor
@@ -108,7 +100,6 @@ class EncodedFragments(NamedTuple):
 
 
 def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
-    """Assign a physical ion to its closest observed centroid within its own scan."""
     b, k, s = ion_mz.shape[:3]
     scan_offsets = torch.arange(s, device=ion_mz.device, dtype=torch.float64) * SCAN_STRIDE
     peaks = (peak_mz.double() + peak_scan * SCAN_STRIDE).masked_fill(~peak_valid, torch.inf)
@@ -138,8 +129,6 @@ def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
 
 
 class PaddedPeakNoise(PeakNoise):
-    """V4 noise head over padded physical scans, excluding masked centroids from pooling."""
-
     def forward(self, features, scan, condition, valid):
         with torch.autocast(features.device.type, enabled=False):
             dim = self.peak_in.out_features
@@ -160,8 +149,6 @@ class PaddedPeakNoise(PeakNoise):
 
 
 class HybridFragPhysics(nn.Module):
-    """Standalone Module 2 operating on the shared MolState and SpecAnalogState."""
-
     def __init__(self, cfg: SpecWorldConfig, width=64, *, head_version: int = 3):
         super().__init__()
         if width < 4 or width % 2:
@@ -263,7 +250,6 @@ class HybridFragPhysics(nn.Module):
         return offset, sigma_ppm, sigma_abs
 
     def acquisition_context(self, charge, pmz, delta, ce=None):
-        """Candidate- and observation-independent physical acquisition features."""
         pmz = pmz.float().clamp_min(0.)
         charge = charge.float()
         if ce is None:
@@ -314,7 +300,6 @@ class HybridFragPhysics(nn.Module):
         return logits if exact_items else logits.mean(-1, keepdim=True)
 
     def ions(self, frag_mass, frag_key, acquisition, frag_valid, chemistry):
-        """Monoisotopic item geometry plus a factorized fixed isotope envelope."""
         logits = self.ion_logits(frag_key, acquisition, chemistry is not None)
         if chemistry is None:
             mass = frag_mass.double()[:, :, None, :, None]
@@ -367,7 +352,6 @@ class HybridFragPhysics(nn.Module):
         return mass, probs, isotope, shifts
 
     def noise_features(self, spec, pmz, w, scan, s):
-        """Contract-only fallback when the canonical registered peak sidecar is unavailable."""
         peak = spec.peak_mz.float().masked_fill(~spec.peak_valid, 0.)
         mass = pmz.gather(1, scan).float().clamp_min(1.)
         loss = mass - peak
@@ -432,7 +416,6 @@ class HybridFragPhysics(nn.Module):
         return value.sum(-1) / active.sum(-1, keepdim=True).clamp_min(1)
 
     def encode_fragments(self, mol, frag_mass, frag_mask, frag_valid, counts=None, geometry=None):
-        """All candidate-side fragment computation shared by real and null acquisitions."""
         membership = frag_mask & mol.atom_mask[:, :, None]
         valid = frag_valid & mol.cand_valid[..., None] & membership.any(-1) & (frag_mass > 0)
         if mol.frag_valid is not None:
@@ -508,7 +491,6 @@ def physics_loss(
     real: PhysicsOut, wrong: PhysicsOut | None, cand_valid: torch.Tensor, target: torch.Tensor,
     *, wrong_valid: torch.Tensor | None = None, wrong_rows: torch.Tensor | None = None, swap_weight: float = 1.5,
 ) -> dict[str, torch.Tensor]:
-    """Joint exact NLL, same-formula discrimination, and signed wrong-spectrum control."""
     l_gen = -real.ll_2cut.gather(1, target[:, None]).mean()
     l_contrast = F.cross_entropy(real.ll_total.masked_fill(~cand_valid, -torch.inf), target)
     l_swap = l_contrast.new_zeros(())

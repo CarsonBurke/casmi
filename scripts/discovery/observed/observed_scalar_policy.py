@@ -1,5 +1,3 @@
-"""Raw comparisons sharing the exact 40469 scalar reader and restored menu policy."""
-
 from __future__ import annotations
 
 import json
@@ -215,7 +213,6 @@ def verify(role, owner, points, details):
 
 
 def grade(study, role, pin, *, extra, dependencies):
-    """Check all decisions and comparator grades before running the products supplement."""
     require(role in references.CONTROL, "unavailable population")
     closed, proof = study.load(pin)
     menus, values, owners, signature, effects = closed.pop(role)

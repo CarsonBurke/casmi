@@ -1,10 +1,3 @@
-"""Resident F0 wire packing for an already planned set of drawing–scan pairs.
-
-Project each distinct drawing with F0's fragment cap and stable formula order.
-A bucket descriptor indexes the resident drawing and spectrum columns. The
-caller owns the batch schedule and must reject overflows before scoring.
-"""
-
 import numpy as np
 import torch
 
@@ -26,7 +19,6 @@ FIELDS = (
 
 
 def project(store, rows: np.ndarray, caps: np.ndarray) -> tuple[tuple[np.ndarray, ...], dict[str, np.ndarray]]:
-    """Read only the listed drawings in store order, with F0's exact cap and mass ordering."""
     caps = np.asarray(caps)
     if not len(rows) or len(rows) != len(caps):
         raise ValueError("resident staging needs one fragment cap per drawing")
@@ -60,8 +52,6 @@ def project(store, rows: np.ndarray, caps: np.ndarray) -> tuple[tuple[np.ndarray
 
 
 class ResidentF0:
-    """Compact F0 drawings and spectrum columns kept on one device."""
-
     def __init__(self, offsets: tuple[np.ndarray, ...], tables: dict[str, np.ndarray],
                  spectra: PackedSpectra, device: torch.device):
         if spectra.feat is None:
@@ -75,7 +65,6 @@ class ResidentF0:
 
     def descriptor(self, shape: fdata.Shape, owners: np.ndarray, slots: np.ndarray,
                    scans: np.ndarray, scan_owners: np.ndarray) -> tuple[torch.Tensor, ...]:
-        """Reject invalid source IDs and bounds before submitting a fixed bucket."""
         if owners.shape != (shape.rows,) or any(
                 column.shape != (shape.spectra,) for column in (slots, scans, scan_owners)):
             raise ValueError("resident descriptors do not match the bucket")
@@ -111,11 +100,6 @@ class ResidentF0:
         return torch.where(valid, pos + 1, 0), valid
 
     def gather(self, shape, owners, slots, scan, scan_owners, *, formula_slots, peak_slots, window_slots):
-        """Return native wire tensors and eight device overflow counts.
-
-        Counts cover formula, peak, edge and window capacity, followed by
-        atom, bond, fragment and formula widths. Use a validated descriptor.
-        """
         device = owners.device
         owner_live = owners >= 0
         row = owners.clamp_min(0).long()
@@ -180,7 +164,6 @@ class ResidentF0:
 
 def device_edges(wire: dict[str, torch.Tensor], peak_mz: torch.Tensor, formula_slots: int,
                  peak_slots: int, window_slots: int, edge_slots: int) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """Padded wire inputs with exact float64 peak m/z. Sizes include two internal sentinels."""
     row = wire["spec_row"].long()
     valid = wire["spec_valid"]
     device = row.device

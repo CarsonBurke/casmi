@@ -1,5 +1,3 @@
-"""Deep tails can add unseen graphs only. They never change established scores."""
-
 import numpy as np
 import polars as pl
 import pytest

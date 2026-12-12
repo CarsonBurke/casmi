@@ -1,5 +1,3 @@
-"""The whole-bucket list of `casmi.aligned.score`: which queries are drawn and which rows each one holds."""
-
 import numpy as np
 import polars as pl
 
@@ -8,9 +6,6 @@ from casmi.e2s.isomers import COCONUT, PUBCHEM, _vector
 
 
 class Store:
-    """Two formula groups as `casmi.e2s.isomers.IsomerStore` lays them out: a group's representatives first, its
-    tautomeric duplicates after. C2H6O: rows 0-2 (two identities, row 2 a duplicate); C3H8O: rows 3-4."""
-
     group_off = np.array([0, 3, 5])
     group_rep = np.array([2, 2])
     ik14 = np.array([b"AAAAAAAAAAAAAA", b"BBBBBBBBBBBBBB", b"CCCCCCCCCCCCCC", b"DDDDDDDDDDDDDD", b"EEEEEEEEEEEEEE"], "S14")

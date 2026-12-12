@@ -1,5 +1,3 @@
-"""Aggregate signed reference diagnostics after frozen guided issuance. No outcomes."""
-
 import argparse
 import json
 

@@ -1,5 +1,3 @@
-"""Evaluate topology and posterior objectives at fixed K1 and K2 geometry."""
-
 from __future__ import annotations
 
 import sys

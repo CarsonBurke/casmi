@@ -1,5 +1,3 @@
-"""Exact binary conditional expectations and counterfactual controls."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

@@ -1,5 +1,3 @@
-"""Frozen host prefetch may bypass molecule work only on exact physical hits."""
-
 from __future__ import annotations
 
 import threading

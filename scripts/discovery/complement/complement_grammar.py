@@ -1,5 +1,3 @@
-"""Bivalent chemical regions generated independently of any training or query molecule."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -29,7 +27,6 @@ class Connector:
 
 
 def patterns():
-    """The generated terminal is written first. Methyl groups mark both ends during indexing only."""
     roots = [
         ("N", True, 0.0),
         ("O", True, 0.45),
@@ -97,7 +94,6 @@ def port(graph, removed):
 
 
 def describe(spec, graph):
-    """Oriented graph, rooted heavy certificate, molecular mass and prefix fragment masses."""
     first = port(graph, 0)
     atom, bonds, types = graph
     last = port(graph, len(atom) - 1)

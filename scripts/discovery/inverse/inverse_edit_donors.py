@@ -1,5 +1,3 @@
-"""Physical measured parents for the signed v13 literal archive, without access to targets."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -162,7 +160,6 @@ def verify(cols, addr, rows, lookup, identity):
 
 
 def contacts(occurrence, owner, rows, order, ptr, query, lib):
-    """Compare every scan of every proposed parent for copy exclusion, including off-carrier."""
     links = []
     edges = []
     touched = {}

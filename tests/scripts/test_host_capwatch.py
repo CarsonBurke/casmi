@@ -1,6 +1,3 @@
-"""scripts/host/capwatch: only a casmi job whose anon fills its own memory.max under sustained full pressure is due.
-A job held at mlqd's lowered memory.high, one churning page cache at its cap, a transient, or another project's job
-must never be."""
 import json
 import sqlite3
 from importlib.machinery import SourceFileLoader
@@ -81,7 +78,6 @@ def test_a_failed_cancel_is_retried_and_logged(tmp_path, monkeypatch):
 
 
 def _reading(job=1, unit=None, *, current=G, cap=4 * G, refault=0, own=True):
-    """`own`: it reclaims at its own limit as often as it refaults (else the host's reclaim took its pages)."""
     return cw.Reading(job=job, unit=unit or f"mlq-{job}-1-aa.scope", current=current, max=cap, anon=G // 2,
                       full=0.0, refault=refault, reclaims=refault if own else 0, path=Path(f"/nonexistent/{job}"))
 
@@ -105,7 +101,6 @@ def test_host_pressure_is_read_from_psi(tmp_path):
 
 
 def test_the_job_refaulting_at_its_cap_while_the_host_is_pressured_is_cancelled_then_a_cooldown(tmp_path):
-    """23741 and 23793 refaulted at their caps (4142 and 16055 reclaims) while the host sat at io some 69%."""
     g = cw.Guard()
     at_cap = lambda t, job=1: _reading(job, current=int(3.8 * G), refault=int(t * PAGES_PER_S))
     small = lambda t: _reading(2, current=G, refault=int(t * PAGES_PER_S // 10))
@@ -178,7 +173,6 @@ def test_readings_carry_the_refault_counters(tmp_path):
 
 
 def test_a_gpu_job_below_its_cap_is_never_frozen_and_is_cancelled_only_after_its_grace():
-    """Freezing a GPU job mid-step would hold the card and break NCCL and CUDA-graph timing."""
     g = cw.Guard()
     r = lambda t: _reading(8, refault=int(t * PAGES_PER_S))
     gpu = lambda job: job == 8
@@ -204,8 +198,6 @@ def test_an_unreadable_record_counts_as_a_gpu_job(tmp_path):
 
 
 def test_a_victim_of_the_hosts_reclaim_and_a_job_behind_another_projects_are_left_alone():
-    """Refaults without reclaim at the job's own limit are the host's doing (redact's swapped desktop drives memory
-    some past 50 by itself); and when another project's job drives the most, no casmi job pays for it."""
     g = cw.Guard()
     for t in range(0, 90, 5):
         assert _run(g, t, HOT, [_reading(1, current=int(3.8 * G), refault=int(t * 3 * PAGES_PER_S), own=False)]) == []

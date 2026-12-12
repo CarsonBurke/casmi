@@ -1,5 +1,3 @@
-"""Check the physical distribution readout using the production Triton kernels."""
-
 import math
 import os
 

@@ -1,5 +1,3 @@
-"""Attribute endpoint multiplicity effects to formula and conditional support."""
-
 import argparse
 import json
 
@@ -34,7 +32,6 @@ def comparisons(keys):
 
 
 def redundancy(offsets, codes, levels):
-    """One vote per inventory across m paths, each of weight 1/m. Undefined if no paths."""
     n = len(offsets) - 1
     width = np.diff(offsets)
     require(
@@ -82,7 +79,6 @@ def burden(role, menus):
 
 
 def rivals(menu, slot, scores, fraction):
-    """Highest-scored incorrect structure and incorrect formula under the frozen repeat fit."""
     n, k = menu.sid.shape
     require(scores.shape == fraction.shape == menu.sid.shape and slot.shape == (n,), "wrong diagnostic order")
     live = menu.sid >= 0
@@ -176,7 +172,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("pin")
     parser.add_argument("role", choices=event.ROLES)

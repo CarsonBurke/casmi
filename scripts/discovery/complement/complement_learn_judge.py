@@ -1,5 +1,3 @@
-"""Locked decision-level assessment. Only aggregate outputs leave the grading side."""
-
 from __future__ import annotations
 
 import hashlib
@@ -76,7 +74,6 @@ def verify_mask(roles, doc):
 
 
 def grade(panel, offers):
-    """Resolve identical spellings once, preserving every position in each independent list."""
     rows = {}
     seen = [set() for _ in panel["smiles"]]
     for arm, f in offers.items():

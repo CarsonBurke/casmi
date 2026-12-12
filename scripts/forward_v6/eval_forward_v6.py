@@ -1,17 +1,3 @@
-"""Head-to-head standalone & full-stack OOF evaluation of `Forward-v6` vs `Forward-v5-10xData-ZeroCE`.
-
-Subcommands:
-  score    : GPU FP16 live scoring (`force_fp16=True`, `with_latent_ce=True`, `pair_budget=512_000`) on
-             exact V12/V13 candidate rosters (`H1`, `NP500`, `SwapGuard right/perm`, `W1 K=96`) plus
-             bit-exact `CE=0.0 == CE=NaN` Zero-CE stress check on `H1` and `NP500-k64`.
-  evaluate : CPU standalone head-to-head (native `stock` & Anchored `LCE` + `50/50` blend) AND full-stack
-             integration inside BOTH `configs/v12_zerosu_bundle.json` and `configs/v13_hyb_ep1_bundle.json`
-             (both zero-refit drop-in AND strict 5-fold family-grouped OOF refit, `BMG`, `H1`, `NP500`,
-             `W1 C1/C2/C3/EnvNP/0%-CE`, `SwapGuard`, 5,000-draw paired family-cluster CIs).
-
-STRICT COMPLIANCE: ZERO sealed H2 access (`check_unsealed`), ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -115,8 +101,6 @@ from scripts.v13_gate.fit_eval_v13_tc42_bundle import (  # noqa: E402
 
 
 class _MaskedCEStoreView:
-    """Zero-copy wrapper around `SpectrumStore` overriding `.ce` with constant `fill_val` (0.0 or NaN)."""
-
     def __init__(self, base: SpectrumStore, fill_val: float):
         self._base = base
         self.ce = np.full_like(base.ce, fill_val, dtype=np.float32)
@@ -339,7 +323,6 @@ def cmd_score(args: argparse.Namespace) -> None:
 
 
 def _blend_fwd_parquet(p5: Path, p6: Path, out_p: Path, *, w6: float = 0.5) -> Path:
-    """Create a 50/50 within-query z-standardized blend of Fwd5 and Fwd6 in exact `fwd5_lce_*` schema."""
     d5 = pl.read_parquet(p5)
     d6 = pl.read_parquet(p6).rename(
         {
@@ -838,7 +821,6 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
 
 
 def cmd_diag(args: argparse.Namespace) -> None:
-    """Fast GPU diagnostic: T4-parity Triton-DAG FP16 VRAM/speed + epoch curve (`ema_ep6`, `ema_ep9`, `ema_best`)."""
     import casmi.forward.cascade as _cascade
 
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -965,7 +947,7 @@ def cmd_diag(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_sc = sub.add_parser("score")

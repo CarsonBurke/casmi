@@ -1,5 +1,3 @@
-"""Fresh W parent competition and product scoring with signed two-stream queries."""
-
 import argparse
 from time import perf_counter
 from types import SimpleNamespace
@@ -23,7 +21,6 @@ BALANCED = {
 
 
 def inputs(roles, pin):
-    """Check the measured projection, including rows without admitted inventory support."""
     from scripts.discovery import duplex_completion as c
     from scripts.discovery import retrieval_production_issue as source
 
@@ -100,7 +97,7 @@ def price(root, roles, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("authority", choices=io.ROLES)
     steps = dict(price=price, geometry=io.geometry)
     parser.add_argument("step", choices=steps)

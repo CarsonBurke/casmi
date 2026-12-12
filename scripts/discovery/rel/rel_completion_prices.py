@@ -1,5 +1,3 @@
-"""Score each newly requested owner and graph once using the original Structure checkpoint."""
-
 import argparse
 from time import perf_counter
 
@@ -19,7 +17,6 @@ ROOT = caps.ROOT
 
 
 def materialize(choices, prior, extra):
-    """Expand the private position handles. Never substitute a different query's graph price."""
     novel = choices < 0
     require((choices[~novel] < len(prior)).all() and (choices[novel] >= -len(extra)).all(), "bad handles")
     orders = np.empty(choices.shape, dtype=prior.dtype)
@@ -99,7 +96,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     refit_model.configure()
     with usage.Scope() as scope:

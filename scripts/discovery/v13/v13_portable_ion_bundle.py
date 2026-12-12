@@ -1,5 +1,3 @@
-"""Self-contained local package and provider with strict source and weight pins."""
-
 import os
 
 from casmi import usage

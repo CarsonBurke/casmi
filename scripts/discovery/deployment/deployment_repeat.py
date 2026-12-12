@@ -1,10 +1,3 @@
-"""Independent production-only fits of the repeat-aware ion likelihood.
-
-Use an immutable common order for objective comparisons. Never issue a FIT
-teacher or read a control outcome. The strict FIT model is a frozen comparator
-in a separate outcome-free score release, never an initialization.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -137,7 +130,6 @@ def populations(formula):
 
 
 def balance(formula):
-    """Geometric mean of empirical and equal stratum mass, in CE units per owner."""
     rich = populations(formula)["oxygen_rich"]
     n = int(rich.sum())
     require(0 < n < len(rich), "missing exposure stratum")
@@ -147,7 +139,6 @@ def balance(formula):
 
 
 def selection(source, formula, rows, targets):
-    """Describe the selected owners without reading any unapproved outcomes."""
     size = (source.bridge.index > 0).sum(axis=1)
     require(
         len(formula) == len(size)
@@ -213,7 +204,6 @@ def audit(initial):
 
 
 def objective(arm, prior, delta, target, active, weights=None):
-    """All losses operate on exactly the same finite offer set, including the neutral view."""
     logits = prior + delta
     if arm in ("mixed", "supplement"):
         return cleavage_fit.objective(logits, target, active)
@@ -378,7 +368,7 @@ def models(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["profile", "fit"])
     parser.add_argument("--path", required=True)
     parser.add_argument("--profile-pin")

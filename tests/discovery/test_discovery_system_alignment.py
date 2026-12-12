@@ -1,5 +1,3 @@
-"""Cross-check the UID, raw acquisition and proposal axes without an archive or answer."""
-
 from __future__ import annotations
 
 import hashlib

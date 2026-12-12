@@ -1,5 +1,3 @@
-"""Audit all mounted graph addresses without reading the authenticated graph payload twice."""
-
 from __future__ import annotations
 
 import hashlib

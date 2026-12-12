@@ -1,18 +1,3 @@
-"""V4-clean per-atom MCS correctness dataset builder for Atom-pLDDT.
-
-Reconstructs RDKit molecules directly from `PackedStore` (`atom_feat`, `bonds`, `bond_feat`)
-so heavy-atom indices `0..n_atoms-1` are 100% bit-exact with `SpecUni`'s `mol_out.atom_states`
-and `frag_lo`/`frag_hi` bitmasks (zero SMILES canonicalization reordering drift).
-
-Strict compliance:
-  - Uses ONLY strictly V4-clean owners from `data/cache/specuni_tanimoto_hard_v4_k24/`
-    re-verified against `_build_strict_v4_blocked(root)` (ZERO NIST, ZERO `pc_sids`,
-    NEVER touches sealed `H2` / `W1` / `NP500` / `H1` / `z_np`).
-  - Strictly retains pairs with `min_frac_wrong < frac_wrong < max_frac_wrong` (`0.15 < fw < 0.85`).
-  - Precomputes mass-matched foreign owner indices (`|pmz_shuf - pmz| <= 1.0 Da`, distinct key)
-    for hard anti-shortcut shuffled-spectrum training controls.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,7 +33,6 @@ _WORKER_STORE: PackedStore | None = None
 
 
 def mol_from_packed(store: PackedStore, row: int) -> Chem.Mol | None:
-    """Reconstruct an RDKit `Mol` directly from `PackedStore[row]` preserving exact atom order `0..A-1`."""
     if row < 0 or row >= len(store.status) or int(store.status[row]) != 0:
         return None
     a0, a1 = int(store.atom_off[row]), int(store.atom_off[row + 1])
@@ -100,13 +84,6 @@ def compute_mcs_atom_mask(
     timeout: int = 1,
     max_matches: int = 32,
 ) -> tuple[np.ndarray, float, int] | None:
-    """Compute exact per-atom MCS membership mask `y_atom (n_atoms,) float32` on `mol_cand`.
-
-    Returns `(y_atom, frac_wrong, n_matches)` or `None` if MCS timed out / empty / invalid.
-    `y_atom[a]` is the symmetry-averaged probability that atom `a` of `mol_cand` lies inside
-    the exact Maximum Common Substructure with `mol_true` (crisp `{0.0, 1.0}` when match is unique).
-    `frac_wrong = 1.0 - (mcs.numAtoms / n_atoms)`.
-    """
     n_atoms = mol_cand.GetNumAtoms()
     if n_atoms <= 0 or mol_true.GetNumAtoms() <= 0:
         return None
@@ -144,7 +121,6 @@ def _worker_init(packed_dir_str: str) -> None:
 
 
 def _worker_chunk(task: dict[str, Any]) -> dict[str, Any]:
-    """Compute MCS masks for one chunk of `(owner_idx, owner_row, cand_row, tanimoto)` items."""
     assert _WORKER_STORE is not None
     store = _WORKER_STORE
     owner_idx_arr = task["owner_idx"]
@@ -232,9 +208,6 @@ def assign_mass_matched_shuffles(
     max_delta_da: float = 1.5,
     seed: int = 20261203,
 ) -> np.ndarray:
-    """For each pair `i`, pick another pair `j` in the same split with different `owner_mol_id`
-    and closest precursor mass (within `max_delta_da` when available, else nearest mass).
-    """
     n = len(pmz)
     out = np.zeros(n, dtype=np.int32)
     rng = np.random.default_rng(seed)
@@ -290,7 +263,6 @@ def build_v4_mcs_dataset(
     workers: int = 4,
     seed: int = 20261203,
 ) -> dict[str, Any]:
-    """Build strictly V4-clean per-atom MCS correctness dataset under `out_dir`."""
     from casmi.treecross.bienc import _build_strict_v4_blocked
 
     t0 = time.monotonic()

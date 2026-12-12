@@ -1,5 +1,3 @@
-"""Emit only acquisition-control coordinates for an isolated source transfer experiment."""
-
 from __future__ import annotations
 
 import json

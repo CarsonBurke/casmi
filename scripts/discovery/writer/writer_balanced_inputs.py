@@ -1,5 +1,3 @@
-"""Build fresh 40125 proposal layouts on the two signed, exposed roles without answers."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def proposals(role, owners, c_pin, w_pin):
 
 
 def words(drawn):
-    """Compact dictionary. Entry 0 is empty and the rest preserve exact renderer spelling."""
     labels = np.empty(len(drawn.selected) + 1, object)
     labels[0] = ""
     labels[drawn.index] = drawn.names
@@ -188,7 +185,7 @@ def geometry(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     parser.add_argument("stage", choices=("render", "geometry"))
     parser.add_argument("pin")

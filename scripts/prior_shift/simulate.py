@@ -1,27 +1,3 @@
-"""Simulated label shift for `casmi.prior_shift` on held-out Stage-2 scores (CPU; rows from `extract.py`).
-
-Instances are eval queries as is, and member-truth C1/C2 queries with the truth's NP annotations cleared
-(`casmi.prior_shift.instances`). The source is the LB-mix eval (np/pub, `casmi.studies.poe.lb_mix`, cleared
-share .22). Calibration is cross-fitted by the frozen query folds: an instance of fold k is calibrated by a fit
-on the other folds only, so no instance's own label enters its posterior. The tilt's normaliser is the source
-mass of these held-out posteriors (exactly stationary at no shift).
-
-Each scenario is a target weighting of instances from truth attributes. Tilts of the truth's own bin levels
-are pure label shift (Saerens' assumption holds by construction: they measure estimator variance and calibration
-error only); class mix, the non-member share and the e180 pool move things the bins do not describe. Each
-replicate first bootstraps the eval queries (Poisson weights per query, so the ~250 effective source queries'
-own uncertainty enters), then draws N served instances from the weighted target with replacement, and fits the
-tilt on those draws only, without labels, for every ridge in the grid.
-
-Reported per system, calibration variant (pattern biases or temperature only), scenario, replicate and ridge:
-MRR@25 of the raw Stage-2 score (served today), calibrated (θ = 0), adapted; on the replicate's population, the
-same estimator without sampling noise (`pop_em`) and the label-fitted tilt (`oracle`: maximum truth likelihood on
-the target population, the best tilt in hindsight for log loss, not an MRR bound); and the error of the
-estimated level shares against the draws' true truth-level shares.
-
-Writes <dir>/sim_<system>_<variant>.parquet and <dir>/calib_<system>_<variant>.json.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -57,25 +33,18 @@ PRUNE = 40.0
 
 
 def source_queries(q: pl.DataFrame) -> pl.DataFrame:
-    """qid, weight, member: the LB-mix eval over np/pub (e180 carries no weight); member C1/C2 truths (PubChem and
-    COCONUT/LOTUS) also enter cleared, whether or not a system shortlisted them."""
     member = (pl.col("truth_member").cast(pl.Boolean).fill_null(False) & pl.col("cls").is_in(["C1", "C2"]))
     return lb_mix(q.with_columns(pl.col("wh").fill_null(0.0))).select("qid", pl.col("wh").alias("weight"),
                                                                        member.alias("member"))
 
 
 def count(segment: np.ndarray, flag: np.ndarray, n: int) -> np.ndarray:
-    """Per segment, how many rows are flagged."""
     return np.bincount(segment[flag], minlength=n)
 
 
 class System:
-    """Cross-fitted calibrated lists of one system's instances, laid out for fast reranking under a tilt."""
-
     def __init__(self, name: str, patterns: Patterns, q: pl.DataFrame, bias: bool = True,
                  source_boot: np.random.Generator | None = None):
-        """`source_boot`: refit the calibrations and source mass with Poisson(1) weights per eval query (the
-        source fit's own sampling uncertainty); evaluation weights stay the source's."""
         rows = pl.read_parquet(DIR / f"rows_{name}.parquet").sort("qid")
         inst = (instances(rows, source_queries(q), CLEARED_SHARE).join(q.select("qid", "fold"), on="qid", how="inner")
                 .sort("inst", "s", descending=[False, True]))
@@ -111,7 +80,6 @@ class System:
         self.cal_rr = self.rr(np.arange(n_inst), np.zeros(patterns.dims))
 
     def rr(self, idx: np.ndarray, theta: np.ndarray) -> np.ndarray:
-        """Expected-tie MRR@25 terms of instances `idx` ranked by calibrated logit + θ·φ."""
         u = self.patterns.design() @ theta
         if u.max() - u.min() >= PRUNE:
             raise ValueError("tilt spans more than the pruning margin")
@@ -126,7 +94,6 @@ class System:
         return np.where(self.present[idx], expected_rr(better, tied), 0.0)
 
     def oracle(self, weights: np.ndarray) -> np.ndarray:
-        """The tilt maximising the weighted truth log-likelihood (labels used: a hindsight reference)."""
         phi = self.patterns.design()
         D = phi.shape[1]
         w = weights / weights.sum()
@@ -147,7 +114,6 @@ class System:
 
 
 def truth_levels(sys: System) -> np.ndarray:
-    """(instances, factors) truth level indices; -1 rows for instances whose truth is not shortlisted."""
     lv = sys.patterns.levels(np.maximum(sys.truth_code, 0))
     lv[sys.truth_code < 0] = -1
     return lv
@@ -162,7 +128,6 @@ def true_marginals(sys: System, idx: np.ndarray, weights: np.ndarray | None = No
 
 
 def tv(a: dict, b: dict) -> float:
-    """Mean over factors (and absent) of the total-variation distance between level-share vectors."""
     out = []
     for f in a:
         x, y = np.array(a[f]), np.array(b[f])
@@ -171,8 +136,6 @@ def tv(a: dict, b: dict) -> float:
 
 
 def scenarios(meta: pl.DataFrame, lv: np.ndarray, factors: tuple[str, ...]) -> dict[str, np.ndarray]:
-    """Target weights over instances (aligned with `meta`) per scenario. `lv`: the truth's level of each of
-    `factors` (-1 when it is not shortlisted)."""
     w0 = meta["w_src"].to_numpy()
     cls, pool = meta["cls"].to_numpy(), meta["pool"].to_numpy()
     clr, member = meta["cleared"].to_numpy(), meta["member"].to_numpy()
@@ -217,7 +180,6 @@ def scenarios(meta: pl.DataFrame, lv: np.ndarray, factors: tuple[str, ...]) -> d
 
 
 def instance_meta(q: pl.DataFrame, sys: System) -> pl.DataFrame:
-    """Per instance of `sys` (its order): query attributes, cleared flag, source weight."""
     m = pl.DataFrame({"inst": sys.ids, "w_src": sys.source_weight}).with_columns(
         qid=(pl.col("inst") // 2).cast(pl.UInt32), cleared=(pl.col("inst") % 2) == 1)
     m = m.join(q, on="qid", how="left", maintain_order="left")
@@ -284,7 +246,7 @@ def run(name: str, variant: str, reps: int, n: int, seed: int) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--system", required=True)
     ap.add_argument("--variant", choices=["bias", "temp"], required=True,
                     help="calibration: pattern biases and temperature, or temperature only")

@@ -1,5 +1,3 @@
-"""Synthetic CE signs, packed axis and paired judge. No real data or model files."""
-
 import hashlib
 import io
 import json

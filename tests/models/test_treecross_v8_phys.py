@@ -1,5 +1,3 @@
-"""Focused unit tests for TreeCross-v8-phys (comparative + domain-free measurement physics)."""
-
 from dataclasses import replace
 
 import torch

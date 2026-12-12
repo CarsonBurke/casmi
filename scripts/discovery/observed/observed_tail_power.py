@@ -1,10 +1,3 @@
-"""Conditional likelihood on whole physical owner groups in the frozen path reader.
-
-All measured responses on a common directed K1 bond contribute to one
-posterior message. K2 rates are reused across dose policies. The complete
-base and every selected page of an owner must be together in a batch.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -25,7 +18,6 @@ CAP = 0.25
 
 
 def masses(exposure, fraction, flags, ordinal, group, groups):
-    """Return per-measured-peak likelihood power and K1 message fractions."""
     old = (ordinal == 0)[:, None]
     added = ((~old) & (exposure > 0)).float()
     repeat = added * ((flags & tags.REPEAT) > 0)
@@ -62,7 +54,6 @@ def masses(exposure, fraction, flags, ordinal, group, groups):
 
 
 def secondary(net, k, second, edges, b, positions):
-    """The independent K2 mark and potential rate, unchanged across policies."""
     u, v = net.ring_root(torch.cat((second.roots, second.environment), 2)).chunk(2, -1)
     ring = F.silu(u + v.flip(1)).flatten(0, 1)
     chain_rate = path_reader.edge_rates(net.propensity(edges), b.cut_live)
@@ -83,11 +74,6 @@ def secondary(net, k, second, edges, b, positions):
 
 
 def scalar(linear, x):
-    """Retain the frozen accumulation order on BF16 32→1 projections.
-
-    39622 verified a 65,536 to 262,144-row regime for the reference
-    GEMV. Balance large batches into full blocks, never padding a graph.
-    """
     if not x.is_cuda:
         return linear(x).squeeze(-1).float()
     values = x.reshape(-1, 32)
@@ -104,7 +90,6 @@ def scalar(linear, x):
 
 
 def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, split=False):
-    """Shapes of group, shift and ordinal are the number of represented pages."""
     primary, peaks, environment, second = args
     b, sides, marks, scan, width, n = primary
     state = net.states(sides, environment)
@@ -162,7 +147,6 @@ class Batch:
 
 
 def schedule(cost, origin, owners, *, target=1250000):
-    """Pack full groups, retaining a base row even for an owner without additions."""
     n = len(cost) - len(origin)
     require(np.all(np.diff(origin) >= 0) and len(owners) == len(np.unique(owners)), "noncanonical page order")
     start, stop = np.searchsorted(origin, owners), np.searchsorted(origin, owners, side="right")
@@ -195,7 +179,6 @@ def schedule(cost, origin, owners, *, target=1250000):
 
 
 def combine(v, two, inc):
-    """One measurement CSR and graph dictionary. The base always comes first."""
     require(
         np.array_equal(v.index[inc.origin], inc.bridge.index), "carrier split requires slot-level aggregation"
     )
@@ -235,11 +218,6 @@ class Table:
         self._exposure = None
 
     def prepare(self, net):
-        """Match the frozen 128×96 reliability MLP, with no graph padding.
-
-        The first 16→16 GEMM applies its BF16 bias on opposite sides of
-        rounding at different row counts. See experiment 39581.
-        """
         require(not net.training and self._exposure is None, "expected one frozen reader")
         values = []
         with torch.autocast("cuda", dtype=torch.bfloat16):

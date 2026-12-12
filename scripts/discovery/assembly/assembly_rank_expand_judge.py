@@ -1,5 +1,3 @@
-"""Score the fixed connector expansion without changing four-list comparisons."""
-
 import json
 from itertools import chain
 from pathlib import Path
@@ -64,7 +62,6 @@ def lock(folder):
 
 
 def correct(rows, panel):
-    """Only the judge performs a canonical key operation, restricted to these proposal logs."""
     options = [
         sorted(set().union(*streams))
         for streams in zip(*[rows[k]["names"].to_list() for k in ARMS], strict=True)

@@ -1,10 +1,3 @@
-"""Export frozen numeric prices and replay only the receiver's held folds.
-
-The numerical reference reconstructs scores from the training implementation's
-saved coefficients and signed observations. No saved per-key logits or answer
-join is needed. Identity and fold assignment stay in this external verifier.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +30,6 @@ VARIANTS = ("global", "direct")
 
 
 def axes(ids):
-    """Use only the historical family links, library assignments and fold numbers."""
     panel = pl.read_parquet(checked(evaluator.ROOT / "panel.parquet", PANEL), columns=["uid", "family"]).sort(
         "uid"
     )
@@ -67,7 +59,6 @@ def package(labels, direct, prices):
 
 
 def requests(plans):
-    """Prepare anonymous raw inputs, independently of numerical feature vectors."""
     with np.load(checked(choice.choice_observations.TARGET, choice.OBSERVED), allow_pickle=False) as f:
         require(
             f["slots"].item() == choice.choice_observations.slot_hash(plans.table["uid"], plans.keys),

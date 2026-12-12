@@ -1,20 +1,3 @@
-"""T4-safe FP16 live serving adapter for `C1NeuralMatcher` (v2/v3) and `C1PeakFormer` (v1/v2).
-
-Performs V4-clean candidate-anchored cross-instrument library matching against the
-attached open spectral library (`TREE/data/corpus/{spectra_store,structures.parquet}`),
-auto-detecting `C1NeuralMatcher` vs `C1PeakFormer` checkpoints and emitting the exact
-same `(bag_id, row, key, c1_logit, c1_prob, ...)` schema for both additive live scoring
-and `SpecUni` Stage-2b `C1CandidateStore` readout.
-
-Strict zero-leakage & SwapGuard invariants:
-  - Uses ONLY physical high-res open-library spectra (`n_peaks >= 2`, `adduct_id >= 0`),
-    copy-quarantined against the query store (`quarantine_donors`) and excluding same-library
-    acquisitions when query library metadata is present.
-  - Emits exact `0.0` probability on 0-matched-peak decoys and exact `0.0` boost whenever
-    `c1_max_n_matched < min_peaks` or `c1_prob < prob_thresh` (zero catalog-count prior,
-    zero boost on unmatched/permuted spectra).
-"""
-
 from __future__ import annotations
 
 import gc
@@ -54,19 +37,16 @@ from casmi.v8_unify import assert_no_forbidden_features
 
 
 def _is_bag_graph_cfg(cfg_dict: dict) -> bool:
-    """Return True iff `cfg_dict` belongs to a `C1BagGraphMatcher` (`C1PeakFormer v4`) checkpoint."""
     return "n_grid_layers" in cfg_dict or "s_q_max" in cfg_dict
 
 
 def _is_peakformer_cfg(cfg_dict: dict) -> bool:
-    """Return True iff `cfg_dict` belongs to a `C1PeakFormer` (v1/v2/v3) checkpoint."""
     return (not _is_bag_graph_cfg(cfg_dict)) and ("n_cross_layers" in cfg_dict or "p_max" in cfg_dict)
 
 
 def load_c1_matcher_checkpoint(
     ckpt_path: Path, device: torch.device
 ) -> tuple[C1NeuralMatcher | C1PeakFormer | C1BagGraphMatcher, dict]:
-    """Load a `C1NeuralMatcher`, `C1PeakFormer`, or `C1BagGraphMatcher` checkpoint onto `device` in eval mode."""
     p = check_unsealed(Path(ckpt_path))
     if not p.is_file():
         raise FileNotFoundError(f"C1 matcher checkpoint not found: {p}")
@@ -130,7 +110,6 @@ def _open_mol_store_for_c1(
     *,
     use_mol_cache_fallback: bool = True,
 ) -> tuple[object | None, object | None, dict[str, int] | None]:
-    """Resolve zero-RDKit `MolStore`/`PackedStore` for `C1BagGraphMatcher` (preferring live `packed_dir`)."""
     if packed_dir is not None and mat_slate is not None and "row" in mat_slate.columns:
         p_raw = Path(packed_dir)
         p_dir: Path | None = None
@@ -173,7 +152,6 @@ def _filter_pairs_by_exclusions(
     id_col: str = "bag_id",
     key_col: str = "key",
 ) -> tuple[pl.DataFrame, int]:
-    """Filter `(id_col, key_col)` rows against global + per-query donor exclusion masks."""
     if pairs.is_empty():
         return pairs, 0
     n_before = pairs.height
@@ -223,7 +201,6 @@ def score_live_c1_pairs(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> pl.DataFrame:
-    """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1BagGraphMatcher`, `C1PeakFormer`, or `C1NeuralMatcher`."""
     eff_exclude_keys = exclude_keys
     eff_per_qid_exclude = per_qid_exclude_keys
     if exclude_keys or per_qid_exclude_keys:
@@ -286,11 +263,6 @@ def filter_compatible_precursor_pairs(
     *,
     precursor_da: float = 0.05,
 ) -> pl.DataFrame:
-    """Shared exact same-adduct precursor OR neutral-mass compatibility filter for serving & calibration.
-
-    Handles same-adduct dimers/multimers (where monomer `q_neu`/`r_neu` is null/NaN) identically
-    across both `build_live_c1_pairs` and `_fit_live_parity_calibration_v4`.
-    """
     return df.filter(
         (
             pl.col("q_adduct").is_not_null()
@@ -309,7 +281,6 @@ def filter_compatible_precursor_pairs(
 
 
 def _adduct_neutral_offsets(adducts: pl.Series) -> dict[str, float]:
-    """Map singly charged monomer adduct names to `neutral_mass(0)` offsets (`prec + offset = neutral_mass`)."""
     out: dict[str, float] = {}
     for name in adducts.drop_nulls().unique().to_list():
         s = str(name)
@@ -328,13 +299,6 @@ def _infer_physical_high_res_kernel(
     off_all: np.ndarray,
     frac10_thresh: float = 0.05,
 ) -> np.ndarray:
-    """Detect genuinely high-resolution spectra from m/z decimal precision when metadata `high_res` is False/null.
-
-    Checks BOTH absolute m/z residuals `|mz * 10 - round(mz * 10)| > frac10_thresh` AND adjacent
-    peak-difference residuals `|(mz[j] - mz[j-1]) * 10 - round((mz[j] - mz[j-1]) * 10)| > frac10_thresh`,
-    so nominal-mass (1.0 Da), 0.1-Da low-res, AND constant-shifted unit-spaced spectra (`k + 0.04`) are
-    all cleanly rejected while Q-TOF / Orbitrap / FT-ICR centroid spectra pass.
-    """
     n = len(rows)
     out = np.zeros(n, dtype=np.bool_)
     for i in prange(n):
@@ -386,7 +350,6 @@ def build_live_c1_pairs(
     allow_inferred_high_res: bool = True,
     id_col: str = "qid",
 ) -> tuple[pl.DataFrame, dict]:
-    """Build V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs."""
     empty_schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,
@@ -675,13 +638,6 @@ def score_c1_matcher_live(
     mat_slate: pl.DataFrame | None = None,
     allow_zero_weight: bool = False,
 ) -> tuple[np.ndarray, pl.DataFrame, dict]:
-    """Run live FP16 `C1BagGraphMatcher` / `C1PeakFormer` / `C1NeuralMatcher` on `slots` against `corpus_dir`.
-
-    Returns
-    -------
-    `(boost, c1_scores_df, telemetry)` where `boost` is a float64 array aligned 1:1 with `slots`
-    (`0.0` for unmatched or below-threshold rows; strictly finite).
-    """
     assert_no_forbidden_features(slots.columns, context="serve-c1-matcher-slots")
     t0 = time.monotonic()
     n_rows = slots.height
@@ -882,15 +838,6 @@ def inject_specembed_c1_candidates(
     id_col: str = "qid",
     use_fp16: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, object]]:
-    """Inject up to `max_inject` V4-clean `SpecEmbed-v2` mass-window library candidates into `slate`.
-
-    Queries the precomputed `SpecEmbed-v2` library index (`embeddings.npy` + `keys.parquet`)
-    strictly within `max(mass_ppm ppm, mass_min_da Da)` neutral mass around each query bag's
-    adduct-corrected neutral mass(es), strictly enforces `exclude_keys` (V4 zero-exposure),
-    attaches `c1_se_cos` to both existing and injected rows, and appends up to `max_inject`
-    missing library keys with cosine `>= min_cos` so `build_live_c1_pairs` and downstream
-    physics/C1 scorers evaluate them cleanly.
-    """
     assert_no_forbidden_features(slate.columns, context="inject-specembed-c1-slate")
     t0 = time.monotonic()
     idx_dir = check_unsealed(Path(specembed_index_dir))
@@ -1261,12 +1208,6 @@ def build_live_c1_store(
     c1_mapped_out: list[pl.DataFrame] | None = None,
     packed_dir: Path | None = None,
 ) -> tuple[C1CandidateStore, dict]:
-    """Build a live V4-clean `C1CandidateStore` for `SpecUni` Stage-2b using `C1NeuralMatcher` or `C1PeakFormer`.
-
-    Maps `(bag_id, key) -> (id_col, row)` onto `mat_slate`'s packed row IDs and returns
-    `(c1_store, telemetry)`. Zero-pair shards return `C1CandidateStore.empty()` (never `None`) so
-    downstream exact-donor gating fails closed. Zero-matched-peak candidates retain exact `0.0` probability.
-    """
     assert_no_forbidden_features(mat_slate.columns, context="serve-c1-store-slate")
     t0 = time.monotonic()
     if precomputed_pairs is not None:
@@ -1445,16 +1386,6 @@ def filter_h2_alias_closure(
     *,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, set[str], set[int], dict[str, int]]:
-    """Apply full `casmi.chem.metric_keys()` + `train_ik14s` opaque-H2 alias-closure filtering.
-
-    Matches `scripts/forward_v6/build_libopen2_epoch.py:filter_clean_libopen2_structures`:
-      1. Builds `h2_alias_keys` from masked (`h2_drop == True`) rows' `key`, `train_ik14s`, AND
-         canonical `metric_keys(smiles)`.
-      2. Rejects any surviving (`~h2_drop`) owner whose `key`, `train_ik14s`, OR canonical
-         `metric_keys(smiles)` hits `h2_alias_keys`.
-      3. Returns `(clean_structs, h2_alias_keys, h2_blocked_mol_ids, stats)` with verified
-         `h2_alias_closure_leak_check == 0`.
-    """
     from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
 
     if open_structs.height != len(h2_drop):
@@ -1552,12 +1483,6 @@ def build_same_precursor_derangement(
     precursor_da: float = 0.05,
     truth_keys: Mapping[int, str] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Build a deterministic same-polarity, within-`precursor_da` fixed-point-free SwapGuard derangement.
-
-    Pairs each query bag with a DIFFERENT query bag having the same dominant polarity and neutral mass
-    within `precursor_da` (and different `truth_key` when provided), so SwapGuard stresses thousands of
-    precursor-compatible foreign-spectrum pairs rather than failing precursor mass windows.
-    """
     from casmi.isoformer.c1_matcher import build_adduct_carrier_table
 
     car_tbl, pol_tbl = build_adduct_carrier_table(qstore.adducts.names)

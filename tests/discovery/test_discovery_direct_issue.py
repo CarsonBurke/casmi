@@ -1,5 +1,3 @@
-"""Portable v32 + V5 rendering from raw proposal lists and spectral evidence."""
-
 import ast
 import json
 from pathlib import Path

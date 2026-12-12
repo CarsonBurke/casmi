@@ -1,4 +1,3 @@
-"""Session and matched initializer invariants without any model execution."""
 import json
 
 import pytest

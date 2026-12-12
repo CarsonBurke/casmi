@@ -1,17 +1,3 @@
-"""Full Replacement Evaluation & Single-Model T4-FP16 Serving Benchmark for SpecWorld.
-
-Evaluates ONE unified SpecWorld checkpoint head-to-head against `active-v7` across:
-  1. `np500-table` & `np500-table_perm`: standalone MRR@25 (right + heavy >=550 Da), SwapGuard
-     (`table_perm <= 0.095`, within-query `median_rho <= 0.15`), contrast MRR, and module decomposition
-     (Module 1 retrieval, Module 2 physics, Module 3 judge).
-  2. `np500-k128` (C2 + Truth-Deleted C3 joint `{C_DB U C_Gen}`): retrieval R@48, DB MRR@25, C3 conversion, `p_absent` AUROC.
-  3. `w1` (`disjoint_1713` + `strict_2736`): full C2 + C3 joint evaluation + `p_absent` AUROC.
-  4. `h1-k128` (`154` zero-CE CASMI-2022 standards): right + heavy `>= 550 Da`.
-  5. Single-model T4-FP16 serving benchmark (extrapolated 400-query latency, VRAM, and FP16-vs-BF16 parity).
-
-Strictly blocks sealed H2 (`data/splits/h2_frozen_20261127/`) via `check_unsealed`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -118,7 +104,6 @@ def score_signed_panel(
     max_cuts: int = 3,
     dtype: torch.dtype | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Score one signed panel (`np500-table`, `np500-table_perm`, `np500-k128`, `w1`, `h1-k128`) in full multi-scan bags."""
     t0 = time.monotonic()
     inputs = Inputs()
     panel = open_panel(panel_name, inputs)
@@ -265,12 +250,6 @@ def eval_np500_truth_deletion_c3(
     analog_index: AnalogIndex | None = None,
     batch_bags: int = 4,
 ) -> dict:
-    """Whole-bag Truth-Deletion C3 replacement test on NP500:
-    1. PA mode: delete truth from NP500-k128 DB top-48, merge with archived C_Gen (`np500_k16_pool.parquet`,
-       anti-joined against all DB k128 keys) -> score unified `{C_DB_absent U C_Gen}` in ONE SpecWorld pass!
-    2. PP mode: keep DB top-48 (with truth), merge with non-truth C_Gen decoys -> measure `p_absent` AUROC
-       and generative-decoy FP rate (`P(max novel decoy > DB truth)`)!
-    """
     from casmi.specworld import merge_mol_batches, pack_smiles_to_molbatch
     from sklearn.metrics import roc_auc_score
 
@@ -501,7 +480,6 @@ def run_t4_fp16_benchmark(
     *,
     n_queries: int = 100,
 ) -> dict:
-    """Measure exact single-model FP16 latency (flash/cudnn SDP disabled), VRAM, and FP16-vs-BF16 parity."""
     inputs = Inputs()
     panel = open_panel("np500-table", inputs)
     keep_bags = panel.bags.head(n_queries)["bag_id"].implode()
@@ -621,7 +599,7 @@ def run_t4_fp16_benchmark(
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--panels", nargs="+", default=["np500-table", "np500-table_perm", "h1-k128", "w1"])

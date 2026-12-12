@@ -1,5 +1,3 @@
-"""Frozen serving fold means and top-500 admission, before any answer attachment."""
-
 import argparse
 import json
 

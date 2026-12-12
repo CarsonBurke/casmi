@@ -1,5 +1,3 @@
-"""Public measured-ion API. The caller supplies an unmodified candidate bank and decision energies."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -52,13 +50,11 @@ def attach(assets, table, bank):
 
 
 def build(root, pin, bank, grid, test):
-    """Open and attach without a model import. Grid coordinates are verified by the bank itself."""
     del grid
     assets = load(root, pin)
     return attach(assets, inspect(assets, test), bank)
 
 
 def apply(table, chosen, energy, *, prior=0.04, calibrated=True):
-    """Return additive energies for any physically addressed readout, including K2."""
     visible = table.safe if calibrated else table.raw
     return runtime.increment(table.measurements, visible, table.edges, chosen, energy, prior)

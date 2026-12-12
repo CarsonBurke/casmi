@@ -1,5 +1,3 @@
-"""Single-use public population contrast. No query label, prior or checkpoint IO."""
-
 from __future__ import annotations
 
 import hashlib

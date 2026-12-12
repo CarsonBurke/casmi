@@ -1,11 +1,3 @@
-"""Repack and fit a fresh Physics-v5 model on one signed V4 fold complement.
-
-The three-pass historical dose reproduces the initialization, loss and update
-recipe for an external-panel comparator. This endpoint has no held-loss
-plateau qualification. A three-fold training complement cannot issue the
-nested ranker fit features for queries in its own training roster.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -47,7 +39,6 @@ class Plan:
 
 
 def complement_roles(routes: pl.DataFrame, roles: pl.DataFrame, held: int) -> tuple[np.ndarray, pl.DataFrame, int]:
-    """Select whole signed owner families and copy groups before any graph collation."""
     owners = roles.select("qid", "group", "family", "fold")
     route_keys = routes.select(pl.col("mol_id").alias("qid"), "fold").unique()
     if (owners.is_empty() or owners["qid"].n_unique() != len(owners) or any(owners.null_count().row(0))
@@ -183,7 +174,6 @@ def fit(data: Path, prepared: Path, out: Path, workers: int) -> dict:
 
 
 def checked_fold_endpoint(run_dir: Path, proof: Path, data: Path = Path("data")) -> tuple[dict, dict]:
-    """Verify an external-panel complement endpoint through the native scorer's loader seam."""
     proof = check_unsealed(proof)
     if proof.name != "manifest.json":
         raise ValueError("expected the exact prepared Physics-v5 fold manifest")
@@ -215,7 +205,7 @@ def checked_fold_endpoint(run_dir: Path, proof: Path, data: Path = Path("data"))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     prep = commands.add_parser("prepare")
     prep.add_argument("--fold", type=int, choices=range(FOLDS), required=True)

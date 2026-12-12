@@ -1,8 +1,3 @@
-"""Judge-only controls for recognizing the mask from Direct support.
-
-No per-owner outputs, no ranking or selection. Run with cpujob from the project root.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +34,6 @@ SOURCES = {"np": "enveda-np-examples", "e180": "enveda-180"}
 
 
 def verify(report, expected):
-    """Bind every input and measurement independently of run and source metadata."""
     data = {k: v for k, v in report.items() if k not in ("process", "scope", "purpose", "code")}
     raw = json.dumps(data, sort_keys=True, allow_nan=False).encode()
     require(hashlib.sha256(raw).hexdigest() == expected, "mask probe evidence changed")
@@ -56,7 +50,6 @@ def record(output, report, expected):
 
 
 def summarize(start, channel, generated, intersection, union):
-    """Unordered proposer counts and symmetric Morgan pair statistics per slate."""
     width = np.diff(np.r_[start, len(channel)])
     require(
         start.ndim == channel.ndim == 1
@@ -100,7 +93,6 @@ def summarize(start, channel, generated, intersection, union):
 
 
 def support():
-    """Reconstruct Direct once and seal it to the original ordered canonical keys."""
     receipt = json.loads(checked(arb.WRITER / "receipt.json", arb.RELEASE).read_bytes())
     counts = checked(arb.WRITER / "counts.parquet", receipt["outputs"]["counts.parquet"]["sha256"])
     admitted = set(pl.read_parquet(counts, columns=["molecule_id"])["molecule_id"])
@@ -155,7 +147,6 @@ def partitions(family, axis):
 
 
 def rotated(strata):
-    """Shuffle within each source/fold block, separately inside train and test."""
     rng = np.random.default_rng(20261211)
     mapping = np.arange(len(strata))
     for label in np.unique(strata):

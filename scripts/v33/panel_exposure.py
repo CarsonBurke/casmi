@@ -1,9 +1,3 @@
-"""Cross-check historical development chemistry against the fixed Arm A training run.
-
-This never loads scores or drops overlapped rows. A zero intersection does not
-exclude earlier adaptive selection, unknown aliases or upstream exposure.
-"""
-
 from __future__ import annotations
 
 import json

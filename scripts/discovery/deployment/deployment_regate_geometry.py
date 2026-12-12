@@ -1,10 +1,3 @@
-"""Shared, label-free production diagnostic on previously exposed raw orders only.
-
-The consumer restores virtual responses to `slot` order. Nonnegative menu
-addresses index the dense ordered request array. Negative codes -2 through
--257 reference prior product and full corrections. -1 is padding.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -96,8 +89,6 @@ def combine(parts):
 
 
 class Reuse:
-    """Remember compressed records only at requested positions. Every reuse carries a full input checksum."""
-
     def __init__(self, p):
         self.plan = p
         self.sites = graphs.Physical(np.unique(np.r_[np.int32(-1), p.sid]))
@@ -287,8 +278,6 @@ def projection(p):
 
 
 def restore(arrays, report):
-    """Recover shared orders with no need to load the two full catalogue tapes."""
-
     def columns(prefix, names):
         return {name: arrays[prefix + name] for name in names}
 
@@ -416,6 +405,6 @@ def run(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("profile", "build"))
     run(parser.parse_args().stage == "profile")

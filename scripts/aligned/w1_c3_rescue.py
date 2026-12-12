@@ -1,22 +1,3 @@
-"""Ceiling Rewrite #1 Falsifier: `analog_v4_24k` C3 Rescue, Blind Top-K Formula Allocation & Net Issued Delta on W1.
-
-Measures on W1 strict (`n = 2,736`, `error_budget_w1.parquet`):
-  1. All 642 W1 coverage misses (`531` parent-absent = `0.19408` MRR, `111` K128-pruned = `0.04057` MRR)
-  2. Matched 250-query present-truth displacement control (stratified across `e180/pub/np` & `C1/C2/C3`)
-
-Runs at resident-bf16 Q32 (`grouped_cross=True`, `T=1.00`, single CUDA graph) comparing equal-512-draw arms with ZERO
-truth-formula leakage:
-  - `blind_top1` (`slices 0..7`): 512 draws on top-1 blind K128 formula (`full_analog_mixed` max score)
-  - `blind_top3` (`slices 0..4 + 8..10`): 512 draws allocated 320 / 128 / 64 across top-3 blind K128 formulas
-  - `oracle_top1`: 512 draws on observed truth formula (only decodes the ~56 misses where `blind_top1 != truth_formula`)
-
-Stages:
-  --stage decode  : GPU resident-bf16 Q32 generation (also supports `--selftest` on CPU)
-  --stage prep    : CPU (`cpujob --threads 4`) RDKit `metric_key` canonicalization, reach tables & rescore store
-  --stage rescore : GPU `analog_v4_24k` (`slot_kind=0` `clean_lib`) canonical rescoring on exact W1 footing
-  --stage eval    : CPU exact net issued W1 MRR delta (rescue on 642 misses minus C1/C2/present displacement)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -80,8 +61,6 @@ ORACLE_SLICE_KINDS = ("lib", "lib", "lib", "db1", "db2", "db3", "db4", "db_all4"
 
 
 def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int = 0) -> tuple[pl.DataFrame, dict]:
-    """Select all 642 W1 strict coverage misses + `n_ctrl` stratified present-truth displacement controls,
-    and extract strictly blind top-3 formulas + top-4 DB seeds per formula from `frontier_w1_rows.parquet`."""
     eb = pl.read_parquet(eb_path)
     pa = eb.filter(pl.col("full_loss_parent_absent") > 0).with_columns(cohort=pl.lit("parent_absent"))
     pr = eb.filter((pl.col("full_loss_parent_absent") == 0) & (pl.col("full_loss_pruned") > 0)).with_columns(
@@ -271,7 +250,6 @@ def _apply_formula_routing(
     routing_path: Path,
     mode: str,
 ) -> tuple[pl.DataFrame, dict[int, list[str]]]:
-    """Override blind top-3 formulas using zero-leak `FormulaHead` routing (`w1_misses_formula_routing.parquet`)."""
     rdf = pl.read_parquet(routing_path)
     out_top3 = {k: list(v) for k, v in top3_f.items()}
     for row in rdf.iter_rows(named=True):
@@ -473,7 +451,6 @@ def _init_prep(tokens):
 
 
 def _parse_token_chunk(rows_u8: np.ndarray) -> list[tuple[str, str] | None]:
-    """Fast Stage A: decode unique token rows -> `(stereo_free_canon_smiles, formula)` or `None`."""
     from rdkit import Chem
     from rdkit.Chem import rdMolDescriptors
 
@@ -496,7 +473,6 @@ def _parse_token_chunk(rows_u8: np.ndarray) -> list[tuple[str, str] | None]:
 
 
 def _metric_key_chunk(csmis: list[str]) -> list[str | None]:
-    """Stage B: compute competition `metric_key` ONCE per unique stereo-free canonical SMILES."""
     out: list[str | None] = []
     for csmi in csmis:
         mk = metric_key(csmi)
@@ -511,7 +487,6 @@ def _assemble_arm(
     asc: np.ndarray,
     resolved: list[tuple[str, str, str] | None],
 ) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, str, str, str, float, int]]]:
-    """Assemble per-query reach & top-48 rows from pre-resolved global `uid -> (ik14, csmi, fm)` table."""
     reach_rows: list[tuple[int, int, int, int]] = []
     cand_rows: list[tuple[int, str, str, str, float, int]] = []
     n_draws = auid.shape[1]
@@ -552,7 +527,6 @@ def _resolve_unique_draws(
     tokens: tuple[str, ...],
     workers: int,
 ) -> tuple[list[np.ndarray], list[tuple[str, str, str] | None], dict]:
-    """Globally deduplicate token rows -> stereo-free `csmi` -> `metric_key` ONCE across all slices/arms."""
     t0 = time.monotonic()
     shapes = [a.shape[:-1] for a in ids_list]
     seq_len = ids_list[0].shape[-1]
@@ -729,7 +703,6 @@ def stage_prep(args: argparse.Namespace) -> None:
 
 
 def stage_rescore(args: argparse.Namespace) -> None:
-    """Rescore `blind_top1` & `blind_top3` top-48 canonical proposals with `analog_v4_24k` (`slot_kind=0` `clean_lib`)."""
     pack = WriterPack(args.pack)
     an_store = AnalogStore(args.analog_store)
     model, state, device = _cuda(args.run)
@@ -773,7 +746,6 @@ def stage_rescore(args: argparse.Namespace) -> None:
 
 
 def stage_eval(args: argparse.Namespace) -> None:
-    """Compute exact net issued W1 MRR delta (rescue on 642 misses minus extrapolated displacement on 250 present controls)."""
     eb = pl.read_parquet(args.eb_w1)
     fr = pl.read_parquet(args.fr_w1, columns=["qid", "ik14", "key", "is_true", "writer_analog_mixed", "full_analog_mixed", "p_absent"])
     meta = pl.read_parquet(args.out / "w1_rescue_meta.parquet")
@@ -887,7 +859,7 @@ def stage_eval(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=("decode", "prep", "rescore", "eval"), required=True)
     ap.add_argument("--run", type=Path, default=DEFAULT_RUN)
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)

@@ -1,5 +1,3 @@
-"""Fit a graph residual only on the Structure teacher's excluded donor families."""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +27,6 @@ ARMS = ("transfer", "joint")
 
 
 def partition(family):
-    """Balance by total owner count while keeping a whole family on one side."""
     require(family.ndim == 1 and family.dtype.kind in "iu" and (family >= 0).all(), "invalid families")
     _, index, n = np.unique(family, return_inverse=True, return_counts=True)
     require(len(n) >= 2, "need two disjoint donor families")
@@ -43,7 +40,6 @@ def partition(family):
 
 
 def select(owners, role, family, expected):
-    """Strictly the declared direct training owners, before computing any moments."""
     require(
         role.dtype == np.uint32
         and role.ndim == 2
@@ -71,7 +67,6 @@ def select(owners, role, family, expected):
 
 @cache
 def _inputs():
-    """Share verified read-only source bytes and fixed graph codes, never learned state."""
     menu = rel_issue.load_fit()
     ions = rel_ions.load_fit()
     sites = rel_site_inputs.load("fit")
@@ -119,11 +114,6 @@ def donor(source, idx):
 
 
 def crossfit(table, targets, part):
-    """Each family receives information from the other donor partition only.
-
-    Keep a separate active vocabulary in each direction, including when normalizing
-    query ion cells. The complete donor memory recombines disjoint sufficient statistics.
-    """
     require(
         part.shape == targets.shape == (len(table.ions),) and ((part == 0) | (part == 1)).all().item(),
         "invalid inner assignment",

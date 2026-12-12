@@ -1,10 +1,3 @@
-"""CPU-only audit of the diagnostic 35964 weights, using the training commit.
-
-Run by path from main. Put the 15e36b13b checkout and its src before main
-on PYTHONPATH and set CASMI_SRC to the checkout's src. Emit aggregate JSON.
-No spectra, owners, label files or trained inference on data are used.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +45,6 @@ def block(name: str) -> str:
 
 
 def _motion(a, b, c):
-    """Additive sufficient statistics, one parameter, no full-model concatenation."""
     if a.shape != b.shape or a.shape != c.shape:
         raise ValueError("shape mismatch")
     x = a.double()
@@ -72,7 +64,6 @@ def _motion(a, b, c):
 
 
 def motion(initial, ema, online):
-    """Decompose EMA displacement parallel and perpendicular to the block's initial vector."""
     stats = defaultdict(lambda: torch.zeros(6, dtype=torch.float64))
     for name, a in initial.items():
         m = _motion(a, ema[name], online[name])
@@ -109,7 +100,6 @@ def motion(initial, ema, online):
 
 
 def adam_states(model, opts, checkpoint):
-    """Rebuild Adam parameter ids from pinned training order. NorMuon stacks use different semantics."""
     names = {id(p): name for name, p in model.named_parameters()}
     states = {}
     for opt, raw in zip(opts, checkpoint, strict=True):
@@ -131,7 +121,6 @@ def adam_states(model, opts, checkpoint):
 
 
 def fingerprint(init, online, ema, second, schedule):
-    """Check three sets of ten exactly padded columns for the initialization RNG fingerprint."""
     cols = torch.tensor([init.shape[1] - 48 + 16 * j + i for j in range(3) for i in range(6, 16)])
     if init.shape != (128, 440) or torch.count_nonzero(second[:, cols]):
         raise ValueError("Expected 30 padded readout columns with zero Adam second moment")
@@ -166,7 +155,6 @@ def decay_schedule(args, steps, scale_fn):
 
 
 def channel_report(state, groups):
-    """Report Adam second-moment mass shares within a single input map."""
     mass = state["exp_avg_sq"].double().sum(0)
     sizes = [len(cols.split()) if isinstance(cols, str) else cols for cols in groups.values()]
     if sum(sizes) != mass.numel() or not (mass >= 0).all() or not mass.sum() > 0:
@@ -231,7 +219,7 @@ def read():
         (Path(train.__file__), "c4a22f908e47572a6fff12b8646bee2375b7b0725d189e3ecd384c4f5dd56c31"),
         (Path(joint.__file__), "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (Path(pair.__file__), "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
-        (Path(physics_v5.__file__), "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
+        (Path(physics_v5.__file__), "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
         (INIT_FILE, "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"),
         (EMA_FILE, "4d352760016f012ca9f4843b40c2d65389e59e08b5c2bfce4fe24c0ce4699c0c"),
     ):

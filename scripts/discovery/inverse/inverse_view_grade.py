@@ -1,5 +1,3 @@
-"""Independent grade for signed inverse observation interventions on exposed rosters."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ def sealed(path, pin):
 
 
 def check_prices(m, prices, stats, reference):
-    """Independently verify every composition, including compositions without a target."""
     require(
         set(prices) == set(NAMES)
         and np.array_equal(m.valid, m.groups >= 0)
@@ -113,7 +110,6 @@ def check_prices(m, prices, stats, reference):
 
 
 def attach(role):
-    """Use the same immutable prior judge after verifying both new score axes."""
     require(role in REGATE, "unregistered role")
     control = sealed(ISSUE.ROOT / (role + "_grade.json"), REGATE[role])
     old = sealed(ISSUE.reader.ROOT.parent / role / "report.json", anchor.CONTROL[role])
@@ -151,7 +147,6 @@ def strata(power):
 
 
 def measured(m, slot, prices):
-    """Evaluate RR on all owners and local NLL slopes only on retained answers."""
     rows = anchor.common.outcomes(prices, m, slot)
     live = slot < m.sid.shape[1]
     i = np.flatnonzero(live)

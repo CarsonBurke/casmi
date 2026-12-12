@@ -1,5 +1,3 @@
-"""The release maps physical acquisitions to only predictions, in native order."""
-
 import numpy as np
 import polars as pl
 import pytest

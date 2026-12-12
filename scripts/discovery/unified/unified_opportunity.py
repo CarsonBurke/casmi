@@ -1,5 +1,3 @@
-"""Train one source-odds residual using status or utility-weighted interleavings."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ ARMS = ("status", "regret")
 
 
 def describe(scores):
-    """Candidate evidence from one exclusive route. No status or outcome."""
     log_q, _ = base.normalize(scores)
     if not len(log_q):
         return log_q, np.zeros(len(FEATURES))
@@ -38,11 +35,6 @@ def features(db, generated, repeated):
 
 
 def cells(a, b, truth):
-    """Decisive adjacent exchanges for two fixed source orders.
-
-    A cell (i,j) can change RR only if there is no truth in either earlier
-    prefix. Only the row and column of the first truths can have nonzero mass.
-    """
     require(truth.dtype == bool and len(truth) == len(a) + len(b), "wrong answer shape")
 
     def prefix(score, hit):
@@ -80,7 +72,6 @@ class Training:
 
 
 def family_folds(families):
-    """Hash the family, so appending a receiver never changes a previous assignment."""
     return np.array(
         [
             int.from_bytes(
@@ -107,8 +98,6 @@ def splits(families, libraries):
 
 
 def estimate(x, owner, offset, target, mass):
-    """Unit Gaussian regularization. Collapse all exchange gradients by their owner."""
-
     def objective(beta):
         score = offset + (x @ beta)[owner]
         loss = mass @ np.logaddexp(0.0, np.where(target.astype(bool), -score, score)) + 0.5 * beta @ beta
@@ -190,7 +179,6 @@ def crossfit(data, family, libraries):
 
 
 def merge(a, b, odds):
-    """Use log probabilities directly so extreme estimates retain finite scores."""
     if not len(b):
         return a
     return np.r_[a - np.logaddexp(0.0, odds), b - np.logaddexp(0.0, -odds)]

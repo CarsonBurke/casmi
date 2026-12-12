@@ -1,5 +1,3 @@
-"""Reprice only changed exact slots after the alternate candidate search removed direct references."""
-
 import argparse
 import json
 import os

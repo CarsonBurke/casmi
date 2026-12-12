@@ -1,5 +1,3 @@
-"""Measurement round trips preserve empty owners, multi-energy scans and minor ions."""
-
 import hashlib
 import json
 from dataclasses import replace

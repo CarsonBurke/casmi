@@ -1,5 +1,3 @@
-"""Composition, energy margins and public evidence on raw searches, without outcomes."""
-
 import json
 
 import numpy as np

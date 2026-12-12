@@ -1,5 +1,3 @@
-"""How much can same-class site generation recover with all nominated pieces fixed? Judge only."""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -25,7 +23,6 @@ OUT = judge.OUT.parent / "unlocked.json"
 
 
 def split_product(text):
-    """The registered writer always closes all branches before joining two rooted parts."""
     level = 0
     for i, c in enumerate(text):
         if c == "(":

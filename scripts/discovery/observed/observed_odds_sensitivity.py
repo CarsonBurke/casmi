@@ -1,5 +1,3 @@
-"""Local retrieval sensitivity at a fixed scalar reader and fixed competitors."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def moments(scores, native, target, keep):
-    """Conditional NLL slope and curvature for adding d × native."""
     i = np.arange(len(target))
     require(keep[i, target].all(), "missing answer in conditional probability")
     gaps = np.where(keep, scores - scores[i, target, None], -np.inf)
@@ -22,11 +19,6 @@ def moments(scores, native, target, keep):
 
 
 def intervals(family, values, use, *, draws=8192):
-    """Simultaneous family max-t intervals for conditional means.
-
-    The denominators differ by subset. Keep them paired by reweighting both
-    numerators and denominators with the same family multiplicities.
-    """
     _, index = np.unique(family, return_inverse=True)
     groups = len(np.unique(index))
     require(groups >= 2 and values.shape == use.shape, "invalid conditional bootstrap")

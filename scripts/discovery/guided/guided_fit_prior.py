@@ -1,5 +1,3 @@
-"""Train calibrated source and product likelihoods, conditionally within each upstream receiver."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +41,6 @@ def axis(b):
 
 
 def observe(b, x):
-    """Resolve only compacted visible competitions. Global alias tokens are equality-only."""
     i = x.owners[:, None]
     db = x.position[:, :15] % 144
     h = db[:, :1] * 8 + np.arange(8)

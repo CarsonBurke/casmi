@@ -1,5 +1,3 @@
-"""Bounded pinned replay of the signed compressed native tapes."""
-
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 

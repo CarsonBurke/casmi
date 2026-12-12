@@ -1,5 +1,3 @@
-"""Isolate inverse readout and bit width on frozen historical search and writer offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +50,6 @@ CONTRASTS = [
 
 
 def contrast_scores(model, heads, bits, owner, drawing):
-    """Exact native score plus each of the two parts, on the requested rows."""
     v, w = heads
     if isinstance(model, history.StageA):
         molecule = model.encode_mol_fp(bits)
@@ -193,7 +190,7 @@ def grade(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("issue", "grade"))
     parser.add_argument("--pin")
     args = parser.parse_args()

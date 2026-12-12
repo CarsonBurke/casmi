@@ -1,5 +1,3 @@
-"""Build, rank and issue a clean W1 held-panel slice around staged model reads."""
-
 from __future__ import annotations
 
 import argparse
@@ -204,7 +202,7 @@ def main() -> None:
 
     if os.getpriority(os.PRIO_PROCESS, 0) < 10:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("phase", choices=PHASES)
     for name in ("data", "work", "rankers", "plan", "inverse-parts", "reference", "hits"):
         p.add_argument(f"--{name}", type=Path, required=name in ("data", "work"))

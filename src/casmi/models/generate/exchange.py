@@ -1,25 +1,3 @@
-"""Candidates the databases lack: a seed structure with one substituent exchanged for another.
-
-`casmi.generate.pipeline` and `casmi.generate.guided` apply 14 hand-written edits. Here the groups are read from
-the natural products themselves (`casmi.studies.mmp_reach`, whose cuts these are): a seed is cut at each acyclic
-single bond between heavy atoms and at each hydrogen, and on each core every vocabulary substituent that gives
-the product a wanted formula is put in place of the one that was there. A product keeps at least half of its
-heavy atoms in the seed's core. A removal is the hydrogen substituent, an addition a cut at a hydrogen.
-
-The seeds are what a query's spectrum retrieves, ranked (`rank`, 0 first); the formulas are the query's, one or
-several (the served pipeline assigns none: its pool is a mass window). Nothing here reads a truth. Seeds are cut
-as the stereo-free canonical tautomer that `casmi.chem.metric_key` hashes, so products carry no stereo.
-The cuts are `casmi.generate.cuts`'.
-
-    python -m casmi.generate.exchange --seeds SEEDS.parquet --formulas FORMULAS.parquet \\
-        --vocabulary data/tmp/mmp_20261109/vocabulary.parquet --out OUT.parquet
-
-SEEDS is (qid, rank, seed_ik14, seed_smiles), FORMULAS (qid, formula). OUT has one row per (qid, ik14), the
-candidate table: qid, ik14, smiles, formula, source, and the provenance of the product's
-best-placed route (seed, seed_rank, sub: the substituent put on, cores: its vocabulary count, n_routes), in the
-order a product budget cuts them (`ORDER`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,13 +27,10 @@ SeedCut = tuple[str, str, int, str]
 
 
 def normal(formula: str) -> str:
-    """The Hill formula `mmp_reach` writes, so that formulas of any source compare with its cuts'."""
     return hill(parse_formula(formula))
 
 
 def load_vocabulary(path: Path, min_cores: int = MIN_CORES) -> Vocabulary:
-    """`mmp_reach`'s vocabulary table (sub, cores, n_sub, formula) by formula, substituents on fewer than
-    `min_cores` cores left out."""
     vocab: Vocabulary = {}
     table = pl.read_parquet(path).filter(pl.col("cores") >= min_cores).sort("cores", "sub", descending=[True, False])
     for sub, n, count, formula in table.select("sub", "n_sub", "cores", "formula").iter_rows():
@@ -77,20 +52,14 @@ def _cut(smiles: str) -> tuple[tuple[SeedCut, ...], str | None]:
 
 
 def seed_cuts(smiles: str) -> tuple[SeedCut, ...]:
-    """A seed's single cuts; none for a structure that cannot be cut (`uncut` says why)."""
     return _cut(smiles)[0]
 
 
 def uncut(smiles: str) -> str | None:
-    """Why a seed has no cuts, None for one that is cut: it does not parse, `mmp_reach.standardise` rejects it
-    (no canonical tautomer or key, or several fragments), or RDKit does not read the canonical tautomer it wrote."""
     return _cut(smiles)[1]
 
 
 def exchange(seeds: Iterable[tuple[int, str, str]], formulas: Sequence[str], vocab: Vocabulary) -> list[tuple]:
-    """One row per distinct product SMILES of the `seeds` (rank, name, SMILES) with one of `formulas`: (smiles,
-    formula, seed, seed_rank, sub, cores, n_routes), the provenance that of the first route in `ORDER`. A product
-    that is a seed's own structure is still a row: the caller knows what the query's pool holds."""
     routes = {}
     made = {}
     for rank, name, smiles in sorted(seeds, key=lambda seed: seed[0]):
@@ -110,15 +79,11 @@ def exchange(seeds: Iterable[tuple[int, str, str]], formulas: Sequence[str], voc
 
 
 def ik14(smiles: str) -> str | None:
-    """The first block of the standard InChIKey, the pool's candidate key; None where InChI fails."""
     mol = Chem.MolFromSmiles(smiles)
     return (Chem.MolToInchiKey(mol)[:14] or None) if mol is not None else None
 
 
 def keyed(rows: list[tuple], budget: int | None = None) -> list[tuple]:
-    """`exchange`'s rows as candidates, (ik14, *row): in `ORDER`, the first row of each InChIKey block, and the
-    first `budget` of those. Tautomers drawn apart stay apart, as in the pool. Only the rows the budget reaches
-    are keyed: InChI is the cost."""
     out, seen = [], set()
     for row in sorted(rows, key=lambda r: (r[3], -r[5], r[0])):
         if budget is not None and len(out) >= budget:
@@ -146,8 +111,6 @@ def _query(task: tuple[int, list[str], list[tuple[int, str, str]], int | None]) 
 
 def candidates(seeds: pl.DataFrame, formulas: pl.DataFrame, vocab: Vocabulary, workers: int,
                budget: int | None = None) -> pl.DataFrame:
-    """The candidates of every query in both tables, `seeds` (qid, rank, seed_ik14, seed_smiles) and `formulas`
-    (qid, formula): one row per (qid, ik14), at most `budget` per query, in `ORDER`."""
     wanted = (formulas.with_columns(pl.col("formula").map_elements(normal, return_dtype=pl.String))
               .group_by("qid").agg(pl.col("formula").unique()))
     tasks = (seeds.group_by("qid").agg(pl.struct("rank", "seed_ik14", "seed_smiles").alias("seeds"))
@@ -161,7 +124,7 @@ def candidates(seeds: pl.DataFrame, formulas: pl.DataFrame, vocab: Vocabulary, w
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=Path, required=True, help="(qid, rank, seed_ik14, seed_smiles)")
     ap.add_argument("--formulas", type=Path, required=True, help="(qid, formula): the formulas products may have")
     ap.add_argument("--vocabulary", type=Path, required=True, help="mmp_reach's vocabulary.parquet")

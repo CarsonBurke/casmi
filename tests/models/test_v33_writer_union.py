@@ -1,5 +1,3 @@
-"""Guard the narrow masked writer hook independently of the chemistry archives."""
-
 import json
 from dataclasses import replace
 from types import SimpleNamespace

@@ -1,5 +1,3 @@
-"""A numerical fake model tests the judge, without importing any development tapes."""
-
 from types import SimpleNamespace
 
 import numpy as np

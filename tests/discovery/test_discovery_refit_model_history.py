@@ -1,5 +1,3 @@
-"""Clean Spec2FP Stage-A contrast. No historical data or weights needed."""
-
 import hashlib
 import io
 from types import SimpleNamespace

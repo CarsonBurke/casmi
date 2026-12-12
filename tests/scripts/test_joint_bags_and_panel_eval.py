@@ -1,5 +1,3 @@
-"""Fast CPU-only unit tests (<2s/test) for JointForwardPairformerV33 slate converter & panel evaluator."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def _make_toy_peaks(mol_idx: int, seed_off: int = 0) -> tuple[list[float], list[
 
 @pytest.fixture(scope="module")
 def toy_env(tmp_path_factory):
-    """Build tiny MolCache + tiny ForwardPhysicsV5 ckpt once per module (<0.8s)."""
     root = tmp_path_factory.mktemp("v33_bags_eval")
     cache_root = root / "cache_root"
     mc = mol_cache(cache_root)
@@ -91,7 +88,6 @@ def toy_env(tmp_path_factory):
 
 
 def _write_pretrain_fixture(base_dir: Path) -> dict[str, Path]:
-    """Create synthetic 2-part pretrain slate dir + c1_dir + context + extra_gen."""
     slates_dir = base_dir / "slates"
     queries_dir = base_dir / "queries"
     c1_dir = base_dir / "c1_features"
@@ -303,7 +299,6 @@ def _write_pretrain_fixture(base_dir: Path) -> dict[str, Path]:
 
 
 def test_build_joint_bags_label_blind_topk_c3_leak_rule5_and_shuffle(toy_env, tmp_path):
-    """Verify 100% label-blind top-k (NO truth force-include), drop_missed_truth, C3 leak guard, Rule-5, and shuffle."""
     fx = _write_pretrain_fixture(tmp_path / "pretrain_in")
     out_dir = tmp_path / "bags_out"
 
@@ -377,7 +372,6 @@ def test_build_joint_bags_label_blind_topk_c3_leak_rule5_and_shuffle(toy_env, tm
 
 
 def test_skeleton_disjoint_val_split_zero_overlap(toy_env, tmp_path):
-    """Verify --val-skeleton-fold splits cleanly with strictly 0 owner / ik14 / skeleton overlap."""
     fx = _write_pretrain_fixture(tmp_path / "pretrain_split_in")
     out_dir = tmp_path / "bags_split_out"
 
@@ -414,7 +408,6 @@ def test_skeleton_disjoint_val_split_zero_overlap(toy_env, tmp_path):
 
 
 def test_fail_closed_template_exclusions(toy_env, tmp_path):
-    """Verify --templates-store fails closed if panel_meta.json or bag truth_key is missing."""
     eval_dir = tmp_path / "eval_no_meta"
     eval_dir.mkdir(parents=True)
     pl.DataFrame(
@@ -513,7 +506,6 @@ def test_fail_closed_template_exclusions(toy_env, tmp_path):
 
 
 def test_end_to_end_convert_train_2steps_and_panel_eval(toy_env, tmp_path, monkeypatch):
-    """End-to-end: convert synthetic eval_1012_v13cond -> train 2 steps -> eval panel + OOF parquet + gates."""
     monkeypatch.setattr(panel_eval, "DEFAULT_REACH_ORDER", tmp_path / "missing.parquet")
     monkeypatch.setattr(panel_eval, "DEFAULT_V32_ROWS", tmp_path / "missing_v32.parquet")
     panel_in = tmp_path / "eval_panel_in"

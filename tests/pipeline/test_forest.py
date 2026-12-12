@@ -1,5 +1,3 @@
-"""casmi.forest equals lightgbm.Booster.predict bit for bit, on a model with every split kind the rankers use."""
-
 import lightgbm as lgb
 import numpy as np
 import pytest
@@ -63,7 +61,6 @@ LADDER = (1, 7, 20, 33, 40)
 
 
 def increments(booster, x, ladder):
-    """casmi.rank.predict_ladder's sums (one Booster.predict per rung, added to the running total)."""
     out, acc, prev = [], np.zeros(len(x)), 0
     for k in ladder:
         acc = acc + booster.predict(x, start_iteration=prev, num_iteration=k - prev, raw_score=True)

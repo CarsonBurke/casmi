@@ -1,9 +1,3 @@
-"""Compare leading same-formula rivals at identical measured ion assignments.
-
-The census has no answers. A row counts assignment pairs with multiplicity,
-including chemically symmetric assignments, as in the opportunity integral.
-"""
-
 from __future__ import annotations
 
 import json
@@ -156,7 +150,6 @@ def _mass(kind, hit, iso, parent, a, b, mode):
 
 @njit(cache=True)
 def _counts(keys, counts, k, x, start):
-    """Linear-probed multiset, with one column per equality question."""
     mask = keys.shape[0] - 1
     idx = np.int64(x & np.uint64(mask))
     while counts[idx, k] and keys[idx, k] != x:

@@ -1,12 +1,3 @@
-"""Conditional likelihood of a collection of measured bond-break events.
-
-An observed ion can come from background or from one of several candidate
-cleavages, including the two product directions and different hydrogen
-transfers. Sum intensities before charging a peak, then use the posterior
-assignments of *other* events as evidence for each mark. Molecular identity,
-candidate position, the search logit and catalogue fields never enter here.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -20,12 +11,6 @@ MESSAGE = 8
 
 
 def redirect(batch: Batch, positions: int) -> Tensor:
-    """Cyclically permute physical cut bindings within each drawing.
-
-    The cut CSR is contiguous. Padding in the packed address axis belongs
-    to no drawing and contributes no counts. Keep each observation's
-    direction, mass likelihood, shift and carrier in the intervention.
-    """
     ones = batch.cut_live.int()
     counts = ones.new_zeros(positions).scatter_add_(0, batch.candidate.long(), ones)
     local = batch.hit[:, 1].int()
@@ -34,20 +19,16 @@ def redirect(batch: Batch, positions: int) -> Tensor:
 
 
 def pool(index: Tensor, values: Tensor, size: int) -> Tensor:
-    """Accumulate in FP32 even under BF16 autocast."""
     src = values.float()
     return src.new_zeros(size, *src.shape[1:]).index_add_(0, index, src)
 
 
 def neighbours(address: Tensor, message: Tensor, sides: int) -> tuple[Tensor, Tensor]:
-    """Sum the other messages at each endpoint and at its counterpart."""
     summed = pool(address, message, sides)
     return summed[address] - message.float(), summed[address ^ 1]
 
 
 class Reader(nn.Module):
-    """Directed shared weights guarantee equivariance to bond enumeration."""
-
     def __init__(self, paired: bool):
         super().__init__()
         self.paired = paired
@@ -71,7 +52,6 @@ class Reader(nn.Module):
         *,
         rewire: bool = False,
     ) -> Tensor:
-        """Return one integrated conditional log-likelihood increment per drawing."""
         positions = len(exposure) * width
         left, right = self.root(sides).chunk(2, dim=-1)
         state = F.silu(left + right.flip(1)).flatten(0, 1)

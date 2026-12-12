@@ -1,5 +1,3 @@
-"""Oracle and failure cases for family-level replay of a fixed search."""
-
 from itertools import combinations
 
 import numpy as np

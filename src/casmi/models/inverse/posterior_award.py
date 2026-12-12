@@ -1,12 +1,3 @@
-"""A proper posterior score for reciprocal-rank decisions on a complete menu.
-
-For each capacity k let a(p) maximize p·a - tau/2 ||a||² subject to
-0 <= a <= 1 and sum(a) = k over available candidates. Its realized loss
-is tau/2 ||a||² - a[y]. Under truth distribution q the expectation is
-minimized by a(q). The weights u[k]-u[k+1] recover the rank utility u as
-tau tends to zero on strictly ordered probabilities. Likelihood remains essential for saturated decisions.
-"""
-
 from __future__ import annotations
 
 import math
@@ -18,13 +9,6 @@ from torch.nn import functional as F
 
 @torch.no_grad()
 def _segments(p: Tensor, k: Tensor, tau: float) -> tuple[Tensor, Tensor, Tensor]:
-    """Counts of saturated and fractional slots for every capacity.
-
-    As the threshold descends, each item starts at p and saturates at
-    p - tau. Between consecutive events the allocated total changes
-    linearly. Only the segment indices are detached. Recompute the actual
-    actions differentiably from the selected slots below.
-    """
     n = p.size(1)
     values, indices = torch.cat((p, p - tau), 1).sort(descending=True)
     enters = indices < n
@@ -52,13 +36,6 @@ def award_loss(
     cutoff: int = 25,
     available: Tensor | None = None,
 ) -> Tensor:
-    """Return per-query award loss, without CE, on known posterior probabilities.
-
-    Shape [batch, candidates]. Rows sum to one or to one minus miss
-    probability. Set unavailable positions to zero. A target equal to
-    candidates denotes a miss. The null slot can never receive rank credit.
-    The sort and two prefix moments avoid a [batch, cutoff, candidates] tensor.
-    """
     if not (math.isfinite(tau) and 0.0 < tau <= 1.0 and cutoff > 0):
         raise ValueError("expected 0 < tau <= 1 and positive cutoff")
     batch, n = probabilities.shape
@@ -102,20 +79,6 @@ def posterior_loss(
     tau: float = 0.02,
     cutoff: int = 25,
 ) -> Tensor:
-    """Negative log likelihood plus the posterior award, with no reduction.
-
-    logits has shape [B, N] with N >= 1. Require one finite score per valid
-    distinct answer key, a boolean availability mask if padded, and one
-    valid int64 target per row. Include all returned rivals before looking
-    at the answer. For a missing truth, pass a finite [B] miss_logit and
-    set target to N. A row with no valid candidates also requires this.
-
-    Use positive tau in posterior units. As tau approaches arithmetic
-    precision, use higher precision for the projection. At a projection
-    kink the implementation uses the selected face's derivative. The
-    score assumes normalized probabilities over this very menu. Applying
-    it to a sampled denominator changes the objective.
-    """
     scores = logits if logits.dtype == torch.float64 else logits.float()
     if available is not None:
         if available.shape != scores.shape or available.dtype != torch.bool:

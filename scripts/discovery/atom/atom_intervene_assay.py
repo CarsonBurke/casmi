@@ -1,5 +1,3 @@
-"""Read intact, edited and control menus at the selected mixed checkpoint."""
-
 import sys
 
 import numpy as np

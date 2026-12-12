@@ -1,5 +1,3 @@
-"""Reference assay of deposited isomer sets against public controls and paired swaps."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ def products(ions):
 
 
 def flags(index, values, inventory):
-    """Return once per measured ion, including ±3 local tolerance background controls."""
     bridge.validate(index, values, inventory)
     off, matches = bridge.block(index, values, inventory)
     slots = np.repeat(np.arange(index.size), np.diff(off))
@@ -43,7 +40,6 @@ def flags(index, values, inventory):
 
 
 def pooled(hits, offsets, weights):
-    """One value per assay under best member, mean, union and intersection."""
     require(
         hits.shape[0] == offsets[-1] and len(offsets) == len(weights) + 1 and np.all(np.diff(offsets) > 0),
         "wrong label spans",
@@ -61,7 +57,6 @@ def pooled(hits, offsets, weights):
 
 
 def matched(choices, inventory, x):
-    """Index both drawings for an acquisition together. Finish one real sample before the rest."""
     event = x.event
     owner = choices[x.labels]
     result = np.zeros((len(owner), 2, bridge.PEAKS, 3), bool)
@@ -78,7 +73,6 @@ def matched(choices, inventory, x):
 
 
 def reciprocal(x, usable):
-    """Pair disjoint recording components within formula, cardinality and carrier."""
     buckets = defaultdict(lambda: defaultdict(list))
     for i in np.flatnonzero(usable):
         key = x.formula[x.first[i]].tobytes(), x.width[i], int(x.ions[i, 0, 6])

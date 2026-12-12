@@ -1,5 +1,3 @@
-"""Separate legal movement and parent availability from operator and graph placement losses."""
-
 import numpy as np
 from numba import njit
 
@@ -66,7 +64,6 @@ def reverse(rows, formula):
 
 
 def evaluate(q, assigned, hit, score):
-    """Expected RR under exact placement ties, conditional reach scores and oracle site."""
     values = physical.law.uniform(q["ptr"], q["offsets"], q["code"], q["boundary"], score.astype(np.float64))
     n = len(assigned)
     eligible = np.flatnonzero(assigned >= 0)

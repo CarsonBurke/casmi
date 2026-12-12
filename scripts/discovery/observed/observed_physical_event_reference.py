@@ -1,5 +1,3 @@
-"""Apply the original environmental hazard issuer to previously authenticated test geometry."""
-
 import hashlib
 import io
 import json

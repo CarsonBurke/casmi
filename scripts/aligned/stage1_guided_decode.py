@@ -1,16 +1,3 @@
-"""Stage 1 & Stage 2 pure-GPU PMI-guided C3 decoder (zero CPU RDKit inside the GPU lease -> >=80% GPU busy).
-
-Decodes formula-constrained samples under PMI guidance:
-    p_w(y | S, F) proportional to p(y | S, F)^(1+w) / p(y | F)^w
-for `clean_z` (`novel_z` z_np + z_other, n=738) and `np500` (n=500), saving compact `.npz` token + score archives
-for CPU canonicalization/ranking (`stage1_guided_eval.py`). Supports:
-  - Multi-query batching (`--q-batch 2`, so 1024 sequences run in lockstep on the GPU -> higher SM occupancy),
-  - Fast single-cache decoding when `w == 0.0` (skips redundant autoregressive prior pass; exact `writer_prior` is
-    computed in seconds during `--rescore-dir` via `ListReader(prior=True)`),
-  - Full Stage 2 `config.context > 0` analog conditioning (`--analog-store`, `--analog-mode {none,mixed,noe180,placebo}`)
-    for both decoding and canonical rescoring.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -141,7 +128,6 @@ def _fill_context_chunk(rows: dict[str, np.ndarray], config, formulas: np.ndarra
 
 
 def _sample_prefixes(workspace, heavy, hydrogens, stops, outputs, timing):
-    """Fill each successive draw block once and account for its completed host readback."""
     start = 0
     for i, stop in enumerate(stops):
         before = time.perf_counter()
@@ -155,7 +141,6 @@ def _sample_prefixes(workspace, heavy, hydrogens, stops, outputs, timing):
 
 
 def _formula_size_order(formula):
-    """Put similar heavy-atom inventories together for lockstep decoding."""
     heavy_counts = formula.sum(axis=1) - formula[:, ELEMENT_INDEX["H"]]
     return np.argsort(heavy_counts, kind="stable")
 
@@ -316,7 +301,6 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
 
 def rescore_canonical(model, pack: WriterPack, cands_dir: Path, out_dir: Path, *,
                       analog_store: Path | None = None, analog_mode: str = "none") -> dict:
-    """Score deduplicated canonical generated structures with ListReader(prior=True) on exact DB footing."""
     device = next(model.parameters()).device
     pool = torch.cuda.graph_pool_handle()
     reader = ListReader(model, device, lambda: pool, prior=True)
@@ -364,7 +348,7 @@ def rescore_canonical(model, pack: WriterPack, cands_dir: Path, out_dir: Path, *
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--pack", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)

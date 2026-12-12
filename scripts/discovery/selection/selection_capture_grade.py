@@ -1,5 +1,3 @@
-"""Score the fixed registry-omission treatment, preserving the sealed identity decision."""
-
 from __future__ import annotations
 
 import json

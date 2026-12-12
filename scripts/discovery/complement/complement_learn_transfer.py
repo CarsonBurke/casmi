@@ -1,5 +1,3 @@
-"""Which compact-training contrast transfers to deployment? No challenge spectra or answers."""
-
 from __future__ import annotations
 
 import tempfile

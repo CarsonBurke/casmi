@@ -1,5 +1,3 @@
-"""Falsify shortcuts in paired isomer training. All fixtures are synthetic."""
-
 import hashlib
 import json
 from dataclasses import asdict, replace

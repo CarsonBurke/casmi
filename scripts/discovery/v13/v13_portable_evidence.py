@@ -1,5 +1,3 @@
-"""Optional measured evidence after the calibrated v13 decision and before metric deduplication."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -7,7 +5,6 @@ import polars as pl
 
 
 def apply(slots, scores, provider, **context):
-    """Keep original row order. New candidates already include their source prior."""
     values = np.asarray(scores, dtype=np.float64)
     if values.shape != (slots.height,) or not np.isfinite(values).all():
         raise ValueError("invalid v13 scores")

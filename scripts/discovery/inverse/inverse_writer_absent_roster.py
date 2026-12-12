@@ -1,5 +1,3 @@
-"""Administrative projection. Supply no query structures, keys, identity slots or ports."""
-
 from pathlib import Path
 
 import numpy as np

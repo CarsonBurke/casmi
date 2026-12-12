@@ -1,26 +1,3 @@
-"""Fully Decoupled GPU-Saturated Eval for `GraphCompletionDecoder v4` (Core-Rewrite + Spectrum CFG)
-head-to-head against `gc_real_distill_v3` on `z_np (204q, 96 heavy)` and `W1 C3/np (97q, 15 heavy)`
-under BOTH `masked` and `v4clean`, using the EXACT SAME shared production donor builder and job planner
-(`casmi.specworld.gc_serve.plan_gc_query_jobs`) as live serving.
-
-ZERO CPU RDKit inside GPU leases:
-  0. `--phase gpu_retrieve_se` (optional ~25s GPU): SpecEmbed-v3 donor retrieval for `masked` and `v4clean`
-     (zero Atom-pLDDT donor scoring, matching live `gc_serve.py`!).
-  1. `--phase cpu_donors` (`cpujob --threads 4`): resolves formulas via GCv3's guarded
-     `resolve_query_formula_menu`, plans jobs strictly via `gc_serve.plan_gc_query_jobs`, emits versioned
-     fail-closed `prep_receipt` (`casmi_gcv4_prep_receipt_v2`) + full `donor_copy_audit` across ALL admitted
-     donor jobs, and builds the identical-planner capped heavy-16 timing probe workload.
-  2. `--phase gpu_decode`: validates EVERY arm's versioned prep receipt & audit fail-closed, runs batch-order-
-     and cap-independent GPU decode (`query_ids`, per-draw identity RNG, `(qid, formula)` FP keying), plus the
-     live `torch.amp.autocast('cuda', dtype=torch.float16)` timing probe on the production donor planner.
-  3. `--phase cpu_render` (`cpujob --threads 4`): parallel RDKit render, `(qid, formula)` FP scoring,
-     provenance-preserving dedupe before capping, and probe CPU rendering + `summarize_fp16_graph_draws`.
-  4. `--phase gpu_rerank`: validates mandatory donor audits (fail-closed, zero default-to-0), `SpecUni v29`
-     reranking, portfolio unions, `W1` MRR + `SwapGuard`, hit provenance attribution, and forensic audit.
-
-ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -257,7 +234,6 @@ def validate_raw_retrieval_pool(
     ret_tag: str,
     spec_field: str,
 ) -> dict[int, list[Any]]:
-    """Fail-closed validator for `gpu_retrieve_se` -> `cpu_donors` handoff (rejects bare positional lists!)."""
     ctx = f"{regime}/{panel}_{ret_tag}"
     if not isinstance(raw_pool, Mapping):
         raise ValueError(
@@ -292,9 +268,6 @@ def validate_raw_retrieval_pool(
 
 
 def record_has_db_incumbents(rec: Mapping[str, Any]) -> bool:
-    """Resolve actual DB-incumbent presence independently of usable donor seed availability
-    (matching `serve_pass2_v14.py`: a query with DB rows still gets `k_per_query=24` even if
-    0 usable donor SMILES survive!)."""
     if "has_db_incumbents" in rec and rec["has_db_incumbents"] is not None:
         return bool(rec["has_db_incumbents"])
     if "n_db_cands" in rec and rec["n_db_cands"] is not None:
@@ -305,8 +278,6 @@ def record_has_db_incumbents(rec: Mapping[str, Any]) -> bool:
 
 
 def _load_eval_panels() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load `z_np`, `npex`, and `W1 C3/np` panels with persisted `has_db_incumbents` resolved from
-    actual DB candidate rows (`lists_s3.parquet` for W1) independently of usable donor seeds."""
     znp_records, npex_records, w1_c3_records = _load_panels()
     w1_lists_p = DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input/lists_s3.parquet"
     w1_db_bags: set[int] | None = None
@@ -369,8 +340,6 @@ def validate_arm_handoff_cache(
     arm_name: str,
     spec_field: str,
 ) -> dict[int, Any]:
-    """Fail-closed validator for decode->render (`q_refs_by_qid`) and render->rerank (`dedup_by_qid`)
-    handoffs: verifies ordered `(qid, scan_ids)` and rejects positional lists so all joins are strictly by `qid`."""
     ctx = f"{regime}/{arm_name}/{data_key}"
     if not isinstance(arm_data, Mapping):
         raise ValueError(f"Arm handoff payload for {ctx} is not a mapping")
@@ -504,7 +473,6 @@ def validate_donor_copy_audit(
     fail_on_embargo_leak: bool = False,
     context: str = "arm",
 ) -> dict[str, Any]:
-    """Fail-closed validator for `donor_copy_audit` (NEVER defaults missing audit fields to 0!)."""
     if not isinstance(audit, Mapping):
         raise ValueError(f"Missing or invalid donor_copy_audit for {context} (refusing unaudited cache)")
     for field in REQUIRED_AUDIT_INT_FIELDS:
@@ -609,9 +577,6 @@ def validate_prebuilt_arm_cache(
     serve_cfg: GraphCompletionServeConfig | None = None,
     expected_donor_policy: str = UNIFIED_DONOR_POLICY_TAG,
 ) -> dict[str, Any]:
-    """Fail-closed validator for a prebuilt donor arm cache: binds ordered `(qid, scan_ids)`,
-    CURRENT runtime guarded formulas, planner config, serialized job payload SHA-256, and exact
-    donor/empty audit counts."""
     ctx = f"{regime}/{panel}_{ret_tag}"
     eff_spec_field = spec_field if spec_field is not None else ("raw_spectra" if panel == "z_np" else "w1_spectra")
     if not isinstance(pre_arm, Mapping):
@@ -702,7 +667,6 @@ def validate_timing_probe_cache(
     serve_cfg: GraphCompletionServeConfig | None = None,
     expected_donor_policy: str = UNIFIED_DONOR_POLICY_TAG,
 ) -> dict[str, Any]:
-    """Fail-closed validator for the heavy-16 timing probe prep cache."""
     ctx = f"{regime}/timing_probe_heavy16"
     if not isinstance(probe_pre, Mapping):
         raise ValueError(f"Missing timing_probe_heavy16 cache for {regime}")
@@ -773,7 +737,6 @@ def validate_timing_probe_cache(
 
 
 def validate_regime_donor_audits(audits: Any, *, regime: str) -> dict[str, dict[str, Any]]:
-    """Fail-closed validator for all 4 arm donor audits before summarizing `forensic_audit`."""
     if not isinstance(audits, Mapping):
         raise ValueError(f"Missing required `regime_donor_audits` for {regime} (refusing unaudited report)")
     validated: dict[str, dict[str, Any]] = {}
@@ -787,8 +750,6 @@ def validate_regime_donor_audits(audits: Any, *, regime: str) -> dict[str, dict[
 
 
 def build_eval_serve_config(args: argparse.Namespace) -> GraphCompletionServeConfig:
-    """Construct the exact shared `GraphCompletionServeConfig` used identically by live serving and eval
-    (`k_per_query=24` with DB incumbents, `k_empty_db=32` when empty DB!)."""
     cfg_scales_cli: tuple[float, ...] | None = None
     if getattr(args, "cfg_scales", None):
         cfg_scales_cli = tuple(float(x.strip()) for x in str(args.cfg_scales).split(",") if x.strip())
@@ -829,8 +790,6 @@ def build_partial_donors_v4(
     key_cache: dict[str, tuple[str, str] | None] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
-    """Unified `GC v4` donor builder delegating directly to `gc_serve.build_partial_donors_v4_live`
-    so eval and live serving construct identical donor subgraphs (zero Atom-pLDDT divergence)."""
     del atom_scores, seed_mks, key_cache
     return build_partial_donors_v4_live(
         seed_smiles,
@@ -851,8 +810,6 @@ def audit_admitted_donor_jobs(
     *,
     global_embargo_keys: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """Audit ALL admitted donor jobs across EVERY query and EVERY donor channel (same-formula seeds
-    AND cross-formula analogs; partial cores AND full regioisomer subgraphs)."""
     key_cache: dict[str, tuple[str, str] | None] = {}
     forbid_g = {str(k)[:14] for k in (global_embargo_keys or ()) if k}
 
@@ -930,9 +887,6 @@ def dedup_and_score_query_refs(
     dict[str, set[str]],
     int,
 ]:
-    """Deduplicate rendered candidates per `(fi, mk)`, scoring strictly with `(qid, formula)`'s
-    predicted fingerprint (NEVER formula #0's FP for formula #1!) and preserving donor vs empty-start
-    provenance on every candidate."""
     by_fi_mk: dict[int, tuple[int, dict[str, tuple[str, float, int, set[str], str]]]] = {}
     pre_cap_provs_by_mk: dict[str, set[str]] = defaultdict(set)
     total_valid = 0
@@ -970,7 +924,6 @@ def summarize_hit_provenance(
     hit_qids: list[int],
     provs_by_qid: dict[int, set[str]],
 ) -> dict[str, Any]:
-    """Attribute hits cleanly to donor rewriting vs empty-start generation."""
     donor_only = 0
     empty_only = 0
     both = 0
@@ -1019,7 +972,6 @@ def summarize_hit_provenance(
 
 
 def _build_v4_jobs_worker(item: dict[str, Any]) -> dict[str, Any]:
-    """Plan jobs for one query strictly through the shared production `gc_serve.plan_gc_query_jobs`."""
     RDLogger.DisableLog("rdApp.*")
     qi = int(item["qi"])
     f_menu: list[tuple[str, float]] = list(item["f_menu"])
@@ -1098,8 +1050,6 @@ def _build_v4_jobs_worker(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_phase_gpu_retrieve_se(args: argparse.Namespace) -> None:
-    """Fast (~25s GPU) SpecEmbed-v3 donor retrieval for `masked` and `v4clean` (zero Atom-pLDDT scoring,
-    matching live `gc_serve.py`!)."""
     args.stage1_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_expandable_segments()
@@ -1177,9 +1127,6 @@ def build_timing_probe_items(
     list[tuple[int, bool, int, list[tuple[str, int]], bool]],
     int,
 ]:
-    """Select up to `max_queries` resolved heavy `z_np` queries and build production-identical
-    timing-probe worker items preserving actual DB-incumbent presence (`record_has_db_incumbents`)
-    independently of usable donor availability."""
     probe_items: list[dict[str, Any]] = []
     probe_qids: list[int] = []
     probe_recs: list[dict[str, Any]] = []
@@ -1229,9 +1176,6 @@ def build_timing_probe_items(
 
 
 def run_phase_cpu_donors(args: argparse.Namespace) -> None:
-    """Build `v4` prebuilt donor jobs on CPU (`cpujob --threads 4`, 0 GPU) using the shared production
-    `gc_serve.plan_gc_query_jobs` planner (`k_per_query=24` with DB incumbents, `k_empty_db=32` when empty),
-    guarded `resolve_query_formula_menu`, fail-closed `casmi_gcv4_prep_receipt_v3`, and full admitted-donor audit."""
     args.work_dir.mkdir(parents=True, exist_ok=True)
     serve_cfg = build_eval_serve_config(args)
     with usage.Scope() as sc:
@@ -1665,8 +1609,6 @@ def _run_real_capped_autocast_fp16_timing_probe(
     serve_cfg: GraphCompletionServeConfig | None = None,
     amp_dtype: torch.dtype = torch.float16,
 ) -> dict[str, Any]:
-    """Measure the REAL capped production donor workload (`gc_serve.plan_gc_query_jobs`) on up to 16
-    resolved heavy `z_np` queries under LIVE `torch.amp.autocast('cuda', dtype=torch.float16)`."""
     probe_jobs = [_normalize_job_tuple(j) for j in probe_pre.get("probe_jobs", [])]
     probe_qids = list(probe_pre.get("probe_qids", []))
     use_cfg = serve_cfg if serve_cfg is not None else GraphCompletionServeConfig()
@@ -2444,7 +2386,7 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument(
         "--phase",
         choices=("gpu_retrieve_se", "cpu_donors", "gpu_decode", "cpu_render", "gpu_rerank"),

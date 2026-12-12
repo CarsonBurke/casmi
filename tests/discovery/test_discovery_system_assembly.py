@@ -1,5 +1,3 @@
-"""Synthetic contract and scoring parity for the four-ballot deployment."""
-
 import numpy as np
 import polars as pl
 import pytest

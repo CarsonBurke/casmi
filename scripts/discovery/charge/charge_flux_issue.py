@@ -1,5 +1,3 @@
-"""Expose endpoint occupation and intervention controls on signed physical measurements."""
-
 from __future__ import annotations
 
 import torch

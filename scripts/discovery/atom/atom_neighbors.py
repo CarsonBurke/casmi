@@ -1,5 +1,3 @@
-"""Exact corrected race with generated competitors and unchanged validation menus."""
-
 import json
 from copy import copy
 from time import perf_counter

@@ -1,5 +1,3 @@
-"""Retain measured precursor equations through fixed distinct-skeleton cutoffs on blind queries."""
-
 from pathlib import Path
 from time import perf_counter
 

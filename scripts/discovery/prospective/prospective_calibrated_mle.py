@@ -1,5 +1,3 @@
-"""Nonnegative conditional evidence scales with analytic calibration diagnostics."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,7 +9,6 @@ TERMS = ("native", "attributes", "physical")
 
 
 def prepare(groups, target, terms):
-    """Target-centered within-formula alternatives, using one contiguous segment per owner."""
     n, k = groups.shape
     require(
         target.shape == (n,)
@@ -44,7 +41,6 @@ def cost(matrix, offsets, index, beta):
 
 
 def estimate(family, prepared, dim):
-    """Return fitted scales, clustered errors, training diagnostic and projected gradient."""
     x, offsets, row, kept = prepared
     require(dim in (1, 3), "expected a single or triple correction")
 

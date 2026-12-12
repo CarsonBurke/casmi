@@ -1,28 +1,3 @@
-"""The set ranker: a listwise neural learner for stage 2, the lab's second learner beside LightGBM (`lab.Arm.learner`).
-
-LightGBM's lambdarank scores each row on its own, through hand-made query-relative features (gap to the query's best,
-percentile, the formula's best, ...). This learner reads a query's whole shortlist at once: each candidate's features
-are embedded, a few transformer blocks attend across the query's candidates (with learned per-head biases for pairs
-that share a molecular formula or a metric key), and a head scores every candidate. It trains on the same rows,
-weights, copies and folds as the GBDT arms, with the metric's own list structure as the loss:
-
-  loss_q = w_q * (logsumexp over keys - logsumexp over the query's true keys) of the key scores,
-  key score = max over the key's drawings
-
-(the issued list and the scorer read one slot per metric key at its best drawing, `objectives.py`; a key is true if
-any drawing is). That is the listwise softmax cross-entropy over keys, a smooth surrogate of the truth's reciprocal
-rank at the top.
-
-Features (`Encoder`): each feature's empirical CDF over the fold's training rows (`quantiles` points; label-free), then
-a piecewise-linear encoding of that value into `bins` uniform bins (Gorishniy et al. 2022, PLE) and a per-feature
-linear map to `emb` dims; a missing value is a learned per-feature vector. The encoding is invariant to any monotone
-transform of a feature, as the trees' binning is.
-
-Everything lives on the GPU: the encoded matrices (fp16), the padded list index, the model (bf16 autocast) and the
-optimiser (fused AdamW). Lists are padded to one size (`LIST`, the shortlist's cap), so every step has one shape and
-compiles once.
-"""
-
 from __future__ import annotations
 
 import math
@@ -41,7 +16,6 @@ LADDER = (5, 10, 15, 20, 30, 40, 60, 80, 120)
 
 @dataclass(frozen=True)
 class Net:
-    """The set ranker's hyperparameters (fixed before any read; `lab.ARMS` names the variants)."""
     epochs: int = 40
     d: int = 128
     emb: int = 8
@@ -61,9 +35,6 @@ class Net:
 
 
 class Encoder:
-    """Per feature, `quantiles` points of its empirical distribution over a sample of rows (NaN ignored); `encode`
-    maps a value to its CDF position in [0, 1] (the share of points below it), NaN to NaN."""
-
     def __init__(self, sample: torch.Tensor, quantiles: int):
         x = sample.float().sort(dim=0).values
         n = (~torch.isnan(x)).sum(0)
@@ -73,13 +44,11 @@ class Encoder:
         self.q = quantiles
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """(rows, features) float32 -> fp16 CDF positions, NaN kept."""
         u = torch.searchsorted(self.edges, x.T.contiguous(), right=False).T.to(torch.float32) / self.q
         return torch.where(torch.isnan(x), torch.nan, u).to(torch.float16)
 
 
 def encode_rows(enc: Encoder, x: np.ndarray, device: torch.device, chunk: int = 1 << 17) -> torch.Tensor:
-    """`x` (rows, features; a NumPy array or memmap) encoded on the device, streamed in chunks."""
     out = torch.empty((len(x), x.shape[1]), dtype=torch.float16, device=device)
     for s in range(0, len(x), chunk):
         out[s:s + chunk] = enc.encode(torch.from_numpy(np.ascontiguousarray(x[s:s + chunk], np.float32)).to(device))
@@ -88,8 +57,6 @@ def encode_rows(enc: Encoder, x: np.ndarray, device: torch.device, chunk: int = 
 
 @dataclass
 class Lists:
-    """Padded lists over the rows of a matrix: `index` (lists, LIST) row numbers (-1: padding); per slot the list's
-    dense formula code and key code (padding: -1), and whether the slot's key is true; per list its weight."""
     index: torch.Tensor
     formula: torch.Tensor
     key: torch.Tensor
@@ -105,9 +72,6 @@ class Lists:
 
 def build_lists(list_id: np.ndarray, formula: np.ndarray, key: np.ndarray, label: np.ndarray, weight: np.ndarray,
                 device: torch.device) -> Lists:
-    """Lists from per-row arrays over a matrix's rows (in matrix order): `list_id` (rows of a list contiguous), the
-    row's formula and metric key (b"" or None: a key of its own), its label and its list's weight. A key is true when
-    any of its drawings is (the metric scores keys)."""
     n = len(list_id)
     assert n and (np.diff(list_id) >= 0).all(), "rows of a list must be contiguous"
     own = np.char.add(b"#", np.arange(n).astype("S12"))
@@ -134,8 +98,6 @@ def build_lists(list_id: np.ndarray, formula: np.ndarray, key: np.ndarray, label
 
 
 class Block(nn.Module):
-    """Pre-norm transformer block across a list, with per-head additive biases for same-formula and same-key pairs."""
-
     def __init__(self, d: int, heads: int, ffn: int, dropout: float):
         super().__init__()
         self.heads = heads
@@ -170,8 +132,6 @@ class SetRanker(nn.Module):
         self.register_buffer("steps", torch.arange(net.bins, dtype=torch.float32), persistent=False)
 
     def forward(self, u: torch.Tensor, formula: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
-        """u (lists, LIST, features) CDF positions (NaN missing; padding rows anything), the slots' formula and key
-        codes (-1 padding) -> (lists, LIST) scores (padding -inf)."""
         b, n, f = u.shape
         miss = torch.isnan(u)
         phi = (torch.nan_to_num(u.float(), nan=0.0)[..., None] * self.bins - self.steps).clamp(0, 1)
@@ -189,8 +149,6 @@ class SetRanker(nn.Module):
 
 
 def key_scores(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per list and key code, the key's best drawing's score (absent codes -inf) and whether the key is true (`s`
-    (lists, LIST), padding -inf; `key` dense per list, padding -1; `pos` per slot, the key's truth)."""
     k = key.long().clamp(min=0)
     ks = torch.full_like(s, float("-inf")).scatter_reduce(1, k, s, "amax", include_self=True)
     kp = torch.zeros_like(s).scatter_reduce(1, k, (pos & (key >= 0)).float(), "amax", include_self=True) > 0
@@ -198,14 +156,12 @@ def key_scores(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> tuple[t
 
 
 def key_softmax_loss(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """The mean over lists of weight x -log P(a true key), P the softmax over the list's keys of their `key_scores`."""
     ks, kp = key_scores(s, key, pos)
     loss = torch.logsumexp(ks, 1) - torch.logsumexp(ks.masked_fill(~kp, float("-inf")), 1)
     return (weight * loss).mean()
 
 
 def key_rr(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
-    """Per list, the reciprocal rank of its best true key among its keys (ties against it count as ahead)."""
     ks, kp = key_scores(s, key, pos)
     best = ks.masked_fill(~kp, float("-inf")).amax(1, keepdim=True)
     return 1.0 / ((ks >= best) & ~kp).sum(1).add(1).float()
@@ -213,10 +169,6 @@ def key_rr(s: torch.Tensor, key: torch.Tensor, pos: torch.Tensor) -> torch.Tenso
 
 def augment(u: torch.Tensor, formula: torch.Tensor, key: torch.Tensor, pos: torch.Tensor, feature_drop: float,
             rivals_min: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """A training batch's lists made new each time they are drawn: per list, each feature read as missing with
-    probability `feature_drop` (the whole feature, as if the list's evidence lacked it: the tree's column sampling,
-    per list), and each rival slot kept with a probability drawn per list from [`rivals_min`, 1] (a dropped slot is
-    padding to the model and the loss; true drawings are always kept). Shapes stay static."""
     b, n, f = u.shape
     if feature_drop > 0:
         u = torch.where(torch.rand(b, 1, f, device=u.device) < feature_drop, torch.nan, u)
@@ -228,8 +180,6 @@ def augment(u: torch.Tensor, formula: torch.Tensor, key: torch.Tensor, pos: torc
 
 
 def decay_groups(model: nn.Module, wd: float) -> list[dict]:
-    """AdamW groups: decay on the linear layers' weights; none on the feature embeddings, missing vectors, pair
-    biases, norms and biases."""
     decay = {id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)}
     params = list(model.parameters())
     return [{"params": [p for p in params if id(p) in decay], "weight_decay": wd},
@@ -242,9 +192,6 @@ def gather(u: torch.Tensor, lists: Lists) -> torch.Tensor:
 
 def train_fold(net: Net, u_train: torch.Tensor, train: Lists, u_score: torch.Tensor, score: Lists,
                ladder: list[int], progress=print, compile: bool = True) -> tuple[np.ndarray, nn.Module]:
-    """A model trained on `train` (lists over `u_train`'s rows); the scores of `score`'s lists (over `u_score`) at
-    each epoch of `ladder`, (len(ladder), lists, LIST) (padding NaN). The lab trains on CUDA, compiled; `compile`
-    False and a CPU device are for the unit tests' small fixtures."""
     dev = u_train.device
     cuda = dev.type == "cuda"
     torch.manual_seed(net.seed)

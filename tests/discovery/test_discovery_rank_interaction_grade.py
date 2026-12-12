@@ -1,5 +1,3 @@
-"""Synthetic split replay and one production-width integration check. No archive reads."""
-
 from time import perf_counter
 from types import SimpleNamespace
 

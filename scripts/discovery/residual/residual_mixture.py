@@ -1,10 +1,3 @@
-"""Probe frozen learned mass mixtures on authenticated reached TRAIN placements.
-
-Assignment and source controls are diagnostic strata. No owner, target or
-instrument identifiers enter the precision network. Only aggregate support
-and relative conditional densities are published.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +29,6 @@ N = 4096
 
 @njit(cache=True, nogil=True)
 def _signatures(slots, first, second):
-    """At most one signed pair per peak. Distinguish ambiguity and clipping."""
     out = np.zeros((len(slots), 96, 4), np.int16)
     for i, q in enumerate(slots):
         if q < 0:
@@ -59,7 +51,6 @@ def _signatures(slots, first, second):
 
 
 def slots(v, labels, prior):
-    """True and strongest distinct same-inventory prior rival, on virtual slots."""
     start, _, back = fit_routes_table.addresses(v)
     width = back.shape[1]
     q = np.flatnonzero(labels.target < width)
@@ -130,7 +121,6 @@ def accepted(a, b, common):
 
 
 def census(x, tims, nominal, a, b, common):
-    """Count the deployment anchors and condition later diagnostics on declared support."""
     power = x[:, :, 3]
     mz = x[:, :, 0]
     parent = x[:, :, 2]
@@ -158,11 +148,6 @@ def census(x, tims, nominal, a, b, common):
 
 
 def shifted(x, d, e):
-    """Centered density basis for no shift, 1.75ppm and specified additive shifts.
-
-    The admission set stays fixed. Both predicted centers move in the
-    instrument's frame before conditioning on the observed parent error.
-    """
     mz, parent = x[:, 0, None], x[:, 2, None]
     pos = x[:, 7, None] > 0
     u = torch.cat((torch.zeros_like(mz), 0.175 * mz, torch.where(pos, 57.0, 8.0)), 1)

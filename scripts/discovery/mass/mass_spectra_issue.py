@@ -1,5 +1,3 @@
-"""Project authenticated TRAIN spectra, replacing only the m/z channel."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ from scripts.discovery.refit_spectra_features import BASE, BUDGET
 
 
 def compare(old, new):
-    """Check per-owner byte equivalence outside m/z, and conservation inside."""
     p, i, v = old
     q, j, w = new
     _require(
@@ -47,7 +44,6 @@ def compare(old, new):
 
 
 def encode(batch, original, start, grid):
-    """Pass a local CSR to the grid encoder. Bounds remain relative to this block."""
     owners = batch.owners
     stop = start + len(owners)
     offset = original.owner_offsets[start : stop + 1]
@@ -68,8 +64,6 @@ def encode(batch, original, start, grid):
 
 
 class Writer(continuous_spectra_issue.Writer):
-    """Reuse the immutable role-axis writer, recording original and adaptive support."""
-
     def seal(self, meta):
         _require(self.start == len(self.owners), "incomplete role projection")
         files = {}

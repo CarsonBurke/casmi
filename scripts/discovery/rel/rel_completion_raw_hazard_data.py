@@ -1,5 +1,3 @@
-"""Project novel structures into the identical carrier-aware physical reader as catalogue rows."""
-
 import argparse
 from time import perf_counter
 
@@ -43,7 +41,6 @@ def binding():
 
 
 def selected(rows, ptr, owner):
-    """A fixed physical budget. Invalid literals, if any, cost their acquired position."""
     slots = np.full((len(owner), WIDTH), -1, np.int64)
     for i, k in enumerate(owner):
         sl = slice(*ptr[k : k + 2])
@@ -55,7 +52,6 @@ def selected(rows, ptr, owner):
 
 
 def drawings(words):
-    """Reuse frozen drawn-graph records, with a distinct append-only cache for new spellings."""
     common = graph_cache()
     old = DrawnCache(rel_live_inputs.ROOT / "overlay" / common.root.name)
     overlay = DrawnCache(ROOT / "overlay" / common.root.name)
@@ -214,7 +210,7 @@ def issue(profile):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("profile", "issue"))
     profile = p.parse_args().stage == "profile"
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Fit projected alternatives. No acquisition, support or donor features enter the learner."""
-
 from __future__ import annotations
 
 import json
@@ -67,7 +65,6 @@ def packets(ends, tables):
 
 @njit(cache=True)
 def legal(z, residue, fcount, last, idx):
-    """An independent residual composition. Neither reference presence nor held owner labels are used."""
     selected = np.empty(len(fcount), np.int64)
     count = 0
     for i in range(len(fcount)):
@@ -165,7 +162,6 @@ def training(observed, owners, scans, t, tables, ends):
 
 @njit(cache=True)
 def risk(weight, wins, x, cats, norm, start, active, nfeat):
-    """Equal cross-entropy on every legitimate class. Positive alternatives have no sampler correction."""
     grad = weight.copy()
     grad[:FEATURES] *= 4.0
     loss = 0.5 * np.dot(weight, grad)

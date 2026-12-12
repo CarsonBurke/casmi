@@ -1,5 +1,3 @@
-"""Grade internal neutral steps on frozen raw menus with exact peak coverage controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +52,6 @@ def comparisons(keys):
 
 @njit(cache=True)
 def peak_words(off, hits):
-    """Keep each measured peak once per slot, even for repeated or isotope assignments."""
     words = np.zeros((3, len(off) - 1), np.uint32)
     if off[0] != 0 or off[-1] != len(hits):
         raise ValueError("bad incidence endpoints")
@@ -70,7 +67,6 @@ def peak_words(off, hits):
 
 
 def occupied(moments):
-    """An oriented cut can have several H transfers but receives one occurrence rate."""
     require(moments.shape[1:] == (2, 32) and moments.dtype == np.uint8, "invalid transition encoding")
     return moments[:, :, 3:28:4].any(2).sum(1, dtype=np.uint8)
 
@@ -101,7 +97,6 @@ def restore_words(v, off, hits):
 
 
 def supports(role, menus, owners):
-    """Use the authenticated K1, K2 and neutral releases without matching peaks again."""
     require(role in previous.CONTROL, "development support only")
     views = resolve.load(role)
     pin = getattr(path_ladder_release, role.upper())
@@ -127,7 +122,6 @@ def supports(role, menus, owners):
 
 
 def mechanism(menu, prices, slot, s):
-    """Equal weight to each owner with an eligible rival. Use the same numerical ties as RR."""
     live = menu.sid >= 0
     n, k = live.shape
     hit = slot < k
@@ -279,7 +273,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(previous.CONTROL))

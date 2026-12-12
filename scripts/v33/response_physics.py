@@ -1,9 +1,3 @@
-"""Export one FoldA Forward evaluation per measured scan and candidate graph.
-
-The columns always follow x,y, even on the second acquisition. Two calls may
-share a sorted molecule gather, never the measured spectrum or its scores.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +42,6 @@ GLOBAL_CHANNELS = ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m")
 
 
 def selection(off, slots, queries, expected_ids, meta):
-    """Map source ion slots into two independent instance rows per acquisition."""
     actual = meta["unique_sids"][meta["inst_to_uspec"]]
     require(np.array_equal(actual, np.repeat(expected_ids, 2)), "instance scan order changed")
     lengths = off[queries + 1] - off[queries]
@@ -62,7 +55,6 @@ def selection(off, slots, queries, expected_ids, meta):
 
 
 def extract(result, n_queries, index, local):
-    """Select measured ions without matching floating point masses a second time."""
     g = torch.stack([result[key][: 2 * n_queries].float() for key in GLOBAL_CHANNELS], -1).reshape(-1, 2, 4)
     idx = torch.as_tensor(index, device=g.device)
     owner = torch.as_tensor(local, device=g.device)
@@ -92,8 +84,6 @@ def extract(result, n_queries, index, local):
 
 
 def prefetch(ms, sp, ids, rows, batches):
-    """Read and sort each graph once. Keep at most two future gathers."""
-
     def prepare(job):
         sl, first, _ = job
         mols = rows[sl]
@@ -118,7 +108,6 @@ def prefetch(ms, sp, ids, rows, batches):
 
 
 def schedule(ms, rows, paired):
-    """Each call contains at most one spectrum of each pair. Mix directions across batches."""
     source._offsets(ms, rows)
     cache = joint.get_mol_group_size_cache(ms)
     nf = cache.lookup(rows)[3]
@@ -185,7 +174,6 @@ def _score(model, ms, sp, ids, rows, off, slots, device, *, paired):
 
 
 def score_queries(model, ms, spectra, ids, rows, peaks, device):
-    """Independent transfer API. Supply [query,2] rows and one selected observation list."""
     ids = np.asarray(ids, dtype=np.int64)
     rows = np.asarray(rows, dtype=np.int64)
     require(ids.ndim == 1 and rows.shape == (len(ids), 2), "expected two candidates per observation")

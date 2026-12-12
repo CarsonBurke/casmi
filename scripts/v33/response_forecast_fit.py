@@ -1,5 +1,3 @@
-"""Fit the training-only spectral forecast, freeze its signs and grade by component."""
-
 from __future__ import annotations
 
 import hashlib
@@ -67,7 +65,6 @@ def load_inputs():
 
 
 def summarize(scores, groups, components):
-    """Pair treatment and controls on the same resampled chemical components."""
     rows = {key: judge.measures(value) for key, value in scores.items()}
     rng = np.random.default_rng(941)
     result = {}

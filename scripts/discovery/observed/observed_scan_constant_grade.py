@@ -1,5 +1,3 @@
-"""Test whether FIT-wide projection offsets recover measured foreground information."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ SCALARS = (
 
 
 def lengths(role, owner_hash):
-    """Use original exposures. No candidate conditioning can change the scan count."""
     require(role in event.ROLES, "unavailable measurements")
     root = observed_bridge_issue.ROOT / role
     receipt = root / "receipt.json"
@@ -96,7 +93,6 @@ def check(run):
 
 
 def size(family, weights):
-    """Kish effective owner and family counts. Zero-weight entries are outside the cell."""
     weights = np.asarray(weights, float)
     require(
         weights.shape == family.shape and np.all(weights >= 0) and weights.sum() > 0,
@@ -176,7 +172,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=event.ROLES)
     args = parser.parse_args()
     trial = event.trial(TRIAL)

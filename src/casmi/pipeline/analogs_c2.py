@@ -1,11 +1,3 @@
-"""`C2-SpecEmbed-404k`: Fast vectorized spectral-analog Tanimoto scoring over `data/library_gnps` (404k Zero-NIST keys).
-
-Retrieves top-K spectral analogs via `SpecEmbed-ANN v1` (`data/cache/specembed_ann_v1_library_gnps/`)
-with optional `FlashEntropySearch` donor union and strict V4 / self-exclusion (`exclude_keys` and
-candidate-level `withhold_own`), then computes bit-packed Morgan2-2048 Tanimoto similarity using
-`casmi.chem.morgan_cache()` and the Numba popcount kernel (ZERO per-row RDKit).
-"""
-
 from __future__ import annotations
 
 import gc
@@ -37,12 +29,6 @@ def retrieve_specembed_c2_donors(
     exclude_keys: set[str] | None = None,
     use_fp16: bool = True,
 ) -> tuple[pl.DataFrame, dict]:
-    """Retrieve top-`top_k` V4-clean spectral analogs per query from `data/library_gnps` via `SpecEmbed-ANN v1`.
-
-    Returns ``(donors_df, telemetry)`` where ``donors_df`` has columns
-    ``(qid, key, mol_id, sim, smiles)`` sorted by ``(qid ASC, sim DESC)`` with strictly
-    ZERO overlap with ``exclude_keys`` (``v4_leak_check == 0``).
-    """
     t0 = time.monotonic()
     idx_dir = Path(specembed_index_dir)
     emb_path = idx_dir / "embeddings.npy"
@@ -153,7 +139,6 @@ def load_flash_c2_donors(
     exclude_keys: set[str] | None = None,
     top_k: int = 32,
 ) -> pl.DataFrame:
-    """Load legacy `FlashEntropySearch` donors mapped to `(qid, key, mol_id, sim, smiles)` with strict V4 filtering."""
     fh = pl.read_parquet(flash_hits_path, columns=["qid", "mol_id", "sim"]).with_columns(
         pl.col("qid").cast(pl.Int64),
         pl.col("mol_id").cast(pl.Int64),
@@ -193,7 +178,6 @@ def merge_se_flash_donors(
     fl_top: int = 32,
     flash_scale: float = 0.85,
 ) -> pl.DataFrame:
-    """Union `SpecEmbed-ANN v1` and `FlashEntropySearch` donors per query, deduplicated by `(qid, key)`."""
     se = (
         se_donors.sort(["qid", "sim"], descending=[False, True])
         .group_by("qid", maintain_order=True)
@@ -226,12 +210,6 @@ def _aggregate_donor_tanimoto(
     tau: float = 10.0,
     t_min: float = 0.0,
 ) -> np.ndarray:
-    """Aggregate `(n_cands, n_donors)` Tanimoto `t` with donor spectral similarities `s`.
-
-    When `t_min > 0`, applies hinge thresholding `t_eff = max(0, t - t_min)` so background
-    structural hubness (`T ~ 0.10–0.25` against unrelated donors) contributes exact zero,
-    guaranteeing SwapGuard invariance on permuted spectra.
-    """
     s_pos = np.maximum(s, 0.0)
     if s_pos.size == 0 or float(s_pos.max()) <= 0.0:
         return np.full(t.shape[0], np.nan, dtype=np.float64)
@@ -277,14 +255,6 @@ def score_c2_tanimoto(
     cand_fp_override: np.ndarray | None = None,
     donor_fp_override: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Compute vectorized Morgan2-2048 Tanimoto analog score `q_se404` aligned 1:1 with `slate`.
-
-    Uses `casmi.chem.morgan_cache()` + `pack_morgan` + Numba `tanimoto` (ZERO per-row RDKit).
-    When `withhold_own=True` and `key_col` is present in `slate`, masks any donor whose `key`
-    equals the candidate's `key_col` so library rivals never self-match (Tanimoto = 1.0).
-
-    Returns ``(q_se404, s1_se404, telemetry)`` where both arrays have length ``slate.height``.
-    """
     t0 = time.monotonic()
     n = slate.height
     q_out = np.full(n, np.nan, dtype=np.float64)

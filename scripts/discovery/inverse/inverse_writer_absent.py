@@ -1,5 +1,3 @@
-"""Index donor bridge halves without access to receiver graphs or catalogue slots."""
-
 from __future__ import annotations
 
 import json
@@ -126,7 +124,6 @@ def lexicon(rows, formula):
 
 
 def shape_index(inventory):
-    """Use fixed-width inventories. No hash controls the eligibility of a join."""
     unique, groups, counts = np.unique(inventory, axis=0, return_inverse=True, return_counts=True)
     order = np.argsort(groups.ravel(), kind="stable").astype(np.int32)
     return unique, np.r_[0, counts.cumsum()], order

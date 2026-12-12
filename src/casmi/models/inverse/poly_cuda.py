@@ -1,5 +1,3 @@
-"""Differentiable component laws for signed postorder forests."""
-
 from functools import cache
 from pathlib import Path
 
@@ -67,7 +65,6 @@ class _Component(torch.autograd.Function):
 
 
 def polynomial(phase, charge, keep, parent):
-    """[batch,atoms,frequencies] complex atom factors, [batch,atoms] node and edge probabilities."""
     if (
         phase.ndim != 3
         or min(phase.shape) < 1

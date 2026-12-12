@@ -1,5 +1,3 @@
-"""Conditional isomer recognition versus calibrated raw acquisition competition."""
-
 from __future__ import annotations
 
 import sys

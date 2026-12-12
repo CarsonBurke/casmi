@@ -1,5 +1,3 @@
-"""Transient indices over one packed Forward pass. No state crosses slates."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,14 +14,6 @@ _STRIDE = 1.0e5
 
 @dataclass(frozen=True)
 class IonIndex:
-    """Mass-sorted formula rows and the per-spectrum ion shifts.
-
-    gpumatch.expand lays out formula rows in increasing (spectrum, neutral
-    mass) order. Every ion lane is a constant shift of those rows within
-    each spectrum. Invert the shift for a small set of queries and evaluate
-    exact m/z only on the resulting windows and selected discovery ions.
-    """
-
     mass: torch.Tensor
     charge: torch.Tensor
     carrier: torch.Tensor
@@ -34,7 +24,6 @@ class IonIndex:
             raise ValueError(f"unsupported ion lane count {self.n_items}")
 
     def at(self, row: torch.Tensor, col: torch.Tensor, spec: torch.Tensor) -> torch.Tensor:
-        """Bitwise gpumatch.item_table coordinates at the specified edges."""
         mass = self.mass[row]
         charge = self.charge[spec].double()
         dev = mass.device
@@ -58,7 +47,6 @@ class IonIndex:
         tol_da: float,
         ppm_tol: float,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Match every valid ion in each inclusive tolerance window, in original edge order."""
         dev = self.mass.device
         if not inst.numel() or not self.mass.numel():
             empty = torch.empty(0, device=dev, dtype=torch.long)
@@ -110,7 +98,6 @@ def bin_sparse_ions(
     cand_valid: np.ndarray,
     width: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Aggregate selected lane probabilities by candidate and bin in the original float64 order."""
     starts, ends, mz, probability = sparse
     candidates = np.flatnonzero(cand_valid & (instances >= 0) & (instances < starts.size))
     inst = instances[candidates]
@@ -134,18 +121,6 @@ def peak_edges(
     observed_counts: np.ndarray | None = None,
     sampled_slots: np.ndarray | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor, ...]]:
-    """Join local scan instances to whole-slate peak columns on (bag, scan).
-
-    Return one compact device index per subset. For observations the source
-    is the packed peak slot. For absences it is the instance and m/z query.
-    Both use the final grid coordinates as destination, including the
-    observed column offset. The join preserves instance then peak order.
-
-    With sampled_slots read the already scored full-shape outputs and write
-    only sampled destinations. For absences the source then indexes the
-    original flat query results, so even the unselected queries participate
-    in the same ordered reductions as the independent serving reference.
-    """
     observed = observed_starts is not None
     kind = "obs" if observed else "abs"
     width = max(x["n_" + kind] for x in info)

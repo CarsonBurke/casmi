@@ -1,11 +1,3 @@
-"""Conditional composition likelihood over ragged indexed root inventories.
-
-The offset is fixed by observed precursor likelihood and visible inventory.
-All evidence increments are computed from a formula and measured scans, never
-from which physical key the query eventually matches. The same design scores
-the expanded raw union at inference and the declared FIT risk sets.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -73,7 +65,6 @@ def columns(arm):
 
 
 def build(formula: Tensor, visible: Tensor, observations: Tensor, product: Tensor):
-    """The column scales are coefficient prior widths for unit precision."""
     if formula.shape != (len(product), 16) or product.shape[1] != len(FEATURES):
         raise ValueError("other physical representation")
     if observations.shape != (len(product), 10) or visible.shape != (len(product),):
@@ -155,7 +146,6 @@ class Fit:
 
 
 def moments(z: Tensor, fit: Fit):
-    """Grouped log normalizers and probabilities. Only covered owners enter the loss."""
     top = torch.segment_reduce(z, "max", offsets=fit.starts, unsafe=True)
     exp = torch.exp(z - top[fit.owner])
     sums = torch.segment_reduce(exp, "sum", offsets=fit.starts, unsafe=True)
@@ -188,7 +178,6 @@ def derivatives(x, fit, coeff):
 
 
 def solve(x: Tensor, fit: Fit):
-    """Unit Gaussian prior, full within-inventory covariance, damped Newton steps."""
     n = int(fit.active.sum().item())
     if n < 1:
         raise ValueError("no represented training targets")
@@ -220,7 +209,6 @@ def solve(x: Tensor, fit: Fit):
 
 
 def apply(x, coefficients):
-    """Return additive evidence only. Fixed mass and count priors are applied once."""
     return torch.stack(
         [arm_view(x, arm).mv(coefficients[arm].to(device=x.device, dtype=x.dtype)) for arm in ARMS],
         1,

@@ -1,9 +1,3 @@
-"""Authenticate incremental owner/formula pricing on the measured FIT routes.
-
-load(data, pin) returns one excluded-family products-only increment per physical
-route. The same absolute log score applies to every structure of that route.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +27,6 @@ def binding():
 
 
 def columns():
-    """Read authenticated axes and contexts only. No fit targets."""
     root, doc = cf.issued.receipt("fit")
 
     def read(name, dtype):
@@ -67,7 +60,6 @@ def coordinates(x):
 
 
 def subset(new, old):
-    """Transfer prior complete owners only when every physical route is unchanged."""
     at = np.searchsorted(new.rows, old.rows)
     require(
         (at < len(new.rows)).all()
@@ -91,7 +83,6 @@ def subset(new, old):
 
 
 def known(x, current, public):
-    """Return positions of declared roots in the original OOF increment array."""
     r = x.routes
     fresh = ~current[r.owner]
     addresses = np.flatnonzero(fresh & r.declared)

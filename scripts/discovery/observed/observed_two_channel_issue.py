@@ -1,5 +1,3 @@
-"""Authenticate both observed K2 projections while storing shared witnesses once."""
-
 from __future__ import annotations
 
 import hashlib
@@ -72,7 +70,6 @@ def _axes(v, role, policy):
 
 
 def _union(groups):
-    """One native inventory across roles. Every role keeps its own sid addresses."""
     sid = np.unique(np.concatenate([v.sid for v in groups]))
     whole = np.zeros((len(sid), 24), np.uint8)
     sizes = np.zeros(len(sid), np.int32)
@@ -97,7 +94,6 @@ def _union(groups):
 
 
 def _join(full, product):
-    """Map products virtual slots to an identical existing K1 interpretation, else -1."""
     require(
         np.array_equal(full.sid, product.sid)
         and np.array_equal(full.source.values, product.source.values)
@@ -135,7 +131,6 @@ def _join(full, product):
 
 @njit(cache=True, nogil=True)
 def _stitch(shared, old, added):
-    """Regroup in products order. No new observation assignment here."""
     spans = np.zeros(len(shared) + 1, np.int32)
     total = 0
     for slot, source in enumerate(shared):

@@ -1,5 +1,3 @@
-"""Scan evidence changes observation reliability and route attribution independently."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

@@ -1,5 +1,3 @@
-"""Fit rate-compensated primary fragment models and matched smooth chemical controls."""
-
 from __future__ import annotations
 
 import sys

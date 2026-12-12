@@ -1,5 +1,3 @@
-"""Synthetic checks for preserving previous victories on a fixed panel."""
-
 import numpy as np
 import pytest
 

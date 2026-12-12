@@ -1,5 +1,3 @@
-"""Check incremental reach of signed branch proposals. Never return labels to a proposer."""
-
 import argparse
 
 import numpy as np
@@ -18,7 +16,6 @@ src = stage.src
 
 
 def rank(n, owner, hit, values):
-    """Highest ranked metric-key witness, paying ties in issued order. Aliases spend slots."""
     result = np.zeros(n, np.int32)
     if len(owner):
         order = np.lexsort((-values, owner))

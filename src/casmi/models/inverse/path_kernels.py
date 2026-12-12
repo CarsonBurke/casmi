@@ -1,12 +1,3 @@
-"""Vectorized row reads and posterior message reductions for directed paths.
-
-The address space is the already-verified cut, peak or endpoint table.
-Dense payloads may have independent residual consumers. Gradients are
-accumulated at repeated addresses in FP32. Two passes for a pair's two
-incoming messages are fused, but the BF16 adjoints round independently
-before the two branches merge, just like the released reader.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -19,7 +10,6 @@ from casmi.inverse import path_ops
 
 @triton.jit
 def _read(X, INDEX, Y, WEIGHT, VALUE, DW, R, E, D: tl.constexpr, B: tl.constexpr, K: tl.constexpr):
-    """Unweighted gather or backward through a posterior-weighted sum."""
     row = tl.program_id(0) * B + tl.arange(0, B)
     col = tl.arange(0, D)
     live = row < E
@@ -40,7 +30,6 @@ def _read(X, INDEX, Y, WEIGHT, VALUE, DW, R, E, D: tl.constexpr, B: tl.constexpr
 
 @triton.jit
 def _scatter(X, INDEX, Y, WEIGHT, R, E, D: tl.constexpr, B: tl.constexpr, K: tl.constexpr):
-    """Return each message to its linked rows, skipping exact zeros in padded tails."""
     row = tl.program_id(0) * B + tl.arange(0, B)
     col = tl.arange(0, D)
     live = row < E
@@ -154,21 +143,18 @@ class _Pool(torch.autograd.Function):
 
 
 def gather(source: Tensor, address: Tensor) -> Tensor:
-    """Read scalar or vector messages from endpoints or candidate/peak rows."""
     if address.ndim != 1 or not _dispatch(source, address, len(source)):
         return path_ops.gather(source, address)
     return _Gather.apply(source, address.contiguous(), 1)
 
 
 def pair_sum(source: Tensor, link: Tensor) -> Tensor:
-    """Add both incoming messages, keeping distinct adjoints until the final sum."""
     if link.ndim != 2 or link.size(1) != 2 or not _dispatch(source, link, len(source)):
         return path_ops.pair_sum(source, link)
     return _Gather.apply(source, link.contiguous(), 2)
 
 
 def pool(address: Tensor, value: Tensor, rows: int, weight: Tensor | None = None) -> Tensor:
-    """FP32 posterior weighting and reduction from events to rows."""
     if (
         address.ndim != 1
         or len(address) != len(value)

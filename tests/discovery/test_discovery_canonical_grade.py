@@ -1,5 +1,3 @@
-"""Small synthetic controls for the matched three-spelling comparison."""
-
 import numpy as np
 import pytest
 

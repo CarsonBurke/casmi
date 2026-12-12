@@ -1,5 +1,3 @@
-"""Reversible single-bridge edits with no change to the molecular descriptor multiset."""
-
 import numpy as np
 from numba import njit
 
@@ -12,7 +10,6 @@ CAP = (1 << 7) - (1 << 4)
 
 @njit(cache=True)
 def fingerprint(atom, bond, full):
-    """Element-only connectivity for conservative equivalence, all fields to check collapsed sites."""
     z = np.empty(len(atom), np.uint64)
     buf = np.empty_like(z)
     for i, w in enumerate(atom):
@@ -54,7 +51,6 @@ def _redirect(word, a, b):
 
 @njit(cache=True, inline="always")
 def edit(atom, bond, i, s, t, j):
-    """Redirect i from s to t. j<0 swaps an H, otherwise redirect j back from t to s."""
     if s == t:
         return
     bond[i] = _redirect(bond[i], s, t)
@@ -88,7 +84,6 @@ def context(atom, bond):
 
 @njit(cache=True)
 def placements(atom, bond, side, inc, i, s, sites, mult, sign, rich):
-    """Enumerate the closed set of positions on the core obtained by detaching i."""
     code = 1 << (3 * ((bond[i] >> 16) - 1))
     expected = atom[s] + CAP
     baseline = inc[s] - code

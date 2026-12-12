@@ -186,7 +186,6 @@ def test_same_group_draws_as_historical_replay_and_simultaneous_limits():
 
 
 def test_full_aggregate_pipeline_uses_all_owners_and_checks_captured_controls(monkeypatch):
-    """Synthetic roster, no archives read. Exercise the exact API and JSON serialization."""
     import json
 
     from scripts.discovery import loss_atlas

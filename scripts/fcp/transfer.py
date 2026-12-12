@@ -1,8 +1,3 @@
-"""Freeze and journal FCP transfer work. Default prepares only; --launch queues jobs.
-
-GPU launch remains subject to the root team's full-shape correctness/profile review.
-The --launch option requires a matching externally reviewed readiness record.
-"""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +23,6 @@ def digest(path):
 
 
 def declared(spec: dict, where: str) -> str:
-    """The job's --memory from `spec` (its measured peak plus 25%, e.g. "6G"); refused if absent: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission."""
     if not spec.get("memory"):
         raise SystemExit(f"declare 'memory' (the measured peak plus 25%, e.g. \"6G\") in {where}: mlq caps and charges a job given no --memory at its 24G default, which holds the host's admission")
     return str(spec["memory"])
@@ -232,7 +226,7 @@ def launch(manifest, readiness):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, default=ROOT / 'data/tmp/fcp_transfer')
     parser.add_argument('--launch', action='store_true')
     parser.add_argument('--readiness', type=Path)

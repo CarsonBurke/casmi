@@ -1,5 +1,3 @@
-"""Never reuse an InChI key across a changed graph or an unprovable comparison."""
-
 from __future__ import annotations
 
 from unittest.mock import Mock, patch

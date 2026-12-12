@@ -1,5 +1,3 @@
-"""Public diagnostic only. Questions are exposed, never used as training pairs."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ PIN = "8adb8a5c0a30693a153483c0259b898a01cdeacb04ce8fe256145f4f63fffc83"
 
 
 def calibration(z, truth):
-    """Probability of a written winner conditional on truth being offered."""
     reached = (truth & np.isfinite(z)).any(1)
     row = np.flatnonzero(reached)
     x = z[row]
@@ -55,7 +52,6 @@ def calibration(z, truth):
 
 
 def similarity(features, a, b):
-    """Matching exact local environment-count mass, ignoring identical formula counts."""
     out = np.empty(len(a))
     for j in range(0, len(a), 4096):
         sl = slice(j, j + 4096)

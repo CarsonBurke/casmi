@@ -1,10 +1,3 @@
-"""Acquisition-specific observation precision and origin-specific response.
-
-Only the original anchor axis contributes point-process observations. The
-weaker measurements are context for explaining those observations. The
-scan index is a grouping key only, never a model feature.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -16,7 +9,6 @@ ARMS = ("quality", "assignments", "complete", "marginal", "joint_activity")
 
 
 def reverse(peaks: Tensor, context: Tensor) -> Tensor:
-    """Reverse correspondence within each scan, including discontiguous rows."""
     keys = peaks[..., 5]
     active = peaks[..., 2] > 0
     match = (keys[:, :, None] == keys[:, None, :]) & active[:, None, :]
@@ -30,7 +22,6 @@ def reverse(peaks: Tensor, context: Tensor) -> Tensor:
 
 
 def perturb(primary, second, shifts):
-    """Modify marks only. The two typed feature maps share a measurement axis."""
     b, sides, marks, scans, width, n = primary
     k = second.batch
     first, later = shifts.unbind(2)

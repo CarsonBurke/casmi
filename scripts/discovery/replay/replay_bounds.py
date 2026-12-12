@@ -1,5 +1,3 @@
-"""Exact survival probabilities and gradient intervals under stationary ordinal rankings."""
-
 import numpy as np
 
 from casmi import usage
@@ -8,7 +6,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def intervals(target, rival, rest, count, *, visits=24, packet=32):
-    """Bound the strongest rival's first and second moments, averaged over visits."""
     t, x, r, n = (np.asarray(a, float).reshape(-1, 1) for a in (target, rival, rest, count))
     require(
         visits >= 1 and packet >= 1 and (n >= 1).all() and (t > 0).all() and (x > 0).all() and (r >= 0).all(),

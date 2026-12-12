@@ -1,5 +1,3 @@
-"""Simulate only the replaceable CPU decision on untouched, restored competition placeholders."""
-
 from __future__ import annotations
 
 import hashlib
@@ -19,7 +17,7 @@ ROOT = Path("data/tmp/discovery_observed_reprice_20261212").resolve()
 SOURCE = "e90ace4ee23de8af3e2ab4c442289348566f95903ef85609d219e3faf8b56878"
 GATE = "1bcb4660e1dc8d387cec8de634b2dfdc190da47a87a686ca2d24eebf3b0dc57b"
 PHYSICAL = "62cc26caad0132ff708b025b095bc7f06805256bfc6e39dfd5810bbb0a556a90"
-ADAPTER = "95dad68b4d9c9d1000c9827205651319ad2268ad0bee75e9552159c7d987d5cb"
+ADAPTER = "8b0d66753478aa2d1d98ed2b73ba4d6e49bb0693e89e90a2d26975c91591a808"
 checked = BASE["checked"]
 require = BASE["require"]
 

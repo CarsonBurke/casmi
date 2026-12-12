@@ -1,5 +1,3 @@
-"""Attach targets only to pinned menu releases, after score and identity issuance."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +22,6 @@ class Labels:
 
 
 def identify(sid, bank, slots):
-    """Return a physical position or the outside event. Never equate padding and absence."""
     require(
         slots.shape == bank.group.shape == (len(sid),)
         and slots.dtype.kind == "i"
@@ -93,7 +90,6 @@ def attach(menu):
 
 
 def assess(menu, labels):
-    """Per-query tie-aware estimates. A miss scores zero, including catalogue absences."""
     target = labels.target
     hit = target < menu.sid.shape[1]
     price = menu.scores[np.arange(len(target)), np.where(hit, target, 0)]
@@ -129,7 +125,7 @@ def assess(menu, labels):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("receiver", "fit"))
     choice = parser.parse_args().role
     with usage.Scope() as scope:

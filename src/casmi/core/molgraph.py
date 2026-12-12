@@ -1,21 +1,3 @@
-"""Molecular graphs for the inverse model's graph tower: a cross-run cache of featurised structures and
-their collation into packed token rows.
-
-A structure is stored as one byte record (`encode`, in the torch-free `casmi.graph_records`): heavy-atom count,
-bond count, then the atom features (`casmi.molstore.atom_features`), bond endpoints and bond features. Records live in an
-append-only CSR cache keyed by SMILES (`graph_cache`, the fingerprint cache's machinery), so the
-training corpus, the decoys, every eval pool and the test featurise each structure once ever.
-Structures RDKit cannot parse, with an element outside `casmi.chem.ELEMENTS` or more than
-`MAX_ATOMS` heavy atoms have an empty graph: they enter the model as their global token alone.
-
-`pack_graphs` lays molecules out as the forward model's encoder expects them (`casmi.forward.model.
-MoleculeEncoder`): token rows of a global token followed by the atoms, with attention biased by
-shortest-path distance and bond type (`casmi.forward.data` codes) and masked between molecules. The host
-batch carries each token row's bonds (`graph_fields`: endpoints and type, ~1 MB per 4,096 molecules); the pair
-codes (rows x L x L, 18 MB per 4,096 molecules) are built from them on the device (`graph_pairs`), where the
-shortest paths are a few batched matrix products instead of a BFS per molecule on the host.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -46,8 +28,6 @@ from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 
 class GraphStore:
-    """Graph records as CSR rows (`data` bytes, `off` row offsets)."""
-
     def __init__(self, data: np.ndarray, off: np.ndarray):
         self.data, self.off = data, off
 
@@ -60,15 +40,12 @@ class GraphStore:
         return len(self.off) - 1
 
     def atoms(self, rows: np.ndarray) -> np.ndarray:
-        """Heavy atoms of each row's structure (0 for an empty graph)."""
         return np.asarray(self.data[self.off[rows]], np.int64)
 
     def take(self, rows: np.ndarray) -> GraphStore:
-        """These rows as a store in memory (row i = rows[i])."""
         return GraphStore(*self.gather(rows))
 
     def gather(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """(records concatenated, their offsets) of these rows, in order."""
         starts = self.off[rows]
         lens = self.off[rows + 1] - starts
         out_off = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
@@ -77,9 +54,6 @@ class GraphStore:
 
 
 def graph_fields(rows: int, row_len: int, mols: int, tower_tokens: int) -> dict:
-    """The batch fields of `rows` graph token rows of `row_len` for `mols` molecule slots: per token its atom
-    features, kind (0 padding, 1 global, 2 atom) and molecule slot; per row its bonds (endpoints within the row,
-    and type, 0 for an empty slot); per molecule its global token, its first `tower_tokens` tokens and length."""
     assert row_len <= 256, "bond endpoints are bytes"
     B = BONDS_PER_TOKEN * row_len
     return {
@@ -96,9 +70,6 @@ def graph_fields(rows: int, row_len: int, mols: int, tower_tokens: int) -> dict:
 
 @njit(cache=True, nogil=True)
 def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, bond_pos, bond, mol_tok, tok, length):
-    """Writes each gathered molecule i (into molecule slot slot[i], token row row[i] from position
-    start[i]; skipped when row[i] < 0) into the batch arrays: its tokens, and its bonds after the bonds
-    already in its row. Returns the first molecule whose row's bond slots overflow (-1 if none)."""
     A = tok.shape[1]
     rows, capacity = bond.shape
     used = np.zeros(rows, np.int64)
@@ -139,9 +110,6 @@ def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, bond_pos, b
 
 
 def pack_graphs(store: GraphStore, rows: np.ndarray, slots: np.ndarray, out: dict, pack) -> np.ndarray:
-    """Writes the molecules of store `rows` into molecule `slots` of a batch's graph fields `out`
-    (`graph_fields` views, already reset by `reset_graphs`), packed first-fit decreasing into its token
-    rows by `pack(sizes, row_len, rows)`. Returns which molecules fit (the others are left out)."""
     R = out["g_bond"].shape[0]
     L = out["g_kind"].shape[0] // R
     data, off = store.gather(rows)
@@ -155,9 +123,6 @@ def pack_graphs(store: GraphStore, rows: np.ndarray, slots: np.ndarray, out: dic
 
 
 def reset_graphs(out: dict, dummy: int) -> None:
-    """Graph fields made empty: every token padding (attending to itself only) owned by molecule slot
-    `dummy`, no bonds, and every molecule slot one token long (token 0), so that attention over an
-    empty slot's tokens stays finite."""
     out["g_kind"][:] = 0
     out["g_bond"][:] = 0
     out["g_bond_pos"][:] = 0
@@ -166,14 +131,6 @@ def reset_graphs(out: dict, dummy: int) -> None:
 
 
 def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
-    """The graph tower's pair codes (rows, L, L; uint8, as the host build stored them) of a batch's graph fields, built on their device: between
-    two atoms of a molecule, their shortest-path distance (capped: MAX_SPD + 1 is farther or unreachable) times
-    N_BOND_CODES plus their bond type (0: not bonded); between a molecule's global token and its atoms,
-    SPD_GLOBAL_OUT / SPD_GLOBAL_IN; a global or padding token with itself, SPD_SELF; every other pair masked.
-
-    Distances are breadth-first levels by batched matrix products of the reached set with the adjacency (values
-    are path counts below L, exact in half precision): MAX_SPD products of rows x L x L, ~5% of the tower's
-    work."""
     pos, bond = batch["g_bond_pos"].long(), batch["g_bond"].long()
     R, B = bond.shape
     L = batch["g_kind"].shape[0] // R

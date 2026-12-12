@@ -1,5 +1,3 @@
-"""Synthetic rosters and packages only. Never read the real role rows."""
-
 import hashlib
 import json
 

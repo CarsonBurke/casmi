@@ -1,5 +1,3 @@
-"""Exact metric-key ranking for the signed four-engine score tapes."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,8 +25,6 @@ IDENTITY = ["qid", "ik14"]
 
 @dataclass
 class Layout:
-    """Factorize canonical identities once and take the best drawing per score arm."""
-
     codes: np.ndarray
     which: np.ndarray
     starts: np.ndarray
@@ -252,7 +248,6 @@ def cross_fit(panel, swap=None) -> tuple[dict, pl.DataFrame, pl.DataFrame]:
 
 
 def blockers(panel, rows: pl.DataFrame, per: pl.DataFrame) -> pl.DataFrame:
-    """Choose a label-audited consensus and native incumbent witness for each scored truth."""
     rows = rows.with_columns(*(pl.when(pl.col(c).is_finite()).then(pl.col(c)).alias(c) for c in ENGINES))
     groups = rows.join(per.filter("four_scored_truth").select("qid"), on="qid", how="semi").partition_by("qid")
     base = BASES[panel.name][0] if BASES[panel.name] else ("kin2" if "kin2" in rows.columns else "four_engine_oof")

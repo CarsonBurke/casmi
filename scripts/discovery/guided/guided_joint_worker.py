@@ -1,5 +1,3 @@
-"""Launch key workers with no model imports."""
-
 if __name__ == "__main__":
     import sys
 

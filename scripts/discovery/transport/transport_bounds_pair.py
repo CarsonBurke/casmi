@@ -1,5 +1,3 @@
-"""Read CONTROL TRIAL development receipts through the cumulative score ledger."""
-
 import argparse
 import json
 from pathlib import Path
@@ -58,7 +56,7 @@ def analyze(data, control, trial):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("control", type=Path)
     parser.add_argument("trial", type=Path)
     args = parser.parse_args()

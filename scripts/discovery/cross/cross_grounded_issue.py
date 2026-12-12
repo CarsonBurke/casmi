@@ -1,5 +1,3 @@
-"""Exact prospective crossed 41400 replay with signed control address checks."""
-
 import argparse
 from types import SimpleNamespace
 

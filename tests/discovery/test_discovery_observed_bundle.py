@@ -1,5 +1,3 @@
-"""Drawing and prior transport use the same physical IDs, including partial final tiles."""
-
 import hashlib
 import json
 

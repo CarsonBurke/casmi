@@ -1,5 +1,3 @@
-"""Read the deployed C3 K16 prefix through an independent Omni FP16 process."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ def checked_nominees(rows: pl.DataFrame, max_width: int = WIDTH) -> pl.DataFrame
 
 
 def physical_queries(rows: pl.DataFrame, queries: pl.DataFrame, store_size: int) -> pl.DataFrame:
-    """Join qids by identity. The scan numbers are ordinals of the passed raw SpectrumStore."""
     scans_dtype = queries.schema["spectra"]
     if (not queries.schema["qid"].is_integer() or not isinstance(scans_dtype, pl.List)
             or not scans_dtype.inner.is_integer()):
@@ -126,7 +123,7 @@ def run(nominees: Path, queries: Path, spectra: Path, checkpoint: Path, sha256: 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("nominees", "queries", "spectra", "checkpoint", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--sha256", required=True)

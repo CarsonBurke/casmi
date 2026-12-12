@@ -1,10 +1,3 @@
-"""Family-disjoint development replay of Writer V5 and v32 search arbitration.
-
-Run under cpujob via python -m scripts.discovery.arbitrate. The estimator sees
-only a numeric choice design. Keys bind issued proposals before the external
-judge supplies training targets and grades out-of-fold predictions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +49,6 @@ CONTRASTS = [
 
 
 def bind_writer(ids, counts, offers):
-    """Fail even on a missing empty response. Counts never enter feature construction."""
     mapping = pl.DataFrame({"uid": ids, "molecule_id": [opaque(u) for u in ids]}).sort("molecule_id")
     require(
         mapping["molecule_id"].n_unique() == len(ids)
@@ -128,7 +120,6 @@ class Choices:
 
 
 def design(ids, search, writer):
-    """Build the numeric experiment before joining any answer or family identifiers."""
     require(
         search.columns == ["uid", "mk", "score"] and writer.columns == ["uid", "mk", "writer_rank"],
         "unexpected input",
@@ -189,7 +180,6 @@ def design(ids, search, writer):
 
 
 def fit(x, outside, start, y):
-    """Regularized conditional logit. Unrepresented targets train the outside event."""
     count = np.diff(np.r_[start, len(x)])
     g = np.repeat(np.arange(len(start)), count)
     absent = 1 - np.add.reduceat(y.astype(float), start)
@@ -221,7 +211,6 @@ def fit(x, outside, start, y):
 
 
 def crossfit(d, truth, families, split, *, gate):
-    """Predict every query once, purging related owners even across fold boundaries."""
     names = FEATURES if gate else GLOBAL
     k = len(names)
     fitted = {}
@@ -263,7 +252,6 @@ def stability(rr, top, arm, held):
 
 
 def contributions(d, truth, cells, rr):
-    """Partition gains after ranking, with the same denominator for every part."""
     search = np.logical_or.reduceat(truth & np.isfinite(d.base), d.start)
     writer = np.logical_or.reduceat(truth & np.isfinite(d.writer), d.start)
     parts = {

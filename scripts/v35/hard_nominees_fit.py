@@ -1,5 +1,3 @@
-"""Fit complete-choice assessment under independently measured ambiguity shifts."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,7 +19,6 @@ CONTRASTS = hadamard(64, dtype=float)[:, 1:49]
 
 
 def probabilities(start, scores):
-    """Exact chance of a rounded gap <=1 with the raw winner and up to three uniform rivals."""
     require(
         scores.ndim in (1, 2)
         and np.isfinite(scores).all()
@@ -46,7 +43,6 @@ def probabilities(start, scores):
 
 
 def perturbations(start, off, obs):
-    """Convolve measured intensity ranks with orthogonal sign patterns in one bounded block."""
     weight = issuer.shared_weights(start, off, obs).astype(float)
     if not len(weight):
         return np.zeros((start[-1], len(CONTRASTS)))
@@ -63,7 +59,6 @@ def perturbations(start, off, obs):
 
 
 def ambiguity(start, off, obs, raw):
-    """Compute all treatment covariates before targets are supplied to the loss."""
     width = np.diff(start)
     p = probabilities(start, raw)
     stable = np.empty_like(p)
@@ -82,7 +77,6 @@ def ambiguity(start, off, obs, raw):
 
 
 def weights(width, p, stable):
-    """Preserve total probability and the binary/multiway mix for every objective."""
     require(
         width.shape == p.shape == stable.shape and ((width == 2) | (width >= 4)).all(),
         "invalid tilt strata",
@@ -112,7 +106,6 @@ class Tail:
 
     @classmethod
     def make(cls, slate, tail):
-        """Only rows whose answer is outside the observed set need the marginal loss."""
         missing = tail[slate.target] & (slate.total(tail) > 1)
         if not missing.any():
             return None
@@ -124,7 +117,6 @@ class Tail:
 
 
 def objective(beta, raw, matrix, slate, weight, tail):
-    """A tail answer reveals the tail event only. Subtract its conditional NLL exactly."""
     values = raw + matrix @ beta
     grad, cost = slate.softmax(values)
     grad[slate.target] -= 1

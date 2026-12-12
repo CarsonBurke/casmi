@@ -1,5 +1,3 @@
-"""One stable simultaneous assignment, with the original metric spelling deciding origin."""
-
 from types import SimpleNamespace
 
 import numpy as np

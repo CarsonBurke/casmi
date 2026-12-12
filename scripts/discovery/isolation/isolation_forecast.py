@@ -1,5 +1,3 @@
-"""Update and seal report rates from the past, one natural product at a time."""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +87,7 @@ def issue(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

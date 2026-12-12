@@ -1,5 +1,3 @@
-"""Exact mixed placement and context checks, then no-update cooperative adjoints."""
-
 from __future__ import annotations
 
 from time import perf_counter

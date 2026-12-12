@@ -1,5 +1,3 @@
-"""Charge signs and measured centers, after observing metadata and before a fit."""
-
 from __future__ import annotations
 
 import argparse

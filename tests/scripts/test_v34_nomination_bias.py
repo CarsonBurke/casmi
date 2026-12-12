@@ -1,5 +1,3 @@
-"""Balanced candidate priors, conditional assignment and numerical-only controls."""
-
 from itertools import permutations
 
 import numpy as np

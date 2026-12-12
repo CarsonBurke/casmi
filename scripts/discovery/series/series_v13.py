@@ -1,5 +1,3 @@
-"""Precommit exact graph agreement and position-preserving historical permutations."""
-
 import json
 from types import SimpleNamespace
 

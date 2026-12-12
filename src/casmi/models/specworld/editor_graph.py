@@ -1,5 +1,3 @@
-"""Native-order, exact-formula graph actions and graph packing for the SpecWorld editor."""
-
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -66,7 +64,6 @@ def _formula_ids(formulas: Sequence[str]) -> dict[str, int]:
 def joint_formula_ids(
     menu: Sequence[Sequence[str]], db_formulas: Sequence[Sequence[str]], valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Use the same physical formula groups for DB and generated candidates."""
     if len(menu) != len(valid) or len(db_formulas) != len(valid):
         raise ValueError("DB formula groups must align with the bag batch")
     labels = torch.full(valid.shape, -1, dtype=torch.long)
@@ -92,7 +89,6 @@ def _formula(mol: Chem.Mol) -> str:
 
 @lru_cache(maxsize=16_384)
 def product_formula(smiles: str) -> str | None:
-    """Check the drawing once before it can enter an exact-formula action."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if (mol is None or len(Chem.GetMolFrags(mol)) != 1
             or any(a.GetSymbol() not in ELEMENTS or a.GetNumRadicalElectrons() for a in mol.GetAtoms())):
@@ -246,7 +242,6 @@ def build_editor_actions(
     seed_batch: MolBatch | None = None,
     workers: int = 1,
 ) -> list[list[EditorAction]]:
-    """Build native-indexed single-graft, relocation and redox choices using only blind seeds and formula menus."""
     if len(seed_smiles) != len(target_formulas) or min(max_actions_per_site, max_actions_per_query, workers) < 1:
         raise ValueError("invalid editor action batch or budget")
     if seed_batch is not None:
@@ -345,7 +340,6 @@ def pack_proposal(
     workers: int = 1,
     device: torch.device | str | None = None,
 ) -> tuple[MolBatch, torch.Tensor | None]:
-    """Pack offered drawings with the shared store and optionally return Module 2 fragment counts."""
     if (proposal.valid.ndim != 2 or proposal.valid.dtype != torch.bool or wl_radii < 1 or workers < 1
             or (fragment_width is not None and not fragments)):
         raise ValueError("invalid proposal mask or packing options")
@@ -432,5 +426,4 @@ def pack_proposal(
 def proposal_to_molbatch(
     proposal: EditProposal, target_formulas: Sequence[Sequence[str]], **packing_options,
 ) -> MolBatch:
-    """Pack edit proposals as ordinary generated-source candidates."""
     return pack_proposal(proposal, target_formulas, **packing_options)[0]

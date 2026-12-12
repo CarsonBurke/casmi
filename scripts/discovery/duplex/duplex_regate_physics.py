@@ -1,5 +1,3 @@
-"""Use deployment graph columns once across roles, restoring separate physical carrier assignments."""
-
 import argparse
 import json
 import os
@@ -51,7 +49,6 @@ def prepare(pin):
 
 
 def infer(tasks):
-    """Prefetch one local pack while scoring a different one."""
     import torch
 
     require(os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8", "wrong CUDA workspace")
@@ -121,7 +118,7 @@ def project(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("geometry", "effects"))
     parser.add_argument("pin")
     args = parser.parse_args()

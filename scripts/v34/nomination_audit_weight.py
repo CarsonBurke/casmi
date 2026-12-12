@@ -1,5 +1,3 @@
-"""Post hoc negative control for the repeated measurement weights of each physical choice."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ PROOF = "84c6c3b6c1b89ba96895564323440ea0bd2849495abe7ee9b07adf2aed0f6667"
 
 
 def weight_counts(start, off, weights):
-    """Exact equality without hashing or source information, plus one common vector per scan."""
     size = np.diff(start)
     n = np.diff(off)
     require(
@@ -77,7 +74,6 @@ def measure(p, data):
 
 
 def intervention(data, target, canonical, model, predict):
-    """Same held inputs and readout, changing only the direct per-candidate weight feature."""
     start = data["start"]
 
     def apply():

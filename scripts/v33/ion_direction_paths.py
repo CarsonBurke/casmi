@@ -1,5 +1,3 @@
-"""Retained-side cleavage pathways and co-support from other observed ions."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +58,6 @@ TOTAL = LOCAL + 3 * 3 * 2
 
 
 def columns(depths=(0, 1, 2), linked=True):
-    """Depth 0 includes no-cut losses and one-cut fragments. Keep only allowed witnesses."""
     out = [d * WIDTH + f for d in depths for f in range(WIDTH)]
     if linked:
         out.extend(LOCAL + d * 6 + k * 2 + s for d in depths for k in depths for s in (0, 1))
@@ -69,7 +66,6 @@ def columns(depths=(0, 1, 2), linked=True):
 
 @njit(cache=True, nogil=True)
 def _boundaries(atoms, bonds, types, cuts, indices, lo, hi):
-    """Encode the directed boundary of a fragment. The low bit says which end remains."""
     neighbors = np.zeros(len(atoms), np.int32)
     for a, b in bonds:
         neighbors[a] += atoms[b, 0] != I_C
@@ -103,11 +99,6 @@ def _boundaries(atoms, bonds, types, cuts, indices, lo, hi):
 
 @njit(cache=True, nogil=True)
 def _links(loading, weight, out):
-    """Per ion and depth, normalize allocations to oriented bonds. Exclude self exactly.
-
-    Sum over other ions through a per-bond total. Each source depth has its
-    own denominator, so dropping a depth removes all its influence.
-    """
     n, _, nb = loading.shape
     totals = np.zeros((3, nb), np.float64)
     for i in range(n):
@@ -134,7 +125,6 @@ def _links(loading, weight, out):
 
 @njit(cache=True, nogil=True)
 def _join(mz, weight, charge, carrier, carrier_h, molecule, out):
-    """Channel-specific path statistics, grouped by cut depth, on one observation."""
     mass, fm, order, first, following, cuts, directed, stats, nb = molecule
     loading = np.zeros((len(mz), 3, 2 * nb), np.float32)
     sign = 1 if charge > 0 else -1

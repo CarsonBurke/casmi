@@ -1,5 +1,3 @@
-"""Fit one response shared by the direct products and observed internal loss process."""
-
 from __future__ import annotations
 
 import sys

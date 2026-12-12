@@ -1,5 +1,3 @@
-"""Verify the fused acquisition-only trainer reuses the legacy ion law."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

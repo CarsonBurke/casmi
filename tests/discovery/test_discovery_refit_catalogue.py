@@ -1,5 +1,3 @@
-"""Synthetic tests of the authorized catalogue bridge and separate witness ledger."""
-
 from pathlib import Path
 
 import numpy as np

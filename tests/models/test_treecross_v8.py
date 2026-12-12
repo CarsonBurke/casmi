@@ -1,5 +1,3 @@
-"""Formula-local competition, zero-init parity, and swapped-spectrum gradients."""
-
 from dataclasses import asdict, replace
 
 import pytest

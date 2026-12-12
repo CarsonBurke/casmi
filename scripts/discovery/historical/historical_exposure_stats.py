@@ -1,5 +1,3 @@
-"""Paired, fixed-roster attribution of historical exposure sensitivity."""
-
 from __future__ import annotations
 
 import json
@@ -62,8 +60,6 @@ def exposure_masks(d):
 
 
 class Paired:
-    """One family draw shared by every model, population, and exclusion."""
-
     def __init__(self, groups, masked, values, draws=8192):
         self.values = values
         require(

@@ -1,5 +1,3 @@
-"""Publish independent inverse fits on an authenticated production-only donor union."""
-
 from __future__ import annotations
 
 import argparse
@@ -194,7 +192,7 @@ def run(profile, expected, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("plan", "profile", "fit"))
     parser.add_argument("--sources")
     args = parser.parse_args()

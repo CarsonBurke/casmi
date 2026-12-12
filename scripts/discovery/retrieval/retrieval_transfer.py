@@ -1,5 +1,3 @@
-"""Exchange native energy on the original 128 Structure slots with the physical reader frozen."""
-
 import argparse
 import json
 
@@ -82,7 +80,7 @@ def run(trial, pin, fit):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)
     args = p.parse_args()

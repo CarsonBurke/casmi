@@ -1,5 +1,3 @@
-"""Identify the common foreground fraction of an acquisition on real out-of-fold ranks."""
-
 from __future__ import annotations
 
 import sys

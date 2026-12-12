@@ -1,5 +1,3 @@
-"""Paired CE vs expected RR@25 on the signed nomination training role only."""
-
 import hashlib
 import json
 import math
@@ -23,7 +21,6 @@ MASS /= MASS.sum()
 
 @njit
 def rr_cost(z, start, target):
-    """Sum of 1 - expected_rr25 and gradient, absolute truth indices, CSR with sentinel."""
     width = np.diff(start).max()
     value = np.zeros((width, 26))
     behind = np.empty(width)
@@ -72,7 +69,6 @@ def rr_cost(z, start, target):
 
 
 def training():
-    """Authenticate fit geometry, reading only the two global score matrices and slot map."""
     meta = grid.receipt(grid.ROOT, RECEIPT)
     require(
         meta["schema"] == grid.SCHEMA

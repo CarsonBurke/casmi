@@ -1,5 +1,3 @@
-"""Reissue only changed instrument positions of frozen nomination scores."""
-
 from __future__ import annotations
 
 import argparse
@@ -126,6 +124,6 @@ def run(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=tuple(PARENT))
     run(p.parse_args().role)

@@ -1,5 +1,3 @@
-"""Transfer-aware mass rows and matrix updates for an indexable spectral inverse."""
-
 from __future__ import annotations
 
 import math
@@ -15,11 +13,6 @@ from casmi.optim import POLAR_EXPRESS
 
 
 def reliability(x, batch: int, *, horizon: int = 10) -> np.ndarray:
-    """Scale learned amplitudes by the effective number of distinct supporting owners.
-
-    CSR rows use each non-padding coordinate once. A token whose weight is carried
-    entirely by one owner has k=1 even if it occurs almost everywhere.
-    """
     if batch < 1 or horizon < 1 or not len(x):
         raise ValueError("empty ownership or invalid schedule")
     second = np.zeros(x.width, dtype=np.float64)
@@ -72,7 +65,6 @@ class Support:
         return self.remap[indices], (weights * self.amplitude[indices]).to(weights.dtype)
 
     def restore(self, compact: Tensor) -> Tensor:
-        """Absorb confidence into the public mass projection. All other maps are untouched."""
         out = compact.new_zeros((len(self.remap) - 1, compact.shape[1]))
         out.index_copy_(0, self.cells, compact[: len(self.cells)] * self.amplitude[self.cells, None])
         return out
@@ -88,7 +80,6 @@ class Support:
 
 
 def polar(x):
-    """One polar factor per matrix. Batches use the shorter axis for the Gram."""
     tall = x.size(-2) > x.size(-1)
     x = x.mT if tall else x
     length = torch.linalg.vector_norm(
@@ -127,8 +118,6 @@ def _apply(weight, update, rate, size, scale: tl.constexpr, decay: tl.constexpr,
 
 
 class Bank:
-    """Keep gradients and weights stacked in place for serial CUDA graph replay."""
-
     def __init__(self, parameters, steps_per_pass):
         p = torch.stack([t.detach() for t in parameters])
         self.weight = p
@@ -164,8 +153,6 @@ class Bank:
 
 
 class MatrixStep:
-    """The sparse IO and explicit fingerprint axes retain the original AdamW policy."""
-
     def __init__(self, net, rate, steps_per_pass, *, decay=0.025):
         hidden, ordinary = {}, []
         for name, p in net.named_parameters():

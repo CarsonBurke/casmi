@@ -1,5 +1,3 @@
-"""Fixed per-setting versus per-scan Direct swap diagnostic on the issued development votes."""
-
 import json
 
 import numpy as np
@@ -17,7 +15,6 @@ CORRECTED = "38cf4d55239d5543f18601734e0833817b2d0b1ee8c3e1ec95c0d4a8dc3c772f"
 
 
 def pool(ce, channels, votes, off):
-    """Split channels inside duels, then give every channel-setting one vote."""
     duel = np.repeat(np.arange(len(off) - 1), np.diff(off))
     keys = np.column_stack((duel, channels))
     order = np.lexsort(keys.T[::-1])

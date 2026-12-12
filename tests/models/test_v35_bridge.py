@@ -1,5 +1,3 @@
-"""Only synthetic neutral graphs and invented two-channel query vectors."""
-
 from dataclasses import replace
 from itertools import permutations
 from math import log

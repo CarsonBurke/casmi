@@ -1,5 +1,3 @@
-"""Freeze ranking-blind independent decoder scores on the three exposed v13 panels."""
-
 import argparse
 import json
 from pathlib import Path
@@ -74,7 +72,7 @@ def run(generation):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--generation", required=True)
     args = p.parse_args()
     with usage.Scope() as scope:

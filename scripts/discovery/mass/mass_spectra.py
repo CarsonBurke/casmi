@@ -1,5 +1,3 @@
-"""Independently authenticated FIT and receiver observations on a FIT-only m/z grid."""
-
 from __future__ import annotations
 
 import json
@@ -59,10 +57,8 @@ def _open(root, pin, role):
 
 
 def load_fit() -> Spectra:
-    """Read the 70,902 FIT owners without opening the grid or any receiver data."""
     return _open(ROOT / "fit", FIT, "fit")
 
 
 def load_receiver() -> Spectra:
-    """Read just the 18,038 TRAIN receiver owners for a frozen scoring task."""
     return _open(ROOT / "receiver", RECEIVER, "receiver")

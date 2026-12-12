@@ -1,5 +1,3 @@
-"""Coupled high-resolution mass projections of one charged-component process."""
-
 import numpy as np
 import torch
 

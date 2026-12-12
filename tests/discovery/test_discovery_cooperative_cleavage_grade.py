@@ -1,5 +1,3 @@
-"""Peak-conditioned segment comparisons independent of edge order."""
-
 import numpy as np
 import pytest
 

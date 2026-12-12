@@ -1,5 +1,3 @@
-"""Projectable measured-side distal ions. A query visits only the occupied mass intervals."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ POSTINGS = ROOT / "distal.npz"
 
 @njit(cache=True)
 def sparse(grid, off, rows, polar, n, x, y):
-    """Exact reversal of cross_source_search.lookup on sorted observed masses."""
     strongest = np.zeros((3, n))
     previous = 0
     for peak in x:
@@ -67,7 +64,6 @@ def invert(offsets, masses, strength):
 
 
 def restrict(postings, selected):
-    """Map row IDs to the local source-vetoed dictionary and delete every empty mass bin."""
     grid, off, rows, polar = postings
     relabel = np.cumsum(selected, dtype=np.int32) - 1
     active = selected[rows]
@@ -77,7 +73,6 @@ def restrict(postings, selected):
 
 
 def profiles(drawings):
-    """Reuse exact primitive drawings, including their original mass-rounding order."""
     verify(INDEX)
     proof = PRIMITIVES / "sites.json"
     require(sha(proof) == SITE_PROOF and json.loads(proof.read_bytes())["sites"] == sha(SITES), "site drift")

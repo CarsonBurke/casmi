@@ -1,8 +1,3 @@
-"""CPU unit tests for Omni-v5-Cascade (`FragmentCascadeBlock` inside kinetics `OmniModel`),
-strict `Forward-v4` weight loading + NorMuon coverage, `ce_missing` / coupled `IsoFormer` `ce_dropout`,
-and `IsoFormer-E2E v10-Cascade` forward+backward integration.
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -51,9 +46,6 @@ def _cascade_omni(adducts: tuple[str, ...], *, frag_layers: int = 2, frag_cascad
 
 
 def test_kinetics_cascade_load_forward_strict_and_normuon():
-    """`OmniModel(emission='kinetics', frag_layers=2, frag_cascade=True)` loads 100% of
-    `ForwardModel` encoder + `frag_proj` + `frag_set` + `cascade_byte_table` strictly and puts
-    every 2D cascade matrix into NorMuon with differential LRs."""
     adducts = ("[M+H]+", "[M-H]-")
     omni = _cascade_omni(adducts, frag_layers=2, frag_cascade=True)
     enc = omni.structure.encoder
@@ -110,8 +102,6 @@ def test_kinetics_cascade_load_forward_strict_and_normuon():
 
 
 def test_frag_layers_zero_and_pair_emission_backward_parity():
-    """`frag_layers=0` kinetics keeps exact legacy `state_dict()` and `d_frag == d_model`;
-    `emission='pair'` keeps `frag_proj/frag_set` solely on `emission` (never duplicated)."""
     adducts = ("[M+H]+", "[M-H]-")
     kin0 = _cascade_omni(adducts, frag_layers=0, frag_cascade=False)
     assert kin0.structure.encoder.frag_proj is None and kin0.structure.encoder.frag_set is None
@@ -125,9 +115,6 @@ def test_frag_layers_zero_and_pair_emission_backward_parity():
 
 
 def test_omni_cascade_loss_forward_backward(units_case):  # noqa: F811
-    """`OmniLoss` with `frag_layers=2, frag_cascade=True, ce_missing=0.35` produces finite, non-zero
-    gradients through `mol`, `frag_proj`, both `FragmentCascadeBlock`s, `rows`, `query`, `emission`, `readout`
-    (with exact gradient parity under `cascade_checkpoint=True`)."""
     names, shape, views = units_case
     net = _cascade_omni(names, frag_layers=2, frag_cascade=True)
     perturb(net)
@@ -145,9 +132,6 @@ def test_omni_cascade_loss_forward_backward(units_case):  # noqa: F811
 
 
 def test_isoformer_cascade_unfreeze_and_lr_groups(units_case):  # noqa: F811
-    """`IsoFormer` forward+backward through an unfrozen cascade `OmniModel` (with grad-checkpoint parity),
-    verifying `"heads"`/`"full"` include `frag_proj`/`frag_set` and `_optimizer_parts` groups `structure.encoder.*`
-    under `backbone_lr_scale`."""
     names, shape, views = units_case
     net = _cascade_omni(names, frag_layers=1, frag_cascade=True)
     perturb(net)
@@ -205,8 +189,6 @@ def test_isoformer_cascade_unfreeze_and_lr_groups(units_case):  # noqa: F811
 
 
 def test_ce_missing_and_coupled_isoformer_ce_dropout(units_case):  # noqa: F811
-    """`mask_ce_by_query` drops whole queries cleanly; `OmniLoss(ce_missing=1.0)` and coupled
-    `_slice_forward(..., apply_ce_dropout=True)` match explicit all-NaN `s_ce` bit-identically."""
     names, shape, views = units_case
     v_fin = views | {"s_ce": torch.where(torch.isfinite(views["s_ce"]), views["s_ce"], torch.full_like(views["s_ce"], 30.0))}
     v_nan = v_fin | {"s_ce": torch.full_like(v_fin["s_ce"], float("nan"))}
@@ -260,8 +242,6 @@ def test_ce_missing_and_coupled_isoformer_ce_dropout(units_case):  # noqa: F811
     reason="local v4-cascade and v4-joint checkpoints required",
 )
 def test_real_v4_cascade_strict_load_and_v4_joint_eval_parity():
-    """Verify real `Forward-v4-cascade` -> `Omni-v5-Cascade` strict 6,877,772-param load +
-    `v4-joint` Q/E/R warm-load, and verify existing `v4-joint` loads cleanly via `evaluate.network`."""
     v4_joint = Path("runs/omni/omni-np/v4-joint/ema_15528.pt")
     fwd_ckpt = Path("runs/forward/v4-cascade-normuon/ema_fixed.pt")
     _, old_net, _ = oeval.network(v4_joint, None)
@@ -280,7 +260,6 @@ def test_real_v4_cascade_strict_load_and_v4_joint_eval_parity():
 
 
 def test_swar_popcount_matches_atom_counts_exact():
-    """Verify O(N) SWAR 128-bit popcount matches `(N, 2, 64)` `atom_counts` bit-for-bit across signed int64 edges."""
     from casmi.forward.cascade import _atom_counts_128
     from casmi.forward.fragset import atom_counts
 
@@ -294,7 +273,6 @@ def test_swar_popcount_matches_atom_counts_exact():
 
 
 def test_packed_run_sdpa_matches_dense_within_run_sdpa():
-    """Verify O(N * L_max) SM75/CPU `_packed_run_sdpa` matches dense `(N, N)` within-run SDPA in fp32 & fp16."""
     from casmi.forward.cascade import _packed_run_sdpa
 
     gen = torch.Generator().manual_seed(7)
@@ -313,7 +291,6 @@ def test_packed_run_sdpa_matches_dense_within_run_sdpa():
 
 
 def test_kaggle_serve_forwards_tuned_backbone_and_p_max_eval(tmp_path, monkeypatch):
-    """Verify `kaggle_serve.run` forwards `allow_tuned_backbone` & `p_max_eval` cleanly and rejects invalid types."""
     import json
 
     import polars as pl
@@ -385,8 +362,6 @@ def test_kaggle_serve_forwards_tuned_backbone_and_p_max_eval(tmp_path, monkeypat
 
 
 def test_s3_offdiag_gauge_pins_decoys_and_absent_without_shrinking_truth():
-    """Verify `s3_gauge_weight` in `stage3_bag_loss` has zero gradient on present-bag truth cells while pinning
-    present-bag decoys and all absent-bag candidates toward zero."""
     from casmi.isoformer.loss import stage3_bag_loss
 
     cand_valid = torch.tensor([[True, True, True, False], [True, True, True, True]])
@@ -410,8 +385,6 @@ def test_s3_offdiag_gauge_pins_decoys_and_absent_without_shrinking_truth():
 
 
 def test_s3_con_perm_gauge_kills_np_prior_and_guards_shared_truth_mol():
-    """Verify `MolContrastiveHead` emits `s_con_perm` in train mode only, `s3_con_perm_gauge_loss` detaches `tau_c`,
-    penalizes wrong-spectrum truth cosine, and excludes candidates matching another bag's truth molecule."""
     from casmi.isoformer.contrastive import MolContrastiveHead
     from casmi.isoformer.loss import s3_con_perm_gauge_loss
 
@@ -445,12 +418,6 @@ def test_s3_con_perm_gauge_kills_np_prior_and_guards_shared_truth_mol():
 
 
 def test_s3_r_iso_perm_end_to_end_and_loss(units_case):  # noqa: F811
-    """Verify `_forward_perm_r_iso` + `s3_r_iso_perm_loss`:
-    1. `s3_r_iso_perm_loss` detaches `r_iso_right`, penalizes wrong-spectrum truth contrast & corr,
-       and excludes candidates matching another bag's truth molecule.
-    2. `IsoFormer(compute_s3_perm=True)` emits finite `r_iso_perm`/`perm_cols` in train mode only
-       (both uncompacted and compacted `active_rows`), always includes `truth_idx`, keeps backbone
-       `bb.tok_h` detached (zero grad), and sends live gradients into `IsoFormer` + `MolContrastiveHead`."""
     from casmi.isoformer.loss import s3_r_iso_perm_loss
 
     r_right = torch.tensor([[2.0, -0.5, -0.3, -0.4], [-0.2, 2.5, -0.6, -0.1]], requires_grad=True)

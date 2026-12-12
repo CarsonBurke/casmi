@@ -1,19 +1,3 @@
-"""Signed exact three-boundary CSR on existing native drawing IDs.
-
-Each path stores three 9-bit directed bonds ordered by ascending native bond
-ordinal. For t=0,1,2, c=(path>>(9*t))&511, edge=(c&255), retain v if c&256,
-retain u otherwise. Read u and v from graph.bond[graph.bond_off[id]+edge].
-Bits 27 and 28 together count distinct lost components (1, 2 or 3).
-mass is a bare neutral FP32 atom sum including attached H, sorted ascending
-within each drawing. Equal masses retain all oriented paths.
-
-Use prefix(role,menu) for exact answer-free menu addresses, including
-'incumbent' h1 and np500. Calls for either panel share the 'literal' table.
-active[d] indicates that native drawing d was selected at least once on
-that axis, or d=0 (the empty padding graph). Use the signed addresses for
-slot-level restrictions. Even a selected real graph may have no K3 product.
-"""
-
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -57,7 +41,6 @@ def _proof(role, pin):
 
 
 def prefix(role, menu=None):
-    """Exact [n,15] absolute positions, -1 for padding. Slice after validation."""
     from scripts.discovery import atom_contest_data as contest
 
     if role in ("h1", "np500"):

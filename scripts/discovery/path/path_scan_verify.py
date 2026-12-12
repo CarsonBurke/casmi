@@ -1,5 +1,3 @@
-"""Rebuild virtual observations from K1 column 6 and verify all scan-context axes on CPU."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Prepare and launch a random-initialised, jointly held-out forward-v2 fit."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,14 +53,12 @@ def signed(path: Path, expected: dict) -> Path:
 
 
 def require_reference_prefix(corpus: pl.DataFrame, serving: pl.DataFrame) -> None:
-    """Bind physical rows by both stable identities, irrespective of numeric ID order."""
     keys = ("spec_id", "mol_id")
     if not corpus.select(keys).equals(serving.head(len(corpus)).select(keys)):
         raise ValueError("the corpus physical rows do not match the serving spectrum prefix")
 
 
 def selection_copy_mask(data: Path, corpus: pl.DataFrame, selection: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Close selection scans over registered n>=1 copies, mapped back to physical corpus rows."""
     serving = data / "library/spectra_store"
     meta = pl.read_parquet(serving / "meta.parquet", columns=["spec_id", "mol_id"])
     require_reference_prefix(corpus, meta)
@@ -98,7 +94,6 @@ def training_rows(
     eligible: np.ndarray, owners: np.ndarray, old_mols: np.ndarray, old_scans: np.ndarray, old_validation: np.ndarray,
     held: np.ndarray, zenodo: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Apply the combined acquisition and structure veto, then the independent Zenodo veto."""
     original = eligible & ~np.isin(owners, old_mols)
     original[old_scans] = False
     historical_validation = old_validation[eligible[old_validation]]
@@ -407,7 +402,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int, reside
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     stage = sub.add_parser("prepare")
     stage.add_argument("--data", required=True, type=Path)

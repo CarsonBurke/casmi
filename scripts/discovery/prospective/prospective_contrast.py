@@ -1,10 +1,3 @@
-"""Select new physical measurements by the contrasts they resolve.
-
-Each call consumes one already issued, active slate. Slots index columns of
-the supplied observations. Every candidate sees the same slots. The block
-has no fitted parameters or dependence on labels, source or acquisition ID.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,7 +7,6 @@ import numpy as np
 
 
 def probability(logits, temperature=1.0):
-    """A weighting policy on the slate, with no calibration assumption."""
     x = np.asarray(logits, dtype=np.float64)
     if x.ndim != 1 or not len(x) or not np.isfinite(x).all():
         raise ValueError("expected nonempty vector of finite logits")
@@ -26,7 +18,6 @@ def probability(logits, temperature=1.0):
 
 
 def classes(groups, channels):
-    """Exact same-formula signatures. One byte per occurrence, zero to three."""
     key = np.ascontiguousarray(groups, dtype=np.int64).view(np.uint8).reshape(len(groups), 8)
     raw = np.column_stack((key, channels))
     packed = raw.view(np.dtype((np.void, raw.shape[1]))).ravel()
@@ -41,7 +32,6 @@ def _measure(matrix, n):
 
 @nb.njit(cache=True)
 def _contrast(groups, prob, rows, events):
-    """Per mark sum of p_i p_j over disagreeing pairs. Linear in input size."""
     width = events.shape[1]
     bucket = np.empty((4, width), np.float64)
     out = np.zeros(width, np.float64)
@@ -66,7 +56,6 @@ def _contrast(groups, prob, rows, events):
 
 @nb.njit(cache=True)
 def _order(i, j, mass, left, right, paired, priority, cap):
-    """Resolve prior ties first, spending any remaining slots on strong marginal contrasts."""
     n = len(priority)
     order = np.empty(cap, np.int64)
     used = np.zeros(n, np.bool_)
@@ -123,8 +112,6 @@ class Choice:
 
 
 class Slate:
-    """A common prefix, formula assignment and fixed probability for each candidate."""
-
     def __init__(self, groups, prefix, prob):
         n = len(groups)
         p = np.asarray(prob, dtype=np.float64)
@@ -144,13 +131,6 @@ class Slate:
         self._unresolved = self.i[self.tie], self.j[self.tie], self.mass[self.tie]
 
     def choose(self, position, events, budget, *, shadow=None):
-        """Choose column indices. The two inputs to paired selection are unordered.
-
-        position is a unique physical occurrence address used only for stable tie
-        resolution. Use scores independent of side tags, and a common eligibility
-        mask, before calling. Selection invariance is necessary for an unbiased
-        paired contrast. It cannot establish conditional exchangeability.
-        """
         left = _measure(events, len(self.groups))
         m = left.shape[1]
         if (

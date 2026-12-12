@@ -1,5 +1,3 @@
-"""Attach K3 to an authenticated 41700 FIT menu without staging a second full CSR."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,7 +19,6 @@ BANK = "1bcfbb2c4ac78d7f06f42e108ebffe65ddd1c2dab07e6cba24334c5c09fc046d"
 
 @njit(cache=True, nogil=True)
 def _insert(raw, start, cuts, inserted, side):
-    """Merge every insertion preceding an old row in this block, including coincident cuts."""
     a = np.searchsorted(cuts, start)
     b = np.searchsorted(cuts, start + len(raw))
     out = np.empty(len(raw) + inserted[b] - inserted[a], np.int32)
@@ -40,8 +37,6 @@ def _insert(raw, start, cuts, inserted, side):
 
 
 class _Merge:
-    """Process the extension before FIT. Only interleaved DB rows need scratch."""
-
     def __init__(self, tensor, cuts, inserted, total):
         self.tensor = tensor.view(torch.int32)
         self.cuts = cuts
@@ -118,7 +113,6 @@ def _axes(doc, original):
 
 
 def attach(table, pin):
-    """Mutate and return rival_mask_store.append(base, BANK). Invalid positions use −1."""
     doc = read_receipt(ROOT / "receipt.json", pin)
     require(
         pin == PIN

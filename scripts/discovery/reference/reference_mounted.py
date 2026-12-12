@@ -1,5 +1,3 @@
-"""Read only nominated public train measurements, verify each, then screen complete identities."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +16,6 @@ def require(ok, why):
 
 
 def signatures(off, mz, power):
-    """Pin both physical arrays. Widths and ordinals are signed separately."""
     x = memoryview(mz)
     y = memoryview(power)
     result = np.empty(len(off) - 1, "V16")
@@ -38,7 +35,6 @@ def gather(off, rows):
 
 
 def hydrate(index, selected, sidecar, train, clean):
-    """Return a sparse physical axis, preserving all identity and acquisition addresses."""
     chosen = np.zeros(len(index.pmz), bool)
     chosen[selected] = True
     length = np.diff(index.off)

@@ -1,23 +1,3 @@
-"""Inverse-model batches assembled on the GPU from the compact stores of `casmi.inverse.store`.
-
-`DeviceCollator.collate` writes the batch `casmi.inverse.data.InverseShape.collate` writes, byte for byte, into a
-device buffer. The host plans the batch, which is small, sequential work: which spectra and molecules, the first-fit
-packing of spectra and graphs into their token rows, the cross head's queries, and an index for every value. The
-device moves the data: peaks, fingerprints, graph records and fragments are gathered from the stores held on it, and
-the fragment evidence is computed there (`casmi.kernels.fragment_match`). One host-to-device copy carries the plan; no
-step waits on the device. With `spectra_on_host` (training's default) the spectrum side of the stores stays in its
-memory-mapped part files (page cache, no private copy) and the host gathers the batch's few peaks and annotations
-into the plan's upload, which leaves the device's memory to the step. With `molecules_on_host` the molecule side
-does the same: the host gathers the batch's fingerprint entries, graph records and fragments from the molecule parts'
-maps into batch-local arrays (`MoleculeStore.gather`), its offsets rebased onto them, and the device stages gather
-from those instead of the store, the same values in the same order.
-
-Annotations come from the spectrum store, where every peak is annotated against its spectrum's structure's formula.
-Training slots share that formula (same-formula decoys); a slot of another formula (near-mass or mined decoys, an
-evaluation unit's empty slots) is annotated on the host, as the reference collate does, once per (spectrum, formula),
-and the result can be cached by the caller (`fallback_key`) where batches repeat (evaluation).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -42,8 +22,6 @@ TORCH_DTYPE = {np.dtype(n): t for n, t in (("bool", torch.bool), ("uint8", torch
 
 
 def _to_device(parts: np.ndarray | list[np.ndarray], device) -> torch.Tensor:
-    """A (memory-mapped) host array, or several concatenated along their first axis, on `device`: each copied into
-    its slice in chunks, so no whole-array host copy is ever made."""
     parts = [np.asarray(a) for a in (parts if isinstance(parts, list) else [parts])]
     first = parts[0]
     assert all(a.dtype == first.dtype and a.shape[1:] == first.shape[1:] for a in parts), "parts of one array"
@@ -63,26 +41,12 @@ def _to_device(parts: np.ndarray | list[np.ndarray], device) -> torch.Tensor:
 
 @dataclass
 class DeviceBatch:
-    """A collated batch in a device buffer: `ready` when its collation has run; the consumer records `free` once its
-    own work reading the buffer is queued (`casmi.cuda_graph.StaticBatch.load`)."""
-
     buf: torch.Tensor
     ready: torch.cuda.Event | None
     free: torch.cuda.Event | None
 
 
 class MoleculeStore:
-    """Molecule parts of several structure tables, their values (fingerprint entries, graph records, fragments)
-    concatenated on a device or, with `on_host`, left in the parts' own memory maps; on the host, each table row's
-    molecule (`uid`, -1: not held) and the offsets and lengths the plan needs (fingerprint entries, records, atoms,
-    bonds, fragments). On the host the collator gathers a batch's molecules into batch-local arrays (`gather`) that
-    its plan uploads with the spectra's values, the offsets rebased onto them, so the device stages read the same
-    values at other indices and write the same batch. On the host the values cost page cache instead of device
-    memory: gathers are fast only while the parts stay cached; under host memory pressure they are random 4 KiB reads
-    from disk, seconds a batch (`InverseTrainConfig.molecules_on_host`). With `resident` (`on_host` only) the values
-    are read once into the process's own memory instead: anon, which page reclaim cannot drop (a GPU scope has no
-    swap), at the parts' size in host memory for the process's life."""
-
     VALUES = ("fp_idx", "fp_val", "g_data", "f_lo", "f_cuts", "f_hi")
 
     def __init__(self, parts: dict[int, MoleculePart], table_rows: dict[int, int], device, on_host: bool = False,
@@ -172,11 +136,9 @@ class MoleculeStore:
         return out
 
     def nbytes(self) -> int:
-        """Bytes held on the device (`on_host`: 0, the maps are page cache)."""
         return sum(t.numel() * t.element_size() for t in self.dev.values() if t is not None)
 
     def _spans(self, uid: np.ndarray, graphs: bool, fragments: bool) -> dict[str, tuple]:
-        """Per value array, (its arrays, global starts, lengths, the parts' first entries) of molecules `uid`."""
         spans = {"fp": (("fp_idx", "fp_val"), self.fp_off[uid], self.fp_off[uid + 1] - self.fp_off[uid])}
         if graphs:
             spans["g"] = (("g_data",), self.g_off[uid], self.g_end[uid] - self.g_off[uid])
@@ -189,10 +151,6 @@ class MoleculeStore:
 
     def gather(self, uid: np.ndarray, graphs: bool, fragments: bool) -> tuple[dict[str, np.ndarray],
                                                                                dict[str, np.ndarray]]:
-        """(values, offsets) of molecules `uid` (`on_host`), each distinct molecule once: values, the batch-local
-        arrays of their fingerprint entries, graph records (`graphs`) and fragments (`fragments`), read from the
-        parts' maps; offsets, per position of `uid`, each molecule's first entry in them (`fp`, `g`, `f`, and `h`
-        into `f_hi`, -1 where the molecule has no high words), as the device store's offsets index the store."""
         u, inv = np.unique(np.asarray(uid, np.int64), return_inverse=True)
         inv = inv.reshape(-1)
         part = np.searchsorted(self.first["uid"], u, side="right") - 1
@@ -222,9 +180,6 @@ class MoleculeStore:
         return values, offsets
 
     def read_ahead(self, src: np.ndarray, rows: np.ndarray, graphs: bool = True, fragments: bool = True) -> None:
-        """Starts reading these molecules' values (graph records with `graphs`, fragments with `fragments` where the
-        parts hold them) from the parts' maps into the page cache (`casmi.cache.read_ahead`), without waiting
-        (`SpectrumSide.read_ahead`'s contract, for `on_host`): molecules not held are skipped."""
         if not self.on_host:
             return
         from casmi.cache import read_ahead
@@ -252,13 +207,6 @@ class MoleculeStore:
 
 
 class SpectrumSide:
-    """A spectrum part's arrays where the collator reads them: the plan's (offsets, base peaks, queries, formulas) in
-    host memory, the values (peaks, annotations) on the device or, with `on_host`, in the part's own memory maps: the
-    host gathers each batch's few values (`casmi.inverse.collate._Upload` stages them through its small pinned ring),
-    and no private copy of them is made. Those reads are announced a batch ahead (`read_ahead`). The annotation table
-    is the peaks', then the precursors', then one empty record (on the host, three arrays indexed as one:
-    `ann_rows`)."""
-
     def __init__(self, part: SpectrumPart, n_spectra: int, device, on_host: bool):
         self.part, self.on_host = part, on_host
         self.row = np.full(n_spectra, -1, np.int64)
@@ -282,12 +230,6 @@ class SpectrumSide:
         self.ann = _to_device([part.ann, part.ann_prec, np.zeros((1, ANN_BYTES), np.uint8)], device)
 
     def read_ahead(self, spec_ids) -> None:
-        """Starts reading these spectra's values (peaks, annotations) from the part's maps into the page cache
-        (`casmi.cache.read_ahead`), without waiting: call it for the next batch's spectra, so collating that batch
-        finds them there instead of faulting them in a page at a time, each fault a blocking read under the GIL. Per
-        batch and not once for the part: on a host whose page cache turns over, pages read ahead and not yet used
-        are the first evicted (measured on this host: all 2.5 GB of a part's annotations read ahead at once, none
-        of them left 10 s later). Nothing on the device."""
         if not self.on_host:
             return
         from casmi.cache import read_ahead
@@ -300,7 +242,6 @@ class SpectrumSide:
         read_ahead(self.part.ann_prec, p, p + 1)
 
     def ann_rows(self, idx: np.ndarray) -> np.ndarray:
-        """Host annotation records (idx.shape, ANN_BYTES) of indices into the table (`on_host`)."""
         idx = np.asarray(idx, np.int64)
         out = np.zeros((*idx.shape, ANN_BYTES), np.uint8)
         peak = idx < self.prec_base
@@ -310,14 +251,11 @@ class SpectrumSide:
         return out
 
     def nbytes(self) -> int:
-        """Bytes held on the device (`on_host`: 0, the maps are page cache)."""
         if self.on_host:
             return 0
         return sum(t.numel() * t.element_size() for t in (self.mz, self.inten, self.ann))
 
     def sizes(self, spec_ids: np.ndarray, max_peaks: int, drop: np.ndarray | None = None) -> np.ndarray:
-        """Tokens of each spectrum in a batch (`casmi.inverse.data.spectrum_sizes`): its condition token and its
-        peaks after the top-`max_peaks` cut and, with `drop`, peak dropout."""
         p = self.row[np.asarray(spec_ids, np.int64)]
         assert (p >= 0).all(), "spectra outside the spectrum part"
         count = np.minimum(self.peak_off[p + 1] - self.peak_off[p], max_peaks)
@@ -330,10 +268,6 @@ class SpectrumSide:
 
 
 class _Upload:
-    """A batch plan's host arrays packed into a page-locked buffer and moved to the device in one copy. Buffers are
-    reused round-robin, each once the copy that last read it has run (a blocking event: the host sleeps, never
-    spins, if it gets that far ahead)."""
-
     def __init__(self, device, slots: int = 3):
         self.device = device
         self.buffers: list[torch.Tensor | None] = [None] * slots
@@ -367,9 +301,6 @@ class _Upload:
 
 @dataclass
 class BatchPlan:
-    """A batch as the host plans it (`DeviceCollator.plan`): the arrays the device reads (`items`, in one upload),
-    which of them are whole fields of the batch (`host`), the gathers' sizes, and the molecules left out."""
-
     items: list[tuple[str, np.ndarray]]
     host: list[str]
     tokens: int = 0
@@ -390,9 +321,6 @@ class BatchPlan:
 
 
 class DeviceCollator:
-    """Batches of `shape` (`InverseShape.collate`'s, byte for byte) from a spectrum part and molecule store, written
-    on `device` by a collation stream into a ring of `slots` device buffers."""
-
     def __init__(self, shape: InverseShape, spectra, side: SpectrumSide, mols: MoleculeStore | None, device,
                  slots: int = 2):
         part = side.part
@@ -430,8 +358,6 @@ class DeviceCollator:
         return self.side.sizes(spec_ids, self.shape.peaks, drop)
 
     def read_ahead(self, spec_ids, mols: tuple[np.ndarray, np.ndarray] | None = None) -> None:
-        """Announces a batch's spectra and, with `mols` = (src, rows), its molecules before it is collated
-        (`SpectrumSide.read_ahead`, `MoleculeStore.read_ahead`)."""
         self.side.read_ahead(spec_ids)
         if mols is not None and self.mols is not None:
             sh = self.shape
@@ -444,9 +370,6 @@ class DeviceCollator:
                 drop: np.ndarray | None = None, formulas: np.ndarray | None = None,
                 pair_mol: np.ndarray | None = None, pair_pos: np.ndarray | None = None,
                 cross_only: np.ndarray | None = None, fallback_key=None) -> tuple[DeviceBatch, int]:
-        """`InverseShape.collate(spectra, spec_ids, MoleculeData.batch(src, rows, slots), ...)` on the device, for
-        `mols` = (src, rows, slots) and `mol_hash` their metric-key hashes (None: left zero); returns the batch and
-        how many molecules it left out (beyond the graph rows)."""
         plan = self.plan(spec_ids, mols, mol_hash, target_hash, drop, formulas, pair_mol, pair_pos, cross_only,
                          fallback_key)
         return self.issue(plan), plan.dropped
@@ -456,7 +379,6 @@ class DeviceCollator:
              drop: np.ndarray | None = None, formulas: np.ndarray | None = None,
              pair_mol: np.ndarray | None = None, pair_pos: np.ndarray | None = None,
              cross_only: np.ndarray | None = None, fallback_key=None) -> BatchPlan:
-        """`collate`'s host half: numpy only, no device call."""
         sh, side = self.shape, self.side
         up = BatchPlan([], [])
         S, R, L, M = sh.spectra, sh.rows, sh.row_len, sh.mols
@@ -706,8 +628,6 @@ class DeviceCollator:
         return up
 
     def issue(self, plan: BatchPlan) -> DeviceBatch:
-        """`collate`'s device half: `plan` uploaded and the batch gathered into the next ring buffer, on the
-        collation stream."""
         sh = self.shape
         slot = self.k % len(self.ring)
         self.k += 1
@@ -746,14 +666,11 @@ class DeviceCollator:
         return self.shape.views(buf)
 
     def _store(self, d) -> dict[str, torch.Tensor | None]:
-        """The molecule values the device stages gather from: the device store's, or the batch's uploaded ones."""
         if not self.mols.on_host:
             return self.mols.dev
         return {k: d.get("mol:" + k) for k in MoleculeStore.VALUES}
 
     def _fallback(self, spec_ids, p, ks, formulas, q_peak, deltas, key):
-        """Annotations of the (spectrum, slot) pairs whose formula is not their spectrum's structure's, one per
-        (spectrum, formula): (pairs, their block, the blocks' records (blocks, Lq, ANN_BYTES)); None if none."""
         if key is not None and key in self.fallback_cache:
             return self.fallback_cache[key]
         from casmi.inverse.store import _ann_compact
@@ -895,8 +812,6 @@ class DeviceCollator:
 
 
 def _expand(rec: torch.Tensor, formula: torch.Tensor, out: torch.Tensor) -> None:
-    """Compact annotation records (..., ANN_BYTES) against formulas (broadcastable (..., N_ELEMENTS)) into `out`
-    (..., N_ANN) int16, as `casmi.inverse.store.ann_expand`."""
     E = N_ELEMENTS
     f = rec[..., :E].to(torch.int16)
     matches = rec[..., E].to(torch.int16)
@@ -910,9 +825,6 @@ def _expand(rec: torch.Tensor, formula: torch.Tensor, out: torch.Tensor) -> None
 
 
 class HostCollator:
-    """`DeviceCollator`'s interface over the reference `InverseShape.collate`, for molecules without batch stores
-    (`mols` has `batch(src, rows, slots)`, as `casmi.inverse.train.MoleculeData`): batches are host tensors."""
-
     def __init__(self, shape: InverseShape, spectra, mols):
         self.shape, self.spectra, self.mols = shape, spectra, mols
 
@@ -922,7 +834,7 @@ class HostCollator:
         return spectrum_sizes(self.spectra, np.asarray(spec_ids, np.int64), self.shape.peaks, drop)
 
     def read_ahead(self, spec_ids, mols=None) -> None:
-        """Nothing: the reference collation reads the spectrum store, which is not announced."""
+        ...
 
     def collate(self, spec_ids, mols=None, mol_hash=None, target_hash=None, drop=None, formulas=None, pair_mol=None,
                 pair_pos=None, cross_only=None, fallback_key=None) -> tuple[torch.Tensor, int]:
@@ -940,5 +852,4 @@ class _null:
 
 
 def _send_cpu(items: list[tuple[str, np.ndarray]]) -> dict[str, torch.Tensor]:
-    """The plan's arrays as tensors on the host (a CPU-device collator: tests)."""
     return {name: torch.from_numpy(a) for name, a in items}

@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""100% CPU training & strict evaluation for Issuer v3.0 (Unified Exact-Key Finalist Posterior).
-
-Evaluates strictly on identical canonical mixed slates (5-fold family-grouped OOF + nested
-inner-fold calibration on W1; zero-shot on H1, NP500, W1 C3/np DB-only, z_np DBdecoys &
-z_np EmptyDB; REAL Terminal Mixed-Roster + DB-Roster + Pure-Physics SwapGuard with live
-C1 + live Pass-2 + real incumbent writers; 5,000-draw paired family bootstraps vs
-`v13-v8contract`; AND official `scripts.kaggle.protocol_panel` vs exact scored `.526` `v8`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -75,7 +66,6 @@ def _run_protocol_panel_vs_v8(
     rr_w1: np.ndarray,
     out_dir: Path,
 ) -> dict[str, Any] | None:
-    """Run official `scripts.kaggle.protocol_panel` paired vs exact scored `.526` `v8`."""
     panel_p = PROTOCOL_PANEL_DIR / "w1_protocol_cells.parquet"
     vis_p = PROTOCOL_PANEL_DIR / "visible_acquisitions.parquet"
     if not (V8_PAIRED_REF.is_file() and panel_p.is_file() and vis_p.is_file()):
@@ -120,7 +110,6 @@ def _compute_critical_slices(
     np_owners: pl.DataFrame,
     rr_np: np.ndarray,
 ) -> dict[str, Any]:
-    """Compute critical sparse/0%-CE diagnostic slices on W1 C2 and NP500."""
     out: dict[str, Any] = {}
     panel_p = PROTOCOL_PANEL_DIR / "w1_protocol_cells.parquet"
     if panel_p.is_file():
@@ -190,7 +179,6 @@ _REQUIRED_C1_OVERRIDE_FILES: tuple[tuple[str, str], ...] = (
 
 
 def _collect_c1_override_provenance(c1_scores_dir: Path) -> dict[str, Any]:
-    """Fail-closed validation and SHA-256 provenance collection for `--c1-scores-dir`."""
     c1d = Path(c1_scores_dir)
     if not c1d.is_dir():
         raise FileNotFoundError(f"[c1] FAIL-CLOSED: --c1-scores-dir does not exist: {c1d}")
@@ -220,7 +208,6 @@ def _collect_c1_override_provenance(c1_scores_dir: Path) -> dict[str, Any]:
 
 
 def _collect_extra_physics_provenance(extra_phys_dir: Path) -> dict[str, Any]:
-    """Collect SHA-256 provenance for all panel parquets and metadata JSONs in `--extra-physics-dir`."""
     epd = Path(extra_phys_dir).resolve()
     per_slate_sha256: dict[str, str] = {}
     for panel in ("w1", "h1", "np500", "sg_right", "sg_perm"):
@@ -243,7 +230,7 @@ def _collect_extra_physics_provenance(extra_phys_dir: Path) -> dict[str, Any]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None)
     ap.add_argument("--c1-scores-dir", type=Path, default=None)

@@ -1,53 +1,3 @@
-"""The writer in a served ranking: each same-formula group of a ranking's shortlist reordered by the ranking's own
-score fused with the writer's likelihood of the group's structures (`casmi.fusion`; ABLATIONS.md 2026-11-17), and
-the structures the writer writes itself.
-
-    python -m casmi.aligned.serve --ranked RANKED.parquet --test data/test --run runs/aligned/NAME --weight 2 \
-        --policy fused|written|interleave|slot_fill --out ANSWERS.parquet
-
-`casmi.submit --writer RUN` calls `writer_fused` on its own ranking; the command is the stage over a ranking some
-other process wrote (the frozen W1 release in the competition kernel, `kaggle/writer`), and returns the ranking the
-answers are taken from (qid, ik14, smiles, score), by `--policy` (`POLICIES`):
-
-* `fused`: the ranking, its shortlist fused.
-* `written`: the writer's own structures alone, a probe. Per query the writer is sampled under the formula of the
-  ranking's best row (`written`), and its structures the ranking's pool lacks are the answers, best 25 by likelihood.
-* `interleave`: the fused ranking with the writer's structures placed in it (`answers_insert`): each of a query's
-  first `--insert` written structures that are no shortlist row takes a score in the units of its formula group's
-  fused score (`INSERT`, a rule over what the writer alone knows of it) and sits below the group's rows scoring at
-  least that.
-* `slot_fill`: `interleave`, then each query's hypothesis positions refilled in the order of a fixed linear score
-  (`casmi.absent.slotfill`, weights `--slot-fill`). A hypothesis is a shortlist row in no database (PubChem,
-  COCONUT, LOTUS; the ranking's `FLAGS`) or an inserted written structure. Which positions hold a member and which a
-  hypothesis stays `interleave`'s. The score reads the independent writer `--aprime` (on the served formula's
-  shortlist rows and the inserted structures) and the writer's own formula-only likelihood on the same rows, beside
-  what `interleave` already has. With F0 terms in the weights, `--f0` gives F0's bag log-likelihood per row.
-* `tail`: a probe of where truths the ranking misses sit. The rows of the best row's formula below the ranking's
-  best 25 that are none of its answers by the scorer's key, ordered by the writer's likelihood alone (`answers_tail`).
-
-A ranking is (qid, ik14, smiles, formula, score), higher better. Its shortlist is each query's best `top` rows (the
-rows stage 2 reranked: it lifts them above the rest, so they are the best `top` of the served score). The writer
-gives log p(canonical spelling | the query's spectra, formula) for every shortlist row whose (query, formula) group
-has a rival to be ordered against, each group read under its own formula: the query's spectra are annotated with
-that formula's subformulas (`casmi.aligned.wdata.annotate`), as every hypothesis is in training. A group's rows then
-take the group's scores again in the order of z(score) + weight x z(writer), z within the group, so every group keeps
-its places in the query's order and only rows of one formula change places.
-
-Unread rows: a structure without a canonical spelling in the vocabulary, a formula outside the writer's elements, a
-query without a spectrum of a known adduct. Such a row counts as its group's mean writer score, and a group without
-a read row keeps its order. The evaluation that chose the weight reads exactly this (`casmi.fusion.fused`): there
-only the truth's formula group of each query was scored, which gives the truth the same rank as scoring every
-group, since no group's reordering moves another group's rows.
-
-A written structure is scored as a row is: the distinct structures of a query's samples (by InChIKey-14) are each
-read once, teacher-forced on the canonical spelling, under the formula they were written under. So one number orders
-rows and written structures alike; the summed probability of whichever spellings were sampled orders nothing by
-itself (it is one of the insert rule's columns, with the structure's place by it among the query's).
-
-Queries are read from a spectrum store as the writer's pack reads its own (`casmi.aligned.pack.Acquired`): the
-spectra of a known adduct in the query's order, the first `config.spectra` of them, their `PEAKS` heaviest peaks.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -72,15 +22,12 @@ RANKING = (*KEYS, "smiles", "formula", "score")
 
 
 def shortlisted(ranked: pl.DataFrame, top: int) -> pl.Series:
-    """Which rows of a ranking are its shortlist: each query's best `top` by score."""
     if ranked["score"].null_count() or not ranked["score"].is_finite().all():
         raise ValueError("a served ranking has a missing or non-finite score")
     return ranked.select(pl.col("score").rank("ordinal", descending=True).over("qid") <= top).to_series()
 
 
 def query_rows(queries: pl.DataFrame, spectra: SpectrumStore) -> tuple[np.ndarray, dict[int, np.ndarray]]:
-    """The store's spectra the writer reads (a known adduct), and per query its own among them as positions in
-    that selection, in the query's order."""
     known = spectra.adduct_id >= 0
     own = {int(q): np.asarray([s for s in sp if known[s]], np.int64) for q, sp in queries.select("qid", "spectra").iter_rows()}
     rows = np.concatenate([*own.values(), np.zeros(0, np.int64)])
@@ -89,8 +36,6 @@ def query_rows(queries: pl.DataFrame, spectra: SpectrumStore) -> tuple[np.ndarra
 
 
 def contested(short: pl.DataFrame, also: pl.DataFrame | None = None) -> pl.DataFrame:
-    """The shortlist rows a within-group order can move: those of a (query, formula) group of several rows, grouped
-    by query. And every row of the groups `also` (qid, formula), which written structures are measured against."""
     several = pl.len().over(GROUP) > 1
     if also is not None:
         asked = short.join(also.select(GROUP, asked=pl.lit(True)), on=GROUP, how="left", maintain_order="left")["asked"]
@@ -100,8 +45,6 @@ def contested(short: pl.DataFrame, also: pl.DataFrame | None = None) -> pl.DataF
 
 @dataclass
 class Served:
-    """A writer run on the GPU and the queries it serves, read as its pack's are."""
-
     model: object
     vocab: object
     device: object
@@ -112,10 +55,6 @@ class Served:
     pool: object = field(default=None, repr=False, compare=False)
 
     def reader(self, prior: bool, fp32: bool = False):
-        """The writer's `ListReader` with (or without) its formula-only pass, made once and reused by every pass: a
-        reader is a compiled `Scorer` and a CUDA graph per bucket, so a new one each pass compiles and captures again
-        (70-96 s a compile on the T4) and adds its buckets to the class's recompile count. The readers' graphs share
-        one pool: they never replay at once, and each copies its outputs out before the next batch."""
         from casmi.aligned.score import ListReader
 
         key = (prior, fp32)
@@ -142,10 +81,6 @@ class Served:
 
 def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, spelled: bool = False,
                 prior: bool = False) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, writer): the writer's log likelihood of the canonical spelling of each of `rows` (qid, ik14,
-    smiles, formula; grouped by query) given its query's spectra and its own formula; null where unread. `spelled`:
-    the rows' SMILES are canonical spellings already. `prior`: also `prior`, the same under the formula alone (a
-    second pass). And what was read, with its cost."""
     import torch
 
     from casmi import usage
@@ -185,15 +120,11 @@ def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, sp
 
 
 def top_formulas(ranked: pl.DataFrame) -> pl.DataFrame:
-    """(qid, formula): the formula of each query's best row (`best`'s order)."""
     return (ranked.sort("qid", "score", "ik14", descending=[False, True, False]).group_by("qid", maintain_order=True)
             .agg(pl.col("formula").first()))
 
 
 def _keyed(task: tuple) -> tuple[int, list[tuple[str, str, float, int]], int, int, int, dict]:
-    """A query's samples as its distinct structures: (InChIKey-14, canonical SMILES, sampled score, place by it
-    among the query's structures, from 1), a key once (its most sampled structure); and the counts of structures and
-    of distinct and valid spellings."""
     from rdkit import Chem
 
     from casmi import usage
@@ -210,12 +141,6 @@ def _keyed(task: tuple) -> tuple[int, list[tuple[str, str, float, int]], int, in
 
 
 def written(served: Served, formulas: pl.DataFrame, draws: int, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, smiles, formula, sampled, place, distinct, writer, prior): the distinct structures the writer
-    writes for each query of `formulas` (qid, formula) in `draws` samples under that formula
-    (`casmi.aligned.reach.Decoder`), by InChIKey-14, each with the log of its sampled spellings' summed probability,
-    its place by that among the query's `distinct` structures (as `casmi.aligned.reach` ranks them: by canonical
-    SMILES), and its likelihood as a row has one, with and without the spectra (`likelihoods`). A query without a
-    readable spectrum or with a formula outside the writer's elements writes nothing."""
     import torch
 
     from casmi import usage
@@ -260,14 +185,11 @@ def written(served: Served, formulas: pl.DataFrame, draws: int, work: Path, work
 
 
 def best(rows: pl.DataFrame, n: int) -> pl.DataFrame:
-    """(qid, ik14 list): each query's best `n` rows by score, ties by ik14 (`casmi.submit.top_answers`' order)."""
     return (rows.sort("qid", "score", "ik14", descending=[False, True, False]).group_by("qid", maintain_order=True)
             .agg(pl.col("ik14").head(n)))
 
 
 def fuse(short: pl.DataFrame, scores: pl.DataFrame, weight: float) -> tuple[pl.DataFrame, dict]:
-    """A shortlist (qid, ik14, formula, score) with its score fused with the writer's (`scores`: qid, ik14, writer;
-    `casmi.fusion.fused` within (query, formula)), and how much of it the writer read and moved."""
     t = short.join(scores, on=KEYS, how="left", maintain_order="left", validate="1:1")
     out = fused(t, "writer", weight, ("score",))
     read = pl.col("writer").is_not_null()
@@ -289,8 +211,6 @@ def fuse(short: pl.DataFrame, scores: pl.DataFrame, weight: float) -> tuple[pl.D
 
 @dataclass(frozen=True)
 class Stage:
-    """What a policy takes a ranking's answers from."""
-
     ranked: pl.DataFrame
     made: pl.DataFrame | None = None
     group: pl.DataFrame | None = None
@@ -316,14 +236,6 @@ WITHIN = 100
 
 
 def insert_columns(made: pl.DataFrame, group: pl.DataFrame) -> pl.DataFrame:
-    """`made` with the insert rule's columns (`INSERT`), `group` being the rows its structures are measured against:
-    wc_gap  its likelihood less the best of the group's rows (-30 where either is unread)
-    pmi     what the spectra add to its likelihood (0 where unread)
-    wl, ln_rank, margin   its sampled score (clipped to [-15, 0]), the log of its place by it, and that score less the query's best
-    ln_n    the log of the query's count of written structures
-    top_row the writer's first structure is a shortlist row
-    bmax    the group's best fused score at weight 1 (0 without a group)
-    no_wc   it has no likelihood"""
     over = pl.col("writer").max().alias("row_best"), pl.col("b").max().alias("bmax")
     t = made.join(group.group_by("qid").agg(over), on="qid", how="left", maintain_order="left")
     return t.with_columns(
@@ -335,8 +247,6 @@ def insert_columns(made: pl.DataFrame, group: pl.DataFrame) -> pl.DataFrame:
 
 
 def insert_candidates(stage: Stage) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """`answers_insert`'s structures to place (qid, ik14, smiles, s, at; `at` a half-integer place among the
-    ranking's rows) and the ranking's rows with their places (qid, ik14, smiles, at)."""
     place = (pl.int_range(pl.len()).over("qid") + 1).cast(pl.Float64)
     rows = stage.ranked.sort("qid", "score", "ik14", descending=[False, True, False]).select(*KEYS, "smiles", at=place)
     cand = insert_columns(stage.made, stage.group).filter(~pl.col("listed") & (pl.col("place") <= WITHIN))
@@ -355,13 +265,6 @@ def insert_candidates(stage: Stage) -> tuple[pl.DataFrame, pl.DataFrame]:
 
 
 def answers_insert(stage: Stage) -> pl.DataFrame:
-    """The ranking with written structures placed in it. A query's candidates are its first `insert` written
-    structures (by place, within `WITHIN`) that are no shortlist row. Each scores `INTERCEPT` + `INSERT` x its
-    columns + `bias`, and with k rows of its group having a b of at least that, it goes just above the group's row
-    k + 1 in the ranking's order (below the ranking's last row when the group has no such row). The rows keep their
-    order; at weight 1, where a group is in b's order, a structure sits below exactly the group's rows that score at
-    least it. A row beyond the shortlist that the writer wrote is such a structure, and leaves its place for the one
-    it is given. A query without a group has nothing placed."""
     cand, rows = insert_candidates(stage)
     place = (pl.int_range(pl.len()).over("qid") + 1).cast(pl.Float64)
     rows = rows.join(cand, on=KEYS, how="anti", maintain_order="left").with_columns(s=pl.lit(0.0))
@@ -370,11 +273,6 @@ def answers_insert(stage: Stage) -> pl.DataFrame:
 
 
 def answers_tail(stage: Stage) -> pl.DataFrame:
-    """The group's rows the ranking places below its best `MAX_RANK` of the query and does not answer with, by the
-    writer's likelihood (an unread row at the median of the query's read ones; ties in the ranking's order). A row is
-    answered when it carries the scorer's key of one of the ranking's own answers (`answered`): the ranking's
-    answers are its first `MAX_RANK` distinct keys, which reach below its best `MAX_RANK` rows past a tautomer pair,
-    and a tautomer of an answer would score as that answer."""
     tail = stage.group.filter((pl.col("rank") > MAX_RANK) & ~pl.col("answered"))
     tail = tail.with_columns(pl.col("writer").fill_null(pl.col("writer").median().over("qid")))
     tail = tail.sort("qid", "writer", "rank", descending=[False, True, False], nulls_last=True)
@@ -387,9 +285,6 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")
 
 @dataclass(frozen=True)
 class SlotFill:
-    """What `slot_fill` adds to `interleave`: the independent writer's run, the scorer's weights
-    (`casmi.absent.slotfill.Weights`), and F0's weights (`casmi.one.fserve.export`'s file) where the weights read F0."""
-
     aprime: Path
     weights: Path
     f0: Path | None = None
@@ -397,9 +292,6 @@ class SlotFill:
 
 def slot_fill_rows(ranked: pl.DataFrame, short: pl.DataFrame, out: pl.DataFrame, cand: pl.DataFrame, made: pl.DataFrame,
                    scores: pl.DataFrame) -> pl.DataFrame:
-    """`casmi.absent.slotfill.RAW` (with ik14 and smiles; A′ and F0 still to join) for each query's shortlist rows
-    and inserted structures: `ranked` is the fused ranking with `FLAGS`, `short` its shortlist, `out` `interleave`'s
-    answers, `cand` the inserted structures, `scores` the writer's likelihoods of shortlist rows (writer, prior)."""
     member = pl.any_horizontal([pl.col(c).fill_null(False) for c in FLAGS[:3]])
     listed = (short.select(*KEYS, "smiles").join(ranked.select(*KEYS, "score", *FLAGS), on=KEYS, how="left", validate="1:1")
               .join(scores.select(*KEYS, q="writer", prior="prior"), on=KEYS, how="left", validate="1:1")
@@ -425,7 +317,6 @@ def _keys(task: tuple[Callable[[str], str | None], list[str]]) -> list[str | Non
 
 
 def keyed(smiles: list[str], key: Callable[[str], str | None], workers: int, chunk: int = 512) -> pl.DataFrame:
-    """(smiles, key): `key` of each distinct SMILES, over `workers` processes."""
     smiles = sorted(set(smiles))
     with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
         keys = [k for part in pool.map(_keys, [(key, smiles[i:i + chunk]) for i in range(0, len(smiles), chunk)]) for k in part]
@@ -433,11 +324,6 @@ def keyed(smiles: list[str], key: Callable[[str], str | None], workers: int, chu
 
 
 def skeleton_text(smiles: str) -> str | None:
-    """`casmi.structure.skeleton.skeleton_of` the molecule as text, None where RDKit cannot sanitise the SMILES (it
-    has no metric key, so `distinct_rows` drops it): two drawings of one metric key share it (bonds to a metal cut
-    and hydrogens left out, as the key's InChI does), so rows of one query need keying only where they share it.
-    Sanitised, not `skeleton_digest`'s unsanitised read: written rows such as `C(=O)Cl(C)C` (a hypervalent
-    halogen) draw a skeleton but have no key, 0.03% of eval-list rows."""
     from rdkit import Chem
 
     from casmi.structure.skeleton import skeleton_of
@@ -448,13 +334,6 @@ def skeleton_text(smiles: str) -> str | None:
 
 def distinct_rows(raw: pl.DataFrame, workers: int, *,
                   skeleton: Callable[[str], str | None] = skeleton_text) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """`raw` (qid, ik14, smiles, release, ...) as bench v3's lists have it: each query's first row of each
-    `casmi.chem.metric_key` in release order, rows without one dropped (the release's issued order,
-    `scripts/toys/challenge_safe_placement.py`, which the slot fill's features were fitted on); and the rows dropped
-    (qid, ik14). Keys distinct rows apart only where they could meet: the metric key is computed only for rows that
-    share their query's skeleton with another row (24% of eval-list rows). A frozen
-    replay can pass its original skeleton function. Missing metric keys are
-    computed on the original spelling and saved in the shared store."""
     from casmi.eval.candidates import metric_keys
 
     tic = time.monotonic()
@@ -476,7 +355,6 @@ def distinct_rows(raw: pl.DataFrame, workers: int, *,
 
 
 def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path, workers: int = 1) -> tuple[pl.DataFrame, dict]:
-    """`out` (`interleave`'s answers) with the rows of `raw` given their slot-filled scores, and what moved."""
     from casmi.absent.slotfill import Weights, serve
 
     w = Weights.load(weights)
@@ -493,9 +371,6 @@ def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path, workers: in
 
 
 def answered(ranked: pl.DataFrame, rows: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """(qid, ik14, answered) of `rows` (qid, ik14, smiles): whether a row carries the scorer's key of one of the
-    ranking's answers as the frozen `casmi.submit.top_answers` takes them, its first `MAX_RANK` distinct keys among
-    each query's best 4 x `MAX_RANK` rows (ties by ik14; a row without a key takes no place)."""
     best_rows = (ranked.sort("qid", "score", "ik14", descending=[False, True, False]).group_by("qid", maintain_order=True)
                  .head(4 * MAX_RANK).select(*KEYS, "smiles"))
     from casmi.chem import scorer_key
@@ -518,10 +393,6 @@ ANSWERS = (*KEYS, "smiles", "score")
 def served_slot_fill(fill: SlotFill, queries: pl.DataFrame, spectra: SpectrumStore, stage: Stage,
                      short: pl.DataFrame, out: pl.DataFrame, scores: pl.DataFrame, formulas: pl.DataFrame, work: Path,
                      workers: int) -> tuple[pl.DataFrame, dict]:
-    """`slot_fill`'s second half, after `interleave`: the shortlist rows and inserted structures as the weights were
-    fitted on them (one row per metric key, `distinct_rows`; the twins leave the answers), the independent writer's
-    read of the served formula's rows and of the inserted structures (the rows it covered in the fit), F0's scores
-    where given, and the hypotheses refilled."""
     cand, _ = insert_candidates(stage)
     raw, twins, report = distinct_rows(slot_fill_rows(stage.ranked, short, out, cand, stage.made, scores), workers)
     out = out.join(twins, on=KEYS, how="anti")
@@ -548,8 +419,6 @@ def served_slot_fill(fill: SlotFill, queries: pl.DataFrame, spectra: SpectrumSto
 
 def served_f0(weights: Path, rows: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, device, work: Path,
               workers: int) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, f0) of `rows` (qid, ik14, smiles): F0's log-likelihood of each row summed over its query's spectra
-    (`casmi.one.fserve`), and the read's report."""
     import torch
 
     from casmi.one import fserve
@@ -564,11 +433,6 @@ def served_f0(weights: Path, rows: pl.DataFrame, queries: pl.DataFrame, spectra:
 def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, run: Path, policy: str, weight: float,
                    top: int, draws: int, insert: int, bias: float, work: Path, workers: int,
                    formulas: pl.DataFrame | None = None, fill: SlotFill | None = None) -> tuple[pl.DataFrame, dict]:
-    """The table a served ranking's answers are taken from under `policy` (`POLICIES`), and the stage's report
-    (also `work`/report.json): the fusion's (`fuse`), and with a writing policy what was written (`written`) and how
-    much of it the ranking lacks. `work` keeps the tables a policy reads: rows.parquet (the shortlist's likelihoods)
-    and written.parquet. `formulas` (qid, formula): what each query is written under where that is known (an
-    evaluation's truth), in place of its best row's formula."""
     if ranked.select(pl.struct(KEYS).is_duplicated().any()).item():
         raise ValueError("a served ranking repeats a candidate")
     if (policy == "slot_fill") != (fill is not None):
@@ -633,7 +497,6 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
 
 
 def placed(answers: pl.DataFrame, made: pl.DataFrame) -> dict:
-    """How much of each query's best `MAX_RANK` answers the writer wrote and the shortlist lacks."""
     new = made.filter(~pl.col("listed")).select(*KEYS, new=pl.lit(True))
     top = best(answers, MAX_RANK).explode("ik14").join(new, on=KEYS, how="left", maintain_order="left")
     per = top.group_by("qid", maintain_order=True).agg(first=pl.col("new").first().fill_null(False), n=pl.col("new").sum())
@@ -643,14 +506,12 @@ def placed(answers: pl.DataFrame, made: pl.DataFrame) -> dict:
 
 def writer_fused(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, run: Path, weight: float, top: int,
                  work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """A served ranking (`RANKING` and any other columns; rows keep their order) with its shortlist's score fused with
-    writer `run`'s likelihood, and the stage's report (also written to `work`/report.json)."""
     fused_rows, report = served_answers(ranked.select(RANKING), queries, spectra, run, "fused", weight, top, 0, 0, 0.0, work, workers)
     return ranked.update(fused_rows.select(*KEYS, "score"), on=KEYS), report
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ranked", type=Path, required=True, help="the served ranking: qid, ik14, smiles, formula, score")
     ap.add_argument("--test", type=Path, required=True, help="the queries' directory: queries.parquet, spectra_store")
     ap.add_argument("--run", type=Path, required=True, help="the writer's run directory (its best.pt)")

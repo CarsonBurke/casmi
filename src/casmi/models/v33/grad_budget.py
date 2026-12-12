@@ -1,10 +1,3 @@
-"""Decide how many live Forward blocks to keep instead of checkpointing.
-
-All quantities are shape estimates of *additional saved tensors*, not a
-guarantee about allocator workspace, total residency or other processes.
-The integer allowance is local to a single joint autograd graph.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

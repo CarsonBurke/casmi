@@ -1,10 +1,3 @@
-"""Attach sealed neutral transitions and multiplicities to new exposed offers only.
-
-The physical archive is indexed by raw position, not by post-admission rank.
-Match positions to the exact pre-existing scan carrier and ordered fragments.
-No spectra are inferred from the answer or repeated from another owner.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -82,7 +75,6 @@ def binding(pin):
 
 
 def positions(orders, owner, slot, addresses, sentinel, sid):
-    """Join addresses from the original menu and mark duplicates only after exact agreement."""
     rows, cols = np.nonzero(slot >= 0)
     n = len(rows)
     require(
@@ -128,7 +120,6 @@ def positions(orders, owner, slot, addresses, sentinel, sid):
 
 
 def compact(aliases, parts):
-    """Keep one 64-byte measurement per referenced archive address."""
     keys, index = np.unique(aliases, return_inverse=True)
     require(keys[0] >= 0 and keys[-1] < sum(map(len, parts)), "missing transition signature")
     moments = np.empty((len(keys), 2, 32), np.uint8)
@@ -157,7 +148,6 @@ def transitions(v, pos):
 
 
 def supplement():
-    """Restore just K1 drawing order. No deployments, labels or training masks."""
     coords = deployed.trajectory_site_deploy_inputs
     pin = deployed.deployment_offsets.receipt(deployed.deployment_repeat.PATH)["binding"]["coordinates"]
     doc = coords._doc(deployed.deployment_coordinates.ROOT, pin)
@@ -180,7 +170,6 @@ def supplement():
 
 
 def counts(v):
-    """Consume only molecular counts from older drawing dictionaries, including the B4 issue."""
     current = deployed._geometry(v)
     record = path_archive._receipt(primary.ROOT, path_ladder_virtual.PRIMARY, primary.binding())
     spec = {k: ("u1", (w["cuts"],)) for k, w in record["roles"].items()}
@@ -314,7 +303,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("geometry")
     with usage.Scope() as scope:
         run(parser.parse_args().geometry, scope)

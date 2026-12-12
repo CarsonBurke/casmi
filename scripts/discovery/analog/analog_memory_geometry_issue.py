@@ -1,5 +1,3 @@
-"""Signed absolute cooperative-reader increments on all raw C,H,W offers, never labels."""
-
 from __future__ import annotations
 
 import os
@@ -61,8 +59,6 @@ def prepare(rows, attached, role, tag):
 
 
 def shared(a, b, limit):
-    """Map one physical occurrence per owner and spelling back to the earlier projection."""
-
     def index(z):
         i, j = np.nonzero(z)
         return i, j, i * limit + z[i, j]

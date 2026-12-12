@@ -1,5 +1,3 @@
-"""Charge every raw query and separate formula and isomer gains on retained truths."""
-
 from __future__ import annotations
 
 import argparse
@@ -110,7 +108,6 @@ def describe(cell, rows, losses):
 
 
 def conditional_intervals(family, rows, losses, *, draws=8192):
-    """Unweighted retained acquisitions. Simultaneous across components and comparisons."""
     hit = rows["repeat"]["match"]
     columns = {}
     for a, b in COMPONENTS:
@@ -212,7 +209,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("fit")
     cli.add_argument("pin")
     cli.add_argument("role", choices=event.ROLES)

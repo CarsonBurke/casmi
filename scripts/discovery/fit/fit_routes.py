@@ -1,5 +1,3 @@
-"""Unlabelled, measured formula and carrier alternatives on the immutable FIT role."""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +54,6 @@ def binding():
 
 
 def select(n):
-    """A nested, fixed subset, independent of metadata, fold and answers."""
     require(0 < n <= N, "bad FIT extent")
     hashed = np.arange(N, dtype=np.uint32) * np.uint32(2654435761)
     return np.sort(hashed.argsort()[:n]).astype(np.int32)
@@ -71,7 +68,6 @@ def owners():
 
 
 def blocks(rows):
-    """Yield selected, complete training acquisitions, by owner, without loading molecule labels."""
     require(
         rows.dtype == np.int32
         and rows.ndim == 1

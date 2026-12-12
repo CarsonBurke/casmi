@@ -1,9 +1,3 @@
-"""Protect the complete pre-draw frame from new suffix-family training contacts.
-
-For an already embargoed supplemental pool only, include all source scans
-missing from the open physical prefix, independent of the actual assignment.
-"""
-
 import json
 from io import BytesIO
 from pathlib import Path

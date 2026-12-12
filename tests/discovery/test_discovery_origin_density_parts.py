@@ -1,5 +1,3 @@
-"""Frozen coefficient accounting. These fixtures never fit or load a model."""
-
 from types import SimpleNamespace
 
 import numpy as np

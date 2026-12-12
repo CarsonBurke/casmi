@@ -1,5 +1,3 @@
-"""Conditional product-ion evidence on IsoFormer's exact matched-edge geometry."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -25,7 +23,6 @@ LATENT_WIDTH = 16
 
 
 def retention_correction(odds: torch.Tensor, retains: torch.Tensor, enabled: torch.Tensor) -> torch.Tensor:
-    """Log probability relative to a neutral 50:50 odds adjustment, applied only for external carriers."""
     signed = torch.where(retains, odds, -odds).float()
     removed = -torch.expm1(-signed.abs())
     relative = torch.minimum(signed, torch.zeros_like(signed)) + torch.log1p(removed / (2.0 - removed))
@@ -41,12 +38,6 @@ def product_posterior(
     transfers: torch.Tensor,
     n_peaks: int,
 ) -> torch.Tensor:
-    """Competing explanations of an observed peak, with a uniform-noise alternative.
-
-    Native scores are log density ratios against noise, so the null has logit zero. The branch
-    adjusts probabilities of the already matched hypotheses. It leaves the forward emission's
-    unconditional product spectrum and its normalizer to kinetics.
-    """
     grids = torch.stack((native, native + correction), dim=-1).masked_fill(~real[:, None], -torch.inf)
     top = segment_amax(grids, peak, n_peaks + 1)[:n_peaks].clamp_min(0.0)
     safe = peak.clamp(max=n_peaks - 1)
@@ -67,11 +58,6 @@ def peer_contrast(
     ctx_mask: torch.Tensor,
     valid: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compare against other same-formula candidates in the native hard context.
-
-    Element counts are packed losslessly, four int16 counts into each int64 word. Arithmetic
-    on (batch, candidate, candidate) masks avoids a peak-by-candidate-pair intermediate.
-    """
     b, k, p, d = evidence.shape
     fields = formula.long().reshape(b, k, len(ELEMENTS) // 4, 4)
     shift = torch.arange(4, device=formula.device) * 16
@@ -90,14 +76,6 @@ def peer_contrast(
 
 
 class CarrierProduct(nn.Module):
-    """Read product and complement rows, cut depth, acquisition and explicit ion mechanism.
-
-    The cut head weights (fragment, H shift, water loss, isotope order) hypotheses. A separate
-    binary carrier head predicts retention/transfer from the same fragment and acquisition.
-    Both corrections start at zero. The total evidence adjustment gives the two heads a direct
-    learning signal even on a singleton edge and while the comparative projection is zero.
-    """
-
     def __init__(self, d_row: int, d_model: int, n_adducts: int):
         super().__init__()
         h = LATENT_WIDTH

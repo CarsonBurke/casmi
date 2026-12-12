@@ -1,5 +1,3 @@
-"""Label-free control, censoring and leave-one-out drift fixtures."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,9 +1,3 @@
-"""Restore observed instrument IDs on the signed 2,053-scan development projection.
-
-Only the development shim hardcoded the domain. True raw inputs use the serving
-mapper directly. A zero library ID is intentional in the serving contract.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -23,7 +17,6 @@ TRANSFER = "0165946e1283a3770082a9624e8d8c6cd6e5d8d7f836ed72787242e05850a6ff"
 
 
 def restore(sp, raw):
-    """Preserve every other packed column, including the original peak and graph axes."""
     require(
         sp.domain_id.shape == (len(raw),)
         and (sp.domain_id == 0).all()

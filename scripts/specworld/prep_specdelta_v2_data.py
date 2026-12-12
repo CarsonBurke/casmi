@@ -1,18 +1,3 @@
-"""Prepack Full-Corpus (`~250k-302.5k` clean library_open_v2 owners, M=8 analogs, F=44 features)
-and Eval Panels (H1-k128, NP500-k128, NP500-perm closed-Kuhn, NP500-perm registered table_perm,
-W1 Strict) for SpecDelta v2-FullCorpus.
-
-Preserves 100% of SpecDelta v1's hardened invariants:
-  - Strict V4 + SHA-256-verified opaque-H2 embargo (`casmi.chem.metric_keys()` bytes-decoded,
-    72,866 keys including `train_ik14s`).
-  - `store_row` HR scan lists (`<= 8` scans/owner) + exact-scan `SpecEmbed-v3` retrieval.
-  - `resolve_first_valid_precursor_and_carrier` (`[M+Na]+` exact carrier mass).
-  - Query-only top-`M=8` selection + per-candidate canonical `metric_key(A) == metric_key(C)` masking.
-  - Closed-Kuhn 1-to-1 SwapGuard derangement (`np500_perm`) AND exact 500/500 registered
-    `table_perm/queries.parquet` donor scan lists (`np500_perm_registered`) for Issuer v2.1 parity.
-  - Disk-backed `open_memmap` FP16 tensors + precomputed unique analog WL/peaks for low RSS & speed.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +84,6 @@ def build_registered_table_perm_map(
     cands_df: pl.DataFrame,
     perm_queries_path: Path = REGISTERED_PERM_QUERIES,
 ) -> dict[int, list[int]]:
-    """Map exact 500/500 registered `table_perm/queries.parquet` donor scan lists onto `bag_id`."""
     q_perm = pl.read_parquet(check_unsealed(perm_queries_path)).select("qid", "spectra")
     qb = cands_df.select("bag_id", "qid").unique()
     j = qb.join(
@@ -126,8 +110,6 @@ def prepack_sg_perm_issuer_v2(
     top_m: int = 8,
     n_threads: int = 4,
 ) -> dict:
-    """Prepack 100% of actual `sg_perm.parquet` candidate rows (24,787 rows, 500 qids) directly
-    from `mol_cache` against exact registered `table_perm/queries.parquet` donor scan lists."""
     t0 = time.monotonic()
     sgp = pl.read_parquet(check_unsealed(sg_perm_slate_path)).select("qid", "ik14", "metric_key", "smiles")
     q_perm = pl.read_parquet(check_unsealed(perm_queries_path)).select("qid", "spectra")
@@ -515,7 +497,6 @@ def prepack_training_corpus_v2(
     top_m: int = 8,
     n_threads: int = 8,
 ) -> dict:
-    """Prepack full V4+H2-clean `library_open_v2` corpus with precomputed analog caches & memmap outputs."""
     t0 = time.monotonic()
     forbid, sha_info = load_v4_h2_embargo_keys(DATA, verify_sha256=True)
     validate_specembed_index_compatibility(check_unsealed(LIB_SE3_DIR), se_ckpt_path=check_unsealed(SE3_CKPT))
@@ -903,7 +884,7 @@ def prepack_training_corpus_v2(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/specdelta_v2_20261205/packed")
     ap.add_argument("--n-owners", type=int, default=302_541)
     ap.add_argument("--k-cands", type=int, default=10)

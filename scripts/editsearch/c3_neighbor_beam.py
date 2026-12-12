@@ -1,4 +1,3 @@
-"""Nominate fixed-budget exact edits and rooted joins from sealed C3 neighbors."""
 from __future__ import annotations
 
 import argparse
@@ -70,7 +69,6 @@ def _products(task: tuple) -> tuple[list[dict], dict]:
 
 
 def _search(data, query, seeds, arms, wires, guide_wires, seen_by_arm, *, remaining: int) -> tuple[list[dict], dict]:
-    """Share edit menus across arms with the same observed query, horizon and guide."""
     if not query["spectra"] or not query["formula"]:
         return [], usage.process()
     try:
@@ -352,7 +350,7 @@ def propose(data: Path, slates: Path, out: Path, first: Path | None, score_root:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--slates", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)

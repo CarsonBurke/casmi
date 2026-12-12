@@ -1,5 +1,3 @@
-"""Freeze parent/delta choices and measured donor contacts before writing any graph."""
-
 from time import perf_counter
 
 import numpy as np
@@ -39,7 +37,6 @@ def binding():
 
 
 def top(values, candidates, k):
-    """Select an exact prefix, with the existing physical order breaking score ties."""
     if len(candidates) > k:
         sub = values[candidates]
         edge = np.partition(sub, -k)[-k]
@@ -48,7 +45,6 @@ def top(values, candidates, k):
 
 
 def choices(raw, table, score, flags):
-    """K global equations and K more constrained to a natural-product parent."""
     off = table["off"]
     groups = table["parent"]
     width = np.diff(off)[groups]

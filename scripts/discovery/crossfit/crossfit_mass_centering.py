@@ -1,5 +1,3 @@
-"""Measure how a change in catalogue scores transfers to other spectra of the same composition."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ def _vector(u, t, scale, delta, total, shared, size, block):
 
 @njit(cache=True)
 def intervention(uniform, treatment, scores, order, boundary, family, target):
-    """Linear passes with two scratch rows, independent of formula frequency."""
     n = len(order)
     count = np.zeros((n, 6, 2), np.int32)
     count[:, :, 0] = LIMIT

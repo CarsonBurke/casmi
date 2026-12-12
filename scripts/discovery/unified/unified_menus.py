@@ -1,5 +1,3 @@
-"""Build independent measured fragment menus. No catalogue success flags here."""
-
 from time import perf_counter
 
 import numpy as np

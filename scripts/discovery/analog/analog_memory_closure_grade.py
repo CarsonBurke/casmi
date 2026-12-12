@@ -1,5 +1,3 @@
-"""Matched physical grading after all three writer offers are sealed on a common key axis."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni In-Context Library & Rank-4 Co-Variation Pair Bias."""
-
 from __future__ import annotations
 
 import sys
@@ -57,7 +55,6 @@ def _make_library(
 
 
 def test_backward_compatibility_flag_false():
-    """use_in_context_library=False adds zero parameters and is bit-identical to baseline SpecUni."""
     cfg_off = _tiny_cfg()
     assert cfg_off.use_in_context_library is False
     torch.manual_seed(0)
@@ -74,7 +71,6 @@ def test_backward_compatibility_flag_false():
 
 
 def test_norag_parity_library_none_and_donor_valid_false():
-    """Exact NoRAG parity when library=None or donor_valid=False even with non-zero in-context weights."""
     cfg = _tiny_cfg()
     cfg.use_in_context_library = True
     torch.manual_seed(1)
@@ -99,7 +95,6 @@ def test_norag_parity_library_none_and_donor_valid_false():
 
 
 def test_step0_zero_init_parity_and_gradient_flow():
-    """Step-0 zero-init gives exact NoRAG parity AND non-zero gradients flow through fusion + cov bias."""
     cfg = _tiny_cfg()
     cfg.use_in_context_library = True
     cfg.in_ctx_drop_prob = 0.0
@@ -142,7 +137,6 @@ def test_step0_zero_init_parity_and_gradient_flow():
 
 
 def test_candidate_permutation_equivariance_with_library():
-    """Active In-Context Library + Rank-4 Co-Variation preserves exact candidate permutation equivariance."""
     cfg = _tiny_cfg()
     cfg.use_in_context_library = True
     torch.manual_seed(3)
@@ -190,7 +184,6 @@ def test_candidate_permutation_equivariance_with_library():
 
 
 def test_strict_same_metric_key_masking_and_conditioning_dropout():
-    """Unauthorized same_metric_key is completely masked; conditioning dropout=1.0 gives exact NoRAG parity."""
     cfg = _tiny_cfg()
     cfg.use_in_context_library = True
     cfg.in_ctx_drop_prob = 1.0
@@ -247,7 +240,6 @@ def test_strict_same_metric_key_masking_and_conditioning_dropout():
 
 
 def test_assemble_perm_library_evidence():
-    """50% perm bags get shifted peak/donor + bag i's pair with same_key=False; 50% get zeroed NoRAG."""
     lib_r = _make_library(B_q=4, C=5, P=12, R=4)
     lib_r.same_key[:] = True
     lib_r.same_metric_key[:] = True

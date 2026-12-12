@@ -1,5 +1,3 @@
-"""Signed physical inputs. Both historical menus share the same acquisition axis."""
-
 from scripts.discovery import atom_measurement_store as store
 
 PINS = {

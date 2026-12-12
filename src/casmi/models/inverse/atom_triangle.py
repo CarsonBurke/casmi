@@ -1,5 +1,3 @@
-"""Directed pair routing between complementary ion-assignment heads."""
-
 import torch
 from torch import nn
 

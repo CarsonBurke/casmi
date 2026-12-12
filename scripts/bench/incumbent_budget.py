@@ -1,5 +1,3 @@
-"""Account for every incumbent GPU lease before admitting another slice."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,7 @@ def leases(ledger: dict, stage: str) -> tuple[int, int]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--limit", type=int, required=True)

@@ -1,5 +1,3 @@
-"""Small isolated controls for interpreting a frozen physical preference."""
-
 from types import SimpleNamespace
 
 import numpy as np

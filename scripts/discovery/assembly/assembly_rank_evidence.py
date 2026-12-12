@@ -1,5 +1,3 @@
-"""Candidate-local physical evidence shared between conditional fit and evaluation."""
-
 import numpy as np
 from numba import njit
 
@@ -11,14 +9,12 @@ N_FEATURES = WIDTH * 4 + 4
 
 
 def measurements(scans):
-    """Same raw peak projection as site localization. No other arm or acquisition."""
     mz, w, kind, off = observed(scans, scans)
     return mz, w[:, 0].copy(), kind, off
 
 
 @njit(cache=True, nogil=True)
 def features(paths, spectrum):
-    """Marginal coverage at each depth, giving a single vote to repeated explanations."""
     mz, weights, kind, off = spectrum
     out = np.zeros(N_FEATURES)
     marks = np.zeros((2, len(mz)), np.int64)

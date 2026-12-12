@@ -1,5 +1,3 @@
-"""Synthetic packed rosters and graph-major joins without a Forward checkpoint."""
-
 from types import SimpleNamespace
 
 import numpy as np

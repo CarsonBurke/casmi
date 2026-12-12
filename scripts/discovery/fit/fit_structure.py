@@ -1,5 +1,3 @@
-"""Issue two family-complement Structure producers with donor-only catalogue sampling."""
-
 from __future__ import annotations
 
 import argparse
@@ -186,7 +184,6 @@ def run(plan, pin, *, profile):
 
 
 def load(pin):
-    """Return FIT owners, model index per owner and the two authenticated CUDA models."""
     path = panel_ancestry._path(ROOT / "fit.json")
     panel_ancestry._identity(path)
     doc = read_receipt(path, pin)
@@ -234,7 +231,7 @@ def load(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "verify"])
     parser.add_argument("--pin")
     args = parser.parse_args()

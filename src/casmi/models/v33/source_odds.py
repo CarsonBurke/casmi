@@ -1,5 +1,3 @@
-"""Catalogue and generated probability conditional on an answer in the slate."""
-
 from __future__ import annotations
 
 import torch
@@ -16,20 +14,6 @@ def _partition(logits: torch.Tensor, masks: torch.Tensor, present: torch.Tensor)
 
 
 class SourceOdds(nn.Module):
-    """Use spectral weights to price a learned observation within each source.
-
-    Write e for detached physical scores, u for the learned proposal and
-    reference evidence, d for the existing context residual. For source s,
-
-        log mass(s) = max(e_s) + log E[exp(u) | softmax(e_s)]
-        log P(k | s) = log_softmax(e_s + u_s + d_s)[k]
-
-    The final softmax normalizes the two masses. Uniformly replicating one
-    source leaves its mass unchanged at fixed evidence. Popularity may order
-    catalogue keys through d without affecting either mass. Missing sources
-    have no valid keys. The outside event is trained separately.
-    """
-
     def __init__(self, hidden: int) -> None:
         super().__init__()
         self.support = nn.Sequential(nn.Linear(16, hidden), nn.SiLU(), nn.Linear(hidden, 1))
@@ -44,7 +28,6 @@ class SourceOdds(nn.Module):
         bag: torch.Tensor,
         valid: torch.Tensor,
     ) -> torch.Tensor:
-        """Return the additive Stream B correction in the physical score gauge."""
         with torch.autocast(physical.device.type, enabled=False):
             e = physical.detach().float().masked_fill(~valid, 0.0)
             generated = context[..., 0] > 0.5
@@ -70,7 +53,6 @@ class SourceOdds(nn.Module):
 def _cell_shift(
     relative: torch.Tensor, local: torch.Tensor, valid: torch.Tensor, cell: torch.Tensor
 ) -> torch.Tensor:
-    """Per-key log Z(physical) minus log Z(physical + local), inside one source and formula."""
     values = torch.stack((relative, relative + local), -1)
     index = cell[..., None].expand_as(values)
     masked = values.masked_fill(~valid[..., None], -torch.inf)
@@ -84,19 +66,6 @@ def _cell_shift(
 
 
 class CalibratedSource(nn.Module):
-    """Separate source probability from conditional comparisons within each formula.
-
-    Given detached physical logits e, source s and formula f:
-
-      log odds(generated) = intercept + scale * (max e_generated - max e_catalogue)
-      P(f | s) = sum of softmax(e_s) on f
-      P(key | s, f) = softmax(e + local) within (s, f)
-
-    The calibration never reads route or popularity features. Its slope is
-    positive and starts at one. Direct reference observations, physical
-    confidence and acquisition summaries may calibrate the source decision.
-    """
-
     def __init__(self) -> None:
         super().__init__()
         self.calibration = nn.Linear(10, 2)

@@ -1,5 +1,3 @@
-"""Compare common-state evidence at identical per-peak marginal likelihoods."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ REFERENCE = {
 
 
 def subsets(menu, target, first, second, signature):
-    """Use exact primary, chain and ring bitsets. Distinct peaks count once."""
     masks = typed.subsets(menu, target, first, second)
     active = masks["different_k1"] | masks["same_k1_different_k2"] | masks["both"]
     i = np.arange(len(target))
@@ -43,7 +40,6 @@ def subsets(menu, target, first, second, signature):
 
 
 def restore(role, owners, menu, signature, family, target):
-    """Read the same product prefixes as the earlier ancestry audit."""
     path = typed.event.ROOT / typed.TRIAL / (role + "_grade.json")
     require(path.resolve() == path.absolute() and digest(path) == REFERENCE[role], "changed audit")
     ref = json.loads(path.read_bytes())
@@ -72,12 +68,10 @@ def restore(role, owners, menu, signature, family, target):
 
 
 def score_class(gap, start):
-    """Conditional on the answer and its rivals, one normalizer per owner."""
     return np.logaddexp(0.0, np.logaddexp.reduceat(-gap, start))
 
 
 def resolution(delta):
-    """Raw differences can contain round-off from the two marginal reductions."""
     x = np.abs(delta)
     return dict(
         n=len(delta),
@@ -91,11 +85,6 @@ def resolution(delta):
 
 
 def evidence(before, after, difference, start, owner):
-    """Exact gain and endpoint slopes of a common-state intervention.
-
-    Each input is a flat array of truth minus rival log scores. 'difference'
-    uses raw FP32 model responses widened separately, without any retrieval term.
-    """
     require(
         np.allclose(after - before, difference, rtol=0, atol=1e-10),
         "the intervention changed another within-formula input",
@@ -117,7 +106,6 @@ def evidence(before, after, difference, start, owner):
 
 
 def compare(use, target, family, rows, scores, effects, *, draws=8192):
-    """An eligible owner has one vote, regardless of the number of rivals."""
     r, c = np.nonzero(use)
     i, start, owner, count = np.unique(r, return_index=True, return_inverse=True, return_counts=True)
     out = dict(owners=len(i), pairs=len(r), families=len(np.unique(family[i])))
@@ -198,7 +186,7 @@ def extra(role, owners, menu, signature, family, target, rows, values, effects):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(REFERENCE))
     args = parser.parse_args()

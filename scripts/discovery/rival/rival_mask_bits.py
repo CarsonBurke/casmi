@@ -1,5 +1,3 @@
-"""Stream exactly ordered H proposals and native controls through Structure projection."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -30,7 +28,6 @@ def key(sid, op):
 
 
 def cached():
-    """Only raw recipes and bytes. The old cache cannot add or remove a proposal."""
     parts = []
     for tag, pin in PINS.items():
         root = prep.ROOT / tag

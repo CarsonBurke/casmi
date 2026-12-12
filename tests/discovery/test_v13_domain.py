@@ -1,5 +1,3 @@
-"""Pre-guided domain replay invariants."""
-
 import numpy as np
 import polars as pl
 

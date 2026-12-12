@@ -1,5 +1,3 @@
-"""Count exact raw formula windows and the conditional reach they preserve on TRAIN."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +44,6 @@ class Grid:
 
 
 def observations():
-    """Keep complete declared receiver bags, without target or prior access."""
     rows = panel_nested.Plan().rows(0)
     require(grammar.sha(rows) == energy_moments.RECEIVER_PAIRS, "wrong acquisition roster")
     owners = np.unique(rows[:, 1])
@@ -103,7 +100,6 @@ def observations():
 
 
 def windows(grid, centers, ppm=20, floor=0.004):
-    """Return sorted packed (owner, group) codes and best standardized mass distance."""
     owners, x, filters = zip(*centers, strict=True)
     x = np.asarray(x)
     tolerance = np.maximum(x * ppm * 1e-6, floor)
@@ -130,7 +126,6 @@ def windows(grid, centers, ppm=20, floor=0.004):
 
 
 def heads(code, cost, n):
-    """Give 1-based ranks, with catalogue order breaking exact mass ties."""
     bag = code // n
     order = np.lexsort((code, cost, bag))
     start = np.flatnonzero(np.r_[True, np.diff(bag[order]) != 0])

@@ -1,5 +1,3 @@
-"""One output string and exact graph per certificate in an isolated deployment cache."""
-
 from __future__ import annotations
 
 import base64

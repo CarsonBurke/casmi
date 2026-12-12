@@ -1,5 +1,3 @@
-"""Publish all six raw-physical interventions atomically, before inspecting any answer."""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,7 +73,6 @@ def proof():
 
 
 def carrier_only(virtual):
-    """Use the already computed alternative carriers, ignoring product isotope changes."""
     off, hits = observed_bridge.incidence(virtual.index, virtual.values, virtual.source)
     return replace(virtual, hit_off=off, hits=hits, isotope=np.zeros(len(hits), np.uint8))
 
@@ -165,7 +162,6 @@ def publish(scope):
 
 
 def load(pin):
-    """Authenticate the complete locked comparison on both roles, before any opening."""
     root = ROOT / "scores"
     require(
         root.resolve() == root.absolute()

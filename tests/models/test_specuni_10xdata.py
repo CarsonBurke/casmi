@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni-10xData streaming V4-clean bag generator & SpecDenoise train/eval parity."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ from casmi.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr, c
 
 
 def _make_synthetic_expanded_source() -> V4ExpandedBagSource:
-    """Tiny synthetic V4ExpandedBagSource with 6 owners across 2 formula groups + DB & 10-ppm rivals."""
     owner_row = np.array([0, 1, 2, 3, 4, 5], dtype=np.int32)
     owner_group = np.array([10, 10, 10, 10, 20, 20], dtype=np.int32)
     owner_mass = np.array([300.1000, 300.1000, 300.1000, 300.1000, 300.1015, 300.1015], dtype=np.float64)
@@ -114,7 +111,6 @@ def test_specuni_config_denoise_mode_backward_compat():
 
 
 def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
-    """On-the-fly FastBagPacker(denoise_cfg=ABC) must be 100% bit-identical to denoise_packed_spectra."""
     packed_dir = ROOT / "data/tmp/iso_unified_20261124/switch-pack/packed"
     if not packed_dir.is_dir():
         pytest.skip("switch-pack not present")
@@ -179,7 +175,6 @@ def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
 
 
 def test_same_formula_weighting_and_threshold():
-    """compute_same_formula_weights zeroes sparse owners, scales up to target, and normalizes active mean to 1.0."""
     from casmi.specuni.data import sample_weighted_epoch_order
 
     base_w = np.array([0.5, 2.5, 2.0, 0.5, 2.5], dtype=np.float64)
@@ -230,7 +225,6 @@ def test_v4_expanded_source_strict_zero_exposure():
 
 
 def test_freeze_head1_bit_identical_after_optimizer_steps():
-    """--freeze-head1 keeps forward_v5 bit-identical in model & EMA across 2 optimizer steps while Heads 2 & 3 update."""
     import copy
 
     from casmi.specuni.losses import build_l2sp_anchors, build_specuni_param_groups, compute_specuni_loss

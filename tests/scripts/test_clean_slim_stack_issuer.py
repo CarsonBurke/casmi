@@ -1,5 +1,3 @@
-"""Unit tests for Clean Slim-Stack Open-Support Issuer v1 (Pillar 2)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -214,8 +212,6 @@ def _make_synthetic_slate(n_q: int = 4, n_db: int = 8, n_nd: int = 4, n_p2: int 
 
 
 class _DummyBooster:
-    """Minimal deterministic booster stub for fast algebraic unit tests."""
-
     def __init__(self, weights: np.ndarray) -> None:
         self.weights = np.asarray(weights, dtype=np.float64)
 
@@ -393,11 +389,6 @@ def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
 
 
 def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> None:
-    """Verify:
-    1. A Tier-2 C1 boost (`c1_prob=0.70`, `phys_gap > c1_phys_confirm_gap` but `<= c1_hi_phys_veto_gap`)
-       that pushes a candidate to Rank 1 is counted in `c1_boosted_r1_queries` (for SwapGuard `perm_c1_fp`).
-    2. A physics-vetoed C1 candidate (`phys_gap > c1_hi_phys_veto_gap`) does not promote and reverts to `u_phys`.
-    """
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=41)
     df = df.with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
@@ -831,12 +822,6 @@ def test_terminal_swapguard_tie_aware_spearman() -> None:
 
 
 def test_fit_gate_v21_whole_row_resampling_and_5x_duplication_invariance(tmp_path: Path) -> None:
-    """Verify v2.1 FitGateV2Model joint whole-row resampling of non-truth W1 training DB decoys:
-    1. Automatically lowers deadband when genuinely orthogonal extra physics sensors are attached.
-    2. Duplicating sensors 5x (identical correlated copies) leaves deadband & gate activation
-       UNCHANGED (proves cross-sensor correlations are preserved; independent resampling would shrink!).
-    3. Strictly respects `row_decoy_tr_mask` (truth rows excluded from decoy null pool).
-    """
     df = _make_synthetic_slate(n_q=12, n_db=8, n_nd=0, n_p2=0, seed=71)
     rng = np.random.default_rng(72)
     plug_p = tmp_path / "extra_5eng.parquet"
@@ -885,13 +870,6 @@ def test_fit_gate_v21_whole_row_resampling_and_5x_duplication_invariance(tmp_pat
 
 
 def test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys(tmp_path: Path) -> None:
-    """Verify v2.1 audit-clean C1 safeguards:
-    1. `sdelta_x_no_c1` lives strictly in `x_full` ONLY (excluded from `x_phys` and `x_nondb_sa`).
-    2. `u_phys_c1_safe` has exact 0.0 ULP SpecDelta isolation (0% of `u_phys_booster` and 0% of
-       `plug_sdelta_score__z`), so arbitrary `sdelta_score` perturbations cannot affect C1 confirmation/veto.
-    3. A physics-vetoed C1 candidate reverts its `score_db` cleanly to `u_phys` so it can NEVER
-       ride C1 features in `u_full` to Rank 1 while bypassing `perm_c1_fp`.
-    """
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=81)
     df = df.with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.92).otherwise(0.0).alias("c1_prob"),
@@ -929,8 +907,6 @@ def test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys(tmp_
 
 
 def test_terminal_swapguard_common_candidate_rho_and_coverage_floor() -> None:
-    """Verify full-slate common-candidate Spearman rho catches identical rank order even when
-    Top-25 issued sets are completely disjoint, and enforces `n_common_comparable >= max(10, 0.80 * n_total)`."""
     import importlib.util
     import math
 
@@ -966,8 +942,6 @@ def test_terminal_swapguard_common_candidate_rho_and_coverage_floor() -> None:
 
 
 def test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip() -> None:
-    """Verify `_count_c1_counterfactual_r1_flips` catches a Rank-1 flip caused by a below-tier
-    verified C1 feature (`c1_prob=0.10 < 0.65`, `c1_has_2peaks=1.0`) acting through `u_full`."""
     import importlib.util
 
     script_path = Path(__file__).resolve().parents[2] / "scripts/specworld/train_eval_clean_slim_issuer.py"
@@ -999,10 +973,6 @@ def test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip() -> None:
 
 
 def test_v22_arbitration_invariants() -> None:
-    """Verify Issuer v2.2 arbitration invariants:
-    1. `sa_low_ch_cap` caps Stage-A non-DB challengers above the DB tail when `jdiff_q < 0.85`.
-    2. `prior_trust` stays 1.0 when `u_full` and `u_phys` agree at Rank 1.
-    """
     df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=10, n_p2=0, seed=101).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("e2e_score"),
@@ -1031,7 +1001,6 @@ def test_v22_arbitration_invariants() -> None:
 
 
 def test_v22_prior_trust_tiebreak_row_order_invariant() -> None:
-    """Reversing 4 tied DB rows must leave `prior_trust` and Rank-1 `metric_key` bit-identical."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=111).with_columns(
         pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("fwd6_lce_bilat"),
         pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("e2e_score"),
@@ -1072,7 +1041,6 @@ def test_v22_prior_trust_tiebreak_row_order_invariant() -> None:
 
 
 def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
-    """With 20 DB + 10 Stage-A + 5 zero-margin Pass-2 rows, Pass-2 tail must sit below BOTH DB and Stage-A."""
     df = _make_synthetic_slate(n_q=1, n_db=20, n_nd=10, n_p2=5, seed=121).with_columns(
         pl.when(pl.col("is_db")).then(3.0).when(pl.col("is_stagea")).then(1.5).otherwise(2.5).alias("fwd6_lce_bilat"),
         pl.when(pl.col("is_db")).then(0.75).when(pl.col("is_stagea")).then(0.60).otherwise(0.65).alias("fwd6_explained"),
@@ -1090,8 +1058,6 @@ def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
 
 
 def test_v22_duplicate_winning_db_row_bit_identical() -> None:
-    """Duplicating the winning DB row on a serving slate with Pass-2 candidates must leave
-    `issue_top25` ranks and scores bit-for-bit invariant (zero log(2) dilution or margin collapse)."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=3, seed=131).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
         .when(pl.col("is_db")).then(1.0)
@@ -1140,9 +1106,6 @@ def test_v22_duplicate_winning_db_row_bit_identical() -> None:
 
 
 def test_v22_full_issue_top25_duplicate_nonwinning_winning_and_tautomer_db_invariant() -> None:
-    """End-to-end `issue_top25(df)` (including query-relative feature transforms) must be
-    bit-for-bit invariant to duplicating a NON-winning DB row, a WINNING DB row, or adding
-    a weaker tautomer copy sharing the same canonical `metric_key`."""
     df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=2, n_p2=2, seed=141)
     feats0 = extract_clean_slim_features(df, slim_engines=True)
     issuer = _make_stub_issuer(feats0, fg_bias=+6.0, abs_bias=-0.5)
@@ -1174,8 +1137,6 @@ def test_v22_full_issue_top25_duplicate_nonwinning_winning_and_tautomer_db_invar
 
 
 def test_v22_extra_physics_rep_tiebreak_row_order_invariant() -> None:
-    """Same-key rows tied on `(fwd6_lce, e2e, e2e_v2, s1u_v5)` but differing in `sdelta_score`
-    must yield identical Rank 1, scores, and emitted SMILES under full row reversal."""
     df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=151).with_columns(
         pl.Series("sdelta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
     )
@@ -1199,8 +1160,6 @@ def test_v22_extra_physics_rep_tiebreak_row_order_invariant() -> None:
 
 
 def test_v22_keto_enol_tautomer_always_emits_stronger_smiles() -> None:
-    """Reversing a keto/enol tautomer pair sharing `metric_key` must ALWAYS emit the stronger
-    tautomer SMILES (never the weaker enol) at identical rank & score."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=161).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(0.0).alias("fwd6_lce_bilat"),
@@ -1236,7 +1195,6 @@ def test_v22_keto_enol_tautomer_always_emits_stronger_smiles() -> None:
 
 
 def test_v22_e2e_tta_rep_tiebreak_row_order_invariant() -> None:
-    """Same-key rows differing ONLY in `e2e_tta_score`, reversed, must yield identical Rank 1 & SMILES."""
     df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=171).with_columns(
         pl.Series("e2e_tta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
     )
@@ -1259,9 +1217,6 @@ def test_v22_e2e_tta_rep_tiebreak_row_order_invariant() -> None:
 
 
 def test_v22_c1_vetoed_enol_never_beats_nonvetoed_keto_smiles() -> None:
-    """When a C1-vetoed enol has a higher pre-veto `score_db` than its non-vetoed keto
-    counterpart sharing `metric_key`, final dedup MUST use post-veto `score_db` and ALWAYS
-    emit the non-vetoed keto SMILES regardless of row order."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=181).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
@@ -1304,8 +1259,6 @@ def test_v22_c1_vetoed_enol_never_beats_nonvetoed_keto_smiles() -> None:
 
 
 def test_v22_identical_physics_smiles_different_catalogue_row_order_invariant() -> None:
-    """Reversing two rows with identical `metric_key`, identical physics, and identical SMILES
-    differing ONLY in catalogue/prior counts must leave Rank 1, scores, and SMILES invariant."""
     df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=191)
     dup_hi_prior = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
         pl.lit(5000.0).alias("pc_synonyms"),
@@ -1326,8 +1279,6 @@ def test_v22_identical_physics_smiles_different_catalogue_row_order_invariant() 
 
 
 def test_v22_identical_scores_smiles_different_formula_row_order_invariant() -> None:
-    """Reversing two same-key, same-SMILES, same-score rows differing ONLY in `formula`
-    (one non-empty, one empty/null) must leave Rank 1, scores, and SMILES invariant."""
     df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=201)
     dup_empty_formula = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
         pl.lit("").alias("formula"),
@@ -1345,9 +1296,6 @@ def test_v22_identical_scores_smiles_different_formula_row_order_invariant() -> 
 
 
 def test_v22_nested_list_column_ignored_cleanly() -> None:
-    """Passing unused nested/temporal/binary columns (`List`, `Duration`, `Datetime`, `Date`,
-    `Binary`, `Struct`) into `issue_top25` must never raise `InvalidOperationError` and must
-    yield bit-identical output."""
     from datetime import date, datetime, timedelta
 
     df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=1, n_p2=1, seed=211)
@@ -1371,8 +1319,6 @@ def test_v22_nested_list_column_ignored_cleanly() -> None:
 
 
 def test_v23_pure_physics_arbiter_zero_prior_leak_and_duplicate_invariance() -> None:
-    """Verify v2.3 SA arbiter features contain ZERO prior/u_full columns, are 0.0 ULP invariant
-    to arbitrary catalogue prior perturbations, and are bit-identical under SA_nd/DB duplication & reversal."""
     from casmi.specworld.clean_slim_issuer import SA_ARBITER_FEATURE_NAMES, build_query_arbiter_features
 
     assert "db_u_full_ent" not in SA_ARBITER_FEATURE_NAMES
@@ -1409,8 +1355,6 @@ def test_v23_pure_physics_arbiter_zero_prior_leak_and_duplicate_invariance() -> 
 
 
 def test_v23_pure_physics_r1_guard_blocks_low_phys_allows_high_phys() -> None:
-    """Verify v2.3 pure-physics R1 guard: when pi_eff >= sa_r1_pi_floor, an SA_edit candidate
-    beating DB on pure physics takes Rank 1, whereas one losing on pure physics is capped below Rank 1."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=3, n_p2=0, seed=231)
     feats = extract_clean_slim_features(df, slim_engines=True)
     issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
@@ -1436,7 +1380,6 @@ def test_v23_pure_physics_r1_guard_blocks_low_phys_allows_high_phys() -> None:
 
 
 def test_v23_su32_plugin_allowlist_and_nondb_raw_gaps_prior_free() -> None:
-    """Verify `su32_*` is allowed as pure-physics plug-in and `x_nondb_sa` exposes prior-free raw gaps."""
     from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
 
     assert is_allowed_extra_physics_col("su32_score")
@@ -1453,9 +1396,6 @@ def test_v23_su32_plugin_allowlist_and_nondb_raw_gaps_prior_free() -> None:
 
 
 def test_v23_single_row_r1_guard_blocks_enol_borrowing_keto_physics() -> None:
-    """Verify P1 #2 single-row canonical Rank-1 guard: adding a weaker-`u_nd` physics-supported
-    keto row of the SAME `metric_key` NEVER lets an unsupported (or low-physics) enol row
-    borrow keto's physics to steal Rank 1."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=251)
     keto_row = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
         pl.lit("KETO_SMILES").alias("smiles"),
@@ -1491,9 +1431,6 @@ def test_v23_single_row_r1_guard_blocks_enol_borrowing_keto_physics() -> None:
 
 
 def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
-    """Verify P1 #2 tie-break invariance: reversing two same-key SA_nd rows tied on
-    `(u_nondb_sa, u_phys, smiles)` where only one has finite `raw_s1u` MUST produce
-    bit-identical Rank-1 decisions and scores."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=1, n_p2=0, seed=261)
     row_fin = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
         pl.lit("SAME_SMILES").alias("smiles"),
@@ -1525,12 +1462,6 @@ def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
 
 
 def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Path) -> None:
-    """Verify `FitGateV2Model` is strictly candidate-local & 0.0 ULP slate-independent:
-    1. Uses ONLY the 4 candidate-local base sensors (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`),
-       NEVER rival-coupled plug-ins (`su31_*`, `sdelta_*`).
-    2. Mutating `SA_wri` rows, removing all `SA_wri` rows, or perturbing `su31_*`/`sdelta_*` on
-       DB and non-DB rows causes exact 0.0 ULP change in `FitGateV2Model.predict_j_max`.
-    """
     df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=311).with_columns(
         pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
         pl.lit(False).alias("is_edit_stagea"),
@@ -1575,8 +1506,6 @@ def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Pat
 
 
 def test_fit_gate_v2_adding_sawri_rows_and_mixed_flags_zero_ulp() -> None:
-    """Adding new `SA_wri` rows (even with extreme scores or `is_edit_stagea=True` accidentally set)
-    MUST have exact 0.0 ULP effect on `FitGateV2Model.predict_j_max`."""
     df_base = _make_synthetic_slate(n_q=4, n_db=6, n_nd=0, n_p2=0, seed=333)
     f_base = extract_clean_slim_features(df_base, slim_engines=True)
     q_tr = np.ones(len(f_base.unique_qids), dtype=np.bool_)
@@ -1598,8 +1527,6 @@ def test_fit_gate_v2_adding_sawri_rows_and_mixed_flags_zero_ulp() -> None:
 
 
 def test_fit_gate_v2_writer_e2e_tta_mutation_zero_ulp_invariant() -> None:
-    """Mutating ONLY `SA_wri` `e2e_tta_score` on a multi-query slate MUST cause exact
-    0.0 ULP change in BOTH `FitGateV2Model.predict_j_max` and `q_fit_feats` across every query."""
     df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=341).with_columns(
         pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
         pl.lit(False).alias("is_edit_stagea"),
@@ -1617,9 +1544,6 @@ def test_fit_gate_v2_writer_e2e_tta_mutation_zero_ulp_invariant() -> None:
 
 
 def test_fit_gate_v2_db_nan_stock_writer_tta_zero_ulp_invariant() -> None:
-    """When DB rows have NaN stock scores (`e2e_v10=NaN`) and `SA_wri` rows have finite
-    stock + mutated `e2e_tta_score`, `_db_anchored_centered_tta` MUST NEVER fall back to
-    writer rows outside `anchor_mask` (exact 0.0 ULP invariance of `j_max` and `q_fit_feats`)."""
     df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=347).with_columns(
         pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
         pl.lit(False).alias("is_edit_stagea"),
@@ -1638,9 +1562,6 @@ def test_fit_gate_v2_db_nan_stock_writer_tta_zero_ulp_invariant() -> None:
 
 
 def test_fit_gate_v2_removing_writer_finite_stock_zero_ulp_invariant() -> None:
-    """When DB rows have NaN stock (`e2e_v10=NaN`) and `SA_wri` rows have finite stock,
-    removing ALL `SA_wri` rows MUST leave `FitGateV2Model.predict_j_max` and `q_fit_feats`
-    0.0 ULP identical (stock-vs-base branch choice strictly respects `anchor_mask`)."""
     df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=353).with_columns(
         pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
         pl.lit(False).alias("is_edit_stagea"),
@@ -1656,8 +1577,6 @@ def test_fit_gate_v2_removing_writer_finite_stock_zero_ulp_invariant() -> None:
 
 
 def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
-    """Verify `sa_phys_elig_require_s1u=True` (default) vs `False` on an `SA_wri` row
-    with finite `su31_score`/`sdelta_score` (`has_core_phys=True`) and `s1u_v5=NaN`."""
     df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=1, n_p2=0, seed=321).with_columns(
         pl.when(~pl.col("is_db")).then(pl.lit(float("nan"))).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
     )
@@ -1687,9 +1606,6 @@ def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
 
 
 def test_fwd6v2_allowlist_and_substitute_preserves_pass2(tmp_path: Path) -> None:
-    """Verify `fwd6v2_` prefix is allowlisted and `substitute_fwd6v2=True` replaces legacy
-    `fwd6_lce_bilat`/`fwd6_explained` on Stage-A rows while coalescing Pass-2 rows and keeping
-    `fwd6v2_lce_stock` as an extra physics column without duplicating substituted columns."""
     from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
 
     assert is_allowed_extra_physics_col("fwd6v2_lce_bilat")
@@ -1730,7 +1646,6 @@ def test_fwd6v2_allowlist_and_substitute_preserves_pass2(tmp_path: Path) -> None
 
 
 def test_verify_sg_perm_vs_right_fail_closed() -> None:
-    """Verify SwapGuard permutation diff check passes at >99% diff and fails closed on identical scores."""
     from scripts.specworld.score_equal_stagea_fwd6v2 import verify_sg_perm_vs_right
 
     r = pl.DataFrame({"qid": [1] * 200, "ik14": [f"K{i:03d}" for i in range(200)], "s": [float(i) for i in range(200)]})
@@ -1744,7 +1659,6 @@ def test_verify_sg_perm_vs_right_fail_closed() -> None:
 
 
 def test_score_fwd6v2_reuse_existing_fail_closed(tmp_path: Path) -> None:
-    """P1 #1: Fail-closed cache reuse requires matching ckpt_sha256, sg_perm_donor_sha256, and live parquet SHA-256."""
     import json
 
     from scripts.specworld.score_equal_stagea_fwd6v2 import _can_reuse_existing_slate, _sha256_file
@@ -1774,7 +1688,6 @@ def test_score_fwd6v2_reuse_existing_fail_closed(tmp_path: Path) -> None:
 
 
 def test_merge_triple_input_provenance_fail_closed(tmp_path: Path) -> None:
-    """P1 #2: Triple merge verifies live SHA-256 of every fwd6v2, su33, and sdelta input parquet."""
     import json
 
     from scripts.specworld.score_equal_stagea_fwd6v2 import (
@@ -1838,7 +1751,6 @@ def test_merge_triple_input_provenance_fail_closed(tmp_path: Path) -> None:
 
 
 def test_substitute_fwd6v2_fail_closed_on_missing_stagea(tmp_path: Path) -> None:
-    """P1 #3: `substitute_fwd6v2=True` raises ValueError if ANY Stage-A (~is_pass2) row lacks finite fwd6v2_*."""
     df = _make_synthetic_slate(n_q=2, n_db=3, n_nd=2, n_p2=2, seed=409)
     stagea = df.filter(~pl.col("is_pass2_c3"))
 
@@ -1866,7 +1778,6 @@ def test_substitute_fwd6v2_fail_closed_on_missing_stagea(tmp_path: Path) -> None
 
 
 def test_merge_triple_requires_all_sdelta_slate_hashes(tmp_path: Path) -> None:
-    """Round-2 P1 #1: Triple merge fails closed if sdelta_provenance.json omits any panel's parquet_sha256."""
     import json
 
     from scripts.specworld.score_equal_stagea_fwd6v2 import (
@@ -1917,7 +1828,6 @@ def test_merge_triple_requires_all_sdelta_slate_hashes(tmp_path: Path) -> None:
 
 
 def test_substitute_fwd6v2_fail_closed_on_missing_parquets(tmp_path: Path) -> None:
-    """Round-2 P1 #2: `substitute_fwd6v2=True` raises ValueError when extra_physics_parquets is empty or missing."""
     df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=1, n_p2=0, seed=411)
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         attach_extra_physics_parquets(df, None, slim_engines=True, substitute_fwd6v2=True)
@@ -1928,7 +1838,6 @@ def test_substitute_fwd6v2_fail_closed_on_missing_parquets(tmp_path: Path) -> No
 
 
 def test_issue_top25_substitute_fwd6v2_fail_closed_without_sidecar() -> None:
-    """Round-3 P1: `issue_top25` with `substitute_fwd6v2=True` fails closed on legacy-only df when no sidecar is passed."""
     df = _make_synthetic_slate(n_q=2, n_db=3, n_nd=2, n_p2=1, seed=413)
     feats = extract_clean_slim_features(df, slim_engines=True)
     issuer = _make_stub_issuer(feats)
@@ -1946,7 +1855,6 @@ def test_issue_top25_substitute_fwd6v2_fail_closed_without_sidecar() -> None:
 
 
 def test_substitute_fwd6v2_stagea_precedence_over_gc_v3_flag(tmp_path: Path) -> None:
-    """Round-5 P1: `is_db=True, is_gc_v3=True` with null `fwd6v2_*` MUST fail closed (Stage-A beats Pass-2 flags)."""
     df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=1, n_p2=1, seed=419).with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(True)).otherwise(pl.col("is_gc_v3")).alias("is_gc_v3")
     )
@@ -1963,12 +1871,6 @@ def test_substitute_fwd6v2_stagea_precedence_over_gc_v3_flag(tmp_path: Path) -> 
 
 
 def test_e2e_eq_coalesce_and_substitute_invariants(tmp_path: Path) -> None:
-    """Verify fail-closed `e2e_eq_mode` (`coalesce` & `substitute`):
-    1. `coalesce` fills ONLY missing (`null`/`NaN`) `e2e_score`/`e2e_v2_score`, leaving finite DB scores untouched.
-    2. `substitute` replaces Stage-A `e2e_score`/`e2e_v2_score` and clears Stage-A `e2e_tta_score`.
-    3. Both modes fail closed on missing sidecars or any null/non-finite Stage-A row (even if `is_gc_v3=True`).
-    4. `e2e_v10_eq_score`/`e2e_v2_eq_score` are NOT duplicated in `attached` extra physics columns.
-    """
     df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=1, seed=423).with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(3.25)).otherwise(pl.lit(None)).alias("e2e_score"),
         pl.when(pl.col("is_db")).then(pl.lit(2.75)).otherwise(pl.lit(float("nan"))).alias("e2e_v2_score"),
@@ -2030,7 +1932,6 @@ def test_e2e_eq_coalesce_and_substitute_invariants(tmp_path: Path) -> None:
 
 
 def test_coalesce_sawri_duplicate_db_anchor_zero_ulp_invariance(tmp_path: Path) -> None:
-    """P1 #2 regression: repeating an identical DB row must have exact 0.0 ULP effect on `coalesce_sawri` filled scores."""
     df = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=0, seed=431).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(10.0))
         .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit(2.0))
@@ -2066,7 +1967,6 @@ def test_coalesce_sawri_duplicate_db_anchor_zero_ulp_invariance(tmp_path: Path) 
 
 
 def test_coalesce_sawri_missing_legacy_col_fills_only_sawri(tmp_path: Path) -> None:
-    """P1 #2 regression: when legacy `e2e_score`/`e2e_v2_score` is absent, `coalesce_sawri` fills ONLY `SA_wri` rows."""
     df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=0, seed=433).drop(["e2e_score", "e2e_v2_score"]).with_columns(
         pl.when((~pl.col("is_db")) & (pl.col("metric_key").str.ends_with("_0")))
         .then(pl.lit(True))
@@ -2093,7 +1993,6 @@ def test_coalesce_sawri_missing_legacy_col_fills_only_sawri(tmp_path: Path) -> N
 
 
 def test_coalesce_sawri_strict_route_precedence_over_writer_flag(tmp_path: Path) -> None:
-    """Round-2 P1 #3: DB or `is_edit_sa` rows carrying `is_wri_stagea=True` MUST NOT receive `coalesce_sawri` fill."""
     df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=0, seed=439).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
@@ -2117,7 +2016,6 @@ def test_coalesce_sawri_strict_route_precedence_over_writer_flag(tmp_path: Path)
 
 
 def test_verify_e2e_eq_provenance_rejects_bad_max_scans_or_none_scan_sha(tmp_path: Path) -> None:
-    """Round-2 P1 #2: `_verify_e2e_eq_provenance` rejects max_scans_per_bag <= 0 and None/empty scan-set SHA-256."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2154,7 +2052,6 @@ def test_verify_e2e_eq_provenance_rejects_bad_max_scans_or_none_scan_sha(tmp_pat
 
 
 def test_score_equal_sawri_e2e_live_scan_set_sha_check(tmp_path: Path) -> None:
-    """Round-2 P1 #1: `_verify_live_pack_scan_set_sha256` hashes live `queries.parquet` and fails closed on mismatch."""
     from scripts.specworld.score_equal_sawri_e2e import _scan_set_sha256, _verify_live_pack_scan_set_sha256
 
     qdf = pl.DataFrame({"qid": [1, 2], "spectra": [[10, 11], [20]]})
@@ -2167,7 +2064,6 @@ def test_score_equal_sawri_e2e_live_scan_set_sha_check(tmp_path: Path) -> None:
 
 
 def test_score_equal_sawri_e2e_live_scan_set_rejects_missing_or_nonhex(tmp_path: Path) -> None:
-    """Round-3 P1 #1: `_verify_live_pack_scan_set_sha256` fails closed on missing, None, or non-64-hex expected SHA."""
     from scripts.specworld.score_equal_sawri_e2e import _verify_live_pack_scan_set_sha256
 
     pl.DataFrame({"qid": [1], "spectra": [[10]]}).write_parquet(tmp_path / "queries.parquet")
@@ -2177,7 +2073,6 @@ def test_score_equal_sawri_e2e_live_scan_set_rejects_missing_or_nonhex(tmp_path:
 
 
 def test_verify_e2e_eq_provenance_requires_64hex_and_verified_only(tmp_path: Path) -> None:
-    """Round-3 P1 #2: require 64-hex SHA-256 and only return exact hash-verified canonical panel parquets."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2210,7 +2105,6 @@ def test_verify_e2e_eq_provenance_requires_64hex_and_verified_only(tmp_path: Pat
 
 
 def test_coalesce_sawri_excludes_pass2_rows_with_writer_flag(tmp_path: Path) -> None:
-    """Round-3 P1 #3: Pass-2 rows (`is_pass2_c3` / `is_gc_v3`) carrying `is_wri_stagea=True` never get `coalesce_sawri` fill."""
     df = _make_synthetic_slate(n_q=1, n_db=1, n_nd=1, n_p2=1, seed=443).with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
         pl.when(pl.col("is_db")).then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
@@ -2232,7 +2126,6 @@ def test_coalesce_sawri_excludes_pass2_rows_with_writer_flag(tmp_path: Path) -> 
 
 
 def test_resolve_panel_plugin_parquets_rejects_unverified_e2e_aliases(tmp_path: Path) -> None:
-    """Round-4 P1 #1: same-dir `--extra-physics-dir == --e2e-eq-dir` skips unverified aliases, and separate-dir unverified e2e_eq aliases fail closed."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2273,7 +2166,6 @@ def test_resolve_panel_plugin_parquets_rejects_unverified_e2e_aliases(tmp_path: 
 
 
 def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(tmp_path: Path) -> None:
-    """Round-4 P1 #2: 64-zero scan-set SHA-256 and live `packs/sg_perm/queries.parquet` mismatch both fail closed."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2305,7 +2197,6 @@ def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(t
 
 
 def test_coalesce_sawri_excludes_raw_pass2_even_when_is_stagea_true(tmp_path: Path) -> None:
-    """Round-4 P1 #3: a row with `is_stagea=True, is_pass2=True, is_wri_sa=True` MUST NOT receive `coalesce_sawri` fill."""
     df = _make_synthetic_slate(n_q=1, n_db=1, n_nd=1, n_p2=0, seed=449).with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
         pl.when(pl.col("is_db")).then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
@@ -2323,7 +2214,6 @@ def test_coalesce_sawri_excludes_raw_pass2_even_when_is_stagea_true(tmp_path: Pa
 
 
 def test_verify_e2e_eq_provenance_cap16_never_bypassed_by_tampered_live_pack(tmp_path: Path) -> None:
-    """Round-5 P1 #1: `max_scans_per_bag == 16` ALWAYS enforces `_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256`, even if a live pack matches a forged hash."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2356,7 +2246,6 @@ def test_verify_e2e_eq_provenance_cap16_never_bypassed_by_tampered_live_pack(tmp
 
 
 def test_resolve_panel_plugin_parquets_rejects_cross_panel_verified_alias(tmp_path: Path) -> None:
-    """Round-5 P1 #2: verified parquet check is strictly per-panel so `sg_right.parquet` can NEVER be loaded as an alias for `sg_perm`."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
@@ -2396,7 +2285,6 @@ def test_resolve_panel_plugin_parquets_rejects_cross_panel_verified_alias(tmp_pa
 
 
 def test_verify_e2e_eq_provenance_rejects_non16_max_scans(tmp_path: Path) -> None:
-    """Round-6 P1: declaring `max_scans_per_bag=8` with matching live sidecar digest MUST raise ValueError."""
     import json
 
     from scripts.specworld.train_eval_clean_slim_issuer import (

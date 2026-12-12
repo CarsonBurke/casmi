@@ -1,9 +1,3 @@
-"""Identity-only audit of staged reference rows and the Arm A development templates.
-
-Exact-key candidates are inspected to count availability only. A reference hidden
-by the replay may never be used by the transfer score.
-"""
-
 from __future__ import annotations
 
 import json
@@ -78,7 +72,6 @@ def exact_rows(lib, key):
 
 
 def available(lib, key, q, source_libs, own_ids, *, blocked=None):
-    """Count increasingly strict subsets. Potential references never enter the query scorer."""
     rows = exact_rows(lib, key)
     own = np.isin(lib.spec_orig_row[rows], own_ids)
     extra = rows[~own]
@@ -128,7 +121,6 @@ def grade_inventory(lib):
 
 
 def staged_alternatives(lib):
-    """How many of the original .9422 disjoint-energy choices are in the staged array?"""
     rows = pl.read_parquet(checked(source.OUT / "replicates.parquet", REPEATS))
     pairs = pl.read_parquet(checked(source.PAIRS, source.PAIR_SHA))
     target = source.roles(pairs).target
@@ -152,7 +144,6 @@ def staged_alternatives(lib):
 
 
 def physical_scans():
-    """Resolve signed development scan IDs back to the original measurements."""
     arrays = []
     for key in ("peak_off", "mz", "intensity"):
         a = np.load(STORE / (key + ".npy"), mmap_mode="r")
@@ -197,7 +188,6 @@ def forced(matches, flags):
 
 
 def retained_exact(lib, key, templates, sketches):
-    """Match the actual compact templates to their exact physical reference payloads."""
     rows = exact_rows(lib, key)
     offset, mz, intensity = sketches
     found = []

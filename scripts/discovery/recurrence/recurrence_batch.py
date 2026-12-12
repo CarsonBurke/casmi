@@ -1,5 +1,3 @@
-"""Plug recurrent evidence into the existing physical paths without new measurements."""
-
 from __future__ import annotations
 
 import sys
@@ -67,7 +65,6 @@ class Budget:
 
 
 def budget(cost, ids, owner, off, span, *, physical):
-    """Use the exact parent schedule; rows include cheap padding owners."""
     require(
         off.shape == (len(owner) * rr.K + 1,)
         and span.shape == (len(off), 2)
@@ -208,6 +205,5 @@ def _attach(table, role, virtual, epochs, batch, stats):
 
 
 def attach(table, role="fit", *, virtual=None, epochs=None, batch=128, stats=None):
-    """Attach in place. Use rows.ids on FIT and the unmodified ids on raw products."""
     _attach(table, role, virtual, epochs, batch, stats)
     return table

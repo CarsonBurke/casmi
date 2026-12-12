@@ -1,5 +1,3 @@
-"""Blind V5 decode on checked opaque acquisitions. Run this file in the pinned Writer tree."""
-
 from __future__ import annotations
 
 import argparse
@@ -345,7 +343,7 @@ def execute(manifest_sha256, preflight):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--preflight", action="store_true")
     execute(**vars(parser.parse_args()))

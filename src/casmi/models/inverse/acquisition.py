@@ -1,5 +1,3 @@
-"""Teach the pooled query which measured rivals a partial acquisition can exclude."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -14,13 +12,6 @@ View = tuple[Tensor, Tensor]
 
 
 def coverage(full: Tensor, a: Tensor, b: Tensor, live: Tensor) -> tuple[Tensor, Tensor]:
-    """Return complementary minus full row NLL and one-sided evidence regret.
-
-    The diagonal fixes a separate log-odds origin per query and view. One
-    half can exclude a rival even if the other half supports that rival.
-    Only the supervised row term trains the halves. For the regret term,
-    both the binary target and current rival sampling weights are frozen.
-    """
     union = full - full.diagonal()[:, None]
     best = torch.minimum(a - a.diagonal()[:, None], b - b.diagonal()[:, None])
     support = live[:, None] & live[None, :]
@@ -50,7 +41,6 @@ def objective(
     expanded: Callable[..., Tensor] = isomer._expanded,
     extra: Callable[..., Tensor] | None = None,
 ) -> Tensor:
-    """Single full-query catalogue pass, plus two cheap in-batch comparisons."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(dim=1)
     bce = (per_owner * live).sum()

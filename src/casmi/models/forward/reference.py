@@ -1,31 +1,3 @@
-"""Reference retrieval for the retrieval-augmented forward model (`casmi.forward.rag`).
-
-A target structure is conditioned on the measured spectra of its nearest library structure (Morgan r2
-Tanimoto). Everything on the library side is fixed and query-independent, so it is computed once:
-
-  pool           the reference spectra: training-eligible store rows (the trainer's own exclusions, so no
-                 held-out structure, query spectrum or C1 mirror is ever a reference), grouped by molecule
-  annotations    every pool spectrum annotated onto its molecule's item table (`casmi.forward.data`): per
-                 (formula, item) the strongest matching peak's weight, sqrt intensity normalised over the
-                 spectrum exactly as the likelihood weighs peaks, plus the annotated weight share
-  neighbours     per target molecule of a store, its nearest pool molecules by Tanimoto, the target's own
-                 metric key excluded (leave-self-out; tautomers and stereoisomers included)
-
-Alignment needs no reference encoding at all. Fragment formulas are hashed linearly
-(`formula_keys`: key(u - delta) = key(u) - key(delta) exactly), so a target formula u finds the reference
-formula u ("same": the modification lies outside the fragment) and u - delta ("shifted": inside it,
-delta = target formula - reference formula) by a sorted lookup. Atoms are mapped by matching
-Weisfeiler-Lehman environments of radius 0..3 (`wl_hashes`, Morgan-like, linear time), which tells each
-target atom, and so each fragment, whether it lies in the part shared with the reference.
-
-    uv run python -m casmi.forward.reference pool --out DIR          # CPU: pool, keys, annotations
-    uv run python -m casmi.forward.reference neighbours --out DIR    # CUDA: corpus targets
-    uv run python -m casmi.forward.reference neighbours --out DIR --store S --candidates C.parquet --name NAME
-
-A candidate table covers the candidates' store rows (`store_row` column, else looked up in the store's
-smiles.parquet); a collator finds a molecule's row by the same store index it collates (`Neighbours.of`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +25,6 @@ MAPPED_RADIUS = 2
 
 
 def formula_keys(formulas: np.ndarray) -> np.ndarray:
-    """(U,) uint64 linear keys of (U, n_elements) formula count vectors."""
     with np.errstate(over="ignore"):
         return (formulas.astype(np.int64).astype(np.uint64) * FORMULA_MULT).sum(1, dtype=np.uint64)
 
@@ -67,9 +38,6 @@ def _mix(x):
 
 @njit(cache=True)
 def wl_hashes(atom_feat, bonds, bond_type, radius):
-    """(n, radius + 1) uint64 Weisfeiler-Lehman environment hashes: radius 0 is the atom's element, degree,
-    hydrogens, charge, aromaticity and ring membership; radius r mixes each atom's radius r-1 hash with the
-    order-free sum of its neighbours' (bond type, radius r-1 hash), as Morgan's iteration does."""
     n = atom_feat.shape[0]
     h = np.empty((n, radius + 1), np.uint64)
     for i in range(n):
@@ -91,8 +59,6 @@ def wl_hashes(atom_feat, bonds, bond_type, radius):
 
 @njit(cache=True)
 def correspondence(target, reference):
-    """(n_target,) uint8: how many radii, from 0 upward, of each target atom's environment occur in the
-    reference molecule (0: not even its atom type; radius + 1: its whole radius-`radius` environment)."""
     n, R = target.shape
     out = np.zeros(n, np.uint8)
     for r in range(R):
@@ -112,16 +78,12 @@ def molecule_hashes(store: MolStore, i: int) -> np.ndarray:
 
 
 def molecule_formula(store: MolStore, i: int) -> np.ndarray:
-    """The whole molecule's formula: its heaviest fragment formula (the uncut molecule is a fragment)."""
     fv, fm = store.formula_table(i)
     return np.asarray(fv[int(np.argmax(fm))])
 
 
 @dataclass
 class Pool:
-    """Reference spectra grouped by corpus molecule (CSR over molecule ids) with what assignment reads,
-    and their annotations (CSR over pool positions)."""
-
     spec: np.ndarray
     mol_off: np.ndarray
     adduct: np.ndarray
@@ -155,8 +117,6 @@ def mean_ce(ce: np.ndarray) -> np.ndarray:
 
 
 class _Annotator:
-    """Per-process annotation state: the trainer's collator matching, without a batch shape."""
-
     def __init__(self, spectra: SpectrumStore, store: MolStore, max_peaks: int, power: float):
         self.spectra = spectra
         self.store = store
@@ -203,8 +163,6 @@ def _annotate_chunk(args):
 
 
 def reference_spectra(spectra: SpectrumStore, store: MolStore, splits: Path, cfg) -> np.ndarray:
-    """Store rows usable as references: exactly the forward trainer's training spectra (eligible, not of a
-    held-out structure, not a C1 query spectrum or its mirror)."""
     from casmi.training import eligible_spectra
 
     mask = eligible_spectra(spectra, store, cfg)
@@ -215,7 +173,6 @@ def reference_spectra(spectra: SpectrumStore, store: MolStore, splits: Path, cfg
 
 def build_pool(spectra: SpectrumStore, molstore: Path, specs: np.ndarray, max_peaks: int, power: float,
                workers: int) -> Pool:
-    """The pool of reference spectra `specs` (store rows of molecules in the corpus store at `molstore`)."""
     specs = specs[np.argsort(spectra.mol_id[specs], kind="stable")]
     chunks = np.array_split(specs, max(1, len(specs) // 4096))
     jobs = [(spectra.path, molstore, max_peaks, power, c) for c in chunks]
@@ -225,13 +182,11 @@ def build_pool(spectra: SpectrumStore, molstore: Path, specs: np.ndarray, max_pe
 
 
 def annotate_pool(spectra: SpectrumStore, store: MolStore, specs: np.ndarray, max_peaks: int, power: float) -> Pool:
-    """`build_pool` in this process, for small pools."""
     specs = specs[np.argsort(spectra.mol_id[specs], kind="stable")]
     return assemble_pool(spectra, len(store), specs, [_Annotator(spectra, store, max_peaks, power)(specs)])
 
 
 def assemble_pool(spectra: SpectrumStore, n_mols: int, specs: np.ndarray, parts: list[tuple]) -> Pool:
-    """A pool from molecule-sorted spectra `specs` and their annotations (`_Annotator` outputs, in order)."""
     counts = np.bincount(spectra.mol_id[specs], minlength=n_mols)
     lens = np.concatenate([p[0] for p in parts])
     mode = (spectra.adducts.charge[spectra.adduct_id[specs]] > 0).astype(np.int8)
@@ -244,14 +199,12 @@ def assemble_pool(spectra: SpectrumStore, n_mols: int, specs: np.ndarray, parts:
 
 
 def _key_codes(*key_lists: list[str | None]) -> list[np.ndarray]:
-    """Shared integer codes of metric keys (-1 for none), so equality is an integer compare on the GPU."""
     vocab: dict[str, int] = {}
     return [np.array([-1 if k is None else vocab.setdefault(k, len(vocab)) for k in keys], np.int64)
             for keys in key_lists]
 
 
 def _unpack(packed: torch.Tensor) -> torch.Tensor:
-    """(n, MORGAN_BITS / 64) packed fingerprints (numpy packbits order) -> (n, MORGAN_BITS) float16 bits."""
     as_bytes = packed.view(torch.uint8)
     shifts = torch.arange(7, -1, -1, device=packed.device, dtype=torch.uint8)
     return ((as_bytes[..., None] >> shifts) & 1).view(packed.shape[0], -1).half()
@@ -260,9 +213,6 @@ def _unpack(packed: torch.Tensor) -> torch.Tensor:
 @torch.no_grad()
 def nearest(target_fp: np.ndarray, target_key: np.ndarray, pool_fp: np.ndarray, pool_key: np.ndarray, k: int,
             device: torch.device, chunk: int = 4096) -> tuple[np.ndarray, np.ndarray]:
-    """Top-`k` pool rows by Tanimoto for every target, never one of the target's own metric key:
-    ((n, k) int32 pool rows, -1 where fewer exist; (n, k) float32 similarities). Bit intersections are an
-    exact float16 GEMM on 0/1 vectors (counts <= 2048 are exact in float16)."""
     pool_bits = _unpack(torch.from_numpy(pool_fp).to(device))
     pool_n = pool_bits.float().sum(1)
     pool_k = torch.from_numpy(pool_key).to(device)
@@ -284,16 +234,11 @@ def nearest(target_fp: np.ndarray, target_key: np.ndarray, pool_fp: np.ndarray, 
 
 @dataclass
 class Neighbours:
-    """Per target molecule, the nearest pool molecules (corpus mol ids, -1 padding) and their Tanimoto
-    similarities, best first. Targets are rows of their molecule store: `rows` (sorted) when the table covers
-    some of them, every row when None."""
-
     mol: np.ndarray
     sim: np.ndarray
     rows: np.ndarray | None = None
 
     def of(self, i: int) -> int | None:
-        """The table row of store row `i`, None if the table does not cover it."""
         if self.rows is None:
             return i
         j = int(np.searchsorted(self.rows, i))
@@ -309,7 +254,6 @@ class Neighbours:
         np.savez(path, mol=self.mol, sim=self.sim, **extra)
 
     def share(self, root: Path) -> None:
-        """Write the arrays as `.npy` files under `root` for `mapped` (an `.npz` cannot be memory-mapped)."""
         root.mkdir(parents=True, exist_ok=True)
         for k in self.__dataclass_fields__:
             if getattr(self, k) is not None:
@@ -317,14 +261,12 @@ class Neighbours:
 
     @classmethod
     def mapped(cls, root: Path) -> Neighbours:
-        """A `share`d table as read-only plain views of its maps: processes mapping it share one page-cache copy."""
         def view(k):
             return np.asarray(np.load(root / f"{k}.npy", mmap_mode="r")) if (root / f"{k}.npy").exists() else None
         return cls(view("mol"), view("sim"), view("rows"))
 
 
 def metric_keys(smiles: list[str], workers: int) -> list[str | None]:
-    """`casmi.chem.metric_key` of each SMILES, through the project-wide key store (`casmi.chem.metric_keys`)."""
     return [k.decode() or None for k in chem.metric_keys(smiles, workers).tolist()]
 
 

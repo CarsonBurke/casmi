@@ -1,5 +1,3 @@
-"""Issue independently fitted raw-choice energies on unchanged evaluation menus."""
-
 from __future__ import annotations
 
 import sys

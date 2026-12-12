@@ -1,5 +1,3 @@
-"""Independent visible-only reference for the single separated readout, from archived raw geometry."""
-
 from __future__ import annotations
 
 import io
@@ -35,7 +33,6 @@ REPLAY = "1d8211660b7059497a7844934deaf3f4aaa962431e1e85e36716fc3074906295"
 
 
 def corrections(model, table, ids, cap):
-    """Two absolute energies from the original issuer, with unrelated arms elided."""
     args = table.batch(ids, cap)
     with torch.autocast("cuda", dtype=torch.bfloat16):
         nominal, difference = model.response(*args, table.neighbors[ids]).unbind(0)

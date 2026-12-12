@@ -1,12 +1,3 @@
-"""Differentiable product charge in linear work per physical graph.
-
-One program owns an entire drawing. One oriented bond can represent each
-non-root site, with the reverse of the first arc representing the root.
-Average over *all* outgoing directions to remove any arbitrary choice of
-representative. The subtree flow is valid on a complete cut set only.
-Never use an individual ring-edge flow as a molecular descriptor.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -34,7 +25,6 @@ class Tape(NamedTuple):
 
 
 def tape(context, records, drawings, whole, graph, cuts, rings):
-    """Attach the signed tree to the unmodified packed directional addresses."""
     ids = drawings.reshape(-1)
     if (
         records.ndim != 1
@@ -53,7 +43,6 @@ def tape(context, records, drawings, whole, graph, cuts, rings):
 
 
 def reference(logits, tree, displaced=False):
-    """Full-precision differentiable oracle for small packed fixtures."""
     output = logits.new_zeros((len(logits), HEADS * 2))
     for i, record in enumerate(tree.table.tolist()):
         n = int(tree.whole[i, 5])

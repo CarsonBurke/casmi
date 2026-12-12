@@ -1,5 +1,3 @@
-"""Verify the compact physical-grid route against the independently signed vote tape."""
-
 from __future__ import annotations
 
 import json

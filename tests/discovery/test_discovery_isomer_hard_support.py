@@ -1,5 +1,3 @@
-"""Exact finite synthetic candidate sets with no database or training reads."""
-
 from types import SimpleNamespace
 
 import numpy as np

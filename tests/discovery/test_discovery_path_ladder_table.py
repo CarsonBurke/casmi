@@ -1,5 +1,3 @@
-"""A neutral observation belongs to one oriented mass class and one spectrum."""
-
 from types import SimpleNamespace
 
 import numpy as np

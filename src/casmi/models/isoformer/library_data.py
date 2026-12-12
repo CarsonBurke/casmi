@@ -1,5 +1,3 @@
-"""Project certified library evidence into the native IsoFormer batch order."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ def project_library(
     spectra_off: np.ndarray | None = None,
     slot_mini_idx: np.ndarray | None = None,
 ):
-    """Translate QueryReadSet's compact units and columns to signed sidecar keys."""
     a, e = rs.batch(batch)
     bags = np.full(pre.bag_valid.shape[0], -1, dtype=np.int64)
     bags[:e - a] = query_to_bag[rs.u_query[a:e]]
@@ -78,7 +75,6 @@ def _check_keys(name: str, keys: np.ndarray, columns: int) -> None:
 
 
 def _lookup(keys: np.ndarray, requests: np.ndarray, *, required: str = "") -> tuple[np.ndarray, np.ndarray]:
-    """Search lexicographic tuples without multiplying identifiers into a scalar."""
     dtype = np.dtype([(f"key{i}", np.int64) for i in range(keys.shape[1])])
     search = keys.view(dtype).reshape(-1)
     query = np.ascontiguousarray(requests, dtype=np.int64).view(dtype).reshape(-1)
@@ -111,8 +107,6 @@ def _validate_exact_topology(base: LibrarySidecar, scores: np.ndarray, exact: np
 
 @dataclass(frozen=True)
 class LibraryTopologySidecar:
-    """Native candidate rows and physical donor slots of one checked parent."""
-
     loss_is_neutral_shift: np.ndarray
     neutral_delta: np.ndarray
     mcs_core: np.ndarray
@@ -160,8 +154,6 @@ class LibraryTopologySidecar:
 
 @dataclass(frozen=True)
 class LibraryWideTopologySidecar:
-    """Sparse candidate/donor certificates and physically measured native peak alignments."""
-
     site_keys: np.ndarray
     mcs_core: np.ndarray
     mcs_modified: np.ndarray
@@ -233,16 +225,6 @@ def _open_topology(path: Path, base_sha: str, base: LibrarySidecar, *, fit: bool
 
 @dataclass(frozen=True)
 class LibrarySidecar:
-    """Read-only arrays bound to one certified slate and its PackedSpectra store.
-
-    A producer binds the arrays to the slate, PackedSpectra and donor receipts.
-    Keys are sorted lexicographically and persisted as contiguous int64 arrays.
-    Donor columns keep the same physical references across all rows for a bag.
-    Include every native candidate and admitted scan, even for bags with no
-    donor support. Peak rows may be sparse, keyed by PackedSpectra local index.
-    Arrays can be opened with mmap and projection reads only each batch's rows.
-    """
-
     bag_ids: np.ndarray
     donor: np.ndarray
     candidate_keys: np.ndarray
@@ -389,12 +371,6 @@ class LibrarySidecar:
         spectra_off: np.ndarray | None = None,
         slot_mini_idx: np.ndarray | None = None,
     ) -> LibraryEvidence:
-        """Gather features in candidate-grid and post-sampling peak order.
-
-        Inputs use native IDs with -1 for padded bags/candidates. `slot_spec`
-        is the unpadded physical-row mapping returned by `omni.data.write_slots`.
-        `pre` holds the final selected peak coordinates in that slot layout.
-        """
         bag_ids, candidate_rows, slot_spec = map(np.asarray, (bag_ids, candidate_rows, slot_spec))
         if (bag_ids.ndim != 1 or candidate_rows.ndim != 2 or len(bag_ids) != len(candidate_rows)
                 or slot_spec.ndim != 1):

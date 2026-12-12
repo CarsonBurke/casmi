@@ -1,5 +1,3 @@
-"""Rank sealed clean-z formula menus by precursor and fragment ion likelihood."""
-
 from __future__ import annotations
 
 import argparse
@@ -97,7 +95,6 @@ def _families(panels: Path, q: pl.DataFrame) -> tuple[Path, pl.DataFrame]:
 
 
 def assign_foreign(masses: np.ndarray, allowed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Maximum-coverage one-to-one matching, then minimize log precursor distance."""
     gap = np.abs(np.log(masses[:, None] / masses[None, :]))
     peers = allowed & (gap <= np.log1p(MAX_RELATIVE))
     a, b = linear_sum_assignment(np.where(peers, gap, 1e6))
@@ -199,7 +196,6 @@ def _rank_members(candidates: pl.DataFrame, spectra: np.ndarray) -> pl.DataFrame
 
 
 def _reserve_guard(ranks: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
-    """Promote the incumbent formula when it already belongs to the fixed menu."""
     mapping = dict(zip(("loss", "loss_matched", "loss_perm"), RESERVED_ARMS, strict=True))
     return (ranks.filter(pl.col("arm").is_in(list(mapping)))
             .join(queries.select("qid", issued="formula"), on="qid", validate="m:1")
@@ -358,7 +354,7 @@ def read(data: Path, diagnosis: Path, staged: Path, out: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--diagnosis", type=Path, required=True)
     sub = parser.add_subparsers(dest="phase", required=True)

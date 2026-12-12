@@ -1,5 +1,3 @@
-"""Post-grade ceiling for observed edits on v13's exposed history. No per-query outputs."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

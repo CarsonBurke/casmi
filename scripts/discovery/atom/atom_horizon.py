@@ -1,5 +1,3 @@
-"""Two spectral posterior resolutions across the full deployment-only training roster."""
-
 import json
 import sys
 from time import perf_counter

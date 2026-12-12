@@ -8,7 +8,6 @@ from casmi.inverse.posterior_award import award_loss, posterior_loss
 
 
 def oracle(p, y, tau, cutoff, valid, *, jacobian=False):
-    """Independent dense bisection over all capacities."""
     k = np.arange(1, cutoff + 1)
     p = p[:, None, :]
     valid = valid[:, None, :]

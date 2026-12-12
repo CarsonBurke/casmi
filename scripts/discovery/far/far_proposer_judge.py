@@ -1,5 +1,3 @@
-"""Post-lock scorer and full closure audit. No table or score here is a proposer input."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ ISSUED = "a77b08efa0e0ef4dfab6367b2cb46646a4c02e787d002bbb1e3580cb54fdaf32"
 
 
 def lock():
-    """Check both listings before reading grading data."""
     path = DEST / "issue.json"
     require(sha(path) == ISSUED, "unsigned issue")
     doc = json.loads(path.read_bytes())
@@ -64,7 +61,6 @@ def lock():
 
 
 def legal(a, b, centres):
-    """The same floating-point boundaries and left-right orientation as the issuer."""
     tol = windows(centres)
     return bool(np.any((centres - tol - a <= b) & (b <= centres + tol - a))) and bool(
         2 * a <= (centres + tol)[-1]
@@ -80,7 +76,6 @@ class Closure:
         self.drawings = table["drawing"].to_list()
 
     def candidates(self, graph, centres):
-        """Every emitted graph has a bridge. Try each bridge of the answer, irrespective of its bond order."""
         witnesses = set()
         bridges = 0
         for pair in cuts(graph, judge=True):
@@ -113,7 +108,6 @@ class Closure:
 
 
 def ranks(winners, table, raw, answers, sizes):
-    """Post-lock explanation only. The raw inputs are rescored by the original policy."""
     result = np.zeros(len(answers), dtype=np.int64)
     if not winners:
         return result

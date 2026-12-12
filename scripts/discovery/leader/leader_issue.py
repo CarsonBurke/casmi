@@ -1,11 +1,3 @@
-"""Standalone inference for the frozen pooled-pair leader price.
-
-Prepare one Menu from the complete primary search and ordered writer offers.
-Its slate is a direct_issue.Shortlist, so the same projected Evidence mapping
-works for both the receiver and the priced variant. No family, query identity
-or training target crosses the inference interface.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -45,8 +37,6 @@ class SearchHit(NamedTuple):
 
 
 class Retrieval(NamedTuple):
-    """Only the global receiver or an unpriced search fallback can omit the other evidence."""
-
     retrieval: float
 
 
@@ -67,7 +57,6 @@ def _wire(payload):
 
 
 def pack(receiver: bytes, global_price, direct_price) -> bytes:
-    """Bind each row's receiver to its own nonlinear price. No metadata slots."""
     payload = {
         "schema": SCHEMA,
         "columns": COLUMNS,
@@ -120,8 +109,6 @@ def _retrieval(slate, evidence):
 
 
 class Menu:
-    """Build once, then use menu.slate for evidence gathering and base scoring."""
-
     __slots__ = ("slate", "generated", "mixed", "both_sources")
 
     def __init__(self, search, writer):
@@ -146,7 +133,6 @@ class Menu:
         )
 
     def _design(self, evidence, *, physical):
-        """Validate the live projection once. Global can also consume retrieval alone."""
         slate = self.slate
         if physical or (evidence and type(next(iter(evidence.values()))) is Evidence):
             observed = direct._observations(slate, evidence)
@@ -161,12 +147,10 @@ class Menu:
 
 
 def retained_keys(search, writer) -> tuple[str, ...]:
-    """Select the exact observation requests, including tied boundary rows."""
     return Menu(search, writer).slate.keys
 
 
 def _contrasts(slate, generated, inverse):
-    """The 14 pooled inputs, without historical release constants or fit code."""
     keys = np.asarray(slate.keys)
     n = len(keys)
     inverse_rank = np.empty(n)
@@ -204,8 +188,6 @@ def _mass(score):
 
 
 class LeaderIssuer:
-    """A single held model for verification, or adjusted-logit mean for unseen lists."""
-
     __slots__ = ("_receiver", "_weights", "_prices", "_direct")
 
     def __init__(self, package: bytes, *, variant: str, fold: int | None = None):
@@ -213,7 +195,6 @@ class LeaderIssuer:
         self._direct = variant == "direct"
 
     def score(self, menu: Menu, evidence: dict[str, Evidence | Retrieval]) -> np.ndarray:
-        """Return logits in menu.slate.keys order. No labels or identity metadata."""
         if type(menu) is not Menu or type(evidence) is not dict:
             raise ValueError("expected a prepared menu and per-key evidence")
         slate = menu.slate
@@ -235,7 +216,6 @@ class LeaderIssuer:
         return total
 
     def rank(self, menu: Menu, evidence: dict[str, Evidence | Retrieval], *, limit: int | None = DEPTH):
-        """Order canonical keys by adjusted score then ascending key."""
         if limit is not None and (type(limit) is not int or limit <= 0):
             raise ValueError("bad limit")
         total = self.score(menu, evidence)
@@ -244,5 +224,4 @@ class LeaderIssuer:
         return [RankedKey(keys[i], float(total[i])) for i in order]
 
     def issue(self, search, writer, evidence: dict[str, Evidence | Retrieval], *, limit: int | None = DEPTH):
-        """One-shot interface for callers with observations already gathered."""
         return self.rank(Menu(search, writer), evidence, limit=limit)

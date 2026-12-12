@@ -1,5 +1,3 @@
-"""Literal owner resampling oracles for the fixed-score development graders."""
-
 from itertools import product
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Open the measured reference spectra admitted by the original V4 outer guard."""
-
 from __future__ import annotations
 
 import json
@@ -53,11 +51,6 @@ def _admitted_arrays(data: Path, corpus: dict, guard: dict) -> tuple[SpectrumSto
 
 
 def library(data: Path, held_keys: set[str]) -> tuple[SpectrumStore, np.ndarray, pl.DataFrame, dict, list[Path]]:
-    """Return raw store, admitted physical scan ordinal array, and exact donor structures.
-
-    Every panel key must already be in V4's joint identity, series and copy
-    embargo. An extra key outside that seal needs its own copy-closure audit.
-    """
     if not held_keys or any(not isinstance(key, str) or METRIC_KEY.fullmatch(key) is None for key in held_keys):
         raise ValueError("provide the nonempty normalized truth keys of the actual panels")
 

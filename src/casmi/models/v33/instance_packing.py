@@ -1,9 +1,3 @@
-"""One ragged buffer layout for direct, prefetched and subset molecule-scan scoring.
-
-The caller fills molecule columns from the store or slices them from an
-existing host batch. Only the main thread requests pinned storage or uploads.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,7 +14,6 @@ from casmi.forward.kinetics import peak_features as gpu_peak_features
 def instance_indices(
     mol_rows: np.ndarray, scan_ids: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """First occurrence order, with a gather index per molecule and scan."""
     rows = np.asarray(mol_rows, dtype=np.int64)
     scans = np.asarray(scan_ids, dtype=np.int64)
     if rows.ndim != 1 or rows.shape != scans.shape:
@@ -31,7 +24,6 @@ def instance_indices(
 
 
 def _geom_bucket(n: int, floor: int = 64) -> int:
-    """Use powers of two and 1.5× midpoints to bound shape-specialized kernel variants."""
     v_i = max(int(floor), int(n))
     p = 1 << (v_i - 1).bit_length()
     half = (p >> 1) + (p >> 2)
@@ -52,7 +44,6 @@ def plan_ragged_host_layout(
     n_inst: int,
     edge_mult: int,
 ) -> tuple[RaggedShape, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, int]:
-    """Place distinct molecules once and budget instance-dependent pairs and peaks per scan."""
     nm = int(mols.shape[0])
     ns = int(unique_sids.shape[0])
     max_atoms = int(na.max()) if nm > 0 else 1
@@ -113,8 +104,6 @@ def plan_ragged_host_layout(
 
 @dataclass
 class InstanceBuffer:
-    """Header, spectra and space for the caller's molecule gather."""
-
     buf_t: torch.Tensor
     shape: RaggedShape
     meta: dict[str, Any]
@@ -159,7 +148,6 @@ def prepare_instance_buffer(
     edge_mult: int,
     pin_memory: bool = False,
 ) -> tuple[InstanceBuffer, dict[str, np.ndarray]]:
-    """Return one transfer buffer and typed views of its unfilled molecule columns."""
     nm, ns, n_inst = len(mols), len(unique_sids), len(im)
     sp_off = np.asarray(spectra.off)
     npk = (sp_off[unique_sids + 1] - sp_off[unique_sids]).astype(np.int64)

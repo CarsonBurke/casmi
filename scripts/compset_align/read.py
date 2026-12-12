@@ -1,5 +1,3 @@
-"""Read fixed CompSet arms on the registered query and candidate slates."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -68,7 +66,6 @@ def _rhos(
 def _truth_formula_rr(
     rows: pl.DataFrame, queries: pl.DataFrame, arms: tuple[str, ...],
 ) -> tuple[dict, dict[str, np.ndarray]]:
-    """Label-conditioned rank within the truth's formula, keeping all queries."""
     if "formula" not in rows.columns:
         return {}, {}
     observed = rows.filter("is_true", pl.col("formula").is_not_null()).group_by("qid").agg(
@@ -127,7 +124,6 @@ def _mixtures(
 def _pick(
     grid: np.ndarray, fold: np.ndarray, perm_grid: np.ndarray | None = None, rho_grid: np.ndarray | None = None
 ) -> tuple[np.ndarray, list[dict]]:
-    """Select on four whole-family folds and use the same weights on the fifth."""
     selected = []
     fits = []
     for held in range(5):
@@ -154,7 +150,6 @@ def _pick(
 def frozen_four_scores(
     panel, archive: dict, *, archived_rr: pl.DataFrame | None = None
 ) -> np.ndarray:
-    """Replay sealed four-engine fold weights on verified, embargo-masked rows."""
     queries = panel.queries.sort("qid")
     rows = panel.rows.sort(IDENTITY)
     fold, source = family_folds(queries)
@@ -266,7 +261,6 @@ def _other_fusions(
 def _matched_fusions(
     scores: dict, comparisons: Sequence[tuple[str, str]], queries: pl.DataFrame, fold: np.ndarray
 ) -> dict:
-    """Replay each contrast at the matched control's fitted weight, without refitting."""
     report = {}
     index = np.arange(queries.height)
     family = queries["family"].to_numpy()
@@ -297,7 +291,6 @@ def evaluate(
     swap: tuple | None = None, four_archive: dict | None = None, four_rr: pl.DataFrame | None = None,
     fusion_signals: Sequence[str] | None = None, comparisons: Sequence[tuple[str, str]] = (),
 ) -> tuple[dict, pl.DataFrame]:
-    """Exact standalone and family-OOF reads for one signed CompSet panel."""
     names = tuple(signal_names)
     selected = names if fusion_signals is None else tuple(fusion_signals)
     if set(selected) - set(names):

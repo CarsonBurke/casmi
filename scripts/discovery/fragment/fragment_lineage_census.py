@@ -1,5 +1,3 @@
-"""Lineage support and separation on a deterministic TRAIN FIT sample."""
-
 from __future__ import annotations
 
 import argparse
@@ -193,7 +191,7 @@ def main(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     with usage.Scope() as scope:
         main(parser.parse_args().pin, scope)

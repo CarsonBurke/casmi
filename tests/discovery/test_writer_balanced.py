@@ -1,5 +1,3 @@
-"""Check exact identities, serialization, padding and the locked DB control."""
-
 from types import SimpleNamespace
 
 import numpy as np

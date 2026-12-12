@@ -1,5 +1,3 @@
-"""Unit tests for production strictly-blind `SpecGen v4` serving, 2-formula adaptive split, and `C3`-gating."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -45,7 +43,6 @@ def _make_fake_donor_store(n_donors: int = 12, d_emb: int = 8):
 
 
 def test_select_c3_gate_queries_empty_db_and_budget_cap() -> None:
-    """Empty-DB queries are always gated; non-empty queries rank by c3_score and obey max_frac cap."""
     rows = []
     rows.extend(
         [
@@ -101,7 +98,6 @@ def test_select_c3_gate_queries_empty_db_and_budget_cap() -> None:
 
 
 def test_plan_blind_formula_targets_adaptive_split_and_fallback() -> None:
-    """Adaptive 2-formula split triggers iff p1 < 0.75 & p2 >= 0.10; fallback handles missing FH cleanly."""
     fh_df = pl.DataFrame(
         {
             "qid": [1, 1, 2, 2, 3, 3, 4],
@@ -148,7 +144,6 @@ def test_plan_blind_formula_targets_adaptive_split_and_fallback() -> None:
 
 
 def test_retrieve_specgen_v4_donors_blind_zero_leak_and_interleave() -> None:
-    """Global & per-row donor exclusions guarantee zero leakage, including through Flash interleaving."""
     store = _make_fake_donor_store(n_donors=12, d_emb=8)
     q_embs = np.stack([store.donor_emb[0].astype(np.float32), store.donor_emb[1].astype(np.float32)], axis=0)
     q_forms = np.stack([store.donor_formula[0], store.donor_formula[1]], axis=0)
@@ -181,7 +176,6 @@ def test_retrieve_specgen_v4_donors_blind_zero_leak_and_interleave() -> None:
 
 
 def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
-    """C3-gated injection replaces legacy v7 only on gated queries and preserves Pass-1 scores on ungated."""
     base_slate = pl.DataFrame(
         {
             "qid": [1, 1, 1, 2, 2, 2],
@@ -275,7 +269,6 @@ def test_inject_c3_gated_written_and_merge_pass2_scores() -> None:
 
 
 def test_extract_candidates_from_draws_two_formula_interleave(monkeypatch) -> None:
-    """2-formula extraction preserves both Top-1 and Top-2 candidates with monotone release ordering."""
     import casmi.v10_native.specgen_serve as mod
 
     monkeypatch.setattr(mod, "resolve_metric_keys", lambda smis, workers=1: {s: f"MK_{s}" for s in smis})
@@ -314,7 +307,6 @@ def test_extract_candidates_from_draws_two_formula_interleave(monkeypatch) -> No
 
 
 def test_specgen_v4_fp16_safe_no_nans() -> None:
-    """`SpecGenWriterV4.encode_v4` produces finite zero-NaN outputs under FP16 weights/autocast."""
     torch.manual_seed(0)
     vocab = Vocab.build({"C", "N", "O", "c", "1", "(", ")", "="})
     cfg = WriterConfig(

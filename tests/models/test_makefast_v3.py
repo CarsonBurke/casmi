@@ -1,5 +1,3 @@
-"""Exact numerical parity and regression tests for Make-Fast v3 Stage-B optimizations."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -72,7 +70,6 @@ def _tiny_specuni_v3_cfg() -> SpecUniConfig:
 
 
 def test_neutral_loss_static_features_exact_parity() -> None:
-    """`NeutralLossPairBias.compute_static_features` + `forward(static_feat=...)` is 0.0 ULP exact."""
     torch.manual_seed(7)
     mod = NeutralLossPairBias(n_heads=4, use_triangle=False).eval()
     with torch.no_grad():
@@ -99,7 +96,6 @@ def test_neutral_loss_static_features_exact_parity() -> None:
 
 
 def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
-    """`TreeCrossAxialLayer` with `layer_cache` + `cand_attn_bias` matches uncached forward to 0.0 ULP."""
     torch.manual_seed(11)
     B, C, P, A, d, H = 2, 4, 8, 6, 16, 2
     N = B * C
@@ -181,7 +177,6 @@ def test_treecross_layer_cache_exact_parity_and_invalidation() -> None:
 
 
 def test_specuni_tta_h2_cache_and_nl_static_exact_parity(tmp_path) -> None:
-    """End-to-end `run_specuni_tta_from_raw` with `tta_h2_cache` + `nl_static_feat` matches uncached to 0.0 ULP."""
     from casmi.e2s.kgroups import records
     from casmi.molstore import MolStore, mol_cache
 
@@ -295,7 +290,6 @@ def test_specuni_tta_h2_cache_and_nl_static_exact_parity(tmp_path) -> None:
 
 
 def test_supports_triton_run_attn_gating(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify `supports_triton_run_attn` gates on device, head_dim, dtype (SM75 FP16 / SM80+ BF16), and env."""
     assert not supports_triton_run_attn(torch.device("cpu"), 64, torch.float16)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (7, 5))
     monkeypatch.delenv("CASMI_CASCADE_TRITON_RUN", raising=False)

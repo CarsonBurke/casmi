@@ -1,5 +1,3 @@
-"""Bind one learned conditional response. The earlier balanced inverse mount remains untouched."""
-
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +25,7 @@ ROOT = reference.ROOT
 RELEASE = ROOT / "release"
 WITNESS = "7132e41cd1d945934b8be0f72638b2f8622ea7d509e1ba1e00d5e34add35eb16"
 GUARD = "217eb2418d029d9595fb4ffc796729b2973498c6231a348df8344ea960c3a050"
-MODEL = "e52bc69cc68f1859b668b12becfa5ce2216a712ea06b2a824af0eb272edf6e35"
+MODEL = "b1fac2daeeee9f815c1af5508eb629c56cc7a72e6604d8196508ef669333c36b"
 DECISION = "07961dbf8a6d4945bfded4749fde733b272768b135e13fabe53bd62d563dab0c"
 PATH = "casmi/inverse/conditional_innovation.py"
 

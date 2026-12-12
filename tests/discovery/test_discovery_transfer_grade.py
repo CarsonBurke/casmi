@@ -1,5 +1,3 @@
-"""Support, provenance permutations, paired family decisions and donor log odds."""
-
 import json
 from types import SimpleNamespace
 

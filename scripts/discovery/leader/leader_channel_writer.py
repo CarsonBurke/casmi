@@ -1,9 +1,3 @@
-"""An independent conditional SMILES writer backed by admitted spectral neighbors.
-
-Autoregressive counts are trained only on the guarded bank. This module never
-loads owner outcomes. Each query has one spelling per already issued answer.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +27,6 @@ STEREO = re.compile(r"\[([CNOPS])@@?H?\]")
 
 
 def spell(smiles, vocab):
-    """Retain the emitted traversal and remove stereo lexical markers before tokenization."""
     text = STEREO.sub(r"\1", smiles).replace("@", "").replace("/", "").replace(chr(92), "")
     try:
         encoded = vocab.encode(text)
@@ -58,7 +51,6 @@ def candidates(tab, reads, vocab):
 
 @njit(cache=True)
 def population(tok, ends, width):
-    """One count table per suffix length. Leading empty history uses padding zero."""
     sizes = np.array([1, width, width * width, width**3])
     offsets = np.array([0, 1, 1 + width, 1 + width + width * width])
     totals = np.zeros(offsets[-1] + sizes[-1], np.int32)
@@ -80,7 +72,6 @@ def population(tok, ends, width):
 
 @njit(cache=True)
 def read_sequences(prior, ref, ref_off, rows, tok, ends, ids, weights):
-    """Evaluate exactly one conditional law per owner, sharing suffix counts across candidates."""
     counts, totals, sizes, offsets = prior
     width = counts.shape[1]
     local = np.zeros((sizes[-1], width), np.float64)

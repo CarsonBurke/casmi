@@ -1,5 +1,3 @@
-"""Sensitivity on whole owners whose deposited precursor never matches their composition."""
-
 import numpy as np
 
 from casmi import chem, usage

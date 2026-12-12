@@ -1,9 +1,3 @@
-"""Issue one physical arm from RawReader.score and its original canonical roster.
-
-Use the serving metadata's issued_keys (mk), never its source metric_keys.
-Pass the complete roster through the reader before collapsing drawing aliases.
-"""
-
 from __future__ import annotations
 
 import polars as pl
@@ -13,13 +7,6 @@ from scripts.v34.raw_reader import SCORES, require
 
 
 def issue_top25(roster: pl.DataFrame, scored: pl.DataFrame, *, arm: str) -> pl.DataFrame:
-    """Return parallel mk, smiles and score lists per molecule_id, without CSV padding.
-
-    A physical arm supplies both scores in the v33 serving order, so exact
-    ties use ascending canonical key. Within a tied key choose the lexical
-    drawing to avoid dependence on proposal order. Keep full precision here.
-    Expected RR with tolerance ties requires the original untruncated scores.
-    """
     require(arm in SCORES, "unknown physical arm")
     identity = ["molecule_id", "smiles"]
     rows = roster.select(*identity, "mk")

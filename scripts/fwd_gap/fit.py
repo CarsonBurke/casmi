@@ -1,5 +1,3 @@
-"""Fit the frozen-observation Forward-v3.1 drawing by weighting comparison."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +33,6 @@ def byte_sha(arr):
 
 
 def frozen_observation(weights):
-    """The peak gate reuses cond, so exact gate freezing requires both modules."""
     names = sorted(name for name in weights if name in OBSERVATION_KERNEL or name.startswith(("cond.", "peak_noise.")))
     if (not OBSERVATION_KERNEL.issubset(names) or not any(n.startswith("cond.") for n in names)
             or not any(n.startswith("peak_noise.") for n in names)):
@@ -49,7 +46,6 @@ def frozen_observation(weights):
 
 
 def fit_weights(owners, weighting):
-    """Give every fit owner equal total mass while preserving every scan exactly once."""
     if weighting == "scan":
         return np.ones(len(owners), dtype=np.float32)
     if weighting != "owner":
@@ -123,7 +119,6 @@ def prepare(comparison, audit, drawing, weighting):
 
 
 def checked_endpoint(run: Path, audit: Path) -> tuple[dict, dict]:
-    """Release only a complete, signed factorial endpoint with unchanged observation tensors."""
     filename = run / "ema_fixed.pt"
     finish = json.loads((run / "result.json").read_text())
     if (finish["format"] != FORMAT or finish["profile"] or finish["checkpoint"] != receipt.file_digest(filename)
@@ -151,7 +146,7 @@ def checked_endpoint(run: Path, audit: Path) -> tuple[dict, dict]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--comparison", type=Path, default=COMPARISON)
     parser.add_argument("--audit", type=Path, default=AUDIT)
     parser.add_argument("--drawing", choices=DRAWINGS, required=True)

@@ -1,5 +1,3 @@
-"""Check every registered policy against independent high-precision probability arithmetic."""
-
 from collections import deque
 from decimal import Decimal, localcontext
 from fractions import Fraction

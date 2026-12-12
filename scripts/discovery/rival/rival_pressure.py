@@ -1,5 +1,3 @@
-"""Signed inference and retrospective logit constraints. Never fits or issues a new ranking."""
-
 from __future__ import annotations
 
 import json
@@ -15,11 +13,6 @@ EPS = 1e-10
 
 
 def interval(margin, direction):
-    """Open positive scales where the answer beats EVERY same-group rival.
-
-    Normalization cancels for two slots in the same formula group. Cross-group
-    rivals can only make this necessary condition more restrictive.
-    """
     require(margin.shape == direction.shape and np.isfinite([margin, direction]).all(), "bad constraints")
     rise = direction > 0
     fall = direction < 0
@@ -32,12 +25,6 @@ def interval(margin, direction):
 
 
 def bound(base, edge, raw, slope):
-    """Upper bounds against each rival. Answer is the first slot in this local view.
-
-    All rows use the same normalized distribution over the columns of edge.
-    Maximizing each pair separately is optimistic. For any common partner x,
-    0.5 * |asinh(a - x) - asinh(b - x)| <= asinh(|a - b| / 2).
-    """
     n = len(base)
     require(n > 0 and edge.shape == (len(slope), n, n) and raw.shape == (n, len(slope)), "edge shape")
     pair = base[0] - base[1:]
@@ -49,11 +36,6 @@ def bound(base, edge, raw, slope):
 
 
 def mass_possible(logits, group, target):
-    """Within fixed groups, a winner can take at most its group mass.
-
-    Every other group must assign at least its average mass to one of its
-    slots. A singleton (unsupported or fixed) is its own group.
-    """
     order = np.argsort(group)
     labels, first, counts = np.unique(group[order], return_index=True, return_counts=True)
     masses = np.logaddexp.reduceat(logits[order], first)
@@ -62,10 +44,6 @@ def mass_possible(logits, group, target):
 
 
 def score_range(base, edge, slope, focal):
-    """Outer bounds on a formula-normalized logit under any attention.
-
-    The independent extrema for all opponents need not be attained together.
-    """
     n = len(base)
     require(edge.shape == (len(slope), n, n) and 0 <= focal < n, "wrong normalized group")
     values = np.einsum("c,cij->ij", slope, edge)
@@ -268,7 +246,6 @@ def signed():
 
 
 def constraints(read, rival):
-    """Count constraints only. No altered logits or answer-dependent order is issued."""
     menu, f, base, post = read.menu, read.field, read.base, read.updated
     group = -np.arange(1, len(base) + 1)
     group[f.slots] = f.group
@@ -326,12 +303,6 @@ def constraints(read, rival):
 
 
 def offset_bound(start, owner, truth, scores, writer, use, groups):
-    """Necessary conditions for a single common shift of writer-only slots.
-
-    The first rescued writer must lead within its own channel. Any shared
-    shift big enough for that must already consume at least the minimum
-    nonwriter headroom below. Uses strict scores, separate from expected ties.
-    """
     require(np.isfinite(scores).all() and writer.dtype == truth.dtype == bool, "invalid offset inputs")
     require(
         np.array_equal(owner, np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(owner)])))

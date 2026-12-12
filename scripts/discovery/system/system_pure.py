@@ -1,5 +1,3 @@
-"""Replay the frozen 739-owner primitive ballot, then issue the same policy on Direct."""
-
 from __future__ import annotations
 
 import argparse
@@ -159,7 +157,6 @@ def generate(query, stage):
 
 
 def seal(ballot, masks):
-    """Record common deployment custody after a donor-independent ballot is immutable."""
     from scripts.discovery import system_donors
 
     proof = json.loads(checked(ROOT / "ballot.json", ballot).read_bytes())
@@ -184,7 +181,7 @@ def seal(ballot, masks):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(required=True, dest="mode")
     draw = commands.add_parser("generate")
     draw.add_argument("--query", required=True)

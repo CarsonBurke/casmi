@@ -1,5 +1,3 @@
-"""Project three independent controlled fits on fixed historical proposals, before grading."""
-
 import argparse
 import json
 from pathlib import Path
@@ -41,11 +39,11 @@ def binding(fit):
         and all(c in "0123456789abcdef" for c in fit)
         and mass_issue.NAMES == ARMS
         and mass_issue.PROJECTIONS == MODES
-        and common_e.sha(base.__file__) == "7628febbf3640fd4a3667c8a5bdda59ca42d5b3754ad2419f890a10e4e76e466"
+        and common_e.sha(base.__file__) == "a7ef38d7664326a4c91c4f6136d17b805045a293db22b1b7739e751d447ffae5"
         and common_e.sha(adapter.__file__)
-        == "8f6139a39b835e522ffd22637c263d9eb73fdcaa50271d6c3c97304c795402db"
+        == "94e64b9b5ddd52266de00fa08afbd4df9651ed4bda84a22a186ef7bef821d1d9"
         and common_e.sha(inputs.__file__)
-        == "b94a786ca0be5c002bf7be3e533ab61fd261e757ee18b47c906aae83514b5dbd",
+        == "c14083543c596500a141a9fe94458467b7e587805a43d4d624e727021b2ad420",
         "wrong score issuer, registry or measurements",
     )
     return dict(
@@ -105,7 +103,7 @@ def run(fit, loader):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--loader", required=True)
     args = parser.parse_args()

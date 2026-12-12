@@ -1,5 +1,3 @@
-"""One certified Structure descriptor per distinct placement, with a shared price layout."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -78,7 +76,6 @@ def _fingerprints(graph, recipes, skip, bits):
 
 
 def compact(items):
-    """Preserve the input question order. Graph ordinals are independent of recipient annotations."""
     length = np.concatenate([x["counts"][:, 3] for x in items])
     jobs = np.concatenate([x["jobs"] for x in items])
     repeats = np.concatenate([np.diff(x["ptr"]) for x in items])
@@ -245,6 +242,6 @@ def run(profile):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--profile-pin")
     run(p.parse_args().profile_pin)

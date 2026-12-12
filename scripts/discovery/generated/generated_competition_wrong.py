@@ -1,5 +1,3 @@
-"""Post-grade wrong-observation falsification on the unchanged compact held menus."""
-
 import hashlib
 import json
 from itertools import chain
@@ -28,7 +26,6 @@ OUT = fit.ROOT / "wrong.json"
 
 
 def assignment(precursor, family):
-    """Maximum cardinality with minimum total log m/z distance. Zero marks absent sign."""
     mz = np.asarray(precursor, float)
     n = len(family)
     require(
@@ -84,7 +81,6 @@ def plan(scans, family):
 
 
 def cached_keys(menus, targets, truth):
-    """Reconstruct the comparison with cache-only skeleton and key membership checks."""
     names = pl.Series("smiles", sorted(set(targets) | set(chain.from_iterable(menus))), dtype=pl.String)
     sk = dict(chem.Skeletons().held(names).iter_rows())
     require(len(sk) == len(names) and all(sk.values()), "missing approved skeleton")

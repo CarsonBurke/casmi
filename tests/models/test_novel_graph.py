@@ -1,5 +1,3 @@
-"""The global denominator must include singleton and rare graph competitors unchanged."""
-
 import numpy as np
 import torch
 

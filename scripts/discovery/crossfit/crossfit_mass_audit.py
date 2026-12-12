@@ -1,5 +1,3 @@
-"""Independent FIT-only reconstruction of the full competitor proposal."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def lottery(key):
 
 
 def literal(formula, slots):
-    """Select directly from the eligible slots, then index cyclically without resizing."""
     n = len(slots)
     if n <= K:
         return np.broadcast_to(slots, (EPOCHS, n))
@@ -43,7 +40,6 @@ def literal(formula, slots):
 
 @njit(cache=True)
 def boundary(tape, offsets, starts, eligible, selected):
-    """First offending row. Ordered prefix and exact inclusive cutoff suffice for equality."""
     for i in range(len(selected)):
         first = starts[i]
         lo, hi = offsets[i], offsets[i + 1]
@@ -78,7 +74,6 @@ def boundary(tape, offsets, starts, eligible, selected):
 
 
 def overlaps(table):
-    """Hypergeometric counts realized by the actual schedule, one bit per candidate."""
     population = table.population[table.groups]
     live = population > K
     active = np.zeros(len(table.slots) + 1, dtype=bool)
@@ -176,7 +171,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     args = parser.parse_args()
     with usage.Scope() as scope:

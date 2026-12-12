@@ -1,5 +1,3 @@
-"""Aggregate post-grade chemistry failures, keeping out-of-inventory outcomes visible."""
-
 from __future__ import annotations
 
 import argparse
@@ -62,7 +60,6 @@ def gap(menu):
 
 
 def chemistry_channels(batch, grid, group):
-    """Compare ideal declarations and mass-preferred assignment on complete raw data."""
     q, key, observed = search.measurements(batch)
     require(len(group) == len(batch.owners), "missing parental measurements")
     size = len(group)
@@ -95,7 +92,6 @@ def chemistry_channels(batch, grid, group):
 
 
 def atom_diff(lead, truth):
-    """An additional species need not be a strict superset of atom counts."""
     delta = lead.astype(np.int32) - truth.astype(np.int32)
     heavy = delta.sum(1) - delta[:, E["H"]]
     gains = (lead > 0) & (truth == 0)
@@ -153,7 +149,6 @@ def assign_summary(columns, keep):
 
 
 def compare(choice, case, known, true_routes, panel, grid, family, products, values, batch):
-    """Condition the null on wrong active candidates and the same measured owner."""
     r = panel.routes
     use = case & (choice >= 0) & (known >= 0)
     if not use.any():
@@ -384,6 +379,6 @@ def main(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=tuple(chemistry.PINS))
     main(p.parse_args().role)

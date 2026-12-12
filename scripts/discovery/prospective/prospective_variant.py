@@ -1,5 +1,3 @@
-"""Alternative-drawing contacts before assigning a hard transport stress."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,9 +1,3 @@
-"""Authenticated FIT projection for a raw composition likelihood.
-
-Only the issuer sees the broader approved training blocks. Yield physically
-detached FIT rows and no development or reserve acquisitions.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,7 +9,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def take(batch, indices):
-    """Extract full, contiguous acquisitions by complete owner; do not cap peaks."""
     lengths = np.diff(batch.owner_offsets)[indices]
     owner_offsets = np.r_[np.int64(0), lengths.cumsum()]
     scan = np.arange(owner_offsets[-1]) + np.repeat(

@@ -1,5 +1,3 @@
-"""Read the released TRAIN menu once and retain only support statistics."""
-
 from __future__ import annotations
 
 import argparse
@@ -114,7 +112,7 @@ def measure(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     with usage.Scope() as scope:
         measure(parser.parse_args().pin, scope)

@@ -1,10 +1,3 @@
-"""Measure cold and steady unlabelled stage-6 export cost on fixed training inputs.
-
-Use prepare under cpujob. Run under mlq from main, optionally passing the
-absolute path to this script in a detached worktree. The runner and source
-always come from that tree. The current working directory supplies data/runs.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +45,6 @@ def _inputs() -> dict:
 
 
 def sample(measurements, n):
-    """Allocate the requested total, then choose within each stratum by measured mass."""
     groups = defaultdict(list)
     for uid, pmz in measurements:
         require(len(pmz) and np.isfinite(pmz).all(), "invalid measured precursor")
@@ -107,7 +99,6 @@ def prepare() -> dict:
 
 
 def profile_inputs(inputs: Path, dest: Path, positions: list[int]):
-    """All exclusions stay global. Only the opaque roster and its two hashes change."""
     raw = pl.read_parquet(inputs / "test.parquet")
     refs = json.loads((inputs / "references.json").read_bytes())
     mask = json.loads((inputs / "catalogue.json").read_bytes())
@@ -157,7 +148,6 @@ def _cli(dest: Path):
 
 
 def check() -> dict:
-    """Exercise the isolated input contract under cpujob without loading or scoring a model."""
     from scripts.kaggle import run_v33_serve as runner
 
     _inputs()
@@ -189,7 +179,6 @@ def check() -> dict:
 
 
 def estimate(begin, written, end):
-    """Measure startup once. Approximate completed chunk times via the closed shard files."""
     require(len(written) == N // CHUNK, "wrong number of profile shards")
     elapsed = np.diff(np.array([begin, *written, end], dtype=np.int64)) / 1e9
     require((elapsed > 0).all(), "invalid profile clock or partial writes")
@@ -314,7 +303,7 @@ def run() -> dict:
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     stages = {"prepare": prepare, "check": check, "run": run}
     p.add_argument("stage", choices=stages)
     print(json.dumps(stages[p.parse_args().stage](), indent=2, allow_nan=False))

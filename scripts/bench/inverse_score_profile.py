@@ -1,16 +1,3 @@
-"""Profile `casmi.inverse.score.score_candidates` on a slice of a real scoring workload: wall, host CPU, peak VRAM and
-RSS of a measured pass, then a second pass under torch.profiler (CUDA activity only) for kernel, host-to-device copy
-(pageable and pinned) and GPU busy time (the union of the process's kernel and copy intervals over the wall). A first
-pass over a few queries compiles first, so neither measured pass pays for it. The measured pass's scores are written
-for parity (`--out`), and the profiled pass's beside them (`.repeat.parquet`: the path's own run-to-run spread).
-With `--pairs`, the measured pass also hands every pair's scores to a sink (the extraction path's per-pair evidence,
-with its final cross states on a fixed 1/64 of the pairs), written there for per-pair parity; that pass is for parity,
-not for timing.
-
-    python scripts/bench/inverse_score_profile.py --ckpt CKPT --candidates ROWS --queries QUERIES --spectra STORE \
-        --first 100 --out OUT.parquet [--capture] [--threaded-prefetch] [--json OUT.json]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,9 +45,6 @@ def device_times(prof) -> dict:
 
 
 def timeline(blocks, start: float, path: Path) -> dict:
-    """The measured pass's parts (`JointBlocks.timeline`, seconds from the pass's start) to `path`, and a summary:
-    per part, the claim-to-slot wait (a worker waiting for its slot's turn: the consumer behind), the fill's wall
-    and CPU (wall well past CPU: reads), and the filled-to-taken wait (a filled part behind an earlier one)."""
     t = blocks.timeline
     table = pl.DataFrame({"block": [p.block for p in blocks.parts], "kind": [p.kind for p in blocks.parts],
                           "lo": [p.lo for p in blocks.parts], "hi": [p.hi for p in blocks.parts],

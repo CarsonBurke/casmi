@@ -1,5 +1,3 @@
-"""Small independent likelihood, intervention and differential checks."""
-
 import pytest
 import torch
 

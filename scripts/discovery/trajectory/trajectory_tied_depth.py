@@ -1,5 +1,3 @@
-"""Exact original candidate ordering at several inventory depths."""
-
 import json
 
 import numpy as np
@@ -15,7 +13,6 @@ CUT = (25, 64, 128, 256)
 
 
 def stable(scores, offset, ordinal):
-    """Zero-based rank at exact FP32 prices. Absent targets never qualify."""
     require(offset[-1] == len(scores) and len(offset) == len(ordinal) + 1, "mismatched bank")
     rank = np.full(len(ordinal), np.iinfo(np.int32).max, np.int32)
     for i in np.flatnonzero(ordinal >= 0):

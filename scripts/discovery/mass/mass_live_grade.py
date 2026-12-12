@@ -1,5 +1,3 @@
-"""Family-paired comparisons of four independent Structure interventions."""
-
 import argparse
 import json
 
@@ -81,7 +79,6 @@ def release(pin, fit):
 
 
 def render(owner, keys, scores):
-    """Sort by owner and key once. Stable ties then recover the portable metric order."""
     order = np.lexsort((keys, owner))
     o, k = owner[order], keys[order]
     start = np.flatnonzero(np.r_[True, np.diff(o) != 0])
@@ -140,7 +137,6 @@ def factorial(mixed):
 
 
 def summarize(family, masked, active, rr, cohorts, *, draws=judge.DRAWS):
-    """Paired outcome differences after grading, with one draw shared across both menus."""
     _, idx = np.unique(family[active], return_inverse=True)
     n = idx.max() + 1
     weights = np.random.default_rng(20261211).multinomial(n, np.full(n, 1 / n), size=draws).astype(float)
@@ -333,7 +329,7 @@ def main(pin, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     args = parser.parse_args()

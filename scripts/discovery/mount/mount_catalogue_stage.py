@@ -1,5 +1,3 @@
-"""Stage the small, private residual with no query data and no Kaggle operations."""
-
 from __future__ import annotations
 
 import hashlib

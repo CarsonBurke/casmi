@@ -1,10 +1,3 @@
-"""TRAIN-only robust targets for the detached acquisition location head.
-
-One observation per peak if every admissible true-placement route yields
-the same uncensored signed tick pair. Dynamic reads touch only the chosen
-slot of each reached owner, directly in the authenticated CSR arrays.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -45,7 +38,6 @@ def _arrays(table):
 
 @torch.no_grad()
 def select(rows, target, active):
-    """Map physical answer to this batch's virtual row and the store slot."""
     width = rows.valid.shape[1]
     reached = active & (target >= 0) & (target < width)
     chosen = torch.where(reached, target, 0)[:, None]
@@ -58,7 +50,6 @@ def select(rows, target, active):
 
 @torch.no_grad()
 def bounds(table, slot, *, reference=False):
-    """Columns are min(d), -max(d), min(loss), -max(loss)."""
     if slot.dtype != torch.int32 or slot.ndim != 1 or not slot.is_contiguous():
         raise ValueError("expected one signed int32 position per owner")
     result = torch.full((len(slot), 96, 4), 65536, dtype=torch.int32, device=slot.device)
@@ -82,7 +73,6 @@ def bounds(table, slot, *, reference=False):
 
 
 def robust(peaks, intervals, product, metadata):
-    """Owner-balanced Cauchy location loss, bounded influence for contaminants."""
     direct, minus_d, loss, minus_l = intervals.unbind(-1)
     unique = (direct == -minus_d) & (loss == -minus_l)
     valid = (direct > -32768) & (direct < 32767) & (loss > -32768) & (loss < 32767)

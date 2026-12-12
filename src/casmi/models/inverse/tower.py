@@ -1,5 +1,3 @@
-"""A wider spectral representation with the same searchable candidate vectors."""
-
 from __future__ import annotations
 
 import torch
@@ -11,13 +9,6 @@ SPECTRAL = 1024
 
 
 class Tower(isomer.Isomer):
-    """Decouple the query rank from the number of learned candidate coordinates.
-
-    The input table, encoder and bit logits retain the full spectral width.
-    Only the learned comparison projects that state to candidate width. The
-    shared candidate implementation also keeps the frozen-bit backward valid.
-    """
-
     def __init__(
         self,
         *,

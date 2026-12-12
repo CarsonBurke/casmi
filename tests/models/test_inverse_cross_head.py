@@ -1,7 +1,3 @@
-"""The cross head's last block runs for the condition token alone (`TransformerBlock`'s `queries`): its logits,
-read-out state and parameter gradients are those of running every token through every block. CPU at float32; on
-the GPU at the reference size, at float32 without TF32, under bf16 autocast (the trainer's) and compiled."""
-
 import pytest
 import torch
 
@@ -9,7 +5,6 @@ from casmi.inverse.model import CrossHead, InverseConfig
 
 
 def _reference(head, x, x_valid, kv, kv_valid):
-    """The head before the saving: every token through every block (the fragment-free path)."""
     ref = x
     for cross, block in zip(head.cross, head.blocks, strict=True):
         ref = ref + cross(ref, kv, kv_valid[:, None, None, :])
@@ -51,11 +46,6 @@ def _grads(head, fn):
 @pytest.mark.gpu
 @pytest.mark.parametrize("mode", ["float32", "bf16", "compiled"])
 def test_on_the_gpu_at_the_reference_size_logits_and_gradients_match_the_full_stack(mode):
-    """The reference run's cross head (graph_d 256, 8 heads, 2 layers, 65 queries) on 1,024 pairs, in training
-    mode without dropout. Float32 (TF32 off): logits and every parameter gradient match the full stack to float32
-    rounding. Under bf16 autocast (eager and compiled) the two are rounded differently, so each tensor's error
-    against the float32 full stack must be no larger than the bf16 full stack's own (x1.5, plus float32 rounding):
-    the saving adds no error beyond bf16's."""
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
     cfg = InverseConfig(mol_tower="graph", graph_d=256, cross_layers=2, cross_heads=8, cross_peaks=64, dropout=0.0)
     torch.manual_seed(0)

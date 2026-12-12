@@ -1,5 +1,3 @@
-"""Compact role, evidence and real search equivalence on tiny synthetic graphs."""
-
 import numpy as np
 import polars as pl
 import pytest

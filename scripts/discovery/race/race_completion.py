@@ -1,5 +1,3 @@
-"""Reissue rooted completion on the two exposed populations with three exact inverse readers."""
-
 import argparse
 import json
 from pathlib import Path
@@ -28,7 +26,7 @@ BASE = {
     "history": "6f8c939607bd3b6c5711c72946d43799ba3c5d848aa473d1db19c0ab928af31c",
     "prospective": "ca15706aabf27be65afa86ad1ff135f94f481b9c027decee6a0a48d9672ce9f2",
 }
-SCORER = "ea365da4220dde546fc6fc46d3c19ab8be9e3fe6d6b9f4ec190bc1c6f088d722"
+SCORER = "88181ffd842303fa8428ede39b0dbb9ab0df72d22494f255cf6c2dbaa973d52e"
 
 
 def binding():
@@ -230,7 +228,7 @@ def rank(role, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("step", choices=("prepare", "caps", "build", "score", "rank"))
     parser.add_argument("role", choices=(*ROLES, "diagnostic"))
     parser.add_argument("pins", nargs="*")

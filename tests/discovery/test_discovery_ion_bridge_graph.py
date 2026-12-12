@@ -1,5 +1,3 @@
-"""Compare physical K1 masks, formula and endpoint geometry on both source paths."""
-
 import numpy as np
 import pytest
 

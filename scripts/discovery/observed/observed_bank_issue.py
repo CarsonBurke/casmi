@@ -1,5 +1,3 @@
-"""Build the full portable physical matrix once, independent of all queries and labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,9 +30,9 @@ STRIDE = 8 * TILE
 
 def sources():
     require(
-        sha(Path(physical.__file__)) == "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd"
+        sha(Path(physical.__file__)) == "fefb624fbf378b54f91a70dd135bcbaef8a7494387fa5ea2e1241ae3b91edec5"
         and sha(Path(rel_bank.__file__))
-        == "c9c41badba835307e40d5d2d8b4c302006e08becceecfe9a1189fd6ce8e82969",
+        == "17a01756966539f89db9398037e009fef575abd1dc09d7d3ee5a7d811ccb0496",
         "different projection source",
     )
     return dict(
@@ -50,8 +48,6 @@ def sources():
 
 
 class Projection:
-    """Map whole physical representative prefixes to one of the two prior files or the CSR."""
-
     def __init__(self, stack, *, profile):
         self.starts = physical._read("group_off")[:-1]
         sizes = physical._read("group_rep")
@@ -230,7 +226,7 @@ def publish():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("profile", "publish"))
     args = parser.parse_args()
     with usage.Scope() as scope:

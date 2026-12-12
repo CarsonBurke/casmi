@@ -1,5 +1,3 @@
-"""Paired post-lock evaluation on the two exposed panels."""
-
 import argparse
 import json
 
@@ -111,7 +109,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

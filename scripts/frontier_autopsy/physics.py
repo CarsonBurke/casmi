@@ -1,5 +1,3 @@
-"""Read shared and candidate-exclusive product support without fitting or resynthesis."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ BRIGHT_SHARE = .05
 
 def _raw_to_packed(mz: np.ndarray, intensity: np.ndarray, target_mz: np.ndarray,
                    target_weight: np.ndarray) -> np.ndarray:
-    """Rebind packed peaks to raw linear TIC using the native top-intensity rule."""
     n = len(target_mz)
     if len(mz) != len(intensity) or not 0 < n <= len(mz):
         raise ValueError("packed peak count is inconsistent with its raw acquisition")
@@ -43,7 +40,6 @@ def _raw_to_packed(mz: np.ndarray, intensity: np.ndarray, target_mz: np.ndarray,
 
 
 def _support(products: np.ndarray, mz: np.ndarray, precursor: float, ppm: float, absolute: float) -> np.ndarray:
-    """Range-existence check on sorted monoisotopic items with the native precursor cap."""
     cap = precursor + max(precursor * MATCH_PPM * 1.e-6, MATCH_ABS)
     tol = np.maximum(mz * ppm * 1.e-6, absolute)
     left = products.searchsorted(mz - tol)
@@ -189,12 +185,6 @@ MEASURED_SCHEMA = {
 
 
 def physics(panel, cases: pl.DataFrame, data: Path) -> tuple[pl.DataFrame, dict, list[Path]]:
-    """Return one geometric autopsy row per named truth/blocker comparison.
-
-    Partitions measured product TIC over broad and tight signed mass windows.
-    Equal mean over physical acquisitions prevents high-scale scans from
-    controlling the bag. Missing endpoints or unsupported packs abstain.
-    """
     if not set(CASE_COLUMNS) <= set(cases.columns):
         raise ValueError(f"expected case endpoint columns {CASE_COLUMNS}")
     pack_path, spec_path, inputs = _geometry(panel, data)

@@ -1,11 +1,3 @@
-"""A structure's graph record, the byte form `casmi.molgraph`'s cache holds and its graph tower reads, made from
-the structure's drawn graph (`record_from_drawn`), and the cache that holds them (`GraphCache`, `graph_cache`).
-
-Apart from `casmi.molgraph` (which re-exports it) so that what computes records imports numpy, numba and RDKit only,
-not torch: a cache's workers import the module their task function lives in, and `casmi.molgraph` (torch, through
-`casmi.forward.data`) cost each of them 426 MB (USS) where this costs 70 (`scripts/servefast/worker_cost.py`).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,10 +14,6 @@ EMPTY = np.zeros(HEADER, np.uint8)
 
 
 def record_from_drawn(atoms: np.ndarray, bonds: np.ndarray, feats: np.ndarray) -> np.ndarray:
-    """The record of the structure whose drawn graph (`casmi.structure.graph.drawn_graph`) this is: n, m (uint16,
-    little-endian), its atoms clipped as `casmi.molstore.atom_features` clips them (n x 9), bonds (m x 2), bond
-    features (m x 3), as bytes; `EMPTY` for a structure without a graph (unparsable, no atoms or more than
-    `MAX_ATOMS`, an element outside `casmi.chem.ELEMENTS`)."""
     from casmi.structure.graph import clipped
 
     n, m = len(atoms), len(bonds)
@@ -36,7 +24,6 @@ def record_from_drawn(atoms: np.ndarray, bonds: np.ndarray, feats: np.ndarray) -
 
 
 def encode(smiles: str) -> np.ndarray:
-    """A SMILES's record (`record_from_drawn` of its drawn graph, from one parse), as the store holds it."""
     from rdkit import Chem, RDLogger
 
     from casmi.structure.graph import drawn_graph
@@ -46,23 +33,17 @@ def encode(smiles: str) -> np.ndarray:
 
 
 class GraphCache(FingerprintCache):
-    """The inverse's graph records, made by `casmi.structure.featurise` (`rows` is its `ensure`): from the drawn
-    store's graph where it holds the structure, else from one parse (which then fills the drawn store too, once it
-    holds its database rows)."""
-
     def __init__(self, root: Path, drawn: CSRCache):
         super().__init__(root, None, idx_dtype=np.uint8, val_dtype=None)
         self.drawn = drawn
 
     def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        """Store row of every entry of `smiles`, appending the records it lacks."""
         from casmi.structure import featurise
 
         return featurise.store_rows(self, "molgraph", smiles, workers, chunk, commit_rows)
 
 
 def graph_cache(cache_root: Path | None = None) -> GraphCache:
-    """Graph records cached across runs; the name pins the record layout and the feature definitions."""
     from casmi.structure.graph import graph_cache as drawn_cache
 
     root = CACHE if cache_root is None else cache_root / CACHE.name

@@ -1,5 +1,3 @@
-"""Independent update reference in one column per unique physical identity."""
-
 from __future__ import annotations
 
 import math
@@ -12,8 +10,6 @@ from casmi.inverse import crossfit_mass, rival_gradient
 
 
 class Drawings:
-    """The learned last component is an arbitrary additive candidate bias."""
-
     def __init__(self, shift=0.0):
         x = torch.arange(29 * 6, dtype=torch.float64).view(29, 6)
         self.fixed = (x[:, :3] % 5 - 2) / 8
@@ -131,7 +127,6 @@ def test_unique_identity_reference(arm, shift):
 
 
 def test_bias_still_modulates_extra_query_gradient():
-    """The additive gradient cancels, though the posterior still depends on bias."""
     extra = []
     for shift in (0.0, 6.0):
         t = fixture(shift)

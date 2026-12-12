@@ -1,5 +1,3 @@
-"""Independent matching oracle and invariants of packed alternative evidence."""
-
 import numpy as np
 import pytest
 import torch

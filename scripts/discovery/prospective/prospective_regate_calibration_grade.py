@@ -1,5 +1,3 @@
-"""Confirm FIT-selected relative scales under the preregistered exposed deployment guard."""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +47,7 @@ def grade(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=issue.ROLES)
     role = parser.parse_args().role
     path = issue.ROOT / (role + "_transfer.json")

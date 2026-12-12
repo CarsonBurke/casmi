@@ -1,9 +1,3 @@
-"""Transport the frozen conditional logit to one or more physically ranked menus.
-
-The scorer has no path or data dependencies. Pass signed models and a function
-mapping sorted distinct catalogue IDs to their packed sites and public evidence.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,7 +27,6 @@ class Prediction:
 
 
 def from_state(state, *, device="cuda"):
-    """Load an already authenticated transfer_fit state on a serving device."""
     memory = state["memory"]
     active = memory["active"]
     _check(
@@ -86,7 +79,6 @@ def _menu(m, n, width):
 
 
 def _groups(group):
-    """Segments of kept slots, preserving the identity of the owner at every step."""
     row, col = np.nonzero(group >= 0)
     order = np.lexsort((group[row, col], row))
     row, col = row[order], col[order]
@@ -97,7 +89,6 @@ def _groups(group):
 
 
 def transport(menu, delta, *, arms=ARMS):
-    """Conserve the pre-correction mass per (owner, formula) over retained positions."""
     live = menu.sid >= 0
     _check(
         delta.shape == (len(arms), *live.shape)
@@ -143,7 +134,6 @@ class Union:
 
 
 def union(menus):
-    """Keep the owner dimension in evidence lookup even when physical graphs coincide."""
     sources = tuple(menus.values())
     n, width = sources[0].sid.shape
     _check(n > 0 and 0 < width <= 128, "unsupported menu width")
@@ -178,7 +168,6 @@ def _table(bank, cells):
 
 
 def _summaries(bank, active, inputs, ions, sites):
-    """One refinement per distinct graph, one interaction table per owner."""
     device = active.device
     codes = torch.empty((len(sites), 48, 4), device=device, dtype=torch.int16)
     for i in range(0, len(sites), 32768):
@@ -211,13 +200,6 @@ def _summaries(bank, active, inputs, ions, sites):
 
 @torch.inference_mode()
 def score(models, ions, menus, project, *, arms=ARMS):
-    """Correct ranked menus with no label, formula oracle or candidate-source data.
-
-    project(sorted distinct physical IDs) returns uint8 [U,48,8] graphs and
-    float32 [U,12] public attributes. The caller enforces the catalogue mask.
-    Scores are aligned to the original slots and zero on padding. Rank only live
-    positions. The optional outside head has no effect on molecular logit order.
-    """
     _check(menus and arms and len(set(arms)) == len(arms) and set(arms) <= set(ARMS), "unknown transfer arm")
     inputs = union(menus)
     n = inputs.index.shape[1]

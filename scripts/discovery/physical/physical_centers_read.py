@@ -1,5 +1,3 @@
-"""Independent arithmetic on signed FIT products and explicit location calibration."""
-
 from __future__ import annotations
 
 import argparse
@@ -123,7 +121,6 @@ def audit(v, t, slots):
 
 
 def summarize(parts):
-    """Prior cohort, retaining an additional adduct breakdown."""
     v = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     out = {}
     for domain, in_group in (("tims", v["tims"]), ("other", ~v["tims"])):
@@ -284,7 +281,7 @@ def run(pin, scope):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--fit", required=True)
     with usage.Scope() as scope:
         run(p.parse_args().fit, scope)

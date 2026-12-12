@@ -1,5 +1,3 @@
-"""Audit every molecular and measured input for all shared numeric checks."""
-
 from __future__ import annotations
 
 import json

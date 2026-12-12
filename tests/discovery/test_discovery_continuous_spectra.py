@@ -1,5 +1,3 @@
-"""Synthetic physics fixtures and authenticated role-axis checks."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Price-aware alias audit and paired FIT-only read of sealed assembly posterior."""
-
 import argparse
 from types import SimpleNamespace
 

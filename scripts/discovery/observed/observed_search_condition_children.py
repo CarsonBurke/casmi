@@ -1,5 +1,3 @@
-"""Issue a locked competition over every retained FIT donor, target, and child."""
-
 from __future__ import annotations
 
 import argparse

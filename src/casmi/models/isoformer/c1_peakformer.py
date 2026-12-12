@@ -1,27 +1,3 @@
-"""C1PeakFormer: Peak-Set Bi-Directional Cross-Attention + Neutral-Loss Invariance + Within-Bag Competition.
-
-Replaces `C1NeuralMatcher v3`'s aligned-peak-only scalar encoder and independent candidate scoring with:
-  1. SpecDenoise ABC + Top-48 Peak-Set Representation per scan (47 denoised fragments + optional precursor
-     survival token), carrying `[m/z, nl = pmz - mz, log_intensity, rel_intensity, is_precursor, rank_norm]`.
-  2. Intra-Scan Peak Self-Attention (run ONCE per unique scan for 20x+ inference speedup) followed by
-     2-layer Symmetric Bi-Directional Cross-Attention between `Q_peaks (P, d)` and `R_peaks (P, d)` with
-     continuous pairwise `(Delta_mz, Delta_nl, Delta_carrier)` multi-scale RBF/ppm/signed-drift attention bias.
-     Directly observes unmatched intense fragments, cross-CE subset/superset cascades, precursor survival,
-     and cross-adduct neutral-loss / carrier-shift alignment, fused with `v3`'s 28-dim exact 3-coordinate
-     drift-coherence & compatible-scan features.
-  3. Within-Bag Competitive Set Self-Attention Head: 1-layer permutation-equivariant set self-attention over
-     all library-matched candidates `{c_1, ..., c_M}` in the SAME query bag, trained jointly with binary BCE +
-     hard-FP penalty + `(M+1)`-way absent-option listwise cross-entropy.
-
-Strict zero-leakage & SwapGuard invariants:
-  - Strictly permutation-invariant within each peak set and scan-pair bag, and strictly permutation-equivariant
-    across candidates in a query bag.
-  - Zero catalog-count or library-size shortcuts.
-  - Candidates with 0 matched fragment peaks (`mz < pmz - 1.6`) are masked out of competition and hard-floored
-    to `ZERO_MATCH_FLOOR = -15.0` (exact `c1_prob = 0.0`).
-  - FP16/BF16 safe (`< 5s` Kaggle 400q inference, `<= 2.0 GiB` inference VRAM).
-"""
-
 from __future__ import annotations
 
 import math
@@ -67,14 +43,6 @@ def compute_compat_match_fracs_v2(
     ce_diff: np.ndarray,
     ce_known: np.ndarray,
 ) -> tuple[float, float, float]:
-    """Compute pre-truncation `(compat_pol_mf, compat_add_mf, compat_ce_mf)` over compatible scans.
-
-    Strictly permutation-invariant and library-count-invariant:
-      - `compat_pol_mf`: fraction of same-polarity pairs with `n_matched >= 2` (fallback: all).
-      - `compat_add_mf`: fraction of same-adduct pairs with `n_matched >= 2` (fallback: `compat_pol_mf`).
-      - `compat_ce_mf`: fraction of same-polarity CE-compatible (`ce_known < 0.5` or `ce_diff <= 0.40`,
-        i.e., `|ce_q - ce_r| <= 20 eV`) pairs with `n_matched >= 2` (fallback: `compat_pol_mf`).
-    """
     n = len(n_matched)
     if n == 0:
         return 0.0, 0.0, 0.0
@@ -249,15 +217,6 @@ def _extract_denoised_top_peaks_kernel(
     p_max: int = DEFAULT_P_MAX,
     min_rel: float = 0.001,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Numba parallel SpecDenoise ABC + Top-`p_max` peak extractor per unique scan.
-
-    Returns
-    -------
-    peak_feat: (N_s, p_max, 6) float32 `[mz/1000, nl/1000, log_int, rel_int, is_prec, rank_norm]`
-    peak_mz:   (N_s, p_max) float32 exact m/z
-    peak_nl:   (N_s, p_max) float32 exact neutral loss `max(0, pmz - mz)`
-    peak_mask: (N_s, p_max) bool
-    """
     n_s = len(scan_rows)
     peak_feat = np.zeros((n_s, p_max, PEAK_IN_DIM), dtype=np.float32)
     peak_mz = np.zeros((n_s, p_max), dtype=np.float32)
@@ -294,7 +253,6 @@ def extract_denoised_scan_peaks(
     p_max: int = DEFAULT_P_MAX,
     min_rel: float = 0.001,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Extract SpecDenoise ABC top-`p_max` peaks for unique `scan_rows` in `store`."""
     rows_i = np.ascontiguousarray(scan_rows, dtype=np.int64)
     _, pol_tbl = build_adduct_carrier_table(store.adducts.names)
     return _extract_denoised_top_peaks_kernel(
@@ -316,7 +274,6 @@ def compute_pair_carrier_deltas(
     qstore: SpectrumStore,
     rstore: SpectrumStore,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(delta_carrier, has_carrier_shift)` float32/bool arrays for `(qa, rb)` scan pairs."""
     car_q, _ = build_adduct_carrier_table(qstore.adducts.names)
     car_r, _ = build_adduct_carrier_table(rstore.adducts.names)
     aq = np.asarray(qstore.adduct_id, dtype=np.int64)[qa]
@@ -353,15 +310,12 @@ class C1PeakFormerConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> C1PeakFormerConfig:
-        """Load config from a checkpoint dict, defaulting `suppress_only=False` for v1 checkpoints."""
         d = dict(data)
         d.setdefault("suppress_only", False)
         return cls(**d)
 
 
 class _SDPASelfAttnBlock(nn.Module):
-    """Permutation-equivariant Pre-Norm Self-Attention block using fused `F.scaled_dot_product_attention`."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float) -> None:
         super().__init__()
         assert d_model % n_heads == 0
@@ -402,8 +356,6 @@ class _SDPASelfAttnBlock(nn.Module):
 
 
 class _BiasedCrossAttn(nn.Module):
-    """Multi-head cross-attention with continuous pairwise `(Delta_mz, Delta_nl, Delta_carrier)` bias."""
-
     def __init__(self, d_model: int, n_heads: int, dropout: float) -> None:
         super().__init__()
         assert d_model % n_heads == 0
@@ -439,8 +391,6 @@ class _BiasedCrossAttn(nn.Module):
 
 
 class _BiCrossAttnLayer(nn.Module):
-    """Symmetric Bi-Directional Peak-Set Cross-Attention + FFN layer (shared Q<->R weights)."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float) -> None:
         super().__init__()
         self.ln_q = nn.LayerNorm(d_model)
@@ -492,12 +442,6 @@ def _compute_pairwise_mass_features(
     has_carrier: torch.Tensor,
     out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute exact 14-dim pairwise `(Delta_mz, Delta_nl, Delta_carrier)` features for `Q->R` and `R->Q`.
-
-    Differences are computed in float32 for exact mDa/ppm resolution under `torch.no_grad()` (inputs are
-    non-differentiable mass/adduct constants, avoiding autograd retention of intermediate `(B, P, P)` tensors),
-    then cast to `out_dtype` (BF16/FP16 on GPU) to halve memory bandwidth in the pairwise bias MLP.
-    """
     with torch.no_grad():
         qm = q_mz.float().unsqueeze(2)
         rm = r_mz.float().unsqueeze(1)
@@ -557,8 +501,6 @@ def _compute_pairwise_mass_features(
 
 
 class C1PeakFormer(nn.Module):
-    """Peak-Set Bi-Directional Cross-Attention + Within-Bag Competitive Set-Attention C1 Matcher."""
-
     def __init__(self, cfg: C1PeakFormerConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg or C1PeakFormerConfig()
@@ -647,7 +589,6 @@ class C1PeakFormer(nn.Module):
         return torch.where(logit <= ZERO_MATCH_FLOOR + 1e-3, torch.zeros_like(prob), prob)
 
     def encode_scans(self, peak_feat: torch.Tensor, peak_mask: torch.Tensor) -> torch.Tensor:
-        """Encode unique scans `(N_s, P, 6)` -> `(N_s, P, d)` with permutation-equivariant self-attention."""
         h = self.peak_proj(peak_feat) * peak_mask.unsqueeze(-1).to(peak_feat.dtype)
         has_any = peak_mask.any(dim=-1, keepdim=True)
         safe_mask = peak_mask.clone()
@@ -670,7 +611,6 @@ class C1PeakFormer(nn.Module):
         has_carrier: torch.Tensor,
         pair_ctx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Bi-directional cross-attention over `(Q_peaks, R_peaks)` fused with `pair_ctx` -> `(pair_emb, pair_logit)`."""
         dtype = q_emb.dtype
         feat_qr, feat_rq = _compute_pairwise_mass_features(
             q_mz, q_nl, r_mz, r_nl, delta_carrier, has_carrier, out_dtype=dtype
@@ -719,7 +659,6 @@ class C1PeakFormer(nn.Module):
         compat_ce_match_frac: torch.Tensor | None = None,
         same_pol_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Pool `(B_c, M, d)` scan-pair embeddings into `(cand_emb, marg_logit, max_pair_logit)`."""
         b = pair_emb.shape[0]
         pooled, weights = self.bag_pma(pair_emb, pair_mask)
 
@@ -782,10 +721,6 @@ class C1PeakFormer(nn.Module):
         cand_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Within-bag permutation-equivariant competitive set self-attention over `(B_q, C, d)` candidates.
-
-        Returns `comp_logit (B_q, C)`, hard-floored to `ZERO_MATCH_FLOOR` on inactive/zero-match candidates.
-        """
         bq, c_max, _ = cand_emb.shape
         active = cand_mask if has_any_peak_match is None else (cand_mask & has_any_peak_match)
         dtype = cand_emb.dtype
@@ -849,14 +784,6 @@ def score_candidate_pairs_peakformer(
     query_batch_size: int = 512,
     use_fp16: bool = True,
 ) -> pl.DataFrame:
-    """Score V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs with `C1PeakFormer`.
-
-    Pipeline (all deduplicated for < 5s Kaggle 400q and <= 2.0 GiB VRAM):
-      1. Deduplicate unique query & ref scans -> SpecDenoise ABC top-48 -> `encode_scans` ONCE per scan.
-      2. Deduplicate unique `(query_row, lib_row)` pairs -> Numba `pair_ctx` + `encode_scan_pairs` in FP16.
-      3. Pool top-`m_max` pairs per `(bag_id, row, key)` -> `(cand_emb, marg_logit, max_pair_logit)`.
-      4. Group candidates by `bag_id` -> `compete_query_bags` -> calibrated `c1_logit` & `c1_prob`!
-    """
     schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,

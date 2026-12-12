@@ -1,5 +1,3 @@
-"""Sparse FIT reverse contacts in the full structure catalogue without a public-flag filter."""
-
 import numpy as np
 from numba import njit
 
@@ -10,7 +8,6 @@ products = reverse.products
 
 
 def matched(formula, indexed):
-    """One-to-one exact formula match with deterministic, outcome-independent within-formula sampling."""
     if formula.ndim != 1 or formula.shape != indexed.shape or indexed.dtype != bool:
         raise ValueError("inconsistent population")
     hashed = np.arange(len(formula), dtype=np.uint32) * np.uint32(2654435761)
@@ -30,7 +27,6 @@ def matched(formula, indexed):
 
 @njit(cache=True, nogil=True)
 def enumerate_keys(indices, rows, ao, atom, bo, bond, feat):
-    """Pack every legal action on selected targets, retaining all witnesses of the same digest."""
     width = np.zeros(len(indices), np.int64)
     refused = used = 0
     data = np.empty((len(indices) * 256, 2), np.uint64)
@@ -55,7 +51,6 @@ def enumerate_keys(indices, rows, ao, atom, bo, bond, feat):
 
 
 def expand(width, owners, key, source, sid, slot):
-    """Cross every proposed digest with every candidate and every owner, avoiding hash-based collapse."""
     if sum(width) != len(key) or len(owners) != len(width):
         raise ValueError("incomplete reverse owners")
     order = np.argsort(key, kind="stable")
@@ -71,7 +66,6 @@ def expand(width, owners, key, source, sid, slot):
 
 @njit(cache=True, nogil=True)
 def verify(indices, sids, actions, rows, ao, atom, bo, bond, feat):
-    """Use a digest only to identify a possible comparison, and verify both directions."""
     out = np.empty((len(indices), 6), np.int32)
     for i, owner in enumerate(indices):
         query = products.native(rows[owner], ao, atom, bo, bond, feat)

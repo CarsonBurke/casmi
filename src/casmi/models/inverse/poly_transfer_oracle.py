@@ -1,10 +1,3 @@
-"""CPU references for charged components with directed hydrogen exchange at each cut.
-
-Inputs follow poly_oracle. For each severed edge, exchange[B,L,2] gives
-P(+H to parent), P(-H to parent) conditional on cutting. The remaining
-probability leaves both sides unchanged. hydrogen[F] is the phase of +H.
-"""
-
 from itertools import product
 
 import torch
@@ -27,7 +20,6 @@ def _stack(outputs, phase, charge, keep, exchange, hydrogen):
 
 
 def polynomial(phase, charge, keep, parent, exchange, hydrogen):
-    """Expected charge-weighted characteristic [B,F] in linear work per frequency."""
     outputs = []
     for (z, c, p, parents), rates in _rows(phase, charge, keep, parent, exchange, hydrogen):
         f = list(z.unbind())
@@ -48,7 +40,6 @@ def polynomial(phase, charge, keep, parent, exchange, hydrogen):
 
 
 def enumerate_components(phase, charge, keep, parent, exchange, hydrogen):
-    """Exhaust all four edge outcomes and assign transfers directly to their endpoints."""
     outputs = []
     for (z, c, p, parents), rates in _rows(phase, charge, keep, parent, exchange, hydrogen):
         edges = [i for i, j in enumerate(parents) if j >= 0]

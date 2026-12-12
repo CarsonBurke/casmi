@@ -35,7 +35,6 @@ def put(path, size, mtime=OLD):
 
 
 def rel(path):
-    """`path`'s name as references give it: from data/ on."""
     return "data/" + str(path.relative_to(disk.DATA))
 
 

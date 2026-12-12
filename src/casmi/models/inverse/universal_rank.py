@@ -1,10 +1,3 @@
-"""Bounded quantized precursor search for arbitrary elemental count vectors.
-
-Use unrounded weighted calibration and skip distant modes only to certify
-losers. Every winner is scored through the same quantized field as catalogue
-and generated candidates. Computation and memory are bounded by block size.
-"""
-
 from __future__ import annotations
 
 import math
@@ -72,13 +65,6 @@ def chemical(v, mass, penalty):
 
 
 def envelope(x, ptr, params, weights):
-    """Per-observation coefficients and a uniform bound including field rounding.
-
-    Each retained unquantized response is a weighted mean over observations,
-    carriers and isotope branches. For an omitted mode |z|>TAU, with z measured
-    relative to theoretical m/z, |observed-theoretical| >= observed*b/(1+b)
-    where b=4e-6*TAU. Bound each decreasing Cauchy basis at that edge.
-    """
     w = signed.coefficients(weights)
     if (*range(20), 24, 25) != signed.COLUMNS:
         raise ValueError("changed mass design")
@@ -119,7 +105,6 @@ def envelope(x, ptr, params, weights):
 
 @njit(cache=True, nogil=True)
 def estimate(vectors, masses, pmz, ptr, params, coef):
-    """Shared Student marginal and unrounded contracted calibration."""
     out = np.zeros((len(masses), 2))
     for i, obs in enumerate(pmz):
         sigma = 0.00008 + obs * 1.05e-6
@@ -188,7 +173,6 @@ def first(v, y, k):
 
 
 def rank(x, vocab, weights, offsets=None, *, depth=DEPTH, block=BLOCK, verify=False):
-    """Top per-law addresses from one owner's measured pairs, including charge."""
     from time import perf_counter
 
     if x.counts.shape != (1,) or x.counts[0] != len(x.mz) or depth <= 0:

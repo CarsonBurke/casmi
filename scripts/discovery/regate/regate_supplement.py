@@ -1,11 +1,3 @@
-"""Apply the production-only 40554 fit to a union of original and new offers.
-
-The first 128 restore columns carry all old products controls. The second
-128 hold exactly those additional old full addresses nominated by either
-new products policy. Matching a raw slot moves its entire measured K1/K2
-incidence and neutral signature. No peak matching runs in this issuer.
-"""
-
 from __future__ import annotations
 
 import os
@@ -80,7 +72,6 @@ def constants():
 
 
 def additional(lookups):
-    """Only nominations in either refit's products menu can request old full scores."""
     shape = lookups[reader.ARMS[1]]["products"].shape
     requested = np.zeros(shape, bool)
     width = shape[-1]
@@ -145,7 +136,6 @@ def append_hits(old, new, selected, source):
 
 
 def archived(role, requested):
-    """Mount each measured owner once and gather the omitted old offers by local address."""
     views = resolve.load(role)
     p, f = views["products"], views["full"]
     require(
@@ -281,7 +271,6 @@ def split(values):
 
 
 def projection(nets):
-    """Reuse the exact signed layout and first original sentinel used by 40469."""
     start = perf_counter()
     v, k, owner, slot, address, audit, fields = context.load(reader.CONTEXT)
     t = reader.assemble(v, k, owner, audit, fields)

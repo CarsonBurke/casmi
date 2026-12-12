@@ -1,5 +1,3 @@
-"""Audit every independent mounted writer boundary while leaving the bytes and outputs unchanged."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +44,6 @@ EXPECTED = "871dc1c069cd753b870872ce3f11ce8b4e1dc6fcce6de0ab4cff4e94ca0798d2"
 
 
 def contrast(part, field, x, y):
-    """Only the two 40923 entropy-dependent FP64 fields admit finite roundoff."""
     import numpy as np
 
     if x.shape != y.shape:

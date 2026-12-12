@@ -1,5 +1,3 @@
-"""Intervene only on the historical reader's acquisition input, with candidate prices fixed."""
-
 from __future__ import annotations
 
 import json
@@ -47,7 +45,6 @@ def binding():
 
 
 def match(strata, masses):
-    """Permute whole acquisitions, including repeats. Singleton strata provide no-op controls."""
     groups = defaultdict(list)
     for i, label in enumerate(strata):
         groups[label].append(i)

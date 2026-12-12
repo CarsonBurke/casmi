@@ -1,5 +1,3 @@
-"""Issue or verify a Direct response arm. No grade, training, or deployment."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,7 @@ def run(output: Path, arm: str, digest: str | None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("issue", "verify"):
         command = commands.add_parser(action)

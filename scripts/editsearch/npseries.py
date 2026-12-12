@@ -1,25 +1,3 @@
-"""Reach of clean inverse seeds on np-series truths with their family deleted from the catalogue, CPU only.
-
-The second panel of the seed-neighbourhood ceiling (`ceiling.py` is the first, on novel_z clean z). novel_z truths
-are clean for writer A but not for the inverse (f844f216 trained on ~95% of their spectra), so inverse seeds are
-measured here instead: on bench np-series v1 (roster v2 pop `np`), which f844f216's series guard v2 holds out (held
-truths and their Morgan neighbours at Tanimoto >= .7 kept from training). Its truths are catalogued; each truth is
-made series-absent by deleting from its seed pool its own row and every row at Tanimoto >= .7 to it (the guard's
-own family definition), so a seed is never the truth or a close analogue of it.
-
-Per bag: the truth formula group is embedded by f844f216 on the CPU (`casmi.inverse.embed`'s catalogue path over
-those groups only) and scored against the mean of its spectra's embeddings. Seeds (20 each):
-  inv        same-formula top 20 by the inverse score (spectrum-clean, the deployable selector)
-  inv_sh     per formula shift (+-O, +-CH2, +-H2) top 20 by max Tanimoto to inv's top 5 (no embedding needed there)
-  oracle     same-formula top 20 by Tanimoto to the truth (below .7), and oracle_sh per shift
-  random     20 uniform same-formula rows of the pool
-Each seed is coupled to the truth (`casmi.e2s.coupling`, n_diff upper bound). Also the one-edit grammar reach
-(`ceiling.grammar`) restricted to seeds outside the deleted family. Run with CUDA_VISIBLE_DEVICES= (no GPU here).
-
-    systemd-run --user --scope -q --slice=agents.slice -p CPUWeight=idle -p MemoryMax=10G nice -n 10 env \
-        CUDA_VISIBLE_DEVICES= PYTHONPATH=src .venv/bin/python scripts/editsearch/npseries.py --out DIR --bags 200
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -63,7 +41,6 @@ def bags(n: int, seed: int) -> pl.DataFrame:
 
 
 def embed_groups(b: pl.DataFrame, roster: Roster, out: Path, workers: int) -> None:
-    """catalogue.npy over the bags' truth formula groups and spectra.npy over their scans (fp16 / fp32)."""
     dense = embed.Dense(roster.store)
     tg = b["tgroup"].to_numpy()
     ranges = embed.merge(dense.rep_cum[tg], dense.rep_cum[tg + 1])

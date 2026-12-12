@@ -1,5 +1,3 @@
-"""Matched calibration and conditional-density interventions across raw menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +62,6 @@ CENSUS = {
 
 
 def displacement(raw):
-    """Decode signed BF16 and compute RMS only over anchors with positive recurrence."""
     require(
         raw.dtype == np.uint16 and raw.ndim == 3 and raw.shape[-1] == len(scan.FIELDS), "bad scan context"
     )
@@ -170,7 +167,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=event.ROLES)
     args = cli.parse_args()
     run = event.trial(TRIAL)

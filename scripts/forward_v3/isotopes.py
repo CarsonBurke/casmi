@@ -1,5 +1,3 @@
-"""Split Forward-v3 ion logits over the native M, M+1, and M+2 matching rows."""
-
 import torch
 from torch import nn
 
@@ -14,7 +12,6 @@ class IsotopeLikelihood(nn.Module):
         self.emission = Emission(adducts)
 
     def isotope_logits(self, batch, logits):
-        """Return native matching rows and their logits in mass order."""
         with torch.no_grad(), torch.autocast(logits.device.type, enabled=False):
             rows = self.emission.rows(batch)
             row_spec = batch["row_spec"].long()

@@ -1,5 +1,3 @@
-"""Independent physical checks and graph-replay parity for the cleavage decoder."""
-
 import math
 
 import pytest

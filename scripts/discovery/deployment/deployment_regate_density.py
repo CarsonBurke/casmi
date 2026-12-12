@@ -1,9 +1,3 @@
-"""Optional post-admission composition priors on three production-only exposed menus.
-
-Separate from the physics and gate releases. The density table is a frozen
-competition aggregate for these diagnostics. Neither prior influences admission.
-"""
-
 from __future__ import annotations
 
 import numpy as np

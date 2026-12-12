@@ -1,5 +1,3 @@
-"""Literal metric-key cache helpers from bench's key_fill (bench 092700a), verbatim: `cache_root`, `_parts`, `_db`."""
-
 from __future__ import annotations
 
 from pathlib import Path

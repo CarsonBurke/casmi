@@ -1,5 +1,3 @@
-"""Read-only CPU benchmark of stage-one exact key resolution on fold-1 training drawings."""
-
 from __future__ import annotations
 
 import argparse
@@ -100,7 +98,6 @@ def _coverage(shards):
 
 
 def _baseline():
-    """Original cached_metric_key_fn from 5b160c113, exposing the memo for call counts."""
     cache: dict[str, str | None] = {}
 
     def _lookup(smi: str) -> str | None:
@@ -201,7 +198,7 @@ def _io_probes(live):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path, help="Repository with the registered training inputs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--timings", action="store_true")

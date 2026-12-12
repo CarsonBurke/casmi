@@ -1,5 +1,3 @@
-"""Conditional identity and availability competition after a physical evidence update."""
-
 import numpy as np
 from scipy.special import logsumexp
 
@@ -7,7 +5,6 @@ MODES = ("preserve", "free")
 
 
 def distinct(score, alias):
-    """Keep the leading drawing per identity. -1 entries are unavailable to the writer."""
     if alias.shape != score.shape or alias.ndim != 1:
         raise ValueError("unmatched identity list")
     valid = np.flatnonzero((alias >= 0) & np.isfinite(score))
@@ -20,12 +17,6 @@ def distinct(score, alias):
 
 
 def compete(db, prior_db, writer, correction, alias):
-    """Produce new logits on the exact scale of the corrected database ruler.
-
-    writer is log probability relative to the whole catalogue event before
-    applying either side's physical increment. Missing exposure, unissued
-    entries and invalid aliases consume their original probability.
-    """
     if (
         db.ndim != 1
         or db.shape != prior_db.shape

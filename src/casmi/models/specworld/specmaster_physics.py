@@ -1,19 +1,3 @@
-"""SpecMaster-Physics v1: Unified ~44M Full-Corpus Pure-Physics Same-Formula Listwise Master Scorer.
-
-Subsumes Forward-v6b + E2E-v10.2 spectrum-to-atom cross-attention + E2E-v2 stepped/latent CE +
-peak-differential cross-candidate slate attention in ONE T4-fast model (<= 5.5 GiB FP16 VRAM,
-<= 10 min/400q on 2xT4).
-
-Hard algebraic invariants:
-1. Exact `S=null => 0.0` vanishing: when a query has zero valid peaks, `ll_fwd == 0`,
-   `r_cross == 0`, `s_slate == 0`, and `s_total == 0.0` (zero additive un-gated molecular bias).
-2. Exact `0.0 ULP` Zero-CE parity (`CE=0.0 == CE=NaN`) and `0.0 ULP` invariance of `q(e | S)`
-   to candidate slate composition.
-3. Reciprocal flip loss detaches `ll_fwd` before `beta_fwd` weighting so `r_cross` and `s_slate`
-   cannot game Head-1.
-4. Zero `.item()` inner-loop GPU syncs; `bf16` training & `fp16` chunked T4 inference.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -71,8 +55,6 @@ DEFAULT_ADDUCTS: tuple[str, ...] = (
 
 @dataclass
 class SpecMasterPhysicsConfig:
-    """Configuration for SpecMaster-Physics v1 (~44M params)."""
-
     d_mol: int = 256
     mol_layers: int = 6
     mol_heads: int = 8
@@ -159,8 +141,6 @@ class SpecMasterPhysicsConfig:
 
 
 class SpecEncOut(NamedTuple):
-    """Candidate-independent spectrum encoding (0.0 ULP invariant to candidate slate)."""
-
     h_peak: torch.Tensor
     peak_valid: torch.Tensor
     peak_w: torch.Tensor
@@ -171,8 +151,6 @@ class SpecEncOut(NamedTuple):
 
 
 class SpecMasterOut(NamedTuple):
-    """Outputs of SpecMasterPhysicsV1."""
-
     s_total: torch.Tensor
     s_flip: torch.Tensor
     ll_fwd: torch.Tensor
@@ -184,13 +162,11 @@ class SpecMasterOut(NamedTuple):
 
 
 def _clean_ce_tensor(ce: torch.Tensor) -> torch.Tensor:
-    """Canonicalize CE so CE <= 0.0 is strictly identical to CE = NaN (exact 0.0 ULP Zero-CE parity)."""
     finite_pos = torch.isfinite(ce) & (ce > 0.0)
     return torch.where(finite_pos, ce, torch.full_like(ce, float("nan")))
 
 
 def _leave_one_out_stats(x: torch.Tensor, cand_valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact O(B * K * P) leave-one-out max and mean across valid candidates along dim=1."""
     B, K, P = x.shape
     if K <= 1:
         z = torch.zeros_like(x)
@@ -215,8 +191,6 @@ def _leave_one_out_stats(x: torch.Tensor, cand_valid: torch.Tensor) -> tuple[tor
 
 
 class PreNormSelfAttnBlock(nn.Module):
-    """Pre-Norm Transformer self-attention block using PyTorch SDPA FlashAttention."""
-
     def __init__(self, d_model: int, n_heads: int, ffn_mult: int = 4, dropout: float = 0.0):
         super().__init__()
         self.d_model = d_model
@@ -268,12 +242,6 @@ class PreNormSelfAttnBlock(nn.Module):
 
 
 class MultiScanSpectrumEncoder(nn.Module):
-    """Candidate-independent multi-scan spectrum encoder + LatentCEEstimator `q(e | S)`.
-
-    Runs ONCE per query (`O(B)`) — strictly `0.0 ULP` invariant to candidate slate composition
-    and `0.0 ULP` invariant between `CE=0.0` and `CE=NaN`.
-    """
-
     def __init__(self, cfg: SpecMasterPhysicsConfig):
         super().__init__()
         self.cfg = cfg
@@ -311,7 +279,6 @@ class MultiScanSpectrumEncoder(nn.Module):
         self.register_buffer("base_log_pi", base_log_pi, persistent=True)
 
     def _encode_ce_features(self, ce_raw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Returns `(ce_mean_norm, has_ce, is_stepped)` with exact `0.0 ULP` `CE=0.0 == CE=NaN` parity."""
         ce = _clean_ce_tensor(ce_raw.float())
         valid = torch.isfinite(ce)
         cnt = valid.sum(dim=-1)
@@ -455,8 +422,6 @@ class MultiScanSpectrumEncoder(nn.Module):
 
 
 class SpecAtomCrossLayer(nn.Module):
-    """One deep Peak -> Candidate Atom cross-attention + FFN layer (exact `S=null => 0.0` preserving)."""
-
     def __init__(self, d_cross: int, n_heads: int, ffn_mult: int = 4, dropout: float = 0.0):
         super().__init__()
         self.d_cross = d_cross
@@ -508,11 +473,6 @@ class SpecAtomCrossLayer(nn.Module):
 
 
 class SpecAtomFragTower(nn.Module):
-    """Deep 4L Multi-Scan Spectrum-to-Atom/Fragment Cross-Attention Tower (`~15.5M` params).
-
-    Subsumes E2E-v10.2 cross-attention + SpecUni `r_cross` + `AtomPeak` with exact `S=null => 0.0` gating.
-    """
-
     def __init__(self, cfg: SpecMasterPhysicsConfig):
         super().__init__()
         self.cfg = cfg
@@ -541,7 +501,6 @@ class SpecAtomFragTower(nn.Module):
         cand_valid: torch.Tensor,
         peak_phys: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Returns `(z_cp: (B, K, P, d_peak_duel), r_cross: (B, K))`, both strictly `0.0` when `S=null`."""
         B, K, A, _ = atom_states.shape
         P = h_peak.shape[1]
         BK = B * K
@@ -579,16 +538,6 @@ class SpecAtomFragTower(nn.Module):
 
 
 class SlatePeakDuel(nn.Module):
-    """Peak-Differential Cross-Candidate Slate Transformer (`~7.5M` params).
-
-    1. At every observed peak `p`, combines `z_cp` with exact leave-one-out competitive explanation
-       differentials (`delta_E_max`, `delta_E_mean`, `delta_gain_max`, `delta_gain_mean`) and runs
-       cross-candidate self-attention across the `K` candidates at peak `p` (`(B*P, K, d_peak_duel)`).
-    2. Intensity-pools peak-differential states into `(B, K, d_slate)`, concatenates centered
-       spectrum-gated physics summaries, and runs a 3-layer Cross-Candidate Slate Transformer.
-    3. Exact algebraic `S=null => 0.0` vanishing: zero additive un-gated bias on molecular features!
-    """
-
     def __init__(self, cfg: SpecMasterPhysicsConfig):
         super().__init__()
         self.cfg = cfg
@@ -616,7 +565,6 @@ class SlatePeakDuel(nn.Module):
         cand_valid: torch.Tensor,
         phys_summary: torch.Tensor,
     ) -> torch.Tensor:
-        """Returns `s_slate: (B, K)` strictly `0.0` when `S=null`."""
         B, K, P, dp = z_cp.shape
         has_peaks = peak_valid.any(dim=-1)
         g_spec = (has_peaks[:, None] & cand_valid).float()
@@ -649,8 +597,6 @@ class SlatePeakDuel(nn.Module):
 
 
 class SpecMasterPhysicsV1(nn.Module):
-    """Unified ~44M Full-Corpus Pure-Physics Same-Formula Listwise Master Scorer."""
-
     def __init__(self, cfg: SpecMasterPhysicsConfig):
         super().__init__()
         self.cfg = cfg
@@ -670,7 +616,6 @@ class SpecMasterPhysicsV1(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
     def load_forward_v6b_warm_start(self, ckpt_path: Path) -> None:
-        """Warm-start Head-1 (`forward_v5`) strictly from clean `Forward-v6b` checkpoint."""
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["weights"] if isinstance(ck, dict) and "weights" in ck else (
             ck["model"] if isinstance(ck, dict) and "model" in ck else ck
@@ -692,11 +637,9 @@ class SpecMasterPhysicsV1(nn.Module):
         self.forward_v5.train(self.training)
 
     def head1_snapshot(self) -> dict[str, torch.Tensor]:
-        """Clone Head-1 weights on CPU/GPU for L2-SP anchoring during Stage-2 gentle unfreeze."""
         return {k: v.detach().clone() for k, v in self.forward_v5.state_dict().items() if v.is_floating_point()}
 
     def l2_sp_loss(self, ref_sd: dict[str, torch.Tensor]) -> torch.Tensor:
-        """L2-SP penalty anchoring unfrozen `Forward-v6b` weights to their clean warm-start."""
         total = torch.zeros((), device=self.beta_fwd_raw.device, dtype=torch.float32)
         n = 0
         for name, p in self.forward_v5.named_parameters():
@@ -710,7 +653,6 @@ class SpecMasterPhysicsV1(nn.Module):
         self,
         mol_batch: dict[str, torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run `Forward-v6b` MoleculeEncoder + FragmentCascade ONCE per unique molecule."""
         fwd = self.forward_v5
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in mol_batch.items()}
         atom_mask = indexed["tok_kind"] == 2
@@ -815,12 +757,6 @@ class SpecMasterPhysicsV1(nn.Module):
         torch.Tensor,
         torch.Tensor,
     ]:
-        """Run native `Forward-v6b` Head-1 (`match_likelihood` + `censored_absence_score`) & extract `(B, K, P)` physics.
-
-        Matches native `ForwardPhysicsV5.forward_matched` to <= 1e-4 on BOTH CPU and CUDA, skips
-        padded pairs in energy MLPs, and strictly masks real edges (`e_idx < n_edges`) so padded
-        dummy edges never touch forward or backward.
-        """
         dev = raw["n"].device
         B, K = meta["bag_mols"].shape
         P = spec_out.h_peak.shape[1]
@@ -1166,7 +1102,6 @@ class SpecMasterPhysicsV1(nn.Module):
         apply_ce_dropout: bool = False,
         n_real_pairs: int = 0,
     ) -> SpecMasterOut:
-        """Full end-to-end forward pass for training or single-chunk evaluation."""
         B = spec_bag["mz"].shape[0]
         drop_bag = None
         if apply_ce_dropout and self.training and self.cfg.ce_drop_prob > 0.0:
@@ -1241,9 +1176,6 @@ class SpecMasterPhysicsV1(nn.Module):
         chunk_k: int = 32,
         apply_ce_dropout: bool = False,
     ) -> SpecMasterOut:
-        """Chunked-K inference path (T4 FP16 <= 5.5 GiB VRAM for K <= 128!):
-        encodes spectrum ONCE, chunks `SpecAtomFragTower` over `chunk_k`, then runs full-K `SlatePeakDuel`.
-        """
         spec_out = self.spec_enc(spec_bag, apply_ce_dropout=apply_ce_dropout)
         B, K = cand_valid.shape
         g_spec = (spec_out.has_peaks[:, None] & cand_valid).float()
@@ -1311,7 +1243,6 @@ def compute_specmaster_loss(
     w_ce_aux: float = 0.10,
     anchor_nll_active: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """100% branchless / zero-sync composite pure-physics loss (ZERO `.any()`, ZERO `nonzero`, ZERO `.item()`!)."""
     dev = out.s_total.device
     B, K = out.s_total.shape
     cand_valid = meta["bag_c_valid"].bool()

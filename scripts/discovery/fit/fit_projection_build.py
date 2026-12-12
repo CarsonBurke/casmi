@@ -1,5 +1,3 @@
-"""One-time custodian of the authenticated fitting projection for family fold 0."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Formula-indexed whole-graph categorical denoising with optional analog bridges."""
-
 from __future__ import annotations
 
 import hashlib
@@ -45,10 +43,6 @@ def _stable_draw_seed(
     donor_sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
     abs_draw_idx: int,
 ) -> int:
-    """Deterministic 63-bit per-draw seed bound strictly to `(base_seed, query_id, formula, donor_identity, abs_draw_idx)`.
-
-    Strictly independent of batch order, batch size, chunk index, and `max_total_draws` cap.
-    """
     h = hashlib.sha256()
     h.update(f"s={int(base_seed)}|q={'' if query_id is None else int(query_id)}|f={formula}|d={int(abs_draw_idx)}|".encode())
     if donor_sub is None:
@@ -71,8 +65,6 @@ class BridgeCondition(NamedTuple):
 
 
 class _PairBlock(nn.Module):
-    """Atom attention coupled to a directed pair representation."""
-
     def __init__(self, width: int, pair_width: int, heads: int, rank: int):
         super().__init__()
         self.heads = heads
@@ -116,12 +108,6 @@ class _PairBlock(nn.Module):
 
 
 class DiscretePairformer(nn.Module):
-    """Denoise every bond and charge over the target formula's heavy-atom slots.
-
-    Donor bridges are noisy starts and reference features. Every pair is
-    predicted at every step, including pairs initially absent from all donors.
-    """
-
     def __init__(self, *, width: int = 128, pair_width: int = 48, layers: int = 6,
                  heads: int = 4, triangle_rank: int = 16, max_atoms: int = 96, spec_dim: int = 256,
                  posterior_bits: int = POSTERIOR_BITS):
@@ -165,7 +151,6 @@ class DiscretePairformer(nn.Module):
         donor_elements=None, donor_bonds=None, donor_charges=None, donor_hydrogens=None, donor_to_query=None,
         bridge_bonds=None, bridge_charges=None, spectrum_valid=None, posterior_valid=None, analog_valid=None,
     ) -> BridgeCondition:
-        """Read shared peak, posterior and chemistry context once per query."""
         b, n = elements.shape
         valid = elements.ne(0)
         enabled = torch.ones(b, dtype=torch.bool, device=elements.device)
@@ -239,7 +224,6 @@ class DiscretePairformer(nn.Module):
         return charge, torch.cat((torch.zeros_like(presence), presence + order), dim=-1)
 
     def objective(self, target_bonds, target_charges, condition: BridgeCondition):
-        """Fit clean-graph predictions over intermediate categorical bridge states."""
         b, n = target_charges.shape
         device = target_bonds.device
         stage = torch.randint(0, 3, (b,), device=device)
@@ -273,7 +257,6 @@ class DiscretePairformer(nn.Module):
     @torch.no_grad()
     def sample(self, condition: BridgeCondition, *, draws: int = 16, steps: int = 3,
                generator: torch.Generator | None = None):
-        """Return final raw logits over paired draws after at most four evaluations."""
         if draws < 1 or not 2 <= steps <= 4:
             raise ValueError("sample requires positive draws and two to four denoising steps")
         b, n = condition.valid.shape
@@ -379,7 +362,6 @@ for _z_k, _e_v in _ATOMIC_TO_ELEM_IDX.items():
 
 
 def encode_adduct_id(adduct: str | None, polarity: int = 1) -> int:
-    """Map an adduct string to compact bucket ID `0..11`."""
     if adduct and adduct in ADDUCT_TO_ID:
         return ADDUCT_TO_ID[adduct]
     return 10 if polarity >= 0 else 11
@@ -387,8 +369,6 @@ def encode_adduct_id(adduct: str | None, polarity: int = 1) -> int:
 
 @dataclass(frozen=True)
 class GraphCompletionConfig:
-    """Architecture configuration for the 6-block width-192 `GraphCompletionDecoder` v2."""
-
     d_model: int = 192
     d_pair: int = 192
     n_layers: int = 6
@@ -432,8 +412,6 @@ class GraphCompletionOutputs(NamedTuple):
 
 
 class _SinusoidalMass(nn.Module):
-    """Multi-scale sinusoidal mass encoder spanning 0.02 Da (mass defect) to 1000 Da."""
-
     def __init__(self, n_freq: int = 24, min_period: float = 0.02, max_period: float = 1000.0) -> None:
         super().__init__()
         freqs = torch.exp(
@@ -453,8 +431,6 @@ class _SinusoidalMass(nn.Module):
 
 
 class _PeakBlock(nn.Module):
-    """Pre-Norm FP16/BF16-safe self-attention block for multi-scan MS/MS peak bags."""
-
     def __init__(self, d_model: int, n_heads: int, dropout: float = 0.05) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -484,8 +460,6 @@ class _PeakBlock(nn.Module):
 
 
 class ScanBagEncoder(nn.Module):
-    """Ragged multi-scan MS/MS encoder with precursor mass/formula/adduct/CE & neutral-loss summary."""
-
     def __init__(self, cfg: GraphCompletionConfig) -> None:
         super().__init__()
         self.cfg = cfg
@@ -621,10 +595,6 @@ class ScanBagEncoder(nn.Module):
 
 
 class SoftFragmentCrossAttention(nn.Module):
-    """Bidirectional atom <-> MS2 peak cross-attention with signed adduct/polarity exact mass matching,
-    learned background/noise dustbin slots, and soft co-fragmentation pair potential `R^T diag(w) R`.
-    """
-
     def __init__(self, d_model: int, d_pair: int, n_heads: int) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -738,8 +708,6 @@ class SoftFragmentCrossAttention(nn.Module):
 
 
 class _GraphCompletionPairBlock(nn.Module):
-    """FP16/BF16-safe pair-aware transformer + low-rank gated triangle-lite block (`d_model=192`, `d_pair=192`)."""
-
     def __init__(self, d_model: int, d_pair: int, n_heads: int, tri_rank: int, dropout: float = 0.05) -> None:
         super().__init__()
         self.n_heads = n_heads
@@ -810,14 +778,6 @@ class _GraphCompletionPairBlock(nn.Module):
 
 
 class GraphCompletionDecoder(nn.Module):
-    """6-Block Width-192 Formula-Conserving Whole-Graph Completion Decoder.
-
-    Reads multi-scan MS/MS spectra + soft fragment responsibilities + exact heavy-atom inventory
-    + optional partial donor subgraph (`N x N x 192` pair state, zero-initialized for unrevealed
-    pairs in empty-start mode) and predicts next-frontier bond orders (`0, 1, 2, 3, aromatic`),
-    attachment sites, formal charges, implicit H counts, and total valences.
-    """
-
     def __init__(self, cfg: GraphCompletionConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg if cfg is not None else GraphCompletionConfig()
@@ -877,7 +837,6 @@ class GraphCompletionDecoder(nn.Module):
         precursor_mass: torch.Tensor,
         formula_vec: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode query scan bag once (reusable across all decoding rounds and draws)."""
         return self.spec_enc(
             peak_mz,
             peak_nl,
@@ -905,7 +864,6 @@ class GraphCompletionDecoder(nn.Module):
         precursor_mass: torch.Tensor,
         formula_vec: torch.Tensor,
     ) -> torch.Tensor:
-        """Predict per-query `(B, fp_bits)` Morgan2-2048 substructure probabilities directly from MS/MS scan bags."""
         h_query, _ = self.encode_spectrum(
             peak_mz,
             peak_nl,
@@ -940,7 +898,6 @@ class GraphCompletionDecoder(nn.Module):
         peak_pol: torch.Tensor,
         peak_mask: torch.Tensor,
     ) -> GraphCompletionOutputs:
-        """One 6-block width-192 pair-model refinement pass over the current partial graph state."""
         b, n = elements_z.shape
         dtype = h_query.dtype
         atom_mask = elements_z.ne(0)
@@ -1066,7 +1023,6 @@ class GraphCompletionDecoder(nn.Module):
         target_fp: torch.Tensor | None = None,
         has_fp: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Multi-task completion loss + Morgan2 substructure BCE + symmetry-invariant frontier/global bond losses."""
         atom_mask = elements_z.ne(0)
         n = atom_mask.shape[1]
         legal = _pair_mask(atom_mask)
@@ -1217,7 +1173,6 @@ class GraphCompletionDecoder(nn.Module):
         target_fp: torch.Tensor | None = None,
         has_fp: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Single-graph forward + multi-task loss for zero-overhead fused `torch.compile` training."""
         outputs = self.forward(
             elements_z,
             cur_bonds,
@@ -1290,15 +1245,6 @@ class GraphCompletionDecoder(nn.Module):
         max_total_draws: int | None = None,
         _draw_offsets: list[int] | None = None,
     ) -> list[list[tuple[np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]]:
-        """Batched multi-round constrained bond-frontier sampling returning compact integer graph payloads
-        with ZERO RDKit calls on the GPU lease.
-
-        Supports cross-query batching via `query_indices` (mapping each job in `formulas` to its row in
-        `peak_*` / `precomputed_spec`), heterogeneous `draws_per_job`, and hard `max_total_draws`
-        chunking before allocation (including splitting oversized single jobs).
-
-        Returns per-job list of `(atoms_z, bonds, charges, valences, rem, h_target, q_target, formula, log_score)` or `None`.
-        """
         device = peak_mz.device
         dtype = next(self.parameters()).dtype
         b = len(formulas)
@@ -1855,7 +1801,6 @@ class GraphCompletionDecoder(nn.Module):
         *,
         compute_metric_key: bool = True,
     ) -> tuple[str, str, str, float]:
-        """Render a single compact integer graph payload on CPU via RDKit (`BondFrontierState.render`)."""
         if payload is None:
             return ("", "", "", -1e9)
         az, bm, chg, vals, rem_h, ht, qt, form, sc = payload
@@ -1905,7 +1850,6 @@ class GraphCompletionDecoder(nn.Module):
         compute_metric_key: bool = True,
         max_total_draws: int | None = None,
     ) -> list[list[tuple[str, str, str, float]]]:
-        """Multi-round constrained bond-frontier sampling returning 100% formula-valid connected molecules."""
         graphs = self.sample_complete_graphs(
             formulas,
             peak_mz,

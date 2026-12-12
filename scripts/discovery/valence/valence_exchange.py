@@ -1,5 +1,3 @@
-"""Recombine measured branch support across active hypotheses. No labels or condition masks."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -241,7 +239,6 @@ def draw(data, off, old, direct, paired, triple, budget):
 
 
 def votes(prices):
-    """Rank each active source independently. A second witness in a source has diminishing weight."""
     live = np.isfinite(prices)
     z = prices.reshape(3, -1)
     ranks = np.argsort(np.argsort(-z, kind="stable"), kind="stable").ravel()

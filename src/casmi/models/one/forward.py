@@ -1,31 +1,3 @@
-"""The forward readout F = p(Q | G, acquisition): how likely a structure makes each measured spectrum of a query.
-
-F reads the shared trunk's query-free states T(G) (`casmi.one.trunk.Trunk` at t = 0 with no condition:
-`TrunkOut`, cacheable per structure) and the acquisition of each spectrum, never the spectrum's peaks, so it can
-score any graph against any query and can synthesise spectra for structures nobody measured.
-
-Fragment states (`FragmentStates`, query-free). Every bond-cleavage fragment g of at most 3 cuts (`casmi.one.fdata`)
-gets a state from the trunk: the mean of its atoms' states and of the rest's, one message per cut bond (the atom
-kept, the atom lost and their pair state: which bonds break, and which side keeps the charge), its cut count, its
-formula's element counts, its share of the molecule's atoms and its mass, and the molecule token. Projected to `d_emit`: `v` (B, F, d_emit) is what a structure's cache holds.
-
-Emission (`Emission`). Per instance (structure, spectrum) the acquisition a (library = source/lab, domain, adduct,
-collision energies, precursor m/z, polarity; `Acquisition`) modulates each fragment's state (FiLM) and a small head
-gives logits over fwd-v2's 42 ion items of the fragment (hydrogen shift, water loss, carrier). An item of formula u
-is the log-sum-exp over the fragments with formula u (several bond sets can make one ion formula), and the
-distribution is normalised over every valid item of the structure for that spectrum. Each item's logit also gets
-a term of its own m/z (relative to the precursor and absolute) under the acquisition (`ItemMass`): how likely ions
-of a mass are at an energy, which fwd-v2's items carry too. So predicting a strong ion the
-spectrum lacks costs the structure: its mass is taken from the ions that are there.
-
-Likelihood (`spectrum_ll`). Each kept peak p (weights w_p summing to 1 per spectrum, sqrt intensity) has density
-  sigmoid(-t_p) * sum_{matched items i} pi(i) N(dmz_i; sigma(mz)) + sigmoid(t_p) / range
-with t_p a noise logit from the measured peak and the acquisition alone (`PeakNoise`): whether a peak is noise is a
-property of the measurement, so every candidate is scored under the same noise model and differs only in pi. The
-spectrum's log-likelihood is sum_p w_p log density_p: every peak of every spectrum (each collision energy is its own
-spectrum here), with the candidate-independent part identical across a query's candidates.
-"""
-
 from __future__ import annotations
 
 import math
@@ -66,24 +38,12 @@ def relu2(x: torch.Tensor) -> torch.Tensor:
 
 
 def fourier(x: torch.Tensor, bands: int, lo: float, hi: float) -> torch.Tensor:
-    """(..., 2 bands) sin/cos of x at log-spaced periods from lo to hi."""
     period = torch.logspace(math.log10(lo), math.log10(hi), bands, device=x.device)
     phase = 2 * math.pi * x[..., None].float() / period
     return torch.cat([phase.sin(), phase.cos()], -1)
 
 
 class Acquisition(nn.Module):
-    """Per spectrum, its acquisition as a vector: library (the source lab and protocol, the axis M1 found matters),
-    instrument domain, adduct, polarity, every collision energy of the spectrum (a stepped spectrum's several, the
-    unknown ones flagged), precursor m/z.
-
-    A library's row is trained only by that library's spectra, so a library with none (enveda-np-examples, the
-    label of every competition test spectrum: `casmi.data.test_set.PROXY_LIB`) would condition on its random
-    initial row. `lib_seen` (persistent, set by the trainer from its training spectra: `ftrain.seen_libraries`)
-    sends every other library to the "unknown" row, which training trains by relabelling a share of its spectra
-    as unknown (`ftrain.Recipe.lib_dropout`). A checkpoint that predates the buffer loads with every library seen
-    (its behaviour unchanged)."""
-
     def __init__(self, c: ForwardConfig):
         super().__init__()
         self.c = c
@@ -117,7 +77,6 @@ class Acquisition(nn.Module):
 
 
 def fragment_masks(lo: torch.Tensor, hi: torch.Tensor, n: int) -> torch.Tensor:
-    """(B, F) int64 words of 128-bit atom masks -> (B, F, n) bool."""
     bits = torch.arange(64, device=lo.device)
     low = ((lo[..., None] >> bits) & 1).bool()
     high = ((hi[..., None] >> bits) & 1).bool()
@@ -125,8 +84,6 @@ def fragment_masks(lo: torch.Tensor, hi: torch.Tensor, n: int) -> torch.Tensor:
 
 
 class FragmentStates(nn.Module):
-    """Query-free state of every fragment, from the trunk's atoms, pairs and molecule token (module docstring)."""
-
     def __init__(self, c: ForwardConfig):
         super().__init__()
         d, f = c.d, c.d_frag
@@ -164,8 +121,6 @@ class FragmentStates(nn.Module):
 
 
 class PeakNoise(nn.Module):
-    """Noise logit of each measured peak from its own features and its spectrum's acquisition (no structure)."""
-
     def __init__(self, c: ForwardConfig):
         super().__init__()
         d = c.noise_dim
@@ -181,8 +136,6 @@ class PeakNoise(nn.Module):
 
 
 class Emission(nn.Module):
-    """Item logits of every (instance, fragment) under the instance's acquisition."""
-
     def __init__(self, c: ForwardConfig):
         super().__init__()
         e = c.d_emit
@@ -195,7 +148,6 @@ class Emission(nn.Module):
         self.item_bias = nn.Linear(c.d_cond, ITEMS)
 
     def forward(self, v: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
-        """v (S, F, e) each instance's structure's fragment states; cond (S, d_cond) -> (S, F, ITEMS) fp32."""
         g, beta = self.film(cond).chunk(2, -1)
         h = self.norm(v) * (1 + g[:, None]) + beta[:, None]
         z = self.items(relu2(self.hidden(h))).float() + self.item_bias(cond).float()[:, None]
@@ -203,11 +155,6 @@ class Emission(nn.Module):
 
 
 class ItemMass(nn.Module):
-    """An additive logit per (instance, formula, item) from the item's m/z relative to the precursor's, under the
-    acquisition (which holds the precursor m/z, so absolute mass too); zero at initialisation. It is a function of
-    (spectrum, r = m/z over precursor m/z) alone, so it is evaluated on a per-spectrum grid of r and interpolated
-    linearly at each item: the cost is per spectrum, not per (formula, item)."""
-
     GRID = 64
     R_MAX = 1.2
 
@@ -224,7 +171,6 @@ class ItemMass(nn.Module):
         self.register_buffer("grid", torch.cat([phase.sin(), phase.cos(), r[:, None]], -1), persistent=False)
 
     def forward(self, mz: torch.Tensor, pmz: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
-        """mz (S, U, I), pmz (S,), cond (S, d_cond) -> (S, U, I) fp32."""
         h = relu2(self.mass(self.grid)[None] + self.cond(cond)[:, None])
         table = self.out(h).squeeze(-1).float()
         x = (mz / pmz.float().clamp(min=1.0)[:, None, None]).clamp(0, self.R_MAX) * ((self.GRID - 1) / self.R_MAX)
@@ -236,19 +182,16 @@ class ItemMass(nn.Module):
 
 
 def safe_log(s: torch.Tensor) -> torch.Tensor:
-    """log s with -inf at 0 and a finite gradient there (a plain log's infinite one times a zero gradient is NaN)."""
     return torch.where(s > 0, torch.log(s.clamp(min=torch.finfo(s.dtype).tiny)), -torch.inf)
 
 
 def lse_rows(x: torch.Tensor) -> torch.Tensor:
-    """log-sum-exp over the last dimension, -inf (with zero gradient) for a row of -inf only."""
     m = x.amax(-1, keepdim=True).detach()
     m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
     return safe_log(torch.exp(x - m).sum(-1, keepdim=True)) + m
 
 
 def segment_lse(x: torch.Tensor, index: torch.Tensor, size: int, valid: torch.Tensor) -> torch.Tensor:
-    """log-sum-exp of x (S, F, I) over F grouped by index (S, F) into (S, size, I); empty groups -inf. `valid` (S, F)."""
     S, _, n_items = x.shape
     x = x.masked_fill(~valid[..., None], -torch.inf)
     idx = index[..., None].expand(-1, -1, n_items)
@@ -259,9 +202,6 @@ def segment_lse(x: torch.Tensor, index: torch.Tensor, size: int, valid: torch.Te
 
 
 class Forward(nn.Module):
-    """F as a readout of the trunk (module docstring). `states` is the query-free part (cache it per structure);
-    `spectrum_ll` scores instances; `forward` is the training loss interface: per-instance NLL (S,) (0 on padding)."""
-
     def __init__(self, c: ForwardConfig | None = None):
         super().__init__()
         c = c or ForwardConfig()
@@ -279,10 +219,6 @@ class Forward(nn.Module):
         return self.fragments(atoms, pairs, molecule, b)
 
     def items(self, v: torch.Tensor, b: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Per instance its structure's ion distribution under the instance's acquisition: `log_item` (S, U * ITEMS),
-        normalised over the valid items (-inf elsewhere; a row with none is all -inf), each item's m/z (S, U * ITEMS),
-        and the acquisition's state (S, d). It reads no peak: what the likelihood scores a spectrum against, and what
-        a synthesised spectrum is drawn from (`casmi.one.fsynth`)."""
         S = b["spec_row"].shape[0]
         U = b["u_mass"].shape[1]
         cond = self.acquisition(b["lib"], b["domain"], b["adduct"], b["mode"], b["ce"], b["pmz"])
@@ -297,7 +233,6 @@ class Forward(nn.Module):
         return flat - torch.where(torch.isfinite(lse), lse, torch.zeros_like(lse)), item_mz.reshape(S, -1), cond
 
     def spectrum_ll(self, v: torch.Tensor, b: dict) -> dict[str, torch.Tensor]:
-        """Per instance log-likelihood (S,) of its spectrum under its structure's fragment states v (B, F, e)."""
         S, P = b["peak_w"].shape
         log_item, _, cond = self.items(v, b)
         log_item = log_item.reshape(-1)
@@ -324,12 +259,9 @@ class Forward(nn.Module):
                 "noise_gate": torch.where(valid, (w * t).sum(-1), 0.0)}
 
     def forward(self, atoms: torch.Tensor, pairs: torch.Tensor, molecule: torch.Tensor, b: dict) -> torch.Tensor:
-        """Per-instance NLL (S,), 0 on padding instances: what `casmi.one.train` sums with its other losses."""
         out = self.spectrum_ll(self.states(atoms, pairs, molecule, b), b)
         return -out["ll"]
 
 
 def f_loss(f: Forward, trunk_out, b: dict) -> torch.Tensor:
-    """Per-spectrum NLL (S,) of a batch (`casmi.one.fdata.Batch` fields), 0 on padding, from the trunk's
-    `TrunkOut` of the batch's own graphs at t = 0: the term a joint trainer adds to its loss."""
     return f(trunk_out.atoms, trunk_out.pairs, trunk_out.molecule, b)

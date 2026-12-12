@@ -1,21 +1,3 @@
-"""The edge count's batch, count-only (`kpack.CountShape`, `CountCollator`) against the ragged batch it replaced
-(`RaggedShape`, `RaggedCollator`), at the same batch boundaries (`pack_instances` at `count_pairs`). Instances: a
-contiguous run of an edge file's keys counted under the kinetics isotope rows at its window cap (`--edges`; default
-rung 2's kgroups.npz, member rows against all their spectra, few molecules a batch; W1's table,
-data/e2s/omni/w1/edges.npz, is the other regime, about a molecule an instance), over `--dir`'s packed/ and spectra/,
-so every count is checked against that file exactly.
-
-  host   the same batches through each collator, A B A B, each turn in a fresh fork as a loader worker collates
-         (each way read on its second turn): buffer bytes (what the pinning and host-to-device copies move), payload
-         bytes (what the collator gathers: rows written up to their counts), CPU-s, wall, minor and major faults
-  pass   `ktrain.count_pass` end to end, A B A B (the second turn read, compiles and caches warm for both),
-         `--workers` loader workers: rate, mismatches against the reference on every turn, widest window
-         (trimmed windows are asserted zero inside)
-
-  python tests/benchmark_count_collator.py --stages host --out data/tmp/.../host.json            (CPU, nice 19)
-  python tests/benchmark_count_collator.py --stages pass --out data/tmp/.../pass.json            (mlq: GPU)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -41,8 +23,6 @@ from casmi.omni.train import OConfig
 
 
 def payload(col, i_mol: np.ndarray, i_spec: np.ndarray) -> int:
-    """Bytes a collator gathers for one batch: each column's rows of the batch's molecules or spectra, and the
-    small per-molecule, per-spectrum and per-instance arrays up to their counts."""
     mols, _ = first_unique(np.asarray(i_mol, np.int64))
     specs = np.unique(np.asarray(i_spec, np.int64))
     sp = col.spectra
@@ -59,9 +39,6 @@ def payload(col, i_mol: np.ndarray, i_spec: np.ndarray) -> int:
 
 
 def _collate_all(col, i_mol, i_spec, starts, ends, q) -> None:
-    """One measurement in a fresh fork, as a DataLoader worker collates: the store's shared maps fault in anew (a
-    fork copies no page tables of shared file mappings), and every batch is a new buffer (`CountBatches` passes no
-    `out`)."""
     r0, c0, t0 = resource.getrusage(resource.RUSAGE_SELF), time.process_time(), time.perf_counter()
     for a, e in zip(starts, ends, strict=True):
         col(i_mol[a:e], i_spec[a:e])
@@ -71,8 +48,6 @@ def _collate_all(col, i_mol, i_spec, starts, ends, q) -> None:
 
 
 def host(collators: dict, i_mol, i_spec, starts, ends, turns: int = 2) -> dict:
-    """Each collator over the same batches, A B A B, each turn in a fresh fork (`_collate_all`); the last turn
-    recorded, both then on the page cache the earlier turns left. Faults include each new buffer's first touch."""
     import multiprocessing as mp
 
     ctx = mp.get_context("fork")
@@ -96,8 +71,6 @@ def host(collators: dict, i_mol, i_spec, starts, ends, turns: int = 2) -> dict:
 
 
 def passes(shapes: dict, collators: dict, i_mol, i_spec, ends, want, workers: int, log, turns: int = 2) -> dict:
-    """`ktrain.count_pass` each way, A B A B (the first turns pay compiles and the cold page cache; the last is
-    recorded); every turn's counts are checked against the reference."""
     import torch
     from torch.utils.data import DataLoader
 

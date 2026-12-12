@@ -1,5 +1,3 @@
-"""Upper bound from perfect rescoring within a single inverse's retained prefix."""
-
 import json
 
 import numpy as np
@@ -14,7 +12,6 @@ TARGETS = (0.65, 0.70, 0.90)
 
 
 def capacity(counts, present, depth):
-    """Expected first-place probability and RR after ideal within-prefix ranking."""
     require(depth >= 1 and counts.shape == (len(present), 2) and (counts >= 0).all(), "invalid ranks")
     better, equal = counts.T
     reached = np.clip((depth - better) / (1 + equal), 0, 1) * present

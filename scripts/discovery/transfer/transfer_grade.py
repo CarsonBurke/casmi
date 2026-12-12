@@ -1,5 +1,3 @@
-"""Independent two-population adjudication for sealed conditional correction tapes."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +33,6 @@ ROLES = ("historical", "receiver")
 
 
 def prior_cells(tape, role, target, valid):
-    """Measure sensitivity to public signals only after the decision tape has been frozen."""
     table = transfer_prior.load(role)
     p = table.values
     require(
@@ -80,7 +77,6 @@ def prior_cells(tape, role, target, valid):
 
 
 def public_support(active, valid, generated, target, masked, m):
-    """Separate extraction failures or censoring, generation source and actual application."""
     k = valid.shape[1]
     keys = valid & (np.arange(k) == target[:, None])
     leaders = np.arange(k) == m.first[:, :, None]
@@ -113,7 +109,6 @@ def public_support(active, valid, generated, target, masked, m):
 
 
 def changes(m, masks):
-    """Count changes in issued winners. These are descriptive, independent of answer presence."""
     out = {}
     if "joint" not in m.names:
         return out
@@ -126,7 +121,6 @@ def changes(m, masks):
 
 
 def peer_direction(tape, menu, target, peer_key):
-    """Cancel candidate-only log odds by pricing both isomers under each observation."""
     n, k = menu.shape
     other = (menu == peer_key[:, None]) & (peer_key[:, None] >= 0)
     require((other.sum(1) <= 1).all(), "duplicate donor in physical menu")
@@ -264,7 +258,6 @@ def receiver(tape, pin):
 
 
 def historical_labels(history, selected):
-    """Run only after the score order and physical identifiers are fixed."""
     root = live.inputs.source.base.DATA
     panel, masks = live.roster(root)
     exact = masks["v13_C1C2"] | masks["c3"]
@@ -448,7 +441,7 @@ def run(role, pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--role", choices=ROLES, required=True)
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)

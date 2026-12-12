@@ -1,11 +1,3 @@
-"""Condition structural preference on the evidence already supplied by the reader.
-
-Use on an already admitted menu only. The native input is raw Structure
-energy. The base includes that energy at its original transfer coefficient,
-any attribute/graph contribution, formula terms and any post-admission
-offset. The absolute input is the additive physical evidence.
-"""
-
 from typing import NamedTuple
 
 import numpy as np
@@ -42,11 +34,6 @@ def checked(settings):
 
 
 def price(groups, native, base, absolute, settings="unchanged"):
-    """Return float64 prices on [owner, slot], with zeros on group -1 padding.
-
-    The conditional intervention preserves the original unnormalized mass of
-    every composition. Only the named cross control also changes that mass.
-    """
     groups = np.asarray(groups)
     values = tuple(np.asarray(x) for x in (native, base, absolute))
     if (

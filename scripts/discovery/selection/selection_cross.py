@@ -1,5 +1,3 @@
-"""Freeze fixed support 39862 decisions with one public composition update."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ PAIRS = tuple((k + "_D", k) for k in MODELS) + tuple(
 
 
 def product(role, expected):
-    """Read only the exposed role from the signed multi-roster order release."""
     receipt = order.ROOT / "receipt.json"
     require(
         role in ROLES

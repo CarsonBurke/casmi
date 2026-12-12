@@ -1,9 +1,3 @@
-"""Adaptive historical stress of rival pressure and intervention support.
-
-Release levels and changes are separate estimands. Never evaluate a pair
-using two different training sets or use the public score of a held anchor.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +31,6 @@ FIRST_REPORT = "cbdac6293cf84f75b60398674db94db1af49fc60b6079e0c1a8ab129a6f159fd
 
 
 def discordance(rr):
-    """Log ratio of fractional wins in paired, discordant questions."""
     require(rr.ndim == 2 and np.all((rr >= 0) & (rr <= 1)), "invalid responses")
     wins = np.log(0.5 + rr.T @ (1 - rr))
     return wins - wins.T
@@ -72,7 +65,6 @@ class Panel:
         )
 
     def apply(self, y, train):
-        """One conditional fit for each column of public observations."""
         d = self.base
         require(
             y.ndim == 2 and y.shape[0] == len(train) and np.all((y[train] > 0) & (y[train] < 1)),
@@ -122,7 +114,6 @@ def loss(levels, local, y):
 
 
 def fit_blocks(panel, y):
-    """Inner leave-lineage-out forecasts and outer shared endpoint estimates."""
     family = panel.base.family
     cache = {}
 
@@ -200,7 +191,6 @@ def crossfit(panel, y):
 
 
 def permutations(panel, y, draws=4096):
-    """Same randomization as the original replay, now pricing search across local rules."""
     family = panel.base.family
     rng = np.random.default_rng(20261211)
     values = np.broadcast_to(y[:, None], (len(y), draws + 1)).copy()
@@ -353,7 +343,6 @@ def report(h, panel):
 
 
 def influence(predictions):
-    """Delete each endpoint from the fixed local decisions, without refitting."""
     names = np.array(predictions["names"])
     family = np.array(predictions["family"])
     i, j = np.array(predictions["paired_i_minus_j"]).T
@@ -378,7 +367,7 @@ def influence(predictions):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("CONTROL", "TRIAL"))
     mode.add_argument(

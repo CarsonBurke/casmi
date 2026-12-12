@@ -1,6 +1,3 @@
-"""`scripts/omni/snap_submit.py`'s provenance: a snapshot is stamped with the commit and exact patch it was built
-from, so HEAD plus WORKTREE.diff rebuilds its code byte for byte, untracked files included and ignored ones never."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +18,6 @@ def run(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def snap(tmp_path, monkeypatch):
-    """The script, pointed at a throwaway repository with one commit of code, data/ and runs/ ignored."""
     spec = importlib.util.spec_from_file_location("snap_submit_under_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -82,8 +78,6 @@ def test_dirty_patch_rebuilds_the_snapshot_exactly(snap, tmp_path):
 
 
 def test_reuse_keeps_the_build_stamp_across_a_commit(snap):
-    """A checkpoint commit moves HEAD but not the code: the unchanged tree reuses its snapshot, and the snapshot's
-    stamp (the commit and patch that built it) still rebuilds it, so it is not overwritten."""
     tree = snap.TREE
     (tree / "src/pkg/a.py").write_text("A = 3\n")
     first = snap.snapshot()
@@ -95,8 +89,6 @@ def test_reuse_keeps_the_build_stamp_across_a_commit(snap):
 
 
 def test_moving_tree_is_retried_and_then_refused(snap, monkeypatch):
-    """A stamp that differs across the copy means the patch may not describe what was copied: rebuild, and give up
-    rather than stamp a snapshot wrongly."""
     calls = iter(range(100))
     real = snap.provenance
 
@@ -128,8 +120,6 @@ def test_jobs_record_carries_the_stamp(snap, monkeypatch, capsys):
 
 
 def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
-    """The job's PATH puts the venv's bin first, so COMMAND's `python` (or one in a `bash -c`) has the project's
-    packages; the system python has none of them."""
     seen = {}
 
     def mlq(args, **kw):
@@ -147,10 +137,6 @@ def test_a_bare_python_in_the_job_is_the_venvs(snap, monkeypatch):
 
 
 def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, capsys):
-    """A `casmi.omni.evaluate score` runs with `--check` under cpujob, from the snapshot and in the job's environment
-    with no GPU visible, before `mlq submit`; a pass prints its plan, a failure queues nothing, `--no-check` skips
-    it, a declaration past CHECK_MEM_CAP is capped, other commands are not checked, a score in a form the check
-    cannot read is refused, and a snapshot from before the check is queued unchecked."""
     (snap.TREE / "src/casmi/models/omni").mkdir(parents=True)
     (snap.TREE / "src/casmi/models/omni/evaluate.py").write_text('ARGS = ["--check"]\n')
     (snap.TREE / "scripts/host").mkdir(parents=True)
@@ -202,8 +188,6 @@ def test_a_score_is_checked_on_the_cpu_before_it_is_queued(snap, monkeypatch, ca
 
 
 def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
-    """Under controlled admission mlq sizes concurrency from measured headroom, so snap_submit passes no
-    --max-parallel-runs of its own; a caller's value is passed through unchanged."""
     seen = []
 
     def mlq(args, **kw):
@@ -222,9 +206,6 @@ def test_concurrency_is_left_to_mlq_unless_the_caller_asks(snap, monkeypatch):
 
 
 def test_declarations_reach_gpuscope_through_the_environment_and_stay_out_of_the_history_key(snap, monkeypatch):
-    """mlq keys a command's measured history by its argv. With --memory-max, --vram and LIMIT in it, w1support's
-    rerun under a 30m limit (24146) was a command mlq never saw, charged its declaration; through the environment
-    the rerun keeps the argv and so the measured peaks. A snapshot whose gpuscope predates that still gets flags."""
     seen = []
 
     def mlq(args, **kw):
@@ -256,8 +237,6 @@ def test_declarations_reach_gpuscope_through_the_environment_and_stay_out_of_the
 
 
 def test_more_cpus_than_the_hosts_limit_need_the_leads_approval(snap, monkeypatch):
-    """23741 declared --cpus 6 for a 6-worker serve; the lead's rule is 4 or fewer without an explicit OK, which then
-    reaches the job (gpuscope narrows a job without it)."""
     seen = []
 
     def mlq(args, **kw):

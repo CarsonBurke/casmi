@@ -1,5 +1,3 @@
-"""Signed 42050 held FIT slates in the native CPU circuit input format."""
-
 import hashlib
 import json
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Synthetic formula tables, representative prefixes and package bytes only."""
-
 import hashlib
 import itertools
 import json

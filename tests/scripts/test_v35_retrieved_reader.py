@@ -1,5 +1,3 @@
-"""Prediction, custody and counterfactual checks with no real questions."""
-
 import numpy as np
 import pytest
 from scipy.special import expit, logsumexp

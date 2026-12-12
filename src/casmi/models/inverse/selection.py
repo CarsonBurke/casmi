@@ -1,5 +1,3 @@
-"""Exchangeable sampling from public formula support before a spectrum is seen."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -63,11 +61,6 @@ def census(off, reps, flags, denied, prices, use):
 
 
 def population(totals, count):
-    """Relative mass under a mixture of uniform, literature and natural-product draws.
-
-    Normalize the measure in units of an unannotated catalogue representative.
-    In the no-member limit retain one equivalent unit for an unknown formula.
-    """
     if not (
         totals.shape == (3,)
         and (totals > 0).all()
@@ -96,19 +89,12 @@ def population(totals, count):
 
 
 def replacement(totals, size, flags, public):
-    """Ratio of a registry-mixture draw to existing exp(public) / count."""
     scale = totals[0] / totals
     probability = scale[0] + scale[1] * ((flags & LITERATURE) != 0) + scale[2] * ((flags & NP) != 0)
     return np.log(size) + np.log(probability) - public
 
 
 def apply(scores, index, direct, table, individual):
-    """Use the same formula effect for written keys and catalogue candidates.
-
-    For complete replacement the unknown isomer gets the population's average
-    odds over its composition. Formula-scale evidence therefore still applies
-    when the generated winner has no catalogue entry.
-    """
     if not (
         scores.shape == index.shape == direct.shape
         and direct.dtype == bool

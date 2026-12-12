@@ -1,10 +1,3 @@
-"""Where weak predictions disappear, using one shared Forward per training slate.
-
-Run from the repository root using python -m scripts.v33.profile_weak_ions
-under a CUDA lease. The output is aggregate counts and synchronized costs.
-No target, rank, validation roster, optimizer or score tape is used.
-"""
-
 from __future__ import annotations
 
 import os
@@ -85,7 +78,6 @@ def _keys(result, cfg):
 
 
 def _rematch(out, cfg, inst, mz):
-    """Use live absent matcher and logsumexp. Label exact repeated ion sets separately."""
     n = len(mz)
     if not n:
         return np.empty((len(inst), 0), np.float32), []
@@ -124,7 +116,6 @@ def _present(pack, i):
 
 
 def _measure(pack, out, cfg, legacy, positive, winners):
-    """All counts are scan-specific. An ion in another acquisition is a distinct observation."""
     census, mass, measured = Counter(), {}, []
     ids = pack.cand_scan_inst_per_bag[0]
     valid = np.ones(len(ids), bool)

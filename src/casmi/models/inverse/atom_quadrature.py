@@ -1,5 +1,3 @@
-"""Equal-scan quadrature of full physical peak trains, without any molecule metadata."""
-
 from typing import NamedTuple
 
 import numpy as np
@@ -12,13 +10,6 @@ POINTS = 128
 
 @njit(cache=True)
 def addresses(groups, offsets, mz, intensity, precursor, charge, views=VIEWS, points=POINTS):
-    """Interleaved systematic sampling. A complete view is one midpoint per stratum.
-
-    The phase rotates across strata to avoid repeatedly missing the same
-    acquisition when scan counts and the sampling grid are commensurable.
-    Sublinear sampling keeps weak peaks represented. Each ion's original
-    abundance and scan travel together through the encoder.
-    """
     size = views * points
     out = np.full((len(groups) - 1, views, points, 2), -1, np.int32)
     weights = np.empty(
@@ -59,7 +50,6 @@ class Peaks(NamedTuple):
 
 
 def select(x, positions):
-    """One physical ion, its complementary loss, intensity and acquisition state."""
     peak, scan = positions.long().unbind(-1)
     mz = x.mz[peak]
     precursor = x.pmz[scan]
@@ -98,8 +88,6 @@ def select(x, positions):
 
 
 class Quadrature:
-    """Only peak and acquisition addresses are resampled between passes."""
-
     def __init__(self, x, device):
         self.x = x.device(device)
         self.table = torch.empty(len(x), VIEWS, POINTS, 2, dtype=torch.int32, device=device)

@@ -1,5 +1,3 @@
-"""Unit tests for casmi.v8_unify.formula_recall."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -144,7 +142,6 @@ def test_attach_formula_head_scores_dedup_and_nulls():
 
 
 def test_score_formula_head_blind_batched_parity():
-    """Batched score_formula_head_blind (batch_size=4) matches unbatched (batch_size=1) to < 1e-5 on CPU."""
     from types import SimpleNamespace
 
     import torch

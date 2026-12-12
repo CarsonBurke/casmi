@@ -1,5 +1,3 @@
-"""Confirm portable graph-to-event fidelity and coverage without reading answers."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,6 @@ def sample(single, released):
 
 
 def collision_count(signature, live):
-    """Count exact collisions per owner. Pair support is unordered and distinct."""
     pairs = repeated = 0
     cells = np.ascontiguousarray(signature).view(f"V{signature.shape[1]}").reshape(live.shape)
     for values, valid in zip(cells, live, strict=True):

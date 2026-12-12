@@ -1,11 +1,3 @@
-"""Energy over structures in a measured spectrum's candidate inventory.
-
-The catalogue arm retains the earlier dot-product representation exactly.
-In the contrast arm the bit coordinates are unnormalized on the structure
-side. Every shared bit cancels in a log odds comparison, regardless of the
-two structures' other bits. The query chooses the precision of each channel.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -77,12 +69,6 @@ class Isomer(refit.Inverse):
 
 
 class _FrozenBitsScore(torch.autograd.Function):
-    """Do not materialize the 9,216 unused input derivatives per negative.
-
-    A single forward product preserves the accumulation order. The gradient
-    through the structure tower needs only the last 256 columns of dCandidate.
-    """
-
     @staticmethod
     def forward(ctx, query, fixed, learned):
         candidates = torch.cat((fixed, learned), dim=1)
@@ -97,12 +83,6 @@ class _FrozenBitsScore(torch.autograd.Function):
 
 
 def _expanded(scores, other, composition, live, negative_group, log_weight):
-    """Sampled softmax with exact in-batch alternatives and sampled catalogue mass.
-
-    An alternative in another group has no effect on a query. The batch
-    denominator contains the target, even when the catalogue draw is empty.
-    Never differentiate a logsumexp of an all-masked row.
-    """
     member = (composition[:, None] == composition[None, :]) & live[None, :]
     member.fill_diagonal_(True)
     support = (composition[:, None] == negative_group[None, :]) & (negative_group[None, :] >= 0)
@@ -125,7 +105,6 @@ def objective(
     *,
     kernel: str = "dense",
 ) -> Tensor:
-    """Train directly on structures while preserving the full auxiliary targets."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(dim=1)
     bce = (per_owner * live).sum()

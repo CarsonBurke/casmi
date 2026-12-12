@@ -130,8 +130,6 @@ def test_far_products_sample_the_formulas_other_products_once_a_key():
     assert far_products(products, kept, far=3, seed=0, workers=1)[0].equals(rows)
 
 def test_guided_seeds_are_the_window_structures_most_like_the_references(monkeypatch, tmp_path):
-    """Per (query, edit), the `k` structures most similar to the query's references seed; a C3 query drops its
-    truth's own record and still gets `k`, from the spare ones."""
     import polars as pl
     from rdkit.Chem.Descriptors import ExactMolWt
 

@@ -1,5 +1,3 @@
-"""Reverse ceiling only. Return aggregates, never target or supporting identities."""
-
 from collections import Counter, defaultdict
 from functools import lru_cache
 

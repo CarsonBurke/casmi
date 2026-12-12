@@ -1,7 +1,3 @@
-"""A per-structure cache's worker imports only what unpickling its task needs: the task's module and `casmi.cache`.
-None of those may import torch, which costs every worker about half a GB and seconds before its first molecule
-(`scripts/servefast/worker_cost.py`)."""
-
 import pickle
 import subprocess
 import sys

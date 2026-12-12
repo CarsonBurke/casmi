@@ -1,5 +1,3 @@
-"""Authenticate source *inventory columns only* and issue their multiplicity dictionary."""
-
 from __future__ import annotations
 
 import argparse
@@ -109,7 +107,6 @@ def physical(role):
 
 
 def enumerate_products(bridge, two, draw):
-    """Independent signed coordinate arithmetic, without packed words or hashing."""
     parent = bridge.whole[draw, 8:].astype(np.int16)
     a, b = bridge.cut_off[draw : draw + 2]
     c, d = two.ring_off[draw : draw + 2]
@@ -251,7 +248,7 @@ def load(bridge, two):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=ROLES)
     with usage.Scope() as scope:
         publish(p.parse_args().role)

@@ -1,5 +1,3 @@
-"""Catalogue-trained isomer ranker with learned co-occurrence over complete acquisitions."""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +67,6 @@ def prepare(plan, root):
 
 
 def train_arm(arm, table, observations, epochs):
-    """Keep every actual step on the frozen schedule, including the four warm steps."""
     torch.manual_seed(37883)
     model = scan_pair.ScanPair(arm).cuda()
     model.prior.copy_(table.prior)
@@ -153,7 +150,6 @@ def train_arm(arm, table, observations, epochs):
 
 
 def run(sources, *, profile):
-    """Load only FIT tensors. The validating controller is a different process."""
     binding = contract()
     require(isomer_fit.contract_digest(binding) == sources, "source mismatch")
     base.configure()
@@ -222,7 +218,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

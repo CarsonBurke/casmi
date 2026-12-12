@@ -1,5 +1,3 @@
-"""Grade only the frozen ring outputs. No answer or panel routines belong to the writer."""
-
 from __future__ import annotations
 
 import json

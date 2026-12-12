@@ -1,10 +1,3 @@
-"""Fast arbitrary-K, arbitrary-M inference engine for IsoDiff-v2 (eval, SwapGuard, & Kaggle 2xT4 serving).
-
-Runs frozen Forward-v5-10xData-ZeroCE + pairwise WL structural diff + IsoDiffV2Arbitrator
-over Top-8 same-formula finalists (`<= 28` unordered pairs/query), strictly FP16/BF16-safe,
-with zero RDKit calls on the hot path and `<= 0.5 GiB` added peak VRAM over Forward-v5.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -48,7 +41,6 @@ def load_isodiff_v2(
     forward_v5_ckpt: Path,
     device: torch.device,
 ) -> IsoDiffV2:
-    """Load trained `IsoDiffV2` weights on top of frozen `Forward-v5-10xData-ZeroCE`."""
     fwd5 = load_forward_v5(forward_v5_ckpt, device)
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg_d = state.get("config", {}).get("model", {})
@@ -65,8 +57,6 @@ def load_isodiff_v2(
 
 
 class IsoDiffV2Scorer:
-    """Reusable FP16/BF16-safe inference scorer for IsoDiff-v2 over Top-8 same-formula finalist bags."""
-
     def __init__(
         self,
         model: IsoDiffV2,
@@ -100,7 +90,6 @@ class IsoDiffV2Scorer:
         mol_refs: list[tuple[int, int]],
         scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
-        """Arbitrate a single same-formula bag of K finalists against M physical scans."""
         K = len(mol_refs)
         M = len(scan_slots)
         dev = self.device
@@ -320,12 +309,6 @@ class IsoDiffV2Scorer:
         *,
         max_width: int = 8,
     ) -> list[dict[str, np.ndarray]]:
-        """Fast micro-batched multi-bag FP16/BF16 inference (~8-16 Top-8 bags per GPU pass).
-
-        Pack bags tightly into `BATCH_INFER_CAPS` and run one `forward_ragged` pass per chunk,
-        falling back to `score_bag` for any oversized outlier bag. Cuts 400q latency 4-6x and
-        keeps added FP16 VRAM <= 0.45 GiB over Forward-v5.
-        """
         n_bags = len(bag_mol_rows)
         results: list[dict[str, np.ndarray] | None] = [None] * n_bags
         dev = self.device
@@ -487,7 +470,6 @@ class IsoDiffV2Scorer:
 
 
 def _cap_scans_isodiff(sps: list[int], raw_store, max_scans: int = 16) -> list[int]:
-    """Deterministic polarity/adduct/CE-stratified scan cap matching `eval_isodiff_v2._cap_scans` bit-for-bit."""
     npk = np.diff(raw_store.peak_off)
     n_tot = len(raw_store)
     uniq = list(dict.fromkeys(int(s) for s in sps if 0 <= int(s) < n_tot and npk[int(s)] > 0))
@@ -523,12 +505,6 @@ def score_isodiff_v2_top8_live(
     max_width: int = 8,
     force_fp16: bool = True,
 ):
-    """Live Kaggle FP16 Top-8 same-formula finalist scoring via `IsoDiffV2Scorer.score_bags`.
-
-    Reuses the already-localized `Forward-v5` checkpoint & `spectra_store`, packs only the
-    Top-8 finalists, runs micro-batched FP16 inference, frees GPU cache cleanly, and returns
-    ``(scored_df[qid, metric_key, iso_delta, iso_gate, iso_score, iso_bilat], telemetry)``.
-    """
     import gc
     import time
 

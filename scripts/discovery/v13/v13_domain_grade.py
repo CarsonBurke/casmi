@@ -1,5 +1,3 @@
-"""Price the first references and formula handoff before any guided edit."""
-
 import argparse
 import json
 

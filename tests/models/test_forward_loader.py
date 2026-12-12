@@ -1,6 +1,3 @@
-"""Forward training input pipeline: the epoch schedule is built once and the loader's batches are bit-identical
-to collating that schedule in order; the validation set is collated once and replayed."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -45,7 +42,6 @@ def sampler_of(toy, seed=7) -> MoleculeBatchSampler:
 
 
 def reference_buffers(toy, epoch: int, skip: int) -> list[np.ndarray]:
-    """The epoch's batches from a fresh sampler, collated in order in this process."""
     store, spectra, _, _, shape, _ = toy
     fresh = sampler_of(toy)
     fresh.epoch = epoch
@@ -55,7 +51,6 @@ def reference_buffers(toy, epoch: int, skip: int) -> list[np.ndarray]:
 
 
 def unpacked(s: MoleculeBatchSampler) -> list:
-    """The epoch's batches as the sampler packed them, before `Schedule` flattens them."""
     items = s.items()
     ends = pack_greedy(s.costs(items), s.limits)
     return [items[a:b] for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True)]
@@ -76,7 +71,6 @@ def test_schedule_is_built_once_per_epoch(toy):
 
 @pytest.mark.parametrize("workers", [0, 2])
 def test_loader_batches_are_bit_identical(toy, workers):
-    """Across epochs and a mid-epoch resume, the training stream equals the schedule collated in order."""
     store, spectra, _, _, shape, _ = toy
     sampler = sampler_of(toy)
     loader = make_loader(sampler, store, Collator(spectra, shape, max_peaks=64), workers)

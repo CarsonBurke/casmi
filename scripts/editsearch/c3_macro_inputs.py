@@ -1,5 +1,3 @@
-"""Freeze served W1 and precursor-only clean-z founder slates for macro search."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ FORMULA_POLICY = "nearest allowed NP catalogue formula to median acquisition neu
 
 
 def _neutral_masses(queries: pl.DataFrame, metadata: Path) -> pl.DataFrame:
-    """Use only the signed acquisition ordinals and the production adduct mass conversion."""
     scans = queries.select("qid", "spectra").explode("spectra", empty_as_null=False)
     local = (pl.scan_parquet(metadata).with_row_index("row").select(
         pl.col("row").cast(pl.Int64), "adduct", "precursor_mz"
@@ -46,7 +43,6 @@ def _neutral_masses(queries: pl.DataFrame, metadata: Path) -> pl.DataFrame:
 
 
 def _mass_windows(masses: pl.DataFrame, catalogue: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Choose one blind formula and up to eight founders from each indexed mass window."""
     neutral = catalogue["neutral_mass"].to_numpy()
     formulas = catalogue["formula"].to_numpy()
     physical = catalogue["isomer_row"].to_numpy()
@@ -72,7 +68,6 @@ def _mass_windows(masses: pl.DataFrame, catalogue: pl.DataFrame) -> tuple[pl.Dat
 
 
 def _guarded_catalogue(data: Path, blocked: pl.Series) -> tuple[pl.DataFrame, dict]:
-    """Open the sorted, exact-key-vetoed physical NP catalogue used by the blind formula selector."""
     source = data / CATALOGUE
     signed = read_json(source)
     store = data / ISOMERS / "meta.json"
@@ -202,7 +197,7 @@ def stage(data: Path, out: Path) -> None:
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--data", type=Path, default=Path("data"))
     cli.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()

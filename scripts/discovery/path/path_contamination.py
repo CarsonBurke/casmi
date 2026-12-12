@@ -1,9 +1,3 @@
-"""Bounded between-formula odds with active-route chemical fallback.
-
-All calculations happen on the signed physical menus before grading. The conditional
-K2 likelihoods over isomers are preserved exactly up to FP64 normalization error.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +29,6 @@ def logprob(g, v):
 
 
 def arrangement(groups):
-    """Compact Cartesian products among active formulas of one owner only."""
     g = pg.geometry(groups)
     g.owner_index = np.searchsorted(g.distinct, g.owner)
     g.count = np.diff(np.r_[g.first, len(g.fkey)])
@@ -51,7 +44,6 @@ def arrangement(groups):
 
 
 def bound(x, e):
-    """Log likelihood ratio of the two symmetrically contaminated measurements."""
     e = np.asarray(e, dtype=float)
     require(np.isfinite(x).all() and ((e >= 0) & (e <= 0.5)).all(), "invalid likelihood or uncertainty")
     with np.errstate(divide="ignore"):
@@ -61,7 +53,6 @@ def bound(x, e):
 
 
 def increment(g, belief, delta, e, pair):
-    """Compute the common-background or weighted pairwise log evidence."""
     if np.ndim(e) == 0 and e == 0:
         return delta
     if not pair:
@@ -77,8 +68,6 @@ def update(g, z, q, d, e_av, e_reader, *, pair):
 
 
 def trust(g, q, d):
-    """Largest evidence multiplier meeting the forward KL constraint by owner."""
-
     def values(alpha):
         pi = logprob(g, q + d * alpha[g.owner_index])
         kl = np.add.reduceat(np.exp(pi) * (pi - q), g.first)
@@ -99,7 +88,6 @@ def trust(g, q, d):
 
 
 def coordinates(g, routes):
-    """Join signed sparse routes by both owner and formula, including inventory visibility."""
     routes.check(g.n)
     require(len(routes.owner) > 0 and (g.fkey >= 0).all(), "empty chemistry")
 
@@ -121,7 +109,6 @@ def coordinates(g, routes):
 
 
 def chemical(g, routes, products):
-    """Physical references retain all represented active routes outside the candidate set."""
     pos = coordinates(g, routes)
     active = np.flatnonzero(routes.active)
     require(products.shape == routes.evidence.shape and np.isfinite(products).all(), "wrong chemistry")
@@ -182,7 +169,6 @@ def chemical(g, routes, products):
 
 
 def restore(g, reference, routes, pos, post):
-    """Restore the posterior over all active groups. Only represented groups can change."""
     total = reference.probability.copy()
     total[pos] = np.exp(post) * reference.retained[g.owner]
     require(
@@ -197,7 +183,6 @@ def restore(g, reference, routes, pos, post):
 
 
 def lift(g, raw, p, logprobability):
-    """Single per-formula displacement with native within-formula logits."""
     original = p.formula - p.total[g.owner]
     score = raw.copy()
     score[g.pos] += (logprobability - original)[g.grp]
@@ -212,7 +197,6 @@ def lift(g, raw, p, logprobability):
 
 
 def alternatives(g, z, q, d):
-    """Cross-formula posterior family. No structure identity or answer accessed."""
     out = {"half": logprob(g, q + 0.5 * d), "fixed": q, "trust": trust(g, q, d)}
     for pair in (True, False):
         for label, ea, er in (

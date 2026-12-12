@@ -1,5 +1,3 @@
-"""Paired frozen Forward timing with a live, nonzero learned bridge and dropout."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,8 +16,6 @@ from scripts.v33.profile_ion_match import _process_mib, _smi  # noqa: E402
 
 
 class AuditGrid(FrozenGrid):
-    """Profile-only independent copy held until the first readback."""
-
     snapshot = None
 
     def insert(self, grid, absent):

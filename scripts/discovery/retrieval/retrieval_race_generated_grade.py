@@ -1,5 +1,3 @@
-"""Paired grade of full regenerated proposals vs matched fixed C/W and original incumbent."""
-
 import argparse
 import json
 
@@ -89,7 +87,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=io.ROLES)
     p.add_argument("pin")
     args = p.parse_args()

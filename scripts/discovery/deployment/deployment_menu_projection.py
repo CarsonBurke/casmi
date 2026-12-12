@@ -1,5 +1,3 @@
-"""Freeze spectra and supplied-composition inventories independently of their labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -130,7 +128,7 @@ def project(measurements, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("project").add_argument("--measurements", required=True)
     for mode in ("profile", "score", "order"):

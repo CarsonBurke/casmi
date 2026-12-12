@@ -1,5 +1,3 @@
-"""Audit interaction support in the frozen 38057 fitting schedule."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ ROOT = Path("data/tmp/discovery_isomer_coverage_20261211")
 
 
 def pairs(group):
-    """Upper-triangular exact-composition pairs, never an all-owner matrix."""
     order = np.argsort(group, kind="stable")
     end = np.cumsum(np.bincount(group))[group[order]]
     count = end - np.arange(len(group)) - 1

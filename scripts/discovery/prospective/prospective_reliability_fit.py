@@ -1,5 +1,3 @@
-"""Learn monotone calibration laws on the unchanged 40602 FIT calibration labels."""
-
 from __future__ import annotations
 
 import json
@@ -67,7 +65,6 @@ def inputs():
 
 
 def training_rows(frame, owners, target):
-    """Collect complete answer formula groups only. Decisions stay label-free."""
     require(
         owners.shape == target.shape
         and len(np.unique(owners)) == len(owners)

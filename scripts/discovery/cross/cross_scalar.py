@@ -1,5 +1,3 @@
-"""Exactly recover signed 40569/70 priors on eligible literal member positions."""
-
 import argparse
 import json
 from pathlib import Path

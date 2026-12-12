@@ -1,5 +1,3 @@
-"""Independently issue every literal W1 structural price before seeing v13 scores."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

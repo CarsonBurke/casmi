@@ -1,18 +1,3 @@
-"""IsoFormer Stage 3 Unified Co-Trainer (`lists_s2` donor-centred + `lists_s3` multi-formula/C3/`ABSENT`).
-
-Warm-starts cleanly from Stage 2 (`ema_best.pt`) with bit-exact step-0 parity:
-  - New Stage 3 zero-init heads (`absent_head`, `ev_proj`, `fit_summary_proj`, `same_formula_bias`) train at 1.0x LR.
-  - Stage 2 trunk trains at `--trunk-lr-scale 0.15` with `--trunk-l2-sp-weight 1e-2` L2-SP anchoring.
-  - Each update accumulates one donor-centred `lists_s2` batch with the off-diagonal gauge and one
-    unified `lists_s3` batch for absence detection, multi-formula arbitration, and evidence fusion.
-  - A signed backbone can train jointly with the axial model and publishes its selected weights in the EMA.
-
-Commands:
-    python -m casmi.isoformer.train_s3 profile --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --steps 20
-    python -m casmi.isoformer.train_s3 train --run-dir runs/isoformer/stage3-v1 \
-        --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --epochs 2
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -239,8 +224,6 @@ class Stage3TrainConfig:
 
 
 class _S3Prefetcher:
-    """Overlaps H2D transfer for Stage 3 `(b_id, buf, pre, meta)` tuples on a dedicated CUDA stream."""
-
     def __init__(self, loader, device: torch.device):
         self.loader = loader
         self.device = device
@@ -299,7 +282,6 @@ class _S3Prefetcher:
 
 
 def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:
-    """Build Stage 3 model + frozen backbone: either strict fresh fit from sealed `omni-np` OR warm-start from Stage 2."""
     if cfg.init_stage2:
         init_path = Path(cfg.init_stage2)
         checkpoint_digest(init_path)
@@ -444,7 +426,6 @@ def evaluate_s3_val(
     cfg: Stage3TrainConfig,
     device: torch.device,
 ) -> dict[str, float]:
-    """Evaluate Stage 3 validation bags: bag CE, absent AUROC/Brier, present Top-1, wrong-formula & anti-edit bias."""
     model.eval()
     layouts = [sh.layout()[0] for sh in val_shapes]
     tot = {"bag_ce": 0.0, "absent_bce": 0.0, "rank_ce": 0.0, "top1_p": 0.0, "n": 0.0, "np": 0.0, "na": 0.0}
@@ -608,7 +589,6 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
 
 
 def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
-    """Serialize Stage 3 optimizer config for signed resume receipts, preserving legacy equality only when semantics match."""
     optimizer_config = _resume_config(cfg)
     if not cfg.fast_counted_fit:
         optimizer_config.pop("fast_counted_fit", None)
@@ -745,7 +725,6 @@ def _fixed_result(run_dir: Path, step: int) -> None:
 
 
 def _native_truth_instances(v, shape, meta):
-    """Use native cell IDs to select all measured candidate–scan rows of signed truths."""
     if meta is None:
         packed = native_units(v, shape)
         truth, active = packed.truth.reshape(-1), packed.member.reshape(-1)
@@ -761,7 +740,6 @@ def _native_truth_instances(v, shape, meta):
 
 
 def _s2_edge_limits(splits, us) -> np.ndarray:
-    """Exact counts in packed batch order, independent of the sampled candidate permutation."""
     mol, scan, item_off, *_ = unit_instances(us, splits.lists_train)
     counts = splits.ct.instance_edges(mol, scan)
     if counts is None:
@@ -779,7 +757,6 @@ def _counted_capacity(shape, name, required, alignment=64):
 
 
 def _tight_expansion(shape, pre):
-    """Reduce device-only padded axes without recollating or remapping live rows."""
     counts = (pre.native_row_count, pre.native_pair_count, pre.native_peak_count, pre.edge_limit)
     if shape.lattice or any(n is None for n in counts):
         return shape
@@ -791,7 +768,6 @@ def _tight_expansion(shape, pre):
 
 
 def _compact_native_extents(v, shape, chunks, formulas):
-    """Keep the token-row and compact tape layout while shortening unused native output prefixes."""
     if chunks is None or formulas is None or shape.lattice or shape.edits:
         return v, shape
     tight = replace(shape,

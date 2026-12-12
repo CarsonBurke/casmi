@@ -1,5 +1,3 @@
-"""Check the activation interventions directly against unmodified relation forwards."""
-
 import json
 
 import numpy as np

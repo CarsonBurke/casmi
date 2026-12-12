@@ -1,5 +1,3 @@
-"""Geometry of nearest measured analogs and offered drawings on exact public addresses."""
-
 import argparse
 import json
 from pathlib import Path
@@ -233,7 +231,7 @@ def load(name, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["profile", "geometry"])
     parser.add_argument("--profile-pin")
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Local atom and ion evidence with independent generative supervision."""
-
 from typing import NamedTuple
 
 import torch
@@ -10,8 +8,6 @@ from casmi.inverse import atom_fields, atom_links, atom_reduce
 
 
 class Norm(nn.Module):
-    """FP32 reductions, preserving BF16 activations across the layer boundary."""
-
     def __init__(self, width):
         super().__init__()
         self.width = (width,)
@@ -47,8 +43,6 @@ class ScanBlock(nn.Module):
 
 
 class BondBlock(nn.Module):
-    """Exchange typed messages and retain the central atom's residual state."""
-
     def __init__(self, d):
         super().__init__()
         self.input = nn.Sequential(Norm(d), nn.Linear(d, d, bias=False))
@@ -160,7 +154,6 @@ def fine(mass, first, second, width):
 
 
 def objectives(net, z, s, scores, valid, live, fine_index, fine_weight):
-    """First item is the positive. No slot position or label enters either encoder."""
     candidate = torch.stack(scores).masked_fill(~valid[None], -1.0e6)
     choice = (candidate.logsumexp(2) - candidate[:, :, 0]) * live
     true = z.vector.reshape(len(s.vector), -1, net.d)[:, 0]

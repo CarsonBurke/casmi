@@ -1,10 +1,3 @@
-"""External judge of locked V34 single-scan margins on the original Direct ranking.
-
-Use --tape FILE --sha256 HASH for a .npy vector or a named .npz archive.
-Positive always favors column 0 of rows.npy. Pass --physics whenever any
-arm consumes Forward evidence. All controls are evaluated on the same pairs.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +24,6 @@ SIGNED = "dbe1d2cbaf031357a78a0a3e23875f1c910c38cb6fcd4186625c06889386130c"
 
 
 def means(x, off):
-    """Arithmetic means with exact ties for empty scans, including trailing ones."""
     length = np.diff(off)
     require(off[0] == 0 and off[-1] == len(x) and (length >= 0).all(), "offset mismatch")
     sums = np.bincount(np.repeat(np.arange(len(length)), length), weights=x, minlength=len(length))
@@ -107,7 +99,6 @@ def read_predictions(tape, digest):
 
 
 def judge(fixed, margins, selected):
-    """Hold eligible comparisons and owner weights constant across all arms."""
     family, masked = fixed["family"], fixed["masked"]
     outcomes = {"direct": fixed["prior_rr"]}
     comparisons, report = [], {}
@@ -241,7 +232,7 @@ def run(tape=None, digest=None, physics=False, global_scans=(), verify=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--tape", type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--physics", action="store_true")

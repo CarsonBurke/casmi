@@ -1,5 +1,3 @@
-"""Move the observed contributions to Structure's signed bins through a neutral edit."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -34,7 +32,6 @@ def _mass(x):
 
 @njit(cache=True, nogil=True)
 def occurrences(scans, offsets, pmz, adduct, ions, mz, power, ptr, idx, val):
-    """Recover the exact relative contribution of each occurrence to each admitted bin."""
     events = np.empty(7 * len(mz) + len(pmz), EVENT)
     out = np.zeros(len(scans), np.int64)
     mapping = np.full(WIDTH, -1, np.int32)
@@ -135,7 +132,6 @@ def _address(token, product, loss):
 
 @njit(inline="always")
 def _split(x, p, z, d):
-    """Probability the edited atom is in the product under the two-branch approximation."""
     if x - d / z <= 0:
         return 0.0
     if (p - x) * z - d <= 0.55:
@@ -154,7 +150,6 @@ def _visit(seen, active, used, j):
 
 @njit(inline="always")
 def _pack(token, w):
-    """A 16-bit address and the original gather's round-to-nearest-even BF16."""
     u = np.float32(w).view(np.uint32)
     return np.uint32(((u + 0x7FFF + ((u >> 16) & 1)) & 0xFFFF0000) | token)
 
@@ -210,7 +205,6 @@ def _allocate(coeff, active, seen, events, ids, values, ptr, q, d):
 
 @njit(cache=True, nogil=True)
 def transport(begin, end, keyptr, shift, owner, events, ptr, idx, val, limit):
-    """Emit each owner once, followed by five views for each requested signed displacement."""
     rows = end - begin + VIEWS * (keyptr[end] - keyptr[begin])
     output = np.empty(rows * limit, np.uint32)
     active = np.empty(WIDTH, np.int32)

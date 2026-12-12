@@ -1,5 +1,3 @@
-"""Mass conservation and graph-identity controls on tiny lists."""
-
 import numpy as np
 
 from scripts.discovery.complement_allocation import normalization, unique_classes

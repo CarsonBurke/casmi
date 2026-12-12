@@ -1,5 +1,3 @@
-"""Fit the Arm A reader to a plateau on the sealed three-source V4 fold 0."""
-
 from __future__ import annotations
 
 import argparse
@@ -60,7 +58,6 @@ VAL_PATIENCE = 3
 
 
 def plateau_roles(components, target=1200):
-    """Reserve complete signed closure components using a stable pre-fit order."""
     groups, inverse, counts = np.unique(components, return_inverse=True, return_counts=True)
     order = sorted(range(len(groups)), key=lambda i: hashlib.sha256(str(groups[i]).encode()).digest())
     held = np.zeros(len(groups), bool)
@@ -78,7 +75,6 @@ def plateau_roles(components, target=1200):
 
 @njit(cache=True, nogil=True)
 def auditions(offsets, flags, visit, owner, veto):
-    """Two cyclic challengers per source, deduplicated in canonical key order."""
     out = np.full((len(owner), WIDTH - 1), -1, np.int64)
     for i, q in enumerate(owner):
         lo, hi = offsets[q], offsets[q + 1]
@@ -106,12 +102,6 @@ def auditions(offsets, flags, visit, owner, veto):
 @njit(cache=True, nogil=True)
 def expand_instances(owners, proposals, wrong_ok, truth_rows, proposal_rows, right_off, right_scans,
                      wrong_off, wrong_scans, owner_code, proposal_code, donor_code, offsets, owner_off, width):
-    """Every (drawing, acquisition) instance of a tile in owner, candidate, right-then-wrong order.
-
-    A candidate receives the owner's swapped acquisitions only when its key differs from the donor's.
-    `anchor_at` locates each instance in a per-(owner, candidate, slot) table laid out from `owner_off`: candidates
-    in bank order with the truth first, each holding its right then wrong slots (unused when `owner_off` is empty).
-    """
     n = len(owners)
     anchored = len(owner_off) > 0
     valid = np.zeros((n, width), np.bool_)
@@ -191,7 +181,6 @@ def owner_costs(draws, acqs, owners, candidates, wrong):
 
 @njit(cache=True, nogil=True)
 def pack_owners(cost, cap, owners=OWNERS):
-    """Greedily place whole owner groups, whose costs are additive upper bounds."""
     ends = np.empty(len(cost), np.int64)
     n, start = 0, 0
     used = np.zeros(len(cap), np.int64)
@@ -217,8 +206,6 @@ def shapes():
 
 
 def warm_first(shuffled):
-    """Capture each common graph before the timed window. Tail batches use the independent exact two-pass
-    gradient."""
     warm, rest = [], []
     count = [0, 0]
     tail = False
@@ -236,12 +223,6 @@ def warm_first(shuffled):
 
 
 class Feed:
-    """Whole-owner tiles. `specs` are the common and heavy tiers, packed under `base` and twice `base`.
-
-    With `anchor` (a per-(owner, candidate, slot) table, `anchor_fragment_reader`), every instance carries its anchor
-    term in the tier's `anchor` view. A `scoring` feed only evaluates, so its wrong lane uses every signed donor.
-    """
-
     def __init__(self, draws, acqs, key, held, specs, *, base=BASE, anchor=None, scoring=False):
         self.draws, self.acqs, self.keys, self.held = draws, acqs, key, held
         self.base, self.anchor = np.asarray(base, np.int64), anchor
@@ -277,8 +258,6 @@ class Feed:
         return shuffled if validate else warm_first(shuffled)
 
     def tiles(self, owners, proposals, visit, *, validate, wrong=None):
-        """Whole-owner tiles of `owners` auditioning `proposals`. The wrong-spectrum lane is kept when `wrong`
-        (default: not `validate`); the descriptor's last field records it."""
         wrong = not validate if wrong is None else wrong
         cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & wrong)
         burden = np.max(cost[:, :-1] / self.base[:-1], axis=1)
@@ -298,7 +277,6 @@ class Feed:
         return [result[i] for i in rng.permutation(len(result))]
 
     def stage(self, desc):
-        """Expand a tile's instances and start reading every record it will copy."""
         tier, owners, proposals, _, wrong = desc
         d, a = self.draws, self.acqs
         wrong_ok = self.wrong[owners] & wrong
@@ -358,7 +336,6 @@ class Feed:
 
 
 def prefetch(feed, descriptors, pool, depth, ahead=AHEAD):
-    """Collate `depth` tiles ahead on `pool`, with their reads issued `ahead` tiles before that."""
     source = iter(descriptors)
     reading = deque(pool.submit(feed.stage, d) for d in islice(source, depth + ahead))
     waiting = deque()
@@ -395,7 +372,6 @@ def standalone_loss(right, wrong, views, train):
 
 
 def split_update(buffers, batch, score, optimizer, ema, p, loss_fn=None):
-    """Exact two-pass derivative of the summed-acquisition loss for a tail owner."""
     loss_fn = loss_fn or (lambda right, wrong, views: standalone_loss(right, wrong, views, True))
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
         prov = []
@@ -425,7 +401,6 @@ def save(path, payload):
 
 
 def finish(out, binding, history, updates, scope):
-    """Bind the selected weights and throughput in the plateau receipt."""
     selected, best = out / "selected.pt", out / "best.pt"
     if not best.exists():
         os.link(selected, best)
@@ -614,7 +589,7 @@ def fit(drawings, acquisitions, out, profile_steps, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("drawings", type=Path)
     parser.add_argument("acquisitions", type=Path)
     parser.add_argument("out", type=Path)

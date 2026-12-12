@@ -1,5 +1,3 @@
-"""Select frozen W1 guided seeds using the registered packed catalogue."""
-
 from __future__ import annotations
 
 import os

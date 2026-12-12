@@ -1,5 +1,3 @@
-"""Reproduce raw native and joint gates. A changed inverse alters one frozen linear feature."""
-
 from __future__ import annotations
 
 import io
@@ -116,7 +114,6 @@ class Sweep:
         return x
 
     def resolve(self, sid):
-        """Read issued and previously cached keys only. No structure parsing on a new prefix."""
         if self.keys is None:
             self.keys = tuple(
                 np.load(
@@ -175,7 +172,6 @@ def menu(fields):
 
 
 def frozen(old, native, coeffs):
-    """Change the Structure feature and leave every other term untouched."""
     m, base, response = old
     require(
         native.dtype == np.float32
@@ -193,7 +189,6 @@ def frozen(old, native, coeffs):
 
 
 def fixed_prices(fixed):
-    """Nominal and formula-marginalized prices at fixed positions, before any outcome attachment."""
     m, base, response = fixed
     for k in OFFSETS:
         start = base[k]
@@ -204,11 +199,6 @@ def fixed_prices(fixed):
 
 
 def overlap(old, new):
-    """New slot -> old slot within each owner, -1 when no old assignment exists.
-
-    Native energies are intentionally mutable. Global positions remain immutable
-    on the physical score tape, including owner, representative and formula.
-    """
     require(old.sid.shape == new.sid.shape, "different owner inventory")
     row, col = np.nonzero(old.valid)
     order = np.argsort(old.positions[row, col])
@@ -233,8 +223,6 @@ def overlap(old, new):
 
 
 def support(previous, revised):
-    """Unique assignments are positions on a fixed role-local owner axis."""
-
     def positions(m):
         return m.positions[m.valid]
 

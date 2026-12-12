@@ -1,5 +1,3 @@
-"""Unit tests for Track H: Stage 1 Flipped-Distillation Store + `IsoRefine v1` (`AtomErrorAdapter`)."""
-
 from __future__ import annotations
 
 import numpy as np

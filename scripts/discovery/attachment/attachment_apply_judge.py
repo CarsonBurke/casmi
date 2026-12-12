@@ -1,5 +1,3 @@
-"""Post-lock comparison with matched primary controls and an oracle restricted to live cells."""
-
 from __future__ import annotations
 
 import hashlib
@@ -74,7 +72,6 @@ def lock():
 
 
 def ceiling(paths, panel, raw, roles):
-    """The judge may inspect all legal matching answer routes, never the issuer."""
     table = load_index(BASE, run.parent.INDEX_SHA)
     closure = Closure(table)
     groups = raw.partition_by("molecule_id", maintain_order=True)

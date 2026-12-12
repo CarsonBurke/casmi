@@ -1,5 +1,3 @@
-"""Map immutable edited product IDs to their original heap strings and cache locations."""
-
 import numpy as np
 import polars as pl
 

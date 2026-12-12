@@ -1,20 +1,3 @@
-"""Fast contiguous-mmap Spec2FP-v4 window scorer and Hybrid Union k=256 selector.
-
-Provides:
-  - Weight-exact ``Spec2FPv4Retriever`` + ``load_spec2fp_v4_checkpoint(..., strict=True)``
-  - ``Spec2FPv4WindowScorer``:
-      * Batch-encodes ``CleanQueryBag`` scans into ``QuerySpec2FPEncoding(z_spec, z_rank)``
-      * Scores an entire contiguous ±20 ppm slice of ``casmi-isomers-morgan2/fp.npy``
-        (``[M, 32] uint64``, big-endian 2048-bit Morgan2) with ZERO 4096 pre-cap via a
-        sparse active-bit Numba kernel on CPU (0 extra temp RAM, ~3-5 ms/q across 8 workers)
-        or chunked GPU matmul on CUDA (< 1 ms/q on T4/5090).
-      * Scores any C3 candidate list from RDKit Morgan2 FPs for 100.0% ``s_ret`` coverage.
-  - ``hybrid_union_select``:
-      * Forms ``Top-128 Curated-First ∪ Top-128 Spec2FP-v4 (s_ret + 0.5*a1_prior_norm)``,
-        deduplicated and padded up to ``max_db_candidates`` (256), with explicit fail-closed
-        C3 truth exclusion BEFORE Top-128 selection.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -84,12 +67,10 @@ _LOG_SIGMA_MAX = 3.0
 
 
 def map_spec2fp_v4_adduct_id(adduct: str) -> int:
-    """Map normalized adduct string to ``Spec2FP-v4`` ``adduct_id`` (unknown -> dedicated UNK id 22)."""
     return _SPEC2FP_V4_ADDUCT_TO_ID.get(str(adduct or "").strip(), _SPEC2FP_V4_UNK_ADDUCT_ID)
 
 
 def map_spec2fp_v4_domain_id(instrument_type: str) -> int:
-    """Map instrument/domain string to ``Spec2FP-v4`` ``domain_id`` (``timstof=0 .. unknown=6``)."""
     s = str(instrument_type or "").strip().lower()
     if s in _SPEC2FP_V4_DOMAIN_TO_ID:
         return _SPEC2FP_V4_DOMAIN_TO_ID[s]
@@ -117,7 +98,6 @@ def _extract_spec2fp_v4_isotope_features(
     n_peaks_total: int = 0,
     tol_da: float = 0.015,
 ) -> np.ndarray:
-    """Exact parity with ``Spec2FP-v4`` ``extract_isotope_features`` (``(8,) float32``)."""
     out = np.zeros(8, dtype=np.float32)
     pmz = float(precursor_mz) if math.isfinite(float(precursor_mz)) else 0.0
     out[5] = np.float32(np.clip(pmz / 1000.0, 0.0, 5.0))
@@ -234,8 +214,6 @@ class Spec2FPv4RetOut:
 
 
 class Spec2FPv4Retriever(nn.Module):
-    """Weight-exact ``Spec2FPv4JointCovModel`` (``strict=True`` parity with ``spec2fp_v4_final.pt``)."""
-
     def __init__(self, cfg_dict: dict[str, Any] | None = None) -> None:
         super().__init__()
         c = dict(cfg_dict or {})
@@ -429,7 +407,6 @@ class Spec2FPv4Retriever(nn.Module):
         ret_out: Spec2FPv4RetOut,
         cand_fp_u8: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Exact ``Spec2FP-v4`` Stage-A scoring over big-endian ``(B, K, 256) uint8`` FPs."""
         dev = ret_out.fp_logits.device
         shifts = torch.tensor(_BIG_ENDIAN_SHIFTS, device=cand_fp_u8.device, dtype=torch.uint8)
         with torch.autocast(dev.type, enabled=False):
@@ -443,7 +420,6 @@ class Spec2FPv4Retriever(nn.Module):
 
 
 def load_spec2fp_v4_checkpoint(ckpt_path: Path, device: torch.device) -> Spec2FPv4Retriever:
-    """Load ``Spec2FP-v4-JointCov`` checkpoint with ``strict=True``."""
     ckpt_path = Path(ckpt_path)
     if not ckpt_path.is_file():
         raise FileNotFoundError(f"Spec2FP-v4 checkpoint not found: {ckpt_path}")
@@ -462,7 +438,6 @@ def pack_clean_bags_for_spec2fp_v4(
     p_max: int = 128,
     s_max: int = 8,
 ) -> dict[str, np.ndarray]:
-    """Pack a batch of ``CleanQueryBag`` objects into exact ``Spec2FP-v4`` input arrays."""
     b = len(bags)
     log101 = math.log(101.0)
     peak_mz = np.zeros((b, p_max), dtype=np.float32)
@@ -696,15 +671,11 @@ else:  # pragma: no cover
 
 @dataclass(frozen=True)
 class QuerySpec2FPEncoding:
-    """Cached per-query ``Spec2FP-v4`` vectors (256 + 2048 float32 = 9 KB/query)."""
-
     z_spec: np.ndarray
     z_rank: np.ndarray
 
 
 class Spec2FPv4WindowScorer:
-    """Fast contiguous-mmap ``Spec2FP-v4`` scorer for both CPU (Numba) and CUDA (chunked matmul)."""
-
     def __init__(
         self,
         *,
@@ -762,7 +733,6 @@ class Spec2FPv4WindowScorer:
         )
 
     def lightweight_cpu_copy(self) -> Spec2FPv4WindowScorer:
-        """Return a 2 MB weights-only CPU scorer safe to share across forked CPU workers."""
         return Spec2FPv4WindowScorer(
             mol_m2_weight_t=self.mol_m2_weight_t,
             mol_bias=self.mol_bias,
@@ -775,7 +745,6 @@ class Spec2FPv4WindowScorer:
         )
 
     def warmup_numba(self) -> None:
-        """Pre-compile the Numba kernels once in parent process before fork()."""
         if _score_fp_u8_numba is not None:
             dummy_u8 = np.zeros((2, 256), dtype=np.uint8)
             dummy_z = np.zeros(self.mol_bias.shape[0], dtype=np.float32)
@@ -801,7 +770,6 @@ class Spec2FPv4WindowScorer:
         *,
         batch_size: int = 64,
     ) -> list[QuerySpec2FPEncoding]:
-        """Batch-encode ``CleanQueryBag`` objects into ``QuerySpec2FPEncoding``."""
         if self.model is None:
             raise RuntimeError("Spec2FPv4WindowScorer has model=None; cannot encode bags without loaded checkpoint.")
         n = len(bags)
@@ -841,7 +809,6 @@ class Spec2FPv4WindowScorer:
         *,
         gpu_chunk_size: int = 32768,
     ) -> np.ndarray:
-        """Score ``(M, 32) uint64`` big-endian Morgan2 fingerprints -> ``(M,) float32`` ``s_ret``."""
         m = int(fp_u64.shape[0])
         if m == 0:
             return np.zeros(0, dtype=np.float32)
@@ -855,7 +822,6 @@ class Spec2FPv4WindowScorer:
         *,
         gpu_chunk_size: int = 32768,
     ) -> np.ndarray:
-        """Score ``(M, 256) uint8`` big-endian Morgan2 fingerprints -> ``(M,) float32`` ``s_ret``."""
         m = int(fp_u8.shape[0])
         if m == 0:
             return np.zeros(0, dtype=np.float32)
@@ -915,7 +881,6 @@ class Spec2FPv4WindowScorer:
         *,
         gpu_chunk_size: int = 32768,
     ) -> np.ndarray:
-        """Precompute L2-normalized ``(M, d)`` molecule embeddings once for fast repeated queries."""
         m = int(fp_u8.shape[0])
         d_dim = int(self.mol_bias.shape[0])
         if m == 0:
@@ -948,7 +913,6 @@ class Spec2FPv4WindowScorer:
         z_mol: np.ndarray,
         fp_u8: np.ndarray,
     ) -> np.ndarray:
-        """Exact ``s_ret`` using precomputed ``z_mol`` + byte-LUT NB (~10 ms per 200k refs on 1 CPU)."""
         m = int(fp_u8.shape[0])
         if m == 0:
             return np.zeros(0, dtype=np.float32)
@@ -967,7 +931,6 @@ class Spec2FPv4WindowScorer:
         mol_ids: Sequence[int],
         encodings: Sequence[QuerySpec2FPEncoding],
     ) -> None:
-        """Persist lightweight query encodings + head weights for Pass-2 BRICS scoring."""
         path.parent.mkdir(parents=True, exist_ok=True)
         z_specs = np.stack([e.z_spec for e in encodings], axis=0).astype(np.float32) if encodings else np.zeros((0, self.mol_bias.shape[0]), dtype=np.float32)
         z_ranks = np.stack([e.z_rank for e in encodings], axis=0).astype(np.float32) if encodings else np.zeros((0, self.mol_m2_weight_t.shape[0]), dtype=np.float32)
@@ -987,7 +950,6 @@ class Spec2FPv4WindowScorer:
         cls,
         path: Path,
     ) -> tuple[Spec2FPv4WindowScorer, dict[int, QuerySpec2FPEncoding]]:
-        """Reload lightweight CPU scorer + ``mol_id -> QuerySpec2FPEncoding`` map."""
         z = np.load(path)
         scorer = cls(
             mol_m2_weight_t=np.ascontiguousarray(z["mol_m2_weight_t"], dtype=np.float32),
@@ -1024,18 +986,6 @@ def hybrid_union_select(
     max_db_candidates: int = 256,
     prior_weight: float = 0.5,
 ) -> list[tuple[int, int, bool, float, float]]:
-    """Form the ``Top-128 Curated-First ∪ Top-128 Spec2FP-v4`` Hybrid Union pool (``<= max_db_candidates``).
-
-    Guarantees:
-      1. ZERO 4096 pre-cap on the Spec2FP-v4 half: ``s_ret_window`` covers the entire contiguous
-         ``±20 ppm`` slice ``[r_start, r_end)``.
-      2. Explicit C3 truth exclusion: every row in ``excluded_row_set`` is masked to ``-inf`` BEFORE
-         Top-128 / padding selection.
-      3. Both halves' Top-``k_half`` (128) are guaranteed inclusion, deduplicated by ``r_abs``, and
-         any overlap-freed slots up to ``max_db_candidates`` (256) are padded from curated overflow,
-         then next-best Spec2FP-v4 ranks, then next-best Half-A non-curated ranks.
-      4. Returns ``(r_abs, g_local, is_np, n_cur, s_ret)`` with 100% finite ``s_ret``.
-    """
     m = int(r_end - r_start)
     if m <= 0 or max_db_candidates <= 0:
         return []
@@ -1147,7 +1097,6 @@ def compute_dynamic_stage1_k(
     max_k: int = 384,
     dynamic_k: bool = True,
 ) -> int:
-    """Grow Stage-1 DB slot budget smoothly from ``base_k`` up to ``max_k`` with window size."""
     k_base = max(0, int(base_k))
     if not dynamic_k or k_base < 256 or int(window_size) <= 512:
         return k_base
@@ -1190,15 +1139,6 @@ def stage1_window_select(
     dynamic_k: bool = True,
     dynamic_k_max: int = 384,
 ) -> list[tuple[int, int, bool, float, float | None]]:
-    """Calibrated Stage-1 full-window selector over the entire ``±20 ppm`` offset-recalibrated window.
-
-    Uses the 5-fold G1-family-OOF sign-constrained monotone logistic scorer
-    (``STAGE1_MONOTONE_WEIGHTS``) over Spec2FP-v4 (raw, window z-score, gap-to-max),
-    SIRIUS DP formula log-posterior, Student-t ``log_p_ppm``, ``a1_norm``, curated/NP
-    priors, and analog similarity over EVERY row in ``[r_start, r_end)``, deduplicates
-    by canonical ``metric_key`` BEFORE counting slots, and grows ``K`` smoothly with
-    window size (capped at ``dynamic_k_max``).
-    """
     m = int(r_end - r_start)
     if m <= 0 or max_db_candidates <= 0:
         return []

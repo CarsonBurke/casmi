@@ -1,5 +1,3 @@
-"""Issue 40125 W proposals from measured owners, separating CUDA from CPU chemistry."""
-
 from __future__ import annotations
 
 import argparse
@@ -114,7 +112,7 @@ def observed_writer_root():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("authority", choices=ROLES)
     parser.add_argument("step", choices=("prepare", "price", "geometry"))
     parser.add_argument("--pin")

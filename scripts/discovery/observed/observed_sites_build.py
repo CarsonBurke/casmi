@@ -1,5 +1,3 @@
-"""Lossless catalogue deployment CSR from the immutable drawn graph prefix."""
-
 from __future__ import annotations
 
 import argparse
@@ -252,6 +250,6 @@ def main(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     main(parser.parse_args().profile)

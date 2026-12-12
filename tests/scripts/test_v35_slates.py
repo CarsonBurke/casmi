@@ -1,5 +1,3 @@
-"""Small fixtures for the V35 transfer and four-arm score archive."""
-
 import json
 
 import numpy as np

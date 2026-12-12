@@ -1,5 +1,3 @@
-"""Implicit paired cuts. No candidate × ion × edge-pair materialization."""
-
 import torch
 import triton
 import triton.language as tl

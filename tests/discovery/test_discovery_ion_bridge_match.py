@@ -1,5 +1,3 @@
-"""A small exhaustive oracle for every carrier, direction and H transfer."""
-
 from __future__ import annotations
 
 import numpy as np

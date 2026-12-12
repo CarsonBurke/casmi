@@ -1,5 +1,3 @@
-"""Post-issue grade of localized charge, chemical subsets and same-support competitors."""
-
 from __future__ import annotations
 
 import argparse
@@ -118,7 +116,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(controls.PREVIOUS))
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Regather the new, sealed FIT positions and write a separate answer file per donor."""
-
 from __future__ import annotations
 
 import hashlib
@@ -63,7 +61,6 @@ def binding():
 
 
 def distinct(sid, index, count):
-    """Invert the existing gather once, proving a one-to-one physical address map."""
     require(
         sid.shape == index.shape
         and index.dtype == sid.dtype == np.int32

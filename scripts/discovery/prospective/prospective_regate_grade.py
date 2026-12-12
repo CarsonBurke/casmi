@@ -1,5 +1,3 @@
-"""Score authenticated conditional odds on two previously exposed raw controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ CONTROL = {
 
 
 def variable_intervals(family, delta, kept, *, draws=8192):
-    """Conditional-mean differences over different retained sets, sharing family draws."""
     require(
         delta.ndim == 2
         and kept.shape == delta.shape
@@ -137,7 +134,7 @@ def grade(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=issue.ROLES)
     role = parser.parse_args().role
     path = issue.ROOT / (role + "_grade.json")

@@ -1,5 +1,3 @@
-"""B4 training only. Activation probability of the side actually observed."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

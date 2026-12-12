@@ -1,5 +1,3 @@
-"""Numerical proofs of the matched catalogue evaluator."""
-
 import numpy as np
 import pytest
 

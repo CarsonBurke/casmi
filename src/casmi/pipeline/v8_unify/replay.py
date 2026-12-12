@@ -1,5 +1,3 @@
-"""Exact literal v7-fix issuance replay, archived engine/plugin loading, and paired evaluation."""
-
 from __future__ import annotations
 
 import json
@@ -31,12 +29,6 @@ SWAPGUARD_RHO_CAP = 0.250
 
 @dataclass(frozen=True)
 class EnginePlugin:
-    """Drop-in score parquet specification for external or upcoming engines.
-
-    Any upcoming engine (``Forward-TTA``, ``IonizeBayes``, ``Forward-v5``, ``SpecDuel``)
-    exposes a parquet keyed uniquely on ``(qid, ik14)`` with one or more numeric score columns.
-    """
-
     name: str
     paths: tuple[Path, ...]
     column_map: dict[str, str]
@@ -48,8 +40,6 @@ class EnginePlugin:
 
 @dataclass
 class UnifiedPanel:
-    """Exact v7-fix slot table bound to pre-writer s2, formulas, owners, and attached engines."""
-
     name: str
     slots: pl.DataFrame
     owners: pl.DataFrame
@@ -64,7 +54,6 @@ def resolve_metric_keys(
     *,
     workers: int = 1,
 ) -> dict[str, str]:
-    """Resolve unique SMILES -> metric_key using persistent casmi.cache when available."""
     out = {} if cache is None else cache
     missing = sorted({s for s in smiles if s and s not in out})
     if not missing:
@@ -94,18 +83,6 @@ def issue_top25_from_scores(
     active_qids: Sequence[int] | None = None,
     upstream_processed_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Exact literal top-k distinct metric_key issuance from per-row final scores.
-
-    Matches v7-fix's ``top_answers`` deterministic tiebreak: ``(score DESC, ik14 ASC)``
-    with first-seen distinct ``metric_key`` deduplication up to ``k`` items.
-    Sanitizes IEEE ``NaN`` to ``null`` before descending sort (Polars sorts ``NaN``
-    above ``+inf`` otherwise) and escalates ``head_limit`` if duplicate keys leave < k items.
-
-    When ``upstream_processed_qids`` is supplied, ONLY queries proven to have entered and
-    completed upstream Stage-B processing are emitted with an empty ``[]`` SMILES list when
-    they have 0 valid nominees; any active query absent from ``upstream_processed_qids`` is
-    NEVER padded (preserving upstream-dropped queries so fail-closed publishers reject them!).
-    """
     if len(scores) != slots.height:
         raise ValueError(f"scores length {len(scores)} != slots height {slots.height}")
     arr = np.asarray(scores, dtype=np.float64)
@@ -175,7 +152,6 @@ def eval_issued_rr(
     k: int = 25,
     workers: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, str]]:
-    """Compute exact per-owner issued RR@k and 1-based rank (0 = miss) from literal SMILES lists."""
     all_smiles = [s for row in issued["smiles"].to_list() for s in row if s]
     key_map = resolve_metric_keys(all_smiles, key_map, workers=workers)
     joined = owners.select("qid", "truth_key").join(
@@ -209,7 +185,6 @@ def eval_issued_rr(
 
 
 def replay_v7fix_baseline(slots: pl.DataFrame, weights_path: Path) -> np.ndarray:
-    """Run exact v7-fix deployed ``slotfill.serve`` on a slot_fill table and return final score vector."""
     w = slotfill.Weights.load(check_unsealed(weights_path))
     out = slotfill.serve(slots, w)
     ordered = slots.select(*KEYS).join(
@@ -226,14 +201,6 @@ def within_formula_reorder_slots(
     member_only: bool = False,
     group: Sequence[str] = ("qid", "formula"),
 ) -> pl.DataFrame:
-    """Replace v7-fix's ``z(s2) + 2*z(c2_q)`` within each ``group`` of listed rows.
-
-    Preserves the exact multiset of ``rank_cols`` values (and therefore exact slot positions!)
-    within every ``group`` (default ``("qid", "formula")``; or ``("qid",)`` for cross-formula
-    member reordering) on listed rows (or listed member rows if ``member_only``), handing those
-    values out in descending order of ``within_scores``. Written rows (and hypotheses when
-    ``member_only=True``) keep their exact ``release`` and ``s`` values unchanged.
-    """
     if len(within_scores) != slots.height:
         raise ValueError("within_scores length mismatch")
     mask = (~slots["written"]).to_numpy()
@@ -259,14 +226,6 @@ def apply_plugins(
     slots: pl.DataFrame,
     plugins: Sequence[EnginePlugin],
 ) -> tuple[pl.DataFrame, list[str]]:
-    """Attach external score parquets safely onto a slot table by ``(qid, ik14)``.
-
-    Enforces:
-      - ``check_unsealed`` on every path (never touches H2),
-      - strict zero ``pc_sids`` on every plugin file,
-      - unique ``(qid, ik14)`` keys per plugin,
-      - left-join preserving exact ``slots`` row order and height.
-    """
     df = slots
     attached: list[str] = []
     base_keys = slots.select(KEYS)
@@ -328,7 +287,6 @@ def apply_plugins(
 
 
 def default_archived_plugins(data: Path, panel: str) -> list[EnginePlugin]:
-    """Return all already-archived zero-leakage engine score parquets for W1, H1, or NP500."""
     comp = data / COMP_REL
     if panel == "w1":
         return [
@@ -518,7 +476,6 @@ def _attach_served_formula_and_s2(
     listed_meta: pl.DataFrame,
     served_formulas: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Attach pre-writer ``s2`` and candidate ``formula`` onto every slot row."""
     joined = (
         slots.join(
             listed_meta.select("qid", "ik14", "formula", "s2"),
@@ -553,7 +510,6 @@ def load_w1_held_panel(
     extra_plugins: Sequence[EnginePlugin] = (),
     include_archived_plugins: bool = True,
 ) -> UnifiedPanel:
-    """Load all 7 W1 lanes on the held-fold ``v7fix_oof`` parent with exact owners and weights."""
     comp = data / COMP_REL
     slot_parts, owner_parts, issued_parts = [], [], []
     registry = pl.read_parquet(check_unsealed(data / REGISTRY_REL)).filter(panel="W1").select(
@@ -633,7 +589,6 @@ def load_h1_panel(
     extra_plugins: Sequence[EnginePlugin] = (),
     include_archived_plugins: bool = True,
 ) -> UnifiedPanel:
-    """Load exact H1 (154q) v7-fix slot table, pre-writer s2, owners, and archived physics tapes."""
     base = data / V7A_REL / "h1"
     plan = json.loads(check_unsealed(base / "plan.json").read_text())
     slots = pl.read_parquet(check_unsealed(base / "scores/base-slots.parquet")).with_columns(
@@ -690,7 +645,6 @@ def load_np500_panel(
     extra_plugins: Sequence[EnginePlugin] = (),
     include_archived_plugins: bool = True,
 ) -> UnifiedPanel:
-    """Load exact NP500-right (500q) v7-fix slot table, pre-writer s2, owners, and archived tapes."""
     base = data / V7A_REL / "np500-right"
     plan = json.loads(check_unsealed(base / "plan.json").read_text())
     slots = pl.read_parquet(check_unsealed(base / "scores/base-slots.parquet")).with_columns(
@@ -750,7 +704,6 @@ def paired_family_bootstrap(
     draws: int = 5000,
     seed: int = 0,
 ) -> dict[str, float | int | list[float]]:
-    """Paired 95% family-cluster bootstrap for weighted or unweighted MRR deltas."""
     base_rr = np.asarray(base_rr, dtype=np.float64)
     arm_rr = np.asarray(arm_rr, dtype=np.float64)
     if len(base_rr) == 0:
@@ -793,11 +746,6 @@ def load_swapguard_tables(
     extra_right_plugins: Sequence[EnginePlugin] = (),
     extra_perm_plugins: Sequence[EnginePlugin] = (),
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Load exact NP500 fixed-table right & perm panels (24,787 rows, 500 queries) for SwapGuard.
-
-    Every pure-physics engine (E2E v10.2, TreeCross-v7b, Forward-v4.0/4.4/4.5, bilat_log /
-    unmatched_sum) has 100% coverage on both right and perm tables.
-    """
     diag = data / "tmp/stage2_v6_20261127/diagnostics"
     queries = pl.read_parquet(check_unsealed(diag / "np500-table-queries.parquet")).with_columns(
         pl.col("qid").cast(pl.Int64)
@@ -858,7 +806,6 @@ def evaluate_swapguard(
     right_scores: np.ndarray,
     perm_scores: np.ndarray,
 ) -> dict[str, float | bool]:
-    """Evaluate strict pure-physics SwapGuard on NP500-table right vs perm."""
     from scripts.compset_align.read import _rhos
     from scripts.frontier_autopsy.ranking import Layout
 

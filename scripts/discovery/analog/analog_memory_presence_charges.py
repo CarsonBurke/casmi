@@ -1,5 +1,3 @@
-"""Verify whether the registered elemental offsets could change a charged spelling."""
-
 import numpy as np
 
 from casmi import usage

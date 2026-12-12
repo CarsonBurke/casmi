@@ -1,5 +1,3 @@
-"""A post-menu training-supply census. Never issue deeper positions to an inference path."""
-
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +27,6 @@ DEPTHS = (1, 10, 25, 128, 256, 512, 1024)
 
 
 def rank_native(prices, sid, starts, offsets, target):
-    """One-based physical rank by logit then smaller physical ID. Missing answers have rank zero."""
     n = len(target)
     width = np.diff(offsets)
     require(
@@ -75,7 +72,6 @@ def rank_native(prices, sid, starts, offsets, target):
 
 
 def allocate(width, priority, *, depth=128, floor=32, cap=1024):
-    """Scale priorities to the exact baseline spend under lower and upper position bounds."""
     require(
         width.ndim == 1
         and width.dtype.kind in "ui"
@@ -112,7 +108,6 @@ def allocate(width, priority, *, depth=128, floor=32, cap=1024):
 
 
 def strata(cells, free, outcomes, groups):
-    """Standardize N-bearing measurements to the N-free distribution on observed common cells."""
     _, code = np.unique(np.column_stack(cells), axis=0, return_inverse=True)
     code = code.ravel()
     require(len(code) == len(free) == len(groups) and free.dtype == bool, "bad support")
@@ -138,7 +133,6 @@ def strata(cells, free, outcomes, groups):
 
 
 def geometry(truth):
-    """Only the signed precursor, adduct and ragged counts are needed to estimate common support."""
     root = deployment_inputs.ROOT
     doc = json.loads(deployment_inputs.read(root / "receipt.json", truth.measurements))
     require(

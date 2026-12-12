@@ -1,5 +1,3 @@
-"""Measure bounded, label-free live beam calls under the frozen W1 ABSENT gate."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ NOMINEE = {"qid": pl.Int64, "rank": pl.UInt8, "mkey": pl.String, "smiles": pl.St
 
 
 def requests(gates: pl.DataFrame, max_budget: int = 40) -> pl.DataFrame:
-    """Offline budget order over only the label-free pre-injection routing predictions."""
     if gates["qid"].n_unique() != TOTAL or len(gates) != TOTAL or gates["qid"].null_count():
         raise ValueError("gate replay needs the complete signed W1 denominator")
     gates = gates.with_columns(pl.col("p_absent").fill_nan(None))
@@ -136,7 +133,7 @@ def profile(data: Path, gates: Path, stage: Path, out: Path, batch_size: int, ma
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     for name in ("data", "gates", "stage", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     ap.add_argument("--batch-size", type=int, default=1)

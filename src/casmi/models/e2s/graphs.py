@@ -1,42 +1,3 @@
-"""Molecules as tensors for E2S: per heavy atom its element, formal charge and hydrogen count, and a symmetric
-bond-type matrix over `BOND_TYPES`.
-
-The graph of a structure is that of `graph_mol(smiles)`: the SMILES parsed by RDKit with stereochemistry
-removed, read as drawn: no tautomer search (`READING`). A database row is the string the store holds, a generated
-row the string its generator wrote, so a trained row and a served row of one string are one graph. Two
-tautomers of one metric key (`casmi.chem.metric_key`, tautomer-canonical by design) are two graphs; the key
-merges them downstream, where answers are ranked.
-
-Atom order. Atom i is atom i of `Chem.MolFromSmiles(smiles)` for the SMILES string the structure is stored
-under: RDKit's parse order of that string, hydrogens implicit. Removing stereochemistry keeps the atoms, their
-indices, hydrogen counts and bond orders, so the graph is the parsed string's, in the atom order of
-`casmi.molgraph` records and of `casmi.molstore.MolStore` (atom features, bond endpoints, fragment atom masks)
-for the same string. Two SMILES strings of one structure are two rows with two orders. Everything downstream of
-the tensors (the retired E2S flow model) is permutation-equivariant, so the order carries no information to the model.
-
-Bond typing. `BOND_TYPES` = none, single, double, triple, aromatic, the codes of `casmi.molstore.bond_features`
-(0 = no bond): RDKit's perceived aromaticity of the parsed molecule is kept as its own type, not kekulised, so a
-bond's type does not depend on a Kekule form. A bond of any other RDKit type (dative, quadruple) is stored as
-single, as `bond_features` does; such a structure does not round-trip and counts among the failures.
-
-Node variables. `hs` is the atom's total hydrogen count and `charge` its formal charge, exact (int8). With
-aromatic bond classes they make the tensors determine the molecule, and so its key: bonds and elements alone
-recovered the key for .874 of structures, with charge .890, with both 1.000 (red-team check, n = 6,000, made
-on the canonical tautomers E2S read before the drawn decision).
-
-Storage. An append-only cache keyed by SMILES (`graph_cache`, `casmi.cache.CSRCache`): a structure is computed
-once ever (about .3 ms, RDKit's parse) and shared by training, decoys and every scored candidate table. A
-structure RDKit cannot parse, with an element outside `casmi.chem.ELEMENTS` or more than `MAX_ATOMS` heavy
-atoms has no tensors (`status` says which; `atoms` is 0).
-
-Artefacts that hold graphs or are derived from them (the serving pack, a slice index, wrong-structure and
-rival-region builds, the membership store, E2S checkpoints) record the reading they were built on;
-`check_reading` refuses one that records another, or none (built before the record, on canonical tautomers).
-
-Round trip. `to_mol` rebuilds a molecule from tensors; `round_trip` says whether it has the structure's metric
-key. The key canonicalises the tautomer itself, so a drawn graph's molecule has the key of its SMILES.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -64,9 +25,6 @@ NO_KEY, REBUILD, MISMATCH = "no_key", "rebuild", "mismatch"
 
 @dataclass
 class MolTensors:
-    """One molecule: per heavy atom `element` (index into `casmi.chem.ELEMENTS`), formal `charge` and total
-    hydrogens `hs` (all int8, (n,)), and `bonds` (n, n) uint8 codes of `BOND_TYPES`, symmetric, zero diagonal."""
-
     element: np.ndarray
     charge: np.ndarray
     hs: np.ndarray
@@ -80,8 +38,6 @@ READING = "drawn"
 
 
 def check_reading(recorded: str | None, artefact: str) -> None:
-    """Raise unless an artefact's recorded reading (its "graph" field) is `READING`. None: the artefact predates
-    the record, when E2S read the metric's canonical tautomers by default."""
     if recorded != READING:
         held = ("no record of its reading (made when E2S read canonical tautomers by default)" if recorded is None
                 else f"built on {recorded!r} graphs")
@@ -89,8 +45,6 @@ def check_reading(recorded: str | None, artefact: str) -> None:
 
 
 def graph_mol(smiles: str) -> Chem.Mol | str:
-    """The molecule whose graph E2S uses for a SMILES (the string as drawn, stereo removed, atoms in its parse
-    order), or why there is none (a `STATUS`)."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or mol.GetNumAtoms() == 0:
         return UNPARSABLE
@@ -103,7 +57,6 @@ def graph_mol(smiles: str) -> Chem.Mol | str:
 
 
 def mol_tensors(mol: Chem.Mol) -> MolTensors:
-    """The tensors of a molecule, atoms in its own order."""
     n = mol.GetNumAtoms()
     pairs, feats = bond_features(mol)
     bonds = np.zeros((n, n), np.uint8)
@@ -115,7 +68,6 @@ def mol_tensors(mol: Chem.Mol) -> MolTensors:
 
 
 def tensors(smiles: str) -> MolTensors | str:
-    """The tensors of a SMILES (of its `graph_mol`), or why it has none (a `STATUS`)."""
     mol = graph_mol(smiles)
     return mol if isinstance(mol, str) else mol_tensors(mol)
 
@@ -138,20 +90,12 @@ def _unsanitised(t: MolTensors) -> Chem.RWMol:
 
 
 def to_mol(t: MolTensors) -> Chem.Mol:
-    """The sanitised molecule of these tensors (raises what RDKit raises if they are not one). Hydrogen counts
-    are explicit, so an aromatic ring kekulises one way only and a valence the bonds leave open stays open."""
     out = _unsanitised(t).GetMol()
     Chem.SanitizeMol(out)
     return out
 
 
 def canonical(t: MolTensors) -> tuple[np.ndarray, int]:
-    """(rank, digest): `rank[i]` is atom i's place in a canonical order of the molecule's atoms (RDKit's
-    canonical ranking of the graph as the tensors give it: no sanitisation, so every stored graph has one), and
-    `digest` 63 bits of the molecule written in that order. Neither depends on the order the atoms are stored
-    in: two drawings of a structure differ by a relabelling the ranks undo (symmetric atoms may swap, which
-    changes nothing), so what is derived from them (the retired E2S flow masks and their random streams) is a function
-    of the structure."""
     mol = _unsanitised(t)
     mol.UpdatePropertyCache(strict=False)
     Chem.FastFindRings(mol)
@@ -163,9 +107,6 @@ def canonical(t: MolTensors) -> tuple[np.ndarray, int]:
 
 
 def round_trip(smiles: str, t: MolTensors | None = None) -> str:
-    """Whether the molecule rebuilt from a SMILES's tensors (`t`: as stored; None: computed here) has its metric
-    key: `OK`, why it has no tensors (a `STATUS`), `NO_KEY` (the structure itself has no metric key), `REBUILD`
-    (RDKit refuses the tensors) or `MISMATCH` (another key)."""
     if t is None:
         t = tensors(smiles)
         if isinstance(t, str):
@@ -202,11 +143,6 @@ def _graph_chunk(smiles: list[str]) -> tuple[dict, dict]:
 
 
 def graph_cache() -> CSRCache:
-    """Graphs cached across runs: per structure its `status`, atoms (`atom`: element, hydrogens, charge) and
-    bonds (`bond`: the two atoms, i < j, and the type). The name pins the record and the reading. Cache rows are
-    the cache's own: an artefact that stores them (`casmi.e2s.slices.SliceIndex`) records
-    the reading, and one built on the canonical-tautomer cache (`e2s_graphs_taut_max96`, no longer read) holds
-    rows of another cache (`check_reading`)."""
     return CSRCache(CACHE / f"e2s_graphs_{READING}_max{MAX_ATOMS}", _graph_chunk,
                     {None: {"status": (np.uint8, ())}, "atom_off": {"atom": (np.int8, (3,))},
                      "bond_off": {"bond": (np.uint8, (3,))}})
@@ -214,8 +150,6 @@ def graph_cache() -> CSRCache:
 
 @njit(cache=True)
 def _fill(atom, atom_off, bond, bond_off, rows, n_max, element, hs, charge, bonds, atoms):
-    """Writes cache rows `rows[i]` into row i of the dense arrays (zeroed); a structure of more than `n_max`
-    atoms is left empty (atoms[i] = 0)."""
     for i in range(len(rows)):
         r = rows[i]
         lo, hi = atom_off[r], atom_off[r + 1]
@@ -233,8 +167,6 @@ def _fill(atom, atom_off, bond, bond_off, rows, n_max, element, hs, charge, bond
 
 
 class Graphs:
-    """Tensors of a graph cache's structures (`graph_cache()`, or `cache`), by cache row."""
-
     def __init__(self, cache: CSRCache | None = None):
         self.cache = cache if cache is not None else graph_cache()
         self.cols = {name: np.asarray(a) for name, a in self.cache.columns().items()}
@@ -243,34 +175,26 @@ class Graphs:
         return len(self.cols["status"])
 
     def warm(self) -> None:
-        """Read the maps through once, into the page cache: a loader reads rows at random, and a row of a
-        map that is not resident costs a hundred times one that is (measured: 486 against 4 microseconds)."""
         for a in self.cols.values():
             flat = a.reshape(-1)
             for lo in range(0, len(flat), 1 << 26):
                 flat[lo:lo + (1 << 26)].max(initial=0)
 
     def rows(self, smiles: pl.Series, workers: int = 20) -> np.ndarray:
-        """Cache rows of SMILES, computing the graphs not cached yet (then the maps are reopened)."""
         rows = self.cache.rows(smiles, max(1, workers), chunk=1024, commit_rows=1 << 17)
         if len(rows) and rows.max() >= len(self):
             self.cols = {name: np.asarray(a) for name, a in self.cache.columns().items()}
         return rows
 
     def atoms(self, rows: np.ndarray) -> np.ndarray:
-        """Heavy atoms of each row's structure; 0 for one without tensors."""
         off = self.cols["atom_off"]
         return off[np.asarray(rows) + 1] - off[rows]
 
     def status(self, rows: np.ndarray) -> np.ndarray:
-        """Each row's `STATUS` index."""
         return self.cols["status"][rows]
 
     def dense(self, rows: np.ndarray, n_max: int = MAX_ATOMS, out: dict[str, np.ndarray] | None = None
               ) -> dict[str, np.ndarray]:
-        """Rows as padded arrays: `element`, `hs`, `charge` (k, n_max) int8, `bonds` (k, n_max, n_max) uint8 and
-        `atoms` (k,) uint8 (0: larger than n_max, or no tensors; its row stays zero). `out` (any of those arrays,
-        zeroed) is filled in place instead."""
         k = len(rows)
         shapes = {"element": ((k, n_max), np.int8), "hs": ((k, n_max), np.int8), "charge": ((k, n_max), np.int8),
                   "bonds": ((k, n_max, n_max), np.uint8), "atoms": ((k,), np.uint8)}
@@ -282,14 +206,12 @@ class Graphs:
         return a
 
     def tensors(self, row: int) -> MolTensors | None:
-        """One row's tensors; None without."""
         d = self.dense(np.array([row]))
         n = int(d["atoms"][0])
         return MolTensors(d["element"][0, :n], d["charge"][0, :n], d["hs"][0, :n], d["bonds"][0, :n, :n]) if n else None
 
 
 def round_trip_report(smiles: list[str], workers: int = 20) -> pl.DataFrame:
-    """(smiles, status, outcome): each SMILES's cache status and the `round_trip` of its cached tensors."""
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
@@ -307,12 +229,11 @@ def _stored_round_trip(smiles: str, t: MolTensors | None, status: str) -> str:
 
 
 def main() -> None:
-    """Caches the graphs of tables' `smiles` columns, or reports the round trip of a sample of them."""
     import argparse
     import json
     from pathlib import Path
 
-    ap = argparse.ArgumentParser(description=main.__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("tables", nargs="+", type=Path)
     ap.add_argument("--workers", type=int, default=20)
     ap.add_argument("--round-trip", type=int, default=0, help="structures sampled per table for the round-trip report")

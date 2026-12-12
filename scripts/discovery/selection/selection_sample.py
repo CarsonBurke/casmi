@@ -1,5 +1,3 @@
-"""Structure-only public contrasts. Blocked addresses have no sampling probability."""
-
 from __future__ import annotations
 
 import json
@@ -38,11 +36,6 @@ def binding():
 
 
 def eligible(off, reps, blocked, flags):
-    """Representative prefixes, charged/free-radical and removed positions vetoed.
-
-    The authenticated catalogue already excluded charged structures. Ignore every
-    duplicate suffix, even if its own flags differ from the representative.
-    """
     require(
         off.ndim == flags.ndim == blocked.ndim == 1
         and reps.shape == (len(off) - 1,)
@@ -85,7 +78,6 @@ def audit(mass, off, flags, active, pairs):
 
 
 def sample(mass, off, reps, flags, blocked, limit):
-    """Randomly match disjoint cases and controls exactly at nominal neutral mass."""
     require(
         len(mass) == len(reps) and np.isfinite(mass).all() and np.all(mass[1:] >= mass[:-1]) and limit > 0,
         "bad nominal masses",

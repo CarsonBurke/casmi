@@ -1,6 +1,3 @@
-"""F's synthesised spectra (`casmi.one.fsynth`) and the item distribution they are drawn from
-(`casmi.one.forward.Forward.items`), on small fixtures (CPU)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,8 +12,6 @@ from casmi.one.forward import Forward, ForwardConfig
 
 
 class Model:
-    """`FModel`'s interface over the trunk stand-in."""
-
     def __init__(self):
         torch.manual_seed(0)
         self.trunk, self.f = Trunk(), Forward(ForwardConfig())
@@ -79,7 +74,6 @@ def test_ion_cosine_pairs_ions_within_tolerance():
 
 
 def store(path, n=3, C=2, K=4):
-    """A synthesised store: every (row, condition) present but row 1's second, ions at 100 + row + condition / 10."""
     path.mkdir()
     mz = np.zeros((n, C, K), np.float32)
     logp = np.full((n, C, K), -np.inf, np.float16)

@@ -1,5 +1,3 @@
-"""Synthetic graph support and score comparisons. No rendering or molecule parsing."""
-
 from itertools import combinations, permutations, product
 
 import numpy as np
@@ -76,7 +74,6 @@ def test_disconnected_graph_is_an_explicit_opt_in():
 
 
 def _canonical(n, edges):
-    """Independent edge-code minimum over the 24 carbon permutations."""
     return min(
         tuple(sorted((min(order[i], order[j]), max(order[i], order[j]), d) for i, j, d in edges))
         for order in permutations(range(n))

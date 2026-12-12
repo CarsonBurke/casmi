@@ -1,5 +1,3 @@
-"""The independent permutation gate uses common drawing rows and tie-correct ranks."""
-
 import numpy as np
 import polars as pl
 import pytest

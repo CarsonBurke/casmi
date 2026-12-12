@@ -1,18 +1,3 @@
-"""Attention across a molecule's fragments (the forward model's `frag_layers`).
-
-The forward model scores every fragment on its own and normalises the item logits across the spectrum, so a
-fragment's intensity cannot depend on which other fragments its molecule forms: which side of a cleaved bond
-keeps the charge, whether a fragment is an intermediate that fragments further, or whether an isomeric fragment
-competes for its peak. These blocks let each fragment slot attend to the other fragments of its molecule, with a
-learned per-head bias by how the two fragments relate (`relations`).
-
-A batch's fragment slots (`casmi.forward.data.BatchShape`) hold each molecule's fragments in one contiguous run;
-the padding at the end of each token row's chunks is a run of its own. Attention is restricted to a slot's run
-(document masking), so the block mask is a band whose extent per block follows from the runs alone, built in
-index arithmetic with no dense mask (`run_block_mask`): every shape is static, so the train step stays one CUDA
-graph.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -32,9 +17,6 @@ BIAS_COPIES = 64
 
 
 def runs(frag_mol: torch.Tensor, n_in: torch.Tensor, chunk_len: int, mols: int) -> torch.Tensor:
-    """(slots,) int32 run index of every fragment slot, non-decreasing: consecutive slots of one molecule
-    share a run, and the padding slots of a chunk form a run of their own. `n_in` is each slot's atom count
-    (padding: 0)."""
     chunk = torch.arange(frag_mol.shape[0], device=frag_mol.device) // chunk_len
     key = torch.where(n_in > 0, frag_mol, mols + chunk)
     start = torch.zeros_like(key, dtype=torch.bool)
@@ -43,31 +25,16 @@ def runs(frag_mol: torch.Tensor, n_in: torch.Tensor, chunk_len: int, mols: int) 
 
 
 def atom_counts(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
-    """(slots,) int32 atom count of every fragment slot, from its atom mask's two 64-bit words. One reduction
-    over both words, so attention can capture it as is (`FragmentContext`)."""
     bits = torch.stack((lo, hi), 1)[..., None] >> torch.arange(64, device=lo.device)
     return (bits & 1).sum((1, 2), dtype=torch.int32)
 
 
 def band_width(slots: int) -> int:
-    """Most key blocks a query block can reach: those of the runs its first and last slots belong to, each at
-    most MAX_FRAGMENTS slots, and their boundary blocks."""
     return min(-(-slots // BLOCK), 2 * -(-MAX_FRAGMENTS // BLOCK) + 4)
 
 
 def run_block_mask(run: torch.Tensor, mask_mod, kv_run: torch.Tensor | None = None,
                    width: int | None = None) -> BlockMask:
-    """The BlockMask of attention within runs (`run` non-decreasing): query i attends to key j only if both lie in
-    one run. Self-attention by default; with `kv_run` (non-decreasing too) cross attention from a sequence of runs
-    `run` to one of runs `kv_run`. A last, partial block is completed by a run of its own (outside the sequence,
-    which flex attention bounds). `width`: the most key blocks one query block can reach (default `band_width`'s,
-    which assumes runs of at most MAX_FRAGMENTS slots; longer runs need a wider band, at most the key blocks).
-
-    Block j is reachable from block i if their run ranges overlap; with run ranges non-decreasing, those j
-    are contiguous, [first_i, last_i]. Of them, the blocks lying wholly within the single run of a block i
-    that lies within one run are full (no mask_mod); they too are contiguous, [fs_i, fe_i], inside the reach,
-    which leaves partial blocks on either side. The relation is symmetric, so the transposed (query-side)
-    tables are the same construction with the roles swapped (equal to the key-side ones for self-attention)."""
     pad = run[-1:] + 1 if kv_run is None else torch.maximum(run[-1:], kv_run[-1:]) + 1
 
     def blocks(r: torch.Tensor):
@@ -90,10 +57,6 @@ def run_block_mask(run: torch.Tensor, mask_mod, kv_run: torch.Tensor | None = No
 
 
 def _reach(lo: torch.Tensor, hi: torch.Tensor, k_lo: torch.Tensor, k_hi: torch.Tensor, W: int):
-    """`run_block_mask`'s tables of query blocks with run ranges [lo, hi] over key blocks with [k_lo, k_hi] (both
-    non-decreasing): partial and full block counts and indices, (1, 1, query blocks[, W]) int32 each. A query block
-    within one run may have no full key block (in cross attention a key block can straddle its run): then every
-    block of its reach is partial."""
     first = torch.searchsorted(k_hi, lo)
     last = torch.searchsorted(k_lo, hi, right=True) - 1
     fs = torch.searchsorted(k_lo, lo)
@@ -112,17 +75,6 @@ def _reach(lo: torch.Tensor, hi: torch.Tensor, k_lo: torch.Tensor, k_hi: torch.T
 
 
 class FragmentContext:
-    """What attention across fragments reads of a batch's fragment slots: each slot's run, atom mask (two
-    64-bit words), atom count, its molecule's atom count and its formula; and the block mask of the runs.
-
-    The score and mask mods capture these, and each must be an input of the compiled graph, an elementwise
-    function of inputs, or a buffer Inductor materialises (a reduction's or a scan's own output). Flex
-    attention's forward lowering inlines a captured expression into the kernel before it realises the
-    captures, and fixes the layout of the capture alone, not of the buffers the expression reads: an
-    elementwise function of a reduction (the atom count as the sum of two) then fails to compile ("convert
-    FlexibleLayout to FixedLayout first"). Training hides this, the captures being saved for the backward
-    and so realised as the forward graph's outputs; evaluation, without autograd, does not."""
-
     def __init__(self, run: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor, n_in: torch.Tensor,
                  n_mol: torch.Tensor, formula: torch.Tensor):
         i32 = lambda x: x.to(torch.int32)  # noqa: E731  (narrow loads in the attention kernels)
@@ -135,7 +87,6 @@ class FragmentContext:
         self.mask = run_block_mask(run, same_run)
 
     def relation(self, q: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
-        """RELATIONS code of slot `k` to slot `q` (plus len(RELATIONS) when they share a formula), elementwise."""
         lo, hi = self.lo, self.hi
         lq, hq, lk, hk = lo[q], hi[q], lo[k], hi[k]
         k_in_q = ((lk & ~lq) == 0) & ((hk & ~hq) == 0)
@@ -151,11 +102,6 @@ class FragmentContext:
 
 
 class FragmentSetBlock(nn.Module):
-    """Pre-norm self-attention and MLP over fragment slots (slots, d), attention within each slot's run, with
-    a learned per-head bias by relation (`FragmentContext.relation`); the recipe of
-    `casmi.transformer.TransformerBlock` (RMS-normalised queries and keys, zero-initialised residual outputs,
-    ReLU^2)."""
-
     def __init__(self, d: int, heads: int, ffn_mult: int, qk_norm: bool = True, zero_init: bool = True,
                  relu2: bool = True):
         super().__init__()

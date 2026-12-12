@@ -1,5 +1,3 @@
-"""Small exact mixtures in the presence of repeated drawings and hidden positions."""
-
 import numpy as np
 import pytest
 

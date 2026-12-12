@@ -1,5 +1,3 @@
-"""Physical alignment, channel isolation, role custody and fail-closed publication."""
-
 from dataclasses import replace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Compare full W1 v13 and frozen Duplex without changing offers or candidate keys."""
-
 import json
 
 import numpy as np

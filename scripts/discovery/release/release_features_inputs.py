@@ -1,5 +1,3 @@
-"""Pinned pre-decision inputs for the grade-free release feature diagnostic."""
-
 from __future__ import annotations
 
 import json
@@ -112,7 +110,6 @@ def writer_report(path, n):
 
 
 def visible():
-    """Recover source positions, never the displaced hypothesis's original rank."""
     stub = json.loads(bound(STUB).read_text())
     require(
         stub["stub_active"] and stub["test_sha256"] == PINS[TEST] and stub["submission_rows"] == 400,

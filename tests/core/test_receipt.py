@@ -80,7 +80,6 @@ def test_receipt_binds_content_config_and_tables(tmp_path):
 
 
 def test_receipt_binds_the_running_script(tmp_path):
-    """A driver script is `__main__`, not a `casmi` module, yet its code decides the output."""
     script = tmp_path / "drive.py"
     script.write_text("import json\nfrom casmi.receipt import receipt\nprint(json.dumps(receipt({}, {})['source']))\n")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
@@ -102,7 +101,6 @@ def test_frame_digest_needs_a_fixed_byte_form():
 
 
 def test_jobs_starting_together_claim_one_receipt(tmp_path):
-    """A bag split across jobs: one claims the receipt, the rest compare with it; none is lost or half-written."""
     from concurrent.futures import ThreadPoolExecutor
 
     path = tmp_path / "fits" / "receipt.json"

@@ -1,10 +1,3 @@
-"""Fixed locations for inverse2's preparations built with bench's guard-clean inverse refit code (f844f216's inputs).
-
-refit_inverse.py and refit_rank_data.py are bench's scripts/bench files at bench commit 092700a, verbatim apart from
-import paths and the worktree root; key_fill.py is trimmed to the helpers refit_inverse uses. Bench's worktree and its
-data/tmp/bench_20261120 are read here and never written.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

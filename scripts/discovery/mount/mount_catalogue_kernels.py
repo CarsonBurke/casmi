@@ -1,5 +1,3 @@
-"""Generate two self-contained CPU preparation scripts. Offline packaging only."""
-
 from __future__ import annotations
 
 import argparse
@@ -102,5 +100,5 @@ def stage():
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    argparse.ArgumentParser().parse_args()
     stage()

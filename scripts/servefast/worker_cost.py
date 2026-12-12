@@ -1,13 +1,3 @@
-"""What one `FingerprintCache.rows` worker costs: each cache's worker processes' memory (USS, PSS, RSS from
-/proc/PID/smaps_rollup, sampled every 50 ms; the largest each reaches) and start time, as the served pipeline
-starts them (forkserver, from a process whose __main__ is a `python -m` module that imported `casmi.submit`).
-
-    python -m worker_cost SRC OUT [--n 20000] [--workers 4] [--caches fp morgan] [--main-import casmi.submit]
-
-Run with this script's directory on sys.path (`PYTHONPATH=scripts/servefast:SRC`). Every cache is a fresh one
-under OUT, so every row is computed. The SMILES are random catalogue rows.
-"""
-
 import argparse
 import importlib
 import json
@@ -32,7 +22,6 @@ def rollup(pid: int) -> dict:
 
 
 def children(pid: int) -> set[int]:
-    """Every descendant: a forkserver's workers are its children, not ours."""
     seen, todo = set(), [pid]
     while todo:
         p = todo.pop()

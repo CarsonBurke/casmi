@@ -1,5 +1,3 @@
-"""Grade all attention treatments jointly on the previous two charge populations."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ GRADES = {
 
 
 def masks(m, t, signature):
-    """Out-of-range answer slots denote unreached owners and produce no contrasts."""
     n, k = m.sid.shape
     require(
         t.dtype.kind == "i"
@@ -123,7 +120,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(GRADES))
     args = parser.parse_args()

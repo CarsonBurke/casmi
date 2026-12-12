@@ -1,5 +1,3 @@
-"""Independent v8-only objective comparison. Use 37958's signed input and holdout protocol."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,9 +24,9 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 
 ROOT = Path("data/tmp/discovery_rank_objective_grade_20261211")
 PREVIOUS = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-JUDGE = "b89fa68c52b0729e38adaf1f31ae99b2cb58ab2f202b5fa30e06120841d0cbba"
-AUDIT = "28c46fd775fe858db714f32a94021f07561aff5b47490db79d4ce585a30cb887"
-CONTROL = "03ecbc3cbd82e46aee90ec7edad61c88e7a606dbc3ed0bcf02cb088ffd76ddd8"
+JUDGE = "2266572bdaee81843d810f70fb2bb89db48ea865057caeafde5d4adab3748042"
+AUDIT = "0b3731475701d8f7a162515abe251a2c354c9f8cd2fd6f18438b2a02390229ed"
+CONTROL = "b24fb686a2369b4607962b5463114e57726018fd8de71bd35fa318ac31be3ada"
 NEUTRAL = "d9d17c7d89505cf912487ce211badafde5405688871c698fc07dbf62194c6335"
 BASE = "conditional"
 ARMS = (
@@ -62,8 +60,6 @@ UTILITY = ("rr", "full_rr")
 
 
 class Native:
-    """The previous payload hash authenticates both archives. Expose only v8."""
-
     def __init__(self, model):
         require(
             model.PRIMARY == "full"
@@ -80,7 +76,6 @@ class Native:
 
 
 def verify_previous(prepared):
-    """Only after design freeze, bind the preceding aggregate and all shared inputs."""
     previous = prior.archived(prior.ROOT / "receipt.json", PREVIOUS)
     pins = previous["bindings"]
     require(
@@ -131,7 +126,6 @@ def verify_controls(paired, previous):
 
 
 def rank_only(detail):
-    """Utility logits order the candidates. Their scale does not define a probability."""
     for arm in UTILITY:
         for group in detail["arms"][arm].values():
             for key in (
@@ -144,12 +138,6 @@ def rank_only(detail):
 
 
 def opportunity(views, hit, rr, arms, pairs):
-    """Expected paid credit handles ties spanning slot 25.
-
-    Use the same denominator at each stage, including zero when the answer is
-    absent. Within each slice the loss terms and RR sum to one. In 'exact'
-    the summands are weighted separately in the two measured populations.
-    """
     weights, _ = metrics.contribution_masks(views)
     require(hit.dtype == bool and hit.shape == weights.shape and "exact" not in views, "invalid support")
     require(
@@ -233,9 +221,9 @@ def run(model, ion_reader, model_sha, ion_sha):
         prior: JUDGE,
         metrics: AUDIT,
         common_choice: CONTROL,
-        common_e_neutral: "659d24c1680e8cbeea0362ecb1f6737065ec7dac011d98b8d8d155c5dbfae97d",
-        common_e_neutral.channel: "756d03445bb1efd791852b7fab22ec2e4b7be527de5d64535b74a1cd27b103d3",
-        common_forward: "8424141e9f29f58354865316f6e41433fada8d3ac0e61659c650cc5915657b30",
+        common_e_neutral: "c2c26a56403054a6b71ac777f37784f19306bdcd8a450fae0d74157b6256fc21",
+        common_e_neutral.channel: "dba226fd437d93f4af940dff7b09c8ec1a17f0f9575b095f8482f7e00abf791d",
+        common_forward: "09310af4b76a7f946e13b0af654a54b731d1792f1062beb55d2b1cfd3369d281",
         arbitrate: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
     }
     require(model.NEUTRAL == NEUTRAL and ion_reader.FORWARD == prior.FORWARD, "wrong v8 interventions")
@@ -297,7 +285,7 @@ def run(model, ion_reader, model_sha, ion_sha):
 def main():
     from scripts.discovery import rank_objective, rival_ions
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--model-sha", required=True)
     parser.add_argument("--ion-sha", required=True)
     args = parser.parse_args()

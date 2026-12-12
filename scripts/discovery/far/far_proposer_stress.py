@@ -1,5 +1,3 @@
-"""Physical source ablation. Construct each allowed donor set before the frozen ranker can read it."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +29,6 @@ OUT = SOURCE / "issued"
 
 
 def eligible(query, refs):
-    """Produce a nested ablation for each source combination, preserving multi-source exclusions."""
     path = SOURCE / "roles.json"
     require(sha(path) == DOMAINS, "unknown source plan")
     plan = json.loads(path.read_bytes())
@@ -87,7 +84,6 @@ def worker(folder):
 
 
 def project_signal(matrix, owners, keep, path):
-    """Remove all recordings of an excluded owner, including its other acquisitions."""
     rows = keep[owners]
     who = (np.cumsum(keep, dtype=np.int32) - 1)[owners[rows]]
     require(np.array_equal(np.unique(who), np.arange(keep.sum())), "projected recordings lost")
@@ -96,7 +92,6 @@ def project_signal(matrix, owners, keep, path):
 
 
 def two_arms(root, roster, raw, masks, table, contacts, signal):
-    """Send exactly one projected fit to each fresh process at a time. Clear state at each group."""
     unique, assignment = np.unique(masks, axis=0, return_inverse=True)
     subsets = {arm: [] for arm in ARMS}
     codes = []

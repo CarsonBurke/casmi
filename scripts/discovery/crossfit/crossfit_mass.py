@@ -1,5 +1,3 @@
-"""Measure exhaustive FIT rival mass and analytic tail uncertainty before a new fit."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ HEADS = (0, 1, 2, 4, 8, 16, 32)
 
 
 def variance_factor(n, h, draws=32):
-    """E[(1-k/M)/k] over the hypergeometric overlap. Exhaustive tails have zero variance."""
     n = np.asarray(n, dtype=np.int64)
     require(n.ndim == 1 and (n >= 0).all() and 0 <= h <= draws and draws > 0, "invalid inventory")
     out = np.zeros(len(n))
@@ -38,7 +35,6 @@ def variance_factor(n, h, draws=32):
 
 
 def row_stats(prices, target, allowed, heads=HEADS):
-    """Work in units of the denominator including only the exact measured target."""
     require(
         prices.ndim == 1
         and prices.shape == allowed.shape

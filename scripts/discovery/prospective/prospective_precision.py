@@ -1,5 +1,3 @@
-"""Exact tight-precision incidence, with equal opportunities at the three controls."""
-
 from __future__ import annotations
 
 import numba as nb
@@ -18,7 +16,6 @@ SHIFTS = np.array([[windows.FIELDS.index(x) for x in row] for row in FIELDS], np
 
 
 def complete(values):
-    """Admission by direct alone implies all precise hits are in the central ledger."""
     product = values[:, :, 0].astype(np.float64)
     pmz = values[:, :, 2].astype(np.float64)
     error = 5e-6 * product + bridge.UNIT * 0.5
@@ -32,7 +29,6 @@ def complete(values):
 
 @nb.njit(cache=True)
 def record(target, kind, index, page, origin, position, values, off, hits):
-    """Four states per candidate-occurrence, independently at each tolerance and shift."""
     count = np.zeros((len(KINDS), len(SIDES)), np.int64)
     width = index.shape[1]
     for slot, molecule in enumerate(index.ravel()):
@@ -61,7 +57,6 @@ def record(target, kind, index, page, origin, position, values, off, hits):
 
 
 def project():
-    """Compute six incidence grids, sharing one read of each existing physical event."""
     real, v, two, groups, axis, t, _ = ledger.arrays()
     extra = ledger.load(PIN, axis)
     controls = ledger.audit.controls()
@@ -107,14 +102,12 @@ def project():
 
 
 def balanced(support):
-    """Predeclared density sensitivity, symmetric in the three endpoints."""
     count = np.count_nonzero(support, axis=1)
     hi, lo = count.max(axis=0), count.min(axis=0)
     return (lo > 0) & (hi - lo <= np.maximum(1, hi // 10))
 
 
 def controls_at(menu, positions, batch):
-    """Select both pairs against measured and one bilateral control with the same budget."""
     selections = {}
     for a, b in ((0, 1), (0, 2), (1, 2)):
         chosen = menu.choose(positions, batch[a], 16, shadow=batch[b])

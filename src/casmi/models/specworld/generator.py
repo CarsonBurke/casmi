@@ -1,5 +1,3 @@
-"""Supervised conditional latent generation of all atom charges and bonds in one pass."""
-
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
@@ -34,7 +32,6 @@ def _formula_slots(formula: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
 
 
 def _drawing(atoms, charge, hydrogen, bonds, formula: tuple[int, ...]) -> tuple[str, str, str]:
-    """Check connectivity and sanitize a full graph, then read both identity keys."""
     n = len(atoms)
     i, j = np.nonzero(np.triu(bonds, 1))
     if len(i) < n - 1:
@@ -70,8 +67,6 @@ def _drawing(atoms, charge, hydrogen, bonds, formula: tuple[int, ...]) -> tuple[
 
 @dataclass(frozen=True)
 class GeneratorRollout:
-    """Raw draw order, including failures and repeated graph identities."""
-
     smiles: list[list[str]]
     ik14: list[list[str]]
     keys: list[list[str]]
@@ -81,7 +76,6 @@ class GeneratorRollout:
     completed: np.ndarray | None = None
 
     def issued_indices(self, cap: int, incumbent_keys: Sequence[Collection[str]] | None = None) -> np.ndarray:
-        """Mark the first valid draw of each metric key, in sampler order."""
         if cap < 1 or (incumbent_keys is not None and len(incumbent_keys) != len(self.keys)):
             raise ValueError("invalid serving cap or incumbent keys")
         issued = np.zeros_like(self.formula_ids, dtype=bool)
@@ -133,13 +127,6 @@ class _AtomBlock(nn.Module):
 
 
 class SpecWorldGenerator(nn.Module):
-    """Conditional graph VAE whose prior draws need one whole-graph decoder evaluation.
-
-    The formula supplies all heavy-atom slots. Every pair of slots can bond,
-    including pairs that close rings. A single continuous latent correlates
-    choices across the molecule. Training uses an observed-graph posterior.
-    """
-
     def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, width: int = 128, layers: int = 6,
                  latent_dim: int = 64, max_atoms: int = 96):
         super().__init__()
@@ -165,7 +152,6 @@ class SpecWorldGenerator(nn.Module):
 
     def condition(self, spec: SpecAnalogState, elements: torch.Tensor, formulas: torch.Tensor,
                   residual: torch.Tensor | None = None) -> torch.Tensor:
-        """Pool peak evidence into formula atom slots once, shared by all draws using the formula."""
         atoms = self.atom(elements) + self.slot.weight[:elements.shape[-1]]
         atoms = atoms + (self.formula(formulas.float().asinh()) + self.query(spec.h_query))[:, None]
         if not spec.h_peak.shape[1]:
@@ -180,7 +166,6 @@ class SpecWorldGenerator(nn.Module):
         return atoms + self.peak_read(peak)
 
     def decode(self, condition: torch.Tensor, mask: torch.Tensor, latent: torch.Tensor):
-        """Predict all edges simultaneously. Bond logits are exactly symmetric."""
         atoms = condition + self.draw(latent)[:, None]
         for block in self.blocks:
             atoms = block(atoms, mask)
@@ -231,7 +216,6 @@ class SpecWorldGenerator(nn.Module):
     @torch.no_grad()
     def sample(self, spec: SpecAnalogState, formulas: Sequence[Sequence[str]], *, draws: int = 48,
                residual: torch.Tensor | None = None, generator: torch.Generator | None = None) -> GeneratorRollout:
-        """Assign round-robin draws to supplied formula hypotheses and decode them in one batch."""
         batch, device = spec.h_query.shape[0], spec.h_query.device
         if len(formulas) != batch or draws < 1:
             raise ValueError("expected one target formula menu per query and a positive draw budget")

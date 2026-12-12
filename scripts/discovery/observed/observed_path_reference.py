@@ -1,5 +1,3 @@
-"""Test the standalone scorer against the unmodified path issuer at fixed production exposures."""
-
 import argparse
 import json
 import os

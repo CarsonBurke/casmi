@@ -1,14 +1,3 @@
-"""Copy bench's sealed preparation source to paths.TOOL_SRC, or check an existing copy, against bench's manifest.
-
-The CPU tools here import casmi from TOOL_SRC rather than from bench's
-inverse-prepared/runtime/src, so that nothing (bytecode included) is ever written under bench's directories. The copy
-must be exactly the files bench's manifest lists under runtime/src, with their digests, and nothing else. Like bench's
-runtime, the copy sits beside a `data` link to the repository's data, which casmi resolves from its own location
-(casmi.cache.ROOT), so caches and inputs are the shared ones.
-
-`python -m scripts.inverse2.refit.tool_src [--copy]` (no PYTHONPATH needed).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +31,7 @@ def check(root: Path, wanted: dict[str, str]) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     p.add_argument("--copy", action="store_true", help=f"create {TOOL_SRC} first (it must not exist)")
     a = p.parse_args()
     wanted = expected()

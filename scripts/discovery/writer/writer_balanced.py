@@ -1,5 +1,3 @@
-"""Restore the signed balanced product slate and its unnormalized physical components."""
-
 from __future__ import annotations
 
 import json

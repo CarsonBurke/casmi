@@ -1,5 +1,3 @@
-"""Restore exact three-cut fragment records for signed V4 truth drawings."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +26,6 @@ FORMAT = "casmi-specreader-frag-exact-overflow-v1"
 
 
 def sealed_roster_fold(folder: Path, fold: int) -> tuple[dict, dict]:
-    """Bind one child to the completed four-fold release without rehashing its tables."""
     folder = check_unsealed(folder)
     path = check_unsealed(folder.parent / "manifest.json")
     root = json.loads(path.read_text())
@@ -52,7 +49,6 @@ def sealed_roster_fold(folder: Path, fold: int) -> tuple[dict, dict]:
 
 
 def exact_record(atoms, bonds, bond_feat):
-    """Disable the store's fallback cap; the native enumerator sizes its own bound."""
     record = record_from_graph(clipped(atoms), bonds, bond_feat, atoms[:, HS], MAX_K, np.iinfo(np.int64).max)
     if record.status:
         raise ValueError("drawn graph did not produce exact three-cut membership")
@@ -143,7 +139,7 @@ def prepare(out: Path, *, fold: int = 0, roster_root: Path | None = None, source
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--fold", type=int, choices=range(4), default=0)
     parser.add_argument("--roster-root", type=Path)

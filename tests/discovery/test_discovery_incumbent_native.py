@@ -1,5 +1,3 @@
-"""No historical labels, candidate identities or recipes are needed by the probability rule."""
-
 import numpy as np
 import polars as pl
 import pytest

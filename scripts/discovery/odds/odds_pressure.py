@@ -1,10 +1,3 @@
-"""Independent analytical derivatives of the mixed odds utility on FIT menus.
-
-The scalar calibration's two partitions send a formula-wide correction back
-to each physical log likelihood. Work in double precision on complete rows.
-Only the aggregate audit script knows which physical data are admissible.
-"""
-
 from __future__ import annotations
 
 import math
@@ -17,13 +10,6 @@ NAMES = ("ce", "rank", "sharp", "winner")
 
 @njit(cache=True)
 def _allocations(z, order, n, target):
-    """Return gradients of the scaled negative utilities in the public arm order.
-
-    Factor the nearest leakage exp(-r gap/2) out of both sides. It cancels
-    from both threshold solving and the implicit derivative, even when it
-    underflows. Newton steps on log leakage use the derivative already
-    needed for the implicit gradient. No derivatives of the sort are used.
-    """
     batch, width = z.shape
     result = np.zeros((3, batch, width), np.float64)
     q = np.empty(width, np.float64)
@@ -83,7 +69,6 @@ def _allocations(z, order, n, target):
 
 
 def gradients(z, target):
-    """Compute the signed final-score directions on reached rows only."""
     if (
         z.ndim != 2
         or z.dtype != np.float64
@@ -106,8 +91,6 @@ def gradients(z, target):
 
 
 class Formula:
-    """A ragged reduction within each owner's composition, including scattered padding."""
-
     def __init__(self, groups):
         self.valid = groups >= 0
         if groups.ndim != 2 or not self.valid.any(1).all():
@@ -144,7 +127,6 @@ class Formula:
 
 
 def ratio(family, numerator, denominator):
-    """Family-clustered delta-method interval, conditional on fixed physical predictions."""
     n = np.asarray(numerator, dtype=np.float64)
     d = np.broadcast_to(np.asarray(denominator, dtype=np.float64), n.shape)
     if family.shape != n.shape or (d < 0).any() or not np.isfinite(n + d).all():

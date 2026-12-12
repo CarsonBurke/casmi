@@ -1,5 +1,3 @@
-"""Fit predictive and inclusive ion effects beside the fixed scalar learning trajectory."""
-
 from __future__ import annotations
 
 import sys

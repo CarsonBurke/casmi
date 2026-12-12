@@ -1,5 +1,3 @@
-"""A common physical evidence scale for censored cross-formula proposals."""
-
 import numpy as np
 from scipy.special import logsumexp
 
@@ -7,7 +5,6 @@ from casmi.inverse.completion_hazard import distinct
 
 
 def unique_prices(scores, alias):
-    """Collapse only the rows with repeated metric identities, on each arm's own scores."""
     if scores.ndim != 3 or alias.shape != scores.shape[1:] or alias.dtype.kind != "i":
         raise ValueError("incompatible physical identities")
     if np.isnan(scores).any() or np.isposinf(scores).any():
@@ -22,12 +19,6 @@ def unique_prices(scores, alias):
 
 
 def compete(prior_db, db, before, delta, alias):
-    """Return before, corrected and mass-preserving prices in catalogue log units.
-
-    The prior writer scores already include the source odds. Removing an
-    alias or failing to export a drawing does not redistribute its mass.
-    If the catalogue is empty, the corrected writer defines the price axis.
-    """
     if (
         prior_db.ndim != 2
         or prior_db.shape != db.shape

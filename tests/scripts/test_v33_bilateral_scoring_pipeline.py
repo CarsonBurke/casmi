@@ -1,7 +1,3 @@
-"""Fast CPU-only unit tests (<2s each) for the v33 Forward-v10 scoring, template-sketch store,
-bilateral `.npz` packing, OOF evaluation, and end-to-end `train_e_v33.py` pipeline.
-"""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +57,6 @@ def _make_tiny_v10_ckpt(
     ik14_overlap: int = 0,
     skel_overlap: int = 0,
 ) -> Path:
-    """Create a tiny valid Forward-v10 (64-lane `v10_64`) checkpoint + sibling `config.json` on CPU."""
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
     cfg = PhysicsV5Config(
@@ -234,7 +229,6 @@ def shared_e2e_packs(
 
 
 def _make_mini_reflib_v2(tmp_path: Path, ms: MolStore) -> Path:
-    """Create a minimal valid `reflib_v2/` directory with 6 molecules and 10 spectra."""
     rdir = tmp_path / "mini_reflib_v2"
     rdir.mkdir(parents=True, exist_ok=True)
 
@@ -557,7 +551,6 @@ def test_cli_export_pass1_ll_parquet_and_c3_leak_guard_e2e(
     shared_v10_ckpts: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise full `score_and_pack_v33_bilateral.main` CLI on a mini pretrain dir with oof2fold + export-pass1-ll."""
     ms = shared_molstore
     ckptA, ckptB = shared_v10_ckpts
 

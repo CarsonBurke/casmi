@@ -1,5 +1,3 @@
-"""Duplex complete raw sweep. Keep post-admission density separate from proposal seeds."""
-
 import argparse
 import json
 from pathlib import Path
@@ -141,7 +139,7 @@ def load(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("issue")
     args = parser.parse_args()

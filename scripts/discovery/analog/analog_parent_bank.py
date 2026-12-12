@@ -1,5 +1,3 @@
-"""Read admitted parent rows in catalogue order, one signed presence block at a time."""
-
 from __future__ import annotations
 
 import io

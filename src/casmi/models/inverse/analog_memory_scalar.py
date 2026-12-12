@@ -1,5 +1,3 @@
-"""Calibrate inventory and generated leaves on a common physical energy scale."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,12 +9,6 @@ from casmi.inverse.analog_memory_writer import corroboration
 
 
 class Posterior:
-    """Rows are owners, columns are DB, C, W. Padding has group -1 and zero physical energy.
-
-    'base' is the complete measured catalogue prior followed by C/W offer log
-    priors relative to the catalogue. Native is unscaled Structure energy.
-    """
-
     def __init__(self, groups, native, base, absolute, alias, gain, settings):
         if groups.ndim != 2 or gain.ndim != 2:
             raise ValueError("unmatched offer axes")
@@ -74,13 +66,11 @@ class Posterior:
         self.corrected = _sum(prior + self.between[:, :width], 1)[:, None]
 
     def _restore(self, before, active):
-        """Compute one within-formula normalizer over every currently admitted leaf."""
         group = np.where(active, self.groups, -1)
         result = physical.price(group, self.native, before, self.absolute, self.settings)
         return np.where(active, result, -np.inf)
 
     def price(self, mode="external", limit=None):
-        """Gate W prior to acquisition with early, and after its support estimate with external."""
         if mode not in ("db", "c", "cw", "raw", "free", "paths", "missing", "external", "early"):
             raise ValueError("unknown source law")
         w, k = self.width, self.k

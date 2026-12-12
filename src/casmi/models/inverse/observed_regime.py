@@ -1,5 +1,3 @@
-"""Signed precursor likelihood increments on marginal carrier assignments."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -29,7 +27,6 @@ def _direction(x, center):
 
 @njit(cache=True)
 def _response(atoms, mass, observed, channels, features):
-    """Take the posterior mean of a single calibration field, retaining all modes."""
     total = biased = carrier = isotope = 0.0
     exact = center = pair = signed = broad = tail = chno = apex = 0.0
     positive = channels[0, 1] > 0

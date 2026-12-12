@@ -1,5 +1,3 @@
-"""Apply the workload census to every historical visible v8 slot, ignoring all scores."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def roster():
 
 
 def coverage(data, cache, fill):
-    """Resolve only absent drawings and read exact graph eligibility."""
     from casmi.compile_cache import grant
 
     names = data.select("smiles").unique(maintain_order=True)
@@ -153,7 +150,7 @@ def run(fill):
 if __name__ == "__main__":
     from casmi.usage import Scope
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--fill", action="store_true", help="Resolve only uncached drawings and check support"
     )

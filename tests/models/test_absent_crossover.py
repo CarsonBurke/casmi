@@ -118,8 +118,6 @@ def test_reach_ranks_truth_among_proposals(tmp_path, monkeypatch):
 
 
 def test_a_query_part_is_its_proposals_written_whole(tmp_path):
-    """`build` writes each query's proposals to parts/QID.parquet as it finishes (resumable, one query in memory):
-    the part is `propose`'s frame exactly, and no partial file is left behind."""
     import polars as pl
 
     from casmi.absent.crossover import _propose_part

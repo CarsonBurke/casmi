@@ -1,5 +1,3 @@
-"""Calibrate mutually exclusive source and reach events for a frozen inverse."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -25,7 +23,6 @@ TREATMENTS = ("fixed", "partition", "comparative", "retained")
 
 
 def describe(logits):
-    """Return normalized distribution and descriptive evidence, independent of correctness."""
     x = np.asarray(logits, np.float64)
     if not len(x) or x.ndim != 1 or not np.isfinite(x).all():
         raise ValueError("an exclusive list must contain finite scores")
@@ -37,7 +34,6 @@ def describe(logits):
 
 
 def observations(indexed, raw, splice, mass, duplicate):
-    """Caller supplies one row per distinct structure, with aliases already consolidated."""
     if not (
         raw.shape == splice.shape == duplicate.shape
         and duplicate.dtype == bool
@@ -89,8 +85,6 @@ def observations(indexed, raw, splice, mass, duplicate):
 
 @dataclass(frozen=True)
 class Likelihood:
-    """A training-only standardized linear decision and its stored preprocessing."""
-
     low: np.ndarray
     high: np.ndarray
     mean: np.ndarray
@@ -103,7 +97,6 @@ class Likelihood:
 
     @classmethod
     def fit(cls, x, y, *, balanced):
-        """Under equal class mass the Bernoulli logit estimates a log likelihood ratio."""
         if (
             x.ndim != 2
             or y.shape != (len(x),)
@@ -140,7 +133,6 @@ class Likelihood:
 
 
 def held_logits(x, missing, retained, fit, test):
-    """Fit each event only on its own complement. Never read held labels."""
     if (
         fit.shape != test.shape
         or len(fit) != len(x)
@@ -173,7 +165,6 @@ def held_logits(x, missing, retained, fit, test):
 
 
 def events(prediction, prior):
-    """Log probabilities of indexed, retained novel and unavailable outcomes."""
     if (
         not 0 < prior < 1
         or prediction.shape[-1] != 2

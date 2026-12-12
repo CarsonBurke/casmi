@@ -1,9 +1,3 @@
-"""Public plant standards with source-specific acquisition and license checks.
-
-Only the two original, independently collected CC BY 4.0 deposits pinned
-below are accepted. No credentials, vendor lookups, or external annotations.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -76,7 +70,6 @@ class Scan:
 
 
 def rypar_scan(meta: dict[str, str], peaks: list[str]) -> Scan:
-    """The source reports CHARGE=0- even for positive spectra. Use its two ion labels."""
     if (
         meta["LICENSE"] != "CC BY"
         or not meta["FEATURE_ID"].startswith("MSBNK-BOKU_iBAM-")
@@ -141,7 +134,6 @@ def mgf(lines) -> Iterator[Scan]:
 
 
 def crop(path: Path) -> Iterator[Scan]:
-    """Read only original local raw-file acquisitions in the authors' static SQLite export."""
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")

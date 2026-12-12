@@ -1,5 +1,3 @@
-"""Where do shared-ion relations change trained logits? Anonymous fit observations only."""
-
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +23,6 @@ TOL = 1e-11
 
 
 def sample(grid, count=1024):
-    """Uniform sampling targets acquisitions. No source drawing IDs enter the resulting grid."""
     start, off = grid["start"], grid["ion_off"]
     eligible = np.flatnonzero(np.diff(start) >= 4)
     take = np.sort(np.random.default_rng(37632).choice(eligible, count, replace=False))
@@ -70,7 +67,6 @@ class Step(NamedTuple):
 
 
 def steps(model, z, valid, live, modes):
-    """Share the factors across lesions of one incoming edge state."""
     x = model.factors(model.norm(z))
     keep = valid[:, None, :, None] & live[:, None, None, :]
     a, b, v, gate = x.permute(0, 3, 1, 2).masked_fill(~keep, 0).chunk(4, dim=1)
@@ -110,7 +106,6 @@ class Readout(NamedTuple):
 
 
 def replay(model, x, g, w, valid):
-    """Apply each intervention at both passes and at each pass in isolation."""
     live = w > 0
     g = g.masked_fill(~valid[..., None], 0)
     x = x.masked_fill(~(live[:, None, :] & valid[..., None])[..., None], 0)
@@ -145,7 +140,6 @@ def replay(model, x, g, w, valid):
 
 
 def power(x, valid, support=None):
-    """Within-scan mean square after subtracting common candidate offsets on every axis."""
     x = x.reshape(*valid.shape, -1) if support is None else x
     keep = valid.reshape(*valid.shape, *([1] * (x.ndim - 2)))
     width = keep.sum(1, keepdim=True)
@@ -159,7 +153,6 @@ def power(x, valid, support=None):
 
 
 def movement(native, trial, valid):
-    """Follow the original leader and runner-up while also checking the entire winner set."""
     a, b = [s.masked_fill(~valid, -torch.inf) for s in (native, trial)]
     top, ids = a.topk(2, dim=1)
     leader, second = b.gather(1, ids).unbind(1)

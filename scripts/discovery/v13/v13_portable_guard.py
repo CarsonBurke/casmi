@@ -1,5 +1,3 @@
-"""Bound physical allocations and preserve an unchanged incumbent on rejected spectra."""
-
 import json
 from collections import Counter
 from time import perf_counter
@@ -12,11 +10,10 @@ MAX_PATHS = 8_000_000
 
 
 class PathBudgetExceeded(ValueError):
-    """Split before any cubic arrays are allocated."""
+    ...
 
 
 def subset(m, lo, hi):
-    """Rebase contiguous owner, scan and peak axes without copying spectra."""
     a, b = m.owner_offsets[[lo, hi]]
     c, d = m.peak_off[[a, b]]
     return type(m)(
@@ -34,7 +31,6 @@ def subset(m, lo, hi):
 
 
 def chunks(size, build, audit):
-    """Failure leaves no live failed traceback while smaller blocks are processed."""
     pending = [(i, min(i + BLOCK, size)) for i in reversed(range(0, size, BLOCK))]
     while pending:
         lo, hi = pending.pop()
@@ -57,7 +53,6 @@ def chunks(size, build, audit):
 
 
 def accept(update, batch, valid, audit):
-    """Only complete menus with finite intact and conditional prices can vote."""
     finite = np.isfinite(batch).all(axis=(0, 2))
     usable = valid & finite
     audit["unsupported_graph"] += int((~valid).sum())

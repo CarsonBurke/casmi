@@ -1,5 +1,3 @@
-"""Read-only paired structural negatives. No receiver, model, proposal tape or graph access."""
-
 import json
 from dataclasses import dataclass
 from io import BytesIO
@@ -20,13 +18,6 @@ WIDTH = 1152
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class Support:
-    """Owner coordinates are zero-based indices of the signed fit owner axis.
-
-    index[i,k] selects i's packed negative and counter[i,k] the other product
-    for partner[i,k]. Every unused field is -1, so mask before gathering.
-    pairs[p] contains [i,j,index_i,index_j], one row per undirected exchange.
-    """
-
     owners: np.ndarray
     bits: np.ndarray
     index: np.ndarray

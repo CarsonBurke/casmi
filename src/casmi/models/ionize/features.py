@@ -1,23 +1,3 @@
-"""Zero-RDKit-hotpath graph feature & Weisfeiler-Lehman count-FP extraction from packed MolStore arrays.
-
-Reads directly from the standard packed `(atom_feat, atom_off, bonds, bond_feat, bond_off)` layout shared by
-`data/molstore/corpus/`, `w1-packed/packed/`, `np500-db/right/packed/`, and `eval/h1/packed/`.
-Atom feature columns (`casmi.molstore.atom_features`):
-  0: element index (`casmi.chem.ELEMENT_INDEX`: C=0, H=1, N=2, O=3, P=4, S=5, F=6, Cl=7, Br=8, I=9, ...)
-  1: degree (capped 6)
-  2: total_Hs (capped 4)
-  3: formal_charge + 2 (0..4 -> -2..+2)
-  4: is_aromatic (0/1)
-  5: ring_count (capped 3)
-  6: ring_min_size (0 or 3..9)
-  7: hybridization (0=other, 1=SP, 2=SP2, 3=SP3, 4=SP3D/SP3D2)
-  8: total_valence (capped 6)
-Bond feature columns (`casmi.molstore.bond_features`):
-  0: bond_type (1=SINGLE, 2=DOUBLE, 3=TRIPLE, 4=AROMATIC)
-  1: is_conjugated (0/1)
-  2: is_in_ring (0/1)
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -61,8 +41,6 @@ assert len(PHYSCHEM_NAMES) == N_PHYSCHEM
 
 @dataclass(frozen=True)
 class PackedGraphs:
-    """Memory-mapped view of a packed molecule store's graph arrays."""
-
     atom_feat: np.ndarray
     atom_off: np.ndarray
     bonds: np.ndarray
@@ -85,7 +63,6 @@ class PackedGraphs:
 
 
 def graph_from_smiles(smiles_list: list[str]) -> PackedGraphs:
-    """Build in-memory PackedGraphs from SMILES via RDKit (for unit tests and standalone inference)."""
     from rdkit import Chem
     from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
 
@@ -129,7 +106,6 @@ def _mix64(x: np.uint64) -> np.uint64:
 
 @njit(cache=True, nogil=True)
 def _extract_single_physchem(af, bnd, bf, out_row):
-    """Fill 54 acid-base, chelation, and CID-lability descriptors directly from packed graph arrays."""
     n = af.shape[0]
     m = bnd.shape[0]
     if n == 0:
@@ -478,7 +454,6 @@ def _extract_single_physchem(af, bnd, bf, out_row):
 
 @njit(cache=True, nogil=True)
 def _extract_batch_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows, wl_dim):
-    """Extract 54 PhysChem descriptors and CSR WL r0-r3 count-FP for `rows` with zero RDKit calls."""
     n_rows = len(rows)
     phys = np.zeros((n_rows, N_PHYSCHEM), np.float32)
 
@@ -601,7 +576,6 @@ def extract_physchem_and_wl(
     wl_dim: int = WL_DIM,
     chunk_size: int = 32768,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Extract `(phys [N, 54], wl_off [N+1], wl_idx [E], wl_val [E])` in bounded memory chunks."""
     rows = np.asarray(rows, np.int64)
     n = len(rows)
     if n == 0:
@@ -646,7 +620,6 @@ def extract_physchem_and_wl(
 
 @njit(cache=True, nogil=True)
 def collate_graphs_numba(atom_feat, atom_off, bonds, bond_feat, bond_off, rows):
-    """Pack a batch of molecules into flat PyG-style tensors `(atom_feat, atom_batch, edge_index, edge_feat)`."""
     n_rows = len(rows)
     tot_a = 0
     tot_b = 0

@@ -1,5 +1,3 @@
-"""Synthetic paid ballots only."""
-
 from fractions import Fraction
 from itertools import combinations
 

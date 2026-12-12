@@ -1,5 +1,3 @@
-"""Listwise training with exact marginalization of a biased nomination process."""
-
 from __future__ import annotations
 
 import argparse
@@ -57,7 +55,6 @@ class Choice:
 
 
 def nomination_law(slate, weights):
-    """P(j nominated | answer i) is 0.9 on i and remaining mass on other names."""
     q = weights / slate.total(weights)[slate.owner]
     require(np.isfinite(q).all() and q.min() > 0 and q.max() < 1, "invalid proposal weights")
     r = (1 - ACCURACY) / (1 - q)
@@ -67,7 +64,6 @@ def nomination_law(slate, weights):
 
 
 def marker_laws(slate, raw, arms):
-    """Share the two proposal laws over treatments of the same training slate."""
     laws = dict.fromkeys(arms)
     require(laws.keys() <= set(issuer.ARMS[1:]), "unknown treatment")
     if laws.keys() <= {"pair", "complete"}:
@@ -96,7 +92,6 @@ def marker(slate, raw, arm):
 
 
 def choice_loss(values, slate, law):
-    """Loss and d(loss)/d(values) in linear space, no dense transition matrices."""
     p, costs = slate.softmax(values)
     loss = costs.sum()
     gradient = p.copy() if law is not None else p
@@ -122,12 +117,6 @@ def objective(beta, raw, matrix, slate, law):
 
 
 def training_design(values, start, train=None):
-    """Consume a private float64 feature matrix, scaling each decision equally.
-
-    Square complete groups in blocks. Preserve both reduceat order and the single
-    final mean across decisions. Reuse the issuer's clipping rule in place of
-    retaining a second slot-by-feature matrix throughout optimization.
-    """
     width = np.diff(start)
     variance = np.empty((len(width), values.shape[1]))
     for i in range(0, len(width), 1024):
@@ -174,7 +163,6 @@ def fit_arms(start, target, obs, ion_off, global_scores, arms):
 
 
 def pairs(d):
-    """Route exactly the two slots already scored in the original paired assay."""
     n = len(d["start"]) - 1
     chosen = np.flatnonzero(d["candidate"] // 2 == np.repeat(np.arange(n), np.diff(d["start"])) // 2)
     require(
@@ -245,6 +233,6 @@ def main(grid_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--grid", required=True)
     main(parser.parse_args().grid)

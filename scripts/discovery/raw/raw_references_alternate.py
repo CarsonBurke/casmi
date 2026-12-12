@@ -1,9 +1,3 @@
-"""Diagnostic open-library retrieval, conditional on an independent source.
-
-Read only the acquisition indices admitted by the custodian's sealed, uniform
-exclusion policy. No pilot identity, membership or answer enters this path.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -57,7 +51,6 @@ def binding():
 
 
 def inventory(deny, excluded):
-    """Select same-ion candidates from the approved physical roster."""
     store = panel_spectra.LIBRARY
     path = source._bound(store / "meta.parquet", panel_spectra.LIBRARY_META)
     require(deny.shape == (2579713,) and deny.dtype == np.bool_, "invalid physical projection")
@@ -94,7 +87,6 @@ def inventory(deny, excluded):
 
 
 def identity(meta, selected):
-    """Use only the published identifier of measured, pre-approved reference owners."""
     record = source._bound(panel_spectra.STRUCTURES, panel_allowlist.STRUCTURES_SHA)
     owners, lookup = np.unique(meta.mol[selected], return_inverse=True)
     names = (
@@ -133,7 +125,6 @@ def identity(meta, selected):
 
 
 def pair_blocks(q, pmz, indexes, peaks, qi, ri):
-    """Reuse two prepared query views and exactly one preparation per donor."""
     full = match._prepare(np.arange(len(q.pmz)), q.native, q.pmz)
     trimmed = match._prepare(np.arange(len(q.pmz)), q.clean, q.pmz)
     scores = np.zeros((len(qi), 4), np.float64)
@@ -278,7 +269,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("profile", "issue"))
     set_num_threads(min(config.NUMBA_NUM_THREADS, grant()))
     run(parser.parse_args().action == "profile")

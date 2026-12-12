@@ -1,5 +1,3 @@
-"""Training-only coverage of the paired objective, with exact drawing controls."""
-
 from __future__ import annotations
 
 import json
@@ -16,8 +14,6 @@ from scripts.v33.verify_blind_split import ARM_A_SHA256, SPECTRA, TRAIN, _check_
 
 
 class Support(ExchangePool):
-    """Keep only the drawing information needed to audit the matched roster."""
-
     def __init__(self, spectra):
         super().__init__(spectra)
         self.slates = {}
@@ -38,7 +34,6 @@ class Support(ExchangePool):
         self.slates[bag.owner_id] = (keys, formulas, bag.cand_mc_rows, t)
 
     def support(self, x, y):
-        """Whether x's answer survives in y's actual original training list."""
         keys, formulas, rows, t = self.slates[x]
         other, other_formulas, other_rows, _ = self.slates[y]
         if keys[t] not in other:

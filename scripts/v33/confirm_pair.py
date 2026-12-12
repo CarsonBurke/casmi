@@ -1,17 +1,3 @@
-"""Fixed Arm A live-minus-frozen comparison on the reserved fold-0 owners.
-
-Run from the main checkout. Before fitting, call
-    confirm_pair.py declare --live runs/v33_joint_e2e/L --frozen runs/v33_joint_e2e/F --epochs 5
-After fitting, call `confirm_pair.py replay` under mlq. A crash may only
-resume the same claimed pair. For a reusable comparison restricted to the
-development bags, use `dev` with the same options as `declare`.
-
-This is a ranking comparison on the original top-128 slates. Earlier panel
-exposure, retrieval cross-fitting and acquisition copies remain uncertified.
-The local lock prevents accidental reuse. It cannot prevent deliberate file
-replacement or users directly reading raw data.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -63,7 +49,6 @@ RECEIPT = ROOT / "pair.receipt.json"
 
 
 def _publish(path: Path, payload: dict) -> None:
-    """Create once. A reader must never see a partial declaration, claim or result."""
     encoded = (json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
     with tempfile.NamedTemporaryFile(dir=path.parent) as f:
         f.write(encoded)
@@ -132,7 +117,6 @@ def _verified_split() -> dict:
 
 
 def _owners(inputs: dict[str, str]) -> dict[int, Owner]:
-    """Reconstruct the exact family graph from the pinned fold-0 identity files."""
     roster = SLATES / "owners_selected.parquet"
     queries = sorted(
         Path(p) for p in inputs if Path(p).parent == SLATES / "queries" and p.endswith("-f0.parquet")
@@ -235,7 +219,6 @@ def _check_gates(val: dict) -> None:
 
 
 def _eligibility(ck: dict, summary: dict, role: str, epochs: int) -> dict:
-    """The trainer stores final gates inside history. best.pt is never eligible."""
     audit = summary["disjointness_audit"]
     _require(
         all(obj["blind_split_sha256"] == ARM_A_SHA256 for obj in (ck, summary, audit))
@@ -323,7 +306,6 @@ def _eligibility(ck: dict, summary: dict, role: str, epochs: int) -> dict:
 
 
 def _preflight(plan: dict) -> tuple[dict, set[str]]:
-    """Hash before inspecting. The payload is checked again at actual model loading."""
     hashes = {}
     attrs = []
     for role in ROLES:
@@ -502,7 +484,7 @@ def replay() -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in ("declare", "dev"):
         p = modes.add_parser(mode)

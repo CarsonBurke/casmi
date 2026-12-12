@@ -1,5 +1,3 @@
-"""Ion yields from complete oriented reaction paths."""
-
 import json
 import sys
 from time import perf_counter

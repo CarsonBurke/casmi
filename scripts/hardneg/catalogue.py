@@ -1,9 +1,3 @@
-"""A formula-only, label-blind catalogue issuer for signed training bags.
-
-The C5 catalogue contest removes an owner's known key before drawing. This independent issuer
-ranks every eligible identity by the same rule and retains the complete roster for later joins.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +31,6 @@ def ranking(formula, metric_key):
 
 
 def issue(queries, physical, embargo, *, limit=BUDGET):
-    """Rank only the formula and static catalogue facts. One nominated drawing per metric identity."""
     if limit < 1:
         raise ValueError("nomination budget must be positive")
     queries = queries.select("bag_id", "formula")
@@ -73,7 +66,6 @@ def issue(queries, physical, embargo, *, limit=BUDGET):
 
 
 def project(rows, queries, nominations):
-    """Assign a total yes/no on registered bags, including future C2 outputs with no catalogue match."""
     if "catalogue_nominated" in rows.columns:
         raise ValueError("incoming data already has a catalogue nomination field")
     if rows.join(queries.select("bag_id"), on="bag_id", how="anti").height:
@@ -188,7 +180,7 @@ def build(data, selection, split_path, protected, guard_receipt, out, cohort_rol
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--selection", type=Path, default=SPLIT / "c2rank/first128.parquet")
     parser.add_argument("--cohort-role", default="first128")

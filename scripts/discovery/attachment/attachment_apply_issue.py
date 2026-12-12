@@ -1,5 +1,3 @@
-"""Read only the physically projected donor bank and the two matching trained models."""
-
 from __future__ import annotations
 
 import sys
@@ -60,7 +58,6 @@ def locate(key, pairs):
 
 
 def live(keys, index, partner, sizes, pairs):
-    """Find all physically present matching routes in the same legal precursor windows."""
     n = len(sizes)
     rows = []
     for site, key in enumerate(keys):
@@ -77,7 +74,6 @@ def live(keys, index, partner, sizes, pairs):
 
 
 def shift(decision):
-    """Evidence relative to all hypothetical positions on this same core."""
     prior = decision.structural
     signed = decision.logits
     return (signed - logsumexp(signed)) - (prior - logsumexp(prior))
@@ -88,7 +84,6 @@ def confident(odds):
 
 
 def protected_swap(original, plans, draw):
-    """Fill each active group's existing slots, reserving every unrelated incumbent."""
     output = list(original)
     if not plans:
         return output
@@ -116,7 +111,6 @@ def protected_swap(original, plans, draw):
 
 
 def contest(model, scans, space, scores, drawings, index, sizes):
-    """Score a bounded set of distinct leader routes. Never admit an unissued donor."""
     pairs = space.pairs
     lead = ordered(scores, pairs, drawings, limit=64)
     main = lead[:25]

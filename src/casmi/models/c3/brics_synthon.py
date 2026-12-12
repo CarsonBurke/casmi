@@ -1,28 +1,3 @@
-"""Spectrum-Guided Formula-Partitioned BRICS 2-/3-Synthon Assembler (`brics_synthon_c3`).
-
-Pure-CPU, zero-GPU-contention modular natural-product assembler targeting genuine DB-absent
-NPs (especially heavy >=500/550 Da modular moiety swaps: acyl, glycoside, prenyl, alkaloid,
-peptide, and ester/ether block swaps).
-
-Core design:
-  1. Compact formula-partitioned BRICS synthon index (`BRICSSynthonIndex`) built strictly
-     from V4+H2-clean COCONUT+LOTUS NPs + V4+H2-clean `library_open_v2` structures (ZERO NIST,
-     pinned SHA-256 H2 embargo mask `43df5992...`, strict LOKO truth exclusion).
-  2. Exact additive radical/synthon formula arithmetic over dummy-labeled BRICS fragments
-     (`F_product == F_core + F_comp` with zero off-by-one H ambiguity).
-  3. Analog-derived 1-cut and 2-cut core extraction from top-8 `SpecAF3AnalogBank` real
-     library analogs + top-8 `SpecAF3` Pass-1 DB candidates, with cross-seed consensus.
-  4. O(1) hash lookup for 2-synthon (`core + comp`) AND fast bounded 3-synthon assembly:
-       - `core + linker + cap` (1-attachment core + frequent 2-attachment linker + O(1) cap)
-       - `2-attach-core + cap1 + cap2` (2-attachment core + frequent cap1 + O(1) cap2)
-  5. Spectrum-guided scoring using MS/MS fragment peaks and neutral losses (O(log N) binary
-     search on sorted peak/NL arrays), analog similarity/consensus, core retention fraction,
-     and corpus synthon log-frequency.
-  6. Fast direct `Chem.CombineMols` + bond formation (avoiding `BRICSBuild` overhead),
-     fail-closed exact `target_formula` verification (100% conservation), and `metric_key`
-     deduplication.
-"""
-
 from __future__ import annotations
 
 import bisect
@@ -112,7 +87,6 @@ def _build_brics_compat() -> tuple[
     dict[int, tuple[tuple[int, Chem.BondType], ...]],
     dict[tuple[int, int], Chem.BondType],
 ]:
-    """Derive exact BRICS attachment compatibility pairs directly from RDKit `BRICS.reactionDefs`."""
     pair_bond: dict[tuple[int, int], Chem.BondType] = {}
     for group in BRICS.reactionDefs:
         for a_raw, b_raw, bsym in group:
@@ -132,7 +106,6 @@ BRICS_COMPAT, BRICS_PAIR_BOND = _build_brics_compat()
 
 
 def parse_formula_tuple(formula: str) -> FormulaTuple | None:
-    """Parse a Hill-order or standard chemical formula into an exact `FormulaTuple`."""
     if not formula:
         return None
     s = formula.strip()
@@ -156,7 +129,6 @@ def parse_formula_tuple(formula: str) -> FormulaTuple | None:
 
 
 def formula_tuple_to_str(f: FormulaTuple) -> str:
-    """Format a `FormulaTuple` back into canonical Hill notation."""
     parts: list[str] = []
     if f[0] > 0:
         parts.append(f"C{f[0]}" if f[0] > 1 else "C")
@@ -174,7 +146,6 @@ def formula_tuple_to_str(f: FormulaTuple) -> str:
 
 
 def formula_exact_mass(f: FormulaTuple) -> float:
-    """Compute exact monoisotopic mass of a `FormulaTuple`."""
     mass = 0.0
     for c, m in zip(f, _ELEM_MASS):
         if c:
@@ -183,12 +154,10 @@ def formula_exact_mass(f: FormulaTuple) -> float:
 
 
 def formula_heavy_count(f: FormulaTuple) -> int:
-    """Total non-hydrogen atom count of a `FormulaTuple`."""
     return f[0] + sum(f[2:])
 
 
 def formula_sub(a: FormulaTuple, b: FormulaTuple) -> FormulaTuple | None:
-    """Exact componentwise subtraction `a - b`; returns `None` if any element becomes negative."""
     out = [0] * _N_ELEMS
     for i in range(_N_ELEMS):
         d = a[i] - b[i]
@@ -199,17 +168,10 @@ def formula_sub(a: FormulaTuple, b: FormulaTuple) -> FormulaTuple | None:
 
 
 def formula_add(a: FormulaTuple, b: FormulaTuple) -> FormulaTuple:
-    """Exact componentwise addition `a + b`."""
     return tuple(a[i] + b[i] for i in range(_N_ELEMS))
 
 
 def mol_synthon_formula_tuple(mol: Chem.Mol) -> FormulaTuple | None:
-    """Compute exact non-dummy formula tuple of a molecule or BRICS synthon.
-
-    Counts all real atoms (`Z > 0`) and their total attached hydrogens (`GetTotalNumHs()`),
-    ignoring dummy atoms (`Z == 0`). Because BRICS bond breaking preserves valence/H counts
-    on the surviving real atoms, `F(product) == F(synthon_a) + F(synthon_b)` identically.
-    """
     counts = [0] * _N_ELEMS
     for atom in mol.GetAtoms():
         z = atom.GetAtomicNum()
@@ -225,7 +187,6 @@ def mol_synthon_formula_tuple(mol: Chem.Mol) -> FormulaTuple | None:
 
 
 def extract_dummy_types(mol: Chem.Mol) -> tuple[int, ...]:
-    """Return sorted tuple of BRICS dummy isotope numbers (`Z == 0`) on a synthon mol."""
     types = [atom.GetIsotope() for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0]
     if not types or any(t <= 0 for t in types):
         return ()
@@ -244,12 +205,6 @@ def decompose_mol_brics_synthons(
     dict[tuple[FormulaTuple, int, str], int],
     dict[tuple[FormulaTuple, int, int, str], int],
 ]:
-    """Decompose one RDKit molecule into unique stereo-free BRICS 1-attachment synthons and 2-attachment linkers.
-
-    Returns per-molecule deduplicated presence dicts (each unique synthon counts at most 1 per molecule):
-      - mono_seen: `{(formula_tuple, brics_type, canon_smiles): 1}`
-      - linker_seen: `{(formula_tuple, t_min, t_max, canon_smiles): 1}`
-    """
     Chem.RemoveStereochemistry(mol)
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() > 0 and atom.GetIsotope() != 0:
@@ -304,8 +259,6 @@ CapByTypeEntry = tuple[FormulaTuple, str, int, float]
 
 @dataclass
 class BRICSSynthonIndex:
-    """Compact formula-partitioned O(1) BRICS synthon index."""
-
     mono_by_fb: dict[tuple[FormulaTuple, int], list[MonoEntry]]
     linkers_by_type: dict[int, list[LinkerByTypeEntry]]
     top_caps_by_type: dict[int, list[CapByTypeEntry]]
@@ -411,11 +364,6 @@ def _attach_pair_mol(
     type_b: int,
     bond_type: Chem.BondType,
 ) -> Chem.Mol | None:
-    """Join `mol_a` (at a dummy atom with isotope `type_a`) to `mol_b` (at isotope `type_b`).
-
-    Returns a new sanitized `Chem.Mol` (still may contain other dummies if `mol_a` or `mol_b`
-    had 2+ attachment points), or `None` on failure.
-    """
     dum_a = -1
     nbr_a = -1
     for atom in mol_a.GetAtoms():
@@ -468,7 +416,6 @@ def join_2_synthons(
     type_a: int,
     type_b: int,
 ) -> Chem.Mol | None:
-    """Join two 1-attachment BRICS synthons into a complete sanitized molecule."""
     btype = BRICS_PAIR_BOND.get((type_a, type_b))
     if btype is None:
         return None
@@ -484,7 +431,6 @@ def join_3_synthons_chain(
     cap_mol: Chem.Mol,
     cap_type: int,
 ) -> Chem.Mol | None:
-    """Assemble `core + linker + cap` into a complete sanitized molecule."""
     b1 = BRICS_PAIR_BOND.get((core_type, linker_type_to_core))
     b2 = BRICS_PAIR_BOND.get((linker_type_to_cap, cap_type))
     if b1 is None or b2 is None:
@@ -504,7 +450,6 @@ def join_2attach_core_caps(
     cap2_mol: Chem.Mol,
     cap2_type: int,
 ) -> Chem.Mol | None:
-    """Assemble `2-attach-core + cap1 + cap2` into a complete sanitized molecule."""
     b1 = BRICS_PAIR_BOND.get((core_t1, cap1_type))
     b2 = BRICS_PAIR_BOND.get((core_t2, cap2_type))
     if b1 is None or b2 is None:
@@ -516,8 +461,6 @@ def join_2attach_core_caps(
 
 
 class SpectrumMassMatcher:
-    """Fast O(log N) MS/MS peak and neutral-loss support scorer for synthon masses."""
-
     def __init__(
         self,
         peaks: np.ndarray | Sequence[tuple[float, float]] | None = None,
@@ -575,7 +518,6 @@ class SpectrumMassMatcher:
         return best
 
     def score_split(self, core_mass: float, comp_mass: float) -> float:
-        """Score MS/MS evidence for a cleavage splitting precursor into `(core_mass, comp_mass)`."""
         if not self.peak_mzs and not self.nl_masses:
             return 0.0
         tol = self.tol_da
@@ -600,8 +542,6 @@ class SpectrumMassMatcher:
 
 @dataclass(frozen=True)
 class AnalogSeed:
-    """An analog or Pass-1 DB candidate seed providing BRICS cores."""
-
     smiles: str
     weight: float = 1.0
     source: str = "analog"
@@ -609,8 +549,6 @@ class AnalogSeed:
 
 @dataclass(frozen=True)
 class AssembledProposal:
-    """One deduplicated, exact-formula assembled candidate molecule."""
-
     smiles: str
     metric_key: str
     formula: str
@@ -631,11 +569,6 @@ def score_mol_spec2fp_logodds(
     *,
     base_offset: float = 0.0,
 ) -> float:
-    """Exact big-endian Morgan2-2048 Bayesian Log-Odds score for a parsed RDKit `Chem.Mol`.
-
-    Uses `rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)` matching
-    `data/e2s/isomers/fp.npy` bit-for-bit (`sum_j b_j * w_j + base_offset`).
-    """
     on_bits = list(_MORGAN2_2048_GEN.GetFingerprint(mol).GetOnBits())
     if not on_bits:
         return float(base_offset)
@@ -649,7 +582,6 @@ def rerank_proposals_spec2fp_logodds(
     base_offset: float = 0.0,
     top_k: int | None = None,
 ) -> list[AssembledProposal]:
-    """Rerank assembled proposals by exact `Spec2FP-LogOdds` Morgan2-2048 score."""
     if not proposals:
         return []
     w = np.asarray(weights, dtype=np.float32).reshape(2048)
@@ -703,11 +635,6 @@ def extract_query_cores(
     max_di_cores: int = 48,
     out_seed_canon_smiles: set[str] | None = None,
 ) -> tuple[list[_CoreAccum], list[_CoreAccum]]:
-    """Extract deduplicated 1-attachment and 2-attachment BRICS cores from analog + Pass-1 seeds.
-
-    Every kept core satisfies `F_core <= target_formula` componentwise with at least 1 heavy
-    atom remaining (`F_rem = target_formula - F_core`, `n_heavy(F_rem) >= 1`).
-    """
     target_heavy = formula_heavy_count(target_formula)
     mono_map: dict[tuple[str, int], _CoreAccum] = {}
     di_map: dict[tuple[str, int, int], _CoreAccum] = {}
@@ -840,13 +767,6 @@ def assemble_brics_synthons(
     spec2fp_base_offset: float = 0.0,
     pre_rerank_pool: int = 256,
 ) -> list[AssembledProposal]:
-    """Spectrum-guided formula-partitioned 2-/3-synthon assembly for a single query.
-
-    Guarantees:
-      - 100% of returned `AssembledProposal` molecules match `target_formula` exactly.
-      - Zero `metric_key` duplicates.
-      - Zero keys in `exclude_keys` (if provided).
-    """
     f_target = parse_formula_tuple(target_formula)
     if f_target is None or not seeds or top_k <= 0:
         return []

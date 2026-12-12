@@ -1,5 +1,3 @@
-"""Export FIT-only rooted fragments and completion-law parameters for a live deployment."""
-
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,9 +1,3 @@
-"""Independent development-only audit of raw 845 reach and native order.
-
-Only reads predictions after the proposal receipt has been pinned. The global
-mask is used solely to bound possible historical acquisition exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +21,6 @@ from scripts.v33.masked_policy import opaque
 
 
 def fit_matches(inputs, queries):
-    """Revisit the five rejected V4 donors in their original matching precision."""
     from casmi.retrieval.reflib_v2 import COPY_PREC, Reflib, is_query_copy_mask, prepare
     from casmi.v32.input import load_test_bags
     from casmi.v32.retrieval import bag_to_reflib_scans
@@ -145,7 +138,6 @@ def bind(digest, panel):
 
 
 def bootstrap(families, views, arms):
-    """One paired family resample for every method and fixed stratum."""
     _, group = np.unique(families, return_inverse=True)
     size = group.max() + 1
     rng = np.random.default_rng(20261211)
@@ -295,7 +287,7 @@ def evaluate(panel, views, offers, n, routes, touched):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--release-sha256", required=True)
     args = parser.parse_args()
     panel, views = input_order()

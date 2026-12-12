@@ -1,5 +1,3 @@
-"""Judge raw endpoint-sharing updates and their matched posterior objectives."""
-
 import argparse
 import json
 
@@ -139,7 +137,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("pin")
     parser.add_argument("role", choices=event.ROLES)

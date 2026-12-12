@@ -1,5 +1,3 @@
-"""Exposed diagnostic after both physical and calibrated transfer decisions are signed."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,6 @@ ROOT = trial.source.ROOT
 
 
 def attach(role, owner):
-    """Open only the exposed roles and previously certified answer mapping."""
     require(role in trial.source.ROLES, "unsupported population")
     prior = json.loads(rel_issue._read(trial.reference.ROOT / (role + "_grade.json"), PRIOR[role], 8 << 20))
     old = json.loads(rel_issue._read(trial.legacy.ROOT / (role + "_grade.json"), ORIGINAL[role], 16 << 20))
@@ -135,7 +132,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=trial.source.ROLES)
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

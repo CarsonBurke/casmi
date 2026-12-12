@@ -1,5 +1,3 @@
-"""Read exact cut and cascade geometry from immutable native fragment records."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -30,7 +28,6 @@ class FragmentRecord(NamedTuple):
 
 @njit(cache=True, nogil=True)
 def _cascade_parents(lo, hi, member, cuts, sizes, order):
-    """Find nearest strict supersets by scanning the shortest retained-atom posting suffix."""
     n_frag, n_atom = member.shape
     result = np.full((n_frag, PARENT_WIDTH), -1, dtype=np.int16)
     postings = np.empty((n_atom, n_frag), dtype=np.int32)
@@ -87,7 +84,6 @@ def _complement(lo: np.ndarray, hi: np.ndarray, n_atom: int) -> np.ndarray:
 
 
 def read_fragments(store, row: int, n_atom: int, max_cuts: int, bonds=None) -> FragmentRecord:
-    """Resolve packed cut bond IDs against the very same molecule's native bond order."""
     low, high, cuts, cut_ids, formula_ids = store.fragments(row)
     if max_cuts != MAX_K:
         use = cuts <= max_cuts
@@ -116,8 +112,6 @@ def read_fragments(store, row: int, n_atom: int, max_cuts: int, bonds=None) -> F
 
 
 class FragmentBatchArrays:
-    """Populate consistent padding for fit, held, DB, and generated packed graphs."""
-
     def __init__(self, b: int, k: int, f: int, a: int):
         shape = (b, k, f)
         self.mask = np.zeros((*shape, a), bool)

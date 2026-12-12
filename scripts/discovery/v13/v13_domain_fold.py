@@ -1,5 +1,3 @@
-"""Project exposed native out-of-fold predictions. No answers or full-population scores."""
-
 import polars as pl
 
 from casmi import usage

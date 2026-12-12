@@ -1,5 +1,3 @@
-"""Production-only permutation fit on signed FIT and deployment positive structures."""
-
 import json
 import sys
 from time import perf_counter

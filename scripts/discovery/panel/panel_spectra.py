@@ -1,10 +1,3 @@
-"""A measured TRAIN sampler for the frozen panel allowlist.
-
-Each index yields one authenticated owner-complete block. The original scan
-axis means physical SpectrumStore positions, never the metadata spec_id field.
-A writer's local row numbers index only the returned block.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +28,6 @@ def _require(ok: bool, message: str) -> None:
 
 
 def observed_sources() -> dict[str, str]:
-    """Authenticate the physical namespaces expected by Allowlist.require_pairs."""
     meta = receipt.file_digest(CORPUS / "meta.parquet")["sha256"]
     structures = receipt.file_digest(STRUCTURES)["sha256"]
     _require((meta, structures) == (allowed.METADATA_SHA, allowed.STRUCTURES_SHA), "changed input namespace")
@@ -49,7 +41,6 @@ def _array(root: Path, name: str, dtype: str, ndim: int = 1) -> np.ndarray:
 
 
 def _digest(columns: dict[str, np.ndarray]) -> str:
-    """Bind names, dimensions, types and all bytes, including missing CE encodings."""
     state = hashlib.sha256()
     for name, values in columns.items():
         state.update(json.dumps([name, values.dtype.str, values.shape]).encode())
@@ -94,7 +85,6 @@ class TrainingBatch:
         return _digest({f.name: getattr(self, f.name) for f in fields(self) if f.name != "_vocab"})
 
     def writer(self, vocab):
-        """Native measured V5 inputs, retaining the raw arrays separately."""
         from casmi.aligned.pack import PEAKS_LOSSLESS, Acquired
 
         return Acquired.of(self, np.arange(len(self), dtype=np.int64), vocab, peaks=PEAKS_LOSSLESS)
@@ -148,8 +138,6 @@ def _metadata(root: Path, access: allowed.Allowlist, sources: dict) -> tuple[pl.
 
 
 class _Projection:
-    """Only this internal boundary holds source maps. Every returned array is a detached fit projection."""
-
     def __init__(self, root: Path, access: allowed.Allowlist, sources: dict):
         frame, self.vocab = _metadata(root, access, sources)
         self.mz = _array(root, "mz", "<f8")
@@ -212,8 +200,6 @@ def _header(sources: dict, projection: _Projection) -> dict:
 
 
 class TrainingSpectra:
-    """Index blocks by number for a disjoint worker partition or iterate in physical owner order."""
-
     def __init__(self):
         raw = RELEASE.read_bytes()
         _require(hashlib.sha256(raw).hexdigest() == RECEIPT_SHA, "changed measurement receipt")
@@ -261,7 +247,7 @@ def main():
 
     from casmi import usage
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--writer-check",
         action="store_true",

@@ -1,15 +1,3 @@
-"""Unit tests for `SpecGen v1` (Open-NP Pretrained + Frozen SpecUni-Trunk C3 Generator, Zero DPO).
-
-Verifies:
-  1. Strict V4 zero-exposure guard (`assert_zero_exposure` rejects any overlap, passes on disjoint sets).
-  2. Zero-init `SpecUniMemoryAdapter` parity (output is identically 0 at init for arbitrary `qp`,
-     gives identical logits for distinct `qp_a != qp_b`, and receives non-zero gradient on step 1).
-  3. `apply_analog_dropout` masking (`drop_prob=0` identity, `drop_prob=1` full pad/zero, partial drop).
-  4. `FormulaConstrainedGrammar` decoding finiteness & exact validity under `SpecGenWriter` with
-     `extra_memory` + `extra_mask`.
-  5. `SpecGenWriter` `prior_logits` + `grammar_smoothed_nll_loss` finiteness and zero-NaN gradients.
-"""
-
 from __future__ import annotations
 
 import numpy as np

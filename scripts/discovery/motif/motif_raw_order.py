@@ -1,5 +1,3 @@
-"""Commit the evidence-ranked prefix at its actual owner-local physical positions."""
-
 from __future__ import annotations
 
 import argparse
@@ -114,7 +112,7 @@ def load(bank, fit, tape, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     opts = parser.parse_args()

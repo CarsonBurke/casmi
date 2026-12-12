@@ -1,5 +1,3 @@
-"""Compare the 48-peak calibration with eligible or full-scan support on fixed fit components."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,8 +53,6 @@ class Projection:
         )
 
     def take(self, ids):
-        """Restore original position order, including interleaved selected and excluded peaks."""
-
         def rows(off):
             lengths = off[ids + 1] - off[ids]
             bounds = np.r_[0, np.cumsum(lengths)]
@@ -116,7 +112,6 @@ def baseline_model():
 
 
 def subsets(obs, g, bounds, code):
-    """Global Forward channels stay fixed even when no local rows qualify."""
     for name, last in (("base", 0), ("eligible", 1), ("packed", 2)):
         if last == 2:
             yield name, (obs, g, bounds)
@@ -126,7 +121,6 @@ def subsets(obs, g, bounds, code):
 
 
 def nested(names, base, eligible):
-    """Keep the exact 48 coordinates and learn an additional signed correction for the change."""
     local = pc.arm_indices(names, "conditional")
     local[:4] = False
     require(np.array_equal(base[:, :4], eligible[:, :4]), "changed global scores")
@@ -135,7 +129,6 @@ def nested(names, base, eligible):
 
 
 def extract(data, ids, block=768):
-    """Only reduce selected scans. Check swap and single-scan invariance on each block."""
     chunks = {}
     counts = {}
     swaps = 0
@@ -199,7 +192,7 @@ def train(extension_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("extension_sha")
     args = parser.parse_args()
     with Scope() as scope:

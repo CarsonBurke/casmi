@@ -1,5 +1,3 @@
-"""One shared physical pack for scans, directed neutral moments and complete native topology."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -67,8 +65,6 @@ def portable(reader):
 
 
 class Pack:
-    """All tensors reside on the device once, using the exact 128-profile issue schedule."""
-
     def __init__(self, virtual, paired, scan, transitions, graph):
         self.virtual = virtual
         first = self.first = cleavage_pack.Store(virtual, virtual.sites, "cuda")
@@ -126,7 +122,6 @@ class Pack:
 
     @torch.no_grad()
     def evaluate(self, call, *, native_bf16=None):
-        """Each callback receives one materialized batch. Restore all outputs before pricing."""
         native = torch.cuda.get_device_capability()[0] >= 8 if native_bf16 is None else native_bf16
         bad = torch.zeros((), dtype=torch.bool, device="cuda")
         values = []

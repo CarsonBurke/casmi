@@ -1,5 +1,3 @@
-"""Bind native W1 leading positions to distinct literals and old axis receipts."""
-
 from pathlib import Path
 
 import numpy as np

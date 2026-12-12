@@ -1,5 +1,3 @@
-"""Use only intensity-assignment evidence that reverses sign with the measurement."""
-
 import json
 import math
 import sys

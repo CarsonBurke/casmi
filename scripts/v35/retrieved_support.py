@@ -1,9 +1,3 @@
-"""How much could censoring change TRAIN reach and MRR@25 on the same owners?
-
-These deterministic envelopes concern restoring rows to an already scored
-slate. No claim about which rows are safe, refitting, or withheld owners.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,19 +8,6 @@ from scripts.v35.retrieved_grade import PAIRS
 
 
 def bounds(start, target, arms, *, full_width, full_present):
-    """Consume the same certified arrays as retrieved_grade.grade.
-
-    Literal restoration takes original metric-key matches at face value.
-    Canonical restoration trusts only certified labels. A missing answer
-    could occur in any removed row, including on a literal miss. Width loss
-    also includes aliases and disallowed rows, so this is an outer bound.
-
-    Frozen comparisons keep existing representatives and their ordering and
-    ties against the answer. Each omitted row can add at most one rival.
-    Reranking allows arbitrary order on changed slates (e.g. a new maximum
-    changes every peak-relative feature). Both retain all certified keys.
-    Returned intervals are all-owner averages, with no uncertainty sampling.
-    """
     start, y, raw, literal = map(np.asarray, (start, target, full_width, full_present))
     require(
         start.ndim == 1

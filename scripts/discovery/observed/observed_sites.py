@@ -1,11 +1,3 @@
-"""Read selected catalogue drawings in one sequential mount pass.
-
-Rows are in native graph order. Atom bytes, bond endpoints, order, conjugation
-and ring membership all round-trip. No graph store, local caches, chemistry or
-queries are needed to open the asset. The optional site view uses the same
-contraction as training. Use ordered() when the raw graph is needed as well.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +51,6 @@ def _decode(rows, offsets, labels, raw, ao, atoms, bo, bond, feat):
 
 
 def unpack(blob, count, rows):
-    """Recover all 9 atom and 3 bond fields for selected rows of one inflated tile."""
     rows = np.asarray(rows)
     require(
         0 < count <= TILE
@@ -102,7 +93,6 @@ def unpack(blob, count, rows):
 
 
 def ordered(root, sid, pin):
-    """Yield (request slice, native CSR columns) for sorted unique physical ids."""
     root = Path(root)
     sid = np.asarray(sid)
     require(
@@ -143,7 +133,6 @@ def ordered(root, sid, pin):
 
 
 def read(root, sid, pin):
-    """Native physical structure ids to uint8 [...,48,8] positions. -1 is padding."""
     from scripts.discovery import rel_sites
 
     sid = np.asarray(sid)

@@ -1,5 +1,3 @@
-"""Lock four runs with an empty training inventory before the custody-only judge starts."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ def physical(scans, name):
 
 
 def one(scans, folder, name):
-    """Same filenames and procedure for all arms. Training files never enter the isolated root."""
     with tempfile.TemporaryDirectory(dir=folder.parent) as work:
         root = Path(work).resolve()
         for source in [*(INDEX / f for f in (*TABLES, "index.json")), SITES, ROOT / "sites.json"]:

@@ -1,5 +1,3 @@
-"""Historical grade of adjacent rank crossings supported by shared measured parents."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 

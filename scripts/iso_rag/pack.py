@@ -1,4 +1,3 @@
-"""Pack certified spectral donors onto a frozen candidate and acquisition slate."""
 from __future__ import annotations
 
 import argparse
@@ -98,7 +97,7 @@ def _pack_input(spec_path: Path, out: Path, fingerprint, open_store, workers: in
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, action="append", required=True, help="signed input inventory; repeat for shards")
     parser.add_argument("--out", type=Path, action="append", required=True, help="output for the corresponding input")
     args = parser.parse_args()

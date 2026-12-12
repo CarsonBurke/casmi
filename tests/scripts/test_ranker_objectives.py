@@ -1,5 +1,3 @@
-"""scripts/ranker/objectives.py against LightGBM's own lambdarank and against finite differences."""
-
 import sys
 from pathlib import Path
 
@@ -11,7 +9,6 @@ import objectives  # noqa: E402
 
 
 def lists(seed=0, queries=6, size=40, extra=0):
-    """`queries` lists of `size` rows, one true row each, plus `extra` more true rows in each odd query."""
     rng = np.random.default_rng(seed)
     qids = np.repeat(np.arange(queries), size)
     label = np.zeros(len(qids), np.int32)
@@ -25,7 +22,6 @@ L2 = 1.0
 
 
 def native_step(qids, label, init, weight):
-    """Leaf of each row and leaf values of one LightGBM lambdarank tree grown on the row index."""
     x = np.arange(len(qids), dtype=np.float64)[:, None]
     ds = lgb.Dataset(x, label=label, group=np.bincount(qids), weight=weight, init_score=init)
     p = {"objective": "lambdarank", "lambdarank_truncation_level": objectives.TRUNCATION, "num_leaves": len(qids),
@@ -36,9 +32,6 @@ def native_step(qids, label, init, weight):
 
 
 def test_key_ndcg_per_row_matches_lightgbm():
-    """Gradients and Hessians against LightGBM's leaf values, -sum(g) / (sum(h) + L2) per leaf: the per-query norm,
-    the ideal-DCG scaling and same-label pairs all show (odd queries have three true rows). Weights are large so
-    that g dominates L2."""
     qids, label, keys, init = lists(extra=2)
     weight = np.repeat(np.linspace(5.0, 20.0, 6), 40)
     meta = objectives.ListMeta.build(qids, label, keys, weight, per_row=True)

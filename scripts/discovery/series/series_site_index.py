@@ -1,5 +1,3 @@
-"""All-site support without catalogue membership. Store parent digests solely for self exclusion."""
-
 import numpy as np
 
 from casmi import usage

@@ -1,9 +1,3 @@
-"""Retrieve catalogue parents from measured precursor channels and exact edit deltas.
-
-All local edits sharing a composition change use one interval and one evidence
-calculation per target composition. The target has no catalogue address here.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,7 +22,6 @@ class Parents:
 
 
 def inventory(grid, admitted, banned):
-    """Intersect a public source selection with the representative prefix and global veto."""
     if (
         admitted.dtype.kind != "i"
         or admitted.ndim != 1
@@ -61,7 +54,6 @@ class Routes:
 
 
 def _intervals(grid, index, channel, measured):
-    """Preserve the target-side 20 ppm / .004 Da window, even for a large atom replacement."""
     carrier = chem.parse_adduct(channel.adduct)
     neutral = carrier.neutral_mass(measured) - channel.shift / carrier.n_mol
     half = np.maximum(20e-6 * neutral, 0.004)
@@ -125,7 +117,6 @@ def _score(grid, index, q, ad, pmz, vocab, depth):
 
 
 def routes(grid, index, observed, batch, *, depth=0, block=32):
-    """Yield disjoint contiguous owner tiles, including unindexed target compositions."""
     if depth < 0 or block < 1:
         raise ValueError("invalid route budget")
     if batch is None or not len(index.groups):

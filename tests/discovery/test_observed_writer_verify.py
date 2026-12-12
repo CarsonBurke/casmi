@@ -1,5 +1,3 @@
-"""Price tolerance cannot hide membership, support or rank drift."""
-
 import numpy as np
 import pytest
 

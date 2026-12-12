@@ -1,5 +1,3 @@
-"""Issue separate equal-cost conditional menus, then materialize each new graph once."""
-
 from __future__ import annotations
 
 import argparse
@@ -50,7 +48,6 @@ def binding():
 
 
 def cached(menu, lex):
-    """Only physical features are reused across releases. No labels or other models' scores."""
     inventory, base = graphs.align(menu["formula"], lex, graphs.reuse.previous())
     require(np.array_equal(menu["group"], base["group"]), "different formula axis")
     meta = json.loads(checked(graphs.reuse.ROOT / "release.json", graphs.reuse.SUPPORT).read_bytes())
@@ -118,7 +115,6 @@ def check(handle, ptr, limit):
 
 
 def route_map(decisions, control, extra):
-    """Positive indices address original slots. Negative indices use -(novel slot + 1)."""
     return np.where(decisions >= 0, decisions + control, decisions - extra)
 
 
@@ -265,7 +261,7 @@ def load(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     profile = parser.parse_args().command == "profile"
     with TemporaryDirectory(dir=ROOT, prefix=".menus-") as tmp, usage.Scope() as scope:

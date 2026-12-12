@@ -1,5 +1,3 @@
-"""Joint stream ordering, pad recovery and byte parity with split pathways."""
-
 import numpy as np
 import pytest
 

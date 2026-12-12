@@ -1,5 +1,3 @@
-"""Read-only signed 128-position proposals, matched by source contract and original roster."""
-
 import json
 from pathlib import Path
 

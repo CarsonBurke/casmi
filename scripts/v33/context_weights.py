@@ -1,10 +1,3 @@
-"""CPU diagnostic of the trained 35964 Stream B, only on the signed development roster.
-
-Run by path with the pinned code and admission settings in the context-weights record.
-Interventions act on the real nonlinear head. The restored full and prior-cleared
-scores must match independent unmodified calls. Never publish owner-level scores.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,8 +47,6 @@ COLUMNS = {
 
 @dataclass
 class State:
-    """Sufficient inputs to the scoring head. No target or owner fields."""
-
     ll: torch.Tensor
     ctx: torch.Tensor
     valid: torch.Tensor
@@ -91,7 +82,6 @@ class State:
 
 
 def rotate(state: State):
-    """Rotate intact records within each blinded (bag, formula, source) group."""
     width = state.valid.shape[1]
     group = state.same.to(torch.int8).argmax(-1) * 2 + (state.ctx[..., 0] > 0.5).long()
     group = group.masked_fill(~state.valid, 2 * width)
@@ -105,7 +95,6 @@ def rotate(state: State):
 
 
 def _collect(head, state):
-    """Retain the actual nonlinear gate and the three per-channel comparison blocks."""
     captured = {}
 
     def hook(name):
@@ -131,11 +120,6 @@ def _collect(head, state):
 
 @torch.no_grad()
 def replay(head, state: State, *, compact=False):
-    """Zeroing a channel zeros its raw and both margin columns exactly.
-
-    A permutation within the same group also permutes the two leave-one-out
-    comparisons. This saves repeatedly running the quadratic formula reducer.
-    """
     if head.training or tuple(head.prior_clear_col_indices) != PRIOR:
         raise ValueError("Expected the fixed eval-mode clearing policy")
     if (state.ctx[..., 12:19] != 0).any() or (state.ctx[..., 23:] != 0).any():
@@ -220,7 +204,6 @@ class Grades:
 
 
 def grade(state, scores, targets, formulas):
-    """Macro accuracy against same-formula rivals, counting ties as a half."""
     values = np.stack([x.numpy() for x in scores.values()], 1)
     i = np.arange(len(targets))
     t = np.asarray(targets)
@@ -243,7 +226,6 @@ def grade(state, scores, targets, formulas):
 
 
 def allocations(table):
-    """Exact Shapley values of the three interventions at fixed physical state."""
     parts = {k: np.zeros_like(table["full"]) for k in ("source", "route", "prior")}
     for path in permutations(range(3)):
         i = 0
@@ -255,7 +237,6 @@ def allocations(table):
 
 
 def _intervals(formula, contrasts):
-    """Paired formula-cluster bootstrap of equally weighted destination means."""
     labels, ids = np.unique(formula, return_inverse=True)
     if len(labels) < 2:
         return {}
@@ -318,7 +299,7 @@ def _verified(live):
     from scripts.v33 import eval_joint_v33_panel as panel
 
     for module, sha in (
-        (swap, "fc2e5b2b4ff56ef1bc67dfa0d0f045ce4568614aafa21bcd09b8bffa07e74510"),
+        (swap, "804014ddab9695345a7408fa8d4859e9227c201bb970a48dc3ea31e96d33a99b"),
         (swap.joint, "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (pair, "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
         (panel, "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c"),
@@ -343,7 +324,7 @@ def _verified(live):
         for module, sha in (
             (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
             (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
-            (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
+            (physics_v5, "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
         ):
             _check_hash(Path(module.__file__), sha)
         expected = {
@@ -473,7 +454,6 @@ def first_permutation(bags, meta):
 
 
 def live_score(model, ms, spectra, original, bag, swapped):
-    """Both acquisitions get the original candidate menu. Grade only after the replay."""
     anon = replace(bag, target=-1, fold_id=-1, owner_id="", bag_formula="")
     out = model([anon], ms, spectra, return_debug=True, clear_priors=swapped)
     state = State(
@@ -543,7 +523,7 @@ def live():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("live", "tied"))
     mode = parser.parse_args().mode
     with torch.no_grad():

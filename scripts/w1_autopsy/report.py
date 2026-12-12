@@ -1,5 +1,3 @@
-"""Read W1 fixed-slate expected reciprocal-rank gaps by exact evidence role."""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +50,6 @@ def section(rows: pl.DataFrame, arms: tuple[str, ...], contrasts: tuple[tuple[st
 def crossed(
     strict: pl.DataFrame, arms: tuple[str, ...], contrasts: tuple[tuple[str, str], ...],
 ) -> list[dict]:
-    """Every observed pool/member/role cell contributes to the exact overall gap."""
     cells = []
     den = len(strict)
     for (pool, member, case), group in strict.with_columns(role()).partition_by(
@@ -132,7 +129,7 @@ def run(data: Path, out: Path, include_v3: bool) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--include-v3", action="store_true")

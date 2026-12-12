@@ -1,12 +1,3 @@
-"""Analog editing: structures one biotransformation away from a seed structure.
-
-Novel natural products (test class 3) are overwhelmingly close analogs of known ones: an extra or
-missing methyl, hydroxyl, sugar or acyl group, a reduced or oxidised bond, or a substituent at a
-different position. Each edit has a fixed formula delta, so for a query of known mass the seeds are
-database structures at (query mass - edit mass), and every applicable site yields an exact-mass
-product. `positional` edits (delta 0) move a terminal group to every other valid site.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -19,8 +10,6 @@ from casmi.chem import MONOISOTOPIC, formula_mass, parse_formula
 
 @dataclass(frozen=True)
 class Group:
-    """A substituent attached through its first atom by a single bond, replacing an H on the host."""
-
     name: str
     smiles: str
     hosts: frozenset[str]
@@ -74,7 +63,6 @@ def _hosts(mol: Chem.Mol, group: Group) -> list[int]:
 
 
 def attach(mol: Chem.Mol, group: Group) -> Iterator[str]:
-    """Products with `group` attached at every valid host atom (replacing one H)."""
     frag = Chem.MolFromSmiles(group.smiles)
     for idx in _hosts(mol, group):
         rw = Chem.RWMol(Chem.CombineMols(mol, frag))
@@ -89,7 +77,6 @@ def attach(mol: Chem.Mol, group: Group) -> Iterator[str]:
 
 
 def _terminal_group_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | None:
-    """Atoms on `root`'s side of the bond root-anchor, if that side is acyclic w.r.t. the bond."""
     seen, stack = {root}, [root]
     while stack:
         a = stack.pop()
@@ -105,11 +92,6 @@ def _terminal_group_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | 
 
 
 def detach(mol: Chem.Mol, group: Group) -> Iterator[tuple[str, int]]:
-    """Products with one copy of `group` removed (its host regains an H); also yields the host index.
-
-    The removed side must match the group exactly: same atom count and a substructure match rooted at
-    the attachment atom (stereochemistry ignored, so stereo-annotated sugars and acyls match).
-    """
     pattern = _PATTERNS[group.name]
     n = pattern.GetNumAtoms()
     matches = {(m[0], frozenset(m)) for m in mol.GetSubstructMatches(pattern, uniquify=False, maxMatches=10000)}
@@ -172,7 +154,6 @@ def redox(mol: Chem.Mol, kind: str) -> Iterator[str]:
 
 
 def _signed(delta: str) -> dict[str, int]:
-    """'-H2' -> {'H': -2}; '' -> {}."""
     if not delta:
         return {}
     sign = -1 if delta.startswith("-") else 1
@@ -209,7 +190,6 @@ _GROUP = {g.name: g for g in GROUPS}
 
 
 def apply_edit(smiles: str, edit: Edit) -> set[str]:
-    """All products of `edit` on `smiles` (canonical SMILES), excluding the seed itself."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return set()

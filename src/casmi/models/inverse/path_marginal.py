@@ -1,17 +1,3 @@
-"""Shared activity uncertainty between formulas, native odds within a formula.
-
-One reader, one chemistry pass. In a virtual carrier batch use corrections() on
-the original two-boundary reader, or activity() with an existing reader's
-sufficient statistics. Restore both channels to the *same* physical owner and
-candidate order before prices(). A normalization over a virtual subset can omit
-a competing formula and changes the answer.
-
-The first output is the ordinary physical logit. The second is the difference
-between the marginal and ordinary logits in the same floating point precision.
-Thus calibrated priors enter once, after restoring and widening the channels.
-No answer metadata, checkpoint, fixed batch width or policy driver is needed.
-"""
-
 from __future__ import annotations
 
 import math
@@ -25,17 +11,6 @@ QUADRATURE = ((0.25, 1), (0.5, 4), (1.0, 6), (2.0, 4), (4.0, 1))
 
 
 def activity(mass: Tensor, integral: Tensor, weight: Tensor, scans: Tensor) -> Tensor:
-    """Return [2,B,K] native logits and marginal corrections.
-
-    mass is the sum of all assignments to each measured ion, [B,K,N] or flat.
-    integral [B,K] includes the entire predicted foreground. weight [B,N] is
-    zero for padding. scans [B] sets the shared log-score temperature.
-
-    The latent multiplier is shared by all peaks and channels in a candidate's
-    acquisition. Scale *after* log integration. The center is computed once.
-    Gradients flow through mass, integral, weights and the shared log mixture.
-    Mark features and feedback are computed once at nominal activity.
-    """
     if (
         integral.ndim != 2
         or weight.ndim != 2
@@ -63,14 +38,6 @@ def activity(mass: Tensor, integral: Tensor, weight: Tensor, scans: Tensor) -> T
 
 
 def corrections(net, primary, peaks, environment, second) -> Tensor:
-    """Apply the independent or coupled path_reader to a packed virtual batch.
-
-    Arguments are identical to path_reader.Reader.forward. The returned channel
-    axis precedes [B,K]. The reader's ordinary forward returns only the
-    conditional score, so this adapter stops at the corresponding physical
-    intensities. Readers with modified rates or reliability must call activity
-    on their own intensities to avoid silently bypassing those changes.
-    """
     from casmi.inverse import path_reader
 
     if callable(getattr(net, "rates", None)):
@@ -104,17 +71,6 @@ def corrections(net, primary, peaks, environment, second) -> Tensor:
 
 
 def prices(groups: np.ndarray, base: np.ndarray, changes: np.ndarray) -> np.ndarray:
-    """CPU emission on restored physical positions.
-
-    groups and base are [owners,K] signed formula IDs (-1 padding) and original
-    pre-reader scores. changes is [2,owners,K] from activity. Padded columns
-    must be zero in base and both changes. Output is FP64 with zero padding.
-    Sparse formula IDs need neither a global bound nor contiguous positions.
-
-    Preserve the native owner log partition, including for metric tie rules.
-    For owner o and formula f, sum the new probabilities over f to obtain the
-    marginal probability of f. Conditional odds inside f remain the native ones.
-    """
     if (
         groups.ndim != 2
         or groups.shape != base.shape
@@ -158,16 +114,6 @@ def prices(groups: np.ndarray, base: np.ndarray, changes: np.ndarray) -> np.ndar
 
 
 def tensor_prices(groups: Tensor, base: Tensor, changes: Tensor) -> Tensor:
-    """Differentiable counterpart of prices for fixed-width training.
-
-    Inputs follow the CPU contract. Use the caller's groups >= 0 mask when
-    taking softmaxes or losses. The denominator for each owner is preserved.
-    In normalized cross-entropy the isomer term differentiates native logits
-    only. The formula term differentiates integrated logits. Compute the two
-    changes jointly, without detaching the subtracted native term. This keeps
-    both gradients correct for shared parameters. Maxima used for numerical
-    centering carry no gradient. Empty owners and padded slots contribute zero.
-    """
     if (
         groups.ndim != 2
         or groups.shape != base.shape

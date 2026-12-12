@@ -1,19 +1,3 @@
-"""Build the strictly V4 + Sealed-H2 zero-exposure `data/library_open_v2` Forward Positive Epoch.
-
-Zero-exposure contract (100% verified and recorded in `audit.json` & `manifest.json`):
-  1. Verifies SHA-256 of BOTH `data/library_open_v2/structures.parquet` AND the blind opaque H2 mask
-     `data/splits/h2_embargo_mask_library_open_v2.npy` (`True = DROP`: 0 exact-key, 0 Tan>=0.70,
-     0 multi-ring Murcko scaffold overlap against sealed H2; NEVER touches `data/splits/h2_frozen_*`).
-  2. Excludes ALL V4 blocked keys (`_build_strict_v4_blocked` + `blocked-keys.parquet`), `blocked-owners.npy`,
-     `blocked-copy-scans.npy`, `clean_series` held spectra, unsealed `W1`, `H1`, `NP500`, `z_np`,
-     `panel_enveda_ext_frozen`, `panel_policy_fresh`, `panel_gnps_fresh`, and `enveda-np-examples`.
-  3. Zero NIST / zero proprietary libraries (verifies `library_open_v2` open-only library whitelist).
-  4. Reuses shared `casmi.molstore.mol_cache()` (enumerating only missing SMILES once ever),
-     counts exact kinetic edges bit-for-bit matching `casmi.e2s.gpumatch.match`, packs the compressed
-     `steps.bin` positive epoch (`OmniShape`, `RaggedCollator`), builds `PeakFeatureSidecar` (`native14`),
-     and deletes the temporary `PackedStore` after verifying epoch round-trip.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -128,7 +112,6 @@ def count_edges_exact_cpu(
     tol_ppm: float = MATCH_PPM,
     tol_abs: float = MATCH_ABS,
 ) -> tuple[np.ndarray, int]:
-    """Exact bit-for-bit edge count & max window width matching `casmi.e2s.gpumatch.match`."""
     n = len(i_mol)
     out_edges = np.zeros(n, np.int64)
     out_max_win = np.zeros(n, np.int64)
@@ -249,7 +232,6 @@ def write_packed_spectra_fast(
     power: float = 0.5,
     workers: int = 8,
 ) -> PackedSpectra:
-    """Multi-threaded bit-exact equivalent of `PackedSpectra.write(..., features=False)`."""
     keep = PackedSpectra._kept(spectra, ids)
     lens = np.where(keep, np.minimum(np.diff(spectra.peak_off), max_peaks), 0).astype(np.int64)
     off = np.r_[0, np.cumsum(lens)].astype(np.int64)
@@ -290,7 +272,6 @@ def filter_clean_libopen2_structures(
     *,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Filter `library_open_v2/structures.parquet` with full `casmi.chem.metric_keys()` + `train_ik14s` opaque-H2 closure."""
     from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
 
     if st.height != len(h2_drop):
@@ -348,7 +329,6 @@ def filter_clean_libopen2_structures(
 
 
 def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
-    """Collect strictly V4+H2-clean HR singly-charged scans from `data/library_open_v2`."""
     repo_root = data_root.parent
     lib_dir = check_unsealed(data_root / "library_open_v2")
     st_path = lib_dir / "structures.parquet"
@@ -568,7 +548,6 @@ def make_plan_v6(
 
 
 def open_libopen2_epoch(path: Path) -> LibOpen2Epoch:
-    """Open and verify a finalized `forward-v6-libopen2-epoch-v1` directory without reading steps.bin."""
     path = path.resolve()
     manifest = json.loads((path / "manifest.json").read_text())
     if manifest["format"] != FORMAT or manifest["codec"] != list(STEP_CODEC):
@@ -914,7 +893,7 @@ def build_epoch(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v2"))
     ap.add_argument("--tmp", type=Path, default=Path("data/tmp/forward_v6_20261204/epoch_build_tmp"))

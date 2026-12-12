@@ -1,5 +1,3 @@
-"""Produce a local Compass kernel with the incumbent v13 non-rerun quota guard."""
-
 import hashlib
 import inspect
 import json

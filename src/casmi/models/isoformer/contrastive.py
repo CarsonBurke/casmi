@@ -1,18 +1,3 @@
-"""Donor-centred contrastive Spectrum <-> Structure Dual-Encoder head for `IsoFormer-E2E`.
-
-Gives `IsoFormer-E2E` a native cleavage-free (zero `MAX_K=3` / `MAX_FRAGMENTS` cliff!) global & substructure
-similarity channel directly coupling `Q_bag` peak representations (`z_spec`) with live `MoleculeEncoder`
-atom + global representations (`z_mol`):
-  - Multi-head attention pooling over `q_peak` `(B_q, P, d)` -> L2-normalized `z_spec (B_q, d_con)`.
-  - Multi-head attention pooling over heavy atoms `mol_tokens[:, 1:, :]` + `glob` -> L2-normalized `z_mol (M, d_con)`.
-  - Cosine similarity `s_con(q, c) = <z_spec(q), z_mol(c)> in [-1, 1]`, plus `ctx_mask`-only relative gaps
-    (`ctx_gap`, same-formula `ctx_fgap`) projected zero-init into `pooled`, a zero-init scaled direct logit skip
-    `r_con`, and a zero-init C3 absence delta into `absent_head`.
-  - Supervised via S2 donor-centred `isoformer_loss` (+ `truth_gauge`) and S3 present-bag CE with decoupled
-    temperature `tau_con = exp(log_tau_con)` (init `10.0`), eliminating both `ll_weighted` gradient starvation
-    and per-bit `Spec2FP` structural-prior drift.
-"""
-
 from __future__ import annotations
 
 import math
@@ -35,8 +20,6 @@ class MolContrastiveOut(NamedTuple):
 
 
 class MolContrastiveHead(nn.Module):
-    """Cleavage-free contrastive Spectrum <-> Graph dual-encoder head with zero-init outputs."""
-
     def __init__(
         self,
         d_model: int,
@@ -138,7 +121,6 @@ class MolContrastiveHead(nn.Module):
     def _pool_tokens(
         self, x: torch.Tensor, valid: torch.Tensor, q_lin: nn.Linear, v_lin: nn.Linear
     ) -> torch.Tensor:
-        """Multi-head attention pool `(N, L, D)` over `valid (N, L)` -> `(N, D)` in fp32."""
         N, L, D = x.shape
         H = self.pool_heads
         hd = D // H
@@ -150,7 +132,6 @@ class MolContrastiveHead(nn.Module):
     def encode_spec(
         self, q_peak: torch.Tensor, q_sum: torch.Tensor, peak_valid: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode query peak states -> `(z_spec_unit, raw_spec)` in fp32."""
         with torch.autocast(q_peak.device.type, enabled=False):
             q_pf = q_peak.float()
             spec_pool = self._pool_tokens(q_pf, peak_valid, self.spec_pool_q, self.spec_pool_v)
@@ -164,7 +145,6 @@ class MolContrastiveHead(nn.Module):
         fp_off: torch.Tensor,
         n_mols: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode CSR CountFP `(n_fp_mols,)` -> `(fp_delta, has_fp)` (supports both dense-GEMM MLP & legacy embedding_bag)."""
         dev = fp_off.device
         n_fp_mols = min(n_mols, fp_off.shape[0] - 1)
         if n_fp_mols <= 0 or fp_idx.numel() == 0:

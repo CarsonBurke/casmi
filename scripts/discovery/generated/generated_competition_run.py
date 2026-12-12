@@ -1,5 +1,3 @@
-"""Freeze all raw scores in both intensity conditions before opening any held target."""
-
 import json
 import os
 import subprocess

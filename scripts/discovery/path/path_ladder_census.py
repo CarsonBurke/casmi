@@ -1,5 +1,3 @@
-"""Physical coverage and compaction census without assignment or target access."""
-
 from __future__ import annotations
 
 import numpy as np

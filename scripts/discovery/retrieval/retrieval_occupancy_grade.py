@@ -1,5 +1,3 @@
-"""Judge new retrieval treatments against signed Duplex and unchanged Structure."""
-
 import argparse
 import json
 from types import SimpleNamespace
@@ -106,7 +104,7 @@ def run(trial, pin, fit):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--trial", choices=("occupancy", "response"), default="occupancy")
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)

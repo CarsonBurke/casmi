@@ -1,5 +1,3 @@
-"""Authenticated physical axes and streamed staging for the listwise peak reader."""
-
 import json
 from dataclasses import dataclass
 

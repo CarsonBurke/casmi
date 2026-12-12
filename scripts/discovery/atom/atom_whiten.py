@@ -1,5 +1,3 @@
-"""Inference with a learned covariance over ion evidence on the mixed 23-way menu."""
-
 import json
 import sys
 from time import perf_counter

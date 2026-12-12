@@ -1,5 +1,3 @@
-"""Train the open-set physical evidence law using FIT-only source-held measurements."""
-
 import argparse
 import json
 from pathlib import Path
@@ -34,7 +32,6 @@ def binding():
 
 
 def queries(owner, source, profile=False):
-    """Hold out all rows of the chosen library from every competitor."""
     n = owner.max() + 1
     held = np.full(n, source.max() + 1, dtype=np.int64)
     np.minimum.at(held, owner, source)
@@ -62,7 +59,6 @@ def compact(peaks, rows):
 
 
 def transitive(physical, owner, pmz, source, held, multi, peaks):
-    """Close same-owner copies through any third source, without reading outside FIT."""
     ix = np.flatnonzero(multi[owner])
     off, mz, power = compact(peaks, physical[ix])
     order = np.lexsort((pmz[ix], owner[ix]))
@@ -159,7 +155,6 @@ def extract(profile):
 
 
 def validate(x, owner, true, folds):
-    """Disjoint query-family diagnostics. Reference identities play no parameter role."""
     evidence = np.zeros(len(x))
     for f in np.unique(folds):
         take = folds[owner] == f

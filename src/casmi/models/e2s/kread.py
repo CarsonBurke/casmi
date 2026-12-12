@@ -1,48 +1,3 @@
-"""Reads of the fragment-kinetics trainer (`casmi.e2s.ktrain`; `docs/history/fragment-kinetics-trainer-2026-11-12.md`,
-sections 3, 5 and 7): from a raw read (per-cell summed log-likelihoods, prior scores, noise-gate means, the NLL
-guard's spectra) and its static index, everything a checkpoint reports and the gates that make it eligible.
-
-    python -m casmi.e2s.kread runs/e2s/ktrain/full     # the run's reads, summarised
-    python -m casmi.e2s.kread RUN --held-free [--reference READ.npz]  # sel with and without the guard's S1 truths
-
-Reference. A read is judged against a reference read at the same step: the full arm against the mle arm (the
-matched control: same model, data, steps and schedule), the mle arm against fwd-v2's base read. Base is reported
-for context in both; it gates nothing for the full arm (a fresh trunk weaker than fwd-v2 must not disqualify the
-CE). Every comparison is paired (the same queries, rows and spectra in both reads) and carries its SE; a delta
-under 2 paired SE is "unresolved" (decided by the design analysis, not by the run).
-
-S1 (ksel's selection set). Per query, rivals by set: "all" (slice and generated rows), "generated", "slice", "multi"
-(all plus 64 uniform other-formula rows within 10 ppm) and "multi_full" (the window's beat rate scaled to its full
-size: an estimate). Scores: u (summed log-likelihood over the read's spectra) plus lambda x the prior head's score.
-lambda is cross-fitted: two fixed halves of the queries, each read at the lambda that maximises sel on the other
-half; lambda = 0 (u alone) is reported beside it. Reads: own (the query's spectra) and swap (each donor's spectra,
-the donor's own structure left out of the rivals; per query the mean over its donors, u alone): the truth's rank
-under a donor's spectra is what the structure alone earns.
-  RR       reciprocal rank at 25 with expected ties (`casmi.metric.expected_rr`); top1 = P(rank 1) with ties.
-  sel      0.5 (RR e180 + RR other), own, all rivals.
-  dep      the spectrum-dependent part: own RR - swap RR.
-  gates    NLL guard: the paired per-spectrum NLL excess over the reference on S1's truths' own spectra, plus 2 SE
-           (clustered by query), within `tol` nats. Swap gate: the swap RR gain over the reference + its SE <= .01. e180 rule: e180 own RR
-           minus the reference's, minus its SE, >= -.03. Pass: the dep gain over the reference on generated rivals
-           >= 2 SE. Eligible: NLL guard, swap gate and e180 rule.
-S2 (held-out kgroups lists; no arm trains on their members or sees their truths). Own and swap (the donor another
-member of the list, both truths left out of the rivals) RR and top1, split by whether the truth is listed drawn.
-  probes   P1 (source): among S2's reached database compounds (kind reach_db), drawn form vs database form: the
-           same population in two representations, so any separation is a source cue (chance .5). P2 (the doc's
-           probe): drawn truths vs drawn negatives (real molecules vs generated: naturalness and source together).
-           Each by the prior head's score; by the noise gate (per row, its mean logit over the list's reading
-           members' spectra); by u (per row, the mean over the list's reading members, other than the
-           member it is the truth of, of u minus that member's list mean: spectra unrelated to the row, so a
-           structure-only score); and by a cross-fitted logistic regression on the trunk's molecule state (5 folds by
-           list group). AUC with its Hanley-McNeil SE (rows of a list are not independent: the SE is a floor).
-  gate     the noise gate's mean logit by row kind (S1 own reads; S2 by kind and drawn): a gate that separates drawn
-           from database rows (P1 by the gate) would let the CE use the gate as a source cue.
-Memorisation: the truth-minus-best-rival margin per spectrum of R training members (memo) against S2 members'.
-fp32: top1 agreement and Spearman per query of bf16 against fp32 on S1's own lists; max |d log-likelihood|.
-S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them,
-and fp32 only those read with `KConfig.fp32_reads`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -66,7 +21,6 @@ REACH_DB = 5
 
 
 def nll_noise(nll: np.ndarray, halves: int = 1000, seed: int = 0) -> float:
-    """The spread of the mean NLL between random halves of the spectra, halved: the noise of a mean over them."""
     rng = np.random.default_rng(seed)
     n = len(nll)
     d = []
@@ -77,7 +31,6 @@ def nll_noise(nll: np.ndarray, halves: int = 1000, seed: int = 0) -> float:
 
 
 def ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, rival: np.ndarray, nq: int):
-    """Per query: rivals above the truth, rivals tied with it (`casmi.metric.place`), and whether the read exists."""
     t = np.full(nq, np.nan)
     t[q[is_true]] = score[is_true]
     tq = t[q]
@@ -99,7 +52,6 @@ def mean_se(x: np.ndarray) -> dict:
 
 
 def verdict(d: dict) -> dict:
-    """A paired delta's verdict: "unresolved" under 2 SE, else "gain" or "loss"."""
     z = d["mean"] / d["se"] if d["se"] and np.isfinite(d["se"]) else float("nan")
     return d | {"z": z, "verdict": "unresolved" if not abs(z) >= 2 else ("gain" if z > 0 else "loss")}
 
@@ -118,15 +70,12 @@ def paired(a: np.ndarray, b: np.ndarray, sel: np.ndarray | None = None) -> dict:
 
 
 def paired_sel(a: np.ndarray, b: np.ndarray, e180: np.ndarray) -> dict:
-    """The paired delta of sel = 0.5 (mean over e180 + mean over the rest), with its SE."""
     e, o = mean_se(np.where(e180, a - b, np.nan)), mean_se(np.where(~e180, a - b, np.nan))
     return verdict({"mean": 0.5 * (e["mean"] + o["mean"]), "se": 0.5 * float(np.hypot(e["se"], o["se"])),
                     "n": e["n"] + o["n"]})
 
 
 class S1:
-    """Per-query RR and top1 of S1 reads, by rival set, for one raw read."""
-
     HALVES_SEED = 0
 
     def __init__(self, index: dict, raw: dict):
@@ -139,7 +88,6 @@ class S1:
         self.half = np.random.default_rng(self.HALVES_SEED).permutation(self.nq) < self.nq // 2
 
     def per_query(self, score: np.ndarray, rivals: str, drop: np.ndarray | None = None) -> dict[str, np.ndarray]:
-        """RR and top1 per query (NaN where the read is missing); `drop`: cells left out of the rivals."""
         keep = np.ones(len(score), bool) if drop is None else ~drop
         if rivals == "multi_full":
             b_all, t_all, ok = ranks(score, self.q, self.true, np.isin(self.kind, RIVALS["all"]) & keep, self.nq)
@@ -155,8 +103,6 @@ class S1:
         return self.per_query(self.u[:, 0] + lam * self.prior, rivals)
 
     def lambdas(self, lambdas) -> tuple[float, float]:
-        """Cross-fitted lambda: for each half of the queries, the lambda maximising sel (own, all rivals) on the
-        other half (ties: the smallest)."""
         best = []
         for h in (True, False):
             fit = self.half != h
@@ -165,12 +111,10 @@ class S1:
         return best[0], best[1]
 
     def own_x(self, rivals: str, lams: tuple[float, float]) -> dict[str, np.ndarray]:
-        """Own reads, each half at its cross-fitted lambda."""
         a, b = self.own(rivals, lams[0]), self.own(rivals, lams[1])
         return {k: np.where(self.half, a[k], b[k]) for k in a}
 
     def swap(self, rivals: str) -> dict[str, np.ndarray]:
-        """Mean over each query's donors (u alone: the prior is never part of the swap-controlled read)."""
         per = [self.per_query(self.u[:, r], rivals, self.donor_row[:, r]) for r in range(1, self.u.shape[1])]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -179,8 +123,6 @@ class S1:
 
 
 def s1_subset(index: dict, raw: dict, keep_q: np.ndarray) -> tuple[dict, dict]:
-    """The index and an S1 read (`Reader.__call__(full=False)`'s fields) restricted to the queries `keep_q`
-    (renumbered in order): what `kread.summarise` reads of a fast read, and of its reference's read."""
     q = index["s1_q"]
     cells = keep_q[q]
     new_q = np.cumsum(keep_q) - 1
@@ -195,10 +137,6 @@ def s1_subset(index: dict, raw: dict, keep_q: np.ndarray) -> tuple[dict, dict]:
 
 
 def s1_held(exclude: Exclusion, sel: Path) -> np.ndarray:
-    """Per S1 query (the reads' order: by qid) whether `exclude` holds its truth: its corpus structure, or the key
-    its list gives the truth (49 of ksel's 882 list keys differ from the corpus's; 7 of the series guard's 102 held
-    truths are held by the corpus's alone). A guarded run never trained on these truths and an unguarded one may
-    have, so runs are also paired without them (`subset_sel`)."""
     q = pl.read_parquet(sel / "queries.parquet", columns=["qid", "mol_id"]).sort("qid")
     truth = pl.read_parquet(sel / "lists.parquet", columns=["qid", "ik14", "is_true"]).filter("is_true")
     t = q.join(truth, on="qid", how="left", maintain_order="left")
@@ -209,14 +147,12 @@ def s1_held(exclude: Exclusion, sel: Path) -> np.ndarray:
 
 
 def subset_sel(index: dict, raw: dict, base: dict, keep_q: np.ndarray, lambdas) -> dict:
-    """sel on the S1 queries `keep_q` alone (lambda cross-fitted within them) and its paired delta over `base` there."""
     ci, cr = s1_subset(index, raw, keep_q)
     s = summarise(ci, cr, s1_subset(index, base, keep_q)[1], lambdas)
     return {"queries": int(keep_q.sum()), "sel": s["sel"]["sel"], "vs_base": s["vs_ref"]["sel"]}
 
 
 def auc_se(score: np.ndarray, label: np.ndarray) -> dict:
-    """Mann-Whitney AUC of `score` for `label` (ties half) and its Hanley-McNeil SE."""
     ok = np.isfinite(score)
     score, label = score[ok], label[ok]
     n1, n0 = int(label.sum()), int((~label).sum())
@@ -230,7 +166,6 @@ def auc_se(score: np.ndarray, label: np.ndarray) -> dict:
 
 
 def linear_probe(x: np.ndarray, label: np.ndarray, groups: np.ndarray, folds: int = 5) -> dict:
-    """Cross-fitted logistic regression (standardised features), out-of-fold AUC; folds by list group."""
     from sklearn.linear_model import LogisticRegression
     from sklearn.model_selection import GroupKFold
     from sklearn.pipeline import make_pipeline
@@ -247,8 +182,6 @@ def linear_probe(x: np.ndarray, label: np.ndarray, groups: np.ndarray, folds: in
 
 
 def group_reads(index: dict, raw: dict, name: str) -> pl.DataFrame:
-    """Per cell of a group read set (s2, memo): member, list position, its u under the member's spectra, and the
-    row's static fields."""
     return pl.DataFrame({"m": index[f"{name}_m"], "pos": index[f"{name}_pos"], "u": raw[f"{name}_u"].astype(np.float64),
                          "truth": index[f"{name}_truth"], "group": index[f"{name}_group"], "kind": index[f"{name}_kind"],
                          "drawn": index[f"{name}_drawn"], "row": index[f"{name}_row"], "nspec": index[f"{name}_nspec"],
@@ -256,7 +189,6 @@ def group_reads(index: dict, raw: dict, name: str) -> pl.DataFrame:
 
 
 def u_scores(index: dict, raw: dict) -> pl.DataFrame:
-    """Per S2 list row (group, pos): its structure-only u score (module docstring, probes)."""
     df = group_reads(index, raw, "s2").with_columns(c=pl.col("u") - pl.col("u").mean().over("m"))
     return df.filter(pl.col("pos") != pl.col("truth")).group_by("group", "pos").agg(u=pl.col("c").mean())
 
@@ -284,7 +216,6 @@ def probes(index: dict, raw: dict, glob: np.ndarray | None) -> dict:
 
 
 def gate_means(index: dict, raw: dict) -> dict:
-    """The noise gate's mean logit by row kind: S1 (own reads), S2 by kind and drawn."""
     s1 = pl.DataFrame({"kind": index["s1_kind"], "gate": raw["s1_gate"].astype(np.float64)})
     out = {"s1": {S1_KINDS[k]: float(v) for k, v in s1.group_by("kind").agg(pl.col("gate").mean()).sort("kind").iter_rows()}}
     if "s2_gate" not in raw:
@@ -295,16 +226,12 @@ def gate_means(index: dict, raw: dict) -> dict:
 
 
 def margins(df: pl.DataFrame) -> np.ndarray:
-    """Per member: its truth's u minus its best rival's (own spectra), per spectrum."""
     t = df.filter(pl.col("pos") == pl.col("truth")).select("m", "nspec", tu="u")
     r = df.filter(pl.col("pos") != pl.col("truth")).group_by("m").agg(best=pl.col("u").max())
     return t.join(r, on="m").sort("m").select((pl.col("tu") - pl.col("best")) / pl.col("nspec")).to_series().to_numpy()
 
 
 def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
-    """S2 per member (in member order): own RR and top1; swap (mean over the list's other members as donors, both
-    truths left out of the rivals); whether its truth is listed drawn. A member's rows are its list in position
-    order (`group_reads`), every member of a group over the same list, so a list offset is a position in each."""
     df = group_reads(index, raw, "s2")
     m, u = df["m"].to_numpy(), df["u"].to_numpy()
     _, start, count = np.unique(m, return_index=True, return_counts=True)
@@ -314,7 +241,6 @@ def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
     group = df["group"].to_numpy()[start]
 
     def rank(rows: np.ndarray, of: np.ndarray, t: np.ndarray, rival: np.ndarray, n: int):
-        """RR and top1 per unit `of` (n of them) of score row `t`'s u among rows `rows` that are rivals."""
         v, vt = u[rows], u[t]
         above, level = place(v, vt)
         better = np.bincount(of, weights=rival & above, minlength=n).astype(np.int64)
@@ -353,10 +279,6 @@ def fp32_agreement(index: dict, raw: dict) -> dict:
 
 
 def nll_guard(nll: np.ndarray, ref: np.ndarray, tol: float, cluster: np.ndarray | None = None) -> dict:
-    """Paired per-spectrum NLL excess over the reference (same spectra, same order), its SE, and whether
-    excess + 2 SE <= tol. With `cluster` (per spectrum, its query) the SE is cluster-robust: a query's spectra share
-    its structure and are not independent. A non-finite NLL on either side fails the guard (it is counted, not
-    dropped)."""
     d = nll.astype(np.float64) - ref.astype(np.float64)
     bad = ~np.isfinite(d)
     d = d[~bad]
@@ -371,8 +293,6 @@ def nll_guard(nll: np.ndarray, ref: np.ndarray, tol: float, cluster: np.ndarray 
 
 def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = None, glob: np.ndarray | None = None,
               tol: float = 0.03) -> dict:
-    """Everything a checkpoint reports (module docstring), against the reference (`mle` if given, else `base`) and
-    base for context."""
     cur, b = S1(index, raw), S1(index, base)
     ref = S1(index, mle) if mle is not None else b
     e180 = cur.e180
@@ -437,7 +357,6 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
 
 
 def run_index(read: Path) -> dict:
-    """The static index a read file pairs with: its run's (reads/<step>.npz) or its base directory's (read.npz)."""
     for d in (read.parent, read.parent.parent):
         if (d / "index.npz").exists():
             return dict(np.load(d / "index.npz"))
@@ -445,9 +364,6 @@ def run_index(read: Path) -> dict:
 
 
 def held_free(run: Path, held: np.ndarray, reference: Path | None, lambdas) -> list[dict]:
-    """Every read of `run` (reads/<step>.npz) on the S1 queries it read (all of them, or a fast read's subset: its
-    truths' own scores finite) and on those of them `held` does not mark, each paired with `reference` (a read on
-    the same index) where one is given."""
     index = dict(np.load(run / "index.npz"))
     ref = None
     if reference is not None:
@@ -470,7 +386,7 @@ def held_free(run: Path, held: np.ndarray, reference: Path | None, lambdas) -> l
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("run", type=Path)
     ap.add_argument("--held-free", action="store_true",
                     help="each read's sel on all S1 queries and on those the series guard does not hold the truth of")

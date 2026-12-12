@@ -1,5 +1,3 @@
-"""Bind complementary adduct and energy balanced views to the signed fit role."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def select(batch, indices, counts):
-    """Gather whole measurement slices including every peak, CE value and adduct."""
     lengths = np.diff(batch.peak_off)[indices]
     require((lengths > 0).all() and (counts > 0).all() and counts.sum() == len(indices), "empty acquisition")
     off = sparse._offsets(lengths)
@@ -38,7 +35,6 @@ def select(batch, indices, counts):
 
 
 def split(owner, adduct, ce, scan):
-    """Split close energy pairs within adducts. Opposite orientation every other pair."""
     power = np.where(ce > 0, ce, 0)
     width = np.count_nonzero(power, axis=1)
     mean = power.sum(1) / np.maximum(width, 1)
@@ -57,7 +53,6 @@ def split(owner, adduct, ce, scan):
 
 
 def scatter(batch, selected):
-    """Encode the singleton owners once. Replicate those sparse rows at write time."""
     owners, counts = np.unique(batch.mol_id[selected], return_counts=True)
     side = split(batch.mol_id[selected], batch.adduct_id[selected], batch.ce[selected], batch.scan[selected])
     single = counts == 1

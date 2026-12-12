@@ -1,5 +1,3 @@
-"""Reuse complete historical banks by literal drawing and partial exact masks by cache row."""
-
 from pathlib import Path
 from types import SimpleNamespace
 

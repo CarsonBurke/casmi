@@ -1,15 +1,3 @@
-"""Clean pairwise 100% RAG-free pure-physics Pass-2 C3 scoring (`SpecUni v29 norag + Fwd5-LCE + Fwd6b-LCE + Fwd4.5`)
-with Empirical-Bayes variance shrinkage and zero cohort-SD drift.
-
-Scores novel Pass-2 candidates (`IsoRefine v2 + Modular NP v2 + SpecGen v4 + GraphCompletionDecoder v3`)
-using strictly pairwise, 100% RAG-free engines anchored directly to each query's Pass-1 DB members'
-raw scores via Empirical-Bayes shrinkage (`k0 = 5.0`, calibrated W1 natural per-engine SD priors) so
-small-DB (`n=2`) and identical-stereoisomer (`sd=0.01`) queries NEVER explode Z-scores, and batch size
-or cohort composition has `0.0 ULP` effect.
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -31,7 +19,6 @@ from casmi.v8_unify.serve_engines import score_forward_tta_live, score_forward_v
 
 
 def save_ce_posteriors(path: Path, posteriors: Mapping[int, np.ndarray]) -> Path:
-    """Persist per-query Stage-A Latent-CE scan posteriors `{qid: (S_q, 1+G)}` as an uncompressed `.npz`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     arrays = {str(int(q)): np.asarray(v, dtype=np.float64) for q, v in sorted(posteriors.items())}
     np.savez(path, **arrays)
@@ -39,7 +26,6 @@ def save_ce_posteriors(path: Path, posteriors: Mapping[int, np.ndarray]) -> Path
 
 
 def load_ce_posteriors(path: Path) -> dict[int, np.ndarray]:
-    """Load per-query Stage-A Latent-CE scan posteriors saved by `save_ce_posteriors`."""
     if not path.is_file():
         return {}
     out: dict[int, np.ndarray] = {}
@@ -50,7 +36,6 @@ def load_ce_posteriors(path: Path) -> dict[int, np.ndarray]:
 
 
 def merge_ce_posteriors(paths: Sequence[Path]) -> dict[int, np.ndarray]:
-    """Merge disjoint per-shard Stage-A Latent-CE posterior `.npz` files."""
     merged: dict[int, np.ndarray] = {}
     for p in paths:
         if p.is_file():
@@ -62,7 +47,6 @@ def _resolve_canonical_formulas_for_smiles(
     smiles_list: Sequence[str],
     formula_hints: Sequence[str | None] | None = None,
 ) -> list[str]:
-    """Resolve exact molecular formula string per row, computing once per unique SMILES when missing."""
     from rdkit import Chem, RDLogger
     from rdkit.Chem import rdMolDescriptors
 
@@ -99,11 +83,6 @@ def build_specuni_norag_formula_aware_bags(
     kept_mask: np.ndarray | None = None,
     s_max: int = 12,
 ) -> list[dict[str, Any]]:
-    """Build ONE shared formula-aware SpecUni bag per query (incumbents + novels together).
-
-    - NEVER splits a query's candidates across disconnected chunks (SpecUni's `chunk_k` handles internal VRAM tiling).
-    - Assigns a real integer `formula_id` per distinct molecular formula within each query (NEVER collapses all to `0`).
-    """
     if cands_df.is_empty():
         return []
     q_arr = cands_df["qid"].cast(pl.Int64).to_list()
@@ -191,11 +170,6 @@ def shared_engine_physics_margin(
     *,
     engine_weights: Sequence[tuple[str, float]] = DEFAULT_PASS2_ENGINE_WEIGHTS,
 ) -> tuple[float | None, tuple[str, ...]]:
-    """Compute weighted comparative physics margin STRICTLY over engines finite on BOTH rows.
-
-    Returns ``(margin, shared_engine_names)``.
-    Fail-closed: returns ``(None, ())`` if fewer than 1 engine is finite on both rows.
-    """
     if not challenger_z or not incumbent_z:
         return None, ()
     weight_map = {str(col): float(w) for col, w in engine_weights}
@@ -240,25 +214,6 @@ def anchor_pass2_pure_physics(
     sd_priors: dict[str, float] | None = None,
     mu_priors: dict[str, float] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Standardize BOTH Stage-A reference rows and Pass-2 candidates strictly per-query against Stage-A
-    using lower-tail-invariant robust upper-half spread:
-
-        sd_safe = max(1.4826 * max(0.0, Q75 - median), sd_prior)
-
-    Returns `(db_out, p2_out)` with `p2_phys_score` on the EXACT same per-query physical scale!
-    - Eliminates small-DB (`n=2`) and stereoisomer (`sd=0.01`) Z-score explosions via `sd_prior` floor.
-    - NEVER shrinks multi-spectrum bags (`H1` `SD=15..20`) downward toward single-spectrum W1 priors
-      (for Gaussian scores, `1.4826 * (Q75 - median) == 1.000 * SD`).
-    - Strictly 0.0 ULP invariant to changing a last-ranked decoy's score (50% lower-tail breakdown point,
-      never using non-robust `std()`), and NEVER uses proposal-cohort statistics (`median`/`Q75`/`std`/`IQR`):
-        * `n_db >= 3`: reference `(median_db, max(1.4826 * (Q75_db - median_db), sd_prior))`, clipped to `[-6, 6]`;
-        * `1 <= n_db < 3`: reference `(median_db, sd_prior)`, clipped to `[-6, 6]` (zero Pass-2 contamination);
-        * `n_db == 0` (empty Stage-A): fixed per-engine calibration `(mu_prior, sd_prior)` (default `mu_prior=0.0`,
-          unclipped linear `(x - mu_prior) / sd_prior`, ZERO dependence on the proposal cohort so every proposal's
-          anchored score is strictly row-independent and perturbing a bottom-ranked proposal can NEVER alter the
-          scores or Rank-1 ordering of other proposals!).
-    - Guaranteed `0.0 ULP` invariant to other queries in the batch!
-    """
     _ = eb_k0
     priors = dict(DEFAULT_ENGINE_SD_PRIORS)
     if sd_priors:
@@ -379,12 +334,6 @@ def score_specuni_norag_smiles_live(
     s_max: int = 12,
     work_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Score arbitrary `(qid, smiles)` candidates with frozen `SpecUni v29` (`library=None`, 100% RAG-FREE).
-
-    Returns `(su29_norag, su29_fwd, telemetry)` aligned 1:1 with `cands_df`.
-    Works on BOTH Pass-1 DB members AND Pass-2 novel structures in the same call so DB and Pass-2 share
-    exact bitwise-identical `su29_norag` scale with zero cohort drift and `<= 3.5 GiB` FP16 VRAM!
-    """
     from casmi.e2s.kpack import PackedSpectra
     from casmi.plddt.search import _pack_smiles_to_store
     from casmi.plddt.train import load_frozen_specuni
@@ -522,8 +471,6 @@ def score_pass2_pure_physics_live(
     fwd5_ce_posteriors: Mapping[int, np.ndarray] | None = None,
     fwd6_ce_posteriors: Mapping[int, np.ndarray] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score candidates (`qid, ik14, smiles, formula, ...`) with 100% RAG-free pairwise pure-physics:
-    optional `SpecUni v29 norag` + `Fwd5-LCE` + `Fwd6b-LCE` + `Fwd4.5`, reusing Stage-A Latent-CE posteriors."""
     t0 = time.monotonic()
     if p2_cands.is_empty():
         return p2_cands, {"rows": 0, "wall_s": 0.0, "peak_vram_gib": 0.0}

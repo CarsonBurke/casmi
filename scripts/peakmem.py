@@ -1,19 +1,3 @@
-"""Run a command and report the peak memory of its whole process tree.
-
-    python scripts/peakmem.py [--record FILE] [--label NAME] -- COMMAND [ARGS...]
-
-The tree (the command and every descendant, sampled every 0.25 s from /proc) is measured three ways:
-- peak tree PSS: shared pages split among their users, so it sums to what the tree costs the machine;
-- peak tree RSS: shared pages counted once per process, an upper bound;
-- the job's cgroup (`casmi.usage.Scope`; under `systemd-run --scope`, as mlq jobs run, it holds this tree alone:
-  `dedicated`): CPU seconds of every process, forkserver pool workers included, and the kernel's `memory.peak`,
-  which no spike escapes but which counts page cache; its anonymous-memory peak is sampled like the tree.
-  (`getrusage` RUSAGE_CHILDREN, `/usr/bin/time -v`'s figure, is not used: it never sees a forkserver's workers.)
-Sampling can miss a spike shorter than the interval; `memory.peak` cannot. One JSON line goes to stderr
-and, with --record, is appended to FILE. --timeline keeps every sample and stamps the command's output (merged onto
-stdout) with the same clock, to line peaks up with its stages. The exit code is the command's (128 + N if signal N
-killed it).
-"""
 import argparse
 import json
 import subprocess
@@ -26,7 +10,6 @@ from casmi.usage import Scope
 
 
 def tree(pid: int) -> list[int]:
-    """`pid` and its live descendants."""
     out, stack = [], [pid]
     while stack:
         p = stack.pop()
@@ -40,7 +23,6 @@ def tree(pid: int) -> list[int]:
 
 
 def usage_kb(pid: int) -> tuple[int, int]:
-    """(RSS, PSS) of one process in kB, zeros once it has exited."""
     try:
         fields = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()[1:])
     except OSError:
@@ -49,7 +31,7 @@ def usage_kb(pid: int) -> tuple[int, int]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--record", type=Path, help="append the JSON result to this file")
     ap.add_argument("--label", default="", help="name recorded with the result")
     ap.add_argument("--interval", type=float, default=0.25)

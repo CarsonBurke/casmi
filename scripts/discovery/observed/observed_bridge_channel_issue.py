@@ -1,5 +1,3 @@
-"""Sign candidate-conditioned evidence-policy input rows. No answer or grade imports."""
-
 from __future__ import annotations
 
 import argparse
@@ -239,7 +237,7 @@ def load(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=observed_bridge_issue.ROLES)
     p.add_argument("--verify", action="store_true")
     args = p.parse_args()

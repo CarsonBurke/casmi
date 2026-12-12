@@ -1,5 +1,3 @@
-"""Readionization and contaminant controls from signed molecular connectivity laws."""
-
 import numpy as np
 import torch
 

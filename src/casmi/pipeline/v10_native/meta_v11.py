@@ -1,27 +1,3 @@
-"""`v11` Clean Meta-Calibrator, Head-Decomposed & Context-Gated Ensemble Fusion.
-
-Directly targets the `18.7 pp` Top-5 -> Top-1 gap diagnosed on unsealed `H1`/`NP500`/`W1`
-(93-97% same-formula regioisomer ties + 14-24% noisy `rag_delta` demotions + over-floored `w_c2_lo=0.55`):
-
-  1. **Arm A (`v11-Linear-Clean`):** Formula-local `TreeCross-v2` (`("qid", "hyp", "formula")` z-score,
-     preserving cross-formula calibration) + `SEv2-406k` SpecUni + `E2E-TTA` + `Forward-v4.0b`
-     (+ drop-in slots for `E2E-v2` / `SpecUni v28`) + `FormulaHead ±20ppm`.
-  2. **Arm B (`v11-HeadDecomp + Context-Gated`):** Decomposes `SpecUni` into orthogonal physics
-     (`z_su_norag`, `z_su_fwd`, `z_su_inv_ortho`) and query-median-centered `rag_delta` gated smoothly
-     by `C1PeakFormer v3` (`c1_prob`) and `SpecEmbed-ANN v2` donor similarity (`ana_s1`), plus
-     within-formula cross-family rank-agreement (`rrf_formula`, `top1_votes`, `min_z`, `std_z`).
-  3. **Arm C (`v11-OOF-Listwise-Meta`):** Low-DOF, L2-regularized Plackett-Luce (linear / residual MLP)
-     and Monotone-Constrained LightGBM meta-rankers over strictly shift-invariant, shard-invariant,
-     SwapGuard-safe features, trained strictly OOF on V4-clean `W1` (family-grouped 5-fold CV) and
-     applied zero-shot to `H1`, `NP500`, `SwapGuard`, and Kaggle serving.
-
-Hard invariants:
-  - ZERO `pc_sids`, ZERO DB popularity priors (`assert_no_forbidden_features`).
-  - 100.0% shift-invariant & 2-shard-invariant (strictly per-query operations).
-  - Bounded member-only `s2` (`use_s2=True` opt-in ONLY; strictly `0.0` on ALL `hyp` rows).
-  - SwapGuard-clean (`perm <= 0.100, med_rho <= 0.250`): zero structure-only features, zero RAG leak.
-"""
-
 from __future__ import annotations
 
 import json
@@ -153,8 +129,6 @@ MONOTONE_MAP: dict[str, int] = {
 
 @dataclass(frozen=True)
 class V11LinearConfig:
-    """Arm A: Clean `v11` linear consensus with formula-local `TreeCross-v2` + drop-in slots."""
-
     w_e2e: float = 0.20
     w_tcv2_fl: float = 0.20
     w_tcv7b: float = 0.0
@@ -169,8 +143,6 @@ class V11LinearConfig:
 
 @dataclass(frozen=True)
 class V11HeadDecompConfig:
-    """Arm B: Head-decomposed `SpecUni` + C1/Donor-gated `rag_delta` + cross-family rank-agreement."""
-
     w_su_norag: float = 1.00
     w_su_fwd: float = 0.00
     w_su_inv_ortho: float = 0.15
@@ -201,7 +173,6 @@ def _z_formula_local(
     *,
     clip_val: float = 5.0,
 ) -> np.ndarray:
-    """Compute within-`(qid, hyp, formula)` z-score, strictly `0.0` on singleton formulas (n <= 1) or flat SD."""
     if col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = [g for g in group if g in df.columns]
@@ -221,7 +192,6 @@ def _z_formula_local(
 
 
 def _gap_to_best(values: np.ndarray, grp_keys: np.ndarray, *, clip_val: float = 4.0) -> np.ndarray:
-    """For each group, return `val_i - max_{j != i}(val_j)` (positive ONLY for the #1 leader, clipped)."""
     n = len(values)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
@@ -248,7 +218,6 @@ def _gap_to_best(values: np.ndarray, grp_keys: np.ndarray, *, clip_val: float = 
 
 
 def _group_ids_int(df: pl.DataFrame, cols: Sequence[str]) -> np.ndarray:
-    """Map arbitrary group tuple columns to dense int64 group IDs (preserving row order)."""
     use = [c for c in cols if c in df.columns]
     if not use:
         return np.zeros(df.height, dtype=np.int64)
@@ -262,7 +231,6 @@ def _group_ids_int(df: pl.DataFrame, cols: Sequence[str]) -> np.ndarray:
 
 
 def _rank_desc_in_group(values: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
-    """Compute 1-based descending rank within each integer group (average-tie safe via stable sort)."""
     n = len(values)
     ranks = np.ones(n, dtype=np.float64)
     if n == 0:
@@ -303,7 +271,6 @@ def _query_centered_rag_delta(
     *,
     cap: float = 5.0,
 ) -> np.ndarray:
-    """Compute query-median-centered `rag - norag` normalized by group `norag` SD (0.0 when flat/NoRAG)."""
     if rag_col not in df.columns or norag_col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = [g for g in group if g in df.columns] or ["qid"]
@@ -328,7 +295,6 @@ def _orthogonal_inv_residual(
     *,
     clip_val: float = 5.0,
 ) -> np.ndarray:
-    """Compute per-group orthogonalized inverse/cross-attn residual `z(z_norag - beta_g * z_fwd)`."""
     n = len(z_norag)
     out = np.zeros(n, dtype=np.float64)
     if n == 0 or float(np.std(z_fwd)) <= 1e-12:
@@ -365,7 +331,6 @@ def fuse_v11_linear_consensus(
     *,
     group: Sequence[str] = ("qid", "hyp"),
 ) -> tuple[pl.DataFrame, dict]:
-    """Arm A (`v11-Linear-Clean`): within-`(qid, hyp)` consensus with formula-local `TreeCross-v2`."""
     assert_no_forbidden_features(scored_slate.columns, context="v11-linear-consensus")
     n = scored_slate.height
     if n == 0:
@@ -414,12 +379,6 @@ def extract_v11_meta_features(
     use_s2: bool = False,
     z_clip: float = 5.0,
 ) -> tuple[np.ndarray, list[str]]:
-    """Extract strictly shift-invariant, shard-invariant, SwapGuard-safe `v11` meta-features.
-
-    Returns `(X, feature_names)` where `X` has shape `(N, F)`, float64, guaranteed 100% finite.
-    All RAG / C1 / donor features are identically `0.0` when RAG is off (e.g. SwapGuard NoRAG).
-    When `use_s2=True`, `s2` features are strictly `0.0` on ALL `hyp=True` rows.
-    """
     assert_no_forbidden_features(scored_slate.columns, context="v11-meta-features")
     n = scored_slate.height
     feat_names = list(PHYS_META_FEATURES)
@@ -730,7 +689,6 @@ def fuse_v11_head_decomp_consensus(
     group: Sequence[str] = ("qid", "hyp"),
     per_trunk_norag: Sequence[np.ndarray] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Arm B (`v11-HeadDecomp + Context-Gated`): head-decomposed SpecUni + gated RAG + cross-family consensus."""
     assert_no_forbidden_features(scored_slate.columns, context="v11-head-decomp")
     n = scored_slate.height
     if n == 0:
@@ -780,7 +738,6 @@ def fuse_v11_head_decomp_consensus(
 
 
 def _pack_query_groups(qids: np.ndarray, y: np.ndarray) -> list[tuple[np.ndarray, int]]:
-    """Return list of `(row_indices, pos_local_idx)` for queries with >= 2 rows and exactly >= 1 positive."""
     order = np.argsort(qids, kind="mergesort")
     q_ord = qids[order]
     groups: list[tuple[np.ndarray, int]] = []
@@ -800,14 +757,6 @@ def _pack_query_groups(qids: np.ndarray, y: np.ndarray) -> list[tuple[np.ndarray
 
 
 class PlackettLuceMetaRanker:
-    """Low-DOF, L2-regularized Plackett-Luce listwise linear or residual-MLP meta-ranker.
-
-    Trained strictly with Top-1 listwise cross-entropy + optional hard-rival pairwise margin loss:
-      L(q) = -log softmax(s_q / tau)[truth] + margin_w * mean_{j in top-K rivals} softplus(m - (s_truth - s_j))
-    Optionally enforces non-negative weights on positive-monotone features (`nonneg_monotone=True`)
-    for provable SwapGuard stability and zero sign-inversion overfitting!
-    """
-
     def __init__(
         self,
         feature_names: Sequence[str],
@@ -994,12 +943,6 @@ class PlackettLuceMetaRanker:
 
 
 class MonotoneGBDTMetaRanker:
-    """Low-DOF, monotone-constrained LightGBM LambdaRank meta-ranker (pure-numpy/LGBM serving).
-
-    Enforces strict `+1` monotonicity on every physics & formula evidence feature so it cannot
-    learn inverted shortcuts and stays strictly SwapGuard-clean.
-    """
-
     def __init__(
         self,
         feature_names: Sequence[str],
@@ -1070,7 +1013,6 @@ class MonotoneGBDTMetaRanker:
 
 
 def make_family_kfold(qids: np.ndarray, families: np.ndarray, *, n_splits: int = 5) -> np.ndarray:
-    """Deterministic family-grouped K-fold assignment (returns fold id in `[0, n_splits)` per query)."""
     uniq_fams = sorted({str(f) for f in families.tolist()})
     fam_counts: dict[str, int] = {}
     for f in families.tolist():
@@ -1113,15 +1055,6 @@ def fuse_v11_hybrid_consensus(
     per_trunk_norag: Sequence[np.ndarray] | None = None,
     z_clip: float = 5.0,
 ) -> tuple[pl.DataFrame, dict]:
-    """Winning `v11` Tier-1 physics + analog meta-consensus (`B4_plus_dual_tc` + optional OOF Plackett-Luce).
-
-    When `pl_ranker` is None, returns pure closed-form `B4_plus_dual_tc` (`fuse_v11_head_decomp_consensus`).
-    When `pl_ranker` is provided (either a `PlackettLuceMetaRanker` or path to a JSON config such as
-    `configs/v11_meta_pl_disjw1_5m.json`), computes the equal-variance `(1 - pl_weight) * z(B4) + pl_weight * z(PL)`
-    consensus re-standardized to exact unit SD within `group`, ready for `allocate_v10_native_slots`.
-
-    100% shift-invariant, 0.0 ULP 2-shard parity, zero torch dependency at serving time, zero `pc_sids`.
-    """
     assert_no_forbidden_features(scored_slate.columns, context="v11-hybrid-consensus")
     n = scored_slate.height
     grp = tuple(g for g in group if g in scored_slate.columns) or ("qid",)

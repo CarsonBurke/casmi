@@ -1,10 +1,3 @@
-"""Compare two serializations of the same Direct drawings with shared V5 memory.
-
-An interleaved pair uses the same owner, formula, donors, kernel and decoder
-width. Equal serializations reuse the original sealed forward pass. Nothing
-downstream of prediction can supply a class, grade or preferred serialization.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +38,6 @@ def _binding():
 
 
 def _validate(arrays, data, cfg):
-    """An alternate traversal cannot change the chemistry, roster or token envelope."""
     require(data.slot_sha == density.SLOTS and data.uid_hash == density.ROSTER, "projection binding")
     owner = data.owner
     require(owner.shape == (N,) and owner.dtype == np.int64, "owner axis")
@@ -80,7 +72,6 @@ def _validate(arrays, data, cfg):
 
 
 def _paired_rows(arrays, length, different, *, group_batch, pair_batch):
-    """Yield two traversals per changed slot without splitting any pair across calls."""
     slots = np.flatnonzero(different)
     group, index = np.unique(arrays["index"][slots], return_inverse=True)
     pair_width = np.maximum(arrays["length"][slots], length[slots])
@@ -108,7 +99,6 @@ def _stats(arrays, data, different):
 
 
 def _pair(model, arrays, tokens, length, different, base, *, group_batch=128, pair_batch=96):
-    """Log probabilities are sums over targets, including EOS and excluding BOS."""
     import torch
 
     from casmi.aligned.writer import evidence_fields
@@ -222,7 +212,6 @@ def _read(sha):
 
 
 def load(sha):
-    """Return original and source-blind scores on the same supported slots."""
     return _read(sha)[0]
 
 
@@ -296,7 +285,7 @@ def issue(sha, *, after_publication=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("check", "issue"))
     parser.add_argument("--sha", required=True, help="Digest of the uniform spelling projection")
     args = parser.parse_args()

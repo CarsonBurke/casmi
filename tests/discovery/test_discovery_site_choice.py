@@ -1,5 +1,3 @@
-"""One-end policies, graph identity, and correspondence with the pinned encoder's molecular inputs."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

@@ -1,5 +1,3 @@
-"""Where is distinguishing evidence lost between feature signs and the native score?"""
-
 from __future__ import annotations
 
 import argparse
@@ -115,7 +113,6 @@ def project(fit):
 
 
 def feature_metrics(evidence, bits, rows, cols):
-    """Mean over varying features within each pair, keeping equal pair weights."""
     left, right = cols.T
     i, k = np.nonzero(bits[left] != bits[right])
     sign = np.where(bits[left[i], k], 1.0, -1.0)
@@ -219,7 +216,7 @@ def grade(fit, pin, issued):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--read")
     parser.add_argument("--issued")

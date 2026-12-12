@@ -1,5 +1,3 @@
-"""Test against the actual training writer on synthetic molecules only."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

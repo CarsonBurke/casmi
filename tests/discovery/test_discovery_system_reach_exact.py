@@ -1,5 +1,3 @@
-"""No keys computed on fixtures. Each funded position stays at its original rank."""
-
 import polars as pl
 import pytest
 

@@ -1,7 +1,3 @@
-"""The same-formula list objective of the inverse model (`casmi.inverse.lists`) and what it needs elsewhere: shared
-candidate lists in the batch layout and model, mined/generated decoy sources, the evaluation's shared units,
-domain dropout and the serving domain, and the split binding of a run started from a whole model."""
-
 from __future__ import annotations
 
 import json
@@ -33,8 +29,6 @@ def graphs() -> GraphStore:
 
 
 def test_shared_lists_score_each_pair_as_the_training_layout(store, graphs):
-    """A (spectrum, molecule) pair's cross logit, fragment evidence included, is the same whether the spectrum owns
-    its slots (training layout) or names them in a list it shares with other spectra (`pair_mol`)."""
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**TOY, dropout=0.0, zero_init=False, **JOINT, fragment_cuts=2)).eval()
     spectra = ToySpectra(4, np.random.default_rng(7))
@@ -62,9 +56,6 @@ def test_shared_lists_score_each_pair_as_the_training_layout(store, graphs):
 
 
 def test_list_loss_matches_brute_force():
-    """List: the own structure among the list's valid slots not sharing its key, by the joint score, each part
-    alone and the in-batch retrieval score; spectra without a rival, invalid ones and ones with an invalid
-    structure add nothing."""
     from casmi.inverse.lists import list_loss
 
     torch.manual_seed(0)
@@ -151,8 +142,6 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
 
 
 def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
-    """IsomerEval with shared lists: the spectra of a structure share units, and every (spectrum, candidate) score
-    lands at that spectrum's candidate, as with one spectrum per unit."""
     from casmi.inverse.collate import HostCollator
     from casmi.inverse.train import DECOY, OWNER, IsomerEval
 
@@ -209,8 +198,6 @@ def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, 
 
 
 def test_domain_dropout_and_serving_domain():
-    """Joint dropout conditions both the library and the domain as unknown; serving conditions every spectrum as
-    `serve_domain` (scoring-time state, not a checkpoint tensor)."""
     torch.manual_seed(0)
     cfg = InverseConfig(**TOY, zero_init=False, domain_dropout=1.0, lib_dropout=0.0, dropout=0.0)
     model = InverseModel(cfg)
@@ -334,8 +321,6 @@ def test_rival_rounds_belong_to_their_attempt(tmp_path):
 
 @pytest.mark.gpu
 def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
-    """`mine_rivals` (compiled, bf16, loader workers): each structure's rivals are trainable molecules of its mining
-    pool, one per metric key and never its own, at most `refresh_keep`, in decreasing retrieval score."""
     from casmi.inverse.lists import ListBatches, Rivals, _MiningBlocks, mine_rivals
     from casmi.inverse.train import InverseTrainConfig, MoleculeData
 

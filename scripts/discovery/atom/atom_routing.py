@@ -1,5 +1,3 @@
-"""Decompose frozen prefix decisions by nomination without changing other positions."""
-
 import sys
 from pathlib import Path
 

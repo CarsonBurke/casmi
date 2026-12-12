@@ -1,5 +1,3 @@
-"""Recover the failed 41507 W projection by witnessed connectivity, keeping all assignments."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

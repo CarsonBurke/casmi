@@ -1,5 +1,3 @@
-"""Account for individual reversals in the published V34 whole-slate pool."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ GROUPS = dict(writer=slice(2, 6), inverse=slice(6, 10), metadata=slice(10, 13), 
 
 
 def pivot(before, shifts):
-    """Exact order-average of binary pair changes. The incumbent wins equal scores."""
     n = shifts.shape[1]
     require(
         before.shape == (len(shifts),) and 0 < n <= 13 and np.isfinite(shifts).all(),
@@ -43,7 +40,6 @@ def pivot(before, shifts):
 
 
 def corner_margins(search, parts, active, incumbent, challenger):
-    """Recompute the entire primary search competition only for owners in the event set."""
     panel = upstream.PACKETS.index("panel")
     all_terms = []
     for mask in range(16):
@@ -56,7 +52,6 @@ def corner_margins(search, parts, active, incumbent, challenger):
 
 
 def split_search(corners, rest):
-    """Allocations cover rank, gap and fallback once. Other Direct terms stay fixed."""
     labels, matrix = credit.contrast_matrix()
     require(tuple(labels[:4]) == tuple("CGHL") and corners.shape == (16, len(rest)), "unknown search basis")
     parts = dict(zip(labels[:4], matrix[:4] @ corners, strict=True))
@@ -89,7 +84,6 @@ def transition(old, new):
 
 
 def alternatives(i, old, new, outcomes, winners):
-    """Follow all competitors under published alternatives, including switches to a third key."""
     result = {}
     for name, observed in outcomes.items():
         base = archive.slate_judge.MATCHED.get(name, "direct")

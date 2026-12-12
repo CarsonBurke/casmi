@@ -1,5 +1,3 @@
-"""Freeze actual measured responses at fixed addresses of the deployed K2 reader."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

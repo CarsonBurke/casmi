@@ -1,5 +1,3 @@
-"""Replay Stage A inverse under measured and reassigned domains with one shared tower."""
-
 import argparse
 import json
 import time

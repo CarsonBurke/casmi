@@ -1,5 +1,3 @@
-"""Stage one V4 reader fold's full peaks and signed recipient-conditioned swaps."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ class PreparedAcquisitions:
 
 @njit(cache=True, nogil=True)
 def _annotation_features(out, counts, node, peak, found_mz, observed_mz):
-    """Compute the reader's normalized weighted subformula moments in one pass."""
     n_elem = counts.shape[1]
     out.fill(0.)
     for edge in range(len(peak)):
@@ -80,7 +77,6 @@ def _annotation_features(out, counts, node, peak, found_mz, observed_mz):
 
 
 def _layout(members, wrong):
-    """Index the physical rights once in raw order, with signed wrong slots appended."""
     qids = members["mol_id"].to_numpy().astype(np.int64)
     right_counts = members["spectra"].list.len().to_numpy()
     right_offsets = np.r_[0, np.cumsum(right_counts, dtype=np.int64)]
@@ -215,9 +211,6 @@ def _write_annotations(path, spectra, formula, owner, adducts, workers):
 
 @dataclass(frozen=True)
 class SlotLayout:
-    """Where each bank slot's peaks and conditions come from: right slots are physical scans in raw order, and
-    signed wrong slots carry a donor's peaks under their recipient's conditions."""
-
     source: object
     members: pl.DataFrame
     owner_fields: dict
@@ -333,7 +326,7 @@ def open_acquisitions(path: Path, *, fold: int | None = None) -> PreparedAcquisi
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--fold", type=int, choices=range(len(FOLD_OWNERS)), default=0)
     args = parser.parse_args()

@@ -1,11 +1,3 @@
-"""Bind the clean-z and np500 C3 query bags and build guarded seed pools.
-
-Run the independent panels, analogs, db and writer stages through cpujob, then
-seal. The search consumes queries.parquet and seeds.parquet. Only evaluation
-reads truths.parquet. Spectra index the corpus for clean_z and the frozen
-np-series input store for np500.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -344,7 +336,6 @@ def _scored_catalogue(p: SimpleNamespace, panel: str) -> pl.DataFrame:
 def _best_allowed(
     rows: pl.DataFrame, key_batch, k: int, held: pl.Series | None = None,
 ) -> pl.DataFrame:
-    """Key only the score-ordered prefix needed to fill K distinct identities."""
     rows = (rows.sort(["qid", "score"], descending=[False, True], maintain_order=True)
             .with_columns(order=pl.int_range(pl.len()).over("qid")))
     kept = rows.clear().with_columns(pl.lit(None, pl.String).alias("mkey"))
@@ -534,7 +525,7 @@ def _seal(out: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--data", type=Path, default=ROOT / "data")
     parser.add_argument("--stage", choices=("panels", "analogs", "db", "writer", "seal", "all"), default="all")

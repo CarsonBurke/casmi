@@ -1,9 +1,3 @@
-"""Guard and provenance for the historical W1 donor refit.
-
-Bench's scripts/bench/refit_rank_data.py at bench 092700a, verbatim apart from import paths. Only `CandidateGuard.read`
-and `structure_chunk` are used here; `CandidateGuard.prepare` imports refit_rank_graph, which was not copied.
-"""
-
 from __future__ import annotations
 
 import json
@@ -97,7 +91,6 @@ def formulas(rows: pl.DataFrame) -> pl.DataFrame:
 
 
 def heavy_formula() -> pl.Expr:
-    """Metric InChIKey14 can equate protonation states. Compare their heavy-element counts for the key prefilter."""
     return pl.col("hill").str.replace(r"H[0-9]*([A-Z]|$)", "${1}")
 
 
@@ -215,7 +208,6 @@ class CandidateGuard:
                    cores["scaffold"].unique(), external, data / "cache" / CACHE.name, drawings.select("smiles", "heavy"), whole)
 
     def whole_source_only(self) -> CandidateGuard:
-        """Keep only the additive protection when filtering a proved series+Zenodo roster."""
         whole = self.whole_source
         if whole is None:
             raise ValueError("no whole-source guard is bound")
@@ -224,7 +216,6 @@ class CandidateGuard:
 
     def prepare(self, candidates: pl.DataFrame, workers: int,
                 topology: tuple[np.ndarray, pl.Series] | None = None) -> pl.DataFrame:
-        """Select expensive lookups with necessary matches on the packed graph and skeleton stores."""
         rows = formulas(candidates.unique()).select("smiles", "hill").unique()
         if rows["smiles"].null_count() or rows["smiles"].n_unique() != rows.height:
             raise ValueError("a physical candidate drawing has missing SMILES or conflicting neutral formulas")
@@ -254,16 +245,9 @@ class CandidateGuard:
                                  need_key=key & ~pl.col("different_key"))
 
     def assess(self, candidates: pl.DataFrame, workers: int) -> pl.DataFrame:
-        """Veto held normalized identities and specific cores. Count witnessed measured Morgan coverage.
-
-        Isomeric spelling can change the standard ik14. Use the metric key, narrowing the necessary key calls
-        by the candidate's neutral formula. The series formula is a prefilter for key lookup only. All candidates
-        with enough rings are eligible for the scaffold lookup, irrespective of their formula.
-        """
         return self.resolve(self.prepare(candidates, workers), workers)
 
     def resolve(self, rows: pl.DataFrame, workers: int, *, key_lookup=None) -> pl.DataFrame:
-        """Resolve the drawings that remain possible matches after indexed screening."""
         need_fields = rows.filter(pl.col("need_fields"))
         if need_fields.height:
             fields = cached_values(self.cache / "murcko_stereo_free_v1", need_fields["smiles"].to_list(), structure_chunk,
@@ -300,7 +284,6 @@ def veto() -> pl.Expr:
 
 def donor_queries(queries: pl.DataFrame, meta: pl.DataFrame, held: Exclusion,
                   external: pl.DataFrame, whole_source: WholeSourceGuard | None = None) -> tuple[pl.DataFrame, dict]:
-    """Preserve physical qids and intact acquisition bags. Check the underlying corpus ordinals and owners."""
     donors = formulas(queries.filter(pl.col("pool").is_in(DONOR_POOLS)))
     if (donors["qid"].n_unique() != donors.height or donors["key"].n_unique() != donors.height
             or donors["key"].null_count() or donors["hill"].null_count()):

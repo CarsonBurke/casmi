@@ -1,5 +1,3 @@
-"""Unit tests for trunk-once anchored query-shared Latent-CE inference in Forward-v5 & serve_engines."""
-
 from __future__ import annotations
 
 import math
@@ -36,7 +34,6 @@ def _load_v5_helpers():
 
 
 def test_anchored_latent_ce_permutation_invariance_and_bounds():
-    """Query-shared anchored latent-CE is strictly candidate-permutation-invariant (SwapGuard-safe)."""
     rng = np.random.default_rng(20261203)
     K, S, E = 32, 5, 5
     L_kse = rng.normal(-2.5, 0.7, size=(K, S, E))
@@ -63,7 +60,6 @@ def test_anchored_latent_ce_permutation_invariance_and_bounds():
 
 
 def test_v5_packed_module_trunk_once_latent_ce_parity_and_zeroce_invariance():
-    """`_V5PackedModule` trunk-once `latent_ce_grid` matches stock 0.0-ULP default and CE=0==CE=NaN."""
     _synthetic_batch, _v5_10x_cfg = _load_v5_helpers()
     torch.manual_seed(42)
     cfg = _v5_10x_cfg()
@@ -135,7 +131,6 @@ def test_v5_packed_module_trunk_once_latent_ce_parity_and_zeroce_invariance():
 
 
 def test_anchored_latent_ce_config_rejects_nonfinite():
-    """Config validation fails fast on NaN/Inf/invalid latent-CE parameters."""
     import pytest
 
     with pytest.raises(ValueError, match="beta"):
@@ -149,7 +144,6 @@ def test_anchored_latent_ce_config_rejects_nonfinite():
 
 
 def test_extract_features_numba_physical_properties_and_empty_safety():
-    """Physical breakdown features separate low-CE (high precursor) from high-CE (deep NL) and handle empty scans."""
     mz = np.array([382.19, 400.20, 400.40, 85.05, 110.07, 145.09], dtype=np.float64)
     w = np.array([0.15, 0.80, 0.05, 0.40, 0.35, 0.25], dtype=np.float32)
     off = np.array([0, 3, 6, 6], dtype=np.int64)

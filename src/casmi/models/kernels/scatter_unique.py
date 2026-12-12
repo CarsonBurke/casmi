@@ -1,13 +1,3 @@
-"""Zero-sync, bitwise-deterministic Triton scatter for unique-destination ragged-batch expansion.
-
-In `casmi.e2s.gpumatch.expand`, every real element maps to a unique destination `< n_out`, while
-padding elements map to sentinel `n_out` (discarded). Under `torch.use_deterministic_algorithms(True)`,
-PyTorch's CUDA `Tensor.index_put` serializes/sorts the hundreds of thousands of padding collisions on
-the throwaway sentinel index `n_out`, costing ~880 ms per query on E2E-v2 batches (`SL ~ 475k`).
-These Triton kernels drop out-of-range (`idx < 0` or `idx >= n_out`) writes in registers without ever
-touching a sentinel slot, running in ~0.02 ms with exact 0.0 ULP bitwise determinism.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -79,11 +69,6 @@ def scatter_unique_into(
     index: torch.Tensor,
     values: torch.Tensor | int,
 ) -> torch.Tensor:
-    """Write `values` into `out[index]` for all `0 <= index < out.shape[0]`, dropping out-of-range indices.
-
-    Caller guarantees all in-range entries of `index` are distinct (so writes are race-free and 0.0 ULP
-    bitwise deterministic). `out` must be 1D `(n_out,)` or contiguous 2D `(n_out, D)`.
-    """
     if not out.is_contiguous():
         raise ValueError("scatter_unique_into requires contiguous out tensor")
     n_in = int(index.numel())

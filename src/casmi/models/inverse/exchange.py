@@ -1,5 +1,3 @@
-"""Require standalone spectral evidence for each measured structural change."""
-
 from __future__ import annotations
 
 import torch
@@ -11,13 +9,6 @@ from casmi.inverse import isomer, pair_objective, refit
 
 @torch.no_grad()
 def _weights(bits: Tensor, composition: Tensor, live: Tensor) -> Tensor:
-    """Marginalize all reciprocal pairs without making a pair × feature tensor.
-
-    Each variable bit gets equal weight within a formula. Its positive and
-    negative endpoints receive half each, split among measured examples on
-    that side. A formula with at least one variable bit carries one unit of
-    total weight per live spectrum. A singleton has zero weight.
-    """
     members = (composition[:, None] == composition[None, :]) & live[:, None] & live[None, :]
     count_dtype = torch.float16 if bits.is_cuda and len(bits) <= 2048 else torch.float32
     dtype = torch.float64 if bits.dtype == torch.float64 else torch.float32
@@ -32,13 +23,6 @@ def _weights(bits: Tensor, composition: Tensor, live: Tensor) -> Tensor:
 
 
 def penalty(logits: Tensor, bits: Tensor, composition: Tensor, live: Tensor, prior: Tensor) -> Tensor:
-    """Balanced evidence for every bit which separates measured formula mates.
-
-    For a reciprocal pair differing in a bit, orient a and b as the positive
-    and negative evidence logits. Their loss is (softplus(-a)+softplus(b))/2.
-    Holding a-b fixed, its unique minimum has a+b=0. Subtract the training
-    log odds to supervise the coordinates used by the actual retrieval score.
-    """
     weights = _weights(bits, composition, live)
     evidence = logits.to(weights.dtype) - prior.to(weights.dtype)
     return F.binary_cross_entropy_with_logits(
@@ -59,7 +43,6 @@ def objective(
     *,
     kernel: str = "dense",
 ) -> Tensor:
-    """Keep the paired control and its four diagnostics, adding one scalar."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(dim=1)
     bce = (per_owner * live).sum()

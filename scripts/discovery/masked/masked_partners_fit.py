@@ -1,5 +1,3 @@
-"""Graph-only attachment pretraining on authenticated FIT drawings without menu or measurement access."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -66,7 +64,6 @@ def load():
 
 
 def schedule(ids, bucket, shuffle):
-    """One visit per real drawing, with a fully masked row to round off the final batch."""
     if shuffle:
         ids = ids[torch.randperm(len(ids), device="cuda")]
     ix = ids[torch.argsort(bucket[ids], stable=True)]

@@ -1,5 +1,3 @@
-"""Compare sealed residual scores with tie credit and paired family uncertainty."""
-
 import argparse
 import json
 
@@ -144,7 +142,7 @@ def grade(role, panel):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     pin = parser.parse_args().pin
     with usage.Scope() as scope, threadpool_limits(limits=1):

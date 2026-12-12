@@ -1,5 +1,3 @@
-"""Keep generated slot positions fixed when reconciling two catalogue rankings."""
-
 from __future__ import annotations
 
 import argparse
@@ -56,7 +54,7 @@ def issue():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin")
     pin = parser.parse_args().pin
     source = ROOT / "exact_channels.json"

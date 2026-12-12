@@ -1,18 +1,3 @@
-"""100.000% V4 + Opaque-H2 Alias-Clean `SpecUni v35-Unfrozen-PeakXAttn` driver.
-
-Major architectural leap beyond `SpecUni v34-ZeroCE-PeakDiff` (`2acf02587`):
-  (a) Unfreeze top-3 GNN layers (`forward_v5.mol.layers.3..5`) with differential LR (`trunk 3e-5`,
-      `cascade 1.5e-5`, `head/new 3e-4`, cosine schedule) + `L2-SP=1500.0` + `bilat_gen=0.25`.
-  (b) Lightweight 2-layer Zero-Prior-Bypass Peak-to-Atom Cross-Attention (`PeakAtomCrossAttnV2`,
-      `d=128`, `H=4`, Top-48 peaks, T4-safe FP16) where atom embeddings attend directly over observed
-      MS/MS peaks (`m/z`, `log_int`, `neutral_loss = pmz - mz`, `qp`) + candidate unexplained residuals
-      (`1 - resp`, `w_norm*(1 - resp)`, `1 - supp`), feeding BOTH `h_base` (`r_cross`) and `duel_head` `Z` (`s_duel`).
-  (c) Cross-batch foreign-spectrum invariance regularizer (`l_shuf_batch_var` on unified `score_perm`
-      with acquisition-matched foreign spectra) + `l_fwd_perm`, preventing unfrozen GNN prior leakage.
-  (d) Shared-scan CE-drop deduplication (`42.5%` exact marginal rate) + `v34`'s `40%` 1-scan dropout,
-      `70%` GPU intensity warp, `80%` Top-8 Tanimoto hard regioisomers, and unconstrained `beta_fwd`/`beta_duel`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +69,6 @@ def _sha256_file(path: Path) -> str:
 
 
 def _verify_v35_invariants(device: torch.device) -> dict:
-    """Verify exact 0.0 ULP permutation invariance & T4 FP16 safety on PeakAtomCrossAttnV2."""
     torch.manual_seed(20261207)
     mod = PeakAtomCrossAttnV2(
         d_mol=256, d_spec=384, d_cross=256, d_duel=128, d_ap=128, n_layers=2, n_heads=4, topk=48, dropout=0.0
@@ -146,7 +130,6 @@ def _verify_v35_invariants(device: torch.device) -> dict:
 
 
 def _check_weight_movement(init_ckpt: Path, trained_ckpt: Path, freeze_bottom_gnn: int = 3) -> dict:
-    """Verify frozen bottom GNN layers did NOT move while top GNN layers & Peak-XAttn DID move."""
     ck0 = torch.load(init_ckpt, map_location="cpu", weights_only=False)
     ck1 = torch.load(trained_ckpt, map_location="cpu", weights_only=False)
     sd0 = ck0.get("model", ck0)
@@ -292,7 +275,6 @@ def _build_train_cli(
 
 
 def run_v35_bench(args: argparse.Namespace, receipt: dict) -> dict:
-    """Run a 64-step micro-benchmark verifying >=450W power, VRAM, grad flow, and 0.0 ULP invariance."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     inv_rep = _verify_v35_invariants(device)
     print("[v35 INVARIANTS]", json.dumps(inv_rep, indent=2), flush=True)
@@ -354,7 +336,6 @@ def run_v35_gate(
     init_ckpt: Path | None = V34_CLEAN_EMA_PATH,
     freeze_bottom_gnn: int = 3,
 ) -> dict:
-    """Decisive standalone Gate evaluation vs SpecUni v34-ZeroCE-PeakDiff."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)

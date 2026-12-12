@@ -1,14 +1,3 @@
-"""Pair-feature control for the reference reader: LightGBM lambdarank over a list's candidates plus a null row.
-
-Each candidate is summarised by `casmi.libmatch.pairs.candidate_features` (the same `S_MAX` scans x `K` drawn
-references for every candidate) and by its place in the list (gap to the list's best value of the main
-similarities); the null row has no candidate features, only the list's. Training lists are `train_v2` (sampled
-with weight ~ count^-1/2 per query collection) plus the C2 twin of every C1 list (the truth's row removed, the null
-row the target). 10% of anchor keys are held out for early stopping.
-
-    python -m casmi.libmatch.control     # writes data/libmatch/control/v1/{model.txt, <eval list>.parquet}
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +31,6 @@ def feature_args() -> tuple:
 
 
 def candidate_frame(lists: Lists, args: tuple, seed: int) -> pl.DataFrame:
-    """One row per candidate: list index, candidate index within the list, truth flag, features, count."""
     draws = pairs.draw_refs(lists.r_off, K, np.random.default_rng(seed))
     f = pairs.candidate_features(lists.q_off, lists.q_rows, lists.c_off, lists.r_rows, draws, S_MAX, *args[:11])
     nc = np.diff(lists.c_off)
@@ -57,7 +45,6 @@ def candidate_frame(lists: Lists, args: tuple, seed: int) -> pl.DataFrame:
 
 
 def with_null(cands: pl.DataFrame, group: str = "g") -> pl.DataFrame:
-    """Add list-relative columns and one null row per group; rows sorted by group, null row last."""
     rel = [(pl.col(c) - pl.col(c).max().over(group)).alias(f"{c}_gap") for c in RELATIVE]
     lst = [pl.col("ef_max").max().over(group).alias("list_ef_max"), pl.col("rule").max().over(group).alias("list_rule_max"),
            pl.len().over(group).alias("list_n").cast(pl.Float32)]
@@ -91,7 +78,6 @@ def training_frame(args: tuple, seed: int = 0) -> pl.DataFrame:
 
 
 def _take(lists: Lists, idx: np.ndarray) -> Lists:
-    """Sub-lists `idx` with re-based offsets."""
     def seg(off, data, sel):
         n = np.diff(off)[sel]
         starts = off[:-1][sel]
@@ -133,7 +119,6 @@ def train(frame: pl.DataFrame, threads: int = 4, seed: int = 0):
 
 
 def score(lists: Lists, booster, cols: list[str], args: tuple, seed: int = 1) -> pl.DataFrame:
-    """Per candidate and null row (ci = -1) of every list: the control's score and the baseline columns."""
     cands = candidate_frame(lists, args, seed).with_columns(g=pl.col("li"))
     f = with_null(cands)
     s = booster.predict(f.select(cols).to_numpy().astype(np.float32), num_threads=4)
@@ -141,7 +126,6 @@ def score(lists: Lists, booster, cols: list[str], args: tuple, seed: int = 1) ->
 
 
 def rescore(names=EVAL) -> None:
-    """Score lists (default: the evaluation lists) with the saved model."""
     import lightgbm as lgb
 
     booster = lgb.Booster(model_file=str(OUT / "model.txt"))

@@ -1,5 +1,3 @@
-"""Read the signed outcomes of the competing-break and activity models."""
-
 from __future__ import annotations
 
 import argparse
@@ -152,7 +150,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=list(GRADES))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

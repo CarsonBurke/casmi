@@ -1,5 +1,3 @@
-"""Fit packed HybridFragPhysics on the signed V4 physical positive tape."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,6 @@ FEATURE_ROOT = Path("data/tmp/forward_v3_20261126")
 
 
 def checked_v5_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
-    """Bind the v5 endpoint to the audited inventory, positive loss, and isotope scoring law."""
     saved, finish = checked_endpoint(run_dir, audit, artifact_format=FORMAT)
     config = saved["config"]
     model = ForwardConfig(**config["model"])
@@ -38,7 +35,7 @@ def checked_v5_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
 def main() -> None:
     from casmi.specworld.packed_physics import PackedHybridFragPhysics
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--audit", type=Path, default=EPOCH_ROOT / "audit.json")
     parser.add_argument("--epoch", type=Path, default=EPOCH_ROOT / "epoch")
     parser.add_argument("--features", type=Path, default=FEATURE_ROOT / "fit-peak-features")

@@ -1,5 +1,3 @@
-"""Authenticate and compare the two frozen V34 nomination score scales."""
-
 from __future__ import annotations
 
 import hashlib

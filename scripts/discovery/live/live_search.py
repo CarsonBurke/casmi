@@ -1,11 +1,3 @@
-"""Capture the original v32 finalizer's production inputs for live Direct.
-
-The public v32 result has already log-summed stereoisomers and truncated the
-ordered posterior. Its scalar diagnostics omit the E and pre-merge logits.
-Keep the unmodified producer's feature construction, replace its last call
-locally, and stop before SMILES rewriting, padding and top-k normalization.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -55,7 +47,7 @@ def _subset(raw, idx, n):
 
 
 class _Complete(Exception):
-    """Local early return at the last boundary before lossy formatting."""
+    ...
 
 
 def _bind(f, **deps):
@@ -144,14 +136,6 @@ class _Capture:
 
 
 class V32Search:
-    """Callback for LiveInverse.query using the original pre-finalization state.
-
-    prepare(bag, scorer, encoding) returns the exact kwargs normally passed
-    to _finalize_v32_query and a packed fingerprint mapping keyed by SMILES.
-    No conversion to a second candidate schema, SQL join or owner lookup.
-    The retained v32 producer modules must be staged alongside this adapter.
-    """
-
     def __init__(self, prepare):
         from casmi.v32.pipeline import _finalize_v32_query
 
@@ -166,13 +150,6 @@ class V32Search:
 
     @classmethod
     def from_serving(cls, fps, *, key_of, **assets):
-        """Run native stage 1, Forward and stage 2 for exactly one fresh query.
-
-        Supply the run_v32_serving assets and options, LiveFingerprints or
-        a packed fingerprint mapping, and the serving key resolver. The caller
-        retains control over ppm calibration and proposal settings. No CSV,
-        fallback, training identities or separate acquisition encoder.
-        """
         from casmi.v32.pipeline import run_v32_serving
 
         for name in ("forward_model", "evidence_ensemble", "retriever", "curated", "v32_params"):

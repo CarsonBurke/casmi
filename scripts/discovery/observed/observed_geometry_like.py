@@ -1,5 +1,3 @@
-"""Qualify the same-role propensity reader selected after the initial cooperative replay."""
-
 from casmi import usage
 from scripts.discovery import observed_geometry_combined as combined
 from scripts.discovery import observed_geometry_replay as replay

@@ -1,5 +1,3 @@
-"""Post-seal comparison against the exact independent K2 catalogue, with alias-checked private writes."""
-
 import argparse
 
 import numpy as np
@@ -183,7 +181,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("order")
     with usage.Scope() as scope:
         result = run(parser.parse_args().order)

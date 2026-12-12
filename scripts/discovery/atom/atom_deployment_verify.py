@@ -1,5 +1,3 @@
-"""Verify both complete slot maps and the neutral composition of every B4 training positive."""
-
 import numpy as np
 import torch
 
@@ -11,7 +9,6 @@ from scripts.discovery.refit_model_data import require, sha
 
 
 def composition(table, index):
-    """Direct count on packed atom words, including all attached hydrogen and formal charge."""
     off = table.atom_off.numpy()
     size = off[index + 1] - off[index]
     require(size.min() >= 1 and size.max() <= 128, "invalid positive")

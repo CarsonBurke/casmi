@@ -1,5 +1,3 @@
-"""Load each rotated structure once and reuse the catalogue trainer's graph shapes."""
-
 from time import perf_counter
 
 import numpy as np
@@ -10,7 +8,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def _upload(out, source):
-    """Overlap sequential host reads with DMA, dropping mappings as soon as staged."""
     count = 16384
     require(
         out.shape == source.shape and out.dtype == torch.uint8 and source.dtype == np.uint8,

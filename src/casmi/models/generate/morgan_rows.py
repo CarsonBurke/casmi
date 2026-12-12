@@ -1,30 +1,3 @@
-"""The database's Morgan bits (r2/2048, `casmi.chem`'s) by physical database row, compact enough to ship to Kaggle and
-read there in a few coalesced passes: what guided seed selection (`casmi.generate.guided.select_seeds`) needs of every
-structure in its mass windows.
-
-It is an encoding of `isomers/fp.npy` (dense, 23.25 GB, in the isomer store's order), not new values: each database
-row's on-bits, read through `isomers/db_to_row.npy`, as byte gaps; the 0.25 % of rows the isomer store dropped (over 96
-heavy atoms, unparsable) are computed once here by `casmi.chem._morgan_bits_chunk`, an unparsable one as no bits, as
-the Morgan cache stores it. Rows follow the database file's order, which is by mass, so a mass window is one stretch of
-the file and a chunk of queries a few long reads (the Kaggle mount reads 1 MiB scattered at 2 MB/s and 64 MiB runs at
-131 MB/s, ABLATIONS.md 2026-11-20).
-
-Each row carries the FNV-1a hash (32 bit) of its SMILES as the database draws it, so a reader holding a row's SMILES
-(the window scan's `seed_smiles`) can check that the row is that drawing: the binding to the database copy does not
-rest on file bytes (the Kaggle copy of structures.parquet is another encoding of the same rows).
-
-Layout (`DIR`):
-  count.npy        uint16 (rows,)  on-bits per row
-  hash.npy         uint32 (rows,)  FNV-1a 32 of the row's SMILES (UTF-8)
-  block_start.npy  uint64 (blocks + 1,)  byte offset in gaps.bin of each BLOCK-row block's first row
-  gaps.bin         per row, its ascending on-bits as gaps from the previous one (the first from -1): a gap under
-                   255 as one byte, any other as 255 then the gap as uint16 little-endian
-  meta.json        format, fingerprint, rows, block, the sources' identities
-
-    python -m casmi.generate.morgan_rows build DIR [--chunk 131072]
-    python -m casmi.generate.morgan_rows verify DIR [--sample 200000]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +21,6 @@ READ_BYTES = 256 << 20
 
 
 def _pread(path: Path, size: int, offset: int) -> bytearray:
-    """Exactly `size` bytes of `path` from `offset` (`casmi.cache.pread_into`)."""
     buf = bytearray(size)
     with open(path, "rb") as fh:
         pread_into(fh.fileno(), buf, offset)
@@ -57,7 +29,6 @@ def _pread(path: Path, size: int, offset: int) -> bytearray:
 
 @njit(cache=True)
 def fnv1a32(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
-    """FNV-1a 32-bit hash of each string `data[offsets[i]:offsets[i + 1]]` (bytes)."""
     n = len(offsets) - 1
     out = np.empty(n, np.uint32)
     for i in range(n):
@@ -69,7 +40,6 @@ def fnv1a32(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
 
 
 def smiles_hash(strings) -> np.ndarray:
-    """`fnv1a32` of each SMILES (an iterable of str, or a pyarrow string array; no nulls)."""
     import pyarrow as pa
 
     arr = strings if isinstance(strings, (pa.Array, pa.ChunkedArray)) else pa.array(list(strings), pa.large_string())
@@ -86,8 +56,6 @@ def smiles_hash(strings) -> np.ndarray:
 @njit(cache=True)
 def _encode(rows: np.ndarray, cols: np.ndarray, n_rows: int, out: np.ndarray, count: np.ndarray,
             start: np.ndarray) -> int:
-    """Gap bytes of the on-bits (`rows`, `cols`: sorted by row, then column) of `n_rows` rows into `out`, each row's
-    count into `count` and the offset of its first byte into `start`; returns the bytes written."""
     k = 0
     i = 0
     for r in range(n_rows):
@@ -113,8 +81,6 @@ def _encode(rows: np.ndarray, cols: np.ndarray, n_rows: int, out: np.ndarray, co
 
 @njit(cache=True)
 def _decode(buf: np.ndarray, count: np.ndarray, first: int, want: np.ndarray, out: np.ndarray) -> None:
-    """Packed fingerprints (`casmi.chem.pack_morgan`'s layout) of the rows `want` (sorted, absolute) into `out`,
-    from `buf`, the gap bytes of consecutive rows starting at row `first` with `count` their on-bit counts."""
     k = 0
     j = 0
     for r in range(len(count)):
@@ -140,8 +106,6 @@ def _decode(buf: np.ndarray, count: np.ndarray, first: int, want: np.ndarray, ou
 
 
 class MorganRows:
-    """A morgan-rows store opened for reading (`DIR`)."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self.meta = json.loads((self.path / "meta.json").read_text())
@@ -155,20 +119,15 @@ class MorganRows:
         self.bytes_read = 0
 
     def _read(self, name: str, start: int, stop: int, dtype, header: int | None = None) -> np.ndarray:
-        """Items start..stop of an .npy array (one read; `header` the data offset)."""
         item = np.dtype(dtype).itemsize
         buf = _pread(self.path / name, (stop - start) * item, header + start * item)
         self.bytes_read += len(buf)
         return np.frombuffer(buf, dtype)
 
     def _offset(self, name: str) -> int:
-        """Where an .npy file's data starts."""
         return np.load(self.path / name, mmap_mode="r").offset
 
     def fingerprints(self, db_rows: np.ndarray, smiles=None) -> tuple[np.ndarray, np.ndarray]:
-        """(len(db_rows), WORDS) uint64 packed fingerprints of the database rows `db_rows`, and the mask of the rows
-        the store vouches for: in range and, given `smiles` (one per row, as the database draws it), whose SMILES
-        hash matches. Rows outside the mask are zero. The rows are read in coalesced stretches."""
         db_rows = np.asarray(db_rows, np.int64)
         out = np.zeros((len(db_rows), WORDS), np.uint64)
         ok = (db_rows >= 0) & (db_rows < self.rows)
@@ -210,12 +169,10 @@ class MorganRows:
 
 
 def open_store(path: Path) -> MorganRows | None:
-    """The store at `path`, or None when there is none."""
     return MorganRows(path) if (Path(path) / "meta.json").is_file() else None
 
 
 def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
-    """The store at `out` of the database `db` from the isomer store `iso` (its fp.npy and db_to_row.npy)."""
     import pyarrow.parquet as pq
 
     from casmi.chem import _morgan_bits_chunk
@@ -283,8 +240,6 @@ def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
 
 
 def verify(path: Path, db: Path, sample: int) -> dict:
-    """The store against `casmi.chem._morgan_chunk` of the database SMILES on a random sample of rows, and the hash
-    check on them."""
     import pyarrow.parquet as pq
 
     from casmi.chem import _morgan_chunk
@@ -309,7 +264,7 @@ def verify(path: Path, db: Path, sample: int) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("out", type=Path)

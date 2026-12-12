@@ -1,5 +1,3 @@
-"""Train the joint spectrum and atom encoders on signed FIT competitors."""
-
 import argparse
 import json
 import math
@@ -58,7 +56,6 @@ def binding():
 
 
 def draw(rows, targets, price, groups, valid, k=K):
-    """Three hard rivals and randomized coverage, favoring formula matches."""
     mask = valid[rows].clone()
     answer = targets[rows, None]
     mask.scatter_(1, answer, False)
@@ -77,7 +74,6 @@ def draw(rows, targets, price, groups, valid, k=K):
 
 
 def batches(rows, slots, lengths, batch_size):
-    """Bucket similar lengths, then randomize batch order before each pass."""
     n = len(rows)
     require(n % batch_size == 0, "incomplete training batch")
     bucket = torch.bucketize(lengths, torch.tensor(BUCKETS, device=rows.device))

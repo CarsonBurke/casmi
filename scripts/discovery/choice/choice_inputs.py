@@ -1,5 +1,3 @@
-"""Bind independent physical readouts and cached structures to the signed offer union."""
-
 from __future__ import annotations
 
 import json

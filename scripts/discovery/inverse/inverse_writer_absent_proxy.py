@@ -1,5 +1,3 @@
-"""Price each rooted piece under the methyl cap once. No receiver graph access."""
-
 import json
 from time import perf_counter
 

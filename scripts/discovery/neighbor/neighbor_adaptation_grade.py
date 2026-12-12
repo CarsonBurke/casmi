@@ -1,5 +1,3 @@
-"""Evaluate the fixed local reader derivative and same-support analog baselines."""
-
 from types import SimpleNamespace
 
 import numpy as np

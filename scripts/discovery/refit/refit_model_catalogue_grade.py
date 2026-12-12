@@ -1,5 +1,3 @@
-"""Grade a sealed TRAIN catalogue score tape against the independent answer addresses."""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +32,6 @@ def tape(pin):
 
 
 def top(row):
-    """Physical ascending order for ties, including at the truncation boundary."""
     k = metric.MAX_RANK
     if len(row) <= k:
         return np.argsort(-row, kind="stable")
@@ -45,7 +42,6 @@ def top(row):
 
 
 def rank(bank, layout, scores, answers, keys):
-    """Aligned, forced cyclic and uniformly permuted owner assignments per formula."""
     found = answers >= 0
     displaced = frozen.rotate(keys, bank.group)
     size = np.bincount(bank.group)[bank.group]
@@ -96,7 +92,6 @@ def rank(bank, layout, scores, answers, keys):
 
 
 def geometry(bank, layout, answers, reference):
-    """One scan for exact nearest Morgan-2 similarity and answer drawing differences."""
     best = np.full(len(answers), -1.0)
     drawing = np.full(len(answers), -1, int)
     n = min(len(bank.bits), 120_000)
@@ -226,7 +221,7 @@ def grade(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()
     report = issuer.ROOT / "grade.json"

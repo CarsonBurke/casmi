@@ -1,10 +1,3 @@
-"""Portable spline PoE Stage-2 inference and explicit, parity-gated export.
-
-Serving scores complete query candidate sets as-is. The five exported folds
-have a fixed arithmetic-mean score readout; only individual held-out folds
-have OOF validation. No study data or truth labels are read during serving.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +38,6 @@ def artifact_path(path: str | Path) -> Path:
 
 
 def requirements(continuous: list[str], flags: list[str], evidence: list[str], kinds: dict) -> dict[str, str]:
-    """Retained feature dependencies only; evaluator-owned columns are absent."""
     required = {"qid": "query_id", "ik14": "string"}
     for name in continuous + flags:
         if "." in name and name.rsplit(".", 1)[0] in evidence:
@@ -80,11 +72,6 @@ def requirements(continuous: list[str], flags: list[str], evidence: list[str], k
 
 
 def feature_frame(t: pl.DataFrame, continuous: list[str], flags: list[str], evidence: list[str], kinds: dict) -> pl.DataFrame:
-    """Literal frozen feature arithmetic, selecting retained expressions only.
-
-    Sample query SD; null and NaN remain distinct for the evidence missing flag.
-    Unknown kind categories explicitly activate no trained one-hot column.
-    """
     required = set(continuous + flags)
     expressions = {}
     db = pl.any_horizontal([pl.col(c).fill_null(False) for c in DB_FLAGS])
@@ -135,7 +122,6 @@ def feature_frame(t: pl.DataFrame, continuous: list[str], flags: list[str], evid
 
 
 def encode_design(feats: pl.DataFrame, continuous: list[str], flags: list[str], stats: dict):
-    """Match frozen Float64 normalization, Int32 knots and Float32 fractions."""
     idx = np.empty((feats.height, len(continuous)), np.int32)
     frac = np.empty((feats.height, len(continuous)), np.float32)
     for j, name in enumerate(continuous):
@@ -168,8 +154,6 @@ def score_rows(theta, idx, frac, flags, rows, flag_off):
 
 
 class PoERanker:
-    """A validated portable recipe; no provenance paths are opened by prediction."""
-
     def __init__(self, manifest: dict):
         required_fields = {"format", "version", "model_count", "aggregation", "runtime_source_sha256", "recipe",
                            "continuous", "flags", "kind_vocab", "raw_schema", "folds", "validation", "provenance"}
@@ -242,11 +226,6 @@ class PoERanker:
         return ranker
 
     def validate_candidates(self, table: pl.DataFrame, *, pending_columns: Iterable[str] = ()) -> None:
-        """Check inputs before expensive producers, without sorting/materializing.
-
-        Only absent retained producer columns may be deferred. Present columns
-        always obey the artifact schema; candidate keys cannot be deferred.
-        """
         if isinstance(pending_columns, str):
             raise ValueError("pending columns must be a collection of column names")
         pending_names = tuple(pending_columns)
@@ -278,11 +257,6 @@ class PoERanker:
         return table.with_row_index("__poe_row").sort("qid", "ik14")
 
     def score_candidates(self, table: pl.DataFrame, fold: int | None = None) -> pl.DataFrame:
-        """Score complete candidate sets; `fold=k` is the held-out validation API.
-
-        Never split one query over row batches: features depend on the complete
-        query/formula candidate context. Serving uses as-is features only.
-        """
         if fold is not None and (type(fold) is not int or not 0 <= fold < 5):
             raise ValueError("fold must be an integer in 0..4")
         t = self._table(table)
@@ -306,7 +280,6 @@ def load_ranker(path: str | Path) -> PoERanker:
 
 
 def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_folds: Path, out: Path) -> dict:
-    """Export one externally selected recipe; only this queued path imports studies."""
     from casmi.data import curated
     from casmi.rank import as_non_np
     from casmi.studies import poe as oracle
@@ -411,7 +384,7 @@ def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_fo
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["export"])
     ap.add_argument("--fit-dir", type=Path, required=True)
     ap.add_argument("--tag", required=True)

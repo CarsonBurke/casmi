@@ -1,5 +1,3 @@
-"""Pair first-layer implementations over exactly the same measured parent evidence."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter

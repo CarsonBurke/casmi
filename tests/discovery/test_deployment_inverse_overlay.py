@@ -1,5 +1,3 @@
-"""Keep signed output and original reader separate even under a failed install."""
-
 from __future__ import annotations
 
 import hashlib

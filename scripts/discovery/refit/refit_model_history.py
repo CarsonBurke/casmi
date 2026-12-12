@@ -1,5 +1,3 @@
-"""Matched Spec2FP-v4 Stage A on the clean refit trunk, without historical inputs."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,12 +18,6 @@ CROSS = 16
 
 
 class StageA(nn.Module):
-    """Use the native v4 query heads, calibration and molecule projection.
-
-    Only the pooled input width changes. Keep the original rank temperature,
-    logit clamp and trainable mixture. There is no decoder or MACCS branch.
-    """
-
     tau_joint = Spec2FPv4Retriever.tau_joint
     alpha_nb = Spec2FPv4Retriever.alpha_nb
     nb_scale = Spec2FPv4Retriever.nb_scale
@@ -63,7 +55,6 @@ class StageA(nn.Module):
         return logits, spec
 
     def score(self, logits, spec, bits):
-        """Shared bank factorization of v4 score_candidates_fp_u8_components."""
         with torch.autocast(bits.device.type, enabled=False):
             if bits.dtype == torch.bfloat16:
                 u = F.linear(bits, self.mol_m2_weight.bfloat16()).float() + self.mol_bias
@@ -83,7 +74,6 @@ def build(arm):
 
 
 def losses(model, ids, weights, packed, shifts, valid, columns, swap):
-    """Historical Stage-A supervision, with repeated candidates encoded once."""
     logits, spec = model.spectrum(ids, weights)
     bits = refit.unpack(packed, shifts).to(weights.dtype)
     scores = model.score(logits, spec, bits)
@@ -109,8 +99,6 @@ def losses(model, ids, weights, packed, shifts, valid, columns, swap):
 
 
 class Neighborhood:
-    """Fit-only formula and neutral-mass windows in one sorted index."""
-
     def __init__(self, group, mass):
         require(
             group.shape == mass.shape and group.ndim == 1 and np.isfinite(mass).all() and (mass > 0).all(),
@@ -137,8 +125,6 @@ class Neighborhood:
         self.low[mass <= 20] = self.first[mass <= 20]
 
     def draw(self, rows, rng):
-        """Cycle a random starting point through each interval, skipping one forbidden range."""
-
         def ring(lo, hi, skip, after, k):
             size = hi - lo - (after - skip)
             first = (rng.random(len(rows)) * size).astype(int)
@@ -164,7 +150,6 @@ class Schedule:
 
 
 def schedule(group, mass, rows, live):
-    """Deduplicate every minibatch's queried molecules before accelerator transfer."""
     index = Neighborhood(group, mass)
     rng = np.random.default_rng(37883)
     codes = np.empty((*rows.shape, 1 + SAME + CROSS), np.int16)

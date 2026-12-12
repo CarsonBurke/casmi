@@ -1,5 +1,3 @@
-"""Paired ranking, conditional discrimination and calibrated outside-event diagnostics."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,7 +14,6 @@ RISK = reader.RISK
 
 
 def verify_tape(tape, pin, menu, valid):
-    """All arms must price every physical alternative before any label can be read."""
     arms = tape.arms
     require(
         valid.ndim == 2
@@ -41,7 +38,6 @@ def verify_tape(tape, pin, menu, valid):
 
 
 def verify_swaps(tape, valid, peer, reorder):
-    """Verify the actual movements and their owner-level identity controls."""
     require(
         tape.peer.dtype == tape.reorder.dtype == np.int64
         and np.array_equal(tape.peer, peer)
@@ -67,7 +63,6 @@ def verify_swaps(tape, valid, peer, reorder):
 
 
 def miss_auc(prob, outside):
-    """Probability that a miss receives more mass than a hit, with equal scores split."""
     positives = int(outside.sum())
     total = positives * (len(outside) - positives)
     if not total:
@@ -79,7 +74,6 @@ def miss_auc(prob, outside):
 
 
 def rivals(z, target, eligible):
-    """One half-tie AUC and raw best-rival margin per eligible owner. Omit singleton sets."""
     n, k = z.shape
     require(
         target.shape == (n,)
@@ -119,7 +113,6 @@ class Metrics:
 
 
 def evaluate(tape, target, native, *, lexical=None, order=None):
-    """Lexical keys select historical deterministic ties. Receiver uses expected credit."""
     valid = np.isfinite(native)
     names = (*tape.arms, CONTROL)
     require(
@@ -162,7 +155,6 @@ def evaluate(tape, target, native, *, lexical=None, order=None):
 
 
 def paired(family, names, outcomes, metrics, *, draws, risks=None):
-    """Simultaneous max-standardized bands within endpoint for all pairwise contrasts."""
     if len(np.unique(family)) < 2:
         return {}
     left, right = np.array(list(combinations(range(len(names)), 2))).T
@@ -227,7 +219,6 @@ def comparisons(names, family, use, counts, values, *, draws=reader.DRAWS):
 
 
 def turnover(m, weight):
-    """Exact RR accounting and changes in first choice under fixed tie policies."""
     require(
         weight.shape == m.outside.shape and np.isclose(weight.sum(), 1) and (weight >= 0).all(),
         "invalid owner weights",

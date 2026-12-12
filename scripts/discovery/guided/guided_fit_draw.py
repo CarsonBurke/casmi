@@ -1,5 +1,3 @@
-"""Issue canonical drawings for precommitted top slots, preserving exact eligibility."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor

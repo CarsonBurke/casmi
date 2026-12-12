@@ -1,11 +1,3 @@
-"""Standalone V34 physical scores for a supplied full roster, one row per original slot.
-
-Run the staged copy with python -I -B and a separately stored manifest digest.
-Only an observation table and a molecule_id/smiles roster are read at inference.
-Higher is better within each owner's supplied slate. Values are centered on each
-acquisition, then averaged across accepted scans. No candidate generation or ranker.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,10 +17,10 @@ PINS = {
     "assets/forward.pt": "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee",
     "assets/config.json": "545185cdbf6deda6c6d452c8158ea4e3bf5ff2cd8647760eafb338e459d33a3c",
     "assets/conditional.json": "8d2e6058e087109b12288aee2828f25e2f21108cc7d82df99022190f010eb2a7",
-    "scripts/v33/physical_grid.py": "57e7028ec5c7c51c2fbd2f1bbbd47c02d1dbf8f06b144625122bf677895868b3",
-    "scripts/v33/issue_physical.py": "e19021c741c0e9f603c68f421d40d61c9824563b5b9ccb0d89ea0ab78ed08649",
-    "scripts/v34/slate_model.py": "3b3482db3b29e89ac03cd1db82fc8ebf7fec29b977c24e006006a8e5c2660a41",
-    "casmi/v34/physical_grid.py": "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0",
+    "scripts/v33/physical_grid.py": "25b18060719604a7a781d4495eb7278af09f135c7d619e3c16f5900aa819be66",
+    "scripts/v33/issue_physical.py": "19aa25c3e5ccdc949bcb0ecb420711219a70602cff3a9177b56f113ce05f681b",
+    "scripts/v34/slate_model.py": "e25d690759385d1728a7769087d2430d94f21c5bfe29babd12bc22565fd36d06",
+    "casmi/v34/physical_grid.py": "bf3734ce815b2d425e960b504c5ebd851088fff0cd20342c79e8f1e6b3ab60e0",
 }
 SCORES = ("raw", "conditional", "shared")
 OBSERVATIONS = (
@@ -127,8 +119,6 @@ def _restore(grid, ids, rows, stride):
 
 
 class RawReader:
-    """Load the authenticated, isolated package once and reuse across full slates."""
-
     def __init__(self, identity, *, device="cpu"):
         root = Path(__file__).resolve().parent
         verify(root, identity)
@@ -149,7 +139,6 @@ class RawReader:
         self._projection = slate_model
 
     def score_packed(self, store, spectra, scan_groups, slot_owner, slot_rows):
-        """Take PackedSpectra scan ids per query and one owner and MolStore row per roster slot."""
         from casmi.v34.serving import plan
 
         out, schedule = plan(store, spectra, scan_groups, slot_owner, slot_rows)
@@ -172,7 +161,6 @@ class RawReader:
         return out
 
     def pack(self, observations):
-        """Apply the serving scan and domain rules with no additional scan count cap."""
         from casmi.v32.input import bag_to_serve_scans, group_rows_to_bags
         from casmi.v33.serve_pipeline import ServeSpectraPacker
 
@@ -222,7 +210,7 @@ class RawReader:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--manifest-sha256", required=True)
     for name in ("spectra", "roster", "cache", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)

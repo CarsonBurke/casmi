@@ -1,5 +1,3 @@
-"""Wire batch execution shared by frozen F readers."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +24,6 @@ EXACT_READ_ATOMS = (24, 40)
 
 
 def instance_arrays(path: Path, *names: str) -> tuple[np.ndarray, ...]:
-    """Map the uncompressed .npy members written by np.savez so workers share the prepared input pages."""
     mmap_members = []
     local_header = struct.Struct("<4s22xHH")
     with path.open("rb") as file, zipfile.ZipFile(file) as archive:
@@ -65,7 +62,6 @@ def instance_arrays(path: Path, *names: str) -> tuple[np.ndarray, ...]:
 
 
 def coalesce_jobs(jobs, workers):
-    """Pack adjacent same-shape jobs from a row-ordered instance plan."""
     out = []
     for bucket, group in groupby(jobs, key=lambda job: job[0]):
         indices = [selected for _, selected in group]
@@ -77,7 +73,6 @@ def coalesce_jobs(jobs, workers):
 
 
 def batch_loader(stream, workers, *, optimized, pin_memory=True, coalesce=False):
-    """Keep a small queue of pinned batches and assign the next chunk to the next free worker."""
     if coalesce:
         stream.jobs = coalesce_jobs(stream.jobs, workers)
     options = {}
@@ -97,8 +92,6 @@ def batch_loader(stream, workers, *, optimized, pin_memory=True, coalesce=False)
 
 
 class SortedRecords:
-    """Shared fragment columns in the exact stable mass order of the original packed reader."""
-
     def __init__(self, store):
         self.store = store
         self.status = store.status
@@ -127,8 +120,6 @@ class SortedRecords:
 
 
 class SharedJobs:
-    """One instance-index allocation for forkserver workers that can claim any chunk."""
-
     def __init__(self, jobs):
         self.buckets = tuple(k for k, _ in jobs)
         sizes = [len(inst) for _, inst in jobs]
@@ -161,7 +152,6 @@ def assigned_jobs(jobs, cursor, worker, workers):
 
 
 def wire_graphs(functions, device, *, shapes=fdata.SHAPES):
-    """Capture each used bucket lazily. Replays can share the same pool on one stream."""
     pool = torch.cuda.graph_pool_handle()
     return {
         k: GraphedForward(
@@ -195,7 +185,6 @@ def raw_on_wire(fn, wire):
 
 
 def load_wire_archive(path, namespace, external_data):
-    """Restore bundled Triton kernels locally, without starting a compiler pool."""
     from torch._inductor import config
 
     with config.patch(compile_threads=1), path.open("rb") as package:
@@ -206,7 +195,6 @@ def load_wire_archive(path, namespace, external_data):
 
 @torch.no_grad()
 def build_raw_package(path, model, shape, device):
-    """Build the raw spectrum forward for one static shape. The verifier publishes it."""
     wire = fdata.wire_of(shape)
     example = fdata.on_device(wire.views(torch.zeros(wire.nbytes, dtype=torch.uint8, device=device)))
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
@@ -219,7 +207,6 @@ def build_raw_package(path, model, shape, device):
 
 @torch.no_grad()
 def build_exact_package(path, model, shape, device):
-    """Preserve the original callable and parameter flags for the smaller buckets."""
     from casmi.one.ftrain import read_fn
 
     wire = fdata.wire_of(shape)
@@ -249,14 +236,12 @@ def guarded_raw(compiled, make_fallback, packaged, bucket, args=()):
 
 
 def shared_model(model, *, requires_grad):
-    """Separate model bindings backed by the same parameter and buffer storage."""
     shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=requires_grad) for p in model.parameters()}
     shared.update({id(b): b for b in model.buffers()})
     return deepcopy(model, shared)
 
 
 def raw_functions(model, buckets, device, package_root=None):
-    """Fall back to the original static Dynamo forward for buckets with no verified executable."""
     from casmi.one import ftrain
 
     functions, packaged = {}, {}
@@ -296,7 +281,6 @@ def raw_functions(model, buckets, device, package_root=None):
 
 
 def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, lookup_padding=0):
-    """Read a wire batch using cached acquisition and noise values indexed by instance slot."""
     from casmi import f0_runtime
 
     functions = {}
@@ -348,8 +332,6 @@ def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, loo
 
 
 class Values(torch.nn.Module):
-    """A cached model input, looked up by acquisition ID."""
-
     def __init__(self, values):
         super().__init__()
         self.register_buffer("values", values, persistent=False)

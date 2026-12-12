@@ -1,5 +1,3 @@
-"""Fingerprint stores and batches for the inverse model."""
-
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -38,13 +36,10 @@ from casmi.spectra import SpectrumStore
 
 
 def key_hash(key: str) -> int:
-    """Stable signed 63-bit hash of a metric key, for in-batch duplicate masking."""
     return (zlib.crc32(key.encode()) << 31) ^ zlib.adler32(key.encode())
 
 
 def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 4096) -> None:
-    """CSR fingerprint store (idx.npy, val.npy, off.npy), row i = smiles[i]. Workers return whole
-    chunks, so the parent holds a few arrays per chunk rather than one per molecule."""
     out.mkdir(parents=True, exist_ok=True)
     chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
     idx_parts, val_parts, len_parts = [], [], []
@@ -61,9 +56,6 @@ def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int =
 
 @dataclass
 class FingerprintRows:
-    """Sparse fingerprints of `n` molecules as (row, feature, count) entries, in row order. Unlike CSR
-    offsets, entry rows survive padding and concatenation (rows may have no entries)."""
-
     idx: np.ndarray
     val: np.ndarray
     row: np.ndarray
@@ -80,21 +72,17 @@ class FingerprintRows:
                    np.concatenate([p.row + b for p, b in zip(parts, base, strict=True)]), sum(p.n for p in parts))
 
     def to(self, device) -> dict[str, torch.Tensor]:
-        """Model inputs (`MoleculeEncoder`), with `fp_n` the molecule count."""
         return {"fp_idx": torch.from_numpy(self.idx).to(device, non_blocking=True),
                 "fp_val": torch.from_numpy(self.val).to(device, non_blocking=True),
                 "fp_row": torch.from_numpy(self.row).to(device, non_blocking=True), "fp_n": self.n}
 
 
 class FingerprintStore:
-    """CSR rows of sparse fingerprints: feature indices `idx`, counts `val`, row offsets `off`."""
-
     def __init__(self, idx: np.ndarray, val: np.ndarray, off: np.ndarray):
         self.idx, self.val, self.off = idx, val, off
 
     @classmethod
     def load(cls, path: Path) -> FingerprintStore:
-        """A store written by `build_fp_store`."""
         return cls(np.load(path / "idx.npy", mmap_mode="r"), np.load(path / "val.npy", mmap_mode="r"),
                    np.load(path / "off.npy"))
 
@@ -110,11 +98,9 @@ class FingerprintStore:
         return self.idx[s], self.val[s]
 
     def lengths(self, rows: np.ndarray) -> np.ndarray:
-        """Entries per row."""
         return self.off[rows + 1] - self.off[rows]
 
     def take(self, rows: np.ndarray) -> FingerprintStore:
-        """These rows as a store in memory (row i = rows[i]), vectorised over the CSR arrays."""
         starts = self.off[rows]
         lens = self.off[rows + 1] - starts
         off = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
@@ -122,7 +108,6 @@ class FingerprintStore:
         return FingerprintStore(np.asarray(self.idx[pos]), None if self.val is None else np.asarray(self.val[pos]), off)
 
     def gather(self, rows: np.ndarray) -> FingerprintRows:
-        """Arbitrary rows as model entries."""
         part = self.take(rows)
         return FingerprintRows.from_lengths(part.idx, part.val, np.diff(part.off))
 
@@ -134,8 +119,6 @@ def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> Fingerprin
 
 @njit(cache=True, nogil=True)
 def pack_first_fit(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarray, np.ndarray]:
-    """First-fit decreasing: (row, offset) of each item in rows of `row_len`; row -1 for items that fit
-    in none of `rows` rows."""
     n = len(sizes)
     row = np.full(n, -1, np.int64)
     off = np.zeros(n, np.int64)
@@ -151,8 +134,6 @@ def pack_first_fit(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarr
 
 def spectrum_sizes(spectra: SpectrumStore, spec_ids: np.ndarray, max_peaks: int,
                    drop: np.ndarray | None = None) -> np.ndarray:
-    """Tokens of each spectrum in `pack_spectra` (with the same `drop`): a condition token and its
-    peaks."""
     if drop is None:
         return 1 + np.minimum(np.diff(spectra.peak_off)[spec_ids], max_peaks)
     return np.array([1 + len(spectrum_peaks(spectra, int(s), max_peaks, d)[0]) for s, d in zip(spec_ids, drop, strict=True)])
@@ -160,9 +141,6 @@ def spectrum_sizes(spectra: SpectrumStore, spec_ids: np.ndarray, max_peaks: int,
 
 def spectrum_peaks(spectra: SpectrumStore, s: int, max_peaks: int,
                    drop: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """The top-`max_peaks` peaks by intensity, in m/z order, intensities sqrt-scaled to max 1. With
-    `drop` (bool, at least `max_peaks` long; augmentation), peak j of those is removed where drop[j],
-    except the base peak, so the intensity scale is unchanged."""
     m, i = spectra.peaks(s)
     if len(m) > max_peaks:
         keep = np.sort(np.argpartition(-i, max_peaks)[:max_peaks])
@@ -176,12 +154,6 @@ def spectrum_peaks(spectra: SpectrumStore, s: int, max_peaks: int,
 
 def pack_spectra(spectra: SpectrumStore, spec_ids: list[int], max_peaks: int, row_len: int,
                  rows: int | None = None, drop: np.ndarray | None = None) -> dict[str, np.ndarray]:
-    """Spectra packed into token rows of `row_len` (first-fit decreasing): each spectrum a condition
-    token followed by its peaks (`spectrum_peaks`). Token fields (rows, row_len): `tok_mz`, `tok_int`,
-    `tok_spec` (the token's spectrum, -1 for padding) and `tok_cond`; per spectrum: `spec_tok` (flat
-    index of its condition token), `spec_valid` (False for spectra that fit none of `rows` rows; None:
-    as many rows as needed) and the conditions. `drop` (spectra, max_peaks): peak dropout, see
-    `spectrum_peaks`."""
     assert len(spec_ids) <= np.iinfo(np.int16).max, "tok_spec is int16"
     peaks = [spectrum_peaks(spectra, s, max_peaks, None if drop is None else drop[k]) for k, s in enumerate(spec_ids)]
     sizes = np.array([1 + len(m) for m, _ in peaks], np.int64)
@@ -212,13 +184,10 @@ def pack_spectra(spectra: SpectrumStore, spec_ids: list[int], max_peaks: int, ro
 
 
 def collate_spectra(spectra: SpectrumStore, spec_ids: list[int], max_peaks: int, row_len: int) -> dict[str, torch.Tensor]:
-    """`pack_spectra` in as many rows as needed, as tensors (SpectrumEncoder inputs)."""
     return {k: torch.from_numpy(v) for k, v in pack_spectra(spectra, spec_ids, max_peaks, row_len).items()}
 
 
 def cross_top(intensity: np.ndarray, k: int) -> np.ndarray:
-    """Indices of a spectrum's (`spectrum_peaks`) `k` most intense peaks, in m/z order: the cross head's
-    peak queries."""
     if len(intensity) <= k:
         return np.arange(len(intensity))
     return np.sort(np.argpartition(-intensity, k)[:k])
@@ -226,10 +195,6 @@ def cross_top(intensity: np.ndarray, k: int) -> np.ndarray:
 
 @dataclass
 class MolBatch:
-    """Molecules for a batch: fingerprints `fps` (molecule i is fps row i), the molecule slot of each,
-    optionally their metric-key hashes (training) and their graphs (rows of `graphs`, for the graph
-    tower)."""
-
     fps: FingerprintRows
     slots: np.ndarray
     hash: np.ndarray | None = None
@@ -239,7 +204,6 @@ class MolBatch:
 
 @njit(cache=True, nogil=True)
 def _scatter_fragment_atoms(pair: np.ndarray, masks: np.ndarray, out: np.ndarray) -> None:
-    """Write matched atoms into the already zeroed dense batch field."""
     for i in range(len(pair)):
         for query in range(masks.shape[1]):
             for group in range(masks.shape[2]):
@@ -254,18 +218,6 @@ def _scatter_fragment_atoms(pair: np.ndarray, masks: np.ndarray, out: np.ndarray
 
 @dataclass(frozen=True)
 class InverseShape:
-    """Static dimensions every inverse-model batch is padded to, so a train step is one CUDA graph.
-
-    `spectra` query spectra packed into `rows` token rows of `row_len` (`pack_spectra`), each with at
-    most `peaks` peaks; `mols` molecule slots, the last a dummy that is never valid; `entries`
-    fingerprint entries, padding entries being zero counts on the dummy. With the graph tower,
-    molecules are also packed into `graph_rows` token rows of `graph_row_len` (`casmi.molgraph`). With
-    the cross head, each spectrum's condition token and `cross_peaks` strongest peaks are its queries,
-    annotated against the formula of its molecules (`casmi.inverse.annotate`) and, with
-    `fragment_cuts`, matched to their fragments of at most that many bond cuts
-    (`casmi.inverse.fragments`).
-    """
-
     spectra: int
     rows: int
     row_len: int
@@ -294,8 +246,6 @@ class InverseShape:
         return hash(tuple(self.record().items()))
 
     def record(self) -> dict:
-        """The shape as recorded in configs and checkpoints; a field at its legacy default is left out, so
-        shapes recorded before it existed compare equal."""
         value = asdict(self)
         for name in ("pairs", "cross_only"):
             if not value[name]:
@@ -358,17 +308,13 @@ class InverseShape:
 
     @property
     def slots_per_spectrum(self) -> int:
-        """C: the cross head's pairs per spectrum. In the training layout spectrum i owns molecule slots
-        i * C .. i * C + C - 1; with shared lists (`pairs`) its slots name molecules through `pair_mol`."""
         return self.pairs or (self.mols - 1) // self.spectra
 
     @property
     def max_units(self) -> int:
-        """Spectra a batch can give C distinct molecules of their own (evaluation units)."""
         return min(self.spectra, (self.mols - 1) // self.slots_per_spectrum)
 
     def layout(self) -> tuple[Layout, int]:
-        """The fields in one flat buffer (casmi.batchbuf)."""
         return layout(self.fields())
 
     def views(self, buf):
@@ -379,16 +325,6 @@ class InverseShape:
                 formulas: np.ndarray | None = None, pair_mol: np.ndarray | None = None,
                 pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None,
                 out: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
-        """One flat uint8 batch and how many of `mols` it left out. Spectra go in the first slots (those
-        that fit no row are invalid), molecules in their `slots` (molecules beyond the graph rows are
-        left out, i.e. invalid). `target_hash` (metric keys of the spectra's true structures) and peak
-        dropout `drop` (`pack_spectra`) are for training. `formulas` (spectra, slots_per_spectrum,
-        elements): the neutral formula of each spectrum's molecule slots, which its cross-head queries
-        are annotated against pair by pair. With shared lists (`pairs`), `pair_mol` (spectra, pairs) holds
-        the molecule slot of each list slot (-1: none) and `pair_pos` (spectra,) each spectrum's own slot;
-        without them every spectrum's list is its own C slots, as in the training layout. `cross_only`: molecule
-        slots that are negatives of the cross head alone (`mol_cross_only`). With `out` (a uint8 buffer of the
-        layout's size, e.g. a slot a loader reuses), the batch is collated there in place of a new buffer."""
         if out is None:
             buf = empty_batch(self).copy()
         else:
@@ -448,10 +384,6 @@ class InverseShape:
 
     def _cross_queries(self, v: dict, spectra: SpectrumStore, spec_ids: list[int],
                        formulas: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
-        """Each spectrum's condition token and its `cross_peaks` most intense packed peaks (in m/z
-        order), annotated against its formula; a spectrum without one keeps its condition token alone.
-        Returns the queries' m/z (spectra, 1 + cross_peaks; the precursor's for the condition token) and
-        the spectra's ion deltas (NaN for spectra left out)."""
         v["x_len"][:] = 1
         query_mz = np.zeros((self.spectra, 1 + self.cross_peaks))
         all_deltas = np.full((self.spectra, 2), np.nan)
@@ -490,9 +422,6 @@ class InverseShape:
 
     def _fragments(self, v: dict, mols: MolBatch, query_mz: np.ndarray, deltas: np.ndarray,
                    pair_mol: np.ndarray | None = None) -> None:
-        """Each (spectrum, list slot) pair's fragment evidence: every query's match among the molecule's
-        fragments (`casmi.inverse.fragments.match_fragments`). A pair is (spectrum i, slot c) at flat index
-        i * C + c; its molecule is slot i * C + c in the training layout, `pair_mol[i, c]` with shared lists."""
         data, off = mols.graphs.gather(mols.graph_rows)
         frag_off, masses, cuts, masks = molecule_fragments(data, off, self.fragment_cuts)
         C, Lq = self.slots_per_spectrum, 1 + self.cross_peaks
@@ -532,8 +461,6 @@ if __name__ == "__main__":
 
 @lru_cache(maxsize=8)
 def empty_batch(shape: InverseShape) -> np.ndarray:
-    """A shape's flat batch with every field at its empty value, built once per shape and process and copied by
-    `InverseShape.collate` (a copy is a fraction of zeroing the buffer and resetting its graph pair matrix)."""
     buf = np.zeros(shape.layout()[1], np.uint8)
     v = shape.views(buf)
     if shape.fragment_alternatives:

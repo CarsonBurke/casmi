@@ -1,5 +1,3 @@
-"""Interleaved captured graph tests for local atom-ion evidence and adjoints."""
-
 from time import perf_counter
 
 import torch

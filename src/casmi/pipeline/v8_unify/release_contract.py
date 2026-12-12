@@ -1,10 +1,3 @@
-"""Shared pure-stdlib v14 release contract validators (build, commit-stub preflight, and rerun entry).
-
-Zero third-party dependencies so Kaggle launchers can load this module BEFORE `install_runtime()`
-as well as from `build_kaggle_release.py`, `formula_recall.py`, `run_v8_stage.py`, and
-`serve_v8_on_v7fix.py`.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -157,12 +150,10 @@ DISTILL_SE3_CACHE_ALLOWLIST: frozenset[str] = frozenset(DISTILL_SE3_CACHE_REQUIR
 
 
 def is_hex64(value: object) -> bool:
-    """Return True iff `value` is a 64-character lowercase/uppercase hex SHA-256 string."""
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
 
 
 def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None:
-    """Reject any path touching sealed H2 (`h2_frozen*`, `splits/h2*`), `nist*`, or `pc_sids`/`pcsid`."""
     parts = [p.lower() for p in path.parts]
     for idx, part in enumerate(parts):
         if part.startswith("h2_frozen"):
@@ -182,16 +173,6 @@ def assert_safe_staging_path(
     allowlist: frozenset[str] | set[str] | None = None,
     context: str = "staging",
 ) -> Path:
-    """Fail-closed path & symlink guard enforced BEFORE opening, reading, or copying any file.
-
-    Checks:
-      1. Logical `path`, raw symlink target (if `path` or any intermediate component under `allow_root`
-         is a symlink), and fully resolved target must NEVER address `h2_frozen*`, `splits/h2*`,
-         `nist*`, or `pc_sids`/`pcsid`.
-      2. When `allow_root` is provided, resolved target must stay inside `allow_root.resolve()`.
-      3. When `allowlist` is provided, BOTH the logical relative path AND the resolved relative
-         path under `allow_root` must appear in `allowlist`.
-    """
     raw_p = Path(path)
     _check_forbidden_path_parts(raw_p, context=context, label="logical")
 
@@ -256,12 +237,6 @@ def assert_confined_release_relpath(
     is_dir: bool | None = False,
     context: str = "release_path",
 ) -> Path:
-    """Validate a header-derived relative path against `release_root` confinement AND release manifest BEFORE opening.
-
-    Rejects non-strings, empty paths, NUL bytes, absolute paths, `..` traversal, symlinks escaping
-    `release_root`, forbidden paths (`h2_frozen*`, `splits/h2*`, `nist*`, `pc_sids`/`pcsid`), and
-    paths absent from `manifest_files` (when supplied).
-    """
     if not isinstance(relpath, str) or not relpath.strip():
         raise ValueError(f"{context}: invalid empty or non-string release relative path {relpath!r}")
     if "\x00" in relpath:
@@ -325,7 +300,6 @@ def _npy_itemsize(descr: str) -> int | None:
 
 
 def _read_npy_header(path: Path, *, context: str) -> tuple[tuple[int, ...], str, int]:
-    """Pure-stdlib NumPy `.npy` header reader (zero numpy import, constant O(1) I/O)."""
     with path.open("rb") as fh:
         magic = fh.read(6)
         if magic != b"\x93NUMPY":
@@ -410,11 +384,6 @@ def _validate_c1_parquet_alignment(
     expected_n_scans: int,
     context: str,
 ) -> None:
-    """Verify non-empty `meta.parquet` + required SpectrumStore columns + `mol_id` alignment against `structures.parquet`.
-
-    Uses `polars` or `pyarrow.parquet` lazily when available so `release_contract.py` keeps zero
-    top-level third-party imports for pre-install Kaggle startup.
-    """
     try:
         import polars as pl
     except ImportError:
@@ -499,7 +468,6 @@ def _validate_c1_parquet_alignment(
 
 
 def parse_exclude_keys_global_file(path: str | Path, *, context: str = "exclude_keys_global") -> list[str]:
-    """Parse global donor exclusion keys from a JSON list/dict or newline-delimited text file into sorted 14-char keys."""
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_file():
@@ -528,10 +496,6 @@ def parse_exclude_keys_global_file(path: str | Path, *, context: str = "exclude_
 
 
 def parse_per_qid_exclude_keys_file(path: str | Path, *, context: str = "per_qid_exclude_keys") -> dict[str, list[str]]:
-    """Parse per-query donor exclusion JSON `{qid -> key | [keys]}` into canonical sorted `{str(int(qid)): [keys]}`.
-
-    Fails closed on duplicate raw JSON keys AND duplicate normalized integer qids (e.g. `"1"` vs `"01"`).
-    """
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_file():
@@ -588,7 +552,6 @@ def validate_staged_exclude_keys_json(
     kind: str,
     context: str = "exclude_keys",
 ) -> object:
-    """Strictly validate a staged `.json` embargo file parses as clean JSON matching the expected schema."""
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_file():
@@ -603,12 +566,6 @@ def validate_staged_exclude_keys_json(
 
 
 def validate_formula_index_dir(path: str | Path, *, context: str = "formula_index") -> tuple[str, str]:
-    """Verify `path` is a directory containing at least one complete supported FormulaHead index pair.
-
-    Matches `casmi.v8_unify.formula_recall.load_formula_index`:
-      - `package-v7/formula/index`: `("group_mass.npy", "group_formula.npy")`
-      - `WriterPack` `FormulaIndex`: `("f_mass.npy", "f_formula.npy")`
-    """
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_dir():
@@ -638,7 +595,6 @@ def validate_specgen_donor_store_dir(
     *,
     context: str = "specgen_donor_store",
 ) -> None:
-    """Verify `path` contains every exact runtime file loaded by `SpecEmbedDonorStore.__init__` / `.donor_keys`."""
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_dir():
@@ -669,7 +625,6 @@ def validate_modular_np_bank_dir(
     *,
     context: str = "modular_np_bank",
 ) -> None:
-    """Verify `path` contains every exact runtime file loaded by `DonorEmbeddingBank.load`."""
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_dir():
@@ -694,8 +649,6 @@ def _sha256_file_hex(path: Path) -> str:
 
 @dataclass(frozen=True)
 class V14BundleIdentity:
-    """Typed verified identity & policy flags for a `v14-specworld-clean-issuer` release bundle."""
-
     bundle_version: str
     bundle_sha256: str | None
     displacement_enabled: bool
@@ -713,7 +666,6 @@ def resolve_pinned_c1_corpus_name(
     *,
     c1_gate_exact_eligible: bool = False,
 ) -> str | None:
-    """Return the pinned C1 corpus identifier (e.g. `'library_open_v2'`) when C1 gating requires one."""
     disp_obj = (bundle_raw or {}).get("displacement_policy")
     disp = disp_obj if isinstance(disp_obj, Mapping) else {}
     explicit = disp.get("c1_pinned_corpus")
@@ -736,13 +688,6 @@ def resolve_pinned_c1_corpus_structures_sha256(
     pinned_corpus_name: str | None = None,
     context: str = "c1_corpus",
 ) -> str | None:
-    """Resolve and validate the mandatory `structures.parquet` SHA-256 content pin for a pinned C1 corpus.
-
-    For canonical `'library_open_v2'`, ALWAYS enforces `LIBRARY_OPEN_V2_STRUCTURES_SHA256` (rejecting
-    any bundle that attempts to substitute a different digest under `'library_open_v2'`).
-    For any other explicit `c1_pinned_corpus`, requires an explicit valid 64-hex
-    `c1_pinned_corpus_structures_sha256` in `displacement_policy`.
-    """
     eff_name = (
         pinned_corpus_name.strip()
         if isinstance(pinned_corpus_name, str) and pinned_corpus_name.strip()
@@ -780,13 +725,6 @@ def resolve_pinned_c1_corpus_spectra_meta_sha256(
     pinned_corpus_name: str | None = None,
     context: str = "c1_corpus",
 ) -> str | None:
-    """Resolve and validate the mandatory `spectra_store/meta.parquet` SHA-256 pin for a pinned C1 corpus.
-
-    For canonical `'library_open_v2'`, ALWAYS enforces `LIBRARY_OPEN_V2_SPECTRA_META_SHA256` (rejecting
-    any bundle that attempts to substitute a different digest under `'library_open_v2'`).
-    For any other explicit `c1_pinned_corpus`, requires an explicit valid 64-hex
-    `c1_pinned_corpus_spectra_meta_sha256` in `displacement_policy`.
-    """
     eff_name = (
         pinned_corpus_name.strip()
         if isinstance(pinned_corpus_name, str) and pinned_corpus_name.strip()
@@ -824,7 +762,6 @@ def _normalize_spectra_store_sha256_map(
     context: str = "c1_corpus",
     field_name: str = "c1_pinned_corpus_spectra_store_sha256",
 ) -> dict[str, str]:
-    """Validate and normalize a complete 6-file `spectra_store/` SHA-256 pin mapping."""
     if not isinstance(raw_map, Mapping):
         raise ValueError(
             f"{context}: {field_name} must be a mapping of all {len(SPECTRUM_STORE_REQUIRED_FILES)} "
@@ -865,13 +802,6 @@ def resolve_pinned_c1_corpus_spectra_store_sha256(
     pinned_corpus_name: str | None = None,
     context: str = "c1_corpus",
 ) -> dict[str, str] | None:
-    """Resolve and validate the mandatory full 6-file `spectra_store/` SHA-256 manifest pin for a pinned C1 corpus.
-
-    For canonical `'library_open_v2'`, ALWAYS enforces all 6 digests in `LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256`
-    (rejecting any bundle attempting to substitute any file digest under `'library_open_v2'`).
-    For any other explicit `c1_pinned_corpus`, requires an explicit valid 6-file
-    `c1_pinned_corpus_spectra_store_sha256` mapping in `displacement_policy`.
-    """
     eff_name = (
         pinned_corpus_name.strip()
         if isinstance(pinned_corpus_name, str) and pinned_corpus_name.strip()
@@ -924,29 +854,6 @@ def validate_c1_corpus_dir(
     large_payload_threshold_bytes: int = SPECTRUM_STORE_STUB_HASH_THRESHOLD_BYTES,
     context: str = "c1_corpus",
 ) -> str:
-    """Verify `path` has complete `SpectrumStore` payload (`spectra_store/`) + aligned `structures.parquet`
-    matching pinned SHA-256 digests (`structures.parquet` AND all 6 `spectra_store/` files).
-
-    Checks:
-      1. `spectra_store/` directory and non-empty `structures.parquet` exist and stay confined.
-      2. Every exact file loaded by `casmi.spectra.SpectrumStore.__init__`
-         (`mz.npy`, `intensity.npy`, `peak_off.npy`, `ce.npy`, `meta.parquet`, `adducts.txt`)
-         exists, stays confined, and is non-empty.
-      3. Pinned `structures.parquet` AND all 6 `spectra_store/` SHA-256 digests match:
-         - When `verify_payload_hashes=True` (default; build, `run_v8_stage`, `serve_v8_on_v7fix`,
-           rerun entry & `localize_v8_assets`), hashes EVERY one of the 6 files on disk fail-closed.
-         - When `verify_payload_hashes=False` (commit-stub preflight ONLY), STILL hashes
-           `adducts.txt`, `meta.parquet`, `peak_off.npy`, `ce.npy` (and any `mz.npy`/`intensity.npy`
-           <= `large_payload_threshold_bytes`, default 100 MiB) on disk, AND for >100 MiB
-           `mz.npy`/`intensity.npy` requires `casmi-release.json` manifest to carry the EXACT pinned
-           SHA-256 digest + exact on-disk byte size (failing closed on any mismatch or missing manifest).
-      4. `adducts.txt` has at least one non-empty adduct, NumPy `.npy` headers & shapes/endpoints
-         are self-consistent (`len(mz) == len(intensity)`, `peak_off[0] == 0`, `peak_off[-1] == len(mz)`,
-         `len(peak_off) == n_scans + 1 >= 2`, `ce.shape[0] == n_scans`), and both Parquet files carry
-         valid `PAR1` magic + non-empty `meta.parquet` with all `SpectrumStore`/`serve_c1_matcher`
-         columns (`mol_id`, `precursor_mz`, `adduct_id`, `lib_id`, `domain_id`, `high_res`, `n_peaks`,
-         `mode`, `adduct`) and every `mol_id` present in `structures.parquet`.
-    """
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_dir():
@@ -1132,10 +1039,6 @@ def validate_v14_bundle_identity(
     require_v14: bool = True,
     context: str = "v14",
 ) -> V14BundleIdentity:
-    """Single shared v14 bundle identity check across build, commit-stub preflight, and rerun entry.
-
-    Rejects legacy `v13` bundles (or mismatched header/bundle versions or digests) fail-closed.
-    """
     if not isinstance(bundle_raw, Mapping):
         raise ValueError(f"{context}: model_bundle.json must be a JSON object")
 

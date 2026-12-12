@@ -1,5 +1,3 @@
-"""Lazy conversion of exact, stereo-free graph certificates to actual output strings."""
-
 import base64
 
 import numpy as np
@@ -16,7 +14,6 @@ SCHEMA = {"smiles": pl.String}
 
 @njit(cache=True, nogil=True)
 def skeletons(raw, ptr):
-    """The metric's heavy skeleton prefilter. Zero requires an explicit fallback check."""
     result = np.zeros(len(ptr) - 1, np.uint64)
     for j in range(len(result)):
         code = raw[ptr[j] : ptr[j + 1]]
@@ -39,7 +36,6 @@ def key(code):
 
 
 def spell(value):
-    """One store build per distinct certificate. Reject altered chemistry."""
     code = np.frombuffer(base64.b64decode(value, validate=True), "<i4")
     n = int(code[0])
     if n < 1 or n + 1 > len(code):
@@ -93,7 +89,6 @@ def _compute(keys):
 
 
 def literals(raw, ptr, indices, workers):
-    """Query via the persistent certificate store, including cached invalids."""
     if not len(indices):
         return []
     names = [key(raw[ptr[k] : ptr[k + 1]]) for k in indices]

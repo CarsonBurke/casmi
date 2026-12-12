@@ -1,12 +1,9 @@
-"""Stable physical prefixes and sparse parent displacements."""
-
 import numpy as np
 from numba import njit
 
 
 @njit(cache=True, nogil=True)
 def merge_in_place(left, addr, native, right, b, c):
-    """Union disjoint compact address ranges. Higher price and then earlier graph wins."""
     k = left.shape[2]
     score = np.empty(k, np.float32)
     idx = np.empty(k, np.int32)
@@ -34,7 +31,6 @@ def merge_in_place(left, addr, native, right, b, c):
 
 @njit(cache=True, nogil=True)
 def locate(compact, physical, addresses, skel):
-    """Map tiled positions back to SID and the heavy skeleton store."""
     shape = addresses.shape
     groups = np.full(shape, -1, np.int32)
     slots = np.full(shape, -1, np.int32)
@@ -59,7 +55,6 @@ def locate(compact, physical, addresses, skel):
 
 @njit(cache=True, nogil=True)
 def ordered(scores, skeleton, deny, k):
-    """Keep the first permitted representative for each independent parent skeleton."""
     shape = scores.shape
     if scores.shape != skeleton.shape or scores.shape != deny.shape or k < 1:
         raise ValueError("unmatched price axes")
@@ -87,7 +82,6 @@ def ordered(scores, skeleton, deny, k):
 
 @njit(cache=True, nogil=True)
 def expand(ptr, parent, owners, groups):
-    """Return all antecedent equations per selected composition. No side can add proposals."""
     start = np.empty(len(owners), np.int32)
     out = np.zeros(len(owners) + 1, np.int64)
     for i in range(len(owners)):

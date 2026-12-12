@@ -1,5 +1,3 @@
-"""scripts/ranker/classpost.py: the list aggregates and the out-of-fold contract."""
-
 import sys
 from pathlib import Path
 

@@ -1,5 +1,3 @@
-"""Price the novelty axis exactly once with the original two physical networks."""
-
 import argparse
 import os
 import sys
@@ -113,7 +111,7 @@ def issue(inputs):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("inputs")
     with usage.Scope() as scope:
         doc = issue(parser.parse_args().inputs)

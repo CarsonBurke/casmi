@@ -1,4 +1,3 @@
-"""Configuration/state compatibility only; no neural forward or CUDA execution."""
 from dataclasses import asdict
 
 import pytest

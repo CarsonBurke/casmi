@@ -1,5 +1,3 @@
-"""An independent V35 tape and rank oracle for the live graph-major reader."""
-
 from __future__ import annotations
 
 import hashlib

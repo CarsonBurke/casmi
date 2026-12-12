@@ -1,5 +1,3 @@
-"""Stage one v13-selected private comparison, with alternative deltas on the visible pass only."""
-
 from __future__ import annotations
 
 import json

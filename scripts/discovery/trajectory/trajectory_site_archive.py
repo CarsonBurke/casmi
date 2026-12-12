@@ -1,5 +1,3 @@
-"""Native directed edges in the same orientation as the immutable rate tables."""
-
 from __future__ import annotations
 
 import argparse
@@ -299,7 +297,7 @@ def publish(role, scope, previous):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("roles", choices=ALL, nargs="+")
     parser.add_argument("--history")
     parser.add_argument("--prospective")

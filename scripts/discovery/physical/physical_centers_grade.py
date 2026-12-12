@@ -1,5 +1,3 @@
-"""Attribute conditional loss to answer ordering and score spacing on fixed options."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ class Curve(NamedTuple):
 
 
 def curve(values, target):
-    """Sorted logits and all occupied positions in the correct answer's tie."""
     n, k = values.shape
     require(
         target.shape == (n,) and ((target >= 0) & (target < k)).all(),
@@ -52,7 +49,6 @@ def curve(values, target):
 
 
 def at(curve, rank):
-    """Average the logit over all possible ranks under a tie, before reading loss."""
     z, lo, size = curve.ordered, rank.start, rank.ties
     out = z[np.arange(len(z)), lo].astype(float)
     multiple = np.flatnonzero(size > 1)
@@ -67,11 +63,6 @@ def at(curve, rank):
 
 
 def decompose(current, previous, delta):
-    """NLL = logsumexp(z) - z[rank]. Hold each sorted z fixed in turn.
-
-    Normalizers cancel from the ordering term. The remainder measures
-    changes in score spacing at fixed ranks, including top alternatives.
-    """
     order = 0.5 * (
         at(previous, previous) - at(previous, current) + at(current, previous) - at(current, current)
     )
@@ -155,7 +146,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()

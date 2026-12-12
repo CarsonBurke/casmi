@@ -1,12 +1,3 @@
-"""Read, subset and link the signed K1/K2 ion increments.
-
-load returns only additional evidence. .origin indexes the original virtual
-row. A nonempty candidate at column c always belongs to the original column
-c. A .peer identifier under 96 points to the retained slot. Otherwise
-divmod(id, 96) gives the one-based extra page and original within-page
-position. .links() resolves these directional references in any subset.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -74,7 +65,6 @@ class Increment:
 
     @property
     def cost(self):
-        """Counts in K1 cuts, K1 events, K2 ring coordinates, K2 events order."""
         v = self.bridge
         k = v.index.shape[1]
         return np.stack(
@@ -88,13 +78,6 @@ class Increment:
         )
 
     def links(self):
-        """Return [base rows + added rows, 96] flattened counterpart addresses.
-
-        The directed partner is the strongest fractional response in another
-        eligible scan. A missing/filtered partner has index -1. Do not gather
-        that address. The 39332 release has one observation profile per
-        (origin, ordinal). A future split requires per-candidate lookup.
-        """
         n = len(self.base_peer)
         require(
             len(np.unique(np.stack((self.origin, self.ordinal), 1), axis=0)) == len(self.origin),
@@ -117,13 +100,6 @@ class Increment:
         return out
 
     def select(self, *, rows=None, max_pages=None, require_flags=0, keep=None):
-        """Filter whole pages, then optionally measured marks before any scoring.
-
-        rows indexes the current page array and may be noncontiguous. keep
-        is a [P,96] boolean array. require_flags accepts a bit mask from
-        observed_ion_tail. Retained marks move to the left to preserve the
-        first scan count, original response order and acquisition intensities.
-        """
         n = len(self.origin)
         if rows is None:
             rows = np.arange(n, dtype=np.int32)

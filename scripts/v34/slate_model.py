@@ -1,13 +1,3 @@
-"""Whole-slate potentials from the frozen physical pair correction.
-
-For an antisymmetric complete graph d, x_i = sum_j d_ij / n is the
-zero-mean least-squares fit to d_ij = x_i - x_j. Scaling and clipping
-act on *edges*. Projection commutes with the subsequent linear readout.
-Construct a node basis with one scan's scratch so several frozen readers
-can share the physical reduction. The optional stability audit retains
-one conditional scalar per unordered pair.
-"""
-
 from __future__ import annotations
 
 import math
@@ -65,7 +55,6 @@ _ROOT = _RES + _INTENSITY.index("positive_p")
 
 
 def _prepare(a):
-    """Evaluate single-candidate nonlinearities once, even in a wide slate."""
     m, post, llr, ll, p, _, missing, w, gain, res, water, nl, cuts, entropy = np.moveaxis(a[..., :14], -1, 0)
     valid = (m > 0) & (missing == 0)
     evidence = (
@@ -106,7 +95,6 @@ def _add_cos(acc, pred, root, w):
 
 @njit(cache=True)
 def _edge(i, j, g, x, valid, p, w, cos, edge):
-    """One X−Y edge, in the exact feature semantics of issue_physical._reduce."""
     norm = count = common = center = 0.0
     cos.fill(0.0)
     for k in range(x.shape[1]):
@@ -221,11 +209,6 @@ def _check_grid(ids, rows, off, obs, g):
 
 
 def basis(issuer, ids, rows, off, obs, global_scores, *, margins=None):
-    """Project clipped coordinates, restoring input order for the node values.
-
-    If supplied, fill margins in ascending (scan, left row, right row) order,
-    one conditional edge per unordered pair, positive favoring the left row.
-    """
     order, boundaries = _check_grid(ids, rows, off, obs, global_scores)
     if len(issuer.names) != len(_LAYOUT) or issuer.names[0] != "raw" or set(issuer.names) != set(_LAYOUT):
         raise ValueError("Wrong physical basis")
@@ -268,7 +251,6 @@ def basis(issuer, ids, rows, off, obs, global_scores, *, margins=None):
 
 
 def readout(issuer, raw, z):
-    """Read the three signed physical arms in the same gauge."""
     return {
         "raw": raw,
         "conditional": raw + z @ issuer.beta,
@@ -277,12 +259,10 @@ def readout(issuer, raw, z):
 
 
 def potentials(issuer, ids, rows, off, obs, global_scores):
-    """Return float64 per-instance values, independently centered on each scan."""
     return readout(issuer, *basis(issuer, ids, rows, off, obs, global_scores))
 
 
 def aggregate(v, slot_off, slot_instance):
-    """Mean over measured acquisitions, NaN only for slots without evidence."""
     if (
         v.ndim != 1
         or not np.isfinite(v).all()

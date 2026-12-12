@@ -1,13 +1,3 @@
-"""Stage the Kaggle dataset & kernel layout for `marvintmb/casmi-arm-c3-v7` (ready for 1-command hot-swap & push).
-
-Produces under `data/tmp/kaggle_c3_live_20261126/arm-c3-v7/`:
-  - `dataset/dataset-metadata.json` (`marvintmb/casmi-package-v7`, reflink-synced or linked to `package-v7/`)
-  - `kernel/kernel-metadata.json` (`marvintmb/casmi-arm-c3-v7`, `NvidiaTeslaT4`, `enable_gpu=true`, `enable_internet=false`)
-  - `kernel/casmi_arm_c3_v7.py` (full end-to-end fallback-safe Kaggle T4 submission kernel running
-    frozen Stage-1/guided/legacy-S2 handoff -> 7-engine Stage-2 + Stage2-v5.3 -> 3-engine C3 k16_3eng -> submission.csv)
-  - `composition.json` (SHA-256 custody manifest + exact hot-swap, upload, and push commands; NEVER pushes automatically)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -842,7 +832,7 @@ def stage_arm(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--base-meta", type=Path, default=DEFAULT_BASE_META)

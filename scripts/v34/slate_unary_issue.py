@@ -1,5 +1,3 @@
-"""One pass for original unary scores and an update only on changed instruments."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ MODEL = "fd35dd07ea0f11a9cc42c0e4be70bf5cd8ca99ed7a67191a043e3e0151fd9bef"
 
 
 def project(d, tape, weights, previous=None, changed=None):
-    """Update all candidates of a changed scan, then use the original slot map."""
     ids = d["scan_ids"]
     if previous is None:
         require(changed is None, "changed mask without parent")

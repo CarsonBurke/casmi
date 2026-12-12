@@ -1,20 +1,3 @@
-"""Full evaluation, cross-library calibration, mandatory SwapGuard proof, and paired additive fusion lifts.
-
-Evaluates:
-1. Held-out predictive calibration (R^2, Spearman r, Pearson r, MAE, NLL, presence AUROC) on:
-   - `enveda-np-examples` (250 real timsTOF NPs — zero exposure!)
-   - clean `gnps` held-out transfer (for `e180-only` -> pure cross-library transfer proof!)
-   - `H1` (154 Orbitrap queries — adduct/polarity presence AUROC)
-2. Mandatory SwapGuard Proof (`perm_mrr <= 0.100` AND `median_rho <= 0.05`):
-   - Within-formula / cross-query ionization/BPI vector permutation on `NP500-table` & `W1 np` (`enveda-np-examples`)
-   - Official `NP500` `table` vs `table_perm` SwapGuard (standalone AND blended with `Forward-v4.0` & `E2E v10.2`)
-3. Standalone same-formula MRR@25 (expected ties, `casmi.metric.grouped_rr`) across `W1`, `W1 disjoint`,
-   `W1 np` (`enveda-np-examples`), `NP500-table`, `NP500-k128`, `H1-k128`, overall + multi-view strata!
-4. Paired additive lift (95% family-bootstrap CI, OOF family-CV weight `alpha` AND fixed canonical `alpha=1.0`)
-   on top of `Forward-v4.0`, `E2E v10.2` (with exact `E2E_HIT` hurt vs `E2E_MISS` gain), and exact `v7-fix` issuance!
-5. T4-FP16 safety & throughput check (0 NaNs, mols/s, peak VRAM).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -86,7 +69,6 @@ def family_bootstrap_ci(
     draws: int = 4000,
     seed: int = 0,
 ) -> dict[str, float]:
-    """Paired molecular-family block bootstrap mean and 95% CI."""
     diff = np.asarray(diff, dtype=np.float64)
     n = len(diff)
     if n == 0:
@@ -146,7 +128,6 @@ def eval_calibration_on_dir(
     lib_filter: int | None = None,
     use_lib_offset: bool = False,
 ) -> dict:
-    """Evaluate zero-shot regression & presence calibration on a sidecar directory (`enveda_np_held` or `gnps`)."""
     mols_df = pl.read_parquet(data_dir / "molecules.parquet")
     mol_ids = mols_df["mol_id"].to_numpy().astype(np.int64)
     phys = np.load(data_dir / "physchem.npy")
@@ -279,8 +260,6 @@ def eval_calibration_on_dir(
 
 
 class CorpusScanLookup:
-    """Fast lookup of corpus `ScanInput` by corpus row index `0..2184775` (includes precomputed `prec_tic`)."""
-
     def __init__(self, needed_rows: np.ndarray):
         uniq = np.unique(needed_rows.astype(np.int64))
         meta = pl.read_parquet(
@@ -319,7 +298,6 @@ def predict_unique_pack_rows(
     rows_needed: np.ndarray,
     device: torch.device,
 ) -> tuple[dict[int, int], np.ndarray]:
-    """Predict `(U, 33)` parameters once per unique row in `packed_dir`."""
     uniq = np.unique(rows_needed.astype(np.int64))
     graphs = PackedGraphs.open(packed_dir)
     phys, wo, wi, wv = extract_physchem_and_wl(graphs, uniq, wl_dim=WL_DIM)
@@ -339,7 +317,6 @@ def score_panel_table(
     nu: np.ndarray,
     use_hetero: bool = False,
 ) -> dict[str, np.ndarray]:
-    """Score every row in `cand_df` (assumed sorted by `bag_col`), returning dict of score arrays."""
     bags = cand_df[bag_col].to_numpy()
     rows = cand_df["row"].to_numpy()
     n = len(rows)
@@ -397,7 +374,6 @@ def oof_blend_lift(
     alphas: tuple[float, ...] = (0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0),
     n_folds: int = 5,
 ) -> dict:
-    """Strict 5-fold family-grouped OOF weight selection + canonical fixed alpha=1.0 read."""
     _, base_rr = compute_bag_rr(bags, is_true, base_scores, keys, all_bag_ids=bag_ids_meta)
     grid_rr = {}
     for a in alphas:
@@ -486,7 +462,6 @@ def run_within_formula_swapguard(
     n_seeds: int = 10,
     use_hetero: bool = False,
 ) -> dict:
-    """Permute observed ionization/BPI vectors across same-formula (fallback: active-pool derangement) queries."""
     bags_arr = cand_df[bag_col].to_numpy()
     is_true = cand_df["is_true"].to_numpy()
     keys = cand_df["key"].to_numpy()
@@ -550,7 +525,6 @@ def run_within_formula_swapguard(
 
 
 def bench_fp16_t4_safety(model: IonizeBayesNet, packed_dir: Path, device: torch.device, n_mols: int = 25000) -> dict:
-    """Benchmark FP16 inference speed, VRAM, and numerical safety (0 NaNs) on real W1 candidates."""
     graphs = PackedGraphs.open(packed_dir)
     n = min(n_mols, len(graphs))
     rows = np.arange(n, dtype=np.int64)

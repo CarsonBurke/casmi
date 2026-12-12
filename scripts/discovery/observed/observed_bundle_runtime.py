@@ -1,5 +1,3 @@
-"""Standalone observation, scoring, and submission interfaces."""
-
 from __future__ import annotations
 
 import csv
@@ -119,7 +117,6 @@ def run(root, pins, test, output, policy, arm, transport, sample=None):
 
 
 def _nearest(grid, measurements, span):
-    """Nearest inventories under each physical channel, including unrecognized raw adducts."""
     from casmi.chem import parse_adduct
     from casmi.inverse.observed_search import channels
 
@@ -146,7 +143,6 @@ def _nearest(grid, measurements, span):
 
 
 def complete(row, grid, measurements, cert, banned):
-    """Fill only the missing suffix. Keep proposed and added skeletons disjoint."""
     cursor = int((row >= 0).sum())
     require(np.all(row[:cursor] >= 0) and np.all(row[cursor:] == -1), "non-suffix padding")
     if cursor == len(row):

@@ -1,5 +1,3 @@
-"""Issue an independent production acquisition projection after capacity review."""
-
 from __future__ import annotations
 
 from pathlib import Path

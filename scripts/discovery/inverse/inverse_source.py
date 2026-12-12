@@ -1,5 +1,3 @@
-"""Which Spec2FP components should the final choice use for each proposal source?"""
-
 import json
 
 import numpy as np
@@ -28,7 +26,6 @@ PAIRS = (
 
 
 def variants(menu, raw, tau, coefficient):
-    """Decompose the *final* retrieval features without redoing upstream search."""
     require(
         raw.shape == (len(menu.owner), 7)
         and np.isfinite(raw).all()

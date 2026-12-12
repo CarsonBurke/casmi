@@ -1,9 +1,3 @@
-"""Independent reference support for the archived v32 zero-shot DB mistakes.
-
-Read only development acquisitions and the open reference store. Output
-aggregates, never a training feature or a set of answers for fitting.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +25,6 @@ EMBARGO_SHA = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
 
 
 def lost_to_db(rows: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Separate true source from the source of the winning candidate."""
     require(rows["score"].is_finite().all(), "undefined rank")
     above = rows.filter(pl.col("score") == pl.col("score").max().over("uid"))
     require(above["uid"].n_unique() == above.height, "ambiguous top candidate")
@@ -139,8 +132,6 @@ def compatible(q: Acquisition, ref: Acquisition, view: str) -> bool:
 
 
 class OpenPeaks(Reflib):
-    """Use production copy and entropy kernels on open scans before reference subsampling."""
-
     def __init__(self, path: Path, rows: pl.DataFrame):
         self.peak_off, self.peak_mz, self.peak_in = (
             np.asarray(np.load(path / f"{name}.npy", mmap_mode="r"))
@@ -240,12 +231,6 @@ VIEWS = ("strict", "exact", "same_source_exact", "cross_library", "same_adduct")
 
 
 def reciprocal(lib, scans, truth, rival, q_scores, *, source=None):
-    """Two observed decisions on the same reference pair.
-
-    Return the first complete assignment by source row index, independent of
-    scores. Both reference scans must be compatible with both query scans.
-    Exclude same-acquisition copies on all four sides.
-    """
     if len(rival) < 2:
         return None
     for y in rival:
@@ -332,7 +317,6 @@ def measure(case, lib, own, scans, refs, aliases):
 
 
 def summarize(values):
-    """All coverage cells count pairs. Missing evidence never becomes a zero."""
     summary = {"n": len(values)}
     for key in [
         "alias_overlap",

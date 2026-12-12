@@ -1,12 +1,3 @@
-"""Bounded formula-exact crossover of neutral, connected molecular graphs.
-
-One- and two-port pieces are taken from single-bond bridges. Replacing each
-cut by one new single bond preserves both hydrogen counts and atomic valence.
-Only formula-complementary routes enter the heaps, and only bounded survivors
-are sanitised and drawn. Callers supply independently guarded parent identities
-and certify emitted drawings with the competition metric key.
-"""
-
 from __future__ import annotations
 
 from bisect import bisect_right
@@ -120,7 +111,6 @@ def _build_many(smiles: list[str]) -> list[tuple[bytes | None]]:
 
 
 def prepare_parents(smiles: Iterable[str], workers: int) -> dict[str, bytes | None]:
-    """Read or extend the shared bridge record store for the distinct input drawings."""
     rows = cached_values(CACHE_PATH, list(smiles), _build_many, {"wire": pl.Binary}, workers)
     return dict(rows.iter_rows())
 
@@ -243,7 +233,6 @@ def _cores(records: list[_Record], parents: list[Parent], evidence: _Evidence, t
 
 def _pair_stream(left: list[list[_Piece]], right: list[list[_Piece]], symmetric: bool,
                  core: _Piece | None = None) -> Iterator[tuple[float, list[_Piece], list[_Piece], _Piece | None]]:
-    """Best-first Cartesian join with a frontier linear in row count."""
     heap = []
 
     def push(i: int, j: int) -> None:
@@ -362,13 +351,6 @@ def _emit(streams: list[Iterator], records: list[_Record], parents: list[Parent]
 
 def propose(parents: Sequence[Parent], formula: str, spectra: Sequence[tuple[str, np.ndarray]], *, limit: int = 96,
             three_parent: bool = True, seen: Collection[str] = ()) -> list[Proposal]:
-    """Nominate exact-formula products from distinct guarded parents, in bounded priority order.
-
-    The expensive graph conversion only follows composition, owner and drawing
-    checks. Keep both two- and three-parent routes in a query's slate when
-    available. The returned cap counts drawings. Metric-key dedup runs at the
-    caller's candidate-table boundary alongside earlier rounds and base draws.
-    """
     if limit < 1 or len(parents) < 2:
         return []
     viable = [p for p in parents if p.wire is not None]

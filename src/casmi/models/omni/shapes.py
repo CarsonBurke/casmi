@@ -1,26 +1,3 @@
-"""omni's fixed shape families: the static shapes a read config's tables are read and counted in, kept across tables
-and processes so a new table reuses graphs already compiled and captured instead of fitting (and compiling) its own.
-
-A read fitted to its table alone (`train.QueryLayout._fit` without a family) compiles anew whenever its table's fit
-moves, as every new candidate table's does: a rebuilt table, the next beam round, a kaggle call. A `ShapeFamily`
-holds what the fit produces, the unit caps the batches are packed under (`fitted`), the canonical shape they are
-laid out in (`shape`), its bucket ladder (`chunks`, `rows`: one read graph each), the read's window rows (`hits`)
-and the edge count's shape (`count`). A table that fits it reads in its shapes as they are; one that does not grows
-it (`grow`), never shrinks it: a unit cap or the canonical shape by elementwise max (canonical sizes stay canonical
-under max), the ladder's top bucket by what no bucket holds, so only what the table needs changes and the rest of
-the ladder's graphs stay valid. A family is a function of its read config's fitting fields alone (`FIT_FIELDS`, its
-`key`): networks of any structure read under it, each compiling its own graphs over the same shapes.
-
-Shapes are padding: a batch's instances read the same in any shape that holds them, so a family's read is the
-fitted read's to the precision's rounding (tests/scripts/test_omni_evaluate.py: its shape family section on the host,
-test_a_family_reads_as_the_fitted_read on the GPU).
-
-`load` and `save` keep a family in `DIR/<key digest>.json` (`path`) or a file named explicitly (one entry per read
-config), merged under a lock with what another process wrote since, so two processes growing one family lose
-nothing; a kaggle kernel ships the file with its compile artefacts. A family only grows: one outlier table widens the
-shapes every later table of its read config pads to (a padding cost, never a wrong read); delete its file to refit.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,13 +21,10 @@ FIXED = frozenset({"row_len", "chunk_len", "cands", "members", "weighted", "raw_
 
 
 def key(cfg) -> dict:
-    """What a family of `cfg` (an `OConfig`) is a function of."""
     return {"version": VERSION, **{f: getattr(cfg, f) for f in FIT_FIELDS}}
 
 
 def merge(a, b):
-    """The least shape holding both `a` and `b` (one class): each capacity's max, flags or'd; their fixed fields
-    (`FIXED`) must agree."""
     if type(a) is not type(b):
         raise TypeError(f"{type(a).__name__} and {type(b).__name__} are no one shape class")
     out = {}
@@ -68,10 +42,6 @@ def merge(a, b):
 
 @dataclass(frozen=True)
 class ShapeFamily:
-    """A read config's shapes (module docstring). `chunks`, `rows`: the ladder's buckets, ascending in chunks; a
-    batch reads in the first bucket that holds both its chunks' size class and its token rows (`assign`).
-    `fitted` None: no read fitted yet (a family that has only counted); `count` None: none counted yet."""
-
     key: dict
     fitted: OmniShape | None = None
     shape: OmniShape | None = None
@@ -81,18 +51,15 @@ class ShapeFamily:
     count: RaggedShape | None = None
 
     def shapes(self) -> tuple[OmniShape, ...]:
-        """One read shape a bucket: the canonical shape at the bucket's chunks and token rows."""
         return tuple(replace(self.shape, rows=r, chunks=c, atoms=r * self.shape.row_len)
                      for c, r in zip(self.chunks, self.rows, strict=True))
 
     def assign(self, chunks: np.ndarray, rows: np.ndarray) -> np.ndarray:
-        """Per batch (its chunks' size class, its token rows) the first bucket holding it; -1 where none does."""
         c, r = np.asarray(self.chunks, np.int64), np.asarray(self.rows, np.int64)
         fits = (chunks[:, None] <= c[None]) & (rows[:, None] <= r[None])
         return np.where(fits.any(1), fits.argmax(1), -1)
 
     def grow_ladder(self, chunks: np.ndarray, rows: np.ndarray) -> ShapeFamily:
-        """This family with its top bucket grown to hold every batch (chunk classes, rows) no bucket holds."""
         out = self.assign(chunks, rows) < 0
         if not out.any():
             return self
@@ -101,10 +68,6 @@ class ShapeFamily:
         return replace(self, chunks=(*self.chunks[:-1], top_c), rows=(*self.rows[:-1], top_r))
 
     def rebucket(self, chunks: np.ndarray, rows: np.ndarray, k: int) -> ShapeFamily:
-        """This family's ladder refitted to at most `k` buckets (`ktrain.bucket_caps`) over the batches (chunk classes,
-        token rows) and its own buckets' points, so a ladder its first table fitted short (a small table: as many
-        buckets as it had chunk classes) gains buckets as tables come. Each old bucket's point lands in a new bucket at
-        least as large in both, so every batch an old bucket held a new one holds; buckets that move compile anew."""
         from casmi.e2s.ktrain import bucket_caps
 
         c = np.r_[np.asarray(chunks, np.int64), np.asarray(self.chunks, np.int64)]
@@ -115,8 +78,6 @@ class ShapeFamily:
         return replace(self, chunks=tuple(map(int, caps)), rows=tuple(tops))
 
     def union(self, other: ShapeFamily) -> ShapeFamily:
-        """The least family holding both (`save`'s merge with another process's): shapes and count by `merge`, the
-        ladder bucket by bucket when both have as many buckets (else this one's, its top grown to the other's)."""
         if self.key != other.key:
             raise ValueError("families of other read configs")
         pick = lambda a, b: a if b is None else b if a is None else merge(a, b)  # noqa: E731
@@ -147,8 +108,6 @@ def digest(k: dict) -> str:
 
 
 def path(k: dict, root: Path | None = None) -> Path:
-    """A key's default file under `root` (default `DIR`, read when called; one family in it; a file named explicitly
-    may hold several read configs')."""
     return (root or DIR) / f"{digest(k)}.json"
 
 
@@ -157,8 +116,6 @@ def _entries(file: Path) -> dict[str, dict]:
 
 
 def load(cfg, file: Path | None = None) -> ShapeFamily:
-    """`cfg`'s family from `file` (default: its `path`), or an empty one when the file holds none of its key: a
-    file holds one family per read config (`key`), so the networks of several read configs share one file."""
     k = key(cfg)
     got = _entries(file or path(k)).get(digest(k))
     if got is None:
@@ -170,8 +127,6 @@ def load(cfg, file: Path | None = None) -> ShapeFamily:
 
 
 def save(fam: ShapeFamily, file: Path | None = None) -> ShapeFamily:
-    """`fam` merged with the entry of its key `file` holds now (another process's growth), written atomically with
-    the file's other entries kept; returns the merge."""
     file = file or path(fam.key)
     file.parent.mkdir(parents=True, exist_ok=True)
     with locked(file.with_suffix(".lock")):
@@ -187,15 +142,10 @@ def save(fam: ShapeFamily, file: Path | None = None) -> ShapeFamily:
 
 
 def read_hits(widest: int) -> int:
-    """The read's window rows for a widest window: its size class, as `gpumatch.RaggedModel` compiles it."""
     return int(size_class(max(int(widest), 1), SIZE_BITS["hits"]))
 
 
 def fit_count(fam: ShapeFamily, costs, cfg) -> tuple[ShapeFamily, RaggedShape]:
-    """The edge count's shape for `costs` (`kpack.Costs`) under `fam`: the count's own fit (`RaggedShape.fit` at
-    `count_pairs`, quantile 1) merged into the family's, canonical (its capacities and token rows and chunks in
-    their size classes), so tables whose fits differ by a little count in one compiled shape. Returns the family
-    with it."""
     own = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
     sh = own if fam.count is None else merge(fam.count, own)
     rows = int(size_class(sh.rows, SIZE_BITS["rows"]))

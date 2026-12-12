@@ -1,5 +1,3 @@
-"""Isolated, aggregate-only measured rank analysis on the previously exposed development grade."""
-
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,7 +27,6 @@ DEPTHS = (16, 32, 64, 128, 256, 512, 1024, 4096)
 
 
 def admitted(groups, data, columns, known):
-    """Match exact parent certificates only on each role's signed permitted roster."""
     bank = DigestStore()
     bank.check()
     result = {}
@@ -84,7 +81,6 @@ def shift_arms(meta):
 
 
 def ranks(rows, ptr, ab, scores, flags, grid, rivals):
-    """First/second order stats only within the exact signed query and deterministic tie order."""
     a, b = ab
     widths = np.diff(ptr[a : b + 1])
     route = np.repeat(np.arange(a, b), widths)

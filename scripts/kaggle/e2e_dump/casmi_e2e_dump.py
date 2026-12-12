@@ -1,14 +1,3 @@
-"""A local e2e's stage-2 dump: every call of the S2o overlay's stage-2 boosters (`casmi.submit.predict` on
-`data/models/ranker_s2`) inside a local_e2e.sh run leaves its input rows and the scores it returned beside the run, so
-`e2e_rank_parity.py` can rescore exactly those rows with the dev path. It does not touch the bundles: it is loaded
-by a one-line `.pth` (`zz_casmi_e2e_dump.pth`: `import casmi_e2e_dump`) copied with it into the mirror venv's
-site-packages for one run and removed after, acts only where local_e2e.sh sets CASMI_TREE,
-and a failed dump prints and leaves the run alone (the kernel never sees it on Kaggle).
-
-Output: dirname(CASMI_WORK)/stage2/<pid>-<n>.parquet (the rows, with the returned score as `stage2_score`) and a
-matching .json (the booster directory, the row count, the module's path).
-"""
-
 from __future__ import annotations
 
 import importlib.abc

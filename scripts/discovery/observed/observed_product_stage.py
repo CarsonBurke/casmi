@@ -1,5 +1,3 @@
-"""Offline packaging of a replaceable single-state response and one independent inverse mount."""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,7 +26,7 @@ ROOT = Path("data/tmp/discovery_observed_product_20261212")
 TARGET = ROOT / "release"
 INVERSE = "475440cf84b46987b4efeac9d5e0650e287e0fe3994f3c41b954a8f762cee162"
 PARITY = "0a11e1fc6a3cc89d7bb1e79f00e0a11fc8d0d9c3a0ad2bb070cbdbc6cc01686a"
-LAUNCH = "1bf987c6169a20b02ff4663d65c6d2f2558e2a3000c83b2410b0c1a5ab8d6783"
+LAUNCH = "eb4fd3ab0c6366d79a559a87bc44049306c9252811084b6d584a203a75e69d9f"
 ARM = "like"
 D = "scripts/discovery/"
 

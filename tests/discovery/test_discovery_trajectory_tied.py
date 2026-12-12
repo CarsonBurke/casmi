@@ -1,5 +1,3 @@
-"""Check every historical arm, branch, interaction and comparator label."""
-
 from types import SimpleNamespace
 
 import numpy as np

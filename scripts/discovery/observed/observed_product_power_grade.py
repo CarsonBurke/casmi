@@ -1,5 +1,3 @@
-"""Replay the raw cross-formula control before exposing any development labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,6 @@ def comparisons():
 
 
 def components(family, rows, losses):
-    """Simultaneous paired bands across components of every registered contrast."""
     hit = rows["cross"]["match"]
     columns = {}
     for a, b in issue.PAIRS:
@@ -144,7 +141,7 @@ def assess(run, fit, pin, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("fit")
     cli.add_argument("pin")
     cli.add_argument("role", choices=event.ROLES)

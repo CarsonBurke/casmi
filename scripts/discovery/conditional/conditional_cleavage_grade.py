@@ -1,5 +1,3 @@
-"""Locate direction-dependent decisions under fixed absolute and transition support."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +33,6 @@ PAIRS = tuple(("posterior", k) for k in ("quality", "factor", "reverse", "static
 
 
 def carrier(ions):
-    """Use distinct represented scan ordinals, never count two peaks of a scan as repeats."""
     valid = ions[:, :, 2] > 0
     scan = ions[:, :, 5].astype(np.int32)
     adduct = ions[:, :, 6].astype(np.int32)
@@ -52,11 +49,6 @@ def carrier(ions):
 
 
 def classify(side, ids, owner, n, left, right):
-    """Exact equality on all seven witness bytes, preserving sides as unordered pairs.
-
-    Neither endpoint is canonical across drawings. Empty marks are counted here
-    because observing no transition can still shift the posterior activation.
-    """
     require(side.shape[1:] == (2, 32) and side.dtype == np.uint8, "wrong mark channels")
     marks = side[:, :, 3:28:4]
     records = earlier.undirected(marks)[ids]
@@ -208,7 +200,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

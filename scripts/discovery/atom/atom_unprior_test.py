@@ -1,5 +1,3 @@
-"""Small exact permutation and decomposition checks for the exposed diagnostic."""
-
 import numpy as np
 
 from scripts.discovery.atom_unprior import arms, prefix

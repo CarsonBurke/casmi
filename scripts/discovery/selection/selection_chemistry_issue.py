@@ -1,5 +1,3 @@
-"""Seal each prior intervention on its own fixed catalogue or catalogue-plus-writer menu."""
-
 from __future__ import annotations
 
 import json

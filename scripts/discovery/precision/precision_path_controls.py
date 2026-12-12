@@ -1,5 +1,3 @@
-"""Validate the three supplied reference responses before any label access."""
-
 from __future__ import annotations
 
 import json

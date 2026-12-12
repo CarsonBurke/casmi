@@ -1,5 +1,3 @@
-"""Fit the locked conditional model separately for each projected acquisition role."""
-
 from __future__ import annotations
 
 import json

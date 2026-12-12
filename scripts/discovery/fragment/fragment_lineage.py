@@ -1,15 +1,3 @@
-"""Single-bridge transitions between measured charged fragment assignments.
-
-The bridge store's first side excludes atom zero. Mode 0 keeps U_i minus
-U_j; mode 1 keeps the complement of U_i union U_j. Equivalently both are
-intersections of two directed sides. A one-cut extension of that history
-must retain exactly one old side when it has two boundaries, or release a
-new terminal branch when it has one. Membership is checked on all 128 raw
-atoms before a chemical constraint can admit the edge.
-
-All addresses are *assignments*, not peaks. A given peak can have many.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -112,12 +100,6 @@ def workspace(maximum):
 
 @njit(cache=True, nogil=True)
 def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, counts, out, offset):
-    """Join by directed endpoint or scan in O(hits + incident pairs).
-
-    Parent and child IDs index the concatenation of K1 and K2 (including
-    ring slots). Ring events are intentionally outside the single-bridge
-    model. Empty occupancy or out arrays disable their materialization.
-    """
     first, labels1 = one
     second, labels2 = two
     n1, size = len(first), len(first) + len(second)
@@ -172,7 +154,6 @@ def edges(values, scans, full, co, cuts, mask, one, two, memory, occupancy, coun
 
 @njit(cache=True)
 def compact(values):
-    """Dense scan IDs without introducing any notion of scan order."""
     keys = np.empty(len(values), np.float32)
     ids = np.empty(len(values), np.int32)
     n = 0

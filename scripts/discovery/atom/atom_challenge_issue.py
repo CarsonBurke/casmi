@@ -1,10 +1,3 @@
-"""Seal anchored 15-way updates from a contest-compatible atom_lab recipe.
-
-A recipe may set CHALLENGE_CONTROLS to an ordered tuple of additional scores
-returned by net.scores(z, s, control=name)[-1]. Only the blind arm omits the
-external price while computing its provisional posterior.
-"""
-
 import argparse
 import re
 from importlib import import_module
@@ -34,7 +27,7 @@ def recipe(arm):
 
 
 def arguments():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("arm")
     parser.add_argument("pin")
     args = parser.parse_args()
@@ -87,7 +80,6 @@ def panel_identity(positions, anchor):
 
 
 def responses(net, raw, z, s, initial, extra):
-    """Preserve the contest arm order and take out the external price once in fp32."""
     primary = torch.stack(net.scores(z, s, controls=True)).float()
     require(primary.shape == (len(contest.NAMES) - 1, *initial.shape), "unexpected primary scores")
     blind = net.scores(raw, s)[2].float()

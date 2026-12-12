@@ -1,5 +1,3 @@
-"""Case-control likelihood ratios from an omission experiment on measured competitors."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,11 +34,6 @@ class Model:
 
 
 def fit(pos, neg, p, q, owners):
-    """Estimate log p(x | recoverable omission) / p(x | ordinary issued H rival).
-
-    Posterior weights p sum to at most one per acquisition. Missing omission
-    weight stays in the null event. Negative mass q is normalized separately.
-    """
     if (
         len(p) != len(pos)
         or len(q) != len(neg)
@@ -88,7 +81,6 @@ def fit(pos, neg, p, q, owners):
 
 
 def price(model, inputs, db, h):
-    """Return prices relative to even prior odds, source-only shift, and critical prevalence."""
     live = np.isfinite(h)
     if inputs.shape[:2] != h.shape or len(db) != len(h) or np.any(live.any(1) & ~np.isfinite(db).any(1)):
         raise ValueError("unanchored new structure")
@@ -105,7 +97,6 @@ def price(model, inputs, db, h):
 
 
 def survival(threshold, low, high):
-    """Fraction of a uniform log-odds prior yielding a first-place H decision."""
     if np.any((threshold < 0) | (threshold > 1)) or not 0 < low < high < 1:
         raise ValueError("invalid competition threshold")
     a, b = logit([low, high])

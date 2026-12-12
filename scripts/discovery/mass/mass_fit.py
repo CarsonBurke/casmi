@@ -1,5 +1,3 @@
-"""Factor fragment mass resolution against direct local supervision in a single network."""
-
 from __future__ import annotations
 
 import sys
@@ -89,7 +87,6 @@ def objective(
     anchor,
     kernel="dense",
 ):
-    """Restore Morgan-2 supervision without an extra prediction or a second pass over logits."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     terms = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none")
     bce = (terms.mean(1) * live).sum()

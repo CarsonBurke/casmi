@@ -1,5 +1,3 @@
-"""The slot budget is for distinct products after quotienting equivalent arrangements."""
-
 import numpy as np
 from rdkit import Chem
 

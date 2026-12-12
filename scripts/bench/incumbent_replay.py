@@ -1,9 +1,3 @@
-"""Run one blinded, reference-masked tranche through the frozen W1 and c2 stages.
-
-Run under the archived W1 runtime's PYTHONPATH, or the c2 release for writer.
-The caller runs CPU work in its own scope and leases CUDA phases separately.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +93,6 @@ def prepare(args, out: Path) -> dict:
 
 
 def ordered_lookup(self, arrays, keys):
-    """Search the mapped hashes in ascending query order for sequential gathers."""
     from casmi.cache import key_hashes
 
     q = key_hashes(keys)
@@ -451,7 +444,7 @@ def main() -> None:
 
     from casmi import usage
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=PHASES)
     for name in ("test", "reference", "hits", "w1", "writer", "work"):
         parser.add_argument(f"--{name}", type=Path, required=True)

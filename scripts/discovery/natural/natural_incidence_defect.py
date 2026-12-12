@@ -1,5 +1,3 @@
-"""Post-read decomposition of the signed source-held mass control. No refit."""
-
 import json
 
 import numpy as np

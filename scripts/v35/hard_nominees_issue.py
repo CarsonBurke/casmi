@@ -1,5 +1,3 @@
-"""Issue all prespecified ambiguity-weighted scores on authenticated anonymous slates."""
-
 from __future__ import annotations
 
 import argparse
@@ -70,6 +68,6 @@ def issue(fit_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit-sha", required=True)
     issue(parser.parse_args().fit_sha)

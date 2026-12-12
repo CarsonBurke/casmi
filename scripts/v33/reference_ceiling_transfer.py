@@ -1,5 +1,3 @@
-"""Two label-free reference votes for a same-formula choice, no answer references."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,7 +12,6 @@ from scripts.discovery.lineage_core import _popcount
 
 @njit(cache=True, parallel=True)
 def _closest(rows, counts, fp, pop, modes, available, identity, raw, blocked, k):
-    """Stream the library once per query with safe T bounds and stable first-row ties."""
     out = np.full((len(rows), k), -1, np.int32)
     strength = np.zeros((len(rows), k))
     for i in prange(len(rows)):
@@ -107,7 +104,6 @@ class Inventory:
         )
 
     def donor_rows(self, q, nominations, offered):
-        """Retrieve spectra for nominated *drawings*, applying copy guard before scoring."""
         mols = np.unique(nominations[nominations >= 0])
         if not len(mols):
             return np.empty(0, np.int64)
@@ -154,7 +150,6 @@ def tanimoto(bits, fp):
 
 
 def query_vote(lib, templates, offered, bits):
-    """Spectrum-first. One vote per independent key among the selected template records."""
     kept, score, seen = [], [], set()
     excluded = {k.encode() for k in offered}
     for hit in templates:
@@ -172,7 +167,6 @@ def query_vote(lib, templates, offered, bits):
 
 
 def transfer(tan, sim):
-    """Compare within-candidate expected match quality, attenuating distant templates."""
     if len(sim) < 2:
         return 0.0
     require(tan.shape == (2, len(sim)) and np.isfinite(sim).all(), "invalid transfer inputs")

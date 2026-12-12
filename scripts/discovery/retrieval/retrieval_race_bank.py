@@ -1,5 +1,3 @@
-"""Sample full FIT catalogue races and retain the exact conditional choice offsets."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,7 +21,6 @@ K, EPOCHS, N = 8, 24, 70902
 
 @njit(cache=True, nogil=True)
 def draw(weight, answer, uniform, intervals, selected, adjust):
-    """Sequentially delete arrived intervals from a CDF, racing only unsampled rivals."""
     n = len(weight)
     k = selected.shape[1]
     selected[:, 0] = answer

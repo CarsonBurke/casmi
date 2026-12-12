@@ -1,10 +1,3 @@
-"""Train the cost of a nomination jointly with evidence against its actual rivals.
-
-No optimizer sees a library or identity. The external judge supplies the fitting
-mask, masks all remaining outcomes and owns the evaluation. Soft weights name
-the rivals worth beating. A positive contrast always favors the row candidate.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -34,7 +27,6 @@ class Design:
 
 
 def _gap(value, owner, start, scale, valid=None):
-    """A smooth regret relative to the best measured candidate on this query."""
     live = np.ones(len(owner), bool) if valid is None else valid
     v = np.asarray(value, dtype=np.float64)
     require(v.shape == owner.shape and np.isfinite(v[live]).all(), "incomplete common evidence")
@@ -45,12 +37,6 @@ def _gap(value, owner, start, scale, valid=None):
 
 
 def _battles(heads, comparable, same):
-    """Soft Copeland votes against credible challengers, including an isomer contest.
-
-    Missing channels abstain on *both* sides of an edge. Use one common set of
-    votes for type-conditioned features. Penalize a lead contradicted by even
-    one reader via the weakest signed vote when all available readers agree.
-    """
     n = len(heads)
     live = comparable[:, None] & comparable[None, :]
     diff = np.where(live, np.tanh(heads[:, None] - heads[None, :]), 0.0)
@@ -159,11 +145,6 @@ def design(menu, tape, common_e):
 
 
 def fit_partition(data, train, truth):
-    """Regularized listwise likelihood, with a separate outcome for a missing key.
-
-    The shared optimizer constrains slopes 0,1,3,5 when present. In the
-    source-free ablations these positions are aligned with increasing evidence.
-    """
     require(
         train.dtype == truth.dtype == bool
         and train.shape == data.start.shape

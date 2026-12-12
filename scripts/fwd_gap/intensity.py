@@ -1,4 +1,3 @@
-"""Replay the two archived likelihood gates on exact observed peak coordinates."""
 from __future__ import annotations
 
 import json
@@ -38,7 +37,6 @@ def read_json(path, inputs=None):
 
 
 def fold_peaks(frame, peak, side, fields):
-    """Stack one contiguous NumPy view for each unique acquisition and role."""
     frame = frame.sort(*side, peak)
     identities = frame.select(side)
     switch = identities.select(pl.any_horizontal(pl.col(k).ne_missing(pl.col(k).shift(1)) for k in side)).to_series()
@@ -235,7 +233,6 @@ def cross_scan(left, right, lm, rm, old, old_rival, decoded):
 
 
 def add(frame, data, *, inputs=None):
-    """Append measured range and exact archived peak, density and gate contrasts."""
     source = data / FRAG
     manifest = read_json(source / "roster.json", inputs)
     roster = pl.read_parquet(checked(source / "pairs.parquet", manifest["pairs"], inputs)).select(*PAIR, "spectra")

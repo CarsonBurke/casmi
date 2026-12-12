@@ -1,5 +1,3 @@
-"""One physical read for three production sets of scores, without labels or admission."""
-
 import argparse
 import hashlib
 from pathlib import Path
@@ -186,7 +184,7 @@ def run(fit, profile):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("profile", "issue"))
     p.add_argument("--fit", required=True)
     args = p.parse_args()

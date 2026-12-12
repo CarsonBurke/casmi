@@ -1,5 +1,3 @@
-"""Composition indexing, direct transport and separate exact FIT addresses."""
-
 from __future__ import annotations
 
 from contextlib import ExitStack

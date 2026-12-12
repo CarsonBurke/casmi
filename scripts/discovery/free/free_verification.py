@@ -1,10 +1,3 @@
-"""Audit signed paired Writer draws and the observable rank prefix without issuing proposals.
-
-Inputs are the pinned acquired query order and vocabulary, raw token archives, locked
-offers, and a read-only exact-literal key projection. This verifier neither imports
-the writer/resolver nor recomputes any molecular structure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,8 +20,8 @@ ROOT = Path("data/tmp/discovery_free_writer_20261211")
 BUNDLE = Path("data/tmp/discovery_20261211/raw-v5-clean")
 LOCK = "21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a"
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
-ISSUER = "e3abe4ad33039aebf64fdff516aac5615ab6501e4f37e2bff50f12f14a4c3341"
-RESOLVER = "cb7559389f1750f4ac28877dac4951ff02b11e4f16b49767bc2786c039329b90"
+ISSUER = "b29da9c7ca54da018c9bc46e8f0f3ea43eb4dec0a74f2d134f8412a8121e3366"
+RESOLVER = "a13ba5b80aca9e88b3a68b3c7e4b68a4fc81a89cb9e3a60e83b69b97cb4ffcf7"
 TREE = "bc677c7d63967e90be72ba0a63204e255e5095d5"
 ARMS = ("native", "free")
 N = 845
@@ -216,7 +209,6 @@ def route(draw):
 
 
 def trace(stream, names, budget, keys, witnesses):
-    """Bind every claimed rank to its own raw bytes, never to another occurrence of the key."""
     suffix = "128" if budget == 128 else ""
     cap, limits = BUDGETS[budget]
     counts, offers, origins = (stream.frames[k + suffix] for k in ("counts", "offers", "origins"))
@@ -264,7 +256,6 @@ def trace(stream, names, budget, keys, witnesses):
 
 
 def replay(stream, claims, budget, keys, witnesses, mandatory, possible):
-    """Exhaustively check the prefix, bounding unknown formula and cold literal evidence separately."""
     cap, sizes = BUDGETS[budget]
     slots = np.concatenate([np.arange(start, start + size) for start, size in zip(START, sizes, strict=True)])
     stats = Counter(rows=len(claims))
@@ -348,7 +339,7 @@ def audit(streams, names, keys, counts):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Synthetic release headers exercise the historical tie boundary without any real held inputs."""
-
 import json
 from pathlib import Path
 
@@ -21,7 +19,6 @@ def _header(path, **fields):
 
 @pytest.fixture
 def issued(tmp_path, monkeypatch):
-    """Build a self-contained score issue with authentic reader, weight and grid checks."""
     root = tmp_path / "issued"
     fit = tmp_path / "fit" / "receipt.json"
     grids = tmp_path / "grids"

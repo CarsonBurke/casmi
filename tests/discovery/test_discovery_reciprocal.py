@@ -1,5 +1,3 @@
-"""Direct per-bundle oracle for the V5 isomer assignment, with no real chemistry."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Owner-ordered analytical census for the source-independent precursor search."""
-
 from __future__ import annotations
 
 import json

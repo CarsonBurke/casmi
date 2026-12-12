@@ -1,5 +1,3 @@
-"""Estimate independent forward reconstruction pressure on different ion measures."""
-
 import sys
 from pathlib import Path
 

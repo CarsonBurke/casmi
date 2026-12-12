@@ -1,38 +1,3 @@
-"""Compacts a shared molecule store (`casmi.molstore.mol_cache`) in place to its graph columns
-(`molstore.STORED_GROUPS`), with its fragment and formula columns computed on read (`molstore.computed_record`).
-
-    python scripts/maint/compact_molstore.py verify ROOT --out DIR [--workers 8]
-    python scripts/maint/compact_molstore.py swap ROOT --out DIR [--workers 8]
-    python scripts/maint/compact_molstore.py rollback ROOT --out DIR
-
-verify: writes the hydrogens column (each atom's from `atom_feat`, which clips it at 4) to `hydrogens.bin.partial`
-for the rows committed now, then checks every one of those rows' computed records against their stored ones:
-every column, byte for byte, and each group's row length. The rows are immutable, so this runs without the
-store's lock. Rows that differ go to `DIR/exceptions.parquet`; `DIR/verify.json` holds the tallies.
-
-swap: under the store's lock, so appends wait and readers keep reading, verifies the rows appended since `verify`
-the same way. Only with no exceptions, it then:
-- writes `canary.json`, which `MolStore.check_canary` checks on a store's first computed record;
-- moves `hydrogens.bin.partial` to `hydrogens.bin`;
-- moves each computed column's file into `DIR/rollback/`, `frag_lo.bin` first, which switches the layout
-  (`molstore.stored_groups`);
-- leaves a directory at each moved path, so code from before this change fails to open or append to the store
-  rather than read zeros.
-A reader that mapped the old files keeps its view (the files live on, moved). Moving is free on one filesystem;
-the old columns' space comes back when `DIR/rollback/` is deleted.
-
-rollback: under the lock, appends the computed records of rows committed since the swap to the moved files, moves
-them back (`frag_lo.bin` last, which switches the layout back), removes `canary.json` and leaves a directory at
-`hydrogens.bin` (so a process that opened the compact store fails to append to it): the store as `GROUPS` holds it.
-Its records are computed, so run it with the numpy and numba of the swap (`DIR/rollback/compacted.json`).
-
-swap and rollback are reruns of themselves: one stopped part way (a crash, a kill) finishes on a second run, and
-what it does is the layout's to say. Before the switch, a swap starts again (the rows appended meanwhile are
-verified); after it, it finishes its renames; a rollback the same in reverse. Each step leaves the store readable:
-the layout switches with one rename (`frag_lo.bin`), the columns it reads are whole on either side of it, and each
-rename is an exchange with a directory (`_exchange`), so no column's path is ever free for old code to create.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +34,6 @@ CANARY = 48
 
 
 def _hydrogens(root: Path, path: Path, rows: tuple[int, int]) -> None:
-    """Appends the hydrogens column of rows [rows[0], rows[1]) to `path` (which holds the rows before them)."""
     cols = CSRCache(root, None, GROUPS).columns()
     a0, a1 = int(cols["atom_off"][rows[0]]), int(cols["atom_off"][rows[1]])
     if a0 and (not path.is_file() or path.stat().st_size < a0):
@@ -89,10 +53,6 @@ _OPEN: dict = {}
 
 
 def _verify(task: tuple[str, str, int, int]) -> dict:
-    """Rows [r0, r1) of the store at `root`: each row whose computed record (from its stored graph columns, the
-    hydrogens at `hpath` and its status) differs from its stored one in any column or row length. Computed as a
-    reader computes it (`molstore.fill_computed`); a chunk with a row whose counts differ is computed again a
-    record at a time (`computed_record`), to name its rows."""
     root, hpath, r0, r1 = task
     key = (root, hpath)
     if key not in _OPEN or len(_OPEN[key][0]["status"]) < r1:
@@ -168,7 +128,6 @@ def _write_exceptions(out: Path, bad: list[dict]) -> None:
 
 
 def verify(root: Path, out: Path, workers: int, log=print) -> dict:
-    """`verify` above: the rows committed now. Returns the tallies (also `out/verify.json`)."""
     assert stored_groups(root) is GROUPS, f"{root} is compact already"
     out.mkdir(parents=True, exist_ok=True)
     (out / "verify.json").unlink(missing_ok=True)
@@ -188,7 +147,6 @@ def verify(root: Path, out: Path, workers: int, log=print) -> dict:
 
 
 def _versions() -> dict:
-    """What computes the records (`molstore.computed_record`): the canary is checked against it."""
     return {m: importlib.metadata.version(m) for m in ("numpy", "numba")}
 
 
@@ -196,16 +154,12 @@ _LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 def _exchange(a: Path, b: Path) -> None:
-    """Swaps the entries at `a` and `b` in one step (renameat2 RENAME_EXCHANGE): a file and a directory trade
-    places with neither path ever empty."""
     if _LIBC.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), str(a), None, str(b))
 
 
 def _move_leaving_directory(src: Path, dst: Path) -> None:
-    """Moves the file at `src` to `dst` (absent, or a directory), leaving a directory at `src`; a rerun after a stop
-    anywhere in it finishes it."""
     if src.is_file():
         if dst.is_file():
             raise SystemExit(f"{src.name} is at both {src.parent} and {dst.parent}: one of them is not this store's")
@@ -215,8 +169,6 @@ def _move_leaving_directory(src: Path, dst: Path) -> None:
 
 
 def _discard_hydrogens(root: Path) -> None:
-    """Leaves a directory at `hydrogens.bin` (removing the file there): a process holding the compact layout fails to
-    append to the store rather than corrupt it."""
     gone, path = root / ".hydrogens.bin.gone", root / "hydrogens.bin"
     if gone.is_file():
         gone.unlink()
@@ -228,7 +180,6 @@ def _discard_hydrogens(root: Path) -> None:
 
 
 def _finish_swap(root: Path, rollback: Path) -> None:
-    """The renames of `swap`, from wherever a stopped one left them: each moved column has a directory in its place."""
     for name in ["frag_lo", *(c for c in COMPUTED if c != "frag_lo")]:
         _move_leaving_directory(root / f"{name}.bin", rollback / f"{name}.bin")
     _fsync_dir(root)
@@ -238,7 +189,6 @@ def _finish_swap(root: Path, rollback: Path) -> None:
 
 
 def swap(root: Path, out: Path, workers: int, log=print) -> dict:
-    """`swap` above. Returns its tallies (also `out/swap.json`); refuses with exceptions, its own or `verify`'s."""
     done = json.loads((out / "verify.json").read_text())
     if done["exceptions"]:
         raise SystemExit(f"{done['exceptions']} rows differ (exceptions.parquet): not swapped")
@@ -300,7 +250,6 @@ def swap(root: Path, out: Path, workers: int, log=print) -> dict:
 
 
 def rollback(root: Path, out: Path, log=print) -> dict:
-    """`rollback` above."""
     moved = out / "rollback"
     meta = json.loads((moved / "compacted.json").read_text())
     if meta.get("versions", _versions()) != _versions():
@@ -351,7 +300,7 @@ def rollback(root: Path, out: Path, log=print) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("step", choices=["verify", "swap", "rollback"])
     ap.add_argument("root", type=Path)
     ap.add_argument("--out", type=Path, required=True)

@@ -1,5 +1,3 @@
-"""Seal exact FIT-only outcomes after the independent physical and alias issues."""
-
 import dataclasses
 
 import numpy as np

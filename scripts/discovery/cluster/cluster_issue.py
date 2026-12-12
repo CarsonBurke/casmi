@@ -1,5 +1,3 @@
-"""Cross training and inference graph laws on identical exposed molecules."""
-
 import sys
 from time import perf_counter
 

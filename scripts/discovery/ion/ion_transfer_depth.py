@@ -1,5 +1,3 @@
-"""Score-free eligibility for deeper frozen challengers. A capacity bound, no trained scores."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ OUT = audit.ROOT / "depth.json"
 
 
 def deeper(start, formula, generated, score, keys, leaders):
-    """Hold each nominated champion fixed and enumerate all rivals, including the second."""
     groups = {(i, formula[j], generated[j]): j for i, j, _ in leaders}
     require(len(groups) == len(leaders), "repeated champion group")
     pairs = []

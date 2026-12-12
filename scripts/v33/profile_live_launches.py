@@ -1,9 +1,3 @@
-"""Measure work under real v33 weights and compare exact CPU gradients to 540e8c770.
-
-The optional CUDA ABBA uses synchronized timing instead of dispatcher interception.
-Both arms see the same initialized state. No optimizer, fitting, or validation.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +23,6 @@ BASE = "540e8c770e6daaeb89f833d6286c206c2df69b6d"
 
 
 def reference():
-    """Load the pinned scorer and its two changed dependencies without editing a checkout."""
     mods = {}
     with ExitStack() as imports:
         for name in ("ion_index", "bilateral_pairformer", "joint_forward_pairformer"):
@@ -67,8 +60,6 @@ class Count(TorchDispatchMode):
 
 @contextmanager
 def trace(model, fields, sizes):
-    """Observe the judge input boundary, intermediate activations and sampled grid."""
-
     def capture(module, args, kwargs):
         for k, v in kwargs.items():
             if isinstance(v, torch.Tensor):

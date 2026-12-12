@@ -1,9 +1,3 @@
-"""Local three-class supervision from two measurements, single-scan inference.
-
-Run via cpujob from the repository root. The pair roster is a training-only
-diagnostic, split internally by connected formula/skeleton components.
-"""
-
 from __future__ import annotations
 
 import json
@@ -64,8 +58,6 @@ def roster() -> tuple[pl.DataFrame, np.ndarray, np.ndarray, dict]:
 
 
 class Differential(nn.Module):
-    """Permuting the graphs swaps only the exclusive logits. Common is symmetric."""
-
     def __init__(self, width: int):
         super().__init__()
         self.tower = nn.Sequential(
@@ -86,7 +78,6 @@ class Differential(nn.Module):
 
 
 def fit(evidence, context, y, w, fit_indices):
-    """Weight ions within each measured query, so rich scans have one vote in aggregate."""
     torch.manual_seed(132)
     model = Differential(evidence.shape[-1])
     opt = torch.optim.AdamW(model.parameters(), lr=0.004)
@@ -118,7 +109,6 @@ def predict(model, evidence, context, index):
 
 
 def frequency_table(hits, y, weight):
-    """Pool both graph permutations with equal weight, then use a half-vote pseudocount."""
     counts = np.bincount(3 * hits + y, weights=weight, minlength=12).reshape(4, 3)
     counts = 0.5 + (counts + counts[[0, 2, 1, 3]][:, [1, 0, 2]]) * 0.5
     return counts / counts.sum(1, keepdims=True)
@@ -129,7 +119,6 @@ def margins(prob):
 
 
 def assignment(scores):
-    """Scores are X versus Y, columns are measurements of X and Y, in that order."""
     x, y = np.asarray(scores).reshape(-1, 2).T
     return {
         "single": ((x > 0).astype(float) + (y < 0)) / 2,
@@ -140,8 +129,6 @@ def assignment(scores):
 
 
 def measurements(prob, query, y, w, size):
-    """Per-pair means before any stratification. Empty directions abstain."""
-
     def reduce(value):
         return np.bincount(query, weights=value * w, minlength=size)
 
@@ -183,7 +170,6 @@ def summarize(rows, mask):
 
 
 def paired(full, control, components, mask):
-    """Pairs, including both directions, stay together in each component resample."""
     keys = ("nll", "shared_nll", "direction_nll", "brier", "single", "exchange", "both")
     _, ids = np.unique(components[mask], return_inverse=True)
     numerators, denominators = [], []

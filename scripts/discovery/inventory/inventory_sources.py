@@ -1,5 +1,3 @@
-"""All neutral structures from selected public non-spectral PubChem depositors."""
-
 import argparse
 import json
 from pathlib import Path

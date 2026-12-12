@@ -1,5 +1,3 @@
-"""Analyze the frozen pre-neural transfer measurements on close same-composition peers."""
-
 import json
 
 import numpy as np

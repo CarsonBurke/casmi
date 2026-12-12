@@ -1,5 +1,3 @@
-"""Offset correction invariants on synthetic competitor lists."""
-
 from types import SimpleNamespace
 
 import numpy as np

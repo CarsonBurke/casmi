@@ -1,5 +1,3 @@
-"""Independently replaceable mounted W precursor projection, reusing every complete source page."""
-
 from __future__ import annotations
 
 import json

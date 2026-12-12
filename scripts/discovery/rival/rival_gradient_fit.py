@@ -1,5 +1,3 @@
-"""Fit two projected-gradient Structure models from the complete signed FIT release."""
-
 from __future__ import annotations
 
 import argparse
@@ -183,7 +181,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

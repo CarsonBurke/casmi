@@ -1,10 +1,3 @@
-"""Bounded, resumable construction of the exact W1 MolStore (CPU jobs through mlq).
-
-Legacy stores do not record their producer. Reuse therefore requires schema checks,
-stratified fresh-record agreement, immutable content bindings, and per-record range
-validation. This is empirical compatibility evidence, not recovered provenance.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -225,7 +218,7 @@ def validate_store(store: MolStore) -> None:
 
 
 class SessionExpired(Exception):
-    """The current stage has durably checkpointed before reaching its deadline."""
+    ...
 
 
 def audit_source(path: Path, mapping: Path, corpus: bool, progress_path: Path, deadline: float) -> dict:
@@ -320,8 +313,6 @@ def audit_source(path: Path, mapping: Path, corpus: bool, progress_path: Path, d
 
 
 class ShardWriter:
-    """Disk-streamed records; finalization copies bounded slices into .npy memmaps."""
-
     def __init__(self, path: Path, signature: str | None = None):
         self.path = path
         self.signature = signature
@@ -406,7 +397,6 @@ def verify_bindings(state: dict):
 
 
 def release_pages(store: MolStore):
-    """Drop this process's file-backed data pages; leave small offset/index arrays warm."""
     for name in FIELDS:
         array = getattr(store, name)
         if isinstance(array.base, mmap.mmap):
@@ -644,7 +634,7 @@ def merge(args) -> tuple[int, dict]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare-session")
     prepare_parser.add_argument("--candidates", type=Path, required=True)

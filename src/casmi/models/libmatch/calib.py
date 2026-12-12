@@ -1,29 +1,3 @@
-"""Calibrated reference evidence: a log-likelihood ratio per candidate key, added to stage 2 as a log-odds term.
-
-A learned score s (the reader's logit, or the pair-feature GBM's, minus the list's null score) means different
-things under different reference conditions: a poor match to a reference measured in another collection, with
-another adduct or instrument, is weak evidence against a key, while a poor match to a same-collection reference
-with matched acquisition is strong evidence. The evidence a key's references give is therefore read as
-
-    LLR(s, c) = log p(s | key is the truth, c) - log p(s | key is not the truth, c)
-
-for the conditions c of the key's references relative to the query (`conditions`): any reference from one of the
-query's collections, the best acquisition match over query x reference pairs (polarity, adduct, instrument
-domain), a collision energy within 5 (same unit) under the same adduct, and the reference count.
-
-Fit (`fit_llr`): logit P(truth | s, c, source) = a_c + b_source + f(s, c), with f a hinge basis of s interacted
-with the condition factors, L2-regularised logistic regression on out-of-fold scored lists (the reader and the
-GBM never trained on bench v3 dev truths or the series guard keys). Bayes' rule gives LLR = f + a_c - logit P(T|c);
-normalising the ratio over the non-truth scores of each condition cell (E_F[exp LLR] = 1) removes the cell's base
-rate without needing truths in the cell: LLR(s, c) = f(s, c) - log mean_{s' ~ not truth, c} exp f(s', c).
-
-Read (`main`): bench v3 dev rows (roster all), stage 2 + T x LLR on referenced keys (0 for unreferenced ones), T
-the temperature that makes stage 2 a calibrated listwise log-likelihood, both the LLR and T fitted on the other
-half of the queries. Paired bootstrap intervals against stage 2 per stratum and on the class mix.
-
-    python -m casmi.libmatch.calib --out data/libmatch/calib/v1
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +25,6 @@ BENCH = ("bench_rivals_v2", "bench_drop_v2", "bench_keep_v2")
 
 @njit(parallel=True, cache=True)
 def _conditions(q_off, q_rows, c_off, r_off, r_rows, mz, it, off, mode, adduct, domain, lib, ce_unit, ce_mid, accurate):
-    """[n_candidates, len(COND)] over every query scan x every kept reference of the candidate."""
     n_lists = len(q_off) - 1
     n_c = c_off[-1]
     out = np.zeros((n_c, 7), np.float32)
@@ -115,7 +88,6 @@ def _conditions(q_off, q_rows, c_off, r_off, r_rows, mz, it, off, mode, adduct, 
 
 
 def conditions(lists: Lists) -> pl.DataFrame:
-    """(li, ci, truth, *COND) per candidate."""
     from casmi.data.library import reference_store
     from casmi.libmatch import store
 
@@ -132,7 +104,6 @@ def conditions(lists: Lists) -> pl.DataFrame:
 
 
 def evidence(name: str, cache: Path) -> pl.DataFrame:
-    """Per candidate: conditions, and each scorer's score minus its list's null score (OOF for both scorers)."""
     path = cache / f"{name}_cond.parquet"
     if path.exists():
         cond = pl.read_parquet(path)
@@ -149,7 +120,6 @@ def evidence(name: str, cache: Path) -> pl.DataFrame:
 
 
 def cells(f: pl.DataFrame) -> pl.DataFrame:
-    """Condition factors and the cell id: same collection x acquisition (<= polarity, + adduct, + domain) x CE x count."""
     acq = pl.when(pl.col("tier") <= 1).then(0).when(pl.col("tier") == 2).then(1).otherwise(2)
     cnt = pl.when(pl.col("n_ref") <= 2).then(0).when(pl.col("n_ref") <= 8).then(1).otherwise(2)
     return f.with_columns(same=(pl.col("n_same") > 0).cast(pl.Int8), acq=acq.cast(pl.Int8), ce=pl.col("ce5").cast(pl.Int8),
@@ -158,8 +128,6 @@ def cells(f: pl.DataFrame) -> pl.DataFrame:
 
 
 class LLR:
-    """f(s, c) on a hinge basis of s interacted with the condition factors; LLR normalised per cell on non-truths."""
-
     def __init__(self, scorer: str, C: float = 1.0):
         self.scorer, self.C = scorer, C
         self.cols = SCORERS[scorer]
@@ -176,7 +144,6 @@ class LLR:
         return np.concatenate(parts, 1)
 
     def _shape(self, f: pl.DataFrame) -> np.ndarray:
-        """Design of f(s, c): basis x factors."""
         phi, z = self._phi(f), self._z(f)
         return (phi[:, :, None] * z[:, None, :]).reshape(f.height, -1)
 
@@ -202,7 +169,6 @@ class LLR:
         return self
 
     def __call__(self, f: pl.DataFrame) -> np.ndarray:
-        """LLR per row (NaN where the scorer has no score)."""
         ok = f.select(pl.all_horizontal(pl.col(c).is_not_null() for c in self.cols)).to_series().to_numpy()
         g = np.full(f.height, np.nan)
         g[ok] = self._shape(f.filter(pl.Series(ok))) @ self.w
@@ -214,8 +180,6 @@ class LLR:
 
 
 def temperature(b, listed: np.ndarray, truth_row: np.ndarray, qmask: np.ndarray) -> float:
-    """T maximising the listwise log-likelihood of the truth's rows under softmax(stage 2 / T), over queries `qmask`
-    whose truth is listed."""
     from scipy.optimize import minimize_scalar
 
     s2 = np.where(listed, b.rows["stage2"], -np.inf)
@@ -237,8 +201,6 @@ def temperature(b, listed: np.ndarray, truth_row: np.ndarray, qmask: np.ndarray)
 
 
 def stack_fit(x: np.ndarray, off: np.ndarray, truth_row: np.ndarray, qw: np.ndarray, qmask: np.ndarray) -> np.ndarray:
-    """Weights w of a listwise softmax over rows of x @ w (x: [rows, F], -inf rows excluded via x[:, 0]) maximising
-    the query-weighted log-likelihood of the truth's rows over queries `qmask` whose truth is listed."""
     from scipy.optimize import minimize
 
     has_t = np.add.reduceat(truth_row.astype(np.int64), off[:-1]) > 0
@@ -266,7 +228,6 @@ def stack_fit(x: np.ndarray, off: np.ndarray, truth_row: np.ndarray, qw: np.ndar
 
 
 def halves(b, seed: int = 0) -> np.ndarray:
-    """The read's query halves (stratified by stratum; same draw as `casmi.libmatch.read`)."""
     rng = np.random.default_rng(seed)
     strata = b.queries["stratum"].to_numpy()
     half = np.zeros(len(b.queries), int)
@@ -277,7 +238,6 @@ def halves(b, seed: int = 0) -> np.ndarray:
 
 
 def boot(diff: np.ndarray, strata: np.ndarray, weight: np.ndarray, n: int = 4000, seed: int = 0) -> tuple[float, float, float]:
-    """Weighted mean of per-query differences and its 95% interval, resampling queries within strata."""
     rng = np.random.default_rng(seed)
     groups = [np.flatnonzero(strata == s) for s in np.unique(strata)]
     est = float((diff * weight).sum())
@@ -360,7 +320,6 @@ def bench_read(name: str, ev: dict[str, pl.DataFrame], out: Path, report: dict) 
 
 
 def llr_table(ev: dict[str, pl.DataFrame]) -> pl.DataFrame:
-    """The fitted LLR (all calibration sources) on a grid of s per condition cell, for the record."""
     train = pl.concat([cells(ev[n]) for n in SERIES + BENCH])
     rows = []
     for scorer in SCORERS:

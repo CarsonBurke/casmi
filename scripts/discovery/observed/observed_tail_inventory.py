@@ -1,9 +1,3 @@
-"""Physical support of omitted reciprocal responses on frozen candidate axes.
-
-This reads only incidence, spectra and ungraded prices. No truth addresses,
-labels, reserve acquisitions, leaderboard values or alternative fits.
-"""
-
 from __future__ import annotations
 
 import json

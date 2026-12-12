@@ -1,5 +1,3 @@
-"""Measure genuinely analogue-only reference decisions on the 239 near local timsTOF pairs."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ from scripts.v33.response_judge import component_draws
 
 
 def measure(scores, groups):
-    """Each score is an independent observed scan's preference for the left candidate."""
     require(scores.shape == (len(groups), 2) and np.isfinite(scores).all(), "incomplete pair")
     success = scores * np.array([1.0, -1.0])
     vote = lambda x: (x > 1e-10) + 0.5 * (abs(x) <= 1e-10)  # noqa: E731
@@ -53,7 +50,6 @@ def measure(scores, groups):
 
 
 def inventory(lib, held):
-    """No held identity, alias, raw row, embargo or suppressed public-control reference."""
     alias = (
         held.select(pl.concat_list("key", "train_ik14s").list.drop_nulls().alias("key"))
         .explode("key", empty_as_null=False)["key"]

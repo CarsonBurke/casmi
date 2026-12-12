@@ -1,5 +1,3 @@
-"""Build physical inputs only for the exposed adaptive union not priced by 40002."""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +59,6 @@ def binding():
 
 
 def reference():
-    """Read both issued supports on an exposed acquisition, never other rosters."""
     trial = plan.cross.event.trial(plan.EVENT)
     effects, doc = plan.cross.direct.load(trial, plan.FIT, plan.PIN)
     arm = plan.cross.event.arms(trial).index(plan.MODEL)
@@ -89,7 +86,6 @@ def reference():
 
 
 def reuse(m, old):
-    """Map the ragged union into 40002 products [0,128), then full [128,256)."""
     owner = np.repeat(np.arange(len(m.offset) - 1), np.diff(m.offset))
     rank = np.arange(len(owner)) - m.offset[owner]
     source = np.full(len(owner), -1, np.int16)
@@ -123,7 +119,6 @@ def reuse(m, old):
 
 
 def request(offset, source, width=WIDTH):
-    """One sentinel per extended owner, then only physical offers missing from 40002."""
     require(
         offset.ndim == source.ndim == 1
         and offset[0] == 0
@@ -174,7 +169,6 @@ def mapping(layout, menus):
 
 
 def archived(role, menu, owners, ext_layer, extra_layer):
-    """The same physical resolver, with the two verified exposed menus passed explicitly."""
     early = resolve.initial.load(role)
     base = early.source
     require(sha(base.owners) == owners, "changed physical order")
@@ -206,7 +200,6 @@ def archived(role, menu, owners, ext_layer, extra_layer):
 
 
 def record(v, k, row, col):
-    """Actual incidence counts before scheduling, and the 96 resolved channel bytes."""
     addresses = parity.flat(v, row, col)
     draw = v.index.ravel()[addresses]
     profile = v.channel[addresses // v.index.shape[1]]
@@ -224,7 +217,6 @@ def record(v, k, row, col):
 
 
 def signature(v, k, row, col):
-    """Byte and shape identity of all controls without holding the full archive twice."""
     addresses = parity.flat(v, row, col)
     draw = v.index.ravel()[addresses]
     out = {}
@@ -253,7 +245,6 @@ def signature(v, k, row, col):
 
 
 def cached_geometry():
-    """Only abstract molecular coordinates, no acquisitions, menus or prior scores."""
     root = old.ROOT / "inputs"
     receipt = root / "receipt.json"
     require(

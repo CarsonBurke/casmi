@@ -1,5 +1,3 @@
-"""Unit tests for E2E-v2-10xData-ZeroCE (SpecDenoise ABC parity, CE<=0.0, LibrarySidecar alignment, FP symmetry)."""
-
 from __future__ import annotations
 
 import numpy as np

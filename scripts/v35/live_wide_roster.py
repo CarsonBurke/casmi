@@ -1,10 +1,3 @@
-"""Opt-in complete Direct rosters for the private V35 serving store.
-
-Authenticate the supplied producers and model packages as for LiveStore.
-Width and physical edge checks belong to WideLiveReader, where accepted
-acquisitions are known. No fallback candidate participates in scoring.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -18,7 +11,6 @@ from scripts.v35.live_wide import WideLiveReader
 
 
 def _offers(raw, inverse, writer, search, issuer):
-    """Detach complete scalar rows before querying the next acquisition owner."""
     for (name,), group in raw.group_by("molecule_id", maintain_order=True):
         observed = inverse.query(tuple(group.iter_rows(named=True)), writer=writer, search=search)
         keys = observed.slate.keys
@@ -48,8 +40,6 @@ def _offers(raw, inverse, writer, search, issuer):
 
 
 class WideLiveStore(LiveStore):
-    """Use inside a single context for scoring and local CSV issuance."""
-
     def score(
         self,
         observations: pl.DataFrame,

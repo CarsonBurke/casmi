@@ -1,5 +1,3 @@
-"""Build a self-contained inference package by reflinking the frozen raw catalogue."""
-
 from __future__ import annotations
 
 import hashlib

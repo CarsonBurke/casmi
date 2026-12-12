@@ -1,16 +1,3 @@
-"""The kinetics emission's edge-table export cost, part by part, on `benchmark_omni_readout`'s real unit batch; run
-through mlq only (GPU). Disposable random weights: no quality evidence. bf16 autocast, median ms over --reps after
-warm-up, compiled and replayed from one CUDA graph:
-  no_table          forward + backward of spec_ll, no table
-  table_detached    the same with the table exported, log_share detached inside the compiled region
-                    (`OmniConfig.readout_grad` off: R reads it detached)
-  table_grad        the same with log_share's gradient (readout_grad on: here d sum(log_share))
-  fwd_no_table / fwd_table   forward alone under no_grad (a read)
-and, per variant, the CUDA kernel time by kernel (torch.profiler, one replay), the table's top 12.
-
-  python tests/benchmark_omni_edge_table.py --out data/tmp/omni_readout_20261115/edge_table.json
-"""
-
 from __future__ import annotations
 
 import argparse

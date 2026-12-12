@@ -1,5 +1,3 @@
-"""Physical edge probabilities and detector weights for cyclic connectivity."""
-
 import torch
 
 from casmi.inverse import cluster_cuda, poly_hydrogen

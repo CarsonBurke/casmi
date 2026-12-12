@@ -1,5 +1,3 @@
-"""Single-boundary FIT projection under the signed raw search and product policy."""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +99,6 @@ def _range(part, start, stop):
 
 
 def _merge(out, old, existing, fresh, part, new_sites, left, right, cuts):
-    """Bound memory even across long ranges with no novel physical rows."""
     for begin in range(left, right, observed_sites.TILE):
         end = min(begin + observed_sites.TILE, right)
         a, b = np.searchsorted(fresh, [begin, end])
@@ -184,7 +181,6 @@ def raw_table(stage, size, old, sid, index, menu):
 
 
 def project(stage, raw, old, existing, stats):
-    """Original physical rows and grouped event rows share one structural index."""
     width = raw.index.shape[1]
 
     def run(start):
@@ -336,7 +332,7 @@ def verify(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()

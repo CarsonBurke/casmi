@@ -1,5 +1,3 @@
-"""Measure the incremental carrier transport and both extra event streams."""
-
 from time import perf_counter
 
 import numpy as np

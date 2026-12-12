@@ -1,5 +1,3 @@
-"""Role-limited checks of the complementary witnesses and the v1 atom-order caveat."""
-
 import json
 
 import numpy as np

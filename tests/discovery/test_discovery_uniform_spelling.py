@@ -1,5 +1,3 @@
-"""Synthetic traversal checks, including an independent stereo-free chemistry oracle."""
-
 from __future__ import annotations
 
 import numpy as np

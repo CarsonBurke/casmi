@@ -1,5 +1,3 @@
-"""Decompose structural, detector-wide and local fragmentation evidence."""
-
 import torch
 from torch import nn
 

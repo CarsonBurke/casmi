@@ -1,5 +1,3 @@
-"""Switch only the inverse transport to a private model and verify both mount conventions."""
-
 from __future__ import annotations
 
 import argparse

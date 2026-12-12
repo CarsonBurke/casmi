@@ -1,11 +1,3 @@
-"""Physical inputs to a directed cleavage reader.
-
-Sides use only the endpoint chemistry and inventory. Marks describe an
-observation and its mass agreement with a hypothesis. The caller binds
-direction and fragment identity. Neither decoder reads search position or
-scan ordinal as a feature. All intermediate arithmetic uses FP32 or int32.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -88,7 +80,6 @@ MARK_FIELDS = (
 
 @torch.no_grad()
 def sides_reference(b: Batch) -> Tensor:
-    """FP32 torch oracle. Recover complement and signed charge before taking parity."""
     parent, part = b.whole[:, 5:].int(), b.cut[:, 5:].int()
     parent[:, 1] -= 128
     part[:, 1] -= 128
@@ -147,7 +138,6 @@ def _marks_check(peaks: Tensor, width: int, b: Batch) -> None:
 
 @torch.no_grad()
 def marks_reference(b: Batch, peaks: Tensor, width: int) -> Tensor:
-    """FP32 torch oracle. Residual scale is in the signed release's 1e−5 Da ticks."""
     _marks_check(peaks, width, b)
     if not len(b.cut):
         return peaks.new_zeros((len(b.hit), 32))
@@ -370,7 +360,6 @@ def _marks(HIT, MASK, EDGE, CAND, PEAKS, OUT, N, WIDTH: tl.constexpr, BLOCK: tl.
 
 @torch.no_grad()
 def sides(b: Batch) -> Tensor:
-    """Return [C,2,32], side zero at u and side one at v."""
     if b.cut.device.type == "cpu":
         return sides_reference(b)
     out = b.cut.new_empty((len(b.cut), 2, 32), dtype=torch.bfloat16)
@@ -384,7 +373,6 @@ def sides(b: Batch) -> Tensor:
 
 @torch.no_grad()
 def marks(b: Batch, peaks: Tensor, width: int) -> Tensor:
-    """Return [E,32] observed marks without exposing root or direction."""
     if b.hit.device.type == "cpu":
         return marks_reference(b, peaks, width)
     _marks_check(peaks, width, b)

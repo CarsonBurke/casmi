@@ -1,5 +1,3 @@
-"""Carry a production tranche through CPU/GPU boundaries and record actual leases."""
-
 from __future__ import annotations
 
 import argparse
@@ -148,7 +146,7 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--arm", choices=("enveda-series", "np-series"), required=True)
     p.add_argument("--start", type=int, required=True)

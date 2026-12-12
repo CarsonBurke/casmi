@@ -1,10 +1,3 @@
-"""Label-free decisions on the frozen Direct finalist projection, development only.
-
-Inputs are named, independently registered producers. None of the exported
-functions accepts an arbitrary score file, a feature array, or an orientation
-map. The original incumbent order and all eligibility masks stay with the judge.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -240,7 +233,6 @@ def _render(root, arm):
 
 
 def issue(root: Path, output: Path, arm: str) -> str:
-    """Write every canonical duel before any judge-side filtering."""
     if output.exists():
         raise FileExistsError(output)
     receipt, scores = _render(root, arm)
@@ -254,7 +246,6 @@ def issue(root: Path, output: Path, arm: str) -> str:
 
 
 def verify(root: Path, output: Path, digest: str, arm: str) -> np.ndarray:
-    """Reconstruct the decision from upstream pins. A rehashed edit still fails."""
     _require({p.name for p in output.iterdir()} == {"receipt.json", "decisions.npy"}, "Unexpected side input")
     supplied = authenticated(output / "receipt.json", digest)
     expected, decisions = _render(root, arm)

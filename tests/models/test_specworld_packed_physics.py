@@ -1,5 +1,3 @@
-"""Contract tests for the native v5 acquisition and molecular bridges."""
-
 from dataclasses import replace
 
 import torch

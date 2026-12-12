@@ -1,10 +1,3 @@
-"""Sparse uncontracted atom statistics for physical bridge and ring endpoints.
-
-Only drawings with merged sites or incomplete adjacency need an overlay.
-Address original atoms by cut bytes 2 and 3, retaining the signed packed
-candidate and hit coordinates. The atom aggregates support any bond direction.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -35,7 +28,6 @@ def _affected(sites):
 
 
 def affected(bridge, sites):
-    """Include the few <=48-atom drawings with degree overflow."""
     require(sites.shape == (len(bridge.sid), 48, 8) and sites.dtype == np.uint8, "wrong site axis")
     mask = _affected(sites)
     require(np.all(mask | (bridge.whole[:, 5] <= 48)) and not mask[0], "unmarked site loss")
@@ -132,8 +124,6 @@ def _fill(rows, slots, offsets, roots, counts, status, ao, atom, bo, bond, feat)
 
 @dataclass(frozen=True, slots=True)
 class Native:
-    """Compact totals on sorted local or catalogue drawing IDs, no padding row."""
-
     sid: np.ndarray
     offsets: np.ndarray
     roots: np.ndarray
@@ -155,8 +145,6 @@ class Native:
 
 
 class Builder:
-    """One pass over arbitrary raw graph blocks, including mounted observed_sites tiles."""
-
     def __init__(self, sid, size):
         require(
             sid.ndim == 1
@@ -202,7 +190,6 @@ class Builder:
 
 
 def portable(bridge, sites, root, pin):
-    """No local training graph needed. Use catalogue IDs, never historical literal IDs."""
     from scripts.discovery import observed_sites
 
     require(getattr(bridge, "role", "") != "historical", "historical literal IDs are not physical")
@@ -271,8 +258,6 @@ def _restore(
 
 
 class Overlay:
-    """Apply only to a fresh pack, never the store's immutable source arrays."""
-
     def __init__(self, raw, lookup, device):
         self.lookup = torch.as_tensor(lookup, device=device)
         self.root = torch.as_tensor(raw.roots, device=device)

@@ -1,5 +1,3 @@
-"""Keep a normalized atom partition for every peak instead of reducing over ions."""
-
 import torch
 import triton
 import triton.language as tl

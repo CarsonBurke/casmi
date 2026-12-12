@@ -1,5 +1,3 @@
-"""Expand only merged historical drawings on the original candidate support."""
-
 from __future__ import annotations
 
 import argparse
@@ -33,7 +31,6 @@ def published(stage, path, **kwargs):
 
 
 def binding(release, fit):
-    """Demand an already-frozen 48-site policy before opening any enlarged drawing."""
     spec = json.loads(checked(rel_live.ISSUE / "receipt.json", release).read_bytes())["binding"]
     require(spec == rel_live.binding(fit, ORIGINAL), "different original predictions")
     return dict(
@@ -53,7 +50,6 @@ def _merged(sites):
 
 
 def expand(reference, rows, enlarged):
-    """Retain the exact old bytes on unmerged drawings, including the few overflowing neighbors."""
     require(
         rows.ndim == 1
         and rows.dtype.kind in "iu"
@@ -165,7 +161,7 @@ def load(pin, release, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--release", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

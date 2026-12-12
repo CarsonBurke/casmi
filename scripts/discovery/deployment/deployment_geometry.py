@@ -1,5 +1,3 @@
-"""Candidate contrast geometry under unrelated spectral directions. No score or answer outcomes."""
-
 from __future__ import annotations
 
 import json
@@ -65,7 +63,6 @@ def contrasts():
 
 
 def unrelated():
-    """Only observation fields are used. No labels, groups or structures are scored as matches."""
     x = fit_projection.load().spectra
     require(len(x.owners) == 70902, "wrong control source")
     idx = np.linspace(0, len(x.owners) - 1, 2046, dtype=int)
@@ -81,7 +78,6 @@ def walsh(width):
 
 
 def project(x, layer):
-    """Sparse first map. Subsequent nonlinear layers run through the original trained modules."""
     w = layer.weight.detach().numpy().T.copy()
     result = torch.from_numpy(x @ w)
     if layer.bias is not None:
@@ -97,7 +93,6 @@ def readout(model, hidden):
 
 
 def reference(model, observed):
-    """Probe the trained terminal scale and bias, then fitted occupancy from unrelated FIT spectra."""
     basis = walsh(model.mass.shape[1])
     signal = torch.from_numpy(observed @ model.mass.detach().numpy())
     background = model.encoder(signal)
@@ -118,7 +113,6 @@ def candidates(model, bits):
 
 
 def spread(fixed, learned, qfixed, qlearned):
-    """Centered response scales, including covariance between branches."""
     direct = torch.from_numpy(fixed @ qfixed.T.contiguous().numpy())
     predicted = learned @ qlearned.T
     direct -= direct.mean(dim=1, keepdim=True)

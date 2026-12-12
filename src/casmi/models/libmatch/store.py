@@ -1,19 +1,3 @@
-"""Per-spectrum arrays of the reference library for the reference reader, computed once per library store version.
-
-For every row of `data/library/spectra_store` (the corpus rows first, so corpus store rows index it alike):
-  mz, inten   top `K` peaks by intensity, re-sorted by m/z, padded with zeros; intensity scaled to the row's maximum
-              (float32 m/z, float16 intensity)
-  n           peaks kept
-  accurate    any stored m/z carries a third decimal (an accurate-mass spectrum whatever its instrument label);
-              the instrument-based `high_res` flag drops 45% of such spectra
-  mode        0 positive, 1 negative; adduct, domain, lib: the store's codes
-  precursor   precursor m/z (float32)
-  ce_unit     0 unknown, 1 eV, 2 NCE, 3 V (corpus/library spectra.parquet `ce_units`)
-  ce_lo, ce_hi  smallest and largest collision energy (NaN when absent)
-
-    python -m casmi.libmatch.store      # writes data/libmatch/store/<mz.npy version>/
-"""
-
 from __future__ import annotations
 
 import numpy as np

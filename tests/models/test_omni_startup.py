@@ -1,6 +1,3 @@
-"""`casmi.omni.startup`: staged warmup batches round-trip and refuse a changed file or a wrong buffer, and the
-warm steps are the first step of each bucket, as `Run.prewarm` chose them before staging."""
-
 import dataclasses
 import os
 from pathlib import Path
@@ -68,9 +65,6 @@ def test_phases_start_at_the_cursor():
 
 
 def test_a_setting_naming_a_file_binds_its_identity(tmp_path, monkeypatch):
-    """A file named by any setting (say a table of members to hold), not only the listed inputs, is bound by its
-    identity: rewriting it in place, path unchanged, gives another binding and so another cache. So are the
-    acquisition curves (a directory) and its target's file (`FILE:SET`), whose variants the stored steps hold."""
     from dataclasses import dataclass
 
     monkeypatch.setattr(startup, "CORPUS", tmp_path / "corpus")
@@ -113,9 +107,6 @@ def test_a_setting_naming_a_file_binds_its_identity(tmp_path, monkeypatch):
 
 
 def test_the_source_bound_is_the_data_paths():
-    """The plan and steps are bound to the modules that make them (`source_closure`: the plan builder and collators
-    with every casmi module they import, the packing) and to the trainer's glue by its source (`glue_source`), not to
-    the model, the trainer or the evaluation."""
     closure = startup.source_closure()
     for path in ("models/omni/data.py", "models/omni/startup.py", "models/omni/contracts.py", "models/e2s/kpack.py",
                  "models/e2s/ktrain.py", "core/molstore.py", "core/cache.py", "__init__.py", "models/omni/__init__.py",
@@ -130,8 +121,6 @@ def test_the_source_bound_is_the_data_paths():
 
 
 def test_a_warmup_group_is_staged_per_source(cache):
-    """A group bound to source (the readers': `package_source`) is staged once per source, each its own directory: a
-    prepare under edited source leaves the group a live trainer still reads alone."""
     make = lambda v: lambda: iter({"r": torch.full((4,), v, dtype=torch.uint8)}.items())  # noqa: E731
     cache.save_batches("readers", make(1), cfg=None, source={"a.py": "1"})
     first = cache.open_batches("readers", {"a.py": "1"})
@@ -147,7 +136,6 @@ def test_a_warmup_group_is_staged_per_source(cache):
 
 
 def _plan(seed: int):
-    """A small plan with each kind of payload: an NLL `Stream`, a `UnitStream`, shapes, buckets and negatives."""
     from casmi.e2s import ktrain
     from casmi.omni import data as odata
     from casmi.omni.contracts import OmniShape
@@ -210,10 +198,6 @@ def plans(tmp_path, monkeypatch):
 
 
 def test_a_plan_is_built_once_for_every_config_agreeing_on_what_its_build_read(plans):
-    """The store keys a plan by its inputs and source (`binding` without the config) and by the values of the
-    config fields its build read: a config differing elsewhere (a model field, say) reuses it, round-tripped
-    whole; one differing in a field the build read, directly or through a method, builds its own; and so does one
-    whose inputs changed."""
     first = plans.get(_Cfg())
     _same_plan(_plan(0), first)
     _same_plan(_plan(0), plans.get(_Cfg(lr=2.0)))
@@ -229,8 +213,6 @@ def test_a_plan_is_built_once_for_every_config_agreeing_on_what_its_build_read(p
 
 
 def test_a_stored_plan_whose_payload_changed_is_rebuilt(plans, tmp_path):
-    """An entry whose payload no longer matches its manifest is refused, deleted and rebuilt in its place, so one
-    damaged entry never fails every later run of its config."""
     plans.get(_Cfg())
     (payload,) = (tmp_path / "plans").glob("*/*/plan.npz")
     np.savez(payload, x=np.zeros(1))
@@ -241,8 +223,6 @@ def test_a_stored_plan_whose_payload_changed_is_rebuilt(plans, tmp_path):
 
 
 def test_a_file_a_read_field_names_is_bound_by_its_identity_and_an_unread_ones_is_not(plans, tmp_path):
-    """A field the build read that names a file binds the file's identity (rewritten in place: a new plan); a field
-    it never read naming a file (`init`, say) binds nothing, so arms differing in it share one plan."""
     groups, a, b = (tmp_path / n for n in ("groups.parquet", "a.pt", "b.pt"))
     for f in (groups, a, b):
         f.write_bytes(b"x")
@@ -256,8 +236,6 @@ def test_a_file_a_read_field_names_is_bound_by_its_identity_and_an_unread_ones_i
 
 
 def test_a_plan_whose_inputs_changed_while_built_is_served_not_stored(plans, tmp_path):
-    """Inputs rewritten during the build: the plan serves the run that built it (as one built without the store
-    would) and is not stored, so the next run builds afresh."""
     def rewrite():
         plans.data["groups"] = [9]
     _same_plan(_plan(0), plans.get(_Cfg(), during=rewrite))
@@ -268,8 +246,6 @@ def test_a_plan_whose_inputs_changed_while_built_is_served_not_stored(plans, tmp
 
 
 def test_recording_sees_each_field_read_however_it_is_read():
-    """`recording`'s view reads as its config does, and lists every field read: directly, through a method, and on
-    a config `replace` derives from it (which reads every field it copies)."""
     view, seen = startup.recording(_Cfg(seed=3))
     assert view.seed == 3 and seen == {"seed"}
     assert view.scaled() == 16 and seen == {"seed", "cands"}
@@ -279,8 +255,6 @@ def test_recording_sees_each_field_read_however_it_is_read():
 
 
 def test_the_read_precision_switch_binds_no_staged_input(tmp_path, monkeypatch):
-    """`fp32_reads` changes what the full reads add, never the plan, the steps or the staged reader batches (staged
-    for both precisions): it is not in the binding, so either setting trains from one staged cache."""
     from casmi.omni.train import OConfig
 
     monkeypatch.setattr(startup, "file_tree", lambda path: [])

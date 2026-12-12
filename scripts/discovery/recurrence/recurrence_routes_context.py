@@ -1,5 +1,3 @@
-"""Physical trajectories and composition-matched opportunities, with no outcomes."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -165,7 +163,6 @@ def contexts(batch, carriers, diag, data, source):
 
 @njit(cache=True, nogil=True)
 def annotate(source, data, groups, position, off, events):
-    """Add distinct same-formula and all-menu coverage at each support window."""
     out = np.empty((len(events), WIDTH), np.uint8)
     support = np.zeros((data.axis[-1], 3), np.uint8)
     width = groups.shape[1]

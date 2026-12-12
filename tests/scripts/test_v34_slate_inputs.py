@@ -1,5 +1,3 @@
-"""Independent fixtures for the all-offer projection and private role checks."""
-
 import json
 
 import numpy as np

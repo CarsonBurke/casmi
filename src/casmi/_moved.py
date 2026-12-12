@@ -1,21 +1,3 @@
-"""Former names of moved modules, and the import hook that keeps them working.
-
-`casmi`'s modules sit in five layers (`casmi.lab.layout`): `core`, `nn`, `models`, `pipeline` and `lab`. They were
-moved there as whole files, byte for byte, so a module's former name (`casmi.chem`, `casmi.inverse.score`), and a
-discovery script's (`scripts.discovery.atom_council`, now `scripts.discovery.atom.atom_council`), still names it:
-in an import, `python -m`, `mock.patch`, a pickle or a checkpoint. `install` puts `Alias` first on `sys.meta_path`.
-It answers a former name with the module object of the current name, imported once, so `casmi.chem is
-casmi.core.chem` and no module runs twice. Under `python -m` it runs the current file as `__main__`.
-
-A former name resolves through the longest moved prefix in `MOVED` (`casmi.inverse.score` -> `casmi.models.inverse`
-+ `.score`). A discovery script's former name, `scripts.discovery.<prefix>_<rest>`, resolves by rule to its group,
-`scripts.discovery.<prefix>.<prefix>_<rest>` (`casmi.lab.layout.discovery_group`). A script named exactly its prefix
-is that group's `__init__.py`, so its name never changed.
-
-`canonical` gives a module's current name, the key under which receipts (`casmi.core.receipt`) and caches
-(`casmi.core.numba_cache`) compare modules. `former_paths` gives a file's earlier repository paths.
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -131,7 +113,6 @@ DISCOVERY = "scripts.discovery"
 
 
 def _discovery(name: str) -> str | None:
-    """The current name of the discovery script formerly named `name`, by the grouping rule, else None."""
     head, _, stem = name.rpartition(".")
     prefix = stem.split("_", 1)[0]
     if head != DISCOVERY or prefix == stem or not prefix.isidentifier():
@@ -140,7 +121,6 @@ def _discovery(name: str) -> str | None:
 
 
 def target(name: str) -> str | None:
-    """The current name of the module formerly named `name`, or None when `name` was never moved."""
     if name.startswith("casmi."):
         parts = name.split(".")
         for i in range(len(parts), 1, -1):
@@ -156,13 +136,10 @@ def target(name: str) -> str | None:
 
 
 def canonical(name: str) -> str:
-    """`name`, or its current name if it is a former one."""
     return target(name) or name
 
 
 class Alias(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
-    """Imports a former name as the module object of its current name (see the module docstring)."""
-
     def find_spec(self, fullname, path=None, target_=None):
         if (new := target(fullname)) is None:
             return None
@@ -206,14 +183,11 @@ class Alias(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
 
 
 def install() -> None:
-    """Put `Alias` first on `sys.meta_path`, once per process. Former names must not reach the path finder: it would
-    find a moved package's submodules through the aliased package's `__path__` and run them a second time."""
     if not any(isinstance(f, Alias) for f in sys.meta_path):
         sys.meta_path.insert(0, Alias())
 
 
 def former_paths(path: str) -> list[str]:
-    """The earlier repository paths of the file at `path` (repository-relative, `/`-separated), latest first."""
     parts = path.split("/")
     out = []
     if parts[:2] == ["src", "casmi"] and len(parts) > 3:
@@ -236,9 +210,6 @@ _LEDGER: dict[str, dict] | None = None
 
 
 def recorded(path: Path | str, digest: str) -> tuple[str, str]:
-    """The repository path and sha256 a record from before the layout names the file at `path` by, given `digest`,
-    its sha256 now: its former path, and its former digest when the layout's edits are all that changed it (the
-    ledger `src/casmi/lab/layout-repin.json`). A file edited since keeps its digest, which no old record matches."""
     global _LEDGER
     root = Path(__file__).resolve().parents[2]
     if _LEDGER is None:
@@ -254,8 +225,6 @@ def recorded(path: Path | str, digest: str) -> tuple[str, str]:
 
 
 def digests(path: Path | str, digest: str) -> set[str]:
-    """Every sha256 a record may name the file at `path` by, given `digest`, its sha256 now: that, and when the
-    ledger's edits are all that changed it, each digest it had before them."""
     recorded(path, digest)
     try:
         rel = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
@@ -268,8 +237,6 @@ def digests(path: Path | str, digest: str) -> set[str]:
 
 
 def current_path(path: str) -> str | None:
-    """The current repository path of the file formerly at `path`, where a rule gives it (a moved `casmi` module, a
-    discovery script; not a test or a doc, which only the move's own map knows), else None."""
     parts = path.split("/")
     if parts[:2] == ["src", "casmi"] and len(parts) > 2:
         dotted = ".".join(parts[1:-1] + [parts[-1].removesuffix(".py")])
@@ -284,8 +251,6 @@ def current_path(path: str) -> str | None:
 
 
 def spellings(name: str) -> list[str]:
-    """The other names of the module or repository file `name` (dotted, or a `/` path): its current one if `name`
-    is former, its former ones if `name` is current. For searching text written on either side of the move."""
     if "/" in name:
         found = [current_path(name), *former_paths(name)]
     else:
@@ -301,10 +266,6 @@ def spellings(name: str) -> list[str]:
 
 
 def package_file(name: str, package: Path | str) -> Path:
-    """The file, under the `casmi` package directory `package` of a tree on either side of the move, of the module a
-    binding names by its former path in the package (`forward/predict.py`, `e2s/__init__.py`, `__init__.py`): code
-    that pins sources by name keeps those names, so its receipts compare with the ones it wrote before the move. A
-    name found nowhere is returned at its place as given, for the caller's read to fail on."""
     parts = name.removesuffix(".py").split("/")
     parts = parts[:-1] if parts[-1] == "__init__" else parts
     found = module_file(".".join(["casmi", *parts]), Path(package).parent)
@@ -312,16 +273,11 @@ def package_file(name: str, package: Path | str) -> Path:
 
 
 def package_name(path: str) -> str:
-    """The former path in the `casmi` package of the file at `path` in it now (`models/forward/predict.py` ->
-    `forward/predict.py`): the name `package_file` reads it by. A file that did not move keeps its path."""
     former = former_paths(f"src/casmi/{path}")
     return former[0].removeprefix("src/casmi/") if former else path
 
 
 def module_file(name: str, src: Path | str) -> Path | None:
-    """The file of module `name` under the import root `src` (its `__init__.py` for a package), by the name as
-    given, else by its current name: a tree from before the move, and a former name in this one, both resolve.
-    For code that reads module files without importing them (closures, digests, bundles)."""
     for candidate in dict.fromkeys((name, canonical(name))):
         base = Path(src).joinpath(*candidate.split("."))
         for path in (base / "__init__.py", base.with_suffix(".py")):

@@ -1,10 +1,3 @@
-"""Audit all nonmodal precursor explanations admitted by the raw FIT rule.
-
-A whole measured (m/z, declared adduct) group shares one precursor
-hypothesis across all energies. Independent best-per-ion coverage is
-reported solely as an optimistic comparison.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -23,7 +16,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True, nogil=True)
 def eligible(index, whole, precursor, declared, selection, offsets, table, ids):
-    """Recover branch weights with exactly the signed proposal's engineering prior."""
     posterior = np.zeros((*index.shape, 15), np.float64)
     for r in range(len(index)):
         a = declared[r]
@@ -71,7 +63,6 @@ def eligible(index, whole, precursor, declared, selection, offsets, table, ids):
 
 @njit(cache=True, nogil=True)
 def _support(rows, index, active, mz, one, two):
-    """Two nested scopes, official witness and both-equation 2-sigma core."""
     out = np.zeros((2, *index.shape, 96), np.bool_)
     for r, q in enumerate(rows):
         for j, draw in enumerate(index[r]):
@@ -94,7 +85,6 @@ def _support(rows, index, active, mz, one, two):
 
 
 def actual(v, inv, values, active, molecules, alt, number):
-    """Sparse direct replacement of only one group, with identical measured tuples."""
     _, table, ids = first.channels()
     selected = values.copy()
     selected[:, :, 0][~active] = 0.0
@@ -121,7 +111,6 @@ def actual(v, inv, values, active, molecules, alt, number):
 
 
 def envelope(v, paths, columns, rows, key, point):
-    """All admitted alternatives on a bounded tile of ambiguous precursors."""
     offsets, table, ids = first.channels()
     source = v.source.values[v.owner[rows]]
     active = (columns[v.owner[rows]] == key[:, None]) & (source[:, :, 0] > 0)

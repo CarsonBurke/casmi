@@ -1,5 +1,3 @@
-"""Exact conditioning on a fixed support partition of a restored physical menu."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,7 +19,6 @@ class _Segments:
         return np.repeat(np.logaddexp.reduceat(x, self.start), self.length)
 
     def reweight(self, x, reference):
-        """Keep conditional odds of x and all segment masses of reference."""
         y = x + (self.normalizer(reference) - self.normalizer(x))
         single = self.start[self.length == 1]
         y[single] = reference[single]
@@ -29,13 +26,6 @@ class _Segments:
 
 
 class Support:
-    """Groups within a measurement and support classes within each group.
-
-    Signatures are integer equivalence labels, independent of physical price.
-    Reusing a label in another owner or composition cannot merge their masses.
-    Padding in both arrays is -1.
-    """
-
     def __init__(self, groups, signature):
         if not (
             groups.ndim == 2
@@ -65,13 +55,6 @@ class Support:
         return out
 
     def price(self, prior, native, total, a, b, *, matched=False):
-        """Return scores with native discount a within formula, b between.
-
-        prior already includes native and total is prior plus the physical
-        log evidence. Adjust only the class mass and leave all native odds
-        inside the class intact. The matched variant keeps exactly the class
-        mass of the scalar discount applied separately to each offer.
-        """
         if not (
             0 <= a <= 1
             and 0 <= b <= 1

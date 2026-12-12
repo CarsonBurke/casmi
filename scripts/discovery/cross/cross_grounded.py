@@ -1,5 +1,3 @@
-"""Pinned 41400 scores in the exact prospective cross_sid tape order."""
-
 from pathlib import Path
 
 import numpy as np

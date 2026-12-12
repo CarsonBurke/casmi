@@ -1,19 +1,3 @@
-"""Final 5-Fold W1 OOF + Zero-Shot H1 / NP500 / SwapGuard Selection & Bundle Export for `v13-v8contract-cleanlib`.
-
-Tests our 6 SwapGuard-verified clean finalist arms under the strict ALL-SLICE DOMINANCE &
-CHANNEL-PARITY GATE vs deployed `v8-release` (`0.526` LB):
-  - Must beat `v8-release` on EVERY SINGLE W1 slice:
-      `W1 ALL`, `W1 EnvNP`, `W1 EnvNP_DB`, `W1 C1`, `W1 C2`, `W1 C3`, `W1 C3_np`, `W1 C3_lib`
-  - Must beat `v8-release` on `H1` AND ALL 4 `NP500` strata (`all`, `[M+Na]+`, `Neg`, `ce_absent`)
-  - Must strictly PASS canonical `SwapGuard` (`perm <= 0.100`, `med_rho <= 0.250`)
-  - Must preserve `v8-release`'s exact healthy channel balance (`w_c2_mean ~ 1.75-1.95`,
-    `pi_p50`, `hyp@1`, `mean@25 mem/hyp`) across `W1`, `H1`, and `NP500`
-  - Must verify exact parity across `Union(Top-64 release, Top-64 s2)` and `K=96`.
-
-STRICT COMPLIANCE: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`,
-strict 5-fold family-grouped OOF CV on W1, zero tuning on H1 or NP500.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -114,7 +98,7 @@ class FinalArmSpec:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v13_v8contract_cleanlib_20261204/final")

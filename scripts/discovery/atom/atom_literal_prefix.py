@@ -1,5 +1,3 @@
-"""Replay v13 from immutable slot columns, excluding every owner label table."""
-
 import argparse
 import json
 from pathlib import Path
@@ -39,8 +37,7 @@ EXPECTED = {
 
 
 def features(name):
-    """Reproduce replay.load_h1_panel/load_np500_panel slot path without reading the registry."""
-    checked(Path(d1.__file__), "3e4c53b0b0aed75b7a7282e784f0defd882d715b39ee4fd04ab027b84a1dd159")
+    checked(Path(d1.__file__), "cb1ca325f3f3411a0a7daf7264cab4f1b516a0c8c3e12529da2b1dc340ca2d4f")
     path = checked(*literal.PANELS[name][2])
     plan = json.loads(d1.check_unsealed(path.parent.parent / "plan.json").read_text())
     slots = pl.read_parquet(path).with_columns(pl.col("qid").cast(pl.Int64))

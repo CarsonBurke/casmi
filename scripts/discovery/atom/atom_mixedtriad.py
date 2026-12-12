@@ -1,5 +1,3 @@
-"""Full three-cut competition on conditional mixed retrieval and edit menus."""
-
 import json
 import sys
 from time import perf_counter

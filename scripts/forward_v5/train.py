@@ -1,5 +1,3 @@
-"""Train zero-exposure Forward-v5-Physics on the sealed V4 positive epoch."""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +62,6 @@ DEFAULT_DOMAIN_WEIGHTS = {"timstof": 0.55, "orbitrap": 1.25, "qtof": 2.00, "itft
 
 
 def ce_drop_mask_rate(scan_ids, epoch_id: int, rate: float = CE_MISSING) -> np.ndarray:
-    """Deterministic per-scan CE dropout mask keyed by physical scan and pass, supporting arbitrary drop rate."""
     r = float(rate)
     if r <= 0.0:
         return np.zeros(len(scan_ids), dtype=bool)
@@ -77,7 +74,6 @@ def ce_drop_mask_rate(scan_ids, epoch_id: int, rate: float = CE_MISSING) -> np.n
 
 
 def replay_v5(epoch, sidecar, order, workers, *, scan_weights=None, epoch_id=0, ce_missing: float = CE_MISSING):
-    """Decompress signed epoch batches once and attach acquisition sidecar + configurable CE dropout rate."""
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
@@ -123,8 +119,6 @@ def replay_v5(epoch, sidecar, order, workers, *, scan_weights=None, epoch_id=0, 
 
 
 class PhysicsV5Update(GraphedStep):
-    """Graphed training step for ForwardPhysicsV5 (NorMuon + AdamW + EMA + bilateral censored loss)."""
-
     def __init__(self, model: ForwardPhysicsV5, kernel, opts, ema, batch, shape, average, pool, *, weighted: bool = True):
         super().__init__(batch, 3, pool)
         self.model, self.kernel, self.opts, self.ema = model, kernel, opts, ema
@@ -189,7 +183,6 @@ def build_domain_scan_weights(
     data_root: Path,
     domain_mults: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Deterministic NP-balanced per-scan weights (mean-normalized to 1.0) keyed strictly by physical scan_id."""
     n = len(roster)
     mults = DEFAULT_DOMAIN_WEIGHTS if domain_mults is None else domain_mults
     if all(abs(v - 1.0) < 1e-9 for v in mults.values()):
@@ -225,7 +218,6 @@ def build_domain_scan_weights(
 
 
 def observation_summary(net: ForwardPhysicsV5) -> dict:
-    """Serialize learned low-DOF instrument observation parameters for the 4 active HR domains."""
     obs = net.obs
     with torch.no_grad():
         scale = torch.nn.functional.softplus(obs.ce_scale_raw).cpu().tolist()
@@ -284,7 +276,6 @@ def save_resume_state(
     waits: list[float],
     wall_s: float,
 ) -> None:
-    """Persist exact training state (model, NorMuon+AdamW moments, EMA, schedule counters) for multi-tranche fits."""
     save_atomic(
         to_cpu(
             {
@@ -314,7 +305,6 @@ def load_resume_state(
     ema: EMA,
     device: torch.device,
 ) -> dict:
-    """Restore exact training state onto `device`, preserving CUDA-capturable optimizer states and device LRs."""
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     if ckpt.get("format") != FORMAT or ckpt.get("config") != config:
         raise ValueError("resume checkpoint config does not match current sealed run")
@@ -658,7 +648,6 @@ def run(
 
 
 def checked_v5_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
-    """Verify a completed Forward-v5-Physics endpoint bound to the exact V4 zero-exposure audit."""
     from scripts.path_ion_full.audit import open_audit
 
     finish = json.loads((run_dir / "result.json").read_text())
@@ -695,7 +684,7 @@ def checked_v5_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--audit", type=Path, default=Path("data/tmp/path_ion_full_20261126/audit.json"))
     p.add_argument("--epoch", type=Path, default=Path("data/tmp/path_ion_full_20261126/epoch"))
     p.add_argument("--features", type=Path, default=Path("data/tmp/forward_v3_20261126/fit-peak-features"))

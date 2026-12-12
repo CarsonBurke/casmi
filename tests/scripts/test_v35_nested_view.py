@@ -1,5 +1,3 @@
-"""Synthetic checks on the nested view before any shared-weight normalization."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Calibrate a local similarity response conditional on the eight matched structures."""
-
 import json
 from time import perf_counter
 
@@ -69,7 +67,6 @@ def read():
 
 
 def feature(geometry, gram, signals, active, *, reverse=False):
-    """For every candidate predict observed agreements under five local covariance models."""
     direct, shift, carrier, _, coarse = signals.unbind(2)
     weight = (direct + shift) * coarse
     normalized = weight / torch.where(weight.sum(1, keepdim=True) > 0, weight.sum(1, keepdim=True), 1.0)
@@ -91,7 +88,6 @@ def feature(geometry, gram, signals, active, *, reverse=False):
 
 
 def fit(x, baseline, target):
-    """Capture objective and analytic gradient together. Optimize only 1 or 30 coefficients."""
     live = torch.isfinite(baseline)
     center = (x * live[:, :, None]).sum(1) / live.sum(1, keepdim=True)
     x.sub_(center[:, None, :])

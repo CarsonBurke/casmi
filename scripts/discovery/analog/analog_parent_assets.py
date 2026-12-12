@@ -1,5 +1,3 @@
-"""Build a query-independent compact projection of allowed public parent representatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -76,7 +74,6 @@ def logical(sid):
 
 @njit(cache=True, nogil=True)
 def _select(code, rows, n):
-    """Each effective zero byte is a row terminator under the signed gap codec."""
     ends = np.empty(n + 1, np.int32)
     ends[0] = 0
     p = 0
@@ -129,7 +126,6 @@ def gather(index, address, workers, *, profile=False):
 
 
 def parts(index, address, workers, *, profile=False):
-    """Re-tile only the compressed row records, without an inflated copy of the parent matrix."""
     rows = 0
     buffer = bytearray()
     for item, i, original, sel in gather(index, address, workers, profile=profile):
@@ -238,7 +234,7 @@ def build(folder, pin, level):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile")
     parser.add_argument("--level", type=int)
     args = parser.parse_args()

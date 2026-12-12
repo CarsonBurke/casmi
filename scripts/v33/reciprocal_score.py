@@ -1,9 +1,3 @@
-"""Diagnostic-only score of the failed 35964 EMA on the 35 fixed development pairs.
-
-Launch by path from main using the pinned import paths in the reciprocal-score
-record. No checkpoint, cohort, inference mode or output path selection.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,14 +38,14 @@ def _prepare():
     from scripts.v33 import eval_joint_v33_panel as panel
 
     for module, digest in (
-        (reciprocal, "76a6e155e4857e4b88430e5a29e523d0e235ec1a7e9652d09d347b29f268ab4d"),
-        (swap, "fc2e5b2b4ff56ef1bc67dfa0d0f045ce4568614aafa21bcd09b8bffa07e74510"),
+        (reciprocal, "81769b79b285738b4935db0156fe777b2eb8f9bcb10f1b76744165b8af2f0e5e"),
+        (swap, "804014ddab9695345a7408fa8d4859e9227c201bb970a48dc3ea31e96d33a99b"),
         (swap.joint, "b2fa504511ecdb0b7b457c413f582502d8629de014ed3b79bbb1fcb5c0a71991"),
         (swap.pair, "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
         (panel, "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c"),
         (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
         (molstore, "d9ffe9fcea81f2c369d33573d01bd24f252bc7e58e7261c10e7c2faa8604f6e2"),
-        (physics_v5, "c80c9314c6f80b362a3d8f66b51d099627926ef5c517a3daa67ead9136ff1829"),
+        (physics_v5, "354a53b5db0ec2bb8ff4131df71af82ceaaea6584854c987d2688103fc99d4dd"),
     ):
         _check_hash(Path(module.__file__), digest)
     _check_hash(LIVE / "summary.json", SUMMARY_SHA)
@@ -135,7 +129,6 @@ def _crossed_total(pf, out, kwargs):
 
 
 def score_pair(model, bags, ms, spectra, host):
-    """One Forward, four physical comparisons and four cheap crossed Stream B rescoring calls."""
     pf = model.pairformer
     if model.training or pf.cfg.context_mode != "dual_stream" or len(bags) != 2:
         raise ValueError("Expected a paired, dual-stream evaluation")
@@ -180,7 +173,6 @@ def score_pair(model, bags, ms, spectra, host):
 
 
 def summarize(values):
-    """Pointwise paired bootstrap over exactly one pair per formula."""
     n = len(values)
     draws = np.random.default_rng(swap.SEED).integers(n, size=(4096, n))
     means = {}

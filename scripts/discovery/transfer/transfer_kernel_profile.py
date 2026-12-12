@@ -1,5 +1,3 @@
-"""Reproducibility and speed of the two inference reductions under CUDA graphs."""
-
 from __future__ import annotations
 
 import json
@@ -13,7 +11,6 @@ from scripts.discovery.rel_pool_profile import bench
 
 
 def fixture(b: int, k: int, dtype):
-    """Disjoint code ranges per radius and exactly one occurrence per positive ID within an offer."""
     code = torch.zeros(b, k, 48, 4, device="cuda", dtype=torch.int16)
     s = torch.arange(48, device="cuda")
     for radius, (start, width) in enumerate(((1, 64), (1024, 512), (4096, 4096), (10240, 4096))):

@@ -1,5 +1,3 @@
-"""Supply and uncertainty diagnostics from receipts 37708 and 37722, without owner access."""
-
 from __future__ import annotations
 
 import hashlib
@@ -98,7 +96,6 @@ def require_partition(parent, children):
 
 
 def pressure(all_cases, exclusive):
-    """All other changes stay frozen. Fractional RR changes do not assume a reachable policy."""
     rest = all_cases.subtract(exclusive)
     frac = exclusive.n / all_cases.n
     required = -rest.n * rest.delta / exclusive.n

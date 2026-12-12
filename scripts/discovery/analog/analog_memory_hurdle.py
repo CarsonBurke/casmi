@@ -1,5 +1,3 @@
-"""Price accounting and paired spectral controls on the already exposed writer grades."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ FIELDS = tuple(k for k in issue.NAMES if k != "rare")
 
 
 def factors(z, formula, positions):
-    """Return the four factors of the selected candidate within its own source."""
     rows = np.arange(len(z))
     active = np.isfinite(z) & (formula == formula[rows, positions, None])
     current = z[rows, positions]
@@ -36,7 +33,6 @@ def factors(z, formula, positions):
 
 
 def compare_family(family, positive, negative, gain, *, draws=4096):
-    """Writer margin at a correct writer first minus that at a correct catalogue first."""
     keep = positive | negative
     if not positive.any() or not negative.any() or len(np.unique(family[keep])) < 2:
         return {}

@@ -1,5 +1,3 @@
-"""Candidate-only controls for transfer of a reference-measured fragment."""
-
 from __future__ import annotations
 
 import math

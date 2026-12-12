@@ -1,5 +1,3 @@
-"""Energy columns are acquired independently. Only graph memory is shared."""
-
 import numpy as np
 import polars as pl
 import pytest

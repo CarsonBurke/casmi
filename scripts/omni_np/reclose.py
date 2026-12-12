@@ -1,5 +1,3 @@
-"""Project signed Omni coverage onto the newly certified copy components."""
-
 from __future__ import annotations
 
 import argparse
@@ -106,7 +104,7 @@ def project(data: Path, source: Path, v1_plan: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--recipe", type=Path, required=True)
     ap.add_argument("--v1-plan", type=Path, required=True)

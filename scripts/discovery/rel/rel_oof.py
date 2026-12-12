@@ -1,5 +1,3 @@
-"""Produce two Structure checkpoints and route each FIT owner to its family complement."""
-
 from __future__ import annotations
 
 import argparse
@@ -167,7 +165,6 @@ def run(plan, pin, *, profile):
 
 
 def load(pin):
-    """Return FIT owners, model index per owner and the two authenticated CUDA models."""
     doc = read_receipt(ROOT / "fit.json", pin)
     plan = _plan()
     require(
@@ -213,7 +210,7 @@ def load(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "verify"])
     parser.add_argument("--pin")
     args = parser.parse_args()

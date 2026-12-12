@@ -1,5 +1,3 @@
-"""Peak-grounded attention to independent spectral library acquisitions."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -31,18 +29,6 @@ MAX_LIBRARY_DONORS = 25
 
 
 class LibraryEvidence(NamedTuple):
-    """Aligned donor data. B queries, K candidates, P peaks and R references.
-
-    Peaks carry a query intensity plus donor intensity and signed mass residual
-    for each alignment. Residuals are divided by tolerance. A missing alignment
-    has zero donor intensity. The final alignment uses the observed precursor
-    shift, equivalent to matching equal measured losses for singly charged ions.
-    Donor scalars use log1p(matched ions)/5, signed precursor Da/100 and signed
-    CE delta/100. Pair atom counts are signed candidate minus donor. Padding
-    may contain arbitrary values. The caller binds masks to admitted physical
-    acquisitions and supplies exact identity only for independent references.
-    """
-
     peak: torch.Tensor
     peak_valid: torch.Tensor
     direct: torch.Tensor
@@ -67,17 +53,6 @@ class LibraryEvidence(NamedTuple):
 
 
 class LibraryAnalogFusion(nn.Module):
-    """Candidate peak states read compact, shared evidence at the same ions.
-
-    Donor confidence and candidate chemistry change how much a measured
-    template contributes. Values carry observed ion overlap. Exact identity
-    opens an additional direct-match value channel, and a zero-valued null
-    reference lets the attention abstain. Storage scales as B*K*P*R for
-    attention weights and B*P*R*width for donor values. The alignment arm has
-    three tokens per donor, conditioned on the bound candidate peak state and
-    an alignment-specific candidate–donor chemistry bias.
-    """
-
     def __init__(self, d_model: int, width: int = 32, dropout: float = 0.45, *, separate_alignments: bool = False):
         super().__init__()
         if min(d_model, width) < 1 or not 0 <= dropout <= 1:
@@ -98,7 +73,6 @@ class LibraryAnalogFusion(nn.Module):
         measured: torch.Tensor, cand_valid: torch.Tensor,
         *, analog_ok: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compete over distinct measured donor alignments, sharing token values across candidates."""
         fields = peak[..., 1:].unflatten(-1, (N_ALIGNMENTS, 2))
         shared = F.linear(peak[..., :1], self.peak_kv.weight[:, :1])
         weights = self.peak_kv.weight[:, 1:].unflatten(-1, (N_ALIGNMENTS, 2))
@@ -184,8 +158,6 @@ class LibraryAnalogFusion(nn.Module):
 
 
 class LibraryReadoutOut(NamedTuple):
-    """Detailed outputs from `LibraryDonorReadout.forward_detailed`."""
-
     pooled: torch.Tensor
     r_lib: torch.Tensor | None = None
     r_lib_analog: torch.Tensor | None = None
@@ -207,11 +179,6 @@ def _neighbor_aggregates(
     ctx_mask: torch.Tensor,
     cand_formula_id: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute leak-safe `neighbor_analog` candidate aggregates `(B, K, 13)` and query-wide `s1 (B,)` in fp32.
-
-    `s1 = max_r(sim)` is computed strictly over `donor_valid` (identical for all K candidates, zero self-key leak!).
-    Candidate features: `[w4, max_st, t1, tmax5, s1_q, ctx_gap(4), ctx_fgap(4)]`.
-    """
     B, K, R = tan.shape
     sim_pos = sim.clamp(min=0.0)
     sim_q = sim_pos[:, 0, :].masked_fill(~donor_valid, 0.0)
@@ -257,20 +224,6 @@ def _neighbor_aggregates(
 
 
 class LibraryDonorReadout(nn.Module):
-    """Candidate-conditioned donor readout injected into `pooled` right before `post_cand` and `absent_head`.
-
-    Fixes the candidate-blind value bottleneck of peak-only `LibraryAnalogFusion`:
-      - Reads explicit candidate–donor chemistry–spectrum interactions (`tanimoto`, `delta_elements`,
-        exact monoisotopic mass-shift consistency `|DeltaM(cand-donor) - precursor_delta|`, bilinear
-        `tanimoto * {cosine, mod_cosine, direct_overlap, shifted_overlap}`, and `ctx_mask`-only relative
-        gaps that are 100% K-equivariant and tail-decoy immune).
-      - Cleanly separates `analog` (`~same_key`) and `exact` (`same_key`) into dedicated branches with
-        independent zero-init output projections and independent branch dropout so rare exact-identity
-        C1 hits can never starve or corrupt pure-analog weights.
-      - Runs in fp32 over candidate-donor interactions. Optional Flash retrieval evidence
-        adds a bias-free projection after the analog encoder and excludes literal self-matches.
-    """
-
     ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3
     EXACT_IN = DONOR_FEATURES + 6 + 3
     AGG_DIM = 13
@@ -421,7 +374,6 @@ class LibraryDonorReadout(nn.Module):
         cand_valid: torch.Tensor,
         specuni_ctx: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
     ) -> torch.Tensor | None:
-        """Compute zero-init candidate-anchored C1NeuralMatcher residual `(B, K)` jointly calibrated with SpecUni."""
         if self.c1_readout_net is None or c1_feat is None:
             return None
         B, K = cand_valid.shape
@@ -511,7 +463,6 @@ class LibraryDonorReadout(nn.Module):
     def absent_delta(
         self, out: LibraryReadoutOut, p_ctx: torch.Tensor, ref: torch.Tensor
     ) -> torch.Tensor | None:
-        """Compute zero-init C1-vs-C3 absence delta `(B_q,)` separating analog congeners from exact C1 hits."""
         if self.absent_lib_head is None or out.r_lib_analog is None or out.r_lib_exact is None or out.q_conf is None:
             return None
         with torch.autocast(p_ctx.device.type, enabled=False):

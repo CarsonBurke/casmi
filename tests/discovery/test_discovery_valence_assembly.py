@@ -1,5 +1,3 @@
-"""Fixtures for exact valence and cyclic-factor decomposition."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

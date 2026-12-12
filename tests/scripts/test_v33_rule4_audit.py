@@ -1,5 +1,3 @@
-"""Rule 4 audit on real CPU assembly, independent panel inference and raw inference."""
-
 import csv
 import json
 from dataclasses import asdict, replace
@@ -21,8 +19,6 @@ from scripts.kaggle.run_v33_serve import main as run
 
 
 class _References:
-    """Require the per-query reference exclusions at all three retrieval calls."""
-
     def __init__(self):
         self.seen = []
 
@@ -40,8 +36,6 @@ class _References:
 
 
 class _Decoder:
-    """Only the decoder is stubbed. Pass-1 scoring and seed selection run normally."""
-
     def __init__(self):
         self.seen = {}
 

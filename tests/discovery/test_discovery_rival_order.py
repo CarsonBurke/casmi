@@ -1,5 +1,3 @@
-"""Independent checks for the overlap-restricted pairwise generated ranker."""
-
 import numpy as np
 import pytest
 from scipy.optimize import approx_fprime

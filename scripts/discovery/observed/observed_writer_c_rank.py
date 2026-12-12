@@ -1,5 +1,3 @@
-"""Publish compact C menus for the independent downstream physical projection."""
-
 import numpy as np
 
 from scripts.discovery import observed_writer_c_issue as io

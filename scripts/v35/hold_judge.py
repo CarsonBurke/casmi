@@ -1,5 +1,3 @@
-"""Grade one sealed V35 run against the same held acquisition cells and copy closure."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ REFERENCE = "90ede04295479541e0dd98efa8b9aa619472d9ee31a00f8d2e86031d78ec75ee"
 
 
 def transition(start, truth, partner, winners):
-    """Each top choice belongs to one of four states. Exact ties stay separate."""
     mask = np.add.reduceat(winners.astype(np.int64), start[:-1])
     return np.select((mask > 1, winners[truth], winners[partner]), (3, 0, 1), default=2)
 
@@ -150,7 +147,7 @@ def grade(root, sha, controls_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("sha")
     parser.add_argument("--controls")
     args = parser.parse_args()

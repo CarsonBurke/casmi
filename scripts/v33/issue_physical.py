@@ -1,13 +1,3 @@
-"""Inference-only physical pair calibration. The array route needs only NumPy.
-
-    issuer = PhysicalIssuer.load("conditional.json")
-    scores = issuer.issue(forward, store, spectra, scan_ids, candidate_rows, device)
-
-There is one signed margin per observation. Positive favors candidate zero.
-The live backend is imported only by issue(). score_grid() accepts a populated
-PhysicalGrid and score() accepts the projected peak and global observations.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +37,6 @@ def _check(condition, reason):
 
 
 def _package(contents):
-    """Accept only the original signed archive or its exact inference subset."""
     digest = hashlib.sha256(contents).hexdigest()
     if digest == FROZEN:
         a = json.loads(contents)
@@ -91,7 +80,6 @@ def _diff(a):
 
 
 def _reduce(obs, g, sizes):
-    """Odd coordinates in the frozen conditional order. No pooled arm or incident counts."""
     scan = np.repeat(np.arange(len(g)), sizes)
 
     def total(v):
@@ -179,8 +167,6 @@ def _array(a):
 
 
 class PhysicalIssuer:
-    """FoldA physical evidence plus the fixed 100-coordinate conditional calibration."""
-
     def __init__(self, contents: bytes):
         self.package = _package(contents)
         data = json.loads(self.package)
@@ -197,7 +183,6 @@ class PhysicalIssuer:
         return cls(Path(path).read_bytes())
 
     def score(self, obs, g, off):
-        """Read projected float32 peak and scan channels and int64 ragged offsets."""
         sizes = _check_observations(obs, g, off)
         z = np.empty((len(g), len(self.names)), dtype=float, order="F")
         for start in range(0, len(g), 512):
@@ -216,13 +201,11 @@ class PhysicalIssuer:
         }
 
     def score_grid(self, grid, ids, rows):
-        """Reuse already projected, deduplicated per-scan, per-graph Forward evidence."""
         ids, rows = _queries(ids, rows)
         obs, g, off = grid.pairs(ids, rows, return_off=True)
         return self.score(_array(obs), _array(g), _array(off))
 
     def issue(self, model, ms, spectra, ids, rows, device):
-        """Score from an externally authenticated FoldA model, MolStore and PackedSpectra."""
         from scripts.v33.physical_grid import score_unique
 
         ids, rows = _queries(ids, rows)

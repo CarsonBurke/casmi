@@ -1,5 +1,3 @@
-"""Bind historical and guarded fit exposure and exact acquisition conditions."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,7 +20,6 @@ MAJOR = frozenset(("[M+H]+", "[M-H]-"))
 
 
 def reopen(frame, source, keys, fields, label):
-    """Reopen a set of sealed columns, retaining signed nulls and all pair rows."""
     source = source.select(*keys, *fields).cast({key: frame.schema[key] for key in keys}, strict=True)
     cache = [name for name in fields if name in frame]
     merged = frame.join(
@@ -38,7 +35,6 @@ def reopen(frame, source, keys, fields, label):
 
 
 def _conditions(frame, roster, inputs):
-    """Use the signed observation store and exact row addresses, including missing CE."""
     rows = []
     for (panel,), group in frame.group_by("panel"):
         config = roster["panels"][panel]
@@ -95,7 +91,6 @@ def _conditions(frame, roster, inputs):
 
 
 def add(frame: pl.DataFrame, data: Path, *, inputs: Inputs | None = None) -> pl.DataFrame:
-    """Add held metadata without redefining the frozen pair or both fit closures."""
     if inputs is None:
         inputs = Inputs()
     report = read(inputs.bind(data / REPORT / "report.json"))

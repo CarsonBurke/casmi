@@ -1,5 +1,3 @@
-"""CASMI: candidate ranking for small-molecule MS/MS."""
-
 import os
 import sys
 import warnings
@@ -13,11 +11,6 @@ from casmi import compile_cache, numba_cache  # noqa: E402
 
 
 def _check_tree() -> None:
-    """Warn when this `casmi` is neither the one the venv's path hook chose for the process's tree
-    (scripts/host/casmi_tree.py) nor named by PYTHONPATH (at start) or CASMI_SRC (now): a worktree, snapshot or test
-    subprocess silently running another checkout's code (e.g. a restored static editable .pth, or a stray casmi
-    beside a script). A process that puts its tree on sys.path itself sets the hook's `SRC` to it (the test
-    conftest). Silent where the hook is not installed (a Kaggle kernel, another venv)."""
     hook = sys.modules.get("casmi_tree")
     if hook is None or not getattr(hook, "SRC", ""):
         return

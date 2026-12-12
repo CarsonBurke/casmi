@@ -1,5 +1,3 @@
-"""Paired CUDA graph adjoints on identical physical data and synthetic cotangents."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ def errors(original, other):
 
 
 def probes(link, nh):
-    """The FP32 input sum and a single BF16 cast define the reference."""
     data = torch.randn((nh, 16), device="cuda", dtype=torch.bfloat16, requires_grad=True)
     key = link[:, 0]
     grad = torch.randn((len(link), 16), device="cuda", dtype=torch.bfloat16)

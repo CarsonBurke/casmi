@@ -1,5 +1,3 @@
-"""Frozen Direct competition receipts. Small arrays stand in for all original stores."""
-
 from __future__ import annotations
 
 import hashlib

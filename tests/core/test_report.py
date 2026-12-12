@@ -17,7 +17,6 @@ from casmi.studies.query_rr import per_query
 
 
 def distinct(*args, **kwargs) -> pl.DataFrame:
-    """A candidate table whose rows are distinct structures: a metric key of its own each (`tie_counts`)."""
     c = pl.DataFrame(*args, **kwargs)
     return c.with_columns(mkey=pl.int_range(pl.len()).cast(pl.String))
 

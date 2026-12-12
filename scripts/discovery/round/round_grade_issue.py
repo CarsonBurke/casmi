@@ -1,10 +1,3 @@
-"""One TRAIN catalogue sweep for multiple independent spectrum-to-structure fits.
-
-The issuer takes only physical observations, the supplied-formula catalogue and
-authenticated fits. There is no target or answer lookup. All scores survive to
-the independent judge, including every tie, query with a miss and last tile.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,11 +36,11 @@ ISSUE = ROOT / "issue"
 CONTROL = "562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b"
 SUPPORT = "051f5810cd5e4b4c9ac1ff97534977357de1b8cbe3e67307376103fc319a1fb1"
 ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
-KERNEL = "1961f516a1095c8f05327467d9592a0f1245ccf10890fe582e558b49060ae9b8"
+KERNEL = "50ce214f70298bb373891eee9dee422d565ff693d74ceed049f952d57387293b"
 
 
 REPLAY = "33268276a66df33b98e283f19b29999506d3af3554f9ca21d461ed12c0fdf1b4"
-LOADER = "4da337e279da254d1fa93debebb0015b19f8169c6cc48953305e16dbf3ade97f"
+LOADER = "ecef802ad44b89d1a1f5da32ae3486b3edf8d7bc2f1e9d6e90e06c682d5b948a"
 
 
 def arms():
@@ -230,7 +223,6 @@ def queries(models, physical, order, *, adapter, device="cuda", width=refit.BITS
 
 
 def can_share(model):
-    """The historical catalogue arm has an identical, frozen normalized prefix."""
     return (
         isinstance(model, isomer.Isomer)
         and model.policy == "catalogue"
@@ -261,7 +253,6 @@ def compare(q, models, packed, shifts, share, *, verify=False):
 
 
 def sweep(q, models, reader, layout, windows, n, *, verify=False):
-    """Single packed read for all arms. Keep the same row boundaries as 38066."""
     active = tuple(models.values())
     share = tuple(map(can_share, active))
     shifts = torch.arange(7, -1, -1, device=q.device).byte()
@@ -332,7 +323,6 @@ def score(models, pairs, bank, layout, *, profile):
 
 
 def write(scores, report, *, scope=None):
-    """Single dense row staged per arm. The rolling digest covers every byte in arm order."""
     shape = tuple(report["binding"]["shape"])
     require(
         tuple(scores.shape) == shape and scores.dtype == torch.float32 and scores.is_contiguous(),
@@ -387,7 +377,7 @@ def tape(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

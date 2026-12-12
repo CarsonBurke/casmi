@@ -1,5 +1,3 @@
-"""Stream exact v13 drawings and raw-key controls against the complete physical store."""
-
 import argparse
 import hashlib
 import json
@@ -149,7 +147,6 @@ def project(result, off, rep, banned, raw):
 
 
 def guided(rows):
-    """Validate native S1g order and database provenance without changing rows."""
     qid = rows["qid"].to_numpy()
     score = rows["score"].to_numpy()
     slots = rows["slot"].to_numpy()

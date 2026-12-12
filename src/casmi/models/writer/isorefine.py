@@ -1,34 +1,3 @@
-"""`IsoRefine v1`: Same-Formula Isomer-Swap Supervised Refiner conditioned on `Atom-pLDDT` Error Maps.
-
-Architecture (`IsoRefineWriter(SpecGenWriterV4)`):
-  - 100% lossless warm-start from `SpecGen v4` (`runs/specgen/v4_analog_maxrl/best.pt`), preserving:
-      * 6L lossless rotary m/z MS/MS evidence encoder (`Writer.encode`, `sources=2`: 0=real, 1=distilled),
-      * frozen `SpecUni` (`data10x_v1_c1rag`) `MultiScanBagEncoder` + `SpecUniMemoryAdapter`,
-      * 2L bidirectional SMILES context encoder (`Writer.encode_context`, `K=4` slots, `slot_kind=1` DB seeds),
-      * 8L formula-constrained SMILES decoder (`Writer.decode`) + `GuidedDecodeWorkspace` CUDA-graph support!
-  - Adds **`AtomErrorAdapter` (~0.22M params, ZERO-INITIALIZED at step 0)**:
-      * Injects per-token wrong-atom probability features `[p_wrong, 1-p_wrong, p>0.5, p>0.7, is_atom, valid]`
-        directly into `tok_e` inside `encode_context` (gated by zero-init `gate_tok`), preserving exact atom
-        identities (`C`, `O`, `N`, ...) while flagging sites to rewire vs verified core atoms to preserve!
-      * Injects per-seed summary `[mean_p_wrong, max_p_wrong, frac_bad, valid]` into `hdr` (zero-init `gate_hdr`).
-      * Step-0 output is bit-for-bit identical to `SpecGenWriterV4`.
-
-Anti-Shortcut / Anti-`discriminate-not-denoise` Training Stream:
-  - `DistilledIsomerBatches`: streams `2.56M` flipped-distilled `timsTOF` COCONUT+LOTUS dual-pol `{20, 40, 60} eV`
-    spectra (`source=1`) paired with Top-`K=4` same-formula COCONUT+LOTUS isomer seeds (`slot_kind=1`),
-    realistic TOF mass/intensity noise, `sqrt(I / base_peak)` scaling matching `WriterPack`, and exact
-    Numba `annotate_top_iso` subformula annotation!
-  - `RealIsomerBatches`: streams strictly V4-clean real `WriterPack` MS/MS spectra (`source=0`) paired with
-    Top-`K=4` same-formula DB isomer seeds (`slot_kind=1`) from `specuni_tanimoto_hard_v4_k24`.
-  - On-GPU `apply_isorefine_perturbations` (zero CUDA syncs):
-      * Calibrated `Atom-pLDDT` posterior noise on exact FindMCS masks (`sigmoid(mu*(2y-1) + N(0,1))`,
-        `mu ~ U(0.8, 2.4)` -> AUROC ~0.70–0.95 matching real `Atom-pLDDT`!),
-      * `p_err_drop=0.25` error-map dropout so the refiner reads the MS/MS spectrum even without error maps,
-      * `p_seed_drop=0.10` full-seed dropout preserving de novo fallback,
-      * `ce_drop_p=0.25` collision-energy dropout,
-      * mixed-quality multi-seed slots + 50% slot shuffling so slot 0 cannot be blindly copied!
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -65,8 +34,6 @@ ADDUCT_ID_NEG = 19
 
 @dataclass(frozen=True)
 class IsoBucket:
-    """Static length-bucket shape for `IsoRefine v1` supervised same-formula refinement."""
-
     length: int
     rows: int
 
@@ -85,12 +52,6 @@ def map_atom_errors_to_tokens(
     p_wrong_atoms: np.ndarray,
     out_len: int,
 ) -> tuple[np.ndarray, bool]:
-    """Map heavy-atom error probabilities `(n_atoms,)` 1-to-1 onto SMILES token positions `(out_len,)`.
-
-    Because RDKit's `Chem.MolFromSmiles(stereo_free_canonical_smi)` assigns heavy-atom indices `0..n_atoms-1`
-    in exact left-to-right SMILES atom-token order, `np.flatnonzero(is_atom_vocab[tok_ids])` aligns 1-to-1!
-    Returns `(tok_err float32 (out_len,), ok bool)`.
-    """
     out = np.zeros(out_len, dtype=np.float32)
     ln = min(len(tok_ids), out_len)
     if ln <= 0:
@@ -104,13 +65,6 @@ def map_atom_errors_to_tokens(
 
 
 class AtomErrorAdapter(nn.Module):
-    """Zero-initialized per-token & per-seed wrong-atom error conditioning for `Writer.encode_context`.
-
-    Injects continuous `p_wrong` (exact MCS + calibrated noise during training; `Atom-pLDDT` at test time)
-    directly onto each heavy-atom token embedding `tok_e` and seed header `hdr` without changing `Vocab`
-    or breaking step-0 parity with `SpecGenWriterV4`.
-    """
-
     def __init__(self, d_ctx: int, vocab: Vocab):
         super().__init__()
         self.d_ctx = int(d_ctx)
@@ -135,7 +89,6 @@ class AtomErrorAdapter(nn.Module):
         c_tok_err: torch.Tensor,
         c_err_valid: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute `(ctx_tok_delta (B, K, L_a, d_ctx), ctx_hdr_delta (B, K, d_ctx))`."""
         c_tok_l = c_tok.long()
         is_atom = self.token_is_atom[c_tok_l]
         valid_k = c_err_valid.bool()
@@ -167,8 +120,6 @@ class AtomErrorAdapter(nn.Module):
 
 
 class IsoRefineWriter(SpecGenWriterV4):
-    """`SpecGenWriterV4` extended with zero-initialized `AtomErrorAdapter` for `Atom-pLDDT`-guided isomer refinement."""
-
     def __init__(self, config: WriterConfig, vocab: Vocab, *, d_specuni: int = 384, d_se: int = 256):
         super().__init__(config, vocab, d_specuni=d_specuni, d_se=d_se)
         self.err_adapter = AtomErrorAdapter(d_ctx=max(1, self.d_ctx), vocab=vocab)
@@ -181,7 +132,6 @@ class IsoRefineWriter(SpecGenWriterV4):
         qp: torch.Tensor | None,
         pv: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Encode `B` queries ONCE into `(mem_cond, mask_cond, ctx_mem, ctx_mask)` for fast CUDA-graph decode."""
         c = self.config
         peaks_start = 1 + c.spectra
         se_extra_mem = se_extra_mk = ctx_hdr_delta = None
@@ -242,7 +192,6 @@ class IsoRefineWriter(SpecGenWriterV4):
         specuni_qp: torch.Tensor | None = None,
         specuni_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Teacher-forced logits for `IsoRefine v1` training."""
         c = self.config
         queries = evidence["p_slot"].shape[0]
         tokens = tokens.long()
@@ -331,7 +280,6 @@ class IsoRefineWriter(SpecGenWriterV4):
         d_specuni: int = 384,
         d_se: int = 256,
     ) -> tuple[IsoRefineWriter, dict]:
-        """Load an `IsoRefineWriter`, `SpecGenWriterV4`, or `SpecGenWriter` checkpoint cleanly."""
         state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         cfg = config_of(state["config"])
         vocab = Vocab(tuple(state["vocab"]))
@@ -370,19 +318,6 @@ def apply_isorefine_perturbations(
     token_is_atom: torch.Tensor | None = None,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Zero-sync on-GPU anti-shortcut perturbations for `IsoRefine` training.
-
-    1. Calibrated `Atom-pLDDT` noise on `c_tok_err`: converts crisp MCS `{0, 1}` targets into realistic
-       continuous posteriors `sigmoid(mu * (2y - 1) + b_shift + N(0, 1))` with per-seed
-       `mu ~ U(0.25, 0.90)` -> exact `AUROC = Phi(sqrt(2)*mu) = 0.64..0.90` (mean ~0.77 matching real
-       `Atom-pLDDT` `0.67-0.80`) and logit shift `b_shift ~ N(0, bias_jitter)`.
-    2. `query_err_drop_prob` drops ALL `K` error maps simultaneously on a fraction of queries (matching
-       `no_errmap` inference!), while `err_drop_prob` drops individual seed error maps.
-    3. `token_is_atom`: masks `c_tok_err` and `c_feat[..., 0:2]` strictly to heavy-atom tokens so train
-       and test `c_feat` (`1 - mean(p_wrong_atoms)`) match 100% bit-consistently.
-    4. `seed_drop_prob`: drops ALL seeds on `10%` of rows to preserve de novo fallback.
-    5. `ce_drop_prob`: masks collision-energy metadata on `25%` of scans.
-    """
     out = dict(evidence)
     c_tok = out["c_tok"]
     B, K, L_a = c_tok.shape
@@ -445,8 +380,6 @@ def apply_isorefine_perturbations(
 
 @dataclass(frozen=True)
 class IsoRefineShape:
-    """Single flat uint8 buffer layout for `IsoRefine v1` training batches."""
-
     bucket: IsoBucket
     config: WriterConfig
 
@@ -523,7 +456,6 @@ def _fill_distill_row_lossless(
     p_kind: np.ndarray,
     p_sw: np.ndarray,
 ) -> None:
-    """Fill one distilled molecule's multi-scan lossless evidence row with TOF noise + exact `annotate_top_iso`."""
     n_scans = len(channels)
     t_cap = p_slot.shape[1]
     quota = t_cap // max(1, n_scans)
@@ -620,8 +552,6 @@ def _fill_distill_row_lossless(
 
 
 class DistilledIsomerBatches:
-    """Streaming DataLoader-compatible batch source for Phase 2a (`2.56M` distilled COCONUT+LOTUS isomer pairs)."""
-
     def __init__(
         self,
         distill_dir: Path,
@@ -808,8 +738,6 @@ class DistilledIsomerBatches:
 
 
 class RealIsomerBatches:
-    """Streaming DataLoader-compatible batch source for Phase 2b & Real-Only Ablation (real V4-clean MS/MS)."""
-
     def __init__(
         self,
         wpack_dir: Path,
@@ -1024,15 +952,6 @@ MIXED_DISTILL_ROWS: tuple[int, ...] = (72, 50, 29)
 
 
 class MixedIsomerBatches:
-    """Mixed-batch co-training stream for `IsoRefine v2` (Distilled COCONUT+LOTUS + Real `WriterPack` in EVERY batch).
-
-    Every micro-batch contains BOTH simulated `Forward-v5` `timsTOF` COCONUT+LOTUS NPs AND strictly V4-clean
-    real `WriterPack` MS/MS molecules (`source=0`) with NP-dominant per-bucket ratios (`b0: 72/24`, `b1: 50/14`,
-    `b2: 29/3`), `8x` real-NP upweighting (real COCONUT+LOTUS NPs rather than synthetic `e180`), `distill_source0_prob`
-    mixing so `source=0` directly inherits COCONUT+LOTUS heavy-NP capacity without antipodal source-embedding
-    separation, rich seed-difficulty mixing across all `NB_K=8` isomers, and strict disjoint holdout exclusion.
-    """
-
     def __init__(
         self,
         distill_dir: Path,
@@ -1474,12 +1393,6 @@ def fill_isorefine_context_chunk(
     *,
     use_error_maps: bool = True,
 ) -> dict[str, np.ndarray]:
-    """Build exact `IsoRefine v1` context numpy arrays for evaluation or blind inference.
-
-    Each query `i` receives up to `K = config.context` same-formula DB isomer seed SMILES (canonicalized
-    stereo-free before calling so atom order matches `Atom-pLDDT` `p_wrong` 1-to-1!), with optional
-    `Atom-pLDDT` per-atom wrong probabilities mapped directly onto heavy-atom tokens!
-    """
     n = len(formulas)
     K = config.context
     la = context_len(config.max_len)

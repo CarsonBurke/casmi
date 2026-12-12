@@ -1,5 +1,3 @@
-"""Bounded, cross-witness, per-owner proposal menus and shared exact certificate cache."""
-
 import heapq
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -39,7 +37,6 @@ def verified(owners, count):
 
 @njit(cache=True, nogil=True)
 def best(pairs, off, order, source, freq, scores, prior, limit):
-    """Stream a half-triangle for equal inventories. Keep a bounded exact min-heap."""
     heap = [(0.0, np.int64(0))]
     heap.pop()
     threshold = -np.inf
@@ -84,7 +81,6 @@ def certify(keys, length, first, last):
 
 
 def address(menus, pool, rev, weights):
-    """Restrict this owner before collapsing decompositions to graph addresses."""
     ids = np.searchsorted(pool, np.concatenate(menus))
     chosen, local = np.unique(ids, return_inverse=True)
     slots, undo = np.unique(rev[chosen], return_inverse=True)

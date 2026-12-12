@@ -1,10 +1,3 @@
-"""Infer one measurement regime jointly across chemically distinct carriers.
-
-The released structure prior averages over unique acquisition masses. Here an
-independent likelihood is paid by each carrier, including alternate hypotheses
-on that carrier. Repeated energies at one mass are never extra measurements.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -69,11 +62,6 @@ def _ion(name):
 
 
 def observed(batch, counts, known, ticks):
-    """Align all measured masses, leaving unsupported scans at zero shift.
-
-    Known means the original acquisition vocabulary. Omitted peaks with no
-    metadata regression carry NaN in ticks. Neither condition deletes a mass.
-    """
     n = len(counts)
     names = tuple(batch._vocab)
     m = np.asarray(counts)
@@ -136,12 +124,6 @@ def observed(batch, counts, known, ticks):
 
 @lru_cache(maxsize=4)
 def candidates(names, known):
-    """Legal reassignment axes use only fixed vocabulary and current declaration.
-
-    The observed vocabulary of unrelated owners cannot affect a prediction.
-    Include the dimer analogue of each singly charged carrier. Give all distinct
-    replacements of matching polarity the same prior, regardless of elements.
-    """
     ions = [_ion(name) for name in names]
     choices = dict.fromkeys([*ions[:known], _ion("[M]+"), _ion("[M]-")])
     for n, charge, delta in tuple(choices):
@@ -168,7 +150,6 @@ def _density(error, sigma):
 
 @njit(cache=True, inline="always")
 def _add(out, observed, calculated, shift, narrow, weight, invert):
-    """Student likelihood densities in inverse ppm. Keep the old 2 ppm units."""
     predicted = max(1e-9, calculated)
     scale = 2e-6 * predicted
     error = observed - predicted
@@ -289,7 +270,6 @@ def _apply(legacy, extended, offsets, atoms, mass, off, known, ion, pmz, shifts,
 
 
 def evaluate(measures, counts, formulas, mass):
-    """Return per-route log likelihoods and joint acquisition-mode posterior."""
     if (
         counts.shape != measures.counts.shape
         or counts.dtype.kind not in "iu"

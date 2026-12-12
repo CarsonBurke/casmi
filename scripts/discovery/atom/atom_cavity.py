@@ -1,5 +1,3 @@
-"""Update every ion's chemical alternatives from all other ions' bids."""
-
 import json
 import sys
 from time import perf_counter

@@ -1,5 +1,3 @@
-"""Native topology on one quotient bond and a high-valence ring."""
-
 from types import SimpleNamespace
 
 import numpy as np

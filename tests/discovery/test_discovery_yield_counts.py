@@ -1,5 +1,3 @@
-"""Exact K2 inventory identities survive aliases of composition, route and peak."""
-
 from types import SimpleNamespace
 
 import numpy as np

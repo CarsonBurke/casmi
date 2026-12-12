@@ -1,5 +1,3 @@
-"""Score the locked joint scalar reader and attribute generated positions by source."""
-
 from time import perf_counter
 
 import numpy as np

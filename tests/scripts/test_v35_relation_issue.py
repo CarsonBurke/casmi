@@ -1,5 +1,3 @@
-"""Synthetic model issuance. No historical arrays, trained weights or labels."""
-
 import json
 
 import numpy as np

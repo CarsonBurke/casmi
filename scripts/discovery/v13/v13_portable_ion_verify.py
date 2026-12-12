@@ -1,5 +1,3 @@
-"""Check the portable reader in isolation with sealed H1 offers and original peak rows."""
-
 import hashlib
 import json
 import os

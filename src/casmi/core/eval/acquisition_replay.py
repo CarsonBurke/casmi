@@ -1,5 +1,3 @@
-"""Judge previously frozen input-only acquisition scenarios against archived outcomes."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,18 +34,12 @@ SCENARIOS = (
 
 
 def frozen(data, panel):
-    """Require the pre-outcome receipt and exact row identity even for a known archive."""
     weights = pl.read_parquet(transfer.checked(data / ROOT / "weights.parquet", WEIGHTS_SHA))
     require(weights["molecule_id"].to_list() == [opaque(u) for u in panel["uid"]], "different source roster")
     return weights
 
 
 def bounds(cells: pl.DataFrame, values: np.ndarray, mean=3.75, cap=10):
-    """Min and max paired changes over common acquisition margins, per pair.
-
-    Keep the observed conditional RR within each acquisition cell fixed.
-    No held outcomes, family labels, or selected model inputs enter the LPs.
-    """
     require(
         cells.height > 0
         and cells.height == len(values)
@@ -115,7 +107,6 @@ def compare(pred, truth, groups):
 
 
 def public(history, scores):
-    """Pooled and held-family scores are separate retrospective diagnostics."""
     h = replace(history, x=scores[:, None])
     raw = paired(scores)
     actual = paired(h.public)
@@ -197,7 +188,6 @@ def evaluate(data):
 
 
 def deletion_scores(values, family, w, member=None):
-    """Full score followed by deleting each positive-weight family once."""
     _, group = np.unique(family, return_inverse=True)
     active = np.bincount(group, weights=w) > 0
 
@@ -214,7 +204,6 @@ def deletion_scores(values, family, w, member=None):
 
 
 def held_predictions(h, scores):
-    """Vectorized equivalent of 1D family-held-out History.predict."""
     pred = np.empty_like(scores, dtype=float)
     for lineage in np.unique(h.family):
         test = h.family == lineage
@@ -294,7 +283,6 @@ def stress(data):
 
 
 def pair_stress(weights, values, member):
-    """Trial minus control for each frozen scenario, without using public scores."""
     require(values.shape == (weights.height, 2) and member.shape == (weights.height,), "incomplete pair")
     delta = values[:, 0] - values[:, 1]
     require(
@@ -340,7 +328,7 @@ def pair(data, control, trial):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stress", action="store_true", help="family leverage, coverage and cap diagnostics")
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("CONTROL", "TRIAL"))

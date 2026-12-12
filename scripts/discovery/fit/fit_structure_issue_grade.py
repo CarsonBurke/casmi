@@ -1,5 +1,3 @@
-"""Attach FIT outcomes only after the new Structure menu is sealed. Never a training sampler."""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +36,6 @@ def _authenticate(menu):
 
 
 def attach(menu):
-    """As rel_issue_grade.attach, with the direct-only parent authenticated."""
     bank = _authenticate(menu)
     slots = rel_bank.answers(bank)
     plan = panel_nested.Plan()
@@ -62,7 +59,6 @@ def attach(menu):
 
 
 def credits(menu, labels):
-    """Bound temporary fp64 tie arrays independently of the owner count."""
     result = np.empty((len(menu.owners), 4))
     for i in range(0, len(result), 2048):
         block = slice(i, i + 2048)
@@ -105,7 +101,6 @@ def comparison(old, new, family, mask):
 
 
 def matched(group, indexed, touched, change):
-    """Overlap-weighted contrast within a formula and scoring producer."""
     use = group[indexed]
     n = np.bincount(use)
     m = np.bincount(use, weights=touched[indexed], minlength=len(n))
@@ -122,7 +117,6 @@ def matched(group, indexed, touched, change):
 
 
 def margin(menu, target):
-    """Truth minus the best incorrect price, only where both exist."""
     rows = np.arange(len(target))
     valid = (target < menu.sid.shape[1]) & (menu.sid[:, 1] >= 0)
     price = menu.scores[rows, np.where(valid, target, 0)].astype(float)

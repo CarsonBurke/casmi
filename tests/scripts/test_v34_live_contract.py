@@ -1,5 +1,3 @@
-"""Exercise the independent raw CLI verifier without importing either scorer."""
-
 import numpy as np
 import polars as pl
 import pytest

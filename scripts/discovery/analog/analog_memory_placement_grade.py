@@ -1,5 +1,3 @@
-"""Post-seal assessment of edit position, conditional on donor and exact formula change."""
-
 from __future__ import annotations
 
 import json

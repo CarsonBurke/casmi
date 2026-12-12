@@ -1,5 +1,3 @@
-"""Membership and assembly corner cases for the conditional site residual."""
-
 import pytest
 import torch
 import torch.utils._triton

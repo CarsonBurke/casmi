@@ -1,22 +1,3 @@
-"""Separable first-stage (A0) embeddings: every molecule's unit embedding computed once and every query spectrum's
-once, so a bag's score over its whole served roster is one matrix product. `scale * mol @ spec` is the `inv_*`
-score `casmi.inverse.score.score_joint` reports cell by cell (its mean over a bag's spectra is the product with
-their mean embedding).
-
-Catalogue structures are the isomer store's identity representatives, indexed densely in store order
-(`dense = rep_cum[group] + row - group_off[group]`). The store orders formula groups by mass, so a bag's +-ppm
-window is one contiguous dense range and every read is a slice. Their records are the inverse catalogue export's
-(`casmi.inverse.catalogue`: the exact fingerprint and legacy graph records of the database drawings, by database
-row), read in store order, which is database order up to a local permutation, so the reads are sequential.
-Structures outside the store (library-only rows, edit products, writes) are embedded from the shared caches'
-records (`fp_cache`, `graph_cache`), which `prepare` stages: a row of those caches is a random read of tens of GB
-(a page fault a record, seconds a few thousand of them on a loaded host), done once outside the lease.
-
-    uv run python -m casmi.inverse.embed prepare --pops enveda np DIR          # CPU, outside the lease
-    uv run python -m casmi.inverse.embed embed DIR --ckpt CKPT                 # GPU (mlq)
-    uv run python -m casmi.inverse.embed read DIR --regime R --splits SPLITS   # CPU
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -67,9 +48,6 @@ def offsets(lengths: np.ndarray) -> np.ndarray:
 
 
 class Export:
-    """The inverse catalogue export as records by database row, bound to the database the isomer store was built
-    from (the export's `catalogue_sha256` is that file's digest)."""
-
     def __init__(self, root: Path, database_sha256: str):
         raw = (root / MANIFEST).read_bytes()
         self.manifest = json.loads(raw)
@@ -82,7 +60,6 @@ class Export:
         self.ends = np.cumsum([s["rows"] for s in self.shards], dtype=np.int64)
 
     def records(self, rows: np.ndarray) -> tuple[FingerprintStore, GraphStore]:
-        """Stores whose row i holds database row rows[i]'s fingerprint and graph records."""
         which = np.searchsorted(self.ends, rows, side="right")
         out = []
         for kind in (KINDS[FP], KINDS[GRAPH]):
@@ -98,8 +75,6 @@ class Export:
         return FingerprintStore(fp["idx"], fp["val"], fp_off), GraphStore(graph["idx"], graph_off)
 
     def sizes(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Graph tokens (heavy atoms + 1) and fingerprint entries of database rows' records, from the offsets and
-        each graph record's header alone: what `chunk_plan` needs, without reading the records."""
         which = np.searchsorted(self.ends, rows, side="right")
         tokens, entries = np.empty(len(rows), np.int64), np.empty(len(rows), np.int64)
         for shard in np.unique(which):
@@ -114,8 +89,6 @@ class Export:
 
 
 class Dense:
-    """The isomer store's identity representatives in store order: dense index <-> isomer row <-> database row."""
-
     def __init__(self, store: IsomerStore):
         self.group_off = np.asarray(store.group_off, np.int64)
         self.rep_cum = offsets(np.asarray(store.group_rep, np.int64))
@@ -129,15 +102,12 @@ class Dense:
         return self.group_off[g] + dense - self.rep_cum[g]
 
     def of_rows(self, rows: np.ndarray) -> np.ndarray:
-        """Dense index of representative rows (-1 for a row that is not a representative)."""
         g = np.searchsorted(self.group_off, rows, side="right") - 1
         d = self.rep_cum[g] + rows - self.group_off[g]
         return np.where(d < self.rep_cum[g + 1], d, -1)
 
 
 def merge(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
-    """Disjoint sorted dense ranges covering [lo, hi) ranges, with each range's first output position:
-    (k, 3) rows of (start, stop, out)."""
     order = np.argsort(lo, kind="stable")
     merged: list[list[int]] = []
     for a, b in zip(lo[order].tolist(), hi[order].tolist(), strict=True):
@@ -152,14 +122,11 @@ def merge(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
 
 
 def dense_of(ranges: np.ndarray, out: np.ndarray) -> np.ndarray:
-    """Dense representatives at output positions `out` of disjoint `ranges` (`merge`)."""
     k = np.searchsorted(ranges[:, 2], out, side="right") - 1
     return ranges[k, 0] + out - ranges[k, 2]
 
 
 def catalogue_plan(dense: Dense, export: Export, ranges: np.ndarray, workers: int) -> np.ndarray:
-    """Boundaries (output positions) of the catalogue's tower chunks: `chunk_plan` over each BLOCK of output rows,
-    from the records' sizes alone (`Export.sizes`), so the job's loader items are whole chunks known in advance."""
     total = int((ranges[:, 1] - ranges[:, 0]).sum())
 
     def block(a: int) -> np.ndarray:
@@ -173,10 +140,6 @@ def catalogue_plan(dense: Dense, export: Export, ranges: np.ndarray, workers: in
 
 
 class Chunks:
-    """Tower chunks of output rows `plan[j]`..`plan[j + 1]` (j >= `start`), each collated into a ring slot
-    (`BatchRing`) by `records(a, b)`: the fingerprint and graph stores holding rows a..b in order. The tower shape is
-    static, so every slot is one batch's bytes."""
-
     def __init__(self, plan: np.ndarray, records: Callable[[int, int], tuple[FingerprintStore, GraphStore]],
                  start: int = 0):
         self.plan, self.records, self.start = plan, records, start
@@ -187,7 +150,6 @@ class Chunks:
         return BatchRing(np.full(self.n_items - self.start, nbytes, np.int64), self.fill, workers, device)
 
     def span(self, j: int) -> tuple[int, int]:
-        """Item j's output rows."""
         return int(self.plan[self.start + j]), int(self.plan[self.start + j + 1])
 
     def fill(self, j: int, buf: np.ndarray) -> None:
@@ -198,8 +160,6 @@ class Chunks:
 
 
 def catalogue_chunks(dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, start: int = 0) -> Chunks:
-    """The representatives of `ranges` in output order, from the export's records."""
-
     def records(a: int, b: int) -> tuple[FingerprintStore, GraphStore]:
         rows = dense.rows(dense_of(ranges, np.arange(a, b)))
         return export.records(np.asarray(dense.db_row[rows], np.int64))
@@ -208,7 +168,6 @@ def catalogue_chunks(dense: Dense, export: Export, ranges: np.ndarray, plan: np.
 
 
 def store_chunks(fps: FingerprintStore, graphs: GraphStore) -> Chunks:
-    """Every row of in-memory stores (row i of both), planned as one sequence."""
     rows = np.arange(len(fps))
 
     def records(a: int, b: int) -> tuple[FingerprintStore, GraphStore]:
@@ -218,8 +177,6 @@ def store_chunks(fps: FingerprintStore, graphs: GraphStore) -> Chunks:
 
 
 def stage_records(fp_row: np.ndarray, graph_row: np.ndarray, path: Path) -> None:
-    """The shared caches' records of these rows as one file (row i = rows[i]), read where the reads cost nothing to a
-    lease. The caches are opened here, after the rows were resolved (resolving appends a miss to them)."""
     fps = FingerprintStore.cached(fp_cache()).take(fp_row)
     graphs = GraphStore.cached(graph_cache()).take(graph_row)
     np.savez(path, fp_idx=fps.idx, fp_val=fps.val, fp_off=fps.off, graph_data=graphs.data, graph_off=graphs.off)
@@ -232,9 +189,6 @@ def staged_records(path: Path) -> tuple[FingerprintStore, GraphStore]:
 
 @dataclass
 class Pending:
-    """An item's embeddings on their way to pinned host memory; `ready` is recorded after the copy (None on the
-    CPU, where the copy is done)."""
-
     host: torch.Tensor
     ready: torch.cuda.Event | None
 
@@ -245,11 +199,6 @@ class Pending:
 
 
 class Embedder:
-    """The tower forward compiled once for the static tower shape (CUDA-graph replays on the GPU), unit embeddings
-    returned in fp16 without waiting for them (`Pending`), so the device runs one item while the host queues the
-    next. Records the device time per chunk (CUDA events), the host time spent queueing, and the time waiting for
-    collated items."""
-
     def __init__(self, model, device):
         self.model, self.device = model, device
         self.molecules = joint_functions(model, amp_dtype(device), False, device.type == "cuda").molecules
@@ -267,9 +216,6 @@ class Embedder:
 
     @torch.no_grad()
     def __call__(self, buf: torch.Tensor, n: int) -> Pending:
-        """The first `n` molecules of the collated tower batch `buf`: a ring slot, page-locked for a CUDA device, so
-        the captured tower's copy in is a direct transfer (`casmi.cuda_graph.StaticBatch.load`), and the ring reuses
-        the slot only once that copy has run."""
         t = time.perf_counter()
         start = self._event()
         emb, _, _ = self.molecules(buf)
@@ -283,8 +229,6 @@ class Embedder:
         return Pending(host, ready)
 
     def items(self, chunks: Chunks, workers: int):
-        """(item, output rows a..b, embeddings) of every chunk, collated by `workers` ring processes; the time spent
-        waiting for them counts as loader wait."""
         ring = chunks.ring(workers, self.device)
         try:
             for j, buf in ring:
@@ -294,8 +238,6 @@ class Embedder:
             self.wait += ring.waited
 
     def timings(self) -> dict:
-        """On the GPU, `tower_seconds` is the device time from each chunk's copy in to its copy out; on the CPU, the
-        forward's wall time."""
         if self.spans:
             torch.cuda.synchronize(self.device)
             tower = sum(a.elapsed_time(b) for a, b in self.spans) / 1e3
@@ -306,10 +248,6 @@ class Embedder:
 
 
 class RowWriter:
-    """Writes embedded items into rows of a .npy file from one thread, in submission order, so the loop goes on to
-    the next item while an item is written (B0 spent ~110 s of its 615 s writing 22.8 GB in the loop). Each item's
-    `commit` runs after its write and every earlier one is on disk (`fdatasync`). At most IN_FLIGHT items wait."""
-
     def __init__(self, path: Path, header: int, row_bytes: int):
         self.fd = os.open(path, os.O_WRONLY)
         self.header, self.row_bytes = header, row_bytes
@@ -363,9 +301,6 @@ class RowWriter:
 
 def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, out: Path,
                     workers: int, checkpoint_sha256: str) -> dict:
-    """Embeddings of every representative in `ranges` into out/catalogue.npy (row = range out + offset), chunk by
-    chunk of `plan`, resumable from out/catalogue.json (the chunks committed, in order), which binds the file to its
-    rows, plan and checkpoint."""
     total = int((ranges[:, 1] - ranges[:, 0]).sum())
     path, progress = out / "catalogue.npy", out / "catalogue.json"
     fresh = {"items": 0, "rows": total, "chunks": len(plan) - 1, "d": embedder.d, "checkpoint_sha256": checkpoint_sha256}
@@ -396,7 +331,6 @@ def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np
 
 
 def write_durably(path: Path, text: str) -> None:
-    """Replaces `path` with `text` atomically and durably: a crash leaves the old content or the new."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w") as f:
         f.write(text)
@@ -419,7 +353,6 @@ def checkpoint_digest(path: Path) -> str:
 
 
 def provenance(roster_dir: Path, pop: str, columns: list[str], qids: tuple[int, int] | None = None) -> pl.DataFrame:
-    """A population's served roster, one row per (bag, identity), as roster provenance materialises it."""
     scan = pl.scan_parquet(roster_dir / "provenance" / f"{pop}.parquet")
     if qids is not None:
         scan = scan.filter(pl.col("qid").is_between(*qids))
@@ -427,7 +360,6 @@ def provenance(roster_dir: Path, pop: str, columns: list[str], qids: tuple[int, 
 
 
 def out_rows(ranges: np.ndarray, dense: np.ndarray) -> np.ndarray:
-    """Positions in catalogue.npy of dense representatives, which `ranges` must cover."""
     k = np.searchsorted(ranges[:, 0], dense, side="right") - 1
     if (dense < 0).any() or (k < 0).any() or (dense >= ranges[k, 1]).any():
         raise ValueError("representatives outside the embedded ranges")
@@ -436,11 +368,6 @@ def out_rows(ranges: np.ndarray, dense: np.ndarray) -> np.ndarray:
 
 def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | None = None, workers: int = 4,
             export_root: Path = EXPORT) -> None:
-    """Everything the GPU job reads, staged outside it: the bags (`qids` of `pops`, default all) with their scans'
-    spectrum rows, the dense ranges to embed (their +-ppm windows and truth formulas), and their roster rows outside
-    the catalogue with their shared-cache rows (a cache miss computed here, not in the lease) and records
-    (`stage_records`), and the catalogue's tower chunks (`catalogue_plan`, bound to the export by its digest). Checks
-    that every catalogue row of their provenance is covered."""
     out.mkdir(parents=True, exist_ok=True)
     with Scope() as scope:
         roster = Roster.open(roster_dir)
@@ -482,8 +409,6 @@ def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | Non
 
 
 def embed(d: Path, ckpt: Path, device: torch.device, workers: int, export_root: Path = EXPORT) -> None:
-    """The GPU job over a `prepare`d directory: catalogue, other-row and spectrum embeddings and the manifest. Raw
-    outputs are written as they are computed; nothing is post-processed in the lease."""
     prep = json.loads((d / "prepare.json").read_text())
     with Scope() as scope:
         roster = Roster.open(prep["roster"])
@@ -525,8 +450,6 @@ CHUNK_QIDS = 100
 
 
 def familiarity(bags: pl.DataFrame, splits: Path, workers: int) -> np.ndarray:
-    """Each bag truth's largest Morgan r2 Tanimoto to a training structure of another metric key, training being
-    the corpus structures the regime's splits do not exclude (`casmi.inverse.novelty`)."""
     structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "smiles"])
     train = structures.filter(~pl.col("mol_id").is_in(np.load(splits / "train_excluded_mols.npy")))
     truths = bags.select("mol_id").join(structures, on="mol_id", how="left", maintain_order="left")
@@ -539,16 +462,6 @@ def familiarity(bags: pl.DataFrame, splits: Path, workers: int) -> np.ndarray:
 
 def bag_ranks(rows: pl.DataFrame, emb: np.ndarray, spectra: np.ndarray, truth_emb: int,
               truth_row: int) -> tuple[dict, np.ndarray]:
-    """The truth's rank among one bag's roster rows (`rows`: emb row, cat_row, origins, in_truth_formula, is_truth)
-    under the mean and the max over its spectra of the dot product, and who outranks it. Per origin: rivals of that
-    origin (`n_<origin>`, `*_above_<origin>`; a row may carry several origins) and rivals of no other origin
-    (`n_only_<origin>`, `*_above_only_<origin>`: the rows the roster would lose without that source). Also returns
-    which rows outrank it under the mean.
-
-    A truth the served roster lacks (its formula outside the window) is ranked by its own catalogue embedding
-    (`truth_emb`, isomer row `truth_row`) against every roster row: the model's rank, which a served recall@K counts
-    as a miss (`truth_in_roster` false). A tie with the truth counts against it for a row of a lower catalogue row or
-    outside the catalogue (`refit_window_recall`'s rule, pessimistic for the latter)."""
     is_truth = rows["is_truth"].to_numpy()
     if is_truth.sum() > 1:
         raise ValueError("a bag has at most one truth identity")
@@ -588,9 +501,6 @@ def interval(hit: np.ndarray, idx: np.ndarray) -> list[float]:
 
 
 def summarise(g: pl.DataFrame, score: str, rng: np.random.Generator, boot: int = 2000) -> dict:
-    """Served recall@K (`@K`: the truth is in the roster and ranks within K) and the model's (`model@K`: the truth's
-    own embedding ranks within K of the roster), with query-bootstrap 90% intervals; where the lost truths' (model
-    rank > 1,000) outrankers come from."""
     rank = g[f"{score}_rank"].to_numpy()
     served = g["truth_in_roster"].to_numpy()
     idx = rng.integers(0, len(rank), (boot, len(rank)))

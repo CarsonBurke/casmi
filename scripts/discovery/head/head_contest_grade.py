@@ -1,5 +1,3 @@
-"""Grade exposed pair decisions, preserving every other slot."""
-
 import json
 from dataclasses import dataclass
 

@@ -1,5 +1,3 @@
-"""Arm-independent anonymous score checks for the hard-nominee calibration study."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -18,7 +16,6 @@ def validate(scores, arms, n):
 
 
 def compare(start, a, b):
-    """All tied blocks as well as every strict pair relation must remain unchanged."""
     worst = 0.0
     for name, x in a.items():
         y = b[name]
@@ -49,7 +46,6 @@ def isolate(start, off, obs, g, predict, scores, arms):
 
 
 def apply(predict, arms, grid_sha):
-    """Repeat independently randomized views and restore canonical positions."""
     first = None
     for second in (False, True):
         data = hold.held(second=second, uniform=True, grid_sha=grid_sha)
@@ -69,7 +65,6 @@ def apply(predict, arms, grid_sha):
 
 
 def gap(start, raw):
-    """Use the same raw-score resolution and observable top gap as the 37221 study."""
     values = np.rint(1000 * raw).astype(np.int64)
     q = np.repeat(np.arange(len(start) - 1), np.diff(start))
     order = np.lexsort((-values, q))

@@ -1,14 +1,3 @@
-"""Unit tests for IsoDiff-v3:
-  1. Exact GPU Anchored Latent-CE parity with `casmi.forward.latent_ce:infer_anchored_latent_ce_bag`
-     (< 1e-6) and strict candidate-permutation invariance (< 1e-12).
-  2. Exact antisymmetry A == -A^T (< 1e-6) and zero-sum Copeland projection.
-  3. Exact candidate-permutation equivariance (< 1e-5) on BOTH CE-present AND 0%-CE bags.
-  4. Exact zero-spectrum (bit-exact 0.0) and uninformative-spectrum (identical v5+v4.5 predictions)
-     vanishing (< 1e-6) — Zero Structure Prior guarantee!
-  5. Latent-CE multi-energy activation on 0%-CE multi-scan bags (H_ce_min & H_ce_spread non-degenerate!).
-  6. Non-dormant finite gradients under calibrated 0%-CE uncertainty/gate loss + foreign null control.
-"""
-
 from __future__ import annotations
 
 import numpy as np

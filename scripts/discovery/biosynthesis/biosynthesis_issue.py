@@ -1,5 +1,3 @@
-"""Calibrate a graph energy on complete internal FIT formula rows, then seal prices."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ ARMS = ("scalar", "both", "placement", "menus", "permuted", *RAW)
 
 
 def normalize(groups, start, candidate):
-    """Restore every inventory's original marginal by segmented log summation."""
     out = np.zeros_like(start, dtype=np.float64)
     row, col = np.nonzero(groups >= 0)
     order = np.lexsort((groups[row, col], row))
@@ -43,7 +40,6 @@ def normalize(groups, start, candidate):
 
 
 def negative(groups, delta):
-    """Shuffle energies only among occupied positions with identical owner and group."""
     rng = np.random.default_rng(70902)
     out = np.zeros_like(delta)
     i, j = np.nonzero(groups >= 0)
@@ -54,7 +50,6 @@ def negative(groups, delta):
 
 
 def calibrate(z, observed, features):
-    """Fit one or two slopes by exact conditional score equations on the GPU."""
     rows = torch.arange(len(z), device=z.device)
     x = features.double()
     x = x - x[rows, observed][:, None, :]
@@ -190,7 +185,7 @@ def project(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         doc, values = project(parser.parse_args().pin)

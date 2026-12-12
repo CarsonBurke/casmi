@@ -1,5 +1,3 @@
-"""Paired assignment-count comparison with independent signed primary."""
-
 import sys
 
 from threadpoolctl import threadpool_limits

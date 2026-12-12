@@ -1,5 +1,3 @@
-"""Reproduce historical prior placement before and after admission, without serving data."""
-
 from __future__ import annotations
 
 import json

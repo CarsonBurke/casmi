@@ -1,5 +1,3 @@
-"""Authenticate and compact only the requested intervals into final GPU storage."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +16,6 @@ from scripts.discovery.refit_model_data import require
 
 @njit(cache=True, nogil=True)
 def _gather(starts, ends, offset, raw, dst, scale):
-    """A chunk may bisect a selected interval. Only copy its local overlap."""
     first = np.searchsorted(ends, offset, side="right")
     limit = offset + len(raw) // scale
     pos = 0
@@ -88,7 +85,6 @@ def _transfer(entry):
 
 
 def assemble(root, doc, device):
-    """No kernel interpreting the layout runs before all checks return."""
     cols = build.columns(root, doc)
     index = torch.empty(cols["index"].size, dtype=torch.uint8, device=device)
     words = torch.empty(doc["bonds"] * 16, dtype=torch.uint8, device=device)
@@ -123,7 +119,6 @@ def assemble(root, doc, device):
 
 
 def virtual_draws(router, stored):
-    """An owner’s ordered placements, restoring physical padding exactly once."""
     offset = router.back
     address = offset + router.start[:, None] * stored.size(1)
     keep = offset >= 0

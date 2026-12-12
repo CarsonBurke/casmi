@@ -1,5 +1,3 @@
-"""Apply the single measured Structure state once to each surviving physical address."""
-
 import numpy as np
 import torch
 

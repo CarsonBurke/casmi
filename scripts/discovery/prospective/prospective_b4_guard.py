@@ -1,9 +1,3 @@
-"""Bound owner-level B4 capacity after assignment-independent acquisition exclusion.
-
-Never a training release. Exact and processed matches are mandatory. The
-extra full/fragment similarity is a separate capacity sensitivity only.
-"""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +49,6 @@ def binding():
 
 
 def combined(chem, acquisitions):
-    """Equivalence closure on the union, including bridges across the two graphs."""
     n = len(chem)
     require(acquisitions.shape == chem.shape == (n,), "misaligned components")
     ids = np.arange(n)
@@ -110,7 +103,6 @@ def missing():
 
 @nb.njit(cache=True)
 def _audit(rows, q, r, order, sorted_mass, shifts, bits, out, brute):
-    """Take all hard and entropy contacts, including multiple hits for one row."""
     full_bits = np.empty(bitmap.TILE, np.uint64)
     frag_bits = np.empty_like(full_bits)
     hard_bits = np.empty_like(full_bits)

@@ -1,16 +1,3 @@
-"""Train & Evaluate SpecDelta v2-FullCorpus (`SpecDeltaNetV2`: 4L Cross-Analog + 2L Sibling-Contrast).
-
-- Streams prepacked FP16 memmaps (`~250k-302k` owners x `K=10` x `M=8` x `F=44`) directly to GPU VRAM
-  (keeping host anon RSS `< 3 GB` while saturating RTX 5090 at `>= 450 W` via BF16 + `torch.compile`).
-- Selects checkpoint strictly by formula-disjoint validation MRR (zero peek at H1/NP500/W1).
-- Evaluates variable-`K` `(bag_id, formula)` sibling-contrast slates in FP16 across H1-k128, NP500-k128,
-  W1 Strict (`2,736q`), BOTH closed-Kuhn `k64 & k128` SwapGuard (`n_panel_total=975`) AND registered
-  `table_perm/queries.parquet` `k64 & k128` SwapGuard (`n_panel_total=975`).
-- Promotes immutable generation symlink (`promote_verified_artifacts`) ONLY if closed-Kuhn `k64 & k128`
-  strict SwapGuard PASS, exporting `sg_perm.parquet` from exact `500/500`-qid registered `table_perm`
-  for 100% donor alignment with `Clean Slim-Stack Issuer v2.1`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -62,7 +49,6 @@ def _stream_memmap_to_device(
     *,
     chunk: int = 32_768,
 ) -> torch.Tensor:
-    """Copy selected rows of a `.npy` memmap directly to `device` in chunks (minimal host RSS)."""
     mm = np.load(mm_path, mmap_mode="r")
     n = len(indices)
     out = torch.empty((n, *mm.shape[1:]), dtype=torch.from_numpy(np.empty(0, dtype=mm.dtype)).dtype, device=device)
@@ -127,12 +113,6 @@ def score_prepacked_eval_v2(
     max_batch_cands: int = 8192,
     keep_bag_ik_keys: set[tuple[int, str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Score prepacked eval panel grouped by `(bag_id, formula)` sibling-contrast slates in FP16.
-
-    When `keep_bag_ik_keys` is provided (e.g. for `k64` SwapGuard), filters rows BEFORE
-    grouping into sibling-contrast slates so `SpecDeltaNetV2` scores the actual `k64` slates
-    rather than filtering post-attention `k128` logits!
-    """
     x_np = np.load(panel_dir / "x.npy", mmap_mode="r")
     v_np = np.load(panel_dir / "valid.npy", mmap_mode="r")
     meta = pl.read_parquet(panel_dir / "meta.parquet")
@@ -226,7 +206,7 @@ def score_prepacked_eval_v2(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--packed-dir", type=Path, default=DATA / "tmp/specdelta_v2_20261205/packed")
     ap.add_argument("--out-dir", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v2")
     ap.add_argument("--epochs", type=int, default=20)

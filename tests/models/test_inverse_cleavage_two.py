@@ -1,5 +1,3 @@
-"""Exact bridge and ring orientation, calibration, graph replay and overflow."""
-
 from types import SimpleNamespace
 
 import numpy as np

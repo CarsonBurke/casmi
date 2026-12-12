@@ -1,5 +1,3 @@
-"""Isolated GNPS diagnostic role with mandatory public residual certification."""
-
 from __future__ import annotations
 
 import json

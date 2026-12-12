@@ -1,5 +1,3 @@
-"""Coverage, bounds and exact structural arithmetic in the CPU-only cost planner."""
-
 import numpy as np
 import polars as pl
 import pytest

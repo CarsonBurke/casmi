@@ -1,8 +1,3 @@
-"""Candidate pool: retrieved candidates plus generated analogs, one row per (qid, ik14).
-
-    uv run python -m casmi.eval.pool --out data/eval/pool.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -16,8 +11,6 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 def generated_structures(gen: pl.DataFrame) -> pl.DataFrame:
-    """Generated products (`casmi.generate.pipeline.generate`) as structures: one row per (qid, ik14), with the
-    SMILES and provenance of its product from the best-studied seed and the routes of all its products."""
     return (
         gen.sort("seed_organisms", "seed_literature", descending=True)
         .group_by("qid", "ik14", maintain_order=True)
@@ -35,11 +28,6 @@ def generated_structures(gen: pl.DataFrame) -> pl.DataFrame:
 
 
 def merge_generated(cands: pl.DataFrame, gen: pl.DataFrame, truth: pl.DataFrame | None, workers: int) -> pl.DataFrame:
-    """Add generated products as candidates: one row per (qid, ik14); products that coincide with a
-    retrieved candidate only mark it `generated` and add provenance.
-
-    `truth` (qid, true_key, true_formula, true_smiles) labels the new rows; None for the test set.
-    """
     g = generated_structures(gen).rename({"smiles": "gen_smiles", "formula": "gen_formula", "mono": "gen_mono"})
     query_mass = cands.group_by("qid").agg(pl.col("query_mass").first())
     out = (
@@ -70,14 +58,6 @@ def merge_generated(cands: pl.DataFrame, gen: pl.DataFrame, truth: pl.DataFrame 
 
 
 def merge_guided(pool: pl.DataFrame, guided: pl.DataFrame, truth: pl.DataFrame | None, workers: int) -> pl.DataFrame:
-    """Add spectrum-guided products (`casmi.generate.guided`) to a pool: one row per (qid, ik14); a product
-    that is already a candidate only marks it `guided` and adds its provenance (`guided_kind`, `guided_sim`:
-    its seed's similarity to the query's top stage-1 candidates, `guided_seed_literature`, `guided_routes`).
-
-    Kept apart from the NP-seeded generation's columns, which stage 1 reads as NP-database membership
-    (`casmi.rank.NP_DB`): these seeds come from any source. `truth` labels the new rows; None for the test.
-    Once per pool: a pool that already holds guided products is refused.
-    """
     assert "guided" not in pool.columns, "pool already merged with guided products"
     g = guided.select(
         "qid", "ik14", pl.col("smiles").alias("g_smiles"), pl.col("formula").alias("g_formula"), pl.col("mono").alias("g_mono"),
@@ -117,9 +97,6 @@ def merge_guided(pool: pl.DataFrame, guided: pl.DataFrame, truth: pl.DataFrame |
 
 
 def dedupe_tautomers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
-    """Merge rows that are the same structure under the metric (tautomers with different standard
-    InChIKeys), keeping the best-scored row; `is_true` is the OR over merged rows. Meant for a
-    ranked shortlist, since it computes the metric key for every row."""
     from casmi.eval.candidates import metric_keys
 
     keys = metric_keys(cands["smiles"].unique().to_list(), workers)

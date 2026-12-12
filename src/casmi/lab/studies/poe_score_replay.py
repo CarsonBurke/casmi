@@ -1,9 +1,3 @@
-"""Replay fold-specific candidate scores exactly before any fixed-weight ensemble.
-
-Run each replay and the final ensemble through mlq. Saved scores are inference
-artifacts on the frozen shortlist, never averages of query reciprocal ranks.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +17,6 @@ MODELS = ("base", "gate_add", "v3_add", "v3_swap", "csls_scaled")
 
 
 def train_stats(asis: pl.DataFrame, cont: list[str], rows: np.ndarray) -> dict:
-    """Literal historical training-statistic arithmetic and null treatment."""
     stats = {}
     for name in cont:
         x = asis[name].filter(rows).cast(pl.Float64).fill_nan(None).drop_nulls().to_numpy()
@@ -40,7 +33,6 @@ def candidate_rr(qid: np.ndarray, true: np.ndarray, qids: np.ndarray,
 
 def replay_features(asis: pl.DataFrame, cleared: pl.DataFrame, q: pl.DataFrame,
                     cont: list[str], flags: list[str], theta_for_fold) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute held-out scores with exact full-training statistics and saved feature order."""
     qid, true = asis["qid"].to_numpy(), asis["is_true"].to_numpy()
     qids, fold, weight = q["qid"].to_numpy(), q["fold"].to_numpy(), q["wh"].to_numpy()
     if not np.array_equal(np.unique(qid), qids):
@@ -176,7 +168,7 @@ def ensemble(protocol: str, out: Path, weights: list[float]) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["replay", "ensemble"])
     ap.add_argument("--protocol", choices=["full", "route_free"], required=True)
     ap.add_argument("--model", choices=MODELS, default="base")

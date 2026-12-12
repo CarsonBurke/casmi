@@ -1,5 +1,3 @@
-"""Check against a direct intervention on individual normalization factors."""
-
 import numpy as np
 import torch
 

@@ -1,5 +1,3 @@
-"""Construct adversarial chemistry controls independently of the acquired ions."""
-
 from __future__ import annotations
 
 import json
@@ -70,7 +68,6 @@ def legal(sid, graph):
 
 
 def match(targets, controls):
-    """Maximum cardinality. Minimize total active-bit gap before maximizing Tanimoto."""
     if not len(targets) or not len(controls):
         return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0), np.empty(0)
     a = np.bitwise_count(targets).sum(1, dtype=np.int32)

@@ -1,10 +1,3 @@
-"""Copy-closed spectral-library RAG adapter (`TreeCross-v6b`) reusing certified v3 `LibrarySidecar` & `LibraryDonorReadout`.
-
-Key property: separates formula-grouped backbone encoding (`h_base`, 3D `ann`, exact multi-scan fragment match) from
-full-bag `LibraryDonorReadout` (all formulas & candidates of a bag together so `ctx_gap`/`ctx_fgap`/`tan_rel` have
-zero cross-formula chunk distortion and `norag` + `rag` scores come from ONE backbone pass!).
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -25,20 +18,6 @@ from casmi.isoformer.model import ReLU2, _neg_mask
 
 
 class FormulaDonorDiffRefiner(nn.Module):
-    """Same-formula comparative regioisomer refiner fusing frozen TreeCross physics with SpecEmbed-ANN v2 donors.
-
-    Targets the dominant Top-5 -> Top-1 failure mode (93-97% same-formula regioisomer ties) using strictly
-    O(B*K*R) memory (no 4D K*K*R tensor):
-      1. Computes 10 leak-free, K-equivariant within-formula differential donor features (`w2_f_diff`, `w4_f_diff`,
-         `w4_f_gap`, `top1_f_diff`, `win_frac`, `f_tan_sd`, `s0_fgap`, `s0_fmargin`, `s_ana_fgap`, `s1_best`)
-         strictly over `analog_ok` (never `same_key` or `same_metric_key`).
-      2. Runs 1 QK-RMSNorm same-formula multi-head self-attention + ReLU2 FFN block over
-         `[LN(proj_h(h_base)), proj_pool(lib_out.pooled), proj_fdiff(f_diff)]`.
-      3. Emits a zero-init, `s1_best`-gated, EXACTLY within-formula zero-mean scalar refinement `r_regio`
-         (`== 0.0` identically when `library=None`, `~has_analog`, `s1_best==0`, or singleton formula), guaranteeing
-         zero cross-formula distortion and bit-exact NoRAG / SwapGuard preservation.
-    """
-
     N_FDIFF = 10
 
     def __init__(self, d_model: int, d_reg: int = 64, n_heads: int = 4, dropout: float = 0.10):
@@ -251,7 +230,6 @@ def assemble_sidecar_for_treecross(
     peak_local_pos: np.ndarray,
     peak_valid: np.ndarray,
 ) -> LibraryEvidence:
-    """Assemble certified `LibraryEvidence` directly from a v3 `LibrarySidecar` in TreeCross full-bag layout."""
     bag_ids = np.asarray(bag_ids, dtype=np.int64)
     cand_rows = np.asarray(cand_rows, dtype=np.int64)
     peak_sid = np.asarray(peak_sid, dtype=np.int64)
@@ -328,7 +306,6 @@ def apply_rag_head(
     explained_bag: torch.Tensor | None = None,
     bag_spec_gate: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, LibraryReadoutOut]:
-    """Run full-bag `LibraryDonorReadout` + optional `FormulaDonorDiffRefiner` + frozen `final_ln`/`score_head`."""
     assert model.lib_readout is not None
     with torch.autocast(h_base.device.type, enabled=False):
         h_f = h_base.float()
@@ -381,7 +358,6 @@ def compute_analog_zero_mean_loss(
     lib_out: LibraryReadoutOut | None,
     cand_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Zero-mean L2 regularizer on per-bag mean `r_lib_analog` preventing shift-invariant query-constant OOD drift."""
     zero = cand_valid.new_zeros((), dtype=torch.float32)
     if (
         lib_out is None
@@ -402,7 +378,6 @@ def multi_truth_list_ce(
     is_true: torch.Tensor,
     cand_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Listwise cross-entropy supporting >=1 true candidates per bag (uniform target over true rows)."""
     with torch.autocast(logits.device.type, enabled=False):
         log_p = F.log_softmax(logits.float().masked_fill(~cand_valid, -1e9), dim=-1)
         t_f = (is_true & cand_valid).float()
@@ -424,7 +399,6 @@ def compute_rag_aux_loss(
     *,
     is_true: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Compute decoupled analog + exact auxiliary ranking CE (`lib_aux_ce`) matching `isoformer`."""
     zero = elig.new_zeros((), dtype=torch.float32)
     if lib_out is None or readout is None or lib_out.s_analog is None or lib_out.s_exact is None:
         return zero

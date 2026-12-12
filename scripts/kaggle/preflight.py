@@ -1,34 +1,3 @@
-"""The CPU pre-flight a staged bundle passes before any upload or local end-to-end run. It runs under the Kaggle image's
-packages: a venv from kaggle/image-requirements.txt (scripts/kaggle/kaggle_env.sh), with the assets' wheels on the
-path, unpacked --no-deps as the kernel installs them. It checks five things:
-
-- every staged dataset's receipts verify, by the kernel's own `verify`;
-- every module the kernel can reach in each source tree imports. A tree's reach is the import closure of what the
-  kernel launches from it: function-level imports count, since the serving code defers most of them. `fserve.load`'s
-  `from casmi.one.ftrain import ...` reaches `casmi.optim` only from inside a function, so entry modules alone pass;
-- the qualification's own `--preflight` resolves its manifest.
-- each tree's interface smokes run: calls across modules that imports alone don't exercise (`SMOKES`). The e-m1
-  overlay imported cleanly and failed every inverse batch on Kaggle after 69 min (casmi-w1-writer v6, 2026-11-22):
-  its molgraph.py, staged from the live tree, no longer wrote the graph fields its frozen inverse/data.py collates.
-- the bundle is what the kernel's push attaches (kernel-metadata.json's `dataset_sources`), and serves the torch dev
-  measured: its runtime dataset (`casmi-torch.json`, `kaggle/build_assets.py --runtime`, required) pins uv.lock's torch
-  closure. Its wheels are unpacked beside the
-  assets', so the imports above run under the torch the kernel serves. The image's torch 2.10 against dev's 2.14
-  passed every import and failed omni's compiled edge count in Inductor, on the GPU only (e2e 22746, 2026-11-22).
-
-A failure here costs minutes of CPU. The same failure on Kaggle cost a 4 h T4 run: the S2o-nbL bundle's omni import,
-torch 2.10's `torch.compile` has no `recompile_limit`, 2026-11-22. The GPU check after it is scripts/kaggle/local_e2e.sh.
-
-The closure over-approximates: it includes imports in functions the run may never call. Read a failure there before
-deciding it can't fire. Each tree's count of failing modules over all its casmi modules (`import_sweep.py`) is
-printed too, as latent breakage off the reachable set.
-
-usage: /home/marvin/Documents/repositories/casmi/scripts/host/cpujob --mem 6G --threads 4 --name kaggle-preflight -- uv run python scripts/kaggle/preflight.py \
-           DATASET_DIR [DATASET_DIR ...]
-    The staged directories the kernel mounts (assets, overlay, writer release, qualification). Exits non-zero on any
-    failure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -103,8 +72,6 @@ print(json.dumps({"casmi": casmi.__file__, "failed": failed}))
 
 
 class Tree:
-    """A source tree the kernel runs: its import roots (the tree, then any others on its PYTHONPATH) and its seeds."""
-
     def __init__(self, label: str, roots: tuple[Path, ...], modules: tuple[str, ...], files: tuple[Path, ...] = (),
                  smokes: dict[str, str] | None = None):
         self.label, self.roots, self.modules, self.files = label, roots, modules, files
@@ -117,9 +84,6 @@ class Tree:
         return None
 
     def closure(self) -> list[str]:
-        """Every module of the tree's own packages that the seeds import, at any depth, transitively, except through
-        an `OFF_PATH` edge. `from casmi.x import y` adds `casmi.x.y` only if that file exists (else y is x's
-        attribute); a module the tree lacks otherwise stays in, so the probe fails on it as the run would."""
         self.parent: dict[str, str] = {}
         self.cut: set[tuple[str, str, str]] = set()
         seen: set[str] = set()
@@ -148,7 +112,6 @@ class Tree:
         return sorted(seen)
 
     def chain(self, name: str) -> str:
-        """How the seeds reach `name`: a shortest import chain, seed first."""
         out = [name]
         while parent := self.parent.get(out[-1].partition(":")[0]):
             out.append(parent)
@@ -156,9 +119,6 @@ class Tree:
 
 
 def imports(tree: ast.Module, package: str) -> set[tuple[str, bool, str]]:
-    """(absolute module name, whether it may name an attribute rather than a module, the enclosing function's dotted
-    name or "" at module level) of every import in `tree`: `import a.b` names a.b; `from a import b` names a, and a.b
-    if b is a submodule rather than a's attribute."""
     out: set[tuple[str, bool, str]] = set()
 
     def visit(node: ast.AST, scope: str) -> None:
@@ -208,9 +168,6 @@ def env(*paths: Path) -> dict:
 
 
 def runtime_skew(python: str, runtime: Path | None) -> list[str]:
-    """How the torch the bundle serves differs from uv.lock's, the one dev measured: the runtime dataset's pins
-    against the lock's closure, and what the image's interpreter then imports (its own torch, or the runtime's
-    unpacked beside the assets' wheels) against the runtime's pins. Empty when they all agree."""
     spec = importlib.util.spec_from_file_location("build_assets", HERE / "kaggle/build_assets.py")
     build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(build)
@@ -232,9 +189,6 @@ def runtime_skew(python: str, runtime: Path | None) -> list[str]:
 
 
 def mirror_python(lock: int, timeout: float | None = None) -> str:
-    """The mirror venv's python, synced back to the image (`kaggle_env.sh`), under `hold_venv`'s `lock`: the script
-    inherits the descriptor and is told its number (`LOCK_FD`), so its own flock is granted at once. Opening the lock
-    afresh would block on this process's hold forever (a self-deadlock, 68f63c8c until 2a0ae5d9)."""
     return subprocess.run([HERE / "scripts/kaggle/kaggle_env.sh", VENV], check=True, stdout=subprocess.PIPE, text=True,
                           pass_fds=(lock,), env={**os.environ, LOCK_FD: str(lock)},
                           timeout=timeout).stdout.strip().splitlines()[-1]
@@ -242,13 +196,6 @@ def mirror_python(lock: int, timeout: float | None = None) -> str:
 
 @contextmanager
 def hold_venv() -> Iterator[int]:
-    """Hold the mirror venv for the whole check, as `local_e2e.sh` holds it for a run (the same `VENV.lock`): its
-    `kaggle_env.sh` sync would otherwise undo, mid-run, the wheels and runtime a running e2e kernel installed into
-    it, and a run's install would change the interpreter this checks under. Yields the lock's descriptor, which
-    `mirror_python` passes down to `kaggle_env.sh`, as `local_e2e.sh` passes its fd 9.
-
-    It never waits for the lock: under `cpujob` a wait would hold admitted memory while the pool queues behind it. A
-    held venv exits `BUSY` at once, and `preflight.sh` waits for the lock outside the pool and tries again."""
     VENV.parent.mkdir(parents=True, exist_ok=True)
     with Path(f"{VENV}.lock").open("w") as lock:
         try:
@@ -261,9 +208,6 @@ def hold_venv() -> Iterator[int]:
 
 
 def unpacked(python: str, runtime: Path, verify) -> Path:
-    """`runtime`'s site directory (or its wheels, unpacked --no-deps), once per release: 2.9 GB of wheels take minutes to unpack, and every
-    preflight of a bundle reads the same ones. Keyed by the digest of its receipts, which are checked first, so a
-    restaged runtime unpacks anew and a damaged one is never cached. One unpack at a time across worktrees."""
     key = hashlib.sha256((runtime / "casmi-release.json").read_bytes()).hexdigest()[:16]
     target = RUNTIMES / key
     RUNTIMES.mkdir(parents=True, exist_ok=True)
@@ -288,8 +232,6 @@ def unpacked(python: str, runtime: Path, verify) -> Path:
 
 
 def attached(datasets: list[Path]) -> list[str]:
-    """How the staged datasets differ from what the writer kernel's push attaches (kernel-metadata.json's
-    `dataset_sources`): the preflight checks the bundle the kernel will mount, or it checks nothing."""
     sources = set(json.loads((HERE / "kaggle/writer/kernel-metadata.json").read_text())["dataset_sources"])
     staged = {json.loads((d / "dataset-metadata.json").read_text())["id"]: d for d in datasets
               if (d / "dataset-metadata.json").is_file()}
@@ -304,7 +246,7 @@ def caches(datasets: list[Path]) -> set[Path]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("datasets", nargs="+", type=Path)
     datasets = [d.resolve() for d in ap.parse_args().datasets]
     with hold_venv() as lock:

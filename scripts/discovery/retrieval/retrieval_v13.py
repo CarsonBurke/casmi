@@ -1,5 +1,3 @@
-"""Authenticated W1 drawing projection without score or answer access."""
-
 import argparse
 import json
 from pathlib import Path
@@ -128,7 +126,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("profile", "pack"))
     with usage.Scope() as scope:
         pack(p.parse_args().command == "profile")

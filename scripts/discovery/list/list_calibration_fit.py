@@ -1,5 +1,3 @@
-"""Train the physical likelihood and list correction on the same authenticated FIT rows."""
-
 from __future__ import annotations
 
 import json

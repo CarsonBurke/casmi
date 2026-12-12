@@ -1,5 +1,3 @@
-"""Where the shipped two-Forward ranker drops information. Frozen, exposed panels only."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ EPS = 1e-10
 
 
 def possible_scalar(intercept, residual):
-    """Can row 0 weakly outrank every rival for any shared nonnegative multiplier?"""
     need = intercept[1:] - intercept[0] - EPS
     gain = residual[0] - residual[1:]
     if np.any((gain == 0) & (need > 0)):
@@ -33,13 +30,6 @@ def possible_scalar(intercept, residual):
 
 
 def ruled_out(intercept, covered, n, weight):
-    """Sufficient impossibility even with arbitrary new evidence on the same rows.
-
-    n is the number of finite listed rows in the formula (including nonmembers).
-    Before clipping a vector of sample z scores has norm sqrt(n-1) and zero
-    sum. The pair contrast has norm sqrt(2), an individual contrast to an
-    uncovered neutral row has norm sqrt(1-1/n) after centering.
-    """
     magnitude = min(4.0, (n - 1) / np.sqrt(n)) if n else 0.0
     pair = min(8.0, np.sqrt(2 * max(0, n - 1)))
     diff = np.where(covered[0] & covered[1:], pair, (covered[0] | covered[1:]) * magnitude)
@@ -47,7 +37,6 @@ def ruled_out(intercept, covered, n, weight):
 
 
 def strict_wins(values, truth):
-    """Per-engine strict wins with an observed truth and at least one observed rival."""
     a = np.max(np.where(np.isfinite(values[truth]), values[truth], -np.inf), axis=0, initial=-np.inf)
     b = np.max(np.where(np.isfinite(values[~truth]), values[~truth], -np.inf), axis=0, initial=-np.inf)
     eligible = np.isfinite(a) & np.isfinite(b)
@@ -55,7 +44,6 @@ def strict_wins(values, truth):
 
 
 def source_rr(truth, keys):
-    """Rows in descending final order for one source, keeping the first issued alias."""
     hit = np.flatnonzero(truth)
     if len(hit) == 0:
         return 0.0
@@ -64,7 +52,6 @@ def source_rr(truth, keys):
 
 
 def tie_counts(slots, mod, final):
-    """Test the strict-position assumption behind the member bounds."""
     members = (
         slots.select("qid", "formula", "release", "member", "written")
         .with_columns(mod["__u_member"])
@@ -210,7 +197,6 @@ def summary(arm, slots, mod, hyp_score, no_hyp, design, engines, final, judge):
 
 
 def paired_isolation(name, raw, judge, variants, sf, corrected_ko):
-    """Check both readers on original and corrected tapes, isolating owner coverage effects."""
     expected = {
         "h1": [(0.5576687497545101, 0.5578124431117832)] * 2,
         "np500": [(0.8336820390106296, 0.836247741728964), (0.8351307838931981, 0.836334231411863)],
@@ -289,7 +275,7 @@ def measure(name, module, bundle, sf, *, corrected_parent=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--corrected",
         action="store_true",

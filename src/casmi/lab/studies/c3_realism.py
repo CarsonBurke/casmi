@@ -1,16 +1,3 @@
-"""How far does class-3 generation recall depend on the truth having a close known relative?
-
-Eval C3 truths are known structures removed from retrieval, so their near relatives (glycosides,
-methyl ethers, stereo series from the same paper) usually remain in COCONUT/LOTUS and seed the
-generator. Hidden-test C3 molecules may be more novel. Per C3 query we compute the truth's nearest
-neighbour Tanimoto (Morgan r2, 2048 bits) to the generator's seed universe (COCONUT and LOTUS
-structures with the truth's own ik14 removed) and report generation recall, and the generated
-haystack size, by similarity band. The recall curve lets any assumed novelty distribution of the
-hidden C3 molecules be turned into an expected C3 recall.
-
-    uv run python -m casmi.studies.c3_realism [--eval-dir data/eval_v2]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +21,6 @@ def _ik14(smiles: str) -> str | None:
 
 
 def nearest(queries: np.ndarray, base: np.ndarray, exclude: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """Per query row: max Tanimoto to `base` rows other than `exclude[i]`, and that row's index."""
     base_pop = np.bitwise_count(base).sum(1)
     best, arg = np.zeros(len(queries)), np.full(len(queries), -1)
     for i, q in enumerate(queries):

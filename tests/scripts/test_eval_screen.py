@@ -1,5 +1,3 @@
-"""Attacks on the public-transfer development screen using tiny in-memory inputs."""
-
 import json
 
 import numpy as np

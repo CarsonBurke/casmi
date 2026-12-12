@@ -1,5 +1,3 @@
-"""Conditional contributions of matched peaks at six frozen abundance thresholds."""
-
 import numpy as np
 import torch
 

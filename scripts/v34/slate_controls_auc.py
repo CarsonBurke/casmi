@@ -1,5 +1,3 @@
-"""Family bootstrap for AUC between owners scored by the same fitted model."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from casmi.eval.replay import require
 
 
 def family_draws(family, draws):
-    """Column zero is the observed population. Reuse multiplicities across all arms."""
     groups, owner = np.unique(family, return_inverse=True)
     n = len(groups)
     rng = np.random.default_rng(20261211)
@@ -17,7 +14,6 @@ def family_draws(family, draws):
 
 
 def concordance(positive, negative, score, weights):
-    """Count winning pairs and half of ties without a quadratic owner join."""
     order = negative[np.argsort(score[negative])]
     lower = np.searchsorted(score[order], score[positive], side="left")
     upper = np.searchsorted(score[order], score[positive], side="right")
@@ -34,7 +30,6 @@ def interval(values):
 
 
 def compare(target, strata, scores, weights, *, contrast=("joint", "placebo")):
-    """Pool within-fit pair counts. Unsupported strata add no wins and no pairs."""
     require(
         target.dtype == bool
         and target.shape == strata.shape == (len(weights),)

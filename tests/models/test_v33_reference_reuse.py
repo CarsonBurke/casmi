@@ -1,5 +1,3 @@
-"""Adversarial tie and masking tests for the shared quota/template retrieval path."""
-
 import numpy as np
 import pytest
 from test_reflib_v2 import _write_lib

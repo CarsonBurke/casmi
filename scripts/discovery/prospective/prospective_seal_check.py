@@ -1,5 +1,3 @@
-"""Verify closed transport custody. No observation-release or grading API."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Unit tests for Issuer v3.0 (Unified Exact-Key Finalist Posterior across ALL Routes)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -218,7 +216,6 @@ def test_zero_val_fold_leakage() -> None:
 
 
 def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
-    """P1 #2 regression: duplicating a Pass-2 candidate on an empty-DB slate must have 0.0 ULP score effect."""
     df, own, folds = _make_synthetic_slate(n_queries=25)
     feats = extract_clean_slim_features(df, slim_engines=True)
     cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
@@ -266,7 +263,6 @@ def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
 
 
 def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
-    """P1 regression: OOF cache loader must fail closed on row-shuffled or missing-fingerprint caches."""
     import pytest
 
     from casmi.specworld.exact_key_issuer import (
@@ -298,7 +294,6 @@ def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
 
 
 def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Path) -> None:
-    """Round-3 P1 regression: swapping two rows sharing (qid, metric_key, fold) OR replacing the parquet at the same path must raise ValueError."""
     import pytest
 
     from casmi.specworld.exact_key_issuer import (
@@ -345,7 +340,6 @@ def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Pa
 
 
 def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path) -> None:
-    """Round-4 P1 regression: mutating ONLY W1 truth labels or config flags must raise ValueError."""
     import pytest
 
     from casmi.specworld.exact_key_issuer import (
@@ -378,7 +372,6 @@ def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path)
 
 
 def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
-    """Round-5 P1 regression: fresh base fitting vs precomputed_base_model_dir (or modified base fold files) must raise ValueError."""
     import pytest
 
     from casmi.specworld.exact_key_issuer import (
@@ -413,7 +406,6 @@ def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
 
 
 def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: Path) -> None:
-    """Round-6 P1 regression: saving the OOF cache inside precomputed_base_model_dir must not self-invalidate on reload."""
     from casmi.specworld.exact_key_issuer import (
         load_base_oof_cache,
         oof_cache_fingerprint,
@@ -443,7 +435,6 @@ def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: P
 
 
 def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
-    """Issuer v3.2: rival-specific DB gaps are 0.0 ULP decoupled from fg_eff (>0) and strictly zero-anchored."""
     df, _, _ = _make_synthetic_slate(n_queries=10)
     feats = extract_clean_slim_features(df, slim_engines=True)
     n = len(feats.qids)
@@ -475,7 +466,6 @@ def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
 
 
 def test_v32_specuni_prefix_resolution() -> None:
-    """Issuer v3.2: extra physics sensor resolution prefers plug_ + su33_ -> su32_ -> su31_."""
     from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
 
     a31 = np.array([1.0, 2.0])
@@ -496,7 +486,6 @@ def test_v32_specuni_prefix_resolution() -> None:
 
 
 def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
-    """P1 #1 regression: plug_su33_score and plug_sdelta_score must be NON-ZERO in finalist matrices."""
     df, _, _ = _make_synthetic_slate(n_queries=8, seed=101)
     df = df.with_columns(
         pl.when(pl.col("is_db")).then(pl.lit(1.0)).otherwise(pl.lit(3.5)).alias("su33_score"),
@@ -536,7 +525,6 @@ def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
 
 
 def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
-    """P1 #2 + Round-2 P1 #1 regression: 5-fold ensemble relative DB log-odds must be invariant across fg_eff in {0.25, 0.5, 1.0}."""
     from dataclasses import replace
 
     from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
@@ -589,7 +577,6 @@ def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
 
 
 def test_v32_load_fails_closed_on_schema_version_mismatch(tmp_path: Path) -> None:
-    """Round-2 P1 #2 regression: loading a bundle with missing or mismatched schema_version must raise ValueError."""
     import json
 
     import pytest
@@ -619,7 +606,6 @@ def test_v32_load_fails_closed_on_schema_version_mismatch(tmp_path: Path) -> Non
 
 
 def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
-    """Round-3 P1 regression: omitted DB tail keys must anchor strictly to min(db_finalists), keeping ALL DB finalist-to-tail gaps invariant across fg_eff in {0.25, 0.5, 1.0}."""
     from dataclasses import replace
 
     from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
@@ -726,7 +712,6 @@ def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
 
 
 def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
-    """Round-4 P1 regression: C1-promoted DB key anchors strictly to max(db_scores), keeping promoted DB finalist-to-tail gaps invariant across fg_eff in {0.25, 0.5, 1.0} even when a non-DB candidate outscores DB before promotion."""
     from dataclasses import replace
 
     from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
@@ -844,7 +829,6 @@ def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
 
 
 def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> None:
-    """P1 #3 regression: loading a legacy 24-feature v3.1 bundle must raise ValueError at load() time."""
     import json
 
     import pytest
@@ -870,7 +854,6 @@ def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> No
 
 
 def test_v32_oof_cache_fingerprint_invalidates_on_e2e_eq_mode_and_parquet_hash(tmp_path: Path) -> None:
-    """oof_cache_fingerprint must change on e2e_eq_mode, e2e_eq_dir, or verified parquet bytes, and fail closed on missing/invalid inputs."""
     import pytest
 
     from casmi.specworld.exact_key_issuer import oof_cache_fingerprint
@@ -918,7 +901,6 @@ def test_v32_oof_cache_fingerprint_invalidates_on_e2e_eq_mode_and_parquet_hash(t
 
 
 def test_v32_config_e2e_eq_mode_sync_and_conflict_fail_closed() -> None:
-    """ExactKeyIssuerConfig must sync e2e_eq_mode with base_cfg and fail closed on conflicts or invalid modes."""
     import pytest
 
     c1 = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True, e2e_eq_mode="coalesce_sawri"))
@@ -946,7 +928,6 @@ def test_v32_config_e2e_eq_mode_sync_and_conflict_fail_closed() -> None:
 
 
 def _write_verified_e2e_eq_dir(eq_dir: Path, w1_eq_df: pl.DataFrame) -> Path:
-    """Create a provenance-verified synthetic e2e_eq export dir and return its canonical `w1.parquet`."""
     import json
 
     from casmi.specworld.clean_slim_issuer import (
@@ -973,7 +954,6 @@ def _write_verified_e2e_eq_dir(eq_dir: Path, w1_eq_df: pl.DataFrame) -> Path:
 
 
 def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -> None:
-    """UnifiedExactKeyIssuer.issue_top25 must apply coalesce_sawri when verified parquets are supplied and fail closed when missing."""
     import pytest
 
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=94)
@@ -1012,7 +992,6 @@ def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -
 
 
 def test_v32_issue_top25_e2e_eq_fails_closed_on_tampered_or_unverified_parquet(tmp_path: Path) -> None:
-    """Serving P1 regression: UnifiedExactKeyIssuer.issue_top25() must reject unverified, tampered, or alias e2e_eq parquets fail-closed."""
     import pytest
 
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
@@ -1060,7 +1039,6 @@ def test_v32_issue_top25_e2e_eq_fails_closed_on_tampered_or_unverified_parquet(t
 
 
 def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp_path: Path) -> None:
-    """Round-2 P1 regression: inline e2e_*_eq_score columns on df with only an ordinary physics sidecar (or no e2e_eq parquet) must fail closed, and inline columns must be dropped before attaching a verified e2e_eq parquet."""
     import pytest
 
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
@@ -1113,7 +1091,6 @@ def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp
 
 
 def test_v32_issue_top25_e2e_eq_ignores_bogus_inline_shift_temp_cols(tmp_path: Path) -> None:
-    """Round-3 P1 regression: pre-existing __e2e_shift_* temp columns on df must be dropped before joining DB alignment shifts (exact 0.0 ULP parity with clean df)."""
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
 
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=97)
@@ -1151,7 +1128,6 @@ def test_v32_issue_top25_e2e_eq_ignores_bogus_inline_shift_temp_cols(tmp_path: P
 
 
 def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatch) -> None:
-    """train_eval_exact_key_issuer must reuse SHIP-verified fail-closed provenance and panel resolver."""
     import sys
 
     import pytest
@@ -1186,7 +1162,6 @@ def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatc
 
 
 def test_v33_continuous_c1_joint_model_and_pair_floor_gate() -> None:
-    """Issuer v3.3: continuous C1xPhysics joint log-odds respects c1_pair_floor (zeroing negative-pair SwapGuard decoys) and promotes continuous C1+physics support smoothly without hard 0.65/0.85 cliffs."""
     from casmi.specworld.exact_key_issuer import (
         build_query_finalist_slates,
         fit_c1_joint_model,
@@ -1253,7 +1228,6 @@ def test_v33_continuous_c1_joint_model_and_pair_floor_gate() -> None:
 
 
 def test_v33_five_engine_db_gaps_zero_anchored_and_fg_eff_invariant() -> None:
-    """Issuer v3.3: all 5 per-engine DB gaps & db_eng_r1_gap are strictly zero-anchored (<=0 on DB, max_db==0, 0 on non-DB) and 0.0 ULP invariant to fg_eff > 0."""
     from casmi.specworld.exact_key_issuer import build_query_finalist_slates
 
     df, _, _ = _make_synthetic_slate(n_queries=6, seed=134)
@@ -1285,7 +1259,6 @@ def test_v33_five_engine_db_gaps_zero_anchored_and_fg_eff_invariant() -> None:
 
 
 def test_v33_c1_joint_model_roundtrip_and_schema_v33_fail_closed(tmp_path: Path) -> None:
-    """Issuer v3.3: C1JointModel round-trips 0.0 ULP via save/load, and load() fails closed on legacy v3.2_r3 schema_version."""
     import json
 
     import pytest
@@ -1337,7 +1310,6 @@ def test_v33_c1_joint_model_roundtrip_and_schema_v33_fail_closed(tmp_path: Path)
 
 
 def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None:
-    """codex-retainer P1 #1 regression: strict OOF mode (`c1_models_by_qid`) must NEVER fall back to in-sample `c1_joint_models` when a query's opposite-fold fit is missing/empty (must emit exact neutral 0.0), and `train_exact_key_fold` with rich C1 v5 columns must have 0.0 ULP zero `val_fold` label leakage."""
     from casmi.specworld.exact_key_issuer import (
         build_query_finalist_slates,
         fit_c1_joint_model,
@@ -1405,7 +1377,6 @@ def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None
 
 
 def test_v33_load_fails_closed_on_corrupted_c1_joint_model_dims_or_nan(tmp_path: Path) -> None:
-    """codex-retainer P1 #2 regression: load() must fail closed with ValueError when c1_joint_model has truncated coef (9 vs 10), mismatched feature names, or non-finite/non-positive stats."""
     import json
 
     import pytest
@@ -1459,7 +1430,6 @@ def test_v33_load_fails_closed_on_corrupted_c1_joint_model_dims_or_nan(tmp_path:
 
 
 def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
-    """codex-retainer Round-2 REVISE regression: C1JointModel features (`x_c1`, `c1_joint_prob_fin`, `db_c1_joint_ev`) must be 0.0 ULP identical between booster-free training slates and booster-selected serving slates (zero train/serve skew!)."""
     from casmi.specworld.exact_key_issuer import build_query_finalist_slates, fit_c1_joint_model
 
     rng = np.random.default_rng(3302)
@@ -1557,7 +1527,6 @@ def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
 
 
 def test_v34_isodiff_zero_ulp_base_lgbm_invariance(tmp_path: Path) -> None:
-    """Issuer v3.4: attaching IsoDiff-v3 sidecar leaves 96-row base LGBM matrices (x_phys/x_full/x_nondb_sa/phys_consensus) 0.0 ULP identical."""
     from casmi.specworld.clean_slim_issuer import attach_isodiff_parquets
 
     df, _, _ = _make_synthetic_slate(n_queries=8, seed=140)
@@ -1590,7 +1559,6 @@ def test_v34_isodiff_zero_ulp_base_lgbm_invariance(tmp_path: Path) -> None:
 
 
 def test_v34_isodiff_db_fg_eff_invariance_and_unscored_neutral_anchor() -> None:
-    """Issuer v3.4: db_isodiff_gap/db_isodiff_score_gap are zero-anchored, 0.0 ULP invariant to fg_eff > 0, and anchor unscored DB finalists at neutral mean (no -20 cliff, never beating winners)."""
     from casmi.specworld.exact_key_issuer import build_query_finalist_slates
 
     df, _, _ = _make_synthetic_slate(n_queries=4, seed=141)
@@ -1656,7 +1624,6 @@ def test_v34_isodiff_db_fg_eff_invariance_and_unscored_neutral_anchor() -> None:
 
 
 def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_closed(tmp_path: Path) -> None:
-    """Issuer v3.4: duplicate/reversed rows are 0.0 ULP invariant, oof_cache_fingerprint binds isodiff_parquets, and load() rejects v3.3_r2."""
     import json
 
     import pytest
@@ -1721,7 +1688,6 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
 
 
 def test_v34_r2_su33_s_duel_best_s1u_centering_and_c1_in_u_full_invariance() -> None:
-    """Issuer v3.4_r2: db_su33_duel_gap is zero-anchored & fg_eff invariant, best_s1u_v5 is centered (non-constant), and c1_in_u_full=False leaves x_full 0.0 ULP invariant to C1."""
     from casmi.specworld.exact_key_issuer import OUT_FEATURE_NAMES, build_query_finalist_slates
 
     df, _, _ = _make_synthetic_slate(n_queries=6, seed=143)
@@ -1759,7 +1725,6 @@ def test_v34_r2_su33_s_duel_best_s1u_centering_and_c1_in_u_full_invariance() -> 
 
 
 def test_v34_r3_oof_meta_models_zero_insample_fallback_and_disjoint_folds() -> None:
-    """Retainer P1 #1: _compute_disjoint_oof_meta_preds rejects in-sample fold overlap and emits exact neutral (0.5, 0.0) when a fold cannot be fit."""
     import pytest
 
     from casmi.specworld.clean_slim_issuer import DB_ABSENT_FEATURE_NAMES, SA_ARBITER_FEATURE_NAMES
@@ -1785,7 +1750,6 @@ def test_v34_r3_oof_meta_models_zero_insample_fallback_and_disjoint_folds() -> N
 
 
 def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Path) -> None:
-    """Retainer P1 #2: UnifiedExactKeyIssuer.load() fails closed on sd <= 0 or non-finite normalization scales."""
     import json
 
     import pytest
@@ -1853,7 +1817,6 @@ def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Pa
 
 
 def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Path) -> None:
-    """Retainer P1 #3: verify_isodiff_provenance and attach_isodiff_parquets fail closed on missing/tampered provenance or mismatched finalist roster."""
     import hashlib
     import json
 
@@ -2008,7 +1971,6 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
 
 
 def test_v34_r3_fixed_oof_boosting_rounds_independent_of_base_log() -> None:
-    """Retainer P1 #1 (fcf19603): outer OOF base boosters use cfg.oof_it_* fixed deterministic rounds, never early-stopped base_log counts."""
     df, own, folds = _make_synthetic_slate(n_queries=15, seed=148)
     feats = extract_clean_slim_features(df, slim_engines=True)
     cfg = ExactKeyIssuerConfig(
@@ -2026,7 +1988,6 @@ def test_v34_r3_fixed_oof_boosting_rounds_independent_of_base_log() -> None:
 
 
 def test_v34_r4_live_vs_offline_serving_parity_su34_and_no_c1_in_u_full(tmp_path: Path) -> None:
-    """Retainer P1 #1 (b018e3b6): live serve.py supports su34_* & c1_in_u_full=False with exact Top-25 parity vs offline Issuer v3.4_r4."""
     import csv
 
     from casmi.v15_clean.serve import _resolve_specuni_col_prefix, issue_v15_top25_and_submission
@@ -2089,7 +2050,6 @@ def test_v34_r4_live_vs_offline_serving_parity_su34_and_no_c1_in_u_full(tmp_path
 
 
 def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> None:
-    """Retainer P1 #2 (b018e3b6): missing C1 override dir/files fail closed, and SpecUni + C1 SHA-256 provenance is captured."""
     import hashlib
     import json
 
@@ -2130,7 +2090,6 @@ def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> 
 
 
 def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path: Path) -> None:
-    """Retainer live-wiring (a4cb4ae3): SpecUni v34 + IsoDiff-v3 pinned digests, fail-closed missing/zero IsoDiff guard, and exact live-vs-offline Top-25 parity."""
     import csv
 
     import pytest
@@ -2228,7 +2187,6 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
 
 
 def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_path: Path) -> None:
-    """Retainer e9006a79 regression: exercise `_score_isodiff_v3_live` with real GatheredStore + build_full_spectra, verify exact uncentered `fwd6v2_lce_bilat + delta_score` parity, and verify launcher/Stage-B `--isodiff-v3-ckpt` forwarding."""
     import importlib.util
 
     import torch
@@ -2394,7 +2352,6 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
 
 
 def test_isodiff_v3_scan_selector_filters_empty_before_16_cap(tmp_path: Path) -> None:
-    """Retainer c6149ab5 P1: 17 scans (1 empty + 16 valid) must retain all 16 valid scans, matching replay."""
     import torch
 
     from casmi.isodiff_v3.infer_fwd6v2 import select_isodiff_scans
@@ -2476,7 +2433,6 @@ def test_isodiff_v3_scan_selector_filters_empty_before_16_cap(tmp_path: Path) ->
 
 
 def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_closed(tmp_path: Path) -> None:
-    """P0 #1 regression: live serving survives isolated `status=2` null E2E-eq rows without NaN, while failing closed if >10% are null or allow_partial_stagea=False."""
     import csv
 
     import pytest
@@ -2549,7 +2505,6 @@ def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_close
 
 
 def test_v17_dual_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) -> None:
-    """v17: dual-column extra-physics parquet (su33_* + su35p1_* + sdelta_score) ingests all columns cleanly and resolves su35p1_s_duel first."""
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
     from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
 
@@ -2595,7 +2550,6 @@ def test_v17_dual_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) 
 
 
 def test_v18_su36_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) -> None:
-    """v18: su36_* extra-physics parquet ingests cleanly and resolves su36_s_duel ahead of su35p1_/su34_."""
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
     from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
 

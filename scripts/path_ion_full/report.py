@@ -1,5 +1,3 @@
-"""Read the fixed generative PathIon endpoint on the signed held lanes."""
-
 from __future__ import annotations
 
 import argparse
@@ -187,7 +185,7 @@ def run(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--scores", type=Path, required=True)

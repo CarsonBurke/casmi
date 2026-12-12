@@ -1,5 +1,3 @@
-"""Control only the floating-point order of the historical CLS precursor sum."""
-
 from __future__ import annotations
 
 import json
@@ -56,8 +54,6 @@ def cpu():
 
 
 class FixedMass(torch.nn.Module):
-    """Supply the CPU value of each peak-weighted precursor for every intervention."""
-
     def __init__(self, model, batch):
         super().__init__()
         self.original = model

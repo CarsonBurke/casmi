@@ -1,9 +1,3 @@
-"""Project recurrence channels once on historical development acquisitions.
-
-The authenticated supplement stores only added coordinates. Loading it
-reconstructs the original sparse vectors in order with no re-encoding.
-"""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

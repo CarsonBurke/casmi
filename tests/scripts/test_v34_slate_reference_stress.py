@@ -1,5 +1,3 @@
-"""Closed-form conditional predictions for two identical drawings and one rival."""
-
 import hashlib
 import json
 from math import fsum, sqrt, tanh
@@ -49,7 +47,6 @@ def drawings(weight):
 
 
 def reference(weight):
-    """A minus B. The opposed ±160 terms cancel only in the uniform sum."""
     common = 0.5 * sqrt(weight)
     shift = common * (5 - 0.125) / (0.25 + 5 * common)
     norm = max(1e-8, sqrt(20) * weight)

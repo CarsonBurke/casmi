@@ -1,5 +1,3 @@
-"""Frozen rotation transfer and score-direction diagnostic against unused real proposals."""
-
 import json
 
 import numpy as np

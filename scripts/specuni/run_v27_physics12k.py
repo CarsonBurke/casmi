@@ -1,25 +1,3 @@
-"""End-to-end pipeline for SpecUni v27 (`12k` Stage-2a + `SpecEmbed-v2` 406k Centered/SwapGuard Stage-2b).
-
-Combines our two biggest breakthroughs on top of our all-time Zero-CE Head-1 trunk
-(`runs/specuni/v23_scale384_stage1/ema_stage2a.pt`, 217/217 bit-identical `forward_v5.*` +
-10/10 warm `latent_ce_est.*`):
-  1. `v26` Physics Upgrades (`use_bilat_unmatched=True`, `use_frag_tree_pair_bias=True`,
-     `use_peak_residual_duel=True`, serving `use_zeroce_multice_head1=False`) trained for
-     **12,000 Stage-2a steps** (`B=8, K=20, S=4`, 100% S3, `ce_drop_prob=0.45`, `--s3-perm-weight 0.28`)
-     to close `v26`'s `-0.020` `H1 r_cross` gap vs `v21` while tightening SwapGuard `median_rho`.
-  2. V4-clean `SpecEmbed-ANN v2` (`406k library_open_v2`) Union-RAG + `C1PeakFormer v3` Stage-2b
-     (`--c1-gate-scale 8.0 --c1-lr-scale 1.5 --c1-min-prob 0.70`) with:
-       - Zero-mean `r_lib_analog` centering (`--analog-mean-weight 0.02`, eliminating the
-         `+9.5..+15.0` query-constant drift diagnosed in `stage2b-sev2-406k`), and
-       - Leak-free cross-bag SwapGuard regularization (`--sg-perm-bags 8 --sg-perm-weight 0.10
-         --sg-perm-var-weight 0.0`).
-  3. Full 5-panel eager eval on `SEv2-406k` sidecars (`--no-compile --batch-queries 1`, TTA ON),
-     Zero-CE diagnostic (`H1-ZeroCE` & `NP500-ZeroCE` vs `v21_sev2_pf3` & `v26_physics_sev2_pf3`),
-     RAG+C1 SwapGuard, drift/spike forensics, paired 5,000-draw family-cluster bootstraps, and blends.
-
-NEVER touches sealed `H2` (`data/splits/h2_frozen_20261127/`). ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -66,7 +44,6 @@ def _assert_inputs_present(sidecar_root: Path, c1_cache_dir: Path) -> None:
 
 
 def _drift_and_spike_audit(df: pl.DataFrame) -> dict:
-    """Measure rag-norag drift (mean, q_mean_sd, q_d_sd, std_ratio) and spike counts."""
     if "specuni_rag" not in df.columns or "specuni_score" not in df.columns:
         return {}
     d = (df["specuni_rag"] - df["specuni_score"]).to_numpy().astype(np.float64)
@@ -182,7 +159,6 @@ def _score_sev2_ref_panels(
     out_dir: Path,
     device: torch.device,
 ) -> None:
-    """Score H1-k128, NP500-k128, and W1 on SEv2-406k sidecars for a reference checkpoint (idempotent)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     need_h1 = not (out_dir / "h1_k128.parquet").is_file()
     need_np = not (out_dir / "np500_k128.parquet").is_file()
@@ -556,7 +532,6 @@ def _run_zeroce_diagnostic(
     out_dir: Path,
     device: torch.device,
 ) -> dict:
-    """Evaluate H1-ZeroCE and NP500-ZeroCE (query CE=NaN) on SEv2-406k sidecars."""
     t_z0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     panels: dict[str, dict] = {}

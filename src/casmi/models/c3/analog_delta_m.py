@@ -1,17 +1,3 @@
-"""Fast, deterministic RDKit 1-step exact-Δm biosynthetic natural-product C3 editor.
-
-Given a query's target neutral mass (or top-K candidate formulas) and a list of
-spectrally matched seed analogs ``(seed_smiles, seed_sim, seed_source)`` — from
-either an external spectral library (e.g. ``clean_lib``) or within-batch
-``batch_bp`` neighbors — matches ``Δm = target_mass - exact_mass(seed)`` within
-``±20 ppm`` against the 22 standard ``±`` biosynthetic 1-step natural-product
-transformations, applies single-site RDKit graph edits with symmetry pruning and
-strict valence/sanitization checks, deduplicates by canonical ``metric_key``,
-and ranks candidates by seed similarity + biosynthetic edit plausibility.
-
-Zero truth leakage, zero forbidden columns, deterministic ordering.
-"""
-
 from __future__ import annotations
 
 import math
@@ -33,8 +19,6 @@ RDLogger.DisableLog("rdApp.*")
 
 @dataclass(frozen=True)
 class AnalogSeed:
-    """A spectrally matched seed structure (external library or within-batch neighbor)."""
-
     smiles: str
     sim: float
     source: str = "unknown"
@@ -42,8 +26,6 @@ class AnalogSeed:
 
 @dataclass(frozen=True)
 class BiosyntheticOp:
-    """One of the 22 standard biosynthetic NP 1-step transformations (unsigned)."""
-
     name: str
     formula_delta: str
     mass_delta: float
@@ -56,8 +38,6 @@ class BiosyntheticOp:
 
 @dataclass(frozen=True)
 class AnalogDeltaMCandidate:
-    """One deduplicated exact-Δm 1-step biosynthetic edit candidate."""
-
     smiles: str
     metric_key: str
     ik14: str
@@ -247,16 +227,6 @@ def match_delta_m_ops(
     seed_formula_counts: dict[str, int] | None = None,
     target_formula_counts_list: Sequence[dict[str, int]] | None = None,
 ) -> list[tuple[BiosyntheticOp, int, float]]:
-    """Match ``delta_mass = target_mass - seed_mass`` against the 22 ``±`` biosynthetic ops.
-
-    Returns a deterministic list of ``(op, sign, delta_ppm)`` where ``sign`` is ``+1`` or ``-1``
-    and ``delta_ppm = (signed_op_mass - delta_mass) / max(target_mass, 1.0) * 1e6``
-    (equivalently ``(product_mass - target_mass) / target_mass * 1e6``).
-
-    When ``target_formula_counts_list`` and ``seed_formula_counts`` are provided, an op matches
-    iff its signed formula delta exactly equals ``target_formula - seed_formula`` for at least
-    one target formula (preventing high-mass isobaric false positives).
-    """
     if target_formula_counts_list and seed_formula_counts is not None:
         allowed_deltas: list[tuple[tuple[tuple[str, int], ...], float]] = []
         for tf in target_formula_counts_list:
@@ -296,7 +266,6 @@ def match_delta_m_ops(
 
 
 def _sanitize_to_smiles(rw: Chem.RWMol) -> tuple[Chem.Mol, str] | None:
-    """Sanitize an edited RWMol, verify neutrality/connectedness, and return ``(mol, canon_smiles)``."""
     mol = rw.GetMol()
     try:
         Chem.SanitizeMol(mol)
@@ -319,7 +288,6 @@ def _canonical_ranks(mol: Chem.Mol) -> tuple[int, ...]:
 
 
 def _site_host_bonus(op_name: str, host_atom: Chem.Atom) -> float:
-    """Small biosynthetic site-plausibility bonus (strictly deterministic)."""
     sym = host_atom.GetSymbol()
     if op_name in ("C6H10O5", "C5H8O4", "C6H10O4", "C6H8O6", "C2H2O", "galloyl", "coumaroyl", "feruloyl", "caffeoyl"):
         if sym == "O":
@@ -347,7 +315,6 @@ def _attach_group(
     ranks: tuple[int, ...],
     op: BiosyntheticOp,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Attach each fragment variant of ``op`` to symmetry-unique valid host atoms."""
     n_atoms = mol.GetNumAtoms()
     for frag_smi, hosts, var_bonus in op.attach_variants:
         frag = _FRAG_MOLS[frag_smi]
@@ -376,7 +343,6 @@ def _attach_group(
 
 
 def _terminal_side_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | None:
-    """Return sorted atom indices on ``root``'s side of single bond ``(root, anchor)``, or ``None`` if cyclic."""
     seen = {root}
     stack = [root]
     while stack:
@@ -393,7 +359,6 @@ def _terminal_side_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | N
 
 
 def _side_formula_delta_counts(mol: Chem.Mol, side: list[int]) -> tuple[tuple[str, int], ...]:
-    """Formula delta of detaching ``side`` (i.e. ``formula(side) - H`` since anchor regains 1 H)."""
     counts: dict[str, int] = {}
     h_total = -1
     for idx in side:
@@ -414,7 +379,6 @@ def _detach_group(
     ranks: tuple[int, ...],
     op: BiosyntheticOp,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Detach any acyclic terminal group attached by a non-ring single bond whose formula delta equals ``op``."""
     target_counts = op.delta_counts
     target_heavy = sum(c for e, c in target_counts if e != "H")
     n_atoms = mol.GetNumAtoms()
@@ -456,7 +420,6 @@ def _edit_redox(
     ranks: tuple[int, ...],
     sign: int,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Apply ``+H2`` (sign=+1) or ``-H2`` (sign=-1) on symmetry-unique non-aromatic bonds."""
     seen_bonds: set[tuple[int, int]] = set()
     for bond in mol.GetBonds():
         if bond.GetIsAromatic():
@@ -559,7 +522,6 @@ def _edit_oxygen(
     op: BiosyntheticOp,
     sign: int,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Apply ``+O`` (hydroxylation + epoxidation) or ``-O`` (dehydroxylation + de-epoxidation)."""
     if sign == 1:
         yield from _attach_group(mol, ranks, op)
         seen_bonds: set[tuple[int, int]] = set()
@@ -618,7 +580,6 @@ def _edit_water(
     ranks: tuple[int, ...],
     sign: int,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Apply ``+H2O`` (C=C hydration + lactone ring-opening) or ``-H2O`` (beta-dehydration)."""
     if sign == 1:
         seen_oriented: set[tuple[int, int]] = set()
         for bond in mol.GetBonds():
@@ -724,7 +685,6 @@ def _edit_methyl(
     op: BiosyntheticOp,
     sign: int,
 ) -> Iterator[tuple[Chem.Mol, str, float]]:
-    """Apply ``+CH2`` (C/N/O methylation + C-C methylene insertion) or ``-CH2`` (demethylation + CH2 excision)."""
     if sign == 1:
         yield from _attach_group(mol, ranks, op)
         seen_bonds: set[tuple[int, int]] = set()
@@ -841,44 +801,6 @@ def generate_analog_delta_m_candidates(
     exclude_seed_keys: bool = True,
     canonicalize_tautomers: bool = True,
 ) -> list[AnalogDeltaMCandidate]:
-    """Generate exact-Δm 1-step biosynthetic NP candidates from spectrally matched seeds.
-
-    Works identically for external spectral library analogs (``clean_lib``) and
-    within-batch ``batch_bp`` neighbors.
-
-    Parameters
-    ----------
-    target_mass:
-        Query neutral monoisotopic mass in Daltons. May be ``None`` if
-        ``candidate_formulas`` is provided.
-    seeds:
-        Sequence of ``AnalogSeed`` or ``(seed_smiles, seed_sim, seed_source)`` tuples.
-    candidate_formulas:
-        Optional top-K candidate molecular formulas (Hill strings). When provided,
-        only edits whose exact formula matches one of ``candidate_formulas`` are
-        emitted.
-    ppm_tol:
-        Mass-matching tolerance in ppm (default ``20.0``).
-    min_da_tol:
-        Absolute Da floor for mass matching (default ``0.005`` Da).
-    min_seed_sim:
-        Minimum spectral similarity required to use a seed (default ``0.0``).
-    max_seeds:
-        Maximum number of top-similarity seeds to expand (default ``16``).
-    max_candidates:
-        Maximum number of deduplicated ``metric_key`` candidates to return (default ``256``).
-    max_per_seed_op:
-        Cap on unique products emitted per ``(seed, signed_op)`` pair to bound runtime
-        on highly symmetric/large molecules (default ``32``).
-    exclude_seed_keys:
-        If ``True``, exclude any candidate whose ``metric_key`` matches an input seed.
-
-    Returns
-    -------
-    list[AnalogDeltaMCandidate]
-        Deduplicated by exact ``metric_key``, deterministically sorted descending by
-        ``score`` (tie-broken by ``metric_key``).
-    """
     norm_seeds = _normalize_seeds(seeds, min_seed_sim=min_seed_sim, max_seeds=max_seeds)
     if not norm_seeds:
         return []

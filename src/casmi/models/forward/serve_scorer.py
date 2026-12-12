@@ -1,13 +1,3 @@
-"""Clean, self-contained native-CE ``ForwardPhysicsV5`` GPU serving scorer.
-
-Provides exact bag-joint ``ll_sum = sum_{s in bag(q)} bilateral_ll(cand, s)`` scoring
-matching ``scripts/eval/eval_forward_on_clean_gate.py`` with:
-  - strict checkpoint loading (native-CE only, zero latent-CE paths)
-  - automatic T4 FP16 / Ampere+ BF16 autocast with automatic FP32 retry on nonfinite outputs
-  - single static ``RaggedShape`` per call + double-buffered host prefetch
-  - zero dependency on ``scripts/eval/`` (works cleanly under ``python -I`` from ``casmi_src.zip``)
-"""
-
 from __future__ import annotations
 
 import json
@@ -64,8 +54,6 @@ from casmi.spectra import MAX_CE_VALUES, AdductVocab
 
 @dataclass(frozen=True)
 class ServeScanRecord:
-    """Minimal MS2 scan record for ``ForwardPhysicsV5`` bag-joint scoring."""
-
     mz: np.ndarray
     intensity: np.ndarray
     precursor_mz: float
@@ -169,7 +157,6 @@ _ADDUCT_CHARGE_SUFFIX_RE = re.compile(r"\](\d*[+-]+|[+-]\d+)$")
 
 
 def _canonicalize_charge_suffix(m: re.Match[str]) -> str:
-    """Canonicalize bracket charge suffix: `]+2` / `]++` -> `]2+`, `]-2` / `]--` -> `]2-`."""
     tail = m.group(1)
     if tail[0] in "+-" and len(tail) > 1 and tail[1:].isdigit():
         sign, mag = tail[0], int(tail[1:])
@@ -180,7 +167,6 @@ def _canonicalize_charge_suffix(m: re.Match[str]) -> str:
 
 
 def _infer_polarity_default(raw: str, ionization_mode: Any = None) -> str:
-    """Return ``'[M-H]-'`` for negative polarity cues, otherwise ``'[M+H]+'``."""
     s = raw.strip()
     if s.endswith("-") or re.search(r"-\d+$", s):
         return "[M-H]-"
@@ -192,7 +178,6 @@ def _infer_polarity_default(raw: str, ionization_mode: Any = None) -> str:
 
 
 def _adduct_is_parseable(name: str) -> bool:
-    """True iff both ``parse_adduct`` and ``adduct_carrier`` accept ``name`` without raising."""
     try:
         if parse_adduct(name) is None:
             return False
@@ -203,12 +188,6 @@ def _adduct_is_parseable(name: str) -> bool:
 
 
 def try_normalize_adduct_alias(adduct: Any) -> str | None:
-    """Normalize whitespace, casing, and solvent-adduct aliases; return ``None`` if unparseable.
-
-    Unlike ``normalize_adduct_alias``, this NEVER silently remaps unknown/garbage adducts to
-    ``[M+H]+`` or ``[M-H]-``, so callers can drop unparseable-adduct scans whenever valid-adduct
-    scans exist in the same bag.
-    """
     raw = "" if adduct is None else str(adduct).strip()
     if not raw:
         return None
@@ -236,15 +215,6 @@ def try_normalize_adduct_alias(adduct: Any) -> str | None:
 
 
 def normalize_adduct_alias(adduct: Any, *, ionization_mode: Any = None) -> str:
-    """Normalize whitespace, casing, and solvent-adduct aliases with safe polarity fallback.
-
-    Maps e.g. ``[M+FA-H]-`` -> ``[M+CH2O2-H]-``, ``[M+Hac-H]-`` / ``[M+Ac-H]-`` -> ``[M+C2H4O2-H]-``,
-    ``[M+ACN+H]+`` -> ``[M+C2H3N+H]+``, ``[M+MeOH+H]+`` -> ``[M+CH4O+H]+``,
-    ``[M+2H]2+`` / ``[M+2H]++`` / ``[M+2H]+2`` -> ``[M+2H]2+``, and
-    ``[M+e]-`` / ``[M]-`` -> ``[M]-`` (preserving exact electron-capture neutral mass;
-    ``_pack_scan_records`` handles forward-vocab fallback). Unparseable adducts fall back
-    to the polarity default.
-    """
     parsed = try_normalize_adduct_alias(adduct)
     if parsed is not None:
         return parsed
@@ -257,7 +227,6 @@ def load_native_forward_v5(
     *,
     device: torch.device,
 ) -> tuple[ForwardPhysicsV5, PhysicsV5Config, tuple[str, ...]]:
-    """Load a native-CE ``ForwardPhysicsV5`` checkpoint with ``strict=True``."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     raw_cfg: dict[str, Any] = {}
     sib = ckpt_path.parent / "config.json"
@@ -695,17 +664,6 @@ def compute_peak_posterior_attribution(
     log_sigma_ppm: torch.Tensor,
     log_sigma_abs: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute exact 6-channel per-peak posterior attribution `(Q, 6)` float32 in the SAME scoring pass.
-
-    Channels (`POST_ATTR_CHANNELS`):
-      0. `p_ll_norm`:   `(peak_ll - peak_noise) / log_range` (dimensionless gain over noise; 0 if unmatched)
-      1. `p_int_resid`: `clamp(log(w_safe) - log P_pred(peak), -10, 10)` (intensity residual; 0 if unmatched)
-      2. `p_post_h2o`:  exact posterior P(dehydration lane | peak) in `[0, 1]`
-      3. `p_post_nl64`: exact posterior P(NL64 lane j >= 42 | peak) in `[0, 1]`
-      4. `p_post_cuts`: exact posterior E[min_cuts / 3.0 | peak] in `[0, 1]`
-      5. `p_post_ent`:  exact posterior entropy H(edge | peak) >= 0.0 in nats
-    Strictly finite everywhere and identically 0.0 on all unmatched peaks.
-    """
     dev = log_p_det.device
     Q = int(peak_spec.shape[0])
     R, n_items = int(log_p_det.shape[0]), int(log_p_det.shape[1])
@@ -799,23 +757,6 @@ def extract_basis_invariant_frag_tokens(
     elem_masses: torch.Tensor | None = None,
     fg_slot_bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Extract basis-invariant ``(M_mols, 8, 64)`` fp16 physical fragment-identity + provenance tokens.
-
-    Slot 0 is a molecule-level salience-weighted summary; slots 1..7 are the Top-7 highest-salience
-    fragments per unique molecule. Every coordinate lies in a fixed physical basis directly comparable
-    across checkpoints and 2-fold OOF models, with zero extra trunk work and static-shape CUDA-graph safety:
-      - ``[0..41]`` (42 dims): centered relative cleavage logits ``base_logits - logsumexp(base_logits)``
-        over the 42 physical ``±3H / 0..2 H2O`` channels.
-      - ``[42..51]`` (10 dims): **cleavage bond provenance** (distinguishes regioisomers sharing an
-        identical fragment formula!): ``frag_cuts/3``, ``n_ring_cuts/3``, ``n_chain_cuts/3``,
-        ``arom_cut_frac``, ``conj_or_mult_cut_frac``, ``cut_CO_frac``, ``cut_CN_frac``,
-        ``cut_CS_PO_halo_hh_frac``, cleaved-bond endpoint aromaticity, cleaved-bond endpoint degree/4.
-      - ``[52..57]`` (6 dims): **fragment substructure provenance** from atom bitmasks:
-        ``arom_frac``, ``ring_frac``, ``hetero_frac``, ``sp2_frac``, ``fused_ring_frac``, ``mean_deg/4``.
-      - ``[58..63]`` (6 dims): strictly dimensionless/scale-free provenance: ``frag_mass/mol_mass``,
-        ``nl_mass/mol_mass``, ``frag_atom_frac`` (``n_frag_atoms/mol_atoms``), ``sp3_frac``,
-        ``rel_salience``, ``is_global_slot`` (ZERO absolute mass coordinates!).
-    """
     dev = projected.device
     M_mols = int(indexed["mol_atoms"].shape[0])
     SL = int(projected.shape[0])
@@ -1016,8 +957,6 @@ def extract_basis_invariant_frag_tokens(
 
 
 class _ServeTrunkMod(torch.nn.Module):
-    """Condition-independent molecule/fragment/cascade + base FiLM trunk for ForwardPhysicsV5."""
-
     def __init__(self, model: ForwardPhysicsV5, *, return_frag_tokens: bool = False):
         super().__init__()
         self.model = model
@@ -1055,8 +994,6 @@ class _ServeTrunkMod(torch.nn.Module):
 
 
 class _ServeEnergyMod(torch.nn.Module):
-    """Per-energy FiLM + item decoder for ForwardPhysicsV5."""
-
     def __init__(self, model: ForwardPhysicsV5):
         super().__init__()
         self.model = model
@@ -1085,13 +1022,6 @@ def _forward_matched_3dom(
     export_post_attr: bool = False,
     allow_overflow: bool = False,
 ) -> dict[str, Any]:
-    """Trunk-once 3-domain (`timstof, qtof, orbitrap`) scorer with fixed measurement domain.
-
-    Reuses molecule/fragment/cascade states and exact FP64 peak-to-ion matching ONCE per batch,
-    then evaluates `obs.calibrate_ce` + `apply_latent_ce` + `obs.transmission` under each of the
-    3 chemistry/observation domains while keeping `meas_domain = full["domain_id"]` fixed in
-    `_edge_op` / `mixture_likelihood`.
-    """
     full = batch | matching
     indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
     dev = indexed["row_spec"].device
@@ -1429,13 +1359,6 @@ def score_bags_forward_v5(
     min_shape: RaggedShape | None = None,
     shape_headroom: float = 1.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Score candidates with exact native ``ForwardPhysicsV5`` bag-joint ``ll_sum``.
-
-    When ``use_domain_em=True``, runs the winning trunk-once 3-domain ``b_dom_unif`` EM
-    (uniform prior over ``{timstof, qtof, orbitrap}``, fixed true measurement domain,
-    query-shared posterior estimated on top-``domain_em_top_k`` candidates and applied to all
-    candidates in the bag, including ``return_per_peak=True`` in the same single pass).
-    """
     t0 = time.monotonic()
     n_cands = len(cand_mol_idx)
     ll_sum = np.full(n_cands, np.nan, dtype=np.float64)
@@ -2378,7 +2301,6 @@ def score_smiles_for_bags(
     return_frag_tokens: bool = False,
     export_post_attr: bool = False,
 ) -> tuple[list[np.ndarray], dict[str, Any]]:
-    """Build an ephemeral ``Heavy3CutMolStore`` (default) for all unique candidate SMILES and score with ``ForwardPhysicsV5``."""
     uniq_smiles: list[str] = []
     smi_to_idx: dict[str, int] = {}
     cand_mol_idx_list: list[int] = []

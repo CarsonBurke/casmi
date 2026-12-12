@@ -1,5 +1,3 @@
-"""Universal graph projection. Resolve only the distinct, signed response spellings."""
-
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +20,6 @@ PROOF = BANK.with_suffix(".json")
 
 @njit(cache=True)
 def pack(atoms, ends, kind, cuts, cut_ids, formula):
-    """A word per path. Upper bits are neutral microdaltons and the low byte carries chemistry."""
     paths = np.empty(len(cuts), np.int64)
     k = 0
     for j in range(len(cuts)):
@@ -51,7 +48,6 @@ def pack(atoms, ends, kind, cuts, cut_ids, formula):
 
 
 def projected(graph, previous=None):
-    """No unapproved fallbacks. Certificate refusal leaves distinct spellings separate."""
     atoms, ends, features = graph
     kind = features[:, 0]
     if not len(atoms):
@@ -77,7 +73,6 @@ def projected(graph, previous=None):
 
 
 def project(names):
-    """Materialize one response per distinct drawing. No chronology or cache status reaches readers."""
     require(names.is_unique().all() and not names.null_count(), "duplicate graph requests")
     drawings = graph_cache()
     rows = drawings.rows(names, workers=grant())

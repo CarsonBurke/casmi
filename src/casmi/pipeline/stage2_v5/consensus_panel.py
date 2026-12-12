@@ -1,5 +1,3 @@
-"""Stage 2 binding of packed CountFP rows and per-query engine logits."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,7 +26,6 @@ class ConsensusInputs:
 def consensus_inputs(
     rows: pl.DataFrame, sidecar: FpSidecar, *, swap_clean: bool = True,
 ) -> ConsensusInputs:
-    """Read the native candidates in canonical order and gather their shared fingerprints."""
     indexed = rows.with_row_index("__graph_row")
     if "in_k128" in rows.columns:
         indexed = indexed.filter(pl.col("in_k128") > 0)
@@ -65,7 +62,6 @@ def attach_consensus(
     mask_writer: bool = False,
     include_writer_mask: bool = False,
 ) -> pl.DataFrame:
-    """Attach row-order-preserving graph features, with nulls outside the native bag."""
     inputs = consensus_inputs(rows, sidecar, swap_clean=swap_clean)
 
     def columns(masked: bool, prefix: str = "") -> list[pl.Series]:

@@ -1,14 +1,3 @@
-"""Stage1-BiEnc: V4-clean multi-scan 10-ppm hard-DB bi-encoder for Stage-1 retrieval & GeMS C.0 flywheel.
-
-Warm-starts directly from V4-clean `TreeCross-v7b` (`MultiScanBagEncoder` + `GraphTowerNoLeak`: CountFP-seeded 6L
-Graphormer -> d=512, ~15.5M params) and fine-tunes 100% on real 10-ppm mass-matched DB hard negatives
-(`mined + foreign + hard + same-formula decoys`) with strict V4 zero-exposure closure on BOTH owners and decoys.
-
-Subcommands:
-  prepare : Build V4-clean training plan + compact contiguous fp/graph store (CPU via cpujob, ~1 min).
-  train   : Profile (`--profile-steps 20`) or train `Stage1-BiEnc-v1` (GPU via snap_submit/gpuscope).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -110,8 +99,6 @@ class BiEncModelConfig:
 
 
 class Stage1BiEncoder(nn.Module):
-    """Pure dual-tower Stage-1 bi-encoder extracted from `TreeCrossFormer` (`MultiScanBagEncoder` + `GraphTowerNoLeak`)."""
-
     def __init__(self, cfg: BiEncModelConfig):
         super().__init__()
         self.cfg = cfg
@@ -140,7 +127,6 @@ class Stage1BiEncoder(nn.Module):
         self.log_tau = nn.Parameter(torch.tensor(math.log(cfg.init_tau), dtype=torch.float32))
 
     def load_from_treecross_state(self, state_dict: dict[str, torch.Tensor]) -> None:
-        """Load matching `spec.*` and `mol.{fp,null_glob,graph,embed_out}.*` weights strictly from a TreeCross checkpoint."""
         mapped: dict[str, torch.Tensor] = {}
         for k, v in state_dict.items():
             if k.startswith("spec."):
@@ -187,7 +173,6 @@ class Stage1BiEncoder(nn.Module):
         g_mol_tok: torch.Tensor,
         glob: torch.Tensor,
     ) -> torch.Tensor:
-        """Static-shape graph encoder pass (suitable for `torch.compile(fullgraph=True)`)."""
         pair = graph_pairs({"g_bond_pos": g_bond_pos, "g_bond": g_bond, "g_kind": g_kind, "g_mol": g_mol}).long()
         M_cap = g_mol_tok.shape[0]
         _, g_full = self.graph(
@@ -249,10 +234,6 @@ def compute_bienc_loss(
     w_global: float = 0.45,
     w_perm: float = 0.03,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Combined 10-ppm hard-DB local CE + global cross-mass InfoNCE + zero-cost rolled-spectrum anti-prior penalty.
-
-    Assumes truth molecule for query `b` is at `mol` index `b` (`0..B-1`) AND at `cand_slot[b, 0] == b`.
-    """
     with torch.autocast(z_spec.device.type, enabled=False):
         zs = z_spec.float()
         zm = z_mol.float()
@@ -322,7 +303,6 @@ def _build_strict_v4_blocked(
     v4_blocked_owners_path: Path | None = None,
     v4_copy_scans_path: Path | None = None,
 ) -> tuple[set[str], set[int], np.ndarray | None, np.ndarray | None, dict]:
-    """Strictest V4 zero-exposure closure across splits, CLEAN_SERIES, NP500, H1, W1, and Omni-V4."""
     if s1p_excl_path is None:
         s1p_excl_path = root / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
     if v4_blocked_keys_path is None:
@@ -388,7 +368,6 @@ def prepare_bienc_plan(
     minor_adduct_scan_boost: float = 2.5,
     chunk_mols: int = 250_000,
 ) -> dict:
-    """Build V4-clean owner/spectrum/decoy CSR plan + compact contiguous fp/graph store (zero RDKit, ~1 min CPU)."""
     t0 = time.monotonic()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -690,7 +669,6 @@ def prepare_bienc_plan(
 
 
 def _madvise_random(arr: np.ndarray) -> None:
-    """Disable 128 KB kernel readahead on random-access mmaps (cuts page-cache thrashing ~32x)."""
     mm = getattr(arr, "_mmap", None)
     if mm is not None and hasattr(mm, "madvise"):
         with contextlib.suppress(OSError):
@@ -698,8 +676,6 @@ def _madvise_random(arr: np.ndarray) -> None:
 
 
 class GpuFpStore:
-    """GPU-resident CSR fingerprint store (~4.6 GB VRAM for 6.6M mols, ~0.08 ms gather, ZERO host I/O)."""
-
     def __init__(self, fp_dir: Path, device: torch.device, *, chunk_elems: int = 64_000_000):
         self.device = device
         idx_np = np.load(fp_dir / "idx.npy", mmap_mode="r")
@@ -720,7 +696,6 @@ class GpuFpStore:
         release_random()
 
     def gather(self, uids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Gather `(fp_idx, fp_val, fp_row)` directly on device for `uids` (N,) int64."""
         starts = self.off[uids]
         lens = self.off[uids + 1] - starts
         tot = int(lens.sum().item())
@@ -744,11 +719,6 @@ def pack_bienc_molecules(
     graph_row_len: int = 136,
     tower_tokens: int = 2,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Pack `<= mols_cap - 1` unique molecule `uids` into fixed-shape GraphEncoder + optional sparse FP arrays.
-
-    Reads `uids` in ascending order for sequential mmap access, while placing each molecule into its original slot!
-    When `fps is None`, fingerprints are gathered on GPU via `GpuFpStore` (zero host I/O).
-    """
     n = len(uids)
     assert n <= mols_cap - 1, f"n={n} exceeds mols_cap-1={mols_cap - 1} (slot {mols_cap - 1} reserved for dummy)"
     fields = graph_fields(graph_rows, graph_row_len, mols_cap, tower_tokens)
@@ -772,8 +742,6 @@ def pack_bienc_molecules(
 
 
 class BiEncBatchDataset(IterableDataset):
-    """Multi-scan + 10-ppm hard-DB batch generator reading compact contiguous fp/graph mmaps."""
-
     def __init__(
         self,
         plan_dir: Path,

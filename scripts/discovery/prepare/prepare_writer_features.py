@@ -1,5 +1,3 @@
-"""Warm persistent drawing keys and fingerprints ahead of the masked union, on CPU."""
-
 import argparse
 import json
 from pathlib import Path
@@ -19,7 +17,7 @@ RECEIPT = "bc7e722b36bea61ad8dd2b40dcf9bfd04816b0324f89cfc1764ecb4f08fb0998"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--warm", action="store_true", help="Compute previously unseen structures once")
     args = parser.parse_args()
     destination = ROOT.parent / "raw-v5-features.npy"

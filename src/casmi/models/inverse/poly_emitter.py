@@ -1,5 +1,3 @@
-"""A normalized charged-component model of two mass measurements per ion."""
-
 import math
 from typing import NamedTuple
 
@@ -17,7 +15,6 @@ MODES = 3
 
 
 def phase_table(mass):
-    """Evaluate both characteristic functions in double precision once."""
     frequencies = np.arange(BINS, dtype=np.float64) * (-2 * np.pi / SIZE)
     coordinates = np.stack((np.rint(mass), mass * RATE), -1)
     return torch.from_numpy(np.exp(1j * coordinates[..., None] * frequencies).astype(np.complex64))

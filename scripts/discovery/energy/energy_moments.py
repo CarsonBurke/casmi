@@ -1,10 +1,3 @@
-"""Load the signed additive energy channel for one complete TRAIN role only.
-
-The lazy loader never opens the opposite role's file. Use local column i as
-65536+i. Keep the original spectral row intact. The control multiplies only
-the additional values by sign[owner], both when fitting and scoring.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +28,6 @@ def _sha(a):
 
 
 def _sign(owners):
-    """A fixed independent bit per physical owner, invariant to role and packing."""
     tag = b"casmi.energy-moments.orientation.v1/"
     return np.fromiter(
         (1 if hashlib.sha256(tag + int(i).to_bytes(4, "little")).digest()[0] & 1 else -1 for i in owners),

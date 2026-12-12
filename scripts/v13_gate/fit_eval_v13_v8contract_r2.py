@@ -1,22 +1,3 @@
-"""Round-2 Factorial 5-Fold W1 OOF + Zero-Shot H1/NP500/SwapGuard Selection for `v13-v8contract-cleanlib`.
-
-Round 1 proved the exact root cause of why naive engine replacement regressed `W1 C2`:
-  - `E2E-v10.2 TTA` (clean `data/corpus` Flash RAG, already in `casmi-package-v7`) beats `E2E-v2`
-    within-formula on `W1 C2_disjoint` by `+0.00271`, whereas `E2E-v2` & `Fwd5+Fwd6b` & `SpecUni 5m NoRAG`
-    surge on `H1`, `NP500`, `W1 C1`, and `W1 EnvNP_DB`!
-  - Swapping ONLY `Forward -> fwd_v13_family` (`50/50 Fwd5-LCE + Fwd6b-LCE` @ 0.65 + `Fwd4.5` @ 0.35)
-    inside `v8-release` IMMEDIATELY lifted `W1 C2` (`+0.00090`), `W1 C2_disj` (`+0.00099`), and
-    `W1 EnvNP_DB` (`+0.00845`)!
-
-Round 2 tests clean, zero-`library_open_v2`, literal-`v8`-contract combinations combining `v8`'s
-clean-corpus `E2E-v10.2 TTA` + `TC-v7b TTA` with our upgraded pure-physics engines (`Fwd5-LCE`,
-`Fwd6b-LCE`, `Fwd4.5`, `E2E-v2 stepped-CE`, `TC-v3 NoRAG`, `SpecUni 5m NoRAG`, `IsoDiff-v2 ep1`)
-and enforces the MANDATORY ALL-SLICE DOMINANCE & CHANNEL-PARITY GATE vs `v8-release` (`0.526` LB).
-
-STRICT COMPLIANCE: ZERO sealed H2 (`check_unsealed`), ZERO NIST, ZERO `pc_sids`,
-strict 5-fold family-grouped OOF CV on W1, zero tuning on H1 or NP500.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -154,7 +135,6 @@ def _attach_extra_upgraded(
     fwd6_path: Path,
     iso_path: Path,
 ) -> pl.DataFrame:
-    """Attach upgraded pure-physics engines cleanly ALONGSIDE v8 clean-corpus engines (never overwriting e2e_score or tc_rag!)."""
     out = apply_plugins(
         df,
         [
@@ -181,7 +161,7 @@ def _attach_extra_upgraded(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v13_v8contract_cleanlib_20261204/r2")

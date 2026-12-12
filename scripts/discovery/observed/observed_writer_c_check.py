@@ -1,5 +1,3 @@
-"""Independent full-catalogue verification for exposed C score tapes, before spelling."""
-
 import argparse
 import json
 from time import perf_counter

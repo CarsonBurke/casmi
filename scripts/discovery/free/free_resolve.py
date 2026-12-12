@@ -1,10 +1,3 @@
-"""Issue the exact K16 and nested K8 Writer proposals without opening any answers.
-
-Every frontier advances in stable score order. Its next r distinct literal/composition
-pairs must all be examined if it still needs r keys. Schedule only those pairs,
-sharing a single literal, formula and metric-key lookup across both arms and budgets.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +29,7 @@ DRAWS = (160, 64, 32)
 BUDGETS = {"": 16, "128": 8}
 SLAB = 32
 OWNERS = 845
-ISSUER = "e3abe4ad33039aebf64fdff516aac5615ab6501e4f37e2bff50f12f14a4c3341"
+ISSUER = "b29da9c7ca54da018c9bc46e8f0f3ea43eb4dec0a74f2d134f8412a8121e3366"
 ROUTE = np.repeat(np.arange(3), DRAWS).tolist()
 LOCAL = [j for n in DRAWS for j in range(n)]
 PREFIX = [2 * j < DRAWS[i] for j, i in zip(LOCAL, ROUTE, strict=True)]
@@ -57,8 +50,8 @@ ROUTES = {
     "fallback_delta_da": pl.Float64,
 }
 PINS = {
-    issue_blind: "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d",
-    ref: "141b3b7a78175341a60eeec8e61569884813e99e44e721b6ca57a8c92ac0ea6a",
+    issue_blind: "36377ef4c81c3588017fd4900ef2b955b3ff4499b9d908071a6ae100bb64792e",
+    ref: "0dd66d20d77dc263325351f413386ca618c857bbc846315545cb66bbd3c753ab",
     chem: "e35b07900830614b3c4ea4ced120bc928d23af7799eb5f6fea83a1a5c4a417cc",
     cache: "33a83bbdd23aa318b305960ea28067d12cbfa0ad746a4f9acce64763c1d2eee2",
     tokens: "8bd0aab3906c45c46266481c7b6007b140d684c9fd26ee371dca37f12a199293",
@@ -192,7 +185,6 @@ class Frontier:
     draws: list = field(default_factory=list)
 
     def advance(self, records, held):
-        """Return the first unresolved literal. Never accept a later key out of order."""
         while self.cursor < len(self.queue) and len(self.draws) < self.limit:
             literal, expected, draw = self.queue[self.cursor]
             key = held.get(literal)
@@ -208,7 +200,6 @@ class Frontier:
 
 
 def prepare(arms, vocab):
-    """Decode once. Deduplicate separately after each budget's route mask."""
     spellings, targets, frontiers = {}, defaultdict(set), {}
     eos = bytes([vocab.eos])
     for arm, raw in arms.items():
@@ -240,7 +231,6 @@ def prepare(arms, vocab):
 
 
 def describe(jobs):
-    """Key the literal spelling only if its formula is usable on at least one route."""
     RDLogger.DisableLog("rdApp.*")
     out = {}
     for literal, cached, targets in jobs:
@@ -259,7 +249,6 @@ def describe(jobs):
 
 
 def resolve(frontiers, targets, pool, n_workers, store):
-    """Wake only frontiers waiting for a completed chunk, without global round barriers."""
     held = {
         s: k.decode("ascii")
         for s, k in store.held(pl.Series("smiles", list(targets), dtype=pl.String)).iter_rows()
@@ -376,7 +365,6 @@ def validate(frames, roster):
 
 
 def load(sha):
-    """Read only a complete, locked pair of proposals, aligned to the signed input order."""
     proof = bound(ROOT / "resolution.json", sha)
     program = source()
     check(
@@ -440,7 +428,7 @@ def issue(digests, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for arm in ARMS:
         parser.add_argument(f"--{arm}-sha256", required=True)
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Issue grade-only cached support counts from the registered old acquisition filter."""
-
 from __future__ import annotations
 
 import json

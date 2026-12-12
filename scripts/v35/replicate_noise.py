@@ -1,5 +1,3 @@
-"""Train ion error scales on recurring peaks, score only a single observation."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,14 +10,12 @@ ARMS = ("flat", "within", "total")
 
 
 def observed(obs):
-    """Candidate-symmetric reliability evidence on measured, bilaterally supported ions."""
     require(obs.ndim == 3 and obs.shape[1:] == (2, 16), "bad physical channel axes")
     valid = ((obs[:, :, 0] == 1) & (obs[:, :, 4] > 0) & (obs[:, :, 6] == 0) & (obs[:, :, 7] > 0)).all(1)
     return valid
 
 
 def moments(obs):
-    """Log-intensity residual under each hypothesis and symmetric variance features."""
     require(observed(obs).all(), "unmatched peak passed as a detected ion")
     v = obs.astype(float, copy=False)
     w = np.log(v[:, :, 7].mean(1))
@@ -32,7 +28,6 @@ def moments(obs):
 
 
 def recurrence(obs, scan, side, links):
-    """Centered residuals on matched ions, each owner carrying one unit of weight."""
     owner, left, right = links.T
     valid = observed(obs)
     keep = valid[left] & valid[right]
@@ -77,7 +72,6 @@ def objective(beta, design, target, weights):
 
 
 def fit(phi, outcomes):
-    """Weighted Gaussian scale risk. W uses the linked pair, T the endpoint itself."""
     require(
         len(phi) > 0
         and outcomes.shape == (len(phi), 3)
@@ -124,7 +118,6 @@ def variances(phi, model):
 
 
 def report(phi, outcomes, model):
-    """W+P=T under identical endpoint weighting, inclusive of model misspecification."""
     w = outcomes[:, 2]
     require(len(w) > 0, "no recurring support")
     predictions = variances(phi, model)
@@ -147,7 +140,6 @@ def report(phi, outcomes, model):
 
 
 def shape(index, residual, variance, n):
-    """Profile one unpenalized location per hypothesis, retaining relative intensity only."""
     require(
         variance.shape == index.shape
         and residual.shape == (len(index), 2)

@@ -1,5 +1,3 @@
-"""Estimate molecular density ratios from one observed ion at a time."""
-
 import json
 from time import perf_counter
 

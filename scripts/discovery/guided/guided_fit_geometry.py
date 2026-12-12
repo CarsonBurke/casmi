@@ -1,5 +1,3 @@
-"""Contract all selected guided equations to one graph per physical parent."""
-
 import json
 import numpy as np
 

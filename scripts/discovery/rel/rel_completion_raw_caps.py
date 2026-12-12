@@ -1,5 +1,3 @@
-"""Price the complete FIT-only donor vocabulary on unlabelled raw observations."""
-
 import hashlib
 from time import perf_counter
 from types import SimpleNamespace

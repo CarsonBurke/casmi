@@ -1,5 +1,3 @@
-"""Paired exposed diagnostics after raw score issuance. No deployment promotion."""
-
 from __future__ import annotations
 
 import argparse
@@ -82,7 +80,6 @@ def attach(role):
 
 
 def chemistry(groups, inventory):
-    """Use only the grader's pre-existing formula index. Keep absent compositions explicit."""
     known = groups >= 0
     require(((groups >= -1) & (groups < len(inventory))).all(), "unknown formula index")
     v = inventory[groups[known]]
@@ -130,11 +127,6 @@ def contrasts():
 
 
 def movement(g, truth, score, anchor):
-    """d NLL / d beta at beta=1 for anchor + beta*(score-anchor).
-
-    This direction changes the reader's incremental log evidence, not the
-    anchor. For integrated prices beta acts on the final restored change.
-    """
     p = pg.probabilities(g, score)
     delta = (score[g.pos] - anchor[g.pos])[:, None]
     a = pg.moments(g, p, delta)
@@ -235,7 +227,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(ORIGINAL))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

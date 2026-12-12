@@ -1,5 +1,3 @@
-"""Verify generalized bridge projection against physical fitting structures."""
-
 import numpy as np
 
 from casmi import cache, usage

@@ -1,5 +1,3 @@
-"""Discriminative peak-to-fragment attention on the native packed physics layout."""
-
 from __future__ import annotations
 
 import torch
@@ -22,13 +20,11 @@ def sum_rows(values: torch.Tensor, owner: torch.Tensor, size: int) -> torch.Tens
 
 
 def fragment_moments(key, value, slot_formula, n_formulas):
-    """Add the sufficient statistics for positive-kernel attention within a formula."""
     moments = torch.cat((key, key * value), -1)
     return segment_pool(moments, slot_formula, n_formulas)
 
 
 def annotation_moments(counts, peak, error, valid, n_peaks):
-    """Pool compatible subformula counts and confidence without using candidate fragments."""
     weight = torch.exp(-2 * error.float().square()).masked_fill(~valid, 0.)
     counts = counts.masked_fill(~valid[:, None], 0).float()
     values = torch.cat((torch.log1p(counts), (counts > 0).float(), torch.ones_like(weight[:, None])), -1)
@@ -38,18 +34,6 @@ def annotation_moments(counts, peak, error, valid, n_peaks):
 
 
 class FragmentReader(nn.Module):
-    """Match observed peaks and expected fragments with a bank of learned positive kernels.
-
-    Each head has a scalar value and positive key per fragment. Grouping key
-    mass and key-weighted values by formula before matching gives exactly the
-    same attention as traversing every compatible fragment in that head.
-    The soft path gives every fragment nonzero attention even without a match.
-
-    `domains` conditions each acquisition on its instrument domain. A `residual` reader scales its score by a gate
-    that starts at zero, so a reader added to a fixed anchor starts as the anchor exactly; it also carries the
-    anchor's learned log scale (`anchor_scale`), which starts at one.
-    """
-
     def __init__(self, graph: ForwardConfig, heads: int = 8, *, domains: bool = False, residual: bool = False):
         super().__init__()
         if graph.library:
@@ -97,7 +81,6 @@ class FragmentReader(nn.Module):
         return hard.softmax(-1), soft.softmax(-1), acquisition.float()
 
     def forward(self, raw, shape, annotations, *, hits, native_order=False, window_capacity=None):
-        """Return one score per physical candidate/acquisition and native overflow counters."""
         graph, geometry = expand(raw, shape, native_order=native_order)
         indexed = {name: value.long() if name in INDEX_FIELDS else value for name, value in graph.items()}
         frag, _ = self.fragments(indexed)
@@ -173,7 +156,6 @@ class FragmentReader(nn.Module):
 
 
 def listwise_loss(scores, positive, valid, *, wrong=None, wrong_valid=None, null_weight=1.):
-    """Exact metric-key softmax over complete bags, with optional uniform donor targets."""
     def log_partition(logits, mask):
         masked = logits.masked_fill(~mask, -torch.inf)
         masked = torch.where(mask.any(-1, keepdim=True), masked, 0.)
@@ -201,8 +183,6 @@ def listwise_loss(scores, positive, valid, *, wrong=None, wrong_valid=None, null
 
 
 def reciprocal_ranks(scores, positive, valid):
-    """Expected reciprocal rank of the best-scored truth in each competitive bag, ties broken uniformly as
-    `casmi.metric.grouped_rr` does, and the competitive mask. Bags are narrower than the @25 cutoff."""
     scores = scores.float()
     rival = valid & ~positive
     competitive = (positive & valid).any(-1) & rival.any(-1)
@@ -214,18 +194,10 @@ def reciprocal_ranks(scores, positive, valid):
 
 
 def pool_acquisitions(score, cell, n_cells):
-    """Sum all admitted acquisitions of each candidate drawing."""
     return segment_pool(score.float()[:, None], cell, n_cells).squeeze(-1)
 
 
 def mine_candidates(scores, positive, valid, sources, limits):
-    """Refresh the current model's hardest distinct rivals within each source.
-
-    The supplied slate order breaks exact score ties. Use metric-key order
-    when staging a production slate.
-    Source bits affect loss admission only. A rival present in several pools
-    contributes a single logit to the listwise denominator.
-    """
     if any(type(limit) is not int or limit < 0 for limit in limits):
         raise ValueError("mining limits must be nonnegative integers")
     rival = valid & ~positive

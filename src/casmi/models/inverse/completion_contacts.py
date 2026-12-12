@@ -1,9 +1,3 @@
-"""Find FIT supervision with the inverse of the production H move.
-
-Only the label projection may call this search. A matched digest is a candidate
-address. The full labelled graph certificate still has to agree.
-"""
-
 import numpy as np
 from numba import njit
 
@@ -28,12 +22,6 @@ def _certificate(labels, ends, orders):
 
 @njit(cache=True, nogil=True)
 def incoming(atoms, edges, state, keys, offsets):
-    """Return distinct parent offsets and a legal reverse witness for each.
-
-    keys contains database identity digests in sorted order. offsets maps each
-    back to its slot within the physical formula group. The caller excludes
-    hidden representatives and compares all matched certificates afterwards.
-    """
     n = len(atoms)
     action = 0
     refused = 0
@@ -89,7 +77,6 @@ def incoming(atoms, edges, state, keys, offsets):
 
 @njit(cache=True, nogil=True)
 def record(atoms, edges, state, info):
-    """Identity certificate, or a certificate after applying a single recorded exchange."""
     labels = _labels(atoms)
     ends = edges.astype(np.int64)
     if info >= 0:
@@ -112,7 +99,6 @@ def verify(source, parent, info):
 
 
 def adjusted_ranks(rows, target, donors):
-    """One-based donor ranks after *physical* target deletion, zero for omissions."""
     rows = np.asarray(rows)
     donors = np.asarray(donors)
     if rows.ndim != 1 or donors.ndim != 1 or np.any(donors < 0) or np.any(donors == target):

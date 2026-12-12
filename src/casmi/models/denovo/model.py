@@ -1,8 +1,3 @@
-"""Formula and inverse-embedding conditioned SMILES encoder-decoder.
-
-Training and incremental inference use identical remaining-atom features. Incremental
-inference caches self-attention states and projected encoder keys/values per layer.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -35,7 +30,6 @@ class GeneratorConfig:
 
 
 def count_features(counts: torch.Tensor) -> torch.Tensor:
-    """Unsigned count features; signed differences use sign-preserving log features."""
     c = counts.float()
     return torch.cat([c.sign() * torch.log1p(c.abs()), c / 32], dim=-1)
 
@@ -54,7 +48,6 @@ class DecodeCache:
     grouped_cross: bool = False
 
     def index_select(self, indices: torch.Tensor) -> DecodeCache:
-        """Reorder/duplicate beam ancestry, retaining the populated self-attention prefix."""
         if self.cross_draws > 1:
             raise ValueError("fixed query-group caches do not support beam reordering")
         def cross_select(t):
@@ -118,12 +111,6 @@ class DecoderBlock(nn.Module):
         return F.rms_norm(k, (k.shape[-1],)), v
 
     def project_cached_memory(self, memory: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Store normalized keys in the attention value dtype before broadcasting.
-
-        CUDA autocast computes RMS normalization in FP32 and SDPA consumes BF16.
-        Quantizing once here avoids recasting the expanded memory at every token.
-        The teacher-forced path continues to use `project_memory` directly.
-        """
         k, v = self.project_memory(memory)
         return k.to(v.dtype), v
 
@@ -179,11 +166,6 @@ class Generator(nn.Module):
                relative_embeddings: torch.Tensor | None = None, relative_scores: torch.Tensor | None = None,
                relative_heavy: torch.Tensor | None = None, noise: torch.Tensor | None = None
                ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Create memory; relative tensors are B,K,L / B,K,E / B,K / B,K,H.
-
-        Relative PAD-only rows are absent. `noise` is the calibrated corruption magnitude
-        (B,), not additional random perturbation; the caller supplies the noisy embedding.
-        """
         b = embedding.shape[0]
         h = torch.cat([heavy, hydrogen.reshape(b, 1)], dim=-1)
         formula = self.formula(torch.cat([count_features(h), mass.reshape(b, 1).float() / 1000], -1))
@@ -222,7 +204,6 @@ class Generator(nn.Module):
     def forward(self, tokens: torch.Tensor, embedding: torch.Tensor, heavy: torch.Tensor,
                 hydrogen: torch.Tensor, mass: torch.Tensor, token_atoms: torch.Tensor,
                 **relatives: torch.Tensor) -> torch.Tensor:
-        """Teacher-forced logits after each input token (BOS adds zero heavy atoms)."""
         remaining = heavy[:, None] - token_atoms[tokens].cumsum(1)
         memory, mask = self.encode(embedding, heavy, hydrogen, mass, **relatives)
         return self.decode(tokens, remaining, memory, mask)
@@ -245,7 +226,6 @@ class Generator(nn.Module):
                            torch.zeros((), device=memory.device, dtype=torch.long))
 
     def step(self, token: torch.Tensor, remaining: torch.Tensor, cache: DecodeCache) -> torch.Tensor:
-        """Consume one token per active sequence and return B,V next-token logits."""
         x = self.token(token[:, None]) + self.position(cache.position)
         x = x + self.remaining(count_features(remaining))[:, None]
         for i, block in enumerate(self.decoder):

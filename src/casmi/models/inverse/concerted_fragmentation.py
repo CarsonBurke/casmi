@@ -1,5 +1,3 @@
-"""Joint evidence across products with all single-measurement marginals fixed."""
-
 from __future__ import annotations
 
 import torch
@@ -21,25 +19,16 @@ ARMS = ("bonds", "products")
 
 
 def allocate(logits: Tensor) -> Tensor:
-    """Each path retains its original mean rate across states."""
     return STATES * logits.float().softmax(-1)
 
 
 def opportunity(left, right, allocation, group, groups, candidate, positions):
-    """Ordered off-diagonal sum, with an equal share assigned to each endpoint.
-
-    left and right are proportional as in the like-role chemistry. For every
-    pair, averaging the two state shares is therefore equivalent to summing
-    the allocation of the initiating endpoint in each of the two directions.
-    """
     total = path_kernels.pool(group, right, groups)
     others = path_kernels.gather(total, group) - right
     return path_kernels.pool(candidate, allocation.contiguous(), positions, (left * others).sum(-1))
 
 
 class Reader(conditional_innovation.Reader):
-    """Segment candidate chemistry into co-active fragmentation programs."""
-
     def __init__(self, arm: str):
         if arm not in ARMS:
             raise ValueError("unknown latent allocation")

@@ -1,5 +1,3 @@
-"""Configuration for SpecUni v1."""
-
 from __future__ import annotations
 
 import json
@@ -12,8 +10,6 @@ from casmi.treecross.model import TreeCrossConfig
 
 @dataclass
 class SpecUniConfig:
-    """Complete configuration for SpecUni v1 (~27.8M params, 100% domain-free chemistry)."""
-
     d_mol: int = 256
     mol_layers: int = 6
     mol_heads: int = 8
@@ -165,7 +161,6 @@ class SpecUniConfig:
     adducts: list[str] = field(default_factory=list)
 
     def to_physics_v5_config(self) -> PhysicsV5Config:
-        """Build the exact domain-blind PhysicsV5Config for Head 1."""
         return PhysicsV5Config(
             d_model=self.d_mol,
             n_layers=self.mol_layers,
@@ -204,7 +199,6 @@ class SpecUniConfig:
         )
 
     def to_treecross_spec_config(self) -> TreeCrossConfig:
-        """Build the MultiScanBagEncoder config for the shared spectrum trunk."""
         return TreeCrossConfig(
             d_spec=self.d_spec,
             spec_layers=self.spec_layers,
@@ -233,7 +227,6 @@ class SpecUniConfig:
 
     @classmethod
     def from_v5_run_dir(cls, run_dir: Path, **overrides) -> SpecUniConfig:
-        """Create a SpecUniConfig aligned with a Forward-v5-Physics-v3 run directory."""
         cfg_path = Path(run_dir) / "config.json"
         meta = json.loads(cfg_path.read_text()) if cfg_path.is_file() else {}
         mc = meta.get("model", {})

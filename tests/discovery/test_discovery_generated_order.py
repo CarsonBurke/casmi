@@ -1,5 +1,3 @@
-"""Generated-only position permutation contracts and independently brute-forced ceiling."""
-
 from itertools import permutations
 from types import SimpleNamespace
 

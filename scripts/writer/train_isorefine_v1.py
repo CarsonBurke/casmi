@@ -1,22 +1,3 @@
-"""Train `IsoRefine v1` (Same-Formula Isomer-Swap Supervised Refiner conditioned on `Atom-pLDDT` Error Maps).
-
-Supports all 3 arms of the Track H AF-Style Flipped Self-Distillation experiment:
-  1. `--mode distill`  (Phase 2a): Warm-start from `SpecGen v4 best.pt`, pretrain on `~2.44M` flipped-distilled
-     `timsTOF` COCONUT+LOTUS dual-pol `{20, 40, 60} eV` same-formula isomer pairs (`source=1`).
-  2. `--mode real`     (Phase 2b when initialized from Phase 2a, OR Arm A `RealOnly` matched ablation when
-     initialized directly from `SpecGen v4 best.pt`): fine-tune on strictly V4-clean real `WriterPack` MS/MS
-     same-formula isomer pairs (`source=0`).
-
-Speed & Hygiene (`codex-speedwatch` compliant):
-  - ZERO per-step CUDA->CPU `.item()` syncs (accumulates loss on-device, logs every `log_every` steps).
-  - Static 3-bucket shapes (`IsoBucket(56, 96)`, `IsoBucket(88, 64)`, `IsoBucket(162, 32)`), `torch.compile`,
-    `bf16` autocast, `AdamW(fused=True)`, pinned async DataLoader prefetching.
-  - Evaluates held-out `z_np` teacher-forced NLL under BOTH real spectra AND shuffled foreign spectra
-    (`spec_gap = shuf - real`) to prove genuine spectrum reading (anti-copy / anti-prior collapse).
-
-ZERO NIST, ZERO `pc_sids`, ZERO sealed `H2` access, strict V4 zero-exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -74,7 +55,6 @@ DEFAULT_SPECGEN_V4_BEST = Path("runs/specgen/v4_analog_maxrl/best.pt")
 
 
 def _build_znp_val_cache(pack: WriterPack, vocab) -> dict:
-    """Prepare held-out `z_np` validation queries with blind same-formula DB isomer seeds (ZERO truth in seeds!)."""
     novel_z = DATA_ROOT / "data/aligned/holdouts/novel_z.parquet"
     hq = holdout_queries(pack, novel_z).filter(pl.col("pool") == "z_np").sort("qid")
     qids = hq["qid"].to_numpy()
@@ -133,7 +113,6 @@ def eval_znp_isorefine_nll(
     *,
     batch_size: int = 16,
 ) -> dict[str, float]:
-    """Evaluate held-out `z_np` teacher-forced NLL: real+seeds vs shuffled-spectrum+seeds vs real+no-seeds."""
     model.eval()
     qids = val_cache["qids"]
     formula = val_cache["formula"]

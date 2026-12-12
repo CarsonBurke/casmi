@@ -1,5 +1,3 @@
-"""Check signed query and scan-graph axes. No grading, offer selection or owner data."""
-
 from __future__ import annotations
 
 import json
@@ -13,7 +11,7 @@ from scripts.v34 import slate_inputs, slate_physics
 
 PROJECTION = "7bf65f436df727abeb94423281bbb35d171189f98bbf9459db30088c61932617"
 LEGACY = "075fa0502e8a64a499602301036db073e3c2f71b09fa47f66bfd8be1ee54a1d6"
-MAPPING = "4476aecdd6ee9e94c60d658b75911eb0a5d0fe47581a4256ebf035b72dd17654"
+MAPPING = "2662d480b2b906cf91fb4ad50fb35238c7e05efb20993ad576d0d7589bd5417a"
 
 
 def inputs():

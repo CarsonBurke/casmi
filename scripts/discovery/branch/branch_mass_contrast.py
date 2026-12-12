@@ -1,5 +1,3 @@
-"""Representation and acquisition contrast among actual assignments on the production supplement."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ CHANNELS = (256, 512, 256, 128)
 
 @njit(cache=True)
 def morphology(atom, bond, feat):
-    """Acyclicity, aromaticity and number of carbonyl C(=O)-O-C groups."""
     aromatic = cyclic = False
     for a in atom:
         aromatic |= a[4] != 0
@@ -124,7 +121,6 @@ def coverage(cells, shapes, ce_valid):
 
 
 def frequency_distance(bits, formula, a, b):
-    """Count evidence for marked coordinates among all observations except this composition."""
     _, group = np.unique(formula, axis=0, return_inverse=True)
     group = group.ravel()
     require(np.array_equal(group[a], group[b]), "cross-formula comparison")
@@ -154,7 +150,6 @@ def frequency_distance(bits, formula, a, b):
 
 
 def hamming(bits, a, b):
-    """XOR popcounts computed once per compared pair, segmented by supplied channel."""
     result = np.empty((len(a), len(CHANNELS)), np.int32)
     for lo in range(0, len(a), 4096):
         seg = slice(lo, lo + 4096)
@@ -166,7 +161,6 @@ def hamming(bits, a, b):
 
 
 def raw_counts(names, expected):
-    """Gather only observed literals. A missing value is a binding failure."""
     store = fingerprint.fp_cache()
     rows = ion_bridge_graph.addresses(store, names)
     idx, val, off = store.arrays()
@@ -196,7 +190,6 @@ def raw_counts(names, expected):
 
 
 def changes(counts, a, b):
-    """Independent multiplicity and bit-presence differences on each wide channel."""
     added = np.empty((len(a), 3), np.int32)
     cols = np.array([0, fingerprint.FP_MORGAN, fingerprint.FP_MORGAN + fingerprint.FP_PAIR])
     for lo in range(0, len(a), 512):
@@ -209,7 +202,6 @@ def changes(counts, a, b):
 
 @njit(cache=True)
 def cosine(a, b, indptr, indices, values):
-    """Signed token order starts with product and loss bins sorted within each acquisition."""
     norm = np.zeros(len(indptr) - 1, dtype=np.float64)
     ends = np.empty(len(norm), dtype=np.int64)
     for i in range(len(norm)):

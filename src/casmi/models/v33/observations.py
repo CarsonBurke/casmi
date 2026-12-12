@@ -1,10 +1,3 @@
-"""Fresh joint measurements. Only the shared raw producer may seal a candidate array.
-
-The first three C1 observations are direct visible-library comparisons. Neither
-the separately fitted mirror calibration, library popularity nor the unverified
-IsoRefine origin is admitted by this version. No C1 channel enters physics.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -53,7 +46,6 @@ def check_assets(spec, library, *, training):
 
 
 def binding(provenance, *, training, disable_alt_hyps, scan_selection, precursor_physics=None):
-    """Bind to the exact global inputs, or to label-free copy removal on raw inference."""
     _require(
         type(disable_alt_hyps) is bool and scan_selection in (None, "coverage-v1"),
         "unknown acquisition recipe",
@@ -122,7 +114,6 @@ def verify_fit(binding, *, selection):
 
 
 def checkpoint(ck):
-    """Require independently marked fit support and the weights' own mode bit."""
     policy = ck["joint_cfg"].get("observations")
     evidence = ck.get("observations")
     if policy is None:
@@ -135,7 +126,6 @@ def checkpoint(ck):
 
 
 def verify_training_proof(evidence):
-    """Verify the proof saved in the checkpoint and copied into raw replay reports."""
     _require(isinstance(evidence, dict), "missing training proof")
     b = evidence.get("binding")
     verify_fit(b, selection=b.get("scan_selection") if isinstance(b, dict) else None)
@@ -160,7 +150,6 @@ def verify_recipe(proof, trained):
 
 
 def runtime(args, checkpoint_meta, capture):
-    """Opt in at assembly. During scoring only trained weights select this path."""
     training = bool(args.fresh_observations)
     trained = checkpoint_meta.get("observations")
     if not training and trained is None:
@@ -205,7 +194,6 @@ def runtime(args, checkpoint_meta, capture):
 
 
 def complete_retrieval(cands, scorer, encoding, fps, probability):
-    """C1 injected keys can lack a retrieval logit. A zero sentinel reveals origin."""
     _require(
         scorer is not None
         and encoding is not None
@@ -245,7 +233,6 @@ def _fingerprint(bag):
 
 
 def seal(bag, proof):
-    """Seal before any training labels are attached. Spectra and labels bind separately."""
     from casmi.v33.joint_forward_pairformer import ObservedBagSpec
 
     _require(
@@ -299,7 +286,6 @@ def validate(bag, producer=None):
 
 
 def candidate_inputs(bag):
-    """All measurements are constant over parameter updates. No decoder gradients."""
     validate(bag)
     extra = bag.cand_phys_extra[:, :9].copy()
     ret = extra[:, 8]

@@ -1,5 +1,3 @@
-"""Protect alias and heavy skeleton components for a separate external diagnostic."""
-
 from __future__ import annotations
 
 import json

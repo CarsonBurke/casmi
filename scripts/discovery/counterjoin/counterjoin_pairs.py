@@ -1,5 +1,3 @@
-"""Exchange structurally compatible pieces. Keep the two errors of each exchange together."""
-
 import json
 
 import numpy as np
@@ -35,7 +33,6 @@ def load():
 
 @njit(cache=True)
 def features(key, length):
-    """Formal charge, atom signature, first shell and a folded bond-environment sketch."""
     groups = np.empty((len(key), 3), np.int32)
     root = np.empty(len(key), np.int32)
     shell = np.empty(len(key), np.int64)
@@ -90,7 +87,6 @@ def distance(value):
 
 @njit(cache=True, nogil=True)
 def offers(sides, order, ptr, members, start, positions, root, shell, sketch, observed):
-    """Consider a few sources per distinct alternative piece, never all parent products."""
     n = len(sides)
     proposal = np.full((n, WIDTH), -1, np.int32)
     score = np.full((n, WIDTH), -1, np.int32)
@@ -141,7 +137,6 @@ def offers(sides, order, ptr, members, start, positions, root, shell, sketch, ob
 
 @njit(cache=True)
 def select(sides, ids, alt, n):
-    """Progressive matching keeps scarce owners and opposite exchange orientations in play."""
     partners = np.full((n, CAP), -1, np.int32)
     used = np.full((n, CAP), -1, np.int64)
     count = np.zeros(n, np.int32)

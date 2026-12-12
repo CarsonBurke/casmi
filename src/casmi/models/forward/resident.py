@@ -1,5 +1,3 @@
-"""Rebuild a native forward batch from resident compact molecule and spectrum records."""
-
 from __future__ import annotations
 
 from math import prod
@@ -22,7 +20,6 @@ CONDITIONS = {
 
 
 def ragged_shape(shape: BatchShape) -> RaggedShape:
-    """Compact capacities that cover every placement admitted by the native shape."""
     return RaggedShape(
         rows=shape.rows, row_len=shape.row_len, chunks=shape.chunks, chunk_len=shape.chunk_len,
         mols=shape.mols, atoms=shape.tokens, bonds=shape.bonds, formulas=shape.formulas, frags=shape.slots,
@@ -44,8 +41,6 @@ def _upload(value: np.ndarray, device, *, dummy: bool = False) -> torch.Tensor:
 
 
 class ResidentSpectra:
-    """Spectrum columns uploaded once and shared by all molecule pages."""
-
     def __init__(self, spectra, device):
         self.device = torch.device(device)
         self.off, self.kept = spectra.off, spectra.kept
@@ -56,8 +51,6 @@ class ResidentSpectra:
 
 
 class ResidentCollator:
-    """Keep the registered ragged columns resident and transfer only fixed-size batch descriptors."""
-
     def __init__(self, store, spectra, shape: BatchShape, device, *, window_capacity: int):
         if window_capacity < 1:
             raise ValueError("resident matching requires a positive raw-window capacity")
@@ -79,13 +72,11 @@ class ResidentCollator:
         self.conditions, self.peaks = scan.conditions, scan.peaks
 
     def descriptor(self, items: list[tuple[int, list[int]]]) -> tuple[np.ndarray, int]:
-        """Native batch order, including separate slots for repeated molecule records."""
         mols = np.asarray([m for m, _ in items], np.int64)
         spectra = np.fromiter((s for _, ids in items for s in ids), np.int64)
         return self.descriptor_arrays(mols, spectra, np.array([len(ids) for _, ids in items]))
 
     def descriptor_arrays(self, mols: np.ndarray, spectra: np.ndarray, scans_per_mol: np.ndarray):
-        """Place an ordered native batch from flat row arrays."""
         sh = self.shape
         n, ns = len(mols), len(spectra)
         if not n or not ns or n > sh.mols or ns >= sh.spectra:
@@ -157,8 +148,6 @@ def expand_native(compact, shape: RaggedShape, window_capacity: int):
 
 
 class ResidentLoader:
-    """Native planned batches and recursive overflow splits, with resident tensor construction."""
-
     def __init__(self, sampler, source, inputs, collator: ResidentCollator, compiled):
         self.sampler, self.source = sampler, source
         self.inputs, self.collator, self.compiled = inputs, collator, compiled

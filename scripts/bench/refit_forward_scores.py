@@ -1,5 +1,3 @@
-"""Build clean forward and held-fold W1 readout features for a signed donor shortlist."""
-
 from __future__ import annotations
 
 import argparse
@@ -131,8 +129,6 @@ def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -
 def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
                  workers: int, max_bytes: int, min_free: int = MIN_FREE, *, shuffle_seed: int | None = None,
                  lease: tuple[int, int] | None = None) -> dict:
-    """Pack the collated blocks to disk for a GPU lease to read: all of them, or (`lease`) the k-th slice of the
-    `shuffle_seed` order alone, so the CPU collation runs in a CPU job ahead of the lease that scores it."""
     out.mkdir()
     (out / "blocks").mkdir()
     queries = donors.acquisitions(spectra)
@@ -176,9 +172,6 @@ def stage_native(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, recor
 
 
 def probe_collation(loader, blocks: int) -> dict:
-    """Collate the first `blocks` blocks as a lease's loader does (its workers, nothing consuming them): the wall to
-    the first block (worker start-up), the steady wall per block after it, and the anonymous memory peak of this
-    job's scope while the workers run (sampled every 0.2 s), which a lease's host side repeats."""
     with usage.Scope(interval=0.2) as scope:
         started = time.monotonic()
         stamps = []
@@ -199,8 +192,6 @@ def probe_collation(loader, blocks: int) -> dict:
 
 def plan_stream(donors: Donors, spectra: SpectrumStore, cfg: TrainConfig, records, out: Path,
                 loader_workers: int) -> dict:
-    """The streamed peaks' plan: how many blocks the shuffled live collation packs (the leases' sizes), its peak
-    pairs (the last lease's validation), and a probe of the collation with a lease's `loader_workers`."""
     started = time.monotonic()
     queries = donors.acquisitions(spectra)
     cands = donors.candidates.select(*DRAWINGS)
@@ -242,7 +233,6 @@ def warm(data: Path, donors: Donors, prepared: Path, out: Path, workers: int, st
 
 def pack(data: Path, donors: Donors, warm_dir: Path, prepared: Path, out: Path, workers: int,
          lease: tuple[int, int], max_bytes: int, min_free: int) -> dict:
-    """Lease k's slice of the streamed plan, collated by `workers` loader workers and packed to `out/native`."""
     preparation = require_warm(donors, warm_dir)
     native = preparation["native"]
     if native["mode"] != "stream":
@@ -275,8 +265,6 @@ def require_warm(donors: Donors, warm_dir: Path) -> dict:
 
 def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run: Path, out: Path, workers: int,
           loader_workers: int | None, lease: tuple[int, int] | None, packed: bool = False) -> dict | None:
-    """The native peak export: streamed from the live collation (by default, in `lease` slices) or read from the
-    warm stage's staged pack. A lease short of the last returns None: the export is not complete until the last."""
     preparation = require_warm(donors, warm_dir)
     ckpt, provenance = complete_checkpoint(prepared, model_run, donors, data)
     if preparation["guarded_fit"] != provenance["guarded_fit"]:
@@ -396,7 +384,7 @@ def lease_of(text: str) -> tuple[int, int]:
 
 def main() -> None:
     exit_on_sigterm()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("warm", "pack", "peaks", "readout"))
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--data", required=True, type=Path)

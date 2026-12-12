@@ -1,5 +1,3 @@
-"""No labels or physical caches needed for sparse menu adapters."""
-
 from types import SimpleNamespace
 
 import numpy as np

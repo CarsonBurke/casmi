@@ -1,5 +1,3 @@
-"""Hold the calibrated prior and every sealed alias fixed while changing physical evidence."""
-
 import numpy as np
 from scipy.special import logsumexp
 
@@ -34,7 +32,6 @@ def binding():
 
 
 def groups(menu, slots, local):
-    """Recover physical formula through the emitted position, independent of labels."""
     live = slots >= 0
     req = np.searchsorted(menu["ptr"][1:], slots[live], side="right")
     require(np.array_equal(menu["owner"][req], local[np.nonzero(live)[0]]), "misrouted positions")
@@ -44,7 +41,6 @@ def groups(menu, slots, local):
 
 
 def competition(m, catalogue, delta, alias, before):
-    """Correct observed and generated cells using one shared evidence scale."""
     db = np.where(m.valid[None], catalogue, -np.inf)
     generated = np.full((len(catalogue), len(policy.MODES), *before.shape), -np.inf)
     for i, live in enumerate(m.valid):
@@ -61,7 +57,6 @@ def competition(m, catalogue, delta, alias, before):
 
 
 def references():
-    """39213/14 used the direct product release, with its own publisher proof."""
     trial = price.observed_event.trial("path_reader_issue")
     output, menus, doc = direct.prices(trial, price.HAZARD, price.CONTROL)
     return {

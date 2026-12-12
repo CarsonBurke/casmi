@@ -1,5 +1,3 @@
-"""Read native acquisitions for exposure-guarded stock V4 likelihood scoring."""
-
 from __future__ import annotations
 
 import json
@@ -120,7 +118,6 @@ def _query_stamps(raw: Path, stamps: dict) -> None:
 
 
 def np500_raw_bags(data: Path, right: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Map fixed right owners to the official raw donor bags and retain ragged widths."""
     root = check_unsealed(data / NP500_ARCHIVE)
     wrong, binding = open_np500_archive(root)
     right = right.select("qid", "spectra").sort("qid")

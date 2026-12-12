@@ -1,20 +1,3 @@
-"""Live-LB-Informed `v12-Grand` Diagnostic & Zero-SpecUni / v8-Dominance Gate.
-
-Triggered by the live Kaggle Public LB readout (`v11-Unify = 0.516` vs `v8-release = 0.526`
-and all 3 `SpecUni` submissions `0.518 / 0.492 / 0.516` trailing zero-`SpecUni` `v8 = 0.526`):
-
-1. Audits `v11-Unify` vs `v8-release` (`0.526`) on every DB/board slice (`W1 C1`, `W1 C1_board`,
-   `W1 C2`, `W1 C2_board`, `W1 EnvNP`, `W1 EnvNP_DB`, `W1 C3_np`, `W1 C3_board`, `H1`, `NP500`, `BMG`),
-   plus two `v11` root-cause ablations (`cross_formula_member=False` & `NO-SpecUni`).
-2. Tests **NO-`SpecUni`** (`E2E-v2 + Fwd5-LCE + Fwd4.5 + TC-v3` + `IsoDiff-v2`), **Low-`SpecUni`**
-   (`w_su=0.12`), and **Full-`SpecUni`** (`w_su=0.25`) inside `v12-CommonKey` across `c3_slate_prior`
-   (`0.12`, `0.20`, `0.26`) and `fix_bias=True` `RegimeTrust`.
-3. Enforces a **Strict v8-Dominance Selection Gate**: winner MUST strictly beat `v8-release` (`0.526`)
-   on EVERY DB/board slice (`W1 C1`, `W1 C2`, `W1 EnvNP`, `NP500`, `H1`, `BMG`), beat `v11-Unify`
-   and `v12-CommonKey` on `BMG`, and strictly pass `SwapGuard`.
-
-Strict compliance: ZERO sealed H2, ZERO NIST, ZERO `pc_sids`, strict 5-fold family-grouped OOF W1.
-"""
 from __future__ import annotations
 
 import argparse
@@ -197,7 +180,7 @@ def _fit_phys_v8g(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_grand_20261204/offline_v8_gate")

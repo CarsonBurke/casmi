@@ -1,5 +1,3 @@
-"""Assemble measured multiway training cells from the paired archive and new cross-pair scores."""
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +16,6 @@ SCHEMA = "casmi.v34.nomination-grid.fit.v1"
 
 
 def plan(p, ids, rows, original, off):
-    """Define the complete CSR mapping for one role. original indexes the archived scan rows."""
     n = len(ids)
     require(
         n == 2 * len(p)
@@ -59,7 +56,6 @@ def plan(p, ids, rows, original, off):
 
 
 def additional(d, graph_first=True):
-    """Absolute output positions and contiguous input to the flat physical scorer."""
     owner, candidate = d["owner"], d["candidate"]
     pos = np.flatnonzero(owner // 2 != candidate // 2)
     ids, rows = d["scans"][owner[pos]], d["rows"][candidate[pos]]
@@ -70,7 +66,6 @@ def additional(d, graph_first=True):
 
 
 def verify_increment(d, extra):
-    """Confirm one fresh value per missing key and the full physical channel contract."""
     pos = extra["position"]
     require(
         pos.dtype == np.int64
@@ -100,7 +95,6 @@ def verify_increment(d, extra):
 
 
 def assemble(d, archive, extra):
-    """Return an ordinary slate in candidate order without any reuse or role features."""
     off = verify_increment(d, extra)
     offsets = d["ion_off"]
     pos = extra["position"]
@@ -141,7 +135,6 @@ def assemble(d, archive, extra):
 
 
 def training():
-    """Bind the fit-only scan and graph rows to the signed original pair acquisition order."""
     parent = receipt(PAIRED, TRAINING)
     paired, ids, rows = nomination.roster()
     require(
@@ -176,7 +169,6 @@ def training():
 
 
 def load(sha, root=ROOT):
-    """Load authenticated flat training evidence in nomination_grid(p) order."""
     meta = receipt(root, sha)
     require(
         meta["schema"] == SCHEMA

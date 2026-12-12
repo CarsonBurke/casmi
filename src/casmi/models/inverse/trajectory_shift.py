@@ -1,10 +1,3 @@
-"""Carry exact distance to changes of chemistry through oriented, broken bonds.
-
-The fixed input is a signed difference of successive directed shells. A branch
-takes a mean over its allowed continuations. Along a straight chain an isolated
-change arrives with unit amplitude, one distance later for every bond.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -124,8 +117,6 @@ class Intervention(NamedTuple):
 
 
 class Reader(conditional_innovation.Reader):
-    """One scalar-calibrated physical likelihood with a tied displacement response."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unsupported shift horizon")

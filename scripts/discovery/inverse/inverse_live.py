@@ -1,10 +1,3 @@
-"""Score whole slates, including generated drawings, with the catalogue inverse.
-
-Only anonymous scan features and exact drawing bytes cross into the model.
-No formula, identity, rank or proposal flag is required. Use `from_observations`
-for live Direct menus, or `score` for a preprojected multi-query batch.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,7 +18,6 @@ from scripts.discovery.refit_structure_build import _packed
 
 
 def acquisitions(groups, vocab):
-    """Keep every acquisition. Ascending positive peaks are required by isotope cursors."""
     names = tuple(vocab)
     require(len(names) == len(set(names)) and bool(names), "invalid adduct vocabulary")
     ids = AdductVocab(list(names))
@@ -96,7 +88,6 @@ def observations(batch, smooth=False, *, original=None):
 
 
 def structures(names, short, *, base, overlay):
-    """Pack a literal only once. The read-only store and append-only overlay are disjoint."""
     names = np.asarray(names)
     require(
         names.ndim == 1 and len(names) > 0 and all(isinstance(s, str) and s for s in names), "missing drawing"
@@ -178,11 +169,6 @@ class Projection:
 
 
 def from_observations(groups, offers, *, overlay, base=None, vocab=None, smooth=False):
-    """One mapping of metric keys to (literal SMILES, R2 bytes) per raw group.
-
-    Map order defines the score order. An overlay holds only cache misses. Supply
-    the mounted global FpCache as base to reuse it, or a private serving store.
-    """
     require(len(groups) == len(offers) and all(offers), "one nonempty offer set per acquisition group")
     names = []
     small = []
@@ -200,7 +186,6 @@ def from_observations(groups, offers, *, overlay, base=None, vocab=None, smooth=
 
 @torch.inference_mode()
 def score(model, projection, *, chunk=4096):
-    """Project each drawn molecule once and compare only its requested queries."""
     require(not model.training and chunk > 0, "need a frozen encoder and positive block size")
     projection.validate()
     device = model.mass.device

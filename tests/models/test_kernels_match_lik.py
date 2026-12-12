@@ -1,10 +1,3 @@
-"""Correctness of fused matching/likelihood and its stable row-level transpose.
-
-FP32 tree reductions replace scatter sums. Tolerances allow their different order
-(and Triton's exp/log approximation), not bf16 arithmetic: the likelihood always
-stays fp32 under autocast. Every compact-matcher output is checked bitwise against its frozen predecessor.
-"""
-
 import math
 
 import pytest
@@ -148,10 +141,6 @@ def test_values_and_all_gradients(per_peak, amp):
 
 @pytest.mark.parametrize("per_peak", [False, True])
 def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
-    """Isotope sub-rows (`casmi.forward.kinetics`): `row_shift` lowers the precursor cap's mass by the row's shift,
-    so a satellite is valid where its monoisotopic row is; `row_cols` keeps a row's proton or carrier columns alone;
-    and one absolute accuracy per domain. Values, counts and gradients against the CPU reference (`gpumatch.match`
-    and `mixture_likelihood`)."""
     b = fixture()
     b["spec_pmz"] = torch.full_like(b["spec_pmz"], 200.0)
     r = torch.arange(len(b["row_mass"]), device="cuda")
@@ -202,8 +191,6 @@ def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
 
 
 def test_plain_item_columns():
-    """`row_cols`' plain bit (`gpumatch.COL_PLAIN`, a lattice row's): only the shift-0, loss-0 items, in the column
-    field's columns (`COL_EITHER` both); the kernel's bits are the reference's, and so are values and gradients."""
     b = fixture()
     r = torch.arange(len(b["row_mass"]), device="cuda")
     b["row_shift"] = torch.zeros_like(b["row_mass"])
@@ -239,8 +226,6 @@ def test_plain_item_columns():
 
 @pytest.mark.parametrize("per_peak", [False, True])
 def test_extra_normaliser_mass(per_peak):
-    """`log_extra`: per spectrum a mass in the item normaliser alone. Values and gradients (its own included) against
-    the reference; -inf everywhere is no extra at all; a finite extra lowers every matched spectrum's likelihood."""
     b = fixture()
     x = inputs(b, per_peak)
     S = len(b["spec_valid"])
@@ -497,7 +482,6 @@ def test_compiled_read_capture(per_peak):
 
 
 def compact_reference():
-    """Frozen pre-match2 GPU compactor; no tolerance in old/new comparisons."""
     return _reference_compact
 
 
@@ -538,7 +522,6 @@ def test_compact_bitwise(hits, edges):
 
 @pytest.mark.parametrize("hits", [1, 4, 5, 32])
 def test_compact_adversarial(hits):
-    """Exact bounds, crowded windows, invalid slots, large stride and tail tiles."""
     from casmi.chem import ELECTRON
     from casmi.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
 
@@ -607,7 +590,6 @@ def test_compact_adversarial(hits):
 
 
 def test_compact_inverse_rounding_certificate():
-    """A stride-rounding plateau must reject the approximate neutral-mass bound."""
     from casmi.chem import ELECTRON
     from casmi.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
 
@@ -671,7 +653,6 @@ def test_compact_all_padding(shape):
 
 @pytest.mark.parametrize("neutral", [2.0, 100000.0, 1.0e15, 1.0e300])
 def test_compact_extreme_window_domains(neutral):
-    """Tiny/huge ions cover cutoff eligibility and the original-comparison path."""
     R, S = 41, 3
     mass = torch.tensor([neutral] * 40 + [0.0], dtype=torch.float64)
     rs = torch.tensor([1] * 40 + [2], dtype=torch.int32)

@@ -1,5 +1,3 @@
-"""Isolated cold mount and API check on the permitted visible input only."""
-
 import hashlib
 import json
 import sys

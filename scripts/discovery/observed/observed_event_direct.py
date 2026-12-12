@@ -1,5 +1,3 @@
-"""Score complete, jointly authenticated first- and second-boundary assignments."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ def proof(run, fit):
 
 
 def compare(a, b, common):
-    """Measure differences among all identical owner–structure pairs under independent batching."""
     require(
         a.shape == b.shape
         and a.shape[1:] == common.shape
@@ -192,7 +189,7 @@ def prices(run, fit, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("module")
     parser.add_argument("fit")
     args = parser.parse_args()

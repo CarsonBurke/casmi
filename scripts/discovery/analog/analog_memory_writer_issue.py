@@ -1,5 +1,3 @@
-"""Score one deployment-width C/W roster from signed evidence, before reading outcomes."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -85,7 +83,6 @@ def precursor(role, x):
 
 
 def select(x, k):
-    """Original private order. Truncating C or W does not supply its competitors that budget."""
     order = np.r_[0:k, 256 : 256 + k]
     reached = np.bincount(x.index[:, :128].ravel(), minlength=len(x.increment)) > 0
     reached[0] = False

@@ -1,5 +1,3 @@
-"""Bound the measured input shift on the authenticated production supplement."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ OUTPUT = reader.ROOT.parent.parent / "raw_loss.json"
 
 
 def axis(batch):
-    """Bind the origin mapping and recover only ordinals of measurements on this issue."""
     root = reader.ROOT.parent / "provenance"
     custody = json.loads(reader.read(root / "receipt.json", ORIGIN))
     original = json.loads(reader.read(reader.ROOT / "receipt.json", release.SHA))

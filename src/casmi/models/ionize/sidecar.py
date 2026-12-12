@@ -1,14 +1,3 @@
-"""Build the strict V4 zero-exposure within-molecule ionization, BPI-ratio, CE-decay, and precursor-survival sidecar.
-
-Strict zero-leak & zero-exposure guarantees:
-- NEVER saves or exposes raw `base_peak_intensity`; only scale-invariant within-molecule ratios & presence bits.
-- Strict V4 closure: uses ONLY `mol_id` in `data/tmp/omni_np_v4_20261125/corpus/members.parquet` minus
-  `blocked-keys.parquet`, `blocked-owners.npy`, `blocked-copy-scans.npy`, `enveda-np-examples`, and
-  `data/splits/h2_frozen_20261127/queries.parquet` (0 overlap with W1, NP500, H1, enveda-np-examples, H2).
-- Filters out GNPS sentinel/normalized BPI values (`{1, 100, 999, 1000, 10000}` or `<= 100`).
-- Pre-extracts zero-RDKit graph PhysChem (54) and WL r0-r3 count-FP (4096) arrays from `data/molstore/corpus/`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +34,6 @@ def compute_prec_tic_numba(
     precursor_mz: np.ndarray,
     rows: np.ndarray,
 ) -> np.ndarray:
-    """Compute `I_precursor / sum(I)` (within max(0.01 Da, 20 ppm)) for each spectrum row."""
     n = len(rows)
     out = np.full(n, np.nan, np.float32)
     for k in range(n):
@@ -72,7 +60,6 @@ def compute_prec_tic_numba(
 
 
 def _formula_is_val(formula: str, val_frac: float = 0.05) -> bool:
-    """Deterministic formula-disjoint 5% internal validation hash."""
     h = int.from_bytes(hashlib.blake2b(formula.encode("utf-8"), digest_size=8).digest(), "little")
     return (h % 10000) < int(round(val_frac * 10000))
 
@@ -82,7 +69,6 @@ def _extract_group_records(
     mol_to_idx: dict[int, int],
     require_systematic_pres: bool = True,
 ) -> dict[str, list]:
-    """Run `extract_bag_observation` over every `(mol_id, lib)` group in `df`."""
     pol_rows = []
     add_rows = []
     ce_rows = []

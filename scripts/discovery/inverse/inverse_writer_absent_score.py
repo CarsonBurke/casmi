@@ -1,5 +1,3 @@
-"""Authenticated TRAIN receiver inference on fixed per-owner graph menus."""
-
 import json
 from time import perf_counter
 

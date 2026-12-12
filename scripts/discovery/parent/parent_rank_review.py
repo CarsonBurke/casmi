@@ -1,5 +1,3 @@
-"""Post-lock sensitivity of the frozen primary comparison to arm and route allocation."""
-
 from __future__ import annotations
 
 import json

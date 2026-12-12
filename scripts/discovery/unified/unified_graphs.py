@@ -1,5 +1,3 @@
-"""One fragment score per owner, with shared physical rows and private proposal lists."""
-
 import json
 import mmap
 from collections import deque
@@ -17,7 +15,6 @@ from scripts.discovery.frontier_real import require
 
 
 def align(formula, lex, previous):
-    """Insert empty cache intervals for previously unseen formulae, preserving all addresses."""
     prior = lex["formula"]
     inventory, remap = np.unique(np.vstack((prior, formula)), axis=0, return_inverse=True)
     old, group = np.split(remap.ravel(), [len(prior)])
@@ -36,7 +33,6 @@ def align(formula, lex, previous):
 
 
 def assemble(rows, fresh, left, right, base, packed, lex):
-    """Resolve expand()'s negative local handles and impose bytewise certificate order."""
     selected = np.concatenate(list(rows.values()))
     reused = np.unique(selected[selected >= 0])
     n = len(fresh)
@@ -62,7 +58,6 @@ def assemble(rows, fresh, left, right, base, packed, lex):
 
 
 def bounded(pool, items, task, depth):
-    """Keep only a bounded number of decoded groups outstanding, even behind a slow group."""
     pending = deque()
     for arg in items:
         pending.append(pool.submit(task, *arg))
@@ -119,7 +114,6 @@ def write(root, formula, prices, lex, previous, packed):
 
 
 def build(owners, formula, prices, root):
-    """Project the best 1,024 decompositions for each owner. Keep empty menus."""
     lex = pack.load()
     require(
         owners.ndim == 1

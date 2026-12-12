@@ -1,5 +1,3 @@
-"""One ex-ante decision rule on restored physical measurements and admitted proposals."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -29,7 +27,6 @@ def checked(rule):
 
 
 def price(groups, native, base, absolute, rule):
-    """Keep the FP64 prior, including post-admission shifts, and apply the native scale once."""
     settings = checked(rule)["settings"]
     require(
         groups.ndim == 2

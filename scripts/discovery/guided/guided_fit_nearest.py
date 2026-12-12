@@ -1,5 +1,3 @@
-"""Exact stable nearest analogue parents, streaming one verified inventory."""
-
 import hashlib
 import json
 import mmap

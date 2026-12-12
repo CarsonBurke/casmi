@@ -1,12 +1,3 @@
-"""Conditional mass response of a measured product, in 1e-5 Da ticks.
-
-One scan-level affine map displaces measured product and precursor mass.
-Hold the observed admission intervals and direct-plus-loss residual fixed.
-Within a route the direct and loss measurements are perfectly coupled, so
-the normalized response is a single density. A surviving isolated channel
-is an explicit counterfactual for censored unresolved-carrier records.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -44,12 +35,6 @@ def support(one, two, peaks, width, *, surviving=False):
 
 
 def basis(direct, loss, mz, parent, shift, metadata, log_scale):
-    """Differentiable FP64 oracle. All terms are dimensionless LRs minus one.
-
-    The sign is measured minus predicted. For a constant product offset u
-    and precursor offset v, a perfect match gives d=u, loss=v-u. The
-    displacement of the loss center on the direct axis is therefore e+u-v.
-    """
     d, lost = direct.double(), loss.double()
     m, p = mz.double(), parent.double()
     u, v, scale = shift.double(), metadata.double(), (2 * log_scale.double()).exp()
@@ -92,7 +77,6 @@ def coordinates(s: Support, peaks: Tensor, params: Tensor):
 
 
 def relative(s: Support, peaks: Tensor, params: Tensor, *, chemistry=True):
-    """Torch FP64 gradients through centers, widths and distinct nuisance masses."""
     key, query = coordinates(s, peaks, params)
     direct = s.signature.short()
     loss = (s.signature >> 16).short()

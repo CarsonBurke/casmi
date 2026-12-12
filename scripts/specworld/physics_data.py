@@ -1,5 +1,3 @@
-"""Read signed V4 physical roles and two-cut chemistry for SpecWorld."""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +43,6 @@ CANDIDATE_FIELDS = ("group", "row", "key", "near", "near_proxy", "measured")
 
 
 def check_roles(owners, positives, negatives, scans, blocked_owners, blocked_keys, blocked_scans):
-    """Reject overlap in each physical role, including copy-closed scan IDs."""
     for values, blocked, role in (
         (owners, blocked_owners, "owner"),
         (positives, blocked_keys, "positive key"),
@@ -59,7 +56,6 @@ def check_roles(owners, positives, negatives, scans, blocked_owners, blocked_key
 
 
 def match_identity(path, expected, witness):
-    """Accept the audited device renumbering for a file with all other stat fields intact."""
     actual = receipt.file_identity(path)
     if actual == expected:
         return
@@ -83,8 +79,6 @@ class SignedFit(NamedTuple):
 
 @dataclass(frozen=True)
 class NativePeakFeatures:
-    """Signed native features with the packed centroids that index them."""
-
     sidecar: PeakFeatureSidecar
     packed_off: np.ndarray
     packed_mz: np.ndarray
@@ -109,7 +103,6 @@ class NativePeakFeatures:
 
 
 def open_signed_fit(*, read_peak_features: bool = True) -> SignedFit:
-    """Open the V4 roster, graph layout, and acquisition-matched donor archive as a unit."""
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
     rebind = json.loads(REBIND.read_text())
     audit_path = signed(AUDIT, rebind["manifests"][str(AUDIT.resolve())])
@@ -229,7 +222,6 @@ def open_signed_fit(*, read_peak_features: bool = True) -> SignedFit:
 
 
 def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
-    """Select the first signed DiffFrag-compatible donor per scan in archive order."""
     scans, pair_owners = pairs["scan"], pairs["owner"]
     if (scans.ndim != 2 or scans.shape != pair_owners.shape or scans.shape[1] != 2
             or (scans < 0).any() or (scans >= len(raw)).any()):
@@ -253,7 +245,6 @@ def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
 
 
 def bag_rows(truth_row, truth_key, preferred, candidates, n_rivals):
-    """Select owner-specific neighbors, then same-formula proxies with distinct keys."""
     selected = {truth_key: truth_row}
     seen = {truth_row}
     for row, key in chain(preferred, candidates):
@@ -267,8 +258,6 @@ def bag_rows(truth_row, truth_key, preferred, candidates, n_rivals):
 
 @dataclass(frozen=True)
 class Caps:
-    """Fixed widths when positive, or power-of-two padding with zero."""
-
     atoms: int = 0
     fragments: int = 0
     peaks: int = 0
@@ -343,8 +332,6 @@ class FitSlates(NamedTuple):
 
 
 class GraphFragments:
-    """Small read-through cache over immutable packed graph and subformula arrays."""
-
     def __init__(self, store: PackedStore, capacity: int = 1024, *, max_cuts: int = 2):
         if not 0 <= max_cuts <= MAX_K:
             raise ValueError(f"cut limit must be in [0, {MAX_K}]")
@@ -385,8 +372,6 @@ class GraphFragments:
 
 
 class Spectra:
-    """Per-acquisition exact m/z, known ramp, and elemental adduct deltas."""
-
     def __init__(self, store: SpectrumStore, native_features: NativePeakFeatures | None = None, capacity: int = 4096):
         self.store = store
         self.native_features = native_features
@@ -556,7 +541,6 @@ class FitData:
 
     def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS, workers: int = 1,
                 *, owner_indices: np.ndarray | None = None, start_step: int = 0, bucket_fragments: bool = False):
-        """Use a deterministic measured scan per owner visit and physical wrong-spectrum donors."""
         if min(batch_size, workers) < 1 or min(rivals, steps, start_step) < 0 or batch_size > len(self.rows):
             raise ValueError("invalid SpecWorld fit batch geometry")
         if owner_indices is not None and (
@@ -638,7 +622,6 @@ class Panel:
     physical: dict
 
     def batches(self, batch_size: int, candidates: int, caps: Caps = DEFAULT_CAPS):
-        """Yield candidate chunks of one physical scan and their final score-row ordinals."""
         if batch_size < 1 or candidates < 1:
             raise ValueError("panel batches need positive row and candidate counts")
         bags = self.rows["bag_id"].to_numpy()
@@ -742,7 +725,6 @@ def _slices(panel_bags, raw):
 def open_panel(
     name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts: int = 2, load_native_features: bool = True,
 ) -> Panel:
-    """Bind the five Forward-v4.0 lanes and preserve their native scorer rows."""
     if name not in PANELS:
         raise ValueError(f"unknown signed physics panel {name}")
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))

@@ -1,10 +1,3 @@
-"""Cumulative development comparison of every sealed posterior score tape.
-
-Run under cpujob with python -m scripts.posterior.leaderboard. There are no
-menu, subgroup or seed options. Prior interventions challenge eligible outputs
-but never become selectable models. All inference conditions on this menu.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +40,6 @@ DRAWS = selection.DRAWS
 
 
 def _census(root: Path) -> dict:
-    """An unexpected fit cannot quietly disappear from the multiplicity count."""
     present = {
         str(p.parent.relative_to(root))
         for file in ("train.json", "scores.npz", "report.json")
@@ -66,7 +58,6 @@ def _census(root: Path) -> dict:
 
 
 def _readback(path, meta, train_sha, expected):
-    """Check independently computed exact scores against a linked external grade if present."""
     if not path.exists():
         return None
     raw = path.read_bytes()
@@ -87,7 +78,6 @@ def _readback(path, meta, train_sha, expected):
 
 
 def _layout(ledger, judge, slots, questions):
-    """Prove compact slots stand for exactly one (query, canonical key) each."""
     rep = ledger["representative"].to_numpy()
     bind_slots(slots, questions, rep, judge.starts)
     ids = ledger.select("uid", "mk")
@@ -100,7 +90,6 @@ def _layout(ledger, judge, slots, questions):
 
 
 def _arm(tape, name, outside, slots, questions):
-    """Fingerprint all output bytes before collapsing repeats. Equal MRR is insufficient."""
     h = hashlib.sha256()
     scores = {}
     for suffix in ("", "_clear", "_evidence", *(("_miss", "_clear_miss") if outside else ())):
@@ -238,8 +227,6 @@ def _panel(data, root):
 
 
 def _metrics(groups, cells, values, weights):
-    """Yield one statistic at a time. Resample complete chemistry families jointly."""
-
     def draw(key):
         mask = cells[key]
         require(mask.shape == groups.shape and mask.dtype == bool and mask.any(), f"invalid {key} mask")
@@ -262,7 +249,6 @@ def _metrics(groups, cells, values, weights):
 
 
 def _contrasts(names, aliases):
-    """Index standard and paired cleared outputs followed by unchanged archived v32."""
     n = len(names)
     source = names.index(CONTROL)
     for i, name in enumerate(names):
@@ -278,7 +264,6 @@ def _contrasts(names, aliases):
 
 
 def compare(families, cells, choices, aliases, v32, *, draws=DRAWS):
-    """Joint max statistic for the headline menu and for the full sensitivity menu."""
     names = list(choices)
     values = np.column_stack([*(choices[k][j] for j in (0, 1) for k in names), v32]).astype(float)
     require(len(values) == len(families) and np.all((values >= 0) & (values <= 1)), "invalid paired scores")
@@ -419,7 +404,6 @@ def evaluate(data, root):
 
 
 def write_report(path, report):
-    """A new run may extend the tape history, never silently replace or shrink it."""
     if path.exists():
         previous = json.loads(path.read_bytes())
         for name, run in previous["runs"].items():

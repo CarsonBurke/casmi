@@ -1,9 +1,3 @@
-"""Learn how two structures differ in one acquisition.
-
-The leading dimension is independent scans. Only the objective receives
-matched partners, acquisition identity, exclusive labels and intensity ratios.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -21,8 +15,6 @@ class Response(NamedTuple):
 
 
 class IonExchange(nn.Module):
-    """A set of peaks communicates separately in each graph's coordinates."""
-
     def __init__(self, width: int, heads: int = 4):
         super().__init__()
         if width % heads:
@@ -44,13 +36,6 @@ class IonExchange(nn.Module):
 
 
 class ResponseReader(nn.Module):
-    """An antisymmetric decision over oriented per-ion graph observations.
-
-    evidence is [scans, peaks, 2, channels], query is [scans, peaks, 8].
-    Mask padding before linear algebra. Pool only differences, including for
-    the auxiliary intensity target, to prevent graph-independent predictions.
-    """
-
     def __init__(self, channels: int, width: int = 64, layers: int = 2):
         super().__init__()
         self.embed = nn.Sequential(
@@ -94,11 +79,6 @@ def paired_loss(
     *,
     intensity: bool = True,
 ) -> Tensor:
-    """Return one loss per pair. Scans are interleaved s (from X), t (from Y).
-
-    The ratio label uses the query's own intensity as numerator. Convert it to
-    X minus Y *before* regression. Presence is already in X,Y orientation.
-    """
     n, p = valid.shape
     if n != 2 * len(pair_weight) or any(t.shape != (n, p) for t in (presence, ratio, shared)):
         raise ValueError("Paired labels require aligned adjacent acquisitions")

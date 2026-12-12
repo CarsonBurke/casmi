@@ -1,12 +1,3 @@
-"""Fast arbitrary-K (`K=8` or `K=16`) FP16/BF16-safe inference engine for `IsoDiff-v3-Fwd6v2`.
-
-Runs 100% H2-alias-clean frozen `Forward-v6b-v2-AliasClean` (+ trunk-once Anchored Latent-CE)
-+ `IsoDiffV3Fwd6v2Arbitrator` over Top-K same-formula/same-precursor finalist bags, with:
-  - Zero RDKit on the hot path
-  - Micro-batched multi-bag packing (`<= 2.0 GiB` peak FP16 VRAM, `2xT4`-safe)
-  - Fail-closed provenance verification of `Forward-v6b-v2` checkpoint SHA-256 & H2 audit
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -52,11 +43,6 @@ def select_isodiff_scans(
     _npk: np.ndarray | None = None,
     _modes: np.ndarray | None = None,
 ) -> list[int]:
-    """Select up to `max_scans` valid non-empty scans matching `eval_isodiff_v2.py:_cap_scans` verbatim.
-
-    Filters empty (`n_peaks == 0`) and out-of-range scan IDs BEFORE applying the `max_scans` cap
-    so an empty/invalid scan never consumes a slot of the 16-scan budget.
-    """
     npk = np.diff(raw_store.peak_off) if _npk is None else _npk
     n_store = len(raw_store)
     uniq = list(dict.fromkeys(int(s) for s in sps if 0 <= int(s) < n_store and npk[int(s)] > 0))
@@ -89,7 +75,6 @@ def load_isodiff_v3_fwd6v2(
     epoch_v2_dir: Path | None = None,
     expected_fwd6_sha256: str = EXPECTED_FWD6V2_CKPT_SHA256,
 ) -> tuple[IsoDiffV3Fwd6v2, dict[str, Any]]:
-    """Fail-closed load of `IsoDiffV3Fwd6v2` on top of verified 100% H2-alias-clean Forward-v6b-v2."""
     fwd6, prov = load_verified_fwd6v2(
         forward_v6_ckpt, device, epoch_v2_dir=epoch_v2_dir, expected_sha256=expected_fwd6_sha256
     )
@@ -125,8 +110,6 @@ def load_isodiff_v3_fwd6v2(
 
 
 class IsoDiffV3Fwd6v2Scorer:
-    """Reusable FP16/BF16-safe inference scorer for `IsoDiff-v3-Fwd6v2` over arbitrary-K bags."""
-
     def __init__(
         self,
         model: IsoDiffV3Fwd6v2,
@@ -160,7 +143,6 @@ class IsoDiffV3Fwd6v2Scorer:
         mol_rows: np.ndarray,
         scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
-        """Score a single candidate bag (K >= 2 candidates, M >= 1 scans)."""
         K = int(len(mol_rows))
         M = int(len(scan_slots))
         if K == 0:
@@ -246,7 +228,6 @@ class IsoDiffV3Fwd6v2Scorer:
         *,
         max_k: int = 16,
     ) -> list[dict[str, np.ndarray]]:
-        """Micro-batched multi-bag scoring (`<= 2.0 GiB` peak FP16 VRAM) for fast panel/T4 serving."""
         results: list[dict[str, np.ndarray] | None] = [None] * len(bags)
         pk_lens = np.diff(packed_spectra.off)
 

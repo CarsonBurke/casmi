@@ -1,5 +1,3 @@
-"""Judge signed generated lists in full. Empty cohorts and missing structures score zero."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ def projection():
 
 
 def lock(data, scores):
-    """Resolve all exact ties using the release's ascending certificate bytes."""
     rows = []
     pos = 0
     for g in data["group"]:

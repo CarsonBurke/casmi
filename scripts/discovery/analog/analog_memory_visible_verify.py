@@ -1,5 +1,3 @@
-"""Certify repeated-parent opportunities on original competition inputs without grades."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -38,7 +36,6 @@ def binding():
 
 
 def fresh_equations(current, candidates, address, previous, digest):
-    """Certify prior reuse at exact (equation, product, action), including singleton proposals."""
     _, old = proof.support.load(proof.PIN)
     _, prior = scan.source.load(scan.PIN)
     shared = current["reused"]

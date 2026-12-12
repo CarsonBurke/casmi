@@ -1,5 +1,3 @@
-"""Prepare and publish inverse scores for the held roster's truth-formula representatives."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ BF16_RELATIVE_TOLERANCE = .02
 
 
 def plan_parts(queries: pl.DataFrame, maximum: int, first_limit: int) -> list[dict]:
-    """Slice the candidate axis. Every candidate retains all its query's acquisitions."""
     parts = []
     offset = 0
     for panel in PANELS:
@@ -428,7 +425,7 @@ def publish(a, out: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("plan", "pack", "canary", "publish"))
     for name in ("data", "out", "roster", "plan", "recipe", "packs", "scores", "prepared", "finished", "canary"):
         parser.add_argument(f"--{name}", required=name in ("data", "out"), type=Path)

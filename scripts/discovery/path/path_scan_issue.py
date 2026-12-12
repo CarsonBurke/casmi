@@ -1,11 +1,3 @@
-"""Attach measurements to 96 path events, never touching offers or answers.
-
-Keep every occurrence on the original acquisition axis. FIT lacks an issued
-occurrence map, so publish its three offsets with the new measurements. All
-other maps are already authenticated in the observation archive. A single
-traversal of approved measured blocks serves both disjoint TRAIN roles.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -67,7 +59,6 @@ def binding(role):
 
 
 def _project(batch, scans, source, existing, pool):
-    """Verify a full physical-to-retained round trip before projection."""
     scans = np.asarray(scans, np.int32)
     peaks = np.asarray(batch.peak_off, np.int32)
     if existing is None:
@@ -101,7 +92,6 @@ def _project(batch, scans, source, existing, pool):
 
 
 def live(batch, scans, source, *, pool=None):
-    """New physical inputs in rel_ions order. No candidate hypothesis required."""
     return _project(batch, scans, source, None, pool)[0]
 
 
@@ -305,7 +295,7 @@ def _observed(stage, pool):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("train", "raw"))
     run, roles = (_train, TRAIN) if parser.parse_args().mode == "train" else (_observed, RAW)
     ROOT.mkdir(exist_ok=True, parents=True)

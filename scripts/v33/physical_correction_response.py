@@ -1,8 +1,3 @@
-"""Decompose a fixed one-sided accuracy change into reciprocal exchange transitions.
-
-The two spectra are combined exclusively for retrospective judgment.
-"""
-
 from __future__ import annotations
 
 import json
@@ -22,8 +17,6 @@ DETAIL = fit.ROOT / "response.json"
 
 
 def decompose(raw, corrected):
-    """Rows = raw states, columns = corrected states. Each row of scores is (s,t)."""
-
     def split(scores):
         require(scores.ndim == 2 and scores.shape[1] == 2 and np.isfinite(scores).all(), "wrong pair margins")
         s, t = scores.T

@@ -1,5 +1,3 @@
-"""Authenticated metric-key lookup with pre-label reuse across the entire intervention union."""
-
 import json
 
 import numpy as np

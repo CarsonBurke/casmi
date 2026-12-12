@@ -1,5 +1,3 @@
-"""Source geometry of ranked products, no truth access. W1 diagnostic uses different references."""
-
 import hashlib
 import json
 

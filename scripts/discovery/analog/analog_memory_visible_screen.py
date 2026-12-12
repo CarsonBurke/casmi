@@ -1,5 +1,3 @@
-"""Reconcile existing and new parent edits on blind visible inputs, before exact validation."""
-
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import TemporaryDirectory
 from time import perf_counter

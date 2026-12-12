@@ -1,5 +1,3 @@
-"""Fit the registered four evidence models using the training role alone."""
-
 from __future__ import annotations
 
 import argparse
@@ -155,7 +153,7 @@ def train(tmp, grid_sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--grid-sha", required=True)
     args = parser.parse_args()
     if OUTPUT.exists():

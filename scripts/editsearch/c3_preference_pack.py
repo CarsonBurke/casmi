@@ -1,5 +1,3 @@
-"""Stage guarded native fit slates and materialize writer evidence with signed rewards."""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +52,6 @@ def output_path(path: Path, manifest: dict, name: str) -> Path:
 
 
 def array_identity(pack: Path, names: tuple[str, ...]) -> dict:
-    """Identify the resident source files without streaming multi-GB unused peak rows."""
     result = {}
     for name in names:
         path = (pack / f"{name}.npy").resolve(strict=True)
@@ -189,7 +186,6 @@ def read_admission(data: Path, c3: Path, guards: dict, *, v3_copy: dict | None =
 
 def admit_bags(bags: pl.DataFrame, scans: pl.DataFrame, owners: pl.DataFrame, blocked: pl.Series,
                fit: np.ndarray, blocked_owners: np.ndarray, max_spectra: int) -> pl.DataFrame:
-    """Keep entire native bags whose acquisitions can be used by both the verifier and writer."""
     queries = (bags.filter((pl.col("split") == "fit") & (pl.col("spectra").list.len() > 0)
                            & (pl.col("spectra").list.len() <= max_spectra))
                .join(owners, on="mol_id", validate="m:1")
@@ -391,7 +387,6 @@ def native_inputs(data: Path, pack: Path, c3: Path, fit_guard: Path, max_scans: 
 
 
 def audit(data: Path, pack: Path, c3: Path, analog_guard: Path | None, max_scans: int) -> dict:
-    """Census signed input roles and native menu shape without a model or any reward."""
     fit_guard = pack / "fit_guard.json"
     native = native_inputs(data, pack, c3, fit_guard, max_scans)
     q = native.queries
@@ -417,7 +412,6 @@ def audit(data: Path, pack: Path, c3: Path, analog_guard: Path | None, max_scans
 
 
 def split_fit(queries: pl.DataFrame, copies: np.ndarray) -> pl.DataFrame:
-    """Reserve complete components of queries joined by any acquisition copy."""
     from casmi.data.mirrors import groups
 
     queries = queries.sort("qid")
@@ -647,7 +641,7 @@ def attach(pack: Path, release: Path, cohort: Path, verifier: Path, out: Path) -
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     stage_parser, attach_parser = commands.add_parser("stage"), commands.add_parser("attach")
     audit_parser = commands.add_parser("audit")

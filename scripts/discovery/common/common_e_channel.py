@@ -1,9 +1,3 @@
-"""Direct sensitivity of common E to the three Spec2FP retrieval inputs.
-
-One frozen comparative pass supplies the final normalization input. The
-retrieval value enters E only here, as the raw level and two contrasts.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +22,6 @@ SCHEMA = "casmi.discovery.common-e-neutral.v1"
 
 
 def load(receipt_sha, *, root=ROOT):
-    """Same three vectors as common_e.load, all retrieval contrasts removed."""
     path = root / "receipt.json"
     require(e.sha(path) == receipt_sha, "changed channel receipt")
     m = json.loads(path.read_bytes())
@@ -75,7 +68,6 @@ def audit_sources():
 
 
 def projected(model, bags):
-    """Return the exact score and eight head conditions in input slot order."""
     import torch
     from torch.nn import functional as F
 
@@ -141,7 +133,6 @@ def intervention(actual, delta):
 
 
 def contributions(out):
-    """Average over all six orders of restoring level, all and same-formula margins."""
     require(len(out) == 8 and np.isfinite(out).all(), "expected eight head evaluations")
     parts = np.zeros((3, out.shape[1]), float)
     for i in range(3):
@@ -281,7 +272,7 @@ def publish(pin):
 def main():
     from casmi.usage import Scope, process
 
-    args = argparse.ArgumentParser(description=__doc__)
+    args = argparse.ArgumentParser()
     args.add_argument("action", choices=["prepare", "issue", "publish"])
     args.add_argument("pin", nargs="?")
     args = args.parse_args()

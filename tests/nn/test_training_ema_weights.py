@@ -1,6 +1,3 @@
-"""`casmi.training.ema_weights`: a checkpoint's EMA list lands on its parameters by name when the modules'
-registration order has moved since the checkpoint was written (de5d91f1 moved a trunk block's layers)."""
-
 from __future__ import annotations
 
 import pytest
@@ -23,8 +20,6 @@ class Old(nn.Module):
 
 
 class New(Old):
-    """The same parameters, registered in another order."""
-
     def __init__(self):
         nn.Module.__init__(self)
         self.b = nn.Linear(8, 4)

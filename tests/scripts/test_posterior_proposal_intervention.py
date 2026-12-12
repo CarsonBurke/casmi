@@ -1,5 +1,3 @@
-"""Numerical identities for frozen source and candidate interventions."""
-
 import numpy as np
 import torch
 

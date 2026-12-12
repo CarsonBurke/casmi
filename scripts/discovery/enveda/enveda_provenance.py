@@ -1,10 +1,3 @@
-"""Bind public release manifests to an aggregate acquisition-contact bound.
-
-This module never reads an ownership map, a score vector, a raw scan, a
-molecular label, a data split, or a model checkpoint. A possible contact
-does not tell whether a given record was retrieved or sampled by the model.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,10 +36,10 @@ SOURCES = {
     ),
     Path(
         "scripts/discovery/prospective/prospective_custody.py"
-    ): "13079f1125a3ca373eeec31880eb08cc0ad6dbae8ac82b37b47648125f6cc510",
+    ): "5fb0ce39dff555766e11f984880abe97695aaf9ac5535a67f09d250e51094c16",
     Path(
         "scripts/discovery/panel/panel_allowlist.py"
-    ): "1cdc9338ba92d543c932e36dd1c4681a7a293d37a9331a04f9b11f26c4c9b57c",
+    ): "209142b54f721f37da05d503bad734aefb201673645541205f3e08cc3f2d967b",
 }
 
 
@@ -60,7 +53,6 @@ def read(path, pin):
 
 
 def margins(n, a, b):
-    """Exact best- and worst-case intersection given only population margins."""
     if not (n > 0 and 0 <= a <= n and 0 <= b <= n):
         raise ValueError("invalid count")
     return [max(a + b - n, 0), min(a, b)]

@@ -1,5 +1,3 @@
-"""Blind molecular scores for extended logs. Reuse the exact deployed likelihood."""
-
 import hashlib
 import sys
 from pathlib import Path
@@ -28,7 +26,6 @@ def raw_scores(names, graphs, beta, spectrum):
 
 
 def weighted(rows, weights, graphs, logits):
-    """Fuse any number of complete registered ballots, pooling aliases once per voter."""
     amounts, spelling = {}, {}
     for row, weight in zip(rows, weights, strict=True):
         require(isinstance(weight, int) and weight > 0, "invalid score prior")

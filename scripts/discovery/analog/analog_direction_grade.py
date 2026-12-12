@@ -1,5 +1,3 @@
-"""Separate the donor-assignment effect from neighborhood resemblance."""
-
 import json
 
 import numpy as np

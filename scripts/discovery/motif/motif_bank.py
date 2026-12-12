@@ -1,5 +1,3 @@
-"""Exact FIT-only distributions over distinct representatives of each composition."""
-
 from __future__ import annotations
 
 import argparse
@@ -79,7 +77,6 @@ def count_bits(rows, offsets, out):
 
 
 def cuts(off, block):
-    """Assign every group to one contiguous worker range, never split a group."""
     lo = 0
     while lo < len(off) - 1:
         hi = int(np.searchsorted(off, int(off[lo]) + block, side="left"))

@@ -1,5 +1,3 @@
-"""Exact physical lattice replay input invariants."""
-
 from types import SimpleNamespace
 
 import numpy as np

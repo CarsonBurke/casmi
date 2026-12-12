@@ -1,5 +1,3 @@
-"""Candidate-local scoring on the signed raw, early and product-reweighted menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,8 +37,6 @@ ROLES = physical.ROLES
 
 
 class EventTable:
-    """One immutable packed site axis for the same oriented physical cuts."""
-
     def __init__(self, virtual):
         base = observed_cleavage.adapter(virtual)
         self.store = base.store
@@ -78,7 +74,6 @@ def arms(run):
 
 
 def unique(run, x):
-    """A joint offset changes only the fixed price. Never silently mix different learned paths."""
     require(len(x) == len(run.ARMS), "missing event responses")
     values = dict(zip(run.ARMS, x, strict=True))
     for k, v in values.items():
@@ -111,7 +106,6 @@ def proof(run, fit):
 
 
 def splice(computed, delta, prior, new, virtual):
-    """The second overlay stores addresses into [full,late] for every owner."""
     require(
         prior.shape == new.sid.shape
         and prior.dtype.kind == "i"
@@ -245,7 +239,6 @@ def load(run, fit, pin):
 
 
 def prices(run, fit, pin):
-    """Replay every original baseline and physical control on identical positions."""
     effects, doc = load(run, fit, pin)
     late, _ = observed_cleavage_issue.load(extension.LATE)
     full, _ = observed_physical_early.load(products.SCORES)
@@ -289,7 +282,7 @@ def prices(run, fit, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("module")
     p.add_argument("fit")
     args = p.parse_args()

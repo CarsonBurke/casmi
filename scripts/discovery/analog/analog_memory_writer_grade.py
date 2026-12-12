@@ -1,5 +1,3 @@
-"""Matched deployment-width roster grades with independent family intervals."""
-
 from time import perf_counter
 
 import numpy as np

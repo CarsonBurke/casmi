@@ -1,9 +1,3 @@
-"""Attach each historical ion and atom to its signed acquisition or drawing.
-
-The approved retained offers fix the candidate set. Neither their original order
-nor their source enters the network. Only the Structure energy chooses an order.
-"""
-
 from __future__ import annotations
 
 import json
@@ -131,7 +125,6 @@ def observations(ids):
 
 
 def drawing_names(smiles, drawing):
-    """Cross-check the index by the exact literal sort used by inverse_live.structures."""
     names, order = np.unique(np.asarray(smiles), return_inverse=True)
     require(np.array_equal(order.ravel(), drawing), "graph and fingerprint rows disagree")
     return pl.Series("smiles", names)
@@ -172,7 +165,6 @@ class History:
         return self.values[:, :, 0] > 0
 
     def selected(self):
-        """Stable, label-free and complete. Return original physical position or -1 for padding."""
         return select(self.owner, self.keys, self.prices, len(self.values))
 
 

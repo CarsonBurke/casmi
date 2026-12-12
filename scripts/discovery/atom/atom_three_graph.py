@@ -1,5 +1,3 @@
-"""Exact oriented K3 components from physical masks or missing cut-space coordinates."""
-
 import numpy as np
 from numba import njit
 

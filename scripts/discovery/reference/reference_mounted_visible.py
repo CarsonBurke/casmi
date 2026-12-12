@@ -1,5 +1,3 @@
-"""Cold replay and identity-level veto audit on the visible placeholder acquisitions."""
-
 import hashlib
 import json
 import os

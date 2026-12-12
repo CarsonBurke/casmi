@@ -1,5 +1,3 @@
-"""Portable transforms preserve physical owners, cut direction and topology ordinals."""
-
 from types import SimpleNamespace
 
 import numpy as np

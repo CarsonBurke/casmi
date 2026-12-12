@@ -1,5 +1,3 @@
-"""Seal monotone exact-support controls on fixed 40512 products."""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +38,6 @@ def support(role, m, owner):
 
 
 def audit(axis, m, raw, baseline, coarse, matched, a, b):
-    """Verify marginals, shape and monotone response at every tested address."""
     cells = axis.cells
     within = axis.support.normalizer
     across = axis.formula.normalizer

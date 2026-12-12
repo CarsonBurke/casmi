@@ -1,5 +1,3 @@
-"""Blind endpoint writer on W1. Grade exact drawn products only after freezing the action scores."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +29,6 @@ def _whole(labels, ends, orders):
 
 @njit(cache=True)
 def _generate(atoms, ends, feats, expand):
-    """Conserve valence and elemental inventory while changing either or both attachment sites."""
     n = len(atoms)
     labels = np.empty(n, np.int64)
     for i in range(n):
@@ -98,7 +95,6 @@ def expand_graph(graph, expand=True):
 
 
 def proposals(starts, expansions):
-    """One reciprocal-rank vote per parent key. Every score is exact in twelfths."""
     seen = {expansions[s.smiles].original for s in starts}
     votes, best, short = defaultdict(dict), {}, set()
     for s in starts:

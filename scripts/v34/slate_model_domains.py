@@ -1,5 +1,3 @@
-"""Apply the frozen physical slate model on corrected instrument rows only."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ OUTPUT = original.OUTPUT.with_name("model_domains")
 
 
 def update(issuer, d, evidence, changed, arrays):
-    """Project only contiguous runs of affected scans, preserving edge and node indices."""
     ids, rows, off = d["scan_ids"], d["rows"], d["off"]
     require(
         changed.ndim == 1
@@ -143,6 +140,6 @@ def issue(physics_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--physics-sha", required=True, help="Instrument-corrected physical receipt SHA-256")
     issue(parser.parse_args().physics_sha)

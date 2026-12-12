@@ -1,11 +1,3 @@
-"""Query-selected measured analogs with paired direct/neutral-loss alignments.
-
-Postings select owners without consulting candidate structures. A second pass
-assigns individual ions across both channels. A positive signed correspondence
-is a conserved fragment, a negative one is a conserved complement mass. Both
-use 1-based peak positions, so zero can denote absence.
-"""
-
 from __future__ import annotations
 
 import math
@@ -98,7 +90,6 @@ def project(values):
 
 
 def make_index(projection, rows):
-    """Compute posting norms and cell rarity on this choice of eligible donors only."""
     if (
         rows.ndim != 1
         or not len(rows)
@@ -177,7 +168,6 @@ def lookup(index, projection, query, depth=PRE):
 
 @njit(cache=True)
 def align(q, d, qo, do, qp, dp, assigned):
-    """Competing explanations share the same one-to-one allocation."""
     edge = np.empty(2 * PEAKS, np.int32)
     merit = np.empty(2 * PEAKS, np.float64)
     e = 0
@@ -252,7 +242,6 @@ def _raw_pair(raw, slot):
 
 @njit(cache=True)
 def copy_pair(x, y, q, d):
-    """Exact shared reflib_v2 predicate, comparing every acquisition in both owners."""
     for a in range(x[0][q], x[0][q + 1]):
         prepared = False
         full_m, full_p, frag_m, frag_p = (np.empty(0), np.empty(0), np.empty(0), np.empty(0))

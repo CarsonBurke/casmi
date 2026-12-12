@@ -1,4 +1,3 @@
-"""Graph-only and raw acquisition inputs for NeuralMS."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -18,8 +17,6 @@ PAD_MZ = float("inf")
 
 
 class GraphStore:
-    """Read atom features and precomputed bond/SPD codes from a packed row space."""
-
     def __init__(self, path: Path):
         self.path = Path(path)
         for name in GRAPH_FILES:
@@ -40,7 +37,6 @@ class GraphStore:
 
 
 def graph_from_smiles(smiles: str) -> tuple[np.ndarray, np.ndarray]:
-    """Featurize an unseen drawing with the same graph features and cutoff as the packed store."""
     from rdkit import Chem
 
     from casmi.forward.data import MAX_SPD

@@ -1,5 +1,3 @@
-"""Fit-only truth joins. Never imported by the independent issuer."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +29,6 @@ COUNT = 4492
 
 
 def cohorts():
-    """Read only the signed compact supervision. Source IDs enter eligibility only."""
     require(sha(FIT / "owners.parquet") == OWNER_SHA and sha(FIT / "scans.parquet") == SCAN_SHA, "fit drift")
     owners = pl.read_parquet(FIT / "owners.parquet")
     scans = pl.read_parquet(FIT / "scans.parquet")
@@ -91,7 +88,6 @@ def witnesses(owners, scans, table, idx, disjoint, train):
 
 
 def usable(rows, contributors, idx, disjoint, train, deployment):
-    """Both roles must survive, and every excluded owner must be absent in every role."""
     use = np.zeros((len(deployment), len(rows)), bool)
     for k, (q, _, i, j) in enumerate(rows):
         keep = deployment & train & disjoint[idx[q]]

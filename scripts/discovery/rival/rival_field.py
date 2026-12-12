@@ -1,11 +1,3 @@
-"""Exchange evidence between rival structures, preserving a formula's total odds.
-
-Each edge contains signed log likelihood contrasts before nonlinear compression.
-The partner distribution is an out-of-sample incumbent prediction. It never
-uses answer position or acquisition-library identity. The update can move
-probability between a generated structure and a catalogue structure.
-"""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -21,7 +13,6 @@ NAMES = ("native", "free", "prior")
 
 
 def evidence(tape, fallback):
-    """Keep whole-sequence preference and per-target preference separately."""
     n = tape["length"]
     require(
         n.shape == fallback.shape
@@ -123,7 +114,6 @@ class Field:
         return select[self.group], count.cumsum() - count, np.zeros(count.sum(), dtype=np.int64)
 
     def train_and_apply(self, logits, truth, train, held, arms):
-        """Train only on supervised comparisons. Apply without a chosen formula."""
         require(
             logits.ndim == 1
             and truth.shape == logits.shape
@@ -170,7 +160,6 @@ def fields(menu, formula, tape):
 
 
 def crossfit(menu, designs, truth, family, inner, axis, active, fixed=None, cache=None):
-    """Fit nested Direct offsets. Cache the base fit only for identical training rows."""
     owner = menu.owner
     require(
         family.shape == inner.shape == axis.shape == active.shape == menu.start.shape

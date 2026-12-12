@@ -1,5 +1,3 @@
-"""Precision fixtures for the streaming diagnostic, including mixed-stride offers."""
-
 import torch
 
 from casmi import usage

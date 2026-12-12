@@ -1,12 +1,3 @@
-"""Portable stereo-free adjacency and retained central segment descriptors.
-
-Within each graph, directed edges are stored in adjacent pairs. The first
-pairs match K1, then series-ring order, then bonds in neither release. The
-first direction is u -> v at each ordered physical record. Every input
-atom field and the three bond fields fit in one word. The other word
-permutes outgoing directions into stars, without an atom-degree limit.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -63,12 +54,6 @@ def _tags(a):
 
 @njit(cache=True)
 def _central(links, head, atoms, cuts, span):
-    """Two-ended BFS gives the exact surviving distance for every pair.
-
-    The path between the two closest endpoints cannot traverse either
-    bridge. Union flags over every shortest path, independent of traversal
-    order. Thus a ring with multiple shortest paths has no arbitrary tie.
-    """
     if len(cuts) < 2:
         return
     n = len(atoms)
@@ -112,7 +97,6 @@ def _central(links, head, atoms, cuts, span):
 
 @njit(cache=True)
 def drawing(atoms, bonds, feat, cuts, ring, words, span):
-    """Encode a single physical drawing on the exact K1 and K2 oriented order."""
     n, m = len(atoms), len(bonds)
     used = len(cuts) + len(ring)
     if not (
@@ -207,7 +191,6 @@ def prefix(length):
 
 
 def block(bridge, two, columns, rows):
-    """Consume native CPU arrays in any caller-supplied physical drawing order."""
     rows = np.asarray(rows, dtype=np.int64)
     ao, bo = columns["atom_off"], columns["bond_off"]
     deg = bridge.cut_off[rows + 1] - bridge.cut_off[rows]

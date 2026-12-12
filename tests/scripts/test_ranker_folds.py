@@ -1,11 +1,3 @@
-"""lab.py: family folds (one stratum is the plain assignment; strata spread each stratum's trained queries evenly
-without splitting a family) and the shortlist ordering rule (`order`).
-
-lab.py imports omni-full's casmi, which no longer has the metric-key cache the shared conftest patches; these tests touch
-no cache, so run them without it:
-    uv run pytest --noconftest tests/scripts/test_ranker_folds.py
-"""
-
 import sys
 from pathlib import Path
 
@@ -47,7 +39,6 @@ def test_strata_balance_without_splitting_families():
 
 
 def test_order_rule():
-    """Guard first, then dominance within one seed SD on np/pub, boardw only among the undominated."""
     ref, a, b, c = "e-inc@600+2q", "A+2q", "B+2q", "C+2q"
     base = {ref: .50, a: .53, b: .52, c: .60}
     units = {u: {"rr": dict(base)} for u in lab.NP_PUB}
@@ -74,8 +65,6 @@ def test_constraints_sets():
 
 
 def test_constraints_reach_lightgbm():
-    """The sets constrain LightGBM's trees as written: each tree splits within one set, and every set is used
-    (names in place of indices read as feature 0, and the trees split on it alone)."""
     import lightgbm as lgb
     names = ["log_pc_literature", "prior_pct", "guided_routes", "n_routes", "guided_sim", "ms2_cos"]
     rng = np.random.default_rng(0)

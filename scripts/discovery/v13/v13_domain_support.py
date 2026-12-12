@@ -1,5 +1,3 @@
-"""Project the original archive's alias-aware truth labels after blind pricing."""
-
 import polars as pl
 
 from casmi import usage

@@ -1,5 +1,3 @@
-"""One measured graph per active recipient. Keep every conditional product address."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,7 +39,6 @@ def load(pin):
 
 @njit(cache=True, nogil=True)
 def ordered(graph, recipe, sid, moves):
-    """If the prior chose a different donor, torsion closure order must be unambiguous."""
     ok = np.ones(len(sid), np.bool_)
     for j in range(len(sid)):
         old = recipe[j]

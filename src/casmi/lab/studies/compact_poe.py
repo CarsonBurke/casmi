@@ -1,9 +1,3 @@
-"""Fixed four-column compact arm and matched-ridge controls; launch through mlq.
-
-The historical filename says ortho, but the blend is dependent on two inputs.
-This is a compact feature experiment, not an orthogonalization experiment.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +25,6 @@ def digest(path: Path) -> str:
 
 
 def compact_table(keys: pl.DataFrame, sources: list[pl.DataFrame]) -> pl.DataFrame:
-    """Join complete inputs; no label, rank or top-K selection enters the blend."""
     t = keys
     for frame, col in zip(sources, ["gf_ll_80", "v3_ll", "inv_csls_top32_scaled"], strict=True):
         if frame.unique(["qid", "ik14"]).height != frame.height or frame.height != keys.height:
@@ -70,7 +63,6 @@ def reference(protocol: str) -> Path:
 
 
 def fold_diagnostics(out: Path, tag: str) -> list[dict]:
-    """Report all fold coordinate norms and unregularized training loss from saved coordinates."""
     meta = json.loads((out / f"{tag}.json").read_text())
     count = len(meta["continuous"])
     result = []
@@ -109,7 +101,6 @@ def readouts(out: Path, arm: str, protocol: str, ridge: float) -> dict:
 
 
 def correlation_geometry(frame: pl.DataFrame, rows: np.ndarray, clip: bool) -> dict:
-    """Full-training-row input correlations; this is not a spline Hessian diagnostic."""
     from casmi.studies.poe_score_replay import train_stats
 
     names = frame.columns
@@ -157,7 +148,7 @@ def geometry(out: Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["produce", "fit", "readout", "geometry"])
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--source", type=Path, default=SOURCE)

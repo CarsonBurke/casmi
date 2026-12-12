@@ -1,5 +1,3 @@
-"""One Duplex physical sweep with exact 40174 role tile boundaries."""
-
 import argparse
 import hashlib
 from pathlib import Path
@@ -38,8 +36,6 @@ def contract(fit):
 
 
 class Receiver:
-    """Scatter only a single native score, sharing catalogue projections between roles."""
-
     def __init__(self, plan, bank, layout, model):
         self.plan = plan
         self.query = observed_issue.encode(model, bank.search.sparse, layout)
@@ -221,7 +217,7 @@ def run(fit, profile):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("profile", "issue"))
     p.add_argument("--fit", required=True)
     args = p.parse_args()

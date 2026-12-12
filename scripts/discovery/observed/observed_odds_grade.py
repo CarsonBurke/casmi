@@ -1,5 +1,3 @@
-"""Judge all frozen odds decisions and adjacent same-support mechanisms."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,7 +15,6 @@ from scripts.discovery.refit_model_data import digest, require, sha
 
 
 def summary(rows, losses, mask):
-    """Correct first/paid turnover includes support misses as unchanged zeros."""
     base = rows["scalar"]
     hit = mask & base["match"]
     result = {}
@@ -143,7 +140,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(support.CONTROL))
     args = parser.parse_args()

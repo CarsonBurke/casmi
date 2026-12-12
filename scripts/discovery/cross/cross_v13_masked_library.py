@@ -1,5 +1,3 @@
-"""Stage 1 masked replay. Reuse direct measurements only for unchanged donor IDs."""
-
 import argparse
 import json
 from time import perf_counter

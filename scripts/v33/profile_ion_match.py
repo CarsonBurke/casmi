@@ -1,10 +1,3 @@
-"""Ordered matching alone, at real development masses. Run under cpujob or mlq.
-
-The dense table is already resident, so its construction is excluded. Queries
-are either the original precursor fraction sweep or observed scan coordinates,
-not fitted model selections. Both arms receive the same rows and windows.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +82,6 @@ def _digest(*tensors: torch.Tensor) -> str:
 
 
 def _inputs(ms, spectra, bag, rows, valid_count):
-    """Use the same formula and instance expansion as the full scorer."""
     scan = int(bag.scan_ids[0])
     mols = bag.cand_mc_rows[:128]
     if len(mols) != 128 or len(bag.scan_ids) < 2:
@@ -162,7 +154,7 @@ def _measure(old, inputs, query, *, cuda, blocks):
 
 @torch.no_grad()
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", required=True, choices=["cpu", "cuda"])
     args = parser.parse_args()
     cuda = args.device == "cuda"

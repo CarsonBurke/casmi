@@ -1,9 +1,3 @@
-"""Contrast recovery of the shared acquisition and discrimination among fixed rivals.
-
-Previously exposed grades and aggregate support counts are mandatory inputs.
-Never replay on a new population, and emit no individual decisions.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -67,7 +61,6 @@ def released(role):
 
 
 def edges(offsets, hits, slots, columns, *, two=False):
-    """Deduplicate peak support, separating two-tree cuts from ring arcs."""
     flat = slots.ravel()
     start = offsets[flat].astype(np.int64)
     lengths = offsets[flat + 1] - start
@@ -81,7 +74,6 @@ def edges(offsets, hits, slots, columns, *, two=False):
 
 
 def rotation(values):
-    """Quantify mass actually displaced. Distinguish swapping equal powers from motion."""
     amount = []
     for start in range(0, len(values), 256):
         x = torch.from_numpy(np.ascontiguousarray(values[start : start + 256]))
@@ -94,7 +86,6 @@ def rotation(values):
 
 
 def describe(changes):
-    """Widen before taking each difference and report near-ties separately."""
     margin = changes[:, 0] - changes[:, 1]
     good = margin > 1e-4
     bad = margin < -1e-4
@@ -203,7 +194,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=tuple(CONTROL))
     args = cli.parse_args()
     with usage.Scope() as scope:

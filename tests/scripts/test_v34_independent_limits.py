@@ -1,5 +1,3 @@
-"""Independent small-case checks for the retrospective Direct limits."""
-
 from itertools import product
 
 import numpy as np

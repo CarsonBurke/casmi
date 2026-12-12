@@ -1,5 +1,3 @@
-"""Cached-only partial identification of answer support on the 37443 post-consolidation lists."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -106,7 +104,6 @@ def references():
 
 
 def cached(names):
-    """One row per spell. No ensure, keying, graph extraction or writes."""
     from casmi.cache import random_access
     from casmi.chem import MetricKeys
     from casmi.structure.digests import DigestStore
@@ -159,7 +156,6 @@ def ordinary(table):
 
 
 def positions(target, ranked, inventory):
-    """Join literal names to existing compatible certificate digests. Never transfer a key by digest."""
     known = ranked.select("smiles", DIGEST).unique()
     require(known["smiles"].n_unique() == len(known), "ambiguous drawing signature")
     target = (
@@ -183,7 +179,6 @@ def positions(target, ranked, inventory):
 
 
 def assess(target, offered):
-    """Status for each binding, including cache hits that explicitly resolved to no key."""
     owner = offered["owner"].to_numpy()
     truth = target["truth_key"].to_numpy()
     bound = target["cached_key"].to_numpy() == truth

@@ -1,11 +1,3 @@
-"""One count per bridge, using only primary internal-transition hypotheses.
-
-For a given drawing the parent is fixed. A directed explanation is exactly
-(order, retained 16-count inventory). Complementation bijects its occurrences
-with the opposite direction's occurrences. Thus a single count per undirected
-bridge suffices, including twice per bond for exactly balanced halves.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -176,7 +168,6 @@ def _counts(a, known, first, last, out):
 
 
 def verify(a, counts, idx):
-    """Independent two-direction enumeration using unpacked element counts."""
     whole = a.whole.view(np.uint8)[:, 8:24]
     cuts = a.cut.view(np.uint8)
     seen = 0
@@ -245,7 +236,7 @@ def run(profile, stage):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=("profile", "issue"))
     profile = p.parse_args().mode == "profile"
     ROOT.parent.mkdir(parents=True, exist_ok=True)

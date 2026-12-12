@@ -1,5 +1,3 @@
-"""Supplemental training addresses, forced coverage and elemental identity without real labels."""
-
 from types import SimpleNamespace
 
 import numpy as np

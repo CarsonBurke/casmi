@@ -1,63 +1,3 @@
-"""An omni network on W1's evaluation shortlist, against W1 and a paired reference network: the design doc's gate
-that every ladder arm is also read against W1 on the evaluation cells (`docs/history/omni-model-2026-11-15.md`),
-the competition's metric beside S1's sel.
-
-    python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
-    python -m casmi.omni.evaluate build --all-formulas --out data/e2s/omni/w1-all      # CPU: every formula's rows
-    python -m casmi.omni.evaluate build --all-formulas --complement data/e2s/omni/w1 --out data/e2s/omni/w1-rest
-    python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
-    python -m casmi.omni.evaluate degrade --source DIR --out DIR-floor01 --floor 0.01     # CPU: fewer weak peaks
-    python -m casmi.omni.evaluate score --read omni=runs/omni/ladder/omni/ema_3020.pt                  # GPU
-    python -m casmi.omni.evaluate score --read kin=kin:runs/e2s/ktrain/kin/ema_16400.pt                  # GPU
-    python -m casmi.omni.evaluate score --table DIR --table DIR-floor01 --read a=A.pt --read a32=A.pt@fp32  # GPU
-    python -m casmi.omni.evaluate score ... --check      # CPU: the read's every pre-read check, then exit
-    python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
-    python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
-    python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
-
-Rows. W1's stage-2 shortlist (`casmi.e2s.evaluate.W1_SHORT`, the top 500 of stage 1 per query), its (query,
-formula) groups that hold a truth (`casmi.e2s.evaluate.formula_rows`): the rows a likelihood score orders without
-a cross-formula calibration, as the s0 evaluation read them (ABLATIONS.md, "E2S slice scorer s0: full evaluation").
-A query is read through every spectrum a test query could be read through (`readable_spectra`: singly charged
-known adducts, high resolution where fwd-v2 trained only on it), all of them, as W1 read its queries; a row whose
-structure has no record (status 2) is unscored. Not the trainers' `casmi.e2s.data.training_spectra`: its precursor
-error is against the truth's mass, which a test query does not have, and its peak floor is a training choice (it
-left 48 pub queries without a spectrum and cut 53 others' spectra, all of which fwd-v2 read).
-
-Panels. A bench series panel's issued shortlist (`build_panel`) is built alike: every row of every query, all
-formulas, read through the panel's own input spectra (its store, whose raw peak counts the reads take), the rows'
-truths from its answers; scoring is the same. A panel's served roster (`build_roster_panel`, `--roster`) needs no
-bench shortlist: per query the truth and a fixed uniform sample of `--sample` other identities of its formula
-(every one when it has fewer) from the shared roster's catalogue (`casmi.roster`), the same rows for every scorer,
-read alike. Its RR is among those rows, not the formula's full roster: the whole of both panels' formula rosters
-is 7.6M identities, about 6M without a molecule record, and records cost about 31 KB each in the shared cache.
-
-Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
-query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
-the score its sel ranks: s = sum_x rho_x log p(x | c) + R(c) (`train.QueryRead`; rung 2's plain sum with Q and R
-off), under fp16 autocast by default (`score --read NAME=PATH@PRECISION` chooses: fp16 is the serving precision and
-about 8x closer to fp32 than bf16 at the same speed, so two reads' comparison carries no bf16 near-tie flips; bf16
-only where training-time parity matters). Two kinds of network: an omni run's checkpoint (an ema_<step>.pt, its run's own config)
-and a rung 2 kinetics checkpoint (`NAME=kin:PATH`) read as the whole model's control reads it (`KIN_NETWORK`: S and E loaded,
-its own gate, no Q and no R, the library's weights dropped, as every omni arm drops them: `train.load_kinetics`).
-The edges are counted once under the kinetics emission's isotope rows (`count`), the reads' window cap the widest.
-With R's list term R_list is added per query over its whole list (`train.QueryLayout._run_q`), and
-scores/<name>_lists.parquet holds its spread across each query's rows, as read and shuffled (`readout.ListReads`).
-
-Readings (`report`), each per cell (pool x class, as the s0 evaluation's) and paired per query against the
-reference (mean difference with a 90% query-bootstrap interval, `casmi.e2s.evaluate.paired`):
-  same formula   unweighted RR@25 among the truth's formula, expected ties, unscored rows last
-                 (`casmi.e2s.evaluate.same_formula`), beside fwd-v2's `fwd_ll` and `fwd_readout` on the same rows,
-                 each also a paired rival: `fwd_readout` is the score W1's stage 2 holds.
-  headline       W1 with each truth-present formula group's shortlist rows reordered by the score: the group keeps
-                 W1's positions (the sorted W1 scores, `rank_score` and its non-NP twin each) and the score decides
-                 which row takes which (`within_formula`). So the score changes nothing across formulas, the one
-                 thing it cannot be compared on, and the headline is W1's own with the score's same-formula
-                 judgement in place of W1's: MRR@25 at obscurity 1 with the non-NP mix under the study's weights
-                 (`casmi.eval.report.report`), W1's .5415 by itself (`--self-check`). A row outside the scored
-                 groups keeps W1's score; a truth off the shortlist scores 0 as in W1.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -100,9 +40,6 @@ UNSCORED = 2
 
 
 def table(all_formulas: bool = False) -> pl.DataFrame:
-    """W1's truth-present formula groups (qid, ik14, formula, is_true, fwd_ll, fwd_readout) with their SMILES; with
-    `all_formulas` every row of the shortlist, all formulas, as stage 2 ranks them (a ranker over omni's scores
-    needs the rows of every formula hypothesis, not the truth's alone)."""
     if all_formulas:
         t = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "formula", "smiles"])
         truth = (pl.scan_parquet(e2s_eval.SERVED).select(*KEYS, "is_true")
@@ -119,26 +56,18 @@ def table(all_formulas: bool = False) -> pl.DataFrame:
 
 
 def readable_spectra(spectra, high_res_only: bool) -> np.ndarray:
-    """Per corpus spectrum, whether a query may be read through it, from its own label-free fields alone: a known,
-    singly charged adduct (the emission annotates peaks under it) and, with `high_res_only`, high resolution."""
     adduct = np.maximum(spectra.adduct_id, 0)
     ok = (spectra.adduct_id >= 0) & (np.abs(spectra.adducts.charge[adduct]) == 1)
     return ok & spectra.high_res if high_res_only else ok
 
 
 def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
-    """(qid, spectra): each query's `usable` spectra (a bool per corpus spectrum), sorted; an empty list where it has
-    none."""
     q = read_queries(e2s_eval.SPLIT_QUERIES).filter(pl.col("qid").is_in(qids.implode()))
     keep = [sorted(int(s) for s in sp if usable[s]) for sp in q["spectra"].to_list()]
     return q.select(pl.col("qid").cast(pl.UInt32), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
 def complement(t: pl.DataFrame, q: pl.DataFrame, scored: list[Path]) -> pl.DataFrame:
-    """`t` without the rows a table of `scored` already scores through the very spectra `q` reads its query through
-    (a table built under another spectrum filter keeps its rows here, to be read again alike). Their scores join
-    this table's exactly only for a network whose row scores do not depend on the list's other rows (no R list
-    term: `score` refuses one)."""
     for path in scored:
         same = (pl.read_parquet(path / "queries.parquet").join(q, on="qid", suffix="_now")
                 .filter(pl.col("spectra") == pl.col("spectra_now")).select("qid"))
@@ -148,8 +77,6 @@ def complement(t: pl.DataFrame, q: pl.DataFrame, scored: list[Path]) -> pl.DataF
 
 
 def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: tuple[Path, ...] = ()) -> None:
-    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`); with `scored`, its
-    `complement`."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
@@ -167,10 +94,6 @@ def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: tuple
 
 
 def panel_answers(panel: Path) -> pl.DataFrame:
-    """(qid, molecule_id, key, formula, spectra): a series panel's answers keyed by its input's query ids, the
-    numbering bench's pipeline and its score files use (`read_queries` over input/queries.parquet: the row index),
-    joined by molecule_id. answers.parquet's own qid is another numbering (1,478 of Enveda's 2,000 differ) and is
-    never joined on."""
     q = read_queries(panel / "input/queries.parquet").select(pl.col("qid").cast(pl.UInt32), "molecule_id", "spectra")
     a = pl.read_parquet(panel / "answers.parquet", columns=["molecule_id", "key", "formula"])
     out = q.join(a, on="molecule_id", how="left", validate="1:1", maintain_order="left")
@@ -180,10 +103,6 @@ def panel_answers(panel: Path) -> pl.DataFrame:
 
 
 def panel_rows(shortlist: Path, answers: pl.DataFrame, workers: int = 8) -> pl.DataFrame:
-    """A bench series panel's issued shortlist (qid, ik14: the key bench's score files join on, formula, smiles:
-    every row of every query, all formulas), each row's metric key (`key`, from its SMILES as bench's reads take it:
-    8% of the shortlist's ik14 differ; null where RDKit reads none) and is_true, its key against the query's answer
-    (`panel_answers`)."""
     from casmi.eval.candidates import metric_keys
 
     t = pl.read_parquet(shortlist, columns=["qid", "ik14", "formula", "smiles"])
@@ -196,16 +115,12 @@ def panel_rows(shortlist: Path, answers: pl.DataFrame, workers: int = 8) -> pl.D
 
 
 def build_panel(out: Path, shortlist: Path, panel: Path, workers: int = 8) -> None:
-    """A bench series panel's issued shortlist (`panel_rows`) read through the panel's own input spectra
-    (its store, not the corpus's), packed (`pack`). Every row is scored, all formulas, as the
-    incumbents score them; reads restricted to the truth's formula are the report's."""
     answers = panel_answers(panel)
     pack_panel(out, panel_rows(shortlist, answers, workers), answers, panel, {"shortlist": shortlist}, workers)
 
 
 def pack_panel(out: Path, t: pl.DataFrame, answers: pl.DataFrame, panel: Path, inputs: dict[str, Path],
                workers: int = 8) -> None:
-    """`pack` the rows `t` of a series panel's queries, each query read through its readable input spectra."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import SpectrumStore
@@ -222,14 +137,6 @@ def pack_panel(out: Path, t: pl.DataFrame, answers: pl.DataFrame, panel: Path, i
 
 
 def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int = 0) -> pl.DataFrame:
-    """Per query of a panel population of the served roster (`casmi.roster.Roster`), the truth and `sample` other
-    identity representatives of its formula drawn uniformly without replacement (all of them when fewer), seeded per
-    query: qid (the panel input's, `answers`' numbering), ik14, key (the store's metric key), formula, smiles,
-    is_true, roster_qid, isomer_row and n_formula (the formula's identities).
-
-    A roster query is its panel input by its truth's key, which is unique among a panel's answers. The roster's
-    `local` is not the input's qid: it numbers the panel's own answers.parquet, which orders queries differently.
-    Refuses a roster truth that is no answer's key, an answer no roster truth is, and a (qid, ik14) twice."""
     store = roster.store
     parts = []
     for rq, formula in roster.queries(pop).sort("qid").select("qid", "formula").iter_rows():
@@ -261,8 +168,6 @@ def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int 
 
 
 def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: int = 8) -> None:
-    """A panel population's served-roster rows (`roster_rows`) read through the panel's own input spectra, packed
-    (`pack`). Every row is its query's truth formula; the reads are the panel reads' `formula` read."""
     from casmi.roster import ROSTER, Roster
 
     answers = panel_answers(panel)
@@ -273,10 +178,6 @@ def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: i
 
 @dataclass
 class Prepared:
-    """A table ready to read (`prepare`): its rows `t` (no SMILES; their packed `row` and whether they are scored,
-    `ok`), its queries `q`, each packed row's record as row `rows` of the molecule cache `mols` (each distinct SMILES
-    once), the spectra packed from their store, and what `pack` records of it."""
-
     t: pl.DataFrame
     q: pl.DataFrame
     mols: object
@@ -286,9 +187,6 @@ class Prepared:
 
 
 def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8, log=print) -> Prepared:
-    """`t`'s rows (with their SMILES) and `q`'s queries made ready to read, with nothing written: each distinct
-    SMILES's record located in the shared molecule cache (`kgroups.records`, featurised into it where absent) and
-    the queries' spectra packed from their store `spectra` (fwd-v2's peak cut and intensity power, `fwd_cfg`)."""
     from casmi.e2s.kgroups import records
     from casmi.molstore import MolStore, mol_cache
 
@@ -317,12 +215,6 @@ def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8
 
 
 def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
-    """The table (`table.parquet`: the rows `t` (with their SMILES), their store `row` and whether they are scored,
-    `ok`), the queries' spectra (`queries.parquet`: `q`), the rows' records packed (`packed/`, `kpack.pack_store`:
-    each distinct SMILES once) and the spectra packed from their store `spectra` (`spectra/`, fwd-v2's peak cut and
-    intensity power (`fwd_cfg`), as ksel packs S1's; build.json records the store, whose raw peak counts the reads
-    take, and each of `inputs`' digests): `prepare`'s table, written. A read that needs no copy of the records
-    reads `prepare`'s straight from the cache (`kpack.GatheredStore`, `casmi.omni.serve`)."""
     from casmi.e2s.kpack import pack_store
     from casmi.receipt import file_digest
 
@@ -341,11 +233,6 @@ def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: 
 
 
 class DegradedSpectra:
-    """A spectrum store as an acquisition with a higher detection floor or a peak cap would have recorded it: each
-    spectrum's peaks at or above `floor` times its base peak's intensity (`floor`), then its `cap` strongest (`cap`),
-    in m/z order. Every other attribute is the store's. What a model reads of such a spectrum is the peaks left; its
-    raw count (`raw_peaks`) is theirs too, so a spectrum the floor or cap thins is not marked cut by it."""
-
     def __init__(self, store, floor: float | None = None, cap: int | None = None):
         if floor is not None and not 0 < floor < 1:
             raise ValueError(f"floor {floor}: a fraction of the base peak in (0, 1)")
@@ -368,9 +255,6 @@ class DegradedSpectra:
         return mz[keep], it[keep]
 
     def raw_peaks(self, ids: np.ndarray) -> np.ndarray:
-        """Per store spectrum its peak count as recorded (`omni.data.store_peak_counts`' rule: a store holding a
-        spectrum at its 512-peak limit does not know the count past it, written 513), for `ids` after the floor and
-        cap. A cap below the limit is the whole recording: its count is exact."""
         from casmi.data.corpus import MAX_PEAKS
 
         n = np.diff(np.asarray(self.store.peak_off)).astype(np.int32)
@@ -381,11 +265,6 @@ class DegradedSpectra:
 
 
 def degrade(src: Path, out: Path, floor: float | None = None, cap: int | None = None) -> dict:
-    """A build (`src`: its rows, queries and records, linked) read through its spectra as `DegradedSpectra` records
-    them: the spectra packed again from the source store under the floor and cap (fwd-v2's own peak cut and power
-    after them), their raw counts in raw_peaks.npy (which `score` reads in place of the store's), and the edges left
-    to `score`'s count, since a dropped peak takes its edges with it. Inference only: what a scorer trained on the
-    store's spectra loses when an acquisition records fewer of the weak peaks."""
     from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
     from casmi.spectra import CORPUS, SpectrumStore
@@ -416,8 +295,6 @@ def degrade(src: Path, out: Path, floor: float | None = None, cap: int | None = 
 
 
 def read_cells(t: pl.DataFrame, q: pl.DataFrame) -> odata.QueryCells:
-    """The table's scored rows as per-query cells (`data.QueryCells`): a cell per row (its id the row's table
-    index), its store row against every spectrum of its query (queries numbered in `q`'s order)."""
     terms = (t.with_row_index("cell").filter("ok").select("cell", "qid", "row")
              .join(q.with_row_index("query"), on="qid").explode("spectra", empty_as_null=False))
     return odata.QueryCells.of_terms(terms["cell"].to_numpy(), terms["query"].to_numpy(), terms["row"].to_numpy(),
@@ -425,19 +302,6 @@ def read_cells(t: pl.DataFrame, q: pl.DataFrame) -> odata.QueryCells:
 
 
 class TableReader(otrain.QueryLayout):
-    """Candidate tables' read sets (each `read_cells` in a `data.QueryReadSet` of `cfg.cands` columns, under its
-    table's name) read as the training reads are (`train.QueryLayout`: one unit shape at `eval_pairs` over every set,
-    `read_shapes` graphs by fragment chunks), under one autocast dtype a network (`graphs`). One shape family over all
-    the tables, so a network compiles and captures once for them all: a degraded build's spectra are its source's
-    with fewer peaks, so its batches fit its source's shapes. `hits`: the widest window any table counted; `tables`:
-    per set name its read set, edges and raw peak counts. Call it with a set's name for the score of each of its cell
-    ids (NaN for ids it does not read; R_list added per query with R's list term), the overflow count and R_list's
-    diagnostic per query (`readout.ListReads`; None without the list term).
-
-    `family` (`casmi.omni.shapes`): the tables read in its shapes, grown where they need more (`QueryLayout._fit`),
-    and at its window rows if wider; the grown family is `self.family`. `tables` may then be replaced (`retable`):
-    the next tables read under the graphs already compiled for the shapes they share."""
-
     def __init__(self, cfg: otrain.OConfig, hits: int, device,
                  tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]],
                  family: oshapes.ShapeFamily | None = None):
@@ -446,8 +310,6 @@ class TableReader(otrain.QueryLayout):
 
     def retable(self, tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]], hits: int,
                 family: oshapes.ShapeFamily | None = None) -> None:
-        """Read `tables` (`__init__`'s) from now on, their read sets fitted afresh (under `family`, if any); the
-        graphs held for shapes they keep are reused on the next `graphs` call."""
         self.hits = max(oshapes.read_hits(hits), 0 if family is None else family.hits)
         carry = self.cfg.emission == "kinetics" or self.cfg.query
         self.raw_peaks = {n: raw for n, (_, _, raw) in tables.items()} if carry else None
@@ -458,9 +320,6 @@ class TableReader(otrain.QueryLayout):
         self.amp = self.fp32 = self.qcollate = None
 
     def release(self) -> None:
-        """Drops the tables (their read sets, cost tables, raw peak counts and collators), keeping the family and
-        the graphs held for its shapes: a held reader between calls pins no call's records (`OmniServer`'s table
-        is GiBs), and the next `retable` binds new ones."""
         self.qsets, self.cts, self.raw_peaks = {}, {}, None
         self.amp = self.fp32 = self.qcollate = None
 
@@ -468,23 +327,15 @@ class TableReader(otrain.QueryLayout):
         return None if self.raw_peaks is None else self.raw_peaks[name]
 
     def graphs(self, net: OmniModel, pool, amp: torch.dtype) -> None:
-        """`net`'s read graphs at autocast `amp` (a `Read`'s: fp16 by default; float32 a reference read),
-        replacing the last network's."""
         self.amp_dtype = amp
         super().graphs(net, pool)
 
     @torch.no_grad()
     def __call__(self, name: str) -> dict:
-        """`train.QueryLayout._run_q`'s result over read set `name`."""
         return self._run_q(name, self.amp)
 
 
 def channels(t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> pl.DataFrame:
-    """Per table row (qid, ik14) the score and its parts, for readouts that learn over them: `ll` the rho-weighted
-    log-likelihood summed over the query's spectra, `r_cell` and `r_list` R's two terms (score = ll + r_cell +
-    r_list), `prior` the network's structure prior of the row's molecule (not in the score: the decision rule adds
-    it), and per spectrum the unweighted log-likelihood's max, mean and min over the query's spectra and their count.
-    Null where the row is unscored. `i_cell`: the read set's cell per instance (`QueryReadSet.i_cell`)."""
     n = t.height
     pad = lambda x: np.concatenate([x, np.full(n - len(x), np.nan)])  # noqa: E731  (ids past the last read cell)
     score, r_cell, r_list = pad(r["score"]), pad(r["r_cell"]), pad(r["r_list"])
@@ -503,11 +354,6 @@ def channels(t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> pl.DataFrame:
 
 
 def in_tree(path: str) -> str:
-    """A path a run recorded as the file it names, the same from the tree and from any snapshot of it. A run in a
-    snapshot (`scripts/omni/snap_submit.py`: `<tree>/.snap/<hash>/...`, its data and runs links to the tree's)
-    records paths through that snapshot, which is pruned while the files it links are not: the part after the
-    innermost `.snap/<hash>` is read in this tree (ROOT, itself a snapshot when this runs in one), then resolved
-    through the links. A string that is not an absolute path (a name, or "" for unset) is no path and is kept."""
     p = Path(path)
     if not p.is_absolute():
         return path
@@ -518,11 +364,6 @@ def in_tree(path: str) -> str:
 
 
 def run_config(recorded: dict) -> otrain.OConfig:
-    """The `OConfig` a run recorded (`asdict`; JSON's lists back to tuples), its paths in this tree (`in_tree`).
-    For reads (its network and read fields): a field this tree no longer has (a training choice since removed, as
-    the two-stream runs' `nll`) is dropped, so the config is not the run's training (`nll` "none" reads back with the
-    likelihood on), and a combination this tree no longer trains (group units with phase B) is refused, the run then
-    read with its snapshot's code (its recorded paths are in .snap/<id>/)."""
     out = {}
     for f in fields(otrain.OConfig):
         if f.name in recorded:
@@ -549,7 +390,6 @@ def kinetics_config(kin: Path) -> otrain.OConfig:
 
 
 def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:
-    """`network`'s config alone, with no network built (an omni checkpoint is memory-mapped, its weights unread)."""
     if (ckpt is None) == (kin is None):
         raise ValueError("an omni checkpoint or a rung 2 one")
     if ckpt is not None:
@@ -558,11 +398,6 @@ def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:
 
 
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
-    """The network to read and its config: an omni run's checkpoint (its weights under its run's config), or a
-    rung 2 kinetics checkpoint loaded as `KIN_NETWORK` loads it (`train.load_kinetics`); and what was loaded. An
-    omni checkpoint is read from itself alone: its network is rebuilt from the configs it recorded (`model_config`,
-    `omni`: the trunk's and the network's, the adduct vocabulary included), so a copy of it reads anywhere, with no
-    fwd-v2 checkpoint or corpus beside it (the kernel's serve call)."""
     if (ckpt is None) == (kin is None):
         raise ValueError("an omni checkpoint or a rung 2 one")
     if ckpt is not None:
@@ -585,15 +420,6 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
 
 def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray, log,
           base: Path | None = None, family: list | None = None) -> dict:
-    """The edges of every (row, spectrum) the table reads (`edges.npz`), under the kinetics emission's isotope rows
-    over the network's adduct vocabulary `adducts` (`train.isotope_counter`), counted once for every network that
-    reads it. A count is reused only under the basis it records (`count_basis`): the build it counted and the rows
-    it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary). `base`: a
-    kinetics count over the same store rows and spectra pack at the same window cap (build.json's "edges_base"),
-    whose instances are taken from it rather than counted again, when it counted under the same vocabulary (a base
-    counts under the corpus's). Its every check before the GPU is `count_plan`'s. `family`: a one-item list holding
-    a `casmi.omni.shapes.ShapeFamily`, counted in its count shape (`shapes.fit_count`) and replaced by the family that
-    holds this count's."""
     plan = count_plan(out, cfg, adducts, keys, base)
     if plan.reuse:
         return json.loads((out / "count.json").read_text())
@@ -625,8 +451,6 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
 
 
 def load_table(out: Path, *, raw_spectra_store: Path | None = None) -> tuple | pl.DataFrame:
-    """A built table's read inputs (`pack`'s output): (table, cells, queries, store, spectra, raw peak counts, edge
-    count base or None); the table alone when it has no cell to read. Refuses a table built over other row ids."""
     t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
     build = json.loads((out / "build.json").read_text())
     if build.get("rows_id") != rows_id(out / "packed"):
@@ -647,8 +471,6 @@ def load_table(out: Path, *, raw_spectra_store: Path | None = None) -> tuple | p
 
 @dataclass
 class CountPlan:
-    """What `count` does for a table's instances (`count_plan`): reuse its count, or count the `missing` ones on the
-    GPU into `edges`, which holds what a base gave (`from_base` of them, its `widest`)."""
     reuse: bool
     instances: int
     missing: np.ndarray | None = None
@@ -663,10 +485,6 @@ class CountPlan:
 
 def count_plan(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray,
                base: Path | None = None) -> CountPlan:
-    """`count`'s every step and check before the GPU, on the host (`score --check` stops here): a count whose
-    count.json records this basis (`count_basis`) is reused, and must hold exactly `keys`, the read set's instances
-    (22957 failed on that after 9.7 h queued, 2026-11-22); otherwise what a base gives is taken from it and the rest
-    is left to count."""
     if cfg.emission != "kinetics":
         raise ValueError("the table's edges are counted under the kinetics emission's rows")
     done = out / "count.json"
@@ -685,25 +503,17 @@ def count_plan(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: n
 
 
 def check_counted(out: Path, keys: np.ndarray) -> None:
-    """`out`'s edges.npz counts exactly `keys`, the instances its read set reads."""
     path = out / "edges.npz"
     assert np.array_equal(np.load(path)["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
 
 
 def count_basis(out: Path, adducts: tuple[str, ...]) -> dict:
-    """What a table's edge count depends on beyond its instances: its build (`build.json`, rewritten by every
-    `pack`: the inputs' digests and the spectrum store), the adduct vocabulary its isotope rows span and the hit
-    cap it counts to."""
     return {"build": hashlib.sha256((out / "build.json").read_bytes()).hexdigest(), "adducts": list(adducts),
             "count_hits": COUNT_HITS}
 
 
 @dataclass(frozen=True)
 class Read:
-    """One read `score` makes: its scores' name, its network (an omni run's ema_<step>.pt; with `kin`, a rung 2
-    kinetics checkpoint read as `KIN_NETWORK`) and its autocast dtype (fp16 by default, the serving precision; bf16
-    as training reads; float32 a reference read, IEEE fp32 matmuls required)."""
-
     name: str
     path: Path
     kin: bool = False
@@ -711,7 +521,6 @@ class Read:
 
     @classmethod
     def parse(cls, spec: str) -> Read:
-        """NAME=PATH (an omni checkpoint) or NAME=kin:PATH, either optionally ending @bf16, @fp16 or @fp32."""
         name, sep, rest = spec.partition("=")
         if not sep or not name:
             raise ValueError(f"a read is NAME=PATH or NAME=kin:PATH, optionally @PRECISION: not {spec!r}")
@@ -737,16 +546,12 @@ UNREAD = frozenset({
 
 
 def graph_key(cfg: otrain.OConfig, net: OmniModel) -> str:
-    """What `cfg`'s reader and `net`'s read graphs are a function of: the run config but `UNREAD`, and the network's
-    own (`OmniConfig`). Equal keys read under one compile (`load_in_place`)."""
     run = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name not in UNREAD}
     own = {f.name: getattr(net.cfg, f.name) for f in fields(net.cfg)}
     return json.dumps({"run": run, "net": own}, sort_keys=True, default=str)
 
 
 def load_in_place(net: OmniModel, other: OmniModel) -> None:
-    """`other`'s weights written into `net`'s own tensors, which captured graphs read where they lie: `net` then
-    reads as `other` under the graphs compiled for it. Both must be one structure (`graph_key`: equal keys)."""
     if net.cfg != other.cfg:
         raise ValueError("another network structure: it reads under graphs of its own")
     with torch.no_grad():
@@ -754,40 +559,12 @@ def load_in_place(net: OmniModel, other: OmniModel) -> None:
 
 
 def read_order(family: list[tuple], reads: list[Read]) -> list[tuple[tuple, Read, bool]]:
-    """A family's reads (`score`; members `(path, kin, cfg, net, record)`) in the order its one reader reads them:
-    by precision, so each precision is captured once (stably: within one, members and their reads as given), each
-    with its member and whether the graphs are captured before it (the first read of its precision)."""
     todo = sorted(((m, r) for m in family for r in reads if (r.path, r.kin) == m[:2]), key=lambda mr: str(mr[1].amp))
     return [(m, r, i == 0 or r.amp != todo[i - 1][1].amp) for i, (m, r) in enumerate(todo)]
 
 
 def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, check: bool = False,
           shapes: Path | bool = False) -> dict | None:
-    """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
-    its channels (`channels`) and `<name>.json`. Networks of one `graph_key` (checkpoints of one run, or runs
-    differing in their training alone) share one reader, fitted once over every table (`TableReader`: one shape
-    family), and one compile and capture a precision: each member is loaded into the first's tensors in turn
-    (`load_in_place`) and every table read under them. `without_inverse`: each read again with J's output zeroed (the
-    captured graphs read the weights where they lie), as `<name>-noJ`: J's share of the score, the rest of the
-    network as training J left it; the weights are restored after. A table without a cell to read (no `ok` row with
-    a spectrum: a cut whose source scored none of its queries, 2026-11-21's recond w1-fix) is left out of the
-    reader, which has no shape to fit to it, with a warning, and its every read written unscored (`write_unscored`).
-    Every network is built on the host before the first is read (each family's first copied to the GPU), so host
-    memory holds all of them at once: a score over many checkpoints of a large network is bounded by that. A read's
-    `seconds.setup` is paid once, on its first table read: its network's build on the member's first read, and the
-    family's reader fit and counts on the family's first.
-
-    `shapes`: the shape family file the reads and counts take their shapes from and grow (`casmi.omni.shapes`; True:
-    its default path under the cache; False, the default: none, each family fitted to its tables alone, so a
-    recorded score rereads bit for bit). Under a family a read's layout (its batches, `layout`) depends on the tables
-    read before it in that family, not on its tables alone; its scores do not, beyond the precision's rounding: a
-    family is for a reader that reads many tables in turn (`casmi.omni.serve`), opt-in here.
-
-    `check`: every check the read makes before it reads, on the host, touching no GPU and writing nothing: the
-    reads' names, each table's rows against its store and its cells, every network's checkpoint built (its keys and
-    shapes), J where `without_inverse` drops it, R's list term against partial tables, and per family and table the
-    edge count `count` would use (`count_plan`: a reused count must hold exactly the read set's instances, the
-    check 22957 failed on after 9.7 h queued, 2026-11-22). Returns the plan per family and table."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
@@ -910,7 +687,6 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False, ch
 def write_read(out: Path, name: str, t: pl.DataFrame, queries: pl.DataFrame, rs: odata.QueryReadSet, r: dict,
                reader: TableReader, cfg: otrain.OConfig, record: dict, counted: dict, seconds: dict,
                together: list[str], log) -> None:
-    """One table's read `r` as `score` records it under `name`."""
     assert r["over"] == 0, "a read batch overflowed"
     lists = r["lists"]
     s = _write_scores(out, name, t, rs.i_cell, r)
@@ -928,8 +704,6 @@ def write_read(out: Path, name: str, t: pl.DataFrame, queries: pl.DataFrame, rs:
 
 def write_unscored(out: Path, name: str, t: pl.DataFrame, cfg: otrain.OConfig, record: dict, amp: torch.dtype,
                    together: list[str], log) -> None:
-    """A table `score` has no cell to read in, recorded as `write_read` records a read: every row's score and
-    channels null (the channels' schema a read's), and `<name>.json` with no cell, no batch and why."""
     _write_scores(out, name, t, np.zeros(0, np.int64), nothing_read())
     res = _read_record(record, cfg, amp, together) | {
         "cells": 0, "scored": 0, "batches": 0, "unread": "no ok row with a spectrum to read",
@@ -939,13 +713,11 @@ def write_unscored(out: Path, name: str, t: pl.DataFrame, cfg: otrain.OConfig, r
 
 
 def nothing_read() -> dict:
-    """A read of no cell, as `channels` takes a read (`TableReader`'s): every row of a table past its last cell."""
     nothing = np.zeros(0)
     return {"score": nothing, "r_cell": nothing, "r_list": nothing, "ll": nothing, "prior": {}}
 
 
 def _write_scores(out: Path, name: str, t: pl.DataFrame, i_cell: np.ndarray, r: dict) -> np.ndarray:
-    """A read's `<name>.parquet` and `<name>_channels.parquet` in `out`/scores; its score per table row."""
     (out / "scores").mkdir(exist_ok=True)
     s = np.full(t.height, np.nan)
     s[: len(r["score"])] = r["score"]
@@ -955,8 +727,6 @@ def _write_scores(out: Path, name: str, t: pl.DataFrame, i_cell: np.ndarray, r: 
 
 
 def _read_record(record: dict, cfg: otrain.OConfig, amp: torch.dtype, together: list[str]) -> dict:
-    """What every `<name>.json` opens with: the network, its config's read-relevant fields, the precision and the
-    tables read together."""
     return {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
                                           "readout_list": cfg.readout_list, "inverse": cfg.inverse,
                                           "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
@@ -964,17 +734,10 @@ def _read_record(record: dict, cfg: otrain.OConfig, amp: torch.dtype, together: 
 
 
 def within_formula(t: pl.DataFrame, scores: tuple[str, str] = ("score", "score_non_np")) -> pl.DataFrame:
-    """`t` (qid, formula, `RANKS`, `scores`) with each (query, formula) group that has a scored row reordered
-    (`casmi.fusion.reordered`): each of `RANKS` by its own of `scores` (W1's served score and its non-NP twin; a
-    score without NP features has one order for both). Groups without a scored row are unchanged."""
     return reordered(t, RANKS, scores, GROUP)
 
 
 def w1_view(cache: Path = OUT / "w1_view.parquet") -> tuple[pl.DataFrame, pl.DataFrame]:
-    """W1 as served on the rows its metrics read (`casmi.rank.shortlist_view`; `casmi.e2s.evaluate.replacement`'s
-    calls) with each shortlist row's formula, and the queries (qid, pool, cls, and what the weights read). The view
-    is built from the 3 GB pool, stage 1 and served tables (about 9 GB resident) once, then read from `cache`, which
-    records its inputs' digests beside it (`<cache>.json`) and is rebuilt when any differs."""
     from casmi.receipt import file_digest
 
     queries = read_queries(e2s_eval.SPLIT_QUERIES)
@@ -1004,10 +767,6 @@ def _w1_view() -> pl.DataFrame:
 
 def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: str | None,
              context: dict[str, pl.DataFrame] | None = None) -> dict:
-    """W1 with its truth-present formula groups reordered by each score (`within_formula`, shortlist rows alone),
-    beside W1 and W1 reordered by each `context` score (fwd-v2's on the same rows): the headline under both tie
-    definitions, the cell table under midrank ties, and per query the expected-tie RR without the mix paired against
-    W1, and each of `scores` against `reference`'s and each context score's."""
     systems, cover = {"W1": w1}, {}
     short = w1.filter("short")
     for name, s in (scores | (context or {})).items():
@@ -1032,16 +791,11 @@ def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataF
 
 
 def rivals(scores: dict, reference: str | None, context: dict | None) -> list[str]:
-    """What each score is paired against: `reference`'s score, then each context score (fwd-v2's, the score
-    W1's stage 2 already holds, so the pair is what the network adds over it)."""
     return [*([reference] if reference else []), *(context or {})]
 
 
 def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: str | None,
                  context: dict[str, pl.DataFrame]) -> dict:
-    """`casmi.e2s.evaluate.same_formula` of each score on the table's rows (beside fwd-v2's `fwd_ll` and
-    `fwd_readout`), and each score paired per query against `reference`'s and each `context` score's under the same
-    policy (unscored last)."""
     meta = pl.read_parquet(QUERIES, columns=["qid", "pool", "cls"])
     rows = t.select(*KEYS, "formula", "is_true", *e2s_eval.REFERENCES["W1"])
     out = {n: e2s_eval.same_formula(rows, s, e2s_eval.REFERENCES["W1"], meta) for n, s in scores.items()}
@@ -1056,11 +810,6 @@ def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: st
 
 def report(out: Path, names: list[str], reference: str | None, subset: pl.Series | None = None,
            with_headline: bool = True) -> dict:
-    """Both readings of the named scores; with `subset` (qids), on those queries alone: the same-formula cells and
-    pairs over their rows, the headline under the study weights recomputed over them (`casmi.eval.report.report`
-    weighs the queries it is given), e.g. the queries no network trained on (`scripts/omni/w1_overlap.py`).
-    Without `with_headline` the same-formula reading alone: the table and the scores (under 2 GB resident), not
-    W1's view (`w1_view`, about 9 GB to build when its cache is stale)."""
     t = pl.read_parquet(out / "table.parquet")
     if subset is not None:
         t = t.filter(pl.col("qid").is_in(subset.cast(pl.UInt32).implode()))
@@ -1077,8 +826,6 @@ def report(out: Path, names: list[str], reference: str | None, subset: pl.Series
 
 
 def self_check() -> dict:
-    """W1's own scores as the score: every group keeps its order, so the headline is W1's recorded .5415 and every
-    paired difference 0."""
     w1, queries = w1_view()
     own = w1.filter("short").select(*KEYS, score="rank_score", score_non_np="rank_score_non_np")
     r = headline(w1, queries, {"W1 by itself": own}, None)
@@ -1110,7 +857,7 @@ def show(result: dict) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "degrade", "score", "report"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--workers", type=int, default=8)

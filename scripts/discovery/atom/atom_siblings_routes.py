@@ -1,5 +1,3 @@
-"""Label-free proposals from genuine served edit routes of 39785 catalogue offers."""
-
 import json
 from pathlib import Path
 

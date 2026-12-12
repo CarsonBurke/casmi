@@ -1,5 +1,3 @@
-"""Project frozen 38664 conditional logit and outside mass on the released coordinates."""
-
 from __future__ import annotations
 
 import argparse
@@ -87,7 +85,6 @@ def validate(logits, miss, valid):
 
 
 def decide(models, table, owners, *, batch=BATCH):
-    """Use the FIT transfer operator verbatim. Do not invoke its empirical null model on empty sets."""
     bank, cells, params = models
     device = table.scores.device
     shape = (len(ARMS), *table.scores.shape)
@@ -112,7 +109,6 @@ def decide(models, table, owners, *, batch=BATCH):
 
 
 def audit(models, menu, ions, arrays, sid, logits):
-    """Compare actual deployed corrections on a systematic, bounded owner sample."""
     chosen = np.linspace(0, len(menu.owners) - 1, num=min(512, len(menu.owners)), dtype=np.int64)
     native = menu.scores[chosen]
     raw = SimpleNamespace(
@@ -227,7 +223,7 @@ def load(pin, inputs):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--coordinates", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

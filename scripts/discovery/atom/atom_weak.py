@@ -1,5 +1,3 @@
-"""Intervene only on physical matches while keeping ions and learned embeddings intact."""
-
 import numpy as np
 import torch
 

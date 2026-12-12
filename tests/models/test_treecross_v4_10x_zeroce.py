@@ -1,14 +1,3 @@
-"""Unit tests for TreeCross-v4-10xData-ZeroCE-RAG upgrades.
-
-Covers:
-  1. `use_yield_latent_ce=True` bit-exact `0.0 ULP` `CE<=0.0 == CE=NaN` parity & nonzero gradient.
-  2. Compact `bag_f_ann (B, F_max, P, N_ANN)` exact equivalence to full 4D `(B, C, P, N_ANN)` and 3D `ann`.
-  3. `tta.evaluate_treecross_view` bit-exact parity with `TreeCrossFormer.forward` under `use_yield_latent_ce=True`.
-  4. Mixed-formula `compute_treecross_loss` same-formula donor-centering + cross-formula `ce_adj` + `perm_var_cap` non-vanishing anti-prior gradient at tiny `sd_p`.
-  5. `load_warm_start` compatibility from `TreeCross-v2` (without `peak_coord_latent_ce`) into `TreeCross-v4`.
-  6. Legacy `TreeCrossConfig.from_checkpoint` backward compatibility (`use_yield_latent_ce=False`).
-"""
-
 from __future__ import annotations
 
 import torch
@@ -389,7 +378,6 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
 
 
 def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> None:
-    """End-to-end check on emitted TreeCrossBatchDataset batches: P1-1 marginal invariance, P1-2 cap, P1-4 zero collision."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -529,7 +517,6 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
 
 
 def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
-    """P1-3 + P2-1: mixed-slate dead-scan veto & TTA ignore batch['ann'] and are formula-order invariant."""
     torch.manual_seed(11)
     cfg = _tiny_cfg(use_dead_scan_veto=True, use_yield_latent_ce=True)
     model = TreeCrossFormer(cfg).eval()
@@ -582,7 +569,6 @@ def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
 
 
 def test_cross_view_uses_mixed_annotations_and_latent_ce() -> None:
-    """P2-1: cross-view scoring must use cv_bag_f_ann and view-specific ce_hat (matching direct forward)."""
     torch.manual_seed(13)
     cfg = _tiny_cfg(use_dead_scan_veto=True, use_yield_latent_ce=True)
     model = TreeCrossFormer(cfg).eval()
@@ -616,7 +602,6 @@ def test_cross_view_uses_mixed_annotations_and_latent_ce() -> None:
 
 
 def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
-    """P2-2: NaN inputs never poison ce_hat/score/yield; YieldHead is intensity-free on known CE & detaches ce_hat."""
     import numpy as np
 
     from casmi.treecross.data import _scan_energy_features
@@ -666,7 +651,6 @@ def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
 
 
 def test_swapguard_masks_colliding_donors_and_legacy_eps_parity() -> None:
-    """P1-4 + P2-3: colliding SwapGuard donors are masked out cleanly; uncapped perm_scale_norm keeps 1e-8 parity."""
     torch.manual_seed(19)
     B_q, C, d_e = 4, 6, 16
     score = torch.randn((B_q, C), requires_grad=True)
@@ -708,7 +692,6 @@ def test_swapguard_masks_colliding_donors_and_legacy_eps_parity() -> None:
 
 
 def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
-    """P2-4: _mine_tanimoto_hard_decoys must use indices >= 4096 and respect fp_val counts."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -744,7 +727,6 @@ def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
 
 
 def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
-    """TreeCross-v4.2: `-log(f_size)` in `ce_adj` gives exact 1/F formula prior & zero singleton gradient."""
     C = 9
     cand_fid = torch.tensor([[0, 1, 1, 2, 2, 2, 2, 2, -1]], dtype=torch.long)
     cand_valid = torch.tensor([[True, True, True, True, True, True, True, True, False]], dtype=torch.bool)

@@ -1,12 +1,3 @@
-"""Physical K2 incidence on the same carrier profiles as the raw K1 branch.
-
-Call assign(virtual, inventory) for a precomputed catalogue or generated
-drawings, or build(virtual, root=..., pin=...) for portable catalogue tiles.
-A candidate lives on exactly the same virtual owner and slot as K1. For
-each event isotope counts the parent heavy atoms retained by the product.
-The complement receives the remainder. Measured peak tuples never move.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,7 +19,6 @@ class Inputs(k2.Inputs):
 
 
 def _carrier(virtual):
-    """Decode the chosen K1 assignment. No independent parent refitting."""
     offset, table, ids = modal.channels()
     source = virtual.source
     owner, choice = virtual.owner, virtual.channel
@@ -61,11 +51,6 @@ def _carrier(virtual):
 
 @njit(cache=True, nogil=True)
 def _filter(index, off, hits, whole, cut_off, cuts, ring_off, ring, values, table, heavy, elements, retained):
-    """In-place filter. Ordinary valence and atom availability already hold.
-
-    C/Cl/Br/S labels must have their own atom on each side after adduction.
-    Positive isotope counts never describe hydrogen.
-    """
     final = np.zeros_like(off)
     n = 0
     for slot, draw in enumerate(index.ravel()):
@@ -111,7 +96,6 @@ def _pair(x):
 
 @njit(cache=True, nogil=True)
 def _merge(offsets, hits):
-    """Stable three-way merge within each physical offer, including ring reversals."""
     length = 0
     for k in range(3):
         length += len(hits[k])
@@ -237,17 +221,14 @@ def _wrap(virtual, inventory, off, hits, isotope, pin=""):
 
 
 def assign(virtual, inventory):
-    """K1 virtual owner table and cached physical K2 inventory → K2 model inputs."""
     return _wrap(virtual, inventory, *_events(virtual, inventory, virtual.index))
 
 
 def build(virtual, *, root=raw.ROOT, pin=raw.PIN, stats=None):
-    """Portable catalogue inference using native graph tiles."""
     return assign(virtual, raw.inventory(virtual, cached=False, root=root, pin=pin, stats=stats))
 
 
 def load(role, policy, bridge=None):
-    """Authenticated raw evidence for historical and prospective development panels."""
     from scripts.discovery import observed_two_channel_issue
 
     return observed_two_channel_issue.load(role, policy, bridge)

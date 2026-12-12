@@ -1,9 +1,3 @@
-"""The fragment-kinetics loader (`casmi.e2s.kpack`) and its device side (`casmi.e2s.gpumatch`) against
-`casmi.forward.data.Collator`: the same padded layout field for field, the same item validity, the same match
-set and the same likelihood from a forward model; edges counted per instance and batches packed under every
-capacity. Also checks that fp16 serving agrees with float32 and that the compiled, CUDA-graphed step equals
-the eager one."""
-
 from __future__ import annotations
 
 import json
@@ -92,7 +86,6 @@ def batches(packed):
 
 
 def ragged_of(bs: BatchShape, store, ps: PackedSpectra, items) -> RaggedShape:
-    """The `RaggedShape` whose device layout is `bs`, with room for `items`' distinct molecules and spectra."""
     mols = np.unique([m for m, _ in items])
     specs = np.unique([s for _, sp in items for s in sp])
     atoms = store.atom_off[mols + 1] - store.atom_off[mols]
@@ -104,9 +97,6 @@ def ragged_of(bs: BatchShape, store, ps: PackedSpectra, items) -> RaggedShape:
 
 
 def collate_both(packed, items, slack=3, device="cpu"):
-    """Collator's batch (views) and the ragged path's expanded batch, matched, with the shapes and counts. Items
-    go in by decreasing size, where Collator's first-fit-decreasing token rows and the ragged path's first-fit in
-    arrival order (what its packer can admit by) are one placement."""
     store, spectra = packed
     items = sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1] - store.atom_off[it[0]]))
     bs = _shape(store, spectra, items, slack=slack)
@@ -121,8 +111,6 @@ def collate_both(packed, items, slack=3, device="cpu"):
 
 
 def test_size_class_is_the_least_class_at_or_above():
-    """`size_class(x, bits)`: x itself where it has at most `bits` significant binary digits, else the least such
-    number above it (from 2**bits up, classes 1 / 2**bits to 2 / 2**bits apart); arrays elementwise, exact past float precision (bit lengths above 53)."""
     x = np.arange(1, 1 << 14)
     for bits in (1, 2, 3, 4):
         shift = [max(int(v).bit_length() - bits, 0) for v in range(1, 1 << 15)]
@@ -168,8 +156,6 @@ def test_packed_store_sorts_formulas_and_keeps_fragments(setup, packed):  # noqa
 
 
 def test_source_rows_finds_each_records_own_row(setup, packed, tmp_path):  # noqa: F811
-    """Each packed molecule's source rows are its own and those of equal graph arrays (a repeat of a SMILES made
-    into a second row here), nothing else; and only among the first `n_source` rows."""
     store, _ = setup
     p, _ = packed
     twice = tmp_path / "twice"
@@ -186,7 +172,6 @@ def test_source_rows_finds_each_records_own_row(setup, packed, tmp_path):  # noq
 
 
 def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
-    """Chunked, from two source stores interleaved: the same store as one chunk from one source."""
     store, _ = setup
     other = MolStore(Path(store._mapped["status"].filename).parent)
     refs = [(store if k % 2 else other, i) for k, i in enumerate(ORDER)]
@@ -199,8 +184,6 @@ def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
 
 
 def test_expand_equals_collator(packed):
-    """Without repeated molecules the device layout is `Collator`'s, field for field, but for the order of an
-    instance's pairs: the same (row, fragment) pairs, sorted by row, so `pair_row` is nondecreasing."""
     for items in batches(packed):
         bs, _, a, n, new, b, _ = collate_both(packed, items)
         assert n == new["n_spectra"]
@@ -346,8 +329,6 @@ def test_count_edges_per_instance(packed):
 
 
 def test_count_batch_matches_the_ragged_batch(packed):
-    """A `CountShape` batch of the same instances: `count_rows` gives `expand`'s matching fields bitwise (what the
-    isotope and lattice rows read too), so the same counts, from a fraction of the bytes."""
     store, _ = packed
     for items in batches(packed):
         _, rs, *_, new, _, _ = collate_both(packed, items)
@@ -366,9 +347,6 @@ def test_count_batch_matches_the_ragged_batch(packed):
 
 
 def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: F811
-    """`GatheredStore`: a table's records read from the molecule cache a batch at a time (`gather_into`) collate the
-    ragged batch and the count batch byte for byte as `pack_store`'s copy of the same refs does, and price the same
-    costs: its offsets and status are the packed store's."""
     source, spectra = setup
     store, _ = packed
     gathered = kpack.GatheredStore(source, np.array(ORDER))
@@ -397,8 +375,6 @@ def test_a_gathered_store_collates_as_its_packed_store(setup, packed):  # noqa: 
 
 
 def test_peak_edges_is_exact_inside_the_search_widening(packed):
-    """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
-    above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""
     for items in batches(packed):
         _, rs, *_, new, _, _ = collate_both(packed, items)
         b, x = expand(rs.views(new["buf"]), rs)
@@ -434,8 +410,6 @@ def test_peak_edges_is_exact_inside_the_search_widening(packed):
 
 @pytest.mark.gpu
 def test_graphed_edge_count_equals_eager(packed):
-    """`EdgeCount` (compiled, one CUDA graph) gives `count_edges`' eager counts on different batches through one
-    graph, and accumulates the widest window."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64, power=0.5)
     _, rs, *_ = collate_both(packed, batches(packed)[2])
@@ -459,8 +433,6 @@ def test_graphed_edge_count_equals_eager(packed):
 
 
 def test_wider_match_windows_match_the_same_edges_in_the_same_order(packed):
-    """`RaggedModel` rounds its window rows up to a size class (a graph constant shared across datasets): rows past
-    a window's end match nothing, so every field, padding and order included, is the narrower windows' own."""
     for items in batches(packed):
         _, rs, _, _, new, _, _ = collate_both(packed, items)
         assert [RaggedModel(torch.nn.Identity(), rs, h).hits for h in (4, 8, 13, 20)] == [4, 8, 16, 24]
@@ -473,8 +445,6 @@ def test_wider_match_windows_match_the_same_edges_in_the_same_order(packed):
 
 
 def test_canonical_shapes_are_size_classes_at_or_above_the_fitted():
-    """`canonical`: each snapped capacity (and the units) the least size class at or above the fitted, a multiple of
-    64; what it does not snap kept; a canonical shape its own canonical shape."""
     from dataclasses import fields, replace
 
     from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, canonical
@@ -515,8 +485,6 @@ def model_and_cfg(spectra, device="cpu"):
 
 
 def test_same_likelihood_with_repeated_molecules(packed):
-    """A molecule repeated across items is shipped and encoded once; each instance's likelihood is the one
-    `Collator` gives the duplicated items."""
     store, spectra = packed
     model = model_and_cfg(spectra)
     repeated = [(2, [0, 1]), (3, [4]), (2, [2, 3]), (5, [7]), (3, [4, 8])]
@@ -584,7 +552,6 @@ def test_spectra_left_out_of_a_build_are_refused(packed):
 
 
 def test_fit_and_pack_on_real_instances(packed):
-    """A fitted shape packs instances (edges counted) into batches that collate without overflow, in order."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     items = [it for b in batches(packed) for it in b]
@@ -607,7 +574,6 @@ def test_fit_and_pack_on_real_instances(packed):
 
 @pytest.mark.gpu
 def test_fp16_serving_matches_float32(packed):
-    """Trained in bf16, served in fp16 on a T4: the device path in fp16 autocast must agree with float32."""
     _, spectra = packed
     model = model_and_cfg(spectra, "cuda")
     items = batches(packed)[2]
@@ -625,8 +591,6 @@ def test_fp16_serving_matches_float32(packed):
 
 @pytest.mark.gpu
 def test_compiled_graphed_step_equals_eager(packed):
-    """The served path: `RaggedModel` compiled and captured as a CUDA graph (expansion and matching inside the
-    step) gives the eager result, on two different batches through the same graph."""
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, spectra = packed
@@ -648,8 +612,6 @@ def test_compiled_graphed_step_equals_eager(packed):
 
 
 def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_they_are(packed, tmp_path, monkeypatch):
-    """`PackedStore.read_ahead` covers every record column, the pair codes included; `PackedSpectra.read_ahead` every
-    per-peak column of a loaded pack; each its rows' exact entry ranges, the maps advised random. Then for real."""
     import casmi.molstore as molstore
     from casmi.molstore import GROUPS
 
@@ -681,9 +643,6 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
 
 @pytest.mark.parametrize("gather", [{}, {"block": 1, "threads": 3}, {"block": 600}])
 def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather):
-    """Packing some records then appending the rest (out of source order, one twice), in place, gives the store
-    packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also a
-    record a block, and blocks of several records on two processes."""
     store, _ = packed
     refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0), (store, 1)]
     pack_store(refs, tmp_path / "whole")
@@ -698,8 +657,6 @@ def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather
 
 
 def chunks_of(store, rows: list[int], per: int) -> list[tuple[dict, dict]]:
-    """`store`'s records at `rows` as `molstore.featurise` yields them: chunks of `per` records, each (columns,
-    each group's row lengths)."""
     from casmi.molstore import COLUMNS
     from casmi.molstore import GROUPS as MOL_GROUPS
 
@@ -718,9 +675,6 @@ def chunks_of(store, rows: list[int], per: int) -> list[tuple[dict, dict]]:
 
 @pytest.mark.parametrize("cut", [{"per": 1, "batch": 1}, {"per": 2, "batch": 1 << 30}, {"per": 3, "batch": 3000, "block": 1}])
 def test_append_records_equals_packing_everything_at_once(setup, tmp_path, cut):  # noqa: F811
-    """Records made in memory (`molstore.featurise`'s chunks) appended to a packed store give the store packing them
-    all at once, file by file and byte for byte, however they are chunked and committed (a commit a record, all in
-    one, a few); the rows returned are the appended ones."""
     store, _ = setup
     order = [m for m in ORDER] + [1, 0]
     pack_store([(store, i) for i in order], tmp_path / "whole")
@@ -736,8 +690,6 @@ def test_append_records_equals_packing_everything_at_once(setup, tmp_path, cut):
 
 
 def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp_path):
-    """Columns and offsets grown past the committed rows (status grows last) are cut back before an append, so a
-    retry after a crash gives the store packing everything at once, byte for byte."""
     store, _ = packed
     refs = [(store, i) for i in range(len(store))]
     pack_store(refs, tmp_path / "whole")
@@ -756,9 +708,6 @@ def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp
 
 @pytest.mark.parametrize("cut", [{}, {"chunk": 1, "window": 1, "request": 1, "threads": 3}, {"chunk": 9000, "window": 20000}])
 def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut):
-    """Permuting a store's rows past `first` gives the store packing its records in the permuted order, file by file
-    and byte for byte (packed.json aside, which gains a new rows id); the source is untouched. Also with every row
-    its own sweep step and window, and with a few rows a step."""
     store, _ = packed
     refs = [(store, i) for i in range(len(store))] * 3
     first = 2
@@ -784,9 +733,6 @@ def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut
 
 
 def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(setup, tmp_path):  # noqa: F811
-    """`kpack.source_of`: `pack_store` from one store with a root (the molecule cache) records each packed row's
-    row of it; `append_store` from that store extends it, `permute_store` permutes it, and an append from anything
-    else (another store, records made in memory) drops it, as does a file that is not its rows' (a died append)."""
     import polars as pl
 
     from casmi import molstore
@@ -827,8 +773,6 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
 
 @pytest.mark.parametrize("features", [False, True])
 def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F811
-    """`PackedSpectra.write` streams the same bytes `build` holds in memory (a cap below some spectra's peak counts,
-    a subset of ids), in `save`'s layout."""
     _, spectra = setup
     n = len(spectra.adduct_id)
     ids = np.arange(0, n, 2)
@@ -845,8 +789,6 @@ def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F81
 
 
 def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup, tmp_path, monkeypatch):  # noqa: F811
-    """The repack keeps the source's spectra, writes them under the new cap, links what the peaks do not determine,
-    leaves out what they do (edge counts), and refuses a store or power that does not reproduce the source."""
     from casmi.e2s import repack as rp
 
     _, spectra = setup
@@ -872,8 +814,6 @@ def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup,
 
 
 def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
-    """A query is cut when one of its spectra holds more peaks than the cap; `past` is the mean over its spectra of
-    the weight share past the cap strongest (an uncut spectrum's is 0)."""
     from types import SimpleNamespace
 
     import polars as pl
@@ -887,9 +827,6 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
 
 
 def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(tmp_path):
-    """A compacted (computed) cache's records, gathered in a process forked from one whose polars pool ran (as
-    `BatchRing`'s workers are), are what the parent gathers, in time: nothing a record's computation needs (the
-    canary's verdict, the compiled pass) is left to open after the fork."""
     import os
     import signal
     import time

@@ -1,5 +1,3 @@
-"""Forward-model plumbing: collation, likelihood normalisation and gradient flow on toy data."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -51,8 +49,6 @@ SMILES = [
 
 
 class ToySpectra:
-    """Minimal stand-in for SpectrumStore: spectra synthesised from the true molecule's item table."""
-
     def __init__(self, store: MolStore, rng: np.random.Generator):
         self.adducts = AdductVocab(["[M+H]+", "[M+Na]+", "[M-H]-"])
         self.adduct_id, self.lib_id, self.domain_id, self.precursor_mz, self.ce, self._peaks = [], [], [], [], [], []
@@ -136,7 +132,6 @@ def test_item_table_protonated_precursor():
 
 
 def _shape(store, spectra, items, slack: int = 0, **kw) -> BatchShape:
-    """A shape that fits `items` in one batch, every dimension `slack` larger than needed."""
     costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
     shape = BatchShape.fit(costs, int(costs[:, COSTS.index("pairs")].sum()), 1.0, kw.get("row_len", 64), kw.get("chunk_len", 16), 64.0)
     fixed = ("row_len", "chunk_len", "peak_feats")
@@ -237,7 +232,6 @@ def test_item_distribution_normalised(setup):
 
 
 def test_padding_is_inert(setup):
-    """Outputs and gradients do not depend on how much padding the batch carries, or where molecules sit."""
     store, spectra = setup
     items = [(1, [3, 4]), (0, [0, 1, 2]), (2, [7])]
     tight = _shape(store, spectra, items)
@@ -329,8 +323,6 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
 
 @pytest.mark.gpu
 def test_captured_step_matches_eager_steps(setup, deterministic):
-    """The CUDA-graph train step follows the schedule and does exactly what the same steps do eagerly
-    (bitwise, with deterministic kernels; otherwise atomics make even two eager runs drift apart)."""
     from casmi.cuda_graph import StaticBatch
     from casmi.forward.graph import TrainStep
     from casmi.forward.train import TrainConfig, hidden_matrices
@@ -363,7 +355,6 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
 
 @pytest.mark.gpu
 def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
-    """A captured library-row fit trains that row toward the spectra and leaves every other weight bitwise as it was."""
     from casmi.cuda_graph import StaticBatch, compile_static
     from casmi.forward.graph import TrainStep
     from casmi.forward.train import TrainConfig, hidden_matrices, train_only_lib_row
@@ -407,7 +398,6 @@ def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_attention_bias_is_the_pair_code_lookup(dtype):
-    """The head-major one-hot GEMM is each pair's spd row plus its bond row, exactly (two terms at most)."""
     from casmi.forward.data import MAX_SPD, N_BOND_CODES, SPD_MASKED
 
     torch.manual_seed(0)
@@ -447,8 +437,6 @@ def test_initialise_requires_same_recipe(setup, tmp_path):
 
 
 def test_rows_to_chunks_is_the_one_hot_product_bitwise():
-    """Forward and backward of `rows_to_chunks` equal the one-hot product's exactly (float32), rows with many chunks
-    and rows with none."""
     from casmi.forward.model import rows_to_chunks
 
     torch.manual_seed(0)

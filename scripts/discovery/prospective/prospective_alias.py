@@ -1,5 +1,3 @@
-"""Resolve drawing-related family threshold alerts on fixed eligible development only."""
-
 from pathlib import Path
 
 import numpy as np

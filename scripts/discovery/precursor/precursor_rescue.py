@@ -1,9 +1,3 @@
-"""Audit measured precursor rescue on the signed development roster, without ranking.
-
-Run under cpujob as python -m scripts.discovery.precursor_rescue. Issue one
-extra window from measurements alone before opening the historical ledger.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +38,6 @@ class Proposal:
 
 
 def propose(bag: CleanQueryBag) -> Proposal | None:
-    """One scan, one declared carrier, one vote per independent source loss."""
     offers = []
     for i, scan in enumerate(bag.scans):
         pmz = scan.precursor_mz
@@ -104,7 +97,6 @@ class Catalogue:
         return cls(*arrays, removed)
 
     def count(self, centers) -> int:
-        """Union of 20 ppm / 4 mDa windows in the masked physical row space."""
         total = previous = 0
         for center in sorted(centers):
             dm = max(center * 20e-6, 0.004)
@@ -118,7 +110,6 @@ class Catalogue:
 
 
 def interpretations(atoms: dict, carrier: Adduct):
-    """Only the external judge uses the target element inventory."""
     ions = atoms.copy()
     for k, delta in carrier.delta:
         ions[k] = ions.get(k, 0) + delta
@@ -137,13 +128,11 @@ def interpretations(atoms: dict, carrier: Adduct):
 
 
 def near_centroids(scan: CleanScan):
-    """The oracle can use even weak ions in the recorded isolation region."""
     near = np.abs(scan.raw_mzs - scan.precursor_mz) <= 0.5
     return scan.raw_mzs[near].tolist()
 
 
 def oracle(bag, atoms, carriers, proposal):
-    """Evaluate alternative assignments of measured ions, never feed these back to propose."""
     target = formula_mass(atoms)
     options = []
     for i, scan in enumerate(bag.scans):
@@ -180,7 +169,6 @@ def oracle(bag, atoms, carriers, proposal):
 
 
 def rounding_compatible(scan: CleanScan, mass: float) -> bool:
-    """Compatibility with display precision is a bound, never a proposed correction."""
     mz = scan.precursor_mz
     expected = parse_adduct(scan.adduct).ion_mz(mass)
     return any(mz == round(mz, d) and abs(expected - mz) <= 0.5 * 10**-d for d in range(4))
@@ -218,7 +206,6 @@ def judge(row, bag, proposal, index, carriers):
 
 
 def classify(row):
-    """Disjoint evidence labels. No rank, species or annotation is inferred from the residual alone."""
     if row["final_primary"]:
         if not row["declared_formula"]:
             return "canonical key already present"

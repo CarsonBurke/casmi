@@ -1,5 +1,3 @@
-"""Score anonymous physical choices under a frozen difficulty-weighted fit."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ N_FEATURES = 108
 
 
 def load(fit_path, sha):
-    """Authenticate the feature map, fit role and complete treatment menu."""
     payload = Path(fit_path).read_bytes()
     require(hashlib.sha256(payload).hexdigest() == sha, "changed hard nominee fit")
     meta = json.loads(payload)
@@ -50,7 +47,6 @@ def load(fit_path, sha):
 
 
 def shared_weights(start, off, obs):
-    """Return a float32 measurement per peak, repeated identically across drawings."""
     size = np.diff(start)
     count = np.diff(off)
     lengths = count[start[:-1]]
@@ -70,7 +66,6 @@ def shared_weights(start, off, obs):
 
 
 def features(start, ion_off, obs, global_scores):
-    """Reconcile measured weights without modifying read-only caller arrays."""
     require(
         start.ndim == 1
         and len(start) >= 2
@@ -98,7 +93,6 @@ def features(start, ion_off, obs, global_scores):
 
 
 def predict(model, start, ion_off, obs, global_scores):
-    """A score per candidate. No difficulty estimates or labels enter deployment."""
     scale, beta = model
     x = features(start, ion_off, obs, global_scores)
     values = base.design(x, scale) @ beta + global_scores[:, :1]

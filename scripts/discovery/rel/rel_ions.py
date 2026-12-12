@@ -1,5 +1,3 @@
-"""Immutable ion observations, physically partitioned by the allowed scan and owner roles."""
-
 from __future__ import annotations
 
 import json
@@ -70,10 +68,8 @@ def _open(root, pin, role):
 
 
 def load_fit() -> Ions:
-    """Access only the signed FIT owner observations."""
     return _open(ROOT / "fit", FIT, "fit")
 
 
 def load_receiver() -> Ions:
-    """Access only the signed TRAIN receiver observations for frozen issuance."""
     return _open(ROOT / "receiver", RECEIVER, "receiver")

@@ -1,5 +1,3 @@
-"""Tests for append-only grading across hypothesis changes."""
-
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 

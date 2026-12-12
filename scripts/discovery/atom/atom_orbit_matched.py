@@ -1,5 +1,3 @@
-"""Matched one-scan falsifier on sealed reciprocal placements, before and after adaptation."""
-
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +19,6 @@ HEADS = ("graph", "global", "joint")
 
 
 def pair(formula, off, charge, adduct, ce):
-    """Per owner, maximize other distinct owners with the same settings. First scan breaks exact ties."""
     owner = np.repeat(np.arange(len(formula)), np.diff(off))
     require(len(owner) == len(ce) and np.all(np.diff(off) > 0), "empty matching owner")
     code = np.column_stack((formula[owner], charge, adduct, np.where(np.isnan(ce), np.inf, ce)))
@@ -88,7 +85,6 @@ def clusters(family, formula):
 
 
 def grade(scores, valid):
-    """Arm by owner by candidate; slot permutations must already be undone."""
     require(valid[:, 0].all() and (valid.sum(1) >= 2).all() and np.isfinite(scores).all(), "invalid slates")
     x = np.where(valid[None], scores, -np.inf).astype(np.float64)
     above, equal = metric.place(x, x[:, :, :1])

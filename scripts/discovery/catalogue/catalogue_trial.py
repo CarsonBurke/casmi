@@ -1,5 +1,3 @@
-"""Shared issuance path for TRAIN trials that retain one fixed receiver interface."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 
 def _blocks(prices, size=2**23):
-    """Transfer the next pinned block while writing and hashing the current block."""
     flat = prices.view(-1)
     if not flat.is_cuda:
         for block in flat.split(size):
@@ -41,7 +38,6 @@ def _blocks(prices, size=2**23):
 
 
 def _staged(pieces, buffers, ready):
-    """Alternate two slots. Each yielded view is owned by the consumer until the next request."""
     for i, piece in enumerate(pieces):
         j = i % 2
         buffers[j, : len(piece)].copy_(piece, non_blocking=True)
@@ -145,8 +141,8 @@ class Trial:
             stage.rename(self.issue)
         return data.digest(self.issue / "scores.json")
 
-    def run(self, *, description, binding, load):
-        parser = argparse.ArgumentParser(description=description)
+    def run(self, *, binding, load):
+        parser = argparse.ArgumentParser()
         parser.add_argument("command", choices=("profile", "issue"))
         parser.add_argument("--fit", required=True)
         opts = parser.parse_args()

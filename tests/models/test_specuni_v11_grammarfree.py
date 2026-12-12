@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v11-grammarfree (`GrammarFreeNLChannel`: unmasked peak-to-atom & neutral-loss channel)."""
-
 from __future__ import annotations
 
 import sys
@@ -27,7 +25,6 @@ def test_backward_compat_flag_off() -> None:
 
 
 def test_step0_exact_parity_warm_start() -> None:
-    """Warm-starting a v7-arch model with `use_grammar_free_nl=True` must be bit-exact (max_abs_diff == 0.0) at step 0."""
     torch.manual_seed(42)
     cfg_base = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -62,7 +59,6 @@ def test_step0_exact_parity_warm_start() -> None:
 
 
 def test_gradient_flow_on_unexplained_2cut_peaks() -> None:
-    """Verify non-zero finite gradients into GrammarFreeNLChannel even when ALL peaks have frag_atoms == False."""
     torch.manual_seed(13)
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -108,7 +104,6 @@ def test_gradient_flow_on_unexplained_2cut_peaks() -> None:
 
 
 def test_candidate_permutation_equivariance() -> None:
-    """Permuting candidates must permute r_cross and h_cand identically when GrammarFreeNLChannel is active."""
     torch.manual_seed(99)
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -164,7 +159,6 @@ def test_candidate_permutation_equivariance() -> None:
 
 
 def test_fp16_and_padded_atom_finiteness() -> None:
-    """Verify FP16/BF16 finiteness including all-NaN CE and a padded candidate with 0 valid atoms."""
     torch.manual_seed(7)
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -212,7 +206,6 @@ def test_fp16_and_padded_atom_finiteness() -> None:
 
 
 def test_warm_start_param_groups_lr_split() -> None:
-    """Verify head_lr_scale=0.25 with new_module_prefixes=('grammar_free_nl.',) assigns 3e-4 to GF and 7.5e-5 to Head 2/3."""
     cfg = _tiny_cfg(use_grammar_free_nl=True, grammar_free_dim=32, grammar_free_heads=4)
     m = SpecUni(cfg)
     groups = build_specuni_param_groups(

@@ -1,22 +1,3 @@
-"""Exact fp64 compact matching and deterministic fp32 fragment/noise likelihood.
-
-A statically unrolled row kernel writes coalesced column-major ions and validity
-bitmaps. Adjacent peaks search one item column together. Per-peak windows are
-computed once; representable rounding midpoints remove stride additions from
-search probes without changing any comparison. Outside the midpoint proof's
-range, the same CUDA kernel uses the original ordered fp64 comparisons. Packed
-hit/overflow bits and a peak prefix sum emit edges in (peak, item, row) order.
-
-The likelihood and stable integer row transpose use no floating-point gradient
-atomics. Geometry is constant; the fp32 model inputs and optional extra
-normalizer mass have first derivatives.
-Rows and peaks must be contiguous by spectrum, and neutral formula masses must
-be nondecreasing within each real spectrum. The final spectrum/row are dummy
-padding, padded peak weights are zero, and measured m/z is positive and finite.
-Ion arithmetic retains _mass's operation order with fp fusion disabled. Residual
-and measured m/z round to fp32 only on emission. Overflow invalidates a batch.
-"""
-
 from __future__ import annotations
 
 import math
@@ -329,11 +310,6 @@ def compact_match(
     hits: int = 4,
     n_items: int = ITEMS,
 ):
-    """Run only the model-independent exact fp64 matching step (`_compact_op` on CUDA, `gpumatch.match` on CPU).
-
-    The returned tuple can be passed as `precomputed_match=` to `match_likelihood(...)` to reuse exact
-    geometry matching across multiple models or `delta_ppm` TTA views without re-running binary searches.
-    """
     if edges < 0:
         raise ValueError("edge capacity must be nonnegative")
     if not 1 <= hits <= 32:
@@ -416,7 +392,6 @@ def compact_match(
 
 
 def precomputed_match_edges(precomputed_match) -> int:
-    """Return the edge buffer capacity of a CPU or CUDA `compact_match` tuple."""
     if isinstance(precomputed_match, tuple) and len(precomputed_match) == 2:
         return int(precomputed_match[0]["e_peak"].shape[0])
     if isinstance(precomputed_match, tuple) and len(precomputed_match) == 6:
@@ -436,7 +411,6 @@ def _packed_match_fallback(
     *,
     n_items: int = ITEMS,
 ) -> tuple[tuple, int, int, int, int]:
-    """Exact packed-window fallback (`gpumatch.match(..., window_capacity=...)`) when a window exceeds 32 hits."""
     from casmi.e2s.gpumatch import _search
 
     _, _, lo, hi, _, _, peak_real = _search(batch, MATCH_PPM, MATCH_ABS, n_items=n_items)
@@ -482,13 +456,6 @@ def compact_match_exact(
     min_edges_bucket: int = 16384,
     n_items: int = ITEMS,
 ) -> tuple[tuple, int, int, dict[str, int]]:
-    """Run `compact_match` and retry with power-of-2 grown `(edges, hits)` if any overflow occurs.
-
-    Guarantees zero silent edge or hit drops: retries `hits` along a power-of-2 ladder up to `max_hits <= 32`
-    while preserving power-of-2 Triton `tl.constexpr` bucketing, and falls back to exact packed-window
-    `gpumatch.match(..., window_capacity=...)` if any window still exceeds `max_hits` hits.
-    Returns `(precomputed_match, eff_edges, eff_hits, stats)`.
-    """
     cur_edges = max(1, int(edges))
     cur_hits = max(1, min(32, int(hits)))
     cap_hits = max(cur_hits, min(32, int(max_hits)))
@@ -574,38 +541,6 @@ def match_likelihood(
     log_extra: torch.Tensor | None = None,
     precomputed_match=None,
 ) -> dict[str, torch.Tensor]:
-    """Matching and deterministic mixture likelihood, excluding large diagnostics.
-
-    `batch` is expand's two dictionaries merged, with mass-sorted formula rows; all tensors
-    contiguous CUDA arrays. Float64: row_mass, peak_mz, spec_carrier_mass, spec_pmz.
-    Float32: logits, t, peak_w, log_range and all three measurement parameters.
-    Integer/bool metadata use expand's native dtypes. `hits` is the logical cap
-    (1..32); register tiles round up internally. The
-    returned counters have gpumatch's meanings, under this chosen window cap.
-    Inputs describing geometry/weights are constants. Unsupported dtypes fail
-    instead of silently converting.
-
-    Optional `batch["row_shift"]` (float64 per row) and `batch["row_cols"]` (int8 per row), together: isotope
-    sub-rows' offsets above their monoisotopic rows, which the precursor cap subtracts, and the item columns each row
-    is valid in (`gpumatch.item_table`'s `cap_shift` and `cols`). `log_sigma_abs` is one absolute accuracy, or
-    one per domain like `log_sigma_ppm`.
-
-    `log_extra` (spectra,) float32, differentiable: per spectrum the log of an item mass no row carries (no m/z, no
-    edge; -inf none), added to the item normaliser only (the kinetics emission's sampled lattice rows). None: none.
-
-    `edge_table`: also return the matching itself, `gpumatch.MATCHED`'s fields as the likelihood used them:
-    "item_valid" (item_rows,) int64 bit masks, and per edge (`edges` entries, the first min(edges counted, `edges`)
-    real, grouped by peak in ascending order, within a peak by item column, then row) "e_peak" its peak, "e_item" its
-    item (row * ITEMS + column), "e_dmz" peak minus item m/z and "e_mz" the peak's m/z (float32); padding edges hold
-    peak Q - 1 and the dummy row's item. Constants (no gradient), in the kernel's dtypes (int32 indices on the GPU,
-    int64 on the CPU).
-
-    With `peak_signal`, return differentiable, gate-free log intensity density
-    per retained peak. Its adjoint also differentiates the full ion partition.
-
-    On the CPU (tests, toy runs) it is `gpumatch.match` then `mixture_likelihood`, the reference it fuses, with the
-    edge measurements rounded to float32 where BatchShape rounds them.
-    """
     n_items = int(row_logits.shape[1]) if row_logits.ndim == 2 else ITEMS
     if n_items not in (ITEMS_V8, ITEMS_V10):
         raise ValueError(f"row_logits second dimension must be {ITEMS_V8} or {ITEMS_V10}, got {row_logits.shape}")

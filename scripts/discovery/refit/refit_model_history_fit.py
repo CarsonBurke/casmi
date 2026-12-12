@@ -1,5 +1,3 @@
-"""Train three missing clean comparison cells on precisely the 37936 fit role."""
-
 from __future__ import annotations
 
 import argparse
@@ -182,7 +180,7 @@ def run(plan, *, profile):
 
 
 def main():
-    args = argparse.ArgumentParser(description=__doc__)
+    args = argparse.ArgumentParser()
     args.add_argument("command", choices=("plan", "profile", "fit"))
     args.add_argument("--pin")
     option = args.parse_args()

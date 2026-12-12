@@ -1,5 +1,3 @@
-"""covnull: the size-matched null is the exact expectation of the sampled one, and coverage is npchem's reach."""
-
 import sys
 from math import comb
 from pathlib import Path

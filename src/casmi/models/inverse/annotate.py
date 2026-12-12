@@ -1,19 +1,3 @@
-"""Peak annotation by subformulas of a candidate's molecular formula.
-
-Every candidate of one formula shares the annotation, so it costs one pass per (spectrum, formula),
-not per structure, and gives the cross head (`casmi.inverse.model.CrossHead`) what each peak could be
-chemically: the subformula f of the neutral formula F whose ion f + delta lies within the
-tolerance of the peak, for delta the (de)protonation or the adduct's own carrier. f ranges over
-every heavy-element count up to F's with hydrogens 0..H(F) and ring-plus-double-bond equivalents of
-at least -1 (radical ions allowed). The best (smallest error) match is reported with the number of
-matches, which says how ambiguous the peak is.
-
-Per token, `N_ANN` int16 fields: f (N_ELEMENTS), F - f (N_ELEMENTS), matched (0/1), matches (capped
-at MAX_MATCHES), ion kind (0 protonation, 1 adduct carrier, 2 the precursor itself) and the mass
-error in 0.1 ppm. The precursor (`annotate_spectrum`) is annotated like a peak, so for a candidate of
-another formula it carries the mass error that formula would have.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -47,8 +31,6 @@ RDBE_WEIGHT = np.array([(_VALENCE[e] - 2) / 2 for e in ELEMENTS])
 
 
 def formula_counts(formulas: list[str]) -> np.ndarray:
-    """(n, N_ELEMENTS) element counts of formula strings; zeros for one that does not parse or has an
-    element outside ELEMENTS (its peaks then annotate as unmatched). Each distinct formula is parsed once."""
     uniq, inv = np.unique(np.asarray(formulas, dtype=object).astype(str), return_inverse=True)
     out = np.zeros((len(uniq), N_ELEMENTS), np.int16)
     for i, f in enumerate(uniq.tolist()):
@@ -58,16 +40,12 @@ def formula_counts(formulas: list[str]) -> np.ndarray:
 
 
 def ion_deltas(charge: int, carrier_mass: float) -> np.ndarray:
-    """m/z of an ion minus its neutral subformula's mass, for protonation and the adduct carrier (NaN
-    for adducts without one); charge +1 or -1."""
     return np.array([charge * PROTON, carrier_mass - charge * ELECTRON if np.isfinite(carrier_mass) else np.nan])
 
 
 @njit(cache=True)
 def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, out: np.ndarray, tol_ppm: float = TOL_PPM,
              tol_abs: float = TOL_ABS) -> None:
-    """Writes the annotation of each peak `mz[q]` against neutral formula `formula` into `out[q]`
-    (zeroed; unmatched peaks keep f = 0 and matched = 0)."""
     E = len(formula)
     heavy = np.empty(E, np.int64)
     nh = 0
@@ -125,10 +103,6 @@ def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, out: np.nd
 
 
 def annotate_spectrum(formula: np.ndarray, precursor_mz: float, mz: np.ndarray, deltas: np.ndarray, out: np.ndarray) -> None:
-    """A spectrum's cross-head queries against one formula into `out` (1 + len(mz), N_ANN; zeroed): its
-    condition token as the precursor ion (which subformula it is, e.g. the formula minus water for
-    [M-H2O+H]+, and its mass error: candidates of other formulas in the retrieval window differ by up
-    to its width), then its peaks `mz`."""
     annotate(formula, np.array([precursor_mz]), deltas, out[:1])
     out[0, A_KIND] = KIND_PRECURSOR
     annotate(formula, mz, deltas, out[1:])
@@ -137,8 +111,6 @@ def annotate_spectrum(formula: np.ndarray, precursor_mz: float, mz: np.ndarray, 
 @njit(cache=True, parallel=True)
 def annotate_keys(formulas: np.ndarray, precursor_mz: np.ndarray, mz: np.ndarray, n_mz: np.ndarray, deltas: np.ndarray,
                   key_spec: np.ndarray, key_formula: np.ndarray, out: np.ndarray) -> None:
-    """`annotate_spectrum` of spectrum key_spec[k] against formula formulas[key_formula[k]] into out[k]
-    (zeroed; (keys, 1 + peaks, N_ANN)), for every key in parallel. Spectrum s's peaks are mz[s, :n_mz[s]]."""
     for k in prange(len(key_spec)):
         s, f = key_spec[k], key_formula[k]
         formula = formulas[f].astype(np.int64)

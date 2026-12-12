@@ -1,18 +1,3 @@
-"""Sharp label-free RR@25 changes on the prospective panel's common menu.
-
-`get_bounds(issued)` keeps owners in issue order. `lower` and `upper` are
-[owner, (full, cleared)] treatment-minus-matched-Direct endpoints. `blind(k)`
-needs just the number of natural absences. A private grader may instead call
-`aggregate(absent)` with a boolean mask in the same order. Both return
-JSON-ready summaries, with weighted[weight][comparison] and all_four holding
-lower/upper endpoints. No answer keys, family IDs or identities are inputs.
-
-Each owner may have any single issued metric key as answer, or a miss.
-These extrema are sharp on that domain. Chemical restrictions and a global
-ban on assigning one key to different owners can only narrow these bounds.
-Different contrasts can have different maximizing assignments.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,13 +28,6 @@ COMPARISONS = {
 
 
 def _sorted_credit(start, owner, sorted_scores):
-    """Credit for every hypothetical truth in ascending within-owner order.
-
-    Tolerance depends on that truth's own score. Its ties form an interval
-    around it, although two adjacent tie relations need not be transitive.
-    Search both boundaries using the metric's exact comparison, including at
-    floating-point boundaries. O(slots log max_width) time and O(slots) space.
-    """
     if not len(owner):
         return np.empty(0)
     first, last = start[owner], start[owner + 1] - 1
@@ -63,7 +41,6 @@ def _sorted_credit(start, owner, sorted_scores):
 
 
 def _credits(start, control, treatment):
-    """Treatments exchange Direct score slots, including unchanged unsupported rows."""
     owner = np.repeat(np.arange(len(start) - 1), np.diff(start))
     base = np.lexsort((control, owner))
     moved = np.lexsort((treatment, owner))
@@ -77,7 +54,6 @@ def _credits(start, control, treatment):
 
 
 def _extrema(start, rr, coefficients):
-    """One key fixes all scores for the owner. Include the zero row for a miss."""
     a, b, c, d = coefficients
     change = (a * rr[0] + b * rr[1]) + (c * rr[2] + d * rr[3])
     return np.column_stack((np.minimum.reduceat(change, start), np.maximum.reduceat(change, start)))
@@ -101,12 +77,6 @@ class Bounds:
     _shared_keys: int
 
     def contrast(self, coefficients, *, absent=None, n_absent=None) -> dict[str, float]:
-        """Extrema of any linear combination of the eight weighted score means.
-
-        Coefficient rows correspond to WEIGHTS, columns to SCORES. Specify
-        either the public absent count or a private, owner-aligned boolean
-        mask. Each endpoint uses a common key AND a common role across arms.
-        """
         table = np.asarray(coefficients, dtype=np.float64)
         if table.shape != (len(WEIGHTS), len(SCORES)) or not np.isfinite(table).all():
             raise ValueError("expected finite coefficients with shape (2, 4)")
@@ -159,12 +129,10 @@ class Bounds:
         )
 
     def blind(self, n_absent: int) -> dict:
-        """Sharp bounds before seeing strata, using only their registered counts."""
         k = _check_count(len(self.lower), n_absent)
         return dict(self._report(n_absent=k), strata="count_only", n_absent=k)
 
     def aggregate(self, absent: np.ndarray) -> dict:
-        """Private grader summary conditional on the known natural-absence mask."""
         return dict(self._report(absent=absent), strata="fixed", n_absent=int(np.sum(absent)))
 
 
@@ -197,7 +165,6 @@ def _bounds(issued: Issue) -> Bounds:
 
 
 def get_bounds(issued: Issue, *, issue_sha: str | None = None) -> Bounds:
-    """Audit the verified issue, preserving owner order for the private judge."""
     from scripts.discovery import panel_issue
 
     if issue_sha is None:
@@ -211,7 +178,7 @@ def get_bounds(issued: Issue, *, issue_sha: str | None = None) -> Bounds:
 if __name__ == "__main__":
     from scripts.discovery.panel_issue import load
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("sha256", help="independent receipt commitment")
     parser.add_argument("--n-absent", type=int, required=True)

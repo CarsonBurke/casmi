@@ -1,5 +1,3 @@
-"""Resolve only newly requested distal drawings. No truth files or retraining."""
-
 import json
 import tempfile
 from pathlib import Path

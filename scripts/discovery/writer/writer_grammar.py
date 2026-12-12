@@ -1,12 +1,3 @@
-"""Judge-only V5 reach of signed C3 traversals. Never produce per-owner output.
-
-The policy in issue_blind calls decode_panel with strict_smiles=False. In this
-mode each non-special token costs a non-negative heavy vector. No prefix of a
-complete spelling can exceed its final use of any element. Thus end inventory
-equality is necessary and sufficient for the entire mask trace. Hydrogen belongs
-to the final resolver, which compares elemental counts, ignoring charge suffixes.
-"""
-
 from __future__ import annotations
 
 import json
@@ -38,10 +29,10 @@ from scripts.v33.masked_policy import PANEL, population
 DEST = DATA / "tmp/discovery_writer_grammar_20261211/support.json"
 SOURCE = {
     "scripts/discovery/issue/issue_blind.py": DECODER,
-    "scripts/aligned/stage1_guided_decode.py": "4a2d62ed63616dd4c252fb8a01df0aab926639d3cc9c28f2ef807008de981ecf",
+    "scripts/aligned/stage1_guided_decode.py": "cdc2830c3f41e9c224582efdcf6c42fdf693701d303f6fc0131cc7e3a8ed305e",
     "src/casmi/models/denovo/tokens.py": "8bd0aab3906c45c46266481c7b6007b140d684c9fd26ee371dca37f12a199293",
-    "src/casmi/models/denovo/fast_decode.py": "7cdfe4ce120a8c4377935f86a3616cb509a40d6948efdf0afef3a626779adc4b",
-    "src/casmi/models/aligned/writer.py": "019d3f6d9c43719dc327fc3e020bd4ec0c638f7bd9c129097e58146fbfe07064",
+    "src/casmi/models/denovo/fast_decode.py": "5f439de8a1a535075a1e815e321e8a35b196838ce25455008836afb305c03c5e",
+    "src/casmi/models/aligned/writer.py": "6a68ac845a8c5cde5dd4083b6e4a6a200798a45493073c92b6d51db0266fd45b",
     "src/casmi/models/inverse/annotate.py": "ac8ded93e030b046b2f0b2876284633e527d55620b87c19aafbeaca3efcc4d04",
     "src/casmi/core/chem.py": "e35b07900830614b3c4ea4ced120bc928d23af7799eb5f6fea83a1a5c4a417cc",
 }
@@ -89,7 +80,6 @@ class Law:
         return self.sequence(ids)
 
     def sequence(self, ids):
-        """Validate the native BOS..EOS framing. Return a mask inventory, never a score."""
         require(
             ids.ndim == 1
             and np.issubdtype(ids.dtype, np.integer)
@@ -105,7 +95,6 @@ class Law:
 
 
 def classify(path, actual, menus):
-    """First unavoidable rejection over *all* supplied routes for this drawing."""
     status, used = path
     if status != "ready":
         return status
@@ -124,10 +113,6 @@ def classify(path, actual, menus):
 
 
 def native_masks(law, pairs):
-    """Cross-check the reduction on every packed canonical token in CPU batches.
-
-    This calls the isolated legality predicate only. No model or logits are loaded.
-    """
     import torch
 
     from casmi.denovo.fast_decode import GuidedDecodeWorkspace
@@ -161,7 +146,6 @@ def native_masks(law, pairs):
 
 
 def abi(inputs):
-    """Bind checkpoint metadata and teacher data before reading the evaluation rows."""
     import torch
 
     from casmi.aligned.writer import config_of
@@ -200,7 +184,6 @@ def abi(inputs):
 
 
 def drawing_evidence(smiles):
-    """Look up only the masked reference graphs already used in the repair audit."""
     store = graph_cache()
     cols = store.columns()
     rows = dict(store.found(smiles).select("smiles", "row").iter_rows())
@@ -276,7 +259,6 @@ def roster(inputs):
 
 
 def packed(row, teacher):
-    """Only this physical owner may provide a witness, never a lookalike in another row."""
     owner = row["owner"]
     if owner is None or row["truth_key"] != row["corrected"]:
         return "unbound", []

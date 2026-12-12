@@ -1,10 +1,3 @@
-"""Windowed MolStore gather for a large role-local incidence build.
-
-Each source row has a K1 prefix no longer than 1+2*(n_atoms-1) words
-on each axis. Read those short spans in global file order before native
-graph traversal. The workspace is removed after issue.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -190,7 +183,7 @@ def open_staged(role, pin, sid):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=("fit", "receiver"))
     with usage.Scope() as scope:
         prepare(p.parse_args().role, scope)

@@ -16,7 +16,6 @@ OPEN = "https://creativecommons.org/licenses/by/4.0/"
 
 
 def msp(records: list[dict]) -> str:
-    """MassBank's MSP layout of (fields, peaks) records."""
     blocks = []
     for fields in records:
         peaks = fields.pop("peaks")
@@ -26,7 +25,6 @@ def msp(records: list[dict]) -> str:
 
 
 def catalog(entries: list[tuple[str, str | None, str | None]]) -> str:
-    """The Bioschemas catalog: one Dataset per (accession, license, citation), plus the other entity types it holds."""
     datasets = [{"@type": "Dataset", "identifier": a, **({"license": lic} if lic else {}), "citation": c}
                 for a, lic, c in entries]
     return json.dumps([*datasets, {"@type": "ChemicalSubstance", "identifier": "not-a-record"}])

@@ -1,8 +1,3 @@
-"""Preserve route indicators during same-formula reassignment of proposal records.
-
-The historical decoder flags are read only in the separate tabulation at the end.
-"""
-
 import json
 from pathlib import Path
 

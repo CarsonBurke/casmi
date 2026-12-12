@@ -1,5 +1,3 @@
-"""Value of revealing the remaining candidates under a fixed scan budget."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +10,6 @@ FRACTION = 0.25
 
 
 def rr25(start, truth, scores):
-    """One distinct key per slot. Hidden scores are -inf and absent truth indices are -1."""
     start, truth = np.asarray(start), np.asarray(truth)
     scores = np.asarray(scores, dtype=float)
     require(
@@ -43,7 +40,6 @@ def rr25(start, truth, scores):
 
 
 def _weights(priority):
-    """Allocate exactly a quarter of the scans, sharing a boundary tie uniformly."""
     n = len(priority)
     index = n - int(np.ceil(FRACTION * n))
     cutoff = np.partition(priority, index)[index]
@@ -84,7 +80,6 @@ def _allocations(priorities):
 
 
 def contributions(seen_rr, full_rr, risk):
-    """Expected RR per scan on the observed cohort, paired across risk policies."""
     seen, full, priorities = _inputs(seen_rr, full_rr, risk)
     return {name: (1 - w) * seen + w * full for name, w in _allocations(priorities).items()}
 
@@ -137,7 +132,6 @@ def _bootstrap(seen, full, priorities, component, draws):
 
 
 def report(seen_rr, full_rr, risk, components, *, draws=4096):
-    """Use the same two rankings for all policies. Reallocate the budget in every draw."""
     seen, full, priorities = _inputs(seen_rr, full_rr, risk)
     components = np.asarray(components)
     require(

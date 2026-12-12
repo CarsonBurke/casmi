@@ -1,5 +1,3 @@
-"""Read-only streaming diagnostics of probability mass before physical pruning."""
-
 from __future__ import annotations
 
 import torch
@@ -73,7 +71,6 @@ def _check(state, owners, flags, energy):
 
 
 def observe(state, owners, flags, energy, *, verify=False):
-    """Consume one legal tile exactly once. Each row names a distinct owner."""
     if (
         energy.shape != (len(owners), len(flags))
         or flags.ndim != 1
@@ -108,5 +105,4 @@ def observe(state, owners, flags, energy, *, verify=False):
 
 
 def finish(state):
-    """Log totals over all offers, then over each membership bit from low to high."""
     return state.float()

@@ -1,5 +1,3 @@
-"""ABBA CPU replay of the six Pass-2 move edits on fold-1 proxy seeds."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +46,7 @@ def _products(seeds, arm):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     samples = _samples(parser.parse_args().root)
     for arm in "AB":

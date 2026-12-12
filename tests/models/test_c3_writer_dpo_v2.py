@@ -1,5 +1,3 @@
-"""Unit tests for `C3-Writer-DPO v2` grammar-valid-only label smoothing (`casmi.writer.dpo`)."""
-
 from __future__ import annotations
 
 import numpy as np

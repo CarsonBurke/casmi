@@ -1,5 +1,3 @@
-"""Frozen W1 five-parent, 20-per-edit selection. Separate genuinely new drawings."""
-
 import argparse
 import json
 from unittest.mock import patch

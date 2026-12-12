@@ -1,5 +1,3 @@
-"""Lock exposure-only deployment prices on the original 40232 orders before labels."""
-
 from __future__ import annotations
 
 import json
@@ -65,7 +63,6 @@ def binding():
 
 
 def controls(orders):
-    """Reproduce the signed 40469 arm prices using the same authenticated input read."""
     require(prior.PATH.absolute() == prior.PATH.resolve(), "aliased control")
     record = json.loads(rel_issue._read(prior.PATH, PREVIOUS, 2 << 20))["proof"]
     pin = record["binding"]["projection"]
@@ -79,7 +76,6 @@ def controls(orders):
 
 
 def compare(menu, values, deployment, original):
-    """Cross the original scalar coefficients with both new trained responses."""
     scores, checks = {}, {}
     for name, model in zip(NEW, source.MODELS, strict=True):
         for suffix, calibration in (("", deployment[model]), ("_fit", original), ("_off", prior.legacy.ZERO)):

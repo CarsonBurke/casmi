@@ -1,5 +1,3 @@
-"""Search the signed library for spectrum analogs under a joint evaluation embargo."""
-
 from __future__ import annotations
 
 import argparse
@@ -281,7 +279,7 @@ def build(data: Path, out: Path, workers: int) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()

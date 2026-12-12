@@ -1,5 +1,3 @@
-"""Falsifiers for a signed, fixed-menu, two-owner assignment test."""
-
 import json
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Acquisition expansion safeguards for both original anchors and new conditions."""
-
 from types import SimpleNamespace
 
 import numpy as np

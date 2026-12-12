@@ -1,5 +1,3 @@
-"""Stage, score and read the actual top-20% W1 absence policy under the admitted V2 reader."""
-
 from __future__ import annotations
 
 import argparse
@@ -86,7 +84,6 @@ def _load_profile(profile: Path, gate: Path, stage: Path, predicted: pl.DataFram
 
 
 def _equal_bags(rows: pl.DataFrame, old: pl.DataFrame, scans: pl.DataFrame, prior: pl.DataFrame) -> pl.Series:
-    """Prove entire ordered graph/formula/key/support context and acquisition sequence equality."""
     paired_scan = scans.join(prior.rename({"spectra": "prior_scans"}), on="bag_id", validate="1:1").filter(
         pl.col("spectra") == pl.col("prior_scans"))
     fields = [key for key in ROW_CHECK if key not in ("bag_id", "rank")]
@@ -102,7 +99,6 @@ def _equal_bags(rows: pl.DataFrame, old: pl.DataFrame, scans: pl.DataFrame, prio
 def _previous(data: Path, source: dict, bags: pl.DataFrame, mixed: pl.DataFrame, added: pl.DataFrame,
               paths: dict) -> tuple[Path, pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame,
                                     pl.DataFrame, Path, Path, dict]:
-    """Restore and verify the prior exact comparison's packed graph, adaptive count and score prefixes."""
     stem = data / INJECTION
     geometry = stem / "geometry"
     run = stem / "stage3-v2-score"
@@ -156,7 +152,6 @@ def _rows(donor: pl.DataFrame, name: str) -> pl.DataFrame:
 
 def _extend(out: Path, prefix: Path, donor: Path, new: pl.DataFrame, old: pl.DataFrame,
             cached: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Use shared old bits first, copy unseen known packed rows, and render only unprepared structures."""
     from casmi.e2s.kpack import PackedStore, append_store, rows_id
     from casmi.molstore import MolStore, mol_cache
     from casmi.omni.evaluate import UNSCORED
@@ -541,7 +536,6 @@ def read(data: Path, root: Path, scores: Path, out: Path) -> dict:
 
 
 def budget_curve(root: Path, late: Path, profile: Path, parity: Path, out: Path) -> list[dict]:
-    """Read nested gates from fixed exact per-query scores and identical batched proposals."""
     stage_stamp, read_stamp, cost_stamp = (root / "live.json", late / "read.json", profile / "profile.json")
     stage_meta, exact, cost_meta, matched = map(read_json, (stage_stamp, read_stamp, cost_stamp, parity))
     if (exact["inputs"]["stage"] != receipt.file_digest(stage_stamp) or not exact["config"]["same_model"]
@@ -576,7 +570,7 @@ def budget_curve(root: Path, late: Path, profile: Path, parity: Path, out: Path)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     cmd = parser.add_subparsers(dest="phase", required=True)
     prep, run, support_only, late, curve = (cmd.add_parser(n) for n in ("stage", "score", "support", "read", "curve"))
     prep.add_argument("--profile", type=Path, required=True)

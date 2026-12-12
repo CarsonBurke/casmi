@@ -1,5 +1,3 @@
-"""Tree flux must agree with literal atom accounting, including ring complements."""
-
 import numpy as np
 import pytest
 

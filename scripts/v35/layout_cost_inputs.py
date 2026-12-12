@@ -1,5 +1,3 @@
-"""Registered structural inputs only. No answers, fitted scores or eligibility flags."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ READER = "817be55c76e376667b01df75fb602bbbf364e9bcbf7ad3c794018fc1de5d67f1"
 
 
 def blind_subset(df, k=41):
-    """Address by public key hash. Record order, labels and scores play no role."""
     hashes = [
         hashlib.sha256(f"{i}/{key}".encode()).digest() for i, key in df.select("qid", "ik14").iter_rows()
     ]
@@ -130,7 +127,6 @@ def direct():
 
 
 def local():
-    """The earlier published local component-zero roster, never a fresh reserve."""
     from scripts.v34 import nomination
     from scripts.v34 import nomination_hold_grid as held
     from scripts.v34.nomination_hold_issue import GRID_SHA

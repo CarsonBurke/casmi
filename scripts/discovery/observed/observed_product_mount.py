@@ -1,5 +1,3 @@
-"""Rehearse private mount discovery and standalone interpreter startup on local authenticated bytes."""
-
 from __future__ import annotations
 
 import hashlib

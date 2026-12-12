@@ -1,5 +1,3 @@
-"""Identity, functional block geometry and exact training schedule for the optimization trial."""
-
 import numpy as np
 import pytest
 import torch

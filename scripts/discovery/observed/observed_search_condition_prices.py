@@ -1,5 +1,3 @@
-"""Evaluate the held product head once on newly measured FIT offers."""
-
 from __future__ import annotations
 
 import json

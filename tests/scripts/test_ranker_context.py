@@ -1,5 +1,3 @@
-"""lab.context: stage 2's six relativisations of a component score, and a query-level column read raw alone."""
-
 import sys
 from pathlib import Path
 

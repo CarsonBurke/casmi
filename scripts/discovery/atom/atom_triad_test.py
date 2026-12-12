@@ -1,5 +1,3 @@
-"""Independent hydrogen and carrier enumeration and product rule oracle."""
-
 from types import SimpleNamespace
 
 import torch

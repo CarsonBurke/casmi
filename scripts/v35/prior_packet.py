@@ -1,16 +1,3 @@
-"""Portable source controls on a batch of already selected canonical slots.
-
-One row per distinct key per owner, in any order within each owner. Shared
-keys use the winning primary drawing. `generated` is that drawing's flag or
-True for writer-only keys. `channel` codes are in CHANNELS order. Supply
-one start per owner, including empty ones, without a terminal offset.
-
-The two finite float64 feature matrices are slot-aligned, with zeroes on
-inapplicable rows. Catalogue is active on nongenerated primary drawings,
-route on generated primary drawings. No scores, IDs, training metadata or
-observations are accepted. Proposal membership is itself spectrum-dependent.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +46,6 @@ def _matrix(x, rows, width):
 
 
 def pack(catalogue, route, source, source_library):
-    """Fixed coefficient order. Search-only is the reference source, with intercept zero."""
     doc = dict(
         schema=SCHEMA,
         catalogue_fields=CATALOGUE,
@@ -97,12 +83,6 @@ def _types(generated, channel):
 
 
 def project(generated, channel, fields: Mapping):
-    """Optional adapter for the exact named, slot-aligned raw fields.
-
-    Merge the guided route indicator into in_guided before calling. Supply
-    two catalogue flags and six raw counts. This adapter applies log1p to
-    counts and support, and clips core retention to [0, 1].
-    """
     _types(generated, channel)
     _require(isinstance(fields, Mapping) and fields.keys() == set(CATALOGUE + ROUTE), "wrong metadata")
     for col in fields.values():
@@ -140,14 +120,6 @@ def _dot(x, weights):
 
 
 class PriorIssuer:
-    """A fixed scorer. Both row selectors are required for external replay.
-
-    For genuinely new owners omit both. That uses arithmetic means of the
-    fold coefficients before channel normalization. Never average the models
-    on the development archive. Only the source_library column uses the
-    alternative eight-row selector.
-    """
-
     __slots__ = ("_catalogue", "_route", "_source", "_library")
 
     def __init__(self, packet: bytes, sha256: str, *, panel=None, library=None):
@@ -170,7 +142,6 @@ class PriorIssuer:
             a.setflags(write=False)
 
     def score(self, start, generated, channel, catalogue, route):
-        """Return six read-only float64 slot vectors. Higher values rank first."""
         _types(generated, channel)
         n = len(generated)
         _require(

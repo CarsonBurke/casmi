@@ -1,5 +1,3 @@
-"""Union alignment and exact native arithmetic under intersecting sparse inventories."""
-
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace

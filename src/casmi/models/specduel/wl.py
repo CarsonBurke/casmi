@@ -1,11 +1,3 @@
-"""Pure graph-array Weisfeiler-Lehman (WL) subtree uniqueness (r = 0..3) without RDKit.
-
-Computes permutation-invariant 64-bit WL atom subtree hashes directly from PackedStore
-atom/bond arrays, compares them across each query's K finalists to measure per-atom
-within-set uniqueness u_k^{(r)}(a) in [0, 1], and projects u_k onto every fragment's
-interior, max-interior, neutral-loss exterior, and cleaved-bond endpoints.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -21,7 +13,6 @@ _B2 = 6364136223846793005
 
 
 def _splitmix64(x: torch.Tensor) -> torch.Tensor:
-    """Deterministic 64-bit integer avalanche mixer in signed int64 arithmetic."""
     x = x + _C1
     x = (x ^ ((x >> 30) & 0x00000003FFFFFFFF)) * _C2
     x = (x ^ ((x >> 27) & 0x0000001FFFFFFFFF)) * _C3
@@ -43,20 +34,6 @@ def compute_wl_hashes(
     atom_mol_start: torch.Tensor,
     bond_mol: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute exact WL-subtree hashes at radii r = 0, 1, 2, 3 for every atom.
-
-    Args:
-        atom_feat: (A, 9) uint8/int64 atom feature table (compact over valid molecules).
-        atom_valid: (A,) bool marking real atoms.
-        bonds: (B, 2) int64/uint8 local atom indices within each bond's molecule.
-        bond_feat: (B, 3) uint8/int64 bond features (type, conjugated, in_ring).
-        bond_valid: (B,) bool marking real bonds.
-        atom_mol_start: (M,) int64 starting index of each molecule's atoms in [0, A).
-        bond_mol: (B,) int64 molecule index for each bond.
-
-    Returns:
-        hashes: (A, 4) int64 WL hashes for radii r = 0..3 (0 for padded atoms).
-    """
     A = atom_feat.shape[0]
     dev = atom_feat.device
     af = atom_feat.to(torch.int64)
@@ -98,22 +75,6 @@ def within_set_uniqueness(
     atom_valid: torch.Tensor,
     cand_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute per-atom within-set WL uniqueness u_k^{(r)}(a) in [0, 1].
-
-    For each bag b, candidate k, atom a, and radius r:
-        u_k^{(r)}(a) = 1 - (1 / (K_valid - 1)) * sum_{k' != k, valid} I[h_r(k, a) in G_{k'}]
-
-    Strictly equivariant to candidate permutation and atom permutation.
-    If K_valid <= 1, uniqueness is 0.
-
-    Args:
-        atom_hashes: (B, K, A_max, R) int64 WL hashes.
-        atom_valid: (B, K, A_max) bool real atom mask.
-        cand_valid: (B, K) bool real candidate mask.
-
-    Returns:
-        u: (B, K, A_max, R) float32 uniqueness in [0, 1] (0 for padded atoms/candidates).
-    """
     B, K, A_max, R = atom_hashes.shape
     dev = atom_hashes.device
     valid_a = atom_valid & cand_valid[:, :, None]
@@ -152,21 +113,6 @@ def project_fragment_uniqueness(
     frag_cut_v: torch.Tensor,
     frag_cut_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Project per-atom within-set uniqueness onto fragments via 128-bit atom masks.
-
-    Args:
-        u_atom: (N_slots, A_cap, R) float32 atom uniqueness per (bag, cand) slot.
-        n_atoms: (N_slots,) int64 heavy atom count per slot.
-        frag_lo: (F,) int64 low 64-bit atom mask per fragment.
-        frag_hi: (F,) int64 high 64-bit atom mask per fragment.
-        frag_slot: (F,) int64 slot index in [0, N_slots) for each fragment.
-        frag_cut_u: (F, MAX_K) int64 local atom index u of each cut bond.
-        frag_cut_v: (F, MAX_K) int64 local atom index v of each cut bond.
-        frag_cut_valid: (F, MAX_K) bool marking valid cut bonds.
-
-    Returns:
-        frag_u: (F, 4 * R) float32 concatenating (u_in, u_max, u_out, u_cut).
-    """
     N_slots, A_cap, R = u_atom.shape
     F_tot = frag_lo.shape[0]
     dev = u_atom.device

@@ -1,9 +1,3 @@
-"""Training-only, single-scan physical coverage for precursor diagnostics.
-
-All owner eligibility is fixed before issuing. Windows use acquisition fields
-only. The external exact-key join runs after all intervals have been sealed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -110,7 +104,6 @@ def source():
 
 
 def interval(store, banned, mass, guard=0.0):
-    """Unrestricted DB window in the same original row space as the production mask."""
     if mass <= 1:
         return ()
     radius = max(0.004, mass * 20.0 * 1e-6) + guard

@@ -1,5 +1,3 @@
-"""A current-model tournament against one owner's own previously seen alternatives."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -25,8 +23,6 @@ class Contest(NamedTuple):
 
 
 class Replay:
-    """Private, model-local addresses. Only current-step logits enter the loss."""
-
     def __init__(self, table):
         self.table = table
         self.count = len(table.owners.packed)
@@ -97,7 +93,6 @@ class Replay:
 
     @torch.no_grad()
     def advance(self, contest, live, raw):
-        """Retain addresses only. Drop duplicate old packets from the history."""
         winner = raw.masked_fill(contest.multiplicity == 0, -torch.inf).argmax(1, keepdim=True)
         self.winner[contest.owner] = contest.addresses.gather(1, winner).squeeze(1)
         columns = contest.step[:, None] * DRAWS + self.columns
@@ -143,7 +138,6 @@ def objective(
     views: tuple[acquisition.View, acquisition.View] | None = None,
     extra: Callable[..., Tensor] | None = None,
 ) -> Tensor:
-    """One step of the original paired objective with exact historical competitors."""
     contest = replay.prepare(ids, addresses, composition, live, negative_group, log_weight)
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(1)

@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Stage Kaggle datasets for ``v33-joint`` (``JointForwardPairformerV33``).
-
-Builds a minimal ``casmi_src.zip`` from the full AST import closure (including function-local and
-relative imports) of ``scripts/kaggle/run_v33_serve.py``, strictly excluding legacy packages
-(``v8_unify``, ``v10_native``, ``run_v27_bayesian_serve``), with ``git_sha.txt`` at zip root.
-
-Supports BOTH split-dataset staging (default — keeps checkpoint updates ~3.6 GB by placing the
-static fold-invariant 4.88 GB ``reflib_v2_v10_sketches/`` in ``marvintmb/casmi-v33-reflib-sketches``)
-and co-staged single-dataset mode (``--co-stage-sketches``, ~8.5 GB total).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +90,6 @@ def _ast_imported_modules_split(
     *,
     pkg_parts: list[str] | None = None,
 ) -> tuple[set[str], set[str]]:
-    """Parse ``path`` ONCE and return ``(top_level_imports, all_imports)``."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     top_set = set(id(n) for n in tree.body)
     top_out: set[str] = set()
@@ -148,9 +136,6 @@ def _is_forbidden_mod(mod: str, forbidden_packages: tuple[str, ...]) -> str | No
 
 
 def bundle_name(fpath: Path, src_root: Path) -> str:
-    """The name of the closure file `fpath` (under `src_root`) in ``casmi_src.zip``: its place before the layer
-    layout (`casmi/v33/pass1.py`), which release manifests and the kernels that check them name; the code imports
-    by former names, which in that layout are where the files are."""
     return "casmi/" + package_name(fpath.relative_to(src_root / "casmi").as_posix())
 
 
@@ -161,7 +146,6 @@ def collect_v33_import_closure(
     extra_modules: tuple[str, ...] = EXTRA_CLOSURE_MODULES,
     forbidden_packages: tuple[str, ...] = FORBIDDEN_LEGACY_PACKAGES,
 ) -> list[Path]:
-    """Return sorted list of ``src/casmi/.../*.py`` files in the clean v33 full AST closure."""
     src_root = wt_root / "src"
     entry = entry_script if entry_script is not None else (wt_root / "scripts/kaggle/run_v33_serve.py")
     if not entry.is_file():
@@ -221,7 +205,6 @@ def build_v33_casmi_src_zip(
     from_git_head: bool = True,
     extra_modules: tuple[str, ...] = EXTRA_CLOSURE_MODULES,
 ) -> tuple[str, list[str]]:
-    """Build slim ``casmi_src.zip`` containing ONLY the clean v33 closure + ``git_sha.txt``."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     if from_git_head:
         with tempfile.TemporaryDirectory(dir=out_zip.parent) as tmp:
@@ -269,7 +252,6 @@ def _export_v33_runner(wt_root: Path, out_py: Path, git_head: str, *, from_git_h
 
 
 def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
-    """Create a valid ``JointForwardPairformerV33`` checkpoint initialized from Forward-v10 (for verification)."""
     if str(_WT_ROOT / "src") not in sys.path:
         sys.path.insert(0, str(_WT_ROOT / "src"))
     import torch
@@ -294,7 +276,6 @@ def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
 
 
 def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, Any]:
-    """Verify the exact bytes to be installed before changing an existing package."""
     if str(_WT_ROOT / "src") not in sys.path:
         sys.path.insert(0, str(_WT_ROOT / "src"))
     from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
@@ -325,7 +306,7 @@ def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, An
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--stage-dir", type=Path, default=DEFAULT_STAGE_ROOT / "dataset")
     ap.add_argument("--sketches-stage-dir", type=Path, default=DEFAULT_STAGE_ROOT / "sketches_dataset")
     ap.add_argument("--dataset-id", type=str, default="marvintmb/casmi-v33-joint-assets")

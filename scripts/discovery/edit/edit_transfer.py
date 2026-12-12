@@ -1,9 +1,3 @@
-"""Guided edit ranking on the archived 845 development roster.
-
-Every order is fixed from candidate scores and proposal provenance alone.
-Only the external reader can see a target, family or panel cell.
-"""
-
 from __future__ import annotations
 
 import json
@@ -79,7 +73,6 @@ def owners():
 
 
 def unfused(values):
-    """Keep keys, replace the inherited W1 gap and ranked slot by pre-writer values."""
     for c in ("s", "held", "release", "recomputed"):
         require(values[c].is_finite().all() and not values[c].null_count(), f"missing {c}")
     frame = values.sort("qid", "ik14").with_columns(
@@ -107,11 +100,6 @@ def unfused(values):
 
 
 def slot_scores(raw):
-    """Replay the no-writes Stage A order before the small centered residual.
-
-    All decision weights in this block saw the panel. This explains the
-    historical order, but cannot estimate how much of it would transfer.
-    """
     bundle = json.loads(checked(Path("configs/v13_v8contract_cleanlib_bundle.json"), BUNDLE).read_text())
     arm = bundle["arm1_within_formula"]
     require(not arm["null_safe_f0"], "different F0 null contract")
@@ -261,7 +249,6 @@ def modern(ids):
 
 
 def groups(rows):
-    """Contiguous views into one projection, preserving native rank."""
     data = {name: rows[name].to_numpy() for name in rows.columns}
     lo = 0
     out = {}
@@ -274,14 +261,12 @@ def groups(rows):
 
 
 def placed(keys, index, feature):
-    """Reorder the selected positions only. Preserve original order within tied groups."""
     result = keys.copy()
     result[index] = keys[index[np.argsort(-np.asarray(feature, float), kind="stable")]]
     return result
 
 
 def proposals(old, new):
-    """Fixed supports, common-key evidence substitutions and cross-generator recognition controls."""
     a, b = old["mk"], new["mk"]
     ag, bg = old["gen"], new["gen"]
     ad, bd = ag & old["guided"], bg & new["guided"]
@@ -368,7 +353,6 @@ def proposals(old, new):
 
 
 def read_rr(rows, truth):
-    """Read unique issued top 25 per owner, explicitly representing an empty order as one absent slot."""
     lens = [max(1, min(25, len(group))) for group in rows]
     keys = np.concatenate(
         [np.asarray(group[:25], dtype=object) if len(group) else np.array([None], object) for group in rows]

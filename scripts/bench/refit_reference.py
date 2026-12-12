@@ -1,5 +1,3 @@
-"""Prepare clean W1 donor reference masks and reuse the served spectral index."""
-
 from __future__ import annotations
 
 import argparse
@@ -113,7 +111,6 @@ def prepare(data: Path, out: Path, previous: Path | None = None) -> dict:
 
 
 def prepare_serving(data: Path, out: Path) -> dict:
-    """Retain the frozen corpus and entropy index under the clean serving mask."""
     from scripts.bench.incumbent_reference import withheld_owners
 
     frozen, index = index_paths(data)
@@ -196,7 +193,7 @@ def features(pool: pl.DataFrame, queries: pl.DataFrame, reference: Path, hits: p
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("prepare", "prepare-serving", "search", "features"))
     p.add_argument("--data", required=True, type=Path)
     p.add_argument("--reference", type=Path)

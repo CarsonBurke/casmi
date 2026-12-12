@@ -1,5 +1,3 @@
-"""Translate independent within-formula responses using uniform physical references."""
-
 from __future__ import annotations
 
 import json
@@ -29,13 +27,6 @@ ALTERNATIVES = ("center", "selected", "unused", "arithmetic", "four", "half_cent
 
 
 def references(menu, values, plan, p, peer):
-    """Estimate the two complete-inventory moments without revealing any target.
-
-    Use all retained entries as one exact stratum. Give sampled residual
-    candidates (N−m)/k copies in the other. The prefix with four and all
-    available replicates share their randomization. Frequencies are physical
-    representatives, independent of activation and base scores.
-    """
     owner, group, n, slot = (plan[p + "_" + field] for field in ("owner", "group", "n", "slot"))
     row, col, start, width = sample.groups(menu)
     live = slot >= 0

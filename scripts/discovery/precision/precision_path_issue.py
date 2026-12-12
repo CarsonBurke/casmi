@@ -1,5 +1,3 @@
-"""Blind precision issuer, exact earlier readers and frozen interventions."""
-
 from __future__ import annotations
 
 import sys

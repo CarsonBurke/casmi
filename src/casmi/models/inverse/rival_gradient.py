@@ -1,18 +1,3 @@
-"""Route independent hard-rival pressure through measured spectral differences.
-
-S = Q @ C.T contains absolute catalogue prices. Let P be the orthogonal
-projection onto vectors constant inside each live composition in a batch.
-Let Gu and Gh be price derivatives of a uniform and a hard-rival loss.
-Both networks use the same forwards. The query derivative is
-
-    [Gu + (I - P)(Gh - Gu)] @ C.
-
-The centered network uses the transpose of that bracket for C. The query
-network uses Gu.T @ Q. Ordinary measured-pair and retrieval terms always
-train both towers directly. This is a first-order update rule. Differentiating
-the reported scalar without these backward rules would give a different update.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -25,24 +10,15 @@ ARMS = ("centered", "query")
 
 
 def projection(composition: Tensor, live: Tensor, dtype: torch.dtype) -> Tensor:
-    """Mean among real peers, zero for inactive rows, identity for an isolated owner."""
     groups = (composition[:, None] == composition[None, :]) & live[:, None] & live[None, :]
     return groups.to(dtype) / groups.sum(1, keepdim=True).clamp_min(1)
 
 
 def contrast(value: Tensor, mean: Tensor) -> Tensor:
-    """Compute in the projector precision, including when the contraction used BF16."""
     return value - mean @ value.to(mean.dtype)
 
 
 class _Common(torch.autograd.Function):
-    """Shared columns in either the full measured matrix or a formula-local compact map.
-
-    The local column j must identify the same representative for every live
-    spectrum in its composition. Compute group means on that compact domain
-    before scattering. The first output carries unmodified measured losses.
-    """
-
     @staticmethod
     def forward(ctx, query, fixed, learned, mean, local, query_only):
         candidates = torch.cat((fixed, learned), 1)
@@ -75,14 +51,6 @@ class _Common(torch.autograd.Function):
 
 
 class _Private(torch.autograd.Function):
-    """Each owner has its own candidate columns. Only the diagonal blocks were priced.
-
-    For gradient H with one nonzero row per private column,
-    dQ = (I-P) @ (H @ C) and dC = H.T @ ((I-P) @ Q). This includes the
-    opposing derivative for every measured peer without scoring off-block
-    entries or differentiating the 9,216 immutable fingerprint coordinates.
-    """
-
     @staticmethod
     def forward(ctx, query, fixed, learned, mean, query_only):
         code = torch.cat((fixed, learned), 1).view(len(query), -1, query.shape[1])

@@ -1,5 +1,3 @@
-"""Read the frozen compact-only ordered list of generated candidates."""
-
 from __future__ import annotations
 
 import json

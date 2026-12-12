@@ -1,28 +1,3 @@
-"""C1BagGraphMatcher (C1PeakFormer v4): Multi-Scan Bag-to-Bag + Zero-RDKit Graph-Fragment Cross-Encoder.
-
-Eliminates the three fundamental ceilings of `C1PeakFormer v3`:
-  1. Single-Scan-Pair Myopia -> Stratified multi-scan bags (`S_q <= 8` x `S_r <= 8`) across polarity,
-     adduct kind, and effective collision energy, scored by BOTH:
-       - a 2D Axial `(S_q x S_r)` Scan-Pair Grid Transformer (row-wise & col-wise attention capturing
-         cross-CE fragmentation trajectories, multi-adduct consensus, and cross-mode contradictions), AND
-       - a Bag-Composite Unified Peak-Set Bi-Directional Cross-Encoder (top-64 reproducible peaks across
-         each bag, enabling ramped/merged-vs-stepped-CE and cross-adduct neutral-loss alignment).
-  2. Graph-Blind Spectral Matching -> Zero-RDKit Candidate Graph & Fragment Verification:
-       - Per-peak 1-cut / 2-cut / 3-cut connected graph-fragment verification against precomputed
-         `MolStore` / `PackedStore` fragment mass tables (with graceful formula-only fallback),
-       - Empirical V4+H2-clean Peak & Neutral-Loss IDF buffers (down-weighting generic `m/z 91`, `NL 18`
-         background peaks and amplifying structure-specific diagnostic fragments),
-       - Asymmetric Query-vs-Reference graph explanation gap features (`q_minus_r_1cut_gap`,
-         `unmatched_q_1cut_miss_int`) to reject `Tan >= 0.70` regioisomer decoys.
-  3. 0%-CE Robustness & Zero-Shortcut Invariants:
-       - Physical effective-fragmentation-depth proxies (precursor survival, mean NL fraction, spectral
-         entropy) + 50% CE-dropout during training so `0%-CE` Orbitrap/timsTOF works seamlessly,
-       - Strictly permutation-invariant over peaks & scans, permutation-equivariant over candidates,
-       - Pure competitive suppression (`suppress_only=True`, `comp_logit <= marg_logit`, exact equality at M=1),
-       - Zero `lib_id` / catalog-count / `pc_sids` shortcuts; hard-floored to `ZERO_MATCH_FLOOR` (`c1_prob=0.0`)
-         on 0-matched-peak candidates (`0.000%` SwapGuard FP).
-"""
-
 from __future__ import annotations
 
 import math
@@ -101,10 +76,6 @@ def parse_formula_features_batch(
     formulas: list[str] | np.ndarray,
     masses: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract 17-dim float32 formula descriptors + exact monoisotopic mass with ZERO RDKit.
-
-    Returns `(formula_feats (N, 17), exact_mass (N,))`.
-    """
     n = len(formulas)
     feats = np.zeros((n, 17), dtype=np.float32)
     ex_mass = np.zeros(n, dtype=np.float64)
@@ -174,7 +145,6 @@ def _extract_molstore_topology_and_counts_kernel(
     frag_formula: np.ndarray,
     frag_off: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract 7-dim graph topology descriptors and valid unique-fragment counts per molecule."""
     n = len(mol_rows)
     topo = np.zeros((n, 7), dtype=np.float32)
     u_counts = np.zeros(n, dtype=np.int64)
@@ -309,8 +279,6 @@ def _fill_sorted_frags_csr_kernel(
 
 @dataclass
 class MolGraphFragTable:
-    """Compact resident per-candidate molecular descriptor + sorted fragment-mass CSR table."""
-
     mol_feat: np.ndarray
     exact_mass: np.ndarray
     frag_off: np.ndarray
@@ -325,7 +293,6 @@ def build_mol_graph_frag_table(
     mol_store: Any | None = None,
     mol_rows: np.ndarray | None = None,
 ) -> MolGraphFragTable:
-    """Build compact zero-RDKit `MolGraphFragTable` for `N_m` unique candidate molecules."""
     n = len(formulas)
     form_feat, ex_mass = parse_formula_features_batch(formulas, masses)
     mol_feat = np.zeros((n, MOL_FEAT_DIM), dtype=np.float32)
@@ -459,7 +426,6 @@ def _accumulate_idf_counts_kernel(
     n_bins: int,
     bin_da: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Count distinct molecules exhibiting each 0.05-Da m/z and neutral-loss bin."""
     mz_df = np.zeros(n_bins, dtype=np.int32)
     nl_df = np.zeros(n_bins, dtype=np.int32)
     seen_mz = np.full(n_bins, -1, dtype=np.int32)
@@ -513,7 +479,6 @@ def compute_empirical_peak_idf(
     n_bins: int = IDF_N_BINS,
     bin_da: float = IDF_BIN_DA,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute normalized `[0, 1]` empirical m/z & neutral-loss IDF tables strictly on clean train scans."""
     if len(scan_rows) == 0:
         return np.full(n_bins, 0.5, dtype=np.float32), np.full(n_bins, 0.5, dtype=np.float32)
     order = np.argsort(mol_ids)
@@ -849,7 +814,6 @@ def extract_scans_v4(
     bin_da: float = IDF_BIN_DA,
     scan_peak_dim: int = SCAN_PEAK_DIM,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Extract SpecDenoise ABC top-`p_max` peaks + IDF + physical scan context for unique `scan_rows`."""
     rows_i = np.ascontiguousarray(scan_rows, dtype=np.int64)
     car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
     akind_tbl = build_adduct_kind_table(store.adducts.names)
@@ -881,10 +845,6 @@ def select_stratified_scans(
     eff_ces: np.ndarray,
     max_scans: int,
 ) -> np.ndarray:
-    """Deterministically select up to `max_scans` unique scans stratified across `(pol, adduct_kind, eff_ce)`.
-
-    Strictly permutation-invariant w.r.t. input ordering of `scan_ids`.
-    """
     if len(scan_ids) <= max_scans:
         return np.sort(scan_ids)
     buckets: dict[tuple[int, int], list[tuple[float, int]]] = {}
@@ -946,15 +906,6 @@ def select_matched_stratified_scans(
     *,
     k_best: int = 6,
 ) -> np.ndarray:
-    """Similarity-guided stratified scan selection (C1 Matcher v6).
-
-    Locks in the top-`k_best` highest-similarity matched scans FIRST (guaranteeing that the
-    best-matching CE / instrument / adduct reference scans are NEVER dropped when a molecule
-    has 10..300 reference scans), then fills the remaining `max_scans - k_best` slots via
-    stratified `(pol, akind, eff_ce)` spread so multi-CE / multi-mode contradictions remain visible.
-
-    Strictly permutation-invariant w.r.t. input ordering of `scan_ids`.
-    """
     n = len(scan_ids)
     if n <= max_scans:
         return np.sort(scan_ids)
@@ -996,10 +947,6 @@ def _query_graph_frag_hit(
     f0: int,
     f1: int,
 ) -> tuple[float, float, float, float, float]:
-    """Binary-search candidate's sorted connected fragment masses for `(mz_val, nl_val)` with H-shifts `{-2..+2}`.
-
-    Returns `(g_1cut, g_2cut, g_3cut, g_mass_acc, g_h_clean)`.
-    """
     if f1 <= f0 or mz_val <= 1.0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
@@ -1079,10 +1026,6 @@ def _build_one_bag_composite(
     out_nl: np.ndarray,
     out_mask: np.ndarray,
 ) -> tuple[float, float, float]:
-    """Merge peaks from up to 8 scans into a top-`p_out` reproducible, graph-annotated bag composite.
-
-    Returns `(bag_1cut_int_frac, bag_2cut_int_frac, bag_3cut_int_frac)` over fragment peaks.
-    """
     if n_scans <= 0:
         return 0.0, 0.0, 0.0
     p_scan = s_mz.shape[1]
@@ -1313,7 +1256,6 @@ def build_cand_bag_composites_and_verif_kernel(
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
     np.ndarray,
 ]:
-    """Build unified `(Q_comp, R_comp)` peak sets + 14-dim graph-verification summaries for all candidates."""
     n_c = len(cand_q_cnt)
     d_scan = q_s_feat.shape[2]
     d_comp = d_scan + 9
@@ -1493,7 +1435,6 @@ def _compute_pair_idf_and_prec_extra_kernel(
     r_mask: np.ndarray,
     r_ctx: np.ndarray,
 ) -> np.ndarray:
-    """Compute 6 extra physical pair_ctx dims: `[idf_cos_dir, idf_cos_nl, idf_cos_mod, prec_surv_diff, q_ps, r_ps]`."""
     n = len(qa_loc)
     p = q_mz.shape[1]
     out = np.zeros((n, 6), dtype=np.float32)
@@ -1578,12 +1519,6 @@ def _compute_pair_v6_extra_kernel(
     r_mask: np.ndarray,
     r_ctx: np.ndarray,
 ) -> np.ndarray:
-    """Compute 14 extra physical pair_ctx dims for C1 Matcher v6:
-    [0..5]:  idf_cos_dir, idf_cos_nl, idf_cos_mod, prec_surv_diff, q_ps, r_ps
-    [6..13]: med_ppm_drift, ppm_coherence (drift-corrected sub-ppm MAD), matched_int_log_corr,
-             log1p(sum_matched_idf), log1p(unm_q_intense_idf), log1p(unm_r_intense_idf),
-             sqrt_cos_mod, log1p(n_matched_v6)/4.0.
-    """
     n = len(qa_loc)
     p = q_mz.shape[1]
     out = np.zeros((n, 14), dtype=np.float32)
@@ -1802,7 +1737,6 @@ class C1BagGraphConfig:
 
     @classmethod
     def v6(cls, **overrides: Any) -> C1BagGraphConfig:
-        """Factory for C1 Matcher v6 (root-cause upgrade: s_r=12, base-peak-invariant, sub-ppm coherence, Bayes comp)."""
         base: dict[str, Any] = {
             "d_model": 256,
             "n_heads": 8,
@@ -1845,7 +1779,6 @@ def _compute_pairwise_mass_features_v4(
     has_carrier: torch.Tensor,
     out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """18-dim pairwise `(Delta_mz, Delta_nl, Delta_carrier, ±H)` features for `Q->R` and `R->Q`."""
     with torch.no_grad():
         qm = q_mz.float().unsqueeze(2)
         rm = r_mz.float().unsqueeze(1)
@@ -1922,7 +1855,6 @@ def _compute_composite_pair_bias_features(
     r_cfeat: torch.Tensor,
     out_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """16-dim bag-composite pairwise bias including proton-equivalent m/z, NL, graph-1cut/2cut & IDF agreement."""
     with torch.no_grad():
         qm = q_mz.float().unsqueeze(2)
         rm = r_mz.float().unsqueeze(1)
@@ -1985,8 +1917,6 @@ def _compute_composite_pair_bias_features(
 
 
 class _AxialGridLayer(nn.Module):
-    """2D Axial Attention over `(B, S_q, S_r, d)` scan-pair grid (strictly permutation-equivariant in Q & R)."""
-
     def __init__(self, d_model: int, n_heads: int, d_ff: int, dropout: float) -> None:
         super().__init__()
         self.d_model = d_model
@@ -2058,8 +1988,6 @@ class _AxialGridLayer(nn.Module):
 
 
 class C1BagGraphMatcher(nn.Module):
-    """Multi-Scan Bag-to-Bag + Zero-RDKit Graph-Fragment Cross-Encoder (`C1PeakFormer v4`)."""
-
     def __init__(self, cfg: C1BagGraphConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg or C1BagGraphConfig()
@@ -2220,7 +2148,6 @@ class C1BagGraphMatcher(nn.Module):
         peak_mask: torch.Tensor,
         scan_ctx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode unique scans `(N_s, P, 10)` + `scan_ctx (N_s, 12)` -> `(H_scan (N_s, P, d), z_scan (N_s, d))`."""
         ctx_h = self.scan_ctx_proj(scan_ctx.to(peak_feat.dtype)).unsqueeze(1)
         h = (self.peak_proj(peak_feat) + ctx_h) * peak_mask.unsqueeze(-1).to(peak_feat.dtype)
         has_any = peak_mask.any(dim=-1, keepdim=True)
@@ -2247,7 +2174,6 @@ class C1BagGraphMatcher(nn.Module):
         has_carrier: torch.Tensor,
         pair_ctx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Symmetric Bi-Directional Peak-Set Cross-Attention over `(Q_peaks, R_peaks)` -> `(pair_emb, pair_logit)`."""
         dtype = q_emb.dtype
         feat_qr, feat_rq = _compute_pairwise_mass_features_v4(
             q_mz, q_nl, r_mz, r_nl, delta_carrier, has_carrier, out_dtype=dtype
@@ -2299,7 +2225,6 @@ class C1BagGraphMatcher(nn.Module):
         mol_feat: torch.Tensor,
         verif_feat: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Bag-Composite Peak + Zero-RDKit Graph-Fragment Cross-Attention -> `(comp_bag_emb, comp_bag_logit, g_emb)`."""
         hq = self.comp_peak_proj(q_cfeat) * q_cmask.unsqueeze(-1).to(q_cfeat.dtype)
         hr = self.comp_peak_proj(r_cfeat) * r_cmask.unsqueeze(-1).to(r_cfeat.dtype)
         dtype = hq.dtype
@@ -2351,7 +2276,6 @@ class C1BagGraphMatcher(nn.Module):
         has_any_peak_match: torch.Tensor,
         extra_grid_stats: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """2D Axial Scan-Grid Transformer + Bag-Composite Graph Fusion -> `(cand_emb, marg_logit, max_pair_logit)`."""
         b, sq, sr, d = grid_emb.shape
         dtype = grid_emb.dtype
 
@@ -2454,7 +2378,6 @@ class C1BagGraphMatcher(nn.Module):
         has_any_peak_match: torch.Tensor | None = None,
         extra_comp_feats: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """2-layer permutation-equivariant competitive suppression over `(B_q, C, d)` candidates."""
         bq, c_max, _ = cand_emb.shape
         active = cand_mask if has_any_peak_match is None else (cand_mask & has_any_peak_match)
         dtype = cand_emb.dtype
@@ -2562,7 +2485,6 @@ def _resolve_candidate_mol_table(
     mol_cache_obj: Any | None = None,
     key_to_mol_row: dict[str, int] | None = None,
 ) -> tuple[MolGraphFragTable, np.ndarray]:
-    """Map candidate `key` to a deduplicated `MolGraphFragTable` + `cand_mol_idx` (ZERO RDKit)."""
     n_cands = len(cand_keys)
     if n_cands == 0:
         return build_mol_graph_frag_table([], None, None, None), np.zeros(0, dtype=np.int32)
@@ -2634,7 +2556,6 @@ def score_candidate_pairs_bag_graph(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> pl.DataFrame:
-    """Drop-in T4-safe FP16 scorer for `C1BagGraphMatcher` emitting the exact `C1PeakFormer` schema."""
     schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,

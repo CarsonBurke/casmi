@@ -1,5 +1,3 @@
-"""Replay one unselected proposal per nonempty query without the GPU scatter or catalogue."""
-
 import numpy as np
 import torch
 

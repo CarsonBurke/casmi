@@ -1,6 +1,3 @@
-"""The writer's experimental protocol on small fixtures (CPU): the batch stream's determinism, the schedules, the
-warm-up's rewind, branching from a trunk and the paired read."""
-
 import itertools
 import json
 import math
@@ -129,7 +126,6 @@ def test_a_treatment_of_the_prior_rows_leaves_the_queries_alone(pack):
 
 
 def prior_rows(v: dict, q: int, pack) -> np.ndarray:
-    """The prior rows a batch's formula-only tokens are (each fixture prior structure is one spelling)."""
     toks = [bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]) for r in range(len(pack.prior_off) - 1)]
     rows = []
     for t in v["tokens"][q:]:
@@ -269,8 +265,6 @@ def test_paired_reads_align_queries_by_id():
 
 
 def old_stream_buckets(pack, buckets, draws: int, seed: int = 0) -> np.ndarray:
-    """Batches per bucket of the stream before batch n was a function of n: queries drawn one at a time (as the old
-    loop drew them) fill whichever bucket their spelling falls in, and a full bucket is a batch."""
     rng = np.random.default_rng(seed)
     m_sp, sp_off = np.asarray(pack.m_sp), np.asarray(pack.sp_off)
     canonical = pack.molecules["canonical"].to_numpy()

@@ -1,10 +1,3 @@
-"""Focused unit tests for SpecUni v4 upgrades:
-- 5L TreeCrossAxialLayer + 4L SpecDuel CandidateAxisBlock
-- Full GNN unfreeze (freeze_bottom_gnn=0) with layer-wise LR (0.05x bottom / 0.10x top)
-- Domain-rebalanced Stage-2a sampling weights & low-variance residual epoch resampling
-- Clean warm-start from v1 Stage-1 checkpoint (bit-exact trunk & IonizeSubHead)
-"""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

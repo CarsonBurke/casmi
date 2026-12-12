@@ -1,5 +1,3 @@
-"""Crash and concurrency checks on a synthetic prospective comparison."""
-
 import hashlib
 import json
 import os

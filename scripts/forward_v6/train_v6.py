@@ -1,19 +1,3 @@
-"""Train Forward-v6 (`d_model=384, n_layers=8, n_heads=12, d_pair=256, frag_layers=3, frag_heads=8`, 22.3M params)
-on the strictly V4 + Sealed-H2 zero-exposure `data/library_open_v2` positive epoch.
-
-Inherits every proven `Forward-v5-10xData-ZeroCE` physics upgrade (`frag_cascade_dag="hybrid"`, `SpecDenoise ABC`,
-`ZeroCE ce_missing=0.45`, `use_latent_ce=True`, `ce_aux_weight=0.10`, `learned_stepped_weights=True`,
-`no_ce_quadrature=True`, `absence_weight=0.20`, `NorMuon + AdamW + EMA`, domain-blind chemistry) while:
-  1. Scaling capacity 2.3x (`9.61M -> 22.32M` params; `d_model=384, n_layers=8, n_heads=12, frag_layers=3`)
-     while keeping `d_pair=256, frag_heads=8` (`head_dim=32`) 100% compatible with Make-Fast v3's SM75+
-     Triton DAG FlashAttention kernel and Fused Energy Triton kernel (`<= 2.8 GiB` FP16 VRAM on Kaggle T4).
-  2. Training on `+77.9k` brand-new V4+H2-clean molecules from `data/library_open_v2` (`gnps-multiplex_ext`,
-     `enveda-180_ext`, `massspecgym_ext`, `massbank_ext`) with NP/heavy/Orbitrap+QTOF/minor-adduct +
-     inverse-scan-count balanced loss weighting so `enveda-180` synthetics do not drown out natural products.
-  3. Emitting a 100% drop-in `casmi-forward-v5-physics-v1` checkpoint compatible with
-     `score_forward_v5_tta_live(..., with_latent_ce=True)` and `src/casmi/pipeline/v10_native/serve.py`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -77,7 +61,6 @@ def build_v6_scan_weights(
     w_min: float = 0.15,
     w_max: float = 6.0,
 ) -> tuple[np.ndarray, dict]:
-    """NP / heavy / Orbitrap+QTOF / minor-adduct / inverse-scan-count balanced per-scan weights (mean=1.0)."""
     mults = DEFAULT_V6_DOMAIN_WEIGHTS if domain_mults is None else domain_mults
     for dom, mult in mults.items():
         if dom not in DOMAINS or mult <= 0.0:
@@ -559,7 +542,7 @@ def run_v6(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--epoch-root", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v2"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)

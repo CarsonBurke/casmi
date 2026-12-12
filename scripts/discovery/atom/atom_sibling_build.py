@@ -1,5 +1,3 @@
-"""Derive only the K1 and K2 coordinates missing for FIT sibling graphs."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace

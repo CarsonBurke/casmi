@@ -1,5 +1,3 @@
-"""Project the relational reader and diagnostic interventions on all fixed historical offers."""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +59,6 @@ def binding(fit, observations):
 
 
 def packed(history):
-    """Pack in descending Structure order with zero padding, never duplicating a candidate."""
     selected = history.selected()
     available = selected >= 0
     positions = selected[available]
@@ -161,7 +158,7 @@ def run(fit, observations):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--observations", required=True)
     args = parser.parse_args()

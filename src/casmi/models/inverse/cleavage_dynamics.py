@@ -1,10 +1,3 @@
-"""A norm-preserving rotation of AdamW's hidden chemical matrix updates.
-
-The factor reader adds the projections of two endpoint roles. Its sensitivity
-is governed by a horizontal concatenation of those maps, though nn.Linear
-stores them in a vertical stack. The polar map acts on that effective matrix.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -29,7 +22,6 @@ DECAY = 0.025
 
 
 def rotate(delta: Tensor) -> Tensor:
-    """Follow the angular bisector while preserving each adaptive step's length."""
     direction = polar_express(delta).float()
 
     def norm(x):
@@ -43,8 +35,6 @@ def rotate(delta: Tensor) -> Tensor:
 
 
 class ChemicalMaps:
-    """Views into a common padded bank. All shape and identity checks happen before capture."""
-
     def __init__(self, net: nn.Module):
         params = dict(net.named_parameters())
         matrices = []
@@ -85,7 +75,6 @@ class ChemicalMaps:
 
     @torch.no_grad()
     def step(self, optimizer: torch.optim.AdamW, lr: Tensor) -> None:
-        """Rotate just the adaptive component of a fused AdamW step, preserving its state."""
         self.snapshot(self.before)
         optimizer.step()
         self.snapshot(self.after)

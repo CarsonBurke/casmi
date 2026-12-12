@@ -1,13 +1,3 @@
-"""Zero-RDKit, mmap-backed heavy-atom-bucketed data loader & multi-scale curriculum corrupter
-for `GraphCompletionDecoder`.
-
-Reads the prepared V4+H2-clean CSR graph store + memory-mapped `library_open_v2/spectra_store`
-and `DistillStore` (`COCONUT+LOTUS` timsTOF NPs), builds permutation-aligned multi-scale
-corrupted partial graphs (local substituent deletion, missing ring / half-core removal,
-intermediate frontier states, and 100% empty-start de-novo assembly), and packs static-shape
-heavy-atom buckets (`<=20`, `21-35`, `36-50`, `51-72`, `73-96`) for zero-recompile `torch.compile`.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -76,7 +66,6 @@ def _build_adj_and_wl2(
     uv: np.ndarray,
     b_order: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build dense bond matrix `(n, n)` and 0/1/2-hop Weisfeiler-Lehman atom environment hashes."""
     bmat = np.zeros((n, n), dtype=np.int8)
     for k in range(len(uv)):
         u = int(uv[k, 0])
@@ -132,11 +121,6 @@ def extract_wl2_mcs_core(
     d_uv: np.ndarray,
     d_bo: np.ndarray,
 ) -> np.ndarray:
-    """Fast zero-RDKit Numba extractor of the largest connected induced common subgraph (`MCS` proxy)
-    between target graph `T` and a real cross-formula analog `D`.
-
-    Returns sorted target atom indices in the matched core (empty if no valid core >= 2 atoms found).
-    """
     nt = len(t_z)
     nd = len(d_z)
     if nt < 4 or nd < 3:
@@ -252,7 +236,6 @@ def extract_wl2_mcs_core(
 
 @njit(cache=True)
 def _is_connected_bmat(bmat: np.ndarray, m: int) -> bool:
-    """True iff the `m`-atom bond matrix `bmat[:m, :m]` forms a single connected component."""
     if m <= 1:
         return True
     visited = np.zeros(m, dtype=np.bool_)
@@ -287,15 +270,6 @@ def align_incompatible_donor_core(
     keep_frac: float,
     allow_full: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Align a real cross-formula donor `D` to target `T` INCLUDING `D`'s incompatible region!
-
-    1. Finds largest WL-2-hop MCS bijection `(t_i <-> d_i)` between `T` and `D`.
-    2. Expands outward in `D` beyond the MCS up to `round(nd * keep_frac)` atoms, pairing each
-       mismatched donor atom with an element-matched unmatched target atom closest in `T` to the MCS.
-    3. Returns `(t_order, donor_bonds, donor_charges)` where `donor_bonds` and `donor_charges`
-       come STRICTLY from the REAL donor `D` (containing real wrong rings/linkers/substituents!),
-       NOT from the target graph `T`!
-    """
     nt = len(t_z)
     nd = len(d_z)
     empty_idx = np.empty(0, dtype=np.int64)
@@ -513,7 +487,6 @@ _ADDUCT_STR_CACHE: dict[int, int] = {}
 
 
 def _build_store_adduct_lut(sp_store: SpectrumStore) -> np.ndarray:
-    """Precompute `store.adduct_id -> compact bucket 0..11` lookup table (zero string work in hot path!)."""
     adducts = list(sp_store.adducts.names)
     lut = np.full(max(len(adducts), 1) + 1, 10, dtype=np.int64)
     for i, name in enumerate(adducts):
@@ -523,7 +496,6 @@ def _build_store_adduct_lut(sp_store: SpectrumStore) -> np.ndarray:
 
 
 def _build_store_pol_lut(sp_store: SpectrumStore) -> np.ndarray:
-    """Precompute `store.adduct_id -> polarity (1=pos, 2=neg)` lookup table."""
     adducts = list(sp_store.adducts.names)
     lut = np.ones(max(len(adducts), 1) + 1, dtype=np.int64)
     for i, name in enumerate(adducts):
@@ -536,12 +508,6 @@ def pack_scans_for_completion(
     *,
     max_peaks: int = 128,
 ) -> dict[str, np.ndarray]:
-    """Pack a query's multi-scan MS/MS bag into fixed `(max_peaks,)` arrays.
-
-    Each element of `scans` is `(mz, inten, precursor_mz, adduct_id, ce_norm, has_ce, pol_12)`
-    where `pol_12` is `1` for positive and `2` for negative.
-    Allocates peak slots fairly across scans (preserving scan-level adduct/CE/polarity metadata!).
-    """
     p_mz = np.zeros(max_peaks, dtype=np.float32)
     p_nl = np.zeros(max_peaks, dtype=np.float32)
     p_int = np.zeros(max_peaks, dtype=np.float32)
@@ -616,7 +582,6 @@ def pack_scans_for_completion(
 
 
 def _bfs_connected_subset(n: int, adj: list[list[int]], target_m: int, start: int, rng: np.random.Generator) -> list[int]:
-    """Sample a connected BFS subgraph of size `target_m` starting at `start`."""
     visited = [start]
     seen = {start}
     idx = 0
@@ -642,7 +607,6 @@ def _bfs_connected_subset(n: int, adj: list[list[int]], target_m: int, start: in
 
 
 def _largest_connected_subset(adj: list[list[int]], keep_set: set[int]) -> list[int]:
-    """Return sorted atom indices of the largest connected component induced by `keep_set`."""
     visited_all: set[int] = set()
     best: list[int] = []
     for s in keep_set:
@@ -670,7 +634,6 @@ def _delete_one_ring_core(
     atom_ring: np.ndarray,
     rng: np.random.Generator,
 ) -> list[int] | None:
-    """Delete one whole ring (preferring peripheral rings) + any disconnected pendant branches."""
     ring_atoms = np.flatnonzero(atom_ring > 0)
     if len(ring_atoms) < 3 or n < 6:
         return None
@@ -701,7 +664,6 @@ def _delete_one_ring_core(
 
 
 def _bfs_distances_from_set(n: int, adj: list[list[int]], seeds: list[int]) -> np.ndarray:
-    """Shortest-path distance in the target graph from `seeds` (for canonical frontier-first ordering)."""
     dist = np.full(n, n + 1, dtype=np.int32)
     q: list[int] = []
     for s in seeds:
@@ -728,13 +690,6 @@ def apply_synthetic_wrong_core_edits(
     *,
     n_edits: int | None = None,
 ) -> tuple[np.ndarray, bool]:
-    """Apply chemically valid synthetic wrong-core edits (leaf shift, connected edge swap, bond-order flip).
-
-    Strictly enforces BOTH:
-      1. Every committed edit preserves single-component connectivity of the `m`-atom core, and
-      2. Returns `(edited_bonds, True)` ONLY if the final core is connected AND has >= 1 genuine bond change
-         relative to `target_bonds_sub` (otherwise returns `(target_bonds_sub.copy(), False)`).
-    """
     m = int(cur_bonds_sub.shape[0])
     if m < 3:
         return target_bonds_sub.copy(), False
@@ -885,20 +840,6 @@ def corrupt_and_align_graph(
     external_incompat: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     curriculum: str = "v2",
 ) -> dict[str, np.ndarray]:
-    """Multi-scale serving-matched curriculum corruption with ZERO target-valence leak.
-
-    `curriculum="v2"` modes: `local` (20%), `ring_del` (20%), `ring_half` (20%), `frontier` (20%), `empty` (20%).
-    `curriculum="v3"` donor-conditioned scaffold-hop modes:
-      - `xform_mcs` (25%), `low_keep` (20%), `ring_del` (15%), `local` (10%), `frontier` (15%), `empty` (15%).
-    `curriculum="v4"` wrong-core rewrite modes (real incompatible donors + regioisomer/wrong-ring cores!):
-      - `xform_incompat` (25%): REAL cross-formula analog bonds & charges (including wrong rings/linkers/branches!),
-      - `wrong_core_synth` (15%): chemically valid regioisomer shift / wrong-ring closure / multi-bond-order edit,
-      - `xform_mcs` (15%), `low_keep` (15%), `ring_del` (10%), `frontier` (10%), `empty` (10%).
-
-    All observed inputs (`cur_rem`, `cur_max_rem`, `cur_charges`, `comp_mass`, `progress`) are
-    computed STRICTLY via `compute_observed_partial_features` from `(elements_z, cur_bonds,
-    donor_atom_mask, donor_charges, h_target)` with ZERO dependence on target valence/charges/bonds!
-    """
     n = len(atom_z)
     if force_mode is None:
         u_mode = float(rng.random())
@@ -1252,8 +1193,6 @@ def _sha256_file_hex(path: Path) -> str:
 
 
 def compute_prep_molecule_split_digests(prep_dir: Path) -> dict[str, str]:
-    """Compute ordered molecule-table, structure-key, graph-payload, and split SHA-256 digests
-    binding sidecar neighbor indices to the exact prep store payloads."""
     d = Path(prep_dir)
     mol_h = hashlib.sha256()
     for fname in PREP_MOL_ORDER_FILES:
@@ -1291,13 +1230,6 @@ def verify_xform_neighbor_store(
     split: np.ndarray,
     n_mols: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load and verify cross-formula training neighbor arrays against ordered molecule, structure-key,
-    graph-payload, and split digests.
-
-    Fails closed if `manifest.json`, ANY required prep digest, or EITHER sidecar hash (`idx_sha256`,
-    `cnt_sha256`) is missing/mismatched, if array shapes are incompatible, if any non-train row has
-    neighbors, or if ANY loaded neighbor has `split[nbr_idx] != 0`.
-    """
     xd = Path(xform_nbr_dir)
     idx_p = xd / "xform_nbr_idx.npy"
     cnt_p = xd / "xform_nbr_cnt.npy"
@@ -1378,7 +1310,6 @@ def verify_same_form_neighbor_store(
     split: np.ndarray,
     n_mols: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load and verify same-formula regioisomer training neighbor arrays (fail-closed on digests & split==0)."""
     sd = Path(same_form_nbr_dir)
     idx_p = sd / "same_form_nbr_idx.npy"
     cnt_p = sd / "same_form_nbr_cnt.npy"
@@ -1443,8 +1374,6 @@ def verify_same_form_neighbor_store(
 
 @dataclass
 class PreparedGraphStore:
-    """Memory-mapped reader for `prep_graph_completion_data.py` output + spectra & Morgan2 stores."""
-
     prep_dir: Path
     lib_spectra_dir: Path
     distill_dir: Path | None = None
@@ -1671,7 +1600,6 @@ class PreparedGraphStore:
         keep_frac: float = 1.0,
         allow_full: bool = True,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-        """Align real donor molecule `donor_m` to target molecule `target_m` via WL-2 incompatible core."""
         ta0, ta1 = int(self.atom_off[target_m]), int(self.atom_off[target_m + 1])
         tb0, tb1 = int(self.bond_off[target_m]), int(self.bond_off[target_m + 1])
         da0, da1 = int(self.atom_off[donor_m]), int(self.atom_off[donor_m + 1])
@@ -1706,7 +1634,6 @@ class PreparedGraphStore:
         pin_memory: bool = False,
         explicit_donor_map: dict[int, int] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Materialize one static-shape `(B, pad_n, max_peaks)` batch dict (zero RDKit!)."""
         b = len(mol_indices)
         el = np.zeros((b, pad_n), dtype=np.int64)
         cb = np.zeros((b, pad_n, pad_n), dtype=np.int64)
@@ -1924,10 +1851,6 @@ class PreparedGraphStore:
 
 
 class BucketedCompletionStream:
-    """Weighted heavy-atom-bucketed batch sampler (supports `real_only` and `real_distill` arms,
-    v2 and v3 donor-conditioned scaffold-hop curricula, and `>= 500 Da` heavy-NP upweighting).
-    """
-
     def __init__(
         self,
         store: PreparedGraphStore,

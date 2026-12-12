@@ -1,5 +1,3 @@
-"""Estimate how probable a proposed join is relative to pairing independent donor sites."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +21,6 @@ def labels_for(atoms, off, bond, port):
 
 @njit(cache=True)
 def endpoint(out, labels, off, nbr, bond, root, cut):
-    """A sorted multiset. Never merge a site with a hash collision or truncate a neighbour."""
     out[:] = 0
     out[0] = labels[root]
     n = 1
@@ -44,7 +41,6 @@ def endpoint(out, labels, off, nbr, bond, root, cut):
 
 @njit(cache=True)
 def classes(keys, lengths):
-    """Describe a training side as it would appear in an uncut molecule."""
     out = np.empty((len(keys), 8), np.int64)
     for i, length in enumerate(lengths):
         atoms, ends, order, root = graph(keys[i, :length])
@@ -55,7 +51,6 @@ def classes(keys, lengths):
 
 
 def joint(ids, cuts):
-    """Sample one available cut per training owner, then orient the bond uniformly."""
     ids = np.asarray(ids).ravel().astype(np.int64)
     owner, a, b = cuts.T
     if not len(owner) or (owner < 0).any() or cuts[:, 1:].min() < 0 or cuts[:, 1:].max() >= len(ids):
@@ -79,7 +74,6 @@ def fit(contexts, cuts):
 
 @njit(cache=True)
 def _lookup(key, table):
-    """Exact binary search in the small lexicographically sorted FIT inventory."""
     lo, hi = 0, len(table)
     while lo < hi:
         mid = (lo + hi) // 2
@@ -117,7 +111,6 @@ def ratio(a, b, coarse, rich):
 
 @njit(cache=True)
 def bridges(off, nbr, bond):
-    """All balanced single bridges in one iterative low-link traversal."""
     n = len(off) - 1
     threshold = max(3, (n + 2) // 3)
     parent = np.full(n, -1, np.int64)
@@ -157,7 +150,6 @@ def bridges(off, nbr, bond):
 
 @njit(cache=True, nogil=True)
 def log_density(rows, coarse, rich):
-    """Return log harmonic and log arithmetic bridge ratios, including all admissible sites."""
     result = np.empty((len(rows), 2), np.float32)
     a = np.empty(8, np.int64)
     b = np.empty(8, np.int64)

@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""100.000% Embargo-Clean Equal-Evidence `Forward-v6b-v2-AliasClean` Stage-A Scoring + Triple-Engine Export.
-
-Scores `Forward-v6b-v2-AliasClean` (`runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt`,
-`sha256: e3d842649a52747ed55ae1cbc44ea41c45b80884555c0a3cd0d19f7d5a69c3c5`) in FP16 across all
-382,795 Stage-A (`DB + SA_edit + SA_wri`) rows on all 5 slates (`w1`, `h1`, `np500`, `sg_right`,
-`sg_perm` using exact registered `table_perm/queries.parquet` donors).
-
-Outputs:
-  1. `data/tmp/equal_stagea_fwd6v2_20261206/fwd6v2_scores/{w1,h1,np500,sg_right,sg_perm}.parquet`
-     with columns `qid`, `ik14`, `fwd6v2_lce_bilat`, `fwd6v2_explained`, `fwd6v2_lce_stock`,
-     plus fail-closed `provenance.json` (checkpoint SHA-256, `table_perm/queries.parquet` SHA-256,
-     per-slate parquet SHA-256s, 100% finite check, SwapGuard donor permutation check).
-  2. Unified Triple-Engine Export in `data/tmp/equal_stagea_clean_triple_20261206/export/`
-     merging `fwd6v2_*` + `su33_*` + `sdelta_score` on `(qid, ik14)` with fail-closed `provenance.json`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +57,6 @@ def _sha256_file(path: Path) -> str:
 
 
 def _load_panel_spectrum_store(panel: str) -> tuple[dict[int, list[int]], SpectrumStore, Path]:
-    """Return `(q_to_spectra, SpectrumStore, queries_parquet_path)` for each of the 5 Stage-A panels."""
     if panel == "w1":
         q_path = check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet")
         s_path = check_unsealed(DATA / "corpus/spectra_store")
@@ -102,7 +85,6 @@ def verify_sg_perm_vs_right(
     min_diff_frac: float = 0.99,
     atol: float = 1e-6,
 ) -> dict[str, Any]:
-    """Fail-closed check that `sg_perm` scores differ from `sg_right` on >99% of common `(qid, ik14)` rows."""
     joined = right_df.select("qid", "ik14", pl.col(score_col).alias("_r")).join(
         perm_df.select("qid", "ik14", pl.col(score_col).alias("_p")),
         on=["qid", "ik14"],
@@ -135,9 +117,6 @@ def _can_reuse_existing_slate(
     sg_perm_sha: str,
     reuse_existing: bool = False,
 ) -> bool:
-    """Fail-closed cache reuse check: only reuse `out_path` if `provenance.json` matches
-    current `ckpt_sha256`, `sg_perm_donor_sha256`, and the live parquet SHA-256 on disk.
-    If `reuse_existing=True`, any missing or mismatched provenance raises RuntimeError."""
     if not out_path.is_file():
         if reuse_existing:
             raise RuntimeError(f"[score_fwd6v2] FAIL-CLOSED --reuse-existing: missing slate parquet {out_path}")
@@ -179,7 +158,6 @@ def _verify_triple_input_provenance(
     su33_sdelta_dir: Path,
     panels: tuple[str, ...] = PANELS,
 ) -> tuple[dict[str, Any], dict[str, Any], Path, dict[str, Any]]:
-    """Fail-closed SHA-256 verification of ALL input parquets before building the triple export."""
     fwd_prov_path = fwd6v2_dir / "provenance.json"
     if not fwd_prov_path.is_file():
         raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing {fwd_prov_path}")
@@ -280,7 +258,6 @@ def run_score_fwd6v2(
     force: bool = False,
     reuse_existing: bool = False,
 ) -> dict[str, Any]:
-    """Score Forward-v6b-v2-AliasClean in FP16 across all 5 Stage-A panels with fail-closed provenance."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     ckpt = check_unsealed(ckpt_path.resolve())
     ckpt_sha = _sha256_file(ckpt)
@@ -449,7 +426,6 @@ def run_merge_triple_export(
     su33_sdelta_dir: Path = DEFAULT_SU33_SDELTA_DIR,
     triple_out_dir: Path = DEFAULT_TRIPLE_OUT_DIR,
 ) -> dict[str, Any]:
-    """Build unified 100.000% Embargo-Clean Triple-Engine Export (`fwd6v2_*` + `su33_*` + `sdelta_score`)."""
     fwd_prov, su_prov, sdelta_scores_dir, sd_prov = _verify_triple_input_provenance(
         fwd6v2_dir, su33_sdelta_dir, panels=PANELS
     )
@@ -547,7 +523,7 @@ def run_merge_triple_export(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=("score", "merge_triple", "all"), default="all")
     ap.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)

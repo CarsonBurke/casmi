@@ -1,5 +1,3 @@
-"""Issue the pre-cutoff joint posterior with physical increments before target lookup."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Issue label-blind teacher features, then join separately pinned TRAIN targets."""
-
 from __future__ import annotations
 
 import hashlib
@@ -65,7 +63,6 @@ class Matrix:
         )
 
     def for_step(self, receiver: int, step: training.Step):
-        """Align per-scan scores and one target per intact owner to a physical training step."""
         _require(
             type(receiver) is int
             and self.keys is not None
@@ -95,7 +92,6 @@ class Matrix:
 
 
 def target_pin(plan: nested.Plan, receiver, role, owners, keys) -> str:
-    """Compute in the trusted label producer, independently of the scoring process."""
     _require(role in ("fit", "selection"), "receiver labels forbidden")
     return _digest([plan.sha256, receiver, role], owners, keys)
 
@@ -165,7 +161,6 @@ class Features:
         )
 
     def issue(self, teacher: nested.Teacher, target: int) -> Scores:
-        """The scorer returns its actual physical rows and dense per-scan features."""
         self._check()
         origin = self._origin(teacher, target)
         rows = self.teachers.plan.rows(target)
@@ -185,7 +180,6 @@ class Features:
         targets=None,
         expected_targets=None,
     ) -> Matrix:
-        """Build exactly one ranker role in scan order. Receiver targets are never accepted."""
         self._check()
         plan = self.teachers.plan
         routes = plan.targets(receiver, role)

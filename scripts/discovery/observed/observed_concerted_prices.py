@@ -1,5 +1,3 @@
-"""Freeze common-state and marginal prices on the same two raw policies."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +35,7 @@ STUDY = Study(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("raw")
     args = parser.parse_args()

@@ -1,23 +1,3 @@
-"""Dual-Backbone (Frozen Forward-v5-10xData-ZeroCE + Anchored Latent-CE + Frozen Forward-v4.5-Hybrid-DAG)
-differential evidence extractor for IsoDiff-v3.
-
-Key upgrades over IsoDiff-v2's extractor:
-  1. Trunk-once Anchored Latent-CE ({native, 15, 30, 45, 65} eV) on frozen Forward-v5:
-     computes MoleculeEncoder + Hybrid DAG + base FiLM + exact FP64 compact_match + transmission ONCE,
-     evaluates only the cheap energy readout at 4 constant-CE grid points, and computes exact
-     candidate-permutation-invariant per-scan posterior q_s(e) on GPU (matching
-     `casmi.forward.latent_ce:infer_anchored_latent_ce_bag` in FP64).
-  2. Dual-backbone frozen Forward-v4.5-Hybrid-DAG (`library=False`, `noise_gate="peak"`) reusing
-     Forward-v5's exact `pre_match = compact_match(...)` with ZERO duplicate binary searches,
-     providing orthogonal per-scan (`v45_spec_ll`, `v45_bilat_ll`, `v45_explained`) and per-peak
-     (`v45_gain`, `v45_resp`) consensus / disagreement evidence.
-  3. Zero-CE-safe effective scan features (22-d) combining Anchored Latent-CE posterior
-     (`ce_eff_post`, `ce_nat_mean`, `q_ge`, `q_ent`, `ce_std_post`) + candidate-blind breakdown
-     physics (`compute_breakdown_features`) so 0%-CE Orbitrap bags (H1, W1 0%-CE) are never OOD.
-  4. Optional bag-level CE-dropout (`ce_drop_inst_mask`) applied cleanly BEFORE both frozen
-     backbones during training so 50% of training bags match 0%-CE test physics exactly.
-"""
-
 from __future__ import annotations
 
 import math
@@ -74,11 +54,6 @@ def compute_anchored_latent_ce_gpu(
     p_native_nan: float = DEFAULT_ANCHORED_LATENT_CE_CONFIG.p_native_nan,
     beta: float = DEFAULT_ANCHORED_LATENT_CE_CONFIG.beta,
 ) -> dict[str, torch.Tensor]:
-    """Exact GPU FP64 implementation of `infer_anchored_latent_ce_bag` per scan group.
-
-    Strictly candidate-permutation-invariant (symmetric `logsumexp` over valid candidates `k`).
-    Returns `(lce_bilat, lce_resid, q_ge, q_ent, ce_eff_post, ce_std_post)` in float32.
-    """
     G, K, E = bilat_5.shape
     dev = bilat_5.device
     G_grid = E - 1
@@ -150,7 +125,6 @@ def build_v3_scan_features(
     scan_conc: torch.Tensor,
     breakdown_6: torch.Tensor,
 ) -> torch.Tensor:
-    """Build 22-dim Zero-CE-safe physical scan feature vector `(G, 22)`."""
     has_f = has_ce_raw.float()
     ce_span_eff = torch.where(has_ce_raw, ce_span_raw, ce_std_post / 100.0)
     q_shift = q_ge[:, 0] - q_ge[:, 1:].amax(dim=-1)
@@ -175,10 +149,6 @@ def build_v3_scan_features(
 
 
 class DualBackboneLatentCEExtractor(nn.Module):
-    """Frozen Forward-v5-10xData-ZeroCE (+ Trunk-Once Anchored Latent-CE) + Frozen Forward-v4.5-Hybrid-DAG
-    evidence extractor with trainable fragment & atom projections (dropout-regularized).
-    """
-
     def __init__(
         self,
         forward_v5: ForwardPhysicsV5,
@@ -222,7 +192,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
         ce_drop_inst: torch.Tensor | None = None,
         capture_atoms: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Run frozen Forward-v5 trunk ONCE + native path + 4-grid Anchored Latent-CE readouts."""
         batch, physical = expand(raw, shape)
         if ce_drop_inst is not None:
             ce_in = batch["ce"].masked_fill(ce_drop_inst[:, None], float("nan"))
@@ -511,7 +480,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
         shape,
         hits: int,
     ) -> dict[str, torch.Tensor]:
-        """Run frozen Forward-v4.5-Hybrid-DAG reusing `v5["pre_match"]` (zero duplicate matching!)."""
         model = self.forward_v45
         batch = v5["batch"]
         physical = v5["physical"]
@@ -621,7 +589,6 @@ class DualBackboneLatentCEExtractor(nn.Module):
         ce_drop_inst: torch.Tensor | None = None,
         with_embeddings: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Extract dual-backbone observed evidence, 5-hyp LCE scores, top-T absent ions, and embeddings."""
         v5 = self._run_frozen_v5_and_lce(raw, shape, hits, ce_drop_inst=ce_drop_inst, capture_atoms=with_embeddings)
         v45 = self._run_frozen_v45(v5, shape, hits)
 

@@ -1,5 +1,3 @@
-"""Duplex compares the actual first private graphs irrespective of local storage order."""
-
 from types import SimpleNamespace
 
 import numpy as np

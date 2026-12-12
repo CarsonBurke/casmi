@@ -1,9 +1,3 @@
-"""Read the 38057 catalogue matrices and decompose same-formula score differences.
-
-Every row is a measured TRAIN drawing. The candidate and spectrum axes are
-separate until after the checkpoint and the independent reference are locked.
-"""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +50,6 @@ def checkpoint(plan):
 
 
 def energy(matrix):
-    """Participation ratio of squared singular values and leading energy shares."""
     require(matrix.ndim == 2, "expected matrix")
     x = matrix if matrix.shape[0] >= matrix.shape[1] else matrix.T
     g = (x.T @ x).double()
@@ -108,13 +101,11 @@ def weight_report(model):
 
 
 def sparse(spectra):
-    """Match the BF16 input staging of the archived issuer, prior to its FP32 product."""
     val = torch.tensor(spectra.values).bfloat16().float().numpy()
     return csr_matrix((val, spectra.indices, spectra.indptr), shape=(len(spectra.owners), spectra.width))
 
 
 def project(x, matrix):
-    """Do not scatter 640 occupied coordinates to 65,536 columns."""
     out = np.empty((x.shape[0], matrix.shape[1]), np.float32)
     n = min(x.shape[0], BATCH * 2)
     t = perf_counter()
@@ -230,7 +221,6 @@ def dot(a, b):
 
 
 def pair_scores(q, d, a, b):
-    """Each column compares drawing A to B, on observations A then B."""
     result = np.empty((len(a), 2))
     for lo in range(0, len(a), BATCH):
         i = slice(lo, lo + BATCH)
@@ -252,7 +242,6 @@ def constant(qb, ql, d, a, b):
 
 
 def parity(model, x, bits, left, right, expected):
-    """Native dense query and 9,472-coordinate candidate forward on the closest set."""
     keys, pair = np.unique(np.stack((left, right)), return_inverse=True)
     i, j = pair.reshape(2, -1)
     qs, cs = [], []

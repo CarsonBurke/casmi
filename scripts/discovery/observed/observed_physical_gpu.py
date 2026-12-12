@@ -1,5 +1,3 @@
-"""Run the mounted deployment at raw input parity. Open reference prices only after its CSV closes."""
-
 import csv
 import hashlib
 import io

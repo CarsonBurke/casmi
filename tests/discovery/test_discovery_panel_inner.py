@@ -1,5 +1,3 @@
-"""Adversarial training with real consumer APIs and wholly synthetic stores."""
-
 import hashlib
 import json
 from dataclasses import replace
@@ -104,8 +102,6 @@ def _declaration(name, roles, **parents):
 
 
 def _trainer(parents):
-    """Remember each synthetic training family using the shared precursor."""
-
     def train(steps):
         memory, hits = {}, 0
         for parent in parents.values():

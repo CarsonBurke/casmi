@@ -1,5 +1,3 @@
-"""Bind measured fit rows and build a disjoint, mass-ordered natural-product catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -52,7 +50,6 @@ def key_union(*columns: pl.Series) -> pl.Series:
 
 
 def outer_acquisitions(data: Path, meta: pl.DataFrame, held: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Close held corpus owners and independent H1 acquisitions over registered mirror edges."""
     h1 = pl.read_parquet(data / H1, columns=["mz", "intensity", "precursor_mz", "mode"])
     sizes = h1["mz"].list.len().to_numpy()
     if not np.array_equal(sizes, h1["intensity"].list.len().to_numpy()):
@@ -162,7 +159,6 @@ def fit_population(data: Path, out: Path, workers: int) -> dict:
 
 
 def novel_series(data: Path, candidates: pl.DataFrame) -> tuple[pl.Series, int, list[Path]]:
-    """Return keys carrying a held truth's half-molecule single-cut core or lacking a cut record."""
     novel = pl.read_parquet(bound(data / NOVEL, NOVEL_SHA))
     clean = novel.filter((pl.col("kind") == "structure") & (pl.col("cell") == "z") & ~pl.col("series_train"))
     features = pl.read_parquet(data / CORE_FEATURES, columns=["mol_id", "cores"]).with_columns(pl.col("mol_id").cast(pl.Int64))
@@ -239,7 +235,7 @@ def catalogue_population(data: Path, guard: Path, out: Path, workers: int) -> di
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--guard", type=Path, help="build catalogue using this audited fit guard")

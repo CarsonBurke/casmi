@@ -1,29 +1,3 @@
-"""Spectral analogs: library spectra that resemble a query at any precursor mass, and the structural
-evidence they carry about the candidates.
-
-A molecule without public spectra (class 2 or 3) usually has studied relatives: congeners that
-fragment alike, so their spectra share the query's fragment ions or, shifted by the mass difference,
-its neutral losses. Flash entropy hybrid search (Li & Fiehn, Nat. Methods 2023) scores every
-high-resolution library spectrum of the query's polarity on both at once. Per query, the best
-`K_ANALOGS` library structures (by their best spectrum) become analogs, and each candidate is scored
-by its Morgan Tanimoto similarity to them, weighted by their spectral similarity:
-
-    ana_max    max over analogs of sim x Tanimoto
-    ana_wmean  sum of sim^4 x Tanimoto / sum of sim^4 (dominated by the closest spectra)
-    ana_t1     Tanimoto to the best analog;  ana_tmax5  best Tanimoto among the top five
-    ana_s1     the best analog's spectral similarity (how much the others can be trusted)
-
-A measured candidate is usually one of its query's analogs itself (Tanimoto 1 at its own reference's similarity),
-which an unmeasured one never is: `analog_features(withhold_own=True)` scores every row as if it were unmeasured,
-against its query's analogs other than its own structure, so measured and unmeasured candidates compete on the same
-footing and the difference (the self-match) is left to the evidence that reads a candidate's own references.
-
-The index is built per library (eval: see `main`; test: everything), with a content receipt for the
-corpus, library mask and producer. Immutable generations are memory-mapped by the search workers.
-
-    uv run python -m casmi.analogs   # eval pool -> data/eval/scores/analogs.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -64,14 +38,12 @@ FEATURES = ("ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "ana_s1")
 
 
 def _clean(mz: np.ndarray, intensity: np.ndarray, precursor_mz: float) -> np.ndarray:
-    """Centroided, denoised, sum-normalised (n, 2) float32 peaks below the precursor region."""
     peaks = np.stack([mz, intensity], 1).astype(np.float32)
     return clean_spectrum(peaks, max_mz=precursor_mz - 1.6, noise_threshold=0.01, min_ms2_difference_in_da=0.05,
                           normalize_intensity=True)
 
 
 def _clean_chunk(store_path: Path, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Cleaned peaks of store rows, concatenated, with per-row peak counts."""
     store = _store(store_path)
     parts = [_clean(*store.peaks(int(i)), float(store.precursor_mz[i])) for i in rows]
     lens = np.array([len(p) for p in parts], np.int64)
@@ -98,12 +70,6 @@ def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.nd
 
 
 def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
-    """Per row (`qid`, `smiles`): its metric key wherever withholding by key needs it, None elsewhere: keys the
-    project's store holds, and of the rest only those that could equal the key of some analog structure of the row's
-    query (`a_qid`, `a_smiles`), by skeleton (`casmi.chem.keys_sharing`). Withholding by these keys is withholding by
-    every row's key. On bench v3 dev's shortlist the store holds all 1.25M unique structures (about 3 CPU-s to read);
-    against an empty store, about 20k of them need a key, against about 14,600 CPU-s to key them all (the key's
-    tautomer canonicalisation is about 12 ms a structure)."""
     keys = keys_sharing(smiles, a_smiles, workers, groups=qid.to_numpy(), target_groups=a_qid.to_numpy())
     return pl.Series(keys, dtype=pl.Binary).cast(pl.String).replace("", None).to_numpy()
 
@@ -115,7 +81,6 @@ def mask_digest(usable: np.ndarray) -> str:
 
 @cache
 def _file_identity(path: Path, stat: tuple[int, ...]) -> dict:
-    """Content hash once per unchanged file in this process; ctime also catches restored mtimes."""
     return file_digest(path)
 
 
@@ -137,20 +102,14 @@ def _definition(store: SpectrumStore, usable: np.ndarray) -> dict:
 
 @dataclass(frozen=True)
 class AnalogIndex:
-    """One immutable library generation, retained even when another writer publishes a new mask."""
-
     path: Path
     files: tuple[tuple[str, int], ...]
 
     @classmethod
     def published(cls, out: Path) -> AnalogIndex:
-        """The generation published at `out`, with the file receipt `build_index` stored with it (`index.json`)."""
         return _published(out)[1]
 
     def validate(self) -> None:
-        """Sizes detect missing/truncated payloads, not arbitrary same-size corruption. The receipt must be a
-        published generation's (it names the completion marker `build_index` writes last): one made from the files'
-        sizes as they are now could never fail."""
         if not self.files:
             raise ValueError("empty analog index file receipt")
         if "complete" not in dict(self.files):
@@ -161,7 +120,6 @@ class AnalogIndex:
 
 
 def _published(out: Path) -> tuple[dict, AnalogIndex]:
-    """Resolve the published immutable generation; previous generations remain for active readers."""
     manifest = json.loads((out / "index.json").read_text())
     generation = manifest["generation"]
     if not isinstance(generation, str) or Path(generation).name != generation:
@@ -172,7 +130,6 @@ def _published(out: Path) -> tuple[dict, AnalogIndex]:
 
 
 def index_ready(out: Path, usable: np.ndarray, store: SpectrumStore) -> bool:
-    """Whether a complete published generation matches the exact corpus, mask and producer."""
     try:
         manifest, _ = _published(out)
     except (OSError, ValueError, KeyError, TypeError):
@@ -182,7 +139,6 @@ def index_ready(out: Path, usable: np.ndarray, store: SpectrumStore) -> bool:
 
 
 def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: int = 16) -> AnalogIndex:
-    """Build in isolation, then atomically publish a content-bound hybrid-search generation."""
     definition = _definition(store, usable)
     with locked(out / "lock"):
         if index_ready(out, usable, store):
@@ -219,8 +175,6 @@ def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: in
 
 
 class _IndexedEntropySearch(FlashEntropySearchCore):
-    """Use a reusable spectrum stamp to reject duplicate direct/loss matches."""
-
     _thread = local()
 
     def _remove_duplicate_with_cpu(self, array_1, array_2, max_element):
@@ -239,7 +193,6 @@ class _IndexedEntropySearch(FlashEntropySearchCore):
 
 @cache
 def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
-    """A memory-mapped index (shared through the page cache by all workers) and its spectra's structures."""
     core = _IndexedEntropySearch()
     info = json.loads((path / "information.json").read_text())
     core.index = [np.memmap(path / f"{n}.npy", dtype=core.index_dtypes[n], mode="r") for n in core.index_names]
@@ -251,7 +204,6 @@ def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
 
 
 def _shared_values(values: np.ndarray) -> tuple:
-    """One read-only input shared across forkserver workers."""
     buffer = mp.RawArray("B", values.nbytes)
     np.frombuffer(buffer, dtype=values.dtype)[:] = values
     return buffer, values.dtype
@@ -283,11 +235,6 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
                   exclude_rows: list[np.ndarray], k_spectra: int, k: int,
                   exclude_pos: np.ndarray | None = None,
                   allowed_groups: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per query spectrum, the top-k structures (mol_id, best hybrid similarity, that spectrum's place in the
-    index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structures
-    `exclude_mols[i]` and zero similarity. Library spectra `exclude_rows[i]` (store rows) are never among
-    them, as if the index had been built without them. The optional second channel also filters by molecule
-    group and moves its structure exclusions before its own spectrum cutoff."""
     core, mols = _index(path)
     rows = np.load(path / "rows.npy", mmap_mode="r") if any(len(r) for r in exclude_rows) else None
     blocked = _EXCLUDED_POS.get(path)
@@ -330,21 +277,6 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
                    query_rows: bool = False, exclude_index_rows: np.ndarray | None = None,
                    molecule_groups: np.ndarray | None = None,
                    preferred_groups: dict[int, np.ndarray] | None = None) -> pl.DataFrame:
-    """(qid, mol_id, sim): per query, the `k_analogs` library structures whose best spectrum (over the
-    query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
-    that spectrum, as a row of the indexed store. With `query_rows`, also `query_row`, the acquisition
-    that produced the hit, with ties broken by ascending library then query row.
-
-    `queries` has qid, spectra (indices into `qstore`) and optionally what that query never sees (the eval's
-    leave-one-out): `exclude_mol`, its own withheld structure, or lists of structures `exclude_mols` and of
-    library spectra (rows of the indexed store) `exclude_spectra` (`casmi.exclusions`).
-    `exclude_index_rows` withholds library-store rows globally before the spectrum cutoff.
-
-    With both `molecule_groups` (integer group ID per library mol_id) and `preferred_groups` (allowed group
-    IDs per qid), reuse the hybrid scan and return both the unrestricted list (`preferred=False`) and a
-    list limited to preferred groups (`preferred=True`). Only allowed groups and structures compete for
-    the preferred list's spectrum cutoff. A query without preferred groups emits its unrestricted hits.
-    """
     if (molecule_groups is None) != (preferred_groups is None):
         raise ValueError("molecule_groups and preferred_groups must be supplied together")
     grouped = preferred_groups is not None
@@ -418,7 +350,6 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
 
 
 def _block_features(t: np.ndarray, s: np.ndarray) -> np.ndarray:
-    """`FEATURES` of rows with Tanimoto `t` (rows, analogs) to analogs of descending similarity `s` (all > 0)."""
     w = s**4 / (s**4).sum()
     return np.stack([(t * s).max(1), t @ w, t[:, 0], t[:, :5].max(1), np.full(len(t), s[0])], axis=1)
 
@@ -426,10 +357,6 @@ def _block_features(t: np.ndarray, s: np.ndarray) -> np.ndarray:
 def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
                    a_sim: np.ndarray, block: int = 8192, keys: np.ndarray | None = None,
                    a_key: np.ndarray | None = None) -> np.ndarray:
-    """(len(qid), len(FEATURES)) analog features of rows whose structures are `fp_rows` of the Morgan
-    cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0). With `keys` and
-    `a_key` (the rows' and analogs' structure keys), a row is scored without the analog of its own key (ana_s1, how
-    far the query's analogs can be trusted, stays the query's)."""
     idx, _, off = fps.arrays()
     fp = pack_morgan(idx, off, fp_rows)
     out = np.full((len(qid), len(FEATURES)), np.nan, np.float32)
@@ -454,15 +381,6 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
 
 def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, mol_smiles: pl.DataFrame,
                     workers: int = 16, rows_per_task: int = 100_000, *, withhold_own: bool = False) -> pl.DataFrame:
-    """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid. With
-    `withhold_own`, `mol_smiles` also carries each structure's `key` (the corpus's metric key, tautomer-canonical)
-    and a row is scored against its query's analogs whose key differs from the row's own metric key (from its smiles,
-    `casmi.eval.candidates.metric_keys`): as an unmeasured candidate would be. Comparing metric keys, not the row's
-    standard ik14, also withholds a reference spelt as another tautomer (57 of 1,117 self-analog shortlist rows on
-    bench v3 dev kept their self-match under the ik14 comparison). A row RDKit cannot key withholds nothing. A `key`
-    column in `cands` gives the rows' metric keys already computed (the served stage 1 carries them; null withholds
-    nothing), so they are not computed a second time; without it, keys come from the project's key store, and rows it
-    does not hold are keyed only where they could share a key with one of their query's analogs (`own_keys`)."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
@@ -500,13 +418,6 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
 
 
 def main() -> None:
-    """Analog features for the eval pool.
-
-    The library is the eval library over the reference library (`casmi.eval.library.eval_library`: withheld
-    query spectra and mirrors of C1 query spectra removed) with every structure kept, and each query excludes
-    only its own structure, with all its spectra, when it is unseen (C2/C3): leave-one-out, so other eval structures, notably the
-    Enveda congeners of the np pool, remain analogs as they will at test time.
-    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--pool", type=Path, default=ROOT / "data/eval/pool.parquet")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")

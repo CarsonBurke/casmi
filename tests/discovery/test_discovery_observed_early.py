@@ -1,5 +1,3 @@
-"""Compare full-population scalar reductions with the original frozen operator."""
-
 import numpy as np
 import pytest
 import torch

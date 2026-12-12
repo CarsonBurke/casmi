@@ -1,5 +1,3 @@
-"""Adversarial tests for the ordering model, separate from the Triton parity fixtures."""
-
 import pytest
 import torch
 

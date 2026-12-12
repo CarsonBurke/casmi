@@ -1,5 +1,3 @@
-"""One Structure state for raw admission and any non-rectangular set of writer proposals."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -27,7 +25,6 @@ def _vector(value, limit):
 
 
 def plan(owner, index, width):
-    """Map arbitrarily repeated positions into tile-local contractions without repeating the encoder."""
     if not len(index):
         return
     tile = index // width
@@ -43,8 +40,6 @@ def plan(owner, index, width):
 
 
 class Structure:
-    """Raw FP32 log energies with no native coefficient, prior or temperature."""
-
     def __init__(self, model, query, unpack):
         _require(
             not model.training
@@ -63,7 +58,6 @@ class Structure:
     @classmethod
     @torch.inference_mode()
     def encode(cls, runtime, model, projection, *, admitted=None):
-        """Keep the existing active queries, adding observed owners with no visible candidates."""
         ptr = projection.sparse[0]
         eligible = np.diff(ptr) > 0
         routes = projection.routes
@@ -96,7 +90,6 @@ class Structure:
 
     @torch.inference_mode()
     def __call__(self, bits, owner, index):
-        """Score each requested cell exactly once. Return CPU FP32 in the caller's original order."""
         _require(
             bits.ndim == 2 and bits.shape[1] == PACKED and bits.dtype == np.uint8 and len(bits) < 2**31,
             "expected packed MSB-first 9,216-bit fingerprints",

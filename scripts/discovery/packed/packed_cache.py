@@ -1,5 +1,3 @@
-"""Shrink a grouped V5 decoder cache at an existing whole-owner EOS check."""
-
 from __future__ import annotations
 
 from itertools import pairwise
@@ -32,13 +30,6 @@ def _move_prefix(cache, owners, index, prefix):
 
 @torch.no_grad()
 def compact(cache: DecodeCache, owners: tuple[int, ...], prefix: int) -> DecodeCache:
-    """Retain increasing old owner offsets, including any retired bin fillers.
-
-    The scheduler owns EOS decisions, bin sizes and the consumed position.
-    Self KV is destructively compacted in place. Continue with the returned
-    cache only. Its position also advances the original full-width sampler.
-    The original owner projections and masks survive for the next round.
-    """
     n, draws = len(cache.mask), cache.cross_draws
     if (
         not cache.grouped_cross

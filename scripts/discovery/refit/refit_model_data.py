@@ -1,5 +1,3 @@
-"""Join authenticated TRAIN packs by physical owner, before any model sees the data."""
-
 from __future__ import annotations
 
 import hashlib
@@ -57,7 +55,6 @@ def formula_ids(formula):
 
 
 def check_stream(steps, expected):
-    """Authenticate one physical materialization pass for nested.Plan.fit."""
     seen = np.zeros(len(expected), bool)
     for step in steps:
         require(step.role == "fit" and step.epoch == 0, "unexpected training role or pass")
@@ -111,7 +108,6 @@ def _join(rows, labels, ix, structure, source):
 
 
 def fitting(plan, teacher):
-    """Only signed complete complements are eligible for moments and negatives."""
     require(plan.sha256 == PLAN, "unexpected plan")
     rows = plan.fit_rows(teacher)
     labels = panel_targets.load()
@@ -122,7 +118,6 @@ def fitting(plan, teacher):
 
 
 def receiver(plan):
-    """Open fold 0 only for the separately frozen scoring command."""
     require(plan.sha256 == PLAN, "unexpected plan")
     rows = plan.rows(0)
     labels = panel_targets.load()
@@ -147,7 +142,6 @@ def receiver(plan):
 
 
 def grouped_batches(groups, epochs, *, size=BATCH, chunk=32):
-    """Keep isomers together and mix compositions. Each real query appears once."""
     n = len(groups)
     if n == 0 or size < 1 or chunk < 1:
         raise ValueError("empty batch schedule")
@@ -171,8 +165,6 @@ def grouped_batches(groups, epochs, *, size=BATCH, chunk=32):
 
 
 class Device:
-    """Only local role rows, no key, family, owner, acquisition or fold IDs."""
-
     def __init__(self, data, device="cuda"):
         x = data.spectra
         limit = int(np.diff(x.indptr).max())

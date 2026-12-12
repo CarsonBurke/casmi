@@ -1,5 +1,3 @@
-"""Read weak-observation transfer using signed catalogue and physical budgets."""
-
 import argparse
 import json
 
@@ -145,7 +143,7 @@ def run(trial, pin, fit, *, include_standard=False, additional=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     parser.add_argument("--trial", choices=("frame", "response"), required=True)

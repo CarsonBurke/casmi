@@ -1,5 +1,3 @@
-"""Select the original measured public beam and classify physical reuse."""
-
 from time import perf_counter
 
 import numpy as np

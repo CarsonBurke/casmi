@@ -1,4 +1,3 @@
-"""Offline graph orchestration checks; no neural model executes on CPU."""
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -26,7 +25,6 @@ class FakeRng:
 
 
 def fake_workspace(monkeypatch, length, chunk, dtype=torch.bfloat16):
-    """Simulate capture/replay state transitions without CUDA or model computation."""
     state = object.__new__(fast_decode.DecodeWorkspace)
     state.length, state.graph_chunk, state.method = length, chunk, 'sample'
     state.dtype = dtype

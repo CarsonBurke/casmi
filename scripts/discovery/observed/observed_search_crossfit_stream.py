@@ -1,5 +1,3 @@
-"""Stream authenticated alternate responses through the matching held readout."""
-
 from __future__ import annotations
 
 import argparse

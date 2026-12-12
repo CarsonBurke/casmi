@@ -1,5 +1,3 @@
-"""Detached location regression and width-only response, full raw FIT."""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Check exactly what crosses from authenticated files into the V34 reader."""
-
 import json
 
 import numpy as np
@@ -25,7 +23,6 @@ def _issue(root, arrays, **meta):
 
 
 def _bundle(root, patch, *, attack=None):
-    """Keep the real cardinality checks and issue tiny ragged scans under synthetic digests."""
     root.mkdir()
     index = np.arange(16850)
     fold = index % 4 + 1
@@ -90,8 +87,6 @@ def _bundle(root, patch, *, attack=None):
 
 
 def _guard_transfer(convert, held):
-    """Catch even transient tensors that never make it into Evidence or targets."""
-
     def checked(array, *args, **kwargs):
         if isinstance(array, np.ndarray) and array.shape == held.shape:
             neutral = 2 if array.dtype.kind in "iu" else 0
@@ -157,7 +152,6 @@ def test_fail_closed_before_model_inputs(tmp_path, monkeypatch, attack, reason):
 
 
 def test_transfer_preflight_can_only_open_observations(tmp_path, monkeypatch):
-    """Use the real transfer reader up to the geometry check, before any CUDA work."""
     for name in ("EDIT", "PHYSICS", "OUTPUT"):
         monkeypatch.setattr(finalists, name, tmp_path / name)
     monkeypatch.setattr(finalists, "ROOT", tmp_path)

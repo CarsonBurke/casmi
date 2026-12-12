@@ -1,5 +1,3 @@
-"""Symmetric exact site features on frozen candidate drawings. No query labels or scores."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

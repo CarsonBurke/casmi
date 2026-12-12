@@ -1,5 +1,3 @@
-"""Project the exact 42050 training slots, reusing both verified FIT dictionaries."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

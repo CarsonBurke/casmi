@@ -1,5 +1,3 @@
-"""Freeze truth-side COCONUT and LOTUS membership for historical bench reads."""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +71,6 @@ def build(data: Path) -> dict:
 
 
 def read(data: Path, queries: pl.DataFrame) -> tuple[pl.Series, dict]:
-    """Attach the frozen truth-side flag to any exact subset of historical bench queries."""
     out = data / MEMBERSHIP
     binding = out / "binding.json"
     if not binding.exists():
@@ -93,7 +90,7 @@ def read(data: Path, queries: pl.DataFrame) -> tuple[pl.Series, dict]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
     args = parser.parse_args()
     print(json.dumps(build(args.data.resolve()), indent=2))

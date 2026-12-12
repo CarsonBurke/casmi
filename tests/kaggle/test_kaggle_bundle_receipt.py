@@ -1,5 +1,3 @@
-"""scripts/kaggle/bundle_receipt.py: a push needs a passing local e2e of its exact bundle, as uploaded."""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,8 +32,6 @@ def dataset(root: Path, name: str, release: str) -> Path:
 
 
 def scratch(tmp_path: Path, rows: list[str], datasets: dict[str, Path], test: str = "e2e") -> Path:
-    """A local_e2e.sh scratch: the mounts (the competition's holding test set `test`), the kernel copy and the run's
-    submission."""
     s = tmp_path / f"run-{test}"
     (s / "input").mkdir(parents=True)
     (s / "work").mkdir()
@@ -52,8 +48,6 @@ def scratch(tmp_path: Path, rows: list[str], datasets: dict[str, Path], test: st
 
 
 def fake_kaggle(tmp_path: Path, monkeypatch, uploads: dict[str, str]) -> None:
-    """A `kaggle` on PATH whose `datasets download SLUG -f casmi-release.json -p OUT` writes `uploads[SLUG]`, and
-    whose `-f NAME` for another file writes `uploads["SLUG|NAME"]`."""
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     (tmp_path / "uploads.json").write_text(json.dumps(uploads))
@@ -159,8 +153,6 @@ def test_a_mount_without_a_release_manifest_has_no_identity(receipt, tmp_path):
 
 
 def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_path, monkeypatch, capsys):
-    """After v7 (58747217): a bundle's e2e receipt is not enough; each stress set must have passed on it too, and a
-    stress receipt is written only for the set's pinned test set."""
     import hashlib
 
     monkeypatch.setattr(receipt, "STRESS", {"ood": hashlib.sha256(b"ood").hexdigest(),
@@ -191,8 +183,6 @@ def test_a_push_needs_every_stress_set_passed_on_the_exact_bundle(receipt, tmp_p
 
 
 def test_a_sealed_inverse_catalogue_is_known_by_its_own_manifest(receipt, tmp_path, monkeypatch):
-    """A catalogue has no casmi-release.json; its manifest, which pins every shard file, is its identity locally
-    and as uploaded."""
     cat = tmp_path / "ds/inverse-catalogue-v1"
     cat.mkdir(parents=True)
     (cat / "casmi-inverse-catalogue.json").write_text("manifest d52f")

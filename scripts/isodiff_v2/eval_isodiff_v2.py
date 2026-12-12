@@ -1,16 +1,3 @@
-"""Comprehensive Evaluation & Kill-Gate Verification for IsoDiff-v2:
-  1. Standalone Top-8 same-formula MRR@8 & pairwise AUC vs frozen Forward-v5-10xData-ZeroCE
-     across W1 (ALL, EnvNP, C2, C3, dual-pol C2), H1, NP500 (ALL, dual-pol, [M+Na]+).
-  2. Full-roster MRR@25 & Top-5->Top-1 rescue via strictly 5-fold family-grouped OOF CV on W1
-     and 100% zero-shot evaluation on H1 & NP500 (5,000-draw paired family-cluster bootstraps).
-  3. SwapGuard STRICT PASS:
-       (a) Official NP500-table_perm SwapGuard (perm_mrr <= 0.100, med_rho <= 0.250) inside v11 PurePhysics,
-       (b) Mass/formula-matched foreign-peak swap on exact Top-8 finalists (retains <= 25% of gain!).
-  4. Kaggle 2xT4 FP16 Serving Contract benchmark (400q wall time <= 1.0 min, added peak VRAM <= 0.5 GiB).
-
-Strict compliance: ZERO sealed H2, ZERO NIST, ZERO pc_sids, strict V4 zero-exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -79,7 +66,6 @@ def _build_mass_matched_foreign_map(
     q_to_sps: dict[int, list[int]],
     raw_store: SpectrumStore,
 ) -> dict[int, list[int]]:
-    """Map every query q to a DIFFERENT-FAMILY foreign query with exact same formula (else closest precursor m/z!)."""
     qids = owners_df["qid"].to_list()
     fams = owners_df["family"].to_list()
     q_pmz: dict[int, float] = {}
@@ -220,16 +206,6 @@ def _apply_within_sf_top8_arbitration(
     score_col: str = "iso_delta",
     protect_c1: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Strictly within-same-formula Top-8 finalist arbitration preserving exact v11 slot positions!
-
-    For each query q, takes the exact multiset of `v11_score` values belonging to the Top-8 same-formula
-    finalists, sorts those Top-8 finalists by `v11_score + alpha * delta_score` (preserving continuous
-    v11 confidence margins!), and hands the original Top-8 `v11_score` values out in the new order.
-    Guarantees:
-      - Zero perturbation to cross-formula or Arm2 member-vs-hypothesis interleaving!
-      - Zero perturbation to C1 library matches when `protect_c1=True` (`max c1_prob >= 0.80`)!
-      - Exact identity to `v11-Unify` when `alpha == 0.0`!
-    """
     sig_df = scored_top8.select("qid", "metric_key", pl.col(score_col).fill_nan(0.0).fill_null(0.0).alias("__delta"))
     if protect_c1 and "c1_prob" in scored_top8.columns:
         c1_q = scored_top8.group_by("qid").agg(c1_hit=(pl.col("c1_prob").fill_nan(0.0).max() >= 0.80))
@@ -350,7 +326,7 @@ def _panel_cache_key(panel_name: str, top8_path: Path, max_scans: int) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--forward-v5", type=Path, default=DEFAULT_FWD5)
     ap.add_argument("--top8-dir", type=Path, default=DATA / "tmp/isodiff_v2_20261203/top8")

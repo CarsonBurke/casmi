@@ -1,5 +1,3 @@
-"""Sparse vertex elimination with branch-local, weighted postorder scheduling."""
-
 import numpy as np
 from numba import njit
 

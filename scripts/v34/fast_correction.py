@@ -1,10 +1,3 @@
-"""Opt-in exact scores for selected slots under the full V34 comparison graph.
-
-Supply the same distinct (scan, graph) array and slot mapping used by
-RawReader.score_packed. The callback sees a vector of centered raw scores and
-returns a boolean per original slot. Unrequested corrections are unavailable.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +7,6 @@ from scripts.v34 import slate_model as model
 
 
 def select_top(raw, owner, k):
-    """Select at most k per owner, breaking ties in supplied roster order."""
     owner = np.asarray(owner)
     if (
         owner.shape != raw.shape
@@ -35,7 +27,6 @@ def select_top(raw, owner, k):
 
 
 def _center(global_scores, order, bounds):
-    """The original float64 mean is taken in row order, separately for every scan."""
     g = global_scores[order].astype(np.float64)
     raw = np.empty(len(g))
     for lo, hi in zip(bounds[:-1], bounds[1:], strict=True):
@@ -68,7 +59,6 @@ def _validate_scan(a, g, n, width):
 
 @njit(cache=True, nogil=True, error_model="numpy")
 def _project(g, x, valid, p, w, selected, scale, out):
-    """Visit the lexicographic subsequence touching a requested endpoint, exactly once."""
     n = len(g)
     wanted = np.flatnonzero(selected)
     edge, cos = np.empty_like(scale), np.empty((2, 2, 4))
@@ -174,13 +164,6 @@ def _basis(issuer, order, bounds, off, obs, g, nodes):
 
 
 def score(issuer, ids, rows, off, obs, global_scores, slot_off, slot_instance, nominate):
-    """Read exact selected corrections while retaining every original rival.
-
-    nominate is either a boolean vector or a callback from raw scores to a
-    boolean vector. Unsupported and unrequested corrections are NaN. Every
-    supported slot gets its original raw score. Duplicate slots can request
-    a correction independently, sharing every common graph calculation.
-    """
     order, bounds = model._check_grid(ids, rows, off, obs, global_scores)
     raw, g = _center(global_scores, order, bounds)
     full = model.aggregate(raw, slot_off, slot_instance)

@@ -1,5 +1,3 @@
-"""Check rooted bridge orientation, aliases and hypothesis-independent site evidence."""
-
 import numpy as np
 
 from scripts.discovery import series_products as product

@@ -1,5 +1,3 @@
-"""Key and acquisition membership only for the pinned, open 845-owner development population."""
-
 import json
 import pickletools
 import zipfile

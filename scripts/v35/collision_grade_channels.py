@@ -1,9 +1,3 @@
-"""Fixed-support attribution of order changes inside shared formula groups.
-
-No estimation or use of labels in the permutation. A channel means the current
-Direct role of a canonical key, irrespective of where another issuer found it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,11 +18,6 @@ ROOT = collision_grade.ROOT
 
 
 def permutations(slots, generated, donor):
-    """Cross the channel sequence and the queue within each channel.
-
-    A stable sort maps the nth occurrence of a channel in a group to
-    the nth candidate in the required queue. Ties retain the Direct order.
-    """
     original = slots.index
     new = original[np.lexsort((-donor[original], slots.groups))]
     by_original = np.lexsort((generated[original], slots.groups))
@@ -48,7 +37,6 @@ def permutations(slots, generated, donor):
 
 
 def attribution(incumbent, sequence, within, joint):
-    """Represent each two-switch average marginal as a paired difference."""
     return {
         "sequence": ((sequence + joint) / 2, (incumbent + within) / 2),
         "within": ((within + joint) / 2, (incumbent + sequence) / 2),

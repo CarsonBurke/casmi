@@ -1,5 +1,3 @@
-"""Numerical sensitivity of one fixed slate, with one row per metric key."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,8 +7,6 @@ from casmi.metric import MAX_RANK, grouped_rr
 
 @dataclass(frozen=True)
 class Bounds:
-    """Reference value and inclusive extrema. Deltas are perturbed minus reference."""
-
     reference: float
     lower: float
     upper: float
@@ -41,23 +37,6 @@ def _endpoint(x, step):
 
 
 def rank_bounds(logits, error, truth: int | None) -> Sensitivity:
-    """Bound changes for independent finite float64 logits within absolute errors.
-
-    Higher wins. Supply rows in tie priority order (e.g. incumbent order, then
-    canonical key). Truth is a zero-based row or None. NaNs stay unscored.
-    Error is a nonnegative scalar or one radius per row. A missing or unscored
-    truth has no rank and always earns zero.
-
-    Rank is one-based and uncapped. rr25 grades that stable order. expected_rr25
-    instead grades the logits directly with casmi.metric's tolerance. For a slot
-    exchange, use the rank interval to look up the range of frozen slot grades
-    over all those positions, including both ends.
-
-    Raising the truth and lowering every rival simultaneously minimizes the
-    number ahead. Both edges of the metric tie band also increase with the
-    truth, so each rival can only move from ahead to tied to behind. Reversing
-    the perturbations gives the other extreme. O(n) time and space.
-    """
     x = np.asarray(logits, dtype=np.float64)
     radius = np.asarray(error, dtype=np.float64)
     if x.ndim != 1 or np.isinf(x).any():

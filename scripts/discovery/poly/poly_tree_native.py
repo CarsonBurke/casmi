@@ -1,13 +1,3 @@
-"""Build deterministic spanning trees and optimal postorder message schedules.
-
-Native bond bytes encode the two original local vertices and a 1..16 code.
-Selection sees endpoints alone. For a directed branch with children of register
-requirements r[0] >= ... >= r[k-1], its cost is max(1, max(j + r[j])).
-Exchanging an inverted pair cannot increase this maximum. Two passes compute
-both messages of every edge, so every root can be evaluated in linear time at
-bounded molecular degree. Break equal-cost root ties by depth, then atom id.
-"""
-
 import numpy as np
 from numba import njit
 

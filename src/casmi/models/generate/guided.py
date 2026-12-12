@@ -1,22 +1,3 @@
-"""Spectrum-guided generation: edits of the database structures that resemble a query's best candidates.
-
-`casmi.generate.pipeline` seeds from COCONUT/LOTUS only. The C3 truths it misses are, for half of the
-headline's, one edit away from a PubChem-only structure (`casmi.studies.c3_reach`), but an edit's mass
-window holds thousands of database structures (median 7,009). The query's own stage-1 ranking finds the
-seed: ranked by Morgan Tanimoto to the query's top stage-1 candidates, a true seed is within the window's
-top 20 for 72 % of reachable truths (`casmi.studies.c3_seed_rank`). So per (query, edit) the `--k` window
-structures most similar to the top `--refs` candidates are seeds, from any source, and their products
-are added to the pool (`casmi.eval.pool --guided`).
-
-At test time (`casmi.submit`, with a guided stage-1 ranker) the same runs after stage 1 on the retrieved
-and NP-generated pool; then the new products are scored and stage 1 runs again, by the ranker trained on
-the guided eval pool. On the eval, C3 queries drop the seeds that exist only because the
-truth is known (`c3_seed_exclusions`), as the NP-seeded generator does.
-
-    python -m casmi.generate.guided --pool data/eval_v2/pool.parquet \\
-        --ranked data/eval_v2/ranked_v3_frag_hn_nosid.parquet --out data/eval_v2g/guided.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -50,8 +31,6 @@ GUIDED_EDITS = tuple(i for i, e in enumerate(EDITS) if e.name in {
 
 
 def reference_smiles(pool: pl.LazyFrame, ranked: pl.LazyFrame, refs: int, score: str = "rank_score") -> pl.DataFrame:
-    """(qid, smiles) of each query's top `refs` candidates of `pool` (qid, ik14, smiles) by the stage-1 `score`
-    of `ranked` (qid, ik14, score)."""
     top = (ranked.select("qid", "ik14", score).sort(score, descending=True)
            .group_by("qid", maintain_order=True).head(refs).collect())
     smiles = pool.select("qid", "ik14", "smiles").join(top.lazy(), on=["qid", "ik14"], how="semi")
@@ -59,8 +38,6 @@ def reference_smiles(pool: pl.LazyFrame, ranked: pl.LazyFrame, refs: int, score:
 
 
 def window_seeds(windows: pl.DataFrame, threads: int, *, indexed: bool = False) -> pl.DataFrame:
-    """(qid, edit, seed_ik14, seed_smiles, seed_literature) of every database structure in each window
-    (qid, edit, lo, hi)."""
     con = duckdb.connect()
     con.execute(f"SET threads={threads}")
     con.register("w", window_buckets(windows).to_arrow())
@@ -74,9 +51,6 @@ def window_seeds(windows: pl.DataFrame, threads: int, *, indexed: bool = False) 
 
 
 class DenseRows:
-    """`isomers/fp.npy` (packed, in the isomer store's order) through its database row map: the catalogue where the
-    isomer store is (bound to the database by its SHA-256)."""
-
     def __init__(self, fp: np.ndarray, row_map: np.ndarray):
         self.fp, self.row_map = fp, row_map
 
@@ -88,9 +62,6 @@ class DenseRows:
 
 
 class CompactRows:
-    """`casmi.generate.morgan_rows`, the database's bits by physical row, each row bound to its drawing by its
-    SMILES hash: the catalogue on Kaggle, which has no isomer store and another copy of the database file."""
-
     def __init__(self, store):
         self.store = store
 
@@ -101,8 +72,6 @@ class CompactRows:
 
 
 def catalogue_fingerprints(path: Path, compact: Path | None = None) -> DenseRows | CompactRows | None:
-    """The database's packed Morgan fingerprints by physical row: the isomer store's at `path` when it is of this
-    database, else the morgan-rows store at `compact` (`MORGAN_ROWS`), else None (every seed through the cache)."""
     header = path / "meta.json"
     if header.is_file():
         meta = json.loads(header.read_text())
@@ -128,7 +97,6 @@ def catalogue_fingerprints(path: Path, compact: Path | None = None) -> DenseRows
 
 
 def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, workers: int) -> np.ndarray:
-    """Read DB fingerprints by physical row, resolving only the uncovered drawings through the Morgan cache."""
     sim = np.zeros(seeds.height, np.float32)
     if seeds.is_empty() or refs.is_empty():
         return sim
@@ -180,11 +148,6 @@ def _nearest_reference(fp, fallback, rows, refs, out):
 def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, workers: int,
                  chunk_queries: int = 64, *, isomers: Path | None = None,
                  morgan_rows: Path | None = None) -> pl.DataFrame:
-    """Per (query, guided edit), the `k` structures of the edit's mass window most similar (Morgan
-    Tanimoto, max over the references) to the query's references; with that similarity (`seed_sim`).
-    `masses` is (qid, query_mass), `refs` (qid, smiles). The window structures' fingerprints come from the
-    catalogue (`catalogue_fingerprints`: `isomers`, default `ISOMERS`, else `morgan_rows`, default `MORGAN_ROWS`)
-    and, for those it lacks, the Morgan cache; the result does not depend on which."""
     edits = pl.DataFrame({"edit": np.array(GUIDED_EDITS, np.int64),
                           "delta": [round(float(EDITS[i].mass), 6) for i in GUIDED_EDITS]})
     deltas = edits.select("delta").unique().sort("delta").with_row_index("window").with_columns(pl.col("window").cast(pl.Int64))
@@ -212,8 +175,6 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
 
 
 def guided_products(seeds: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """One row per (qid, product) of the seeds' edits, with the best-placed seed's provenance: edit name,
-    seed ik14, its similarity to the references and literature count, and the number of routes."""
     tasks = seeds.select("seed_smiles", "edit").unique().with_columns(
         task=pl.concat_str(pl.col("edit").cast(pl.String), "seed_smiles", separator="\t"))
     done = cached_values(pipeline.EDIT_CACHE, tasks["task"].to_list(), _products, {"products": pl.List(pl.String)}, workers,
@@ -236,11 +197,6 @@ def guided_products(seeds: pl.DataFrame, workers: int) -> pl.DataFrame:
 
 def guided(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, workers: int,
            c3_truth: pl.DataFrame | None = None) -> pl.DataFrame:
-    """Guided products (`guided_products`) for every query of `masses` (qid, query_mass) from the `k` seeds per
-    (query, guided edit) most similar to its references `refs` (qid, smiles). With `c3_truth` (qid, key,
-    smiles), those queries simulate class 3 as `casmi.generate.pipeline.generate`'s do: seeds that exist only
-    because the truth is known are dropped (`c3_seed_exclusions`), from `SPARE` more per window, so that the
-    test's databases, which lack those records, do not give a test query more seeds than an eval one."""
     seeds = select_seeds(masses, refs, k + (SPARE if c3_truth is not None else 0), ppm, workers)
     if c3_truth is not None:
         seeds = seeds.join(c3_seed_exclusions(seeds, c3_truth, workers), on=["qid", "seed_ik14"], how="anti")

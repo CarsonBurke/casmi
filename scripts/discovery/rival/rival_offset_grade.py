@@ -1,5 +1,3 @@
-"""Measure and independently rejoin FIT view labels after sealing all offsets."""
-
 import json
 
 import numpy as np

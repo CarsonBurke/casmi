@@ -1,5 +1,3 @@
-"""Incremental sample-selection odds at fixed family-excluded retrieval prices."""
-
 from __future__ import annotations
 
 import argparse
@@ -167,7 +165,7 @@ def fit_models(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

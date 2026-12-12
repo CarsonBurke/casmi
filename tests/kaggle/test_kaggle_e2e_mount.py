@@ -1,5 +1,3 @@
-"""The staged files keep their modes when a job dies with private read-only mounts."""
-
 import subprocess
 import sys
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Projected prices and physical-slot identity, including empty owners and exact ties."""
-
 from types import SimpleNamespace
 
 import numpy as np

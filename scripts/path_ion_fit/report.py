@@ -1,5 +1,3 @@
-"""Read fixed PathIon score tapes against signed slates and exposure-qualified pairs."""
-
 from __future__ import annotations
 
 import argparse
@@ -57,7 +55,6 @@ def exact_identity(left: pl.DataFrame, right: pl.DataFrame, columns: tuple[str, 
 
 
 def score_rows(expected: pl.DataFrame, got: pl.DataFrame) -> pl.DataFrame:
-    """Normalize types and require finite scores for every signed eligible row."""
     got = got.select(
         *[pl.col(c).cast(expected.schema[c], strict=True) for c in PHYSICAL],
         pl.col("score").cast(pl.Float64).alias("pathion"),
@@ -151,7 +148,6 @@ def zscore(name: str) -> pl.Expr:
 def nonnegative_listwise_weight(
     base: np.ndarray, residual: np.ndarray, target: np.ndarray, lengths: np.ndarray,
 ) -> float:
-    """Learn one residual scale from fit bags (fixed unit z-scored incumbent)."""
     if len(lengths) == 0:
         raise ValueError("calibration requires truth-present training bags")
     offsets = np.r_[0, lengths.cumsum()[:-1]]
@@ -177,7 +173,6 @@ def nonnegative_listwise_weight(
 
 
 def oof_readout(bags: pl.DataFrame, rows: pl.DataFrame, base: str) -> tuple[pl.DataFrame, list[dict]]:
-    """Keep truth keys, family and physical scan identities within original folds."""
     if sorted(bags["fold_family"].unique().to_list()) != list(range(5)):
         raise ValueError("expected the registered five W1 folds")
     instances = bags.explode("spectra", empty_as_null=False)
@@ -240,7 +235,6 @@ def w1_read(
 
 
 def transfer_read(panel: str, bags: pl.DataFrame, rows: pl.DataFrame) -> tuple[dict, pl.DataFrame]:
-    """Apply a fixed fusion dose to held acquisitions, with no held-label fitting."""
     fixed = zscore("e2e_v9") + .5 * zscore("pathion")
     rows = rows.with_columns(
         e2e_v9_scaled=zscore("e2e_v9"),
@@ -477,7 +471,7 @@ def run(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--scores", type=Path, required=True)
     parser.add_argument("--score-receipt", type=Path)

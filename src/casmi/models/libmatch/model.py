@@ -1,24 +1,3 @@
-"""Listwise reference reader: which candidate's references is this query, or none of them.
-
-Batch layout. A batch holds U scan units (one query scan of one list each) over B lists; every unit sees its list's
-C candidates (padded to the batch's C) and each candidate's k drawn references (the same k for every candidate, so
-reference count never enters). Peaks are the top `P` by intensity of each spectrum (`Peaks`).
-
-Per unit u, candidate c, reference r and query peak i the alignment cell holds (no gradient):
-  direct channel   strongest reference peak within the fine tolerance (max(.01 Da, 10 ppm)) and within .3 Da of
-                   the query peak, and the fine m/z error; an opposite-polarity reference is shifted by two protons
-  shifted channel  the same on fragments with the reference moved by the precursor difference (adducts, losses)
-and per (u, c, r) the reference intensity the query explains (fine, coarse), the query intensity the reference
-explains, and the acquisition pair: polarity, adduct, collision energy (difference, units, unknown), domains,
-precision flag, peak counts, precursor difference.
-
-Cells are embedded and pooled over references by attention (a weighted mean, so the number of draws does not add
-evidence; draws cycle through a candidate's references, so multiplicities differ by at most one),
-giving h[u, c, i]. A null row (learned, with the query-peak embedding) joins the candidates; axial attention runs
-along peaks within a candidate and along candidates within a peak. Each row is pooled over peaks to a per-scan
-logit and a gate; scan logits are pooled per list by the gate's softmax. Output: logits [B, 1 + C], null first.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -35,8 +14,6 @@ N_UNIT = 4
 
 @dataclass
 class Peaks:
-    """Store-resident spectrum arrays on one device: mz [N, P] f32, inten [N, P] (0 = padding), and per-row meta
-    (adduct shifted by one so that 0 is unknown)."""
     mz: torch.Tensor
     inten: torch.Tensor
     mode: torch.Tensor
@@ -50,7 +27,6 @@ class Peaks:
 
     @classmethod
     def from_store(cls, arrays: dict, p: int, device: torch.device, chunk: int = 1 << 18) -> Peaks:
-        """Top-`p` peaks by intensity of the `casmi.libmatch.store` arrays (which hold the top K, m/z sorted)."""
         n_rows = len(arrays["n"])
         mz = torch.empty(n_rows, p, dtype=torch.float32, device=device)
         it = torch.empty(n_rows, p, dtype=torch.float16, device=device)
@@ -73,8 +49,6 @@ class Peaks:
 
 @torch.no_grad()
 def align(peaks: Peaks, q_row: torch.Tensor, r_row: torch.Tensor):
-    """q_row [U], r_row [U, C, k] (store rows; -1 = padding candidate). Returns cell features [U, C, k, P, 5],
-    pair features [U, C, k, F_pair] (float), pair categoricals (q domain, r domain, q adduct, r adduct, r unit)."""
     pad = r_row < 0
     r = r_row.clamp(min=0)
     qm = peaks.mz[q_row]
@@ -137,7 +111,6 @@ def align(peaks: Peaks, q_row: torch.Tensor, r_row: torch.Tensor):
 
 
 def query_features(peaks: Peaks, q_row: torch.Tensor) -> torch.Tensor:
-    """[U, P, 5]: m/z, sqrt intensity, neutral loss, fragment flag, padding flag."""
     qm = peaks.mz[q_row]
     qi = peaks.inten[q_row].float()
     prec = peaks.precursor[q_row][:, None]
@@ -145,8 +118,6 @@ def query_features(peaks: Peaks, q_row: torch.Tensor) -> torch.Tensor:
 
 
 class Block(nn.Module):
-    """Axial block over x [U, R, P, d]: attention along P (peaks of a row), then along R (rows at a peak), then MLP."""
-
     def __init__(self, d: int, heads: int):
         super().__init__()
         self.h = heads
@@ -189,8 +160,6 @@ class Reader(nn.Module):
         self.head = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 2))
 
     def forward(self, cell, pair, cats, qfeat, cand_mask, unit_list, unit_pos, n_lists: int, s_max: int):
-        """cell [U,C,k,P,5], pair [U,C,k,14], cats 5 x [U,C,k], qfeat [U,P,5], cand_mask [U,C] (valid candidates),
-        unit_list/unit_pos [U] (list index in batch, scan slot). Returns logits [n_lists, 1 + C]."""
         u, c, k, p, _ = cell.shape
         acq = (self.pair(pair) + self.q_dom(cats[0]) + self.r_dom(cats[1]) + self.q_add(cats[2]) + self.r_add(cats[3])
                + self.r_unit(cats[4]))

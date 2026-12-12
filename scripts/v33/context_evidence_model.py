@@ -1,5 +1,3 @@
-"""Support-conditional physical likelihood, choice and independent source calibration."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -39,7 +37,6 @@ def _minimize(n: int, objective):
 
 
 def _choice(features, mask, target, base=None):
-    """One full-batch fit. Every coefficient uses the same fixed quadratic penalty."""
     features = features.double()
     if base is not None:
         base = base.double()
@@ -56,7 +53,6 @@ def _masks(data):
 
 
 def corroboration(e, d, data):
-    """Log Bayes factor for catalogue agreement relative to same-formula alternatives."""
     catalogue = data.valid & ~data.gen
     adjusted = d + _cell_shift(torch.zeros_like(d), d, catalogue, data.cell)
     valid = catalogue.any(-1)
@@ -118,7 +114,6 @@ def _source_gap(scores, data):
 
 
 def _conditional(data, physical, local, d, gate):
-    """Use the shipped conditioned model exactly, then apply a source-only prior update."""
     bag, stats, gap = _summary(data, physical)
     ctx = physical.new_zeros((*physical.shape, 15))
     ctx[..., 0] = data.gen
@@ -158,7 +153,6 @@ class Model:
 
 
 def fit(data: Inputs, target: torch.Tensor) -> Model:
-    """Fit only supported training answers. No cohort, chemistry key or question ID enters the model."""
     idx = torch.where(target < data.valid.shape[1])[0]
     data, target = data.select(idx), target[idx]
     rows = torch.arange(len(target))

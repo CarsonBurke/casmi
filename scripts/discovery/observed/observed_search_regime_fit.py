@@ -1,5 +1,3 @@
-"""One conditional acquisition model over complete, nonuniform owner risk sets."""
-
 from __future__ import annotations
 
 import argparse
@@ -41,7 +39,6 @@ def binding():
 
 
 def aggregate(parts, weights, index=None, *, curvature=True):
-    """Sum exact disjoint group moments, with one coefficient penalty overall."""
     prior = 0.5 * weights.square().sum()
     objective = prior * (1 - len(parts))
     if curvature:

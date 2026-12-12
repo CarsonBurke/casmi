@@ -1,10 +1,3 @@
-"""Reissue three frozen transfer margins on instrument-corrected physical inputs.
-
-Only the 1,857 votes with changed instrument IDs enter the models. No targets,
-candidate priors or owner roles are read. The unchanged margins are authenticated
-copies of the original numerical controls. Use --proof for CPU-only validation.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +74,6 @@ def old_votes():
 
 
 def instrument(names, ids, domain, original, pmz, measured, ce, energies):
-    """Use the raw instrument names independently of the repair adapter."""
     require(len(names) == len(domain) == len(original) and not original.any(), "unexpected original domains")
     require(
         set(names) <= {"timstof", "qtof", "orbitrap"}
@@ -103,7 +95,6 @@ def instrument(names, ids, domain, original, pmz, measured, ce, energies):
 
 
 def subset(off, domain, old, new):
-    """Prove unchanged observations bitwise. Keep empty segments in the sparse repair."""
     require(
         off.dtype == np.int64
         and off.shape == (len(domain) + 1,)
@@ -125,7 +116,6 @@ def subset(off, domain, old, new):
 
 
 def corrected(legacy, observed, changed, values, *, exact):
-    """Compare old scores on the exact cells to be replaced before applying a correction."""
     expected = legacy[changed]
     require(
         legacy.shape == changed.shape
@@ -150,7 +140,6 @@ def corrected(legacy, observed, changed, values, *, exact):
 
 
 def neural(raw, edit, old, new, peaks, off, checkpoint):
-    """Same standardization and fixed batch shapes as the original signed finalists."""
     norm = checkpoint["normalization"]
     view = nn.project(
         off,
@@ -260,7 +249,7 @@ def run(proof=False):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--proof", action="store_true")
     args = p.parse_args()
     require(args.proof or not OUT.exists(), "refuse to replace sealed votes")

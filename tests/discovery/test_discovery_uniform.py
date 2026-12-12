@@ -1,5 +1,3 @@
-"""Counterfactual spelling must not change a candidate's input memory or its audience."""
-
 import hashlib
 from dataclasses import replace
 

@@ -1,5 +1,3 @@
-"""Verify exact fold routing, holes, repeated inventory, interlaced physical owners and score I/O."""
-
 from types import SimpleNamespace
 
 import numpy as np

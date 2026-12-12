@@ -1,5 +1,3 @@
-"""Unit & contract tests for SpecMaster-ZeroLGBM-Issuer v1 and Morgan big-endian parity."""
-
 from __future__ import annotations
 
 import json
@@ -101,7 +99,6 @@ def _make_synthetic_slate(*, seed: int = 7, include_poison: bool = True) -> pl.D
 
 
 def test_x_phys_zero_ulp_invariance_to_legacy_and_priors() -> None:
-    """`x_phys` MUST be 0.0 ULP invariant to legacy ranks, priors, C1, analogs, and scrapped engines."""
     df_a = _make_synthetic_slate(seed=11, include_poison=True)
     df_b = df_a.with_columns(
         (pl.col("s2") * -7.0 + 99.0).alias("s2"),
@@ -128,7 +125,6 @@ def test_x_phys_zero_ulp_invariance_to_legacy_and_priors() -> None:
 
 
 def test_zero_in_library_zero_pcsids_and_slim_engine_guards() -> None:
-    """Guard MUST reject `in_library`, `pc_sids`, `s2`, and scrapped slim engines."""
     df = _make_synthetic_slate(seed=13, include_poison=True)
     p = extract_specmaster_features(df, slim_engines=True)
     all_names = list(p.phys_feat_names) + list(p.spec_aux_feat_names) + list(p.prior_feat_names)
@@ -146,7 +142,6 @@ def test_zero_in_library_zero_pcsids_and_slim_engine_guards() -> None:
 
 
 def test_morgan_big_endian_parity_with_pack_morgan() -> None:
-    """Verify `np.packbits(..., bitorder='big').view(np.uint64)` matches `casmi.chem.pack_morgan` bit-for-bit."""
     from rdkit import Chem
     from rdkit.Chem import rdFingerprintGenerator
 
@@ -170,7 +165,6 @@ def test_morgan_big_endian_parity_with_pack_morgan() -> None:
 
 
 def test_hard_eligibility_mask_canonical_dedupe_and_c1_promotion() -> None:
-    """Verify canonical `metric_key` dedupe before cap, C1 promotion, and hard `p2_eligible` mask."""
     df = _make_synthetic_slate(seed=17, include_poison=False)
     p = extract_specmaster_features(df, slim_engines=True)
     cfg = SpecMasterIssuerConfig(
@@ -203,7 +197,6 @@ def test_hard_eligibility_mask_canonical_dedupe_and_c1_promotion() -> None:
 
 
 def test_cold_subprocess_lightgbm_blocked(tmp_path: Path) -> None:
-    """Verify `SpecMasterZeroLGBMIssuer` runs cold with `sys.modules['lightgbm'] = None` and 0 NaNs."""
     df = _make_synthetic_slate(seed=23, include_poison=False)
     p = extract_specmaster_features(df, slim_engines=True)
     cfg = SpecMasterIssuerConfig(

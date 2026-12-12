@@ -1,5 +1,3 @@
-"""One native transition geometry per exact drawing across all three generated menus."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -89,7 +87,6 @@ def load_source(role, tag):
 
 
 def inputs():
-    """Assign compact ids by exact SMILES. Cross-namespace integer ids cannot be joined."""
     menus = {}
     words = []
     for role, tag in ORDER:
@@ -242,7 +239,6 @@ class Writer:
 
 
 def reuse(writer, menus, unique, count, offset):
-    """Only an identical literal and orientation can reuse an existing projection."""
     summary = {}
     for role in ROLES:
         one, two = archive._inputs(role)

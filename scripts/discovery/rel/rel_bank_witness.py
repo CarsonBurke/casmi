@@ -1,5 +1,3 @@
-"""Attach FIT-only metric witnesses after the composition and feature release is immutable."""
-
 from __future__ import annotations
 
 import io
@@ -48,7 +46,6 @@ def inputs(pin):
 
 
 def exclusions(layout, slots):
-    """Reindex the physical groups into the sampled release's lexicographic groups."""
     groups = layout["group"]
     off = layout["off"]
     hit = slots >= 0
@@ -59,7 +56,6 @@ def exclusions(layout, slots):
 
 
 def lookup(layout, target_rows, keys):
-    """Require a cached exact decision on every same-skeleton candidate."""
     meta = builder.ISO / "meta.json"
     require(sha(meta) == builder.META, "changed isomer metadata")
     check_skeleton(json.loads(meta.read_bytes())["skeleton"], "isomers")
@@ -92,7 +88,7 @@ def publish(pin):
     require(not OUT.exists() and not OUT.is_symlink(), "existing targets")
     source = sha(Path(__file__))
     require(
-        sha(Path(old.__file__)) == "953bb158412033572eff51d9721677d7e813da97b32ee5e2862e41f84d8fe42a"
+        sha(Path(old.__file__)) == "f57fb20b72899d67554cbba060155e80cb7bc650027fe6dd538c7d1f79fcd270"
         and sha(Path(labels.__file__)) == old.SOURCES["panel_targets_issue.py"],
         "changed label path",
     )

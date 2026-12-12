@@ -1,5 +1,3 @@
-"""Select complementary measured acquisitions without labels or retrieval outcomes."""
-
 from __future__ import annotations
 
 import json
@@ -116,8 +114,6 @@ def _catalogue(panel):
 
 
 class Peaks:
-    """Stream spectra for a single owner, retaining only numeric row ordinals after selection."""
-
     def __init__(self, extra):
         self.extra = extra
         self.off, self.mz, self.it = (
@@ -148,8 +144,6 @@ def _scan(s):
 
 
 class _WithinOwner(Reflib):
-    """The production entropy copy predicate over only this owner's candidate records."""
-
     def __init__(self, scans):
         self.is_neg = np.array([s.is_neg for s in scans])
         self.precursor_mz = np.array([s.precursor_mz for s in scans])
@@ -159,7 +153,6 @@ class _WithinOwner(Reflib):
 
 
 def _repeats(rows):
-    """Count exact known condition repeats and stepped recordings fully covered by singles."""
     singles = defaultdict(set)
     settings = Counter()
     for r in rows:
@@ -178,7 +171,6 @@ def _multi(rows):
 
 
 def _alternatives(base, candidates, read, counts):
-    """Two admissible branches, with and without a new precursor in the packed inputs."""
     current = _multi(base[:4])
     same_domains = {r.domain for r in base}
     live = all((a := acq.parse_adduct(r.adduct)) and abs(a.charge) == 1 and a.n_mol == 1 for r in base)
@@ -257,7 +249,6 @@ def _alternatives(base, candidates, read, counts):
 
 
 def allocate(choices, records):
-    """Approach target margins using one bag per owner, monotone in baseline scan count."""
     n = len(choices)
     target = round(0.27 * n)
     options = [k for k, (_, _, alt) in choices.items() if alt]

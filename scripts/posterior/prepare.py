@@ -1,5 +1,3 @@
-"""Freeze fixed-reach experiment inputs. Keep the evaluation labels out of the training payload."""
-
 from __future__ import annotations
 
 import argparse
@@ -143,7 +141,6 @@ def train_rows(root: Path, panel: pl.DataFrame, audit: dict) -> pl.DataFrame:
 
 
 def tensors(df: pl.DataFrame) -> dict:
-    """Features are deterministic functions of the unlabeled candidate set."""
     sizes = df.group_by("query_id", maintain_order=True).len()["len"].to_numpy().astype(np.int64)
     n = len(sizes)
     width = int((sizes.max() + 15) // 16) * 16
@@ -175,7 +172,6 @@ def tensors(df: pl.DataFrame) -> dict:
 
 
 def canonical_slots(test: pl.DataFrame, mapping: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Run attention once per key. Keep all raw slots for external judging."""
     test = (
         test.sort(KEY)
         .with_row_index("slot")
@@ -225,7 +221,7 @@ def main(out: Path, root: Path = Path("data/tmp"), *, reuse_train: Path | None =
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--reuse-train", type=Path)
     args = parser.parse_args()

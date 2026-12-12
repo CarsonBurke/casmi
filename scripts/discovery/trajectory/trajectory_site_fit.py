@@ -1,5 +1,3 @@
-"""Train the shared directed-site update on all sealed FIT menus."""
-
 from __future__ import annotations
 
 import sys
@@ -66,7 +64,6 @@ def _stage(col):
 
 
 def load_layout(role):
-    """Authenticate exactly the bytes put on the GPU before using addresses."""
     arc = trajectory_site_archive
     doc = arc.inspect(role, PINS[role])
     payload = {}

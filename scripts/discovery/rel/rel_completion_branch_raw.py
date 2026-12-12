@@ -1,5 +1,3 @@
-"""Unfitted product terms in exact observed owner and graph order for joint estimation."""
-
 import json
 import mmap
 from concurrent.futures import ThreadPoolExecutor
@@ -72,7 +70,6 @@ def binding():
 
 
 def load(pin):
-    """FP32 per graph, in 40678 order. The frozen 40290 fit scales columns 26:50 by 20."""
     doc = json.loads(checked(ROOT / "receipt.json", pin).read_bytes())
     require(doc["binding"] == binding(), "different legal graph features")
     x = np.memmap(checked(ROOT / "observed", doc["sha"]), mode="r", dtype="<f4")
@@ -82,7 +79,6 @@ def load(pin):
 
 @njit(cache=True, nogil=True)
 def route(begin, physical, code, ptr, slot, questions, inverse, user, singleton, reused, seat):
-    """Map each unique graph to its actual originating physical measurement exactly once."""
     lookup = np.full(len(ptr) - 1, -1, np.int32)
     lookup[questions] = inverse
     main = np.full(user, -1, np.int32)

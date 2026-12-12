@@ -1,12 +1,3 @@
-"""Train IonizeBayesNet on V4-clean within-molecule observations (e180-only or v4-full arms).
-
-Architecture & efficiency:
-- Each molecule runs through IonizeBayesNet ONCE per step; all attached observation channels
-  (dual-polarity BPI ratio, adduct BPI ratios, CE BPI decay, stepped-vs-single BPI, precursor survival,
-  systematic polarity/adduct presence) are evaluated in a single vectorized GPU pass.
-- Formula-disjoint 5% internal validation selects the best EMA checkpoint (zero eval-panel exposure!).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -47,8 +38,6 @@ CORPUS_MOLSTORE = Path("data/molstore/corpus")
 
 
 class ChannelCSR:
-    """CSR-indexed observation table attached to molecule ordinals `0..M-1` for O(1) batch gather."""
-
     def __init__(self, n_mols: int, idx: np.ndarray, arrays: dict[str, np.ndarray]):
         order = np.argsort(idx, kind="stable")
         s_idx = idx[order]
@@ -58,7 +47,6 @@ class ChannelCSR:
         self.total = int(len(idx))
 
     def gather(self, mol_batch: np.ndarray) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-        """Gather all observations for `mol_batch`, returning `(local_mol_idx, field_dict)`."""
         starts = self.off[mol_batch]
         lens = self.off[mol_batch + 1] - starts
         tot = int(lens.sum())
@@ -113,10 +101,6 @@ def _within_formula_pair_nll(
     log_sigma: torch.Tensor,
     nu: torch.Tensor,
 ) -> torch.Tensor | None:
-    """Exact within-formula, same-library pairwise difference Student-t NLL `(y_i - y_j) | (mu_i - mu_j)`.
-
-    Cancels 100% of formula/mass baselines and library offsets, forcing pure isomer discrimination.
-    """
     n = y.shape[0]
     if n < 2:
         return None
@@ -145,7 +129,6 @@ def compute_batch_loss(
     batch_is_cho: torch.Tensor | None = None,
     batch_form_id: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute weighted multi-channel Student-t + Bernoulli NLL on a single batch of molecules."""
     pol_table = torch.tensor([0 if p > 0 else 1 for p in ADDUCT_POLARITY], device=device, dtype=torch.long)
     B = params.shape[0]
     alpha_full = torch.cat([torch.zeros((B, 1), device=device, dtype=params.dtype), params[:, SLICE_ALPHA]], dim=-1)
@@ -327,7 +310,6 @@ def predict_molecules_batched(
     batch_size: int = 1024,
     amp_dtype: torch.dtype = torch.bfloat16,
 ) -> np.ndarray:
-    """Run IonizeBayesNet once per unique molecule row, returning `(N, 33)` float32 parameters."""
     model.eval()
     n = len(mol_rows)
     out = np.empty((n, 33), dtype=np.float32)
@@ -367,7 +349,6 @@ def eval_calibration_split(
     csrs: dict[str, ChannelCSR],
     device: torch.device,
 ) -> dict[str, float]:
-    """Compute held-out R^2, Spearman r, and NLL on formula-disjoint internal validation set."""
     val_map = {int(v): i for i, v in enumerate(val_indices)}
     p_val = torch.as_tensor(params_all[val_indices], device=device, dtype=torch.float32)
     pol_table = torch.tensor([0 if p > 0 else 1 for p in ADDUCT_POLARITY], device=device, dtype=torch.long)

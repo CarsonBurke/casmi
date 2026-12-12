@@ -1,10 +1,3 @@
-"""Label-free archive of measured-formula Writer V5 proposals for physical W1 scans.
-
-Build from the root via cpujob with python -m scripts.discovery.writer_offers.
-Historical coverage varies. Empty responses do not establish that a fresh decode
-would produce no offers. Neither support nor its size is a model input.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -60,7 +53,6 @@ def scan_hash(scans: Sequence[int]) -> str:
 
 
 def exact_mass(formula: str) -> float:
-    """From the cached as-drawn formula, matching casmi.chem.mol_formula_and_mass."""
     match = re.search(r"([+-])(\d*)$", formula)
     charge = 0 if match is None else (1 if match[1] == "+" else -1) * int(match[2] or 1)
     return formula_mass(parse_formula(formula)) - charge * ELECTRON
@@ -103,8 +95,6 @@ def _validate(counts, offers):
 
 
 class WriterOffers:
-    """One ordered scan lookup. Never falls back to a different acquisition."""
-
     def __init__(self, counts, offers):
         _validate(counts, offers)
         self._rows = {}
@@ -203,7 +193,6 @@ def physical(inputs):
 
 
 def guard_inputs(inputs, full):
-    """Check the fit and nominated analog sources without reading query labels."""
     base = ORIGIN + "roles-fit/"
 
     def projected(name):

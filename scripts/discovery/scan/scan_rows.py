@@ -1,5 +1,3 @@
-"""One signed role of unit-length nominal fragment and loss rows, in physical order."""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,7 +32,6 @@ class Rows:
 
 
 def physical(pairs):
-    """Canonical order for signed acquisition pairs already sorted by scan."""
     _require(np.all(pairs[1:, 0] > pairs[:-1, 0]), "duplicate or unordered scans")
     return pairs[np.argsort(pairs[:, 1], kind="stable")]
 
@@ -127,5 +124,4 @@ class _Release:
 
 
 def load() -> _Release:
-    """The only files opened by for_fit are those of the requested role."""
     return _Release()

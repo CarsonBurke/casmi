@@ -1,5 +1,3 @@
-"""Acquisition domain estimators and independent historical comparison."""
-
 from dataclasses import replace
 
 import numpy as np

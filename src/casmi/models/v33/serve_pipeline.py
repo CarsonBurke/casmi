@@ -1,28 +1,3 @@
-"""End-to-end Kaggle serving pipeline for ``JointForwardPairformerV33`` (v33-joint).
-
-Replaces the detached v32 stack (Forward-v8 + PeakComparativeResidual E + V32FactorisedParams)
-with a single unified ``JointForwardPairformerV33`` checkpoint:
-  1. Stage-1 DB retrieval (``WholeDBRetriever`` + ``CuratedCatalogue`` + ``Spec2FP-v4`` +
-     ``reflib_v2`` C1 inject & full 6-channel C1 features + Pass-1 ADM).
-  2. Pass-1 ``Forward-v10`` scoring using ``joint_model.forward_model`` directly (zero stale
-     Forward-v8 checkpoint) over an on-the-fly ``MolStore`` (``featurise.ensure`` for unseen
-     SMILES, zero RDKit on cached rows) + compact ``PackedSpectra``.
-  3. Pass-2 C3 generators (``move_regio``, ``Beam-2Step``, ``BRICS``, ``guided``) + ``IsoRefine``
-     (outside ``max_candidates`` cap, skipping queries with ``s_c1 >= 0.98``), seeded by Pass-1
-     Forward-v10 ``ll_fwd + log_p_iso + log_p_ppm``.
-  4. Pure-similarity ``M=8`` template retrieval from ``reflib_v2`` + ``reflib_v2_v10_sketches``
-     (mmap-backed ``q_unif`` sketches, ZERO ``eval_exclusions`` at serve; optional first-class
-     ``reflib_exclude_fn`` for exact Rule-4 offline eval replay).
-  5. Exact 12-dim ``cand_phys_extra`` (``log_p_ppm``, ``log_p_iso``, 6-dim Spec2FP bit agreement,
-     ``s_ret``, ``c1_log_lr``, ``c1_sim_max``, ``c1_frag_max``) and 24-dim ``ctx_feat`` (DB priors,
-     full C1 features, C3 route flags, precursor hyp prior, strict Rule-5 hard lock
-     ``np_likeness == 0.0`` on all ``is_c3 == 1`` rows), matching ``build_joint_bags_from_slates.py``.
-  6. Unified ``JointForwardPairformerV33`` ``eval()`` + ``torch.no_grad()`` scoring with
-     ``identical_numerics=True``, OOM bisection, and T4-safe FP16/BF16 autocast.
-  7. Atomic competition ``submission.csv`` output (``molecule_id,smiles``, 25 unique stereo-stripped
-     canonical ``metric_key``s separated by ``;``).
-"""
-
 from __future__ import annotations
 
 import csv
@@ -185,7 +160,6 @@ def _clean_dataclass_dict(raw: Mapping[str, Any], cls: type) -> dict[str, Any]:
 
 
 def _cuda_supports_native_bf16(device: torch.device) -> bool:
-    """S9 T4-safe check: True ONLY when hardware natively supports BF16 (SM >= 8.0, never emulated on T4)."""
     if device.type != "cuda" or not torch.cuda.is_available():
         return False
     try:
@@ -201,7 +175,6 @@ def _cuda_supports_native_bf16(device: torch.device) -> bool:
 
 
 def resolve_serve_amp_dtype(name: str | None, device: torch.device) -> torch.dtype | None:
-    """Resolve CLI ``--amp-dtype`` with S9 T4 safety (auto -> bf16 on SM>=8, fp16 on T4, None on CPU)."""
     s = (name or "auto").strip().lower()
     if device.type != "cuda":
         return None
@@ -227,7 +200,6 @@ def load_joint_v33_checkpoint(
     min_k_total: int = 640,
     fast_eval_kernels: bool = True,
 ) -> tuple[JointForwardPairformerV33, tuple[str, ...], dict[str, Any]]:
-    """Load a trained ``JointForwardPairformerV33`` checkpoint in ``eval()`` mode."""
     p = Path(ckpt_path)
     dev = torch.device(device)
     ck = torch.load(p, map_location="cpu", weights_only=False)
@@ -305,11 +277,6 @@ def build_joint_v33_from_forward_ckpt(
     seed: int = 20261211,
     fast_eval_kernels: bool = True,
 ) -> tuple[JointForwardPairformerV33, tuple[str, ...], dict[str, Any]]:
-    """Construct a freshly initialized ``JointForwardPairformerV33`` loaded from a Forward-v10 checkpoint.
-
-    Useful for E2E pipeline / VRAM / latency / Rule-4 parity verification before a trained joint
-    checkpoint is exported.
-    """
     import json as _json
 
     p = Path(forward_ckpt_path)
@@ -403,7 +370,6 @@ def _cand_col_f32(cands: Sequence[Mapping[str, Any]], key: str, default: float =
 
 
 def build_ctx_feat_24_from_cands(cands: Sequence[Mapping[str, Any]]) -> np.ndarray:
-    """Build exact 24-dim ``ctx_feat`` matching ``build_joint_bags_from_slates.build_ctx_feat_24`` + Rule-5 lock."""
     n = len(cands)
     ctx = np.zeros((n, CTX_DIM_V33), dtype=np.float32)
     if n == 0:
@@ -498,7 +464,6 @@ def build_cand_phys_extra_12_from_cands(
     s2fp_prob: np.ndarray | None = None,
     cand_fp_u8: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Build exact 12-dim ``cand_phys_extra`` matching ``build_joint_bags_from_slates.build_cand_phys_extra_12``."""
     n = len(cands)
     out = np.zeros((n, CAND_PHYS_EXTRA_DIM), dtype=np.float32)
     if n == 0:
@@ -538,7 +503,6 @@ def _cand_fp_u8_for_bag(
     cands: Sequence[Mapping[str, Any]],
     retriever: WholeDBRetriever | None,
 ) -> np.ndarray | None:
-    """Gather ``(C, 256) uint8`` Morgan2 fingerprints with ZERO RDKit for indexed DB rows."""
     n = len(cands)
     if n == 0:
         return None
@@ -576,8 +540,6 @@ def _cand_fp_u8_for_bag(
 
 
 class ServeSpectraPacker:
-    """Packs ``ServeScanRecord``s into ``PackedSpectra`` bit-identically to ``CompactSpectraAccumulator``."""
-
     def __init__(
         self,
         adduct_vocab: Sequence[str] = CANONICAL_ADDUCT_VOCAB,
@@ -634,7 +596,6 @@ class ServeSpectraPacker:
         *,
         max_scans_per_bag: int = 4,
     ) -> tuple[PackedSpectra, list[np.ndarray], list[list[np.ndarray]], list[np.ndarray]]:
-        """Pack one chunk of bags into a compact ``PackedSpectra`` + per-bag scan metadata."""
         mzs: list[np.ndarray] = []
         ws: list[np.ndarray] = []
         lens: list[int] = []
@@ -758,12 +719,6 @@ class ServeSpectraPacker:
 
 
 def training_cache_binding(store: MolStore) -> dict[str, str]:
-    """Bind append-only row identities and the full graph/fragment feature recipe.
-
-    The first immutable index part fixes the row space, including across
-    retries that added rows. The overlay digest includes the featuriser,
-    selection algorithm, fragment limits and base layout.
-    """
     overlay = getattr(store, "_overlay", None)
     if overlay is None or store.root is None:
         raise ValueError("Training export requires the generation-bound persistent heavy overlay")
@@ -776,8 +731,6 @@ def training_cache_binding(store: MolStore) -> dict[str, str]:
 
 
 class ServeMolCache:
-    """On-the-fly ``MolStore`` backed by ``GraphRecordCache`` (zero RDKit on already-cached SMILES)."""
-
     def __init__(
         self,
         store_root: Path | None = None,
@@ -802,7 +755,6 @@ class ServeMolCache:
         self._ms_len: int = -1
 
     def ensure_smiles(self, smiles: Sequence[str]) -> float:
-        """Featurize any unseen SMILES into the backing ``GraphRecordCache`` and refresh ``MolStore``."""
         unseen = sorted({str(s).strip() for s in smiles if s and str(s).strip() not in self.smi_to_row})
         if not unseen:
             return 0.0
@@ -864,7 +816,6 @@ def _assemble_v33_stage1(
     prepare_templates: bool = False,
     reflib_exclude_fn: Callable[[CleanQueryBag, Sequence[Any]], np.ndarray | None] | None = None,
 ) -> dict[str, Any]:
-    """Assemble Stage-1 DB + Curated-Missing + Reflib-v2 C1 (all 6 fields) + Pass-1 ADM."""
     t0 = time.perf_counter()
     iso_scans = bag_iso_scans(bag)
     iso_obs = measure_bag_precursor_isotopes(iso_scans) if iso_scans else None
@@ -1168,12 +1119,6 @@ def full_slate_inference(
     *,
     fast_eval_kernels: bool | None = None,
 ) -> Iterator[int]:
-    """Allow every assembled candidate through the training-time truncation guard.
-
-    A multi-precursor union can exceed even max_candidates + IsoRefine. Use
-    its observed width. Packing still pads only to each microbatch's widest
-    bag, and the checkpoint configuration is restored even on scoring errors.
-    """
     cfg = model.joint_cfg
     width = max((len(b.cand_mc_rows) for b in bags), default=0)
     active = replace(
@@ -1199,7 +1144,6 @@ def score_joint_bags_v33(
     amp_dtype: torch.dtype | None = None,
     strict_no_failsafe: bool = False,
 ) -> tuple[list[dict[str, np.ndarray] | None], dict[str, int]]:
-    """Run ``JointForwardPairformerV33`` ``eval()`` + ``torch.no_grad()`` over ``bags`` with OOM bisection."""
     model.eval()
     dev = model._device()
     n = len(bags)
@@ -1260,7 +1204,6 @@ def retrieve_bag_templates_v33(
     exclude: np.ndarray | None = None,
     filter_query_copies: bool = False,
 ) -> list[TemplateSpectrum] | None:
-    """Retrieve top-M ``TemplateSpectrum`` objects by pure spectral similarity (NO hardcoded |dM|/c1 quota)."""
     if reflib is None or sketch_store is None or not reflib_scans or max_templates <= 0:
         return None
     hits = retrieve_top_templates_pure_sim(
@@ -1305,7 +1248,6 @@ def _failsafe_rank_v33(
     top_k: int = 25,
     mk_fn: Any = None,
 ) -> list[str]:
-    """Per-query fail-safe ranking using ``ll_fwd + prior`` (NEVER prior-free)."""
     eff_mk_fn = cached_metric_key_fn() if mk_fn is None else mk_fn
     if not cands:
         return guarantee_unique_top_k([], top_k=top_k, mk_fn=eff_mk_fn, strip_stereo=True)
@@ -1352,7 +1294,6 @@ def rank_joint_predictions_top_k(
     top_k: int = 25,
     mk_fn: Any = None,
 ) -> list[str]:
-    """Tie-free stereoisomer-merged top-K SMILES emission sorted by ``(-ll_total, -ll_phys, metric_key)``."""
     eff_mk_fn = cached_metric_key_fn() if mk_fn is None else mk_fn
     if np.shape(ll_total) != (len(cands),) or np.shape(ll_phys) != (len(cands),):
         raise ValueError("Candidate and score counts differ")
@@ -1382,7 +1323,6 @@ def write_submission_csv_atomic(
     *,
     top_k: int = 25,
 ) -> Path:
-    """Write exact Kaggle competition ``submission.csv`` (``molecule_id,smiles`` with ``;``-joined top-K)."""
     if top_k <= 0 or len({mid for mid, _ in rows_out}) != len(rows_out) or any(
         not str(mid).strip() or len(smis) != top_k or len(set(smis)) != top_k
         or any(not s or ";" in s for s in smis) for mid, smis in rows_out
@@ -1408,7 +1348,6 @@ def slate_file_sha256(path: Path) -> str:
 def semantic_slate_digest(
     bag: JointBagSpec, meta: Mapping[str, Any], spectra: PackedSpectra, smi_to_row: Mapping[str, int],
 ) -> str:
-    """Bind the ordered model inputs, independent of store numbering and chunk boundaries."""
     uid = meta["query_id"]
     if not uid or uid != bag.owner_id or bag.target != -1 or np.any(meta["is_true"]):
         raise ValueError(f"{uid}: expected an unlabelled serving bag")
@@ -1425,7 +1364,6 @@ def semantic_slate_digest(
 
 
 def empty_slate_digest(uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -> str:
-    """Bind a genuine retrieval miss to its input without inventing a model candidate."""
     h = hashlib.sha256()
     _hash_value(h, ("empty_support", uid))
     _hash_packed_scans(h, uid, scan_ids, spectra)
@@ -1457,8 +1395,6 @@ def _served_metadata(bag: JointBagSpec, cands: Sequence[dict[str, Any]], mk_fn: 
 
 
 class ServeSlateCapture:
-    """Observe stage 6 of the real runner. Only the offline writer bypasses stages 7–9."""
-
     def __init__(self, *, export_dir: Path | None = None, digest_path: Path | None = None,
                  provenance: Mapping[str, Any] | None = None, training_cache: Path | None = None,
                  audit_stages: bool = False):
@@ -1674,7 +1610,6 @@ def run_v33_serving(
     writer_offers: WriterOffers | None = None,
     observation_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute the full end-to-end ``v33`` serving pipeline (``test.parquet -> submission.csv``)."""
     t_start = time.perf_counter()
     eff_device = torch.device(("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else str(device))
     if eff_device.type == "cuda" and torch.cuda.is_available():

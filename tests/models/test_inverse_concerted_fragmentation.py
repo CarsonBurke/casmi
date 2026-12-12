@@ -1,5 +1,3 @@
-"""Independent path enumeration, state integration and physical marginal identities."""
-
 import itertools
 
 import pytest

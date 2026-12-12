@@ -1,5 +1,3 @@
-"""Bound gradient bias at a given catalogue checkpoint without stochastic resampling."""
-
 import math
 
 import numpy as np
@@ -13,7 +11,6 @@ FIT = "00dda81bf0d99128360327022907c3360223cd9ba2590e7e643ac87a4f422afc"
 
 
 def bounds(target, rival, rest, n, *, draws=32):
-    """Expected pressure for this rival: exhaustive, ordinary interval, corrected interval, expansion."""
     require(target > 0 and rival > 0 and rest >= 0 and n > 0 and draws > 1, "invalid competing mass")
     full = rival / (target + rival + rest)
     if n <= draws:
@@ -57,7 +54,6 @@ def summary(values):
 
 
 def population():
-    """Return the authenticated rot_pair score tape and exact witnesses on 38231."""
     bank, layout = catalogue_replay.open_bank(catalogue_replay.RECEIPT_SHA)
     proof = rotation_grade_issue.binding(
         FIT, rotation_grade_issue.ROUND, rotation_grade_issue.ROUND_FIT, bank, layout

@@ -1,17 +1,3 @@
-"""Rules of the suite that a test file breaks silently (each one bit us):
-
-- A test module imports no other test module. Its fixtures and helpers then belong to that module's tests: when a
-  concluded study's tests go, the tests that borrowed from them break (test_aligned_synth did), and pytest's fixture
-  lookup by import hides where a fixture comes from. Shared fixtures go in conftest.py, shared helpers in a module of
-  their own under tests/ (one not named test_*) or in src.
-- A test reads no scratch (`data/tmp/`) and no absolute path. Scratch is perishable and per line: a test reading it
-  passes for its author, skips for everyone else, and fails once the scratch is cleaned (test_inverse_atom_masks'
-  frozen snapshot did). An absolute path reads the main checkout from every worktree, not the tree under test.
-
-The files that broke a rule when it was written are listed with it; the lists only shrink (a listed file that now
-keeps the rule fails, so it comes off). Docstrings and comments may name anything.
-"""
-
 import ast
 import re
 from pathlib import Path
@@ -38,12 +24,10 @@ READS_SCRATCH = {
 
 
 def _files() -> list[Path]:
-    """Every test module and conftest.py, but this one (its patterns name what they forbid)."""
     return [p for p in sorted(TESTS.glob("test_*.py")) if p.name != Path(__file__).name] + [TESTS / "conftest.py"]
 
 
 def _strings(tree: ast.AST) -> list[str]:
-    """The string constants of a module that are not docstrings."""
     docs = {id(node.body[0].value) for node in ast.walk(tree)
             if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body
             and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}

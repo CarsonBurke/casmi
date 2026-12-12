@@ -1,5 +1,3 @@
-"""Matched changes to Structure supervision on the complete TRAIN development catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,8 +25,8 @@ from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
 REFERENCE = "7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755"
-GRADER = "34ac28abfc32e862cb8f366adf0fa3b87112b3b5182f488f7b5878d12c0c76d4"
-VERIFIER = "74b9ddbdfc02638a7eff01d75616f19e85c836eb6fba56f56ecb8ab4f9267582"
+GRADER = "9b3ba973572447c88bfc9f9344262ecda8d95648696ae9cbc1b59e73a4c979e7"
+VERIFIER = "cad4417c1d7d7bd4203f2ac39129ab2d1c46e29a5b1de56cc9cd89f90e14db9f"
 CONTROL = "structure"
 NEW = ("decoy", "transfer", "both")
 ARMS = (CONTROL, *NEW)
@@ -90,7 +88,6 @@ def scores(pin, fit):
 
 
 def verify_control(root, reference, order, counts):
-    """The prior compact grade also contains tower, shifting Structure one slot."""
     column = reference["arms"].index(CONTROL)
     for name, actual, axis in (("order", order, 0), ("counts", counts, 2)):
         shape = list(actual.shape)
@@ -109,7 +106,6 @@ def verify_control(root, reference, order, counts):
 
 
 def bind(cells, reference):
-    """Translate positional output keys only, then verify every control value."""
     for row in cells.values():
         for field in ("scores", "ties"):
             if field in row:
@@ -198,7 +194,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

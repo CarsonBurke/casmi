@@ -1,5 +1,3 @@
-"""Port, atom conservation and intervention tests for conditional completion."""
-
 import numpy as np
 import pytest
 

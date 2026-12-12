@@ -1,5 +1,3 @@
-"""Reconstruct the same matched-source inputs and isolate the two measured streams."""
-
 from __future__ import annotations
 
 import json

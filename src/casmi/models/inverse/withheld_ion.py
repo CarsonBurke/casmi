@@ -1,11 +1,3 @@
-"""Triangular posterior messages through the boundaries shared by two products.
-
-For a recipient observation p, sum posterior-weighted sender messages u_j
-times f(peak_j) - f(p). Every origin of p therefore contributes zero to
-its own direct update, even if a single peak has hundreds of assignments.
-Two moments per endpoint suffice, without explicit pairs of observations.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -32,7 +24,6 @@ class Events(NamedTuple):
 
 
 def collect(content: Tensor, point: Tensor, weight: Tensor) -> Tensor:
-    """Pack the zeroth and first moments, once for each originating assignment."""
     msg = content.float() * weight[:, None]
     return torch.cat((msg, msg * point.float()), 1)
 
@@ -43,14 +34,12 @@ def centered(moments: Tensor, point: Tensor) -> Tensor:
 
 
 def route(m1: Tensor, m2: Tensor, side: Tensor, link: Tensor, size: int):
-    """The same K2 event touches two distinct directed cut sides."""
     left, right = link.unbind(1)
     out = path_kernels.pool(side, m1, size)
     return out + path_kernels.pool(left, m2, size) + path_kernels.pool(right, m2, size)
 
 
 def interactions(sums: Tensor, index: Tensor, point: Tensor) -> Tensor:
-    """Same-orientation and opposite-orientation evidence remain distinguishable."""
     op = path_kernels.gather if index.ndim == 1 else path_kernels.pair_sum
     same = centered(op(sums, index), point)
     opposite = centered(op(sums, index ^ 1), point)
@@ -58,7 +47,6 @@ def interactions(sums: Tensor, index: Tensor, point: Tensor) -> Tensor:
 
 
 def peak_id(key, peaks, width):
-    """A packed event belongs to one physical observation and one candidate."""
     return key // (peaks * width) * peaks + key % peaks
 
 
@@ -79,8 +67,6 @@ class Exchange(nn.Module):
 
 
 class Reader(yield_reader.Reader):
-    """One shared update on the hypotheses of the independently priced reader."""
-
     def __init__(self, arm: str):
         if arm not in ARMS:
             raise ValueError("unknown assignment model")
@@ -91,7 +77,6 @@ class Reader(yield_reader.Reader):
         self.secondary_exchange = Exchange(path_reader.DIM)
 
     def first_events(self, b, state, width, peaks, marks):
-        """Retain each baseline K1 decision until the additional exchange is complete."""
         count = len(peaks) * width
         log_rate = self.rate(state).squeeze(1).float()
         rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()
@@ -134,7 +119,6 @@ class Reader(yield_reader.Reader):
         return events, chain, arc, len(hidden)
 
     def transfer(self, owner_count, width, n, f, s, site, link, count, context):
-        """Update only after resolving competition, including background, at each peak."""
         rows = owner_count * width
         vm1, vm2 = f.mass(), s.mass()
         total = pool(f.key, vm1, rows * n) + pool(s.key, vm2, rows * n)

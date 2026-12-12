@@ -1,5 +1,3 @@
-"""Index every authenticated legal shift by its metric skeleton before grading."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

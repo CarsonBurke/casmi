@@ -1,5 +1,3 @@
-"""Measure the independent contributions of class and formula normalizers under deletion."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -70,12 +68,6 @@ def measure(before, after, keep, labels):
 
 
 def evaluate(m, increment, coeff, base, delta, labels, score, *, widths=CUTOFFS):
-    """Deletion affects b through formula normalization and d through its narrower partition.
-
-    The two displacements commute because every class belongs to one formula.
-    Comparing all decisions among the same surviving offers separates these
-    effects from simply removing a winner.
-    """
     n, k = m.valid.shape
     require(
         m.valid.any() and all(0 < x < k for x in widths) and labels.shape == score.shape == (n, k),

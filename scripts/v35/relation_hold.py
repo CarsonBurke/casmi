@@ -1,5 +1,3 @@
-"""One pinned local development comparison of relation-model arms on complete choices."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,7 @@ ARMS = ("local", "paired", "recycled")
 CONTRASTS = (("recycled", "local"), ("paired", "local"), ("recycled", "paired"))
 METRICS = ("rr", "nll", "top1")
 STATES = ("correct", "original_partner", "another", "tie")
-TIE_RULE = "44c765ea03c4f7547614b690a1b15ade8bb484212f400648c7082d4c1a25a45b"
+TIE_RULE = "b0f4cf2e4bd4350aa3704e35c22638cd2b73ab71fb5c6d099ef3021b883314b0"
 FIT_GRID = "016779078d797e14abd91d26dd9d70cf68aa8566daa7fcdb818a59ec3cf74e4a"
 HELD_GRID = "c803065d25ab3f39a9a60bb64c9da108f39ac8b944888fd40dfc5dd8a799a698"
 SCANS, SLOTS, PEAKS = 6408, 29448, 1333790
@@ -51,7 +49,6 @@ CENSUS = {
 
 
 def cohort(start, raw, component, masks, census=CENSUS):
-    """Define difficulty solely by the rounded raw measurement, independent of all predictions."""
     require(raw.shape == (start[-1],) and np.isfinite(raw).all(), "invalid raw measurements")
     hard = checks.gap(start, raw.astype(float)) <= 1.0
     groups = {
@@ -75,7 +72,6 @@ def cohort(start, raw, component, masks, census=CENSUS):
 
 
 def reference():
-    """Authenticate the uniform observations against both the verified and reconstructed axes."""
     uniform = provenance.load("held", HELD_GRID)
     roster, d = grid.plan()
     layout = hold._verified()
@@ -102,7 +98,6 @@ def reference():
 
 
 def _delete_one(x, component):
-    """Range of the per-scan mean difference when dropping any one complete component."""
     _, idx, n = np.unique(component, return_inverse=True, return_counts=True)
     if len(n) < 2:
         return None
@@ -128,7 +123,6 @@ def _winner_changes(start, truth, baseline, treatment, before, after, delta, mas
 
 
 def summarize(start, truth, partner, measured, component, groups, scores, *, draws=DRAWS):
-    """Resample whole independent components once per population for all metrics and contrasts."""
     checks.validate(scores, ARMS, start[-1])
     scoped = {**scores, "raw": measured}
     scored = {k: measure.measure(start, truth, partner, x) for k, x in scoped.items()}
@@ -236,7 +230,6 @@ def _expect(meta, **expected):
 
 
 def load(root, issue_sha, fit_sha, code):
-    """Check both independently pinned receipts before joining scores to any answers."""
     fit_path = root / "fit/receipt.json"
     fit = json.loads(authenticated(fit_path, fit_sha))
     held = root / "held"
@@ -326,7 +319,7 @@ def grade(root, issue_sha, fit_sha, source_sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("issue_sha")
     parser.add_argument("fit_sha")
     parser.add_argument("source_sha")

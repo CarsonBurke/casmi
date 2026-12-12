@@ -1,5 +1,3 @@
-"""Deep drawn-graph search. Only projected dictionaries, scores and individual spectra enter."""
-
 from __future__ import annotations
 
 import hashlib
@@ -49,7 +47,6 @@ class Drawing(NamedTuple):
 
 @njit(cache=True)
 def _join(a, b):
-    """Decode both rooted certificates directly into a single CSR, with one allocation per field."""
     n, m = int(a[0]), int(b[0])
     labels = np.empty(n + m, np.int64)
     ends = np.empty((len(a) + len(b) - n - m - 1, 2), np.int64)
@@ -86,7 +83,6 @@ def identity(a, b):
 
 @lru_cache(maxsize=256)
 def exit_atom(link):
-    """Opening the specified terminal carboxyl group leaves one under-valent carbonyl."""
     root, labels, ends, kinds = decode(link)
     valence = (labels >> 4) & 15
     carbonyls = set()
@@ -119,7 +115,6 @@ def linked(a, b, linker):
 
 
 def primitives(policy, links, actions):
-    """Keep the frozen action ranks, including duplicate drawings' original positions."""
     entries = []
     for code in actions[:DEPTH]:
         if code < 0:
@@ -132,7 +127,6 @@ def primitives(policy, links, actions):
 
 
 def beam(scores, pairs, left, right, cache, depth=DEPTH):
-    """Exact ordered distinct drawings with a partial sort and reusable route certificates."""
     result = {}
     for _, pair in _by_bound(scores, pairs, batch=2 * depth):
         if pair not in cache:
@@ -147,7 +141,6 @@ def beam(scores, pairs, left, right, cache, depth=DEPTH):
 
 
 def rings(scores, pairs, drawings, depth=32):
-    """Same admissible bound and site order as the frozen ring search, plus proof codes."""
     heap, results = [], {}
     stream = iter(_by_bound(scores, pairs))
     cursor = next(stream, None)
@@ -173,7 +166,6 @@ def rings(scores, pairs, drawings, depth=32):
 
 
 def weave(bridge, ring):
-    """Keep the original 20+5 placements exactly, then append the deeper blocks."""
     rows = []
     for block in range(32):
         if block == 5:

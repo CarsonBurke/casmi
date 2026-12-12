@@ -1,5 +1,3 @@
-"""Jointly issue learned observation models and the independently frozen K2 comparator."""
-
 from __future__ import annotations
 
 import sys

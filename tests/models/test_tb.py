@@ -1,6 +1,3 @@
-"""TensorBoard tags (`casmi.tb`): `flat_tag` gives every tag exactly one "/" and never merges two tags, on the tags
-each writer makes and on every tag in the repo's runs; the writer and the event rewrite apply it."""
-
 from __future__ import annotations
 
 import json
@@ -49,7 +46,6 @@ CASES = {
 
 
 def assert_flat(tags) -> None:
-    """Every kept tag is `section/name`, is its own image, and no two tags share one."""
     by_flat = defaultdict(set)
     for tag in tags:
         if (flat := flat_tag(tag)) is None:
@@ -67,8 +63,6 @@ def test_cases():
 
 
 def test_read_records_flatten_whole():
-    """A whole read record, through `read_scalars`, as the board writes it: every field once, the val/ headlines and
-    the restated gates left to their copies."""
     from casmi.e2s.ktrain import read_scalars
 
     paired = {"mean": 0.1, "se": 0.05, "n": 40, "z": 2.0, "verdict": "gain"}
@@ -131,8 +125,6 @@ def test_rewrite_keeps_every_point(tmp_path):
 
 
 def run_tags():
-    """The tags of each tb/ (and tb.orig/, kept through a rewrite) and of each reads.jsonl (what the board makes of
-    it), keyed by path."""
     from tensorboard.backend.event_processing.event_file_loader import RawEventFileLoader
     from tensorboard.compat.proto import event_pb2
 
@@ -154,8 +146,6 @@ def run_tags():
 
 @pytest.mark.skipif(not RUNS.is_dir(), reason="no runs/ here")
 def test_every_tag_in_the_runs():
-    """Within one tb/ or log nothing may share a name; across them a raw tag and its image do by design, but no two
-    raw tags may."""
     runs = run_tags()
     assert runs
     for tags in runs.values():

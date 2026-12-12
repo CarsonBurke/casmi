@@ -1,5 +1,3 @@
-"""Bind the registered family comparison to the released legacy TRAIN support."""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +36,6 @@ def _code():
 
 
 def diagnostics(start, target, x, names, full_present):
-    """Post-issuance summaries only. Match each answer to rivals of its own source."""
     width = np.diff(start)
     owner = np.repeat(np.arange(len(width)), width)
     present = target >= 0

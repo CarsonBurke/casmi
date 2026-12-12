@@ -1,5 +1,3 @@
-"""AF-Style Flipped Self-Distillation corpus & same-formula isomer pair tooling (Track H)."""
-
 from casmi.distill.store import (
     ADDUCTS_DUAL,
     CE_GRID_EV,

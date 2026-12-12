@@ -1,5 +1,3 @@
-"""The columnwise guard retains the original dense comparison's value semantics."""
-
 import numpy as np
 import polars as pl
 import pytest

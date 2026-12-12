@@ -1,5 +1,3 @@
-"""Transport controls independent of the raw catalogue and GPU."""
-
 from types import SimpleNamespace
 
 import numpy as np

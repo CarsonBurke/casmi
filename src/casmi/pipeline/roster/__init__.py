@@ -1,27 +1,3 @@
-"""The served roster: one candidate object, built the same way for training bags, held panels, the internal eval
-and the Kaggle test, that every scorer trains and reads on (design: data/tmp/roster_20261120/DESIGN.md on the
-roster branch; registry: docs/data.md "Served roster").
-
-Serving retrieves every database structure within `PPM` of a bag's median neutral mass (`eval.candidates`), adds
-library-only structures and one-edit products of natural-product seeds in that window, writes with c2, and (before
-any cut) scores them all. The catalogue part is a pure function of the mass, and `data/e2s/isomers` orders formula
-groups by mass, so a bag's catalogue roster is two row ranges of that store: its +-`PPM` window and its truth
-formula. Nothing per (bag, row) is materialised: 404k training bags x a median 2,103 formula identities would be
-1.7G rows. Rows are isomer-store rows, which are also graph_drawn sids and DigestStore ids; a row's metric identity
-is `ident[row]`.
-
-    roster = Roster.open()
-    q = roster.queries("train")                       # trainable bags: guard, embargo and eval-held scans removed
-    c = roster.catalogue(qid, scope="formula")        # isomer rows (representatives), truth flag, roles
-    s = roster.sampler("formula")                     # exact-probability negative draws
-    rows, logq = s.draw(qids, k, rng)
-
-Roles (`roles.npy`, per isomer row, set on every row of an identity) are labels and exclusions, never model input,
-except through `Catalogue.in_library`, which is serving's in_library feature rebuilt per bag: a training bag's truth
-is in the library only when its owner has another acquisition there (`truth_in_library`), as a served C1 truth is.
-Reading MEASURED or PANEL_TRUTH directly teaches "measured means truth".
-"""
-
 from __future__ import annotations
 
 import json
@@ -63,8 +39,6 @@ HELD_EXCLUDE = GUARD | EMBARGO | LEGACY | C3_ABSENT
 
 
 def windows(group_mass: np.ndarray, mass: np.ndarray, ppm: float = PPM) -> tuple[np.ndarray, np.ndarray]:
-    """Formula groups lo:hi whose mass lies in [mass(1 - ppm), mass(1 + ppm)], both ends included as in served
-    retrieval's `BETWEEN`. NaN masses give empty windows."""
     mass = np.asarray(mass, np.float64)
     lo = np.searchsorted(group_mass, mass * (1 - ppm * 1e-6), side="left")
     hi = np.searchsorted(group_mass, mass * (1 + ppm * 1e-6), side="right")
@@ -82,14 +56,6 @@ def _splitmix(x: np.ndarray) -> np.ndarray:
 
 def window_masses(query_mass: np.ndarray, truth_mass: np.ndarray, replace: np.ndarray, ids: np.ndarray,
                   errors: np.ndarray, epoch: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """The mass each bag's window is centred on, and whether it was replaced.
-
-    A bag whose precursors may be computed from its structure (`replace`: its library is not one of
-    `MEASURED_LIBS`) would put its truth nearer the window's centre than the test instrument does. Its mass becomes
-    truth_mass x (1 + e), e one of `errors` (signed ppm of measured bags on the test instrument), picked by a hash
-    of the bag's integer id and `epoch`: a rebuild gives the same window, another epoch redraws it. Bags without a
-    truth mass keep `query_mass`. A consumer that reads precursor m/z moves each scan's by the same neutral shift
-    (mass - query_mass) / |charge|, so spectra and window agree."""
     errors = np.sort(np.asarray(errors, np.float64))
     near = np.abs(query_mass - truth_mass) <= truth_mass * PPM * 1e-6
     swap = np.isfinite(truth_mass) & np.asarray(replace, bool) & near
@@ -100,8 +66,6 @@ def window_masses(query_mass: np.ndarray, truth_mass: np.ndarray, replace: np.nd
 
 def seed_ranges(seed_mass: np.ndarray, mass: np.ndarray, edit_mass: float, ppm: float = PPM
                 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per bag, the seeds [lo, hi) one edit of `edit_mass` from its window centre: |seed + edit - mass| <= ppm x mass
-    (served `find_seeds`' tolerance, on the query's mass). `seed_mass` sorted; a NaN mass gives an empty range."""
     tol = mass * ppm * 1e-6
     lo = np.searchsorted(seed_mass, mass - edit_mass - tol, side="left")
     hi = np.searchsorted(seed_mass, mass - edit_mass + tol, side="right")
@@ -124,8 +88,6 @@ def _excluded_reps(roles, group_off, group_rep, groups, mask):
 
 @njit(cache=True)
 def _draw_formula(starts, reps, truth, roles, mask, k, seed, out):
-    """k uniform representatives (with replacement) of each bag's formula, none masked and none the truth's
-    identity; -1 where 64 k tries found fewer (a formula with no allowed row)."""
     state = np.uint64(seed)
     for i in range(len(starts)):
         n = reps[i]
@@ -145,8 +107,6 @@ def _draw_formula(starts, reps, truth, roles, mask, k, seed, out):
 
 @njit(cache=True)
 def _draw_window(cum_lo, cum_hi, rep_cum, group_off, truth, roles, mask, k, seed, out):
-    """k uniform identities of each bag's window: u uniform over the window's representatives, its group by
-    binary search on the cumulative representative counts."""
     state = np.uint64(seed)
     for i in range(len(cum_lo)):
         n = cum_hi[i] - cum_lo[i]
@@ -168,10 +128,6 @@ def _draw_window(cum_lo, cum_hi, rep_cum, group_off, truth, roles, mask, k, seed
 
 @dataclass(frozen=True)
 class Catalogue:
-    """One bag's catalogue roster: isomer rows (identity representatives), the truth flag, the rows' roles, and
-    in_library as serving computes it for this bag (training bags read LIBRARY_TRAIN, the truth its bag's
-    `truth_in_library`)."""
-
     rows: np.ndarray
     is_truth: np.ndarray
     roles: np.ndarray
@@ -179,12 +135,6 @@ class Catalogue:
 
 
 class Sampler:
-    """Uniform negative identities from a bag's catalogue roster, drawn with replacement, with the exact probability
-    of each draw
-    (sampled softmax needs log q). `scope` "formula": the truth formula's representatives; "window": every
-    representative of the +-PPM window, across formulas. Rows with a role in `exclude` and the truth's identity are
-    never drawn; q = 1 / (allowed rows) per draw, the allowed count exact (a pass over the bag groups' roles)."""
-
     def __init__(self, roster: Roster, scope: str, exclude: int = TRAIN_EXCLUDE):
         if scope not in ("formula", "window"):
             raise ValueError(f"scope is formula or window, not {scope!r}")
@@ -222,14 +172,11 @@ class Sampler:
         return (self.roster.roles[np.maximum(rows, 0)] & self.exclude) != 0
 
     def logq(self, qids: np.ndarray) -> np.ndarray:
-        """log inclusion probability of one uniform draw for each bag (-inf where nothing is allowed)."""
         n = self.allowed[qids].astype(np.float64)
         with np.errstate(divide="ignore"):
             return np.where(n > 0, -np.log(np.maximum(n, 1)), -np.inf)
 
     def draw(self, qids: np.ndarray, k: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-        """(len(qids), k) rows and each bag's log q. A slot is -1 where 64 k tries found no allowed row (a bag
-        whose rows are mostly masked); q stays exact for the slots filled."""
         qids = np.asarray(qids, np.int64)
         out = np.empty((len(qids), k), np.int64)
         seed = int(rng.integers(1, 2**63))
@@ -244,8 +191,6 @@ class Sampler:
 
 
 class Roster:
-    """A built roster directory, memory-mapped, against the isomer store build it was made from."""
-
     def __init__(self, path: Path | str = ROSTER, store: IsomerStore | None = None):
         self.path = Path(path)
         self.manifest = json.loads((self.path / "manifest.json").read_text())
@@ -268,9 +213,6 @@ class Roster:
         return np.concatenate([[0], np.cumsum(self.store.group_rep, dtype=np.int64)])
 
     def queries(self, pop: str | None = None, *, legacy: bool = False, rehearsal: bool = False) -> pl.DataFrame:
-        """A population's bags. Training bags of the old split's held-out molecules (`legacy_heldout`: the
-        internal eval's C2/C3 truths and validation structures) are left out unless `legacy`, and those whose owner
-        is a truth of the local test rehearsal (whose scans copy theirs) unless `rehearsal`."""
         q = self.table if pop is None else self.table.filter(pl.col("pop") == pop)
         if pop == "train":
             if not legacy:
@@ -280,9 +222,6 @@ class Roster:
         return q
 
     def catalogue(self, qid: int, scope: str = "formula", exclude: int | None = None) -> Catalogue:
-        """One bag's catalogue roster as identity representatives. `exclude` defaults to `TRAIN_EXCLUDE` for a
-        training bag and to C3_ABSENT for an eval bag (eval removes its C3 truths from every list); panels and
-        the test keep every row."""
         q = self.table.row(qid, named=True)
         if exclude is None:
             exclude = {"train": TRAIN_EXCLUDE, "eval": C3_ABSENT}.get(q["pop"], 0)
@@ -307,8 +246,6 @@ class Roster:
         return Sampler(self, scope, exclude)
 
     def writes(self, writer: str) -> pl.DataFrame:
-        """A writer's rows (qid, source, smiles, sid, metric_key, write_logp, rank, cond_scans, listed, group,
-        ident_row, in_window, in_truth_formula, is_truth, in_prior), with its per-query exposure joined."""
         d = self.path / "writes" / writer
         return pl.read_parquet(d / "rows.parquet").join(pl.read_parquet(d / "exposure.parquet"), on="qid",
                                                         how="left")
@@ -333,23 +270,10 @@ class Roster:
                                c3=pl.read_parquet(d / "c3_excluded.parquet"))
 
     def edit_routes(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
-        """A bag's served one-edit generation as its full route table (`edit_routes_many` of the one bag)."""
         return self.edit_routes_many([qid], exclude, smiles).drop("qid")
 
     def edit_routes_many(self, qids, exclude: int | None = None, smiles: bool = True,
                          group=None) -> pl.DataFrame:
-        """Bags' served one-edit generation as one route table: a row per (bag, edit, seed, product) over every seed
-        `seed_ranges` puts one edit from the bag's window centre (an eval C3 bag less the seeds its truth implies, as
-        served), products RDKit gives no InChIKey dropped, as served. A bag's seeds under an edit are contiguous, so
-        are its routes. Per product: `ik14`, `mono`, `group` (its formula's isomer group), `cat_row` (the catalogue
-        identity of its database key; -1 none), `in_db`; `in_catalogue`, whether served would find it among the bag's
-        database candidates (a catalogue row in the window that `exclude`, defaulting per bag as in `catalogue`, does
-        not remove: an eval C3 truth an edit regenerates is a new generated row, as served); `is_truth` (the truth's
-        catalogue identity, its InChIKey14 where it is not catalogued, or a pair of `edits/truth_products.parquet`:
-        the product's metric key the truth's, as served `label_truth` reads a generated row). Product arrays are read once per distinct product, in product order (one
-        sweep of the memory maps however many bags). `product` ids are in SMILES order. `group` (one isomer group per
-        bag, or None): only the routes whose product is in its bag's group, dropped before any other column is read
-        (a bag's edits reach ~1,650 products, most of them of other formulas)."""
         out = self._routes(qids, exclude, group)
         if smiles:
             out = self._with_smiles(out)
@@ -357,7 +281,6 @@ class Roster:
                         how="left", maintain_order="left")
 
     def _routes(self, qids, exclude: int | None, group=None) -> pl.DataFrame:
-        """`edit_routes_many` without the seeds' provenance and the products' SMILES."""
         x = self._edits
         qids = np.asarray(qids, np.int64)
         q = self.table[qids]
@@ -429,7 +352,6 @@ class Roster:
             is_truth=pl.Series(is_truth))
 
     def product_smiles(self, products: np.ndarray) -> pl.DataFrame:
-        """(product, smiles) of sorted distinct product ids, read in one pass over the SMILES heap."""
         x = self._edits
         products = np.asarray(products, np.int64)
         end = np.asarray(x.product_smiles_end[products])
@@ -439,12 +361,9 @@ class Roster:
             [bytes(heap[b:e]).decode() for b, e in zip(begin.tolist(), end.tolist(), strict=True)], dtype=pl.String)})
 
     def edit_products(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
-        """A bag's generated rows as served `generate` gives them (`edit_products_many` of the one bag)."""
         return self.edit_products_many([qid], exclude, smiles).drop("qid")
 
     def edit_products_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
-        """Bags' generated rows as served `generate` gives them: one per (bag, product), the provenance of its most
-        natural-product-like route (seed organisms, then literature, then seed key and edit name) and `n_routes`."""
         seeds = self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64))
         rank = ["seed_organisms", "seed_literature", "seed_ik14"]
         r = self._routes(qids, exclude).join(seeds.select("seed", *rank), on="seed", how="left", maintain_order="left")
@@ -459,14 +378,9 @@ class Roster:
                           maintain_order="left")
 
     def generated(self, qid: int, exclude: int | None = None) -> pl.DataFrame:
-        """A bag's generated structures as the served pool makes them (`generated_many` of the one bag)."""
         return self.generated_many([qid], exclude).drop("qid")
 
     def generated_many(self, qids, exclude: int | None = None) -> pl.DataFrame:
-        """Bags' generated structures as served `eval.pool.generated_structures` makes them for the pool: one per
-        (bag, InChIKey14), the product of its best-studied seed (organisms, then literature; served leaves ties to
-        the sort, here broken by seed key, edit name and SMILES: product ids are in SMILES order), `n_routes` summed
-        over its products."""
         p = self.edit_products_many(qids, exclude, smiles=False)
         keep = [c for c in p.columns if c not in ("qid", "ik14", "n_routes")]
         out = p.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name", "product"],
@@ -475,15 +389,9 @@ class Roster:
         return self._with_smiles(out)
 
     def library(self) -> pl.DataFrame:
-        """Library-only structures (no database row shares their InChIKey14), sorted by mass. `guard`/`legacy`
-        mark the keys a training bag must not see."""
         return pl.read_parquet(self.path / "library.parquet")
 
     def library_rows(self, qid: int, library: pl.DataFrame | None = None) -> pl.DataFrame:
-        """The library-only structures in a bag's window, as serving adds them: a training bag drops guard and
-        legacy keys, and its own owner's entry unless the owner has another acquisition in the library; an eval bag
-        drops legacy keys (served `library_structures(train_excluded_mols)`); a panel drops what bench's serving
-        reference withholds (`panel_withheld`)."""
         lib = self.library() if library is None else library
         q = self.table.row(qid, named=True)
         mono = lib["mono"].to_numpy()

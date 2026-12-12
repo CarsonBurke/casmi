@@ -1,5 +1,3 @@
-"""Portable odds allocator. All positions and evidence precede the final reranker."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,7 +24,6 @@ class Evidence:
 
 
 def before(keys, generated, search, search_rank, writer_rank, inverse):
-    """Canonical key arrays. Infinite ranks denote an absent route, including writer-only rows."""
     n = len(keys)
     if (
         not n
@@ -86,7 +83,6 @@ def before(keys, generated, search, search_rank, writer_rank, inverse):
 
 
 def head_odds(scores, generated):
-    """Implicit log odds under the reranker. A single-channel score is never changed."""
     if not np.isfinite(scores).all() or len(scores) != len(generated):
         raise ValueError("invalid recipient logits")
     if not generated.any() or generated.all():
@@ -120,7 +116,6 @@ class Allocator:
 
 
 def fit(base, x, target, names, *, prevalence=None):
-    """Training only. Unit ridge centered on the unchanged recipient. Positive temperature."""
     from scipy.optimize import minimize
     from scipy.special import expit
 

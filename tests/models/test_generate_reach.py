@@ -1,5 +1,3 @@
-"""`casmi.generate.reach`: the database-identity store the rows build reads, and serving's generated rows."""
-
 import dataclasses
 import json
 from types import SimpleNamespace
@@ -61,9 +59,6 @@ GROUPS = [["COC(=O)Cc1ccc(O)cc1", "CC(=O)Oc1ccc(CO)cc1", "O=C(O)Cc1ccc(OC)cc1"],
 
 
 class FakeDatabase:
-    """`reach.serve`'s database, as a pack carries it: groups of rows, each row's skeleton, representative and
-    identity digest as drawn (picklable, for workers)."""
-
     def __init__(self, groups=GROUPS, duplicates=(), build="fake"):
         rows = [s for g in groups for s in g]
         self.rows = rows

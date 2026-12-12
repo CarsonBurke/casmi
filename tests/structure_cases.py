@@ -1,5 +1,3 @@
-"""Structures the `casmi.structure` tests share: drawn graphs whose features, digests and records RDKit fixes."""
-
 SMILES = [
     "CCO", "c1ccccc1", "c1ccncc1", "c1cc[nH]c1", "CC(=O)N", "CC(=O)O", "C[N+](=O)[O-]", "NS(=O)(=O)c1ccccc1",
     "C12C3C4C1C5C2C3C45", "C1CC2CCC1CC2", "c1ccc2ccccc2c1", "c1ccc2cccc2cc1", "C[N+](C)(C)C", "OP(=O)(O)OC",
@@ -12,7 +10,6 @@ SMILES = [
 
 
 def drawn_chunk(smiles: list[str]):
-    """A chunk's drawn-graph store columns (`CSRCache.extend`'s compute in tests that lay a store out in order)."""
     from casmi.structure import featurise
 
     return featurise.features(smiles, ["drawn"])["drawn"]

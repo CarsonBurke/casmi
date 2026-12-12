@@ -1,11 +1,3 @@
-"""Reconstruct complete K1 conditioned menus from three disjoint pair projections.
-
-No drawing, channel assignment or ion match is recomputed. The returned
-conditional tables share one dictionary of physical structures and distinguish
-the original acquisition under .source.values from carrier-corrected .values.
-Only virtual .hits and .hit_off carry valid incidence.
-"""
-
 from __future__ import annotations
 
 import numpy as np

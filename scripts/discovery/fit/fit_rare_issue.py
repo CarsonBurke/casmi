@@ -1,5 +1,3 @@
-"""Immutable TRAIN-only intervention tape for six source-membership effects."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,6 @@ def proof():
 
 
 def check_objective(design, live, target, w, logits, expected):
-    """Check reported penalized inner-donor loss, including the leader anchor."""
     hit = target < live.size(1)
     centered = design[hit]
     centered.sub_(centered[:, :1].clone()).masked_fill_(~live[hit, ..., None], 0.0)
@@ -89,7 +86,6 @@ def calibrate(src, record, family):
 
 
 def held(src, ids, memory, active, step, params):
-    """No receiving witness, label, slot or other outcome is in the arguments."""
     upload = rel_reader_data.upload
     index = src.index[ids]
     aux = src.packed[index]

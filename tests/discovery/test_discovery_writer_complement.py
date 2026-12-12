@@ -1,5 +1,3 @@
-"""Synthetic protocol checks for canonical residual offer replay."""
-
 import numpy as np
 import polars as pl
 import pytest

@@ -1,11 +1,3 @@
-"""Falsification controls for the recorded Arm A audit. CPU and development metadata only.
-
-From main under cpujob, set PYTHONPATH to the 15e36b13b checkout followed
-by its src, CASMI_SRC to its src, and run this script by path. The audit
-itself selects the donor and permutes the observations. A recording stub
-replaces inference. Neither a checkpoint nor the stored spectra are opened.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,8 +17,6 @@ SCAN_FIELDS = ("scan_ids", "templates", "scan_raw_mz", "scan_suppressed_mz", "sc
 
 
 class _Recorder:
-    """Use the gate's real inputs. Names ll_phys/ll_total below are API slots, never learned scores."""
-
     training = False
 
     def __init__(self, bags: Sequence[joint.JointBagSpec], keys: Sequence[Sequence[str]]):

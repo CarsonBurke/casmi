@@ -1,28 +1,3 @@
-"""Global-Optimum ``E-v33-full`` Architecture: ``BilateralPairformerV33`` + NorMuon/WSD/EMA + Rule-5 Gates.
-
-Replaces the detached v31/v32 stack with a Protenix/AF3-style unified bilateral pairformer:
-1. **Symmetric Bilateral Peak Axis ``P = P_obs ∪ P_pred_absent``** (default ``64 + 64 = 128``,
-   configurable e.g. ``128 + 64 = 192``) with Forward-v10 6-ch per-``(c, p)`` posterior attribution
-   and exact O(C) rival-relative margins computed in FP32.
-2. **CE + Instrument FiLM Conditioning** on the pair state ``(C, P, d)`` using strictly physical
-   per-peak ``(ce_norm, has_ce, instrument_id, adduct_id)`` — zero library/catalogue priors.
-3. **Learned AF3 Template Cross-Attention Track ``(C, P) <-> (M=8, P_tmpl)``** with posterior-weighted
-   fragment + complement sketches, physical peak-shift bias (``dmz=0``, ``dmz=dpmz``, ``is_absent``),
-   and a strict zero-initialized residual gate so untrained/missing templates are an exact identity.
-4. **True Axial Pairformer Blocks** (Row/Peak attention with bilateral Δm + scan bias, optional
-   Column/Candidate attention with same-formula bias, interleaved Template Cross-Attention, and
-   SwiGLU FFN with Pre-RMSNorm) using memory-lean grouped SDPA (5D broadcast on CPU, stride-0
-   per-bag 4D SDPA on eager CUDA, fused Triton ``flex_attention`` on compiled SM>=8.0) with ZERO
-   ``(B, P, H, C, C)`` or ``(B, C, H, P, T)`` float bias materialization.
-5. **Three Ablatable Context/Prior Modes**:
-   - ``"dual_stream"`` (PRIMARY): Pure-physics Stream A (ZERO ``ctx_feat`` access, exact 0.0
-     sensitivity to popularity/DB context) + detached/OOF Stream B context-gated arbitration head
-     with unexplained-observed-peak bag summary, strict Rule-5 ``np_likeness == 0`` on ``is_c3 == 1``,
-     ``prior_clear_prob`` augmentation, and ``fit_stream_b_only`` OOF cross-fitting mode.
-   - ``"context_in_trunk"``: Feeds sanitized ``ctx_feat`` directly into the Pairformer trunk.
-   - ``"posthoc_pi_only"``: Pure Stream A only (zero ``ctx_feat``) for downstream Part-5 calibration.
-"""
-
 from __future__ import annotations
 
 import math
@@ -106,7 +81,6 @@ def _effective_attn_dtype(x: torch.Tensor) -> torch.dtype:
 
 
 def _build_key_pad_bias(key_valid: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Compact ``(B, 1, 1, L)`` additive key-padding bias with all-masked-row safety."""
     mask_val = -1e4 if dtype == torch.float16 else -1e9
     L = key_valid.shape[-1]
     any_valid = key_valid.any(dim=-1, keepdim=True)
@@ -121,8 +95,6 @@ def _build_key_pad_bias(key_valid: torch.Tensor, dtype: torch.dtype) -> torch.Te
 
 @dataclass(frozen=True)
 class BilateralPairformerConfig:
-    """Configuration for ``BilateralPairformerV33`` (``E-v33-full``)."""
-
     d_model: int = 128
     n_layers: int = 4
     n_heads: int = 4
@@ -195,7 +167,6 @@ class BilateralPairformerConfig:
 def _loo_max_and_mean(
     x: torch.Tensor, valid: torch.Tensor, n_valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact O(C) leave-one-out max and valid mean along candidate dim 1 on ``x (B, C, D)``."""
     B, C, _ = x.shape
     v = valid[:, :, None]
     if n_valid is None:
@@ -218,7 +189,6 @@ def _loo_max_and_mean(
 
 
 def _formula_groups(valid: torch.Tensor, same_formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Canonical group id and rival availability are shared across measurements."""
     cv = valid.bool()
     eye = torch.eye(cv.shape[1], device=cv.device, dtype=torch.bool).unsqueeze(0)
     sf_v = (same_formula.bool() | eye) & cv[:, :, None] & cv[:, None, :]
@@ -232,11 +202,6 @@ def _loo_same_formula_max(
     same_formula: torch.Tensor,
     groups: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact ``O(B * C * D)`` LOO max over same-formula rivals via 2-pass ``scatter_reduce_``.
-
-    Zero ``(B, C, C, D)`` allocations (~608x faster and leaner than pairwise expansion at ``C=608``),
-    exact even with ties, and strictly candidate-permutation equivariant.
-    """
     B, C, D = x.shape
     cv = valid.bool()
     if C == 1:
@@ -284,10 +249,6 @@ def compute_bilateral_cp_features(
     peak_valid: torch.Tensor,
     same_formula: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute strictly prior-free bilateral per-``(c, p)`` comparative physics features in FP32.
-
-    Returns ``(cp_feat (B, C, P, 15), cand_summary (B, C, 8))`` in FP32.
-    """
     with torch.autocast(peak_ll.device.type, enabled=False):
         L = torch.nan_to_num(peak_ll.float(), nan=-20.0, posinf=15.0, neginf=-20.0).clamp(-20.0, 15.0)
         E = torch.nan_to_num(peak_explained.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
@@ -378,11 +339,6 @@ def compute_bag_unexplained_summary(
     cand_valid: torch.Tensor,
     peak_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute 4 strictly candidate-permutation-invariant unexplained-observed-peak bag summary scalars ``(B, 4)``.
-
-    Quantifies how much of the observed query spectrum NO candidate in the slate can explain,
-    calibrating missing-truth / wrong-adduct / C3 uncertainty for Stream B.
-    """
     with torch.autocast(peak_explained.device.type, enabled=False):
         E = torch.nan_to_num(peak_explained.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         M = torch.nan_to_num(peak_matched.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
@@ -429,7 +385,6 @@ def compute_comparative_cand_features(
     *,
     clip_val: float = 10.0,
 ) -> torch.Tensor:
-    """Compute ``[raw_clamped, all_rival_loo_margin, sf_rival_loo_margin]`` ``(B, C, 3 * target_dim)`` in FP32."""
     B, C = cand_valid.shape
     D = int(target_dim)
     dev = cand_valid.device
@@ -454,8 +409,6 @@ def compute_comparative_cand_features(
 
 
 class SwiGLU(nn.Module):
-    """Pre-RMSNorm SwiGLU FFN with fused gate+up projection (``blocks=2`` friendly for NorMuon)."""
-
     def __init__(self, d_model: int, d_ff: int, dropout: float = 0.1) -> None:
         super().__init__()
         self.norm = nn.RMSNorm(d_model)
@@ -470,11 +423,6 @@ class SwiGLU(nn.Module):
 
 
 class CEInstrumentFiLM(nn.Module):
-    """Strictly physical per-peak CE + Instrument + Adduct FiLM conditioning on ``(B, C, P, D)``.
-
-    Zero library/catalogue priors. Zero-initialized output so step-0 is an exact identity.
-    """
-
     def __init__(
         self,
         d_model: int,
@@ -505,7 +453,6 @@ class CEInstrumentFiLM(nn.Module):
         instrument_id: torch.Tensor,
         adduct_id: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ``(gamma, beta)`` each of shape ``(B, 1, P, D)``."""
         with torch.autocast(ce_norm.device.type, enabled=False):
             ce = torch.nan_to_num(ce_norm.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-2.0, 5.0)
             hce = torch.nan_to_num(has_ce.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
@@ -523,16 +470,6 @@ class CEInstrumentFiLM(nn.Module):
 
 
 class PeakDetectionHead(nn.Module):
-    """Learned peak-occupancy probability ``p_occ(c, p) in (0, 1)`` with NO ``* p_pred`` multiplicative cap.
-
-    Strictly physical (ZERO library/catalogue priors): reads per-peak acquisition context
-    ``(mz_rel, nl_rel, ce_norm, has_ce, pmz_scaled, log_pmz, prec_prox_ppm, scan_min_obs_margin,
-    scan_noise_floor, was_denoised_suppressed, instrument_emb)`` PLUS candidate-dependent predicted
-    intensity ``(p_pred, log(p_pred + 1e-6)/10, log1p(p_pred * 20)/3)`` as MLP inputs (never a
-    multiplicative ceiling!) and directly predicts occupancy probability ``p_occ = sigmoid(occ_logits)``
-    alongside uncapped absence log-likelihood ``absent_log_1m_p = log1p(-p_occ)``.
-    """
-
     def __init__(self, n_instruments: int = 16, d_instrument: int = 8, hidden: int = 32) -> None:
         super().__init__()
         self.n_instruments = int(n_instruments)
@@ -549,7 +486,6 @@ class PeakDetectionHead(nn.Module):
         p_pred: torch.Tensor,
         cp_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return ``(det_feat (B,C,P,3), occ_logits (B,C,P), p_occ (B,C,P), absent_log_1m_p (B,C,P))`` in FP32."""
         B, C, P = p_pred.shape
         with torch.autocast(p_pred.device.type, enabled=False):
             pf = torch.nan_to_num(peak_feat.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
@@ -601,14 +537,11 @@ class PeakDetectionHead(nn.Module):
         p_pred: torch.Tensor,
         cp_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``(B, C, P, 3)`` FP32 learned occupancy features ``[p_occ, log(1-p_occ)/5, log(p_occ)/5]``."""
         det_feat, _, _, _ = self.forward_with_logits(peak_feat, peak_instrument, p_pred, cp_mask)
         return det_feat
 
 
 class BilateralDeltaMPairBias(nn.Module):
-    """Pairwise bilateral ``Δm = m_p - m_q`` + ``is_absent`` + ``same_scan`` attention bias ``(B, H, P, P)``."""
-
     def __init__(self, n_heads: int, *, rbf_bins: int = 24, nl_tol_da: float = 0.015) -> None:
         super().__init__()
         self.n_heads = int(n_heads)
@@ -666,11 +599,6 @@ class BilateralDeltaMPairBias(nn.Module):
 
 
 class TemplateMatchBias(nn.Module):
-    """Bag-level physical peak-shift bias ``(B, H, P, T)`` between bilateral query peaks and ``M*P_tmpl`` template peaks.
-
-    Computed ONCE per bag before the ``L`` Pairformer layers and broadcast across all ``C`` candidates.
-    """
-
     def __init__(self, n_heads: int, *, tol_da: float = 0.015, ppm_tol: float = 20.0) -> None:
         super().__init__()
         self.n_heads = int(n_heads)
@@ -737,14 +665,6 @@ class TemplateMatchBias(nn.Module):
 
 
 class _GroupedAxialAttention(nn.Module):
-    """Memory-lean Pre-RMSNorm grouped axial self-attention on ``(B, G, L, D)`` with compact ``(B, H, L, L)`` bias.
-
-    Never materializes the ``G``-expanded ``(B*G, H, L, L)`` bias tensor:
-      - Compiled Ampere+ CUDA (SM >= 8.0, power-of-2 ``head_dim >= 16``): fused Triton ``flex_attention``.
-      - Eager CUDA or non-Flex CUDA: per-bag 4D SDPA with zero-copy stride-0 ``expand(G, H, L, L)``.
-      - CPU: 5D broadcast ``F.scaled_dot_product_attention`` with ``total_bias.unsqueeze(1)``.
-    """
-
     def __init__(self, d_model: int, n_heads: int, dropout: float = 0.1) -> None:
         super().__init__()
         self.d_model = int(d_model)
@@ -809,14 +729,6 @@ class _GroupedAxialAttention(nn.Module):
 
 
 class TemplateCrossAttention(nn.Module):
-    """AF3 TemplatePairStack-style cross-attention ``(C, P) <-> (M, P_tmpl)`` with zero-init residual gate.
-
-    - Projects template K/V ONCE per bag ``(B, H, T, Dh)`` and shares across all ``C`` candidates via
-      zero-copy stride-0 expand (ZERO ``(B, C, H, P, T)`` materialization!).
-    - Incorporates candidate posterior-weighted fragment + complement sketch directly into queries.
-    - Strictly zero-initialized ``res_gate`` guarantees untrained/missing templates add exact ``0.0``.
-    """
-
     def __init__(self, d_model: int, n_heads: int, sketch_dim: int = DEFAULT_SKETCH_DIM, dropout: float = 0.1) -> None:
         super().__init__()
         self.d_model = int(d_model)
@@ -917,8 +829,6 @@ class TemplateCrossAttention(nn.Module):
 
 
 class BilateralPairformerBlock(nn.Module):
-    """One Axial Pairformer layer: Row(Peak) Attn -> optional Col(Candidate) Attn -> optional Template Cross-Attn -> SwiGLU."""
-
     def __init__(
         self,
         d_model: int,
@@ -1007,12 +917,6 @@ def sanitize_context_features(
     clear_priors: bool = False,
     training: bool = False,
 ) -> torch.Tensor:
-    """Sanitize candidate context features in FP32 with strict Rule-5 & graph-break-free prior-clearing.
-
-    1. Enforces **Rule-5 ``np_likeness == 0`` on ``is_c3 == 1``** unconditionally.
-    2. Feeds ALL continuous ``c1_*`` channels with ZERO hand cosine gate.
-    3. Graph-break-free ``torch.where`` prior clearing (zero GPU->CPU syncs!).
-    """
     B, C = cand_valid.shape
     D = int(ctx_dim)
     dev = cand_valid.device
@@ -1052,11 +956,6 @@ def compute_stream_a_summary_stats(
     cand_valid: torch.Tensor,
     same_formula: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute 10 strictly permutation-equivariant physics-sharpness stats ``(B, C, 10)`` from detached ``ll_phys``.
-
-    Uses ``O(B * C)`` ``scatter_reduce_`` for all per-formula-group maxima, second-best, LOO margin,
-    and group softmax entropy (avoiding redundant ``(B, C, C)`` FP32 materialization).
-    """
     with torch.autocast(ll_phys.device.type, enabled=False):
         ll = torch.nan_to_num(ll_phys.float(), nan=0.0, posinf=50.0, neginf=-50.0)
         cv = cand_valid.bool()
@@ -1162,7 +1061,6 @@ def compute_stream_a_summary_stats(
 def _source_context(
     ctx: torch.Tensor, valid: torch.Tensor, same_formula: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Local features compare only with rivals from the same proposal source."""
     generated = ctx[..., :1] > 0.5
     same = generated == generated.transpose(1, 2)
     cells = same & same_formula.bool()
@@ -1183,8 +1081,6 @@ def _source_context(
 
 
 class StreamBContextHead(nn.Module):
-    """Context-Gated Arbitration Head operating strictly on detached/OOF Stream-A stats + sanitized ``ctx_feat``."""
-
     def __init__(
         self,
         ctx_dim: int,
@@ -1304,8 +1200,6 @@ class StreamBContextHead(nn.Module):
 
 
 class BilateralPairformerV33(nn.Module):
-    """Global-Optimum ``E-v33-full`` Bilateral Pairformer with Template Cross-Attention & Dual-Stream Arbitration."""
-
     def __init__(self, cfg: BilateralPairformerConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg if cfg is not None else BilateralPairformerConfig()
@@ -1414,7 +1308,6 @@ class BilateralPairformerV33(nn.Module):
         return torch.ones((), device=self.raw_w0.device, dtype=torch.float32)
 
     def set_stream_b_only(self, enabled: bool) -> None:
-        """Freeze Stream A and train ONLY Stream B (for cross-fitted OOF calibration, Rule 3)."""
         if enabled and self.stream_b is None:
             raise ValueError(f"set_stream_b_only(True) requires context_mode='dual_stream', got {self.cfg.context_mode!r}")
         for name, p in self.named_parameters():
@@ -1432,7 +1325,6 @@ class BilateralPairformerV33(nn.Module):
         *,
         clear_priors: bool = False,
     ) -> dict[str, torch.Tensor]:
-        """Run Stream B directly on externally cross-fitted OOF ``oof_ll_phys`` (Rule 3 fast OOF path)."""
         if self.stream_b is None:
             raise ValueError("forward_stream_b_from_oof requires context_mode='dual_stream'")
         cv = cand_valid.bool()
@@ -1493,7 +1385,6 @@ class BilateralPairformerV33(nn.Module):
         clear_priors: bool = False,
         oof_ll_phys: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Run full bilateral pairformer forward pass and return FP32 score dictionary."""
         c = self.cfg
         B, C, P = peak_ll.shape
         cv = cand_valid.bool()
@@ -1780,12 +1671,6 @@ def compute_truth_occupancy_bce(
     *,
     peak_scan_pmz: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Truth-only auxiliary occupancy BCE for ``PeakDetectionHead`` (NEVER supervises decoys!).
-
-    - ``y = 1`` on truth's matched observed peaks (``p_pred > 0`` & ``peak_matched > 0.5``).
-    - ``y = 0`` on truth's genuinely absent in-window bins (strictly masking out suppressed,
-      out-of-acquisition-window, and padded bins).
-    """
     B, C, P = occ_logits.shape
     dev = occ_logits.device
     if B == 0 or C == 0 or P == 0:
@@ -1820,7 +1705,6 @@ def compute_truth_occupancy_bce(
 
 
 def _read_metrics(metrics: dict[str, float | torch.Tensor]) -> dict[str, float]:
-    """Read all scalar diagnostics in a single host transfer."""
     loss = metrics["loss"]
     assert isinstance(loss, torch.Tensor)
     tensors = [v.detach().to(loss.device) for v in metrics.values() if isinstance(v, torch.Tensor)]
@@ -1841,7 +1725,6 @@ def bilateral_listwise_loss(
     stream_b_only: bool = False,
     union_all_bags: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Bilateral objectives with floating-point diagnostics for standalone training."""
     loss, metrics = _bilateral_loss_parts(
         outputs, cand_valid, same_formula, target,
         sf_ce_weight=sf_ce_weight, phys_aux_weight=phys_aux_weight, residual_l2=residual_l2,
@@ -1863,15 +1746,6 @@ def _bilateral_loss_parts(
     stream_b_only: bool = False,
     union_all_bags: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float | torch.Tensor]]:
-    """Compute unified loss with EXACT Rule-5 gradient isolation between Stream A and Stream B.
-
-    - In ``dual_stream`` mode:
-        * Stream B is trained on ``ll_total_stream_b = ll_phys.detach() + delta_ctx``, so
-          ``dL / d(Stream A)`` has EXACT ``0.0`` dependence on ``ctx_feat``!
-        * Stream A is trained purely on ``ll_phys`` (full-union CE + ``sf_ce_weight`` same-formula CE).
-    - In ``context_in_trunk`` / ``posthoc_pi_only`` mode (where ``delta_ctx`` has no grad):
-        * Computes the listwise loss ONCE on ``ll_total`` without double-counting.
-    """
     cv = cand_valid.bool()
     ll_phys = outputs["ll_phys"]
     delta_phys = outputs["delta_phys"]
@@ -1942,7 +1816,6 @@ def compute_lr_scale(
     stable_frac: float = 0.70,
     min_lr_ratio: float = 0.05,
 ) -> float:
-    """Per-step linear warmup + WSD (warmup-stable-decay) or cosine decay multiplier in ``[min_lr_ratio, 1.0]``."""
     total = max(1, int(total_steps))
     w = max(0, min(int(warmup_steps), total))
     s = max(0, int(step))
@@ -1966,8 +1839,6 @@ def compute_lr_scale(
 
 
 class V33OptimizerBundle:
-    """Unified wrapper over NorMuon (+ AdamW) or pure AdamW with schedule-friendly LR scaling."""
-
     def __init__(
         self,
         optimizers: Sequence[torch.optim.Optimizer],
@@ -2006,10 +1877,6 @@ class V33OptimizerBundle:
 
 
 def partition_v33_parameters(model: nn.Module, *, use_normuon: bool = True) -> dict[str, list[nn.Parameter]]:
-    """Partition trainable parameters into NorMuon trunk matrices, AdamW decay, and AdamW no-decay.
-
-    No-decay strictly captures ALL RMSNorm/LayerNorm weights, biases, embeddings, and 0D/1D scalars.
-    """
     no_decay_names: set[str] = set()
     for mod_name, mod in model.named_modules():
         if isinstance(mod, (nn.RMSNorm, nn.LayerNorm, nn.Embedding)):
@@ -2072,7 +1939,6 @@ def build_v33_optimizers(
     adam_betas: tuple[float, float] = (0.9, 0.98),
     compile_muon: bool | None = None,
 ) -> V33OptimizerBundle:
-    """Build NorMuon (on 2D Pairformer trunk matrices) + AdamW (decay/no-decay), or pure AdamW."""
     opt_mode = str(optim).strip().lower()
     if opt_mode not in ("normuon", "adamw"):
         raise ValueError(f"optim must be 'normuon' or 'adamw', got {optim!r}")
@@ -2129,8 +1995,6 @@ def _unwrap_compiled_model(model: nn.Module) -> nn.Module:
 
 
 class ModelEMA:
-    """Exponential Moving Average of model parameters (default ``decay=0.995``), ``torch.compile``-safe."""
-
     def __init__(self, model: nn.Module, decay: float = 0.995) -> None:
         if not (0.0 <= float(decay) < 1.0):
             raise ValueError(f"EMA decay must be in [0, 1), got {decay}")
@@ -2159,7 +2023,6 @@ class ModelEMA:
 
     @contextmanager
     def average_parameters(self, model: nn.Module):
-        """Temporarily swap EMA weights into ``model`` for validation/export, restoring cleanly on exit."""
         raw_model = _unwrap_compiled_model(model)
         sd = raw_model.state_dict()
         backup = {k: sd[k].detach().clone() for k in self.shadow if k in sd}
@@ -2287,14 +2150,6 @@ def swap_v33_same_precursor_batch(
     permute_cand_phys: bool = True,
     cand_phys_perm_cols: Sequence[int] | None = None,
 ) -> tuple[dict[str, torch.Tensor], np.ndarray]:
-    """Permute candidate-indexed spectrum evidence within each bag AND derange query spectra + templates
-    strictly between DIFFERENT bags in the same ``(pmz/bucket)`` group, leaving ``same_formula``,
-    ``cand_valid``, ``ctx_feat``, and ``target`` intact!
-
-    ``cand_phys_feat`` MUST contain only spectrum-dependent scalars (``log_p_ppm, log_p_iso, s2fp_*,
-    s_ret, c1_*, fwd_*``); pass ``permute_cand_phys=False`` or explicit ``cand_phys_perm_cols`` to
-    audit candidate-only columns for spectrum-free leaks.
-    """
     gen = generator if generator is not None else torch.Generator().manual_seed(20261212)
     out = {k: v.clone() for k, v in batch.items()}
     B, C = batch["cand_valid"].shape
@@ -2418,11 +2273,6 @@ def compute_v33_same_precursor_swap_gate(
     permute_cand_phys: bool = True,
     cand_phys_perm_cols: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """Rule-5 Same-Formula Precursor-Matched Swap AUROC Gate (<= 0.52) on Stream A ``delta_phys``.
-
-    Fails closed when ``n_matched_bags == 0``. Slices mini-batches onto ``model``'s device so full
-    validation panels can remain on CPU without OOMing GPU VRAM.
-    """
     was_train = model.training
     model.eval()
     m_dev = _model_device(model)
@@ -2505,11 +2355,6 @@ def _eval_ranking_metrics(
     same_formula: np.ndarray,
     target: np.ndarray,
 ) -> dict[str, float]:
-    """Score the supplied roster of key-deduplicated slates, including absent/unscored truths.
-
-    Only NLL and the matched-formula diagnostic condition on a scored truth. The latter
-    accepts either a full relation matrix or only the truth row of each relation.
-    """
     from casmi.metric import grouped_rr, place
 
     n, width = scores.shape
@@ -2554,7 +2399,6 @@ def compute_v33_permuted_template_gate(
     seed: int = 20261213,
     batch_size: int | None = None,
 ) -> dict[str, Any]:
-    """Permuted-Template Control: deranges query templates across bags while keeping obs/absent peaks fixed."""
     was_train = model.training
     model.eval()
     m_dev = _model_device(model)
@@ -2605,11 +2449,6 @@ def compute_v33_absent_bin_permutation_gate(
     seed: int = 20261214,
     batch_size: int | None = None,
 ) -> dict[str, Any]:
-    """Absent-Bin Candidate-Permutation Leak Control (Red-team Upgrade #5):
-
-    Shuffles candidate rows ONLY on the absent-bin slice (``peak_is_absent == True``) while keeping
-    ALL observed peak columns, ``ll_fwd``, ``same_formula``, ``cand_valid``, and ``target`` fixed.
-    """
     was_train = model.training
     model.eval()
     m_dev = _model_device(model)
@@ -2673,7 +2512,6 @@ def compute_v33_cleared_prior_eval(
     *,
     batch_size: int | None = None,
 ) -> dict[str, Any]:
-    """Evaluate full-context ``ll_total``, cleared-prior ``ll_total(clear_priors=True)``, and pure ``ll_phys``."""
     was_train = model.training
     model.eval()
     m_dev = _model_device(model)

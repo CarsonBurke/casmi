@@ -1,5 +1,3 @@
-"""Read a uniform subset-size curve and fixed mixtures from two signed TRAIN tapes."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ HARMONIC = grade.HARMONIC
 
 @njit(cache=True)
 def sums(x, i, out):
-    """Each arm enters last when its bit is the highest set bit."""
     out[0] = 0.0
     for k in range(N):
         weight = np.float64(x[k, i])
@@ -50,7 +47,6 @@ def sums(x, i, out):
 
 @njit(cache=True)
 def profile(x, off, local):
-    """Saturated counts are sufficient for paid outcomes and exact k-subset means."""
     kept = np.zeros((len(local), len(MASKS), 2), np.int32)
     kept[:, :, 0] = LIMIT
     curve = np.zeros((len(local), N, 3), np.float64)
@@ -133,7 +129,6 @@ def sparse_means(ledger):
 
 
 def matched_profile(window, off, local):
-    """Retain exact below-cutoff positions for decomposing near and far risks."""
     clipped, curve, work = profile(window, off, local)
     counts = np.empty_like(clipped)
     for k, scores in enumerate(sparse_means(window)):
@@ -200,7 +195,6 @@ def summary(family, values):
 
 
 def oracle(values):
-    """A size-k subset has maximum at sorted index i in C(i,k-1) subsets."""
     w = np.array([[comb(i, k) / SUBSETS[k] for k in range(N)] for i in range(N)])
     return np.einsum("nic,ik->nkc", np.sort(values[:, :N], axis=1), w)
 

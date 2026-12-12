@@ -1,5 +1,3 @@
-"""Regenerate exact physical products prefixes for each production reader, before grading."""
-
 import argparse
 import json
 from pathlib import Path
@@ -127,7 +125,7 @@ def load(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=source.ROLES)
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)

@@ -1,17 +1,3 @@
-"""Fast zero-rebuild 4-panel + table_perm + W1 fusion + attribution gate evaluator for TreeCrossFormer.
-
-Scores directly from existing packed eval stores (`packed/` + `spectra/` + `fp_sidecars/`) with ZERO RDKit calls:
-  1. `np500/table` (kin2 top-64) & `np500/table_perm` (kin2 top-64):
-     - Standalone MRR@25, `table_perm <= 0.100`, within-query `right-vs-perm Spearman <= 0.30`,
-     - `right - permuted` contrast MRR,
-     - Zero-cost `disable_tree_bias=True` ablation & scan-count stratification (`1` vs `2-4` vs `>4` scans),
-     - 5-fold family-OOF `e2e_v7 + TreeCrossFormer` on `NP500` (`setrank` folds, target >= .662!).
-  2. `W1` (`2,736` copy-qual, `1,713` donor-disjoint):
-     - Standalone MRR@25, `top30` dense-e180 truncation `z_corr`,
-     - 5-fold family-OOF `W1 full + TreeCrossFormer` & `spec4_omni + TreeCrossFormer` on `disjoint_1713`!
-  3. `H1-K128` (`154` CASMI-2022 standards, 0% CE): standalone MRR@25 + heavy (`>= 550 Da`).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,8 +29,6 @@ from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
 
 
 class PackedEvalMols:
-    """Zero-copy mmap reader over an eval table's `packed/` directory + its `fp_sidecar`."""
-
     def __init__(self, packed_dir: Path, fp_sidecar_dir: Path):
         self.atom_feat = np.load(packed_dir / "atom_feat.npy", mmap_mode="r")
         self.atom_off = np.load(packed_dir / "atom_off.npy", mmap_mode="r")
@@ -65,7 +49,6 @@ class PackedEvalMols:
         self.fp_val = np.load(fp_sidecar_dir / "fp_val.npy", mmap_mode="r")
 
     def gather_molecules(self, rows: np.ndarray, a_max: int = 96, max_cuts: int = 2, row_len: int = 136) -> dict:
-        """Pack `N` unique eval rows into GraphTower + FP + sorted-mass 2-cut fragment tensors on host."""
         rows = np.asarray(rows, dtype=np.int64)
         N = len(rows)
         atoms = (self.atom_off[rows + 1] - self.atom_off[rows]).astype(np.int64)
@@ -234,7 +217,6 @@ def score_panel_with_cache(
     adducts_path: Path | None = None,
     tta_enabled: bool = False,
 ) -> tuple[pl.DataFrame, np.ndarray | None, dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]]:
-    """Score any eval panel with TreeCrossFormer, optionally caching `h_base` and running full-bag copy-closed RAG."""
     cfg = model.cfg
     P = max(cfg.p_max, int(eval_p_max))
     S = max(cfg.s_max, int(eval_s_max))

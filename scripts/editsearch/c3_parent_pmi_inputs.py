@@ -1,5 +1,3 @@
-"""Admit only the sealed, fresh native PMI archive for four-slot writer parents."""
-
 from __future__ import annotations
 
 from pathlib import Path

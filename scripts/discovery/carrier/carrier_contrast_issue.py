@@ -1,5 +1,3 @@
-"""Seal acquisition-specific charge evidence before reading held labels."""
-
 import argparse
 import json
 
@@ -43,7 +41,6 @@ def readers(pin):
 
 
 def rival(price, group):
-    """Strongest other candidate in the same formula or -1. Resolve ties by original order."""
     other = np.full(group.shape, -1, np.int32)
     for i in range(0, len(group), 128):
         r = slice(i, i + 128)
@@ -149,7 +146,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         record = run(parser.parse_args().pin)

@@ -1,5 +1,3 @@
-"""Answer-free balanced omission plan on the complete donor-only FIT release."""
-
 import json
 from pathlib import Path
 
@@ -19,7 +17,6 @@ DEPTHS = (1, 2, 4, 8, WIDTH)
 
 
 def plan(width):
-    """Row 0 intact. Row k hides physical ordinal k-1 and refills, if available."""
     require(1 <= width <= 127, "invalid menu width")
     base = np.arange(width, dtype=np.int8)
     hidden = np.arange(-1, width, dtype=np.int8)[:, None]
@@ -27,7 +24,6 @@ def plan(width):
 
 
 def view(sid, order, intervention):
-    """Only visible compacted positions are passed to the operator."""
     require(0 <= intervention < len(order), "unknown intervention")
     return sid[:, order[intervention]]
 

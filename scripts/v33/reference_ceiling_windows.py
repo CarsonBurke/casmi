@@ -1,5 +1,3 @@
-"""Observable 10 ppm reference windows after provenance, copy and source filters."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ def clean_source(lib):
 
 
 def profile(qid, ref_keys, rows):
-    """Repeated agreement requires distinct query scans and reference spectra."""
     unique = set(ref_keys)
     repeat = any(len(set(qid[ref_keys == k])) >= 2 and len(set(rows[ref_keys == k])) >= 2 for k in unique)
     return dict(any=bool(unique), ambiguous=len(unique) > 1, repeated=repeat)

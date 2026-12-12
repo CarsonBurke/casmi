@@ -1,5 +1,3 @@
-"""Retain every guided offer. Use a single precursor convention across all origins."""
-
 from time import perf_counter
 
 import numpy as np

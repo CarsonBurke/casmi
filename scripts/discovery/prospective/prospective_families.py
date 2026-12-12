@@ -1,5 +1,3 @@
-"""Build the private chemistry and acquisition firewall once, upstream of any score."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ LIB = Path("data/library_open_v2/structures.parquet")
 
 
 def links(rows, values):
-    """Join equal values without enumerating all pairs in repeated groups."""
     order = np.argsort(values, kind="stable")
     same = values[order[1:]] == values[order[:-1]]
     a = rows[order[:-1][same]]

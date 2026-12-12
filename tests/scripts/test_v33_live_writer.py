@@ -1,5 +1,3 @@
-"""Entirely synthetic. No trained weights, corpus, acquisition files or evaluation IDs."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Join frozen FIT-only labels to already resolved cross-source identities."""
-
 from dataclasses import fields
 
 import numpy as np

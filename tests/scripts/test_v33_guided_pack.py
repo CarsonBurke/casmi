@@ -1,5 +1,3 @@
-"""Bit order, null rows and the guided generator's partially sanitized products."""
-
 from __future__ import annotations
 
 import numpy as np

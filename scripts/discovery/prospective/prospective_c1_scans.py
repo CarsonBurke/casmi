@@ -1,5 +1,3 @@
-"""Veto the four acquisition sources globally and close transitive same-identity copies."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -24,7 +22,6 @@ EXTERNAL = cover.OUT.with_name("discovery_prospective_external_scans_20261212.np
 
 @njit(cache=True)
 def components(rows, label, pmz, mode, off, mz, it, bits):
-    """All rows of an identity together, sorted by precursor. One physical graph for both vetoes."""
     parent = np.arange(len(rows), dtype=np.int64)
     checked = 0
     for i, r in enumerate(rows):
@@ -48,7 +45,6 @@ def components(rows, label, pmz, mode, off, mz, it, bits):
 
 @njit(cache=True)
 def quarantine_missing(q_label, q_pmz, q_mode, q_off, q_mz, q_it, rows, label, pmz, mode, off, mz, it, bits):
-    """Missing physical scans count too. Every one belongs to both vetoes."""
     ordered = label[rows]
     checked = 0
     for i, owner in enumerate(q_label):

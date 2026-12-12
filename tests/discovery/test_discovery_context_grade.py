@@ -1,5 +1,3 @@
-"""Signed support guards, conditional metrics and exact-alias attribution."""
-
 from types import SimpleNamespace
 
 import numpy as np

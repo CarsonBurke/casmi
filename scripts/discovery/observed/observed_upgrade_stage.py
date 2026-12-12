@@ -1,5 +1,3 @@
-"""Publish a sealed alternative reader over the exact 39303 immutable catalogue."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ MODULES = (
 
 
 def code(pin):
-    """Extend only the authenticated production source closure."""
     with ZipFile(io.BytesIO(verified(BUNDLE / "serve.zip", pin))) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
     for name in MODULES:
@@ -77,7 +74,6 @@ def code(pin):
 
 
 def render(contract, launcher, pin=None):
-    """Seal the command line as well as the serialized policy declaration."""
     if launcher:
         raw = verified(BUNDLE / "run.py", launcher)
         raw = replace_once(raw, b'("full", "products")', b'("products",)')
@@ -160,7 +156,7 @@ def publish(contract, state):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("arm")
     cli.add_argument("mode", choices=reader.MODES)
     cli.add_argument("density", choices=reader.DENSITIES)

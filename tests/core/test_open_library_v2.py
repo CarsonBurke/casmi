@@ -1,5 +1,3 @@
-"""Unit tests for strict Zero-NIST / Zero-Proprietary provenance filtering in MoNA, MassSpecGym, and open_v2."""
-
 from __future__ import annotations
 
 import zipfile

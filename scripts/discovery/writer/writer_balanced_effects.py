@@ -1,5 +1,3 @@
-"""Read deployment-packed generated structures on the frozen 40469 scalar network."""
-
 from __future__ import annotations
 
 import argparse
@@ -90,7 +88,7 @@ def run(pins):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pins", nargs=len(io.ROLES))
     with usage.Scope() as scope:
         io.publish(

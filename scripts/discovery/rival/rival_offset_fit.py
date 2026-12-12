@@ -1,5 +1,3 @@
-"""Conditional source odds plus within-H choice, cross-fitted per receiver ancestry."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -34,7 +32,6 @@ PARAMS = dict(
 
 
 def fit_choice(x, mask, y):
-    """Ridge conditional logit, unweighted by product count and with no position targets."""
     data = x.astype(np.float64)
     owner = np.arange(len(y))
     data -= data[owner, y][:, None]
@@ -68,7 +65,6 @@ def partitions(x):
 
 
 def source(logit, db, h):
-    """Shift H as one set. Leave the entire DB law unchanged."""
     return h + (logit + logsumexp(db, axis=1) - logsumexp(h, axis=1))[:, None]
 
 

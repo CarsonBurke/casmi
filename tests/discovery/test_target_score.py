@@ -1,5 +1,3 @@
-"""Aggregate-only target accounting. No access to the release archive or journal."""
-
 from dataclasses import replace
 from itertools import combinations
 

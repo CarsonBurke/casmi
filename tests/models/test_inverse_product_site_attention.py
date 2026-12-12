@@ -1,5 +1,3 @@
-"""Whole-graph population integrals and query controls."""
-
 import pytest
 import torch
 from test_inverse_charge_flux import fixture

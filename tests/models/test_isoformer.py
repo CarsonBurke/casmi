@@ -1,12 +1,3 @@
-"""Unit tests for IsoFormer invariants (CPU, < 2s budget):
-  1. Permutation equivariance in candidate axis K (Arm 1A & Arm 1B).
-  2. Exact tail-decoy immunity of Arm 1B when K_ctx hard-context candidates are unchanged.
-  3. Exact algebraic cancellation of additive candidate-only prior b(c) and per-spectrum f_spec(c) in loss.
-  4. Exact zero-shrinkage property of offdiag_gauge on true (X_i, t_i) margins vs omni gauge.
-  5. Exact step-0 identity (r_iso == 0, w_ll == 1.0).
-  6. NaN-safe CE handling and large molecule (A=98 atoms) dynamic unpacking.
-"""
-
 from __future__ import annotations
 
 import math
@@ -290,7 +281,6 @@ def test_axial_peak_atom_refresh_zero_init_equivariance_and_warmstart():
 
 
 def _randomize_zero_inits(model: IsoFormer) -> None:
-    """Perturb zero-init residual projections so equivariance & invariance tests exercise non-trivial weights."""
     g = torch.Generator().manual_seed(42)
     with torch.no_grad():
         for p in model.parameters():
@@ -330,7 +320,6 @@ def test_candidate_permutation_equivariance(comparative: bool):
 
 
 def test_arm1b_tail_decoy_immunity():
-    """Adding extra non-context tail decoys MUST NOT change Arm 1B scores of existing candidates."""
     bb, bag = _toy_inputs(B_q=2, K=12, P=10)
     model = IsoFormer(_tiny_cfg(comparative=True)).eval()
     _randomize_zero_inits(model)
@@ -352,7 +341,6 @@ def test_arm1b_tail_decoy_immunity():
 
 
 def test_large_molecule_98_atoms_no_truncation():
-    """Verify dynamic A_batch handles W1's max 98 heavy atoms without truncation or NaN."""
     bb, bag = _toy_inputs(B_q=1, K=4, P=8, M=4, max_atoms=98)
     bb = bb._replace(mol_atoms=torch.tensor([98, 50, 20, 97], dtype=torch.int64))
     model = IsoFormer(_tiny_cfg(comparative=True)).eval()
@@ -362,7 +350,6 @@ def test_large_molecule_98_atoms_no_truncation():
 
 
 def test_loss_gauge_and_prior_cancellation():
-    """Verify donor-centred CE + QCE cancel both b(c) and w_eff * f_spec(c), and offdiag_gauge has zero truth bias."""
     U, K, C = 2, 3, 6
     g = torch.Generator().manual_seed(7)
     ll_per_w = torch.randn(U, K, C, generator=g)
@@ -442,7 +429,6 @@ def test_loss_gauge_and_prior_cancellation():
 
 
 def test_active_query_compaction_exact():
-    """Verify active-query compaction skips dead queries with bit-exact parity on active queries."""
     bb, bag = _toy_inputs(B_q=3, K=6, P=8)
     model = IsoFormer(_tiny_cfg(comparative=True)).eval()
     _randomize_zero_inits(model)
@@ -458,7 +444,6 @@ def test_active_query_compaction_exact():
 
 
 def test_optimizer_ema_and_grounding():
-    """Exercise full training step APIs (hidden_matrices, NorMuon+AdamW, lr_at, EMA, return_grounding)."""
     from types import SimpleNamespace
 
     bb, bag = _toy_inputs(B_q=4, K=6, P=8)
@@ -501,7 +486,6 @@ def test_optimizer_ema_and_grounding():
 
 @pytest.mark.parametrize("comparative", [False, True])
 def test_bf16_autocast_with_active_compaction(comparative: bool):
-    """Under bf16 autocast with dead padding queries, forward/backward/grounding must stay fp32 at outputs & finite."""
     torch.manual_seed(11)
     U, K_m, C, P = 2, 3, 6, 8
     bb, bag = _toy_inputs(B_q=U * K_m, K=C, P=P)
@@ -540,7 +524,6 @@ def test_bf16_autocast_with_active_compaction(comparative: bool):
 
 
 def test_full_ctx_selection_exact_coverage():
-    """`_build_full_ctx_selection` must cover every ok row once as primary with exact top-32 anchors in every chunk."""
     import numpy as np
     import polars as pl
 
@@ -584,7 +567,6 @@ def _toy_stage2_inputs(
     d_row: int = 16,
     seed: int = 5,
 ) -> tuple[BackboneOut, PeakBag]:
-    """Extend `_toy_inputs` with all Stage 2 fields (frag masks, formula rows, ann_table, bb_log_rho, hard_cols)."""
     from casmi.inverse.annotate import N_ANN, N_ELEMENTS
 
     bb, bag = _toy_inputs(B_q=B_q, K=K, P=P, S_bag=S_bag, S_all=S_all, M=M, d_mol=d_mol, d_row=d_row, seed=seed)
@@ -674,7 +656,6 @@ def _tiny_stage2_cfg() -> IsoFormerConfig:
 
 
 def test_stage2_zero_init_bf16_and_active_compaction():
-    """All Stage 2 modules active: step-0 identity, bf16 autocast with dead queries (ann_table preserved), finite grads."""
     U, K_m, C, P = 2, 3, 8, 10
     bb, bag = _toy_stage2_inputs(B_q=U * K_m, K=C, P=P)
     cv = bag.cand_valid.clone()
@@ -721,7 +702,6 @@ def test_stage2_zero_init_bf16_and_active_compaction():
 
 
 def test_stage2_equivariance_and_tail_decoy_immunity():
-    """All Stage 2 modules active (incl. ann_proj & cand_struct_bias): exact K-equivariance & tail-decoy immunity."""
     bb, bag = _toy_stage2_inputs(B_q=2, K=10, P=8)
     model = IsoFormer(_tiny_stage2_cfg()).eval()
     _randomize_zero_inits(model)
@@ -756,7 +736,6 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
 
 
 def test_graph_adapter_bias_parity_and_l2sp():
-    """Direct-index `_attention_bias` matches one-hot reference exactly, and `l2_sp_loss` tracks anchor drift."""
     from types import SimpleNamespace
 
     from casmi.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
@@ -795,7 +774,6 @@ def test_graph_adapter_bias_parity_and_l2sp():
 
 
 def test_hard_aux_loss_exact_c1_invariance():
-    """Adding `hard_cols` + `hard_aux_weight` must preserve exact cancellation of `b(c)` and `w_eff * f_spec(c)`."""
     U, K, C = 2, 3, 8
     g = torch.Generator().manual_seed(19)
     w_eff = torch.tensor([[[1.5], [2.5], [3.0]], [[1.0], [4.0], [2.0]]]).expand(U, K, C)
@@ -824,7 +802,6 @@ def test_hard_aux_loss_exact_c1_invariance():
 
 
 def test_adduct_carrier_array_is_1d_scalar_mass():
-    """`adduct_carrier_array` must return 1D float64 scalar carrier masses compatible with `ion_deltas`."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -844,7 +821,6 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
 
 
 def test_stage2_fp16_no_overflow_and_sm75_fallback():
-    """Kaggle T4 (SM75 + fp16) safety: `_neg_mask` avoids fp16 `-1e9` overflow and dense SDPA fallback matches fp32."""
     from casmi.isoformer.model import _can_flex, _neg_mask
 
     assert _neg_mask(torch.float16) == -1e4
@@ -879,11 +855,6 @@ def test_stage2_fp16_no_overflow_and_sm75_fallback():
 
 
 def test_stage3_warmstart_parity_invariances_and_loss():
-    """Stage 3 (`z_absent`, `cand_ev`, `fit_summary`, `same_formula_bias`):
-    1. Bit-exact Stage 2 warm-start parity at step 0 (`r_iso`/`score` match Stage 2 identically, `z_absent == lse_ctx`).
-    2. Exact K-permutation equivariance (`score`, `r_iso`) + K-invariance (`z_absent`) + tail-decoy immunity!
-    3. `stage3_bag_loss` + `trunk_l2_sp_loss` + fp16/bf16 finite gradients across all Stage 3 heads.
-    """
     from dataclasses import replace as dc_replace
 
     from casmi.isoformer.loss import stage3_bag_loss
@@ -973,7 +944,6 @@ def test_stage3_warmstart_parity_invariances_and_loss():
 
 
 def test_stage3_audit_ev_channels_blocks_degenerate_lib():
-    """`audit_ev_channels` must disable channels with 0% positive coverage (e.g. self-excluded `lib_sim_max`)."""
     import polars as pl
 
     from casmi.isoformer.stage3_data import audit_ev_channels
@@ -991,12 +961,6 @@ def test_stage3_audit_ev_channels_blocks_degenerate_lib():
 
 
 def test_row_context_ignores_zero_padded_formula_mol():
-    """Regression test for the gpumatch `formula_mol == 0` padding leak in `RowContextBlock`.
-
-    `gpumatch._rows` sets `formula_mol = 0` and `formula_vec = 0` on all padding formula rows.
-    Adding arbitrary numbers of zero-padded formula rows with `formula_mol == 0` must NEVER alter
-    molecule 0's `RowContextBlock` output or break molecule/candidate permutation equivariance.
-    """
     from casmi.isoformer.model import RowContextBlock
 
     torch.manual_seed(123)
@@ -1078,8 +1042,6 @@ def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monke
 
 
 def test_gpumatch_to_isoformer_mol_swap_equivariance():
-    """End-to-end molecule-swap equivariance test through REAL `gpumatch._rows` -> `IsoFormer` (including `RowContextBlock`)
-    under heavy formula-row padding where `gpumatch._rows` writes `formula_mol == 0` on padded rows."""
     from types import SimpleNamespace
 
     from casmi.e2s.gpumatch import _rows as gpumatch_rows
@@ -1146,7 +1108,6 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
 
 
 def test_shuffle_unit_stream_candidates_preserves_truth():
-    """Per-unit candidate shuffling moves truth off column 0 while preserving exact truth column IDs."""
     import numpy as np
 
     from casmi.isoformer.train import shuffle_unit_stream_candidates
@@ -1206,7 +1167,6 @@ def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, c
 
 
 def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
-    """Standalone `r_only_weight` eliminates in-sample `ll_weighted` gradient starvation while preserving exact prior cancellation."""
     from casmi.isoformer.loss import stage3_bag_loss
 
     U, K, C = 2, 3, 6
@@ -1270,7 +1230,6 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
 
 
 def test_unit_batch_dataset_accepts_shuffle_cands():
-    """Guard against signature/attribute drift in UnitBatchDataset.__init__ (`shuffle_cands`)."""
     import inspect
 
     from casmi.isoformer.train import UnitBatchDataset

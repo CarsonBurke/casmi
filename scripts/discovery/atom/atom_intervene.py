@@ -1,5 +1,3 @@
-"""One K2 ion model over native and generated alternatives under blind deletions."""
-
 import json
 import math
 from time import perf_counter

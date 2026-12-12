@@ -1,5 +1,3 @@
-"""Join the exact answer only after authenticating the already-frozen menus."""
-
 from __future__ import annotations
 
 import json

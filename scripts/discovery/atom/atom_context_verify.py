@@ -1,5 +1,3 @@
-"""Validate the exact public adapters against their signed physical axes."""
-
 from time import perf_counter
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Identify exposure to training sources using only the registered fold-1 roster."""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +89,6 @@ def audit():
 
 
 def _spec_sources(path):
-    """Verify every resume link. GeMS rows are an upper bound before the trainer's exclusions."""
     ckpt = torch.load(path, map_location="meta", weights_only=False)
     cfg = ckpt["args"]
     meta = ckpt["oof_meta"]
@@ -160,7 +157,6 @@ def _spec_sources(path):
 
 
 def quarantine(panel, fit, path):
-    """Separate observed Forward positives from eligibility under the other source pools."""
     aliases = _aliases(panel)
     keys = set().union(*aliases.values())
     ids, dist_mk, gem_mk, meta, hashes = _spec_sources(path)

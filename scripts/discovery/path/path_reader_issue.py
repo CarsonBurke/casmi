@@ -1,5 +1,3 @@
-"""Score ordered drawings under a physical posterior over competing fragmentation routes."""
-
 from __future__ import annotations
 
 import sys
@@ -42,8 +40,6 @@ DEPENDENCIES = (observed_two_channel, observed_two_channel_issue)
 
 
 class EventTable(TRAIN.Physical):
-    """Complete raw product assignments follow the signed virtual owner map."""
-
     def __init__(self, virtual, *, role, policy):
         two = observed_two_channel.load(role, policy, bridge=virtual)
         super().__init__(virtual, two, virtual.sites)

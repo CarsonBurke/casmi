@@ -1,5 +1,3 @@
-"""Close candidate-only measurements, then assign exact FIT answers in separate side files."""
-
 from __future__ import annotations
 
 import json
@@ -83,7 +81,6 @@ def mapping(piece):
 
 
 def addresses(ptr, select):
-    """Concatenate whole selected lists. Keep every member in its original order."""
     rows = np.flatnonzero(select)
     counts = np.diff(ptr)[rows]
     return np.repeat(ptr[rows] - np.r_[0, counts.cumsum()[:-1]], counts) + np.arange(counts.sum())

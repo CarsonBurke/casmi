@@ -1,5 +1,3 @@
-"""Independent threshold and physical-logit derivatives against the fitted loss."""
-
 import numpy as np
 import pytest
 import torch

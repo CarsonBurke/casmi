@@ -1,5 +1,3 @@
-"""Independent little-endian oracle, including large stars and pointer high bits."""
-
 import io
 
 import numpy as np

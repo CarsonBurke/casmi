@@ -1,5 +1,3 @@
-"""Apply unchanged paired evidence after the product-mass decision, without outcome access."""
-
 from __future__ import annotations
 
 import hashlib

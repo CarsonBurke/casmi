@@ -1,5 +1,3 @@
-"""Compete with new molecules selected by a cross-formula search and physical match."""
-
 import json
 import math
 from time import perf_counter

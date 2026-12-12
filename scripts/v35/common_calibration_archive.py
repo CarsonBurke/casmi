@@ -1,5 +1,3 @@
-"""Recover the held-fold six-term operator entirely from signed development predictions."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ ARCHIVE = cal.ROOT / "archive.json"
 
 
 def retained():
-    """Return the six required arrays without reading any Direct decision field."""
     meta = slate_prior.receipt(ARCHIVED)
     require(meta["slots"] == cal.SLOTS and meta["projection"] == cal.PROJECTION, "wrong retained order")
     keys = ["start", "owner", "channel", "generated", "formula_id", "ll_E"]
@@ -37,7 +34,6 @@ def retained():
 
 
 def acquisitions(ids):
-    """Match the signed acquisition axis and convert (de)protonated mz into neutral mass."""
     from casmi.forward.serve_scorer import try_normalize_adduct_alias
     from scripts.v34 import slate_inputs
 
@@ -60,7 +56,6 @@ def acquisitions(ids):
 
 
 def historical(rows, known):
-    """Match the raw key selected before merging aliases. V8 keeps the first duplicate."""
     cols = ["mol_id", "metric_key"]
     table = pl.read_parquet(
         checked(BASE / f"fwd_v8_3dom_{prepare.TEST}.parquet", V8),

@@ -1,5 +1,3 @@
-"""Early upper bound on independent oxygen-rich standards, public chemistry only."""
-
 from __future__ import annotations
 
 import hashlib

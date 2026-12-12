@@ -1,5 +1,3 @@
-"""Frozen catalogue chemistry interventions on identical source and formula score slots."""
-
 import argparse
 
 import numpy as np

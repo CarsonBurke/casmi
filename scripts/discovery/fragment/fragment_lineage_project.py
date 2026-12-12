@@ -1,12 +1,3 @@
-"""Lossless CSR for the observed directed ancestry graph on signed menus.
-
-Each virtual row is divided into the least number of equal contiguous
-offer groups whose combined primary + secondary hit counts fit 16 bits.
-Rows of the output index the group's primary stream followed by its
-secondary stream. A batch can restore both packed addresses by addition.
-All input assignments, including ring ones, count toward these addresses.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -73,7 +64,6 @@ def key(role, policy):
 
 
 def grouping(first, second, width):
-    """Group size is a lossless addressing choice. Never drop a tail path."""
     for step in range(width, 0, -1):
         if width % step:
             continue
@@ -259,7 +249,7 @@ def observed(role, scope):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("roles", nargs="+", choices=("fit", *SUPPLIED, *OBSERVED))
     args = parser.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)

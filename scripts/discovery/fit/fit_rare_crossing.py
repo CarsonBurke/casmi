@@ -1,5 +1,3 @@
-"""FIT-only physical overlap and rare-answer survival under the two signed offer policies."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ LIPID = 1 << rare.LIPID
 
 
 def align(left, right):
-    """Join only identical owner × physical row pairs. Padding never participates."""
     n, k = left.shape
     require(left.shape == right.shape and k < 32768, "different slot axes")
     a = np.full((n, k), -1, np.int16)
@@ -46,7 +43,6 @@ def align(left, right):
 
 
 def comparison(old, new, tape, matched, group):
-    """Compare all shared flags and the complete price, including formula terms."""
     total = mismatches = changed_group = lipid = 0
     peak = native = absolute = lipid_peak = 0.0
     for start in range(0, len(matched), 2048):
@@ -89,7 +85,6 @@ def targets(menu, labels):
 
 
 def partition(folds, values):
-    """Obtain disjoint sums for every source, without double-counting repeated slots of one owner."""
     result = []
     for f in range(1, 5):
         use = folds == f
@@ -98,7 +93,6 @@ def partition(folds, values):
 
 
 def weighted(menu, prices, flags, mate, labels, folds, common, raw_axis=False):
-    """Sum conditional mass and membership by side of the crossing and by donor fold."""
     n, k = flags.shape
     total = np.empty(n)
     for start in range(0, n, 2048):
@@ -131,7 +125,6 @@ def weighted(menu, prices, flags, mate, labels, folds, common, raw_axis=False):
 
 
 def formula_addresses(old, new, projection):
-    """Map supplied inventories into signed owner routes before and after pruning."""
     bank = old.bits.bank
     grid = fit_routes.observed_search.catalogue()
     first = bank.rep_start[bank.group]
@@ -159,7 +152,6 @@ def formula_addresses(old, new, projection):
 
 
 def omitted_adjustment(proposal, n):
-    """Only open the small signed column needed for an offered but entirely pruned formula."""
     root = fit_routes_tiles.ROOT
     receipt = root / "receipt.json"
     require(
@@ -183,14 +175,6 @@ def omitted_adjustment(proposal, n):
 
 
 def bounds(scores, codes, logz, price, code, shifts, current):
-    """Conditional rank bounds from all retained alternatives and interval-censored omitted mass.
-
-    Work in units of the stored unpruned partition. An omitted known target
-    consumes at least its low price in every marginal it belongs to. For the
-    other unobserved scores disallow any pattern that cannot reach the target
-    even from the old cutoff. Contributions above the target are also bounded
-    by the total mass in each bit or its complement, without independence.
-    """
     k = len(scores)
     total = float(logz[0])
     w = np.exp(scores - total)

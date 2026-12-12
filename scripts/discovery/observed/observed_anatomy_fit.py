@@ -1,5 +1,3 @@
-"""Compare physical and spectral neighborhoods of exposed answered inventories."""
-
 from __future__ import annotations
 
 import argparse

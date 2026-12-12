@@ -1,10 +1,3 @@
-"""Independent two-owner exchange judge for the frozen V5 development proposals.
-
-The directed score table contains one row per (original slot, peer owner at
-that composition). Its two columns are always own then peer, so the second
-answer's columns must be reversed for a single bundle comparison.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -57,7 +50,6 @@ class Panel:
 
 
 def prepare(owner, keys, tape):
-    """Authenticate the complete swap graph without querying any outcome."""
     require(set(tape) == {"slot", "peer", "formula", "length", *SOURCES}, "unexpected tape")
     slot, peer, f, length = (tape[k] for k in ("slot", "peer", "formula", "length"))
     n, m = len(owner), len(slot)
@@ -122,7 +114,6 @@ def prepare(owner, keys, tape):
 
 
 def formula_ids(formulas):
-    """Use recorded neutral counts, including H. Unreadable records cannot form an edge."""
     lookup = {}
     for s in set(formulas):
         try:
@@ -141,7 +132,6 @@ class Match:
 
 
 def qualify(panel, truth, formulas, active):
-    """Keep distinct owner and opportunity denominators through the entire support funnel."""
     owner = panel.owner
     n = len(truth)
     require(
@@ -211,7 +201,6 @@ def qualify(panel, truth, formulas, active):
 
 
 def components(endpoints):
-    """Merge all edges linked through a family at either end, even transitively."""
     parent = {}
 
     def root(a):
@@ -228,7 +217,6 @@ def components(endpoints):
 
 
 def estimates(columns, group):
-    """One set of family-component draws across arms, weighting each pair equally."""
     _, idx, count = np.unique(group, return_inverse=True, return_counts=True)
     doc = dict(pairs=len(group), components=len(count), largest=int(count.max(initial=0)))
     if not len(group):
@@ -252,7 +240,6 @@ def credit(value):
 
 
 def margins(panel, matches):
-    """Compare the two answers under A, then under B, always orienting toward the own answer."""
     a, b = panel.score[np.asarray([m.answers for m in matches])].transpose(1, 0, 2, 3)
     return a[:, :, 0] - b[:, :, 1], b[:, :, 0] - a[:, :, 1]
 
@@ -324,7 +311,6 @@ def reciprocal(panel, matches, group, masked):
 
 
 def directional(panel, matches, group):
-    """Keep identity, origin, spelling and offered rivals fixed when swapping the bundle."""
     rows = {name: [] for name in RIVALS}
     for m in matches:
         rivals = [s[panel.live[s] & (s != answer)] for s, answer in zip(m.edge.sides, m.answers, strict=True)]
@@ -389,7 +375,6 @@ UNIFORM = "f5fac7d74c7af97d65100ec5e306edfad50f1833feab610f8df05a2b0355aaad"
 
 
 def load_panel(sha):
-    """Only the public Direct axis and the predeclared signed prediction are admitted."""
     import polars as pl
 
     from scripts.discovery import density, system_grade, system_reach
@@ -447,8 +432,8 @@ def run(sha):
         reciprocal as issuer,
     )
 
-    checked(Path(free_grade.__file__), "4f62703f3d15183f1694ecfa618ec9660c4128982bc725698d6678a815df7921")
-    checked(Path(contact.__file__), "93b917a96d13b4b176d45bb4c7962c9df4e82aa91e5e6b31abe378d70a60eb32")
+    checked(Path(free_grade.__file__), "356b2e6d34ac26502f10a1d7f811262900b58f79666b5f31f2fd0e611e8089d1")
+    checked(Path(contact.__file__), "6ffe5a8bc0bd52b1f1b2534e971cc48a2594406fcbe54131d3a6436f39c670b3")
     uid, panel = load_panel(sha)
     truth, formulas, family, cells = free_grade.ledger(uid)
     excluded = contact.exclusion(uid, family)
@@ -478,7 +463,7 @@ def run(sha):
 def main():
     from scripts.discovery import reciprocal as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True)
     sha = parser.parse_args().sha
     require(re.fullmatch("[a-f0-9]{64}", sha) and sha == RELEASE, "unregistered receipt")

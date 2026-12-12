@@ -1,5 +1,3 @@
-"""Exact first-order separability of charge preferences on supported product sets."""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +38,6 @@ def frozen():
 
 
 def jacobian(positions, n, tree, bonds, query, peak, left, right, width):
-    """d mean product occupancy / d logit at zero, via the transpose integration."""
     first = np.cumsum(n) - n
     starts = np.cumsum(2 * bonds) - 2 * bonds
     ids, rank = census.segments(np.zeros_like(n), n)
@@ -240,7 +237,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=tuple(PINS))
     name = cli.parse_args().role
     with usage.Scope() as scope:

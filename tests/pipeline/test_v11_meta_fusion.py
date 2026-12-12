@@ -1,5 +1,3 @@
-"""Unit tests for `v11` clean meta-calibrator, head-decomposed & context-gated fusion."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -254,7 +252,6 @@ def test_v11_dropin_phys_e2e_v2_and_norag_swapguard_hybrid() -> None:
 
 
 def test_v11_formula_head_db_rescue_invariants_graceful_fallback_and_2shard_parity(tmp_path: Path) -> None:
-    """Verify `build_rescued_slate_from_fh`: DB rescue, zero `pc_sids`, graceful missing-DB fallback, 0.0 ULP 2-shard parity."""
     from casmi.v10_native import FormulaHeadV11Config, V10NativeDecisionParams, build_rescued_slate_from_fh
 
     db_p = tmp_path / "structures.parquet"
@@ -376,7 +373,6 @@ def test_v11_formula_head_db_rescue_invariants_graceful_fallback_and_2shard_pari
 
 
 def test_v11_fh_rescue_inverse_filters_zero_scan_queries_and_uses_joint_max(tmp_path: Path, monkeypatch) -> None:
-    """Regression: `build_rescued_slate_from_fh` must filter 0-scan / unrescued queries before `score_candidates` and pick `joint_max`."""
     import casmi.inverse.score as inv_score_mod
     from casmi.v10_native import FormulaHeadV11Config, build_rescued_slate_from_fh
 

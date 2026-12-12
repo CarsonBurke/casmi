@@ -1,38 +1,3 @@
-"""The writer: an evidence encoder and a formula-constrained SMILES decoder (`docs/history/aligned-design-2026-11-16.md`).
-
-The memory the decoder attends to is one row of tokens per query:
-
-  formula   the hypothesised neutral formula F (element counts, mass)
-  spectrum  one per spectrum of the query (at most `spectra`): adduct, collision energies, precursor m/z
-  peak      one per kept peak (at most `peaks` over the query): its m/z, the neutral loss from its precursor, its
-            weight, how many ion subformulas of F fit it and the `alts` nearest of them (`casmi.aligned.annotate`),
-            each as the fragment's element counts f, the complementary loss F - f, the mass error and the ion kind;
-            plus its spectrum's token, so a peak carries its acquisition
-
-A structure without spectra (a prior row, or a query read formula-only) has the formula token alone. With
-`sources` 2 a row's spectrum tokens also carry whether its spectra were measured or synthesised
-(`casmi.aligned.wdata`), so what is particular to simulated peaks need not be read into measured ones. The decoder is
-`casmi.denovo`'s block (self-attention, cross-attention to the memory, KV-cached steps), fed the heavy atoms still to
-be written, so `casmi.denovo.fast_decode.DecodeWorkspace` decodes from it unchanged.
-
-With `board` > 0 the memory can also hold a board: up to `board` whole structures of the hypothesised formula, the
-guesses so far, each open or ruled out (`Writer.encode`'s `board`, `ruled`). The network is then one conditional,
-p(structure | spectra, formula, board), and the ranked list it answers a query with is a game it plays against the
-metric: the next guess is its likeliest structure given the board, a guess that was made is ruled out, and so on to
-25 (`Guess`, `casmi.aligned.score.BoardRead`). Training asks for the truth given boards of the network's own best
-guesses among rivals (`casmi.aligned.wdata.Lists`), at a turn its own game reaches, drawn in proportion to the
-reciprocal rank a hit there earns: the states the metric pays for, weighted as it pays, and nothing but a
-likelihood ever scores a structure. With an empty board the network is the writer.
-
-Collision energies: a spectrum's are a set (a stepped acquisition fragments at each and sums the products, 21% of
-the training spectra). With `energies` 1 a spectrum is read as its first energy (the writers trained before
-2026-11-18). With more, every energy of the set is embedded alone (its log and Fourier features) and the spectrum
-token takes their mean, with the count: the same summary for any number and order of energies, a single energy's
-being its own embedding, and a stepped spectrum's the mixture of its energies' as its fragments are.
-
-Exact-mass arithmetic is the annotator's; nothing here learns it. Masses enter as Fourier features computed in fp32.
-"""
-
 from __future__ import annotations
 
 import math
@@ -63,8 +28,6 @@ PHASE_MASSES = 8192
 
 
 def context_len(bucket_length: int) -> int:
-    """Bucket-adaptive analog SMILES capacity (excluding header token) to avoid truncating large NPs while keeping
-    small-molecule buckets compact."""
     if bucket_length <= 56:
         return 64
     if bucket_length <= 88:
@@ -73,37 +36,30 @@ def context_len(bucket_length: int) -> int:
 
 
 def evidence_fields(config: WriterConfig) -> tuple[str, ...]:
-    """Evidence batch fields required by `Writer.encode` under `config`."""
     return (*EVIDENCE, "p_sw") if config.lossless else EVIDENCE
 
 
 def context_fields(config: WriterConfig) -> tuple[str, ...]:
-    """Analog context batch fields required by `Writer` when `config.context > 0`."""
     return CONTEXT_FIELDS if config.context > 0 else ()
 
 
 def c_feat_dim(config: WriterConfig) -> int:
-    """Per-analog scalar feature width: 4 for v1 (`sim_frag, sim_loss, frac_direct, frac_shift`),
-    6 for `context_v2` (+ `frac_decoy_absent, slot_kind`)."""
     return 6 if config.context_v2 else 4
 
 
 def _rotary_freqs(heads: int, pairs: int) -> torch.Tensor:
-    """(heads, pairs) float64 angular frequencies (rad / Da), dealt round-robin across rotated heads."""
     lo, hi = ROTARY_PERIODS
     periods = torch.exp(torch.linspace(math.log(lo), math.log(hi), heads * pairs, dtype=torch.float64))
     return (2 * math.pi / periods).view(pairs, heads).T.contiguous()
 
 
 def _phase_table(freqs: torch.Tensor) -> torch.Tensor:
-    """(PHASE_MASSES, heads * pairs) float32 cycles in [0, 1) for integer masses, computed in fp64."""
     cycles = freqs.reshape(-1).double() / (2 * math.pi)
     k = torch.arange(PHASE_MASSES, dtype=torch.float64)[:, None]
     return torch.remainder(k * cycles, 1.0).float()
 
 
 def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, rot_heads: int) -> torch.Tensor:
-    """Apply pairwise m/z rotation to the first `2 * p` dims of the first `rot_heads` heads of `x` (B, H, N, hd)."""
     p = cos.shape[-1]
     if p == 0 or rot_heads == 0:
         return x
@@ -116,8 +72,6 @@ def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, rot_heads
 
 
 class RotaryEncoderBlock(TransformerBlock):
-    """`TransformerBlock` with optional multi-scale m/z RoPE on the first `rot_heads` heads."""
-
     def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float = 0.0, rot_heads: int = 0):
         super().__init__(d, heads, ffn_mult, dropout)
         self.rot_heads = rot_heads
@@ -138,9 +92,6 @@ class RotaryEncoderBlock(TransformerBlock):
 
 
 class ContextAttention(nn.Module):
-    """Zero-initialised decoder cross-attention to retrieved spectral-analog tokens.
-    Rows with no valid analog tokens (`~some`) attend to padding (preventing NaN) and are zeroed out."""
-
     def __init__(self, d: int, heads: int):
         super().__init__()
         self.heads = heads
@@ -210,14 +161,10 @@ class WriterConfig:
 
     @property
     def memory(self) -> int:
-        """Tokens of a query's memory row: formula, spectra, peaks."""
         return 1 + self.spectra + self.peaks
 
 
 class MassFeatures(nn.Module):
-    """sin and cos of a mass (Da) at `bands` periods spaced geometrically from `shortest` to `longest` (default 0.02
-    to 2000 Da), in fp32: a bf16 phase would lose the mass below ~1 Da."""
-
     def __init__(self, bands: int, shortest: float = 0.02, longest: float = 2000.0):
         super().__init__()
         periods = torch.logspace(math.log10(shortest), math.log10(longest), bands)
@@ -233,8 +180,6 @@ FORMULA_COUNT_CAP = 192
 
 
 class FormulaBlock(nn.Module):
-    """Lightweight causal self-attention + cross-attention block for autoregressive 11-element formula decoding."""
-
     def __init__(self, d: int, heads: int = 4, ffn_mult: int = 2):
         super().__init__()
         self.heads = heads
@@ -264,9 +209,6 @@ class FormulaBlock(nn.Module):
 
 
 class FormulaHead(nn.Module):
-    """2-layer autoregressive joint formula decoder P(C, H, N, O, ... | S, analogs, M_0).
-    Cross-attends to unannotated lossless encoder memory + analog context (carrying F_analog & delta_M)."""
-
     def __init__(self, d_mem: int, d_f: int = 256, heads: int = 4, layers: int = 2):
         super().__init__()
         self.mem_proj = nn.Linear(d_mem, d_f)
@@ -279,7 +221,6 @@ class FormulaHead(nn.Module):
         nn.init.zeros_(self.output.bias)
 
     def forward(self, counts: torch.Tensor, mem: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """`counts`: (B, N_ELEMENTS) int64 true/candidate counts -> `(B, N_ELEMENTS, FORMULA_COUNT_CAP)` logits."""
         B = counts.shape[0]
         bos = torch.full((B, 1), FORMULA_COUNT_CAP, dtype=torch.long, device=counts.device)
         inp = torch.cat([bos, counts[:, :-1].long().clamp(0, FORMULA_COUNT_CAP - 1)], dim=1)
@@ -411,7 +352,6 @@ class Writer(nn.Module):
             self.formula_head = None
 
     def set_adduct_lines(self, lines: np.ndarray) -> None:
-        """Populate `adduct_line` `(adducts, 2)` `[offset, scale]` for blind neutral-mass extraction from `s_pmz`."""
         if not self.config.formula_head:
             return
         t = torch.as_tensor(lines, dtype=torch.float64, device=self.adduct_line.device)
@@ -419,7 +359,6 @@ class Writer(nn.Module):
         self.adduct_line[:n].copy_(t[:n])
 
     def neutral_mass_from_pmz(self, s_adduct: torch.Tensor, s_pmz: torch.Tensor) -> torch.Tensor:
-        """Mean measured neutral mass `M_0` across active spectrum slots (100% blind to exact formula)."""
         with torch.autocast(s_pmz.device.type, enabled=False):
             valid = s_adduct >= 0
             ad = s_adduct.clamp(min=0, max=self.adduct_line.shape[0] - 1).long()
@@ -429,7 +368,6 @@ class Writer(nn.Module):
             return m_slot.sum(-1) / valid.double().sum(-1).clamp(min=1.0)
 
     def hidden_matrices(self) -> list[nn.Parameter]:
-        """The weight matrices NorMuon takes: every Linear inside the encoder, decoder, and context blocks."""
         stacks = [self.encoder, self.decoder]
         if self.config.context:
             stacks.extend([self.ctx_encoder, self.ctx_attn])
@@ -446,7 +384,6 @@ class Writer(nn.Module):
         return self.formula(torch.cat([count_features(formula.float()), self.mass(mass)], -1))
 
     def _rotary(self, mz: torch.Tensor, apply_rot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | tuple[None, None]:
-        """(B, rot_heads, N, rot_pairs) float32 cos/sin for sequence masses `mz` (B, N); unrotated where ~apply_rot."""
         if not self.config.lossless or self.rot_heads == 0 or self.rot_pairs == 0:
             return None, None
         with torch.autocast(mz.device.type, enabled=False):
@@ -472,13 +409,11 @@ class Writer(nn.Module):
         return self.encoder_norm(x)
 
     def encode_formula(self, formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """The memory of structures without spectra: (B, 1, d) and its all-true mask."""
         x = self._formula_token(formula)[:, None]
         mask = torch.ones(x.shape[:2], dtype=torch.bool, device=x.device)
         return self._run(x, mask), mask
 
     def _energies(self, s_ce: torch.Tensor) -> torch.Tensor:
-        """A spectrum's collision energy features (the module's), (B, S, features) from (B, S, `energies`)."""
         known = s_ce.isfinite()
         ce = torch.where(known, s_ce, 0.0).float().clamp(min=0)
         if self.config.energies == 1:
@@ -493,13 +428,6 @@ class Writer(nn.Module):
                ruled: torch.Tensor | None = None, p_sw: torch.Tensor | None = None,
                p_analog: torch.Tensor | None = None, c_idx: torch.Tensor | None = None,
                c_present: torch.Tensor | None = None, blind_mass: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
-        (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
-        (-1: no spectrum), collision energies (B, S, `config.energies`; NaN: none or unknown), precursor m/z; per peak
-        (B, T): its spectrum's slot
-        (`ABSENT`: padding), m/z, weight, subformulas that fit, and the `alts` nearest (B, T, A[, E]). With `board`
-        (B, G <= `config.board`, L) token ids of the guesses so far (BOS..EOS; an all-padding row: no guess) and
-        `ruled` (B, G) whether each was ruled out, the memory is followed by the guesses' G * L tokens."""
         c = self.config
         total = torch.zeros_like(formula, dtype=torch.float32) if blind_mass is not None else formula.float()
         spectrum = s_adduct >= 0
@@ -602,9 +530,6 @@ class Writer(nn.Module):
                        blind_mass: torch.Tensor | None = None,
                        ctx_hdr_delta: torch.Tensor | None = None,
                        ctx_tok_delta: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode up to `config.context` retrieved analogs for `B_ctx` active queries into `(B_ctx, K*(1+L_a), d)`
-        and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted (and under `context_v2`, unexplained) query-peak
-        pooling, slot-kind separation, and a reliability gate."""
         c = self.config
         B_ctx, K, L_a = c_tok.shape
         c_tok_l = c_tok.long()
@@ -676,7 +601,6 @@ class Writer(nn.Module):
     def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor,
                ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
                ctx_idx: torch.Tensor | None = None, ctx_owner: torch.Tensor | None = None) -> torch.Tensor:
-        """The decoder's state after each input token, (B, L, d): what `output` reads the next token from."""
         positions = torch.arange(tokens.shape[1], device=tokens.device)
         x = self.token(tokens) + self.position(positions) + self.remaining(count_features(remaining))
         for i, block in enumerate(self.decoder):
@@ -698,8 +622,6 @@ class Writer(nn.Module):
     def read(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor, memory: torch.Tensor,
              mask: torch.Tensor, ctx_mem: torch.Tensor | None = None,
              ctx_mask: torch.Tensor | None = None) -> torch.Tensor:
-        """Structures (R, L; BOS..EOS) each read against memory row `owner[r]`, whose hypothesised formula
-        `formula[owner[r]]` is the structure's: their `teacher_sums` (R, 2)."""
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         remaining = self.heavy(formula)[owner][:, None] - self.token_atoms[inputs].cumsum(1)
         return teacher_sums(
@@ -710,8 +632,6 @@ class Writer(nn.Module):
     def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor],
                 *, extra_memory: torch.Tensor | None = None,
                 extra_mask: torch.Tensor | None = None) -> torch.Tensor:
-        """Teacher-forced logits after each input token for (B, L) structures. The first rows are queries with
-        spectra (`evidence`'s B_c rows, formula[:B_c] theirs); the rest have their formula alone."""
         c = self.config
         queries = evidence["p_slot"].shape[0]
         tokens = tokens.long()
@@ -761,8 +681,6 @@ class Writer(nn.Module):
         blind_mass: torch.Tensor | None = None,
         drop_sim_slots: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode spectrum (192) + measured `clean_lib` analogs ONLY (masking `formula_q`, `p_n`, and `slot_kind=1`
-        same-formula DB seeds so zero formula information leaks) -> `(mem_all, mask_all)` for `FormulaHead`."""
         c = self.config
         ev = {k: evidence[k] for k in evidence_fields(c)}
         m0 = self.neutral_mass_from_pmz(ev["s_adduct"], ev["s_pmz"]) if blind_mass is None else blind_mass.double()
@@ -785,8 +703,6 @@ class Writer(nn.Module):
         return self.encode(formula_dummy, **ev, blind_mass=m0)
 
     def formula_nll(self, formula: torch.Tensor, evidence: dict[str, torch.Tensor]) -> torch.Tensor:
-        """Auxiliary autoregressive joint formula NLL on 32 evidence rows (16 measured + 16 synth when available;
-        half spectrum+clean_lib-analog, half spectrum-only) with 0 formula leakage."""
         assert self.formula_head is not None
         c = self.config
         B_ev = evidence["p_slot"].shape[0]
@@ -831,8 +747,6 @@ class Writer(nn.Module):
         *,
         blind_mass: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Score `K` candidate formulas `(K, N_ELEMENTS)` for a single blind query (`evidence_one` batch size 1)
-        -> `(K,)` exact joint log-probabilities `log P(F_k | S, clean_lib analogs, M_0)` in < 1 ms."""
         assert self.formula_head is not None
         K = cand_formulas.shape[0]
         dummy_f = torch.zeros((1, N_ELEMENTS), dtype=torch.long, device=cand_formulas.device)
@@ -845,7 +759,6 @@ class Writer(nn.Module):
         return lp
 
     def step(self, token: torch.Tensor, remaining: torch.Tensor, cache: DecodeCache) -> torch.Tensor:
-        """Consume one token per sequence and return (B, V) next-token logits (`casmi.denovo.model.Generator.step`)."""
         x = self.token(token[:, None]) + self.position(cache.position)
         x = x + self.remaining(count_features(remaining))[:, None]
         for i, block in enumerate(self.decoder):
@@ -859,22 +772,6 @@ class Writer(nn.Module):
 
 
 class Guess(nn.Module):
-    """A turn of the guessing game per candidate list, as training plays it. tokens (lists, cands, L): each list's
-    truth first, then rivals of its formula (an all-padding row: none); formula and evidence: the lists' memory rows;
-    `turn` (lists,) in [0, 1): the draw that picks the turn; `order` (lists, `config.board`): a permutation, the
-    board slot each guess is shown in.
-
-    The network first reads every candidate with an empty board (no gradient). Its best `config.board` of them are
-    the board, the truth among them wherever it ranks it there. A game whose guesses are the network's own reaches
-    turn j (j guesses made, all misses) only if at least j of the board's rivals rank above the truth, and a hit on
-    that turn earns 1 / (j + 1): the turn is drawn in proportion to that among the turns the game reaches
-    (`turn_cdf`), and the board's best j rivals are ruled out. Then, with gradient, the network reads the truth
-    given that board. The slots are shuffled because the order would otherwise tell the network's own first choice,
-    which is the truth on nine in ten of the molecules it is fitted on and far fewer of any other.
-
-    Returns per list: the truth's `teacher_sums` given the board (lists, 2), its negative log likelihood under the
-    empty board (lists,), how many rivals the empty-board reading put above it (lists,), and the turn (lists,)."""
-
     def __init__(self, model: Writer):
         super().__init__()
         self.model = model
@@ -906,19 +803,15 @@ class Guess(nn.Module):
 
 
 def config_of(saved: dict) -> WriterConfig:
-    """A checkpoint's configuration. `judge` (a scoring head, retired: ABLATIONS.md 2026-11-16) is dropped: a
-    checkpoint trained without it is a writer of today's code."""
     if saved.get("judge"):
         raise ValueError("a checkpoint with the retired judge head")
     return WriterConfig(**{k: v for k, v in saved.items() if k != "judge"})
 
 
 def token_nll(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:
-    """Per target token: its next-token negative log likelihood (0 on padding), (B, L) fp32."""
     nll = F.cross_entropy(logits.float().flatten(0, 1), targets.flatten(), ignore_index=pad, reduction="none")
     return nll.view(targets.shape)
 
 
 def teacher_sums(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:
-    """Per row: summed next-token negative log likelihood and target count, (B, 2) fp32."""
     return torch.stack([token_nll(logits, targets, pad).sum(1), (targets != pad).sum(1).float()], 1)

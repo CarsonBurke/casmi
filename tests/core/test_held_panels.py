@@ -1,6 +1,3 @@
-"""`casmi.data.held_panels`: the training exclusion holds a scan when its structure is held (by key, by guard
-corpus row or by a held scaffold) or when the guard lists the scan itself, and refuses tables it was not bound to."""
-
 import hashlib
 import json
 
@@ -18,15 +15,12 @@ def _write(df: pl.DataFrame, path) -> tuple:
 
 
 def _scans(rows, spec_ids, owners) -> pl.DataFrame:
-    """A reference scan table: the store's physical rows, their release IDs and owners."""
     return pl.DataFrame({"spectrum_row": pl.Series(rows, dtype=pl.UInt32), "spec_id": pl.Series(spec_ids, dtype=pl.UInt32),
                          "mol_id": pl.Series(owners, dtype=pl.UInt32)})
 
 
 @pytest.fixture
 def corpus(tmp_path):
-    """Five structures; store rows 0-7. Structure 1 is a guard truth, 3 shares a held scaffold, row 6 is a listed
-    reference scan of the otherwise free structure 4."""
     root = tmp_path / "corpus"
     (root / "spectra_store").mkdir(parents=True)
     pl.DataFrame({"spec_id": pl.Series(range(8), dtype=pl.UInt32),
@@ -90,8 +84,6 @@ def test_a_held_row_must_match_its_corpus_record(corpus, guard, tmp_path, monkey
 
 
 def test_an_owner_outside_the_corpus_is_held_by_key(corpus, guard, tmp_path, monkeypatch):
-    """Bench's supplement owners carry bench-local mol ids past the corpus's: their key holds the corpus scans of
-    that key (K2: row 3) and their mol id is not reported as a corpus mol."""
     held, scans, scaffolds = guard
     owners = _write(pl.DataFrame({"mol_id": pl.Series([99, 98], dtype=pl.UInt32), "key": ["K2", "KX"]}),
                     tmp_path / "owners.pq")
@@ -104,7 +96,6 @@ def test_an_owner_outside_the_corpus_is_held_by_key(corpus, guard, tmp_path, mon
 
 
 def test_a_missing_id_inside_the_corpus_range_is_refused(corpus, guard, tmp_path, monkeypatch):
-    """Only ids past the corpus's are bench-local; a gap inside the corpus's range is a broken table."""
     held, _, scaffolds = guard
     for table in (corpus / "structures.parquet", corpus / "spectra_store/meta.parquet"):
         pl.read_parquet(table).filter(pl.col("mol_id") != 2).write_parquet(table)
@@ -137,8 +128,6 @@ def test_the_bound_series_guard_tables_are_the_ones_on_disk():
 
 def test_listed_scans_are_found_by_store_row_and_checked_against_both_identities(corpus, guard, tmp_path,
                                                                                monkeypatch):
-    """A listed scan is the store row its spectrum_row names, where its release ID and owner must agree; a row past
-    the store's end must be a scan the store does not hold."""
     held, _, scaffolds = guard
     meta = pl.read_parquet(corpus / "spectra_store/meta.parquet")
     meta.with_columns(spec_id=pl.col("spec_id") + 100).write_parquet(corpus / "spectra_store/meta.parquet")

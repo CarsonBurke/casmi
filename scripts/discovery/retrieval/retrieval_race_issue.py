@@ -1,5 +1,3 @@
-"""Price the exposed TRAIN catalogue with three matched conditional-race Duplex networks."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -170,4 +168,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

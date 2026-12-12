@@ -1,5 +1,3 @@
-"""Cross-fitted recurring atom composition counts, preserving calibration populations."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ SHIFT = 20 + FOLD_BITS
 
 @njit(cache=True)
 def _count(packed, result):
-    """Count every donor once if any contributing occurrence remains admissible."""
     i = 0
     while i < len(packed):
         j = i + 1

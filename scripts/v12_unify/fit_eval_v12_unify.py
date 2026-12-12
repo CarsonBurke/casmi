@@ -1,17 +1,3 @@
-"""Fit & evaluate `v12-Unify` (Gap A Zero-Shift/Gated Arm2 + Gap B WF+CF OOD Blend & cf_v12 + SwapGuard).
-
-Strict compliance:
-  - ZERO sealed H2 access (every path guarded by `check_unsealed`),
-  - ZERO NIST, ZERO `pc_sids`, ZERO DB popularity priors (`assert_no_forbidden_features`),
-  - Low-DOF, L2-regularized, monotone-constrained fit strictly via 5-fold family-grouped OOF CV
-    on `W1 ALL` (`2,736q`: `C1+C2+C3`),
-  - Zero-fit evaluation on `H1` (`154q`, `0%-CE` Orbitrap), `NP500` (`500q` overall +
-    `[M+Na]+` `n=174`, `has_negative=True` `n=136`, `ce_present=False` `n=320`, `ce_present=True` `n=180`),
-    and `SwapGuard` (`NP500-perm`: `perm <= 0.100, med_rho <= 0.250`),
-  - Exact 5,000-draw paired family-cluster bootstraps vs BOTH deployed `v8-release` (`0.526` LB)
-    AND incumbent `v11-Unify` (`configs/v11_unify_bundle.json`, evaluated identically on the same folds/panels).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -524,7 +510,7 @@ def _evaluate_v12_arm(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--cache-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/caches")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_arm2_c1_20261203")
     ap.add_argument("--export-bundle", type=Path, default=None, help="Optional path to export winning bundle JSON")

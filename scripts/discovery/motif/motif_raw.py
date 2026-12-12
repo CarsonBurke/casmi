@@ -1,5 +1,3 @@
-"""Run independent motif checkpoints on exactly the prospective raw precursor hypotheses."""
-
 from __future__ import annotations
 
 import argparse
@@ -50,8 +48,6 @@ def binding(fit, bank, layout):
 
 
 class Query:
-    """Give the original shared projector an index for each raw window without per-tile transfers."""
-
     def __init__(self, x, routing):
         self.x = x
         self.routing = routing
@@ -76,7 +72,6 @@ def routed(queries, layout, windows):
 
 
 def store(prices, block, a, b, span):
-    """Copy only the eligible logical owner slots of a dense rectangular product."""
     require(b - a == block.shape[-1] and block.shape[:2] == (len(span.owners), len(prices)), "bad raw tile")
     for row, src, dest, width in span.copies:
         prices[:, dest : dest + width].copy_(block[row, :, src : src + width])
@@ -102,7 +97,7 @@ def tape(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     parser.add_argument("--fit", required=True)
     opts = parser.parse_args()

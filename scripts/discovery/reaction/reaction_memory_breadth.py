@@ -1,5 +1,3 @@
-"""Training-only homolog exclusion and measured isomer ratio controls on B4."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

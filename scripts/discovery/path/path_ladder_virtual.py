@@ -1,12 +1,3 @@
-"""Attach oriented neutral moments and exact primary-only ambiguity to a path table.
-
-Use attach(t) for raw or supplied FIT, attach(t, role) on supplied eval and
-attach(t, role, virtual) on observed eval. Existing batch and proof fields
-stay unchanged. t.ladder(ids,b) returns uint8 [C,2,32] and t.primary(ids,b)
-returns float32 [2*C] natural log counts in the same packed K1 order.
-Pass rows.ids instead of physical ids when training on cross-formula FIT.
-"""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -140,8 +131,6 @@ class Primary:
 
 
 class _Block(path_device._Bytes):
-    """A subspan of one immutable archive concatenation."""
-
     def __init__(self, x):
         self.data = x
         self.cursor = 0
@@ -184,7 +173,6 @@ def _cross(store, proof):
 
 
 def attach(table, role="fit", virtual=None, *, stats=None):
-    """Return the same table with additive lookups. No mutation of table.proof."""
     start = perf_counter()
     require(role in primary.ROLES and role != "cross" and not hasattr(table, "primary"), "wrong table")
     doc = path_archive._receipt(primary.ROOT, PRIMARY, primary.binding())

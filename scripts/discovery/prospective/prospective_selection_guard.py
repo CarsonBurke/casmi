@@ -1,8 +1,3 @@
-"""One direct chemistry veto over an immutable sample of public structures.
-
-Only a diagnostic on this sample is admissible. No private roster participates.
-"""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Issue the deterministic measured input release from authenticated TRAIN owner bags."""
-
 from __future__ import annotations
 
 import hashlib

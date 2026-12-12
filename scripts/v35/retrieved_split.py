@@ -1,12 +1,3 @@
-"""Internal folds on the authenticated fold-1 TRAIN questions only.
-
-The custody loader must first exclude non-fit and uncertified owners and
-project foreign_owner_ids over every emitted candidate's keys and formula.
-This module uses no candidate rows, ranks, retrieval outcomes or targets.
-The split protects the projected skeletons and historical components. There
-is no Murcko scaffold or independent acquisition-copy proof in this table.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -41,7 +32,6 @@ def _text(s):
 
 
 def _links(table: pl.DataFrame):
-    """Yield namespaced equivalence links for every question, including misses."""
     require(
         isinstance(table, pl.DataFrame) and len(table) and set(FIELDS) <= set(table.columns),
         "incomplete TRAIN custody columns",
@@ -81,7 +71,6 @@ def _links(table: pl.DataFrame):
 
 
 def family_components(questions: pl.DataFrame) -> np.ndarray:
-    """Dense component IDs in row order, stable to question and alias permutations."""
     n = len(questions)
     parent = list(range(n))
     size = [1] * n
@@ -116,7 +105,6 @@ def family_components(questions: pl.DataFrame) -> np.ndarray:
 
 
 def family_split(questions: pl.DataFrame, n_folds=5) -> tuple[np.ndarray, np.ndarray]:
-    """Pack intact components largest-first. No stratification by labels or coverage."""
     components = family_components(questions)
     sizes = np.bincount(components)
     require(type(n_folds) is int and 2 <= n_folds <= len(sizes), f"only {len(sizes)} training components")
@@ -139,12 +127,6 @@ def family_folds(questions: pl.DataFrame, n_folds=5) -> np.ndarray:
 
 
 def train_masks(questions: pl.DataFrame, folds: np.ndarray) -> np.ndarray:
-    """Return [held fold, question] eligibility after purging whole training owners.
-
-    A training candidate matching a foreign held truth key, alias or formula
-    disqualifies every view of its source owner. The held questions and their
-    slates stay intact. Reject stale assignments and unresolved contacts.
-    """
     n = len(questions)
     require(
         isinstance(folds, np.ndarray)

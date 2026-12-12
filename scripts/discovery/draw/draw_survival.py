@@ -1,11 +1,3 @@
-"""Custody-only audit of two frozen 256-draw proposal arms.
-
-All attempts are compared with the release *at their own route*. A draw can
-witness both prefixes, but each has its own score cutoff. The only new chemistry
-is a bounded, memoized check of otherwise unresolved answer opportunities.
-No owner, generated spelling or score is written out.
-"""
-
 from __future__ import annotations
 
 import json
@@ -139,7 +131,6 @@ def decode(vocab, seq, cache):
 
 
 def project(arm, raw, frames, roster, selected, vocab, known, cache):
-    """Bind each published copy to the exact trajectory before matching any answer."""
     n = len(roster)
     require(raw.routes.equals(frames["routes"]), "changed routes")
     menus = resolve.formulas(raw.routes, n)
@@ -210,12 +201,6 @@ def heavy(sig):
 
 
 def pending(trials, known, held):
-    """Only unresolved combinations of owner and literal need chemistry.
-
-    A warm exclusion is conclusive. For cold inputs require the same heavy
-    elements and full formula prompt before any new structure is parsed. A
-    different H count with identical heavy elements needs its own upper bound.
-    """
     want, other = set(), set()
     for t in trials:
         if next(matches(t, known), None):
@@ -232,7 +217,6 @@ def pending(trials, known, held):
 
 
 def text_filter(pairs):
-    """chem.keys_sharing stage one. Unknown text signatures never exclude a pair."""
     if not pairs:
         return set()
     names = sorted({s for _, s in pairs} | {y.ref for y, _ in pairs})
@@ -246,7 +230,6 @@ def text_filter(pairs):
 
 
 def skeleton_filter(pairs, stats, limit):
-    """Stage two on distinct survivors using the shared certificate store."""
     if not pairs:
         return set(), set()
     names = sorted({s for _, s in pairs} | {y.ref for y, _ in pairs})
@@ -270,7 +253,6 @@ def skeleton_filter(pairs, stats, limit):
 
 
 def describe(pairs, known, held, store):
-    """Single parse per surviving literal, using exactly the issuance resolver."""
     requests = defaultdict(set)
     for y, s in pairs:
         requests[s].add(y.formula)
@@ -292,7 +274,6 @@ def describe(pairs, known, held, store):
 
 
 def audit(trials, known, limit=CAP):
-    """Bound work before any new key, and retain unresolved incidence by owner."""
     store = chem.MetricKeys()
     literals = sorted({d.literal for t in trials for d in t.draws})
     held = {

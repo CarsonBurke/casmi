@@ -1,11 +1,3 @@
-"""Historical bridge projection on the fixed, exposed 845-owner physical menus.
-
-load() has the same arrays as ion_bridge.load(role). Here sid is a local
-drawing id on the historical sorted literal axis, NOT a catalogue id. Use
-unique_sites() to gather matching site tensors. Rows of index refer to
-rel_live_inputs.History.selected(), including zero for every padded slot.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +73,6 @@ def _physical():
 
 
 def unique_sites():
-    """The original historical sites, with a leading pad to align to bridge.index."""
     return _physical()[3]
 
 
@@ -197,7 +188,7 @@ def load():
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--verify", action="store_true")
     with usage.Scope() as scope:
         if p.parse_args().verify:

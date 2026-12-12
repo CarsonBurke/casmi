@@ -1,26 +1,3 @@
-"""Local bond-lability forward model: the forward likelihood without a graph transformer or per-fragment MLP.
-
-Forward-v2 spends most of its compute on molecule-side work per fragment slot (a 7·256 → 512 → 256 MLP over
-pooled atom states, about 1.1M MACs a slot, about 500 slots a molecule) and a 6×256 graph transformer. Yet
-lost isomer pairs share about 70 % of their reachable intensity and differ in how it is distributed over common
-peaks (ABLATIONS ~l.785): which bonds break, which is mostly local chemistry. This model keeps the fragment
-vocabulary, the item set and the whole likelihood (`casmi.forward.model.mixture_likelihood`) and replaces the
-molecule side with:
-
-  atom states   sum of atom-feature embeddings, then `mp_layers` rounds of bond message passing (radius
-                `mp_layers` environments), width `d_atom`
-  cut term      sum over the fragment's cut bonds of an MLP of (inside atom, outside atom, bond features);
-                the first layer is applied per atom and gathered, so a cut costs one add and the nonlinearity
-  fragment      cut term + formula (log counts and presence) + cut-count + size (fraction of heavy atoms)
-                → `d_frag`
-  item head     per (spectrum, fragment): FiLM of the fragment vector by the acquisition condition, GELU,
-                linear to the 42 items (about d_frag × 42 MACs a pair against about 22k in v2)
-  noise gate    from the condition only: no structure-only lever to buy noise share for unexplained peaks
-
-About 6e4 parameters. Batches are the forward collator's (`casmi.forward.data`), so training, scoring and the
-ranking evaluator run unchanged; the graph-only fields (pair codes) are ignored.
-"""
-
 from __future__ import annotations
 
 import math
@@ -87,7 +64,6 @@ class LocalForwardModel(nn.Module):
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
     def atom_states(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
-        """(tokens, d_atom) local environment states; global and padding tokens stay zero."""
         atom = (batch["tok_kind"] == 2)[:, None]
         h = embed_sum(batch["tok_feat"], self.atom_emb) * atom
         bt, bf = batch["bond_tok"], batch["bond_feat"]

@@ -1,5 +1,3 @@
-"""Directional neighborhoods on chains, triangles, branches and quotient roots."""
-
 import pytest
 import torch
 import torch.utils._triton

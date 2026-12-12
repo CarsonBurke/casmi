@@ -1,5 +1,3 @@
-"""Deployment-only closure of measured C, excluding all replay and grading modules."""
-
 from scripts.discovery import observed_bundle_stage as base
 
 

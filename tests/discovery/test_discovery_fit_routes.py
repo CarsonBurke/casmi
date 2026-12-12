@@ -1,5 +1,3 @@
-"""Tiny direct comparisons before closing the observed FIT role."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Attribute a historical cross-system contrast at locked scores. All W1 decisions exposed."""
-
 import json
 from pathlib import Path
 

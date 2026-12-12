@@ -1,5 +1,3 @@
-"""Literal per-owner likelihoods independent of the ragged training reductions."""
-
 import math
 
 import numpy as np

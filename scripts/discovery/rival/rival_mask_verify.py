@@ -1,5 +1,3 @@
-"""Check appended graph/bridge/ring tables and all compact view addresses on device."""
-
 from time import perf_counter
 
 import numpy as np

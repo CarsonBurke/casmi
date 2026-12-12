@@ -1,11 +1,3 @@
-"""Reuse physical ring coordinates across K1 menus without reading any peaks or answers.
-
-This is a local build optimization. Deployment starts from the compressed
-catalogue alone through ion_two_cut_raw.inventory(..., cached=False). The
-same physical id gets identical coordinates on both paths. Never export
-training menu membership to the model or candidate policy.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -112,7 +104,6 @@ def _novel(single, slots, stats):
 
 
 def inventory(single, *, stats=None):
-    """Project all sites on the requested physical order, reusing overlapping coordinates."""
     sid = single.sid
     require(
         getattr(single, "role", "") != "historical"

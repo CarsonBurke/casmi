@@ -1,5 +1,3 @@
-"""Generator holdouts stay metric-disjoint while repairs preserve aligned artifacts."""
-
 from __future__ import annotations
 
 import hashlib

@@ -1,5 +1,3 @@
-"""Conditional site accuracy and conserved opportunity bookkeeping."""
-
 import numpy as np
 
 from scripts.discovery import analog_memory_localization as inspect

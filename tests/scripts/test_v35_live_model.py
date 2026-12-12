@@ -1,5 +1,3 @@
-"""CPU parity and input isolation for the live four-arm scorer, using generated tensors only."""
-
 import hashlib
 import io
 

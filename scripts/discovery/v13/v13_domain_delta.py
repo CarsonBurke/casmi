@@ -1,5 +1,3 @@
-"""Count exact guided admissions, displacements and opportunity for seed-set union."""
-
 import argparse
 import json
 

@@ -1,5 +1,3 @@
-"""Public development inputs for scoring the retained Direct union without any truth fields."""
-
 import json
 from pathlib import Path
 
@@ -52,7 +50,6 @@ def raw_inputs():
 
 
 def radius_two(tab, writer):
-    """Read the same literal R2 bytes as Spec2FP. No shared append operations."""
     from casmi.chem import morgan_cache
     from scripts.discovery.refit_structure_build import _packed
 

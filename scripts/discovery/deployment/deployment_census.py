@@ -1,5 +1,3 @@
-"""Opaque custody glue and aggregate opportunity in the public acquisition store."""
-
 from __future__ import annotations
 
 import json

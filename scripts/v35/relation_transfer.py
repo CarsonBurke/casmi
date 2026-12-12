@@ -1,5 +1,3 @@
-"""Independent, post-issue grade of relation models on the Direct development panel."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ POPULATIONS = (
 
 
 def relation_scores(slots, available):
-    """Check the external pins and signed support before loading any masks or answers."""
     require(FIT and ISSUE, "unregistered fit or score issue")
     fit_path = ROOT / "fit/receipt.json"
     fit = json.loads(authenticated(fit_path, FIT))
@@ -141,7 +138,6 @@ def placements(c, formulas, gates, prior, predictions, labels):
 
 
 def paired(c, cells, outcomes, previous, pairs, *, draws=8192):
-    """Reproduce all prior exact contrasts without recomputing their subgroup reports."""
     old_pairs = [tuple(k.split(" - ")) for k in previous]
     mix = {k: cells[k] for k in ("v13_C1C2", "c3")}
     joint = judge.intervals(c.family, mix, outcomes, old_pairs + pairs, draws=draws)

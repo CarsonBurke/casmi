@@ -1,5 +1,3 @@
-"""One frozen Structure pass on the sealed, complete H-exchange proposals."""
-
 import argparse
 import mmap
 from time import perf_counter
@@ -94,7 +92,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("products")
     args = p.parse_args()
     refit_model.configure()

@@ -1,5 +1,3 @@
-"""No real data. Exercise the exact controls around the archived v13 refit."""
-
 import json
 from dataclasses import replace
 

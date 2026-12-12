@@ -1,10 +1,3 @@
-"""Pool four rooted site codes into channel evidence with a shared background.
-
-The candidate's sites are unordered. A live site has four strictly positive
-indices in the query's score table. Four zeros denote an absent site. Keep
-scores and reductions in FP32 through each log partition and gradient sum.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -27,7 +20,6 @@ def _check(table: Tensor, codes: Tensor) -> None:
 
 
 def reference(table: Tensor, codes: Tensor) -> Tensor:
-    """Independent PyTorch oracle. Cast before gathering so shared gradients sum in FP32."""
     _check(table, codes)
     if (
         codes.device.type == "cpu"
@@ -152,7 +144,6 @@ class _Pool(torch.autograd.Function):
 
 
 def pool(table: Tensor, codes: Tensor) -> Tensor:
-    """Return FP32 [B,K,48] means, marginal evidence and cyclic pair interactions."""
     if table.device.type == "cpu":
         return reference(table, codes)
     _check(table, codes)

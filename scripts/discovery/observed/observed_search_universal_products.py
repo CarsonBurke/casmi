@@ -1,5 +1,3 @@
-"""Apply the frozen product response uniformly to catalogue-free elemental menus."""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +43,6 @@ def binding():
 
 
 def combine(sets):
-    """Distinct exact elemental choices in stable owner order, retaining origin arms."""
     q, a, t = np.nonzero(sets["atoms"][:, :, :, 0])
     v = sets["atoms"][q, a, t]
     terms = sets["terms"][q, a, t]
@@ -163,7 +160,6 @@ def projection(role, batch, raw, x):
 
 
 def orders(x, n, depth=issue.rank.DEPTH):
-    """Reprice each fixed list separately, then the full union."""
     q = x["owner"]
     key = isomers.formula_keys(x["atoms"])
     off = np.r_[0, np.bincount(q, minlength=n).cumsum()]

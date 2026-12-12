@@ -1,5 +1,3 @@
-"""Independent dense oracle over tiny ragged rows for the streaming consensus judge."""
-
 from types import SimpleNamespace
 
 import numpy as np

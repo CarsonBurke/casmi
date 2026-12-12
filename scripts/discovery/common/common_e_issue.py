@@ -1,5 +1,3 @@
-"""Authenticated CPU packing, then one full-menu inference pass on the prepared evidence."""
-
 from __future__ import annotations
 
 import argparse
@@ -154,7 +152,6 @@ def restore(flat, order):
 
 
 def proof(bags):
-    """One actual query and the first query without selected ions against the native v32 scorer."""
     import sys
     from importlib.util import module_from_spec, spec_from_file_location
 
@@ -281,7 +278,7 @@ def issue(arm, prepared):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("task", choices=("prepare", "issue"))
     parser.add_argument("arm", choices=e.ARMS)
     parser.add_argument("digest")

@@ -1,5 +1,3 @@
-"""Retrospective support bounds on two exposed panels. No inference policy."""
-
 import argparse
 import json
 from types import SimpleNamespace
@@ -23,7 +21,6 @@ PINS = {
 
 @njit(cache=True)
 def classes(sites, index, same, slot):
-    """Exact equality of sorted packed atom states. Include all padding."""
     keys = np.empty((len(sites), 48), np.uint32)
     ready = np.zeros(len(sites), np.bool_)
     out = np.zeros_like(same)
@@ -129,7 +126,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ROLES)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

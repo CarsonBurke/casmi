@@ -1,5 +1,3 @@
-"""Open exposed labels only after verifying the calibrated reader and measured offers."""
-
 import json
 from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Prove the worker consumes exactly the published fit complement."""
-
 import hashlib
 import json
 from pathlib import Path

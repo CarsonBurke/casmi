@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Equal-Evidence Stage-A (`DB + SA_edit + SA_wri`) Scoring with SpecDelta v2 + SpecUni v31 Stage-1.
-
-Builds `data/tmp/issuer_v23_equal_sawri_20261206/export/{w1,h1,np500,sg_right,sg_perm}.parquet`
-with 100% finite `sdelta_score` and `su31_{score,ll_fwd,r_cross,s_duel}` coverage across ALL
-Stage-A (`DB + SA_edit + SA_wri`) rows on all 5 slates (symmetrically on `sg_right` and
-registered `table_perm` `sg_perm`).
-
-Stages:
-  1. `prep_sdelta` (CPU via `cpujob`): ensure the 56 missing valid SMILES are in `mol_cache`,
-     then prepack 44-dim `SpecDelta v2` features (`x.npy`, `valid.npy`, `meta.parquet`) for
-     all 5 Stage-A slates.
-  2. `score_sdelta` (GPU via `mlq --priority 2` + `gpuscope --mem 8G --vram 4`): score all 5
-     prepacked slates in FP16 with `runs/specworld/specdelta_v2/current/best.pt`.
-  3. `score_su31` (GPU via `mlq --priority 2` + `gpuscope --mem 12G --vram 8`): score all 5
-     Stage-A slates in FP16 (`cap120k, chunk_k=24`) with `runs/specuni/v31_fullcorpus_stage1/ema_stage2a.pt`
-     using zero-copy `GatheredStore(MolStore(mol_cache))`.
-  4. `merge` (CPU, also auto-run at end of `score_su31` if `sdelta_scores` exist): join
-     `su31_*` and `sdelta_score` on `(qid, ik14)` and fail-closed assert 100.00% finite
-     coverage on `DB + SA_edit + SA_wri` across all 5 slates.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +63,6 @@ SG_PERM_QUERIES_PATH = DATA / "tmp/verifier_20261122/np500/table_perm/queries.pa
 
 
 def _sha256_file(path: Path) -> str:
-    """Compute hex SHA-256 of `path` in 1 MiB chunks."""
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -99,7 +77,6 @@ def _write_specuni_provenance(
     ckpt_sha256: str,
     panels: tuple[str, ...] = PANELS,
 ) -> Path:
-    """Write `<out_dir>/<pfx_tag>_provenance.json` binding checkpoint + per-slate parquet SHA-256s."""
     su_dir = out_dir / f"{pfx_tag}_scores"
     parquet_sha256: dict[str, str] = {}
     for p in panels:
@@ -124,8 +101,6 @@ def _verify_specuni_ckpt_provenance(
     ckpt_path: Path | None = None,
     panels: tuple[str, ...] = PANELS,
 ) -> str:
-    """Fail-closed check that `<pfx_tag>_provenance.json` exists and matches per-slate parquet SHA-256s
-    (and exact checkpoint SHA-256 when `ckpt_path` is provided)."""
     prov_path = out_dir / f"{pfx_tag}_provenance.json"
     if not prov_path.is_file():
         raise RuntimeError(
@@ -167,7 +142,6 @@ def _write_sdelta_packed_provenance(
     p_dir: Path,
     sg_perm_queries_path: Path = SG_PERM_QUERIES_PATH,
 ) -> Path:
-    """Write `<p_dir>/packed_provenance.json` binding `sg_perm` packed feature files to `table_perm/queries.parquet`."""
     prov = {
         "sg_perm_donor_sha256": _sha256_file(sg_perm_queries_path),
         "x_npy_sha256": _sha256_file(p_dir / "x.npy"),
@@ -183,8 +157,6 @@ def _verify_sdelta_packed_provenance(
     p_dir: Path,
     sg_perm_queries_path: Path = SG_PERM_QUERIES_PATH,
 ) -> dict:
-    """Fail-closed check that `sdelta_packed/sg_perm/packed_provenance.json` matches BOTH current
-    `table_perm/queries.parquet` AND the packed feature files on disk."""
     prov_path = p_dir / "packed_provenance.json"
     if not prov_path.is_file():
         raise RuntimeError(
@@ -222,8 +194,6 @@ def _verify_sdelta_sg_perm_provenance(
     *,
     min_diff_frac: float = 0.95,
 ) -> dict:
-    """Fail-closed check that `sdelta_scores/sg_perm.parquet` has a verified `sdelta_provenance.json`
-    sidecar matching registered `table_perm/queries.parquet` and is NOT a silent substitution of `sg_right`."""
     perm_path = sd_dir / "sg_perm.parquet"
     right_path = sd_dir / "sg_right.parquet"
     if not perm_path.is_file() or not right_path.is_file():
@@ -307,7 +277,6 @@ def _verify_sdelta_sg_perm_provenance(
 
 
 def _load_stagea_candidates(panel: str) -> pl.DataFrame:
-    """Return deduplicated `(qid, ik14, metric_key, smiles, formula, bucket)` for 100% of Stage-A."""
     enr = check_unsealed(ENRICHED_SLATES_DIR)
     src = check_unsealed(CLEAN_SLATES_DIR)
 
@@ -355,7 +324,6 @@ def _load_stagea_candidates(panel: str) -> pl.DataFrame:
 
 
 def _load_panel_queries_and_spectra(panel: str) -> tuple[pl.DataFrame, Path]:
-    """Return `(qdf[qid, spectra], spectra_dir)` for each of the 5 panels."""
     if panel == "w1":
         w1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/w1-input")
         bags = pl.read_parquet(w1_in / "bags.parquet").select("bag_id", "spectra")
@@ -390,7 +358,6 @@ def _load_panel_queries_and_spectra(panel: str) -> tuple[pl.DataFrame, Path]:
 
 
 def _ensure_stagea_in_mol_cache(mc, n_threads: int, panels: tuple[str, ...] = PANELS) -> int:
-    """Add any valid Stage-A SMILES missing from `mol_cache` (expected ~56 SMILES, <1s)."""
     all_smis: set[str] = set()
     for p in panels:
         df = _load_stagea_candidates(p)
@@ -407,7 +374,6 @@ def _ensure_stagea_in_mol_cache(mc, n_threads: int, panels: tuple[str, ...] = PA
 
 
 def run_prep_sdelta(out_dir: Path, n_threads: int, top_m: int = 8) -> dict:
-    """CPU stage: prepack 44-dim SpecDelta v2 features for 100% of Stage-A across all 5 slates."""
     t0 = time.monotonic()
     mc = mol_cache(DATA / "cache")
     n_added = _ensure_stagea_in_mol_cache(mc, n_threads=n_threads)
@@ -651,7 +617,6 @@ def run_prep_sdelta(out_dir: Path, n_threads: int, top_m: int = 8) -> dict:
 
 
 def run_score_sdelta(out_dir: Path, ckpt_path: Path = SDELTA_V2_CKPT) -> dict:
-    """GPU stage: score all 5 prepacked Stage-A slates in FP16 with SpecDelta v2 (~0.6 GiB VRAM)."""
     t0 = time.monotonic()
     sg_perm_packed_prov = _verify_sdelta_packed_provenance(
         out_dir / "sdelta_packed" / "sg_perm",
@@ -698,7 +663,6 @@ def _split_heavy_by_frags_store(
     frag_off: np.ndarray,
     max_frags_per_unit: int = 120_000,
 ) -> tuple[pl.DataFrame, list[pl.DataFrame]]:
-    """Split queries whose total candidate fragments exceed `max_frags_per_unit` into chunks."""
     rows_np = cdf["row"].to_numpy().astype(np.int64)
     n_frags = (frag_off[rows_np + 1] - frag_off[rows_np]).astype(np.int64)
     df_f = cdf.with_columns(pl.Series("_nf", n_frags))
@@ -734,7 +698,6 @@ def run_score_su31(
     max_frags_per_unit: int = 120_000,
     batch_queries: int = 2,
 ) -> dict:
-    """GPU stage: score all 5 Stage-A slates in FP16 (`cap120k, chunk_k=24`) with SpecUni."""
     t0 = time.monotonic()
     pfx = prefix if prefix.endswith("_") else f"{prefix}_"
     pfx_tag = pfx.rstrip("_")
@@ -897,7 +860,6 @@ def _compute_score_no_duel(
     beta_duel: float = 1.0,
     beta_duel_by_qid: dict[int, float] | None = None,
 ) -> pl.Series:
-    """Recover exact chunk-independent non-duel score `specuni_score - beta_duel[regime] * specuni_s_duel`."""
     if beta_duel_by_qid is not None and "qid" in df.columns:
         bd_expr = (
             pl.col("qid")
@@ -926,12 +888,6 @@ def _compute_heavy_qid_beta_duel(
     dmode: str = "none",
     s_max: int | None = None,
 ) -> tuple[float, dict[int, float] | None]:
-    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`.
-
-    Prefers the exact `specuni_regime_id` emitted by `score_specuni_panel` (computed from the exact
-    post-denoise, capped-`s_max` kept scans packed into `SpecUni.forward`), falling back to
-    `denoise_packed_spectra` + `select_diverse_scans` when `specuni_regime_id` is absent.
-    """
     beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
     beta_regime = getattr(model, "beta_regime", None)
     if beta_regime is None:
@@ -982,14 +938,6 @@ def _apply_intact_top32_duel(
     top_k: int = 32,
     overflow_stats: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
-
-    Selects Top-`top_k` candidates per heavy query strictly by exact chunk-independent
-    `(specuni_score - beta_duel[regime] * specuni_s_duel)` (deterministic tie-break by `ik14` ascending),
-    runs ONE intact forward pass per heavy query (`<= 32` candidates, zero chunk splitting!), and sets
-    non-finalists outside Top-`top_k` to `specuni_s_duel = NaN` and `specuni_score = score_no_duel`
-    so ZERO rows ever carry chunk-dependent duel scores.
-    """
     if not heavy_qids:
         return scored_df
     hq_set = set(int(q) for q in heavy_qids)
@@ -1047,8 +995,6 @@ def run_rescore_heavy_duel(
     max_frags_per_unit: int = 120_000,
     top_k: int = 32,
 ) -> dict:
-    """Fast GPU pass: replace chunk-dependent `s_duel` on the 890 split heavy queries
-    with a single intact Top-32 finalist duel pass, leaving unsplit queries 0.0 ULP untouched."""
     t0 = time.monotonic()
     pfx = prefix if prefix.endswith("_") else f"{prefix}_"
     pfx_tag = pfx.rstrip("_")
@@ -1195,7 +1141,6 @@ def run_merge_and_verify(
     sdelta_scores_dir: Path | None = None,
     specuni_ckpt: Path | None = None,
 ) -> dict:
-    """Merge `<prefix>_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
     pfx = prefix if prefix.endswith("_") else f"{prefix}_"
     pfx_tag = pfx.rstrip("_")
     exp_dir = out_dir / "export"
@@ -1270,7 +1215,7 @@ def run_merge_and_verify(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument(
         "--stage",
         type=str,

@@ -1,5 +1,3 @@
-"""Predeclared paired full-scan interventions, conditional on all numerical gates."""
-
 from __future__ import annotations
 
 import argparse
@@ -88,7 +86,7 @@ def assess(pin, role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("pin")
     p.add_argument("role", choices=event.ROLES)
     args = p.parse_args()

@@ -1,5 +1,3 @@
-"""Build the CPU bridge from generated weights and an isolated dummy V34 reader."""
-
 import hashlib
 import json
 import runpy

@@ -1,5 +1,3 @@
-"""Conditional fragment emission along common neutral-loss edges."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,12 +21,6 @@ SQRT_2PI = np.sqrt(2 * np.pi)
 
 @njit(cache=True)
 def loss_edges(mz: np.ndarray, sigma_ppm: float, sigma_abs: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return candidate parent peak and loss IDs as two (peaks, 2) int16 arrays.
-
-    Each child keeps the closest common-loss differences in propagated error
-    units. Edges run from larger to smaller measured m/z regardless of input
-    order. A negative ID indicates an unused slot.
-    """
     n = len(mz)
     parents = np.full((n, MAX_EDGES), -1, np.int16)
     losses = np.full_like(parents, -1)
@@ -61,7 +53,6 @@ def loss_edges(mz: np.ndarray, sigma_ppm: float, sigma_abs: float) -> tuple[np.n
 
 @njit(cache=True)
 def _valid_child(heavy, digits, row, parent_h, loss, formula, precursor, fragment, valence):
-    """Require a feasible neutral fragment, ion and remaining precursor complement."""
     fragment_valence = 0
     complement_valence = 0
     j = 0
@@ -85,13 +76,6 @@ def _valid_child(heavy, digits, row, parent_h, loss, formula, precursor, fragmen
 @njit(cache=True)
 def loss_evidence(mz, parent_ids, loss_ids, best_rows, best_h, best_mz, best_evidence, heavy, digits,
                   formula, precursor, fragment, valence, sigma_ppm, sigma_abs, signal, unconditional):
-    """Mix common-loss predictions into one same-carrier signal ratio per child.
-
-    A parent assignment's posterior weight includes the noise channel and
-    competing assignments in its unconditional signal. Predicted children
-    retain the carrier and subtract exact neutral products. Independent
-    parent likelihood is already in the ordinary peak score.
-    """
     output = unconditional.copy()
     for child in range(len(mz)):
         count = 0

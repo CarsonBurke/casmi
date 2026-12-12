@@ -1,5 +1,3 @@
-"""Measure frozen reaction contrasts, separately assessing uniform tie credit without an anchor."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 

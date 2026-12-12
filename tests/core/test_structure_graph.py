@@ -10,7 +10,6 @@ from casmi.structure.graph import CHARGE, HS, clipped, drawn_graph
 
 @pytest.mark.parametrize("smiles", [*SMILES, "[NH4+].[Cl-]", "C" * 70 + "O", "[O-][N+](=O)C", "[SiH4]"])
 def test_drawn_graph_is_the_store_featurisation(smiles):
-    """Clipped, a drawn graph's atoms are `atom_features`; its bonds are `bond_features`, in RDKit's order."""
     mol = Chem.MolFromSmiles(smiles)
     atoms, bonds, feats = drawn_graph(mol)
     np.testing.assert_array_equal(clipped(atoms), atom_features(mol))
@@ -40,15 +39,12 @@ GRAPH_SMILES = ["CCO", "c1ccccc1O", "C[N+](=O)[O-]", "[NH4+]", "[O-][S+2]([O-])C
 
 
 def _encoded(smiles: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    """molgraph records of `smiles` back to back, and their offsets (`casmi.molgraph`'s byte layout)."""
     from casmi.molgraph import encode
     parts = [encode(s) for s in smiles]
     return np.concatenate(parts), np.r_[0, np.cumsum([len(p) for p in parts])]
 
 
 def test_molgraph_record_is_drawn_graph_or_defers():
-    """A molgraph record read back is `drawn_graph`; where a clip may hide the exact value (4 H, charge +-2) it
-    defers to RDKit (None)."""
     from casmi.structure.graph import _molgraph_record
     data, off = _encoded(GRAPH_SMILES)
     deferred = []
@@ -80,7 +76,6 @@ def _graph_task(task: tuple[int, list[str]]) -> tuple[dict, dict]:
 
 
 def test_extend_appends_in_order_and_matches_rows(tmp_path):
-    """Rows appended in a given order through tasks are the rows `rows()` computes for the same SMILES."""
     from casmi.structure.graph import GROUPS, DrawnCache
     ordered = DrawnCache(tmp_path / "ordered")
     smiles = GRAPH_SMILES[::-1]

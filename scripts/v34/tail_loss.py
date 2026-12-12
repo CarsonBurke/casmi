@@ -1,26 +1,9 @@
-"""Complete-slate Plackett–Luce training surrogate for RR@25.
-
-In an exponential race with rates exp(score), condition on the truth's
-arrival time t in units of its own mean. Each rival independently arrives
-first with probability 1 - exp(-t * exp(rival - truth)). Delete that rival
-to obtain the value V(r) starting at rank r. Reinserting it adds its win
-probability times the adjacent swap V(r+1) - V(r), including 25 -> 26.
-This integrates over permutations without replacing E[1/r] by 1/E[r].
-"""
-
 import torch
 from torch import Tensor
 from torch.nn import functional as F
 
 
 def expected_rr25(scores: Tensor, target: Tensor) -> Tensor:
-    """Per-owner expected RR under noisy ranking, via deterministic quadrature.
-
-    scores [batch, keys] contains one logit per distinct metric key, padded
-    with -inf. target [batch] is a long slot index or -1 for an explicit miss.
-    Supply temperature-scaled logits. This is a training expectation, not
-    the tie-only evaluation metric. Cost is linear in width for fixed cutoff.
-    """
     if scores.ndim != 2 or not scores.is_floating_point():
         raise ValueError("expected floating [batch, keys] scores")
     if target.shape != scores.shape[:1] or target.dtype != torch.long:
@@ -49,12 +32,6 @@ def expected_rr25(scores: Tensor, target: Tensor) -> Tensor:
 
 
 def tail_loss(scores: Tensor, target: Tensor, miss_logit: Tensor) -> Tensor:
-    """Unreduced 1 - expected RR@25 plus Bernoulli NLL for absent truth.
-
-    miss_logit [batch] predicts log odds of absence, outside the race.
-    Misses retain unit ranking loss and train only the absence head.
-    Apply population weights to the returned owner losses.
-    """
     rr = expected_rr25(scores, target)
     miss = F.binary_cross_entropy_with_logits(miss_logit, (target == -1).to(rr.dtype), reduction="none")
     return 1 - rr + miss

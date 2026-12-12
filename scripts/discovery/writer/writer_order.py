@@ -1,5 +1,3 @@
-"""External judgment of a fixed archived V5 order where physical responses exist."""
-
 import json
 from pathlib import Path
 
@@ -19,7 +17,6 @@ RELEASE = "ee33dceca255c0b30e778f93ca917eb968dcf7a38b7caedd5aedfe4e86d1419f"
 
 
 def scores(rows):
-    """Only order and key matches enter the route comparison."""
     base = pl.col("score")
     writer = pl.col("writer_rank")
     base_rank = base.rank("average", descending=True).over("uid")

@@ -1,9 +1,3 @@
-"""Frozen analysis of movement from Global to Direct on the signed V5 proposal sets.
-
-The coefficient replacements and interventions use no targets. The external judge
-partitions by the route of the answer only after every key has been scored.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +26,6 @@ TARGET = choice.base.ROOT / "inverse_mechanism.json"
 
 
 def terms(menu, axis, fits):
-    """Held logit of each key and the sixteen differences to its Global terms."""
     x = menu.x["direct"]
     require(x.shape[1] == len(NAMES) and np.array_equal(x[:, :6], menu.x["global"]), "wrong features")
     base, direct = (attr.reconstruct(menu, axis, fits, k) for k in ("global", "direct"))
@@ -62,7 +55,6 @@ def blocks(change):
 
 
 def channel_shift(start, generated, base, direct):
-    """Per-key Direct minus Global log mass in each observed channel."""
     diff = np.zeros_like(base)
     for channel in (generated, ~generated):
         selected = np.flatnonzero(channel)
@@ -77,7 +69,6 @@ def channel_shift(start, generated, base, direct):
 
 
 def policies(menu, generated, base, direct, changes, clamp):
-    """Fixed treatments computed on the identical retained slate, before grading."""
     novel = menu.x["global"][:, 2].astype(bool)
     start, owner = menu.start, menu.owner
     search = np.where(novel, -np.inf, base)
@@ -97,7 +88,6 @@ def policies(menu, generated, base, direct, changes, clamp):
 
 
 def rank_accounting(start, truth, base, increments):
-    """Exact average marginal RR over orderings of the four coefficient groups."""
     k = len(BLOCKS)
     require(increments.shape == (len(base), k), "wrong design")
     included = (np.arange(1 << k)[:, None] >> np.arange(k)) & 1
@@ -113,7 +103,6 @@ def rank_accounting(start, truth, base, increments):
 
 
 def strongest_wrong(start, owner, truth, scores):
-    """Choose first in signed key order for exactly equal wrong scores. No tie-breaking in RR."""
     best = np.maximum.reduceat(np.where(truth, -np.inf, scores), start)
     rows = np.arange(len(scores))
     winners = np.minimum.reduceat(np.where(~truth & (scores == best[owner]), rows, len(rows)), start)
@@ -129,7 +118,6 @@ def distribution(x):
 
 
 def pair_summary(mask, answer, other, scores, change, raw, generated, route):
-    """Same two structures on both endpoints. Avoid moving the comparison pair mid-decomposition."""
     a, b = answer[mask], other[mask]
     if not len(a):
         return {"n": 0}

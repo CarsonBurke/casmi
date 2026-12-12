@@ -1,20 +1,3 @@
-"""Train IsoDiff-v2 (Differential Top-8 Finalist Arbitrator + Dual-Polarity / Multi-CE Self-Consistency)
-on strictly V4 zero-exposure same-origin K=8 slates with frozen Forward-v5-10xData-ZeroCE.
-
-Key design upgrades over SpecDuel v1 & ComplexJudge v1:
-  1. Frozen Forward-v5-10xData-ZeroCE backbone (SpecDenoise ABC, LatentCEEstimator, 8-head hybrid DAG,
-     domain-blind chemistry -> exact 0.0 ULP Zero-CE parity on H1!).
-  2. Exact WIDTH=8 same-origin rival slates (mined catalogue hard rivals + same-fold same-formula
-     component-disjoint measured isomers; ZERO edit / Writer-V5 origin shortcuts).
-  3. Polarity-stratified scan sampling (100% preservation of dual-polarity [M+H]+ & [M-H]- views).
-  4. Adversarial SAME-FORMULA foreign spectra (50% of foreign null controls have exact same formula
-     as the Top-8 slate, directly hardening SwapGuard & mass/formula-matched foreign swap!).
-  5. Direct non-dormant RR-weighted pairwise BCE/margin + Top-8 listwise CE + reciprocal flip +
-     foreign-spectrum null & balanced spectrum-support gate supervision.
-
-Strict compliance: ZERO sealed H2, ZERO NIST, ZERO pc_sids, strict V4 zero-exposure.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -143,7 +126,6 @@ def tile_shapes() -> tuple[IsoDiffTileShape, ...]:
 
 
 def _open_bank_direct(bank_dir: Path) -> tuple[SimpleDraws, SimpleAcqs]:
-    """Open V4 drawing & acquisition banks directly from disk (verified paths via check_unsealed)."""
     d_dir = check_unsealed(bank_dir / "drawings")
     a_dir = check_unsealed(bank_dir / "acquisitions")
     draws = SimpleDraws(
@@ -168,7 +150,6 @@ def _open_bank_direct(bank_dir: Path) -> tuple[SimpleDraws, SimpleAcqs]:
 
 
 def _rebind_physical_domains(acqs: SimpleAcqs, members: pl.DataFrame, owners: pl.DataFrame, raw_domains: np.ndarray) -> SimpleAcqs:
-    """Attach exact raw physical domain_id to PackedSpectra (matching Forward-v5 observation calibration)."""
     qids = owners["qid"].to_numpy()
     right = members.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "scan"})
     ordered = np.sort(right["scan"].to_numpy())
@@ -184,7 +165,6 @@ def _subsample_polarity_stratified(
     max_scans: int,
     seed_val: int,
 ) -> np.ndarray:
-    """Deterministically keep up to max_scans scans, GUARANTEEING both + and - polarities survive whenever present!"""
     n = len(scans)
     if n <= max_scans:
         return scans
@@ -228,8 +208,6 @@ def _pack_owners_numba(cost: np.ndarray, cap: np.ndarray, max_owners: int) -> np
 
 
 class IsoDiffFoldFeed:
-    """Strictly same-origin WIDTH=8 V4 fold feed with polarity-stratified scans & same-formula foreign controls."""
-
     def __init__(
         self,
         fold: int,
@@ -331,7 +309,6 @@ class IsoDiffFoldFeed:
         self.n_scan_peaks = np.diff(acqs.spectra.off)
 
     def select_epoch_owners(self, visit: int, *, validate: bool = False, e180_ratio: float = 0.28) -> np.ndarray:
-        """Select domain-rebalanced owners: 100% public NP/Orbitrap/QTOF + rotated hard/dual-pol E180."""
         eligible = (self.held == validate) & (self.cat_proposals[:, 0] >= 0)
         if validate:
             return np.flatnonzero(eligible)
@@ -768,14 +745,13 @@ def _validate_v4_held(
 
 
 def _save_trainable_ckpt(path: Path, model: IsoDiffV2, ema: EMA, cfg: IsoDiffV2Config, meta: dict) -> None:
-    """Save ONLY trainable IsoDiff-v2 weights (~2 MB) cleanly."""
     with ema.applied():
         sd = {k: v.detach().cpu() for k, v in model.state_dict().items() if not k.startswith("extractor.forward_v5.")}
     torch.save({"format": FORMAT, "config": {"model": asdict(cfg)}, "weights": sd, "meta": meta}, path)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--forward-v5", type=Path, default=DEFAULT_FWD5)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--epochs", type=int, default=3)

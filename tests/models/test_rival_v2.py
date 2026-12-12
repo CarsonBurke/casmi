@@ -1,5 +1,3 @@
-"""Synthetic controls for reference updates, channel comparison and gradient isolation."""
-
 from itertools import product
 
 import pytest

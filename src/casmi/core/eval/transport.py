@@ -1,10 +1,3 @@
-"""Which public-score differences can an uncertain monotone panel actually resolve?
-
-Reproduce the historical backtest with python -m casmi.eval.transport. Bounds
-describe compatible mappings at a specified residual budget. They do not imply
-a coverage probability for new systems. Keep unobserved scores out of fit().
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +37,6 @@ def _cells(rows: np.ndarray) -> np.ndarray:
 
 
 def _gap(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Maximum permitted increase f(x) - f(y) for monotone 1-Lipschitz f."""
     return np.maximum(0, (x[:, None, :] - y[None, :, :]).max(axis=2))
 
 
@@ -60,7 +52,6 @@ class Forecast:
 
     @property
     def worst_regret(self) -> np.ndarray:
-        """For each choice j, maximum public loss relative to an alternative i."""
         return self.upper_delta.max(axis=0)
 
 
@@ -72,13 +63,6 @@ class Envelope:
 
     @classmethod
     def fit(cls, cells: np.ndarray, public: np.ndarray) -> Envelope:
-        """Smallest uniform discrepancy allowing one monotone, nonexpansive mapping.
-
-        Necessity follows by applying the directional inequality to every pair.
-        Sufficiency follows from the extension f(q) = max_i(y_i - t - D(i,q)),
-        clipped to [0,1]. D satisfies the triangle inequality and vanishes if
-        its first argument is dominated, so this extension obeys both constraints.
-        """
         x = _cells(cells)
         y = np.asarray(public, dtype=float)
         if y.shape != (len(x),) or not np.all((y >= 0) & (y <= 1)):
@@ -87,14 +71,6 @@ class Envelope:
         return cls(x.copy(), y.copy(), float(t))
 
     def predict(self, cells: np.ndarray) -> Forecast:
-        """Sharp marginal score and pair difference bounds at the training radius.
-
-        A measured score can differ from f by t on either side of the contrast.
-        A query pair must satisfy the training-to-query bounds *and* its own
-        directional constraint. Each feasible assignment extends to all other
-        points by the same max construction as fit(). Distinct upper endpoints
-        need not be simultaneously attainable.
-        """
         q = _cells(cells)
         if q.shape[1] != self.x.shape[1]:
             raise ValueError("incompatible panel cells")
@@ -107,7 +83,6 @@ class Envelope:
 
 
 def conflicts(h: History) -> dict:
-    """Publish all reversals and a witness for the nonexpansive lower bound."""
     gap = _gap(h.x, h.x)
     difference = h.public[:, None] - h.public[None, :]
     i, j = np.nonzero((gap == 0) & (difference > 0))
@@ -264,8 +239,6 @@ def report(data: Path) -> dict:
 
 @dataclass(frozen=True)
 class FamilyOffsets:
-    """Allow a free additive intercept for each architecture. Only paired gains remain identified."""
-
     x: np.ndarray
     y: np.ndarray
     group: np.ndarray
@@ -288,7 +261,6 @@ class FamilyOffsets:
         return cls(x.copy(), y.copy(), ix, float(slack))
 
     def upper_delta(self, cells: np.ndarray) -> np.ndarray:
-        """Maximum public(i)-public(j) within one *new* family for each ordered pair."""
         q = _cells(cells)
         if q.shape[1] != self.x.shape[1]:
             raise ValueError("incompatible panel cells")
@@ -374,7 +346,6 @@ def within(data: Path) -> dict:
 
 
 def paired_stress(data: Path, comparison: dict) -> dict:
-    """Stress an in-memory screen.compare result, retaining its original receipt bindings."""
     if comparison["allow_promotion"] is not False or comparison["bindings"].keys() != {"control", "trial"}:
         raise ValueError("expected a pair of development receipts")
     scores = comparison["scores"]
@@ -407,7 +378,7 @@ def paired_stress(data: Path, comparison: dict) -> dict:
 if __name__ == "__main__":
     import argparse
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
         "--within", action="store_true", help="Hold out entire families and score within-family deltas"

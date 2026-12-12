@@ -1,5 +1,3 @@
-"""Seal only new physical prefixes, fixed-menu Structure values and support overlap."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,8 +23,6 @@ MODELS = ("mixed", "balanced")
 
 
 class IssuingSweep(gate.Sweep):
-    """Resolve new ambiguities with the production key store, verifying the warm result."""
-
     def __init__(self):
         super().__init__()
         self.extensions = []
@@ -92,7 +88,6 @@ def binding(fit, issue):
 
 
 def original(role, old, report):
-    """The original orders need only their immutable prefix bytes, already replayed on the full bank."""
     require(role in gate.ROLES, "wrong raw role")
     root = gate.rank.issue.ROOT / role / "menu"
     signature = gate.observed_issue_release.PINS[role][-1]
@@ -163,7 +158,6 @@ def shared_control(orders, fixed):
 
 
 def boundary(orders, offsets):
-    """Refuse a truncated tie that could change credit in the paid prefix."""
     for name, m in orders.items():
         n = m.valid.sum(1)
         require(np.all(np.diff(m.scores, axis=1)[m.valid[:, 1:]] <= 0), "changed ranking order")
@@ -176,7 +170,6 @@ def boundary(orders, offsets):
 
 
 def split_channels(menu, values):
-    """Sample both contractions from the signed native tape at the same drawing addresses."""
     ids = menu.positions[menu.valid]
     require(
         values.ndim == 2
@@ -280,7 +273,6 @@ def run(fit, issue, usage_scope):
 
 
 def load(pin):
-    """Check all releases for both roles before any outcome is opened."""
     require(ROOT.resolve() == ROOT.absolute(), "indirect re-gate")
     doc = json.loads(rel_issue._read(ROOT / "receipt.json", pin, 1 << 20))
     cfg = doc["binding"]
@@ -319,7 +311,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("issue")
     args = parser.parse_args()

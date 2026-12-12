@@ -1,10 +1,3 @@
-"""One mixed physical reader. Attach only to a verified deployment plan.
-
-Rows.ids addresses both the physical scans (through a virtual owner map)
-and the K1 occurrence column. A shared drawing never shares observations.
-The source proof remains unchanged.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -55,7 +48,6 @@ DEPENDENCIES = tuple(
 
 
 def _columns():
-    """Authenticate recipes before any staging. Read only consumed fields."""
     path = issue.ROOT / "issue"
     doc = path_archive._receipt(path, PIN, issue.binding())
     current = path_archive._columns("deploy", path, issue.layout(doc), doc["files"])
@@ -99,7 +91,6 @@ def _columns():
 
 
 def _same(tensor, array, step):
-    """Include resident validation in the mount, bounded even for 154k scans."""
     if tensor.shape != array.shape or torch.from_numpy(np.empty(0, array.dtype)).dtype != tensor.dtype:
         return False
     return all(
@@ -195,7 +186,6 @@ def _verify(table, plan, doc, base, raw, physical):
 
 
 def _check_interning(sources, slots):
-    """Authenticate ordered cuts on both sides of shared chemistry."""
     raw = np.concatenate([b.sid[draw] for b, draw in zip(sources, slots.draws, strict=True)])
     require(len(raw) + 1 == len(slots.cut_off), "wrong merged dictionary")
     start = 0
@@ -256,7 +246,6 @@ def _mount(table, plan, owner, fields, offsets):
 
 
 def attach(table, planned, *, stats=None):
-    """Attach once after the production table is staged. Address all three by rows.ids."""
     started = perf_counter()
     require(not any(hasattr(table, k) for k in ("ladder", "primary", "scan_context")), "already mounted")
     doc, base, raw, columns = _columns()

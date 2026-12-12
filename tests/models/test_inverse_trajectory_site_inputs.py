@@ -1,5 +1,3 @@
-"""Native edge packing, directional transport and intact central segments."""
-
 from types import SimpleNamespace
 
 import numpy as np

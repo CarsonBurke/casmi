@@ -1,5 +1,3 @@
-"""Per-owner upper envelope over the whole source simplex under fixed isomer schedules."""
-
 import sys
 
 import numpy as np
@@ -18,7 +16,6 @@ PRICES = ("base", "conditional", "double", "absolute", "unbounded")
 
 
 def earliest(z, vertices, index):
-    """Indices in the original schedule; return optimistic ranks within this group."""
     gap = z - z[index]
     ahead = (gap > 0) | ((gap == 0) & (np.arange(len(z)) < index))
     relative = vertices - vertices[index]

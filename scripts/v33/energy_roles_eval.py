@@ -1,5 +1,3 @@
-"""Grade locked one-observation scores with one vote per owner, including singletons."""
-
 from __future__ import annotations
 
 import json

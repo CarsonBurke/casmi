@@ -1,5 +1,3 @@
-"""Conditional ceilings on the frozen, exposed products menus. No deployable decision rule."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ credit = cap.original.grade.round_grade.frozen.credit
 
 
 def rr(prices, offered, correct):
-    """Compare with a distinguished true score, excluded from the competitor mask."""
     above, tied = metric.place(prices, correct[:, None])
     better = (above & offered).sum(axis=1)
     equal = (tied & offered).sum(axis=1)
@@ -36,7 +33,6 @@ def peers(alias, truth):
 
 
 def ambiguity(prices, public, truth, alias, lead):
-    """Perfect class identification with an indifferent, baseline or public tie breaker."""
     i = np.arange(len(prices))
     rival = peers(alias, truth)
     size = rival.sum(axis=1)
@@ -56,7 +52,6 @@ def ambiguity(prices, public, truth, alias, lead):
 
 
 def conditional(prices, valid, group):
-    """Assign the entire unnormalised weight of the correct group to its answer."""
     require(np.all(group.any(axis=1)) and not np.any(group & ~valid), "invalid answer group")
     best = np.logaddexp.reduce(np.where(group, prices, -np.inf), axis=1)
     return rr(prices, valid & ~group, best)
@@ -200,7 +195,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=PINS)
     role = parser.parse_args().role
     dest = cap.ROOT / (role + "_ceilings.json")

@@ -1,9 +1,3 @@
-"""Conditional ordering of generated alternatives by evidence shared on each edge.
-
-The policy reads the frozen transformed Direct observations, never fitted
-Direct prices or a target rank. Build all edges before binding training labels.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -36,7 +30,6 @@ class Edges:
 
 
 def design(start, generated, direct, tape):
-    """Upper triangle of each actual generated slate, with no padding or guessed scores."""
     start, generated, direct = map(np.asarray, (start, generated, direct))
     n = len(generated)
     require(
@@ -103,7 +96,6 @@ def design(start, generated, direct, tape):
 
 
 def log_strength(n, left, right, margin):
-    """Log of 1/sum_j exp(-m_ij). Self contributes one and has no parameters."""
     den = np.zeros(n)
     np.logaddexp.at(den, left, -margin)
     np.logaddexp.at(den, right, margin)
@@ -111,7 +103,6 @@ def log_strength(n, left, right, margin):
 
 
 def objective(beta, oriented, first, index):
-    """Convex list loss. The self edge is implicit and contributes zero gradient."""
     s = -(oriented @ beta)
     peak = np.maximum(0, np.maximum.reduceat(s, first))
     z = np.exp(s - peak[index])
@@ -122,7 +113,6 @@ def objective(beta, oriented, first, index):
 
 
 def fit(x, first, name):
-    """x contains truth-oriented comparisons on training owners only."""
     from scipy.optimize import minimize
 
     arm = MODELS[name]
@@ -151,11 +141,6 @@ def fit(x, first, name):
 
 
 def crossfit(edges, truth, family, axis, active, fallback):
-    """Project each outer fit onto the held comparisons once.
-
-    D supplies a deterministic backup in folds with no supervised contests.
-    It never enters a fit. Owner and family labels are only used for splitting.
-    """
     start, owner = edges.start, edges.owner
     require(
         axis.shape == family.shape == active.shape == start.shape

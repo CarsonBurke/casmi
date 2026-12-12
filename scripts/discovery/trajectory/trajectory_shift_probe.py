@@ -1,5 +1,3 @@
-"""Check how many abstract distant distinctions reach actual displacement inputs."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ REFERENCE = "e3df9287ba7557c1dffe79c22569f5f30e556b834d903c9da74b3c3f631f1dfe"
 
 
 def sensitivity(adj, valid):
-    """Independent path energy relative to normalization by square root of degree."""
     n = (adj >= 0).sum(0).clip(1)
     power = reference = np.ones(len(valid))
     out = []

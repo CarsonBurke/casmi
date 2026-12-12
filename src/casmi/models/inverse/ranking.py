@@ -1,4 +1,3 @@
-"""Frozen query-group ranking on the training graph's exact static shape."""
 from __future__ import annotations
 
 import json
@@ -41,11 +40,6 @@ class CachedCandidates:
 
 
 class ShortlistEval(IsomerEval):
-    """Scores every supported candidate/acquisition pair without another CUDA graph.
-
-    Missing truth and unsupported candidates stay in the metric denominator. Scores
-    aggregate joint retrieval/cross evidence by mean over frozen acquisitions.
-    """
     def __init__(self, manifest_path: Path, spectra, shape, workers: int):
         manifest = json.loads(resolve(manifest_path).read_text())
         if manifest['status'] != 'ready':

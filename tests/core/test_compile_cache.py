@@ -1,5 +1,3 @@
-"""The persistent compile cache's use stamps and LRU prune (`casmi.compile_cache`), on a fake cache directory."""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +10,6 @@ from casmi import compile_cache as cc
 
 
 def put(base: Path, rel: str, size: int, age_h: float) -> Path:
-    """A file of `size` bytes at `base/rel`, and its entry (`cc.entry`) last used `age_h` hours ago."""
     p = base / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(os.urandom(size))
@@ -66,8 +63,6 @@ def test_prune_deletes_the_least_recently_used_down_to_the_budget_and_spares_rec
 
 @pytest.fixture
 def tracked(tmp_path, monkeypatch):
-    """The process's hook (`casmi` installs it on import) pointed at a fake cache under `tmp_path`, its stamps and
-    prune offers fresh."""
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cc, "_stamped", set())
     monkeypatch.setattr(cc, "_checked", set())
@@ -92,9 +87,6 @@ def test_the_root_is_inductors(tmp_path, monkeypatch):
 
 
 def test_a_use_stamps_its_entry(tmp_path, tracked):
-    """Reading any file of an entry, or listing an entry (a Triton bundle hit, before native code loads its
-    kernels), renews the entry's mtime once a process, so `prune` orders by use; files outside every entry, and
-    outside the cache, are left alone; the first use offers a prune."""
     entry = put(tmp_path, "fxgraph/ab/fkey/e", 10, 72)
     kernel = put(tmp_path, "triton/0/HASH/k.cubin", 10, 72)
     stale = put(tmp_path, "triton/0/OTHER/k", 10, 72)
@@ -178,10 +170,6 @@ def test_the_compile_pool_is_the_grant_or_fewer_where_asked(monkeypatch, asked, 
 
 @pytest.mark.parametrize("torch_first", [False, True])
 def test_importing_casmi_sizes_inductors_pool_to_mlqs_grant(torch_first):
-    """In a fresh interpreter, whichever of torch and casmi imports first: a job mlq granted 3 CPUs (and the pools
-    sized 8, as the venv's casmi_threads.pth does outside mlq; native pools at 1, as in the tests) compiles with 3
-    workers, and its children inherit 3: or fewer, where the runner's own cpuset (a cpujob's --threads 2) is smaller,
-    since the grant is at most the affinity and a child cannot widen its cgroup's cpuset."""
     import subprocess
     import sys
 
@@ -212,7 +200,6 @@ def test_a_pool_is_at_most_the_grant_and_the_unapproved_limit(monkeypatch, capsy
 
 
 def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):
-    """Kaggle runs omni.serve --workers 4 on its own 4 CPUs: the host's serve limit is not its."""
     monkeypatch.setattr(cc, "grant", lambda: 4)
     monkeypatch.delenv("MLQ_JOB_ID", raising=False)
     monkeypatch.delenv(cc.APPROVAL, raising=False)
@@ -220,9 +207,6 @@ def test_outside_mlq_a_pool_is_bounded_by_the_grant_only(monkeypatch):
 
 
 def test_the_audit_hook_stays_quiet_through_interpreter_shutdown():
-    """The hook outlives its module: a path event raised while modules are torn down (here a finaliser that lists a
-    directory as this module's globals are cleared) once raised from the hook ("argument of type 'NoneType' is not
-    iterable", 14 times a suite), so the hook stands down once the interpreter is finalizing."""
     import subprocess
     import sys
 

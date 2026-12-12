@@ -1,5 +1,3 @@
-"""Global reference exclusion union and matched raw training arms."""
-
 from __future__ import annotations
 
 import json

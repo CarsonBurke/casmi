@@ -1,5 +1,3 @@
-"""A signed training export may read only its own versioned spelling index."""
-
 from unittest.mock import Mock
 
 import pytest

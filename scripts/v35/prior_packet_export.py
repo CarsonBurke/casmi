@@ -1,9 +1,3 @@
-"""Export and verify the NumPy-only prior packet without opening any grade.
-
-All joins, component recovery and assignment of frozen coefficient rows
-happen here, outside the live scorer. Run under cpujob from the repo root.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +29,6 @@ SCHEMA = "casmi.v35.prior-packet-verification.v1"
 
 
 def projection():
-    """Recover only the named raw metadata for the original winning drawings."""
     meta, data = prior.load_with_receipt(PRIOR)
     ref = stripped.load(ROUTE)
     require(
@@ -86,7 +79,6 @@ def projection():
 
 
 def recover(x, value, *, generated):
-    """Refine the exact residual equations on active curation columns to machine precision."""
     drop = stripped.ROUTE.index(stripped.SEED) if generated else None
     beta, proof = stripped.solve_coefficients(x, value, drop)
     require(proof["rank"] == x.shape[1], "rank-deficient prior")
@@ -129,7 +121,6 @@ def packet(data, panel, c, r, seed):
 
 
 def issue(payload, data, panel, library, c, r, *, reverse=False):
-    """The scorer sees one coherent coefficient model, never a per-slot fold column."""
     pin = sha(payload)
     results = {k: np.empty(len(c)) for k in live.CONTROLS}
     owner = data["owner"]
@@ -153,7 +144,6 @@ def issue(payload, data, panel, library, c, r, *, reverse=False):
 
 
 def compare(data, keys, ref, got, c, r):
-    """All within-owner metric placements and deterministic score-then-key orders."""
     owner = data["owner"]
     report = {}
     for name in live.CONTROLS:
@@ -254,6 +244,6 @@ def main(verify):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--verify", help="Expected receipt SHA256 for read-only replay")
     main(parser.parse_args().verify)

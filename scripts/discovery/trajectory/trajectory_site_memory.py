@@ -1,10 +1,3 @@
-"""Audit how much directional chemistry reaches a trained K1 or ring rate.
-
-Only signed geometry, previously released measurements and model prices are
-used. A measured boundary is a site implicated by at least one compatible
-path. It need not be the entire explanation of an observed ion.
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +52,6 @@ def model_weights():
 
 
 def decode(name):
-    """Independent CPU transcription of the 32 physical channels."""
     e = name & 15
     degree = name >> 4 & 7
     h = name >> 7 & 7
@@ -121,7 +113,6 @@ def segments(length, initial):
 
 
 def incoming(words, ptr, width):
-    """Reference integer scatter. Derive ordered stars from immutable packed words."""
     shift = np.repeat(ptr[:-1], np.diff(ptr))
     start = shift + (words[:, 1] & 1023).astype(np.int32)
     n = (words[:, 1] >> 10 & 127).astype(np.int32)
@@ -138,14 +129,12 @@ def incoming(words, ptr, width):
 
 
 def intern(x):
-    """Exact partitions within the current comparison. No lossy hash."""
     out = np.ascontiguousarray(x)
     key = out.view(np.dtype((np.void, out.itemsize * out.shape[1]))).ravel()
     return np.unique(key, return_inverse=True)[1].astype(np.int32)
 
 
 def separation(code, neighborhood, pairs, depth=12):
-    """First directed shell at which either endpoint can be different."""
     first, other = pairs
     levels = np.full(len(first), depth + 1, np.int32)
     base = code.astype(np.uint32)
@@ -160,7 +149,6 @@ def separation(code, neighborhood, pairs, depth=12):
 
 
 def matching(sides, env, kind, ptr):
-    """Equal old inputs at both endpoints. Match orientations explicitly."""
     old = torch.cat((sides, env), dim=1).to(torch.bfloat16).view(torch.int16).numpy()
     direct = intern(old)
     membership = intern(np.stack((kind, direct, direct[np.arange(len(old)) ^ 1]), axis=1).astype(np.int32))
@@ -172,7 +160,6 @@ def matching(sides, env, kind, ptr):
 
 
 def legacy(sites, whole, rows, draw, kind):
-    """Decode native endpoint tensors, including the CPU two-shell oracle."""
     n = len(rows)
     old = torch.zeros((n, 2, 32))
     env = torch.zeros_like(old)
@@ -323,13 +310,6 @@ def projections(model, batch, history, rounded):
 
 
 def covariance(states, pass_through, adj, start):
-    """Pathwise second moments of the projected six-step chemistry response.
-
-    Keep a covariance per directed edge. Contributions are added separately,
-    retaining the actual degree normalization of each branch. In a tree the
-    trace is the sum of squares of all paths contributing to the derivative.
-    In a cycle this omits interference between paths that revisit an edge.
-    """
     c = start.copy()
     ref = start.trace(axis1=1, axis2=2)
     transpose = adj[:, np.arange(len(ref)) ^ 1] ^ 1

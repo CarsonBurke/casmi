@@ -1,5 +1,3 @@
-"""Audit native ring-vs-connectivity exceptions on W1 literals, with no labels or score access."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

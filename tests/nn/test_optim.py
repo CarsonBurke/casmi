@@ -17,7 +17,6 @@ def test_polar_express_orthogonalises(shape):
 @cuda
 @pytest.mark.parametrize("shape", [(48, 96), (96, 48)])
 def test_muon_matches_torch_muon(shape):
-    """Three steps (momentum included) against torch.optim.Muon, wide and tall weights (the out/in factor)."""
     torch.manual_seed(0)
     p0 = torch.randn(*shape, device="cuda")
     grads = [torch.randn(*shape, device="cuda") for _ in range(3)]
@@ -77,8 +76,6 @@ def test_normuon_step_matches_reference(shape):
 
 @cuda
 def test_muon_refuses_a_stack_whose_weights_change():
-    """Two same-shape weights share a stack and its state rows; a step where one has no gradient would move the
-    other onto its momentum row, so it raises (a head its loss skips needs its own optimiser)."""
     a, b = (torch.nn.Parameter(torch.randn(16, 16, device="cuda")) for _ in range(2))
     opt = Muon([a, b], lr=0.02)
     a.grad, b.grad = torch.randn_like(a), torch.randn_like(b)
@@ -92,9 +89,6 @@ def test_muon_refuses_a_stack_whose_weights_change():
 @pytest.mark.parametrize("stacked", [False, True])
 @pytest.mark.parametrize("normuon", [False, True])
 def test_row_blocks_step_as_separate_matrices(normuon, stacked):
-    """Two fused (3d, d) weights split into 3 row blocks each step exactly as their six (d, d) blocks would as
-    weights of their own (Q, K and V orthogonalised separately, each at its own shape scale), in the gathering path
-    and in the standing stacks (`stacked`, where the (2, 3d, d) stack is viewed as (6, d, d))."""
     torch.manual_seed(0)
     d = 32
     p0 = [torch.randn(3 * d, d, device="cuda") for _ in range(2)]
@@ -120,10 +114,6 @@ def test_row_blocks_step_as_separate_matrices(normuon, stacked):
 
 @pytest.mark.parametrize("module", ["casmi.optim", "casmi.training"])
 def test_import_compiles_nothing(monkeypatch, module):
-    """Serving imports casmi.optim through shared training code (casmi.training), on an older torch (the Kaggle
-    image's 2.10) whose `torch.compile` lacks arguments the step uses, and a compile at import would load Dynamo into
-    every importer; the Muon step and the fused EMA compile on first use, never at import. The module runs as a
-    private copy: reloading it itself would leave every other test with a second `Muon` (or `EMA`) class."""
     import importlib
     import importlib.util
 
@@ -148,9 +138,6 @@ def _stack_fixture(stacked: bool, normuon: bool):
 @cuda
 @pytest.mark.parametrize("normuon", [False, True])
 def test_stacked_muon_is_bitwise_the_gathering_one(normuon):
-    """`stacked=True` keeps each shape's weights and gradients as rows of standing stacks; four steps (momentum and
-    NorMuon's second moment included, two groups, a shape split across them) leave every weight and every state
-    tensor bitwise as the gathering step does, with gradients written in place as a trainer does."""
     runs = [_stack_fixture(stacked, normuon) for stacked in (False, True)]
     for p in runs[0][0]:
         p.grad = torch.zeros_like(p)
@@ -197,8 +184,6 @@ def test_stacked_muon_survives_backward_and_zero_grad_and_refuses_replaced_grads
 
 @cuda
 def test_fused_ema_is_bitwise_the_eager_one():
-    """Mixed shapes and dtypes' worth of parameters, five updates from a warm start, against eager foreach ops; and
-    inside a CUDA graph (as a captured train step runs it)."""
     from casmi.training import EMA
 
     torch.manual_seed(0)
@@ -229,9 +214,6 @@ def test_fused_ema_is_bitwise_the_eager_one():
 
 @cuda
 def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_ones():
-    """A captured train step (gradients by `torch.autograd.grad` copied into standing
-    `.grad`, NorMuon + AdamW from `make_optimizers`, the EMA), captured in a CUDA graph and replayed on new batches:
-    stacked NorMuon with the fused EMA leaves weights, averages and optimiser state bitwise as the shipped path."""
     from types import SimpleNamespace
 
     from casmi.training import EMA, make_optimizers
@@ -295,8 +277,6 @@ def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_o
 
 @cuda
 def test_autotuned_normuon_is_the_exact_one_to_rounding():
-    """`autotune=True` changes only which kernels multiply: one step from the same state lands within the scale of
-    bf16 rounding of the exact update (the eager maths against the compiled one), not bitwise required."""
     import casmi.optim as O
 
     torch.manual_seed(0)

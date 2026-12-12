@@ -1,8 +1,3 @@
-"""`casmi.transformer.AttnRes` (full attention residuals over a block stack) and its molecule-encoder wiring
-(`ForwardConfig.attn_res`): at zero pseudo-queries it is the sum residual, so a sum-residual trunk loads into it
-unchanged; its queries learn; its depth entropy reads 1 at uniform weights. And `TransformerBlock.forward`, now
-written through its branches, is unchanged for every other user. CPU only."""
-
 import math
 
 import pytest
@@ -17,7 +12,6 @@ B, N, D, H, LAYERS = 3, 7, 32, 4, 3
 
 
 def _blocks(seed: int = 0) -> torch.nn.ModuleList:
-    """Blocks with nonzero output projections (zero_init=False): each branch writes to the stream."""
     torch.manual_seed(seed)
     return torch.nn.ModuleList(TransformerBlock(D, H, 2, zero_init=False) for _ in range(LAYERS)).double().eval()
 
@@ -31,7 +25,6 @@ def _bias() -> torch.Tensor:
 
 
 def _reference_block(block: TransformerBlock, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """The block's forward as it was written before the branch split (eval: no dropout)."""
     B_, N_, d = x.shape
     h = block.ln1(x)
     q, k, v = block.qkv(h).view(B_, N_, 3, block.heads, d // block.heads).permute(2, 0, 3, 1, 4)
@@ -77,7 +70,6 @@ def test_queries_change_the_stream_and_learn():
 
 
 def test_one_source_reader_and_the_weights_are_a_softmax_over_depth():
-    """With a large query on one reader the mixture is n times the source it points at."""
     blocks, x, bias = _blocks(), _x(), _bias()
     res = AttnRes(D, LAYERS).double()
     values = [x, blocks[0].attn_branch(x, bias)]
@@ -105,8 +97,6 @@ def test_depth_entropy_is_one_at_uniform_and_traces_every_reader():
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_under_autocast_zero_queries_are_the_sum_residual_to_float32(dtype):
-    """Autocast (CPU here; the trainer's is CUDA bf16) leaves the stream float32 and the weights unrounded: the
-    mixture of low-precision branches at w = 0 is their float32 sum, to float32 rounding, as the running sum is."""
     blocks, x, bias = _blocks(), _x().float(), _bias().float()
     blocks = blocks.float()
     res = AttnRes(D, LAYERS)

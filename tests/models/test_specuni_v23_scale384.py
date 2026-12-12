@@ -1,17 +1,3 @@
-"""Unit tests for SpecUni v23-Scale384-ZeroCE-PF3 (`d_cross=384`).
-
-Verifies:
-  1. `SpecUniConfig(d_cross=384)` full feature stack (`LatentCEEstimator`, `use_mass_self_cal`,
-     `AtomPeakCrossAttn(gate_init=0.05)`, `PeakDuelBlock`, `v7-arch`, `denoise_mode="ABC"`)
-     runs Stage-1 (unfrozen Head-1) forward+backward cleanly with finite nonzero gradients.
-  2. Stage-2a (`load_head1_from_specuni_ckpt` + `freeze_head1()`) keeps `forward_v5` 100%
-     bit-identical while flowing finite gradients into `d_cross=384` Head-2/3 + `latent_ce_est` +
-     `mass_cal` + `atom_peak` + `peak_duel`.
-  3. 7-site `CE <= 0.0` sentinel fix gives bit-identical outputs (`CE=0.0`, `CE=-5.0`, `CE=NaN`)
-     with 0 NaNs at `d_cross=384`.
-  4. Stage-2b RAG + C1 readout (`enable_library_rag()`) works at `d_cross=384`.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -30,7 +16,6 @@ from casmi.specuni.train import _ema_update, build_specuni_param_groups
 
 
 def _scaled_tiny_cfg(**overrides) -> SpecUniConfig:
-    """Compact config preserving asymmetric `d_mol=32, d_spec=48, d_cross=48` (exact 256/384/384 ratio)."""
     kw = dict(
         d_mol=32,
         mol_layers=1,
@@ -123,7 +108,6 @@ def _tiny_store_and_spectra() -> tuple[PackedStore, PackedSpectra]:
 
 
 def test_v23_full_d384_instantiation_and_param_count():
-    """Full 6L/4L d_cross=384 SpecUni instantiates cleanly with RAG+C1 readout enabled."""
     cfg = SpecUniConfig(
         d_cross=384,
         cross_layers=4,
@@ -154,7 +138,6 @@ def test_v23_full_d384_instantiation_and_param_count():
 
 
 def test_v23_stage1_stage2a_stage2b_and_zeroce_parity(tmp_path):
-    """End-to-end Stage-1 -> frozen-Head-1 Stage-2a -> Stage-2b RAG+C1 + Zero-CE parity."""
     torch.manual_seed(23)
     store, spectra = _tiny_store_and_spectra()
     rows = np.where(store.status == 0)[0][:4].tolist()

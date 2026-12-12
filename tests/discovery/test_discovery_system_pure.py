@@ -8,8 +8,6 @@ from scripts.discovery import system_pure, system_pure_worker
 
 
 class Proposal:
-    """A duplicate spelling, a menu without a route and a menu beyond the budget."""
-
     def propose(self, scans):
         assert tuple(scans.columns) == system_pure.FIELDS[1:]
         size = int(scans["precursor_mz"].sum())

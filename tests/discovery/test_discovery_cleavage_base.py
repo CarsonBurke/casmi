@@ -1,5 +1,3 @@
-"""Independent energy/likelihood oracle and immutable released role contracts."""
-
 from types import SimpleNamespace
 
 import numpy as np

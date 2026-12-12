@@ -1,5 +1,3 @@
-"""Seal parent evidence and complete graph scores before any answer access."""
-
 import argparse
 from time import perf_counter
 

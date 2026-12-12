@@ -1,5 +1,3 @@
-"""Aggregate-only development diagnostics. Execute under cpujob from the repository root."""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +42,6 @@ def read(path, key):
 
 
 def fixed_responses(masked, family):
-    """Reconstruct only aggregate grade inputs for the unchanged strict intervention."""
     controls = read(DATA / "tmp/v34_slate_controls_20261211/report.json", "controls")
     meta = read(TRANSFER / "receipt.json", "inputs")
     closure = read(TRANSFER / "closure.json", "closure")

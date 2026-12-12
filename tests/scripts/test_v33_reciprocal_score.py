@@ -1,5 +1,3 @@
-"""CPU parity of the fixed reciprocal reader against independent full replays."""
-
 from dataclasses import replace
 
 import numpy as np

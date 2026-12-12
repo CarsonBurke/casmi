@@ -1,5 +1,3 @@
-"""Small structures with explicit witnesses for exact connected joins."""
-
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula

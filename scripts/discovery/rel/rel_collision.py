@@ -1,5 +1,3 @@
-"""Count exact answer aliases in the signed reader, separately from model quality."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ BLOCK = 8192
 
 
 def screen(graphs):
-    """Necessary first-color invariant. Include multiplicity and omit every padded atom."""
     require(sys.byteorder == "little" and graphs.dtype == torch.uint8, "unsupported site layout")
     offset, width = relational.RADII[0]
     color = relational._mix(graphs.view(torch.int32)[..., 0])
@@ -30,7 +27,6 @@ def screen(graphs):
 
 
 def compare(left, right):
-    """Exact multiset equality. The 64-bit view concatenates four words without hashing."""
     require(left.shape == right.shape and left.dtype == right.dtype == np.int16, "wrong codes")
     x, y = (np.ascontiguousarray(a).view("<u8")[..., 0] for a in (left, right))
     equal = np.zeros((len(x), 5), dtype=bool)
@@ -46,7 +42,6 @@ def compare(left, right):
 
 
 def census(unique, index, target):
-    """Evaluate each distinct surviving candidate once. Never use a hash to claim equality."""
     n, width = index.shape
     hit = target < width
     truth = np.where(hit, index[np.arange(n), np.where(hit, target, 0)], 0)
@@ -92,12 +87,6 @@ def census(unique, index, target):
 
 
 def separate(left, right):
-    """Earliest split by exact bond-aware color refinement with a shared dictionary.
-
-    Unreduced atom descriptors and previous colors replace the learned table addresses.
-    This preserves the incidence of every smaller radius, including the central atom.
-    A stable partition cannot split at a later iteration.
-    """
     graphs = [[row.tolist() for row in g if row[0]] for g in (left, right)]
     colors = [[tuple(row[:4]) for row in graph] for graph in graphs]
     radius = 0

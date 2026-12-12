@@ -1,5 +1,3 @@
-"""Development-only outcomes after the graph writer, rank contrasts and prefixes are all fixed."""
-
 import json
 from time import perf_counter
 
@@ -43,7 +41,6 @@ def binding():
 
 
 def references(meta, old, baseline):
-    """Verify every role's owner order, public masks, grade groups and exact control."""
     identity, heavy, cells = [], [], {}
     begin = 0
     for role in supply.ROLES:
@@ -90,7 +87,6 @@ def references(meta, old, baseline):
 
 
 def exact_contacts(links, keys, truth, raw, offset, issued):
-    """Check every same-skeleton candidate through an actual emitted string."""
     ptr, identity = links["ptr"], links["skeleton"]
     require(
         len(truth) == len(keys) == len(ptr) - 1 and truth.all() and identity.all() and (keys != b"").all(),
@@ -121,7 +117,6 @@ def exact_contacts(links, keys, truth, raw, offset, issued):
 
 
 def audit(old, links, hits, table):
-    """Keep previous *actual* contacts separate from the H-shift reverse witness."""
     info = read_receipt(previous.ROOT / "audit.json", REFERENCE)
     reference = pl.read_parquet(checked(previous.ROOT / "postgrade.parquet", info["sha"]))
     ptr = links["ptr"]

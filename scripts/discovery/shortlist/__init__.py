@@ -1,9 +1,3 @@
-"""Screen v32 search tails for possible top-25 entrants under the frozen Direct linear rule.
-
-The original 34,615 scores and feature centers stay fixed. Additional rows never
-supply writer-specific terms. Candidate selection runs before the external judge.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +26,6 @@ PHYSICAL = ["log_L_E", "log_p_ppm", "log_p_iso"]
 
 
 def subset_limits(logits):
-    """Upper bounds on bit sum and soft Tanimoto for nonempty fingerprints."""
     x = np.asarray(logits, float)
     require(x.ndim == 2 and np.isfinite(x).all(), "nonfinite bit logits")
     p = np.sort(expit(x.clip(-20, 20)), axis=1)[:, ::-1]
@@ -86,7 +79,6 @@ def max_observations(o, features):
 
 
 def tail_interval(origins, raw, owners, beta, centers, bound):
-    """Return fixed Direct terms and inclusive lower/upper residual bounds for every unseen row."""
     require(np.isfinite(raw).all() and np.isfinite(origins).all(), "invalid tail evidence")
     require(not origins[:, 2:6].any(), "tail is search-only")
     fixed = np.sum(origins[:, :2] * beta[owners, :2], axis=1)
@@ -103,8 +95,6 @@ def tail_interval(origins, raw, owners, beta, centers, bound):
 
 
 def cutoff(starts, score):
-    """Anything below this conservative cutoff loses even with tie tolerance."""
-
     def nth(z):
         return np.partition(z, -MAX_RANK)[-MAX_RANK] if len(z) >= MAX_RANK else -np.inf
 
@@ -202,12 +192,6 @@ def screen(data, axis, splits):
 
 
 def sharp_upper(sret, logits, center, beta, tau, coefficient):
-    """Maximize all three remaining terms together over every possible nonempty bit set.
-
-    Given sret, the three contributions increase with predicted bit sum and
-    matched probability. The top L logits maximize both at every popcount L.
-    Beyond both the best soft overlap and best bit sum all other L are dominated.
-    """
     require(tau > 0 and coefficient > 0, "encoder slopes")
     require(beta[0] <= 0 and min(beta[1:]) >= 0, "nonmonotone coefficients")
     x = np.sort(np.asarray(logits, float))[::-1]
@@ -224,7 +208,6 @@ def sharp_upper(sret, logits, center, beta, tau, coefficient):
 
 
 def inverse_evidence(sret, fp, logits, tau, coefficient):
-    """Compute the two sufficient statistics on sparse active bits, without a learned model call."""
     row, bit = np.nonzero(np.unpackbits(fp, axis=1, bitorder="big"))
     n = len(sret)
     pop = np.bincount(row, minlength=n)
@@ -317,7 +300,6 @@ def issued(data, records):
 
 
 def rank_candidates(owner, values):
-    """Minimum rank including all exact ties."""
     require(np.isfinite(values).all(), "nonfinite nominations")
     if not len(owner):
         return np.empty(0, int)

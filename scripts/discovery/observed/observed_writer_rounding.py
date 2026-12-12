@@ -1,5 +1,3 @@
-"""Propagate the isolated BLAS contrast through all candidate prices, including cross-source normalization."""
-
 import argparse
 import json
 from types import SimpleNamespace

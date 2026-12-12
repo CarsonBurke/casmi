@@ -1,5 +1,3 @@
-"""Strict identity checks for the private catalogue preparation scripts."""
-
 import hashlib
 import io
 from pathlib import Path

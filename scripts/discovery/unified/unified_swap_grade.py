@@ -1,5 +1,3 @@
-"""Intervene only on which measured query selected an equal-formula proposal menu."""
-
 import json
 
 import numpy as np
@@ -47,7 +45,6 @@ def sample(ids, order, n):
 
 
 def match(first, other, pool, order):
-    """Preserve every shared graph. Sample only excess exclusive candidates."""
     shared = np.intersect1d(first, other, assume_unique=True)
     size = min(len(first), len(other))
     require(size > 0, "empty deduplicated menu")
@@ -68,7 +65,6 @@ def match(first, other, pool, order):
 
 
 def evaluate(menu, database, placement, prices, sender):
-    """Change the proposal set only. Score every offered graph under the receiving spectrum."""
     db_score, db_truth, db_head = database
     baseline = grade.rank(db_score, db_truth)
     out = np.zeros((len(ARMS), len(METRICS)))

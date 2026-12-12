@@ -1,5 +1,3 @@
-"""Aggregate unlabelled high-density edits under identical support and precursor controls."""
-
 from time import perf_counter
 
 import numpy as np
@@ -40,7 +38,6 @@ def binding():
 
 
 def aliases(doc, rows, x, grid):
-    """Certify potential catalogue contacts among the four-or-more parent hypotheses."""
     sk = rows["skeleton"]
     listed = rows["listed"].copy()
     active = np.unique(rows["slots"][x["counts"][:, -1] >= 4])

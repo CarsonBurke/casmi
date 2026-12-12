@@ -1,5 +1,3 @@
-"""Compare leader turnover across acquisition sources on frozen raw rankings."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ BINS = len(shift.EDGES) + 1
 
 
 def attributes(public):
-    """Count positives and average log1p counts over the selected positions."""
     result = {}
     for field in FIELDS:
         values = public[:, transfer_prior_lookup.NAMES.index(field)]
@@ -31,7 +28,6 @@ def attributes(public):
 
 
 def describe(menu, scores, arrays, mask, public_weight):
-    """Count each active owner once. The declared source denominator also includes empty menus."""
     live = menu.sid >= 0
     require(
         mask.shape == (len(live),)
@@ -92,11 +88,6 @@ def describe(menu, scores, arrays, mask, public_weight):
 
 
 def standardized(source, visible):
-    """Apply source change rates to visible frequencies on shared gap support only.
-
-    The effective sample size reflects reweighting, without any assumption of
-    independently sampled visible owners or a known sampling distribution.
-    """
     n = np.asarray(source["bins"])
     t = np.asarray(visible["bins"])
     use = (n > 0) & (t > 0)

@@ -1,5 +1,3 @@
-"""Hold receiver and answer fixed while exposing the frozen direct K1 probe to guided alternatives."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 

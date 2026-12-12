@@ -1,4 +1,3 @@
-"""Fixed inverse negatives keep the normal slot layout and respect audited row masks."""
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Split signed Structure observations by the origins of their physical occurrences."""
-
 from __future__ import annotations
 
 import json
@@ -82,12 +80,6 @@ def binding():
 
 @njit(cache=True)
 def _shares(scans, offsets, mz, power, pmz, charge, total, kept, ptr, idx):
-    """Partition spectral channels before the nonlinear encoder.
-
-    Rows 0 and 1 collect retained and residual weights, respectively.
-    For an isotope spacing the two original endpoints must both be present
-    to count as retained, even if a later retained endpoint is nearby.
-    """
     address = np.full(WIDTH, -1, np.int32)
     weights = np.zeros((2, len(idx)), np.float64)
     for q in range(len(scans) - 1):
@@ -144,7 +136,6 @@ def _shares(scans, offsets, mz, power, pmz, charge, total, kept, ptr, idx):
 
 @njit(cache=True)
 def _split(ptr, idx, val, weights):
-    """Keep the exact signed CSR support, including zero-contribution coordinates."""
     values = np.zeros((4, len(idx)), np.float32)
     values[0] = val
     omitted = np.zeros(len(ptr) - 1, np.float64)
@@ -231,7 +222,6 @@ def views(batch, occurrence, sparse):
 
 
 def addresses(menu, panel, grid):
-    """Verify owner, raw position, active group and physical row without enumerating the bank."""
     routes = panel.routes
     keep = routes.active & (routes.visible > 0)
     right = routes.visible[keep].cumsum(dtype=np.int64)
@@ -296,7 +286,6 @@ def measure(role, m, grid):
 
 
 def gather(logical, path):
-    """Stage transient rows in physical order. Adjacent draws share one authenticated block."""
     index = stream.source()
     work = stream.windows(index, logical)
     amount = sum(int(index.off[i + 1] - index.off[i]) for i, _, _ in work)

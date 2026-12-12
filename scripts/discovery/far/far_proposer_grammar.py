@@ -1,11 +1,3 @@
-"""Measured-owner grammar. Its only external chemistry input is a graph lookup by exact spelling.
-
-A fragment is an entire donor minus a single H, or one connected side of a
-single bridge. It keeps the H counts, charge and bond orders of its drawing
-and has exactly one free attachment. Certificates are canonical, reversible
-binary graphs. A second, rooted heavy certificate is used by the judge only.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -39,7 +31,6 @@ def require(ok, message):
 
 
 def drawings(smiles):
-    """No appends or status-dependent fallback. Use only the requested drawings."""
     from casmi.structure.graph import graph_cache
 
     store = graph_cache()
@@ -64,7 +55,6 @@ def drawings(smiles):
 
 @njit(cache=True)
 def _side(root, blocked, off, nbr):
-    """Vertices reachable from root after cutting root-blocked. A missing blocked atom denotes a lost H."""
     n = len(off) - 1
     order = np.empty(n, np.int64)
     order[0] = root
@@ -87,7 +77,6 @@ def _side(root, blocked, off, nbr):
 
 @njit(cache=True)
 def _part(atoms, ends, kinds, order, h_loss, judge):
-    """First vertex always marks the open site. Judge views only connectivity."""
     n = len(order)
     place = np.full(len(atoms), -1, np.int64)
     labels = np.empty(n, np.int64)
@@ -120,7 +109,6 @@ def _part(atoms, ends, kinds, order, h_loss, judge):
 
 
 def cuts(graph, *, judge=False):
-    """Each pair is a cut in the same parent. Enumerate both directions to preserve rooting."""
     atoms, ends, feats = graph
     kinds = feats[:, 0].copy()
     off, nbr, _ = csr_of(len(atoms), ends, kinds)
@@ -142,7 +130,6 @@ def cuts(graph, *, judge=False):
 
 
 def index(graphs):
-    """Deduplicate *rooted* drawings. Count distinct owner support and historical neighbour elements."""
     acc = {}
     summary = Counter()
     for owner, graph in enumerate(graphs):

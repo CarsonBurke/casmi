@@ -1,10 +1,3 @@
-"""Separate repeated backward noise from noise in a new physical scoring pass.
-
-Training-shard diagnostic only. The compact gradient layout is unchanged.
-N = native, D = order discovery sums, S = order all joint scorer sums,
-R = S plus 1 GiB activation retention. No optimizer, fitting or timings.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +20,6 @@ from scripts.v33 import profile_live as p  # noqa: E402
 
 @contextmanager
 def _order(mode, challenge):
-    """Process-local audit. Select only the accumulator on the same operands."""
     if mode not in ("N", "D", "S", "R"):
         raise ValueError(mode)
     original = p.live._sum_rows
@@ -228,7 +220,7 @@ def profile(model, case, device):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cuda", "cpu"), required=True)
     device = torch.device(parser.parse_args().device)
     cpu = device.type == "cpu"

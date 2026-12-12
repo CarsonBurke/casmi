@@ -1,22 +1,3 @@
-"""MoNA LC-MS/MS public export (`MoNA-export-LC-MS-MS_Spectra-msp.zip`), read into the competition training file's
-columns with strict Zero-NIST and Zero-Proprietary provenance auditing.
-
-Input (data/raw/mona/):
-  MoNA-export-LC-MS-MS_Spectra-msp.zip  MSP export of MoNA LC-MS/MS spectra
-
-A record is admissible ONLY when (`REFUSALS`, in order):
-  * its spectrum type is MS2 (or unset with >=2 peaks);
-  * nothing in its metadata (`Name`, `DB#`, `Comments`, `Instrument_type`, `Instrument`, `Synon`) mentions NIST
-    (except the explicitly allowed `GNPS-NIST14-MATCHES`) or any proprietary/vendor library (`Wiley`, `MassFinder`,
-    `Metlin`, `mzCloud`, `MetaboBASE`, `Sumner`, `iTree`, `SCIEX library`, `PCDL`, `Waters/Agilent/Bruker proprietary`);
-  * its `Comments` carries an explicit open license (`license=...`) in `OPEN_LICENSES` (CC0, CC BY, CC BY-SA,
-    CC BY-NC, CC BY-NC-SA; ND and unlicensed records are refused);
-  * it has >= 2 peaks, a valid InChIKey (14-char first block), a SMILES string in `Comments`, a positive precursor m/z,
-    a parsable adduct, and a valid ion mode (`P`/`N`).
-
-`high_res_only=True` asks `casmi.data.library_build` to retain only high-resolution spectra.
-"""
-
 from __future__ import annotations
 
 import io
@@ -103,12 +84,6 @@ def _parse_peaks(lines: list[str]) -> tuple[list[float], list[float], float]:
 
 
 def read_release(path: Path = ZIP, adduct_spellings: list[str] = ()) -> tuple[pl.DataFrame, dict]:
-    """Stream `MoNA-export-LC-MS-MS_Spectra-msp.zip`, apply strict Zero-NIST/Zero-Proprietary & open-license filters,
-    and return `(admissible_records_df, audit_summary_dict)`.
-
-    Refused records are counted in `audit_summary_dict` (with exact rejection reasons and rejected license values)
-    without materialising 1.25M refused peak lists in RAM.
-    """
     refused: dict[str, int] = {r: 0 for r in REFUSALS}
     licenses_kept: dict[str, int] = {}
     licenses_rejected: dict[str, int] = {}

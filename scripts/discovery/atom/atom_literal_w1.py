@@ -1,5 +1,3 @@
-"""Paired source and formula schedules on previously sealed W1 tapes."""
-
 import json
 
 import numpy as np

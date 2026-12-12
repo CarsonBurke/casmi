@@ -1,5 +1,3 @@
-"""Separate native writer host inputs, CUDA scoring and issuing."""
-
 from __future__ import annotations
 
 import json

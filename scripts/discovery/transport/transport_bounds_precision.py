@@ -1,5 +1,3 @@
-"""Family-weight sensitivity for post-read held-library comparisons."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ DRAWS = 4096
 
 
 def errors(x, src, target, y, weights):
-    """Recompute cell prevalences and both conditional means for each positive family draw."""
     require(
         (weights > 0).all()
         and np.isfinite(weights).all()

@@ -1,5 +1,3 @@
-"""Describe reporting-regime changes at fixed prior count and formula."""
-
 import json
 
 import polars as pl

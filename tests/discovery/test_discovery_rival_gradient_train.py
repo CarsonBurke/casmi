@@ -1,5 +1,3 @@
-"""Exercise exact composition sharing, repeated groups, singleton counts and padding."""
-
 import numpy as np
 import pytest
 

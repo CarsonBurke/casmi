@@ -1,5 +1,3 @@
-"""Issue calibrated measurements on precisely the signed observed root axes."""
-
 from __future__ import annotations
 
 import argparse

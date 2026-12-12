@@ -1,5 +1,3 @@
-"""Reprice extended tautomer competition, checking FP32 products against FP64 contraction."""
-
 import argparse
 import json
 

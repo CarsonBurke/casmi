@@ -1,5 +1,3 @@
-"""Build and rank bounded formula-complement offspring on the frozen C3 query bags."""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +99,6 @@ def _sealed_directory(out: Path):
 
 
 def reference(a) -> None:
-    """Freeze the direct controls and the previous registered beam without using truth labels."""
     roots = load_seed_pools(a.inputs)
     seeds, queries = roots.seeds, roots.queries
     base = pl.read_parquet(a.archive / "base.parquet").select(PHYSICAL)
@@ -141,14 +138,12 @@ def reference(a) -> None:
 
 
 def _seed_parents(seeds: pl.DataFrame, cap: int) -> pl.DataFrame:
-    """Use within-source rank for the donor prior, keeping the strongest rank for a shared exact key."""
     return (seeds.filter(pl.col("seed_ok") & (pl.col("rank") <= cap))
             .sort(*QUERY, "rank", "source", "mkey").unique([*QUERY, "mkey"], maintain_order=True)
             .select(*QUERY, "smiles", "mkey", "source", prior=1 / (1 + .15 * (pl.col("rank") - 1))))
 
 
 def _diverse(fp: np.ndarray, n: int) -> list[int]:
-    """Greedy top-score selection with a bounded dissimilarity bonus on the ordered shortlist."""
     n = min(n, len(fp))
     if not n:
         return []
@@ -201,7 +196,6 @@ def _proposal(task):
 
 
 def generate(a) -> None:
-    """Issue a beam of exact-formula offspring and certify competition identity collisions."""
     from casmi.absent.evolve import Parent, prepare_parents
 
     pools = load_seed_pools(a.inputs)
@@ -260,7 +254,6 @@ def generate(a) -> None:
 
 
 def merge_round(a) -> None:
-    """Join independently selected panels with identical cutoffs and parent references."""
     fields = ("depth", "nomination_cap", "seed_cap", "elites", "three_parent")
     panels, frames, manifests = set(), [], []
     fixed = None
@@ -359,7 +352,6 @@ def _shard_queries(rows: pl.DataFrame, queries: pl.DataFrame, shards: int) -> li
 
 
 def scoring_inputs(a) -> None:
-    """Reuse pointwise scores on the prior physical slate. Bind IsoFormer's same context in every shard."""
     reference_path = a.reference / "reference.json"
     ref = _reference_rows(a.reference)
     query_path = a.inputs / "queries.parquet"
@@ -405,7 +397,6 @@ def scoring_inputs(a) -> None:
 
 
 def score_union(a) -> None:
-    """Join the frozen verifier heads in a common baseline gauge for each query."""
     ref = _reference_rows(a.reference)
     rounds = pl.concat([pl.read_parquet(path) for path in a.rounds])
     if a.panel is not None:
@@ -421,7 +412,7 @@ def score_union(a) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(required=True)
     ref = sub.add_parser("reference")
     ref.set_defaults(run=reference)

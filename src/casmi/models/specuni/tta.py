@@ -1,21 +1,3 @@
-"""Zero-retraining shared-trunk Test-Time Adaptation (`SpecUni-TTA`) for SpecUni v2.
-
-Reuses the O(N_mol) shared molecule trunk (`mol_out`: 6L Graphormer + 2L FragmentCascadeBlock +
-IonizeHead), graph adjacency, WL uniqueness features, and Head-1 2-cut fragment matches ONCE per batch,
-then marginalizes query-shared physical instrument nuisances:
-
-1. **Head 1 Mass Calibration (`delta_ppm in {-5.0, 0.0, +5.0}` ppm):**
-   Ultra-fast (~1.5 ms/view) Triton `match_likelihood` + `censored_absence_score` reusing cached
-   `log_p_all` & `noise`, combined via candidate-permutation-invariant query-shared Bayesian posterior
-   weights `w_v(b) = softmax(log(prior_v) + tau * (LSE_c(ll_v) - LSE_c(ll_0)))`.
-2. **Head 2 Shared-Trunk Nuisance Views (`stock 0.45 + grass_soft_01 0.30 + ce_nuisance_grass 0.25`):**
-   Reuses `mol_out.atom_states`, `frag_code`, `frag_stat`, `frag_atoms`, and detached Head-1 physical
-   residuals ONCE, re-running only `encode_spectrum_once` + `run_head2_cross` (plus lightweight
-   `forward_rag_from_base` when a Flash v3 `LibraryEvidence` sidecar is provided).
-
-Exact candidate-permutation invariance and SwapGuard cleanliness hold by construction.
-"""
-
 from __future__ import annotations
 
 import math
@@ -40,8 +22,6 @@ from casmi.specuni.model import SpecUni
 
 @dataclass(frozen=True)
 class SpecUniTTAConfig:
-    """Configuration for zero-retraining shared-trunk SpecUni-TTA."""
-
     delta_ppm_grid: tuple[float, ...] = (-5.0, 0.0, 5.0)
     delta_ppm_prior: tuple[float, ...] = (0.20, 0.60, 0.20)
     delta_ppm_tau: float = 0.25
@@ -55,8 +35,6 @@ class SpecUniTTAConfig:
 
 
 class SpecUniTTAOut(NamedTuple):
-    """Unified stock + TTA outputs (both NoRAG and optional RAG) from ONE shared-trunk pass."""
-
     score_stock_norag: torch.Tensor
     score_stock_rag: torch.Tensor | None
     ll_fwd_stock: torch.Tensor
@@ -74,7 +52,6 @@ class SpecUniTTAOut(NamedTuple):
 
 
 def _soft_grass_spec_batch(spec_batch: dict[str, torch.Tensor], tau: float) -> dict[str, torch.Tensor]:
-    """Return a shallow-copied `spec_batch` with per-scan renormalized soft-grass peak weights."""
     out = dict(spec_batch)
     w = spec_batch["w"].float()
     pv = spec_batch["peak_valid"]
@@ -94,7 +71,6 @@ def _soft_grass_spec_batch(spec_batch: dict[str, torch.Tensor], tau: float) -> d
 
 
 def _transform_ce_nuisance(ce: torch.Tensor, valid: torch.Tensor, *, fill_nan: float = 30.0, shift: float = 10.0) -> torch.Tensor:
-    """Apply physical CE nuisance transform: stepped->NaN fallback, NaN->fill_nan, single->+shift eV."""
     out = ce.float().clone()
     finite = torch.isfinite(out) & (out > 0.0)
     out = torch.where(finite, out, torch.full_like(out, math.nan))
@@ -115,7 +91,6 @@ def _transform_ce_nuisance(ce: torch.Tensor, valid: torch.Tensor, *, fill_nan: f
 def _ce_grass_spec_batch(
     spec_batch: dict[str, torch.Tensor], *, tau: float = 0.005, fill_nan: float = 30.0, shift: float = 10.0
 ) -> dict[str, torch.Tensor]:
-    """Apply combined soft-grass + CE nuisance transform to `spec_batch`."""
     out = _soft_grass_spec_batch(spec_batch, tau=tau)
     out["ce"] = _transform_ce_nuisance(spec_batch["ce"], spec_batch["peak_valid"], fill_nan=fill_nan, shift=shift)
     out["s_ce"] = _transform_ce_nuisance(spec_batch["s_ce"], spec_batch["s_valid"], fill_nan=fill_nan, shift=shift)
@@ -153,7 +128,6 @@ def run_specuni_tta_from_raw(
     shared_ctx: SharedChunkContext | None = None,
     overflow_stats: dict[str, int] | None = None,
 ) -> SpecUniTTAOut:
-    """Run ONE shared-trunk pass returning BOTH stock and `SpecUni-TTA` (NoRAG + optional RAG) scores."""
     cfg_tta = tta_cfg or SpecUniTTAConfig()
     cand_mol = meta["cand_mol"]
     cand_valid = meta["cand_valid"]

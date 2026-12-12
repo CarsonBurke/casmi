@@ -1,5 +1,3 @@
-"""Seal full 20 ppm formula menus and acquisition-physics feature tapes."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +46,6 @@ def _vector_formula(row: np.ndarray) -> str:
 
 
 def _formula_menu(q: pl.DataFrame, masses: np.ndarray, names) -> tuple[pl.DataFrame, np.ndarray, np.ndarray]:
-    """Search sorted formula groups once per mass, without drawing counts."""
     query, groups = [], []
     for dense, obs in enumerate(q["query_mass"]):
         if obs is not None and np.isfinite(obs) and obs > 0:
@@ -68,7 +65,6 @@ def _formula_menu(q: pl.DataFrame, masses: np.ndarray, names) -> tuple[pl.DataFr
 
 
 def _scan_residuals(scans: pl.DataFrame, q: pl.DataFrame, dense: np.ndarray, mass: np.ndarray) -> np.ndarray:
-    """Per-scan precursor errors, summarized without the known molecular mass."""
     names = {key[0]: rows["neutral_mass"].to_numpy() for key, rows in scans.group_by("qid")}
     result = np.zeros((len(dense), 3), np.float64)
     for i, qid in enumerate(q["qid"]):
@@ -285,7 +281,7 @@ def stage(data: Path, roster: Path, diagnosis: Path, audit: Path, prior: Path, o
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     for option in ("roster", "diagnosis", "audit", "prior", "out"):
         parser.add_argument("--" + option, required=True, type=Path)

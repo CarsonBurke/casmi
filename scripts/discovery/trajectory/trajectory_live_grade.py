@@ -1,5 +1,3 @@
-"""Paired historical transfer of the optimizer-only Structure changes."""
-
 import argparse
 import json
 
@@ -19,9 +17,9 @@ from scripts.v33.masked_policy import population
 
 def release(pin, fit):
     require(
-        common_e.sha(judge.__file__) == "44719fe0b3bb1602cb92eebcdc2f4c9d8642856312c3b1d6cdad1346443dc9e3"
+        common_e.sha(judge.__file__) == "22063a72ba8268c17160ae8c8d1975a52fbae7dd930e42c80f8c475aedb6c3bd"
         and common_e.sha(judge.previous.__file__)
-        == "d0286d5d94a768ba79a967db793745351feaa56a615d2682247b8abd8a768a79"
+        == "df0ea3b492eae19b9ca1e5cbc8ca1648edd09ed9ef582c09974bea823e1b8575"
         and issue.AXES == judge.AXES
         and (judge.CONTROL, *issue.ARMS) == ARMS,
         "changed historical treatment",
@@ -50,7 +48,6 @@ def release(pin, fit):
 
 
 def summarize(family, masked, active, rr, cohorts, *, draws=system_grade.DRAWS):
-    """Recompute all pairwise differences and interaction in common family draws."""
     _, group = np.unique(family[active], return_inverse=True)
     n = group.max() + 1
     weights = np.random.default_rng(20261211).multinomial(n, np.full(n, 1 / n), size=draws).astype(float)
@@ -126,7 +123,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     args = parser.parse_args()

@@ -1,6 +1,3 @@
-"""scripts/host/admission_replay: the replay of mlqd's admission must start jobs as mlqd would, attempt by attempt, so
-its policy predictions rest on the record and not on the replay's own artefacts. A job run as one block from its first
-attempt's start (the first version) started GPU jobs a median 4 min, and a quarter of them 29 min, off the record."""
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path

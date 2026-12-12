@@ -1,5 +1,3 @@
-"""Fixed-roster candidate scoring with shared graph and acquisition stores."""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +24,6 @@ SINGLE_PEAK = 1
 
 
 def peak_strata(cleaned_peaks: np.ndarray) -> np.ndarray:
-    """Per query, "single" when its richest cleaned spectrum (`Bench.cleaned_peaks`) has at most SINGLE_PEAK peaks,
-    else "multi"."""
     return np.where(np.asarray(cleaned_peaks) <= SINGLE_PEAK, "single", "multi")
 
 
@@ -38,8 +34,6 @@ def require_release(binding: dict) -> None:
 
 @dataclass(frozen=True)
 class Query:
-    """Inputs for one scorer call. Row indexes address the split's contiguous candidate arrays."""
-
     query_id: str
     formula: str | None
     candidates: dict[str, np.ndarray]
@@ -48,8 +42,6 @@ class Query:
 
 
 class Bench:
-    """Open an immutable train or development split. Candidate columns and raw peaks are read-only maps."""
-
     def __init__(self, path: Path, data: Path):
         self.path = path
         self.data = data
@@ -106,14 +98,12 @@ class Bench:
         return np.load(self.path / f"{name}.npy", mmap_mode="r")
 
     def graphs(self) -> dict[str, np.ndarray]:
-        """Shared graph CSR columns, addressed by nonnegative `sid` or `score_sid`."""
         store = graph_cache(self.data / "cache")
         if store.generation() != self.manifest["graph_generation"]:
             raise ValueError("the graph-store ordinals in this bench refer to a different generation")
         return store.columns()
 
     def legacy_graphs(self) -> GraphStore:
-        """Inverse graph byte records for nonnegative `molgraph_row` pointers in a full pool."""
         from casmi.molgraph import GraphStore
         from casmi.molgraph import graph_cache as inverse_graph_cache
 
@@ -135,7 +125,6 @@ class Bench:
         raise ValueError(f"unknown roster {roster}")
 
     def training_mask(self, role: str = "fit", excluded_libs: Collection[str] = ()) -> np.ndarray:
-        """Query mask for a training role, optionally withholding every bag with a named acquisition source."""
         if self.path.name != "train":
             raise ValueError("training roles are defined only on the training split")
         keep = self.queries["panel"].to_numpy() == role
@@ -146,8 +135,6 @@ class Bench:
         return keep
 
     def cleaned_peaks(self) -> np.ndarray:
-        """Per query, the most peaks any of its spectra keeps after the library search's cleaning
-        (`casmi.analogs._clean`: centroided, 1% noise floor, below precursor - 1.6); 0 for a query without spectra."""
         from casmi.analogs import _clean
 
         counts = np.array([

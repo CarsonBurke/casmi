@@ -1,5 +1,3 @@
-"""Calibrate the existing physical balance head only on cross-fitted training pairs."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ FOLDS = (1, 2, 3, 4)
 
 
 def frozen():
-    """Bind the old fit and columns. No rescaling on the new support."""
     model = json.loads(checked(rb.ROOT / "frozen.json", FROZEN).read_bytes())
     require(
         model["code"] == base.digest(Path(rb.__file__))
@@ -40,7 +37,6 @@ def frozen():
 
 
 def temperature(margin, weight):
-    """Positive inverse temperature for true-signed, pair-balanced binary likelihood."""
     require(
         margin.ndim == 1
         and weight.shape == margin.shape
@@ -66,7 +62,6 @@ def temperature(margin, weight):
 
 
 def crossfit(x, folds, weights):
-    """One X-minus-Y row on each observation, with the two observations adjacent."""
     require(
         x.ndim == 2
         and x.shape[1] > 0

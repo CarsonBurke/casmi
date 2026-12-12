@@ -1,5 +1,3 @@
-"""Align the two attachment sites of an exact single-end edit on the mapped molstore."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -29,7 +27,6 @@ class Site(NamedTuple):
 
 
 def possible(a, b):
-    """Necessary conditions untouched by exchanging an attached residue and H."""
     x, e, f = a
     y, d, g = b
     if len(x) != len(y) or len(e) != len(d):
@@ -45,7 +42,6 @@ def possible(a, b):
 
 
 def marked(graph):
-    """Matching marked components are the fixed ends, not the edited sites."""
     _, bonds, types = graph
     where = [(k, s) for k in range(len(bonds)) if types[k, 0] == 1 and not types[k, 2] for s in (0, 1)]
     return {code.tobytes(): edge for code, edge in zip(_rooted(*graph), where, strict=True)}
@@ -53,7 +49,6 @@ def marked(graph):
 
 @njit(cache=True, nogil=True)
 def _locate(atoms, ends, feats, k, side, target):
-    """Find the destination on this graph that produces the peer's entire certificate."""
     n = len(atoms)
     e = ends.astype(np.int64)
     b = feats[:, 0].astype(np.int64)
@@ -104,7 +99,6 @@ def locate(graph, edge, peer):
 
 
 def align(a, b):
-    """Return a site description in each candidate's atom order, invariant to pair reversal."""
     if not possible(a, b):
         return None
     roots = marked(a), marked(b)

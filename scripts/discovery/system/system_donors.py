@@ -1,5 +1,3 @@
-"""Controller-only donor projections for the signed system roster."""
-
 from __future__ import annotations
 
 import json
@@ -219,7 +217,6 @@ def scripts():
 
 
 def verify(arrays, cases, refs, prior):
-    """Verify exact axis order, full source veto, grouping and historical map."""
     expected = masks(cases["source"], refs["source"], prior, np.ones(len(refs), bool))
     expected.update(
         queries=np.asarray(cases["molecule_id"].to_list()), owners=np.asarray(refs["molecule_id"].to_list())
@@ -230,7 +227,6 @@ def verify(arrays, cases, refs, prior):
 
 
 def load():
-    """Return read-only NumPy arrays to trusted controllers. Do not stage to workers."""
     from scripts.discovery import system_queries as sq
 
     release = json.loads(checked(ROOT / "release.json", RELEASE_SHA).read_bytes())

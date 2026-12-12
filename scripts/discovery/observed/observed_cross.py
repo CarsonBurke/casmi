@@ -1,5 +1,3 @@
-"""Read out a single cross-formula model after recovering complete raw offers."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,12 +14,6 @@ ARMS = ("paired", "hazard", *MODELS, "hierarchy")
 
 
 def hierarchy(groups, base, nominal, integrated):
-    """Keep nominal conditional odds and integrated formula probabilities.
-
-    Both model responses are absolute physical increments on the same restored
-    axes. Widen separately before subtracting to preserve each FP32 channel.
-    No adjustment is made on any sliced carrier or truncated group.
-    """
     require(
         groups.shape == base.shape == nominal.shape == integrated.shape
         and groups.ndim == 2
@@ -37,7 +29,6 @@ def hierarchy(groups, base, nominal, integrated):
 
 
 def validate(groups, result, nominal, integrated):
-    """Check all positions against the defining probability identities."""
     live = groups >= 0
     require(
         groups.shape == result.shape == nominal.shape == integrated.shape
@@ -71,7 +62,6 @@ def validate(groups, result, nominal, integrated):
 
 
 def compose(run, prices, menus, effects):
-    """Construct the hierarchy on all four supports before any grading."""
     require(
         run.name == TRIAL
         and event.arms(run) == MODELS

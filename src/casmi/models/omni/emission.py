@@ -1,31 +1,3 @@
-"""E, the emission: per (candidate, spectrum) instance, log p(x | c, z) from S's rows and Q's per-spectrum and
-per-peak outputs under the observation model (`docs/history/omni-model-2026-11-15.md`; target design, sections 2-4).
-Owner: the emission builder (rung 2's author). The kinetics form is rung 2's code, imported, not restated:
-`casmi.forward.kinetics` (`Acquisition`, the observation model `Emission`, the edge table), `casmi.forward.isotopes`,
-`casmi.kernels.match_lik` (its `edge_table` export).
-
-Two forms, `OmniConfig.emission`, one signature (`OmniModel` calls whichever is built):
-  "pair"      rung 1's, the control path only: fwd-v2's FiLM pair head (`PairHead`, `casmi.e2s.ktrain.FusedPairHead`'s
-              computation, run as is: this is what makes the all-off model rung 1) over S's fragment states, its
-              noise gate, the fused matching likelihood. With Q on, Q's per-peak gate replaces fwd-v2's; Q's u-axis
-              offsets have nothing to act on.
-  "kinetics"  rung 2's: per structure-table row (formula and lattice rows alike) and adduct class the Arrhenius
-              logits at the spectrum's energies, a stepped spectrum's mixture over its energies, exact isotope
-              sub-items, the detection floor and the lattice remainder, renormalised by the fused likelihood with a
-              candidate-free per-peak gate. Its query side is rung 2's `Acquisition` (u1, u2, r(x), splines, floor)
-              plus Q's offsets.
-
-The kinetics form reads `terms` per structure-table row (ROW_TERMS) and the batch fields `casmi.e2s.gpumatch.expand`
-provides (row_formula, inst_spec, u_*, up_*, peak_u, inst_mol_formula). With lattice rows the structure table is the
-formulas, then the lattice rows (`contracts.StructureOut`), and the rows are `merge_lattice`'s: the item rows per
-instance its molecule's formula rows and its own selected lattice rows in one mass order (a lattice row holding its
-plain items), and its sampled lattice rows as normaliser rows, weighted by their lattice_logw, in its normalisers
-alone (`casmi.forward.kinetics.Emission`). Rung 2's `Acquisition` is parameterised per (domain, adduct class); Q's
-offsets add to its outputs (du1 to every energy component's u1, du2, dr, floor_shift), never replace them, so Q off
-is du = 0 exactly; Q's per-peak gate replaces the emission's own, which exists only when Q is off.
-The edge export R reads (`contracts.EdgeTable`) is this file's.
-"""
-
 from __future__ import annotations
 
 import math
@@ -62,11 +34,6 @@ from casmi.omni.pathways import FragmentEnergyPathways
 
 
 class PairHead(FusedPairHead, nn.Module):
-    """fwd-v2's pair head without its trunk (`casmi.forward.model.PairHeading`: cond, frag_proj, frag_set, film,
-    item_hidden, item_out, the noise gate, the measurement model), named as in `ForwardModel`, so the head's keys of
-    a fwd-v2 state dict load into it as they are (`OmniModel.load_forward`). `build` False: the modules come from
-    `casmi.forward.model.build_forward` (`OmniModel`: rung 1's stream, interleaved with the trunk's)."""
-
     pair_lse_backend = "scatter"
 
     def __init__(self, cfg: ForwardConfig, build: bool = True):
@@ -77,8 +44,6 @@ class PairHead(FusedPairHead, nn.Module):
             self._build_pair(cfg)
 
     def drop_gate(self) -> None:
-        """Remove the head's own noise gate where Q supplies the per-peak gate: nothing would train it. (Built
-        first, so the stream the parts after it draw from is the control's.)"""
         delattr(self, NOISE_GATES[self.cfg.noise_gate])
 
     @property
@@ -88,10 +53,6 @@ class PairHead(FusedPairHead, nn.Module):
     def forward(self, s: StructureOut, q: QueryOut | None, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
                 shape: OmniShape, index: dict[str, torch.Tensor] | None, edges: int, hits: int,
                 gate_detach: torch.Tensor | None = None, read: bool = False) -> EmissionOut:
-        """`FusedPairHead.emit` on S's trunk states. With `q`, its per-peak gate (taken to the instance peaks by
-        the batch's peak_u) replaces fwd-v2's, and the instance gate is its peak-weighted mean (the gate a spectrum's
-        peaks carry, as rung 2 reports it); Q's gate depth (`QueryOut.gate_cap`) passes through. The item logits
-        report their largest |x| alone (`logit_absmax`: rung 2's `emit` reports no more)."""
         gate = None if q is None else gather(q.gate[:, None], batch["peak_u"])[:, 0].float()
         out = self.emit(batch, s.frag, s.glob, edges, hits, None if q is not None else gate_detach, read, gate)
         if q is None:
@@ -104,15 +65,6 @@ class PairHead(FusedPairHead, nn.Module):
 
 
 class Emission(nn.Module):
-    """The kinetics form (module docstring): the acquisition (`casmi.forward.kinetics.Acquisition`), the measurement
-    model per domain (offset per (domain, mode), ppm and absolute sigma per domain: rung 2's), the observation model
-    (`casmi.forward.kinetics.Emission`: isotope tables as buffers, parameter-free) and, where Q does not supply the
-    gate, the emission's own per-peak gate (`gate`: the fwd-v2 config of rung 2's `ConditionEncoder` + `PeakNoise`
-    over device peak features, candidate-free). The structure numbers arrive from S. `adducts`: the spectra's adduct
-    vocabulary (its classes and carriers); `lattice`: the structure table holds lattice rows (`merge_lattice`);
-    `table`: export the edges (R runs); `price`: priced explanations (`contracts.ItemPrice`), None for none;
-    `floor`: the acquisition's detection floor form (`Acquisition`'s: by domain, or by the raw peak count)."""
-
     def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
                  price: ItemPrice | None = None, floor: str = "domain", *, bilateral: bool = False, veto: bool = False,
                  energy_pathways: FragmentEnergyPathways | None = None, no_ce_quadrature: bool = False,
@@ -145,13 +97,9 @@ class Emission(nn.Module):
             self.cond = self.peak_noise = None
 
     def peak_gate(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
-        """The emission's own bounded noise logits per distinct peak (upeaks,), Q's `gate` layout: `PeakNoise` once
-        per distinct spectrum on device peak features and the acquisition, float32 (rung 2's
-        `ForwardModel.spectrum_noise`). Nothing of any candidate enters."""
         return self._peak_gate(batch)[0]
 
     def _peak_gate(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        """`peak_gate`, and the valid peaks' depth in the bound (`cap_stats`)."""
         x = batch
         with torch.autocast(x["up_mz"].device.type, enabled=False):
             feat = peak_features(x["up_mz"], x["up_w"], x["up_spec"], x["u_pmz"], x["u_peaks"])
@@ -163,10 +111,6 @@ class Emission(nn.Module):
 
     def spectrum_terms(self, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
                        q: QueryOut | None) -> SpectrumTerms:
-        """The acquisition's terms per distinct spectrum slot, plus Q's offsets (added, never replacing: Q's zero
-        initialisation is the acquisition alone). A slot was cut where the shape ships its raw peak count and that
-        exceeds its kept peaks (`OmniShape.queries`'s s_raw_peaks); else by rung 2's rule (`MAX_PEAKS` kept). The
-        density floor reads the raw count where shipped, else the kept one."""
         cut = peaks = None
         if "s_raw_peaks" in v:
             cut = (v["s_raw_peaks"] > v["s_peaks"]) & batch["u_valid"]
@@ -181,12 +125,6 @@ class Emission(nn.Module):
                 shape: OmniShape, index: dict[str, torch.Tensor] | None, edges: int, hits: int,
                 gate_detach: torch.Tensor | None = None, read: bool = False, *,
                 physics_mask: torch.Tensor | None = None) -> EmissionOut:
-        """`EmissionOut` for every instance of the batch: `s.row_terms` over the structure table (with lattice rows
-        `merge_lattice`'s item and normaliser rows), `q`'s offsets and gate (None: the acquisition alone and the emission's own per-peak gate), and
-        with `table` the `EdgeTable`. `index`: the structure table's (`contracts.structure_index` |
-        `lattice_index`), what `merge_lattice` reads; None with no row terms. `edges`, `hits`: the shape's edge
-        capacity (counted over this emission's rows: `edge_rows`) and window cap. `gate_detach` is always None here
-        (fwd-v2's molecule gate's; `OmniConfig` refuses it); `read`: forward only, fused where a kernel exists."""
         if s.row_terms is None:
             raise ValueError("the kinetics emission reads S's row terms")
         if gate_detach is not None:
@@ -231,8 +169,6 @@ class Emission(nn.Module):
                            out.get("bright_absence"))
 
     def edge_rows(self, v: dict[str, torch.Tensor], shape: OmniShape):
-        """`casmi.e2s.gpumatch.count_edges`' `rows` for a batch `v` of `shape`: the item rows this emission matches
-        (with lattice rows `merge_lattice`'s, then the isotope sub-rows), so a packer's edge capacity counts them."""
         if not self.with_lattice:
             return self.observe.rows
         index = lattice_index(v, shape)
@@ -246,18 +182,6 @@ class Emission(nn.Module):
 
 def merge_lattice(batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], shape: OmniShape,
                   index: dict[str, torch.Tensor], sampled: bool = True) -> dict[str, torch.Tensor]:
-    """The kinetics emission's rows with lattice rows (`casmi.forward.kinetics.Emission`), as fields that replace or
-    add to `expand`'s. Item rows, `shape.item_rows + shape.lattice` of them: per instance its molecule's formula rows
-    (`expand`'s, `batch`) and its own selected lattice rows (`v`'s lattice and lattice_mass where
-    `contracts.lattice_index`'s lattice_seen) merged into one (instance, mass) order, the matching's (each part is in
-    it already, so a merge, two sorted searches, not a sort; ties put the formula row first), the padding of both
-    last: row_spec, row_mass, row_h, row_o; "row_formula" (int64) the structure-table row (formula r, or lattice row
-    formulas + l); "row_lattice" (bool), a row holding its plain items alone. With `sampled`, normaliser rows, one per
-    lattice row: the sampled rows (lattice_valid, not lattice_seen) on their instance with their lattice_logw, every
-    other row on the dummy instance with weight -inf (norm_spec, norm_mass, norm_h, norm_o, norm_formula, norm_logw;
-    without, the unseen lattice is S's exact normaliser, `StructureOut.norm`, and the sampled rows are unread). And
-    "table_vec" (formulas + lattice, ELEMENTS) the table's compositions. Geometry only: nothing here is
-    differentiable."""
     S, U, L = shape.spectra, shape.formulas, shape.lattice
     R = batch["row_mass"].shape[0]
     dev = batch["row_mass"].device

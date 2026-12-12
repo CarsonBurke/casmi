@@ -1,5 +1,3 @@
-"""Read both public model-input contracts without touching any answers."""
-
 import numpy as np
 
 from casmi import usage

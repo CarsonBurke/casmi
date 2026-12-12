@@ -1,17 +1,3 @@
-"""Zero-H2 Board-Matched Evaluation Gate and Retrodiction Calibration.
-
-Constructs a physically grounded, zero-H2 evaluation gate aligned with the hidden
-Kaggle timsTOF board composition (`docs/model.md` §1.1-§1.4, `docs/validation.md`):
-  - Population mix: ``e180`` = 0.14 (vs 40.5% in raw W1 C3!), ``np`` (100% timsTOF,
-    CE-present) = 0.44, ``pub`` = 0.42 (with CE-present ``pub`` upweighted to 65%
-    of each ``pub`` class cell).
-  - Class mix: ``C1`` = 0.18, ``C2`` = 0.57, ``C3`` = 0.25.
-  - Cross-lab C2 grounding: blends ``W1_C2_board`` (0.50) with zero-shot cross-lab
-    ``NP500`` (0.25) and ``H1`` (0.25) inside the 0.57 C2 mass so neither Stage-A
-    W1 overfitting nor ``v10.6``-style C3/C1 collapse can game the gate.
-  - Hard SwapGuard gate (``perm_mrr <= 0.100``, ``median_rho <= 0.250``).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,8 +36,6 @@ DEFAULT_PUB_CE_SHARE = 0.65
 
 @dataclass(frozen=True)
 class BoardGateConfig:
-    """Configurable mixture weights for the zero-H2 Board-Matched Evaluation Gate."""
-
     c1_weight: float = 0.18
     c2_weight: float = 0.57
     c3_weight: float = 0.25
@@ -85,13 +69,11 @@ DEFAULT_BOARD_CFG = BoardGateConfig()
 
 
 def load_w1_protocol_meta(data: Path) -> pl.DataFrame:
-    """Load W1 query acquisition metadata (`pool`, `cls`, `has_ce`, `query_mass`, `median_peaks`, `scans`)."""
     p = check_unsealed(data / PROTOCOL_CELLS_REL)
     return pl.read_parquet(p).with_columns(pl.col("qid").cast(pl.Int64))
 
 
 def _resolve_w1_has_ce(owners: pl.DataFrame, protocol_meta: pl.DataFrame | None = None) -> np.ndarray:
-    """Resolve boolean `has_ce` flag aligned to `owners` row order."""
     n = owners.height
     if n == 0:
         return np.zeros(0, dtype=bool)
@@ -113,7 +95,6 @@ def _board_subcell_specs(
     has_ce: np.ndarray,
     cfg: BoardGateConfig,
 ) -> list[tuple[str, float, np.ndarray]]:
-    """Return active `(cls_name, target_mass, mask)` subcells honoring exact pool/class/CE targets."""
     specs: list[tuple[str, float, np.ndarray]] = []
     for (pool_name, cls_name), target_mass in cfg.cell_weights().items():
         if target_mass <= 0.0:
@@ -140,12 +121,6 @@ def compute_board_w1_weights(
     *,
     cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
 ) -> np.ndarray:
-    """Compute exact board-matched per-query weights over W1 owners (sums to 1.0).
-
-    Respects `e180 ~ 0.14`, `np = 0.44` (timsTOF CE-present), `pub = 0.42`
-    (with `has_ce=True` queries receiving `cfg.pub_ce_share` of each `pub` class cell
-    when `protocol_meta` provides `has_ce`).
-    """
     n = owners.height
     if n == 0:
         return np.zeros(0, dtype=np.float64)
@@ -186,11 +161,6 @@ def _poststrat_w1_bootstrap_draws(
     w1_has_ce: np.ndarray | None,
     cfg: BoardGateConfig,
 ) -> tuple[dict[str, tuple[float, float, np.ndarray]], tuple[float, float, np.ndarray]]:
-    """Reapply exact fixed board `(pool, cls, has_ce)` cell weights on EVERY bootstrap draw.
-
-    Prevents family resampling from drifting the target `e180`/`np`/`pub`/`has_ce` mixture.
-    Returns `(per_class_map, full_w1_board_tuple)` where each value is `(base_mean, arm_mean, d_boot)`.
-    """
     draws = w1_idx.shape[0]
     diff = np.asarray(w1_arm, dtype=np.float64) - np.asarray(w1_base, dtype=np.float64)
     if w1_pool is not None:
@@ -256,7 +226,6 @@ def _paired_composite_bootstrap(
     draws: int = 5000,
     seed: int = 20261203,
 ) -> dict[str, float | list[float]]:
-    """Exact paired 5,000-draw post-stratified family-cluster bootstrap for the Board-Matched Composite Gate."""
     rng = np.random.default_rng(seed)
 
     def _boot_panel(base_rr: np.ndarray, arm_rr: np.ndarray, fam: np.ndarray, weights: np.ndarray) -> tuple[float, float, np.ndarray]:
@@ -320,7 +289,6 @@ def compute_bmg_scalar(
     protocol_meta: pl.DataFrame | None = None,
     cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
 ) -> dict[str, float]:
-    """Compute exact full-precision scalar Board-Matched Gate (`bmg`) and its decomposed components."""
     w1_w = compute_board_w1_weights(w1_owners, protocol_meta, cfg=cfg)
     cls_arr = w1_owners["cls"].to_numpy()
     pool_arr = w1_owners["pool"].to_numpy()
@@ -386,7 +354,6 @@ def evaluate_board_matched_gate(
     cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
     draws: int = 5000,
 ) -> dict:
-    """Full Board-Matched Gate report with paired family bootstraps and mixture sensitivity."""
     scalars = compute_bmg_scalar(
         w1_rr=w1_rr,
         w1_owners=w1_owners,
@@ -522,7 +489,6 @@ def check_retrodiction(
     systems: dict[str, dict[str, float]],
     known_lb: dict[str, float],
 ) -> dict:
-    """Verify exact rank ordering and linear calibration against historical Public LB scores."""
     shared = [name for name in known_lb if name in systems]
     lb_order = sorted(shared, key=lambda s: known_lb[s], reverse=True)
     bmg_order = sorted(shared, key=lambda s: systems[s]["bmg"], reverse=True)

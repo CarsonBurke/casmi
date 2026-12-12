@@ -1,5 +1,3 @@
-"""Withdrawal and compatibility checks for IsoFormer checkpoints."""
-
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -18,7 +16,6 @@ RETRACTED_STAGE2 = frozenset({
 
 
 def checkpoint_digest(path: Path) -> dict:
-    """Return the file witness after excluding the withdrawn Stage 2 release."""
     for location in (path, path.resolve()):
         if any(parent.parts[-2:] == ("isoformer", "stage2-full") for parent in location.parents):
             raise ValueError(f"{path}: retracted IsoFormer Stage 2 checkpoint (formula-padding leak)")
@@ -32,7 +29,6 @@ ROW_CONTEXT_FORMAT = 1
 
 
 def row_context_metadata(enabled: bool) -> dict[str, int]:
-    """Stamp training state only when the running extractor has the corrected row mask."""
     if not enabled:
         return {}
     if getattr(backbone, "ROW_CONTEXT_FORMAT", None) != ROW_CONTEXT_FORMAT:
@@ -41,7 +37,6 @@ def row_context_metadata(enabled: bool) -> dict[str, int]:
 
 
 def require_checkpoint(state: Mapping, path: Path) -> None:
-    """Reject pre-fix row-context weights, including renamed checkpoints and resumable state."""
     config = state.get("model_config", {})
     has_context = config.get("row_context", False) or any(
         key.startswith("row_context.") for key in state.get("model", {})
@@ -63,7 +58,6 @@ def load_checkpoint(path: Path) -> dict:
 
 
 def require_frozen_backbone(state: Mapping, path: Path) -> None:
-    """Reject trained overlays in entry points that use the base Omni as recorded."""
     mode = state.get("train_config", {}).get("unfreeze_backbone_mode", "none")
     if mode != "none" or state.get("backbone_state") is not None:
         raise ValueError(f"{path}: this path requires a frozen Omni backbone without a trained overlay")

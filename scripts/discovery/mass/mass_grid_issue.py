@@ -1,5 +1,3 @@
-"""Fit an ordered mass partition exclusively from FIT scans, without their targets."""
-
 from pathlib import Path
 from time import perf_counter
 
@@ -60,12 +58,6 @@ def histogram(hist, approved, owner_offsets, off, mz, power, pmz, charge):
 
 
 def ward(hist, width):
-    """Merge disjoint reciprocal nearest neighbors, stable at equal cost.
-
-    Keep the first elementary cell of each cluster and the initial support
-    separately. A boundary lies between the last occupied cell on its left
-    and the first occupied cell on its right, never across an observed peak.
-    """
     occupied = np.flatnonzero(hist)
     require(0 < width <= len(occupied) and np.isfinite(hist).all() and hist.min() >= 0, "invalid density")
     first = np.arange(len(occupied))

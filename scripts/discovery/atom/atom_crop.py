@@ -1,5 +1,3 @@
-"""Acquisition-level corruption with intact peak/scan relationships."""
-
 import torch
 
 from casmi.inverse import atom_quadrature as q

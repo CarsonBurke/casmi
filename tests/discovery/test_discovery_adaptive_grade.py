@@ -1,5 +1,3 @@
-"""A new control location, two physical projections, no dependence on unscored arms."""
-
 import numpy as np
 import pytest
 

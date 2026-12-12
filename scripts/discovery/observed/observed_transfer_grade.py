@@ -1,5 +1,3 @@
-"""Adjudicate the three sealed carrier policies. The visible test has no outcome route."""
-
 from __future__ import annotations
 
 import argparse
@@ -43,7 +41,6 @@ def comparisons():
 
 
 def verify(menus, scores, doc):
-    """Anchor every column to a fresh opening of the signed physical menu."""
     require(
         tuple(menus) == tuple(scores) == rank.POLICIES and issue.reports(menus, scores) == doc["orders"],
         "different base ordering or candidate decisions",
@@ -71,7 +68,6 @@ def verify(menus, scores, doc):
 
 
 def target_slots(m, labels):
-    """At most one representative may cover a key, including aliases on other formulas."""
     n, k = m.sid.shape
     require(len(labels.offered) == n, "changed labels")
     target = np.full(n, k)
@@ -93,7 +89,6 @@ def target_slots(m, labels):
 
 
 def outcome(m, target, scores):
-    """The retained matched representative defines the within-inventory comparison."""
     n, k = m.sid.shape
     row = np.arange(n)
     hit = target < k
@@ -268,7 +263,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=tuple(REFERENCE))
     name = p.parse_args().role
     with usage.Scope() as scope:

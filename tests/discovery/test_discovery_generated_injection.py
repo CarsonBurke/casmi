@@ -1,5 +1,3 @@
-"""A measured positive must be indistinguishable from the same generated graph."""
-
 import numpy as np
 import polars as pl
 import pytest

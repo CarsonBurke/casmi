@@ -1,9 +1,3 @@
-"""Reproduce the published TRAIN controls. No access to new models or predictions.
-
-This module belongs only to the independent judge. It reduces the authenticated
-catalogue to a sparse nearest-rival ledger so paired studies share one geometry.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,11 +22,11 @@ SCORE = "2d499ee448aec86b5764f79460997f333eedd10acf9d33106bce34a9f74e4aaa"
 GRADE = "e95af1691c567670add7111c323e18442baad93a1dc02ac6c3381eec220bdf3e"
 NEAREST = "b909b1c51400c3f12f614224a0adbe58e6b899f7ced57289b1fc3a7143a971d8"
 CODE = {
-    stream: "3c0ecc9e83012b35d19ee8bf282931671e39648e1c7ac2f1cb4a0373c4de385d",
-    grade: "2795ccc027903a2dc66d3b5da5bb775cf651c85457f93a0d538fc9109291b511",
-    near: "334cc114c0beb8ec8af1a477231ed6163685b3e77a08f63ff7718a3cd69e9493",
-    data: "c48309a9ab80fc0720044e125c92ea7cb1157b242192f606a8764bad361956eb",
-    frozen: "852c49915de2614796197c3beec193eb15209ad815e882937cd1b1bad96478ee",
+    stream: "380e44a1d2c8cd7ebf172a22c55013d200b6b460211961531036390a622c04b4",
+    grade: "68e1d83f6e2b6e63b618ddc075c466020310cfb143b781e2b5ab013d1c93c363",
+    near: "3c45ac4dbb6089ac85dcf50905d957fafd8b44cc7cb69ae259719c3bb2372c20",
+    data: "f6a6da3277da4283e1abeac6ee5b65521b7f975ed449b89cea5d81b46366f7f9",
+    frozen: "3f6c2fc3c84079b47e13f2fa67b2afe4a1629a706c1d2ee34315cd8ae41ca916",
     metric: "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c",
 }
 THRESHOLDS = (0.65, 0.80)
@@ -113,7 +107,6 @@ def sparse(bank, layout, answers):
 
 
 def rivals(layout, answers, scores, edges):
-    """One vectorized reduction, excluding the answer and averaging nearest ties."""
     n = len(answers)
     owner = edges.owner
     target = layout.scores[owner] + answers[owner] - layout.starts[owner]
@@ -184,7 +177,6 @@ def reproduce():
 
 
 def prepare(pin):
-    """Independent grade data only. Never pass to the trained encoders."""
     root = ROOT / "control"
     proof = entry(root / "receipt.json", pin)
     path = root / "prior.npz"

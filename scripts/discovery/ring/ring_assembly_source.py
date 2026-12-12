@@ -1,5 +1,3 @@
-"""Post-lock source removal sensitivity of canonical support. Never re-rank the outputs."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,7 +21,6 @@ GRADE = "b37af160e3621e8d0a69bca31b1e8f4d5feac0a1d249ba89d65cc26eb807aa7d"
 
 
 def roles(masks, owners, q, a, b):
-    """A legal pair needs at least one surviving owner on each side, possibly the same one."""
     return [True] + [bool(keep[q, owners[a]].any() and keep[q, owners[b]].any()) for keep in masks.values()]
 
 

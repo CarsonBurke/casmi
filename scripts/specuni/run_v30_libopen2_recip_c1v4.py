@@ -1,20 +1,3 @@
-"""End-to-end pipeline for `SpecUni v30` (`specuni-v30-libopen2-recip-c1v4`).
-
-Pure-physics + C1v4-RAG upgrade over `SpecUni v29`:
-  1. Hybrid-DAG 256-dim `Forward-v6b` Head-1 + `LatentCE` warm-start (`runs/forward/v6b_9p6m_libopen2_zeroce/ema_best.pt`,
-     `frag_cascade_dag="hybrid"`, `d_pair=256`, `frag_heads=8`, `clean_head1_math=True`, `SpecDenoise ABC`, `edge_overflow=0`).
-  2. Strictly V4+H2-clean `LibOpen2RecipBagSource` (`306,737` clean owners / `1,766,587` HR scans, `v4_leak_check=0`,
-     `h2_mask_leak_check=0` against `data/splits/h2_embargo_mask_library_open_v2.npy` SHA-256 `43df5992...`) +
-     `404,692` V4+H2-clean `COCONUT+LOTUS` heavy-NP complexity-matched rivals + H2-filtered `S3` bags.
-  3. Reciprocal measured isomer supervision `(A, B)` under `(S_A, S_B)` sharing identical candidate pools `C_AB` across
-     `27,449` reciprocal formula groups (`283,136` owners, `49,596` same-(formula, adduct) groups) + `50%` CE-dropout +
-     full `v26` physics (`AtomPeak`, `FragTreePairBias`, `PeakResidualDuel`, `MassSelfCal`, `BilatUnmatched`).
-  4. Stage-2b `C1BagGraphMatcher v4` (`runs/c1_matcher/bag_graph_v4/best.pt`) + `c1_gate_exact_eligible=True` +
-     `azm=0.01` strictly on V4+H2-clean `s3_fit`.
-
-STRICT COMPLIANCE: ZERO sealed `H2`, ZERO NIST, ZERO third-party weights, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -98,7 +81,6 @@ C1V4_CKPT = RUNS / "c1_matcher/bag_graph_v4/best.pt"
 
 
 def _compute_z_perm_true(perm_df: pl.DataFrame, score_col: str = "specuni_score", id_col: str = "bag_id") -> float:
-    """Mean within-query z-score of the true structure under permuted (wrong) spectra (`z_perm_true <= 0.05` gate)."""
     stats = perm_df.group_by(id_col).agg(
         pl.col(score_col).mean().alias("_m"),
         pl.col(score_col).std().clip(lower_bound=1e-6).alias("_sd"),
@@ -136,7 +118,6 @@ def _score_w1_slices(w1_sc: pl.DataFrame, col: str) -> tuple[dict, pl.DataFrame]
 
 
 def run_micro_profile(args: argparse.Namespace, device: torch.device) -> dict:
-    """50-step GPU micro-profile of SpecUni v30 training + exact H1/NP500 FP16 inference VRAM & overflow gate."""
     _enable_cuda_fast_math(device)
     t0 = time.monotonic()
 
@@ -436,7 +417,6 @@ def run_stage1_gate(
     *,
     tag: str = "v30_s1",
 ) -> dict:
-    """Hard Stage-1 NoRAG gate vs SpecUni v29 NoRAG across SwapGuard, H1, NP500, Zero-CE, and W1."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)
@@ -704,7 +684,6 @@ def run_stage1_gate(
 
 
 def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> dict:
-    """Build strictly V4+H2-clean `C1BagGraphMatcher v4` candidate-anchored score caches for s3_fit, W1, NP500, H1."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     n_threads = max(1, grant())

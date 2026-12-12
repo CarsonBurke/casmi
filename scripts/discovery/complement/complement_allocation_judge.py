@@ -1,5 +1,3 @@
-"""Judge the compact control only after locking all policies together."""
-
 from __future__ import annotations
 
 import hashlib

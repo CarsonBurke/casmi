@@ -1,5 +1,3 @@
-"""Runtime for directly measured neutral masses. Emit canonical drawing words before spelling."""
-
 import hashlib
 import heapq
 import json
@@ -120,7 +118,6 @@ def drawings(index, pairs):
 
 
 def propose(index, centers, keep=256):
-    """List of (canonical graph, contributing sites, best prior, summed prior) by count then best."""
     pairs, scores = pick(index, centers, keep)
     pairs = pairs[pairs[:, 0] >= 0]
     hashes, off, raw = drawings(index, pairs)

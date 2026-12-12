@@ -1,5 +1,3 @@
-"""Conditional diagnostic on already-exposed inventories. Never used by the issuer."""
-
 from __future__ import annotations
 
 import argparse
@@ -284,7 +282,7 @@ def run(profile, pin, scope):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("command", choices=("prepare", "profile", "measure"))
     p.add_argument("--pin")
     args = p.parse_args()

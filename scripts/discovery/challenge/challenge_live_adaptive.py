@@ -1,5 +1,3 @@
-"""One pass per independent inverse, with matched active-bit likelihood diagnostics."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,7 +26,7 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = challenge_live_measure.ROOT
 FIT = "6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9"
-LOADER = "100f90b8d9b14280500e20aa3938f1a67ca42e7fb3194a5781c8732e4b4f8f56"
+LOADER = "6df1482e5e4697de7f1f01b854a2e2559cde2cce75867e4650321aff5b14475f"
 SUPPLEMENT = "fc00ba902173ab4155da0d810f6eef7abea6fa50b4f4a3c87b8962dc376e25fe"
 REFERENCE = "e1edf2ee3b104a2d3d853fbcc2f8ff14d28aa91b4d53c263388648f68a9bd33e"
 ARMS = (*adaptive_issue.NAMES, "tower")
@@ -108,7 +106,6 @@ def encode(models, sources, modes):
 
 
 def bit_statistics(odds):
-    """Full Bernoulli normalizers and count coefficients, one per query."""
     m2 = odds[:, :M2]
     return torch.stack((F.softplus(odds).sum(1), F.softplus(m2).sum(1), m2.mean(1)), dim=1)
 

@@ -1,5 +1,3 @@
-"""Seal five anonymous hard-nominee fits, then grade by a fixed label-free ambiguity rule."""
-
 from __future__ import annotations
 
 import argparse
@@ -144,7 +142,7 @@ def grade(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("issue", "grade"))
     parser.add_argument("sha")
     args = parser.parse_args()

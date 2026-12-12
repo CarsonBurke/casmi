@@ -1,5 +1,3 @@
-"""Independent rank ties, exact exclusions and varied support sizes."""
-
 from types import SimpleNamespace
 
 import numpy as np

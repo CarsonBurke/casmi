@@ -1,5 +1,3 @@
-"""CPU training kernel checks against the independent Torch implementation."""
-
 import numpy as np
 import torch
 

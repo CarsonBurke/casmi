@@ -1,5 +1,3 @@
-"""Physically anchored atom attention for exactly measured fragment / loss pairs."""
-
 import torch
 import triton
 import triton.language as tl
@@ -11,7 +9,6 @@ E = chem.ELECTRON
 
 
 def witness(mz, loss, carrier, charge, a, b):
-    """CPU oracle on broadcast axes. Bits 1,2,4 encode product, loss and joint support."""
     tol = torch.maximum((mz + loss) * 50e-6, mz.new_tensor(0.02))
     tight = torch.maximum((mz + loss) * 10e-6, mz.new_tensor(0.003))
     value = torch.zeros_like(mz + a, dtype=torch.int32)

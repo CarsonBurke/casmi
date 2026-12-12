@@ -1,5 +1,3 @@
-"""Audit the cross-parent native energy and restore all singleton prices once."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 

@@ -1,5 +1,3 @@
-"""Compare only the published 37485 and 37178 aggregate readouts."""
-
 from __future__ import annotations
 
 import hashlib
@@ -25,14 +23,12 @@ def _snapshot(path, expected):
 
 
 def load() -> tuple[dict, dict]:
-    """Return the authenticated historical and source-excluded JSON summaries, in that order."""
     system = _snapshot(SYSTEM, SYSTEM_SHA)
     rank = _snapshot(RANK, RANK_SHA)
     return json.loads(system), json.loads(rank)
 
 
 def _states(n, credit, charged, heads, others, known=None):
-    """Conservative integer constraints. Every non-head hit contributes between 1/25 and 1/2."""
     eps = 1e-9
     if not (n >= 0 and -eps <= charged <= credit + eps and credit <= n + eps):
         raise ValueError("impossible charged or compact reciprocal-rank credit")
@@ -48,8 +44,6 @@ def _states(n, credit, charged, heads, others, known=None):
 
 
 def _compatible(options, heads, others):
-    """Marginal bounds respecting the sums of heads and later hits over a partition."""
-
     def totals(sequence):
         values = {(0, 0)}
         for possible in sequence:
@@ -69,7 +63,6 @@ def _compatible(options, heads, others):
 
 
 def hit_bounds(system: dict, axis: str, stratum: str = MEMBERS) -> dict[str, tuple[int, int]]:
-    """Conservative hit@25 count ranges on one published historical partition."""
     if axis not in ("scans", "instrument", "library", "polarity") or stratum not in (MEMBERS, MASKED):
         raise ValueError("unknown partition")
     detail = system["changes"][CONTRAST]
@@ -103,7 +96,6 @@ def hit_bounds(system: dict, axis: str, stratum: str = MEMBERS) -> dict[str, tup
 
 
 def historical(system):
-    """Summarize each axis separately. Do not assume a joint distribution of the axes."""
     counts = system["paired"]["counts"]
     scores = system["paired"]["scores"]
     out = {}
@@ -131,7 +123,6 @@ def historical(system):
 
 
 def _extreme(segments, hits, *, maximize=False):
-    """A mask with n original and m target recipients contributes m/n per old hit."""
     value = Fraction(0)
     if not 0 <= hits <= sum(n for ratio, n in segments):
         raise ValueError("infeasible old hit count")
@@ -143,7 +134,6 @@ def _extreme(segments, hits, *, maximize=False):
 
 
 def _most_shared(segments, budget):
-    """Pack the most integer old hits into an upper bound on target expected hits."""
     if budget < 0 or any(ratio <= 0 for ratio, n in segments):
         raise ValueError("invalid shared deployment")
     hits = 0
@@ -155,7 +145,6 @@ def _most_shared(segments, budget):
 
 
 def transport(old, new, old_hits, new_hits, natural_hits, axes, *, associated_gnps):
-    """Conditional mean transport. Outer bounds allow fractional target means per library."""
     labels = {27: "pluskal_ms2", 0: "gnps", 18: "mona", 29: "riken", 31: "spectraverse"}
 
     def library(name):

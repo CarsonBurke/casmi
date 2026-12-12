@@ -1,5 +1,3 @@
-"""CPU-only unit tests (<2s each) for ``casmi.v33.async_pack``."""
-
 from __future__ import annotations
 
 import random
@@ -384,7 +382,6 @@ def test_async_prefetcher_propagates_worker_exception(async_pack_world):
 @pytest.mark.parametrize("mode", ["eval", "full_grad", "hybrid_with_aux_miss", "frozen_chunked"])
 @pytest.mark.parametrize("use_h3", [False, True])
 def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_world, mode: str, use_h3: bool, monkeypatch):
-    """End-to-end bitwise parity (0.0 diff on outputs AND every parameter gradient) with prepacked_all."""
     from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
     from casmi.v33 import JointForwardPairformerV33, joint_v33_loss
 

@@ -1,5 +1,3 @@
-"""Verify native reproduction before grading either term removal on TRAIN."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ PAIRS = (
 
 
 def native_agreement(scores, original):
-    """All score bits must agree before any label is accessed."""
     match = {}
     for arm, row in (("v4_m2", 0), ("v4_wide", 2)):
         pin = data.sha(scores[trial.ARMS.index(arm)])

@@ -1,15 +1,3 @@
-"""SMILES tokens for the generator, with each token's heavy-atom element counts for formula-constrained decoding.
-
-Structures are written stereo-free (the metric key ignores stereochemistry) and, in training, as random SMILES
-(`random_smiles`), so the generator learns the molecule rather than one canonical spelling. A token is a
-bracket atom, a two-letter organic-subset atom (Cl, Br), a single character, or a two-digit ring closure
-(%nn). The vocabulary is the corpus's tokens; structures with any other token are left out of training.
-
-Decoding is constrained by the formula's heavy atoms: an atom token is allowed only while the elements it adds
-remain, and the end token only when none remain (`Vocab.atoms`). Hydrogens are implicit in SMILES, so the
-formula's H is checked on the finished structure.
-"""
-
 from __future__ import annotations
 
 import re
@@ -36,7 +24,6 @@ def tokenize(smiles: str) -> list[str]:
 
 
 def token_element(token: str) -> str | None:
-    """The element a token places (None for bonds, branches, ring closures and specials)."""
     if token.startswith("["):
         m = _BRACKET_ELEMENT.match(token)
         if m is None:
@@ -49,9 +36,6 @@ def token_element(token: str) -> str | None:
 
 
 def stereo_free(mol: Chem.Mol) -> Chem.Mol:
-    """The molecule without stereochemistry. RemoveStereochemistry keeps the directions of bonds beside a double
-    bond it cannot place (one drawn exocyclic to an aromatic ring, `C=c1s/c(=c2/...`), which then print as / and \\;
-    those are cleared too."""
     mol = Chem.Mol(mol)
     Chem.RemoveStereochemistry(mol)
     for bond in mol.GetBonds():
@@ -65,14 +49,12 @@ def canonical_smiles(smiles: str) -> str | None:
 
 
 def random_smiles(mol: Chem.Mol, rng: np.random.Generator) -> str:
-    """Random traversal controlled entirely by the checkpointed/per-step NumPy RNG."""
     order = rng.permutation(mol.GetNumAtoms()).tolist()
     shuffled = Chem.RenumberAtoms(stereo_free(mol), order)
     return Chem.MolToSmiles(shuffled, canonical=False, doRandom=False, isomericSmiles=False)
 
 
 def heavy_counts(formula: str) -> np.ndarray:
-    """The formula's heavy-atom counts in HEAVY order; elements outside HEAVY raise KeyError."""
     v = np.zeros(len(HEAVY), np.int16)
     for e, n in parse_formula(formula).items():
         if e != "H":
@@ -105,7 +87,6 @@ class Vocab:
         return self.tokens.index(EOS)
 
     def atoms(self) -> np.ndarray:
-        """(tokens, len(HEAVY)) int16: the heavy atoms each token places (one row of zeros for non-atoms)."""
         a = np.zeros((len(self.tokens), len(HEAVY)), np.int16)
         for i, t in enumerate(self.tokens):
             e = token_element(t)
@@ -114,7 +95,6 @@ class Vocab:
         return a
 
     def encode(self, smiles: str) -> np.ndarray | None:
-        """BOS, the tokens, EOS as int16 ids; None when a token is outside the vocabulary."""
         idx = self.index
         try:
             return np.array([self.bos, *(idx[t] for t in tokenize(smiles)), self.eos], np.int16)

@@ -1,5 +1,3 @@
-"""Census only CC0 /data tabular metadata from MultiMS2 without using any spectra."""
-
 import hashlib
 import json
 import re

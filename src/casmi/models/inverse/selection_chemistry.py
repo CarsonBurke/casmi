@@ -1,9 +1,3 @@
-"""Transfer public chemical selection across an equal-mass pair.
-
-No acquisition, registration, query, key, prior or address is a feature.
-Composition stays exact when graph packing contracts a large molecule.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -123,7 +117,6 @@ def _counts(graphs, out):
 
 
 def counts(formula, sites):
-    """One exact histogram per graph. Count undirected pairs at shortest distances."""
     if not (
         formula.shape == (len(sites), FORMULA)
         and formula.dtype.kind in "iu"
@@ -142,14 +135,12 @@ def counts(formula, sites):
 
 
 def holdout(nominal):
-    """Split all structures at one neutral nominal mass together."""
     if nominal.ndim != 1 or nominal.dtype.kind not in "iu" or (nominal <= 0).any():
         raise ValueError("expected positive integral masses")
     return (nominal.astype(np.uint32) * np.uint32(2654435761)) >> 29 == 0
 
 
 def inputs(x):
-    """Formula counts, proportions and presence followed by topology counts."""
     s = x.float()
     q = s[:, :FORMULA]
     features = (q.log1p(), 4 * q / q.sum(1, keepdim=True), (q > 0).float(), s[:, FORMULA:].log1p())
@@ -157,8 +148,6 @@ def inputs(x):
 
 
 class Contrast(nn.Module):
-    """Two conditional log density ratios on a shared scale."""
-
     def __init__(self):
         super().__init__()
 
@@ -175,7 +164,6 @@ class Contrast(nn.Module):
 
 
 def shift(logits, pi):
-    """Equal mixture relative to public prevalence on the same chemistry."""
     if not (0 < pi < 1 and np.isfinite(logits).all()):
         raise ValueError("invalid population odds")
     z = logits.astype(np.float64)
@@ -183,7 +171,6 @@ def shift(logits, pi):
 
 
 def within(scores, group, offset, eligible):
-    """Conserve all formula odds, including when a withdrawn denominator is fixed."""
     row, slot = np.nonzero(eligible)
     g = group[row, slot]
     _, inv = np.unique(row.astype(np.int64) * (int(g.max()) + 1) + g, return_inverse=True)
@@ -203,7 +190,6 @@ def within(scores, group, offset, eligible):
 
 
 def apply(scores, group, allowed, logits, pi, tilt, public):
-    """An unregistered structure gets no membership term or lookup."""
     target = scores.shape
     live = np.isfinite(scores)
     if not (

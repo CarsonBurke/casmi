@@ -1,9 +1,3 @@
-"""Trace every deployed v13 source coefficient on identical archived W1 offers.
-
-The seven log-odds terms are the only players in the exact allocation. Conditional
-key probabilities and the Arm1 winners are kept fixed. No outcome is used to fit.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +30,6 @@ TERMS = (
 
 
 def shapley(outcomes, n):
-    """All subset sizes get equal weight and every term has the same opportunity to enter first."""
     require(outcomes.ndim == 2 and outcomes.shape[1] == 2**n, "missing coalition")
     kernel = np.zeros((2**n, n))
     for index in range(2**n):
@@ -53,7 +46,6 @@ def shapley(outcomes, n):
 
 
 def release_features(member, hypothesis):
-    """The two release-dependent columns only. Both sources must exist."""
     require(np.isfinite(member).all() and np.isfinite(hypothesis).all(), "missing rank")
     rank_gap = np.log(np.clip(-member, 1, 500)) - np.log(np.clip(-hypothesis, 1, 500))
     return np.column_stack([hypothesis > member, np.clip(rank_gap, -3, 3)])
@@ -67,7 +59,6 @@ class Heads:
     target: np.ndarray
 
     def conditional(self, tau, gamma):
-        """Top-k categorical log probabilities in source order, zero contribution for absent sources."""
         raw = (
             self.gap * np.asarray(tau)[None, :, None]
             - np.log(np.arange(1, K + 1)) * np.asarray(gamma)[None, :, None]
@@ -77,7 +68,6 @@ class Heads:
         return raw - np.where(np.isfinite(z), z, 0)[:, :, None]
 
     def grade(self, logp, odds):
-        """Compare only against opposite-source rivals. Preserve archived ik14 tie order."""
         require(odds.ndim == 2 and len(odds) == len(logp) and np.isfinite(odds).all(), "invalid log odds")
         odds = np.clip(odds, -np.log(999999), np.log(999999))
         valid = self.target.any(axis=(1, 2))
@@ -151,7 +141,6 @@ def verify_replay(panel, saved, row, arr, logits, logp, tau, gamma):
 
 
 def summarize(groups, masks, arrays):
-    """Shared pointwise intervals, including effects that can be negative."""
     unique, ix = np.unique(groups, return_inverse=True)
     n = len(unique)
     samples = np.random.default_rng(20261211).multinomial(n, np.full(n, 1 / n), size=8192)

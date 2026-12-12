@@ -1,19 +1,3 @@
-"""Where copies of the eval queries' own records sit, and what the served exclusion does with them.
-
-    PYTHONPATH=src python scripts/mirror/eval_copies.py OUT_DIR
-
-Reads `data/splits` (the W1 eval: queries, train_excluded_{spectra,mols}), the library store and its copy map
-(`casmi.data.mirrors`). Writes:
-  library_pairs.parquet  per (lib, partner lib): rows with a copy there, over the lib's rows (whole store)
-  query_copies.parquet   per (qid, own spectrum, copy row): the copy's mol, lib, and whether the served masks keep it
-                         (library features: `eval_library` with withheld mols; analogs: without, own mol for C2/C3)
-  c1_same_mol.parquet    per (C1 qid, own spectrum, same-mol same-mode library row outside the own list): entropy
-                         similarity, equal-count copy flag, processed-copy statistics, removed by c1_mirrors or not
-  summary.json
-Own spectra are each query's full list before `subsample_spectra` (the splits withheld those), rebuilt from the split
-rules; the subsampled list must be inside it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,8 +20,6 @@ SPLITS = ROOT / "data/splits"
 
 
 def full_lists(q: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
-    """(qid, spectrum): every spectrum the split drew the query from (np: its enveda-np-examples spectra; e180: its
-    enveda-180 spectra; pub: its query library's high-resolution spectra), test adducts only."""
     m = meta.with_row_index("spectrum").filter(pl.col("adduct").is_in(TEST_ADDUCTS))
     sub = q.select("qid", "mol_id", "pool", "spectra").explode("spectra").rename({"spectra": "spectrum"})
     qlib = sub.join(meta.with_row_index("spectrum").select("spectrum", "lib"), on="spectrum").group_by("qid").agg(
@@ -56,8 +38,6 @@ def full_lists(q: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
 
 @njit(parallel=True, cache=True)
 def _overlap(qa, qb, mz, it, off, tol):
-    """Per pair: peaks of the smaller spectrum within `tol` of a peak of the larger (share), the largest such distance,
-    and the cosine of the matched intensities (each normalised over its whole spectrum)."""
     n = len(qa)
     share = np.zeros(n)
     worst = np.zeros(n)

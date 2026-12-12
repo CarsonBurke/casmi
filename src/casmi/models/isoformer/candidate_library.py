@@ -1,23 +1,3 @@
-"""V4-clean Candidate-Anchored Cross-Instrument Library Lookup.
-
-Instead of relying solely on global top-K spectral retrieval (which drops 51.4% of C1 truths
-when cross-instrument/CE/adduct shifts push the true molecule below rank 4), this module
-anchors lookup on the Stage-2 candidate `key`s (`ik14` / metric keys) and scores every
-V4-clean independent library spectrum of each candidate directly against the query bag's
-MS/MS scans using cross-instrument robust metrics:
-  - Fine & wide entropy similarity (`0.01 Da / 10 ppm` and `0.03 Da / 25 ppm` for QTOF/Orbitrap drift)
-  - Hybrid Flash-Entropy (`0.02 Da`, direct + neutral-loss)
-  - Wide sqrt-intensity modified cosine & neutral-loss cosine (`0.025 Da`, cross-CE & cross-adduct)
-  - Matched peak count & explained query intensity fraction (false-positive guard for `disjoint_1713`)
-
-Strict zero-leakage & SwapGuard invariant:
-  - Candidate pairing uses ONLY physical acquisitions, V4-eligible public reference rows,
-    full-bag copy-component exclusion, and independent collection (`q_lib != r_lib`).
-  - Truth labels never enter pairing or scoring.
-  - Features depend strictly on spectral peak agreement (zero when unmatched); no "exists in
-    library" prior is emitted, preventing decoy-library bias on `disjoint_1713` and SwapGuard.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -45,17 +25,6 @@ def _cross_instrument_pair_metrics(
     prec_r: np.ndarray,
     tol_wide: float = 0.025,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Compute cross-instrument spectral similarity features for `(qa[t], rb[t])` pairs.
-
-    Returns
-    -------
-    ent_fine:   entropy similarity (0.01 Da / 10 ppm) on fragment peaks (< prec - 1.6)
-    ent_wide:   entropy similarity (0.03 Da / 25 ppm) on fragment peaks (QTOF/Orbitrap drift)
-    mod_cos:    sqrt-intensity modified cosine (direct + precursor-shifted, tol_wide)
-    nl_cos:     sqrt-intensity neutral-loss cosine (tol_wide)
-    match_frac: fraction of query fragment intensity matched (direct or shifted, tol_wide)
-    n_matched:  count of matched query fragment peaks (direct or shifted, tol_wide)
-    """
     n = len(qa)
     ent_fine = np.zeros(n, dtype=np.float32)
     ent_wide = np.zeros(n, dtype=np.float32)
@@ -207,7 +176,6 @@ def _batch_flash_hybrid(
     qstore: SpectrumStore,
     rstore: SpectrumStore,
 ) -> np.ndarray:
-    """Compute exact `FlashEntropySearchCore.search_hybrid` for deduplicated `(pair_q, pair_r)` pairs."""
     if len(pair_q) == 0:
         return np.zeros(0, dtype=np.float32)
     from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
@@ -253,11 +221,6 @@ def score_candidate_anchored_pairs(
     *,
     tol_wide: float = 0.025,
 ) -> pl.DataFrame:
-    """Score V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs.
-
-    Deduplicates physical `(query_row, lib_row)` pairs before scoring so each spectrum pair
-    is scored at most once, then aggregates per `(bag_id, row, key)`.
-    """
     schema = {
         "bag_id": pl.Int64,
         "row": pl.Int64,

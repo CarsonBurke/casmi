@@ -1,14 +1,3 @@
-"""Optional likelihood update with fixed probability for each candidate origin.
-
-A start offset per owner indexes a flat array of distinct candidates. Origins are
-nonnegative integer categories fixed before scoring. Pass only training owners to
-fit(). Their base logits must not depend on the receiving fold. For example, use
-one independent frozen base scorer, or inner out-of-fold scores within each outer
-training partition. Apply the fitted correction to the receiving rows separately.
-
-Only NumPy is needed for inference. A fixed outside option remains untouched.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,12 +12,6 @@ def _check(ok, reason):
 
 @dataclass(frozen=True)
 class Tilt:
-    """Portable coefficients. Only origins with supervised contrasts are recorded.
-
-    Round-trip via dataclasses.asdict, JSON and Tilt(**decoded). Keep evidence
-    columns in the same order on both sides. Do not pass an owner ID as an origin.
-    """
-
     shared: tuple[float, ...]
     origins: tuple[int, ...]
     deviations: tuple[tuple[float, ...], ...]
@@ -98,8 +81,6 @@ def _inputs(start, origin, logits, evidence, available):
 
 @dataclass(frozen=True)
 class _Groups:
-    """Origin-major ordering permits a single reduction for each origin's gradient."""
-
     index: np.ndarray
     start: np.ndarray
     row: np.ndarray
@@ -113,7 +94,6 @@ def _index(start, n):
 
 
 def _groups(start, origin, logits, evidence, valid):
-    """Index only available slots, with stable order inside an owner and origin."""
     owner = _index(start, len(logits))
     ix = np.flatnonzero(valid)
     ix = ix[np.lexsort((owner[ix], origin[ix]))]
@@ -138,12 +118,6 @@ def _normalized(logits, start, row):
 
 
 def apply(model, start, origin, logits, evidence, available=None, *, unseen="identity"):
-    """Return full-slate logits. Unsupported candidates stay exactly at base.
-
-    The default also keeps unseen origins fixed. Pass unseen="shared" explicitly
-    to transfer the pooled slope to an origin with no training comparisons.
-    model=None disables the update. No training labels or fold information enter.
-    """
     start, origin, logits, evidence, valid = _inputs(start, origin, logits, evidence, available)
     _check(unseen in ("identity", "shared"), "invalid unsupported-origin policy")
     out = logits.copy()
@@ -198,7 +172,6 @@ class _Objective:
 
 
 def _objective(g, truth, shared_penalty, deviation_penalty):
-    """Remove only groups which contribute a constant to the conditional loss."""
     if not len(g.index):
         return None
     y = truth[g.index]
@@ -239,12 +212,6 @@ def fit(
     shared_penalty=1.0,
     deviation_penalty=4.0,
 ):
-    """Fit conditional log likelihood, pooling origins with Gaussian shrinkage.
-
-    truth is a Boolean per distinct candidate. Zero or one can be true per owner.
-    Entirely absent answers and unavailable truth slots make no contribution.
-    The optimizer teaches no preference to groups lacking a supervised contrast.
-    """
     start, origin, logits, evidence, valid = _inputs(start, origin, logits, evidence, available)
     y = np.asarray(truth)
     _check(
@@ -282,13 +249,6 @@ def fit(
 
 
 def density_inputs(design, arm):
-    """Project a prepared density_grade.Design onto disjoint nomination origins.
-
-    Return origin, evidence and availability. Origin 0 is search only, 1 shared
-    and 2 writer only. This split describes nominations, not database membership.
-    Ignore the fixed Direct and missing columns in the augmented design. Do not
-    update owners on which the original scorer was replaced by its fallback.
-    """
     menu = design.menu
     direct = menu.x["direct"]
     augmented = menu.x[arm]

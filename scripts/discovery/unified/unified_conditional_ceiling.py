@@ -1,5 +1,3 @@
-"""Which measured source distinctions could reverse the frozen head decision?"""
-
 import json
 
 import numpy as np
@@ -17,7 +15,6 @@ PARENT = "b93e7b22ac38ec5f245b6f7f9d7b2e5896e9431bade8c8d02557aa385c551f80"
 
 
 def separation(features, positives, negatives, family, draws=grade.DRAWS):
-    """Paired AUC with equal-value scores assigned half, preserving family correlation."""
     keep = positives | negatives
     require(
         not (positives & negatives).any()
@@ -57,7 +54,6 @@ def separation(features, positives, negatives, family, draws=grade.DRAWS):
 
 
 def features(db, novel):
-    """Log winner-odds advantage at equal source probabilities, then raw gap."""
     if not len(novel):
         return -np.inf, -np.inf
     db_log, _ = policy.normalize(db)

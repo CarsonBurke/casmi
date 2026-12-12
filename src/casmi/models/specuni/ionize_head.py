@@ -1,11 +1,3 @@
-"""IonizeBayes sub-head directly on shared Graphormer A_states + 54 zero-RDKit physchem descriptors.
-
-Strict invariants:
-  - ZERO raw BPI anywhere (only scale-invariant within-bag ratios & presence indicators).
-  - ZERO RDKit in hot paths (reads packed graph arrays via `casmi.ionize.features`).
-  - Returns exact 0.0 on bags with no active ionization observation channels.
-"""
-
 from __future__ import annotations
 
 import math
@@ -31,17 +23,6 @@ N_BAG_ION_FEATURES = 16
 
 
 class IonizeSubHead(nn.Module):
-    """Coupled-latent IonizeBayes head reading shared Graphormer `A_states` + 54-dim `physchem`.
-
-    Produces the exact 33-float `theta_ion(M)` parameterization of `casmi.ionize.model.IonizeBayesNet`:
-      [0:5]   alpha_a        (log BPI ratios relative to [M+H]+: [M-H]-, Na+, NH4+, Form-, Cl-)
-      [5:11]  ce_bpi         (pos c1, c2, dstep; neg c1, c2, dstep)
-      [11:17] prec_logit     (pos p0, p1, p2; neg p0, p1, p2)
-      [17:21] prec_bpi       (pos b0, b1; neg b0, b1)
-      [21:27] presence       (6 adduct/mode presence logits)
-      [27:33] dlogsig        (6 heteroscedastic log-scale offsets)
-    """
-
     def __init__(
         self,
         d_mol: int = 256,
@@ -159,7 +140,6 @@ class IonizeSubHead(nn.Module):
         atom_valid: torch.Tensor,
         physchem: torch.Tensor,
     ) -> torch.Tensor:
-        """Zero-sync dense equivalent of `forward(atom_states[atom_valid], flat_m, physchem)`."""
         dtype = atom_states.dtype
         v_f = atom_valid.float()
         cnt = v_f.sum(dim=1, keepdim=True)
@@ -197,14 +177,12 @@ class IonizeSubHead(nn.Module):
         atom_mol: torch.Tensor,
         physchem: torch.Tensor,
     ) -> torch.Tensor:
-        """Return `(n_mols, 33)` physical ionization parameter tensor in fp32."""
         n_mols = physchem.shape[0]
         g_emb = self.pool(atom_h, atom_mol, n_mols)
         return self._head_from_pooled(g_emb, physchem)
 
 
 def extract_bag_ion_features(obs: BagObservation) -> np.ndarray:
-    """Convert a scale-invariant `BagObservation` into a 16-float summary (ZERO raw BPI)."""
     feat = np.zeros(N_BAG_ION_FEATURES, dtype=np.float32)
     if obs.pol_ratios:
         vals = [float(r.y) for r in obs.pol_ratios]
@@ -261,10 +239,6 @@ def score_ionize_bag_torch(
     w_pres: float = 0.5,
     ll_cap: float = 6.0,
 ) -> torch.Tensor:
-    """Differentiable within-bag Student-t / Bernoulli ionization LL `(B_q, C)`.
-
-    Returns exact `0.0` on any bag where no observation channel is active.
-    """
     B_q, C, _ = theta.shape
     dev = theta.device
     ll = torch.zeros((B_q, C), dtype=torch.float32, device=dev)

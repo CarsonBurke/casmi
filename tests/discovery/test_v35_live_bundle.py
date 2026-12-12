@@ -1,5 +1,3 @@
-"""Package checks use synthetic V34 payloads and newly initialized V35 heads."""
-
 import dataclasses
 import json
 import runpy

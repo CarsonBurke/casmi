@@ -1,22 +1,3 @@
-"""End-to-end pure-physics pipeline for `SpecUni v31-FullCorpus`.
-
-Combines:
-  1. `SpecUni`'s proven peak-to-matched-fragment-atom architecture (`use_real_frag_atoms=True`,
-     `use_p2a_hit_bias=True`, Top-K `s_duel` / `PeakResidualDuel`, `Anchored Latent-CE`,
-     Hybrid-DAG 256-dim `Forward-v6b` Head-1, `SpecDenoise ABC`, `edge_overflow=0`).
-  2. 100% tautomer-canonical `metric_key` V4+H2-clean full-corpus `LibOpen2RecipBagSource`
-     (`302.5k` clean `library_open_v2` owners / `1.75M` HR scans) + **Top-24 big-endian
-     Morgan2-2048 Tanimoto hard same-formula rivals** (`80%` full-corpus + `20%` clean `s3_fit`).
-  3. Two-Stage Training:
-     - Stage 1 (Frozen `Forward-v6b`): Train Heads 2/3/cross-attn/duel on 80/20 full-corpus
-       with `s3_perm_weight=0.40`, `recip_weight=0.35`, `tanimoto_hard_frac=0.55`.
-     - Stage 2 (Gently Unfrozen `Forward-v6b`): Unfreeze `Forward-v6b` with `0.05x` LR,
-       strong `L2-SP=1500.0` (matching `FragAttrScorer v1` Arm 2's `1.5 * 1e3` mean-sq scale),
-       anchored generative `bilat_gen_weight=0.25`, `s3_perm_weight=0.45`, `recip_weight=0.35`.
-  4. Pure `NoRAG` spectrum-structure physics (ZERO RAG, ZERO `in_library`, ZERO `pc_sids`,
-     ZERO `C1 v4` priors), ready to plug into `Clean Slim-Stack Open-Support Issuer v1`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -105,7 +86,6 @@ def _audit_sampled_batches_embargo(
     tanimoto_hard_frac: float = 0.55,
     seed: int = 20261205,
 ) -> dict:
-    """Verify ZERO V4 and ZERO H2 canonical key leaks across sampled training batches."""
     all_blocked, blk_rec = load_v4_h2_blocked_keys(ROOT)
     from casmi.specuni.expanded_data import _hash_keys_array
 
@@ -184,7 +164,6 @@ def run_build_index(args: argparse.Namespace) -> dict:
 
 
 def run_profile(args: argparse.Namespace, device: torch.device) -> dict:
-    """50-step GPU micro-profile + embargo batch audit + T4 FP16 heavy20 VRAM & overflow gate."""
     _enable_cuda_fast_math(device)
     t0 = time.monotonic()
 
@@ -499,7 +478,6 @@ def run_gate(
     tag: str = "v31",
     export_issuer_dir: Path | None = None,
 ) -> dict:
-    """Comprehensive standalone pure-physics evaluation (H1, Zero-CE H1, NP500, W1 Strict, k64 & k128 SwapGuard, T4 FP16 VRAM)."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)

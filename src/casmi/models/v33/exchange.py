@@ -1,10 +1,3 @@
-"""Leave both structures fixed and change the measured scan.
-
-The auxiliary forward pass has two candidates for both queries, with no
-catalogue or template side channel. Only the training sampler and loss know
-the assignment. Full-slate training continues on the unmodified bags.
-"""
-
 from __future__ import annotations
 
 import math
@@ -44,14 +37,6 @@ def _key(key: Any) -> str:
 
 
 class ExchangePool:
-    """Compact train-only metadata collected during the existing split audit.
-
-    Match individual scans, never pool incompatible energies or carriers just
-    because they belong to a multi-scan owner. Unrecorded collision energy
-    cannot establish a match. Serving packs every library as zero, so use
-    post-export source provenance for acquisition training when supplied.
-    """
-
     def __init__(self, spectra: PackedSpectra):
         self.spectra = spectra
         self.cells: dict[tuple, list[Measurement]] = defaultdict(list)
@@ -110,11 +95,6 @@ class ExchangePool:
             self.n_known_ce += 1
 
     def roster(self, seed: int) -> list[ExchangePair]:
-        """Resample measured peers each epoch with at most one pair per owner.
-
-        Visit smaller cells first to avoid consuming a scarce match in a large
-        cell. Never enumerate all pairs in a populous formula.
-        """
         rng = random.Random(seed)
         cells = [c for c in self.cells.values() if len(c) > 1]
         rng.shuffle(cells)
@@ -157,7 +137,6 @@ class ExchangePool:
 
 
 def exchange_inputs(pairs: Sequence[ExchangePair]) -> list[JointBagSpec]:
-    """Only measured scans and a common set of graph rows enter the model."""
     bags = []
     for pair in pairs:
         rows = (pair.x.row, pair.y.row)
@@ -176,16 +155,6 @@ def exchange_inputs(pairs: Sequence[ExchangePair]) -> list[JointBagSpec]:
 
 
 def _balance_loss(response: torch.Tensor, intercept: torch.Tensor) -> torch.Tensor:
-    """Excess NLL of distinct winners, with the assignment response held fixed.
-
-    At response u and shared preference v the probability of different
-    independent choices is cosh(u)/(cosh(u)+cosh(v)). Divide by its maximum
-    over v. The loss is log1p((sinh(v/2)/cosh(u/2))**2). Work in log space
-    to avoid overflow at large margins and cancellation near balance.
-
-    Detaching u is essential. Otherwise a *wrong* confident assignment can
-    lower this loss by becoming even more confident.
-    """
     u = response.detach().abs()
     v = intercept.abs()
     log_tail = (-torch.expm1(-v)).clamp_min(torch.finfo(v.dtype).tiny).log()
@@ -199,12 +168,6 @@ def exchange_terms(
     temperature: float = 1.0,
     include_balance: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Two proper binary log losses and a separate assignment contrast.
-
-    For single-query margins a,b the assignment margin is a+b. Any additive
-    graph preference and any additive query difficulty cancel in that sum.
-    Both individual decisions require min(a,b)>0. Keep one-sided wins visible.
-    """
     if not x_cols or ll_phys.shape != (2 * len(x_cols), 2) or any(c not in (0, 1) for c in x_cols):
         raise ValueError("Expected one binary orientation per pair and two logits per scan")
     if not math.isfinite(temperature) or temperature <= 0:
@@ -231,14 +194,6 @@ def exchange_terms(
 
 
 class ExchangeEpoch:
-    """Spread a shuffled roster over an epoch by ordinary training bag count.
-
-    Apply a mean over the pairs due at an optimizer update, after ordinary
-    gradient accumulation and its tail rescaling. Sparse rosters can leave
-    some updates unchanged. Chunking only bounds memory, it does not change
-    the loss denominator or oversample owners with many scans.
-    """
-
     def __init__(self, pool: ExchangePool, seed: int):
         self.seed = seed
         self.n_bags = pool.n_bags

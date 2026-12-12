@@ -1,9 +1,3 @@
-"""Independent fixed-slate likelihood judge for the paired Writer V5 read.
-
-All feature construction precedes access to targets or library partition labels.
-Released summaries are aggregate, conditional on upstream development inputs.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +48,6 @@ class Design:
 
 
 def observed(tape, slots):
-    """Use one length and one exact spelling-support mask for every condition."""
     require(tape.keys() == {"length", *SOURCES}, "wrong likelihood conditions")
     n = tape["length"]
     require(n.shape == (slots,) and n.dtype == np.int64 and (n >= 0).all(), "invalid length axis")
@@ -79,7 +72,6 @@ def observed(tape, slots):
 
 
 def design(menu, tape):
-    """The only new inputs are the candidate likelihoods and their common lengths."""
     start, owner = menu.start, menu.owner
     n = len(owner)
     valid, raw = observed(tape, n)
@@ -131,7 +123,6 @@ def health(d, truth):
 
 
 def formula_mask(menu, truth, formula_id):
-    """Diagnostic only. Compare to the retained truth's declared formula, by owner."""
     require(
         truth.shape == formula_id.shape == menu.owner.shape
         and truth.dtype == bool
@@ -153,7 +144,6 @@ class Credit:
 
 
 def credit(menu, truth, same, scores):
-    """Exclude unsupported spellings from standalone rank. Missing answers still pay zero."""
     require(scores.shape == same.shape == truth.shape and not np.isinf(scores).any(), "invalid score")
     best = np.maximum.reduceat(np.where(truth & np.isfinite(scores), scores, -np.inf), menu.start)
     present = np.isfinite(best)
@@ -207,7 +197,6 @@ def summary(credits, cells, active):
 
 
 def check_splits(old, new, axis, group, active):
-    """Reproduce the archived receiving sets and train/eval exclusion counts."""
     require(set(old) == set(new) == {str(k) for k in np.unique(axis[active])}, "different fold keys")
     for label in np.unique(axis[active]):
         held = (axis == label) & active
@@ -222,7 +211,6 @@ def check_splits(old, new, axis, group, active):
 
 
 def fit(d, truth, same, group, axis, active, historical):
-    """Issue predictions exactly once per owner under its family-disjoint fit."""
     from scripts.discovery.choice_attribution import reconstruct
 
     menu = d.menu
@@ -245,7 +233,7 @@ def fit(d, truth, same, group, axis, active, historical):
     return direct, result, fits
 
 
-POPULATION = "e90c61bf4ceb2ef4b6488f1a078ff96e7771a7bd6cb609989c9987e8b4c5fb73"
+POPULATION = "4e29dd37f9d4ff0b5b2bf5e7ec780fe0d8f9e287974c6cf3829034425f3b6a68"
 CHECKPOINT = "8bed6d3381a0c9372ab2792330ca34e14d4ce29db7ae7096719aef08c4cf108b"
 LENGTH_WITH_BOS = "301e7a5c5157b1760f2d65e9ea78e039ddbfa332cf4ff78aaff752e4943bbeea"
 
@@ -262,7 +250,6 @@ def verify_token_axis(n):
 
 
 def read(sha):
-    """Authenticate the producer and its complete score tape. No picker or fallback files."""
     meta = json.loads(grade.verified_bytes(ROOT / "receipt.json", sha), object_pairs_hook=grade.unique)
     require(
         meta["schema"] == "casmi.discovery.density.v1"
@@ -396,7 +383,7 @@ def run(sha):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True, help="Frozen density receipt digest")
     sha = parser.parse_args().sha
     require(re.fullmatch("[0-9a-f]{64}", sha), "invalid receipt digest")

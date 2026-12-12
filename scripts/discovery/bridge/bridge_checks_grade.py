@@ -1,5 +1,3 @@
-"""Judge the frozen bridge controls and audit structural support without fitting or rescoring."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ def read_bound(path, digest):
 
 
 def protected(panel, donors):
-    """Verify the split by actual owner, identity, original spectrum, scaffold and fingerprint."""
     for key in ("family_id", "skeleton", "owner_id", "truth_key", "opaque"):
         require(set(panel[key]).isdisjoint(donors[key]), f"cross-role {key}")
     for key in ("closure", "scan_ids"):
@@ -66,11 +63,6 @@ def roles():
 
 
 def trace(panel, raw, table, heavy):
-    """Reconstruct the full feasible witness set before matching the saved rankings.
-
-    Look for reuse regardless of mass on either side of a cut. Structural tokens include
-    atom elements and rooting, and ignore bond orders, hydrogens and charge.
-    """
     by_side = defaultdict(list)
     minimum = {}
     owners = table["owners"].to_list()

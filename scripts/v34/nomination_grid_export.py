@@ -1,5 +1,3 @@
-"""Authenticate fit owners and issue only missing within-cell FoldA observations."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,6 @@ SIGN = SCORER.source.digest
 
 
 def verify_owners(p, d):
-    """Independently confirm actual FoldA roles on just the training owners."""
     split = json.loads(SCORER.FORWARD.with_name("config.json").read_bytes())["oof_exclusion"]
     require(
         split["split_mode"] == OOF_SPLIT_MODE
@@ -92,7 +89,6 @@ def verify_owners(p, d):
 
 
 def acquisition_digest(sp, ids):
-    """Bind every packed input, including intensities not present after peak selection."""
     ids = np.sort(ids)
     sp.check(ids)
     fields = ["ce", "adduct_id", "lib_id", "domain_id", "charge", "precursor_mz", "carrier_mass", "carrier_h"]
@@ -129,7 +125,7 @@ def contract(d, sp):
         issuer=digest(Path(__file__)),
     )
     require(
-        sources["nomination"] == "1a67b9af1b118430a8c970ddb122dc10febbe141087b3aba7bdbf2e05cd5091a",
+        sources["nomination"] == "2202c425c19decef98c7082f56bfae164017f187905cc0c72bc7d5b7bce5141d",
         "changed fit assignments",
     )
     return dict(
@@ -172,7 +168,6 @@ def publish(extra, metadata, root=ROOT):
 
 
 def readback(sha):
-    """Independently recover all original columns and each local ion position after assembly."""
     merged = grid.load(sha)
     _, d = grid.training()
     old = grid.tape._arrays(grid.PAIRED, grid.receipt(grid.PAIRED, grid.TRAINING), ("obs", "global"))
@@ -257,7 +252,7 @@ def run(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(required=True, dest="command")
     for name in ("proof", "issue", "verify"):
         cmd = sub.add_parser(name)

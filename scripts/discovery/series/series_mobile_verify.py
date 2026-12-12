@@ -1,5 +1,3 @@
-"""Verify compressed neutral-mass issue on development only, before packing the public corpus."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

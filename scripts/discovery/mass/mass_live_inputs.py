@@ -1,5 +1,3 @@
-"""Replace only the measured fragment channel on the signed historical queries."""
-
 from __future__ import annotations
 
 import json

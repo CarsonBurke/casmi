@@ -1,8 +1,3 @@
-"""`casmi.batchring.BatchRing`: items in order, each in a zeroed slot of its own size; slots reused only once
-released; a slow item holds up its own worker alone; worker failures surface in the consumer; an abandoned
-iteration leaves no worker behind; `uploads` hands each item's device copy, its buffers reused only once the
-consumer's work on them has run."""
-
 import multiprocessing as mp
 import os
 import time
@@ -17,7 +12,6 @@ CPU = torch.device("cpu")
 
 
 def content(j: int, size: int) -> np.ndarray:
-    """Item j's bytes: its first half a pattern, the rest left to the ring's zeroing."""
     out = np.zeros(size, np.uint8)
     out[: size // 2] = (np.arange(size // 2) * 7 + j) % 251 + 1
     return out
@@ -135,9 +129,6 @@ def slow_first(j, buf):
 
 
 def test_a_slow_item_holds_up_its_own_worker_alone():
-    """Item 0 takes a second: the other two workers fill the items after it meanwhile, as far as the slots allow
-    (2 x 3 workers: items 1-5), and the items still arrive whole and in order, every item's timeline stamped in
-    order."""
     sizes = np.full(9, 256, np.int64)
     ring = BatchRing(sizes, slow_first, 3, CPU)
     for j, buf in ring:

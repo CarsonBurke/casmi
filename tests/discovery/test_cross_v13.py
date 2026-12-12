@@ -1,5 +1,3 @@
-"""Offer flags, exact key holds and sensitive side effects on tiny crossed menus."""
-
 import polars as pl
 import pytest
 

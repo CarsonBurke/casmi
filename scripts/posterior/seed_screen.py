@@ -1,5 +1,3 @@
-"""Initialize uncertainty for future graded comparisons from all verified posterior tapes."""
-
 from pathlib import Path
 
 import numpy as np

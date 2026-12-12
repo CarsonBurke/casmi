@@ -1,10 +1,3 @@
-"""Verify, isolate and independently grade one pre-registered arm.
-
-Commands are verify, stage --arm query|placebo --out DIR, and grade --... .
-Stage passes only raw observations and a separate approved training table.
-Grade requires a full response even for a model that abstains on every query.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +54,6 @@ def bound(release=RELEASE):
 
 
 def larger(digest=LARGE, release=RELEASE):
-    """Return allowed measured, donor, teacher and fit-scan maps in upstream position order."""
     audit = json.loads(checked(ROOT / "large.json", digest).read_bytes())
     check(audit["release"] == release and audit["topology"] == TOPOLOGY, "wrong measured guard")
     old, _ = resolve()
@@ -86,7 +78,6 @@ def larger(digest=LARGE, release=RELEASE):
 
 
 def stage(release, arm, out):
-    """Use a new directory on the data filesystem. No parent inventory is copied."""
     check(arm in {"query", "placebo"} and not out.exists(), "invalid input or used destination")
     report = bound(release)
     files = {
@@ -127,7 +118,6 @@ def grade_rows(response, panel):
 
 
 def aggregates(panel, family, values):
-    """The observed population is owner-weighted. Resample whole connected families."""
     natural = panel["naturally_absent"].to_numpy()
     masked = (panel["regime"] == "C3").to_numpy()
     members = ~masked

@@ -1,5 +1,3 @@
-"""Only generated training fixtures. No real validation, retrieval or checkpoint inputs."""
-
 import json
 from dataclasses import replace
 from pathlib import Path

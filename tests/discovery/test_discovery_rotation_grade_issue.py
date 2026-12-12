@@ -1,5 +1,3 @@
-"""Ownership, sealing and control selection with tiny synthetic price tapes."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

@@ -1,15 +1,3 @@
-"""K2 coordinates for a corresponding atom_bridge_store table.
-
-For two different bridge indices i,j the i child side is kept iff
-span[i]&127 <= span[j]&127 <= (span[i]>>7)&127. Bit 14 marks v as the
-child (else u). Repeat exchanging i,j. Subtract both lost masses from total.
-
-For drawing d read start,count = layout[d]. For each w in pairs[start:start+count]
-take i=offsets[d]+(w&255), j=offsets[d]+((w>>8)&255). The arc prefix[i]-prefix[j]
-keeps u[i],v[j] and loses v[i],u[j]. Its complement reverses both assignments.
-All masses are bare neutral atom sums with attached H, before ion adjustments.
-"""
-
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
@@ -124,7 +112,6 @@ def load(role, pin, device="cuda"):
 
 
 def deployment(pin, device="cuda"):
-    """Combined FIT and B4 axis for production training only."""
     from scripts.discovery import atom_deployment_release
 
     require(pin == DEPLOYMENT, "invalid K2 supplement")

@@ -1,5 +1,3 @@
-"""ABCCBA CPU profile of bit-exact guided Morgan packing on fold-1 proxy seeds."""
-
 from __future__ import annotations
 
 import argparse
@@ -53,7 +51,7 @@ def _guided(seeds):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     samples = _samples(parser.parse_args().root)
     variants = {"A": _old, "B": c3._pack_fp2048_mols_u8, "C": _bulk}

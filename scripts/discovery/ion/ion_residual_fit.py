@@ -1,5 +1,3 @@
-"""Outer-fold calibration of frozen pair-level odds. No frontier search here."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,12 +22,10 @@ class Odds:
     c: float
 
     def predict(self, gap, ion):
-        """Positive odds retain the higher-scored drawing. No membership information."""
         return self.a + self.b * gap + self.c * np.arcsinh(ion / self.scale)
 
 
 def fit(gap, ion, target, scale, direction):
-    """Conditional on either of two drawings being correct in training."""
     require(
         len(gap) == len(ion) == len(target) > 0
         and np.isfinite([gap, ion, target]).all()
@@ -67,7 +63,6 @@ def partition(family, axis, key):
 
 
 def orient(scores, pairs, margins):
-    """Preserve the unordered endpoints nominated by the original policy."""
     a, b = pairs[:, 1:].T
     sign = np.where(scores[a] >= scores[b], 1, -1)
     gap = np.abs(scores[a] - scores[b])

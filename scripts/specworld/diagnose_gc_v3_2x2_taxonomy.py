@@ -1,22 +1,3 @@
-"""Stage-1 Pre-Training Diagnostic for `GC v4` (`specworld-gc-v4-wrong-core`):
-1. 2x2 Crossed Right/Foreign Matrix ({Right-Spec, Foreign-Spec} Retrieval x {Right-Spec, Foreign-Spec} Decode),
-   holding formula menu, raw draw attempts, RNG seed, and shared canonical `@32` / `@25` strictly fixed.
-2. Exact 4-Bucket Miss Taxonomy (Formula miss / Compatible-core miss `<40%` MCS / Decode miss `>=40%` MCS
-   [decomposed into Contaminated locked-core vs Clean exact-subgraph-provided!] / Rerank-cap miss `@32` & `@25`)
-   across `z_np (204q, 96 heavy)` and `W1 C3/np (97q, 15 heavy)` under BOTH `masked` and `v4clean`.
-
-Fully decoupled GPU-saturated pipeline (ZERO CPU RDKit / donor building inside GPU leases!):
-  1. `--phase gpu_retrieve`: SpecEmbed-v3 + Atom-pLDDT for BOTH `masked` and `v4clean` (~40s GPU).
-  2. `--phase cpu_donors_mcs` (`cpujob --threads 8`): parallel `build_partial_donors_v3` + exact RDKit MCS
-     and core-contamination audit for BOTH regimes (~20s CPU, 0 GPU).
-  3. `--phase gpu_decode --regime {masked,v4clean}`: pure GPU decode from prebuilt donor jobs with
-     parallel Numba `prange` frontier stepping (`~3-6 min` GPU, 0 RDKit).
-  4. `--phase cpu_render --regime {masked,v4clean}` (`cpujob --threads 8`): parallel RDKit render & dedupe.
-  5. `--phase gpu_rerank --regime {masked,v4clean}`: SpecUni v29 rerank + full 2x2 & 4-bucket JSON report.
-
-ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -189,7 +170,6 @@ def _mcs_exact_atoms(mol_t: Chem.Mol, mol_d: Chem.Mol, *, bound: int = 0, timeou
 
 
 def _build_query_donors_and_mcs_worker(item: dict[str, Any]) -> dict[str, Any]:
-    """Build exact `build_partial_donors_v3` jobs for a query AND (if `compute_mcs`) run MCS/contamination audit."""
     RDLogger.DisableLog("rdApp.*")
     qi = int(item["qi"])
     qid = int(item["qid"])
@@ -356,7 +336,6 @@ def _build_query_donors_and_mcs_worker(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_phase_gpu_retrieve(args: argparse.Namespace) -> None:
-    """Phase 1 (~40s GPU): SpecEmbed-v3 retrieval + Atom-pLDDT scoring for BOTH `masked` and `v4clean`."""
     work_dir = args.work_dir
     work_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -465,7 +444,6 @@ def run_phase_gpu_retrieve(args: argparse.Namespace) -> None:
 
 
 def run_phase_cpu_donors_mcs(args: argparse.Namespace) -> None:
-    """Phase 2 (`cpujob --threads 8`, ~20s CPU, 0 GPU): parallel donor graph construction + exact MCS audit."""
     work_dir = args.work_dir
     with usage.Scope() as sc:
         t0 = time.monotonic()
@@ -747,7 +725,6 @@ def _decode_arm_from_prebuilt(
 
 
 def run_phase_gpu_decode(args: argparse.Namespace) -> None:
-    """Phase 3 (pure GPU decode, ZERO RDKit, parallel Numba prange)."""
     work_dir = args.work_dir
     out_dir = work_dir / f"diag_{args.regime}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1198,7 +1175,7 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument(
         "--phase",
         choices=("gpu_retrieve", "cpu_donors_mcs", "gpu_decode", "cpu_render", "gpu_rerank"),

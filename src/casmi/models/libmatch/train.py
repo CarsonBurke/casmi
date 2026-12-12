@@ -1,18 +1,3 @@
-"""Train the reference reader (`casmi.libmatch.model.Reader`) on `train_v2` lists and score the evaluation lists.
-
-Epoch: every C1 list of the training keys, as itself; as many C2 lists again, half the C1 lists' twins (the truth's
-candidate masked, target null) and half natural C2 lists; so the null is the target half the time (the null bias is
-a population parameter, set at read time). Loss weight per list ~ count^-1/2 of its query collection. 5% of anchor
-keys are held out (their lists only) for the validation loss.
-
-Batches are cut from lists bucketed by candidate count; each batch draws its scan count S (1-6) and references per
-candidate k (1, 2, 4, 8) and holds at most `CELLS` unit x candidate x reference cells. Every array lives on the
-device; the host only plans list ids. Checkpoints every `CKPT_S` seconds; a rerun resumes.
-
-    python -m casmi.libmatch.train fit --out data/libmatch/reader/v1
-    python -m casmi.libmatch.train score --out data/libmatch/reader/v1
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,12 +40,6 @@ class DeviceLists:
         self.device = device
 
     def batch(self, ids: np.ndarray, twin: np.ndarray, s: int, k: int, c_pad: int, gen: torch.Generator):
-        """Unit, candidate and reference rows of lists `ids` (twins mask the truth's candidate).
-
-        Every dynamic size is at least 2, so one dynamic compile serves every batch (a size-1 dimension is
-        specialised by the compiler): k = 1 is two identical draws (the pooling is a weighted mean, so the same
-        reference twice reads as once), one candidate pads to two (masked), one list is duplicated (the caller
-        keeps the first `len(ids)` outputs)."""
         dev = self.device
         if len(ids) == 1:
             ids, twin = np.repeat(ids, 2), np.repeat(twin, 2)
@@ -97,7 +76,6 @@ class DeviceLists:
 
 
 def plan_batches(ids: np.ndarray, twin: np.ndarray, n_c: np.ndarray, rng: np.random.Generator, train: bool):
-    """(ids, twin, s, k, c_pad) per batch, from lists bucketed by candidate count."""
     out = []
     edges = np.array(EDGES)
     if len(ids) and n_c[ids].max() > edges[-1]:
@@ -135,8 +113,6 @@ def forward(model, peaks, dl, batch, gen, align_fn=align):
 
 
 def compiled(model, enabled: bool):
-    """The model and the alignment, compiled once with dynamic shapes (inductor's FX and autograd caches persist
-    under TORCHINDUCTOR_CACHE_DIR, so a resumed slice reloads instead of recompiling)."""
     if not enabled:
         return model, align
     return compile_fn(model, variants=8, dynamic=True), compile_fn(align, variants=4, dynamic=True)
@@ -246,7 +222,6 @@ def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limi
 
 @torch.no_grad()
 def predict(model, peaks, dl, ids: np.ndarray, n_c: np.ndarray, device, align_fn=align) -> dict[int, np.ndarray]:
-    """Logits (null first) per list id."""
     model.eval()
     gen = torch.Generator(device=device)
     gen.manual_seed(12345)
@@ -276,7 +251,6 @@ def evaluate(model, peaks, dl, ids, label, n_c, device, align_fn=align) -> dict:
 
 
 def score(out: Path, device: torch.device, names=EVAL, limit: int | None = None, compile_cpu: bool = False) -> None:
-    """Raw logits of every evaluation list: <name>.parquet (li, ci; ci = -1 the null row)."""
     peaks = Peaks.from_store(store.arrays(), P, device)
     model = Reader().to(device)
     model.load_state_dict(torch.load(out / "model.pt", map_location=device))

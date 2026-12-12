@@ -1,10 +1,3 @@
-"""Fast arbitrary-K, arbitrary-M inference engine for IsoDiff-v3 (eval, SwapGuard, & Kaggle 2xT4 serving).
-
-Runs frozen Forward-v5-10xData-ZeroCE (+ trunk-once Anchored Latent-CE) + frozen Forward-v4.5-Hybrid-DAG
-+ pairwise WL structural diff + IsoDiffV3Arbitrator over Top-8 same-formula finalists, strictly FP16/BF16-safe,
-zero RDKit on the hot path, and <= 2.5 GiB total peak FP16 VRAM (T4-safe!).
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -58,7 +51,6 @@ def load_isodiff_v3(
     *,
     forward_v45_ckpt: Path | None = None,
 ) -> IsoDiffV3:
-    """Load trained `IsoDiffV3` weights on top of frozen Forward-v5 (+ optional Forward-v4.5)."""
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg_d = state.get("config", {}).get("model", {})
     cfg = IsoDiffV3Config(**cfg_d)
@@ -82,8 +74,6 @@ def load_isodiff_v3(
 
 
 class IsoDiffV3Scorer:
-    """Reusable FP16/BF16-safe inference scorer for IsoDiff-v3 over Top-8 same-formula finalist bags."""
-
     def __init__(
         self,
         model: IsoDiffV3,
@@ -117,7 +107,6 @@ class IsoDiffV3Scorer:
         mol_refs: list[tuple[int, int]],
         scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
-        """Arbitrate a single same-formula bag of K finalists against M physical scans."""
         K = len(mol_refs)
         M = len(scan_slots)
         dev = self.device
@@ -393,7 +382,6 @@ class IsoDiffV3Scorer:
         *,
         max_width: int = 8,
     ) -> list[dict[str, np.ndarray]]:
-        """Fast micro-batched multi-bag FP16/BF16 inference (~8-16 Top-8 bags per GPU pass)."""
         n_bags = len(bag_mol_rows)
         results: list[dict[str, np.ndarray] | None] = [None] * n_bags
         dev = self.device
@@ -572,7 +560,6 @@ def score_isodiff_v3_top8_live(
     max_width: int = 8,
     force_fp16: bool = True,
 ):
-    """Live Kaggle FP16 Top-8 same-formula finalist scoring via `IsoDiffV3Scorer.score_bags`."""
     import gc
     import time
 

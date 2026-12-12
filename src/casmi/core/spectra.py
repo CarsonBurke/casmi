@@ -1,5 +1,3 @@
-"""Memory-mapped spectrum store built from the corpus (peaks + numeric metadata)."""
-
 from __future__ import annotations
 
 import functools
@@ -28,8 +26,6 @@ MAX_CE_VALUES = 6
 
 
 class AdductVocab:
-    """Adducts with their carrier decomposition; rare ones share an 'other' id per polarity."""
-
     def __init__(self, names: list[str]):
         self.names = list(names)
         self.index = {n: i for i, n in enumerate(self.names)}
@@ -54,11 +50,6 @@ def build_spectrum_store(
     vocab: list[str] | None = None,
     min_adduct_count: int = 50,
 ) -> None:
-    """Write peaks/metadata arrays for every spectrum of a corpus-format parquet file.
-
-    The adduct vocabulary is derived from `src` (adducts seen at least `min_adduct_count` times) unless
-    given; stores scored by a trained model must reuse the training store's vocabulary.
-    """
     out.mkdir(parents=True, exist_ok=True)
     pf = pq.ParquetFile(src)
     meta = pl.read_parquet(src, columns=[c for c in pf.schema_arrow.names if c not in ("mz", "intensity")])
@@ -114,7 +105,6 @@ class SpectrumStore:
 
     @functools.cached_property
     def meta(self) -> pl.DataFrame:
-        """Every column of the store's spectra (meta.parquet), read on first use."""
         return pl.read_parquet(self.path / "meta.parquet")
 
     def __len__(self) -> int:

@@ -1,5 +1,3 @@
-"""Within-formula candidate swaps on fixed archive score positions."""
-
 import argparse
 import json
 
@@ -143,7 +141,7 @@ def run(name, generation, prepared, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     for key in ("generation", "prepared", "issue", "name"):
         p.add_argument("--" + key, required=True)
     args = p.parse_args()

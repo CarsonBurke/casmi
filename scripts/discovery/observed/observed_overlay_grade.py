@@ -1,5 +1,3 @@
-"""Paired effect of restoring raw chemical neighborhoods at frozen weights."""
-
 import argparse
 import json
 
@@ -121,7 +119,7 @@ def report(role, pin, inventory):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("pin")
     p.add_argument("inventory")
     p.add_argument("role", choices=event.ROLES)

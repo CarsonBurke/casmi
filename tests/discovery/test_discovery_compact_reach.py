@@ -1,5 +1,3 @@
-"""Only tiny synthetic molecules. Never opens a compact audience or its answers."""
-
 import numpy as np
 import polars as pl
 import pytest

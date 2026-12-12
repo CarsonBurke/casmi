@@ -1,5 +1,3 @@
-"""Inventory omission and composition ranking using only surviving source equations."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -21,7 +19,6 @@ ARMS = ("mass", "signed", "equations", "both")
 
 @njit(cache=True, inline="always")
 def _scatter(x):
-    """The catalogue's bijective splitmix64 finalizer on an additive formula signature."""
     x ^= x >> np.uint64(30)
     x *= np.uint64(0xBF58476D1CE4E5B9)
     x ^= x >> np.uint64(27)
@@ -84,7 +81,6 @@ def select(x, owners):
 
 
 def measurement(values, counts, folds, weights):
-    """Price a repeated formula identically across all omitted-source scenarios."""
     if values.shape != (int(counts.sum()), field.WIDTH) or folds.shape != counts.shape:
         raise ValueError("unaligned measurement basis")
     where = np.repeat(folds, counts)
@@ -102,7 +98,6 @@ def project(x, vocab, formula, counts, folds, weights):
 
 
 def rank(keys, mass, correction, number, depth=DEPTH):
-    """Rank complete inputs. Store local positions and conditional log normalizers."""
     if (
         depth <= 0
         or keys.shape != mass.shape

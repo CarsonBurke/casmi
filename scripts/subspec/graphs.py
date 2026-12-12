@@ -1,5 +1,3 @@
-"""Exact stereo-free containment of cached drawn cores and their cleavage complements."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -25,8 +23,6 @@ UNREPRESENTED = re.compile(r"\[\d|<-|->|\$")
 
 @dataclass(frozen=True, slots=True)
 class Containment:
-    """A strict subgraph match and its best connectivity witness among distinct matched atom sets."""
-
     heavy_atoms: int
     lost_mass: float | None
     loss_formula: str | None
@@ -40,7 +36,6 @@ class Containment:
         return self.boundary_bonds == self.complement_components == 1
 
     def compatible(self, neutral_loss: float, tolerance_da: float) -> bool:
-        """Test F(parent) − F(donor) against a carrier-corrected observed loss."""
         return (self.lost_mass is not None and neutral_loss > 0
                 and abs(self.lost_mass - neutral_loss) <= tolerance_da)
 
@@ -65,7 +60,6 @@ def counts_of(formula: str) -> tuple[int, ...] | None:
 
 
 def feasible(candidate_formula: str | None, donor_formula: str | None) -> bool:
-    """Cheap necessary heavy-element subset screen using the published formula strings."""
     if not candidate_formula or not donor_formula:
         return True
     parent, donor = counts_of(candidate_formula), counts_of(donor_formula)
@@ -76,7 +70,6 @@ def feasible(candidate_formula: str | None, donor_formula: str | None) -> bool:
 
 
 def reconstruct(columns: dict[str, np.ndarray], row: int, primary: bool) -> CachedMol | None:
-    """Rehydrate one molecule from shared exact-H/charge drawn arrays."""
     if columns["status"][row] != 0:
         return None
     lo, hi = columns["atom_off"][row:row + 2]
@@ -117,8 +110,6 @@ def localization(parent: CachedMol, match: tuple[int, ...]) -> tuple[int, int, t
 
 
 class GraphBook:
-    """Batch lookup and lazy RDKit rehydration on exact drawn keys. The shared caches are read-only."""
-
     def __init__(self, smiles: Iterable[str | None]):
         names = pl.Series(sorted(set(s for s in smiles if s)), dtype=pl.String)
         self.rows: dict[str, tuple[int, int]] = {}

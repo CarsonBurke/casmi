@@ -1,8 +1,3 @@
-"""Pair independently issued formula scores to the historical TRAIN catalogue.
-
-Only this judge and the prior control reader open the independent answer ledger.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +21,6 @@ DRAWS = 4096
 
 
 def bootstrap(families, values, *, draws=DRAWS):
-    """Resample family clusters jointly for all columns. Each owner gets equal weight."""
     _, codes = np.unique(families, return_inverse=True)
     sizes = np.bincount(codes)
     n = len(sizes)
@@ -43,7 +37,6 @@ def bootstrap(families, values, *, draws=DRAWS):
 
 
 def summarize(family, arms, pairs, values, *, intervals):
-    """One paired uncertainty calculation for a fixed stratum."""
     by_name = {name: i for i, name in enumerate(arms)}
     measures = tuple(values)
     block = np.stack(tuple(values.values()), axis=2)
@@ -75,11 +68,6 @@ def summarize(family, arms, pairs, values, *, intervals):
 
 
 def evaluate(control, scores, arms, *, pairs):
-    """Return new-arm physical orders and joint uncertainty with both frozen controls.
-
-    scores is [new arm, packed query-candidate slot], on the exact 38008 axis.
-    The caller must authenticate the ordered score tape before entering this method.
-    """
     names = ("bits", "joint", *arms)
     require(
         len(arms) > 0
@@ -163,7 +151,7 @@ def evaluate(control, scores, arms, *, pairs):
 def main():
     from scripts.discovery import isomer_grade_issue as issuer
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     parser.add_argument("--fit", required=True)
     option = parser.parse_args()

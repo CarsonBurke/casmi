@@ -1,5 +1,3 @@
-"""The served roster's pure parts: windows, the theoretical-precursor rule and exact-probability sampling."""
-
 from types import SimpleNamespace
 
 import numpy as np

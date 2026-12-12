@@ -1,5 +1,3 @@
-"""Grade signed admissions and trace the remaining losses back through the physical choices."""
-
 import argparse
 import json
 from itertools import combinations
@@ -29,7 +27,6 @@ PAIRS = tuple(combinations(reversed(gate.ARMS), 2))
 
 
 def rank_of(x, positions):
-    """Best physical occurrence with exact ties resolved by earlier source index."""
     require(
         positions.ndim == 1 and len(positions) and np.all((positions >= 0) & (positions < len(x))),
         "unknown physical answer",
@@ -40,7 +37,6 @@ def rank_of(x, positions):
 
 
 def strength(native, graph, public, coeff, widths, offsets, targets, rival):
-    """Linear-time audit of all gate positions and best attainable same-formula logit."""
     values = gate.prices(native, graph, public, coeff, widths, offsets)
     address = {k: rank_of(gate_price, targets) for k, (gate_price, _) in values.items()}
     result = {k: r for k, (r, _) in address.items()}
@@ -257,7 +253,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=tuple(REFERENCE))
     role = p.parse_args().role
     with usage.Scope() as scope:

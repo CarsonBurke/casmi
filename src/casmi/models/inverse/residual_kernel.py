@@ -1,10 +1,3 @@
-"""Deterministic inference reductions over a label-blind molecular shortlist.
-
-Each candidate contains distinct nonzero codes across the 48 × 4 slots.
-Zero padding can occur anywhere, including within a site's four radii.
-The caller masks repeated IDs before any reduction.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -49,7 +42,6 @@ def _table_inputs(codes: Tensor, table: Tensor) -> tuple[int, int]:
 
 @torch.no_grad()
 def moments_reference(codes: Tensor, prob: Tensor, choice: Tensor) -> Tensor:
-    """Torch oracle. Count integer memberships before dividing by the number of live offers."""
     b, k = _probability_inputs(codes, prob, choice)
     alive = codes.ne(0).any((-2, -1))
     chosen = choice[:, None] == torch.arange(k, device=codes.device)
@@ -64,7 +56,6 @@ def moments_reference(codes: Tensor, prob: Tensor, choice: Tensor) -> Tensor:
 
 @torch.no_grad()
 def sum_sites_reference(codes: Tensor, table: Tensor) -> Tensor:
-    """Torch oracle for the sum of each radius's eight values across positive site IDs."""
     b, _ = _table_inputs(codes, table)
     rows = torch.arange(b, device=codes.device)
     selected = table[rows[:, None, None, None], codes.long()]
@@ -141,7 +132,6 @@ def _sum_sites(CODES, TABLE, OUT, K: tl.constexpr, V: tl.constexpr):
 
 @torch.no_grad()
 def moments(codes: Tensor, prob: Tensor, choice: Tensor) -> Tensor:
-    """Return FP32 [B,16384,3] search mass, uniform live fraction and selected membership."""
     if codes.device.type == "cpu":
         return moments_reference(codes, prob, choice)
     b, k = _probability_inputs(codes, prob, choice)
@@ -160,7 +150,6 @@ def moments(codes: Tensor, prob: Tensor, choice: Tensor) -> Tensor:
 
 @torch.no_grad()
 def sum_sites(codes: Tensor, table: Tensor) -> Tensor:
-    """Return FP32 [B,K,4,8] sums over positive site IDs, excluding the zero slot entirely."""
     if codes.device.type == "cpu":
         return sum_sites_reference(codes, table)
     b, k = _table_inputs(codes, table)

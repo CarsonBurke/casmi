@@ -1,27 +1,3 @@
-"""Board probes that estimate hidden-population parameters, sized on the archived eval reads (CPU only).
-
-Each probe is a variant of the .510 kernel's output whose score, read against .510, measures one property of the
-hidden public set rather than a method's merit. Three kinds:
-
-  - query mask: .510 lists on a runtime-observable subset of queries, the fallback elsewhere (the NP-head probe);
-  - row mask: every .510 list kept at its positions, but rows lacking a runtime property replaced by placeholders
-    that are never a truth, so probe(P) + probe(not P) = .510 exactly and the score is the .510 credit carried by
-    truths that have P (a matching row has the truth's own identity, hence its catalogue flags);
-  - rank band: only the .510 list's first answer (top1: the board's hit@1, with ranks 2-25 as .510 minus it), or the
-    fused ranking's ranks 26-50 / 51-75 (truths in the pool but just out of reach).
-
-For each probe: the eval prediction per source mix, its board SD (per-query SD / sqrt(133)), and for the depth probe the
-two readings of the board's deficit against eval that the critic's mixture fit cannot separate:
-  Z  a zero stratum (truths with no catalogue rank: absent, wrong formula, unreadable input), every probe scaled by
-     the same factor;
-  U  a ranking deficit: every listed truth is demoted at random, its parameter fitted so that the fused top-25 RR falls
-     by the same factor, which moves credit from ranks 1-25 into ranks 26-50. Two shapes: geometric (r + X, X
-     geometric with mean m; a few confusable rivals more per query) and multiplicative (r * exp(s|N(0,1)|), rounded;
-     the same proportional loss at every depth).
-
-    python scripts/kaggle/population_probes.py [--out DIR]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +59,6 @@ def mixes(df: pl.DataFrame) -> dict[str, np.ndarray]:
 
 
 def depth_rr(rank: np.ndarray, lo: int, hi: int) -> np.ndarray:
-    """RR of a list holding fused ranks lo..hi (one-based) for a truth at fused rank `rank` (NaN: not listed)."""
     r = np.nan_to_num(rank, nan=np.inf)
     return np.where((r >= lo) & (r <= hi), 1.0 / np.maximum(r - lo + 1, 1), 0.0)
 
@@ -92,7 +67,6 @@ DRAWS = 256
 
 
 def demoted(rank: np.ndarray, shape: str, param: float, noise: np.ndarray) -> np.ndarray:
-    """Draws x queries of demoted fused ranks; `noise` is a fixed Uniform(0,1) array so the fit is smooth in `param`."""
     r = rank[None, :]
     if shape == "geometric":
         q = param / (1 + param)
@@ -102,8 +76,6 @@ def demoted(rank: np.ndarray, shape: str, param: float, noise: np.ndarray) -> np
 
 
 def fit_shape(rank: np.ndarray, w: np.ndarray, target: float, shape: str, noise: np.ndarray) -> float:
-    """The demotion parameter whose expected fused top-25 RR (weights w) equals `target`, by bisection on a smooth
-    expectation (common random numbers)."""
     def top(param: float) -> float:
         return float(w @ depth_rr(demoted(rank, shape, param, noise), 1, 25).mean(0))
     lo, hi = 0.0, 1.0
@@ -122,14 +94,6 @@ def read(x: np.ndarray, w: np.ndarray) -> tuple[float, float]:
 
 def absent_map(df: pl.DataFrame, rank: np.ndarray, w: np.ndarray, noise: np.ndarray, absent_credit: float,
                shares=np.arange(0.0, 0.61, 0.05), present_zero=(0.0, 0.1, 0.2, 0.3)) -> list[dict]:
-    """The top1 probe's prediction over the hidden absent share a and a zero share z of the present truths (wrong
-    formula, unreadable input, a present truth ranked past every list), given the board's absent credit (the
-    rows_not_pubchem probe, a * RR_absent) and .510. The scored present truths carry .510 - absent_credit =
-    (1 - a)(1 - z) RR_p, so each (a, z) fixes RR_p; one below eval's present RR is a ranking deficit (geometric demotion
-    fitted to it, present truths only), one above it is not reachable. a < absent_credit would need RR_absent > 1 and
-    is left out; `rr_absent` is what each a implies, against eval's. Absent truths keep eval's hit@1/MRR ratio for
-    them. `sd_given_credit` is top1's board SD once .510 and rows_not_pubchem are read (eval moments, linear
-    conditioning)."""
     present = df["truth_pubchem"].to_numpy()
     rr, hit = depth_rr(rank, 1, 25), depth_rr(rank, 1, 1)
     wp, wa = w * present, w * ~present

@@ -1,10 +1,3 @@
-"""Anonymous physical distinguishability before V35 relation updates.
-
-For one scan a bit in row i means rival j has identical ordered measurements.
-An AND across a slot's occurrences asks if every acquisition preserves the tie.
-No candidate identifiers, formulas, predictions or answers enter the comparison.
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,17 +13,15 @@ from scripts.v35 import choice_plan, features, lineage, slates
 
 OUT = Path("data/tmp/v35_relation_input_20261211")
 CODE = {
-    features: "aeeb57c984c7edf11258239da8793a1d357197772f2d8c3bdde63a0bdfdfef56",
-    lineage: "8e5d8b6eb166f8a11bd969aadf1d920f111874f0a5aa5a3aa304231f559db319",
-    choice_plan: "02a2a90895eca51f188d923d0e25d2f2d9569f64876a443847fda309aa2fb748",
-    slates: "5c8c192a5ccd815bda77f09b68b8bb43eb6584667bbea2006ba6619172fd681b",
+    features: "99489db4fb9f56e2a1ae838103a810da1ba32ac63563e333547ccdefff68adc1",
+    lineage: "921aeb6f1c1332e7dc2dc7b1b2582573a50455a3324408fc0eb549f3cba40533",
+    choice_plan: "767f2bbaf3930c616f7093da8ab3e60b2fc3866ea777b87340b0f8566fd7be06",
+    slates: "6050d975f7b180346eb0dfe60781a4d98c5fe001800e12d595f967140d15b0d6",
 }
 
 
 @dataclass(frozen=True)
 class Assignment:
-    """Only CSR boundaries and a permutation. Row identifiers stop at validation."""
-
     start: np.ndarray
     take: np.ndarray
     slot: np.ndarray
@@ -100,7 +91,6 @@ def load():
 
 
 def equal(array):
-    """Exact finite float32 row classes. Signed zero has a single numeric value."""
     k = len(array)
     if not 1 <= k <= 42 or array.dtype != np.float32:
         raise ValueError("expected one float32 slate")
@@ -116,11 +106,6 @@ def equal(array):
 
 @njit(cache=True)
 def windows(coords, identical, tolerance):
-    """Intersect inclusive L-infinity ranges using two moving ends per sorted axis.
-
-    coords has one column per candidate. Sorting and scanning never visits
-    individual pairs. All subtractions are in binary64 on exact binary32 values.
-    """
     d, n = coords.shape
     result = np.full(n, (1 << n) - 1, np.int64)
     for dim in range(d):
@@ -147,7 +132,6 @@ def windows(coords, identical, tolerance):
 
 
 def comparison(raw, g, x, y, w, ordinary_x, ordinary_g):
-    """Compare ordered channels inside one complete acquisition, including length zero."""
     k = len(g)
     live = w > 0
     relation = dict(
@@ -175,7 +159,6 @@ def comparison(raw, g, x, y, w, ordinary_x, ordinary_g):
 
 @torch.no_grad()
 def relations(data, assigned):
-    """Only preprocessing on CPU. Never construct the neural model."""
     physical = lineage.physical(data)
     start, off = data["start"], data["ion_off"]
     obs = torch.from_numpy(data["obs"])
@@ -241,7 +224,6 @@ def relations(data, assigned):
 
 
 def reduce_masks(masks, assigned):
-    """A rival must still be identical at its own position on every scan."""
     out = {}
     for name, x in masks.items():
         a = np.full(assigned.start[-1], -1, np.int64)

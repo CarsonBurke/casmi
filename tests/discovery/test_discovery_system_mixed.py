@@ -1,5 +1,3 @@
-"""The factual mixed projection must physically remove withheld contributors."""
-
 import numpy as np
 import polars as pl
 import pytest

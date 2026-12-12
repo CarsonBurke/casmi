@@ -1,4 +1,3 @@
-"""CPU checks for persistent scorer preparation, part collation and scoring's order (a toy model, eager)."""
 import dataclasses
 import json
 import os
@@ -176,8 +175,6 @@ def toy_blocks(monkeypatch, alternatives=0, **chunks):
 
 @pytest.mark.parametrize("alternatives", [0, 9])
 def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alternatives):
-    """Parts collated by ring workers equal parts collated here, and a block's parts (each pair range matched against
-    its own molecules' fragments) equal the block matched at once, as one process collated it before parts."""
     from casmi.inverse.atom_masks import pack_atom_masks
     from casmi.inverse.fragments import alternatives as match_alternatives
     from casmi.inverse.fragments import match_fragments, molecule_fragments
@@ -223,8 +220,6 @@ def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alterna
 
 
 def test_block_parts_of_whole_blocks_are_the_ring_parts(monkeypatch):
-    """A store of whole blocks (`block_parts`) feeds scoring the parts the ring would, its first parts with the
-    block's annotation rows where the ring's carry each candidate's formula; both give every block's pairs."""
     model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
     with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=2) as context:
         prepared = context.prepare(np.arange(5), queries)
@@ -298,12 +293,6 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
 
 
 def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch):
-    """Scoring's compiled bodies (`JointFunctions`) declare their specialisations (`compile_static`'s variants: two
-    per body, for its one static shape) and each body stays within its own declaration over blocks of every kind: a
-    full and a short block, tower batches and pair ranges, with and without the pair output. A specialisation is what
-    a static compile keys on: each input's dtype and shape and the grad mode, recorded here per compiled body in place
-    of Dynamo (whose process-wide budget test_cuda_graph covers), so the check is per body and costs no tracing.
-    Scoring again reuses the bodies, declaring and specialising nothing more."""
     from test_inverse import JOINT, TOY
 
     from casmi import cuda_graph
@@ -344,8 +333,6 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
 
 
 def eager_scoring(monkeypatch):
-    """A toy model scored eagerly over `toy_blocks` (no compiler: what is compared is collation and order), and
-    `run(workers)`: (its scores, every pair sink call's arguments, copied)."""
     from test_inverse import JOINT, TOY
 
     from casmi.inverse.model import InverseConfig, InverseModel
@@ -380,9 +367,6 @@ def assert_same_scores(a, b):
 
 
 def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
-    """Windows of one block (each planned while the one before is scored, its ring started as that one's last block
-    begins) score every pair and candidate bit for bit as one window of the whole table, and drop each window's
-    plans once it is scored."""
     from casmi.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
@@ -401,9 +385,6 @@ def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
 
 
 def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
-    """Ring workers claim parts as they come free; here the first part is slow, so the other workers fill later parts
-    before it. Every pair and candidate scores bit for bit as one worker does: the consumer takes parts in order,
-    whoever filled them."""
     import time
 
     from casmi.batchring import BatchRing
@@ -431,8 +412,6 @@ def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
 
 
 def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
-    """The kaggle overlay scores a pool's parts on one thread per GPU (`submit.py`'s split), so each thread's rings
-    fork while the other thread scores. Each still scores bit for bit as it does alone."""
     import threading
 
     cands, run = eager_scoring(monkeypatch)
@@ -458,10 +437,6 @@ def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
 
 
 def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
-    """Scoring's autocast (`cuda_autocast`) on a CPU device is disabled without touching CUDA, even where CUDA AMP is
-    available: an enabled `torch.autocast("cuda", dtype=torch.bfloat16)` asks the current device for bf16 support, which
-    initialises CUDA in a CPU scorer (the conftest's gpu-mark guard caught it on a host with a visible GPU). On a CUDA
-    device it is the plain bf16 autocast, and off for a None dtype."""
     from casmi.device import cuda_autocast
 
     def refuse(*_args, **_kwargs):
@@ -481,8 +456,6 @@ def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
 
 
 def wrong_records(store) -> dict:
-    """A cache store's record arrays replaced in place by wrong ones (its offsets kept), so a part packed from it
-    differs; returns the real ones, to put back."""
     real = {name: x for name, x in vars(store).items() if x is not None and name != "off"}
     for name, x in real.items():
         setattr(store, name, np.full_like(np.asarray(x), 7))
@@ -491,11 +464,6 @@ def wrong_records(store) -> dict:
 
 @pytest.mark.parametrize("window_blocks", [1, 16])
 def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches(monkeypatch, window_blocks):
-    """Every part the ring collates from its window's `MoleculeTable` (tower batches and fragment evidence alike) is
-    byte for byte the part collated from the memory-mapped caches, with the same plan. The caches hold other
-    molecules first, so the tables' rows are not the cache rows; and once a window is planned the caches are
-    replaced by wrong records, so a part that read them and not its table would differ. Each table holds each
-    distinct molecule of its window once, its byte count is its `nbytes`, and its arrays are read-only."""
     model, spectra, cands, queries = toy_blocks(monkeypatch, 9)
     monkeypatch.setattr(score.JointBlocks, "table", True)
     score.featurise.ensure(pl.Series(["CCCCCC", "c1ccncc1", "OCCO", "CC(C)C"]),
@@ -549,9 +517,6 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
 
 
 def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
-    """When a window's ring forks, the plans (and so the tables) held here are its window's alone: the window before
-    gave its plans up when its own ring forked, so no ring's workers inherit an earlier window's table, and at most
-    two tables are alive (the window scored, in its workers, and the one filled ahead). None are left after."""
     from casmi.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
@@ -573,7 +538,6 @@ def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
 
 
 def test_a_table_of_bit_fingerprints_holds_no_values():
-    """A table of fingerprints without counts (`val` None) holds their indices alone, each record the store's."""
     from casmi.inverse.data import FingerprintStore
     from casmi.molgraph import GraphStore
 
@@ -676,8 +640,6 @@ def test_npneg_pair_tape_replays_exact_native_score_parts(monkeypatch, tmp_path)
 
 
 def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):
-    """Scoring from the windows' tables (opt-in) scores every pair and candidate bit for bit as scoring with
-    the parts reading the caches does, over one window and over a window a block."""
     cands, run = eager_scoring(monkeypatch)
     for window_blocks in (16, 1):
         monkeypatch.setattr(score, "WINDOW_BLOCKS", window_blocks)

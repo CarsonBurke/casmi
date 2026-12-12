@@ -1,5 +1,3 @@
-"""Numerical reference for replaying a sampled Jacobian on the original Forward shapes."""
-
 from dataclasses import asdict, replace
 
 import numpy as np

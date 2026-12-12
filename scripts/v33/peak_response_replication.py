@@ -1,9 +1,3 @@
-"""Replicate the 35964 peak intervention on the predeclared remaining development owners.
-
-Only the separate grader receives labels. Nothing is fit, exported or promoted.
-See the peak-replication record for the fixed import paths and hardware limits.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,8 +33,8 @@ class Shape:
 
 
 def verify():
-    _check_hash(Path(original.__file__), "3de83df12df1856c3dd206db5254f7277a53ef717ce9fd9df2d9afa707121086")
-    _check_hash(Path(grade.__file__), "33500599c24d98e4b2e2e51ea213b936fb9a6ab9721caa03c1f49fc197e46c23")
+    _check_hash(Path(original.__file__), "1ca76956d8d7734da8506f14a07d80affe7a0c95c5d073e8cd4c81ceeda06330")
+    _check_hash(Path(grade.__file__), "fc209fc3d58f47f57781d949f6529cedb8c65b9e77ecab805eb0cfbd705e8b5a")
     original.verify_code()
     _check_hash(original.OUTPUT, PRIOR_SHA)
     prior = json.loads(original.OUTPUT.read_bytes())
@@ -72,7 +66,6 @@ def _shape(bag, sp, cfg):
 
 
 def plan(items):
-    """Greedy packing within identical physical shapes, expensive rows first."""
     groups = defaultdict(list)
     for i, (shape, n_scans) in enumerate(items):
         groups[shape].append((n_scans * shape.candidates, i))
@@ -147,7 +140,6 @@ def prepare(cfg):
 
 
 def _issue(model, bags, ms, sp, host, remaining):
-    """Read the reduced priority prefix while the discovery tensors are live."""
     rows = []
     discover = model._discover_all_bags_absent
 
@@ -202,7 +194,6 @@ def _metadata(host, small, absent, reduced, remaining):
 
 
 def _slice(kw, inputs, absent, columns, cfg, pc):
-    """Gather native physical edges. Match any underfilled row with true zero padding."""
     b, c = kw["cand_valid"].shape
     dev = kw["cand_valid"].device
     width = max(map(len, columns))
@@ -232,7 +223,6 @@ def _slice(kw, inputs, absent, columns, cfg, pc):
 
 
 def _stacked_outputs(pf, fixed, first):
-    """These two conditions have equal width unless an absence pool underfills."""
     if fixed["peak_valid"].shape != first["peak_valid"].shape:
         return pf(**fixed), pf(**first)
     joined = {}
@@ -253,8 +243,6 @@ def _stacked_outputs(pf, fixed, first):
 
 
 def _scores(pf, outputs, kw):
-    """Re-evaluate catalogue clearing once across the independent treatments."""
-
     def cat(key):
         return torch.cat([out[key] for out in outputs])
 

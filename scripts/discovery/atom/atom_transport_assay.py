@@ -1,5 +1,3 @@
-"""Paired validation-only reads of Council and the selected transport reader."""
-
 import sys
 from time import perf_counter
 
@@ -19,7 +17,6 @@ DB = ("council", "joint")
 
 
 def measurements(scores, valid, target, outside=None):
-    """Candidate ranks exclude rejection. Retained-only likelihood conditions on an offer."""
     h, n, k = scores.shape
     live = target < k
     require(
@@ -58,7 +55,6 @@ def measurements(scores, valid, target, outside=None):
 
 
 def estimates(x, family):
-    """CR1 estimate of uncertainty of a row mean, including repeated owner roles."""
     labels, f = np.unique(family, return_inverse=True)
     average = float(x.mean())
     if len(labels) < 2:
@@ -105,7 +101,6 @@ def summarize(values, names, family, live, keep):
 
 
 def slates(x, axis):
-    """Rebuild signed sampler indices, then complete the missing unpaid withdrawal stratum."""
     role, owner, target, pos = task.examples(x)
     for key, value in dict(role=role, owners_expanded=owner, target=target, position=pos).items():
         require(sha(value) == axis[key], "changed training " + key)
@@ -128,7 +123,6 @@ def slates(x, axis):
 
 
 def predict(net, table, scans, owner, position, council=None):
-    """Reuse geometry and view 0. No targets or source identities enter the readers."""
     pos = torch.as_tensor(position, device="cuda")
     ids = torch.as_tensor(owner, device="cuda")
     n, k = pos.shape

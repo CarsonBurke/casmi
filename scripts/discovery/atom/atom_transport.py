@@ -1,5 +1,3 @@
-"""Score full mixed menus by moving candidate-specific messages along measured reactions."""
-
 import json
 import math
 import sys
@@ -30,8 +28,6 @@ VERIFIED = "c369108a0c046326c480a1cb6df5a2975e209e8fcb09aa370a524864b5c5503f"
 
 
 class Deposition(nn.Module):
-    """Intercept the K2 physical field before the original final comparison."""
-
     def forward(self, field, probe, influence, score, live, controls=False):
         return field, score, live
 
@@ -67,7 +63,6 @@ def model():
 
 
 def examples(x):
-    """A complete primary population plus explicit intervention roles."""
     ids = np.arange(len(x.owners))
     h = (ids.astype(np.uint64) + 1) * np.uint64(0x9E3779B97F4A7C15)
     live = (x.original >= 0) & (x.original < 15)

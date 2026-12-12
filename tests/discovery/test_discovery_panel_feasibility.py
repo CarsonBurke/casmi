@@ -1,5 +1,3 @@
-"""Small independent fixtures only. No registered panel, model or chemistry store reads."""
-
 import numpy as np
 import polars as pl
 import pytest

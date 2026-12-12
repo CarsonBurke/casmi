@@ -1,10 +1,3 @@
-"""Vector messages and scalar reductions for the first-step chemical partition.
-
-A long tail of dummy hits often points to the first valid row. Backprop
-through all slots normally. For atomic sums skip just the zero increments,
-which includes the dummy tail and any deliberately withheld channels.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -78,13 +71,11 @@ def _check(key, x):
 
 
 def read(x: Tensor, key: Tensor):
-    """Read scalar FP32 rates and skip exact zero increments in their adjoint."""
     _check(key, x)
     return _Read.apply(x, key.contiguous())
 
 
 def pool(key: Tensor, x: Tensor, rows: int):
-    """Sum scalar FP32 messages. Zero-valued messages have ordinary gradients."""
     _check(key, x)
     if len(key) != len(x):
         raise ValueError("expected one address per scalar")

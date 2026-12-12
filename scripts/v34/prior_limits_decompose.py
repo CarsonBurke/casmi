@@ -1,5 +1,3 @@
-"""Separate prior and physical contributions to the upstream Direct rank features."""
-
 from __future__ import annotations
 
 import json
@@ -25,11 +23,6 @@ CORNER = dict(baseline=15, clear=8, no_prior=12, no_generated=13, no_channel=11,
 
 
 def contrast_matrix():
-    """Average a first or second difference over the possible predecessor sets.
-
-    A pair enters as one block for the interaction. Such interactions need
-    not add up to the total. The four single-feature values must do so.
-    """
     rows = {}
     for degree in (1, 2):
         for indices in combinations(range(len(TERMS)), degree):

@@ -1,5 +1,3 @@
-"""Score physical location and width on the same accepted raw observations."""
-
 from __future__ import annotations
 
 import argparse
@@ -48,7 +46,6 @@ PAIRS = (
 
 
 def decomposition(values):
-    """Symmetric two-order attribution on per-owner scores at fixed weights."""
     both, scale, location, zero = (values[k] for k in ("physical", *CHECKS))
     first = ((both - scale) + (location - zero)) / 2
     second = ((both - location) + (scale - zero)) / 2
@@ -70,7 +67,6 @@ def effects(mask, rows, losses):
 
 
 def family(role, previous):
-    """Read only the current family column after signed roster and outcome verification."""
     require(
         role in event.ROLES
         and FAMILY_FILE.resolve() == FAMILY_FILE.absolute()
@@ -148,7 +144,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=event.ROLES)
     args = cli.parse_args()
     run = event.trial(TRIAL)

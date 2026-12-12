@@ -1,27 +1,3 @@
-"""Prepare an inverse2 arm of bench's guard-clean inverse refit with bench's own preparation code.
-
-`split-only` (S0): training excludes only the standard evaluation split (data/splits/train_excluded_*), not the
-series-guard v2 and whole-source v2 owners and scans that bench's `split_arrays` unions in. Everything else is bench's
-`refit_inverse.prepare` unchanged:
-- checkpoint selection keeps bench's guarded val set (asserted byte-equal to bench's inverse-prepared/splits), whose
-  owners all sit inside the standard train_excluded_mols, so selection stays disjoint from training;
-- the same protected key set (held series v2 panels, whole-source v2, Zenodo confirmation keys and their audited
-  aliases) drives fresh negative masks with the scaffold veto (no reuse: split-only reaches formulas bench never
-  checked), so no protected structure is ever a negative;
-- the runtime is bench's sealed source (bench's inverse-prepared/runtime/src, bench src at 143efe1, via the verified
-  copy at paths.TOOL_SRC), not this worktree's;
-- the recipe is bench's (runs/inverse/v3_frag/config.json, RECIPE_SHA), and the written config.json must differ from
-  bench's inverse-prepared/config.json only in splits, negative_exclusions and run_dir.
-
-`novel-z` (S1, for gen's absent-truth reads): bench's guarded splits unchanged, plus the novel_z v3 hold-out
-(data/aligned/holdouts/novel_z.parquet, `structure` and `twin` rows) added to the protected population: their owners
-leave training and selection (bench's `split_arrays` withholds protected owners and their scans) and their keys,
-with the audited corpus aliases, join the protected keys, so fresh masks never use them as negatives. The guarded
-split is the superset check: every guarded exclusion is kept.
-
-Run with PYTHONPATH=<paths.TOOL_SRC>:<this worktree>.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +22,6 @@ facts: dict = {}
 
 def split_only_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: np.ndarray,
                       owners: np.ndarray, scans: np.ndarray, owner_at: np.ndarray) -> dict:
-    """The standard split for training; bench's guarded selection scans for checkpoint selection."""
     guarded = guarded_split_arrays(legacy_owners, legacy_scans, val, owners, scans, owner_at)
     selection = guarded["val_spectra.npy"]
     if not np.array_equal(selection, np.load(BENCH_PREPARED / "splits/val_spectra.npy")):
@@ -76,7 +51,6 @@ def split_only_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: 
 
 
 def novel_z_population(data: Path):
-    """Bench's protected population plus novel_z's held structures and twins (owners, keys, audited aliases)."""
     import polars as pl
 
     from casmi.inverse.exclusions import heavy_composition
@@ -102,7 +76,6 @@ def novel_z_population(data: Path):
 
 def novel_z_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: np.ndarray,
                    owners: np.ndarray, scans: np.ndarray, owner_at: np.ndarray) -> dict:
-    """Bench's guarded split over the enlarged protected population; a superset of bench's own exclusions."""
     values = guarded_split_arrays(legacy_owners, legacy_scans, val, owners, scans, owner_at)
     for name in ("train_excluded_mols.npy", "train_excluded_spectra.npy"):
         if np.setdiff1d(np.load(BENCH_PREPARED / "splits" / name), values[name]).size:
@@ -145,7 +118,7 @@ def prepare_split_only(data: Path, recipe: Path, run: Path, out: Path, published
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     p.add_argument("arm", choices=tuple(ARMS))
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)

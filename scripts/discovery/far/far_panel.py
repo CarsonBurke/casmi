@@ -1,9 +1,3 @@
-"""Construct a prospective NP-like training-only cohort without reading outcomes.
-
-Only the pure fold-1 shard names are eligible. Never load a split manifest,
-joint bag, scored slate, checkpoint, or a held owner table.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -133,7 +127,6 @@ def source():
 
 
 def expand(groups, tables):
-    """Connected identity components across raw, normalized and issuer keys."""
     graph = {}
     for group in groups:
         keys = {key.encode() for key in group}

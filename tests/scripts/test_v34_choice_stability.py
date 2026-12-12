@@ -1,5 +1,3 @@
-"""Verify the tournament projection, deletion certificates and scan mapping."""
-
 from itertools import combinations, product
 
 import numpy as np

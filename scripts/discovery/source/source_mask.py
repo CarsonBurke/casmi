@@ -1,11 +1,3 @@
-"""Train Direct under exhaustive loss of one redundant search nomination.
-
-Each identity remains available from the writer. The retained set therefore
-stays fixed even at the search-exclusive cutoff. The pre-cut search is needed
-to rebuild midranks and concentration when a deep shared identity disappears.
-Only unmodified menus are scored at prediction time.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,7 +19,6 @@ ARMS = (DIRECT, NATIVE, MASKED, PLAIN, CORRECTED)
 
 
 def omit(full_scores, retained, physical, inverse, origin, j):
-    """Delete a candidate from search only. Return the design in original key order."""
     row = retained[j]
     require(origin[j, 4] == 1 and np.isfinite(full_scores[row]), "can only remove shared nominations")
     survivor = np.isfinite(full_scores)
@@ -52,8 +43,6 @@ def omit(full_scores, retained, physical, inverse, origin, j):
 
 @dataclass(frozen=True)
 class Views:
-    """One view per original owner plus one per shared key, with no outcomes."""
-
     owner: np.ndarray
     removed: np.ndarray
     weight: np.ndarray
@@ -71,7 +60,6 @@ class Views:
 
 
 def prepare(d, physical, inverse, native):
-    """Construct all training designs using only committed pre-outcome observations."""
     owner = d.owner[d.retain]
     n = len(owner)
     start = np.flatnonzero(np.r_[True, np.diff(owner) != 0])
@@ -128,7 +116,6 @@ def prepare(d, physical, inverse, native):
 
 
 def objective(x, outside, start, truth, weight):
-    """Owner-weighted joint likelihood over the menu and one outside option."""
     width = x.shape[1]
     owner = np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(x)]))
     missing = 1.0 - np.add.reduceat(truth.astype(float), start)
@@ -159,7 +146,6 @@ def objective(x, outside, start, truth, weight):
 
 
 def fit(x, outside, start, truth, weight):
-    """Preserve Direct's ridge and monotonicity constraints under augmentation."""
     n = x.shape[1] + outside.shape[1]
     lower = {0: 1e-3, 1: 0.0, 3: 0.0, 5: 0.0}
     result = minimize(
@@ -175,7 +161,6 @@ def fit(x, outside, start, truth, weight):
 
 
 def masses(menu, name, beta):
-    """Return writer-only log odds and probability of missing on factual menus."""
     x = menu.x[name]
     scores = x @ beta[: x.shape[1]]
     missing = menu.outside[name] @ beta[x.shape[1] :]
@@ -186,7 +171,6 @@ def masses(menu, name, beta):
 
 
 def correct(menu, train, baseline, augmented):
-    """Recover clean training incidence with one intercept, without query labels."""
     clean = masses(menu, NATIVE, baseline)[0][train]
     odds = masses(menu, MASKED, augmented)[0][train]
     available = np.isfinite(clean)
@@ -202,7 +186,6 @@ def correct(menu, train, baseline, augmented):
 
 
 def fit_partition(menu, views, train, truth, clean):
-    """Fit both treatments, reading targets only for selected original owners."""
     rows, start, outside, weights = views.fit_rows(train)
     x = views.x[rows]
     slots = views.slots[rows]

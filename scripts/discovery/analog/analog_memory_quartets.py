@@ -1,5 +1,3 @@
-"""Price disjoint evidence on measured 39914 writer candidates and catalogue exposures."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -44,7 +42,6 @@ def binding():
 
 
 def formula_groups(candidates, source, order_index, selected, slots, assigned, projection):
-    """Read one certified parent equation per active product, keeping every element."""
     links = candidates["path"][order_index[selected]]
     request = candidates["request"][links]
     eq = source["eq"][request]

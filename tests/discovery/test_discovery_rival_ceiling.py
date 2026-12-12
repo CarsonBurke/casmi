@@ -1,5 +1,3 @@
-"""Literal fixtures and independent enumeration for paired writer ceilings."""
-
 from itertools import permutations
 from math import factorial
 

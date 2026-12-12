@@ -1,5 +1,3 @@
-"""Address each requested parent price without materializing owner-catalogue pair grids."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from numba import njit
 
 @njit(cache=True, nogil=True)
 def _index(cols, starts, widths, query, n_query, n_graph, tile):
-    """A stable counting sort by graph tile. Each tile owns only its live query rows."""
     n = (n_graph + tile - 1) // tile
     support = np.zeros((n, n_query), np.int32)
     sizes = np.zeros(n + 1, np.int64)
@@ -44,7 +41,6 @@ def _index(cols, starts, widths, query, n_query, n_graph, tile):
 
 
 def index(columns, starts, widths, query, n_query, n_graph, tile):
-    """Return physical block pointers, live-owner pointers and gather/scatter addresses."""
     if not (
         tile >= 1
         and 1 <= n_graph < 2**31

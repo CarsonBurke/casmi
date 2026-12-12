@@ -1,5 +1,3 @@
-"""Original native CPU reference against mixed packed GPU tables, all fields."""
-
 from __future__ import annotations
 
 import json

@@ -1,9 +1,3 @@
-"""Retain measured ions when the precursor is a multimer or multiply charged.
-
-A partition alternative changes the loss reference only. The precursor, peak
-list, precursor charge, ion tuples and acquisition counts remain measured.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,7 +18,6 @@ class Carrier:
 
 
 def carrier(name, vocabulary):
-    """Require exact carrier and polarity conservation for the elementary ion."""
     parent = chem.parse_adduct(name)
     if parent is None or parent.n_mol < 1 or not parent.charge:
         raise ValueError("invalid ion")
@@ -50,7 +43,6 @@ def carrier(name, vocabulary):
 
 @njit(cache=True)
 def _loss_reference(weight, precursor, charge, mz, intensity):
-    """Add the loss channels under one allowed charge and neutral partition."""
     scale = 0.0
     for v in intensity:
         scale += v
@@ -64,7 +56,6 @@ def _loss_reference(weight, precursor, charge, mz, intensity):
 
 
 def _compress(weight):
-    """Exact strongest-token and tie convention of the signed sparse reader."""
     indices, values = [], []
     norm = 0.0
     for c, k in enumerate(fe.BUDGET):
@@ -89,7 +80,6 @@ def _csr(rows):
 
 
 def projections(batch, vocabulary):
-    """Return sparse intact and partition inputs and a shared direct ion tensor."""
     if len(vocabulary) != rel.ADDUCTS or not len(batch):
         raise ValueError("bad reader vocabulary or missing input")
     selected = np.unique(batch.adduct_id)

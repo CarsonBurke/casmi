@@ -1,10 +1,3 @@
-"""Unified end-to-end joint trainer and profiler for SpecWorld (Modules 1 + 2 + 3 + optional 4).
-
-Usage:
-    python -m scripts.specworld.train_joint profile --out data/tmp/specworld_e2e/profile
-    python -m scripts.specworld.train_joint train --steps 2000 --out data/tmp/specworld_e2e/fit_v1
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +48,6 @@ def _build_config(args: argparse.Namespace) -> SpecWorldConfig:
 
 
 def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants: int) -> dict:
-    """Projection and attention FLOPs and the per-scan ion head's matrix FLOPs."""
     mol = batch.mol
     atom_lengths = mol.atom_mask.sum(-1)
     live = encoder_flops(int(atom_lengths.sum()), int(atom_lengths.square().sum()), cfg.d_model, cfg.mol_layers)
@@ -98,7 +90,6 @@ def _check_resident_batch(actual, expected):
 
 
 def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution, *, resident_input_parity):
-    """Compare the selected BF16 path to independently computed right/wrong physics."""
     model.eval()
     independent = batch._replace(
         chemistry=replace(batch.chemistry, formula_groups=None, formula_representatives=None),
@@ -413,7 +404,7 @@ def _save_ckpt(path: Path, model: SpecWorld, ema: EMA | None, cfg: SpecWorldConf
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=("profile", "train", "parity"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=2000)

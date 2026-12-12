@@ -1,5 +1,3 @@
-"""Held-family calibration of exact edit parent retrieval on the frozen FIT nominations."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,8 +35,6 @@ LEVELS = np.asarray(donors.LEVELS)
 
 @dataclass(frozen=True)
 class Axis:
-    """Positions are donor-shift pairs. `start` selects the first occurrence of each donor."""
-
     row: np.ndarray
     ptr: np.ndarray
     owner: np.ndarray
@@ -47,7 +43,6 @@ class Axis:
 
 
 def axes(h, arm, skel):
-    """Reconstruct the original post-omission ranking using no outcomes or stored order choices."""
     full = h["owner"]
     owner = np.flatnonzero(np.r_[True, full[1:] != full[:-1]])
     n = len(owner)
@@ -101,7 +96,6 @@ def axes(h, arm, skel):
 
 
 def attached(h, raw):
-    """Identity is the exact signed FP32 price. Changes are issuer-provided price differences."""
     require(set(raw) == set(RAW) and np.array_equal(raw["identity"], h["native"]), "altered identity")
     for x in raw.values():
         require(
@@ -121,7 +115,6 @@ def logpartition(z, ptr):
 
 
 def likelihood(theta, x, offset, ptr, positive, positive_ptr, weights):
-    """Penalized negative log probability of any successful edit, differentiated exactly."""
     z = offset + x @ theta
     total, p = logpartition(z, ptr)
     right, posterior = logpartition(z[positive], positive_ptr)
@@ -131,7 +124,6 @@ def likelihood(theta, x, offset, ptr, positive, positive_ptr, weights):
 
 
 def estimate(x, ptr, positive, omitted):
-    """Estimate a positive temperature and one optional pooled coefficient on training families."""
     both = np.bincount(omitted.astype(int), minlength=2)
     require(np.all(both > 0) and np.all(np.diff(ptr) > 0), "missing calibration population")
     weights = len(omitted) / (2 * both[omitted.astype(int)])
@@ -168,7 +160,6 @@ def estimate(x, ptr, positive, omitted):
 
 
 def crossfit(h, axis, features, y, labels):
-    """Hold each family within its upstream exclusion fold. Only opposite halves train a coefficient."""
     require(features.shape == (len(axis.row), 2) and np.isfinite(features).all(), "bad calibration design")
     result = np.full_like(features, np.nan, dtype=np.float64)
     reports = []
@@ -202,7 +193,6 @@ def crossfit(h, axis, features, y, labels):
 
 
 def _first(mask, value, owner):
-    """Best single event per owner, breaking ties by ascending SID in the sorted roster."""
     position = np.flatnonzero(mask)
     groups = owner[position]
     start = np.flatnonzero(np.r_[True, groups[1:] != groups[:-1]])
@@ -213,7 +203,6 @@ def _first(mask, value, owner):
 
 
 def rank(owner, value, candidate, hit, n):
-    """Count competitors above the best successful event, leaving absent observations at rank zero."""
     out = np.zeros(n, np.int32)
     require(np.all(candidate[hit]), "positive outside opportunity set")
     if hit.any():
@@ -229,7 +218,6 @@ def rank(owner, value, candidate, hit, n):
 
 
 def _mass(z, owner, mask, n):
-    """Stable logsumexp without assuming contiguity after filtering."""
     where = np.flatnonzero(mask)
     ids = owner[where]
     a = np.flatnonzero(np.r_[True, ids[1:] != ids[:-1]])
@@ -241,7 +229,6 @@ def _mass(z, owner, mask, n):
 
 
 def parent_metrics(h, axis, positive, scores):
-    """Price all displacements. Only the diagnostic conditional read receives a target formula."""
     z = np.asarray(scores, dtype=np.float64)
     row, who, start, group = axis.row, axis.owner, axis.start, axis.donor
     n = len(axis.ptr) - 1
@@ -318,7 +305,6 @@ def curves(ranks):
 
 
 def compact(axis, positive):
-    """After lock, skip deterministic zeroes while retaining every position of every covered owner."""
     group = np.flatnonzero(np.logical_or.reduceat(positive, axis.ptr[:-1]))
     use = mix.fit.segment(axis.ptr, group)
     count = np.diff(axis.ptr)[group]
@@ -374,7 +360,6 @@ def parent_report(h, raw, original, active, truth, held, doc, y, panels):
 
 
 def graph_scores(q, axis, delta, scratch, archive):
-    """Issue the intervention through frozen operators. Verify the 40683 controls at every graph."""
     _, op = mix.fit.load(mix.OPERATOR)
     _, ptr, sites = mix.placement.load(mix.SITE)
     starts = mix.axis(q, ptr)

@@ -1,9 +1,3 @@
-"""Prepare the paired V5 score frontiers from a validated uint8 draw tape.
-
-The chemistry resolver, metric-key store and publisher remain the original
-ones. All lookup state here is local to the two tapes and their vocabulary.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -15,7 +9,6 @@ from scripts.discovery.free_resolve import BUDGETS, PREFIX, ROUTE, Frontier, Tap
 
 
 def _decoder(vocab: Vocab):
-    """Translate literal bytes in C, expanding multi-character tokens on demand."""
     if len(vocab.tokens) > 256 or len(set(vocab.tokens)) != len(vocab.tokens):
         raise ValueError("expected unique uint8 vocabulary")
     eos = bytes([vocab.eos])
@@ -42,7 +35,6 @@ def _decoder(vocab: Vocab):
 
 
 def prepare(arms: dict[str, Tape], vocab: Vocab):
-    """Preserve each budget's first occurrence per (literal, composition)."""
     decode = _decoder(vocab)
     targets = defaultdict(set)
     frontiers = {}

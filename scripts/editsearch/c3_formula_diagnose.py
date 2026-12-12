@@ -1,5 +1,3 @@
-"""Replay blind clean-z formula issuance and diagnose misses with late labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +81,6 @@ def _physical_scans(queries: pl.DataFrame, path: Path) -> pl.DataFrame:
 
 
 def _rank_windows(masses: pl.DataFrame, catalogue: pl.DataFrame) -> pl.DataFrame:
-    """Rank distinct formula windows by the best physical row's residual and ordinal."""
     neutral = catalogue["neutral_mass"].to_numpy()
     physical = catalogue["isomer_row"].to_numpy()
     recipes = catalogue["formula"]
@@ -104,7 +101,6 @@ def _rank_windows(masses: pl.DataFrame, catalogue: pl.DataFrame) -> pl.DataFrame
 
 
 def _inside(ppm: int | float, mass: str = "neutral_mass", measured: str = "query_mass") -> pl.Expr:
-    """The production search includes the lower mass endpoint and excludes the upper."""
     return ((pl.col(mass) >= pl.col(measured) * (1 - ppm * 1e-6))
             & (pl.col(mass) < pl.col(measured) * (1 + ppm * 1e-6))).fill_null(False)
 
@@ -327,7 +323,7 @@ def read(data: Path, staged: Path, out: Path) -> None:
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--data", type=Path, default=Path("data"))
     sub = cli.add_subparsers(dest="command", required=True)
     freeze = sub.add_parser("stage")

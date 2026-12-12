@@ -1,5 +1,3 @@
-"""Grade sealed conditional chemistry on the two exposed physical rosters."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ REFERENCE = {
 
 
 def peers(m, z, partition):
-    """Count only active queries and never count padding as a common signature."""
     issued.exposure.verify(m, partition)
     require(z.shape == m.valid.shape and np.isfinite(z).all(), "invalid leader scores")
     active = m.valid.any(1)
@@ -154,7 +151,7 @@ def assess(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     parser.add_argument("role", choices=tuple(REFERENCE))
     args = parser.parse_args()

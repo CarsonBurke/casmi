@@ -1,5 +1,3 @@
-"""Couple competing explanations of the *same* measured ions before pooling."""
-
 from __future__ import annotations
 
 import torch
@@ -9,13 +7,6 @@ ARMS = ("local", "paired", "recycled")
 
 
 def exchange(a: Tensor, b: Tensor, v: Tensor, valid: Tensor, live: Tensor, *, paired: bool) -> Tensor:
-    """Pass ion evidence through the relation between two explanations.
-
-    Each input edge has shape [batch, channel, candidate, ion]. In the paired
-    path, the candidate-to-candidate relation averages a[i,q] b[j,q] using
-    the same q. The marginal control samples q independently for each factor.
-    Both then send v[j,p] to i at the original ion p. Include self edges.
-    """
     keep = valid[:, None, :, None] & live[:, None, None, :]
     a = a.masked_fill(~keep, 0)
     b = b.masked_fill(~keep, 0)
@@ -31,13 +22,6 @@ def exchange(a: Tensor, b: Tensor, v: Tensor, valid: Tensor, live: Tensor, *, pa
 
 
 class Relation(nn.Module):
-    """Infer one residual to the physical score for each candidate.
-
-    Recycling follows the final-pass gradient convention of Protenix. The
-    spectrum and rival axes form a rectangular table, so a shared-ion
-    contraction and a return to the original edge replace a square trunk.
-    """
-
     def __init__(self, arm: str, width: int = 32, channels: int = 8):
         super().__init__()
         if arm not in ARMS:
@@ -65,7 +49,6 @@ class Relation(nn.Module):
         return z + self.transition(z)
 
     def forward(self, x: Tensor, g: Tensor, w: Tensor, valid: Tensor) -> Tensor:
-        """Use the normalized V35 grid. An empty ion axis retains global evidence."""
         live = w > 0
         x = x.masked_fill(~(valid[:, :, None] & live[:, None, :])[..., None], 0)
         g = g.masked_fill(~valid[..., None], 0)

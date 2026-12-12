@@ -1,5 +1,3 @@
-"""Judge only the presigned native interventions and earlier exposed releases."""
-
 from __future__ import annotations
 
 import argparse
@@ -146,7 +144,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=PINS)
     role = parser.parse_args().role
     path = issue.ROOT / (role + "_grade.json")

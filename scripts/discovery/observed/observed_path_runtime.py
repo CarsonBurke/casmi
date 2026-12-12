@@ -1,5 +1,3 @@
-"""Portable one-model scorer for simultaneous first and second boundary paths."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,7 +20,6 @@ def reader(state, arm):
 
 
 def arguments(primary, second, peaks, sites, index, width, use_bf16):
-    """Both packers use the same owner, drawing and first-boundary axes."""
     from scripts.discovery.observed_physical_runtime import features, neighborhood
 
     one_sides, one_marks = features(primary, peaks, width, use_bf16)

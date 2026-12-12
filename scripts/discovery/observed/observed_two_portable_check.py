@@ -1,5 +1,3 @@
-"""One pass across both complete products panels, checking every acquired isotope route."""
-
 from __future__ import annotations
 
 import json
@@ -58,7 +56,6 @@ def _bytes(ref, observed, a, b):
 
 
 def _isotopes(v, x):
-    """Independent dense recomposition after selecting rows with isotope carriers."""
     count, worst = 0, 0
     offset, profiles, _ = channel.modal.channels()
     width = v.index.shape[1]

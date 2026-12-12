@@ -1,5 +1,3 @@
-"""Repeat a signed contrast intervention at one attention block with the other block free."""
-
 from __future__ import annotations
 
 import json
@@ -23,8 +21,6 @@ OUT = replay.OUT.with_name("cascade.json")
 
 
 class AtBlock:
-    """Expose one hook location while executing the entire unchanged network."""
-
     def __init__(self, reader, index):
         self.exchange = (reader.exchange[index],)
         self.reader = reader
@@ -34,7 +30,6 @@ class AtBlock:
 
 
 def cascade(reader, donor, inputs):
-    """Capture both endpoints once, then intervene in each mediator separately."""
     a, base = study.capture(reader, inputs)
     b, changed = study.capture(donor, inputs)
     require(len(base) == len(changed) == 2, "expected two attention blocks")

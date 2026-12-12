@@ -1,5 +1,3 @@
-"""CUDA correctness contracts for fragment-conditioned pooling (run through mlq)."""
-
 import json
 from dataclasses import replace
 

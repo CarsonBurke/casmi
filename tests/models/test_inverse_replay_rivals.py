@@ -1,5 +1,3 @@
-"""Finite-population partition, hard replay, and batch privacy on tiny graphs."""
-
 from types import SimpleNamespace
 
 import pytest

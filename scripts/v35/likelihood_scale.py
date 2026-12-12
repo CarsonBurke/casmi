@@ -1,9 +1,3 @@
-"""Likelihood accounting for opposed candidate drawings on one measurement.
-
-Differences are A minus B. Compare on centered terms only within one
-acquisition. No priors, labels or endpoint identities are used in any score.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -28,7 +22,6 @@ def require(ok, reason):
 
 
 def validate_global(scores):
-    """Check the archived relation in double precision with float32 source tables."""
     require(scores.ndim == 2 and scores.shape[1] == 4 and np.isfinite(scores).all(), "global axes")
     raw, obs, unmatched, smooth = scores.astype(float).T
     require(((unmatched >= 0) & (unmatched <= 1)).all(), "invalid unmatched probability")
@@ -40,14 +33,6 @@ def validate_global(scores):
 
 
 def shared_logs(post, peak_ll, log_p, log_matched):
-    """Exact log-mixture divided difference on common support.
-
-    peak_ll + log(posterior) is log(signal including gate).
-    Subtract log p to isolate the effective mass density and a gate factor
-    shared by both alternatives. Small floating discrepancies between noise
-    gates, or nearly equal inputs, remain explicit in the residual channel.
-    """
-
     def delta(x):
         return x[:, 0] - x[:, 1]
 
@@ -72,7 +57,6 @@ def difference(x):
 
 
 def components(a, g, row):
-    """Unpack a block of paired peak and global observations into additive margins."""
     require(
         a.shape == (len(row), 2, 16)
         and g.shape == (len(g), 2, 4)
@@ -155,7 +139,6 @@ def components(a, g, row):
 
 
 def opponents(start, scores):
-    """Fixed order statistics on the same observed scan. Exclude width-two examples."""
     n = np.diff(start)
     require(
         start[0] == 0 and start[-1] == len(scores) and np.all(n > 0) and np.isfinite(scores).all(),
@@ -175,7 +158,6 @@ def opponents(start, scores):
 
 
 def margins(data, pairs):
-    """Gather only opposed candidate measurements, preserving empty slots and ion order."""
     off = data["ion_off"]
     require(
         pairs.ndim == 2
@@ -206,7 +188,6 @@ def margins(data, pairs):
 
 
 def learned(x, raw, model):
-    """Exact terms of the fixed complete-choice fit, plus its original design scaling."""
     from scripts.v34.nomination_model import design
 
     require(x.shape == (len(raw), 108), "unknown nomination basis")

@@ -1,5 +1,3 @@
-"""Reprice every original target inside all blind displacement omission policies."""
-
 from __future__ import annotations
 
 import json

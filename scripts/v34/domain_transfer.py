@@ -1,5 +1,3 @@
-"""Externally grade corrected instrument margins on frozen Direct decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -60,7 +58,6 @@ def verify(stamp):
 
 
 def classify(domain, duel):
-    """Partition duels by source instrument without using a target or a result."""
     require(
         duel[0] == 0
         and duel[-1] == len(domain)
@@ -74,7 +71,6 @@ def classify(domain, duel):
 
 
 def changes(truth, pairs, old, fresh, movement):
-    """Count decisions changed by the correction including abstentions and no-truth pairs."""
     owner, a, b = pairs.T
     first, second = truth[a], truth[b]
     require(not (first & second).any(), "multiple truths")
@@ -185,7 +181,7 @@ def run(stamp):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--receipt", required=True)
     parser.add_argument("--verify")
     args = parser.parse_args()

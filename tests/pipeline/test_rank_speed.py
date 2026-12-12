@@ -1,5 +1,3 @@
-"""The ranker's fast paths against the straightforward computations they replace, bitwise."""
-
 import lightgbm as lgb
 import numpy as np
 import polars as pl
@@ -24,8 +22,6 @@ from casmi.rank import (
 
 
 def _pool(n_q: int = 120, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Candidates with every kind of evidence the features read: NP-database annotations on member and
-    non-member truths, generated isomers, a few formulas per query, two models' scores with ties and gaps."""
     rng = np.random.default_rng(seed)
     n = n_q * n_c
     qid = np.repeat(np.arange(n_q), n_c)
@@ -75,8 +71,6 @@ def _bits(x: np.ndarray) -> bytes:
 
 
 def test_feature_blocks_and_clearing_match_whole_table():
-    """Blocked features equal those of the whole table, and `clear_np` equals recomputing the features of
-    the cleared queries."""
     cands, _ = _pool()
     x, names = features(cands)
     member = np.isin(cands["qid"].to_numpy(), member_truth_queries(cands))
@@ -95,8 +89,6 @@ def test_feature_blocks_and_clearing_match_whole_table():
 
 
 def _fit_oof_reference(cands, queries, folds, rounds, max_neg, non_np_share, hard_neg, hard_by, drop, seed=0):
-    """`fit_oof` computed directly: features of whole queries recomputed for each use, the cleared copies'
-    from `as_non_np` of their queries, the folds trained one after another on all threads."""
     params = {**PARAMS, "seed": seed}
     names = [n for n in features(cands.head(0))[1] if n not in drop]
     qids = cands["qid"].to_numpy()
@@ -191,7 +183,6 @@ def test_read_rows_gathers_positions(tmp_path):
 
 
 def test_contenders_keep_the_metrics():
-    """`report`, `headlines` and `bootstrap` read a candidate table only through these."""
     cands, _ = _pool()
     rng = np.random.default_rng(0)
     cands = cands.with_columns(prior_score().alias("prior"), pl.Series("rank_score", np.round(rng.normal(size=cands.height), 1)),
@@ -204,8 +195,6 @@ def test_contenders_keep_the_metrics():
 
 
 def test_cached_datasets_train_the_same_boosters(tmp_path):
-    """Fits through the Dataset cache equal the uncached fit bitwise, and a refit that differs only in weights reuses
-    every stored set (and equals its own uncached fit)."""
     from casmi.rank import fit_boosters
 
     cands, queries = _pool()
@@ -251,7 +240,6 @@ def test_device_params():
 
 @pytest.mark.gpu
 def test_gpu_scoring_equals_lightgbms(tmp_path):
-    """score_oof and predict on the GPU (`casmi.forest`) give LightGBM's CPU scores bit for bit."""
     from casmi import rank
 
     cands, queries = _pool()

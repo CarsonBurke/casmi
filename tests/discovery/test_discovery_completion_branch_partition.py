@@ -1,5 +1,3 @@
-"""Exact grouped costs survive normalization, including empty and deterministic rosters."""
-
 import numpy as np
 import torch
 

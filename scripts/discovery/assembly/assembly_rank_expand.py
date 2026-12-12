@@ -1,5 +1,3 @@
-"""Score the fifth, connector-only proposal source with the unchanged molecular calibration."""
-
 import json
 import os
 import subprocess

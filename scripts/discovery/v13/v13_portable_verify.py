@@ -1,5 +1,3 @@
-"""Replay the signed parent and staged full launcher from the same seven archived FP16 reads."""
-
 from __future__ import annotations
 
 import argparse

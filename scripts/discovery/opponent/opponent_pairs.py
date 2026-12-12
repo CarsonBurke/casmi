@@ -1,5 +1,3 @@
-"""Order-invariant K1 comparisons on immutable, answer-free nomination axes."""
-
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +33,6 @@ CONTEXT = ("pmz", "negative", "scans", "peaks", "bright", "known_energy", "mean_
 
 @njit(cache=True)
 def overlap(a, b):
-    """Dice on multisets of atom codes or rounded directed fragment masses."""
     if len(a) + len(b) == 0:
         return 1.0
     i = j = shared = 0
@@ -61,7 +58,6 @@ def mix(left, right):
 
 @njit(cache=True)
 def project(ids, mz, weights, bright, atom_off, atom, off, mass, u, v):
-    """One sparse range join per owner, using the incumbent head-contest convention."""
     result = np.zeros((len(ids), 11), np.float32)
     reference = np.zeros(len(mz), np.uint64)
     work = np.zeros_like(reference)

@@ -1,15 +1,3 @@
-"""`casmi.omni.readout`: R on synthetic edge tables (`case`) and inside `OmniModel` on the toy kgroups units.
-- A fresh R is exactly 0, and its zero output projection is what the first step trains.
-- It equals a per-cell loop reference (`reference`), the module's own layers applied peak by peak: the segment
-  machinery (edge -> instance peak -> cell) computes exactly the pooling the docstring states.
-- It is invariant to the order of the edges within a peak (and across peaks); padding edges, whatever their values
-  besides the sentinels, change nothing.
-- A cell's logit reads only its own instances' edges, rows and peaks (gradients are exactly zero elsewhere).
-- Unexplained peaks are evidence: a cell with no edges is a function of its query alone, and an unexplained peak's
-  state and gate move its cell's logit.
-- In `OmniModel` (kinetics emission, Q, R, donor matching): a finite loss whose gradient reaches R's projection;
-  no gradient into S's row states unless `readout_grad`; dead cells exactly 0."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -37,9 +25,6 @@ D_ROW, D_Q, D, HEADS = 12, 10, 16, 4
 
 @dataclasses.dataclass
 class Case:
-    """R's inputs on a synthetic batch, and the ground truth a reference reads: per instance its cell and slot, per
-    instance peak its instance, per slot its distinct peaks."""
-
     s: StructureOut
     q: QueryOut
     e: EmissionOut
@@ -62,10 +47,6 @@ class Case:
 
 
 def case(seed: int = 0, explain: float = 0.6, pad_edges: int = 7, drop_cells=()) -> Case:
-    """U = 2 units of K = 2 members against C = 3 columns (unit 1 has 2 list rows: its column 2 is dead), each member
-    1-2 spectrum slots of 3-6 peaks; an NLL instance (outside every cell) and the dummy instance last; per instance
-    peak with probability `explain` 1-3 edges to random table rows (ordered by peak, column, row), then `pad_edges`
-    padding edges. Cells in `drop_cells` get no edges at all."""
     rng = np.random.default_rng(seed)
     U, K, C = 2, 2, 3
     cells = U * K * C
@@ -163,9 +144,6 @@ def perturbed(seed: int = 0) -> Readout:
 
 
 def reference(r: Readout, c: Case) -> torch.Tensor:
-    """R by loops: per live cell, per instance peak of its instances, the peak's edges' responsibilities, message and
-    scalars, then the per-head softmax over the cell's peaks (module docstring), the module's layers applied to one
-    item at a time."""
     t, b = c.e.table, c.batch
     n = int(t.n)
     out = torch.zeros(c.shape.cells)
@@ -407,8 +385,6 @@ def test_non_finite_padding_reaches_no_output_or_gradient():
 
 
 def test_dummy_and_nll_instances_feed_no_cell():
-    """The dummy instance's peaks are dropped by the instance count alone (whatever its i_cell holds), an NLL
-    instance's by its sentinel cell."""
     c = case(11)
     r = perturbed(11)
     ref = c.run(r)
@@ -438,7 +414,6 @@ def test_cells_without_peaks_or_not_live_are_zero():
 
 
 def test_extreme_inputs_stay_finite():
-    """-inf log shares (an underflowed share), |dmz| of 1e3, zero-weight peaks: outputs and gradients finite."""
     c = case(13)
     r = perturbed(13)
     t = c.e.table
@@ -454,8 +429,6 @@ def test_extreme_inputs_stay_finite():
 
 
 def test_bf16_autocast_keeps_an_fp32_logit():
-    """Under bf16 autocast the logit is computed in fp32 at trained scale (|R| ~ 20): not bf16-rounded, and within
-    bf16's upstream error of the fp32 logit."""
     c = case(14)
     r = perturbed(14)
     with torch.no_grad():
@@ -486,8 +459,6 @@ def omni(names, **kw):
 
 @pytest.fixture(scope="module")
 def units_case(packed, kg):  # noqa: F811
-    """The toy kgroups' units (K = 3, C = 8, two spectra a member) and an NLL item, in one kinetics + Q shape whose
-    edges are counted over the isotope rows."""
     _, spectra = packed
     names = tuple(spectra.adducts.names)
     _, store, ps, g, lists, _ = kg
@@ -593,9 +564,6 @@ def test_s_gets_rs_gradient_only_with_readout_grad(units_case, readout_grad):
 
 
 def test_removing_one_cells_edges_moves_that_cell_alone(units_case):
-    """On the real edge table: every edge of one live cell's instances dropped (the rest kept in order, the freed
-    entries padding) moves that cell's logit and no other's. R reads no other member (the read contract: no donors at
-    read time)."""
     from casmi.e2s.gpumatch import expand
     from casmi.forward.model import INDEX_FIELDS
     from casmi.omni.contracts import units
@@ -632,9 +600,6 @@ def test_removing_one_cells_edges_moves_that_cell_alone(units_case):
 
 
 def test_responsibilities_are_the_emissions_posterior(units_case):
-    """On the kinetics emission's own table: per explained peak the responsibilities sum to 1, and the likelihood
-    rebuilt from R's L_p (plus the per-peak constant it drops) and the per-peak gate is the emission's spec_ll: L_p is
-    the emission's item term, and the softmax over lambda its posterior over the peak's items."""
     from casmi.e2s.gpumatch import expand
     from casmi.forward.model import INDEX_FIELDS
     from casmi.kernels.gather import segment_pool
@@ -704,9 +669,6 @@ def test_gpu_equals_cpu():
 
 @needs_cuda
 def test_compiled_captured_deterministic_and_bf16():
-    """R compiled (fullgraph, static shapes) and its forward + backward replayed from one CUDA graph equal eager;
-    two runs give bitwise equal outputs and gradients (atomic-free segment sums); under bf16 autocast the output is
-    float32 and within bf16's error of fp32."""
     dev = torch.device("cuda")
     c, xs = leaves(on(case(9), dev))
     r = perturbed(9).to(dev)
@@ -746,9 +708,6 @@ def test_compiled_captured_deterministic_and_bf16():
 
 @needs_cuda
 def test_omni_model_with_readout_on_the_gpu(units_case):
-    """The fused kinetics kernels' edge table into R, under bf16 autocast, compiled as the trainer compiles the step:
-    finite matching CEs, R exactly 0 at initialisation and nonzero on live cells only once trained weights move it,
-    compiled equal to eager."""
     from casmi.cuda_graph import compile_static
     from casmi.omni.model import OmniLoss
 
@@ -790,8 +749,6 @@ def test_omni_model_with_readout_on_the_gpu(units_case):
 
 
 def test_r_attention_has_no_bias_and_loads_a_checkpoint_that_had_one():
-    """R's pooling logits carry no bias (a per-head constant cancels in each cell's softmax: its gradient is 0);
-    a checkpoint from before, with that inert bias, still loads strictly."""
     from casmi.omni.readout import Readout
 
     r = Readout(16, 16, 16, 4)

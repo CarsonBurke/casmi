@@ -1,8 +1,3 @@
-"""Anonymous raw FoldA competition summaries and a fit-only scan support check.
-
-The support check can flag distribution shift. It does not estimate correctness.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
@@ -21,7 +16,6 @@ def _choose3(n):
 
 
 def ambiguity_at_four(start, ordered):
-    """Exact probability of a top tie or gap ≤1 nat. Input is descending millinats per scan."""
     size = np.diff(start)
     scan = np.repeat(np.arange(len(size)), size)
     require(
@@ -43,7 +37,6 @@ def ambiguity_at_four(start, ordered):
 
 
 def support_overlap(off, obs, pair, count):
-    """Jaccard similarity of the two graphs' measured ion supports."""
     row = np.repeat(np.arange(len(count)), count)
     ion = np.arange(len(row)) - np.repeat(count.cumsum() - count, count)
 
@@ -82,7 +75,6 @@ class Scans:
 
 
 def summarize(start, off, obs, raw, *, charge, domain, mz, ce):
-    """The only physical inputs are the ragged matching tape and raw likelihood."""
     width = np.diff(start)
     require(
         width.size > 0
@@ -128,7 +120,6 @@ def summarize(start, off, obs, raw, *, charge, domain, mz, ce):
 
 
 def nearest(reference, point, dims=5):
-    """Exact charge and instrument, scaled Chebyshev distance in remaining coordinates."""
     require(
         reference.ndim == point.ndim == 2
         and 1 <= dims <= len(SCALES)
@@ -167,7 +158,6 @@ class Detector:
         return cls(complete, float(np.quantile(finite, 0.95)), float(np.quantile(reference.gap, 0.10)))
 
     def inspect(self, scans):
-        """Return flags per scan, without altering its candidate scores."""
         distance, _ = nearest(self.reference, scans.coordinates())
         supported = (distance <= self.radius) & (scans.width >= 4)
         confident = (scans.gap >= self.minimum_gap) & (scans.gap > 0)

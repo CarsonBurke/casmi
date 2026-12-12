@@ -1,5 +1,3 @@
-"""One complete production donor axis with direct-only, formula-local catalogue rotations."""
-
 from __future__ import annotations
 
 import json
@@ -51,7 +49,6 @@ def balance(formula):
 
 
 def draws(formula, group, start, native, target, logical, aliases):
-    """Target addresses are raw physical IDs, including -1 for every absent assignment."""
     require(
         len(formula) == len(start) == len(native) == len(logical)
         and np.array_equal(np.unique(group), np.arange(len(formula)))

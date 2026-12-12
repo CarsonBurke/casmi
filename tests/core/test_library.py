@@ -22,7 +22,6 @@ FRAGMENTS = [91.054, 119.049, 147.044]
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    """A two-structure corpus and a release whose records exercise every filter; the library built from them."""
     root = tmp_path_factory.mktemp("library")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(chem, "CACHE", root / "cache")
@@ -136,7 +135,6 @@ def test_structures_append_new_identities(built):
 
 
 def test_no_added_spectrum_mirrors_a_corpus_spectrum(built):
-    """The C1 leave-one-out's precomputed mirrors (`casmi.data.splits`) stay complete on the library."""
     root, _, _ = built
     store = library.reference_store(root / "library")
     every = pl.DataFrame({"cls": "C1", "mol_id": store.mol_id[:3].astype(np.int64), "spectra": [[0], [1], [2]]})
@@ -146,7 +144,6 @@ def test_no_added_spectrum_mirrors_a_corpus_spectrum(built):
 
 
 def test_copies_of_a_reference_spectrum_under_any_structure(tmp_path):
-    """An added spectrum is a copy (`casmi.data.mirrors`' rule) of a reference row whatever its structure label."""
     peaks = [61.0284, 89.0597, 117.0910, 145.1223]
     pl.DataFrame({
         "spec_id": [1, 2], "mol_id": [0, 0], "lib": "gnps", "domain": "qtof", "high_res": True, "adduct": "[M+H]+",
@@ -174,7 +171,6 @@ def test_massbank_ext_reuses_the_trained_massbank_row():
 
 
 def test_enveda180_rows_follow_massbank_at_its_ids(built, tmp_path):
-    """A second release leaves the first one's rows and ids alone; its ions pass the corpus's filters, not a vocabulary."""
     root, _, mol = built
     sulfoxide, acetanilide = "C[S@](=O)C1=CC=CC=C1", "CC(=O)NC1=CC=CC=C1"
     path = release(tmp_path / "e.parquet", [
@@ -219,7 +215,6 @@ def test_enveda180_rows_follow_massbank_at_its_ids(built, tmp_path):
 
 
 def test_panel_withheld_covers_its_keys_and_accessions(built):
-    """A panel's keys withhold their structures' every row; an accession alone withholds that added row."""
     root, _, mol = built
     lib = root / "library"
     structures = library.reference_structures(["mol_id", "key", "smiles"], lib)
@@ -234,9 +229,6 @@ def test_panel_withheld_covers_its_keys_and_accessions(built):
 
 
 def test_panel_withheld_finds_copies_of_spectra_the_library_lacks(built, tmp_path):
-    """A panel spectrum absent from the library (a relabel the build dropped; the served library) still withholds
-    the library rows carrying its peaks under another structure, found from the panel's own store; without that
-    store the call refuses rather than withhold less."""
     root, _, _ = built
     lib = root / "library"
     store = library.reference_store(lib)
@@ -265,8 +257,6 @@ def test_eval_leave_one_out_withholds_added_spectra(built):
 
 
 def test_exclusions_remove_added_rows_from_serving_lookups(built, tmp_path):
-    """A held-out query's withheld structures and spectra (`casmi.exclusions`) cover the library's added rows: library
-    matching, retrieved library records and analog search all lose them."""
     root, _, mol = built
     store = library.reference_store(root / "library")
     index = build_index(store, np.ones(len(store), bool), tmp_path / "index", workers=1)
@@ -293,8 +283,6 @@ def test_exclusions_remove_added_rows_from_serving_lookups(built, tmp_path):
 
 
 def test_hmdb_rows_follow_massbank_high_resolution_only(built, tmp_path):
-    """HMDB's copies follow MassBank's rows at their ids, labelled by the release they copied; only high-resolution
-    spectra of the release are kept, and a copy of a spectrum the library holds is no new spectrum."""
     root, _, mol = built
     near = [(mz, 100 * i) for mz, i in zip(FRAGMENTS, [0.3, 0.6, 1.0], strict=True)]
     files = {

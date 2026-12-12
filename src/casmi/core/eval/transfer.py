@@ -1,5 +1,3 @@
-"""Locked retrospective public-score calibration. Never train a ranker on these labels."""
-
 from __future__ import annotations
 
 import hashlib
@@ -62,7 +60,6 @@ MODELS = {
 
 
 def checked(path: Path, expected: str) -> Path:
-    """`path` once its sha256 is `expected`, or was before the layout and only the layout's edits changed it."""
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     if expected not in _moved.digests(path, digest):
@@ -79,7 +76,6 @@ class History:
     conditions: tuple[str, ...] = ()
 
     def fit(self, exclude: tuple[str, ...] = ()) -> np.ndarray:
-        """Return intercept and slopes. Fit scales/centering only on included families."""
         keep = ~np.isin(self.family, exclude)
         x, y, f = self.x[keep], self.public[keep], self.family[keep]
         if not len(y):
@@ -106,7 +102,6 @@ class History:
 
 
 def registered_conditions() -> dict[str, str]:
-    """Refuse new, ambiguous or missing rows instead of guessing their protocol."""
     names = [name for releases in FAMILIES.values() for name in releases]
     assignments = [(name, condition) for condition, members in CONDITIONS.items() for name in members]
     result = dict(assignments)
@@ -150,7 +145,6 @@ def errors(pred: np.ndarray, actual: np.ndarray) -> dict:
 
 
 def backtest(h: History) -> dict:
-    """Hold both endpoints out *together* for decisions. Pairs are dependent."""
     groups = sorted(set(h.family))
     pred = np.empty_like(h.public)
     for g in groups:
@@ -216,7 +210,6 @@ def probe_backtest(data: Path) -> dict:
 
 
 def prior_sensitivity(data: Path, full: dict[str, float], cleared_c2: float) -> dict[str, float]:
-    """Development-only stresses. The v13 reference has only a DB-only physical tape."""
     archive = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
     ref = archive["v13_shipped"]
     phys = archive["v13_pure_phys_db"]
@@ -234,7 +227,6 @@ def prior_sensitivity(data: Path, full: dict[str, float], cleared_c2: float) -> 
 
 
 def intervention_backtest(data: Path) -> dict:
-    """No missing intervention is inferred from an ordinary release."""
     registered_conditions()
     archive = json.loads(checked(data / TABLE, TABLE_HASH).read_text())["system_metrics"]
     modern = FAMILIES["modern"]
@@ -267,7 +259,7 @@ if __name__ == "__main__":
 
     from casmi.usage import process
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data"))
     data = p.parse_args().data
     out = {name: backtest(history(data, c)) for name, c in MODELS.items()}

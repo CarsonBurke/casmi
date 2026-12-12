@@ -1,5 +1,3 @@
-"""Only the still-unseen 68,854 FIT owners, streamed in peak × route blocks."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,6 @@ def binding():
 
 
 def take(batch, left, right):
-    """Slice only complete groups, with relative offsets and zero-copy scan arrays."""
     q = batch.owner_offsets[left : right + 1]
     a, b = int(q[0]), int(q[-1])
     p = batch.peak_off[a : b + 1]

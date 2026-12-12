@@ -1,5 +1,3 @@
-"""Only authenticated visible commits may reach the synthetic exercise."""
-
 import time
 from pathlib import Path
 

@@ -1,11 +1,3 @@
-"""Exact V5 spelling classes on the occupied development shortlist, with no answer tape.
-
-Run with python -m scripts.discovery.density_collisions while the grouped preparation
-is present. For later replays, audit(**load(projection)) also accepts the signed
-in-memory Inputs produced by density_inputs.inputs(vocab, 162).
-No class or slot identity is exported. All reported rank effects are counterfactual.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -31,7 +23,6 @@ PINS = {
 
 
 def code(x):
-    """Group exact fixed-width rows, including every byte of the padded spelling."""
     x = np.ascontiguousarray(x)
     require(x.ndim == 2 and x.shape[1] > 0 and x.dtype.kind in "iu", "invalid row type")
     packed = x.view(np.dtype((np.void, x.dtype.itemsize * x.shape[1]))).ravel()
@@ -39,7 +30,6 @@ def code(x):
 
 
 def restore(slot_owner, length, owner, formula, index):
-    """Expand only represented slots. Never gather a missing index at -1."""
     n, m = len(slot_owner), len(owner)
     require(
         slot_owner.shape == length.shape == index.shape == (n,)
@@ -130,7 +120,6 @@ def histogram(values):
 
 
 def classes(owner, width):
-    """Count unresolved rival pairs and the class histogram without pair matrices."""
     mult = histogram(width)
     require(all(m > 0 and count % m == 0 for m, count in mult.items()), "partial class")
     hist = {m: count // m for m, count in mult.items()}
@@ -144,7 +133,6 @@ def classes(owner, width):
 
 
 def rewards(better, width):
-    """Tie block directly after 'better' slots. Width includes the nominated key."""
     require(
         np.issubdtype(width.dtype, np.integer)
         and np.issubdtype(better.dtype, np.integer)
@@ -164,12 +152,6 @@ def rewards(better, width):
 
 
 def losses(owner, width, live, policy):
-    """Deficits against perfect retained identification, weighted equally over owners.
-
-    The class oracle knows the class and nothing about ordering inside it. Bounds
-    vary the unknown target key independently per owner. Missing keys either get
-    zero (abstain), their own class first (indicator), or share the tail (append).
-    """
     require(policy in ("abstain", "indicator", "append"), "unknown missing policy")
     n = np.bincount(owner)
     require(np.all(n > 0), "sparse owner labels")
@@ -193,7 +175,6 @@ def losses(owner, width, live, policy):
 
 
 def alternatives(a, b):
-    """Count labels in a that have multiple distinct b values, ignoring repeated pairs."""
     distinct = np.unique(np.column_stack((a, b)), axis=0)
     count = np.bincount(distinct[:, 0])
     return dict(

@@ -1,5 +1,3 @@
-"""Reprice a fixed share of v13 Forward with signed historical peak and ensemble channels."""
-
 from pathlib import Path
 from unittest.mock import patch
 
@@ -78,7 +76,6 @@ def attach(role, slots):
 
 
 def blend(work, group, arm):
-    """Preserve coverage and finite-overlap mean exactly. Match native sample standard deviation."""
     ok = pl.col(FWD).is_finite() & pl.col(arm).is_finite()
     x, y = (pl.when(ok).then(pl.col(k)) for k in (FWD, arm))
     sx, sy = (z.std().over(group) for z in (x, y))
@@ -121,7 +118,6 @@ def inputs(role):
 
 
 def diagnostic(slots, owner, key, truth, native, results, names):
-    """Compare truth and hardest covered v13 competitor in the same formula and origin."""
     baseline = results["base"]
     ok = np.isfinite(slots[names[0]].to_numpy()) & np.isfinite(native) & ~slots["written"].to_numpy()
     idx = np.flatnonzero(ok)

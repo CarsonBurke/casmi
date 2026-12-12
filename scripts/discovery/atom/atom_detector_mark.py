@@ -1,5 +1,3 @@
-"""FIT-only marked detector scoring conditional amplitude by Bayes' rule."""
-
 import json
 from time import perf_counter
 

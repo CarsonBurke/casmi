@@ -1,10 +1,3 @@
-"""Visible acquisitions on the atom reader's exact cyclic quadrature.
-
-Only equality of scan and peak identifiers has meaning. They are dense,
-owner-local run numbers in this view, never source addresses. All quantities
-are conditional on selected points, including the base peak and scan count.
-"""
-
 import math
 from typing import NamedTuple
 
@@ -73,15 +66,6 @@ class Crop:
 
 
 def features_for(p, keep):
-    """Recompute on active points only. The returned inactive features are zero.
-
-    Fields 0:8 are inverse draw multiplicity, distinct scan-local ion count,
-    scan count, sqrt relative-to-base intensity, below 1% of base, sqrt
-    fraction of selected current, CE relative to midpoint and CE span / 50.
-    Fields 8:12 (product, like sign) and 12:16 (loss > .55, either sign)
-    are other-scan matching ion count, maximum sqrt intensity, and occurrence
-    at lower and higher known energy. Counts use log1p / log(129).
-    """
     if keep.shape != p.mz.shape or keep.dtype != torch.bool or keep.device != p.mz.device:
         raise ValueError("expected a Boolean mask aligned with measured points")
     return _features(p, p.scan, p.peak, keep.contiguous())

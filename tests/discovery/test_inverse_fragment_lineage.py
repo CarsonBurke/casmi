@@ -1,5 +1,3 @@
-"""Independent atom-set oracle for measured single-cut parentage."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Compare marked and unmarked likelihoods and verify E180 denominator policies."""
-
 import sys
 from types import SimpleNamespace
 

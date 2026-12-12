@@ -18,7 +18,6 @@ PAIRS = [(a, b) for group in FAMILIES.values() for a, b in itertools.combination
 
 
 def brute_force(a, b) -> int:
-    """The least n_diff over every element-preserving bijection."""
     classes = [np.flatnonzero(a.element == e) for e in np.unique(a.element)]
     targets = [np.flatnonzero(b.element == e) for e in np.unique(a.element)]
     best = None
@@ -178,8 +177,6 @@ def test_couple_pairs_keeps_order_and_marks_the_uncoupled():
 
 
 def across_cost(a, b, perm) -> int:
-    """n_diff of a partial coupling, written out: matched atoms compare, an unmatched atom of either molecule
-    costs itself, its bonds and its hydrogen count and charge where not zero."""
     lone_a, lone_b = perm < 0, ~np.isin(np.arange(len(b)), perm)
     cost = int(lone_a.sum() + lone_b.sum())
     for t, lone in ((a, lone_a), (b, lone_b)):
@@ -191,7 +188,6 @@ def across_cost(a, b, perm) -> int:
 
 
 def brute_force_across(a, b) -> int:
-    """The least `across_cost` over every element-preserving partial coupling, of any number of matched atoms."""
     best = [across_cost(a, b, np.full(len(a), -1))]
     perm = np.full(len(a), -1, np.int64)
 

@@ -1,5 +1,3 @@
-"""Reduce writer scores under the exact NP500 right and independent permutation tables."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,7 +15,6 @@ SCORES = ["canonical", "live_pmi", "frozen_pmi"]
 
 
 def score_rows(candidate: pl.DataFrame, parent: pl.DataFrame, score: str) -> pl.DataFrame:
-    """Apply identical drawing/formula identity before subtracting frozen scores."""
     base = parent.select(*KEY, "formula", "is_true", frozen_prior=pl.col("writer_prior"))
     scored = candidate.select(*KEY, "formula", "is_true", "writer_prior", score)
     measured = scored.join(base, on=[*KEY, "formula", "is_true"], validate="1:1")
@@ -31,7 +28,6 @@ def score_rows(candidate: pl.DataFrame, parent: pl.DataFrame, score: str) -> pl.
 
 
 def nominal_rows(table_path: Path, kin_path: Path) -> pl.DataFrame:
-    """Nominate separately on the roster's own Kin2 scores before checking native support."""
     table = pl.read_parquet(table_path, columns=[*KEY, "pool", "ok"]).filter(pool="db")
     roster = table.join(pl.read_parquet(kin_path, columns=[*KEY, "score"]), on=KEY,
                         how="left", maintain_order="left", validate="1:1")
@@ -82,7 +78,7 @@ def evaluate(archive: Path, matched: Path, treatment: Path, *, perm_k64: bool = 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--np500", type=Path, default=Path("data/tmp/verifier_20261122/np500"))
     parser.add_argument("--parent", type=Path, required=True)
     parser.add_argument("--treatment", type=Path, required=True)

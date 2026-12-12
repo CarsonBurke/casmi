@@ -1,5 +1,3 @@
-"""Estimate recurring-ion variance on folds 1–3 and calibrate decisions on fold 4."""
-
 from __future__ import annotations
 
 import json

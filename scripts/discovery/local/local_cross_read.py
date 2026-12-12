@@ -1,5 +1,3 @@
-"""Post-grade interventions on the trained local catalogue towers, TRAIN only."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -79,7 +77,6 @@ def anchors():
 
 
 def pick_rivals(first, target):
-    """Columns 1–2 check replay. Only columns 3–4 challenge the target."""
     other = first[:, 2:, 0]
     rivals = np.where(other == target[:, None], first[:, 2:, 1], other)
     require((rivals != target[:, None]).all(), "nominee equals the answer")
@@ -93,7 +90,6 @@ def win(s, addresses):
 
 
 def pack(spectra, rows):
-    """Stage the exact token values and the issuer's BF16 round trip."""
     count = np.diff(spectra.indptr)[rows]
     start = spectra.indptr[rows]
     loc = np.arange(int(count.max()))

@@ -1,5 +1,3 @@
-"""Chemical directionality at already registered single boundaries on deployment measurements."""
-
 from __future__ import annotations
 
 import json
@@ -47,12 +45,6 @@ def _neutral(full, side, direction):
 
 @njit(cache=True)
 def signatures(full, cuts):
-    """Identify an exact carbonyl edge and the two successive single boundaries.
-
-    RCO and RCOO have the same carbon and hydrogen counts. The extra O
-    must be the common endpoint at the two cuts. The carbonyl oxygen at
-    the first cut must be a terminal double-bonded oxygen.
-    """
     flag = np.zeros((len(cuts), 2), np.uint8)
     carbonyl = np.zeros(128, np.bool_)
     matches = np.empty(len(cuts), np.int32)
@@ -105,11 +97,6 @@ def signatures(full, cuts):
 
 @njit(cache=True)
 def peak_bits(flags, charge, direction, code):
-    """Choose a direct diagnostic ion or loss, retaining broad matches as controls.
-
-    A protonated-side assignment can also expel the precursor's carrier
-    difference alongside the acid or ketene, e.g. NH3 from [M+NH4]+.
-    """
     small = flags[direction]
     loss = flags[1 - direction]
     result = 1

@@ -1,5 +1,3 @@
-"""Issue measured-pair, attachment-rooted localized transfer channels."""
-
 from __future__ import annotations
 
 import argparse
@@ -122,7 +120,7 @@ def run(role, profile, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("fit", "receiver"))
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()

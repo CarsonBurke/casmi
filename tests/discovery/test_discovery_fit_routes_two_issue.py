@@ -1,5 +1,3 @@
-"""End-to-end signed payload including virtual carriers and changed bytes."""
-
 import json
 from dataclasses import replace
 from types import SimpleNamespace

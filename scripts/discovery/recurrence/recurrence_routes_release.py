@@ -1,29 +1,3 @@
-"""Read coherent paths in the signed virtual placement order.
-
-For a virtual slot p = 128*v + j, use events[off[p]:off[p+1]]. The original
-physical owner is q = owner[v]. For any event byte row r, the component index
-g = axis[q] + r[0] + 256*r[1]. Its raw scan trajectory occupies the contiguous
-range starts[g]:starts[g+1]. Each trajectory mark has a global scan id, its
-original occurrence id, and measured m/z and scan fraction. The acquisition
-count in the event includes only distinct scans corroborating this route.
-The component order, scan and owner identities are for addressing only.
-
-Table ABI
-0,1  component within owner, little endian
-2:5  original K1 or K2 hit[1:4] with K2 flag in high bit of byte 2
-5    low two bits 0 measured, 1 plus, 2 minus. Bits 2:4 isotope, 4:6 high
-     bits of local acquisition ordinal, 6:8 high bits of projected count
-6,7  low bytes of acquisition ordinal within component and projected count
-8,9  direct and conditional loss residual divided by 5 ppm of observed m/z
-     and hypot(m/z, precursor), respectively. Decode as (x-128)/127
-10   distinct same-formula candidates supporting this window, self included
-11   modal carrier branch ordinal and ambiguity flags per observed_bridge_channel
-
-All three windows have symmetric eligibility. Apply one shared likelihood
-model and take its paired contrast. Never feed the window index to the
-likelihood or multiply a count by the number of supporting route aliases.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -64,7 +38,6 @@ class Inputs:
     scan: np.ndarray
 
     def bind(self, v, two=None):
-        """Reject a crossed virtual or physical candidate order."""
         origin = self.origin
         require(
             self.role == v.role
@@ -81,7 +54,6 @@ class Inputs:
         )
 
     def decode(self, slots):
-        """Sparse CPU reference for a one-dimensional vector of flattened slots."""
         slots = np.asarray(slots)
         require(
             slots.ndim == 1
@@ -121,7 +93,6 @@ class Inputs:
 
 
 def columns(role, pin):
-    """Authenticated column descriptors. Column.read verifies contents."""
     require(role in source.ROLES and len(pin) == 64, "unknown or unsigned recurrence role")
     root = source.ROOT / role
     doc = path_archive._receipt(root, pin, source.binding(role))
@@ -136,7 +107,6 @@ def columns(role, pin):
 
 
 def load(role, pin, *, stage=None, workers=None, staged=None, stats=None):
-    """Return read-only host views, optionally staging opaque authenticated bytes."""
     start = perf_counter()
     doc, fields = columns(role, pin)
     threads = min(grant(), 4 if workers is None else workers)

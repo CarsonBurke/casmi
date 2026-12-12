@@ -1,40 +1,3 @@
-"""Same-formula ranking assays for the retrieval-augmented forward model against fwd-v2 on identical rows.
-
-Two populations, both W1's real guided shortlist (`data/eval_v2g/shortlist_v3_frag_nosid_f.parquet`)
-restricted to the truth's formula, no truth insertion, W1 row order as the tie-break, metric-key
-deduplication (`casmi.forward.ranking.query_ranks`):
-
-  dev     the FCP checkpoint-selection protocol (415 np/pub C2/C3 queries, `data/tmp/fcp/protocol.json`);
-          `prepare-dev` re-collates its candidates with references into a manifest the trainer's
-          `RankingEvaluator` reads, so selection is on exactly fwd-v2's FCP rows
-  report  every other shortlist query: FCP's reserved outer np/pub queries (C1-C3) and all e180 queries,
-          never used for selection. The headline is the equal-cell macro over np/pub C2/C3 (FCP's metric);
-          The e180 C2/C3 macro is a first-class cell alongside it (the hidden test is largely e180-like
-          synthetic truths); C1 is read out separately. Both macros are also split by truth-reference
-          similarity bin.
-
-References at scoring time follow one rule (`exclude_listed`): no candidate of a query takes a reference
-whose structure is itself a candidate of that query. Leave-self-out keeps a candidate from its own spectra;
-without this rule a C1 query's decoys would take the truth's library spectra as their reference.
-
-Every assay scores fwd-v2 and the retrieval-augmented model with the same code, rows and spectra. Controls:
-the retrieval model with references withheld (its no-reference path: what retraining and the library alias
-add), with references shuffled among candidates of similar reference similarity (`--control shuffled`: what
-the spectra add beyond the availability of a close reference), and fwd-v2 plus a reference-similarity prior
-fitted on dev (`prior`: what a structure-only proximity prior alone gives). `--control leave-self-out`
-scores with the training rule alone (no `exclude_listed`), as a sensitivity readout of that rule.
-
-    uv run python -m casmi.forward.rag_eval build --out DIR                  # CPU: report set and its rows
-    uv run python -m casmi.forward.rag_eval prepare-dev --config C --out DIR # CPU: dev manifest
-    uv run python -m casmi.forward.rag_eval score --ckpt CK --set S --out F [--no-reference] [--lib-alias] [--control shuffled|leave-self-out]
-    uv run python -m casmi.forward.rag_eval collate --config C --set S --out ROOT [--control C] [--shard i --shards N]  # CPU
-    uv run python -m casmi.forward.rag_eval arms --ckpt RAG --batches ROOT/... --out DIR [--cleanup]  # GPU, 4 arms
-    uv run python -m casmi.forward.rag_eval merge --set S --out F --shards N   # after `score --shard i --shards N`
-    uv run python -m casmi.forward.rag_eval prior --scores DEV.parquet REPORT.parquet --out F
-    uv run python -m casmi.forward.rag_eval relations --config C --set S --out F   # CPU: candidate-reference relations
-    uv run python -m casmi.forward.rag_eval report --scores A.parquet B.parquet ... --out R.json
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -85,7 +48,6 @@ def open_store(spec: Path | str) -> MolStore:
 
 
 def with_store_rows(candidates: pl.DataFrame, spec: Path | str) -> pl.DataFrame:
-    """`candidates` with their molecule store rows (`store_row`)."""
     if "store_row" in candidates.columns:
         return candidates
     index = {s: i for i, s in enumerate(pl.read_parquet(Path(spec) / "smiles.parquet")["smiles"].to_list())}
@@ -94,8 +56,6 @@ def with_store_rows(candidates: pl.DataFrame, spec: Path | str) -> pl.DataFrame:
 
 
 def build_report_set(out: Path, workers: int) -> None:
-    """Report queries (FCP outer + every e180 query) and their same-formula W1 shortlist rows, featurised into
-    the shared candidate cache."""
     from casmi.forward.score import candidate_store
 
     queries_path, rows_path = out / "report_queries.parquet", out / "report_candidates.parquet"
@@ -131,7 +91,6 @@ def eval_set(name: str):
 
 
 def _items(queries: pl.DataFrame, candidates: pl.DataFrame, store: MolStore):
-    """(supported candidate indices, (store row, query spectra) items) of an evaluation set."""
     spectra = dict(queries.select("qid", "spectra").iter_rows())
     rows = candidates["store_row"].to_numpy()
     supported = np.flatnonzero(store.status[rows] != 2)
@@ -141,9 +100,6 @@ def _items(queries: pl.DataFrame, candidates: pl.DataFrame, store: MolStore):
 
 def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: pl.DataFrame | None = None,
                    chunk: int = 65536) -> Neighbours:
-    """`neighbours` without, for each candidate store row, the pool molecules whose structure (metric key) is a
-    candidate of any query listing that row; the remaining neighbours keep their order. Needs only the candidate
-    lists, so it applies to unlabelled queries alike."""
     if pool_keys is None:
         pool_keys = pl.read_parquet(REF / "structure_keys.parquet")
     n, k = neighbours.mol.shape
@@ -195,8 +151,6 @@ def exclude_listed(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: 
 
 
 def shuffle_references(neighbours: Neighbours, seed: int = 0, bins: int = 20) -> Neighbours:
-    """Control: every row takes the neighbour list of another row whose nearest similarity falls in the same
-    quantile bin, so how close a reference is stays as it was and what it measured does not."""
     rng = np.random.default_rng(seed)
     top = neighbours.sim[:, 0]
     edges = np.quantile(top, np.linspace(0, 1, bins + 1)[1:-1])
@@ -216,7 +170,6 @@ def serving_neighbours(set_name: str, candidates: pl.DataFrame, control: str = "
 
 
 def aliased_spectra(lib_alias: dict[str, str]) -> SpectrumStore:
-    """The corpus spectrum store with library ids remapped (`casmi.forward.rag.RagSettings.lib_alias`)."""
     spectra = SpectrumStore()
     lib = spectra.lib_id.copy()
     for a, b in lib_alias.items():
@@ -227,9 +180,6 @@ def aliased_spectra(lib_alias: dict[str, str]) -> SpectrumStore:
 
 def score(ckpt: Path, set_name: str, out: Path, *, no_reference: bool, lib_alias: bool, control: str,
           workers: int, shard: tuple[int, int] = (0, 1)) -> None:
-    """Score an evaluation set with a forward checkpoint (CUDA, BF16, compiled and captured). With
-    `shard` (i, n), only the queries with qid % n == i, written to `out`'s shard file (`shard_path`); `merge`
-    joins the n shards."""
     from casmi.cuda_graph import use_expandable_segments
     from casmi.forward.score import load_model, score_items
 
@@ -270,9 +220,6 @@ def collate_dir(root: Path, set_name: str, control: str, shard: tuple[int, int])
 
 def collate_arms(config: Path, set_name: str, root: Path, *, control: str, workers: int,
                  shard: tuple[int, int] = (0, 1)) -> Path:
-    """CPU: collate one shard of an evaluation set with references under `config`'s recipe, once for every
-    arm `replay_arms` scores, into compressed batch files (buffer, owner item, spectrum ids). Collation is
-    the whole cost of scoring; doing it here keeps the GPU job from waiting on it."""
     from casmi.forward.rag import make_rag_collator
     from casmi.forward.score import PackedItems
     from casmi.forward.train import TrainConfig, fit_batch_shape
@@ -317,10 +264,6 @@ def collate_arms(config: Path, set_name: str, root: Path, *, control: str, worke
 
 @torch.no_grad()
 def replay_arms(rag_ckpt: Path, base_ckpt: Path, batches: Path, out_dir: Path, *, cleanup: bool) -> None:
-    """GPU: every arm that shares one collation (`collate_arms`), each batch replayed through two captured
-    graphs: the retrieval model with its references (`rag`) and withheld (`rag_noref`: every molecule's
-    reference dropped, the path no-reference molecules take), and the base model on the aliased library rows
-    (`v2_alias`) and on the spectra's own (`v2`). Writes `out_dir/{set}_{arm}{_control}` shard files."""
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
     from casmi.forward.rag import shape_from
     from casmi.forward.score import load_model
@@ -385,8 +328,6 @@ def shard_path(out: Path, shard: tuple[int, int]) -> Path:
 
 
 def merge(out: Path, n: int, set_name: str) -> None:
-    """Join `score`/`arms` shard files of `out` (those present of n) into `out`, in candidate order; rows of
-    queries in absent shards stay NaN (`report` reads only the queries every file covers)."""
     _, candidates, _, _ = eval_set(set_name)
     present = [i for i in range(n) if shard_path(out, (i, n)).exists()]
     frame = pl.concat([pl.read_parquet(shard_path(out, (i, n))) for i in present])
@@ -409,8 +350,6 @@ _REL: dict = {}
 
 
 def _relations_init(set_name: str, config: Path, neighbours: Path) -> None:
-    """Worker state: the stores and pool as maps, and the parent's serving neighbours (`Neighbours.share`) mapped
-    rather than rebuilt, so the workers hold one page-cache copy between them."""
     from casmi.forward.rag import RagSettings, ReferenceContext
     from casmi.forward.rag_relations import Coverage
     from casmi.forward.train import TrainConfig
@@ -441,9 +380,6 @@ def _relations_chunk(work: list[tuple[int, int, list[int]]]) -> list[dict]:
 
 
 def relations(config: Path, set_name: str, out: Path, workers: int, rivals: int = 4) -> None:
-    """CPU: for each query's truth and up to `rivals` same-formula rivals (distinct metric keys: W1's first half
-    of them, the rest a fixed random draw), the candidate's relation to its serving reference (`rag_relations.Sites.relation`) and the
-    query-peak weight each reference channel reaches (`rag_relations.Coverage`)."""
     queries, candidates, _, _ = eval_set(set_name)
     spectra = dict(queries.select("qid", "spectra").iter_rows())
     truth = dict(queries.select("qid", "metric_key").iter_rows())
@@ -478,7 +414,6 @@ def relations(config: Path, set_name: str, out: Path, workers: int, rivals: int 
 
 
 def candidate_similarity(set_name: str, candidates: pl.DataFrame) -> np.ndarray:
-    """Per candidate row, the Tanimoto of its nearest serving reference (0 when it has none)."""
     nb = exclude_listed(Neighbours.load(SETS[set_name][3]), candidates)
     rows = candidates["store_row"].to_numpy()
     t = np.searchsorted(nb.rows, rows) if nb.rows is not None else rows
@@ -486,8 +421,6 @@ def candidate_similarity(set_name: str, candidates: pl.DataFrame) -> np.ndarray:
 
 
 def truth_similarity(set_name: str, queries: pl.DataFrame, candidates: pl.DataFrame) -> pl.DataFrame:
-    """Per query, the Tanimoto of the reference the truth is actually assigned (`ReferenceContext.assign`
-    with the query's spectra; null when the truth is not shortlisted or has no reference)."""
     from casmi.forward.rag import RagSettings, ReferenceContext
 
     ctx = ReferenceContext(RagSettings(), exclude_listed(Neighbours.load(SETS[set_name][3]), candidates),
@@ -503,8 +436,6 @@ def truth_similarity(set_name: str, queries: pl.DataFrame, candidates: pl.DataFr
 
 
 def similarity_prior(dev_scores: Path, report_scores: Path, out: Path) -> None:
-    """Control: a score file of `report_scores` plus lambda times the candidate's nearest reference similarity,
-    lambda maximising the dev equal-cell macro MRR@25 of `dev_scores` plus the same prior."""
     dq, dc, _, _ = eval_set("dev")
     rq, rc, _, _ = eval_set("report")
     d_ll, r_ll = pl.read_parquet(dev_scores)["fwd_ll"].to_numpy(), pl.read_parquet(report_scores)["fwd_ll"].to_numpy()
@@ -526,12 +457,6 @@ def _bins(sim: pl.Expr) -> pl.Expr:
 
 def report(score_paths: list[Path], set_name: str, out: Path, draws: int = 10000, exclude: Path | None = None,
            relations_path: Path | None = None) -> dict:
-    """Per-group MRR@25 and top-1 of each score file, and every file's paired bootstrap difference from the first
-    (95% interval, queries resampled within each cell). Groups: the headline equal-cell macro over np/pub C2/C3,
-    pool, cell, the truth's assigned reference similarity bin, and pool x bin. `exclude`: a parquet whose `qid`s
-    are left out (a sensitivity readout, e.g. queries whose spectrum near-copies the truth reference's).
-    `relations_path` (`relations`' output) adds both macros split by the truth's relation to its reference,
-    and per rival relation the rate at which the truth outscores a measured same-formula rival."""
     queries, candidates, _, _ = eval_set(set_name)
     if exclude is not None:
         queries = queries.filter(~pl.col("qid").is_in(pl.read_parquet(exclude)["qid"].to_list()))
@@ -603,9 +528,6 @@ def report(score_paths: list[Path], set_name: str, out: Path, draws: int = 10000
 
 def pairwise_by_relation(table: pl.DataFrame, rel: pl.DataFrame, best_of_key: list[pl.DataFrame],
                          names: list[str], rng: np.random.Generator, draws: int) -> dict:
-    """Per (cell group, rival relation): how often each score file puts the truth above a measured rival
-    (ties half; a metric key scores its best row), and each file's paired difference from the first with a
-    95% interval from resampling queries."""
     scores = best_of_key[0]
     for frame in best_of_key[1:]:
         scores = scores.join(frame, on=("qid", "metric_key"), how="left")
@@ -642,7 +564,6 @@ def pairwise_by_relation(table: pl.DataFrame, rel: pl.DataFrame, best_of_key: li
 
 
 def prepare_dev(config: Path, out: Path, pair_budget: int, workers: int) -> None:
-    """A `RankingEvaluator` manifest of the FCP dev rows collated with references by `config`'s recipe."""
     from casmi.forward.rag import make_rag_collator
     from casmi.forward.score import PackedItems
     from casmi.forward.train import TrainConfig, fit_batch_shape

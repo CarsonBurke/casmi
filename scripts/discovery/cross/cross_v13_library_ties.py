@@ -1,5 +1,3 @@
-"""Pre-outcome sensitivity roster for ties at rank-1 and rank-5 analog feature cuts."""
-
 import json
 
 import numpy as np

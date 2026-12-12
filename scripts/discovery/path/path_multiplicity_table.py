@@ -1,5 +1,3 @@
-"""Retain the signed path batch and expose independent pricing inputs beside it."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -44,7 +42,6 @@ EVENT_AXES = True
 
 
 def binding(role):
-    """The original signed physical locations plus the exact count projection."""
     require(role in path_counts_issue.ROLES, "unknown supplied role")
     return dict(**path_reader_fit.binding(role), multiplicity=getattr(path_counts_release, role.upper()))
 
@@ -68,8 +65,6 @@ def _manifest(root, pin, proof, drawings):
 
 
 class _Mounted(path_multiplicity.Store):
-    """Extend the existing device mapping without reopening either upstream table."""
-
     def __init__(self, table, root, pin, proof):
         self.device = table.store.device
         columns = _manifest(root, pin, proof, len(table.store.whole))
@@ -99,8 +94,6 @@ class _Mounted(path_multiplicity.Store):
 
 
 class Table(path_device.Table):
-    """Fast FIT/receiver or exposed historical with both original offset policies."""
-
     def __init__(self, role, *, verify=False, stats=None):
         expected = binding(role)
         super().__init__(role, verify=verify, stats=stats)
@@ -124,8 +117,6 @@ class Table(path_device.Table):
 
 
 class EventTable(path_reader_issue.EventTable):
-    """Use the original raw virtual rows for both full and products policies."""
-
     def __init__(self, virtual, *, role, policy):
         super().__init__(virtual, role=role, policy=policy)
         proof = observed_counts_issue.binding(role)

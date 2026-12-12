@@ -1,5 +1,3 @@
-"""Train the full connectivity law with the same parameterization as tree transfer."""
-
 import json
 from time import perf_counter
 

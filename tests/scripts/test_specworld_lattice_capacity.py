@@ -1,5 +1,3 @@
-"""Tighter replay buckets are lossless and isolate extreme lattice work."""
-
 from dataclasses import astuple, replace
 from types import SimpleNamespace
 

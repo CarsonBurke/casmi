@@ -1,5 +1,3 @@
-"""Real acquisition inputs shared by all conditional formation treatments."""
-
 from __future__ import annotations
 
 import sys

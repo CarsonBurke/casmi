@@ -1,6 +1,3 @@
-"""scripts/chain_sf/rss.py: a GPU job's end-of-run summary must say how much of its lease it used the card, and warn
-when it mostly held the card idle or declared far more VRAM than it used. On 2026-11-23, 3.6 of 8.3 GPU lease-hours
-were jobs the card ran 6% of the time or less, which no admission policy could recover."""
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Synthetic TRAIN to private judge, with no substituted producer or issue verifier."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -32,7 +30,6 @@ def _sha(raw):
 
 
 def _fit(steps):
-    """Fit intensity against m/z on physically admitted peaks only."""
     batches = [step.batch for step in steps]
     assert [b.scan.tolist() for b in batches] == [[1, 4], [3]]
     x = np.concatenate([b.mz for b in batches])
@@ -89,7 +86,6 @@ def _proposal(smiles):
 
 
 def _panel(candidates):
-    """Freeze the private join separately from the measurement-only callbacks."""
     n = panel_grade.OWNERS
     scans = panel_grade.SCANS
     owner = np.array([f"{i:020x}" for i in range(n)])

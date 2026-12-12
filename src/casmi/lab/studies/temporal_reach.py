@@ -1,23 +1,3 @@
-"""Can the edit generator reach natural products first reported after a cutoff, from the database as of the cutoff?
-
-Eval C3 truths are known structures deleted one at a time, so each keeps the relatives reported with it
-(`casmi.studies.c3_realism`). A hidden novel truth has none of the structures reported with or after it.
-Here the structure database is rolled back to a year: a target is a COCONUT/LOTUS/NPAtlas structure whose
-every reference is dated `--year` or later and whose PubChem CID, if any, was assigned after `--cid-cut`;
-the world is every structure with a CID at or below the cut or a reference before the year. Structures of
-unknown date (no CID at or below the cut, no dated reference) are left out of the `strict` world and kept
-in the `loose` one, which bound the truth from both sides. The control deletes single structures first
-reported in the `--control-years` before the cutoff from the same worlds, as the eval's C3 does.
-
-Reference years come from the DOI where the publisher encodes one (`doi_year`) and from NPAtlas's reference
-year; CIDs are assigned in order of deposition, so the cut is read off the CIDs of structures of known year
-(`calibrate`). Reach is `casmi.studies.c3_reach`'s: the edits run backwards from the target for one and two
-steps, predecessors looked up in the world, one-step seeds verified forwards.
-
-    python -m casmi.studies.temporal_reach years --out data/tmp/temporal/years.parquet
-    python -m casmi.studies.temporal_reach reach --years data/tmp/temporal/years.parquet --out data/tmp/temporal
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +34,6 @@ _DOI_YEARS = tuple((re.compile(p), f) for p, f in _DOI_YEARS)
 
 
 def doi_year(doi: str) -> int | None:
-    """The article's year where the DOI encodes it, else None."""
     d = doi.strip().lower()
     for pattern, year in _DOI_YEARS:
         m = pattern.match(d)
@@ -65,7 +44,6 @@ def doi_year(doi: str) -> int | None:
 
 
 def reference_years() -> pl.DataFrame:
-    """Per ik14: `min_year`, `max_year` over its dated references, `n_refs` and how many are dated (`n_dated`)."""
     lotus = (pl.scan_csv(RAW / "lotus/260413_frozen_metadata.csv.gz", infer_schema=False)
              .select(ik14=pl.col("structure_inchikey").str.slice(0, 14), doi="reference_doi"))
     coconut = (pl.scan_csv(RAW / "coconut/coconut_csv-10-2026.csv", infer_schema=False)
@@ -83,7 +61,6 @@ def reference_years() -> pl.DataFrame:
 
 
 def calibrate(years: pl.DataFrame) -> pl.DataFrame:
-    """CID quantiles of the structures first reported each year (all references dated)."""
     dated = years.filter(pl.col("n_dated") == pl.col("n_refs")).lazy()
     return (pl.scan_parquet(DB).select("ik14", "cid").join(dated, on="ik14").group_by("min_year")
             .agg(pl.len(), pl.col("cid").is_null().mean().alias("no_cid"),
@@ -92,7 +69,6 @@ def calibrate(years: pl.DataFrame) -> pl.DataFrame:
 
 
 def dated_structures(years: pl.DataFrame, year: int, cid_cut: int) -> pl.DataFrame:
-    """The dated NP structures with their database row and their role at the cutoff (`target`, `strict`, `loose`)."""
     con = duckdb.connect()
     con.register("y", years.to_arrow())
     d = con.execute(f"""SELECT d.ik14, first(d.smiles) AS smiles, min(d.cid) AS cid, first(d.mono) AS mono,
@@ -105,8 +81,6 @@ def dated_structures(years: pl.DataFrame, year: int, cid_cut: int) -> pl.DataFra
 
 
 def world_lookup(keys: pl.Series, years: pl.DataFrame, year: int, cid_cut: int) -> pl.DataFrame:
-    """Per ik14 of `keys` in the database: NP and PubChem membership, a SMILES, and whether it is in the strict
-    and the loose world."""
     con = duckdb.connect()
     con.register("k", pl.DataFrame({"ik14": keys.unique()}).to_arrow())
     con.register("y", years.to_arrow())
@@ -120,9 +94,6 @@ def world_lookup(keys: pl.Series, years: pl.DataFrame, year: int, cid_cut: int) 
 
 def reach(targets: pl.DataFrame, years: pl.DataFrame, year: int, cid_cut: int, n_two: int,
           workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Per target (qid, group, smiles, truth_key) and world its reach class, and the verified one-step seeds.
-    Two steps are tried for `n_two` targets per group among those without a one-step seed in the strict world
-    (a target has thousands of two-step predecessors); the others' class is "none (two steps untried)"."""
     keys = targets.select("qid", "truth_key")
 
     def hits(preds: pl.DataFrame) -> pl.DataFrame:

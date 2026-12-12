@@ -1,17 +1,3 @@
-"""Train steps and forward passes as single CUDA graphs over a static batch buffer.
-
-Every batch is padded to one static shape and arrives as one flat host buffer (casmi.batchbuf); it
-is copied into a fixed device buffer whose named views are the model's inputs, and the captured graph
-is replayed. A step costs one copy and one launch and never synchronises with the host; schedules reach
-the graph through device tensors (e.g. optimisers' learning rates).
-
-The first calls run eagerly on a side stream (compilation, optimiser state, cuBLAS workspaces); these
-are real calls. Then the next call is captured and replayed. Graphs of several shapes share one pool
-(`torch.cuda.graph_pool_handle`; they never replay concurrently), so the pool holds the largest graph's
-working set, not their sum; `prewarm` runs every graph's warm-up before any captures, so no eager call's
-activations ever sit beside a captured pool.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -33,10 +19,6 @@ from casmi.batchbuf import Layout
 
 
 def use_expandable_segments() -> None:
-    """Let allocator segments grow in place, so a graph's private pool holds its working set without
-    fragmentation (measured at 600k pairs: 6.2 rather than 7.9 GiB reserved for 5.9 GiB allocated).
-    Call before CUDA initialises; an explicit PYTORCH_CUDA_ALLOC_CONF wins. Once set, later calls (a second model
-    loaded in the same process) find it already in effect."""
     if torch.cuda.is_initialized():
         assert "PYTORCH_CUDA_ALLOC_CONF" in os.environ, "allocator settings must precede CUDA initialisation"
         return
@@ -44,11 +26,6 @@ def use_expandable_segments() -> None:
 
 
 def use_blocking_sync() -> None:
-    """Make the host sleep, not spin, while it waits on the device (cudaDeviceScheduleBlockingSync on the primary
-    context). With the card saturated, the default schedule (auto: spin while there are fewer contexts than cores)
-    spends the wait in the next launch at 100% of a core. On the S1-A pipeline (ABBA, mlq 22966) host CPU fell
-    from 169 to 32 ms/step, and wall time was 2% lower, not higher. Call before CUDA initialises: the flag is the
-    context's. Once the context exists, later calls check that it took the flag."""
     import ctypes
 
     cudart = ctypes.CDLL(f"libcudart.so.{torch.version.cuda.split('.')[0]}")
@@ -65,7 +42,6 @@ COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
 
 
 def _static_forward_parts(model):
-    """Explicit opt-in protocol: tensor computation and fresh host admission."""
     hook = getattr(model, "_static_forward", None)
     if hook is None:
         return None
@@ -76,12 +52,6 @@ def _static_forward_parts(model):
 
 
 def validate_static_forward(model, batch, *, amp_dtype=None):
-    """Fresh host checks, also required before each manually captured graph replay.
-
-    Declared AMP is used outside a graph's autocast context; direct compiled calls
-    omit it and validate their actual caller autocast. Private tensor bodies are
-    internal contracts, not independent public inference entrypoints.
-    """
     parts = _static_forward_parts(model)
     return None if parts is None else parts[1](batch, amp_dtype=amp_dtype)
 
@@ -98,7 +68,6 @@ class _GuardedStaticForward:
 _REGION_BUDGETS = {"recompile_limit", "isolate_recompiles"} <= set(inspect.signature(torch.compile).parameters)
 
 def fail_past_limit(environ=os.environ) -> bool:
-    """Whether a compiled region fails past its recompile limit: yes unless CASMI_RECOMPILE_FAIL is "0"."""
     return environ.get("CASMI_RECOMPILE_FAIL", "1") != "0"
 
 
@@ -107,9 +76,6 @@ torch._dynamo.config.fail_on_recompile_limit_hit = FAIL_PAST_LIMIT
 
 
 def pin_libdevice(environ=os.environ) -> None:
-    """Sets TRITON_LIBDEVICE_PATH to Triton's bundled libdevice (the path its CUDA backend defaults to) unless set
-    or not a CUDA build. Found from Triton's package location alone: no Triton import, no driver call, so it is safe
-    before CUDA initialises (`use_expandable_segments`)."""
     if torch.version.cuda is None or environ.get("TRITON_LIBDEVICE_PATH"):
         return
     spec = importlib.util.find_spec("triton")
@@ -126,21 +92,6 @@ _DECLARED = 0
 
 
 class _Budgeted:
-    """torch < 2.11 only (`compiled`'s fallback, no per-region budget): a compiled callable whose calls run under the
-    process's declared budget, Dynamo's recompile limit at the sum of every `compiled` declaration, and an error past
-    it instead of the silent fall back to eager.
-
-    The sum, not this callable's own count: Dynamo counts specialisations per code object, and every frame compiled
-    inside the call takes the limit, the callable's and those it reaches (a shared helper, a submodule's forward, a
-    graph break's resume function). The sum bounds any frame reached only inside budgeted calls, so a call never
-    fails while every region keeps to its declaration, and a shape no declaration covers (an unbucketed length)
-    still fails, at the latest once the sum is spent. On torch 2.10 config overrides are process-wide, not per
-    thread: nothing may compile on a side thread during a call.
-
-    Called while Dynamo traces another region (`fragset._flex` inside a compiled model), it is its source, inlined
-    into the caller's graph as the plain `torch.compile` it replaces would be: Dynamo inlines only a compiled function,
-    and tracing this object's config writes would break the caller's graph (an error under fullgraph)."""
-
     def __init__(self, compiled, source):
         self._compiled, self._source = compiled, source
 
@@ -162,8 +113,6 @@ class _Budgeted:
 
 
 def _site_code(fn: Callable):
-    """The code object Dynamo compiles first for `fn` (a module's `forward`, a method's or partial's function), whose
-    cache entries stand for its region's: None for a callable without one."""
     if isinstance(fn, torch.nn.Module):
         fn = type(fn).forward
     while isinstance(fn, functools.partial):
@@ -173,9 +122,6 @@ def _site_code(fn: Callable):
 
 
 class _Region:
-    """A recompile region (`isolate_recompiles`) that compiled callables of one site share in turn: its id, and the
-    callables now compiled into it (weakly; the region is free once none is alive)."""
-
     def __init__(self, rid: int):
         self.rid, self.users = rid, weakref.WeakSet()
 
@@ -195,9 +141,6 @@ def _region_key(code, variants: int, mode: str, fullgraph: bool, dynamic, option
 
 
 def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
-    """`torch.compile(fn, isolate_recompiles=True)` in a free region of `key`'s (a new one if none is free), its limit
-    `variants` beyond the entries the region's earlier callables left (each new call still has its whole declaration;
-    shapes they compiled are hits)."""
     from torch._dynamo import eval_frame
 
     def compile_(limit):
@@ -234,17 +177,6 @@ def _compile_in_region(fn: Callable, code, key, variants: int, **kw):
 
 def compiled(fn: Callable, *, variants: int, mode: str = "default", fullgraph: bool = False,
              dynamic: bool | None = False, **options):
-    """`fn` compiled by Inductor (`torch.compile`) with a recompile budget of its own: the one compile entry of casmi.
-
-    `variants`: the specialisations this compiled region may take, its call site's fixed shape classes (one per
-    static batch shape, gradient mode and dtype it is called with: a StaticBatch-fed forward is 2, its warm-up and
-    capture may differ in grad mode). A further specialisation is an error (`FailOnRecompileLimitHit`; see
-    `FAIL_PAST_LIMIT`), never Dynamo's silent fall back to eager: a shape outside the classes (an unbucketed length)
-    is a bug in the site, caught where it starts, not paid for as an eager step at every later call. On torch >= 2.11
-    the region counts only its own specialisations (isolated: another instance of the same class alive at once, or
-    another region through a shared helper, draws on its own budget), and an instance compiled after the last of its
-    site has died takes over that one's region and its compiled entries (`_REGIONS`); before 2.11, every region's
-    calls run under the sum of all declarations (`_Budgeted`)."""
     if variants < 1:
         raise ValueError(f"a compiled region takes at least one specialisation, not {variants}")
     fullgraph = fullgraph and FAIL_PAST_LIMIT
@@ -261,19 +193,6 @@ def compiled(fn: Callable, *, variants: int, mode: str = "default", fullgraph: b
 
 def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: int = 2, fullgraph: bool = False,
                    graph_observer: Callable | None = None):
-    """Compile static tensor computation, retaining host admission outside tracing (`compiled`, under its budget).
-
-    `variants`: the specialisations this instance may take (one per batch shape and gradient mode; two by default,
-    as a graph's warm-up and capture may differ in grad mode). Past them a call is an error, never Dynamo's silent
-    fall back to eager (`compiled`).
-
-    Models without the explicit hook retain the previous default route. Fullgraph
-    admission is available only for an opted-in tensor body, never by skipping a
-    safety guard while Dynamo is compiling. An optional study observer receives
-    each Dynamo FX graph before the actual Inductor backend compiles it. It must
-    not mutate the graph or inputs; observing is not evidence of successful
-    execution. This route requires fullgraph and the default compilation mode.
-    """
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
     parts = _static_forward_parts(model)
@@ -301,16 +220,6 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, variants: i
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
-    """`fn` captured into a new CUDA graph (in `pool`, if given).
-
-    Dead reference cycles are collected first, which torch's capture no longer does (`force_cudagraph_gc`). The
-    cycle to fear is a compile's own garbage. Dynamo and AOTAutograd tracing leave cycles that hold the call's real
-    inputs. For a region compiled alone (inverse-fast's `casmi.inverse.model.Regions`), those inputs are earlier
-    regions' outputs, with their autograd graph and every parameter's AccumulateGrad node behind it. A node outlives
-    its call that way until the collector runs, and keeps the stream it was made on. A capture that meets a node on
-    the default stream fails ("stale reference to the default stream": inverse-fast's replay test, job 24343; the
-    cycle found by GPU probes 24355-24373, in docs/experiments/2026-11-23_inverse2_bagfast-cond-peaks-step.md). The
-    cycle also holds that call's activations on the device."""
     gc.collect()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, pool=pool, capture_error_mode="thread_local"):
@@ -319,9 +228,6 @@ def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
 
 
 def eager(fn, side: torch.cuda.Stream) -> None:
-    """A warm-up call on a side stream, as capture requires. Every warm-up uses the same stream: the
-    caching allocator reuses blocks within a stream only, so a fresh stream per call would hold every
-    call's activations at once."""
     side.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(side):
         fn()
@@ -334,14 +240,6 @@ class Shape(Protocol):
 
 
 class StaticBatch:
-    """Device buffer of one static shape and its named views (the graphs' inputs).
-
-    `load` moves a host batch in through a staging buffer: the host-to-device transfer runs on a copy
-    stream and waits only until the previous batch has left staging, so it overlaps the previous step's
-    kernels; the step then pays one device-to-device copy. A batch already on the device (collated there, with
-    `ready` and `free` events) is copied in directly once ready.
-    """
-
     def __init__(self, shape: Shape, device: torch.device):
         _, nbytes = shape.layout()
         self.buf = torch.zeros(nbytes, dtype=torch.uint8, device=device)
@@ -376,13 +274,6 @@ class StaticBatch:
 
 
 class GraphedStep:
-    """`_body` on a batch buffer: `warmup` eager calls, then one capture (into `pool()`), then replays.
-    Subclasses define `_body`, which reads `self.batch.views` and writes static outputs, and may
-    define `_prepare`, run before every uncaptured call. `capture_ready` can defer
-    capture until a shared-pool owner exists; deferred calls remain eager and
-    still execute the body exactly once. A call without a buffer (None) runs on the batch as it is: the caller
-    wrote its inputs into `self.batch.views` in place, on the current stream (gathered there, with no copy in)."""
-
     def __init__(self, batch: StaticBatch, warmup: int, pool: Callable[[], tuple | None] = lambda: None,
                  *, capture_ready: Callable[[], bool] = lambda: True):
         self.batch, self.warmup, self.pool = batch, warmup, pool
@@ -414,17 +305,10 @@ class GraphedStep:
         self.calls += 1
 
     def graph_pool(self):
-        """Memory pool of the captured graph, for sharing with another graph that never runs concurrently."""
         return None if self.graph is None else self.graph.pool()
 
 
 def prewarm(calls: Iterable[tuple[GraphedStep, torch.Tensor]]) -> list[float]:
-    """Every graph's warm-up calls (`GraphedStep.warmup`, each on its batch buffer), all before any of them
-    captures, the allocator's cache emptied after each graph's (each warms on its own side stream, whose
-    cached blocks no other stream reuses). Called before the first capture into a shared pool, no eager call
-    then runs beside a captured pool: the pool peaks at its largest graph, not at a graph plus another's
-    warm-up. Each graph's next call captures. The calls are real (a step steps): a caller that must not
-    advance undoes them. Returns each graph's seconds (its compile, when its first call compiles)."""
     seconds = []
     for g, buf in calls:
         if g.graph is not None:
@@ -439,9 +323,6 @@ def prewarm(calls: Iterable[tuple[GraphedStep, torch.Tensor]]) -> list[float]:
 
 
 class GraphedForward(GraphedStep):
-    """Inference forward pass (eval mode, no grad) as a CUDA graph. Calling it with a batch buffer returns
-    the model's outputs as static tensors, valid until the next call."""
-
     def __init__(self, model: torch.nn.Module, fwd, batch: StaticBatch, amp_dtype: torch.dtype, warmup: int = 1,
                  pool: Callable[[], tuple | None] = lambda: None,
                  *, capture_ready: Callable[[], bool] = lambda: True):

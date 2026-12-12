@@ -1,5 +1,3 @@
-"""Restore the three exact production readers on authorized exposed measurements."""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,8 +16,6 @@ GATES = {
 
 
 class Mean:
-    """Use members for exact prices. The compact keys agree up to FP32 reduction order."""
-
     def __init__(self, members):
         self.members = tuple(members)
         require(len(self.members) == 3, "three readers required")

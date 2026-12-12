@@ -1,5 +1,3 @@
-"""Unlabelled precursor inversion. This issuer cannot read post-grade witnesses."""
-
 from pathlib import Path
 from time import perf_counter
 

@@ -1,5 +1,3 @@
-"""Certify supported exchanges, project the Structure channels, and score FIT splice plausibility."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -205,7 +203,7 @@ def drawings(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("profile", "issue"))
     profile = p.parse_args().stage == "profile"
     with TemporaryDirectory(dir=screen.ROOT) as temp:

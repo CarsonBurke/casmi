@@ -1,5 +1,3 @@
-"""Authenticated opaque query adapter for upstream development. Never opens owner labels."""
-
 from __future__ import annotations
 
 import hashlib
@@ -45,5 +43,4 @@ def verify(root, pin):
 
 
 def load(pin):
-    """Path to a label-free test.parquet. Only this subdirectory belongs in inference."""
     return verify(ROOT, pin)

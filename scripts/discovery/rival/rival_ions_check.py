@@ -1,5 +1,3 @@
-"""Measure label-free compression and movement on the released v8 observation axis."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ def centered(values, menu):
 
 
 def retained(bag, sp, ids):
-    """Broadcast the native query selector to all candidates using their canonical first weight."""
     per_peak = dict(
         packed_sp=sp,
         q_valid_sids=[ids],
@@ -154,7 +151,6 @@ def diagnostics(values, menu, tape, raw, d, sp):
 
 
 def coherence(losses, rng, repeats=16):
-    """Each column keeps its full multiset, independently assigning values to rival rows."""
     same = np.ptp(losses, axis=0) == 0
     shared = losses[0, same].sum()
     active = np.ascontiguousarray(losses[:, ~same].T)

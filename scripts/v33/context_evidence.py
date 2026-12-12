@@ -1,5 +1,3 @@
-"""Blocked transfer experiment. Run as python -m scripts.v33.context_evidence under cpujob."""
-
 from __future__ import annotations
 
 import argparse
@@ -56,7 +54,6 @@ def _rank(scores, data, target):
 
 
 def _clusters(r):
-    """Transitive union of owner aliases, families and truth formulas."""
     parent = np.arange(len(r.formula))
 
     def root(i):
@@ -73,7 +70,6 @@ def _clusters(r):
 
 
 def _intervals(groups, contrasts):
-    """Simultaneous paired max-|t| bounds from cluster multiplier resampling."""
     _, index = np.unique(groups, return_inverse=True)
     values = np.column_stack(list(contrasts.values()))
     count = np.isfinite(values).sum(0)
@@ -142,7 +138,7 @@ def _report(data, target, r, keep, scores, controls, sharpness):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--controls", action="store_true")
     parser.add_argument("--sharpness", action="store_true")
     args = parser.parse_args()

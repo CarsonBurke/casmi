@@ -1,15 +1,3 @@
-"""Same-formula decoys: database isomers of every training formula, for discriminative training.
-
-For each neutral formula in the corpus, up to `--per-formula` database structures with that formula
-(a deterministic pseudo-random subset), plus every corpus structure with that formula. Rows carry
-their metric key, so training excludes a molecule's own structure exactly.
-
-Output: data/decoys/decoys.parquet sorted by formula (formula, key, smiles, source) and
-data/decoys/fp/ (inverse-model fingerprints, same row order).
-
-    uv run python -m casmi.data.decoys
-"""
-
 from __future__ import annotations
 
 import argparse

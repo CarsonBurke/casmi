@@ -1,5 +1,3 @@
-"""Aggregate measured routes into an exact, compact fragment-address plan."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -40,7 +38,6 @@ def plan(lex, grid, inputs):
 
 
 def project(root, pin, requests, scorer):
-    """Decode each tile once, retaining only fragment logits used by at least one requested join."""
     import torch
 
     with torch.inference_mode():

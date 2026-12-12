@@ -1,5 +1,3 @@
-"""Sealed posterior odds of an intensity interval conditional on a measured mass."""
-
 import sys
 from time import perf_counter
 
@@ -40,7 +38,6 @@ def binding(pin):
 
 
 def evidence(p, weights):
-    """Input p[b, rank, detector, observation] after indexing by measured mass."""
     w = weights[:, :, None, :]
     marginal = p.mean(1).log()
     full = (w * p).sum(1).log()

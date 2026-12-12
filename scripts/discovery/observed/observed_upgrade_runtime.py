@@ -1,5 +1,3 @@
-"""Run one pinned products search and one physical likelihood, directly from measured scans."""
-
 from __future__ import annotations
 
 import json

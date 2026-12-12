@@ -1,25 +1,3 @@
-"""Single-job V4-clean training + in-process W1/v9_clean/NP500/SwapGuard eval for C1NeuralMatcher v3.
-
-Upgrades over v2:
-  1. Compatible-scan consistency (`compat_pol_match_frac`, `compat_add_match_frac`, plus
-     polarity-compatible bag mean/consistency stats): never penalizes a query scan for failing
-     to match opposite-polarity or incompatible cross-adduct library scans.
-  2. Within-bag relative-margin fusion (`compute_c1_fusion_boost`: `gate`, `soft`, `excess`
-     alongside additive `none` baseline) to eliminate close-isomer false boosts on `NP500-k128`
-     while preserving full recall on clear true `C1` matches.
-  3. Retains v2's Tanimoto-high structural isomer hard negatives (`0.55 <= Tan <= 0.98`),
-     28-dim scan-pair context with unmatched intense-peak negative evidence, exact top-`m_max`
-     pre-selection parity, and V4-clean selection Platt/temperature calibration.
-
-Strict compliance:
-  - ZERO NIST, ZERO third-party weights, ZERO pc_sids, ZERO catalog prior, NEVER touches sealed H2.
-  - Training strictly uses V4-clean `guard-v2/fit-scans.npy` excluding ALL blocked keys
-    (`outer`, `synthetic`, `omni_veto`, `s2`, `selection`, `W1`, `H1`, `NP500`) and
-    `held-owners.npy`, enforcing `components[q] != components[r]`.
-  - Validation, early stopping & temperature calibration strictly use V4-clean `selection-scans.npy`
-    (disjoint from fit and all eval panels).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -89,7 +67,6 @@ def _mine_tanimoto_hard_neighbors(
     tan_hi: float = 0.98,
     max_scan: int = 512,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """For each anchor position in `ord_m`, find a high-Tanimoto (`[tan_lo, tan_hi]`) different-key neighbor."""
     n = len(anchors)
     n_words = group_fp.shape[1]
     out_g1 = np.full(n, -1, dtype=np.int32)
@@ -166,7 +143,6 @@ def _build_group_morgan_fps(
     key_to_smiles: dict[str, str],
     morgan_root: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load cached Morgan2-2048 packed uint64 bitsets `(n_groups, 32)` + popcounts `(n_groups,)` with ZERO RDKit."""
     n_g = len(group_key)
     group_fp = np.zeros((n_g, 32), dtype=np.uint64)
     group_pop = np.zeros(n_g, dtype=np.int32)
@@ -214,7 +190,6 @@ def _build_group_morgan_fps(
 def _load_v4_guard_and_components(
     store: SpectrumStore,
 ) -> tuple[pl.DataFrame, np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[set[str], set[str]], dict[str, str]]:
-    """Load library metadata with corrected metric keys, copy components, fit/selection scans, blocked keys, and key->smiles."""
     meta = store.meta.with_row_index("spec_row")
     atlas = pl.read_parquet(DATA / census.ATLAS, columns=["mol_id", "metric_key"])
     meta = meta.join(atlas, on="mol_id", how="left").rename({"metric_key": "key"})
@@ -270,16 +245,6 @@ def _sample_bags_from_pool(
     tan_hi: float = 0.98,
     seed: int = 20261201,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray]], np.ndarray, np.ndarray, dict]:
-    """Sample multi-scan `(q_rows, r_rows)` bags: positives, Tanimoto-high isomer negs, isobaric negs, and SwapGuard negs.
-
-    Returns
-    -------
-    bags: list of `(qa, rb)` 1D int64 arrays (up to `max_raw_pairs`; top-`m_max` selection happens in `_PackedBagDataset`
-          AFTER computing pre-truncation `bag_match_frac` for exact train/eval parity)
-    labels: (N,) float32 in {0.0, 1.0}
-    kinds: (N,) int8 (1=pos_xlib, 2=pos_xce, 3=tan_hard_neg, 0=iso_hard_neg, -1=sg_neg)
-    stats: dict of sampling diagnostics
-    """
     rng = np.random.default_rng(seed)
     car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
 
@@ -534,8 +499,6 @@ def _sample_bags_from_pool(
 
 
 class _PackedBagDataset:
-    """Compact RAM-resident bag dataset with exact pre-truncation `bag_match_frac` and top-`m_max` selection."""
-
     def __init__(
         self,
         bags: list[tuple[np.ndarray, np.ndarray]],
@@ -695,7 +658,6 @@ def _eval_val_dataset(model: C1NeuralMatcher, ds: _PackedBagDataset, device: tor
 
 
 def _fit_temperature_calibration(model: C1NeuralMatcher, ds: _PackedBagDataset, device: torch.device) -> dict:
-    """Fit 2-parameter Platt/temperature scaling `(cal_temp, cal_bias)` strictly on V4-clean selection validation."""
     logits_np = _predict_val_logits(model, ds, device)
     valid = logits_np > (ZERO_MATCH_FLOOR + 1e-3)
     y_np = ds.labels
@@ -751,7 +713,6 @@ def _eval_w1_fusion(
     margin_thresh: float = 0.0,
     margin_scale: float = 0.20,
 ) -> dict:
-    """Evaluate zero-unmatched C1 fusion (additive or within-bag margin gated/soft) on W1."""
     base_agg = base_df.group_by(["bag_id", "ik14"]).agg(pl.col(base_col).max().alias("_base"))
     c1_agg = compute_c1_fusion_boost(
         c1_ik_df,

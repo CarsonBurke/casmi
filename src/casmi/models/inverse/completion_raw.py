@@ -1,5 +1,3 @@
-"""Physical generation decisions shared by arbitrary raw queries and replay."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -15,11 +13,6 @@ class Routes:
 
 
 def select(routes, *, depth=8, budget=1024):
-    """Use only measured route probabilities, with deterministic largest remainders.
-
-    Unselected mass stays unassigned. Each chosen branch receives at least one
-    attempt, then the remaining capacity follows the conditional route law.
-    """
     if not 1 <= depth <= budget:
         raise ValueError("invalid beam")
     selected = []

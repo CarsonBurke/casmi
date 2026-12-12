@@ -1,5 +1,3 @@
-"""Deployment-only, answer-free physical inventories and measured observations."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -31,7 +29,6 @@ POLICY = dict(role=ROLE, allow_evaluation=False, allow_promotion=False, deployme
 
 
 def identify(formula, table, keys, groups):
-    """Exact atom counts. A missing formula receives no proposals."""
     require(
         formula.ndim == 2
         and formula.dtype.kind in "iu"
@@ -54,7 +51,6 @@ def lookup(formula, grid):
 
 
 def routes(groups, grid, banned):
-    """Preserve missing owners on the outer axis. Never use −1 as a group index."""
     require(
         groups.ndim == 1
         and groups.dtype.kind == "i"
@@ -108,14 +104,12 @@ def costs(groups, grid, banned, compressed):
 
 
 def footprint(formula):
-    """Aggregate costs on an authorized formula table. No projected molecular rows or labels."""
     grid = observed_search.catalogue()
     compressed = observed_bank.index(observed_bank.ROOT, observed_bank_release.SHA)
     return costs(lookup(formula, grid), grid, branch.exclusions([]), compressed)
 
 
 def canonical(batch, names):
-    """The sparse encoder uses raw adduct ordinal as a token. Align to the trained axis."""
     require(
         len(set(names)) == len(names) == rel_ions_encode.ADDUCTS
         and len(batch._vocab) == len(set(batch._vocab))

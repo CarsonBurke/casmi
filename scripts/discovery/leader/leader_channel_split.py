@@ -1,5 +1,3 @@
-"""Regrade fixed development interventions separately on the two masked populations."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ SPLIT = ("v13_C1C2", "np97", "env141")
 
 
 def cohorts(masks, pool):
-    """The acquisition split is external to both fit and issuer."""
     cells = {key: masks[key] for key in CELLS}
     cells["np97"] = masks["c3"] & ~masks["e180"]
     cells["env141"] = masks["c3"] & masks["e180"]
@@ -51,7 +48,6 @@ def cohorts(masks, pool):
 
 
 def common_orders(base, history):
-    """Remove nonshared distractors for *both* arms before truncating to 25."""
     shared = set(base).intersection(history)
     a = [key for key in base if key in shared]
     b = [key for key in history if key in shared]
@@ -141,7 +137,6 @@ def historical(plans, rows, qids, refs, folds, groups, cells):
 
 
 def replay_adjustment(axis, odds, fit, arm, design):
-    """Each row uses the already fitted model for its own held partition."""
     names, x, _ = design
     result = np.empty(len(axis))
     for label in np.unique(axis):

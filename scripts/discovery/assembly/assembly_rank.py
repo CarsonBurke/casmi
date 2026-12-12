@@ -1,5 +1,3 @@
-"""Blind choice over frozen spellings. One isolated worker per intensity arm."""
-
 import hashlib
 import sys
 from pathlib import Path
@@ -21,7 +19,6 @@ INPUTS = {"test.arrow", "offers.arrow", "graphs.arrow", "weights.npy"}
 
 
 def graph_votes(lists, graphs):
-    """Group by certified drawing. One contribution per component, at its first occupied slot."""
     total, spelling, ties, canonical = {}, {}, {}, {}
     for weight, row in zip(MIXTURES["union"], lists, strict=True):
         seen = set()

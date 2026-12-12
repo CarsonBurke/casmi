@@ -1,5 +1,3 @@
-"""Self-contained Duplex runtime and read-only inverse mount for the production gate."""
-
 import argparse
 import hashlib
 import inspect
@@ -23,7 +21,6 @@ ROOT = production.ROOT
 
 
 def render():
-    """Preserve the original scoring and serving primitives byte for byte."""
     code = observed_runtime.render()
     require(hashlib.sha256(code.encode()).hexdigest() == parent.RUNTIME, "changed baseline runtime")
     marker = inspect.getsource(observed_runtime.restore)
@@ -120,7 +117,7 @@ def verify(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     with usage.Scope() as scope:
         report = verify(parser.parse_args().fit)

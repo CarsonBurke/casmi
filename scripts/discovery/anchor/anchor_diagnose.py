@@ -1,5 +1,3 @@
-"""Separate discrimination within and between acquisition libraries in fixed discovery odds."""
-
 import json
 from pathlib import Path
 

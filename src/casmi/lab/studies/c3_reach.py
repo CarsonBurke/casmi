@@ -1,20 +1,3 @@
-"""Which database structures could have generated each C3 truth the pool misses, and from which source?
-
-The generator (`casmi.generate.pipeline`) seeds only COCONUT/LOTUS structures, one edit away. Of the
-C3 loss, most is truths that are never generated (ABLATIONS.md, "Where v3frag_s2 loses the headline").
-Here, per missed C3 truth, the edits are run backwards from the truth (detach for attach, the opposite
-redox, move for move) for one and two steps, and every product is looked up in the structure database.
-A predecessor that exists is a seed the generator could have used. Each is then checked forwards: its
-edit must regenerate the truth's ik14. Predecessors are never derivatives of the truth (attach is not
-run backwards: a seed containing the truth is what `c3_seed_exclusions` drops) nor the truth itself.
-
-Reported by pool: the share of missed truths with a verified one-step seed in COCONUT/LOTUS (the
-generator should have found it, so a gap in recall elsewhere), only in PubChem (a PubChem-seeded
-generator would find it), with two steps only, or none.
-
-    CUDA_VISIBLE_DEVICES= python -m casmi.studies.c3_reach --eval-dir data/eval_v2
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,8 +18,6 @@ INVERSE_REDOX = {"reduce_CC": "oxidise_CC", "oxidise_CC": "reduce_CC",
 
 
 def backward(edit: Edit) -> Edit | None:
-    """The edit run backwards from a product to find the seeds `edit` makes it from (None for detach: those
-    seeds would be the truth plus a group, derivatives of it)."""
     if edit.kind == "attach":
         return next(e for e in EDITS if e.kind == "detach" and e.target == edit.target)
     if edit.kind == "redox":
@@ -53,7 +34,6 @@ def ik14(smiles: str) -> str | None:
 
 
 def _predecessors(task: tuple[int, str]) -> list[tuple[int, int, str, str]]:
-    """(qid, forward edit index, predecessor SMILES, its ik14) one backward step from `smiles`."""
     RDLogger.DisableLog("rdApp.*")
     qid, smiles = task
     out = []
@@ -75,7 +55,6 @@ def _verified(task: tuple[str, int, str]) -> bool:
 
 
 def step(frontier: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """(qid, edit, smiles, ik14) predecessors of `frontier` (qid, smiles)."""
     with mp.get_context("forkserver").Pool(workers) as pool:
         rows = [r for part in pool.imap_unordered(_predecessors, frontier.iter_rows(), chunksize=4) for r in part]
     return pl.DataFrame(rows, schema={"qid": pl.Int64, "edit": pl.Int64, "smiles": pl.String, "ik14": pl.String},

@@ -1,5 +1,3 @@
-"""External judge for the fixed native pre-rerank channel allocator."""
-
 from __future__ import annotations
 
 import json

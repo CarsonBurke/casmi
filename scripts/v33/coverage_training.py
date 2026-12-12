@@ -1,5 +1,3 @@
-"""Bind opt-in scan selection to the existing signed, owner-quarantined training roster."""
-
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +25,6 @@ def ordinal_digest(pairs) -> str:
 
 
 def signed_plan() -> dict:
-    """The treatment changes only selection. All input assets stay in the original root."""
     from scripts.v33.augment_acquisitions_plan import GUARD
     from scripts.v33.profile_training_export import PLAN, TOTAL
 
@@ -44,7 +41,6 @@ def signed_plan() -> dict:
 
 
 def _match_rows(raw: PackedSpectra, rows: np.ndarray, saved: PackedSpectra, start: int) -> None:
-    """Require matching observations including energies, intensities and metadata at equal m/z."""
     end = start + len(rows)
     sizes = raw.off[rows + 1] - raw.off[rows]
     off = saved.off[start : end + 1]
@@ -70,12 +66,6 @@ def _match_rows(raw: PackedSpectra, rows: np.ndarray, saved: PackedSpectra, star
 
 
 def source_ordinals(panel: pl.DataFrame, raw_path: Path, saved: PackedSpectra) -> dict[str, list[int]]:
-    """Recover original row ordinals independently of the exported candidate and score data.
-
-    Every measurement in the signed fold-1 raw table survives sanitizing and
-    packing. Refuse a dropped or duplicated acquisition instead of guessing
-    its ordinal from precursor mass. This also covers bags with empty slates.
-    """
     bags = load_test_bags(raw_path)
     require([q.molecule_id for q in bags] == panel["id"].to_list(), "coverage input roster changed")
     counts = dict(panel.select("id", pl.col("scan_ids").list.len()).iter_rows())
@@ -111,7 +101,6 @@ def source_ordinals(panel: pl.DataFrame, raw_path: Path, saved: PackedSpectra) -
 
 
 def check_ledger(table: dict, reach: pl.DataFrame) -> None:
-    """Validate the selected-source annotation in the guard-bound ledger."""
     from scripts.v33.profile_training_export import PLAN
 
     require(

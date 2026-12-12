@@ -1,5 +1,3 @@
-"""Read mass-channel geometry and scan symmetries without any labels or model execution."""
-
 import argparse
 import json
 
@@ -34,7 +32,6 @@ def _add(hist, probe, a, b, weight):
 
 @njit(cache=True)
 def _repeat(hist, grid, mz, power, off, pmz, total, s, t, n):
-    """Match a unique point in each local window, with neither precursor included."""
     a, b = off[s], off[t]
     j = b
     matched = 0
@@ -218,7 +215,7 @@ def read(name, root, pin, hist):
 def main():
     from scripts.discovery import mass_fit
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--mass", required=True)
     args = parser.parse_args()
     with usage.Scope() as scope:

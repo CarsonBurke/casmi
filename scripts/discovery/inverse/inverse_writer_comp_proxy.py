@@ -1,5 +1,3 @@
-"""Use only six new candidate projections to issue mean-seven fragment scores."""
-
 from time import perf_counter
 
 import torch

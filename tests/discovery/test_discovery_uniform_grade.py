@@ -1,5 +1,3 @@
-"""Synthetic checks of the paired spelling intervention and frozen controls."""
-
 import numpy as np
 import pytest
 

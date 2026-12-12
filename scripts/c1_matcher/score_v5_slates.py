@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Score full canonical mixed slates (W1, H1, NP500, SwapGuard right/perm, W1 perm 2,736q)
-with upgraded `build_live_c1_pairs` (canonical key + inferred high-res + precursor_da=0.05)
-and `C1BagGraphMatcher` (v4 or v5) strictly against V4+H2-embargoed `library_open_v2`.
-
-Strict compliance:
-  - ZERO NIST, ZERO third-party weights, ZERO pc_sids, ZERO in_library.
-  - Verifies SHA-256 of `data/splits/h2_embargo_mask_library_open_v2.npy` (`43df5992...`)
-    and excludes ALL V4-blocked keys (`eval_blocked`) on H1/NP500/SwapGuard and same-lib +
-    same-component + contained-copy witnesses on W1. NEVER touches sealed H2.
-"""
 from __future__ import annotations
 
 import argparse
@@ -90,7 +80,7 @@ def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, default=RUNS / "c1_matcher/bag_graph_v4/best.pt")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_v5_near100_20261205/scores_v4_fixed_ret")
     ap.add_argument("--precursor-da", type=float, default=0.05)

@@ -1,23 +1,3 @@
-"""Stage 1 Builder: V4-Clean `timsTOF` COCONUT+LOTUS Flipped Self-Distillation Store.
-
-Clean CPU/GPU split (per AGENTS.md — zero CPU `pack_store` grind on a GPU lease!):
-  - `--stage prep` (runs under `cpujob --mem 10G --threads 6`):
-      1. Reads ONLY allowed columns (`ik14, smiles, formula, mono, in_coconut, in_lotus`; NEVER `pc_sids`)
-         from `data/db/structures.parquet` (`100–1200 Da`, COCONUT or LOTUS).
-      2. Excludes the UNION of `_build_strict_v4_blocked(ROOT)` AND `collect_specgen_forbidden_keys(...)`
-         (asserting `v4_blocked_overlap == 0` & `specgen_forbidden_overlap == 0`, NEVER touching sealed `H2`).
-      3. Deduplicates by `ik14`, sorts deterministically by `(formula, ik14)` so each formula is a contiguous slice,
-         resolves `mol_cache()` rows, and writes a temporary `PackedStore` + `prep_meta.parquet` to `--work-dir`.
-  - `--stage gpu` (runs under `mlq submit --priority 2` + `scripts/host/gpuscope --mem 7G --vram 6`):
-      1. Loads frozen `Forward-v5-10xData-ZeroCE` (`runs/forward/v5_10x_zeroce/ema_fixed.pt`, trunk-once bf16).
-      2. Sorts molecules by fragment count for optimal tight `RaggedShape` packing (zero `BatchOverflow`,
-         minimum padding waste!) while scattering results back into deterministic `(formula, ik14)` order.
-      3. Uses a 2-worker CPU `RaggedCollator` prefetcher streaming directly into memory-mapped
-         `top_mz.npy` `(N, 6, 64) float32` and `top_prob.npy` `(N, 6, 64) float16` (`~0.92 GiB` disk).
-      4. Runs the Stage 1 Sanity Gate (0 NaNs/Infs, 0 V4 overlap, comparison vs real `library_open_v2` `timsTOF`
-         across `20 / 40 / 60 eV`) and writes `meta.parquet`, `formula_off.npy`, and `manifest.json` with SHA-256!
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -86,7 +66,6 @@ TIMSTOF_DOMAIN_ID = DOMAINS.index("timstof")
 
 
 def _make_dual_spectra(adducts: list[str], mono_masses: np.ndarray) -> PackedSpectra:
-    """Create a compact zero-peak `PackedSpectra` holding `(timsTOF, 20/40/60 eV)` for `[M+H]+` and `[M-H]-`."""
     n_m = len(mono_masses)
     n_a = len(ADDUCTS_DUAL)
     S = n_m * n_a
@@ -146,11 +125,6 @@ def simulate_batch_trunk_once(
     min_prob: float = 1e-6,
     amp_dtype: torch.dtype = torch.bfloat16,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run trunk-once `Forward-v5` returning `(top_mz (n_inst, 3, top_k) fp32, top_prob (n_inst, 3, top_k) fp16)`.
-
-    Strictly slices to `n_inst` real instances (excluding `RaggedShape` padding slots) and zeroes
-    `(mz, prob)` wherever `prob <= min_prob` or non-finite.
-    """
     dev = raw["n"].device
     batch, physical = expand(raw, shape)
     indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
@@ -219,7 +193,6 @@ def simulate_batch_trunk_once(
 
 
 def run_prep(work_dir: Path, *, workers: int = 6, max_mols: int | None = None) -> dict[str, Any]:
-    """CPU-only prep stage (runs under `cpujob`): zero-exposure filter, deterministic sort, `pack_store`."""
     t0 = time.monotonic()
     work_dir.mkdir(parents=True, exist_ok=True)
     n_workers = max(1, min(int(workers), grant()))
@@ -329,7 +302,6 @@ def run_gpu(
     chunk_mols: int = 32768,
     prefetch: int = 4,
 ) -> dict[str, Any]:
-    """GPU-only Forward-v5 simulation stage (runs under `mlq` + `gpuscope`), streaming directly to mmap arrays."""
     t0 = time.monotonic()
     prep_receipt = json.loads((work_dir / "prep_receipt.json").read_text())
     meta = pl.read_parquet(work_dir / "prep_meta.parquet")
@@ -538,7 +510,6 @@ def run_finalize(
     peak_vram_gib: float = 3.24,
     top_k: int = 64,
 ) -> dict[str, Any]:
-    """CPU-only finalizer: runs Stage 1 Sanity Gate + SHA-256 digests + writes `manifest.json`."""
     prep_receipt = json.loads((work_dir / "prep_receipt.json").read_text())
     meta = pl.read_parquet(out_dir / "meta.parquet")
     N = meta.height

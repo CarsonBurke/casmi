@@ -1,22 +1,3 @@
-"""One normalised distribution per query over its catalogue rows, the writer's structures and "neither".
-
-    log P(item) = z(item) - logsumexp over the query's items and the null outcome
-
-    catalogue row i   z = theta_c . c_i                     (c_i: score gap to the list head, log release rank)
-    write j           z = theta_w . w_j + beta_w . h + a_w  (w_j: the writer's own evidence for j)
-    neither           z = beta_0 . h + a_0                  (truth in neither channel)
-
-h holds query-level evidence. Shifting every logit of a query by one constant changes nothing, so the catalogue
-channel is the reference and carries no query offset: the query evidence moves mass between channels, the item
-features order items within one. The target is the set of items carrying the truth's key (aliases share its
-likelihood); a query whose truth is in no item targets the null outcome.
-
-Ranking by P(item) maximises expected reciprocal rank when P is calibrated; so a write's place in the list is where
-its probability falls among the catalogue rows', and the gate (the absent-truth mass) is P(writes) + P(neither).
-The catalogue coefficients are bounded so that P decreases along the release order (a score gap up, a deeper rank
-down), which keeps the catalogue's own order intact.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,8 +8,6 @@ from scipy.optimize import minimize
 
 @dataclass(frozen=True)
 class Lists:
-    """Items of contiguous queries. `*_q` give each item's query (0..n-1), sorted ascending."""
-
     cat_x: np.ndarray
     cat_q: np.ndarray
     cat_y: np.ndarray
@@ -47,7 +26,6 @@ class Lists:
         return hit == 0
 
     def subset(self, keep: np.ndarray) -> Lists:
-        """The queries where `keep`, renumbered in order."""
         new = np.cumsum(keep) - 1
         c, w = keep[self.cat_q], keep[self.w_q]
         return Lists(self.cat_x[c], new[self.cat_q[c]], self.cat_y[c], self.w_x[w], new[self.w_q[w]], self.w_y[w],
@@ -84,7 +62,6 @@ class LogProbs:
     w_q: np.ndarray
 
     def absent(self) -> np.ndarray:
-        """Per query, the gate: P(truth not among the catalogue rows)."""
         return np.bincount(self.w_q, np.exp(self.w), len(self.null)) + np.exp(self.null)
 
 
@@ -96,7 +73,6 @@ def _logits(p: Params, lists: Lists) -> tuple[np.ndarray, np.ndarray, np.ndarray
 
 
 def segment_max(values: np.ndarray, q: np.ndarray, n: int) -> np.ndarray:
-    """Per-query maximum of items sorted by query (-inf for a query without items)."""
     starts = np.searchsorted(q, np.arange(n + 1))
     nonempty = starts[:-1] < starts[1:]
     out = np.full(n, -np.inf)
@@ -106,7 +82,6 @@ def segment_max(values: np.ndarray, q: np.ndarray, n: int) -> np.ndarray:
 
 
 def logsumexp3(zc: np.ndarray, zw: np.ndarray, z0: np.ndarray, lists: Lists) -> np.ndarray:
-    """Per query, log of the summed exp over its catalogue items, write items and null logit (-inf entries allowed)."""
     m = np.maximum(np.maximum(z0, segment_max(zc, lists.cat_q, lists.n)), segment_max(zw, lists.w_q, lists.n))
     m = np.where(np.isfinite(m), m, 0.0)
     s = np.exp(z0 - m) + np.bincount(lists.cat_q, np.exp(zc - m[lists.cat_q]), lists.n)
@@ -122,7 +97,6 @@ def log_probs(p: Params, lists: Lists) -> LogProbs:
 
 
 def objective(v: np.ndarray, lists: Lists, l2: np.ndarray) -> tuple[float, np.ndarray]:
-    """Mean per-query NLL of the truth's key (aliases summed) plus an L2 penalty, and its gradient."""
     pc, pw, ph = Params.sizes(lists)
     p = Params.unpack(v, pc, pw, ph)
     zc, zw, z0 = _logits(p, lists)
@@ -145,8 +119,6 @@ def objective(v: np.ndarray, lists: Lists, l2: np.ndarray) -> tuple[float, np.nd
 
 def fit(lists: Lists, l2: float, monotone: tuple[int, ...] = (1, -1),
         start: Params | None = None) -> tuple[Params, dict]:
-    """L-BFGS-B fit and its convergence record; `monotone` gives the sign each catalogue feature's coefficient is
-    bounded to (0: free)."""
     pc, pw, ph = Params.sizes(lists)
     size = pc + pw + 2 * ph + 2
     penalty = np.full(size, l2)
@@ -170,7 +142,6 @@ def fit(lists: Lists, l2: float, monotone: tuple[int, ...] = (1, -1),
 
 
 def query_nll(p: Params, lists: Lists) -> np.ndarray:
-    """Per-query NLL of the truth's key under `p` (held-out reads)."""
     lp = log_probs(p, lists)
     return -logsumexp3(np.where(lists.cat_y, lp.cat, -np.inf), np.where(lists.w_y, lp.w, -np.inf),
                        np.where(lists.null_y, lp.null, -np.inf), lists)

@@ -1,5 +1,3 @@
-"""Score all classes under one physical source projection, without any supervision files."""
-
 from __future__ import annotations
 
 import sys
@@ -32,7 +30,6 @@ from scripts.discovery.far_proposer_grammar import require
 
 @njit(cache=True)
 def corrected(selected, n, centres, x, y, front, gidx, kidx, t, mm, mcode, mb, gb, model):
-    """One pass for the original replay and both separately fitted corrections."""
     bins = (
         np.searchsorted(x, np.arange(int(x[-1]) + 1, dtype=np.float64)) if len(x) else np.empty(0, np.int64)
     )

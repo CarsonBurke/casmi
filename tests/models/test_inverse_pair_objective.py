@@ -1,5 +1,3 @@
-"""Independent tests for reciprocal measured isomer competition."""
-
 import math
 
 import pytest
@@ -10,7 +8,6 @@ from casmi.inverse import isomer, pair_objective
 
 
 def reference(scores, groups, live):
-    """Explicit 2×2 exchange and shared preference in each local contest."""
     rows = []
     for i, active in enumerate(live):
         terms = [scores.new_zeros(())]

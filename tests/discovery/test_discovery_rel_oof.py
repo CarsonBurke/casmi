@@ -1,5 +1,3 @@
-"""Protect family routes, owner-local moments and the unchanged alternative address axis."""
-
 import numpy as np
 import pytest
 

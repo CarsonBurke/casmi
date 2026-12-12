@@ -1,5 +1,3 @@
-"""Read frozen measured neighbors and drawn two-cut fragments under the V4 holdout."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ class Donor:
 
 
 def two_cut_index(store: MolStore, row: int) -> FragmentIndex:
-    """Index the native ≤2-cut subset while retaining molecule-local mask atom order."""
     vectors, mass = store.formula_table(row)
     low, high, cuts, _, formulas = store.fragments(row)
     keep = (cuts <= 2)
@@ -140,7 +137,6 @@ class DonorBank:
         return result
 
     def drawn_order(self, donor: Donor, graph: GraphBook) -> bool:
-        """Verify that cached exact drawing atom IDs name the same vertices as mask bits."""
         cached = graph.rows.get(donor.smiles)
         if cached is None or cached[0] != 0:
             return False

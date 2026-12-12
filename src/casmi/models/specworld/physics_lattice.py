@@ -1,10 +1,3 @@
-"""A normalized, structure-conditioned distribution over a precursor's count lattice.
-
-Each carrier is a root choice. Given this choice, count conditionals traverse the
-elements in ORDER. Their product includes every in-budget ion composition. Sparse
-measurement programs visit only the prefixes that can explain observed m/z values.
-"""
-
 from __future__ import annotations
 
 import math
@@ -27,7 +20,6 @@ H = ELEMENT_INDEX["H"]
 
 
 def count_log_prob(count, low, high, logits, loc, scale):
-    """Discretized logistic mixture with the tails included at the two endpoints."""
     count = count[..., None].float()
     low = low[..., None]
     high = high[..., None]
@@ -42,7 +34,6 @@ def count_log_prob(count, low, high, logits, loc, scale):
 
 
 def _accumulate_prefix(log_prob, parent):
-    """Sum a <=16-element tree path by doubling the ancestor distance each pass."""
     for _ in range((N_ELEM - 1).bit_length()):
         live = parent >= 0
         prev = parent.clamp_min(0)
@@ -85,8 +76,6 @@ def _pool(keys, values, query, owner, valid, size):
 
 
 class LatticePhysics(nn.Module):
-    """MolTrunk atom/bond attention, exact count probabilities and shared scan context."""
-
     def __init__(self, cfg: ForwardConfig, *, n_carriers: int, width: int = 32, slots: int = 8):
         super().__init__()
         if cfg.library or n_carriers < 1:
@@ -128,7 +117,6 @@ class LatticePhysics(nn.Module):
 
     @property
     def output_layers(self):
-        """Keep emission and noise readouts in AdamW under the native optimizer split."""
         return self.carrier_graph, self.count_head[-1], self.scan_features[-1], self.peak_noise.out
 
     def encode_graph(self, batch):
@@ -147,7 +135,6 @@ class LatticePhysics(nn.Module):
         return whole, key, value
 
     def encode_scans(self, batch):
-        """Infer one shared CE and one shared informativeness measure per acquisition."""
         pspec = batch["p_spec"].long()
         ce = batch["s_ce"].float()
         weight = batch["p_w"].float()
@@ -212,7 +199,6 @@ class LatticePhysics(nn.Module):
         return categorical + path
 
     def _gaussian(self, delta_mz, predicted):
-        """Calibrated Gaussian density normalized on the matcher's finite ppm window."""
         predicted = predicted.float()
         scale = torch.sqrt(
             1.e-8 + self.log_sigma_abs.exp().square() + (predicted * (1.e-6 * self.log_sigma_ppm.exp())).square(),

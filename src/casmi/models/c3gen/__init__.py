@@ -1,5 +1,3 @@
-"""New-Structure Generation (C3-Gen) for DB-absent natural products."""
-
 from __future__ import annotations
 
 from casmi.c3gen.beam_2step import (

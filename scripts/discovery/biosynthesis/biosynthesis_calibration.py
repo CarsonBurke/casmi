@@ -1,5 +1,3 @@
-"""Internal FIT validation on complete same-formula menus, independent of the exposed rosters."""
-
 import json
 
 import numpy as np

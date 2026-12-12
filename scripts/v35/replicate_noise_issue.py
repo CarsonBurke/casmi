@@ -1,5 +1,3 @@
-"""Apply one frozen noise law to local diagnostics and corrected development nominations."""
-
 from __future__ import annotations
 
 import json

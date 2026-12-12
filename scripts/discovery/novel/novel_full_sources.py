@@ -1,5 +1,3 @@
-"""Activate one signed, skeleton-distinct donor set per measured query and prior."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter

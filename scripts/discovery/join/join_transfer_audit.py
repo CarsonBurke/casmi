@@ -1,5 +1,3 @@
-"""Test whether the transfer penalty can be reduced by a query keyed only by FIT formula."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ def _count(packed):
 
 
 def _margin(q, truth, other):
-    """Use FP64 and packed set intersections for the normalized explicit channel."""
     common = _count(q & truth) / np.sqrt(_count(truth)) - _count(q & other) / np.sqrt(_count(other))
     return 40 * common / np.sqrt(_count(q))
 

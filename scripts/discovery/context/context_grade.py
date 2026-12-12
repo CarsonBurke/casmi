@@ -1,5 +1,3 @@
-"""Precommitted comparison of issued context prices to the fixed physical reader."""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +59,6 @@ def reference(role):
 
 
 def controls(tape, base, valid):
-    """Verify common increments and unchanged outside odds without consulting outcomes."""
     require(set(tape.arms) == set(ARMS), "invalid context arms")
     scores = dict(zip(tape.arms, tape.logits, strict=True))
     outside = dict(zip(tape.arms, tape.miss, strict=True))
@@ -112,7 +109,6 @@ def merge(tape, pin, previous, ref, base, valid):
 
 
 def witnesses(role, bridge, sites, target, ref):
-    """Partition every old full witness by the first new resolvable signal."""
     valid = bridge.index != 0
     words, flags = old.signatures(bridge, valid)
     require(
@@ -174,11 +170,6 @@ def profile(role):
 
 
 def pair_metrics(row, difference, n):
-    """Per-owner accuracy against one rival and loss against their full set.
-
-    Difference is target minus rival. Half credit for equal comparisons.
-    Rank, loss and margin here use only rivals belonging to this stratum.
-    """
     require(
         row.shape == difference.shape
         and row.ndim == 1
@@ -238,7 +229,6 @@ def pair_report(scores, family, left, right, draws):
 
 
 def turnover(metrics, weight, target, witnesses, width):
-    """First-choice switches against the prior physical order at the same offset."""
     kind = np.zeros((len(weight), width), np.uint8)
     kind.flat[witnesses.right] = 1
     kind.flat[witnesses.right[witnesses.masks["exact"]]] = 2
@@ -270,7 +260,6 @@ def turnover(metrics, weight, target, witnesses, width):
 
 
 def summary(ref, tape, native, metrics, target, family, masks, weight, w, draws):
-    """Only a small number of registered cells receive full contrast families."""
     require(
         ref["target"] == data.sha(target)
         and ref["family"] == data.sha(family)
@@ -440,7 +429,7 @@ def run(role, pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--role", choices=alias.PINS, required=True)
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)

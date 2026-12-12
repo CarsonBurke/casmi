@@ -1,5 +1,3 @@
-"""Focused unit tests for v8.1 Super-Ensemble plugin hooks (TreeCross-v8-phys, SpecDuel v5, E2E v11.1)."""
-
 from __future__ import annotations
 
 from pathlib import Path

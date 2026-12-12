@@ -1,5 +1,3 @@
-"""Aggregate post-issue grade with metric identity confirmation."""
-
 import json
 
 import numpy as np

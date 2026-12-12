@@ -1,5 +1,3 @@
-"""The forward readout F (`casmi.one.forward`) and its batches (`casmi.one.fdata`) on small fixtures."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -20,8 +18,6 @@ SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "OC(=O)c1ccccc1OC(C)=O", "CCN(CC)CCOC(=O)c1cc
 
 
 class Store:
-    """The `PackedStore` reads `fdata.record` makes, over in-memory records."""
-
     def __init__(self, smiles):
         self.recs = [process_smiles(s) for s in smiles]
         self.status = np.array([r.status for r in self.recs])
@@ -41,7 +37,6 @@ class Store:
 
 
 def ions(rec: fdata.Record, k: int, rng) -> np.ndarray:
-    """k random valid [M+H]+ item m/z of a record."""
     mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, 1, np.nan, 0, fdata.MAX_WATER)
     return np.sort(rng.choice(mz[ok], k, replace=False))
 
@@ -72,9 +67,6 @@ def batch():
 
 
 class Trunk(torch.nn.Module):
-    """A permutation-equivariant stand-in for `casmi.one.trunk.Trunk` at t = 0: atoms from element and node class
-    plus neighbour sums, pairs from bond classes, the molecule token a sum."""
-
     def __init__(self, d=512, dp=64):
         super().__init__()
         self.e, self.n, self.p = torch.nn.Embedding(20, d), torch.nn.Embedding(16, d), torch.nn.Embedding(6, dp)
@@ -166,7 +158,6 @@ def test_gradients_finite_with_padding(batch):
 
 
 def test_noise_reads_no_structure(batch):
-    """The noise gate (and so every candidate-independent term) does not move when the structure does."""
     b, _ = batch
     torch.manual_seed(0)
     model = Forward(ForwardConfig())
@@ -182,8 +173,6 @@ def test_noise_reads_no_structure(batch):
 
 
 def test_absent_ion_costs():
-    """Raising the logits of a fragment whose ions the spectrum lacks lowers the likelihood: pi is normalised, so
-    a predicted strong ion that is absent takes mass from the ions that are there."""
     rng = np.random.default_rng(2)
     rec = fdata.record(Store(SMILES[:1]), 0, 256)
     b = fdata.Batch.empty(SHAPE)
@@ -253,8 +242,6 @@ def _plain_and_wire(shape, store, specs_of) -> tuple[fdata.Batch, fdata.Batch]:
 
 
 def test_wire_batch_is_the_plain_batch_on_the_device():
-    """A wire batch, made whole by `on_device`, is the plain batch exactly: every field, dtype and value, with
-    `item_valid` recomputed across charges, both carriers, precursor bounds that cut items, and empty slots."""
     rng = np.random.default_rng(3)
     store = Store(SMILES)
     ions_of = {1: (1, np.nan, 0), 2: (1, 22.989218, 0), 3: (-1, np.nan, 0), 4: (-1, 34.969402, 0),
@@ -302,8 +289,6 @@ def _brute_edges(peak_mz, mz, ok):
 
 
 def test_match_peaks_is_every_item_in_tolerance_per_peak_in_mz_order():
-    """Peaks (unsorted, some duplicated, some on items and on tolerance edges) against brute force, including
-    items of equal m/z (two formulas of one mass), and the capacity refusal writing the same prefix."""
     rng = np.random.default_rng(4)
     store = Store(SMILES)
     for i in range(len(SMILES)):

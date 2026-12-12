@@ -1,5 +1,3 @@
-"""Test directed update, conditional chemistry and correspondence at fixed weights."""
-
 from __future__ import annotations
 
 import sys

@@ -1,16 +1,3 @@
-"""Synthetic harness for a custodian's one-call prospective panel grade.
-
-Keep the digest returned by preregister outside the ledger, before issuance.
-The custodian must independently freeze the sole acceptable issue digest, verify
-the refit and own the local ledger directory. There is no real authorization here.
-Digests and advisory locks cannot prevent direct access, a fresh external plan,
-or restoring a consistent earlier snapshot.
-
-On a local POSIX filesystem registration, reservation and the final aggregate
-are separate durable writes. An interrupted reservation is terminal. Recovery
-can only verify and return a complete committed aggregate, never read again.
-"""
-
 from __future__ import annotations
 
 import fcntl
@@ -28,7 +15,7 @@ from scripts.discovery import panel_grade, panel_issue, panel_opportunity
 
 
 class Spent(RuntimeError):
-    """A reservation cannot be retried, including after an interruption."""
+    ...
 
 
 def _sha(data: bytes) -> str:
@@ -83,7 +70,6 @@ def _append(fd, data):
 
 
 def preregister(path, *, custody: panel_grade.Custody, target_sha: str) -> str:
-    """Create the ledger once. Keep the returned commitment in independent custody."""
     path = _path(path)
     if type(custody) is not panel_grade.Custody:
         raise ValueError("Expected independent acquisition custody")
@@ -159,12 +145,6 @@ def grade_once(
     issue_sha: str,
     read_private: Callable[[], panel_grade.Targets],
 ) -> bytes:
-    """Return canonical aggregate JSON. Concurrent callers get BlockingIOError.
-
-    Supply the external plan and issue pins on every call. The callback is
-    invoked only after the first durable reservation. Identical replays still
-    validate the issue, and never invoke the callback.
-    """
     _pin(plan_sha)
     _pin(issue_sha)
     path = _path(path)

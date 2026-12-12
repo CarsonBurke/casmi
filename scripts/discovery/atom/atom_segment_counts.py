@@ -1,6 +1,3 @@
-"""Hold one-cut assignments fixed while averaging over K2-specific assignments."""
-
-
 import numpy as np
 import torch
 import triton

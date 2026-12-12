@@ -1,5 +1,3 @@
-"""Portable molecule-only projection. No owner, candidate source, or spectrum input."""
-
 import hashlib
 from dataclasses import replace
 
@@ -34,7 +32,6 @@ def restore(path, projection, device):
 
 @torch.inference_mode()
 def project(tower, axis, batch, n, dtype):
-    """The normalized global graph state, evaluated without cross or spectrum towers."""
     values = SHAPE.views(batch.to(axis.device))
     with torch.autocast(axis.device.type, dtype=dtype):
         _, g = tower.tokens(values, SHAPE.mols)

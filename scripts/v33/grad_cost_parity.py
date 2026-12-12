@@ -1,9 +1,3 @@
-"""Check live autograd retention on 36084's first fold-1 training prefix.
-
-Counts include both discovery and replays. CPU diagnostic hooks measure
-unique autograd saves outside checkpoint boundaries, not throughput.
-"""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""Run the frozen joint reader on the same ordered positions after expanding drawings."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +28,6 @@ def binding(pin, release, fit):
 
 @torch.inference_mode()
 def scores(model, history):
-    """Maintain batch shape and arithmetic so unmodified menus serve as negative controls."""
     device = next(model.parameters()).device
     require(not model.training and device.type == "cuda", "wrong reader or device")
     host, positions = rel_live.packed(history)
@@ -78,7 +75,7 @@ def run(pin, release, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--inputs", required=True)
     parser.add_argument("--release", required=True)
     parser.add_argument("--fit", required=True)

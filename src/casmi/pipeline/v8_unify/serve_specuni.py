@@ -1,15 +1,3 @@
-"""T4-safe FP16 live serving adapter for `SpecUni` (`v2`/`v3` single or multi-checkpoint ensemble).
-
-Plugs cleanly into `scripts/v8_release/serve_v8_on_v7fix.py` alongside `Forward-TTA`, `E2E-TTA`,
-and `TreeCross-TTA` (reusing the exact same materialized `packed/` + `spectra/` + `LibrarySidecar` v3),
-or runs standalone in the 2-model `SpecUni v2+v3 + c2` serving mode:
-  - Peak FP16 VRAM <= 5.0 GiB (measured ~3.69 GiB at K=128, S=12, P=160 with `K_chunk=32`).
-  - Multi-checkpoint ensembles (e.g. `SpecUni v2 + v3`) load & score sequentially with explicit
-    GPU memory reclamation between checkpoints so peak VRAM stays identical to a single model.
-  - Strict zero-`pc_sids` check, zero NaNs on scored rows, and `r > 0.9999` parity against
-    offline `casmi.specuni.eval.score_specuni_panel` exports.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -38,13 +26,6 @@ def _split_heavy_bags_by_frags(
     max_frags_per_unit: int = 120_000,
     anchor_k: int = 8,
 ) -> tuple[pl.DataFrame, list[pl.DataFrame]]:
-    """Split queries whose candidate fragments exceed ``max_frags_per_unit`` into T4-safe anchored chunks.
-
-    Normal queries (``total_frags <= max_frags_per_unit``) are untouched in ``normal_df`` (exact
-    zero-diff unchunked path). Heavy natural-product queries (e.g. H1 bags with 300k–950k fragments
-    that would otherwise spike >20 GiB VRAM inside ``encode_molecules_once``) are split into anchored
-    sub-tables sharing the first ``anchor_k`` candidates so ``SpecDuel`` gauge offsets align cleanly.
-    """
     if max_frags_per_unit <= 0 or mat_cands.is_empty():
         return mat_cands, []
     store = PackedStore(check_unsealed(packed_dir))
@@ -100,7 +81,6 @@ def _merge_heavy_chunk_scores(
     id_col: str,
     score_cols: tuple[str, ...],
 ) -> pl.DataFrame:
-    """Align overflow chunk scores to chunk 0 using shared anchor candidates (zero gauge drift)."""
     if not chunk_dfs:
         return pl.DataFrame()
     if len(chunk_dfs) == 1:
@@ -140,7 +120,6 @@ def _merge_heavy_chunk_scores(
 
 
 def load_specuni_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[SpecUni, dict]:
-    """Load a `SpecUni` EMA checkpoint onto `device` in strict eval mode."""
     p = check_unsealed(Path(ckpt_path))
     if not p.is_file():
         raise FileNotFoundError(f"SpecUni checkpoint not found: {p}")
@@ -159,7 +138,6 @@ def load_specuni_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[Spec
 
 
 def _z_per_group(values: np.ndarray, group_ids: np.ndarray) -> np.ndarray:
-    """Within-query population z-score on finite rows (for scale-free multi-checkpoint averaging)."""
     out = np.full_like(values, np.nan, dtype=np.float64)
     df = pl.DataFrame({"g": group_ids, "v": values})
     v_fin = pl.when(pl.col("v").is_finite()).then(pl.col("v").cast(pl.Float64)).otherwise(None)
@@ -198,39 +176,6 @@ def score_specuni_live(
     max_frags_per_unit: int = 120_000,
     anchor_k: int = 8,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
-    """Run T4-safe FP16 `SpecUni` (`v2`/`v3` single or ensemble) on `mat_cands`.
-
-    Parameters
-    ----------
-    ckpt_paths:
-        Single checkpoint path or sequence of checkpoints (scored sequentially to cap peak VRAM <= 5 GiB).
-    packed_dir, spectra_dir:
-        Materialized `PackedStore` and `PackedSpectra` directories.
-    mat_cands:
-        Candidate table containing at least `(id_col, 'qid', 'ik14', 'row')` (plus optional `'formula'`).
-    pack_queries:
-        Query table containing `(id_col, 'spectra')` (or `'scans'`).
-    library_sidecar:
-        Optional Flash v3 `LibrarySidecar` (`donor_readout=True, flash_analog=True`).
-    device:
-        Target CUDA (FP16 autocast) or CPU device.
-    id_col:
-        Grouping ID matching `library_sidecar` (`'qid'` for live serving, `'bag_id'` for prebuilt sidecars).
-    chunk_k:
-        Candidate chunk size for T4-safe VRAM (`32` keeps FP16 peak <= 3.7 GiB at K=128, S=12, P=160).
-    batch_queries:
-        Queries per forward batch (`1`–`4`, default `1`).
-    s_max:
-        Max scans per query bag (default `12`).
-    use_tta:
-        Enable zero-retraining shared-trunk `SpecUni-TTA` (default `False`; stock `v3` is faster & stronger on H1/W1).
-    weights:
-        Optional per-checkpoint weights when `len(ckpt_paths) > 1` (defaults to equal average).
-
-    Returns
-    -------
-    ``(specuni_score, specuni_norag, specuni_fwd, specuni_p_absent, telemetry)`` aligned 1:1 with ``mat_cands``.
-    """
     assert_no_forbidden_features(mat_cands.columns, context="serve-specuni-cands")
     assert_no_forbidden_features(pack_queries.columns, context="serve-specuni-queries")
     paths = [Path(ckpt_paths)] if isinstance(ckpt_paths, (str, Path)) else [Path(p) for p in ckpt_paths]

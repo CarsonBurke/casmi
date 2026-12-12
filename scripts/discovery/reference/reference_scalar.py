@@ -1,17 +1,9 @@
-"""Merge measured identity events with a physical reader after the catalogue cutoff."""
-
 from types import SimpleNamespace
 
 import numpy as np
 
 
 def union(chosen, energy, edges, *, partition=None):
-    """Retain an existing drawing, or insert the first physical address for an omitted key.
-
-    All variant drawings of the same measured identity are a single event.
-    Positions belong to the original physical inventory, before any shortlist.
-    A caller that also proposes new molecules supplies its joint log partition.
-    """
     ok = chosen.sid >= 0
     n, width = ok.shape
     if (
@@ -75,7 +67,6 @@ def union(chosen, energy, edges, *, partition=None):
 
 
 def price(menu, evidence, prior):
-    """Return unnormalized log masses on the reader scale. Missing outcomes stay missing."""
     if not 0 < prior < 1 or not np.isfinite(evidence).all():
         raise ValueError("invalid measured likelihood")
     z = menu.energy.copy()

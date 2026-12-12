@@ -1,5 +1,3 @@
-"""The aligned writer on small fixtures: annotation, the held-out filter, batches and the model's contracts (CPU)."""
-
 import itertools
 import json
 from types import SimpleNamespace
@@ -81,7 +79,6 @@ PROTON = ion_deltas(1, float("nan"))
 
 
 def brute(formula: np.ndarray, mz: float, deltas: np.ndarray) -> list[tuple[float, tuple, int]]:
-    """Every (|error|, counts, kind) subformula of `formula` within tolerance of `mz`, by enumeration."""
     out = []
     tol = max(TOL_PPM * 1e-6 * mz, TOL_ABS)
     for counts in itertools.product(*(range(int(n) + 1) for n in formula)):
@@ -266,8 +263,6 @@ LINES = np.array([[PROTON[0], 1.0]] * 4)
 
 
 def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
-    """Two simulated acquisitions per prior row: fragments of the row's own formula, protonated; row 1 has none and
-    row 3 only the second."""
     rows = len(pack.prior_off) - 1
     ion_mz, ion_logp = np.zeros((rows, 2, ions), np.float32), np.full((rows, 2, ions), -np.inf, np.float16)
     for r in range(rows):
@@ -340,8 +335,6 @@ STEPPED = np.array([20.0, 40.0, 60.0, np.nan, np.nan, np.nan], np.float32)
 
 
 def stepped_pack(pack: WriterPack) -> WriterPack:
-    """The fixture with template spectrum 1 (training, Enveda-180) and S1 spectrum 6 stepped, templates 0-2 of
-    adduct 2."""
     ce, adduct = np.array(pack.s_ce), np.array(pack.s_adduct)
     ce[1], ce[6] = STEPPED, np.r_[10.0, 20.0, 30.0, [np.nan] * 3]
     adduct[:3] = 2
@@ -459,8 +452,6 @@ def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
 
 
 def batch_tensors(pack, c):
-    """The first batch whose queries' peaks differ (the fixture's three molecules repeat: a row's evidence moved to
-    another row must change something) and that holds padding peak slots (which must carry nothing)."""
     for _, buf in Batches(pack.path, c, SMALL[1:]):
         v = Shape(SMALL[1], c).views(buf.clone())
         if (not (v["p_mz"][:SMALL[1].queries] == v["p_mz"][0]).all()) and (v["p_slot"] == ABSENT).any():
@@ -468,7 +459,6 @@ def batch_tensors(pack, c):
 
 
 def randomised(model: Writer) -> Writer:
-    """Residual branches start at zero; give them weight so a wrong path cannot hide behind the identity."""
     torch.manual_seed(0)
     for block in (*model.encoder, *model.decoder):
         for name in ("out", "cross_out"):
@@ -805,8 +795,6 @@ LIST_PRIOR = (("COC", "C2H6O"), ("CCO", "C2H6O"), ("OCC", "C2H6O"), ("NCC=O", "C
 
 @pytest.fixture
 def list_pack(tmp_path):
-    """The pack with rivals for its two canonical training molecules (CCO, CC(=O)N): prior rows of their formulas,
-    one spelled as the truth (CCO) and one under the truth's key (OCC)."""
     pack = write_pack(tmp_path / "wpack", small_config(), LIST_PRIOR)
     keys = [c * 14 for c in "FGHIJKL"] + ["A" * 14] + [c * 14 for c in "MN"]
     write_index(pack.path, pl.Series(keys))
@@ -1032,10 +1020,6 @@ def test_fp32_listwise_read_shares_cross_projection_without_changing_gradients()
 
 @pytest.mark.gpu
 def test_a_served_writers_reader_is_made_once_and_rereads_bit_for_bit(pack, monkeypatch):
-    """`Served.reader` compiles the writer's `Scorer` once per (prior, fp32) and every later pass reuses it (kaggle
-    v7 made one a pass: a cold compile each, and the class's recompile count grew past Dynamo's limit). Two passes
-    of one plan through the cached reader equal a reader of their own, bit for bit; its batch count runs across them
-    (`likelihoods` reports a pass's difference)."""
     from casmi.aligned import score, serve
 
     monkeypatch.setattr(score, "BUCKETS", (ScoreBucket(8, 4), ScoreBucket(16, 4)))

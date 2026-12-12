@@ -1,5 +1,3 @@
-"""The mixed deployment objectives use identical proposals and differ only in their loss."""
-
 import pytest
 import torch
 from torch.nn import functional as F

@@ -1,5 +1,3 @@
-"""Read candidate scores and compare paired, query-stratified RR@25 on identical rows."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def read_scores(bench: Bench, scorer: Scorer, roster: str) -> np.ndarray:
 
 
 def query_rr(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.DataFrame:
-    """All declared query rows, including empty rosters and unscored/absent truths."""
     mask = bench.row_mask(roster)
     n = len(bench.queries)
     truth_keys = np.asarray(bench.queries["truth_key"].fill_null("").to_numpy(), dtype="S14")
@@ -74,7 +71,6 @@ def query_rr(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.Dat
 def projected_rr(
     row_to_key: np.ndarray, key_off: np.ndarray, truth: np.ndarray, scores: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Collapse aliases to their best finite score, then use the canonical grouped metric."""
     best = np.full(len(truth), -np.inf)
     np.maximum.at(best, row_to_key, np.where(np.isfinite(scores), scores, -np.inf))
     finite = np.isfinite(best)
@@ -88,7 +84,6 @@ def projected_rr(
 
 
 def paired_intervals(delta: np.ndarray, strata: np.ndarray, draws: int) -> np.ndarray:
-    """95% percentile intervals from common resampled query IDs and preserved cell sizes."""
     rng = np.random.default_rng(0)
     samples = np.zeros((draws, delta.shape[1]))
     for stratum in np.unique(strata):
@@ -101,10 +96,6 @@ def paired_intervals(delta: np.ndarray, strata: np.ndarray, draws: int) -> np.nd
 
 
 def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> list[dict]:
-    """Per panel: the whole panel, each stratum, and (with a `peaks` column) each peak stratum across the panel's
-    strata, its interval still resampled within them. Peak strata are reported beside the rest, never filtered out.
-    With an `np_member` column the whole panel is not pooled: each stratum is reported whole and split by membership
-    (cells carry `np_member`, None for the whole stratum)."""
     result = []
     has_membership = "np_member" in per_query.columns
     for (panel,), rows in per_query.group_by("panel", maintain_order=True):
@@ -178,7 +169,7 @@ def load_scorer(spec: str) -> tuple[Callable, dict | None]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pack", type=Path, help="bench directory holding dev/")
     parser.add_argument("scorer", help="module:function, or a module:loader for --checkpoint")
     parser.add_argument("--checkpoint", type=Path, help="loader(checkpoint, bench) returns the scorer")

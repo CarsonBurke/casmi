@@ -1,5 +1,3 @@
-"""Independently verify single-model overlap, with no answer data."""
-
 import argparse
 import mmap
 
@@ -38,7 +36,6 @@ def validate_features(x, y, addresses):
 
 
 def overlap(a, b, axis, costs=None):
-    """Compare only exact shared positions where both menus select them for this owner."""
     require(np.array_equal(a["owners"], b["owners"]), "different owner axes")
     counts, delta = [], []
     shared = 0
@@ -96,7 +93,7 @@ def audit(name, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("name", choices=issue.NAMES)
     parser.add_argument("pin")
     args = parser.parse_args()

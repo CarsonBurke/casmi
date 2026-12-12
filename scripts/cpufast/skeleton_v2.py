@@ -1,26 +1,3 @@
-"""Carry the digest store over to skeleton definition certificate-v2 (bonds to a metal cut), without recomputing it.
-
-certificate-v2 differs from certificate-v1 only on a graph with a bond to a metal (`casmi.structure.inchi.METAL`),
-and the digests' code digest (`casmi.structure.digests._code_digest`) names a new store directory. This finds every
-row of the old store with such a bond, reflink-copies the store to the new directory (old-code readers keep the old
-one), re-digests those rows' skeletons in the copy, records the new tag and the evidence in its `meta.json`, and
-records the new code in the e2s pack's `identity.equal_under` (identity digests do not read the skeleton and are
-checked unchanged, so `Pack` reads them under either code).
-
-Which rows, over every committed row of the old store:
-  drawn graphs  the graph store holds only `casmi.chem.ELEMENTS`, whose metals are Na and K; every row with one of
-                those atoms has its bonds read (no bond may touch it: the kernel's skeletons are all v2's)
-  no graph      rows the graph store could not draw (an element outside `ELEMENTS`, `NO_GRAPH`) are parsed with
-                RDKit; those with a bond to a metal are re-digested (`rdkit_digests`, as `structure_digests` does)
-  duplicates    a tautomeric duplicate copies its representative's skeleton, so every row whose old skeleton is a
-                re-digested row's old skeleton takes its new one (equal v1 certificates are equal graphs, so equal
-                v2 ones); each such row must be re-digested or a duplicate
-And, as a direct check of the new code, `--sample` uniform kernel-route rows are re-digested under it: skeleton and
-identity must equal the stored ones.
-
-    python scripts/cpufast/skeleton_v2.py --old digests_910c9be1810a --sample 1000000
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +28,6 @@ from casmi.structure.skeleton import SKELETON
 
 
 def drawn_metal_bonds(cols: dict, rows: int, step: int = 1 << 26) -> dict:
-    """Rows (< `rows`) of the drawn graph store with a metal atom, and bonds touching one."""
     metal_index = np.flatnonzero(METAL[ATOMIC_NUMBER])
     atom_off, bond_off = np.asarray(cols["atom_off"][:rows + 1]), np.asarray(cols["bond_off"][:rows + 1])
     hits = []
@@ -70,7 +46,6 @@ def drawn_metal_bonds(cols: dict, rows: int, step: int = 1 << 26) -> dict:
 
 
 def undrawn_metal_bonds(smiles: list[str]) -> dict:
-    """Of SMILES the graph store could not draw: which parse with a bond touching a metal."""
     RDLogger.DisableLog("rdApp.*")
     rows, unparsed = [], 0
     for i, s in enumerate(smiles):
@@ -83,8 +58,6 @@ def undrawn_metal_bonds(smiles: list[str]) -> dict:
 
 
 def redigest(old: DigestStore, rows: np.ndarray, smiles: list[str]) -> dict:
-    """v2 skeletons of `rows` (undrawn, with a bond to a metal; `smiles` theirs) and of every row sharing one's old
-    skeleton (its tautomeric duplicates). Identities must not change."""
     route, stored = np.asarray(old.route), np.asarray(old.skeleton)
     assert ((route[rows] & NO_GRAPH) != 0).all() and not (route[rows] & DUPLICATE).any()
     to = {}

@@ -1,11 +1,3 @@
-"""Directional one- and two-bond neighborhoods on the immutable 48-site graph.
-
-Root coordinates are zero-based. Edge targets in the four packed adjacency
-bytes are one-based. A traversal never crosses the severed bond and never
-immediately backtracks. Opposite roots in a triangle can still be reached by
-the other two edges. Counts refer to paths, preserving multiplicity in rings.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -86,7 +78,6 @@ def _counts(atom, order, valid, via=None):
 
 @torch.no_grad()
 def reference(sites: Tensor, index: Tensor, cut: Tensor, candidate: Tensor, live: Tensor) -> Tensor:
-    """FP32 tensor oracle for fixtures and comparison against the fused CUDA path."""
     _check(sites, index, cut, candidate, live)
     if not len(cut):
         return sites.new_empty((0, 2, 32), dtype=torch.float32)
@@ -183,7 +174,6 @@ def _kernel(SITES, INDEX, CUT, CANDIDATE, LIVE, OUT, N, BLOCK: tl.constexpr):
 
 @torch.no_grad()
 def environment(sites: Tensor, index: Tensor, cut: Tensor, candidate: Tensor, live: Tensor) -> Tensor:
-    """[C,2,32] per-side bounded features. CUDA BF16 or FP32 on CPU fixtures."""
     if sites.device.type == "cpu":
         return reference(sites, index, cut, candidate, live)
     _check(sites, index, cut, candidate, live)

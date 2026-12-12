@@ -1,5 +1,3 @@
-"""Identify every possible cross-bank equivalence on answer-free FIT geometry."""
-
 import json
 from pathlib import Path
 

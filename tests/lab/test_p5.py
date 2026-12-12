@@ -1,5 +1,3 @@
-"""List-conditional forward evidence: the numba kernel against a direct reading of its definition."""
-
 from __future__ import annotations
 
 import numpy as np

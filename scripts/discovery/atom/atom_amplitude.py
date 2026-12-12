@@ -1,5 +1,3 @@
-"""Conditional assignment of a within-acquisition pair of measured amplitudes."""
-
 import json
 import math
 import sys
@@ -29,7 +27,6 @@ CHECKS = tuple(range(1, EPOCHS + 1))
 
 
 def sample(x, ids, draw):
-    """Draw two distinct ions without replacement from one uniformly chosen scan."""
     a, u, v = draw.unbind(0)
     start = x.owner_offsets[ids, None]
     count = x.owner_offsets[ids + 1, None] - start
@@ -43,7 +40,6 @@ def sample(x, ids, draw):
 
 
 def fixed(device):
-    """Shifted irrational lattice, deterministic across candidate sets."""
     t = torch.arange(8 * PAIRS, device=device, dtype=torch.float64) + 0.5
     scale = torch.tensor([2.0, 3.0, 5.0], device=device, dtype=torch.float64).sqrt()
     return (t[None] * scale[:, None]).remainder(1).float().reshape(3, 8, 1, PAIRS)

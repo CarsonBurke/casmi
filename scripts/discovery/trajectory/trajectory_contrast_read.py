@@ -1,5 +1,3 @@
-"""Audit learned shift transport on the frozen 40522 directed chemistry witnesses."""
-
 from __future__ import annotations
 
 import json

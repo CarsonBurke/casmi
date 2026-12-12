@@ -1,5 +1,3 @@
-"""Locked paired read of the physical coverage experiment within upstream training."""
-
 from __future__ import annotations
 
 import argparse
@@ -24,7 +22,6 @@ METRICS = ("single", "both", "exchange", "nll")
 
 
 def score(artifact, base, arms):
-    """All predictions are per acquisition. Pair rows are joined only for grading."""
     ref = pc.predict(base, *arms["base"])
     margins = dict(
         base=ref["conditional"], raw=ref["raw"], uncapped=pc.predict(base, *arms["eligible"])["conditional"]
@@ -55,7 +52,6 @@ def verify(scores, tally):
 
 
 def grade(scores, components, mask):
-    """Contrast all arms against the frozen 48 on matched samples of whole components."""
     s = {k: v[mask] for k, v in scores.items()}
     measurements = {k: judge.measures(v) for k, v in s.items()}
     ref = measurements["base"]
@@ -133,7 +129,7 @@ def evaluate(model_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("model_sha")
     args = parser.parse_args()
     with Scope() as scope:

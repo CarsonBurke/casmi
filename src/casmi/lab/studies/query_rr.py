@@ -1,26 +1,3 @@
-"""Per-query reciprocal ranks of every leaderboard-scored system, for calibrating the eval against the LB.
-
-The headline (`casmi.eval.report`) compresses each system into one weighted number. To ask which test
-composition is consistent with *all* leaderboard results at once (`casmi.studies.lb_calibration`), we need
-each system's reciprocal rank on every eval query, plus the query attributes a test composition can be
-expressed in (pool, class, truth popularity, library coverage, NP-database membership).
-
-Reciprocal ranks here are the *expected* MRR@25 term under a random tie break (`casmi.metric.expected_rr`,
-the canonical definition), which is what a submission gets (it breaks ties by ik14, unrelated to the truth). `casmi.eval.report.true_ranks` counts
-ties as half a rank, which understates 1/rank whenever the truth is tied (Jensen); it matters for the
-popularity probes, where many candidates share a popularity of 0.
-
-Systems:
-  prior, np_prior, np_last   the three probes of `casmi.submit` (`--mode prior / np-prior / np-last`)
-  *_clr                      the same with each query's truths stripped of COCONUT/LOTUS membership
-                             (what the probe scores if the truth were a PubChem-only compound)
-  ranked tables              `rank_score` of `casmi.rank` outputs (and `rank_score_non_np` as *_clr)
-
-Ranked tables are read row-aligned with the pool when they are (both sorted by qid, ik14), else joined on (qid, ik14).
-
-    CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.query_rr [--out data/eval_v2/studies/query_rr.parquet]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,15 +26,11 @@ RANKED = {
 }
 def per_query(starts: np.ndarray, is_true: np.ndarray, s: np.ndarray,
               keys_of: Callable[[np.ndarray], Sequence[str | None]] | None = None) -> np.ndarray:
-    """Expected RR per query (NaN where the truth is not among the candidates); unscored (NaN) rows rank last. With
-    `keys_of` (the metric keys of given rows) a rival counts once per key (`casmi.metric.key_counts`)."""
     _, better, tied, has = key_counts(starts, is_true, np.where(np.isnan(s), -np.inf, s), keys_of)
     return np.where(has, expected_rr(better, tied), np.nan)
 
 
 def pool_keys(pool: Path) -> Callable[[np.ndarray], list[str | None]]:
-    """The metric keys of rows of `pool` by position: of their SMILES, through the key cache, each row resolved once
-    across calls (the systems share most contending rows)."""
     from casmi.eval.candidates import metric_keys
     from casmi.rank import read_rows
 

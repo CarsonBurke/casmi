@@ -1,9 +1,3 @@
-"""Native common E control with no relative Spec2FP retrieval inputs.
-
-This keeps the original batch shapes and reductions because rounding under
-head compaction can change exact ties.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +28,6 @@ BINDING = dict(
 
 
 def load(receipt_sha, *, root=ROOT):
-    """Return ll_fwd, log_L_E and delta_ll_E on all Direct rows after the native neutral pass."""
     meta = root / "receipt.json"
     require(e.sha(meta) == receipt_sha, "changed neutral receipt")
     info = json.loads(meta.read_bytes())
@@ -53,7 +46,6 @@ def load(receipt_sha, *, root=ROOT):
 
 
 def neutralize(bags):
-    """A constant zero input becomes exactly 4.76 after the pinned valid-mean shift."""
     for b in bags:
         b["cand_phys_feat"][:, 8] = 0
 
@@ -129,7 +121,7 @@ def read(pin):
 def main():
     from casmi.usage import Scope, process
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("task", choices=("issue", "read"))
     p.add_argument("pin", nargs="?")
     args = p.parse_args()

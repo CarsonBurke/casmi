@@ -1,5 +1,3 @@
-"""Test the exact linear refactor against real drawings and original per-slot decisions."""
-
 from pathlib import Path
 from time import perf_counter
 

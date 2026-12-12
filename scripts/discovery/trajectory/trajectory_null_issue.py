@@ -1,5 +1,3 @@
-"""Physical K2 responses on shared references outside each selected shortlist."""
-
 from __future__ import annotations
 
 import argparse
@@ -206,7 +204,7 @@ def issue(pin, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--projection")
     args = parser.parse_args()
     with usage.Scope() as scope:

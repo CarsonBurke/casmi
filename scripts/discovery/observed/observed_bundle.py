@@ -1,5 +1,3 @@
-"""Physical drawing and evidence reader. The same assets serve arbitrary raw inputs."""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,7 +32,6 @@ def unpack(kind, raw, count, rows):
 
 
 def _read(root, kind, sid, pin):
-    """Sequential mount traffic. Restore only required blocks, preserving arbitrary request order."""
     root = Path(root)
     p = root / "identity.json"
     require(p.stat().st_size < 2**20, "oversize asset proof")
@@ -82,8 +79,6 @@ def verified(path, pin):
 
 
 class Certificates:
-    """Compressed equality index. An unlisted row is its own class, including each first row."""
-
     def __init__(self, root, pin):
         import io
 
@@ -115,7 +110,6 @@ class Certificates:
         return np.where(self.rows[i] == sid, self.first[i], sid)
 
     def resolve(self, sid):
-        """Only called on a shared skeleton. The key, never the class, determines equivalence."""
         import io
 
         if self.known is None:

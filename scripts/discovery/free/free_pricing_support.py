@@ -1,5 +1,3 @@
-"""Recount positive support on the exact pricing folds, without computing any scores."""
-
 import json
 from pathlib import Path
 

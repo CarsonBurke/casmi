@@ -1,9 +1,3 @@
-"""Stress archived paired comparisons against two disjoint rank-moment probes.
-
-Run via cpujob with python -m scripts.discovery.rank_transport. No training,
-grade writes or public predictions. Output aggregate JSON on stdout.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +36,6 @@ class Pair:
 
 
 def archive():
-    """Reconstruct each endpoint, checking the entire registered initial menu."""
     from scripts.posterior import leaderboard as board
     from scripts.posterior.selection import ROOT
 
@@ -94,7 +87,6 @@ def archive():
 
 
 def mechanism(trial, control):
-    """RR units over the original denominator. Credit-positive is an event."""
     require(
         trial.shape == control.shape
         and np.all((trial >= 0) & (trial <= 1))
@@ -115,7 +107,6 @@ def modes(parts):
 
 
 def buckets(rank, masked):
-    """Projected probabilities over two classes and six rank bins."""
     require(rank.shape == (len(masked), 25) and masked.dtype == bool, "invalid cohort")
     require(np.all(rank >= 0) and np.all(rank.sum(axis=1) <= 1 + EPS), "invalid rank law")
     z = np.add.reduceat(rank, [0, 1, 2, 5, 10], axis=1)
@@ -127,15 +118,12 @@ def buckets(rank, masked):
 
 @dataclass(frozen=True)
 class Moments:
-    """Public intervals for head proportion, RR, reach and hypothetical masked share."""
-
     head: tuple[float, float]
     rr: tuple[float, float]
     reach: tuple[float, float]
     masked: tuple[float, float]
 
     def constraints(self, supported):
-        """The interval of possible within-bin RR must intersect the probe interval."""
         eq, rhs = [np.ones_like(LOW)], [1.0]
         a, b = [LOW, -HIGH], [self.rr[1], -self.rr[0]]
         for vector, (lo, hi) in ((LOW == 1, self.head), (LOW > 0, self.reach), (MASK, self.masked)):
@@ -150,11 +138,6 @@ class Moments:
         return (np.asarray(a)[:, supported], np.asarray(b), np.asarray(eq)[:, supported], np.asarray(rhs))
 
     def vertices(self, supported):
-        """Enumerate the feasible vertices once, then apply all contrasts at once.
-
-        Remove structural zeros, project out exact moments and find a strictly
-        interior point by maximizing the radius of an inscribed ball.
-        """
         a, b, eq, rhs = self.constraints(supported)
         origin = np.linalg.lstsq(eq, rhs, rcond=None)[0]
         require(np.max(abs(eq @ origin - rhs)) < EPS, "infeasible equalities")
@@ -190,7 +173,6 @@ class Moments:
 
 
 def populations():
-    """Never combine the two historical public populations as if paired."""
     rank, route = (
         json.loads(transfer.checked(path, premise.PINS[path]).read_bytes())
         for path in (premise.PROBES / "score-receipt.json", premise.PROBES / "channel-submission.json")
@@ -205,13 +187,6 @@ def populations():
 
 
 def shift_fraction(baseline, adverse, favorable, targets):
-    """Least within-bin replacement needed for the requested interval.
-
-    For fixed f, each directional endpoint is an extremum of a linear
-    function on the rank polytope, attained at some vertex. As f grows
-    the interval expands monotonically from its initial extent. Invert
-    each vertex's affine endpoint and take the earliest crossing.
-    """
     low, high = targets.T
     require(
         np.all(low <= high) and np.all(adverse <= baseline + EPS) and np.all(favorable >= baseline - EPS),
@@ -229,19 +204,16 @@ def shift_fraction(baseline, adverse, favorable, targets):
 
 
 def boundary(parts):
-    """Envelopes when boundary credit is attenuated, then flexibly repriced."""
     order, gain, loss, new, out = np.moveaxis(parts, -1, 0)
     return np.stack((order - loss, order + gain, order - out, order + new), axis=-1)
 
 
 def residual(interval, target):
-    """Closest discrepancy over individual scenarios, even for disjoint intervals."""
     a = np.asarray(interval)
     return np.maximum(0, np.maximum(a[..., 0] - target[:, 1], target[:, 0] - a[..., 1])).min(axis=0)
 
 
 def bounds(pop, cells, contributions, *, parts=None, targets=None):
-    """Sharp means for the stated grouped model. Verify objectives independently."""
     counts = cells.sum(axis=0)
     support = counts > EPS
     means = cells[:, support].T @ contributions.reshape(len(cells), -1) / counts[support, None]
@@ -272,7 +244,6 @@ def bounds(pop, cells, contributions, *, parts=None, targets=None):
 
 
 def fraction_to_erase(point, interval):
-    """Earliest interpolation toward any allowed target that can erase the sign."""
     if abs(point) <= EPS:
         return 0.0
     worst = interval[0] if point > 0 else -interval[1]
@@ -282,13 +253,11 @@ def fraction_to_erase(point, interval):
 
 
 def contamination(interval):
-    """Amount of fully adverse unsupported mass needed to erase a robust sign."""
     margin = max(0.0, interval[0], -interval[1])
     return float(margin / (1 + margin))
 
 
 def union(*intervals):
-    """Envelope for a decision required to hold under each stress separately."""
     a = np.asarray(intervals)
     return np.stack([a[..., 0].min(axis=0), a[..., 1].max(axis=0)], axis=-1)
 

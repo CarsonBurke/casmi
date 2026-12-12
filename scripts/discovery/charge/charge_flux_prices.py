@@ -1,5 +1,3 @@
-"""Seal interventional charge prices and require exact replay of 40469."""
-
 from __future__ import annotations
 
 import argparse
@@ -121,7 +119,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("fit")
     parser.add_argument("raw")
     args = parser.parse_args()

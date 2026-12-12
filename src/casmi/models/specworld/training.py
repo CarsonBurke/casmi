@@ -1,5 +1,3 @@
-"""Common device inputs, compilation and throughput accounting for SpecWorld fits."""
-
 from __future__ import annotations
 
 import os
@@ -23,7 +21,6 @@ V4_MIN_GPU_BUSY_PCT = 70
 
 
 def training_device() -> torch.device:
-    """Require the native CUDA training path and configure the FP32 matmuls it retains."""
     use_expandable_segments()
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else None
     if device is None or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -35,7 +32,6 @@ def training_device() -> torch.device:
 
 
 def compile_objective(objective: Callable, *, buckets: int, dynamic: bool = False) -> Callable:
-    """Compile a tensor-only objective with an explicit specialization budget."""
     if not FAIL_PAST_LIMIT or torch._dynamo.config.suppress_errors:
         raise RuntimeError("SpecWorld training requires hard failures on compilation errors")
     return compiled(objective, variants=buckets, mode="max-autotune-no-cudagraphs",
@@ -44,8 +40,6 @@ def compile_objective(objective: Callable, *, buckets: int, dynamic: bool = Fals
 
 @dataclass(frozen=True)
 class PackedRows:
-    """Views of registered packed columns on one device, sharing a first-axis offset array."""
-
     offsets: torch.Tensor
     columns: tuple[torch.Tensor, ...]
 
@@ -73,7 +67,6 @@ class PackedRows:
         return cls(torch.from_numpy(offsets.astype(np.int64, copy=True)).to(device), tuple(uploaded))
 
     def bucket(self, rows: torch.Tensor, axis: torch.Tensor) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
-        """Gather into a bounded dense kernel input. Row -1 denotes an unused lane."""
         torch._assert_async(((rows >= -1) & (rows < len(self.offsets) - 1)).all(), "invalid packed row")
         safe = rows.clamp_min(0)
         begin = self.offsets[safe]
@@ -86,7 +79,6 @@ class PackedRows:
 
 
     def ragged(self, rows: torch.Tensor, records: int) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
-        """Gather exact sequences into one packed stream and its int32 offsets."""
         begin, end = self.offsets[rows], self.offsets[rows + 1]
         cumulative = (end - begin).cumsum(0)
         offsets = torch.nn.functional.pad(cumulative, (1, 0)).to(torch.int32)
@@ -97,8 +89,6 @@ class PackedRows:
 
 @dataclass(frozen=True)
 class OwnerRows:
-    """Static input for an update that gathers a resident owner-visit tape."""
-
     size: int
 
     def layout(self):
@@ -110,8 +100,6 @@ class OwnerRows:
 
 
 class BucketStep(GraphedStep):
-    """Replay a compiled BF16 objective, backward, optimizer and EMA on one fixed bucket."""
-
     def __init__(self, batch: StaticBatch, objective: Callable, optimizer: torch.optim.AdamW,
                  metrics: torch.Tensor, *, clip: float | None, ema: EMA | None = None,
                  pool: Callable = lambda: None):
@@ -141,12 +129,6 @@ class BucketStep(GraphedStep):
 
 
 class FitThroughput:
-    """Measure wall from fit entry and CUDA stream spans on sampled warm updates.
-
-    The NVML process samples through nvidia-smi pmon measure kernel activity separately from CUDA event spans.
-    A stream span can include launch gaps and is not an occupancy or busy-time estimate.
-    """
-
     def __init__(self):
         self.start = time.perf_counter()
         self.samples: list[tuple[float, float]] = []
@@ -173,7 +155,6 @@ class FitThroughput:
             self.stop.wait(.25)
 
     def record(self, step: int, start: torch.cuda.Event, finish: torch.cuda.Event, *, warmup: int, graphs: int):
-        """Measure wall between completed updates and CUDA span for the sampled update."""
         wall = time.perf_counter()
         previous = self.observation
         self.observation = step, wall, graphs
@@ -184,7 +165,6 @@ class FitThroughput:
                                      start.elapsed_time(finish)))
 
     def record_interval(self, start_wall: float, start: torch.cuda.Event, finish: torch.cuda.Event, steps: int):
-        """Measure average wall and CUDA span over a warmed, synchronized replay interval."""
         if steps > 0:
             self.samples.append((1000 * (time.perf_counter() - start_wall) / steps,
                                  start.elapsed_time(finish) / steps))
@@ -233,7 +213,6 @@ class FitThroughput:
         }
 
     def packed_report(self, warm_windows: list[tuple[float, float, int, float]]) -> dict:
-        """Report captured-window step times and independently sampled fit/process GPU activity."""
         busy = tuple(self.busy)
         warm_busy = [value for at, value in busy if any(start <= at < start + wall
                                                        for start, wall, _, _ in warm_windows)]

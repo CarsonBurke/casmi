@@ -1,5 +1,3 @@
-"""Synthetic cases only. Actual archives remain judge-side."""
-
 import numpy as np
 import polars as pl
 import pytest

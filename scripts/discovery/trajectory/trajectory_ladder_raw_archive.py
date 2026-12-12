@@ -1,5 +1,3 @@
-"""Seal a reusable raw physical index. An independent scorer needs only one shard at once."""
-
 from __future__ import annotations
 
 import argparse
@@ -92,7 +90,6 @@ def validate(rows, n):
 
 
 def local(storage):
-    """Rewrite only the output offsets for a single compact scoring shard."""
     entry = storage["entry"].copy()
     entry[:, 3] = entry[:, 2].cumsum(dtype=np.int32) - entry[:, 2]
     return dict(storage, entry=entry)
@@ -265,7 +262,7 @@ def shard(doc, i, verify=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--verify")
     a = parser.parse_args()
     with usage.Scope() as scope:

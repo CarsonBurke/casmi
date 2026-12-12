@@ -1,5 +1,3 @@
-"""Stage a bounded raw candidate projection, reading every distinct physical ID once."""
-
 import argparse
 import json
 from pathlib import Path
@@ -133,7 +131,7 @@ def load(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ROLES)
     args = parser.parse_args()
     with usage.Scope() as allocation:

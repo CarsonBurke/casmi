@@ -1,5 +1,3 @@
-"""The first complete reader and generator forecast, evaluated on disjoint losses."""
-
 import hashlib
 import json
 from math import fsum, isclose
@@ -52,7 +50,6 @@ def forecast(view):
 
 
 def after_challenge(original, direct_development):
-    """37835 changed the gain assumption, leaving the original Direct anchor intact."""
     from scipy.special import stdtr
 
     slope = 0.25

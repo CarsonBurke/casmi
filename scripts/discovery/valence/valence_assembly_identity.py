@@ -1,10 +1,3 @@
-"""Sparse exact verification and alias resolution on frozen assembly outputs.
-
-An uncertain competitor can influence a paid rank only if at least one member
-reaches the weakest possible answer's tie band. Alias classes retain *all*
-members when any member reaches that band, including a lower catalogue anchor.
-"""
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -76,7 +69,6 @@ def signed_labels(menu, who):
 
 
 def view(tape, menu, projected, labels):
-    """Columns are answer, original physical offers, direct terminals and hubs."""
     who = tape["who"]
     ids = menu.sid[who]
     rows = tape["refs"].reshape(len(who), -1)
@@ -111,7 +103,6 @@ def view(tape, menu, projected, labels):
 
 
 def groups(data):
-    """Return raw identity codes, exact duplicate rows, and decision-relevant skeleton collisions."""
     native, skel, price, fixed = data.native, data.skeleton, data.prices, data.fixed
     n, cols = native.shape
     start = np.arange(n) * cols
@@ -180,7 +171,6 @@ def reference(columns, sid):
 
 
 def check_repeats(data, tape, exact):
-    """Test full native certificates for every full-graph digest used as an equality."""
     if not len(exact):
         return 0
     where = data.loc.ravel()[exact]

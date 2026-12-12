@@ -1,5 +1,3 @@
-"""Frozen directed-emitter scores on coupled acquisition and spanning-tree draws."""
-
 import torch
 
 from casmi.inverse import poly_evidence

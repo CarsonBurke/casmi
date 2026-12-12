@@ -1,6 +1,3 @@
-"""Source priors (`InverseConfig.source_prior`) and their use as a fixed, cross-fitted logit offset of another run's
-training (`casmi.inverse.train.FoldedPrior`)."""
-
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -25,7 +22,6 @@ PRIOR = dict(source_prior=8, prior_hidden=16, lib_dropout=0.0, mol_tower="graph"
 
 
 def _batch(rng: np.random.Generator, S: int, C: int) -> dict[str, torch.Tensor]:
-    """The fields a source prior may read, and no others: libraries, domains, fingerprints, slot validity."""
     M = S * C + 1
     n = int(rng.integers(5, 12))
     rows = np.repeat(np.arange(M - 1), n)
@@ -39,8 +35,6 @@ def _batch(rng: np.random.Generator, S: int, C: int) -> dict[str, torch.Tensor]:
 
 
 def test_source_prior_reads_the_source_and_fingerprint_alone():
-    """b(lib, domain, m) = <e(lib, domain), h(m)>: a batch of only those fields runs, spectra of one source get one
-    embedding, the cross logits are b at each spectrum's own slots, and the scale is fixed at 1."""
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**PRIOR)).eval()
     assert not model.log_scale.requires_grad and model.scale().item() == 1.0
@@ -72,8 +66,6 @@ def test_source_prior_takes_the_inverse_optimizers_and_fingerprint_recipe():
 
 
 def test_folded_prior_offsets_each_logit_by_the_prior_of_its_molecules_fold():
-    """The logit of spectrum i and molecule j by the prior that never trained on j; at i's own structure's slot (its
-    hash is the target's) that is the prior of i's fold."""
     torch.manual_seed(0)
     priors = [InverseModel(InverseConfig(**PRIOR)) for _ in range(2)]
     folded = FoldedPrior(priors)
@@ -103,8 +95,6 @@ def test_structure_folds_are_the_same_on_the_host_and_the_device_and_balanced():
 
 
 def test_prior_offsets_both_heads_logits():
-    """With the prior P, the loss is the loss of logits scale * cos + P (and cross + P at own slots): here a model
-    whose spectrum embeddings are P's rows against unit molecule vectors."""
     torch.manual_seed(0)
     B, C = 4, 3
     M = B * C + 1
@@ -164,7 +154,6 @@ def test_a_source_prior_starts_fresh(init):
 
 
 def test_no_spectra_group_into_no_structures():
-    """A run without a held-out fold has no held-fold spectra: populations groups them into nothing."""
     from casmi.training import group_by_mol
 
     assert group_by_mol(np.zeros(0, np.int64), np.array([3, 1, 3])) == {}

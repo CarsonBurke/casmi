@@ -1,5 +1,3 @@
-"""A missing proposal cannot silently donate slots or remove an evaluation owner."""
-
 import pytest
 
 from scripts.discovery.assembly_union import DENOMINATOR, OUTPUTS, interleave, issue, merge, pad, votes

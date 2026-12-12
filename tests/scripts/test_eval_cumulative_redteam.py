@@ -1,5 +1,3 @@
-"""Compare the clustered screen with an owner-by-owner oracle and attack temporary registers."""
-
 import hashlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor

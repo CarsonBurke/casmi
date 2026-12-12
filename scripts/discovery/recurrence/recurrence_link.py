@@ -1,5 +1,3 @@
-"""Count retained path evidence on recurrent endpoints with no target or score access."""
-
 from __future__ import annotations
 
 import json
@@ -182,7 +180,6 @@ def contacts(head, x, chemistry):
 
 @njit(cache=True)
 def pairs(order, label, groups, signatures, flags, tied):
-    """Same component, mass window and formula. Count binary split pairs once."""
     n = len(FIELDS)
     opportunities = np.zeros(3, np.int64)
     split = np.zeros((3, n), np.int64)

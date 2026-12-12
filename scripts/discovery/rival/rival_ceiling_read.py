@@ -1,5 +1,3 @@
-"""Authenticate published rankings and emit retrospective conflict aggregates, without fitting."""
-
 from __future__ import annotations
 
 import io
@@ -172,7 +170,6 @@ def load():
 
 
 def verify(s, ranks, old, use, cells, archive):
-    """All comparisons run against the original formula IDs for replication only."""
     differences = []
     for k, label in NAMES.items():
         r = ranks[k]
@@ -201,7 +198,6 @@ def verify(s, ranks, old, use, cells, archive):
 
 
 def describe(s, ranks, old, weights):
-    """Compare within-formula grades only where the historical and actual masks are both defined."""
     selected = weights > 0
     known = s.formula >= 0
     same = known & s.equal(s.formula)

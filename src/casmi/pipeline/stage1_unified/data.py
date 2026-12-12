@@ -1,11 +1,3 @@
-"""V4-clean per-scan + 10-ppm hard-DB + corpus-vs-corpus dataset for Stage1-Unified v3.
-
-Reuses `casmi.treecross.bienc.prepare_bienc_plan` (100% V4 zero-exposure closure on BOTH owners and decoys,
-compact contiguous CountFP + GraphStore) and `GpuFpStore` (zero host I/O FP gathers on GPU), and adds
-`build_corpus_negatives` to mix V4-clean corpus-vs-corpus mass-matched hard negatives directly into the
-local negative pool so the model cannot exploit a corpus-vs-PubChem shortcut.
-"""
-
 from __future__ import annotations
 
 import time
@@ -51,12 +43,6 @@ def compute_minor_adduct_sampling_weights(
     sp_add_w: np.ndarray,
     minor_adduct_mult: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return normalized owner weights and per-scan adduct weights with minor-adduct upweighting.
-
-    Scans whose adduct is neither `[M+H]+` nor `[M-H]-` (e.g. `[M+Na]+`, `[M+NH4]+`, `[M+CH2O2-H]-`) have their
-    within-owner scan weight scaled by `minor_adduct_mult`, and active owners possessing at least one minor-adduct
-    scan have their owner sampling weight scaled by `minor_adduct_mult` (zero-weight owners stay strictly zero).
-    """
     ow = np.asarray(owner_w, dtype=np.float64).copy()
     sw = np.asarray(sp_add_w, dtype=np.float64).copy()
     mult = float(minor_adduct_mult)
@@ -88,13 +74,6 @@ def build_corpus_negatives(
     ppm_wide: float = 100.0,
     fallback_da: float = 0.5,
 ) -> dict:
-    """Build V4-clean corpus-vs-corpus mass-matched hard-negative CSR solely from clean training owners.
-
-    Every negative is another clean training owner (`owner_weight > 0`, `key != self_key`, `uid != self_uid`),
-    which has already passed `prepare_bienc_plan`'s strict V4 zero-exposure closure (`zero_overlap_verified`).
-    Prioritizes closest `|neutral_mass_j - neutral_mass_i|` (same-formula isomers first, then 15-ppm,
-    100-ppm, and 0.5-Da fallback). Zero extra molecules added to `fp`/`graph` stores.
-    """
     t0 = time.monotonic()
     pd = Path(plan_dir)
     owner_uid = np.load(pd / "owner_uid.npy").astype(np.int32)
@@ -222,8 +201,6 @@ def _sample_from_csr(
 
 
 class UnifiedScanDataset(IterableDataset):
-    """Per-scan + 10-ppm hard-DB batch generator with CE=NaN dropout and optional mass-sorting."""
-
     def __init__(
         self,
         plan_dir: Path,

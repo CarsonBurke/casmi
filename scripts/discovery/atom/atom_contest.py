@@ -1,5 +1,3 @@
-"""Conditional spectral update to an independent retrieval prefix."""
-
 import json
 import math
 from time import perf_counter
@@ -34,8 +32,6 @@ class Reader(council.Reader):
 
 
 class Priced:
-    """Map logical addresses to the first 15 drawings per owner."""
-
     def __init__(self, graph, price):
         self.raw = graph
         self.stride = price.shape[1]

@@ -1,5 +1,3 @@
-"""Rank complete signed tournaments and certify reversals caused by defeated rivals."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -11,7 +9,6 @@ TOL = 1e-10
 
 
 def unpack(n, margins):
-    """The signed tape contains (i,j) for i < j, row major, positive for i."""
     if n < 1 or margins.shape != (n * (n - 1) // 2,) or not np.isfinite(margins).all():
         raise ValueError("invalid signed edge tape")
     d = np.zeros((n, n))
@@ -20,14 +17,6 @@ def unpack(n, margins):
 
 
 def _bt(d):
-    """Exact Bradley–Terry ordering, for soft observations with equal pair weights.
-
-    At the optimum each row has the same expected wins under the fitted and
-    observed pair probabilities. Including the constant half win against self,
-    fitted wins are a common strictly increasing function of candidate utility.
-    Rank by log(wins / losses) without the self edge. Summing both tails in
-    log space distinguishes leaders even when every expit rounds to one.
-    """
     if len(d) == 1:
         return np.zeros(1)
     log_win = -np.logaddexp(0.0, -d)
@@ -40,12 +29,6 @@ def _bt(d):
 
 
 def strict_order(d):
-    """Return ordinal scores and the smallest strict prefix size for each candidate.
-
-    A strict cut must separate by total wins. In a sorted prefix all internal
-    games together contribute exactly k(k−1)/2 wins including half for ties.
-    The upper bound is attained iff every cross-cut game is a strict win.
-    """
     n = len(d)
     doubled = (d > 0).sum(axis=1) + (d >= 0).sum(axis=1) - 1
     order = np.argsort(-doubled)
@@ -79,12 +62,6 @@ def rank(d):
 
 
 def reversal(delta, removable):
-    """Indices of a smallest deletion that strictly reverses a pair, or empty.
-
-    delta[j] is opponent j's contribution to the original comparison numerator.
-    For a fixed deletion budget removing the largest favorable terms is optimal.
-    Keep the signs valid for probability totals as well as logit sums.
-    """
     gap = delta.sum()
     take = np.flatnonzero(removable)
     if abs(gap) <= TOL or not len(take):
@@ -96,7 +73,6 @@ def reversal(delta, removable):
 
 
 def _compare(d, scores, prefix, a, b):
-    """Stress a common, unique LS leader and runner-up under two opponent policies."""
     result = Counter(pairs=1, direct_conflict=int(d[a, b] < 0), direct_tie=int(d[a, b] == 0))
     tail = prefix > max(prefix[a], prefix[b])
     beaten = (d[a] > 0) & (d[b] > 0)
@@ -133,7 +109,6 @@ def _leader(v):
 
 
 def diagnose(d, scores, prefix, formula=None):
-    """One set of diagnostics per acquisition or per averaged deployment query."""
     n = len(d)
     report = Counter(
         slates=1,

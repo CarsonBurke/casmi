@@ -1,5 +1,3 @@
-"""Check every sealed analog offer before attaching exposed outcomes."""
-
 import json
 from types import SimpleNamespace
 

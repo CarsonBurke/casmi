@@ -1,5 +1,3 @@
-"""Additional physical parents of already proposed structures, independent of query scores."""
-
 import numpy as np
 from numba import njit
 
@@ -10,7 +8,6 @@ NAMES = ("outside", "all_curated", "np", "templates", "selected")
 
 
 def probe(ptr, scores, width=25):
-    """The support correction never sees a wider prefix or another query's chosen structures."""
     result = []
     for a, b in zip(ptr[:-1], ptr[1:], strict=True):
         active = np.flatnonzero(np.isfinite(scores[a:b])) + a
@@ -20,7 +17,6 @@ def probe(ptr, scores, width=25):
 
 
 def rules(target, available, chunk=2048):
-    """Select reverse actions with at least one eligible parent of the implied composition."""
     key = formula_keys(available)
     order = np.argsort(key)
     key = key[order]
@@ -38,7 +34,6 @@ def rules(target, available, chunk=2048):
 
 @njit(cache=True, nogil=True)
 def search(code, legal, ordered):
-    """Return exact reverse certificates on digest hits only. Verify against the parent before use."""
     graph = local_drawings.graph(code)
     rows, keys, move = local_transduction.products(*graph, legal)
     pos = np.empty(len(keys), np.int64)
@@ -56,13 +51,6 @@ def search(code, legal, ordered):
 
 
 def counts(physical, sid, rule, query, probed, excluded, initial, natural):
-    """Every site spelling and every beam path to one physical parent have a single vote.
-
-    physical indexes the distinct probed products, sid the verified catalogue neighbours.
-    query and probed hold the private placements of these products. excluded is a
-    tuple (first owner of each role, corresponding veto arrays). initial is a
-    two-column (owner, catalogue sid) table, including any covered spectral anchor.
-    """
     bound, masks = excluded
     if not (
         np.all(physical[1:] >= physical[:-1])

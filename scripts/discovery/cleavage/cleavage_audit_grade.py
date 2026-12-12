@@ -1,5 +1,3 @@
-"""Matched decisions and rival evidence decomposition from frozen interventions."""
-
 from __future__ import annotations
 
 import argparse
@@ -224,7 +222,6 @@ def derivatives(p, mask):
 
 
 def evidence(p, mask, primary, timing):
-    """Truth minus selected rival. Fix rival identity before probing any counterfactual."""
     k = p.valid.shape[1]
     rows = np.flatnonzero(mask & (p.target < k) & (p.target != primary))
     if not len(rows):
@@ -405,7 +402,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=list(PINS))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

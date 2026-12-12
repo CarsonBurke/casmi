@@ -1,5 +1,3 @@
-"""Absolute graph evidence with sparse statistics for shared products."""
-
 import numpy as np
 from numba import njit
 
@@ -19,13 +17,6 @@ SUPPORT = (
 def project(
     start, offsets, code, degree, site, normalizer, prior, sources, shift, composition, parent, operations
 ):
-    """Restore the native score and a representative source without reading targets.
-
-    The conditional distribution at a one-choice operator is always one. Its
-    normalizer is essential for recovering that individual raw cost. A graph
-    reached through two distinct origins must receive the same spectral cost.
-    Only repeated graphs need a separate support payload.
-    """
     n = len(start)
     if (
         n != len(normalizer)
@@ -130,7 +121,6 @@ DIRECT = ("measured", "calibrated", "independent", "opportunity", "parent")
 
 
 def direct(absolute, features, degree, reference, start, end):
-    """Raw native child scores and exposure controls, on a graph segment."""
     select = slice(start, end)
     child = absolute["native"][select]
     operation = absolute["chosen"][select]

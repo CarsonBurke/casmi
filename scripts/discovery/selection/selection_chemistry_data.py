@@ -1,5 +1,3 @@
-"""Issue only public, directly eligible chemistry pairs and blind menu features."""
-
 from __future__ import annotations
 
 import json
@@ -107,7 +105,6 @@ def cached():
 
 
 def fetch(keys, new):
-    """Read issued catalogue graphs directly. Only genuinely new draws need packing."""
     missing = np.arange(len(keys))
     out = np.empty((len(keys), 48, 8), np.uint8)
     for sid, sites in cached():
@@ -124,7 +121,6 @@ def fetch(keys, new):
 
 
 def writer(role, menu, bank):
-    """Read authorized paired graph columns only, with alias-aware slot order."""
     receipt = json.loads(checked(generated.ROOT / "inputs.json", DRAW).read_bytes())
     desc = receipt["reports"][role]
     with np.load(checked(generated.ROOT / (role + ".npz"), desc["sha"]), allow_pickle=False) as ar:

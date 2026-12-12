@@ -1,5 +1,3 @@
-"""Paired training with cross-fitted transfer of within-composition fingerprint differences."""
-
 from __future__ import annotations
 
 import sys
@@ -74,7 +72,6 @@ def make(arm):
 
 
 def profile_direction(features, targets, groups):
-    """Fit-only diagnostic on same-composition recipients within each individual fold."""
     order = torch.argsort(groups, stable=True)
     next_row = order.roll(-1)
     same = groups[order] == groups[next_row]

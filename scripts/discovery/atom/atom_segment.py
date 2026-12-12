@@ -1,5 +1,3 @@
-"""Localize observed ions at boundaries of connected one- and two-cut fragments."""
-
 import json
 from time import perf_counter
 

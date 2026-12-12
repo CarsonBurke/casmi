@@ -1,5 +1,3 @@
-"""Fit local energies on the signed teacher graphs only."""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,11 +48,6 @@ def read(columns, row):
 
 
 def forms(z, h, charge, raw):
-    """Enumerate feasible aromatic single/double refinements, preserving local H.
-
-    A necessary aromatic double bond is a matching on deficient vertices.
-    No aromatic inference or rewriting of generated graphs takes place.
-    """
     if np.any(charge) or np.any(raw > 4) or np.any(raw < 0):
         return
     aromatic = raw == 4
@@ -83,7 +76,6 @@ def forms(z, h, charge, raw):
 
 
 def key(z, g, h=None, charge=None, *, skeleton=False):
-    """Unambiguous bytes including graph size. Avoid generic graph hashes."""
     u, v = np.where(np.triu(g, 1))
     ends = np.column_stack((u, v))
     bonds = np.ones(len(u), np.int64) if skeleton else g[u, v].astype(np.int64)
@@ -110,7 +102,6 @@ def matrix(rows):
 
 
 def examples(rows, formulas):
-    """The only graph reads during modeling are supplied teacher rows."""
     columns = store_columns()
     stats = Counter()
     accepted = []

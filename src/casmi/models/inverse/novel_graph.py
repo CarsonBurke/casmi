@@ -1,5 +1,3 @@
-"""Global product likelihood with one row per owner and exact complete graph."""
-
 import numpy as np
 import torch
 import triton
@@ -54,7 +52,6 @@ STEPS = 72
 
 
 def prepare(raw, cost, donor, partition, extra, repeated):
-    """Compose complete graph observations on one chunk of the physical axis."""
     x = raw.new_empty((len(raw), D))
     x[:, :RAW] = raw
     x[:, TOPOLOGY:RAW] *= 20.0
@@ -102,7 +99,6 @@ def weights(indexed):
 
 
 def native(z, ptr, truth, owners):
-    """Exact variable-length softmax. Returns per-owner loss and per-graph probabilities."""
     a = z.T.contiguous()
     top = torch.segment_reduce(a, "max", offsets=ptr)
     p = (a - top[owners]).exp()
@@ -136,7 +132,6 @@ def _evaluate(z, dz, ptr, truth, widths, p, loss, n, m, k, TRIAL: tl.constexpr, 
 
 
 def distribution(z, ptr, truth, owners, block, change=None, rates=None):
-    """One reduction per actual owner and trial, avoiding padded owner × menu arrays."""
     trial = change is not None
     if not z.is_cuda:
         if not trial:
@@ -170,7 +165,6 @@ def initialization(x, ptr, weights, owners):
 
 
 def update(h, step, y):
-    """Inverse BFGS for each independently masked likelihood."""
     sy = (step * y).sum(1)
     den = sy.clamp_min(1e-14)
     v = torch.bmm(h, y.unsqueeze(-1)).squeeze(-1)
@@ -193,7 +187,6 @@ def objective(loss, w, theta):
 
 
 def fit(x, ptr, truth, indexed, block, verify=False):
-    """Condition on one available graph, optimizing the exact score of the whole roster."""
     weights_case = weights(indexed)
     lengths = ptr[1:] - ptr[:-1]
     if not bool(
@@ -254,7 +247,6 @@ def fit(x, ptr, truth, indexed, block, verify=False):
 
 
 def gate(logits, ptr):
-    """One conditional distribution per owner for the held release."""
     t = logits.numpy()
     owners = np.diff(ptr)
     maximum = np.maximum.reduceat(t, ptr[:-1])

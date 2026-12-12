@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""100% CPU training & strict evaluation for Clean Slim-Stack Open-Support Issuer v1 (Pillar 2).
-
-Evaluates strictly on identical canonical mixed slates (5-fold family-grouped OOF + nested
-`(f+1)%5` calibration on W1; zero-shot on H1, NP500, W1 C3/np DB-only, z_np DBdecoys &
-z_np EmptyDB; REAL Terminal Mixed-Roster + DB-Roster SwapGuard with live C1 v4 + live
-Pass-2 + real incumbent writers; 5,000-draw paired family bootstraps vs `v13-v8contract`).
-
-Plug-in ready: pass `--extra-physics-dir data/tmp/specmaster_physics_v1_20261205/export`
-to automatically attach `SpecMaster-Physics v1` parquets and re-evaluate the full stack!
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -69,7 +58,6 @@ def _eval_scores_mrr_at_25(
     scores: np.ndarray,
     owners: pl.DataFrame,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per-owner `(rr_at_25, rank)` after canonical `metric_key` dedupe BEFORE Top-25 cap."""
     mk_col = "metric_key" if "metric_key" in df.columns else "key"
     work = pl.DataFrame(
         {
@@ -169,14 +157,6 @@ def _terminal_common_median_rho(
     sc_r: np.ndarray,
     sc_p: np.ndarray,
 ) -> tuple[float, int]:
-    """Full-slate common-candidate tie-aware Spearman rho on terminal mixed-roster scores.
-
-    Computes per-query Spearman rho strictly over `metric_key` candidates present in BOTH
-    `mix_r` and `mix_p` (deduped by max terminal score per `(qid, metric_key)`), matching
-    DB-Roster SwapGuard so disjoint Top-25 lists cannot trivially pass `rho` without
-    verifying common-candidate rank decorrelation.
-    Returns `(median_rho, n_comparable_queries)`.
-    """
     mk_r = "metric_key" if "metric_key" in mix_r.columns else "key"
     mk_p = "metric_key" if "metric_key" in mix_p.columns else "key"
     r_by_q: dict[int, dict[str, float]] = {}
@@ -230,9 +210,6 @@ def _count_c1_counterfactual_r1_flips(
     extra_physics_parquets: list[Path] | None = None,
     isodiff_parquets: list[Path] | None = None,
 ) -> int:
-    """Count queries where zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`,
-    and all rich C1 v5 auxiliary columns) changes the Rank-1 issued `metric_key`
-    (catches tier-1, tier-2, continuous C1xPhysics, AND learned `u_full` C1 flips!)."""
     zero_exprs: list[pl.Expr] = []
     for col in (
         "c1_prob",
@@ -284,7 +261,6 @@ def _terminal_swapguard_term_passed(
 
 
 def _terminal_top25_common_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> tuple[float, int]:
-    """Median tie-aware Spearman rho over queries with >= 2 common issued Top-25 keys."""
     r_by_q: dict[int, dict[str, int]] = {}
     for q, mk, rk in iss_r.select("qid", "metric_key", "rank").iter_rows():
         r_by_q.setdefault(int(q), {})[str(mk)] = int(rk)
@@ -315,7 +291,6 @@ def _build_mixed_sg_slate(
     p2_df: pl.DataFrame,
     wri_df: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Merge live DB + live C1 v4 + live Pass-2 + live incumbent writers for REAL Terminal SwapGuard."""
     c1_work = c1_df
     if c1_work.height > 0:
         ren = {}
@@ -389,7 +364,6 @@ def _eval_swapguard_excluding_rejected(
     *,
     reject_thresh: float = -5e5,
 ) -> dict[str, float | bool]:
-    """Run `evaluate_swapguard` excluding issuer-rejected rows (`score <= -5e5`) from BOTH MRR and Spearman rho."""
     mr = np.isfinite(sc_r) & (sc_r > reject_thresh)
     mp = np.isfinite(sc_p) & (sc_p > reject_thresh)
     return evaluate_swapguard(
@@ -511,7 +485,6 @@ def _run_terminal_swapguard(
 
 
 def _verified_e2e_eq_parquet(e2e_eq_prov: dict[str, Any] | None, panel: str) -> list[Path]:
-    """Return ONLY the hash-verified canonical `<panel>.parquet` from `e2e_eq_dir` (never unverified aliases!)."""
     if not e2e_eq_prov:
         return []
     vp = e2e_eq_prov.get("_verified_paths") or {}
@@ -528,11 +501,6 @@ def _resolve_panel_plugin_parquets(
     panel_key: str,
     aliases: tuple[str, ...],
 ) -> list[Path]:
-    """Combine `extra_phys_dir` parquets with hash-verified `e2e_eq` canonical parquet.
-
-    Fail-closed: never appends unverified alias files when `extra_phys_dir == e2e_eq_dir`,
-    and rejects any unverified parquet carrying `e2e_v10_eq_score`/`e2e_v2_eq_score` columns.
-    """
     verified_for_panel = (e2e_eq_prov or {}).get("_verified_paths", {}).get(panel_key)
     same_dir = extra_phys_dir is not None and e2e_eq_dir is not None and extra_phys_dir.resolve() == e2e_eq_dir.resolve()
     p1: list[Path] = []
@@ -562,7 +530,6 @@ def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...
 
 
 def _count_r1_theft(iss_df: pl.DataFrame, owners: pl.DataFrame) -> int:
-    """Count queries where Rank-1 issued key is non-DB AND the truth is NOT that Rank-1 key."""
     r1 = iss_df.filter(pl.col("rank") == 1).select("qid", "metric_key", "is_db")
     j = r1.join(owners.select(pl.col("qid").cast(pl.Int64), pl.col("truth_key").cast(pl.String)), on="qid", how="inner")
     theft = j.filter((~pl.col("is_db")) & (pl.col("metric_key") != pl.col("truth_key")))
@@ -570,7 +537,6 @@ def _count_r1_theft(iss_df: pl.DataFrame, owners: pl.DataFrame) -> int:
 
 
 def _override_c1_scores(df: pl.DataFrame, c1_path: Path) -> pl.DataFrame:
-    """Replace `(c1_prob, c1_max_n_matched, c1_verified)` on `df` from an upgraded C1 scores parquet."""
     if not c1_path.is_file():
         return df
     c1 = pl.read_parquet(c1_path)
@@ -620,7 +586,7 @@ def _override_c1_scores(df: pl.DataFrame, c1_path: Path) -> pl.DataFrame:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None, help="Plug-in dir (e.g. SpecMaster-Physics v1 export)")
     ap.add_argument("--c1-scores-dir", type=Path, default=None, help="Optional upgraded C1 scores dir (w1/h1/np500/sg_c1_right/sg_c1_perm)")

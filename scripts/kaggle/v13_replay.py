@@ -1,10 +1,3 @@
-"""Opt-in corrected v13 archive reader for the H1 and NP500 D1 comparisons.
-
-Use panel("h1") or panel("np500") with the 37902 bundle, and forward5=True
-with its parent. Historical D1 replay and the live GPU code are separate.
-No fit, model execution, key computation or archive mutation occurs here.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -42,14 +35,12 @@ KEYS = ["qid", "ik14"]
 
 
 def require_scores(slots, names):
-    """A partial archive may have nulls but never silently lose an entire engine."""
     for name in names:
         require(name in slots.columns, f"missing score {name}")
         require(slots.schema[name].is_float() and slots[name].is_finite().any(), f"no finite {name}")
 
 
 def attach_treecross(slots: pl.DataFrame, path: Path) -> pl.DataFrame:
-    """Attach exactly two values per observed key within the production top-64 union."""
     from casmi.v8_unify.serve_engines import select_top64_union
 
     source = pl.scan_parquet(check_unsealed(path))
@@ -74,7 +65,6 @@ def attach_treecross(slots: pl.DataFrame, path: Path) -> pl.DataFrame:
 
 
 def panel(name: str, *, forward5: bool = False):
-    """Read a corrected historical comparison using the original offers and all owners."""
     require(name in TAPES, "expected H1 or NP500")
     from scripts.kaggle import refit_v13_ko as d1
     from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import _attach_fwd_lce_col
@@ -101,7 +91,6 @@ def panel(name: str, *, forward5: bool = False):
 
 
 def support_signature(owner, finite):
-    """All engines tied for a query's highest coverage are exempt from alignment."""
     counts = np.zeros((owner.max() + 1, finite.shape[1]), np.int64)
     np.add.at(counts, owner, finite)
     winners = counts == counts.max(axis=1, keepdims=True)
@@ -109,14 +98,6 @@ def support_signature(owner, finite):
 
 
 def score_by_owner(module, slots, bundle, sf):
-    """Compute owner-local scores in batches without changing the packaged scorer.
-
-    The packaged reader selects the first maximum-coverage engine as a
-    reference and exempts *all* engines tied with it. Owners with exactly
-    the same tied winners keep those same winners when pooled. Preserve
-    original row order and return (scores, number of distinct batches).
-    Supply the matching frozen reader module and weights for each version.
-    """
     physics = bundle.pure_physics
     require(len(slots) > 0 and not slots["qid"].null_count(), "missing owner")
     require(

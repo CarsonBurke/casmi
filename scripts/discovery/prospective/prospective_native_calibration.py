@@ -1,5 +1,3 @@
-"""Standalone calibration of previously signed Structure energies. No fit usable by inference."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ WIDTH = rel_issue_audit.WIDTH
 
 
 def summarize(x, families):
-    """Cluster-robust standard error around the unweighted query mean."""
     if not len(x):
         return dict(n=0)
     m = x.mean()
@@ -38,7 +35,6 @@ def summarize(x, families):
 
 
 def moments(z, x, ok, target, amount=0.0):
-    """Log likelihood, directional derivative and positive curvature at a fixed scale."""
     r = np.arange(len(z))
     q = z + x * amount if amount != 0 else z
     high = np.max(q, axis=1, where=ok, initial=-np.inf)
@@ -128,7 +124,6 @@ def standalone(prices, target, width, family):
 
 
 def standardize(control, target):
-    """Match P(width,gap) on cells with observed correct-drawing retention in both populations."""
     a, b = control["cells"], target["cells"]
     shared = sorted(a.keys() & b.keys())
     require(

@@ -4,7 +4,6 @@ from casmi.data.corpus import identities
 
 
 def test_representative_does_not_follow_row_order():
-    """Equally measured spellings of one key: the smallest represents it, whatever the rows' order."""
     rows = pl.DataFrame({
         "normalized_smiles": ["CC(=O)[O-]", "CC(=O)O", "CCO"], "key": ["K", "K", "E"], "inchikey14": ["A", "B", "C"],
         "formula": ["C2H3O2", "C2H4O2", "C2H6O"], "mass": [59.01, 60.02, 46.04], "charge": [-1, 0, 0],

@@ -1,5 +1,3 @@
-"""Transport independently recovered keys to held families with uncertain novelty odds."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -64,7 +62,6 @@ def binding():
 
 
 def families():
-    """Open family assignments only. Outcomes and acquisition source labels stay closed."""
     path = bank.order.base.ROOT
     d = json.loads(checked(path / "grade.json", CUSTODY).read_bytes())
     require(d["pin"] == bank.order.PRIOR, "foreign source of family custody")

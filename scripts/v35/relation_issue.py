@@ -1,5 +1,3 @@
-"""Issue three frozen relation models on the anonymous local and Direct grids."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ def dependencies():
 
 
 def _order(globals_, group, tiebreak):
-    """Sort within groups on all global bytes. Read the ion bytes only for exact collisions."""
     raw = np.ascontiguousarray(globals_).view(np.uint8)
     order = np.lexsort((*raw.T[::-1], *group))
     a, b = order[:-1], order[1:]
@@ -67,7 +64,6 @@ def _take(data, order, start):
 
 
 def canonical(data):
-    """Fix within-scan reductions and batch shapes using only the visible physical arrays."""
     require(data.keys() == {"start", "ion_off", "global", "obs"}, "unexpected inference fields")
     start, off, g, obs = (data[k] for k in ("start", "ion_off", "global", "obs"))
     require(
@@ -259,7 +255,7 @@ def run(fit_sha, device="cuda"):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit-sha", required=True)
     with Scope() as scope:
         receipts = run(parser.parse_args().fit_sha)

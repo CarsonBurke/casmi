@@ -1,5 +1,3 @@
-"""Issue blind portfolios with one projection per distinct complete graph across both arms."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from itertools import permutations
@@ -122,7 +120,6 @@ def draw(data, off, direct, paired, triple, n, budget):
 
 @njit(cache=True, nogil=True)
 def project(archive, off):
-    """Descriptor traversal in canonical order is independent of the generating recipe."""
     out = np.zeros((len(off) - 1, g.WIDTH), np.uint8)
     counts = np.zeros(g.descriptor.p.FP_DIM, np.int64)
     touched = np.empty_like(counts)

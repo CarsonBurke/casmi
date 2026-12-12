@@ -1,5 +1,3 @@
-"""Verify the saved shortlist replay, then isolate the best possible subset of scored tails."""
-
 from __future__ import annotations
 
 import json
@@ -14,11 +12,6 @@ from scripts.discovery import shortlist as sl
 
 
 def margins(data, rec):
-    """Score gap to the strongest retained rival, with exact rank and logit-gap terms.
-
-    Unscored entrants get optimistic bounds. A larger residual than the one
-    reported can therefore be required to overtake the leading candidate.
-    """
     starts, values = data.menu.start, rec["score"]
     leaders = starts + np.array([np.argmax(scores) for scores in np.split(values, starts[1:])])
     q = data.d.owner[~data.d.retain]

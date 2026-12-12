@@ -1,10 +1,3 @@
-"""Single-pass Omni backbone extraction for IsoFormer.
-
-Runs `OmniModel` (`Structure`, `Query`, `Emission`) in a single pass with a lightweight forward hook on
-`structure.encoder.mol` so per-atom Graphormer states `atom_h` `(rows * L, d_model)` are captured with zero
-duplicate Graphormer compute and bit-exact parity with `omni`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -44,8 +37,6 @@ BACKBONE_MODES = ("none", "heads", "top-gnn", "full")
 
 
 class BackboneOut(NamedTuple):
-    """Everything IsoFormer reads from one forward pass of the omni backbone."""
-
     tok_h: torch.Tensor
     glob: torch.Tensor
     pair_code: torch.Tensor
@@ -93,7 +84,6 @@ class BackboneOut(NamedTuple):
 
 
 def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torch.Tensor]) -> NativeRouteIndex:
-    """Expose gpumatch's existing expanded routes without a second emission pass."""
     inst = batch["spec_mol"].long()
     live = batch["spec_valid"]
     n_rows = torch.where(live, views["m_formulas"][inst], 0).sum()
@@ -105,7 +95,6 @@ def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torc
 
 
 def load_frozen_omni(ckpt: Path, device: torch.device, *, fragment_energy_pathways: bool = False) -> OmniModel:
-    """Load the signed Omni initializer with optional zero-origin energy pathways."""
     _, net, _ = oeval.network(ckpt, None)
     if fragment_energy_pathways:
         attach_energy_pathways(net)
@@ -117,7 +106,6 @@ def load_frozen_omni(ckpt: Path, device: torch.device, *, fragment_energy_pathwa
 
 
 def attach_energy_pathways(net: OmniModel) -> None:
-    """Add only the new stem, preserving the signed V4 base weights and random stream."""
     if net.cfg.fragment_pathways or net.cfg.bilateral_scale or net.cfg.missing_peak_scale:
         raise ValueError("native E2E physics requires an original Omni initializer")
     cfg = replace(net.cfg, fragment_pathways="energy")
@@ -128,7 +116,6 @@ def attach_energy_pathways(net: OmniModel) -> None:
 
 
 def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, nn.Parameter]]:
-    """Select exactly the reachable native parameters opened by a training mode."""
     if mode not in BACKBONE_MODES:
         raise ValueError(f"backbone mode must be one of {BACKBONE_MODES}, got {mode!r}")
     if mode == "none":
@@ -152,7 +139,6 @@ def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, 
 
 
 def configure_unfreeze(net: OmniModel, mode: str, *, checkpoint: bool = False) -> list[tuple[str, nn.Parameter]]:
-    """Open the requested parameter groups while keeping Omni's deterministic inference layers."""
     active = backbone_trainable_parameters(net, mode)
     opened = {id(p) for _, p in active}
     net.eval()
@@ -182,7 +168,6 @@ def extract_backbone(
     omni_readout: bool = False,
     omni_cell_limits: tuple[int, int] | None = None,
 ) -> BackboneOut:
-    """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
         return _extract_backbone(
@@ -192,7 +177,6 @@ def extract_backbone(
 
 
 def peak_evidence_offset(net: OmniModel, batch: dict[str, torch.Tensor], gate: torch.Tensor) -> torch.Tensor:
-    """Native per-distinct-peak Bayes evidence offset `log_range - 0.5*log(2*pi*var) - gate` `(Pu,)` float32."""
     with torch.autocast(gate.device.type, enabled=False):
         peak_live = batch["up_valid"]
         slot = torch.where(peak_live, batch["up_spec"], 0)
@@ -210,7 +194,6 @@ def carrier_product_metadata(
     net: OmniModel, v: dict[str, torch.Tensor], batch: dict[str, torch.Tensor],
     index: dict[str, torch.Tensor], gate: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
-    """Native fragment occurrence and ion conditions, computed once per formula/physical scan/peak."""
     adduct_class = net.emission.observe.adduct_cls
     live = batch["u_valid"]
     adduct = batch["u_adduct"].long()

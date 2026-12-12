@@ -1,9 +1,3 @@
-"""External, retrospective training-exposure audit of the fixed v13/v32 tapes.
-
-This code can see the answers. Its rows are inadmissible as model features,
-test-time masks, or per-owner routing signals.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -66,8 +60,6 @@ PINS = {
 
 
 class Archive:
-    """Hash only the inputs used, accepting extra references from one pinned manifest."""
-
     def __init__(self):
         self.read = {}
         self.binding = json.loads(checked(Path(BINDING), PINS[BINDING]).read_bytes())
@@ -90,7 +82,6 @@ class Archive:
 
 
 def align(panel, other, key, *columns):
-    """Join with complete coverage and a unique right-hand side."""
     part = panel.select(key).join(
         other.select(key, *columns), on=key, how="left", maintain_order="left", validate="m:1"
     )
@@ -99,7 +90,6 @@ def align(panel, other, key, *columns):
 
 
 def alias_groups(panel, links, sparse=None):
-    """Closure across raw, normalized and training scan keys. Keep every claimant of a shared alias."""
     groups = [{row[k] for k in ("key", "truth_key", "truth_ik14")} for row in panel.iter_rows(named=True)]
     edges = (
         pl.concat(links)
@@ -156,7 +146,6 @@ def pool_hits(owners, keys, n):
 
 
 def sparse_hits(src, wanted):
-    """Locations of the requested keys, with bounded auxiliary memory."""
     query = np.array(sorted(wanted), dtype=src.dtype)
     require(len(query) and len(np.unique(query)) == len(query), "key collision")
     for start in range(0, len(src), 1 << 19):
@@ -167,7 +156,6 @@ def sparse_hits(src, wanted):
 
 
 def prior_locations(owners, raw, norm):
-    """Combine every prior row per answer, once per row even if several keys agree."""
     ids = key_ids(pl.Series(list(owners)))
     require(len(np.unique(ids)) == len(owners), "prior key collision")
     encoded = dict(zip(ids.tolist(), owners, strict=True))
@@ -180,11 +168,6 @@ def prior_locations(owners, raw, norm):
 
 
 def expected_draws(total, natural, buckets, flags, probabilities, share):
-    """Marginal expected visits per answer row under one 3k-step continuation.
-
-    Only an expectation. Both historical worker streams may be correlated.
-    The closed-form row probability uses the original mixture sampler.
-    """
     require((total > 0).all() and (natural > 0).all(), "missing bucket")
     batch = np.array([192, 120, 64])
     p = (1 - share) / total[buckets] + share * flags / natural[buckets]
@@ -192,7 +175,6 @@ def expected_draws(total, natural, buckets, flags, probabilities, share):
 
 
 def writer(archive, panel, owners, out):
-    """Auxiliary supervised targets. C2 counts are modelled. A′ counts are replayed."""
     keys = archive.array(WPACK + "prior_key.npy")
     norm = archive.array("data/tmp/writer_v5_v4_20261128/roles-fit/normalized_prior.npy")
     extra = archive.table(WPACK + "prior_added.parquet", "key", "set")
@@ -292,11 +274,6 @@ def writer(archive, panel, owners, out):
 
 
 def crossfold(panel, owners, exposures, folds):
-    """A positive crosses a held fold only if its training fold differs.
-
-    The unfiltered count includes unavailable training answers. They can
-    affect the channel classifier even if the rank loss skipped them.
-    """
     context = np.zeros(len(panel), dtype=np.int64)
     positive = np.zeros_like(context)
     for keys, train_fold, present in exposures:
@@ -354,7 +331,6 @@ def part5(archive, panel, owners, v32, out):
 
 
 def forward(archive, panel, owners, corpus, lib, out):
-    """Covering sets only. An exact key filter can be applied before any skeleton filter."""
     members = archive.table("data/e2s/kgroups/members.parquet", "mol_id")
     kg = align(members, corpus, "mol_id", "key")
     out["v13_f0_pool"] = pool_hits(owners, kg["key"], len(panel))

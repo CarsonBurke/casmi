@@ -1,5 +1,3 @@
-"""Project training endpoints and unlabelled nominations. Never request a held target."""
-
 import json
 from pathlib import Path
 
@@ -49,7 +47,6 @@ def inputs():
 
 
 def authorized_endpoints(masks, r):
-    """Only the contrast generator sees a measured isomer. Never admit it as donor."""
     train = masks["train_keep"]
     formula = split.training_formulas(r, train)
     pairs = split.pair_rows(formula, r.source_ids, r.disjoint, train)

@@ -1,5 +1,3 @@
-"""Measure independent sequence evidence on the same outer-held odds comparisons."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ COLUMNS = tuple(f"{pair}_{unit}" for pair in PAIRS for unit in ("total", "per_to
 
 
 def contrasts(leaders, generated, values, n, scale):
-    """Generated relative to catalogue. An unread comparison contributes zero."""
     if not leaders:
         return np.zeros(len(COLUMNS))
     valid = (n > 0) & np.isfinite(values)
@@ -88,7 +85,6 @@ def language(plans):
 
 
 def readout(plans, inputs, proposed, controls, comparisons):
-    """Refit offsets only under archived outer splits. Compare with the same held family draws."""
     y, target, group, axes, cells = evaluator.judge_inputs(plans)
     results = {}
     for subset, active in (("full", np.ones(len(group), bool)), ("refit", ~exclusion(plans.ids, group))):

@@ -1,5 +1,3 @@
-"""Predict indexed structural contacts on held-out formulas and issue only unseen graph witnesses."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -177,7 +175,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("profile", "issue"))
     profile = p.parse_args().stage == "profile"
     with usage.Scope() as scope:

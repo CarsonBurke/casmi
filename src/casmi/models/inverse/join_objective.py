@@ -1,5 +1,3 @@
-"""Teach a single inverse which of two observed spectra supports a proposed join."""
-
 from __future__ import annotations
 
 import torch
@@ -12,12 +10,6 @@ ARMS = ("decoy", "transfer", "both")
 
 
 def penalties(margins: Tensor, live: Tensor) -> tuple[Tensor, Tensor]:
-    """Rows are observations, columns are true-minus-swapped structures.
-
-    For a fixed column the same two molecules are scored twice. Differencing
-    along the observation axis removes any spectrum-independent preference.
-    Average the two directions so one exchange weighs one example.
-    """
     own = margins.diagonal(dim1=1, dim2=2)
     cross = margins.flip(1).diagonal(dim1=1, dim2=2)
     direct = F.softplus(-own).mean(1)
@@ -26,7 +18,6 @@ def penalties(margins: Tensor, live: Tensor) -> tuple[Tensor, Tensor]:
 
 
 def exchange(q0, q1, c0, c1, alternative0, alternative1, live):
-    """Evaluate all four margins without constructing an all-by-all score matrix."""
     queries = torch.stack((q0, q1), 1)
     differences = torch.stack((c0 - alternative0, c1 - alternative1), 1)
     with torch.autocast(queries.device.type, enabled=False):
@@ -53,7 +44,6 @@ def objective(
     arm: str,
     kernel: str = "dense",
 ) -> Tensor:
-    """Share the original owner encodings between ranking and fragment exchange."""
     if arm not in ARMS:
         raise ValueError("unknown exchange objective")
     query, logits = model.spectrum(indices, weights, kernel=kernel)

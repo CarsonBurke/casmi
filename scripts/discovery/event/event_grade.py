@@ -1,13 +1,3 @@
-"""Grade a physical event trial after issuance on the original exposed menus.
-
-Run python -m scripts.discovery.event_grade --trial ion_hazard_issue
-    --role receiver --issue SHA256 --fit SHA256
-
-The issuer declares ARMS and COMPARISONS. PRIMARY defaults to the first
-contrast. An optional grade_checks(tape, base, valid) returns extra diagnostics
-on signed decisions before any answers are attached.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -68,7 +58,6 @@ def declaration(trial):
 
 
 def verify(trial, tape, pin, previous, ref, base, valid):
-    """Reject any silent change to comparator, support, null odds or common corrections."""
     stats.verify_tape(tape, pin, ref["menu"], valid)
     stats.verify_tape(previous, ref["issue"], ref["menu"], valid)
     require(
@@ -112,7 +101,6 @@ def verify(trial, tape, pin, previous, ref, base, valid):
 
 
 def opportunities(bridge, sites, target):
-    """Answer-only physical diagnostics. Never feed these variables into a decision."""
     valid = bridge.index != 0
     n, width = valid.shape
     hits = target < width
@@ -219,7 +207,6 @@ OPPORTUNITY = {
 
 
 def intervals(names, values, fields, family, pairs, draws):
-    """Reuse the paired family procedure with exactly the registered contrasts."""
     if len(np.unique(family)) < 2:
         return {}
     x, y = np.array([(names.index(a), names.index(b)) for a, b in pairs]).T
@@ -330,7 +317,6 @@ def comparisons(prices, family, left, right, pairs, draws):
 
 
 def population(role, tape, ref):
-    """Reproduce original owner metrics, including the historical lexical tie rule."""
     if role == "receiver":
         menu = old.rel_issue.load_receiver()
         require(menu.sha256 == ref["menu"], "wrong physical menu")
@@ -535,7 +521,7 @@ def run(trial, pin, fit, role):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--trial", required=True)
     parser.add_argument("--role", choices=ROLE, required=True)
     parser.add_argument("--fit", required=True)

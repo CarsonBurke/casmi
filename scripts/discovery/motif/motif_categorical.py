@@ -1,5 +1,3 @@
-"""Post-issue exact log probabilities under each locked full-catalogue policy."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ FIELDS = ("structure", "formula", "total", "d_structure", "d_formula", "d_total"
 
 
 def decompose(native, offset, first, answer, group):
-    """The derivative is of the log probability vs the common native coefficient at 1."""
     a = first[group]
     b = first[group + 1] if group + 1 < len(first) else len(native)
     require(a <= answer < b, "answer outside declared group")

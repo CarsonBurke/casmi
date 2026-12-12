@@ -1,5 +1,3 @@
-"""Overlap between disjoint roles may share graph geometry only."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

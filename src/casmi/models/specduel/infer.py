@@ -1,11 +1,3 @@
-"""Arbitrary-K, arbitrary-M inference engine for SpecDuel (shared by standalone and v7-fix evaluation).
-
-Computes exact within-set WL uniqueness across all K finalists of a same-formula bag,
-runs ForwardEvidenceExtractor in bounded chunks (so even K=256, M=20 bags never overflow
-static RaggedShape capacities), and runs ComparativeArbitrator jointly across all K
-candidates and M physical scans of the bag.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -35,7 +27,6 @@ INFER_CAPS = np.array([
 
 
 def build_full_spectra(raw: SpectrumStore, physical_scans: np.ndarray) -> PackedSpectra:
-    """Pack physical scans without truncating any observed peaks."""
     if len(physical_scans) == 0 or (physical_scans < 0).any() or (physical_scans >= len(raw)).any():
         raise ValueError("invalid physical scan IDs")
     peaks = raw.peak_off[physical_scans + 1] - raw.peak_off[physical_scans]
@@ -52,7 +43,6 @@ def _compute_bag_wl_per_mol_formula(
     device: torch.device,
     atom_cap: int = 128,
 ) -> list[torch.Tensor]:
-    """Compute per-formula WL uniqueness (n_formulas_k, 16) for every candidate k in a bag of size K."""
     K = len(mol_refs)
     if K <= 1:
         st, mr = stores[mol_refs[0][0]], mol_refs[0][1]
@@ -153,8 +143,6 @@ def _compute_bag_wl_per_mol_formula(
 
 
 class SpecDuelScorer:
-    """Reusable arbitrary-K, arbitrary-M inference scorer for SpecDuel."""
-
     def __init__(self, model: SpecDuel, device: torch.device):
         self.model = model.eval()
         self.device = device
@@ -179,15 +167,6 @@ class SpecDuelScorer:
         mol_refs: list[tuple[int, int]],
         scan_slots: np.ndarray,
     ) -> dict[str, np.ndarray]:
-        """Score a single same-formula bag of K candidates against M physical scans.
-
-        Returns dict with:
-          - score: (K,) float64 calibrated score: mean(LL) + ((K-1)/K) * copeland_score
-                   (exact Forward-v4.0 LL at step 0, scale-invariant across K!)
-          - copeland: (K,) float64 raw zero-mean SpecDuel Copeland score
-          - ll: (K,) float64 Forward-v4 + ChemAdapter bag LL (with reliability weighting)
-          - raw_ll: (K,) float64 unweighted sum of spec_ll across scans
-        """
         K = len(mol_refs)
         M = len(scan_slots)
         dev = self.device
@@ -365,7 +344,6 @@ class SpecDuelScorer:
 
 
 def load_specduel(checkpoint_path, forward_path, device: torch.device, *, use_ema: bool = True) -> SpecDuel:
-    """Load frozen Forward-v4.0 + trained SpecDuel checkpoint weights (supports both epoch/best and last.pt with EMA)."""
     from casmi.forward.model import ForwardConfig, ForwardModel
     from casmi.specworld.data import check_unsealed
     from casmi.training import EMA

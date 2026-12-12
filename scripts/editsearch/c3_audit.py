@@ -1,9 +1,3 @@
-"""Bidirectional audit of exact one- and two-edit paths on frozen C3 seeds.
-
-Truth access is confined to this command. Array graph hashes propose witnesses. A truth-shaped
-product is confirmed by metric key and an intermediate must agree in canonical drawing.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -113,7 +107,7 @@ def _audit(task: tuple) -> tuple[list[dict], dict]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--k", type=int, default=8)

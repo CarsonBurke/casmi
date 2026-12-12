@@ -1,58 +1,3 @@
-"""Q, the query trunk: once per query, from every peak of every one of its spectra (no top-128 cut) and their
-acquisitions, the query latent and per spectrum and per peak what the emission, the readout and the edit head read
-(`docs/history/omni-model-2026-11-15.md`, "The network"; target design, sections 1 and 2). Owner: the Q builder.
-
-Why per query and not per spectrum: the spectra of one query are dependent (between-spectrum correlation of the
-truth-vs-rival margin .86 same adduct on e180, .38-.48 across adducts), so an independent sum counts one piece of
-evidence about n times. Q infers one latent z from all of them and weights each spectrum by its reliability rho_x
-(a stepped spectrum is ~the sum of its energies: down-weighted), so the query sum counts effective spectra.
-
-Candidate independence is the contract: nothing of any candidate (no molecule state, no row, no library row) may
-reach a Q output, so no candidate can buy its gate, its rho or its z. Every candidate of a query is then scored
-under the same observation model and differs only through its emission. Library attention is not in build 1 (C3).
-
-Tokens. One per spectrum slot (its observation: adduct, polarity, energies and precursor m/z through rung 1's
-`ConditionEncoder` without its labels, plus the peak count before and after any cap, whether it was cut, and its
-intensity floor) and
-one per peak (Fourier features of its m/z and of its neutral loss, its relative intensity and intensity rank). A
-block is three pre-norm residual branches, `casmi.transformer.TransformerBlock`'s recipe (RMS-normalised queries and
-keys, ReLU^2, zero-initialised outputs, so each block starts as the identity):
-  1. within a spectrum: a slot's token and its peaks attend to each other, under a rotary embedding of m/z (the
-     slot token sits at the precursor m/z), so a score can depend on the mass difference of two peaks: 13C
-     partners, neutral losses between peaks and from the precursor (the pairwise relations `PeakNoise` leaves out).
-     Each head carries its own ladder of periods (`ROTARY_PERIODS`), half its width unrotated;
-  2. across the query's spectra: every token (slot and peak) attends to the query's slot tokens;
-  3. the MLP.
-Outputs are float32 heads on the last states: z, a projection of the mean of the query's slot states; per slot du1,
-du2, dr, floor_shift and the rho logit from (slot state, z), plus a per-domain offset of each; per peak the bounded
-gate and q_p.
-
-Labels. A spectrum's library and domain say where it was measured, not what. The library is read nowhere in any
-arm (`casmi.forward.model.ForwardConfig.library`): it names a dataset (its series effects are artefacts, H2) and a
-hidden query's library is one no model trained on, so its row would be its random initialisation at test. The
-domain (instrument class) is physics and known at test, so it is read, but on the calibration path alone: the slot
-heads' per-domain offsets (and E's own (domain, mode) mass offsets), never the trunk. So the per-peak outputs, the
-gate and q_p (R's and G's input), cannot carry it: no label of any spectrum reaches R or G, which could otherwise
-learn a label x structure prior (spectra from L favour molecules like h) that donor centring does not cancel
-(`objective`, C1) and the swap read cannot see (a label travels with its spectrum). Neither the domain nor the
-adduct is dropped in training (`OConfig.cond_dropout` 0): both are known at test, and a trunk trained to do without
-the domain learns to recover the dataset from the acquisition, into q_p.
-
-Layout and cost. The batch's slot tokens and peaks form one sequence, each slot's token followed by its peaks
-(slots of a query contiguous, so a query's tokens are one run); padding tokens are runs of one. Attention is
-packed varlen with static shapes: on CUDA flex attention under block masks built by index arithmetic from the runs
-(`casmi.forward.fragset.run_block_mask`, so the step stays one CUDA graph and a spectrum's attention costs its
-own blocks, not the batch's); on the CPU dense masked attention (O(tokens^2) memory: test batches only). The trunk
-runs at the ambient autocast dtype; features and heads in float32. Within a batch every candidate of a query reads
-the same Q outputs (one slot per (query, spectrum)), so precision cannot favour one; across batches a query's
-outputs vary in the last bits with its position (bf16: ~1e-3), so whole-window inference runs Q once per query and
-shares its outputs.
-
-Initialisation: offsets start at exactly zero, rho at sigmoid(RHO_INIT) for every spectrum and the gate at
-`PEAK_NOISE_INIT`, so switching Q on starts from the emission's own acquisition model (rho uniform: a common
-scale of the query sums).
-"""
-
 from __future__ import annotations
 
 import math
@@ -80,26 +25,18 @@ DOMAIN_UNKNOWN = DOMAINS.index("unknown")
 
 
 def rotary_freqs(heads: int, pairs: int) -> torch.Tensor:
-    """(heads, pairs) float64 angular frequencies (rad / Da): heads x pairs periods log-spaced over
-    `ROTARY_PERIODS`, dealt round-robin, so every head spans the whole range."""
     lo, hi = ROTARY_PERIODS
     periods = torch.exp(torch.linspace(math.log(lo), math.log(hi), heads * pairs, dtype=torch.float64))
     return (2 * math.pi / periods).view(pairs, heads).T.contiguous()
 
 
 def phase_table(freqs: torch.Tensor) -> torch.Tensor:
-    """(PHASE_MASSES, heads * pairs) float32: the phase (cycles, in [0, 1)) of every integer mass k at each rotary
-    frequency, frac(k / period), computed in float64. A mass m = k + f then has the phase frac(table[k] + f / period),
-    exact to ~1e-6 cycles in float32 (`rotary_angles`): no float64 arithmetic in the step (1/64 rate on this GPU)."""
     cycles = freqs.reshape(-1).double() / (2 * math.pi)
     k = torch.arange(PHASE_MASSES, dtype=torch.float64)[:, None]
     return torch.remainder(k * cycles, 1.0).float()
 
 
 def rotary_tables(heads: int, hd: int) -> dict[str, torch.Tensor]:
-    """Index tables that apply the pairwise rotation of a head's first 2 * hd / 4 dims (pair i: dims i and
-    i + hd / 4) as elementwise products and one gather (`rotate`): per dim its pair ("pair"), the dim it swaps with
-    ("swap"), the sign of the swapped term ("sign"; 0 on unrotated dims) and whether it is rotated ("rotated")."""
     p = hd // 4
     dims = torch.arange(hd)
     lo, mid = dims < p, (dims >= p) & (dims < 2 * p)
@@ -109,29 +46,11 @@ def rotary_tables(heads: int, hd: int) -> dict[str, torch.Tensor]:
 
 
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, swap: torch.Tensor) -> torch.Tensor:
-    """x (1, heads, N, hd) rotated pairwise: x cos + x[swap] sin, with `cos`, `sin` (heads, N, hd) the full-width
-    tables (1 and 0 on unrotated dims, sin signed; `Query.forward`). In float32, returned in x's dtype. No
-    concatenation: under compiled inference flex attention fuses its inputs' pointwise producers into its kernel,
-    which cannot take a masked load. swap is an involution, so it is its own inverse, and the swapped term's backward
-    is a gather by swap rather than an fp32 index_put (`injective_gather`)."""
     xf = x.float()
     return (xf * cos + injective_gather(xf, swap, None, dim=-1) * sin).to(x.dtype)
 
 
 class Layout:
-    """The batch's token sequence (module docstring) and its attention masks, built once per forward.
-
-    Sequence positions: slot s at start[s] + s, its j-th peak at start[s] + s + 1 + j (start: the cumulative peak
-    counts), then padding to a whole number of blocks: N = Su + Pu rounded up to BLOCK. Keys of the cross attention:
-    the valid slot tokens (`u_valid`) compacted in slot order, padded to K (a whole number of blocks). Everything is
-    built by gathers and scans, no scatter (the sequence is read per position).
-
-    Each gather between the sequence and the slots, peaks or keys is one-to-one on its kept entries, and the layout
-    holds both directions, so Q's gathers are `injective_gather`s whose backward is a gather too, never an atomic
-    scatter. The pairs are: a slot's token (tok_pos) against a position's slot (seq_slot, kept where is_tok); a valid
-    peak's position (peak_pos, kept where up_valid) against a position's peak (seq_peak, kept where is_peak); and a
-    key's position (key_pos, kept where key_valid) against a position's key (tok_key, kept where tok_key_valid)."""
-
     def __init__(self, v: dict[str, torch.Tensor], shape: OmniShape, index: dict[str, torch.Tensor]):
         Su, Pu = shape.uspectra, shape.upeaks
         dev = v["s_peaks"].device
@@ -177,8 +96,6 @@ class Layout:
             self.cross_mask = run_block_mask(cross, lambda b, h, i, j: cross[i] == key_run[j], key_run)
 
     def attend(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cross: bool) -> torch.Tensor:
-        """Attention (1, heads, N, hd) of the sequence's queries over keys of the same run: the sequence's own
-        (`cross` False) or the slot tokens' (True). Rows without a key (padding) give zeros."""
         if self.cuda:
             return _flex(q, k, v, block_mask=self.cross_mask if cross else self.within_mask)
         qr, kr = (self.cross, self.key_run) if cross else (self.within, self.within)
@@ -189,8 +106,6 @@ class Layout:
 
 
 class QueryBlock(nn.Module):
-    """Within-spectrum attention (rotary in m/z), attention to the query's slot tokens, MLP (module docstring)."""
-
     def __init__(self, d: int, heads: int, ffn_mult: int = 4):
         super().__init__()
         self.heads = heads
@@ -206,7 +121,6 @@ class QueryBlock(nn.Module):
             nn.init.zeros_(lin.bias)
 
     def _heads(self, x: torch.Tensor, n: int) -> tuple[torch.Tensor, ...]:
-        """(rows, n * d) to n tensors (1, heads, rows, hd)."""
         rows = x.shape[0]
         return x.view(rows, n, self.heads, -1).permute(1, 2, 0, 3)[:, None].unbind(0)
 
@@ -229,10 +143,6 @@ class QueryBlock(nn.Module):
 
 
 class Query(nn.Module):
-    """Q (module docstring). d: token width; layers: `QueryBlock`s; d_z: the latent; d_q: the per-peak state q_p (0: none,
-    where neither R nor G reads it, so no projection goes untrained); n_adducts: the adduct vocabulary (s_adduct's); heads: attention heads (head width d / heads, at least 16 for
-    flex attention, rotary pairs a quarter of it)."""
-
     def __init__(self, d: int, layers: int, d_z: int, d_q: int, n_adducts: int, heads: int, *,
                  domain_blind_r: bool = False):
         super().__init__()
@@ -267,9 +177,6 @@ class Query(nn.Module):
             m for m in (self.z_out, self.spec_out, self.gate_out, self.state_out) if m is not None)
 
     def forward(self, v: dict[str, torch.Tensor], shape: OmniShape, index: dict[str, torch.Tensor]) -> QueryOut:
-        """`QueryOut` of the batch's queries. Reads spectrum-side fields only: the host `v`'s s_* (acquisition), p_mz,
-        p_w, s_query, s_raw_peaks, s_drop (if the shape has it); `index` `contracts.spectrum_index`'s u_valid,
-        up_spec, up_valid. Reading any molecule, instance or unit field breaks the contract (module docstring)."""
         lay = Layout(v, shape, index)
         with torch.autocast(v["p_w"].device.type, enabled=False):
             peak, slot, dom = self.features(v, shape, lay)
@@ -284,7 +191,6 @@ class Query(nn.Module):
             return self.heads_out(self.ln(x.float()), dom, lay, shape)
 
     def rotary_angles(self, mz: torch.Tensor) -> torch.Tensor:
-        """(heads, N, pairs) float32 rotary angles in [0, 2 pi) of float64 masses `mz` (N,) (`phase_table`)."""
         k = torch.floor(mz).clamp(0, PHASE_MASSES - 1)
         frac = (mz - k).float()
         ph = self.phase[k.long()] + frac[:, None] * self.cycles
@@ -292,8 +198,6 @@ class Query(nn.Module):
         return ang.view(-1, *self.freqs.shape).permute(1, 0, 2)
 
     def features(self, v: dict[str, torch.Tensor], shape: OmniShape, lay: Layout):
-        """Float32 input embeddings (peaks (Pu, d), slots (Su, d)) from the measured spectra and their observations,
-        and per slot its domain (Su,) (unknown where dropped), the calibration heads' alone."""
         Su = shape.uspectra
         up, pv, sv = lay.peak_slot, lay.up_valid, lay.u_valid
         npk, raw = v["s_peaks"].long(), v["s_raw_peaks"].long()

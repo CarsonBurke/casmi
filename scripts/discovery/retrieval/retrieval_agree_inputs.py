@@ -1,5 +1,3 @@
-"""Pre-decision H1 and NP500 right-side literal and acquisition evidence."""
-
 import json
 import sys
 from pathlib import Path

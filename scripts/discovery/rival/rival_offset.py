@@ -1,5 +1,3 @@
-"""Authenticated 41705 frozen priors in the training row and graph-gather order."""
-
 import json
 from pathlib import Path
 
@@ -28,7 +26,6 @@ def identity(role, owners, target, position, price):
 
 
 def load(pin, role, owners, target, position, price, arm="conditional"):
-    """Return centered FP32 offsets. Zero on invalid positions, always use the existing mask."""
     d = json.loads(checked(ROOT / "release.json", pin).read_bytes())
     require(
         d["loader"] == digest(__file__)

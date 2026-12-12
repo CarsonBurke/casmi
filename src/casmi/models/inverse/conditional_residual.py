@@ -1,5 +1,3 @@
-"""Learn how a held-family search errs across graph environments and ion conditions."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,14 +15,12 @@ MODELS = ("chemistry", "transfer", "provenance", "joint")
 
 
 def unique_codes(codes: Tensor) -> Tensor:
-    """A local environment observed twice in a drawing is still a single event."""
     values = codes.sort(dim=-2).values
     values[..., 1:, :].masked_fill_(values[..., 1:, :] == values[..., :-1, :], 0)
     return values.contiguous()
 
 
 def ion_cells(ions: Tensor, valid: Tensor) -> Tensor:
-    """Present fragment and signed loss cells. Multiple hits contribute their strongest share."""
     address = ions[..., :2].round().long().remainder(2048)
     address = address + torch.arange(2, device=address.device) * 2048
     value = ions[..., 3].masked_fill(~valid, 0.0).sqrt()
@@ -48,12 +44,6 @@ class Moments:
 
 
 def estimate(events: Tensor, target: Tensor, cells: Tensor, k: int) -> Moments:
-    """Per-feature Fisher diagonal and score, with ion interactions.
-
-    events is [owners, vocab, (expected, uniform, target)] for binary features.
-    An outside-support observation trains only the null model. Its chemical
-    identity is neither a positive nor an implicit negative.
-    """
     active = (target != k).float()[:, None]
     p, u, t = events.unbind(-1)
     p = torch.where(u > 1 - 0.5 / k, 1.0, p.clamp(0.0, 1.0)) * active
@@ -70,7 +60,6 @@ class Memory:
     interaction: Tensor
 
     def table(self, cells: Tensor) -> Tensor:
-        """Lookup signed spectral corrections and graph evidence for one query batch."""
         signal = _mm(F.normalize(cells, dim=1), self.interaction).reshape(len(cells), -1, 3)
         static = self.graph.expand(len(cells), -1, -1)
         return torch.cat((static, signal), -1).contiguous()
@@ -126,7 +115,6 @@ def design(arm: str, energy: Tensor, context: Tensor, provenance: Tensor) -> Ten
 
 
 def null_features(z: Tensor, valid: Tensor, native: Tensor, ions: Tensor) -> Tensor:
-    """No truth-, source- or candidate-ID-dependent service features."""
     n = valid.sum(1).float()
     top = z.masked_fill(~valid, -torch.inf).topk(2, 1).values
     gap = torch.where(n > 1, top[:, 0] - top[:, 1], 0.0)
@@ -165,7 +153,6 @@ def objective(design, valid, target, w):
 
 
 def derivatives(x, valid, y, w):
-    """Conditional logit Hessian as a sum of within-menu covariances."""
     z = _linear(x, w).masked_fill(~valid, -torch.inf)
     p = z.softmax(1)
     logp = z.log_softmax(1)
@@ -178,7 +165,6 @@ def derivatives(x, valid, y, w):
 
 
 def solve(x: Tensor, valid: Tensor, y: Tensor, *, initial: float = 1.0) -> tuple[Tensor, list[float]]:
-    """Damped Newton fit with one unit of precision on standardized effects."""
     width = x.size(-1)
     x = (x - x[:, :1]).masked_fill(~valid[..., None], 0).contiguous()
     scale = (x.flatten(0, 1).square().mean(0)).sqrt()

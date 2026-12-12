@@ -1,5 +1,3 @@
-"""SpecDuel: comparative set-arbitrator with absent-peak falsification and WL structural difference attention."""
-
 from casmi.specduel.model import (
     ChemAdapter,
     ComparativeArbitrator,

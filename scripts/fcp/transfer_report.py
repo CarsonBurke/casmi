@@ -1,9 +1,3 @@
-"""Paired transfer readouts with TensorBoard metrics and a compact evidence report.
-
-This reports fixed headline, historical joint composition/obscurity and cost
-gates when a bound cost record is supplied. Query RR averages across jitter fits rather than
-averaging candidate scores and silently turning the contrast into an ensemble.
-"""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +22,6 @@ def digest(path):
 
 
 def subset_weights(population: pl.DataFrame, subset: pl.DataFrame) -> pl.DataFrame:
-    """Retain frozen within-cell weight ratios and original pool/class masses."""
     if population['qid'].n_unique() != len(population) or subset['qid'].n_unique() != len(subset):
         raise ValueError('query populations must contain unique IDs')
     if not set(subset['qid']) <= set(population['qid']):
@@ -43,7 +36,6 @@ def subset_weights(population: pl.DataFrame, subset: pl.DataFrame) -> pl.DataFra
 
 
 def paired_summary(q: pl.DataFrame, values: np.ndarray, replicates: int = 10000) -> dict:
-    """Molecule/query paired resampling, fixed cells, uncertainty separate from jitter."""
     if values.shape != (len(q), len(SYSTEMS)) or not np.isfinite(values).all():
         raise ValueError('finite query x system reciprocal ranks required')
     if q['metric_key'].n_unique() != len(q):
@@ -79,12 +71,6 @@ def paired_summary(q: pl.DataFrame, values: np.ndarray, replicates: int = 10000)
 
 def posterior_summary(q: pl.DataFrame, worlds: np.ndarray, posterior: dict,
                       weights_at: np.ndarray, replicates: int = 10000) -> dict:
-    """Historical joint composition/obscurity integration with paired query noise.
-
-    NP/PUB are reserved outer IDs; U uses separately declared e180/C2 diagnostics.
-    Zero Z is inherited from the historical calibration, not new reach evidence.
-    Worlds are default and cleared reciprocal ranks, before the fixed .22 mixture.
-    """
     components = tuple(str(c) for c in posterior['components'])
     if components != ('C1', 'C1n', 'C2', 'C2n', 'U', 'C3', 'Z'):
         raise ValueError('historical posterior components differ')
@@ -145,7 +131,6 @@ def posterior_summary(q: pl.DataFrame, worlds: np.ndarray, posterior: dict,
 
 
 def deployment_gates(posterior_metrics, pub_metrics, cost_record):
-    """Prespecified checks; incomplete cost evidence never silently passes."""
     result = {}
     for arm in SYSTEMS[1:]:
         prefix = f'{arm}_minus_w1'
@@ -372,7 +357,7 @@ def report(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--bootstrap', type=int, default=10000)
     report(parser.parse_args())

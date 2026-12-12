@@ -1,5 +1,3 @@
-"""Integrated charge and analytic gradient on padded, repeated, cyclic graphs."""
-
 import numpy as np
 import pytest
 import torch

@@ -1,5 +1,3 @@
-"""Publish one broad exclusion vector for reference-library work. No assignment labels."""
-
 from pathlib import Path
 
 import numpy as np

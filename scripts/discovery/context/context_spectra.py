@@ -1,5 +1,3 @@
-"""Raw receiver ambiguity of measured rivals under matched acquisition conditions."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ PIN = "63dc62428db5d1a9211889dfd114c754eced44712025d027cc46f7b6605e49a4"
 
 
 def reciprocal(sid, target):
-    """Return candidate positions for both directions exactly once per pair."""
     n, k = sid.shape
     active = np.flatnonzero(target < k)
     truth = sid[active, target[active]]
@@ -88,7 +85,6 @@ def roster():
 
 
 def groups(owner, n, meta, ce):
-    """Index exactly the known protocols of the earlier complete-bundle comparison."""
     obs = exchange.signatures(owner, n, meta, ce)
     protocol = [{} for _ in range(n)]
     for scan, (i, fields, energies) in enumerate(zip(owner, meta, ce, strict=True)):
@@ -99,7 +95,6 @@ def groups(owner, n, meta, ce):
 
 
 def paired_scans(protocol, rows):
-    """Expand only within-protocol comparisons and count repetitions within each owner."""
     across, repeated, index, library = [], [], [], []
     for i, (a, b) in enumerate(rows):
         for key in sorted(protocol[a].keys() & protocol[b].keys()):
@@ -230,7 +225,6 @@ MATCH_SHA = "22cab60c80668cf7c88808764421a8ef90a6220aaa723294663a68fb80e93583"
 
 
 def average(ids, quantity, n):
-    """Arithmetic mean over known observations, retaining unavailable coordinates."""
     available = np.isfinite(quantity)
     total = np.bincount(ids[available], quantity[available], minlength=n)
     count = np.bincount(ids[available], minlength=n)
@@ -238,7 +232,6 @@ def average(ids, quantity, n):
 
 
 def paired_average(bundle, across, values, n):
-    """Each acquisition protocol gets one vote, even after repeated scans."""
     by_protocol = average(across[:, 0], values, len(bundle))
     return average(bundle, by_protocol, n), by_protocol
 
@@ -327,7 +320,6 @@ def margins(pool):
 
 
 def assignment(delta, band):
-    """Sum the two opposing margins. A static score cancels exactly."""
     total = delta.sum(1)
     hit = (total > band) + 0.5 * (np.abs(total) <= band)
     return dict(

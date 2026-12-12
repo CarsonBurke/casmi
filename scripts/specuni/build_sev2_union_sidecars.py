@@ -1,24 +1,3 @@
-"""Build strictly V4-clean `SpecEmbed-ANN v2` (`406k library_open_v2`) Union-RAG `LibrarySidecar`s.
-
-Produces drop-in `iso-rag-sidecar-v3` directories (`width=25, peak_width=4`) for:
-  - `s3_fit` (`20,658` bags bound to `S3_STRICT_DIR` + `KMINE2_SPECTRA` + `KMINE2_PACKED`)
-  - `w1`     (`2,750` bags bound to `wide-donors/w1-input` + `w1-packed`)
-  - `np500`  (`975` bags bound to `wide-donors/np500-k128-input` + `read-table`)
-  - `h1`     (`308` bags bound to `wide-donors/h1-k128-input` + `read-table`)
-
-Two-stage compute discipline (never hold GPU during CPU packing):
-  1. `ann`:  GPU (~25s, ~1.5 GiB VRAM) — encode unique query bags once with `SpecEmbed-ANN v2`
-             and retrieve top-128 exact FP16 cosine neighbors from `data/cache/specembed_ann_v2_library_open_v2/`.
-  2. `pack`: CPU (`scripts/host/cpujob --mem 14G --threads 8`) — merge `SpecEmbed-v2` (top-32) +
-             V4-clean `FlashHybrid` (top-16) via exact live serving RRF (`rrf_k=10.0, sim=min(0.999, 2*sc)`),
-             enforce strict V4 zero-exposure (`v4_blocked`, `truth_keys`, `exclude_same_lib`, `quarantine_donors`),
-             verify `v4_leak_check == 0`, pack sharded `iso-rag-sidecar-v3` arrays in parallel, validate via
-             `LibrarySidecar.open(..., donor_readout=True, flash_analog=True)`, and audit pure-analog
-             `mean_max_tan` / `T70` / `T85` gain vs old `108k` Flash sidecars.
-
-Strict compliance: ZERO NIST, ZERO `pc_sids`, NEVER touches sealed `H2`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -123,7 +102,6 @@ def copy_component_maps(
     query_rows: np.ndarray,
     ref_rows: np.ndarray,
 ) -> tuple[dict[int, int], dict[int, int]]:
-    """Return `(q_row -> comp_id, r_row -> comp_id)` under the exact `quarantine_donors` copy predicate."""
     query = _rows(query_rows, len(query_store))
     ref = _rows(ref_rows, len(reference_store))
     if not len(query) or not len(ref):
@@ -233,7 +211,6 @@ def panel_specs(data_root: Path) -> dict[str, PanelSpec]:
 
 
 def build_valid_adduct_mask(store: SpectrumStore) -> np.ndarray:
-    """Boolean mask over `adduct_id` values that pass `_scan_to_ion`."""
     n = len(store.adducts.names)
     ok = np.zeros(n, dtype=bool)
     for i, name in enumerate(store.adducts.names):
@@ -249,13 +226,6 @@ def build_lib_key_row_index(
     keys_df: pl.DataFrame,
     valid_smiles: set[str],
 ) -> tuple[dict[str, tuple[int, str, str, str]], dict[str, list[tuple[str, int, int, int]]], np.ndarray]:
-    """Build compact per-key lookup of HR valid rows grouped by canonical library.
-
-    Returns:
-      - `key_meta`: `key -> (mol_id, smiles, formula, key)` for every valid cached key
-      - `key_lib_rows`: `key -> list[(canon_lib, pos_row, neg_row, any_row)]` (rows >= 0 or -1)
-      - `row_canon_lib`: 1D object array of canonical library name per physical row in `ref_store`
-    """
     adduct_ok = build_valid_adduct_mask(ref_store)
     aids = ref_store.adduct_id
     pmz = ref_store.precursor_mz
@@ -324,7 +294,6 @@ def pick_lib_row(
     valid_row_mask: np.ndarray,
     key_lib_rows: dict[str, list[tuple[str, int, int, int]]],
 ) -> int:
-    """Pick a valid HR `lib_row` for `key`, strictly avoiding `forbidden_libs` when provided."""
     pref = default_neg if (neg_only and default_neg >= 0) else (default_pos if (not neg_only and default_pos >= 0) else default_rep)
     if pref >= 0 and valid_row_mask[pref] and (not forbidden_libs or (str(row_canon_lib[pref]) not in forbidden_libs)):
         return int(pref)
@@ -369,11 +338,6 @@ def merge_bag_union_donors(
     out_top: int = UNION_PRE_QUARANTINE_TOP,
     rrf_k: float = RRF_K,
 ) -> tuple[list[tuple[str, int, float, str]], dict[str, int]]:
-    """Merge SpecEmbed-v2 + FlashHybrid hits via exact serving RRF with strict V4 + same-lib gating.
-
-    Returns `(ranked_list, counts)` where each item is `(key, lib_row, sim, source)` with
-    `source in {"se_only", "fl_only", "both"}`.
-    """
     se_k: list[str] = []
     se_s: list[float] = []
     se_row_map: dict[str, int] = {}
@@ -490,7 +454,6 @@ def _cached_formula(text: str) -> np.ndarray:
 
 
 def _pack_chunk(task: tuple) -> dict:
-    """Pack one contiguous chunk of bags into native LibrarySidecar v3 arrays."""
     (
         bag_ids_chunk,
         bag_spectra_chunk,
@@ -631,7 +594,6 @@ def build_sidecar_v3_parallel(
     peak_width: int = PEAK_WIDTH,
     workers: int = 8,
 ) -> LibrarySidecar:
-    """Parallel sharded `iso-rag-sidecar-v3` packer producing bit-exact `LibrarySidecar` arrays."""
     bags_s = bags.select(pl.col("bag_id").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64))).sort("bag_id")
     cands_s = (
         candidates.select(
@@ -783,7 +745,6 @@ def write_sidecar_v3(
     graph_dir: Path,
     extra_meta: dict,
 ) -> dict:
-    """Persist `iso-rag-sidecar-v3` with exact input digests matching `LibrarySidecar.open`."""
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     if out_dir.exists():
         raise FileExistsError(out_dir)
@@ -830,7 +791,6 @@ def pure_analog_donor_quality(
     key_to_smiles: dict[str, str],
     workers: int,
 ) -> dict:
-    """Compute pure-analog (`donor_key != truth_key`) `mean_max_tan`, `T70`, `T85` over top-25 donors."""
     tb = truth_bags.select(pl.col("bag_id").cast(pl.Int64), pl.col("truth_key").cast(pl.String)).filter(
         pl.col("truth_key").is_not_null() & (pl.col("truth_key").str.len_bytes() == 14)
     )
@@ -881,7 +841,6 @@ def pure_analog_donor_quality(
 
 
 def cmd_ann(args: argparse.Namespace) -> None:
-    """GPU stage (~25s): encode unique query bags and save top-`overfetch` SpecEmbed-v2 ANN hits."""
     import torch
 
     from casmi.analogs_embed import (
@@ -969,7 +928,6 @@ def cmd_ann(args: argparse.Namespace) -> None:
 
 
 def cmd_pack(args: argparse.Namespace) -> None:
-    """CPU stage: V4-clean RRF merge, `quarantine_donors`, parallel `iso-rag-sidecar-v3` pack & quality audit."""
     t0 = time.monotonic()
     workers = compile_cache.pool_size(args.workers)
     data_root = check_unsealed(args.data_root.resolve())
@@ -1370,7 +1328,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_ann = sub.add_parser("ann")

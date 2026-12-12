@@ -1,5 +1,3 @@
-"""Project signed measured analogs onto the SpecWorld Stage 1 acquisition roles."""
-
 from __future__ import annotations
 
 import json
@@ -92,7 +90,6 @@ def fit_donors(fit):
 
 
 def writer_roles(fit, measured):
-    """Crosswalk only archive endpoints whose complete aggregates are V4-admitted."""
     meta = json.loads((BANK / "meta.json").read_text())
     guard = json.loads((WRITER / "fit_guard.json").read_text())
     if (meta["version"] != "v4_clean_self_contained_modcos_modent"
@@ -169,8 +166,6 @@ def _select_analog_slots(owners, candidates, scans, valid, rows, identities,
 
 
 class FitAnalogs:
-    """At most eight measured donors from the certified part of the cached K32 nominations."""
-
     def __init__(self, fit, *, max_peaks=ANALOG_PEAKS):
         self.fit = fit
         self.spectra = AnalogSpectra(fit.raw, max_peaks)
@@ -231,8 +226,6 @@ class FitAnalogs:
 
 
 class HeldAnalogs:
-    """Read signed acquisition-bound Flash donors for every held right or permuted lane."""
-
     def __init__(self, data, held_keys, panels, inputs, *, max_peaks=ANALOG_PEAKS, max_analogs=L):
         self.donors = DonorBank(data, held_keys)
         self.spectra = AnalogSpectra(self.donors.store, max_peaks)

@@ -1,5 +1,3 @@
-"""Measure whether independently enlarged inverse projections occupy new directions."""
-
 import argparse
 import json
 from pathlib import Path
@@ -23,7 +21,6 @@ BASELINE = "1b260aa505b0630f218e01bdbcb45473cba10c54a0bbe124fab16e75beb0fe6a"
 
 
 def geometry(mass, odds, query, structure):
-    """Summarize M Lᵀ and M Qᵀ W without materializing either tall product."""
     a = (mass.T @ mass).double()
     b = (odds.T @ odds).double()
     d = (structure @ structure.T).double()
@@ -80,7 +77,7 @@ def main():
     pin = parser.parse_args().fit
     require(
         data.digest(tower_weights.__file__)
-        == "692b9285bbb1dad5a0967e7ea7ad2c125b0c9afe91583329ac0eb5775df876f1",
+        == "0c756c99fa07070ea8c6dd8d0d9e5da317964275a0edff5aa5de79479515f3f4",
         "changed diagnostic",
     )
     torch.set_num_threads(grant())

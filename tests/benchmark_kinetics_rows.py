@@ -1,20 +1,3 @@
-"""The kinetics emission's row path (`casmi.forward.kinetics.Emission.row_logits`: logits, energy normaliser, energy
-mixture, isotope shares, detection, the sorted sub-row permutation) on a real training batch; run through mlq only
-(GPU). Disposable random row terms: no quality evidence.
-
-  capture  one step's batch of a ladder's plan (its first combined step, as the trainer collates it) into a file:
-           the static buffer and its `OmniShape`
-  time     per path (the dense reference, the fused kernels), fwd + bwd compiled (fullgraph, static shapes) and captured in a CUDA graph: median ms over
-           --reps replays, peak memory, and the logits and their gradients' max |difference| against the first path
-
-  tune     per kernel of the fused path (`casmi.kernels.kinetic_rows.TILES`), rows per program x warps: median ms
-           over --reps launches, registers and spills (the fused path's inputs on the batch, eager)
-
-  python tests/benchmark_kinetics_rows.py capture --ladder omni --rank-pairs 3000000 --out BATCH.pt
-  python tests/benchmark_kinetics_rows.py time --batch BATCH.pt --out RESULT.json
-  python tests/benchmark_kinetics_rows.py tune --batch BATCH.pt --out RESULT.json
-"""
-
 from __future__ import annotations
 
 import argparse

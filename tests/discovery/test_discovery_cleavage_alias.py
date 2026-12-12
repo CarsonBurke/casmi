@@ -1,5 +1,3 @@
-"""Exact invariants on individual directed cuts and complete candidate supports."""
-
 from types import SimpleNamespace
 
 import numpy as np

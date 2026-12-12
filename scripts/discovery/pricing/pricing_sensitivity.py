@@ -1,10 +1,3 @@
-"""Finite-mixture arithmetic for a frozen ranking contrast.
-
-No query rows or learned parameters. The caller supplies means and mass
-constraints. Every bound assumes transport of conditional means within each
-cell, with no claim that the scenario is observable from an input.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +18,6 @@ def probability(x):
 
 
 def crossing(a, b):
-    """Strict gain at some shares of the second population, with exact indifference distinguished."""
     require(np.isfinite([a, b]).all(), "nonfinite endpoint")
     root = None
     if abs(a - b) <= TOL:
@@ -42,8 +34,6 @@ def crossing(a, b):
 
 @dataclass(frozen=True)
 class MaskedPools:
-    """Two source pools crossed with two answer routes. Other includes every miss."""
-
     np_other: float
     np_writer: float
     e180_other: float
@@ -53,7 +43,6 @@ class MaskedPools:
         require(all(-1 <= v <= 1 for v in vars(self).values()), "invalid RR difference")
 
     def effect(self, enveda, writer, joint):
-        """Conditional masked RR difference for known marginals and their intersection."""
         e, w = probability(enveda), probability(writer)
         require(max(0, e + w - 1) - TOL <= joint <= min(e, w) + TOL, "impossible intersection")
         return float(
@@ -64,7 +53,6 @@ class MaskedPools:
         )
 
     def bounds(self, member, masked, enveda, writer):
-        """Sharp interval if only P(Enveda | masked) and P(writer-only | masked) are supplied."""
         e, w, m = probability(enveda), probability(writer), probability(masked)
         require(-1 <= member <= 1, "invalid member effect")
         lo, hi = max(0, e + w - 1), min(e, w)
@@ -84,7 +72,6 @@ class MaskedPools:
 
 
 def mix(cells, masses):
-    """Apply one explicit distribution to every observed rate. Fail on unsupported mass."""
     require(set(cells) == set(masses) and len(cells) > 0, "unmatched groups")
     require(abs(sum(masses.values()) - 1) < TOL and min(masses.values()) >= 0, "invalid scenario")
     names = set(next(iter(cells.values())))
@@ -93,11 +80,6 @@ def mix(cells, masses):
 
 
 def envelope(values, reference, fixed=None):
-    """Exact finite-support LP intervals and minimum total variation to erase the reference sign.
-
-    fixed is an optional sequence of cell vectors whose weighted means must
-    equal the means under the supplied reference. Return optima, never weights.
-    """
     from scripts.discovery.rank_transport import contamination
     from scripts.discovery.transport_bounds import solve
 
@@ -148,8 +130,7 @@ def envelope(values, reference, fixed=None):
 
 
 def main():
-    """Evaluate externally specified rates and marginals without the CASMI archive."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--member", type=float, required=True, help="member mean RR change")
     parser.add_argument("--masked", type=float, required=True, help="total masked share")
     parser.add_argument("--enveda", type=float, required=True, help="Enveda share within masked")

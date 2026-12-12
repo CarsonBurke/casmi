@@ -1,5 +1,3 @@
-"""Independent mixed-route scalar and parameter checks on signed TRAIN observations."""
-
 import argparse
 import json
 from time import perf_counter
@@ -59,7 +57,7 @@ def check(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     args = parser.parse_args()
     with usage.Scope() as scope:

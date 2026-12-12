@@ -1,5 +1,3 @@
-"""Materialize a single fit-only conditional choice tape shared across treatments."""
-
 from __future__ import annotations
 
 import hashlib
@@ -42,7 +40,6 @@ def source(owners):
 
 
 def alternatives(cap, atom, partner, observed):
-    """Conditional prediction features without any label or owner inputs."""
     keys, roots, label, ends, kind = graph.sites(cap, atom)
     if len(keys) < 2:
         return None

@@ -1,5 +1,3 @@
-"""Post-issue, exposed-only ranking diagnostics for the new physical competition."""
-
 from __future__ import annotations
 
 import argparse
@@ -123,7 +121,6 @@ def concentration(m, slot, rows, losses):
 
 
 def movement(role, labels, old, new, fixed, a, b):
-    """Exact charge for price movement on retained originals and for changed candidate sets."""
     common = old["match"] & new["match"]
     gained = ~old["match"] & new["match"]
     lost = old["match"] & ~new["match"]
@@ -292,7 +289,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=reader.ROLES)
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

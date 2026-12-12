@@ -1,5 +1,3 @@
-"""Paired family uncertainty and matched comparisons for the frozen incidence reporter."""
-
 from __future__ import annotations
 
 import json
@@ -101,7 +99,6 @@ def population(ids):
 
 
 def matched_pairs(y, labels):
-    """Lists of positive and negative owners within each jointly supported stratum."""
     groups = []
     for cell in np.unique(labels):
         here = labels == cell
@@ -114,7 +111,6 @@ def matched_pairs(y, labels):
 
 
 def pair_auc(score, pairs, weights):
-    """Strictly greater wins, ties split. Row 0 contains the observed owner weights."""
     numerator = np.zeros(len(weights))
     denominator = np.zeros(len(weights))
     for pos, neg in pairs:

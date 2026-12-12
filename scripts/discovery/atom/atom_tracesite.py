@@ -1,5 +1,3 @@
-"""Threshold replication on placement adaptation."""
-
 from scripts.discovery import atom_orbit as parent
 from scripts.discovery import atom_trace as trace
 

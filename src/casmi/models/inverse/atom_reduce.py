@@ -1,18 +1,9 @@
-"""Log-mean-exp atom evidence, accumulated across scans with learned weights.
-
-Each (owner, head, candidate) program sees a complete set of observed ions.
-Within each ion, subtract the maximum over live atoms before exponentiation.
-Recompute the normalizer in backward. Dot gradients are local. The only
-shared gradient, acquisition influence, sums candidate partials in fixed order.
-"""
-
 import torch
 import triton
 import triton.language as tl
 
 
 def reference(dots, valid, influence, scale=1.0):
-    """FP32 oracle. Empty candidates have identically zero evidence."""
     b, _, _, k, n = dots.shape
     mask = valid.view(b, 1, 1, k, n)
     count = mask.sum(-1)
@@ -112,7 +103,6 @@ class _Evidence(torch.autograd.Function):
 
 
 def evidence(dots, valid, influence, scale=1.0):
-    """[B,H,P,K,L] dot products, [B,K,L] valid atoms and [B,P,H] weights → FP32 [B,K,H]."""
     b, h, p, k, n = dots.shape
     if (
         valid.shape not in ((b, k, n), (b * k, n))

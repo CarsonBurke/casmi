@@ -1,9 +1,3 @@
-"""Observed ions under two candidate graphs. Only `presence_labels` sees a second spectrum.
-
-All graph inputs come from the existing molstore. Positions in a pair are never
-features. Each graph can be scored on an arbitrary single observation.
-"""
-
 from __future__ import annotations
 
 import heapq
@@ -65,8 +59,6 @@ EVIDENCE = (
 
 @dataclass
 class Observations:
-    """A ragged query-only peak list. The offset array includes the final length."""
-
     off: np.ndarray
     mz: np.ndarray
     weight: np.ndarray
@@ -140,7 +132,6 @@ def observations(sp: PackedSpectra, ids: np.ndarray) -> Observations:
 
 @njit(cache=True)
 def presence_labels(ids, offsets, peaks, off, mz, w):
-    """Alternate scans of known owners X and Y. The other packed scan supplies only co-detection."""
     target = np.empty(len(peaks), np.int64)
     for j in range(len(ids)):
         rival = ids[j ^ 1]
@@ -162,7 +153,6 @@ def presence_labels(ids, offsets, peaks, off, mz, w):
 
 @njit(cache=True, nogil=True)
 def _paths(n_formulas, atoms, bonds, types, cuts, cut_bonds, frag_formula):
-    """Compress equivalent cuts once per graph, before seeing any measured peaks."""
     paths = np.zeros((n_formulas, 10), np.float32)
     for f, u in enumerate(frag_formula):
         k = int(cuts[f])
@@ -186,11 +176,6 @@ def _paths(n_formulas, atoms, bonds, types, cuts, cut_bonds, frag_formula):
 
 @njit(cache=True, nogil=True)
 def _match(mz, charge, carrier, carrier_h, mass, formulas, order, paths, out):
-    """Merge sorted formulas and a single sorted observation under each v10 emission channel.
-
-    Reuse Forward's elemental validity and offsets. The selected peaks are already
-    below the precursor. There is no candidate-independent dense [formula, ion] grid.
-    """
     if len(mz) == 0:
         return
     sign = 1 if charge > 0 else -1

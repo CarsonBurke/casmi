@@ -1,5 +1,3 @@
-"""Stage a small private path-reader revision against the already verified catalogue."""
-
 import hashlib
 import json
 from pathlib import Path

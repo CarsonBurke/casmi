@@ -1,5 +1,3 @@
-"""Score the operator law only after every family-held half has been sealed."""
-
 import numpy as np
 from scipy.special import expit
 from scipy.stats import rankdata

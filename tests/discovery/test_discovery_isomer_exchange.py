@@ -1,5 +1,3 @@
-"""Fixed measured-owner geometry, paired margins and dependent families."""
-
 from types import SimpleNamespace
 
 import numpy as np

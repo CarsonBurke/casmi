@@ -1,5 +1,3 @@
-"""Grade already issued peak-allocation interventions. Never called by the physical model."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -21,7 +19,6 @@ CONTRASTS = {
 
 
 def grade(scores, keys, truth):
-    """Expected RR at 25, tie-aware top-one credit and truth-minus-best-rival margin."""
     truth = np.asarray(truth, dtype=bool)
     k = len(keys)
     if (
@@ -68,7 +65,6 @@ def _describe(delta, weights):
 
 
 def summarize(results, grading):
-    """Share paired formula resamples across every arm, head and subgroup."""
     if not results:
         raise ValueError("No scored cases")
     outcomes = []

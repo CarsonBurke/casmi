@@ -1,5 +1,3 @@
-"""Dense, ID-free inference for the guarded multi-key C3 policy."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ def standardize(x: np.ndarray, mean: np.ndarray, scale: np.ndarray) -> np.ndarra
 
 
 def conditional_p(v: np.ndarray, owner: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Give exact keys a shared normalizer with an unissued state of logit zero."""
     max_per = np.zeros(n)
     np.maximum.at(max_per, owner, v)
     exp = np.exp(v - max_per[owner])
@@ -62,14 +59,12 @@ def conditional_p(v: np.ndarray, owner: np.ndarray, n: int) -> tuple[np.ndarray,
 
 
 def risk_basis(z: np.ndarray) -> np.ndarray:
-    """Bound squared and cross features for robust, compact displacement regression."""
     h = np.tanh(z)
     a, b = np.triu_indices(h.shape[1])
     return np.column_stack((np.ones(len(h)), h, h[:, a] * h[:, b]))
 
 
 def positions(gaps: np.ndarray) -> np.ndarray:
-    """Map requested incumbent slots to final ranks, accounting for earlier insertions."""
     ranks = np.zeros((len(gaps), len(ACTIONS), CAP), dtype=np.int32)
     for i, a in enumerate(ACTIONS[1:], 1):
         ranks[:, i, :len(a)] = gaps[:, [SLOTS.index(s) for s in a]] + np.arange(len(a))
@@ -104,8 +99,6 @@ def _vector(d: dict, name: str, shape: tuple[int, ...]) -> np.ndarray:
 
 
 class Placement:
-    """The deployable artifact stores aggregate fitted coefficients without calibration queries."""
-
     def __init__(self, config: dict):
         if config.get("format") != FORMAT or tuple(config.get("features", ())) != FEATURES:
             raise ValueError("invalid C3 calibration feature contract")
@@ -133,7 +126,6 @@ class Placement:
         return p, loss
 
     def plan(self, candidates: pl.DataFrame, requests: pl.DataFrame) -> pl.DataFrame:
-        """Select exact keys and slots for a validated single-acquisition roster."""
         if candidates.select(KEYS).is_duplicated().any() or requests["qid"].is_duplicated().any():
             raise ValueError("C3 plan requires unique query/key pairs")
         query = requests.sort("qid")

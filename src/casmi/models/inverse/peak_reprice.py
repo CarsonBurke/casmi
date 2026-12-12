@@ -1,5 +1,3 @@
-"""Normalize an isomer residual after resolving aliases on the final formula support."""
-
 import numpy as np
 
 

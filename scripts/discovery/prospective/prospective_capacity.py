@@ -1,5 +1,3 @@
-"""Census, never a draw. Estimate chemistry support left after training and exposure exclusions."""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,6 @@ PROJECTION = ROOT / "eligible.npz"
 
 
 def matching(left, right):
-    """Maximum number of distinct pairs sharing neither endpoint, no assignment disclosed."""
     require(left.ndim == 1 and left.shape == right.shape, "wrong incidence")
     if not len(left):
         return 0
@@ -56,7 +53,6 @@ def history(owners):
 
 
 def references(parent, source):
-    """Different library identifier is an upper bound before mirror and carrier checks."""
     require(sha(LIBRARY_META) == panel_spectra.LIBRARY_META, "wrong open source")
     pools = (
         pl.scan_parquet(LIBRARY_META)

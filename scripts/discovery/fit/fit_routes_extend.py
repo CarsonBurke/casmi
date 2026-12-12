@@ -1,5 +1,3 @@
-"""Issue only missing FIT carrier branches. Splice the authenticated first wave by owner."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ WAVE = "4ac4cf7837abb3315c55b96775f9b5ba0dbedb53ae631424a718f505512a5d1e"
 
 
 def weave(shape, keep, prior, live):
-    """Recover raw order with two flat contiguous gathers, including unequal row widths."""
     counts = np.empty(shape, np.int32)
     counts[keep] = prior["counts"]
     counts[~keep] = live["counts"]

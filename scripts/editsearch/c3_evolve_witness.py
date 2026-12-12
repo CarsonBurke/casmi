@@ -1,11 +1,3 @@
-"""Audit same-drawing two-parent bridge reach after the C3 round-one slate is sealed.
-
-The truth's rooted cut signatures are lookup targets for an exact join. Only a
-complement from two distinct allowed parents is assembled and metric-keyed.
-The observed truth is never written to the parent fragment cache or used by the
-proposer. Alternate tautomer and Kekulé drawings are outside this lower bound.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -175,7 +167,7 @@ def _summary(rows: pl.DataFrame) -> list[dict]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--round1", type=Path, required=True)
     ap.add_argument("--support", type=Path, required=True)

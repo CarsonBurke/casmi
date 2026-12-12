@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v14-masscal (Per-Scan Signed-PPM Mass-Error Self-Calibration + Minor-Adduct Rebalance)."""
-
 from __future__ import annotations
 
 import sys
@@ -30,7 +28,6 @@ def test_backward_compat_flag_off() -> None:
 
 
 def test_step0_exact_parity_warm_start() -> None:
-    """Warm-starting a v7-arch model with `use_mass_self_cal=True` must be bit-exact (max_abs_diff == 0.0) at step 0."""
     torch.manual_seed(42)
     cfg_base = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -72,7 +69,6 @@ def test_step0_exact_parity_warm_start() -> None:
 
 
 def test_synthetic_8ppm_shift_calibration() -> None:
-    """On a +8.0 ppm systematic shift, delta_s_hat recovers +8.0 ppm and ppm_mad collapses to ~0.0 ppm."""
     Q = 9
     peak_spec = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 2], dtype=torch.long)
     spec_valid = torch.tensor([True, True, True, False], dtype=torch.bool)
@@ -106,7 +102,6 @@ def test_synthetic_8ppm_shift_calibration() -> None:
 
 
 def test_candidate_permutation_equivariance_and_fp16_finiteness() -> None:
-    """Permuting candidates must permute outputs identically, and FP16/BF16 must stay 100% finite."""
     torch.manual_seed(99)
     cfg = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -219,7 +214,6 @@ def test_adduct_rebalance_weights_and_param_groups() -> None:
 
 
 def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:
-    """v16-clean-phys: v7-arch + Head-1-only LatentCE + mass self-cal (NO prec_iso_obs/GF-NL/MolGraphormer)."""
     from casmi.specuni.losses import compute_specuni_loss
 
     torch.manual_seed(1616)

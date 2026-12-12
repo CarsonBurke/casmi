@@ -1,43 +1,3 @@
-"""Crossover proposals: joins of the single-cut pieces of a writer's draws under the query's formula.
-
-In the series-absent regime (novel_z clean z) writer A knows the pieces but not their arrangement: its 512 draws at
-the truth formula hold every BRICS fragment of the truth for .54 of queries and write the truth for .18. Single-cut
-crossover (`data/tmp/writer_20261120/novel_crossover.py`) makes the truth for .31 of z_other and .16 of z_np: one
-side of a single cut of one draw (`casmi.generate.products.cuts`; both sides of each cut are taken, the other side
-as the whole draw less the core) joined at its attachment to the complementary side of a cut of another, with the
-two sides' formulas summing to the query formula. A query's draws admit a median of about 14,000 such pairs.
-
-`build` enumerates them per query, orders the joins by donor rank (a join's key is the worse of its two pieces'
-best draw ranks, then the better), couples them in that order (`casmi.generate.cuts.couple`, RDKit sanitised),
-keys each product by InChIKey14 and keeps the first `--max-cands` distinct products that are none of the query's
-draws. Output `proposals.parquet`: qid, ik14, smiles, source ("draw": a distinct draw of A, by its sampled order;
-"cross": a join), rank (draw rank, or join order), key_hi, key_lo, is_true; assembled from `parts/QID.parquet`,
-written per query as it finishes (a rerun proposes only the queries without a part).
-
-    python -m casmi.absent.crossover build --out data/tmp/writer_20261120/xover --max-cands 20000 --workers 4
-    python -m casmi.absent.crossover cap --out data/tmp/writer_20261120/xover --n N   # proposals_N.parquet
-    python -m casmi.aligned.score cands --lists proposals --rows OUT/proposals_N.parquet --store OUT/cands_N
-    python -m casmi.aligned.score run --run runs/aligned/ab/novel-z --lists proposals --store OUT/cands_N --out OUT/a_N
-    python -m casmi.one.fread prepare --cands OUT/cands_N --queries Q.parquet --out OUT/f_N   (then read, finish)
-    python -m casmi.absent.crossover read --out data/tmp/writer_20261120/xover --n N
-
-`cap` keeps the draws and the first N crossover products, less any the hold-out's database bucket holds (they are
-scored there already). `read` ranks each query's truth among the bucket and the proposals by three scores:
-S1 = F + .1 x A_pmi (K1's clean-z pick, fixed), S2 = F, S3 = A canon. Arms: D (bucket + draws) and X (bucket +
-draws + crossover). Modes: C3, the truth a row only if proposed (the hold-out as it is), and C2, the truth listed
-in the bucket. RR@25 with expected ties; a null rival is level with the truth and a null or unproposed truth
-scores 0 (`casmi.aligned.holdout.bucket_ranks`' rule). The channel split: one offset on every proposal row's S1,
-chosen per absent share P on half the queries and read on the other (`read`).
-
-This is the placement redesign on out-of-fold writes: A never trained on a hold-out structure, F is an evidence
-score that knows nothing of who proposed a row (S2 has no self-preference at all; S1 carries A's spectral channel),
-and P(absent) enters as a separate term, the offset chosen for it.
-
-What was withheld: A trained under the novel_z hold-out (no training structure carries a half-core of a z truth or
-any structure of its series); the proposer sees only A's draws for the query and the query formula, nothing of the
-truth. The truth's formula is the query formula, as A's archived draws were made at it.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,16 +44,11 @@ def minus(a: Formula, b: Formula) -> Formula | None:
 
 
 def ik14(mol: Chem.Mol) -> str | None:
-    """The plain InChIKey14: a twentieth of `casmi.chem.metric_key`'s cost (no tautomer canonicalisation). Proposals
-    are deduplicated by it at build; the metric key is taken where it decides a rank (`read`)."""
     key = Chem.MolToInchiKey(mol)
     return key[:14] if key else None
 
 
 def truth_keys(smiles: str) -> frozenset[str]:
-    """Every plain InChIKey14 a drawing of the truth can have: those of `casmi.chem.truth_tautomers`, and its metric
-    key. A proposal is the truth (same metric key, `casmi.chem.TruthMatch`) exactly when its plain key is among
-    them, up to the enumerator's tautomer limit."""
     from casmi.chem import metric_key, truth_tautomers
 
     keys = {ik14(t) for t in truth_tautomers(smiles)} | {metric_key(smiles)}
@@ -101,7 +56,6 @@ def truth_keys(smiles: str) -> frozenset[str]:
 
 
 def pieces(draws: list[str]) -> dict[str, tuple[Formula, int]]:
-    """Every single-cut side of the draws: piece SMILES (attachment `*`) -> (formula, best draw rank, 1-based)."""
     out: dict[str, tuple[Formula, int]] = {}
     for rank, s in enumerate(draws, 1):
         m = Chem.MolFromSmiles(s)
@@ -121,7 +75,6 @@ def pieces(draws: list[str]) -> dict[str, tuple[Formula, int]]:
 
 
 def joins(draws: list[str], target: Formula) -> list[tuple[int, int, str, str]]:
-    """Formula-complementary piece pairs (key_hi, key_lo, a, b), each unordered pair once, by donor rank."""
     by_f: dict[Formula, list[tuple[str, int]]] = {}
     for p, (f, r) in pieces(draws).items():
         by_f.setdefault(f, []).append((p, r))
@@ -148,7 +101,6 @@ def _join(a: str, b: str) -> str | None:
 
 
 def _propose_part(task: tuple[int, list[str], str, int, str | None], parts: Path) -> tuple[int, float]:
-    """`propose` for one query, written to parts/QID.parquet (whole or not at all); its qid and CPU seconds."""
     tic = time.process_time()
     path = parts / f"{task[0]}.parquet"
     propose(task).write_parquet(path.with_suffix(".tmp"))
@@ -157,8 +109,6 @@ def _propose_part(task: tuple[int, list[str], str, int, str | None], parts: Path
 
 
 def propose(task: tuple[int, list[str], str, int, str | None]) -> pl.DataFrame:
-    """One query's proposals: its distinct draws, then up to `max_cands` new joins in donor-rank order, each marked
-    `is_true` against the truth's drawings (`truth_keys`; none given: all false)."""
     RDLogger.DisableLog("rdApp.*")
     qid, draws, target_formula, max_cands, truth = task
     truths = truth_keys(truth) if truth else frozenset()
@@ -194,8 +144,6 @@ MATE_SAMPLE = 250
 
 
 def panel() -> pl.DataFrame:
-    """The read's queries (qid, pool): clean z (z_np, z_other; series-absent by construction), clean z_series (a
-    training series member exists) and `MATE_SAMPLE` clean z_mate queries (a held z structure shares a half-core)."""
     t = pl.read_parquet(NOVEL / "truths.parquet").filter("clean").select("qid", "pool")
     mates = t.filter(pl.col("pool") == "z_mate").sort("qid")
     mates = mates.sample(min(MATE_SAMPLE, mates.height), seed=0)
@@ -261,8 +209,6 @@ def cap(out: Path, n: int) -> dict:
 
 
 def _scored(table: pl.DataFrame, a_dir: Path, f_path: Path) -> pl.DataFrame:
-    """`table` (qid, ik14, ...) with canon, pmi (A, table order, every row) and F (`casmi.one.fread`, table order
-    less its dropped queries)."""
     for name, col in (("writer_canon", "canon"), ("writer_pmi", "pmi")):
         a = pl.read_parquet(a_dir / f"{name}.parquet", columns=["qid", "ik14", "score"])
         assert a.height == table.height and (a["qid"] == table["qid"]).all() and (a["ik14"] == table["ik14"]).all(), name
@@ -273,8 +219,6 @@ def _scored(table: pl.DataFrame, a_dir: Path, f_path: Path) -> pl.DataFrame:
 
 
 def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> pl.DataFrame:
-    """Per query of `rows` (qid, is_true, prop, score columns): the truth's expected RR@25 under the weighted score,
-    each proposal row (`prop`) shifted by `offset` (+-inf: every proposal above or below every catalogue row)."""
     s = reduce(operator.add, [pl.col(c) * w for c, w in weights.items()])
     if np.isneginf(offset):
         s = pl.when("prop").then(s.fill_null(0.0) - 1e12).otherwise(s)
@@ -322,10 +266,6 @@ def _metric_keys(smiles: list[str]) -> list[str | None]:
 
 
 def _metric_dedupe(props: pl.DataFrame, catalogue: pl.DataFrame, workers: int = 4) -> tuple[pl.DataFrame, dict]:
-    """Proposals as the competition key sees them, where it decides a rank: each query's best `TOP` proposals under
-    every scorer get their metric key (`casmi.chem.metric_key`); a proposal whose metric key a catalogue row of its
-    query holds, or an earlier proposal (draws first, then join order) holds, is dropped. The rest keep their plain
-    key: a duplicate there sits below `TOP` other proposals, so below rank 25 unless the truth is too."""
     top = pl.lit(False)
     for w in SCORERS.values():
         sc = reduce(operator.add, [pl.col(c) * v for c, v in w.items()])
@@ -355,10 +295,6 @@ def _boot(d: np.ndarray, rng: np.random.Generator, boot: int) -> list[float]:
 
 
 def read(out: Path, n: int, boot: int = 2000) -> dict:
-    """Two modes per query. C3 (the hold-out as it is): the truth is a row only if proposed. C2 (the truth listed):
-    the bucket's inserted truth is a catalogue row and a proposal of the same key is dropped. A mixture at absent
-    share P reads P x C3 + (1 - P) x C2; the proposal offset is chosen per P on one half of the queries (by qid
-    parity) and read on the other, both ways."""
     q = panel()
     cols = ["qid", "ik14", "is_true", "canon", "pmi", "F", "prop"]
     bt = pl.read_parquet(BUCKET, columns=["qid", "ik14", "is_true"])
@@ -431,10 +367,6 @@ REACH_K = (1, 10, 25, 128, 512)
 
 
 def reach(out: Path, n: int) -> dict:
-    """Step 1, A alone: is the truth among each query's best k proposals when draws and crossover products are
-    ranked together by A's teacher-forced score (canon) or its spectral part (pmi), against the draws ranked alone
-    and A's direct rate (the truth among its distinct draws at all)? Each query's best `TOP` per score are keyed by
-    metric key first (`_metric_dedupe`, catalogue left out: within proposals only)."""
     q = panel()
     pt = pl.read_parquet(out / f"cands_{n}" / "table.parquet", columns=["qid", "ik14", "is_true"])
     props = pt
@@ -478,7 +410,7 @@ def reach(out: Path, n: int) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("build", "cap", "reach", "read"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--max-cands", type=int, default=20000)

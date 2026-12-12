@@ -1,5 +1,3 @@
-"""Run the signed fitted formula posterior on a label-free acquisition roster."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +35,6 @@ PAIR_SCHEMA = {"spectrum_row": pl.Int64, "foreign_row": pl.Int64, "foreign_precu
 
 def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: Path, out: Path,
             *, controls: bool = False, prefix: int | None = None) -> None:
-    """Predict from measured scan ordinals and immutable learned coefficients."""
     if prefix is not None and (prefix < 1 or controls):
         raise ValueError("a positive issuance prefix requires a prediction-only run")
     fit_path, feature_path = fitted / "manifest.json", features / "manifest.json"
@@ -126,7 +123,7 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("queries", "spectra", "fitted", "features", "index", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--controls", action="store_true", help="seal right and exact mass-only ranks on the same menu")

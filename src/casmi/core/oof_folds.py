@@ -1,12 +1,3 @@
-"""Canonical `skeleton_disjoint_v1` 4-fold OOF splitting and eval-panel skeleton exclusion.
-
-Matches `/home/marvin/Documents/repositories/casmi/.worktrees/spec2fp-v4-jointcov/scripts/casmi_one/train_spec2fp_v4.py`
-bit-for-bit on both:
-  1. `resolve_ik14_to_skel`: single zero-copy Numba chunked scan of `data/e2s/isomers/{ik14,skel}.npy`
-     taking `min(nonzero skel)` per normalized 14-char ASCII `ik14` (avoiding mass-window misses).
-  2. `oof_fold_for_skel_or_ik14`: `sha256(skel_u64_le_8b if skel != 0 else ik14_ascii_14b)[:8]_le % n_folds`.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -58,7 +49,6 @@ def oof_folds_for_skel_and_ik14(
     skel_u64: np.ndarray | None,
     n_folds: int,
 ) -> np.ndarray:
-    """Deterministic `skeleton_disjoint_v1` fold IDs `(N,) int32` matching `train_spec2fp_v4.py`."""
     arr = np.ascontiguousarray(ik14_arr)
     if arr.ndim == 2 and arr.dtype == np.uint8:
         s14 = arr.view("S14").reshape(-1)
@@ -200,7 +190,6 @@ def resolve_ik14_to_skel(
     isomers_dir: Path = Path("data/e2s/isomers"),
     chunk_size: int = 4_000_000,
 ) -> list[np.ndarray]:
-    """Resolve one or more `ik14` arrays to `uint64` skeleton IDs via ONE zero-copy chunked scan of `isomers`."""
     iso_dir = Path(isomers_dir)
     ik_path = iso_dir / "ik14.npy"
     sk_path = iso_dir / "skel.npy"
@@ -244,7 +233,6 @@ def parse_excluded_folds(
     *,
     n_folds: int,
 ) -> tuple[int, ...]:
-    """Parse single int, comma-separated string (`'0,1'`), or sequence of fold IDs into sorted unique ints."""
     nf = int(n_folds)
     if raw is None:
         return ()
@@ -281,7 +269,6 @@ def parse_excluded_folds(
 def normalize_eval_panel_paths(
     raw: Path | str | Sequence[Path | str] | None,
 ) -> tuple[Path, ...]:
-    """Normalize a single Path/str or sequence of Path/str (also splitting commas) into unique Paths."""
     if raw is None:
         return ()
     items = [raw] if isinstance(raw, (Path, str)) else list(raw)
@@ -305,12 +292,6 @@ def load_eval_panel_exclusions(
     *,
     isomers_dir: Path = Path("data/e2s/isomers"),
 ) -> tuple[set[bytes], set[int], set[str]]:
-    """Return `(eval_ik14_bytes, eval_nonzero_skel_ids, eval_metric_keys)` from one or more panel files.
-
-    Each path may be either:
-      - a `panel_meta.json` (`truth_ik14_by_uid`, `truth_key_by_uid`), or
-      - a `.parquet` table containing a `truth_ik14`, `ik14`, or `key` column (e.g. `extra_queries.parquet`).
-    """
     paths = normalize_eval_panel_paths(panel_meta_path)
     eval_ik_set: set[bytes] = set()
     eval_mk_set: set[str] = set()
@@ -360,7 +341,6 @@ def verify_zero_overlap(
     *,
     label: str = "train",
 ) -> None:
-    """Fail-closed check asserting 0 `ik14` overlap AND 0 non-zero `skel_id` overlap."""
     s14 = _as_ik14_u8(kept_ik14).view("S14").reshape(-1)
     sk = np.asarray(kept_skel, dtype=np.uint64).reshape(-1)
     kept_ik_set = {norm_ik14_bytes(x) for x in s14.tolist()} - {b""}

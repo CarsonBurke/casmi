@@ -1,5 +1,3 @@
-"""Issue two directed shift fits, fixed readout interventions and a scalar control."""
-
 from __future__ import annotations
 
 from functools import lru_cache

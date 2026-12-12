@@ -1,5 +1,3 @@
-"""Direct deletion on every exceptional 41404 drawing."""
-
 import numpy as np
 
 from casmi import usage

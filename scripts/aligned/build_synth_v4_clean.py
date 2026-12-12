@@ -1,23 +1,3 @@
-"""Build `synth_v4_clean`: 100% V3 copy-closed synthetic evidence store using Omni V4 kinetic forward teacher
-(`runs/omni/omni-np/v4-mle/ema_16477.pt`) strictly aligned to `wpack2_p128_guarded` (`fit_guard.json`).
-
-Zero-leak & physical fidelity upgrades over legacy `data/aligned/synth2`:
-  1. Teacher ancestry: cryptographically verified `runs/omni/omni-np/v4-mle/ema_16477.pt` (`completed_archive`:
-     7/7 zero exposure counters, full V3 physical-copy closure `85236609...`, `initializer=None`, `neutral_domain=True`,
-     17.36M scan draws including 4.99M public and 975k public NP; `np500` MRR@25 = 0.5854).
-  2. Condition pool: drawn strictly from `wpack2_p128_guarded`'s overlaid `s_role.npy` (NOT stale `spectra.parquet`),
-     verified 0 overlap against both `guard_rows.npy` and V3 `copy_guard blocked_roots`.
-  3. Target rows (`eligible.npy` + `rows.npy`): strictly disjoint from `pack.prior_held` and `guard_keys.parquet`:
-     100% of all unheld `prior_np` structures (355,088 NPs) + 100% of unheld heavy Bucket-2 non-NPs (74,290) +
-     1,000,000 uniformly sampled Bucket-0/1 non-NPs (`1,429,378` structures x 2 conditions = `2.86M` acquisitions).
-  4. Kinetic emission: exact stepped-CE Arrhenius mixture (`KineticEmission._kinetics` + `energy_normaliser`)
-     emitting monoisotopic fragment ions (gate-free, floor-free), keeping top `K=96` merged ions (`10 ppm / 1 mDa`;
-     captures >99% kinetic mass). Monoisotopic is default because `wdata.py::synth_peaks` draws ions via independent
-     Gumbel-top-K with independent template mass errors (`t_err`), which would corrupt coupled M/M+1/M+2 isotope ratios
-     and relative mass calibration; measured lossless scans + `drop_iso` teach true isotope physics instead. Optional
-     `--with-isotopes` uses `ppm=2.5` so `13C` (+1.003355) and `+H` (+1.007825, 4.47 mDa apart) stay resolved above 447 Da.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -108,9 +88,6 @@ DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/synth_v4_clean"
 
 @dataclasses.dataclass(frozen=True)
 class KineticSimShape:
-    """Thin wrapper over `BatchShape` adding the 4 lightweight index arrays needed by `OmniModel` (`row_formula`,
-    `row_mass`, `formula_mol`, `inst_mol_formula`) so `StaticBatch` & `GraphedForward` work out of the box."""
-
     base: BatchShape
 
     def fields(self) -> dict:
@@ -132,15 +109,6 @@ class KineticSimShape:
 
 
 class KineticForwardWrapper(nn.Module):
-    """Peak-free kinetic forward emission wrapper around an `OmniModel` (Q=off, R=off, lattice=off, emission='kinetics').
-
-    Outputs exact gate-free, floor-free log-probabilities and m/z for every `(item_row, item_col, isotope_order)`:
-      - `log_q`: (R * ISOTOPE_ORDERS, ITEMS) float32 (-inf where invalid)
-      - `mz_q`:  (R * ISOTOPE_ORDERS, ITEMS) float64
-      - `rs_q`:  (R * ISOTOPE_ORDERS,) int64 spectrum index
-    When `with_isotopes=False`, emits only monoisotopic order 0 `(R, ITEMS)`.
-    """
-
     def __init__(self, net: OmniModel, adducts: AdductVocab, *, with_isotopes: bool = True):
         super().__init__()
         assert net.cfg.emission == "kinetics" and net.query is None and not net.cfg.lattice
@@ -244,9 +212,6 @@ class KineticForwardWrapper(nn.Module):
 
 
 class KineticPackedRecords(IterableDataset):
-    """Like `casmi.aligned.synth.PackedRecords`, populating the 4 extra kinetic index arrays inside the `KineticSimShape`
-    flat buffer so zero extra device transfers are needed."""
-
     def __init__(self, source, spec_lo: np.ndarray, spec_n: np.ndarray, collator: Collator,
                  sim_shape: KineticSimShape, chunk: int = CHUNK):
         self.source, self.spec_lo, self.spec_n = source, spec_lo, spec_n
@@ -343,8 +308,6 @@ class KineticPackedRecords(IterableDataset):
 
 
 class KineticSimulation:
-    """Graphed CUDA pass of `KineticForwardWrapper` over `KineticPackedRecords` -> `(owner, state, ion_mz, ion_logp, failed)`."""
-
     def __init__(self, wrapper: KineticForwardWrapper, sim_shape: KineticSimShape, dataset: KineticPackedRecords,
                  workers: int, top_items: int, k: int, *, use_graph: bool = True):
         self.device = next(wrapper.parameters()).device
@@ -400,8 +363,6 @@ class KineticSimulation:
 
 
 def select_target_rows(pack: WriterPack, non_np_b0: int, non_np_b1: int, seed: int) -> np.ndarray:
-    """Deterministic subset of unheld prior rows: 100% unheld `prior_np` + 100% unheld Bucket-2 non-NP +
-    uniformly sampled Bucket-0 and Bucket-1 non-NP rows."""
     prior_held = np.asarray(pack.prior_held)
     prior_np = np.asarray(pack.prior_np)
     prior_len = np.diff(np.asarray(pack.prior_off))
@@ -434,7 +395,6 @@ def load_v4_teacher(ckpt: Path, adducts: AdductVocab, device: torch.device, *, w
 
 def guarded_e180_pool(pack: WriterPack, spectra: SpectrumStore, guard_rows: np.ndarray,
                       components: np.ndarray, blocked_roots: np.ndarray) -> np.ndarray:
-    """Strictly unguarded E180 timsTOF ROLE_TRAIN corpus spectrum IDs from `pack.s_role` (never stale `spectra.parquet`)."""
     sp_ids = pl.read_parquet(pack.path / "spectra.parquet", columns=["spec_id"])["spec_id"].to_numpy()
     tr_mask = (np.asarray(pack.s_role) & ROLE_TRAIN) > 0
     tr_ids = sp_ids[tr_mask]
@@ -451,7 +411,7 @@ def guarded_e180_pool(pack: WriterPack, spectra: SpectrumStore, guard_rows: np.n
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
     ap.add_argument("--guard-rows", type=Path, default=DEFAULT_GUARD_ROWS)

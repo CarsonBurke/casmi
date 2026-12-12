@@ -1,5 +1,3 @@
-"""Compare two fixed donor weights on the same signed physical Iso-RAG slots."""
-
 from __future__ import annotations
 
 import argparse
@@ -222,7 +220,7 @@ def audit(data: Path, wide: Path) -> tuple[list[pl.DataFrame], dict]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--wide", type=Path, help="override the published wide donor bundle")
     parser.add_argument("--out", type=Path, required=True)

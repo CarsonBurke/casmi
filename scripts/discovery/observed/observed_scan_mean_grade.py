@@ -1,5 +1,3 @@
-"""Measure information from the foreground and assignment branches of one scan reader."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def check(run):
 
 
 def attribute(values):
-    """Represent average order-specific changes as differences of bounded scores."""
     result = {}
     for stage, (start, q, a, stop) in STAGES.items():
         for branch, first, last in (("quality", q, a), ("assignments", a, q)):
@@ -131,7 +128,7 @@ def assess(run, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=event.ROLES)
     args = parser.parse_args()
     trial = event.trial(TRIAL)

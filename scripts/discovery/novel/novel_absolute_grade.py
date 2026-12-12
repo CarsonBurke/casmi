@@ -1,5 +1,3 @@
-"""Compare direct generated-graph prices to conditional site probabilities on held FIT."""
-
 import numpy as np
 from scipy.special import logsumexp
 

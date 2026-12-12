@@ -1,5 +1,3 @@
-"""Compare measured bridge separations at fixed one- and two-cut coverage."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,11 +20,6 @@ NAMES = tuple(dict.fromkeys(k for pair in PAIRS for k in pair))
 
 
 def segments(hits, owners, count, base, span, left, right):
-    """Compare multisets of (measured peak, exact 16-bit central segment).
-
-    Only a pair of bridges produces a span. A ring has no central
-    feature, and the all-zero span code on a bridge is a real state.
-    """
     keep = hits[:, 1] < 64
     active = owners[keep]
     u, v = hits[keep, 2:4].astype(np.int64).T
@@ -139,7 +132,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     parser.add_argument("--grade", required=True)
     args = parser.parse_args()

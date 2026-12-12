@@ -1,29 +1,3 @@
-"""End-to-End Differentiable ``JointForwardPairformerV33`` (Live ``Forward-v10`` + ``BilateralPairformerV33``).
-
-Eliminates the frozen OOF Forward hand-off and the 6-scalar interface bottleneck:
-1. Runs ``ForwardPhysicsV5`` (Forward-v10) LIVE inside ``BilateralPairformerV33`` with gradients
-   flowing end-to-end from the listwise union-ranking loss back through:
-   - Differentiable per-peak ``(peak_ll, peak_explained, peak_llr, p_pred, 6-ch attrib)`` on
-     ``P_obs ∪ P_pred_absent``,
-   - Differentiable posterior-weighted fragment state
-     ``h_post(c, p) = sum_{f -> p} P(f | c, p) * proj(h_frag(c, f))`` (exact ``O(E)`` ``index_add_``,
-     ZERO extra Forward passes),
-   - Differentiable absence scalars ``(ll_fwd, ll_obs, unmatched_mass, smooth_log_m)``,
-   straight into Forward-v10's atom/bond GNN, cascade DAG, and local FG reactivity weights.
-2. Hybrid ``K_grad / K_nograd`` training for 32 GiB VRAM with **BITWISE-IDENTICAL (`max_abs_diff == 0.0`)**
-   numerics between ``K_grad`` and ``K_nograd`` (``identical_numerics=True`` disables all grad-dependent
-   inference shortcuts including ``_energy_capped_folded_into``, ``combine_energies_dual_observe``,
-   ``_can_triton_run_attn``, BF16/FP32 output switches, and ``K==1`` branches).
-3. Label-blind dynamic ``K_grad`` selection (``top K_top`` by live ``no_grad`` Forward score + ``K_rand``
-   uniform random fill) + built-in Red-Team audits:
-   - ``audit_k_grad_leak`` & ``audit_k_grad_numerics_parity`` (AUROC <= 0.52 & exact 0.0 diff)
-   - ``audit_joint_same_formula_swap`` (full joint Forward + Pairformer swap AUROC <= 0.52)
-   - ``audit_train_truth_rival_bias`` (training-truth ``ik14`` rival bias <= 0.15 nats)
-4. Exact serve parity: ``eval()`` + ``torch.no_grad()`` runs the exact same unified code path over all
-   ``K_total`` candidates with ZERO RDKit on the hot path (reading directly from ``MolStore`` +
-   ``PackedSpectra``).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -121,12 +95,6 @@ from casmi.v33.weak_ions import (
 
 @dataclass
 class JointBagSpec:
-    """One query compound bag for ``JointForwardPairformerV33`` (ZERO RDKit on hot path).
-
-    All candidate structures are integer row indices into an mmap'd ``MolStore`` (``mol_cache()``),
-    and all query scans are integer row indices into ``PackedSpectra``.
-    """
-
     cand_mc_rows: np.ndarray
     formula_ids: np.ndarray
     scan_ids: np.ndarray
@@ -147,16 +115,12 @@ class JointBagSpec:
 
 @dataclass(kw_only=True)
 class ObservedBagSpec(JointBagSpec):
-    """Raw producer signature stays attached when the external judge adds labels."""
-
     producer: str
     observation_sha256: str
 
 
 @dataclass(frozen=True)
 class JointForwardPairformerConfig:
-    """Configuration for ``JointForwardPairformerV33``."""
-
     k_total: int = 128
     k_grad: int = 32
     k_top_frac: float = 0.5
@@ -210,15 +174,9 @@ class JointForwardPairformerConfig:
 
     @property
     def uses_ordered_grid(self) -> bool:
-        """Matched replay always orders row sums. Compact replay can opt in separately."""
         return self.matched_k_grad_replay or self.ordered_grid_reductions
 
     def peak_limits(self, pc: BilateralPairformerConfig, n_obs: int = 0) -> tuple[int, int]:
-        """Observed capacity and remaining absence capacity after selecting n_obs.
-
-        With measured_first, only observations may borrow from the other
-        quota. Sparse bags keep their existing predicted-absence limit.
-        """
         observed = min(self.max_obs_peaks, pc.max_obs_peaks)
         absent = self.max_absent_peaks if pc.use_absent_peaks else 0
         if not self.measured_first:
@@ -282,11 +240,6 @@ class JointForwardPairformerConfig:
 
 
 class _BitwiseValueReplace(torch.autograd.Function):
-    """Preserve ``val_exact`` while routing the (optionally weighted) gradient to ``grad_src``.
-
-    Call only after checking drift on every row being substituted.
-    """
-
     @staticmethod
     def forward(ctx, val_exact: torch.Tensor, grad_src: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:
         ctx.save_for_backward(weight)
@@ -307,7 +260,6 @@ def _replacement_drift(
     max_rel_tol: float | None = None,
     nontrivial_thresh: float = 1e-2,
 ) -> torch.Tensor:
-    """Per-field (peak error, peak relative error, failed) on compact [field, value] tensors."""
     if a.shape[1] == 0:
         return a.new_zeros((a.shape[0], 3), dtype=torch.float32)
 
@@ -334,7 +286,6 @@ def _replacement_drift(
 
 
 def _check_replacement_drift(names: Sequence[str], stats: torch.Tensor) -> tuple[float, float]:
-    """Read all guard results together before admitting any substitutions."""
     max_abs = max_rel = 0.0
     for name, (peak, relative, failed) in zip(names, stats.tolist(), strict=True):
         if failed or not math.isfinite(peak) or not math.isfinite(relative):
@@ -356,7 +307,6 @@ def _check_hybrid_grid(
     sampled_rows: SampledGrid | None = None,
     report: dict[str, torch.Tensor] | None = None,
 ) -> tuple[float, float]:
-    """Check sampled candidate rows without expanding masks over peaks or latent channels."""
     groups: dict[tuple[int, torch.dtype], list[str]] = {}
     for name, value in grad.items():
         if value.requires_grad:
@@ -392,7 +342,6 @@ def bitwise_value_replace_checked(
     max_rel_tol: float | None = None,
     nontrivial_thresh: float = 1e-2,
 ) -> tuple[torch.Tensor, float, float]:
-    """Single-tensor counterpart of the training guard, with optional broadcast mask."""
     a, b = val_exact.detach(), grad_src.detach()
     if mask is not None:
         m = mask.bool()
@@ -419,15 +368,6 @@ def truncate_bag_candidates_unbiased(
     eval_mode: bool = False,
     eval_score_col: int = 8,
 ) -> JointBagSpec:
-    """Truncate a bag with ``> k_total`` candidates without truth-order bias.
-
-    - ``eval_mode=False`` (training): unbiased shuffle (via ``generator`` or deterministic content hash)
-      BEFORE slicing ``[:k_total]``, preventing truth-first shards from biasing truncation.
-    - ``eval_mode=True`` (eval / serve): truncates by a strictly **label-blind** retrieval score
-      (``cand_phys_extra[:, eval_score_col]``, i.e. ``s_ret`` at col 8 when available) descending, with
-      ties broken by a deterministic content-hash shuffle (NEVER random truncation at eval, which wastes
-      recall, and NEVER raw input shard order!).
-    """
     n_raw = int(len(bag.cand_mc_rows))
     k_cap = int(k_total)
     if n_raw <= k_cap:
@@ -472,7 +412,6 @@ def truncate_bag_candidates_unbiased(
 
 
 def take_bag_candidates(bag: JointBagSpec, indices: np.ndarray) -> JointBagSpec:
-    """Slice all candidate-indexed fields together and map a discarded truth to a miss."""
     keep = np.asarray(indices, dtype=np.int64)
     if keep.ndim != 1 or np.any((keep < 0) | (keep >= len(bag.cand_mc_rows))):
         raise IndexError("candidate indices must be a vector of valid row positions")
@@ -492,7 +431,6 @@ def take_bag_candidates(bag: JointBagSpec, indices: np.ndarray) -> JointBagSpec:
 def _sum_rows(
     values: torch.Tensor, index: torch.Tensor, size: int, stable: bool, *, presorted: bool = False,
 ) -> torch.Tensor:
-    """Use fixed-order FP32 segments when CUDA atomic roundoff would change judge inputs."""
     if stable:
         matrix = values[:, None] if values.ndim == 1 else values
         pooled = segment_pool(matrix, index, size, presorted=presorted)
@@ -507,7 +445,6 @@ def _safe_scatter_lse(
     valid: torch.Tensor | None = None,
     *, stable: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Differentiable 1D grouped log-sum-exp with strictly finite backward on empty/invalid entries."""
     dev = src.device
     if src.numel() == 0 or size == 0:
         return (
@@ -542,7 +479,6 @@ def _safe_scatter_softmax(
     valid: torch.Tensor | None = None,
     *, stable: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Differentiable grouped softmax returning ``(weights (E,), lse (size,), has_valid (size,))``."""
     lse, has = _safe_scatter_lse(logits, index, size, valid=valid, stable=stable)
     if logits.numel() == 0:
         return torch.zeros_like(logits, dtype=torch.float32), lse, has
@@ -566,7 +502,6 @@ def _identical_fragment_context(
     identical_numerics: bool = True,
     grad_budget: GradBudget | None = None,
 ) -> torch.Tensor:
-    """Run ``FragmentCascadeBlock`` stack with bitwise-identical grad vs no_grad kernels."""
     if not model.cfg.frag_layers:
         return x
     if not identical_numerics:
@@ -625,7 +560,6 @@ def _identical_energy_capped_single_k_chunk(
     scale_precomputed: bool,
     presorted: bool,
 ) -> torch.Tensor:
-    """Single-energy capped logits on one chunk with strictly identical FP32/act path for grad & no_grad."""
     dev = h_in.device.type
     act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else h_in.dtype
     gb_src = torch.cat((gk, bk), dim=-1)
@@ -705,7 +639,6 @@ def _identical_energy_capped_single_k(
     presorted: bool,
     pair_chunk: int = 262_144,
 ) -> torch.Tensor:
-    """Single-energy capped logits with bounded-VRAM pair chunking and identical grad/no_grad numerics."""
     n_pairs = int(h_in.shape[0])
     if n_pairs <= pair_chunk:
         return _identical_energy_capped_single_k_chunk(
@@ -746,7 +679,6 @@ def _identical_combine_energies_and_observe(
     item_valid: torch.Tensor | None = None,
     trans: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Observation step executing the EXACT same ops for ``torch.enable_grad()`` and ``torch.no_grad()``."""
     dev = row_logits_k.device
     K, R, n_items = row_logits_k.shape
     S = domain_id.shape[0]
@@ -803,13 +735,6 @@ def _identical_combine_energies_and_observe(
 
 
 class MolGroupSizeCache:
-    """Compact in-RAM cache for ``MolStore.group_sizes`` (``na, nb, nu, nf, status``) eliminating cold mmap faults.
-
-    Uses a sorted dense ``int64`` key array + ``(U, 5)`` ``int32`` table (~5.6 MB for 200k unique
-    molecules!) with a tiny lazy dict overlay that periodically compacts into the sorted table so
-    128-molecule bag lookups take ``< 0.05 ms``.
-    """
-
     def __init__(self, ms: MolStore, *, compact_thresh: int = 2048) -> None:
         self.ms = ms
         self._compact_thresh = max(64, int(compact_thresh))
@@ -847,7 +772,6 @@ class MolGroupSizeCache:
         self._extra.clear()
 
     def prewarm(self, rows: np.ndarray) -> int:
-        """Batch-populate cache for ``rows`` in sorted mmap order; returns count of newly fetched rows."""
         r_arr = np.asarray(rows, dtype=np.int64).reshape(-1)
         if r_arr.size == 0:
             return 0
@@ -860,7 +784,6 @@ class MolGroupSizeCache:
     def lookup_with_status(
         self, mols: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Return ``(na, nb, nu, nf, status)`` matching ``ms.group_sizes`` & ``ms.status`` exactly."""
         m = np.asarray(mols, dtype=np.int64).reshape(-1)
         n = int(m.size)
         if n == 0:
@@ -916,13 +839,11 @@ class MolGroupSizeCache:
         )
 
     def lookup(self, mols: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Return ``(na, nb, nu, nf)`` as ``int64`` arrays matching ``ms.group_sizes`` exactly."""
         na, nb, nu, nf, _ = self.lookup_with_status(mols)
         return na, nb, nu, nf
 
 
 def get_mol_group_size_cache(ms: MolStore) -> MolGroupSizeCache:
-    """Return (or lazily attach) the per-``MolStore`` ``MolGroupSizeCache``."""
     cache = getattr(ms, "_v33_group_size_cache", None)
     if isinstance(cache, MolGroupSizeCache) and cache.ms is ms:
         return cache
@@ -935,7 +856,6 @@ def get_mol_group_size_cache(ms: MolStore) -> MolGroupSizeCache:
 
 
 def prewarm_mol_group_sizes(ms: MolStore, rows: np.ndarray) -> int:
-    """Pre-populate ``ms``'s ``MolGroupSizeCache`` in sorted mmap order for zero-stall training."""
     return get_mol_group_size_cache(ms).prewarm(rows)
 
 
@@ -951,13 +871,6 @@ def _fast_gather_into_with_sizes(
     statuses: np.ndarray | None = None,
     sort_formulas: bool = True,
 ) -> None:
-    """Single-threaded direct gather byte-for-byte identical to ``gather_into(..., sort_formulas=True)``.
-
-    Skips ``ThreadPoolExecutor``, redundant ``_Layout.over`` / ``group_sizes`` re-reads, and hundreds of
-    per-bag ``mmap.madvise`` syscalls for small training/eval batches (``nm <= 1024``). For stored
-    ``Heavy3CutMolStore`` overlays (``computed=False, has_overlay=True``), copies ``status != 1`` rows
-    via compiled Numba ``_copy_packed_rows`` and invokes ``ms.fill`` ONLY on ``status == 1`` rows!
-    """
     _refuse_compact_source(ms)
     mols = np.asarray(mols, dtype=np.int64)
     nm = int(mols.shape[0])
@@ -1093,7 +1006,6 @@ def fragment_chunks(
     max_pairs: int,
     max_instances: int = 0,
 ) -> list[tuple[int, int]]:
-    """Contiguous Forward batches. Each molecule consumes slots once, pairs once per scan."""
     n = len(mol_rows)
     if not n:
         return []
@@ -1145,7 +1057,6 @@ def pack_mol_scan_instances(
     pin_memory: bool = False,
     size_cache: MolGroupSizeCache | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
-    """Pack arbitrary molecule-scan instances directly into a single transfer buffer."""
     mols, im, unique_sids, isp = instance_indices(inst_mc_rows, inst_scan_ids)
     cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
     na, nb, nu, nf, st_m = cache.lookup_with_status(mols)
@@ -1172,11 +1083,6 @@ def _match_absent_queries(
     tol_da: float = 0.015,
     ppm_tol: float = 20.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Match valid predicted items ``(r, j)`` to per-instance absent-bin queries ``(absent_inst, absent_mz)``.
-
-    Strictly detached coordinate matching (zero gradient through m/z coordinates; bitwise identical
-    for grad and no_grad). Returns ``(e_q (Ea,), e_row (Ea,), e_col (Ea,))`` on the input device.
-    """
     if isinstance(ion_mz, IonIndex):
         return ion_mz.match(item_valid, row_spec, absent_inst, absent_mz, tol_da=tol_da, ppm_tol=ppm_tol)
     dev = ion_mz.device
@@ -1240,7 +1146,6 @@ def _build_row_pair_csr(
     *,
     presorted: bool = False,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
-    """Build CSR row -> pair lookup ONCE from ``pair_row`` (handles sorted or unsorted inputs)."""
     dev = pair_row.device
     if presorted:
         row_off = torch.searchsorted(pair_row, torch.arange(n_rows + 1, device=dev))
@@ -1262,16 +1167,10 @@ def _build_row_pair_csr(
 
 
 def _fragment_slot_moments(slots: torch.Tensor) -> torch.Tensor:
-    """Sufficient statistics for an RMSNorm + affine projection after marginalization.
-
-    Normalize each fragment before averaging. The final coordinate tracks the
-    posterior mass, including zero for unmatched peaks and any unsupported lanes.
-    """
     return F.pad(F.rms_norm(slots, (slots.shape[-1],)), (0, 1), value=1.0)
 
 
 def _project_fragment_moments(moments: torch.Tensor, projection: nn.Sequential) -> torch.Tensor:
-    """Apply the trainable bridge to every candidate, independent of Forward gradient sampling."""
     norm, linear = projection
     with torch.autocast(moments.device.type, enabled=False):
         weight = torch.cat((linear.weight * norm.weight, linear.bias[:, None]), dim=-1)
@@ -1293,12 +1192,6 @@ def _compute_channel_conditioned_row_col_states(
     cleavage: CleavageQueries | None = None,
     stable: bool = False,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
-    """Vectorized channel- & energy-conditioned posterior fragment states ``(u_h_proj, u_cuts, inv_idx)``.
-
-    Evaluates only matched/queried ``(row, col)`` pairs in ``ei_indices`` (never all ``R * 64``),
-    preserving exact conditional fragment responsibilities ``P(f | r, c, ce)`` with full autograd through
-    both ``pair_chan_logit`` and ``h_slot_proj``.
-    """
     dev = pair_chan_logit.device
     if ei_indices.numel() == 0:
         empty_cuts = torch.zeros(0, device=dev, dtype=torch.float32)
@@ -1365,7 +1258,6 @@ def _evaluate_absent_from_state(
     tol_da: float = 0.015,
     ppm_tol: float = 20.0,
 ) -> dict[str, torch.Tensor]:
-    """Differentiable absent-bin aggregation from already-computed Forward state (ZERO extra Forward pass!)."""
     dev = lp.device
     A = int(absent_inst.shape[0])
     h_slot_proj = chan_state.get("h_slot_proj")
@@ -1466,11 +1358,6 @@ def _evaluate_absent_from_state(
 
 
 def _active_energy_width(live: torch.Tensor, spec_valid: torch.Tensor) -> torch.Tensor:
-    """Number of leading CE lanes to evaluate, ignoring padding-only quadrature nodes.
-
-    calibrate_ce sorts active energies to the front. Missing CE may activate
-    all lanes on a real scan. The dummy spectrum always needs a finite lane.
-    """
     return (live & spec_valid[:, None]).any(dim=0).sum().clamp_min(1)
 
 
@@ -1498,29 +1385,6 @@ def score_bag_candidates_differentiable(
     cleavage_width: int = 0,
     stable: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Run ONE differentiable ``ForwardPhysicsV5`` pass returning all bilateral & ``h_post`` tensors.
-
-    When ``identical_numerics=True`` (default), BOTH ``torch.enable_grad()`` and ``torch.no_grad()``
-    execute the **EXACT SAME forward code path** (zero inference-only Triton/BF16 shortcuts),
-    guaranteeing **bitwise-identical (`max_abs_diff == 0.0`)** outputs between ``K_grad`` and ``K_nograd``.
-
-    With likelihood_only, only ll_fwd is returned. This is sufficient for
-    seed selection and the auxiliary truth NLL. With compact_ions, the m/z
-    table becomes an IonIndex over packed, mass-sorted formula rows.
-    Positive cleavage_width enables cut posteriors. Each of four positional
-    axes must fit every candidate's atom and bond counts in this slate.
-
-    Returns dict containing:
-      - Per-instance ``(S,)``: ``ll_fwd``, ``ll_obs``, ``unmatched_mass``, ``smooth_log_m``, ``ce_aux_loss``
-      - Per-observed-peak ``(Q,)``: ``obs_peak_ll``, ``obs_peak_explained``, ``obs_peak_llr``,
-        ``obs_peak_matched``, ``obs_p_pred``, ``obs_w_safe``, ``obs_attrib_6 (Q, 6)``,
-        ``obs_h_post (Q, frag_post_dim)``
-      - Per-absent-query ``(A,)`` (when ``absent_inst`` & ``absent_mz`` supplied):
-        ``absent_p_pred``, ``absent_peak_ll``, ``absent_attrib_6 (A, 6)``,
-        ``absent_h_post (A, frag_post_dim)``
-      - Optional ``(R, n_items)`` (when ``return_pred_ions=True``):
-        ``row_ion_mz``, ``row_log_p_det``, ``row_item_valid``, ``row_spec``
-    """
     if cleavage_width < 0 or cleavage_width % 4:
         raise ValueError("cleavage_width must be a nonnegative multiple of four")
     if likelihood_only and (
@@ -2066,12 +1930,6 @@ def select_k_grad_indices(
     target: torch.Tensor | None = None,
     generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    """Select up to ``k_grad`` valid candidates per bag dynamically from ``no_grad`` Forward scores.
-
-    Strictly ``truth_policy='label_blind'`` (NEVER reads ``target``; any other policy raises ``ValueError``):
-    selects ``top K_top`` valid candidates by current ``ll_fwd_nograd`` plus ``K_rand = k_grad - K_top``
-    uniform random valid rivals from the rest of the bag.
-    """
     del target
     if truth_policy != "label_blind":
         raise ValueError(
@@ -2092,12 +1950,6 @@ def _sample_k_grad_rows(
     generator: torch.Generator | None,
     importance: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Host selection and optional Horvitz-Thompson weights for the same draw.
-
-    Conditional on the full slate, top rows have inclusion probability one.
-    The random tail is sampled without replacement. Every tail row must have
-    positive probability when estimating the full-slate gradient.
-    """
     B, C = cand_valid.shape
     sel = torch.zeros((B, C), dtype=torch.bool)
     weight = torch.zeros((B, C), dtype=torch.float32) if importance else None
@@ -2144,12 +1996,6 @@ def audit_k_grad_leak(
     ridge_alpha: float = 1.0,
     seed: int = 2026,
 ) -> dict[str, Any]:
-    """Cross-validated linear probe verifying ``is_in_k_grad`` cannot be detected from features (AUROC <= 0.52).
-
-    Fails closed (``status='vacuous', passed=False``) whenever fewer than 2 positives, 2 negatives, or
-    2 groups are available. Pass ``group_ids`` for paired ``(grad, no_grad)`` copies so twins stay in the
-    same fold (preventing anti-correlated duplicate-twin CV artifacts).
-    """
     X = features.detach().float().cpu().numpy() if isinstance(features, torch.Tensor) else np.asarray(features, dtype=np.float64)
     y = is_in_k_grad.detach().bool().cpu().numpy() if isinstance(is_in_k_grad, torch.Tensor) else np.asarray(is_in_k_grad, dtype=np.bool_)
     X = np.nan_to_num(X.astype(np.float64, copy=False), nan=0.0, posinf=0.0, neginf=0.0)
@@ -2241,12 +2087,10 @@ def audit_k_grad_leak(
 
 
 def is_forward_gnn_param(name: str) -> bool:
-    """Return True for Forward-v10 bottom GNN / embedding / low-DOF observation parameters."""
     return name.startswith(("mol.", "obs."))
 
 
 def is_forward_gnn_embed_param(name: str) -> bool:
-    """Return True for Forward-v10 atom/bond GNN embedding parameters (for ``--freeze-gnn-embed``)."""
     return name.startswith(
         (
             "mol.atom_emb.",
@@ -2259,8 +2103,6 @@ def is_forward_gnn_embed_param(name: str) -> bool:
 
 
 class ForwardL2SPAnchor:
-    """Frozen pretrain anchor for ``ForwardPhysicsV5`` with separate GNN vs head L2-SP multipliers."""
-
     def __init__(
         self,
         forward_model: ForwardPhysicsV5,
@@ -2301,12 +2143,6 @@ class ForwardL2SPAnchor:
         self._total_weight_elems = float(sum(p.numel() for p in self.params))
 
     def loss(self) -> torch.Tensor:
-        """Differentiable classical L2-SP objective ``0.5 * sum_i mult_i * ||theta_i - theta0_i||_2^2``.
-
-        Unnormalized sum (NOT divided by 22.5M param count!), so ``d(w_l2sp * L)/d(theta_i) =
-        w_l2sp * mult_i * (theta_i - theta0_i)`` directly matches L2 decay toward the pretrain anchor
-        and yields O(1e-3..1e-1) weighted loss at ``w_l2sp=1e-4`` when ``rel_l2_drift=0.01``.
-        """
         if not self.params:
             return torch.zeros((), device=torch.device("cpu"), dtype=torch.float32)
         acc: torch.Tensor | None = None
@@ -2328,12 +2164,6 @@ class ForwardL2SPAnchor:
         lr_gnn: float,
         lr_head: float,
     ) -> dict[str, float]:
-        """Apply decoupled L2-SP decay directly toward pretrain anchor ``theta0`` after ``opt.step()``.
-
-        Avoids AdamW's ``1 / sqrt(v)`` adaptive gradient rescaling that weakens additive L2-SP:
-        updates ``theta <- theta + (lr * w_l2sp * mult) * (theta0 - theta)`` in-place while AdamW
-        uses ``weight_decay=0.0`` on all Forward parameter groups.
-        """
         w = float(w_l2sp)
         if w <= 0.0 or not self.params:
             return {"alpha_gnn": 0.0, "alpha_head": 0.0}
@@ -2390,7 +2220,6 @@ def _select_bag_obs_peaks(
     precursor_ppm_tol: float,
     precursor_min_da: float,
 ) -> dict[str, Any]:
-    """Fair water-filling observed-peak selection across a bag's unmerged scans (zero label/cand access)."""
     n_scans = int(scan_ids.shape[0])
     sp_off = np.asarray(spectra.off)
     sp_mz = np.asarray(spectra.mz)
@@ -2572,11 +2401,6 @@ def _select_bag_obs_peaks(
 
 
 def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int, *, cleavage_width: int = 0) -> int:
-    """Upper bound on packed no-grad tensor payload retained until whole-slate selection.
-
-    The current chunk, model workspace, final grid and host metadata are separate.
-    Account for padding in all four ragged axes. The mass index stores no ion table.
-    """
     return (
         shape.item_rows * (5 * n_items + 32)
         + 8
@@ -2592,7 +2416,6 @@ def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int, *, 
 def _sparse_discovery_ions(
     disc_out: Mapping[str, torch.Tensor], offset: int, cfg: JointForwardPairformerConfig,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | PositiveBins:
-    """Normalize and compact ions before D2H. Offsets index the global scan instances."""
     if cfg.absent_min_p_pred == 0:
         return positive_ion_bins(disc_out, offset, cfg.absent_bin_width_da)
     rs = disc_out["row_spec"].long()
@@ -2633,7 +2456,6 @@ def _discover_bag_absent_bins(
     sparse_state: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | PositiveBins | None = None,
     occupancy_head: nn.Module | None = None,
 ) -> dict[str, Any]:
-    """Candidate-permutation-invariant disagreement-ranked ``P_pred_absent`` discovery from all ``K_total`` candidates."""
     K_b, S_b = cand_scan_inst.shape
     if cfg.max_absent_peaks <= 0 or K_b == 0 or S_b == 0 or (sparse_state is None and (row_spec is None or row_spec.size == 0)):
         return {
@@ -2804,8 +2626,6 @@ def _discover_bag_absent_bins(
 
 
 class JointForwardPairformerV33(nn.Module):
-    """End-to-end differentiable joint ``ForwardPhysicsV5`` + ``BilateralPairformerV33`` model."""
-
     def __init__(
         self,
         forward_model: ForwardPhysicsV5,
@@ -2863,12 +2683,10 @@ class JointForwardPairformerV33(nn.Module):
             self.set_freeze_gnn_embed(True)
 
     def set_freeze_forward(self, frozen: bool) -> None:
-        """Freeze or unfreeze ALL Forward-v10 parameters (exact detached-vs-joint ablation!)."""
         for p in self.forward_model.parameters():
             p.requires_grad_(not frozen)
 
     def set_freeze_gnn_embed(self, frozen: bool) -> None:
-        """Freeze or unfreeze Forward-v10 atom/bond GNN embeddings (structure-memorization guard)."""
         for name, p in self.forward_model.named_parameters():
             if is_forward_gnn_embed_param(name):
                 p.requires_grad_(not frozen)
@@ -2896,12 +2714,6 @@ class JointForwardPairformerV33(nn.Module):
         into: dict[str, torch.Tensor] | None = None,
         sampled_rows: SampledGrid | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Write the unique peak slots for this subset and reduce per-scan scalars.
-
-        A peak belongs to one scan and hence one chunk. During no-grad
-        evaluation all chunks write directly into one grid. Candidate-level
-        scalars can span chunks, so preserve their original addition order.
-        """
         if into is not None and torch.is_grad_enabled():
             raise ValueError("Shared score grids require no-grad evaluation")
         grid = into if into is not None else {}
@@ -2988,7 +2800,6 @@ class JointForwardPairformerV33(nn.Module):
         return_debug: bool = False,
         prepacked_all: Any | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Run end-to-end joint Forward-v10 + BilateralPairformerV33 forward pass on a batch of bags."""
         B = len(bags)
         if B == 0:
             raise ValueError("JointForwardPairformerV33.forward requires at least 1 bag")
@@ -3702,14 +3513,6 @@ def joint_v33_loss(
     residual_l2: float = 1e-3,
     temperature: float = 1.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute unified joint loss:
-    ``L_listwise(ll_total) + w_phys * L_listwise(ll_phys) + w_sf * L_sf_ce + w_aux_nll * L_fwd_nll(truth)
-    + w_occ_bce * L_occ_bce(truth_only)``
-    plus optional additive ``w_l2sp * L_l2sp`` when ``l2sp_mode='additive'`` (in ``l2sp_mode='decoupled'``,
-    ``L_l2sp`` is logged without gradient while ``l2sp_anchor.decoupled_step(...)`` pulls weights directly).
-
-    Preserves EXACT Rule-5 gradient isolation in ``dual_stream`` mode via ``bilateral_listwise_loss``.
-    """
     if "truth_ll_control" in outputs:
         control = outputs["truth_ll_control"]
         outputs = {**outputs, "ll_phys": outputs["ll_phys"] + control, "ll_total": outputs["ll_total"] + control}
@@ -3780,11 +3583,6 @@ def build_joint_v33_optimizers(
     adam_betas: tuple[float, float] = (0.9, 0.98),
     compile_muon: bool | None = None,
 ) -> V33OptimizerBundle:
-    """Build separate param groups for Forward GNN, Forward head (+ ``frag_post_proj``), and Pairformer NorMuon + AdamW.
-
-    When ``forward_l2sp_active=True`` (default), sets ``weight_decay=0.0`` on all Forward param groups
-    so AdamW does NOT pull pretrained Forward weights toward zero against ``ForwardL2SPAnchor``!
-    """
     opt_mode = str(optim).strip().lower()
     if opt_mode not in ("normuon", "adamw"):
         raise ValueError(f"optim must be 'normuon' or 'adamw', got {optim!r}")
@@ -3885,14 +3683,6 @@ def audit_k_grad_numerics_parity(
     amp_bf16: bool = True,
     seed: int = 2026,
 ) -> dict[str, Any]:
-    """Audit bitwise ``K_grad`` vs ``K_nograd`` parity in REAL ``train()`` mode under BF16 autocast!
-
-    Tests:
-      1. Direct ``score_bag_candidates_differentiable`` under ``enable_grad()`` vs ``no_grad()`` in
-         ``model.train()`` mode + BF16 autocast (exercising ``checkpoint_energies`` & ``checkpoint_cascade``).
-      2. Real hybrid ``K_grad / K_nograd`` forward path vs all-``no_grad`` serve forward (when ``dropout=0``
-         or on ``ll_fwd`` directly).
-    """
     was_train = joint_model.training
     dev = joint_model._device()
     jc = joint_model.joint_cfg
@@ -4070,7 +3860,6 @@ def audit_k_grad_numerics_parity(
 
 
 def _spearman_rank_corr_1d(x: np.ndarray, y: np.ndarray) -> float | None:
-    """Exact tie-averaged Spearman rank correlation in pure NumPy (returns None if <3 pts or constant)."""
     x = np.asarray(x, dtype=np.float64).reshape(-1)
     y = np.asarray(y, dtype=np.float64).reshape(-1)
     n = int(x.size)
@@ -4097,7 +3886,6 @@ def _collect_decoy_abs_penalty_spearman(
     *,
     p_pred_thresh: float = 0.02,
 ) -> None:
-    """Append per-bag decoy Spearman correlation between ``n_pred_abs`` and total ``absent_log_1m_p``."""
     if not all(k in out for k in ("p_pred", "absent_log_1m_p", "peak_is_absent", "peak_valid", "cand_valid", "target")):
         return
     pp = out["p_pred"].detach().float().cpu().numpy()
@@ -4131,7 +3919,6 @@ def _swap_cluster_ci95(
     n_bootstrap: int,
     seed: int,
 ) -> tuple[float, float]:
-    """Resample whole matched groups, retaining bag weighting and all repeat swaps."""
     if not len(values):
         return 0.5, 0.5
     _, idx = np.unique(clusters, return_inverse=True)
@@ -4145,8 +3932,6 @@ def _swap_cluster_ci95(
 
 @dataclass
 class ValidationPrefetch:
-    """Bounded CPU packing, with consumer wait measured separately from model work."""
-
     workers: int = 2
     depth: int = 2
     batches: int = 0
@@ -4170,7 +3955,6 @@ def _validation_batches(
     step: int,
     prefetch: ValidationPrefetch | None,
 ) -> Iterator[tuple[int, Sequence[JointBagSpec], Any]]:
-    """Preserve the exact batch boundaries, order and scan assignment of each validation pass."""
     starts = range(0, len(bags), step)
     if prefetch is None:
         for start in starts:
@@ -4215,14 +3999,6 @@ def audit_joint_same_formula_swap(
     pmz_tol_da: float = 0.05,
     prefetch: ValidationPrefetch | None = None,
 ) -> dict[str, Any]:
-    """FULL JOINT Same-Formula Query-Swap AUROC Gate (<= 0.52) on BOTH ``ll_phys`` AND ``ll_total``!
-
-    Swaps spectra (``scan_ids``, ``templates``, raw/suppressed peaks, instrument IDs) strictly between
-    DIFFERENT validation bags sharing the same molecular formula (or strict ``<= 0.05 Da`` precursor
-    mass fallback when formula strings are empty), re-runs the FULL JOINT model (Forward + Pairformer
-    with ``ctx_feat``, ``cand_phys_extra``, and swapped templates), and computes bootstrap 95% CIs on
-    BOTH ``ll_phys`` (Stream A) AND ``ll_total`` (full model). Requires at least one same-formula rival.
-    """
     was_train = joint_model.training
     joint_model.eval()
     B = len(val_bags)
@@ -4425,13 +4201,6 @@ def audit_train_truth_rival_bias(
     score_key: str = "ll_phys",
     score_override: Sequence[np.ndarray] | None = None,
 ) -> dict[str, Any]:
-    """Audit owner-disjoint validation for structure-memorization bias on rivals that were training truths.
-
-    For each validation bag containing BOTH same-formula non-truth rivals whose ``ik14 in train_truth_ik14s``
-    AND matched same-formula non-truth rivals whose ``ik14 not in train_truth_ik14s``, measures
-    ``mean(score[seen_rivals]) - mean(score[unseen_rivals])`` and flags if absolute bias exceeds ``max_bias_nats`` (0.15 nats).
-    Fails closed (``status='vacuous', passed=False``) when 0 testable bags exist!
-    """
     was_train = joint_model.training
     joint_model.eval()
     B = len(val_bags)
@@ -4526,14 +4295,6 @@ def evaluate_joint_v33_cleared_prior(
     full_scores_out: dict[str, np.ndarray] | None = None,
     prefetch: ValidationPrefetch | None = None,
 ) -> dict[str, Any]:
-    """Score a validation roster and optionally retain scores for the panel and rival audit.
-
-    The exported matrices follow eval truncation order, zero padded to the widest
-    slate in the batch sequence. Use cand_valid before reading a row.
-
-    Clearing priors affects only Stream B in a dual-stream model. All diagnostics
-    then share one invocation of Forward and the Pairformer trunk per batch.
-    """
     was_train = joint_model.training
     joint_model.eval()
     step = max(1, int(batch_size))
@@ -4628,15 +4389,6 @@ def audit_hybrid_vs_full_gradient_parity(
     use_bf16: bool = False,
     seed: int = 1337,
 ) -> dict[str, Any]:
-    """Compare hybrid ``K_grad`` gradients against exact all-candidate gradients at identical weights.
-
-    Measures:
-      1. Parameter-group gradient cosine similarity and relative L2 error
-         (Forward GNN, Forward heads, Forward total, Pairformer).
-      2. Candidate-level missed gradient mass ``|dL/d(ll_fwd_c)|`` falling outside ``K_grad``,
-         and the share of that missed gradient sitting on generated (``is_c3``) rivals.
-      3. Fraction of top-8 non-truth rivals by final score excluded from ``K_grad``.
-    """
     was_train = joint_model.training
     orig_cfg = joint_model.joint_cfg
     orig_k_grad = int(orig_cfg.k_grad)

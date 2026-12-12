@@ -1,5 +1,3 @@
-"""Prospective ranks for the signed whole-graph law, on the same open-axis outreach as 41012."""
-
 import argparse
 
 import numpy as np

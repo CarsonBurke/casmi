@@ -1,5 +1,3 @@
-"""Fixture checks for physical owner and shift isolation."""
-
 import numpy as np
 import pytest
 

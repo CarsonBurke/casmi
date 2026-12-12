@@ -1,7 +1,3 @@
-"""The forward models' likelihood under the item / noise mixture and the measurement model (the reference the fused
-`casmi.kernels.match_lik` computes), and its grouped log-sum-exp. Apart from the models, so that the kernels and the
-emission (`casmi.forward.kinetics`) read it without the trunks."""
-
 from __future__ import annotations
 
 import math
@@ -13,7 +9,6 @@ from casmi.forward.data import ITEMS
 
 
 def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
-    """log-sum-exp of `src` rows grouped by `index` (dim 0); empty groups give -inf."""
     shape = (size, *src.shape[1:])
     idx = index.view(-1, *([1] * (src.dim() - 1))).expand_as(src)
     m = torch.full(shape, -torch.inf, device=src.device, dtype=src.dtype)
@@ -35,21 +30,6 @@ def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor,
                        offset_ppm: torch.Tensor, log_sigma_ppm: torch.Tensor, log_sigma_abs: torch.Tensor,
                        *, per_peak: bool = False, log_extra: torch.Tensor | None = None,
                        residual: tuple[torch.Tensor, torch.Tensor] | None = None, peak_signal: bool = False) -> dict:
-    """Per-spectrum weighted peak log-likelihood under the item/noise mixture and the measurement model.
-
-    `row_logits` (rows, ITEMS) are each (spectrum, fragment formula) row's item logits; `t` the bounded
-    noise-gate logit: per spectrum (spectra,), or with `per_peak` per observed peak (peaks,). Two-component
-    mixture: a noise share sigmoid(t) and the item distribution (a softmax over the spectrum's valid items).
-    The gate logit is bounded, so neither component's share can underflow and starve the other of gradient,
-    and item logits are shift-invariant.
-
-    Per spectrum, `log_item` carries the item share log sigmoid(-t) and `log_noise` (spectra,) is the noise
-    share. Per peak, `log_item` is the gate-free item distribution and `peak_log_noise` (peaks,) each peak's
-    noise share: peak p's density is sigmoid(t_p) / range + sigmoid(-t_p) * item density at p.
-
-    `log_extra` (spectra,): per spectrum the log of an item mass no row carries (-inf none), in the item normaliser
-    alone (it matches no peak); the last spectrum, the dummy, ignores it.
-    """
     n_items = row_logits.shape[1]
     item_valid = ((batch["item_valid"][:, None] >> torch.arange(n_items, device=row_logits.device)) & 1) == 1
     row_logits = row_logits.masked_fill(~item_valid, -torch.inf)

@@ -1,10 +1,3 @@
-"""Retrospective direction and reachable credit on the exact 36962 collision graph.
-
-Every challenger can move only existing Direct scores between observed rivals.
-The censored v13 archive supplies an order on shared keys, never a floor for
-missing keys. The upper bound uses labels in the judge only. No model fits.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +24,6 @@ JUDGE = "a9fda4e9e0a427fe41f3eca1106e00b34359aae451f0fc8073501b3fb8a10eeb"
 
 
 def cliques(owner, formula, left, right):
-    """Identify each observed clique by its first slot. Never close missing edges."""
     n = len(owner)
     require(
         left.shape == right.shape
@@ -79,7 +71,6 @@ def order(raw_keys, issued):
 
 
 def archive(c):
-    """Bind the v13 raw window to the identical Direct owner and metric key order."""
     panel, masks = roster(HISTORY.parents[1])
     ids = panel["uid"].filter(pl.Series(masks["v13_C1C2"] | masks["c3"]))
     rows = (
@@ -131,7 +122,6 @@ def archive(c):
 
 
 def direction(c, i, j, use, vectors):
-    """Score every truth edge in either orientation with one total vote per owner."""
     eligible = use[i] & use[j]
     keep = eligible & (c.truth[i] | c.truth[j])
     a, b = i[keep], j[keep]
@@ -170,7 +160,6 @@ def direction(c, i, j, use, vectors):
 
 
 def competitors(label, use):
-    """Singleton survivors have no rival and cannot exchange scores."""
     return use & (np.bincount(label[use], minlength=len(label))[label] >= 2)
 
 

@@ -1,6 +1,3 @@
-"""Unit tests for Stage 2 `writer-analog`: carrier-class ModiFinder alignment, zero-init/blind invariance,
-packed active-row context forward/backward, and incremental `GuidedDecodeWorkspace` parity."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -191,8 +188,6 @@ def test_analog_guided_decode_matches_teacher_forcing():
 
 
 def test_all_pad_context_equals_blind_bit_exact():
-    """An all-pad context row (`c_tok == pad`, `p_analog == 0`) must match `p_analog=None` (`blind`) bit-for-bit,
-    even after `peak_analog_out.bias` and `ctx_attn.out` become non-zero during training."""
     model, vocab = _tiny_analog_writer(context=2)
     cfg = model.config
     torch.manual_seed(7)
@@ -222,8 +217,6 @@ def test_all_pad_context_equals_blind_bit_exact():
 
 
 def test_kinetic_forward_wrapper_padding_slot_isolation():
-    """Padding fragment slots (`frag_base == 0`, `frag_formula == 0`) must map to sentinel `U` in `RowHead`
-    so mutating padding slots leaves formula 0's kinetic logits bit-exact."""
     from casmi.omni.model import OmniModel
     from casmi.spectra import AdductVocab
     from scripts.aligned.build_synth_v4_clean import KineticForwardWrapper
@@ -263,7 +256,6 @@ def test_kinetic_forward_wrapper_padding_slot_isolation():
 
 
 def test_fill_decoy_absent_exact_and_carrier_isolation():
-    """`fill_decoy_absent` measures contradicted analog/seed peak weight strictly inside acquired query carriers."""
     adduct_carrier = np.array([0, 3], dtype=np.int8)
     s_adduct = np.array([[0]], dtype=np.int16)
     p_slot = np.array([[0, 0]], dtype=np.uint8)
@@ -291,10 +283,6 @@ def test_fill_decoy_absent_exact_and_carrier_isolation():
 
 
 def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
-    """Verify `context_v2=True`: (1) all-pad == blind bit-exact with non-zero weights/biases,
-    (2) `ctx_unexplained` responds to unexplained query peaks even at `dm = 0`,
-    (3) `slot_kind` 0 vs 1 differentiates measured analogs from simulated DB seeds,
-    (4) omitting `p_w` raises ValueError."""
     vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "N", "O", "(", ")", "1", "="))
     cfg = WriterConfig(
         vocab=len(vocab.tokens), pad=0, adducts=8, d=32, heads=4, enc_layers=2, dec_layers=4,

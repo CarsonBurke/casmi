@@ -1,17 +1,3 @@
-"""Opt-in refit v2 packed inputs with permutation-invariant three-ring torsions.
-
-Pass only signed, role-limited v1 presence bytes and their exact drawn graph
-addresses. Project once before a fit or by retrieval tile. Store the binding
-returned by for_fit with the new model and pass it to for_retrieval on every
-tile. No new chemistry, lookup by metric key, or mutation of the v1 cache.
-
-For a triangle, the legacy four-atom path starts and ends at the lowest atom
-index. Use the lexicographically smallest atom-code sequence over all roots
-and reversals instead. The repeated endpoint therefore has the lowest atom
-code and the interior codes are in ascending order. Rebuild every ordinary
-path in the affected row too, preserving hash collisions with the old closure.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -48,7 +34,6 @@ def _digest(payload):
 
 
 def contract():
-    """Exact header to persist inside a signed v2 model receipt."""
     return dict(schema=SCHEMA, channels=list(CHANNELS), bitorder="big", source=SOURCE, store=STORE)
 
 
@@ -69,7 +54,6 @@ def _put(data, bit):
 
 @njit(cache=True)
 def _row(atom, ends, features, before, after):
-    """Recreate the old channel and corrected one, with exact presence folding."""
     n = len(atom)
     neighbors = np.empty((n, 6), np.int64)
     degree = np.zeros(n, np.int64)
@@ -183,8 +167,6 @@ def _patch(out, rows, order, status, atom_off, atom, bond_off, ends, features, s
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class Packet:
-    """Immutable transformed bytes and their ordered graph/feature evidence."""
-
     _issuer: InitVar[object]
     _payload: bytes
     graph_sha256: str
@@ -203,7 +185,6 @@ class Packet:
         return np.frombuffer(self._payload, np.uint8).reshape(-1, WIDTH)
 
     def evidence(self):
-        """Include alongside the independently signed role and candidate axes."""
         return dict(
             contract=contract(),
             rows=len(self._payload) // WIDTH,
@@ -217,13 +198,11 @@ class Packet:
 
 
 def for_fit(packet: Packet):
-    """Return a read-only packed target matrix and the binding to sign in the fit."""
     _check(type(packet) is Packet and len(packet._payload) > 0, "fit requires a nonempty v2 packet")
     return packet._view(), packet.evidence()
 
 
 def for_retrieval(packet: Packet, fit_binding: dict):
-    """Check the exact feature evidence from an independently authenticated fit."""
     hashes = ("graph_rows", "input_sha256", "output_sha256")
     counts = ("rows", "triangle_rows", "changed_rows", "triangles")
     _check(
@@ -249,13 +228,6 @@ def for_retrieval(packet: Packet, fit_binding: dict):
 
 
 def project(bits: np.ndarray, rows: np.ndarray, *, channels, strict=False) -> Packet:
-    """Upgrade one authorized v1 slice. Rows are drawn graph IDs, never DB ordinals.
-
-    Select the exact model role first. In production project once per bounded
-    contiguous candidate block, not per candidate or optimization step. The
-    fast path relies on authenticated graph-store minimum ring sizes and
-    retains other v1 rows. strict also rebuilds and compares those rows.
-    """
     _check(
         tuple(channels) == V1_CHANNELS
         and isinstance(bits, np.ndarray)

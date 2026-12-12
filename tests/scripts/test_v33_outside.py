@@ -1,5 +1,3 @@
-"""The outside event uses physical evidence and verified misses, never target positions."""
-
 import hashlib
 import json
 from dataclasses import replace

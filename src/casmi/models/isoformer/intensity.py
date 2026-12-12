@@ -1,37 +1,3 @@
-"""Exact continuous MS/MS peak-intensity physics and competitor-relative readout for IsoFormer.
-
-Extracts zero-extra-backbone-cost continuous intensity distribution matching directly from
-Omni's kinetic `EdgeTable` (`log_share`, `rp.log_mass`) and per-peak Bayes evidence offset
-(`log_range - 0.5*log(2*pi*var) - gate`), strictly in float32 (SM75/FP16 safe):
-
-1. Per-peak `(B_q, K, P)` continuous features (injected zero-init into `Stream A` before
-   `AxialLayer` + `AxialPeakAtomRefresh`, and aggregated via an intensity-weighted sum
-   `sum_p w_p * h_phys(feat)` matching `fwd_readout` / `R_list`'s inductive bias):
-   - Pure predicted continuous peak probability `log_p_hat(c, p) = logsumexp_{e->p} log_share(e)`
-     (uncontaminated by mass-accuracy `dmz`).
-   - Signed continuous log-intensity residual `delta_I = log_p_hat - log(w_scan)` and `|delta_I|`.
-   - Exact per-peak Bayes log-odds `d_odds = where(has_grid, lm_grid + offset, -30.0)` and
-     continuous posterior explained probability `p_expl = where(has_grid, sigmoid(d_odds), 0.0)`.
-   - Continuous competitor density `soft_reach_ctx = mean_{ctx}(p_expl)`, exact tie-safe
-     leave-one-out log-odds margin `tanh((d_odds - best_other_d_odds_ctx) / 8)`, signed
-     leave-one-out smoking-gun surprise `w_scan * (p_expl - best_other_p_expl_ctx)`, intensity
-     margin vs best rival `log_p_hat - max_ctx(log_p_hat)`, and deterministic continuous
-     fractional rank `peak_rank_ctx in [0, 1]`.
-
-2. Exact full-spectrum, ALL-scan (`S_all`, computed on `P_inst` BEFORE `PeakBag` `p_max=160`
-   truncation and `peak_dropout=0.10`, then gathered via `bag.inst_for_all`) continuous
-   distribution matching:
-   - Posterior-gated predicted mass `p_hat_eff = p_expl * p_hat_raw` normalized safely against
-     multi-peak window double-counting (`p_tot = sum p_hat_eff`, `missing_mass = (1 - p_tot).clamp(min=0)`).
-   - Exact per-scan `explained_prob`, `missing_mass`, `bhattacharyya(w, p_hat)`, closed-form
-     `jsd_sim(w, p_hat)` (including `0.5 * log(2) * missing_mass`), closed-form `tv_sim(w, p_hat)`,
-     and `unexpl_surprise_{sum,max}`.
-   - Aggregated over all `S_all` scans (`rho_all`-weighted mean, worst-scan `min` veto, best-scan `max`)
-     plus additive-bias-invariant `ll_veto = min_s(ll) - mean_s(ll)` and `ll_spread = max_s(ll) - min_s(ll)`
-     (ZERO raw `spec_ll` inside `r_iso`, preserving exact algebraic donor-centring gauge invariance!),
-     plus `ctx_mask`-relative gaps into `pooled` and a zero-init C3 delta into `absent_head`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -69,7 +35,6 @@ class IntensityPhysicsOut(NamedTuple):
 
 
 def _leave_one_out_max(val: torch.Tensor, in_ctx: torch.Tensor, fill: float = -1e9) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute exact K-equivariant, tie-safe, tail-decoy-immune `(top1, best_other, has_other)` along dim=1."""
     K = val.shape[1]
     masked = torch.where(in_ctx, val, torch.full_like(val, fill))
     top1_val, top1_idx = masked.max(dim=1, keepdim=True)
@@ -82,11 +47,6 @@ def _leave_one_out_max(val: torch.Tensor, in_ctx: torch.Tensor, fill: float = -1
 
 
 def _ctx_fractional_rank(val: torch.Tensor, in_ctx: torch.Tensor, ok: torch.Tensor) -> torch.Tensor:
-    """Deterministic continuous fractional rank in [0, 1] of `val` among `in_ctx` candidates along dim=1.
-
-    Uses `O(B_q * K * P * log K)` sorting + `searchsorted` (zero `(B, K, K, P)` memory, SM75-safe,
-    100% K-equivariant with exact mid-rank tie handling and 100% tail-decoy immunity).
-    """
     B_q, K, P = val.shape
     v_bp = val.permute(0, 2, 1).reshape(B_q * P, K).contiguous()
     ctx_bp = in_ctx.permute(0, 2, 1).reshape(B_q * P, K)
@@ -108,7 +68,6 @@ def _ctx_fractional_rank(val: torch.Tensor, in_ctx: torch.Tensor, ok: torch.Tens
 def compute_inst_peak_arrays(
     bb: BackboneOut, t_live: EdgeTable, rp: Responsibilities
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute exact per-instance-peak `(log_p_hat, p_hat_raw, d_odds, p_expl)` `(P_inst,)` in fp32."""
     P_inst = bb.peak_w.shape[0]
     dev = bb.peak_w.device
     has_inst = rp.n_edges > 0
@@ -137,7 +96,6 @@ def compute_inst_peak_arrays(
 
 
 def compute_conserved_peak_mass(bb: BackboneOut, t_live: EdgeTable) -> PeakMass | None:
-    """Compute exact isotope-item conserved projected peak mass & linear JSD (`casmi.forward.peak_mass`)."""
     if bb.peak_mz is None:
         return None
     spec_valid = (
@@ -176,12 +134,6 @@ def compute_scan_distribution_stats(
     cand_valid: torch.Tensor,
     ctx_mask: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute exact full-spectrum, ALL-scan continuous distribution matching on `P_inst` in fp32.
-
-    Returns:
-        cand_dist: `(B_q, K, CAND_DIST_DIM)` float32 (zero raw `spec_ll`, exact donor-centring invariant)
-        scan_summary_ctx: `(B_q, K, 9)` float32 per-candidate core metrics for `absent_head` top-weighting
-    """
     B_q, K, S_all = all_scan_ll.shape
     dev = all_scan_ll.device
     S_inst = bb.spec_ll.shape[0]
@@ -324,7 +276,6 @@ def compute_peak_physics_features(
     ok: torch.Tensor,
     ctx_mask: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute `(B_q, K, P, PEAK_PHYS_DIM)` exact continuous intensity & competitor features in fp32."""
     B_q, K, P = inst_peak.shape
     P_inst = log_p_hat_inst.shape[0]
     ip_safe = torch.where(ok, inst_peak.clamp(0, P_inst - 1), 0)
@@ -383,8 +334,6 @@ def compute_peak_physics_features(
 
 
 class IntensityPhysics(nn.Module):
-    """Zero-init continuous MS2 intensity physics & `fwd_readout`-style intensity-weighted peak readout."""
-
     def __init__(self, d_model: int, d_hidden: int = 64, *, use_absent: bool = True):
         super().__init__()
         self.d_model = d_model
@@ -448,7 +397,6 @@ class IntensityPhysics(nn.Module):
         ok: torch.Tensor,
         ctx_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
-        """Compute per-peak `stream_delta (B, K, P, d)` and `peak_readout_core (B, K, 2*d_h)` plus `P_inst` arrays."""
         dev = bag_w.device
         with torch.autocast(dev.type, enabled=False):
             log_p_hat_inst, p_hat_raw_inst, d_odds_inst, p_expl_inst = compute_inst_peak_arrays(bb, t_live, rp)
@@ -480,7 +428,6 @@ class IntensityPhysics(nn.Module):
         cand_valid: torch.Tensor,
         ctx_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Compute `(pooled_delta, core_for_absent, s_int, r_int)` in fp32."""
         dev = all_scan_ll.device
         _log_p_hat_inst, p_hat_raw_inst, p_expl_inst = inst_arrays
         with torch.autocast(dev.type, enabled=False):
@@ -497,7 +444,6 @@ class IntensityPhysics(nn.Module):
     def absent_delta(
         self, core_for_absent: torch.Tensor, p_ctx: torch.Tensor, ref: torch.Tensor
     ) -> torch.Tensor | None:
-        """Compute zero-init C3 absence logit delta `(B_q,)` from full-spectrum distribution fit."""
         if self.absent_dist_head is None:
             return None
         with torch.autocast(core_for_absent.device.type, enabled=False):
@@ -519,7 +465,6 @@ def truth_instance_mask(
     bag_has_truth: torch.Tensor,
     n_inst: int,
 ) -> torch.Tensor:
-    """Build `(S_inst,)` bool mask marking all valid `(truth_mol, scan)` instances in the batch (zero host syncs)."""
     dev = all_scan_valid.device
     if inst_for_all is None or n_inst <= 0:
         return torch.zeros((max(n_inst, 0),), device=dev, dtype=torch.bool)
@@ -545,15 +490,6 @@ def generative_bilateral_loss(
     missing_mass_weight: float = 0.5,
     conserved_pm: PeakMass | None = None,
 ) -> torch.Tensor:
-    """Generative bilateral MS2 peak-intensity anchor `L_gen` on truth instances already inside S2/S3 batches.
-
-    Zero extra forward pass, zero host syncs; anchors end-to-end unfrozen `S + Q + E` strictly onto MS2 physics
-    (protecting `perm_mrr25 <= 0.105`) while fixing `PEAK_POWER=0.5` base-peak dilution & false-positive missing peaks:
-      1. `L_nll_sqrt`: exact kinetic `-spec_ll` on truth instances (`I^0.5` + mass accuracy + noise gate).
-      2. When `conserved_pm` is supplied (`casmi.forward.peak_mass.retained_peak_mass`), uses exact isotope-item
-         conserved linear-intensity JSD (`divergence / ln 2`) + conserved `missing` mass with zero overlapping-peak
-         double-counting; otherwise uses `L_lin_int` + `L_miss`.
-    """
     dev = bb.spec_ll.device
     with torch.autocast(dev.type, enabled=False):
         t_mask = truth_inst_mask.bool()

@@ -1,5 +1,3 @@
-"""Grade physical exchange positions only after closure of all policies on all receivers."""
-
 import argparse
 import json
 
@@ -34,7 +32,6 @@ def receivers(role):
 
 
 def addresses(sk, menu, raw, ptr, truth, keys, texts):
-    """Sparse identity verification on all screened slots, including the unacquired tail."""
     target = np.repeat(truth, np.diff(ptr))
     close = np.flatnonzero(sk[menu["back"]] == target)
     users = np.searchsorted(ptr[1:], close, side="right")
@@ -231,7 +228,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("order")
     args = p.parse_args()
     with usage.Scope() as scope:

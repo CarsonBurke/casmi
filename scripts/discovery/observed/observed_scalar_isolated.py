@@ -1,5 +1,3 @@
-"""Validate the actual standalone entry from its unchanged search boundary to complete CSV."""
-
 from __future__ import annotations
 
 import csv
@@ -18,7 +16,6 @@ ROOT, RAW, LOCK, require = (CPU[key] for key in ("ROOT", "RAW", "LOCK", "require
 
 
 def inputs(service, source, tape):
-    """Replay exact read-only array fields already computed by 40378, including all assigned profiles."""
     import numpy as np
 
     raw = CPU["arrays"](source, "geometry.npz")

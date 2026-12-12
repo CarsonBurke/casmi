@@ -1,42 +1,3 @@
-"""Generated decoys: for each corpus structure, the candidate generator's own products that compete with it.
-
-A test query ranks its truth against the generator's products (`casmi.generate.pipeline`) as well as the
-database's: 71 % of a natural-product query's same-formula competitors are generated, near-isomers made by
-editing the truth's relatives, and against them the forward model ranks the truth first among its
-same-formula shortlist candidates 14 % of the time, against 47 % with database candidates alone. No decoy
-table holds one: the same-formula, hard and mined decoys are all database structures. Here the generator
-runs for each structure as it would for a test query of the structure's exact mass, as a class-3 query
-(`c3_seed_exclusions`: without the seeds that exist only because the structure is known, its other
-records and its derivatives), and each structure keeps the `--per-mol` products of highest Morgan (radius
-2, 2048 bits) Tanimoto to it, those of its formula first. Products are structures as the eval pool counts
-them (one per standard ik14, `casmi.eval.pool.generated_structures`); the structure itself (its metric key)
-is never its decoy, and whether the generator made it is recorded: the training structures' class-3
-generation recall.
-
-Owners are the neutral structures of mass 100-1500 with spectra: every one outside enveda-180 (or the
-`--library` of them: the COCONUT/LOTUS members and a sample of the rest) and a sample of `--enveda` of
-the enveda-180-only ones. Rows carry their metric key, so training excludes held-out structures exactly,
-as for the hard decoys, whose layout this table shares.
-
-Outputs: `--out`.parquet sorted by mol_id, then best first (mol_id, formula, key, smiles, tanimoto,
-same_formula, edit_name: one of the edits that made it), `--out`_fp/ (inverse-model fingerprints, same row
-order), their graphs in the graph cache, and `--out`_owners.parquet (mol_id, n_products and n_same_formula:
-the structure's products before the cap, itself aside; regenerated: the generator made the structure).
-Owners are worked through in chunks of neighbouring mass, which share seeds, each written to `--work` when
-done: a rerun resumes after the last, and `--only` runs the chunks named and no more.
-
-With `--far N` the table extends `--base` (a table of this module's) for the `--owners` given: the base's rows
-as they are, then, by mol_id, a uniform sample of N of each owner's other products of its formula, distinct
-and in no base row of it (`far`, the base rows not), so that a base row is the same row of either table; the
-owners table records how many there were to sample from (`n_far_pool`, before keys). A test list's generated candidates are not a structure's most similar products
-alone: the deployed stage 2 keeps a median 66 to 74 of them in a top 150, two thirds of them below Tanimoto
-0.5 (`casmi.critic.realism`), which a cut of the most similar 32 lacks.
-
-    python -m casmi.data.generated      (CPU)
-    python -m casmi.data.generated --far 128 --owners data/tmp/v9/far_owners.parquet --out data/decoys/generated_far \
-        --work data/tmp/gen_decoys_far
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -66,11 +27,6 @@ FAR_SCHEMA = {**OWNER_SCHEMA, "n_far_pool": pl.UInt32}
 
 
 def owners(enveda: int, library: int | None, seed: int) -> pl.DataFrame:
-    """Corpus structures to generate for (mol_id, key, smiles, formula, mass, enveda_only, np_member), by mass.
-
-    `np_member`: one of the structure's records is in COCONUT or LOTUS, the generator's seeds. With
-    `library`, the structures outside enveda-180 are cut to that many: every member and a sample of the rest.
-    """
     s = (pl.read_parquet(ROOT / "data/corpus/structures.parquet",
                          columns=["mol_id", "key", "smiles", "formula", "mass", "charge", "train_ik14s", "libs"])
          .filter((pl.col("charge") == 0) & pl.col("mass").is_between(*MASS) & pl.col("libs").is_not_null())
@@ -92,8 +48,6 @@ def owners(enveda: int, library: int | None, seed: int) -> pl.DataFrame:
 
 
 def rank_products(mol_id: np.ndarray, same_formula: np.ndarray, similarity: np.ndarray) -> np.ndarray:
-    """Rank of each product among its structure's: those of the structure's formula first, then by
-    similarity, descending; ties in the order given."""
     order = np.lexsort((-similarity, ~same_formula, mol_id))
     sorted_ids = mol_id[order]
     first = np.r_[True, sorted_ids[1:] != sorted_ids[:-1]] if len(order) else np.zeros(0, bool)
@@ -104,18 +58,12 @@ def rank_products(mol_id: np.ndarray, same_formula: np.ndarray, similarity: np.n
 
 
 def distinct(products: pl.DataFrame, per_mol: int) -> pl.DataFrame:
-    """The `per_mol` best-ranked products of each structure that are distinct under the metric: rows of
-    (mol_id, rank, key, own_key, ...) with a key, other than the structure's own, one per key (tautomers
-    of one another are one answer); sorted by mol_id, rank."""
     return (products.filter(pl.col("key").is_not_null() & (pl.col("key") != pl.col("own_key")))
             .sort("mol_id", "rank").unique(["mol_id", "key"], keep="first", maintain_order=True)
             .filter(pl.int_range(pl.len()).over("mol_id") < per_mol))
 
 
 def keep(products: pl.DataFrame, per_mol: int, workers: int) -> pl.DataFrame:
-    """`distinct` of ranked products (mol_id, rank, smiles, own_key, ...), keying only as deep into each
-    structure's ranking as its `per_mol` distinct products lie: the metric key costs milliseconds a structure
-    and a structure has thousands of products."""
     take, kept = per_mol + per_mol // 4, []
     while products.height:
         head = products.filter(pl.col("rank") < take)
@@ -129,9 +77,6 @@ def keep(products: pl.DataFrame, per_mol: int, workers: int) -> pl.DataFrame:
 
 
 def structure_products(own: pl.DataFrame, ppm: float, workers: int) -> pl.DataFrame:
-    """The generator's products for each structure of `own` as for a class-3 query of its mass: one row per
-    (mol_id, ik14) with smiles, formula, edit_name, same_formula, tanimoto (to the structure), own_key and
-    `own`: the product is the structure itself (its metric key)."""
     truth = own.select(qid="mol_id", key="key", smiles="smiles", formula="formula")
     gen = generate(own.select(qid="mol_id", query_mass="mass"), ppm, workers, truth.select("qid", "key", "smiles"))
     g = generated_structures(gen).select("qid", "ik14", "smiles", "formula", "edit_name").sort("qid", "ik14")
@@ -153,11 +98,6 @@ def structure_products(own: pl.DataFrame, ppm: float, workers: int) -> pl.DataFr
 
 
 def far_products(products: pl.DataFrame, kept: pl.DataFrame, far: int, seed: int, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(rows, pool): a uniform sample of `far` of each structure's products of its formula (ranked
-    `products`, as `keep` takes them) outside `kept` (its rows, with their keys) and distinct under the
-    metric, by mol_id, rank (`COLUMNS`); and per structure the products there were to sample (mol_id,
-    n_far_pool). Keyed in rounds, a quarter more than wanted at first, doubling for the structures that
-    tautomers and kept keys leave short."""
     rest = products.filter(pl.col("same_formula")).join(kept.select("mol_id", "smiles"), on=["mol_id", "smiles"], how="anti")
     pool = rest.group_by("mol_id").agg(n_far_pool=pl.len())
     taken = kept.select("mol_id", "key")
@@ -180,8 +120,6 @@ def far_products(products: pl.DataFrame, kept: pl.DataFrame, far: int, seed: int
 
 def decoys(own: pl.DataFrame, ppm: float, per_mol: int, workers: int, far: int = 0,
            seed: int = 0) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The decoy rows (`COLUMNS`, by mol_id, best first) and owner rows (`OWNER_SCHEMA`) of `own`; with `far`,
-    the far rows (`far_products`) instead, and `FAR_SCHEMA` owner rows."""
     products = structure_products(own, ppm, workers)
     regenerated = products.filter(pl.col("own"))["mol_id"].unique()
     products = products.filter(~pl.col("own"))
@@ -230,7 +168,6 @@ def run(args: argparse.Namespace) -> None:
 
 
 def finish(args: argparse.Namespace, own: pl.DataFrame, n_chunks: int) -> None:
-    """The table, its fingerprints and graphs, from the chunks' parts (with `--far`, after `--base`'s rows)."""
     parts = [f"{i:05d}.parquet" for i in range(n_chunks)]
     out = pl.concat([pl.read_parquet(args.work / "rows" / p) for p in parts]).cast({"mol_id": pl.UInt32}).sort("mol_id", maintain_order=True)
     stats = pl.concat([pl.read_parquet(args.work / "owners" / p) for p in parts]).sort("mol_id")

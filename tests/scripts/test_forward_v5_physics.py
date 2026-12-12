@@ -1,6 +1,3 @@
-"""Unit tests for Forward-v5-Physics invariants: domain-blind chemistry, stepped-CE mixture,
-grass-safe weighting, floor-calibrated bilateral censored-absence gradients, and BF16/FP16 safety."""
-
 from __future__ import annotations
 
 import math
@@ -36,7 +33,6 @@ class _OptCfg:
 
 
 def _synthetic_batch(n_mols: int = 2, n_specs: int = 4, *, include_unmatched_spec: bool = False):
-    """Build a small, valid, presorted synthetic expanded `(batch, matching)` pair on CPU."""
     torch.manual_seed(42)
     rows, row_len = 1, 16
     T = rows * row_len
@@ -209,7 +205,6 @@ def _tiny_cfg(**overrides) -> PhysicsV5Config:
 
 
 def test_domain_invariance_of_chemistry_and_noise():
-    """Changing `domain_id` or `lib_id` must NOT alter chemistry logits or PeakNoise at fixed `ce_eff`."""
     torch.manual_seed(0)
     model = ForwardPhysicsV5(_tiny_cfg()).eval()
     batch, _ = _synthetic_batch()
@@ -234,7 +229,6 @@ def test_domain_invariance_of_chemistry_and_noise():
 
 
 def test_domain_only_changes_observation_head():
-    """Untied obs params change outputs across domains; tying obs params restores exact domain invariance."""
     torch.manual_seed(1)
     model = ForwardPhysicsV5(_tiny_cfg()).eval()
     with torch.no_grad():
@@ -264,7 +258,6 @@ def test_domain_only_changes_observation_head():
 
 
 def test_stepped_ce_mixture_and_permutation_invariance():
-    """Stepped-CE mixture is permutation-invariant, matches K=1 on single-CE, handles n_ce>3, and normalizes to 1."""
     torch.manual_seed(2)
     model = ForwardPhysicsV5(_tiny_cfg(censored_floor=False)).eval()
     with torch.no_grad():
@@ -345,7 +338,6 @@ def test_stepped_ce_mixture_and_permutation_invariance():
 
 
 def test_config_validation_rejects_invalid_settings():
-    """PhysicsV5Config rejects invalid ce_param_temp, frag_cascade=False, and unsupported modes."""
     with pytest.raises(ValueError, match="ce_param_temp"):
         _tiny_cfg(ce_param_temp=0.0)
     with pytest.raises(ValueError, match="frag_cascade"):
@@ -357,7 +349,6 @@ def test_config_validation_rejects_invalid_settings():
 
 
 def test_grass_safe_weights_suppress_grass_and_preserve_real():
-    """<1% relative-intensity grass is heavily suppressed while >=10% peaks keep full shape."""
     intens = torch.tensor([1.0, 0.25] + [0.0004] * 100, dtype=torch.float32)
     pw = intens.sqrt()
     pw = pw / pw.sum()
@@ -375,7 +366,6 @@ def test_grass_safe_weights_suppress_grass_and_preserve_real():
 
 @pytest.mark.parametrize("use_bf16", [False, True])
 def test_bilateral_censored_gradients_and_zero_nans(use_bf16: bool):
-    """Bilateral censored-absence loss produces finite non-NaN gradients even with 0-match scans and BF16."""
     torch.manual_seed(3)
     model = ForwardPhysicsV5(_tiny_cfg(checkpoint_energies=True)).train()
     batch, matching = _synthetic_batch(include_unmatched_spec=True)
@@ -397,7 +387,6 @@ def test_bilateral_censored_gradients_and_zero_nans(use_bf16: bool):
 
 
 def test_optimizer_partitioning_covers_all_params():
-    """hidden_matrices + make_optimizers covers 100% of ForwardPhysicsV5 parameters with zero overlap."""
     model = ForwardPhysicsV5(_tiny_cfg())
     hidden = [p for p in hidden_matrices(model) if p.requires_grad]
     opts = make_optimizers(model, hidden, _OptCfg(), stacked=False)
@@ -412,7 +401,6 @@ def test_optimizer_partitioning_covers_all_params():
 
 
 def test_step2_ce_calibration_and_fp16_inference():
-    """Once energy_cond leaves zero-init, CE calibration params get finite non-zero grads; FP16 eval is finite."""
     torch.manual_seed(4)
     model = ForwardPhysicsV5(_tiny_cfg(checkpoint_energies=False)).train()
     with torch.no_grad():
@@ -433,7 +421,6 @@ def test_step2_ce_calibration_and_fp16_inference():
 
 
 def test_safe_lse_helpers_empty_groups_zero_grad():
-    """Empty rows and empty segments yield -inf with exact zero finite gradient."""
     x = torch.randn((4, ITEMS), requires_grad=True)
     mask = torch.zeros((4, ITEMS), dtype=torch.bool)
     mask[0, :3] = True
@@ -451,7 +438,6 @@ def test_safe_lse_helpers_empty_groups_zero_grad():
 
 
 def test_resume_state_roundtrip_matches_uninterrupted(tmp_path, monkeypatch):
-    """Saving and loading resume state matches uninterrupted NorMuon+AdamW+EMA training bit-for-bit on CPU."""
     from casmi.training import EMA, set_lr_scale
     from scripts.forward_v5.train import load_resume_state, save_resume_state
 
@@ -514,7 +500,6 @@ def test_resume_state_roundtrip_matches_uninterrupted(tmp_path, monkeypatch):
 
 
 def test_physics_v2_config_domain_invariance_and_verify_optimizers(monkeypatch):
-    """v2 config (v4.0 cascade, energy_before_hidden, ce_noise_summary, censored_floor=False) passes domain invariance & verify_optimizers."""
     from casmi.training import EMA
     from scripts.fwd_cascade.train import verify_optimizers
 
@@ -560,7 +545,6 @@ def test_physics_v2_config_domain_invariance_and_verify_optimizers(monkeypatch):
 
 
 def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
-    """v3 quadrature (has_ce==0) and learned stepped-CE weights are permutation-invariant, normalized, differentiable, and domain-clean."""
     from casmi.training import EMA
     from scripts.fwd_cascade.train import verify_optimizers
 

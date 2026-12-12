@@ -1,5 +1,3 @@
-"""Apply the same composition prior before admission and on two fixed physical readers."""
-
 from __future__ import annotations
 
 import json

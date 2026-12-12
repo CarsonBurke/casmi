@@ -1,19 +1,3 @@
-"""Exact atom mass carried by directed one- or two-bond products.
-
-Use the original graph in trajectory_site_inputs order. The rooted tree is
-an integration device. All choices of tree and root give the same answer.
-A crossing arc directed out of the retained set adds its subtree's centered
-occupancy if it leaves a child, subtracts if it leaves a parent, and is
-zero outside the tree. Internal arcs cancel. Add the retained atom fraction
-times the drawing total to recover the exact sum.
-
-Each atom after the root in DFS preorder stores its child-to-parent edge,
-subtree size, and depth. A parallel permutation gives the preorder index at
-the corresponding postorder position, excluding the root. Vertex j has
-j - depth[j] completed subtrees to its left. This gives the transpose by a
-prefix sum in each order, without per-product atom membership or atomics.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -89,7 +73,6 @@ def _tree(topology, out, entry, first, stack, height, cursor, edge, size, post):
 
 @njit(cache=True, nogil=True)
 def project(words, starts, counts, dest, records):
-    """Project disjoint intervals of the signed bond-aligned chemistry tape."""
     entry = np.empty(768, np.int32)
     first, stack, height, cursor, edge, size, post = np.empty((7, 128), np.int32)
     total = disjoint = maximum = 0
@@ -119,7 +102,6 @@ def drawing(words):
 
 
 def decode(tree, n):
-    """Return a root representative and child arms, widths, depths and finish order."""
     if tree.dtype != np.uint32 or tree.ndim != 1 or not 2 <= n <= 128 or len(tree) < n - 1:
         raise ValueError("invalid tree dimensions")
     raw = tree[: n - 1].astype(np.int64)
@@ -141,7 +123,6 @@ def decode(tree, n):
 
 
 def flux_reference(tree, weight):
-    """FP64 reference for independent, additive quantities on vertices in preorder."""
     v = np.asarray(weight, dtype=np.float64)
     e, width, _, _ = decode(tree, len(v))
     centered = v - v.mean(0)
@@ -154,7 +135,6 @@ def flux_reference(tree, weight):
 
 
 def transpose_reference(tree, n, grad):
-    """Adjoint of flux_reference, using preorder and postorder prefixes."""
     e, _, depth, post = decode(tree, n)
     g = np.asarray(grad, dtype=np.float64)
     if len(g) != len(tree) * 2:

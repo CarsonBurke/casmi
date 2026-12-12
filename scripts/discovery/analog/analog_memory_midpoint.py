@@ -1,5 +1,3 @@
-"""Exact drawing prefix read for the intermediate parent-opportunity policies."""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +41,6 @@ def binding():
 
 
 def prices(link, request, sid, chance):
-    """The 3-factor prices, grouping channels at the same native parent."""
     n = len(chance)
     total = np.bincount(link, minlength=n)
     require((total > 0).all(), "disconnected drawing")
@@ -59,7 +56,6 @@ def prices(link, request, sid, chance):
 
 
 def select(prefix, scores, ptr, arms):
-    """Extract actual displayed indices and prices, retaining ties at rank 25."""
     n = len(ptr) - 1
     off = prefix["off"]
     offered = prefix["position"]

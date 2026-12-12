@@ -1,5 +1,3 @@
-"""Independent factorial arithmetic and fixed-catalogue control checks."""
-
 import json
 from copy import deepcopy
 

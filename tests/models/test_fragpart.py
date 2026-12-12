@@ -1,8 +1,3 @@
-"""Fragment parts (`casmi.fragpart`) and the compact packed store on them (`casmi.e2s.kpack.compact_store`): a part
-gathers back the dense columns it was written from, losslessly or is refused; a reader asking for fewer cuts gets
-what a fresh enumeration to that many gives, in its order; and a compacted store's batches (ragged, count and the
-forward collator's) are the full store's byte for byte."""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +32,6 @@ PRODUCER = fragpart.Producer("casmi.molstore.process_smiles", "test", "enumerati
 
 
 def dense(rng: np.random.Generator, m: int = 40, k: int = MAX_K) -> tuple[dict, np.ndarray]:
-    """Random dense columns of `m` molecules (some wide, some without fragments) in the full store's dtypes."""
     atoms = rng.choice([3, 20, 64, 65, 90], m)
     n = rng.integers(0, 12, m) * (rng.random(m) > 0.1)
     f_off = np.r_[0, np.cumsum(n)].astype(np.int64)
@@ -59,7 +53,6 @@ def dense(rng: np.random.Generator, m: int = 40, k: int = MAX_K) -> tuple[dict, 
 
 
 def rows_of(cols: dict, rows: np.ndarray, max_cuts: int = MAX_K) -> dict:
-    """The dense columns' fragments of molecules `rows`, in order, those of at most `max_cuts` cuts."""
     off = cols["frag_off"]
     idx = np.concatenate([np.arange(off[r], off[r + 1]) for r in rows]) if len(rows) else np.zeros(0, np.int64)
     idx = idx[cols["frag_cuts"][idx] <= max_cuts]
@@ -160,9 +153,6 @@ def test_a_part_without_wide_molecules_or_fragments(tmp_path):
 
 @pytest.mark.parametrize("smiles", [SMILES[0], SMILES[2], *WIDE])
 def test_fewer_cuts_are_a_fresh_enumeration_to_that_many_in_its_order(tmp_path, smiles):
-    """The K-filter: a molecule's fragments of at most K' cuts, in the part's order, are those `process_smiles`
-    enumerates to K' cuts, in its order (the tie order a reader's masses depend on); a molecule whose enumeration
-    overflowed at K (status 1: fragments to K - 1) too."""
     full = process_smiles(smiles, MAX_K)
     top = MAX_K - full.status
     cols = {"frag_off": np.array([0, len(full.frag_lo)]), "frag_lo": full.frag_lo, "frag_hi": full.frag_hi,
@@ -184,7 +174,6 @@ def test_fewer_cuts_are_a_fresh_enumeration_to_that_many_in_its_order(tmp_path, 
 
 @pytest.fixture(scope="module")
 def stores(tmp_path_factory):
-    """A packed store with wide molecules (each molecule twice, shuffled) and its compaction, with spectra."""
     root = tmp_path_factory.mktemp("compact")
     build_store([*SMILES, *WIDE], root / "mol", workers=1)
     mol = MolStore(root / "mol")
@@ -198,8 +187,6 @@ def stores(tmp_path_factory):
 
 
 def test_compact_store_clones_the_unchanged_columns_and_is_refused_again(stores):
-    """The unchanged columns are clones, never hard links: a writer of the full store in place (`pack_store` over
-    its own path) leaves the compact store as it was."""
     full, compact, _, root = stores
     for name, source in (("atom_feat", "atom_feat"), ("bonds", "bonds"), ("code", "code"), ("status", "status"),
                          ("f_lo", "frag_lo"), ("formula_mass", "formula_mass")):
@@ -212,8 +199,6 @@ def test_compact_store_clones_the_unchanged_columns_and_is_refused_again(stores)
 
 
 def test_the_full_store_writers_refuse_a_compact_store_before_touching_it(stores, tmp_path):
-    """The writers in place and the permute work on the full columns file by file: given a compact store (to write,
-    or as `append_store`'s source), they refuse it, its files as they were."""
     full, compact, _, root = stores
     before = {p.name: p.read_bytes() for p in (root / "compact").iterdir()}
     for write in (lambda: append_store(root / "compact", full, np.arange(2)),
@@ -230,7 +215,6 @@ def test_the_full_store_writers_refuse_a_compact_store_before_touching_it(stores
 
 
 def test_a_compact_store_has_no_full_columns(stores):
-    """A reader of the full columns that does not know the part fails on the name, never reads a narrower dtype."""
     _, compact, _, _ = stores
     for name in ("formulas", "frag_hi", "frag_cuts", "frag_cut_bonds", "frag_formula"):
         with pytest.raises(AttributeError, match="compact store"):
@@ -296,8 +280,6 @@ def test_compact_batches_are_the_full_stores_byte_for_byte(stores):
 
 
 def test_a_compact_stores_row_bytes_are_what_it_holds(stores):
-    """`kio.row_bytes` (the loader's read accounting) reads a compact store: each record's bytes as held, fewer
-    than the full store's wherever the record has fragments or formulas."""
     from casmi.e2s.kio import row_bytes
 
     full, compact, _, _ = stores

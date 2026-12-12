@@ -1,5 +1,3 @@
-"""Read an issued chemistry correction, then evaluate exact private offers and their decisions."""
-
 import argparse
 import json
 
@@ -150,7 +148,7 @@ def summarize(rows):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     pin = parser.parse_args().pin
     with usage.Scope() as scope:

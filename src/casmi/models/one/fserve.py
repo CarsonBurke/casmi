@@ -1,21 +1,3 @@
-"""F0's score of served rows: what the slot fill reads as `f0`, computed in the notebook.
-
-A row's score is the sum of F0's log-likelihoods of its structure over every spectrum of its query, null where any
-of them goes unread (`casmi.one.fread.row_scores`). Unread means the structure has no record or the trunk cannot
-read it. This is the score bench v3's dev rows carry (`data/eval_lists/v1/f0_step4737`: `f0_sum` where
-`n_scored == n_views`). Each structure is read through its record in the shared molecule cache
-(`casmi.e2s.kgroups.records`: `casmi.molstore.mol_cache`, featurised from the drawn-graph store where absent),
-formulas in stable mass order (`casmi.one.fread_runtime.SortedRecords`). These are the records omni's serve path
-packs (`kpack.pack_store`) and the offline F0 read. In the notebook every stage resolves one `casmi.cache.ROOT`, so
-one cache: the shortlist omni scored is already in it, and only the writes are featurised here. F0 reads the cache
-in place, with no copy on the notebook's disk. The spectra
-are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The reader uses compiled wire batches
-and a CUDA graph per bucket on native BF16 devices. FP16 uses the plain compiled reader.
-F's normalisers are max-shifted (`casmi.one.forward`), so FP16's range holds them.
-
-    python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out F0.pt   # EMA weights alone
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +19,6 @@ KEYS = ["qid", "ik14"]
 
 
 def load(path: Path, device: torch.device) -> tuple[torch.nn.Module, int]:
-    """F0 on `device` from `export`'s file, or from a run's last.pt (its EMA weights)."""
     from casmi.one.forward import ForwardConfig
     from casmi.one.ftrain import FModel
     from casmi.one.trunk import TrunkConfig
@@ -53,7 +34,6 @@ def load(path: Path, device: torch.device) -> tuple[torch.nn.Module, int]:
 
 
 def export(run: Path, out: Path) -> dict:
-    """`run`'s last.pt as the weights its reads use (EMA applied), its step and recipe: what a notebook ships."""
     saved = torch.load(run / "last.pt", mmap=True, map_location="cpu", weights_only=True)
     model, step = load(run / "last.pt", torch.device("cpu"))
     with (run / "last.pt").open("rb") as f:
@@ -64,9 +44,6 @@ def export(run: Path, out: Path) -> dict:
 
 
 def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """The read's inputs at `work` (instances.npz: molecule-cache row and spectrum per instance; spectra/) and per
-    row (qid, ik14, smiles) its cache row (`graph`), whether the trunk reads it, and its query's spectra (`spec_id`).
-    `queries`: (qid, spectra), ids of `spectra` (a `casmi.spectra.SpectrumStore`)."""
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedSpectra
     from casmi.molstore import MolStore, mol_cache
@@ -103,7 +80,6 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
 
 @torch.no_grad()
 def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[np.ndarray, dict]:
-    """Every instance's log-likelihood (instances.npz order; NaN where its record is unusable)."""
     from casmi.device import amp_dtype
     from casmi.molstore import MolStore, mol_cache
     from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
@@ -145,7 +121,6 @@ def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int)
 
 def f0_scores(rows: pl.DataFrame, queries: pl.DataFrame, spectra, model: torch.nn.Module, device: torch.device,
               work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, f0) of `rows` (qid, ik14, smiles): F0's log-likelihood summed over each query's spectra."""
     t, prepared = prepare(rows, queries, spectra, work, workers)
     ll, read_report = read(work, model, device, workers)
     with np.load(work / "instances.npz") as d:
@@ -155,7 +130,7 @@ def f0_scores(rows: pl.DataFrame, queries: pl.DataFrame, spectra, model: torch.n
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("export",))
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)

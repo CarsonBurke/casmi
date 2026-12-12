@@ -1,5 +1,3 @@
-"""Compare signed sparse and ion features on matched raw owner projections."""
-
 from __future__ import annotations
 
 from time import process_time

@@ -1,5 +1,3 @@
-"""Test the three-tape reader, control positions and orientation of exposure comparisons."""
-
 from copy import deepcopy
 from types import SimpleNamespace
 

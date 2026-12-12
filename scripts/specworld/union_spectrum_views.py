@@ -1,10 +1,3 @@
-"""Recipient-conditioned null scans shared by native Forward and Physics.
-
-The signed physical input is a slot map. Each compact scan row takes the
-observed peaks from its donor and all acquisition conditions from its recipient.
-The independent archived NP500 permutation retains each donor's own conditions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +37,6 @@ def _pinned(path: Path, sha256: str) -> Path:
 
 
 def pair_slots(queries: pl.DataFrame, swap: pl.DataFrame, roles: pl.DataFrame) -> pl.DataFrame:
-    """Join reciprocal V4 bags in signed slot order and keep unmatched owners out of the null."""
     queries = queries.select("qid", "spectra").sort("qid")
     swap = swap.select("qid", "swap_qid").sort("qid")
     roles = roles.select("qid", "fold", "group", "family").sort("qid")
@@ -75,7 +67,6 @@ def pair_slots(queries: pl.DataFrame, swap: pl.DataFrame, roles: pl.DataFrame) -
 
 
 def open_v4_slots(recipients: Path, roles_root: Path, fold: int) -> tuple[pl.DataFrame, dict]:
-    """Project slots from the registered first physical view without changing the partner map."""
     recipients, roles_root = map(check_unsealed, (recipients, roles_root))
     if fold not in range(5):
         raise ValueError("unsupported signed recipient fold")
@@ -108,7 +99,6 @@ def open_v4_slots(recipients: Path, roles_root: Path, fold: int) -> tuple[pl.Dat
 
 
 def open_np500_archive(root: Path) -> tuple[pl.DataFrame, dict]:
-    """Return the archived raw donor view without applying recipient conditions."""
     root = check_unsealed(root)
     paths = {
         "partners": _pinned(root / "perm.parquet", NP500_PERM_SHA),
@@ -129,7 +119,6 @@ def open_np500_archive(root: Path) -> tuple[pl.DataFrame, dict]:
 
 @njit(cache=True, nogil=True)
 def _condition_features(features, mz, offsets, precursor):
-    """Replay the precursor-dependent columns of the native peak law."""
     two_pi = 2 * np.pi
     for scan in range(len(precursor)):
         pmz = precursor[scan]
@@ -154,7 +143,6 @@ class ConditionedView:
 
 
 def conditioned_view(base: PackedSpectra, features: PeakFeatureSidecar, slots: pl.DataFrame) -> ConditionedView:
-    """Gather one bounded virtual view, sharing physical inputs across both matching laws."""
     return _pack_slots(base, features, slots, paired=False)
 
 
@@ -199,7 +187,6 @@ def _pack_slots(base: PackedSpectra, features: PeakFeatureSidecar, slots: pl.Dat
 
 def paired_bank(base: PackedSpectra, features: PeakFeatureSidecar, queries: pl.DataFrame,
                 wrong: pl.DataFrame) -> tuple[ConditionedView, pl.DataFrame]:
-    """Build one compact bank with both exact right rows and the conditioned null rows."""
     queries = queries.select("qid", "spectra").sort("qid")
     if (queries.is_empty() or queries["qid"].is_duplicated().any() or any(queries.null_count().row(0))
             or queries["spectra"].list.len().min() == 0):
@@ -224,7 +211,6 @@ def paired_bank(base: PackedSpectra, features: PeakFeatureSidecar, queries: pl.D
 
 
 def count_inputs(slots: dict, sources: dict, graph: dict, peaks: dict, vocabulary: tuple[str, ...], law: str) -> dict:
-    """Bind the scan-addressing law and full inputs into independently counted mono/isotope requests."""
     if law not in MATCHING_LAWS:
         raise ValueError("unknown native count law")
     return {"format": FORMAT, "view": "recipient_conditioned", "slots": slots, "sources": sources,
@@ -234,7 +220,6 @@ def count_inputs(slots: dict, sources: dict, graph: dict, peaks: dict, vocabular
 
 def write_count_shard(out: Path, view: ConditionedView, sources: dict, graph: dict,
                       vocabulary: tuple[str, ...]) -> dict[str, dict]:
-    """Persist one physical layout and both matching-law requests atomically."""
     out = check_unsealed(out)
     if out.exists():
         raise FileExistsError(out)
@@ -257,7 +242,6 @@ def write_count_shard(out: Path, view: ConditionedView, sources: dict, graph: di
 
 def open_count_shard(path: Path, law: str, sources: dict, graph: dict, base: PackedSpectra,
                      features: PeakFeatureSidecar, vocabulary: tuple[str, ...]) -> tuple[ConditionedView, dict]:
-    """Reopen the exact virtual bank used to count a shard with the chosen matching law."""
     path = check_unsealed(path)
     spec = json.loads(path.read_text())
     ref = spec["slots"]

@@ -20,7 +20,6 @@ def ik14(smiles: str) -> str:
 
 def xml(hmdb_id: str, *, source=None, source_id=None, adduct="M+H", adduct_mass="179.0703", notes=None,
         reference=None, predicted="false", mode="Positive", energy="20", analyzer="QTOF", peaks=PEAKS) -> str:
-    """One spectrum file in the release's layout."""
     def field(tag, value):
         return f"<{tag} nil=\"true\"/>" if value is None else f"<{tag}>{value}</{tag}>"
     refs = "" if reference is None else (

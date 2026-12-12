@@ -1,5 +1,3 @@
-"""Local sensitivity of the restored conditional reader at fixed calibration."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -12,11 +10,6 @@ THRESHOLD = 1e-9
 
 
 def slopes(prior, native, physical, adjusted, coeff):
-    """B x K arrays of dense same-formula alternatives with no padding.
-
-    The returned pair slope [b,i,j] is the derivative of adjusted[i] minus
-    adjusted[j] when increasing physical[i] and keeping all other inputs fixed.
-    """
     a, b, sigma = coeff
     require(
         prior.shape == native.shape == physical.shape == adjusted.shape and prior.ndim == 2 and sigma > 0,

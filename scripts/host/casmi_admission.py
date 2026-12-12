@@ -1,16 +1,3 @@
-"""The admission ledger `scripts/host/gpuscope` uses for GPU jobs outside mlq's controlled admission, and the cgroup
-and card readings its rule (and `scripts/chain_sf/rss.py`) uses. Stdlib only: gpuscope runs under `python3 -I`, so it
-imports this with an explicit `sys.path` entry for this directory. (`scripts/host/cpujob` used one too, until it
-became a front for mlq.)
-
-A ledger is one JSON file, `{"next": n, "running": {ticket: job}, "waiting": {ticket: job}}`, read and rewritten
-under an exclusive flock. Tickets are zero-padded counters, so the smallest waiting ticket is the oldest waiter.
-Admission is oldest first with bounded backfill (`may_start`); the caller says what fits. Every job carries the pid
-that holds its place; an entry whose pid is gone is dropped on the next read, so a killed job releases its share
-without cleanup (a job that `exec`s keeps its pid, and so its entry, through the exec). Callers may add fields to a
-job (`admit` adds "pool" and "started"), and every reader keeps fields it does not know, so processes running older
-copies share a ledger safely.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -36,7 +23,6 @@ MLQ_DEFAULT_CAP = 24 * 2 ** 30
 
 
 def own_cap(cgroup: Path | None = None) -> int | None:
-    """This process's cgroup memory.max in bytes (None: no cap, or unreadable)."""
     try:
         if cgroup is None:
             rel = Path("/proc/self/cgroup").read_text().split("0::", 1)[1].strip().lstrip("/")
@@ -48,8 +34,6 @@ def own_cap(cgroup: Path | None = None) -> int | None:
 
 
 def undeclared(declared_mib: float, cap: int | None) -> str | None:
-    """Why a job whose command declares `declared_mib` but whose mlq scope is capped at `cap` was queued without
-    mlq's --memory (mlqd then caps and charges it 24G, its default, and holds other starts behind that), else None."""
     if cap is None or (cap == MLQ_DEFAULT_CAP and declared_mib * 2 ** 20 < cap):
         return (f"the job declares {declared_mib:.0f}M, but mlq caps it at "
                 f"{'nothing' if cap is None else f'{cap / 2 ** 30:.1f}G'}: it was queued without mlq's --memory, so "
@@ -57,7 +41,6 @@ def undeclared(declared_mib: float, cap: int | None) -> str | None:
     return None
 
 def over_limit(flag: str, n: float, approved: str | None) -> str | None:
-    """Why `flag n` is refused (more than MAX_WORKERS without the lead's approval), else None."""
     if n <= MAX_WORKERS or approved:
         return None
     return (f"{flag} {n:g} is more than {MAX_WORKERS}, the host's worker limit: run {MAX_WORKERS} or fewer (the "
@@ -67,9 +50,6 @@ def over_limit(flag: str, n: float, approved: str | None) -> str | None:
 
 def clamp_cpus(environ: dict[str, str], getaffinity=os.sched_getaffinity,
                setaffinity=os.sched_setaffinity) -> str | None:
-    """Without the lead's approval (APPROVAL in `environ`), narrow this process's CPUs, which everything it execs
-    inherits, to MAX_WORKERS, and MLQ_CPUS and the pool sizes in `environ` with them. Returns what it narrowed
-    ("8 CPUs, grant 8"), else None."""
     if environ.get(APPROVAL):
         return None
     cpus = sorted(getaffinity(0))
@@ -103,9 +83,6 @@ def alive(pid: int) -> bool:
 
 
 class Ledger:
-    """Running jobs and waiters (FIFO by ticket), in `run`/ledger.json under an exclusive lock on `run`/ledger.lock.
-    `with ledger as state:` holds the lock, drops entries whose pid is dead, and writes `state` back on exit."""
-
     def __init__(self, run: Path) -> None:
         run.mkdir(mode=0o700, exist_ok=True)
         self.path = run / "ledger.json"
@@ -131,9 +108,6 @@ class Ledger:
 
 def may_start(state: dict, ticket: str, place: Callable[[dict], str | None], now: float,
               starve_s: float = STARVE_S) -> str | None:
-    """The pool waiter `ticket` starts in now, or None. `place(job)` is the pool a job would fit in now (None if it
-    fits nowhere). The oldest waiter starts as soon as it fits. A younger one backfills (starts when it fits) only
-    while the oldest does not fit and has waited under `starve_s`; past that, nothing overtakes it."""
     pool = place(state["waiting"][ticket])
     if pool is None:
         return None
@@ -148,10 +122,6 @@ def may_start(state: dict, ticket: str, place: Callable[[dict], str | None], now
 
 def admit(ledger: Ledger, job: dict, assess: Callable[[dict, str], tuple[Callable[[dict], str | None], object]],
           waiting: Callable[[object, float], None], poll: float = 3.0, starve_s: float = STARVE_S) -> str:
-    """Queue `job` (which carries "since", its wall-clock enqueue time) and block until `may_start` admits it;
-    returns its ticket, now in `running` with the pool it started in under "pool" and the wall-clock time it started
-    under "started". `assess(state, ticket)` runs under the lock and returns (place, detail): `place` as `may_start` takes it, and detail for `waiting(detail,
-    seconds waited)`, which runs outside the lock after each check that does not admit the job."""
     with ledger as s:
         ticket = f"{s['next']:09d}"
         s["next"] += 1
@@ -175,8 +145,6 @@ def release(ledger: Ledger, ticket: str) -> None:
 
 
 def resident_gib(cgroup: Path) -> float | None:
-    """A cgroup's memory that reclaim cannot take back without swap, in GiB: memory.current less its reclaimable
-    page cache (file pages other than shmem), so anon, shmem and kernel memory. None if the cgroup is gone."""
     try:
         current = int((cgroup / "memory.current").read_text())
         stat = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
@@ -186,9 +154,6 @@ def resident_gib(cgroup: Path) -> float | None:
 
 
 def gpu_memory(timeout: float = 10.0) -> tuple[float, float, dict[str, float]] | None:
-    """The card's used and total memory and each compute process's use summed by its cgroup (path relative to the
-    cgroup root, as in /proc/PID/cgroup), all GiB as nvidia-smi reports them (CUDA context and allocator reserve
-    included). One GPU. None if nvidia-smi fails."""
     def query(*args: str) -> list[list[str]]:
         out = subprocess.run(["nvidia-smi", *args, "--format=csv,noheader,nounits"], capture_output=True, text=True,
                              timeout=timeout, check=True).stdout
@@ -210,8 +175,6 @@ def gpu_memory(timeout: float = 10.0) -> tuple[float, float, dict[str, float]] |
 
 
 def parse_pmon(text: str) -> dict[int, float]:
-    """`nvidia-smi pmon -c 1 -s u` as {pid: SM %}: the share of the last sample period a kernel of that process ran.
-    A "-" (no kernel in the period) is 0; a process listed twice (C and G rows) sums."""
     out: dict[int, float] = {}
     for line in text.splitlines():
         parts = line.split()
@@ -227,9 +190,6 @@ def parse_pmon(text: str) -> dict[int, float]:
 
 
 def gpu_sm(timeout: float = 10.0) -> dict[str, float] | None:
-    """Each process's SM % (`parse_pmon`) summed by its cgroup (path relative to the cgroup root, as in
-    /proc/PID/cgroup), at most 100 per cgroup. The card's busy share by job, where nvidia-smi's utilisation is the
-    card's alone. None if nvidia-smi fails."""
     try:
         text = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True,
                               timeout=timeout, check=True).stdout

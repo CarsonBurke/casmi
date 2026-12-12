@@ -1,5 +1,3 @@
-"""Price complete three-edge fragments by range search over native neutral masses."""
-
 import torch
 import triton
 import triton.language as tl

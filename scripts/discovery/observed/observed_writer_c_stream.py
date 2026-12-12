@@ -1,5 +1,3 @@
-"""Verify the streamed deployment fold against all separately scored 40852 offers."""
-
 from time import perf_counter
 
 import numpy as np

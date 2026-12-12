@@ -1,5 +1,3 @@
-"""Synthetic fixed-slate decisions, with no fitted scores or answer roster."""
-
 from fractions import Fraction
 from itertools import permutations
 

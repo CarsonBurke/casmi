@@ -1,21 +1,3 @@
-"""Readings of the writer's reach against what W1's pool already holds (CPU).
-
-    python -m casmi.aligned.reads pool                 # once: W1's pool per evaluation query (POOL)
-    python -m casmi.aligned.reads reach DIR [DIR ...]  # each DIR a `casmi.aligned.reach` output of the eval set
-
-`pool`: per evaluation query of `data/splits/queries.parquet`, from W1's served pool with its row sources
-(`data/eval_v2g/pool.parquet`: `generated` by structural edits, `guided` by the guided generator) and W1's final
-order (`casmi.e2s.evaluate.SERVED`'s `rank_score`): the pool's size, how many rows were made (generated or
-guided; a made row can be a database row too, so the flags separate sources only where the truth cannot be retrieved:
-C3), whether the truth is in the pool as a row that was not made, its rank in the whole pool and among the made rows.
-The rank among made rows is the generator control at a matched budget, and a generous one: W1's order is its full
-ranker's, which reads the spectra with every score W1 has.
-
-`reach`: reach@k of each DIR (truth among the writer's k best distinct structures) per cell, beside W1's made rows
-at the same k; then on the truths W1's pool lacks, where a writer is the only source; then by how near the truth is
-to a structure the writer trained on (`data/aligned/novelty.parquet`, bands of max(prior_nn, train_nn)).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +41,6 @@ def pool(out: Path) -> None:
 
 
 def reach_tables(rows: pl.DataFrame, w1: pl.DataFrame, novelty: pl.DataFrame) -> dict[str, pl.DataFrame]:
-    """The three readings of one reach output's rows (qid = mol_id, pool, cls, rank)."""
     t = rows.select("mol_id", "pool", "cls", "rank").join(w1.select("mol_id", "truth_rank", "truth_made_rank"), on="mol_id", how="left").join(
         novelty.filter(set="eval").select("mol_id", nn=pl.max_horizontal("prior_nn", "train_nn")), on="mol_id", how="left")
     hit = {f"reach@{k}": (pl.col("rank") <= k).fill_null(False).mean().round(3) for k in KS}
@@ -72,11 +53,6 @@ def reach_tables(rows: pl.DataFrame, w1: pl.DataFrame, novelty: pl.DataFrame) ->
 
 
 def board(tb: Path, tables: dict[str, pl.DataFrame], step: int, formula_only: bool) -> None:
-    """A reach output's tables into the run's TensorBoard at its checkpoint's step: reach/<pool>_<cls>_at_<k> (the
-    share of evaluation queries whose truth the writer wrote within rank k), reach_outside_w1/ (the queries whose
-    truth W1's pool lacks: what only generation can score), reach_novelty/ (by the truth's nearest training or prior
-    structure), and W1's generator on the same queries as reach/w1_made_...; the formula-only control under
-    reach_formula_only*/."""
     from casmi.tb import SummaryWriter
 
     arm = "reach_formula_only" if formula_only else "reach"
@@ -95,7 +71,6 @@ def board(tb: Path, tables: dict[str, pl.DataFrame], step: int, formula_only: bo
 
 
 def tables(d: Path, pool: Path = POOL) -> dict[str, pl.DataFrame]:
-    """`reach_tables` of the reach output `d` (of the evaluation queries), written beside its rows."""
     out = reach_tables(pl.read_parquet(d / "rows.parquet"), pl.read_parquet(pool), pl.read_parquet(NOVELTY))
     for name, table in out.items():
         table.write_parquet(d / f"{name}.parquet")
@@ -103,7 +78,7 @@ def tables(d: Path, pool: Path = POOL) -> dict[str, pl.DataFrame]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("pool", "reach"))
     ap.add_argument("dirs", nargs="*", type=Path)
     ap.add_argument("--pool", type=Path, default=POOL)

@@ -1,5 +1,3 @@
-"""Blind acquisition accounting checks with synthetic peaks and no checkpoint."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

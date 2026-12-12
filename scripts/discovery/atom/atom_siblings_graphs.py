@@ -1,5 +1,3 @@
-"""Pack edited products and conservatively remove every skeleton shared with its FIT menu."""
-
 import numpy as np
 import polars as pl
 from numba import njit

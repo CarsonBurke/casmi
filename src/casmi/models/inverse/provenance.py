@@ -1,4 +1,3 @@
-"""Frozen inputs, including immutable prefixes of append-only molecule caches."""
 from __future__ import annotations
 
 import hashlib
@@ -44,15 +43,11 @@ def verify_data_inputs(root: Path, inputs: dict) -> None:
 
 def negative_exclusion_masks(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
                              tables: dict[str, str] | None = None):
-    """Verify corrected identity exclusions against exact tables and owner masks."""
     return negative_masks_and_selection(root, manifest_path, held_out, sizes, tables)[0]
 
 
 def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, sizes: dict[str, int],
                                  tables: dict[str, str] | None = None):
-    """The training exclusion masks (`corrected_exclusion_mask`) and, where a source's record has one, its separate
-    checkpoint-selection mask (`selection_exclusion_mask`: the rows validation must not rank against), from one
-    verified receipt: per source name, (rows,) bool, True where excluded."""
     import json
 
     import numpy as np
@@ -91,13 +86,6 @@ def negative_masks_and_selection(root: Path, manifest_path: Path, held_out, size
 
 
 def exclusion_shortfall(root: Path, run_manifest: Path, initialiser_manifest: Path) -> list[str]:
-    """Where the negative-exclusion manifest `run_manifest` fails to exclude what `initialiser_manifest` does.
-
-    Empty when the run's manifest provably contains the initialiser's: the same corrected splits and, for every
-    source the initialiser masks, the same table, and each of its masks (training and selection) a superset of
-    the initialiser's. Then the run's negatives from those tables pass the initialiser's exclusions too; tables
-    only the run masks are covered by the run's own masks alone. Every mask is verified against the digest its
-    manifest records."""
     import json
 
     import numpy as np
@@ -144,7 +132,6 @@ def verify_corrected_splits(root: Path, manifest_path: Path, splits_dir: Path) -
 
 
 def input_identifier(root: Path, path: Path) -> str:
-    """Bind real-data paths through snapshot symlinks without losing external inputs."""
     if path.is_relative_to(root):
         return str(path.relative_to(root))
     physical = path.resolve()
@@ -156,11 +143,6 @@ def input_identifier(root: Path, path: Path) -> str:
 
 
 def checkpoint_storage_gate(repository: Path, run_dirs: list[Path], common_init: Path | None = None) -> dict:
-    """Practical retained checkpoint envelopes, one atomic replacement, and disk reserve.
-
-    These are conservative allowances, not measured future artifact sizes. Both
-    arms retain their checkpoints; historical v3 best/last were 145/492 MiB.
-    """
     import shutil
 
     gib = 1024**3

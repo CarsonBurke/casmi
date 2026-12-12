@@ -1,7 +1,3 @@
-"""Unit tests for IsoDiff-v2: exact antisymmetry, permutation equivariance, zero/uninformative-spectrum vanishing,
-pairwise WL multiset difference, dual-polarity/multi-CE cross-view activation, and non-dormant gradient flow.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -147,7 +143,6 @@ def F_relu(x: torch.Tensor) -> torch.Tensor:
 
 
 def _permute_bag_inputs(inp: dict[str, torch.Tensor], perm: torch.Tensor) -> dict[str, torch.Tensor]:
-    """Apply candidate permutation `perm` along candidate axes of synthetic bag inputs."""
     out = dict(inp)
     for k in ("group_valid", "bag_cand_valid", "spec_ll", "bilateral_ll", "explained", "gain", "resp", "supported", "dmz_ppm"):
         out[k] = inp[k][:, perm]

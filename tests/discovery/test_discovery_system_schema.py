@@ -1,5 +1,3 @@
-"""Disconnected checks on what a system predictor may see and how its scores are issued."""
-
 import numpy as np
 import polars as pl
 import pytest
@@ -10,7 +8,6 @@ from scripts.discovery.far_proposer_grammar import sha
 
 
 def donor_fixture(tmp_path, monkeypatch, cases, refs, old):
-    """Use only tiny, internally signed files. Keep every digest check in the actual loader."""
     for key in ("SOURCE", "QUERY", "ROOT"):
         folder = tmp_path / key
         folder.mkdir()
@@ -50,7 +47,6 @@ def donor_fixture(tmp_path, monkeypatch, cases, refs, old):
 
 
 def test_donor_custody_rejects_per_target_eligibility(tmp_path, monkeypatch):
-    """The frozen masks helper broadcasts a square array. Verify the release boundary independently."""
     cases = pl.DataFrame({"molecule_id": ["q0", "q1"], "source": [["x"], ["y"]]})
     refs = pl.DataFrame({"molecule_id": ["r0", "r1"], "source": [["a"], ["b"]]})
     old = np.array([[True, False], [False, True]])

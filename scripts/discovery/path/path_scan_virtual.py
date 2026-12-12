@@ -1,11 +1,3 @@
-"""Address full-scan evidence from padded, carrier-expanded raw FIT rows.
-
-After fit_routes_table.Table initialization, call attach(table). The ordinary
-expression table.scan_context[rows.ids] performs two device-only gathers.
-Only one 96-by-48 payload per physical owner is stored. One zero record and
-one terminal address protect padding. The optional stats receives mount time.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -57,7 +49,6 @@ class Lookup:
 
 
 def _check(table, owner, n, pin):
-    """Verify the actual resident observations, independent of copied table proof."""
     router = table.router
     peaks = table.peaks
     require(
@@ -100,7 +91,6 @@ def _lookup(column, owner, device):
 
 
 def attach(table, *, stats=None):
-    """Add one authenticated lookup. All existing fields, including proof, are retained."""
     started = perf_counter()
     proof = table.proof
     require(proof["role"] == "fit" and not hasattr(table, "scan_context"), "unexpected raw FIT table")

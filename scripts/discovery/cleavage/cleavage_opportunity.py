@@ -1,10 +1,3 @@
-"""Predict excess support from the physical opportunities of sibling drawings.
-
-No outcome reader. The score release contains additive changes relative to
-the archived physical arm at both offsets. All moment estimates used in a
-candidate's correction exclude that candidate's measurements and scores.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -103,7 +96,6 @@ def reliability(hit, mz, pmz):
 
 @njit(cache=True)
 def compute(idx, atom, cuts, values, off, hits, formula, z):
-    """Linear memory in offered positions plus 96 floats per peak workspace."""
     n, k = idx.shape
     count = np.zeros((n, k, len(COUNTS)), np.uint16)
     out = np.zeros((n, k, len(ARMS)), np.float32)
@@ -363,7 +355,7 @@ def read(role, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["profile", "issue"])
     p.add_argument("--role", choices=list(PINS))
     args = p.parse_args()

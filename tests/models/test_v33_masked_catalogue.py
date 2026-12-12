@@ -1,5 +1,3 @@
-"""A masked catalogue must behave like an independent compact physical rebuild."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -21,7 +19,6 @@ BAG = CleanQueryBag("q", (), PMZ, 300.0, "[M+H]+", "timstof")
 
 
 def _catalogue(drop=()):
-    """Make all test identities, fingerprints and priors without touching a store."""
     keep = ~np.isin(np.arange(N), drop)
     rows = np.flatnonzero(keep)
     groups = np.repeat(np.arange(len(SIZES)), SIZES)[rows]

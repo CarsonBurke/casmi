@@ -1,9 +1,3 @@
-"""Project the frozen response-balance correction onto complete observed slates.
-
-The only per-key inputs are scan membership and the existing centered physical
-basis. Never read challenger nominations, incumbent scores or source features.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +21,6 @@ MODEL = slate_inputs.ROOT / "model"
 
 
 def readout(raw, basis, beta, scan_ids, slot_off, slot_instance, multiplier):
-    """Apply the scalar after acquisition averaging to preserve unscaled ordering."""
     n = len(raw)
     require(
         n > 0
@@ -131,7 +124,7 @@ def issue(model_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--model-sha", required=True, help="SHA-256 of the registered slate model receipt")
     args = parser.parse_args()
     with Scope() as scope:

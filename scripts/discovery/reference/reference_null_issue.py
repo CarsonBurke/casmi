@@ -1,5 +1,3 @@
-"""An identity-indexed likelihood layer over physical energies. No source class at decision time."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,7 +53,6 @@ def binding():
 
 
 def observation(t, widths, ref_width, weights):
-    """One role-free scalar per independently measured key and hypothesis."""
     require(
         first.tokens.FEATURES[:6]
         == ("full", "fragment", "matched", "matched_fragment", "ppm", "same_carrier")
@@ -72,7 +69,6 @@ def observation(t, widths, ref_width, weights):
 
 
 def normalized(weight, physical, keys):
-    """Keep an explicit equal share outside the inventory for every missing identity."""
     inside = np.full(len(weight), -np.inf)
     np.maximum.at(inside, keys, physical)
     available = np.isfinite(inside)
@@ -84,7 +80,6 @@ def normalized(weight, physical, keys):
 
 
 def contact(base, exposure, key, *, check_score=True):
-    """Map old addresses back to the measured identity index, leaving unsupported slots at -1."""
     require(
         len(exposure.positions) == len(key) and len(np.unique(exposure.positions)) == len(key),
         "duplicate reference address",
@@ -104,7 +99,6 @@ def contact(base, exposure, key, *, check_score=True):
 
 
 def align(base, exposure, key):
-    """Collapse every measured alias to its highest-energy representative."""
     oldkey = contact(base, exposure, key)
     order = np.lexsort((exposure.positions, -exposure.scores, key))
     first_index = np.unique(key[order], return_index=True)[1]
@@ -126,7 +120,6 @@ def repriced(physical, key, log_z, weight, p):
 
 
 def decision(base, transfer, exposure, key, logits):
-    """Pure single-bag inference. Keys are local addresses unrelated to chemistry or source."""
     n = len(logits)
     require(
         logits.shape == (n, len(MODELS)) and np.isfinite(logits).all() and ((key >= 0) & (key < n)).all(),

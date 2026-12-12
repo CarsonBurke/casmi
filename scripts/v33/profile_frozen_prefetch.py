@@ -1,5 +1,3 @@
-"""Measure repeated K128 host packing independently of the GPU and of training."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,8 +21,6 @@ from scripts.v33 import profile_live as p  # noqa: E402
 
 
 class _JudgeOnly(AsyncJointBatchPrefetcher):
-    """Time the independent CPU work left if every frozen slate could be replayed."""
-
     def _pack_one(self, idx):
         inputs = prepare_joint_inputs(
             self._batches[idx],

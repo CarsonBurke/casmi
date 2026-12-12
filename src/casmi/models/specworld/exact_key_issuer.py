@@ -1,26 +1,3 @@
-"""Issuer v3.1: Unified Exact-Key Finalist Posterior across ALL Routes (Residual MLP + Base4 FitGate).
-
-Replaces v2.3's separate channel-level DB/non-DB normalization and global DB blending with ONE
-unified exact-key posterior over canonical finalists `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}`:
-
-  1. Canonical `metric_key` deduplication BEFORE feature construction (`0.0 ULP` invariant
-     to duplicate rows, row order, and float32/float64 dtype).
-  2. Unified canonical finalist slate `F_q` (`<= 20` keys): union of Top-8 DB by `u_phys`,
-     Top-8 DB by `u_full`, Top-4 `SA_edit` by `u_nondb_sa`, Top-4 `SA_wri` by `u_nondb_sa`,
-     plus any physics-verified C1 key.
-  3. Domain-stable `base4_only` candidate-local `FitGateV2Model` (`s1u_v5`, `e2e_v2`,
-     `fwd6_expl`, `e2e_v10` — excluding domain-shifting `su31_ll_fwd`), lifting `NP500`
-     `fg_eff` from `0.860 (39 zeros)` to `0.917 (23 zeros)` while keeping `sg_perm <= 0.04`
-     and `0.0 ULP` algebraic reduction to pure-physics `u_phys` when `fg_eff == 0.0`.
-  4. Regularized 2-Layer SiLU Residual MLP (`z_k = x_fin[k] @ w_lin + fg_eff * MLP(x_mlp[k])`)
-     initialized from the exact convex sign-constrained linear optimum (`w2 = 0`) and trained
-     jointly via L-BFGS-B with exact analytic backpropagation on listwise exact-key
-     cross-entropy over `{F_q, OUTSIDE_FINALISTS}` (captures non-linear `sa_arbiter × jdiff ×
-     phys_gap × rival_prior` interactions while preserving `v3.0`'s `+0.030` H1 leap!).
-  5. Strictly 5-fold family-grouped W1-OOF training (ZERO H1/NP500/H2/NIST/`s2`/`pc_sids`/
-     `in_library`, ZERO inner-fold leakage).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -87,7 +64,6 @@ def oof_cache_fingerprint(
     precomputed_base_model_dir: Path | str | None = None,
     cache_path: Path | str | None = None,
 ) -> str:
-    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, W1 labels/metadata, config, base-model mode, and physics/e2e_eq parquet digests."""
     if e2e_eq_mode not in _VALID_E2E_EQ_MODES:
         raise ValueError(
             f"[oof_cache_fingerprint] Invalid e2e_eq_mode={e2e_eq_mode!r}; expected {sorted(_VALID_E2E_EQ_MODES)}"
@@ -156,7 +132,6 @@ def load_base_oof_cache(
     cache_path: Path,
     expected_fingerprint: str,
 ) -> dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Load cached 5-fold inner OOF predictions, failing closed on missing or mismatched fingerprint."""
     with np.load(cache_path) as z:
         if "fingerprint" not in z.files:
             raise ValueError(f"[base_oof_cache] Missing required provenance fingerprint in {cache_path}")
@@ -316,8 +291,6 @@ OUT_FEATURE_NAMES: tuple[str, ...] = (
 
 @dataclass
 class ExactKeyIssuerConfig:
-    """Configuration for Issuer v3.2 Unified Exact-Key Finalist Posterior (Rival-Specific Prior Trust)."""
-
     base_cfg: CleanSlimIssuerConfig
     k_db_phys: int = 8
     k_db_full: int = 8
@@ -396,7 +369,6 @@ def _fit_base4_fit_gate(
     *,
     ctrl_q_lo: float = 0.925,
 ) -> FitGateV2Model:
-    """Fit `FitGateV2Model` strictly on domain-stable `base4` sensors (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`)."""
     orig_sensors = feats.fit_sensor_raws
     try:
         feats.fit_sensor_raws = {k: v for k, v in orig_sensors.items() if k in BASE4_FIT_SENSORS}
@@ -437,8 +409,6 @@ def _predict_ensemble_fit_gate(
 
 @dataclass
 class QueryFinalistSlate:
-    """Canonical deduplicated finalist slate for one query."""
-
     qid: int
     keys: list[str]
     x_fin: np.ndarray
@@ -455,7 +425,6 @@ class QueryFinalistSlate:
 
 
 def _row_abs_fit_j(feats: CleanSlimFeatures, fit_gate_models: Sequence[Any]) -> np.ndarray:
-    """Compute candidate-local absolute spectral fit `j(r)` averaged across fold FitGateV2 models."""
     n = len(feats.qids)
     if n == 0:
         return np.zeros(0, dtype=np.float64)
@@ -483,7 +452,6 @@ def _row_abs_fit_j(feats: CleanSlimFeatures, fit_gate_models: Sequence[Any]) -> 
 
 
 def _resolve_extra_sensor(fit_sensor_raws: Mapping[str, np.ndarray], sname: str) -> np.ndarray | None:
-    """Resolve extra physics sensor, supporting `plug_` prefix and su36_ -> su3435_ -> su35p1_ -> su35_ -> su34_ -> su33_ -> su32_ -> su31_."""
     if sname.startswith("su31_"):
         suffix = sname[len("su31_") :]
         for pref in ("su36_", "su3435_", "su35p1_", "su35_", "su34_", "su33_", "su32_", "su31_"):
@@ -522,7 +490,6 @@ def _sa_arbiter_logits(
     u_nd: np.ndarray,
     fold_models: Sequence[CleanSlimFoldModel],
 ) -> np.ndarray:
-    """Return raw ensemble Stage-A arbiter logits (without v2.3's `sa_logit_shift`, matching inner calibration)."""
     nq = len(feats.unique_qids)
     if nq == 0 or not fold_models:
         return np.zeros(nq, dtype=np.float64)
@@ -548,7 +515,6 @@ def _score_c1_joint_models(
     *,
     allow_fallback: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(c1_joint_logit, c1_joint_prob)` over finalists (log-space ensemble average)."""
     m = len(c1_active)
     logits = np.full(m, -10.0, dtype=np.float64)
     probs = np.zeros(m, dtype=np.float64)
@@ -577,7 +543,6 @@ def fit_c1_joint_model(
     *,
     l2: float = 2.0,
 ) -> RegularizedLogisticModel | None:
-    """Fit L2-regularized continuous C1xPhysics joint log-odds model strictly on training slates."""
     xs: list[np.ndarray] = []
     ys: list[float] = []
     for sl in slates:
@@ -616,10 +581,6 @@ def build_query_finalist_slates(
     c1_joint_models: Sequence[RegularizedLogisticModel] | None = None,
     c1_models_by_qid: Mapping[int, Sequence[RegularizedLogisticModel]] | None = None,
 ) -> list[QueryFinalistSlate]:
-    """Build deterministic canonical deduplicated finalist slates for all queries in `feats`.
-
-    100% invariant (0.0 ULP) to duplicate rows, row order, and float32/float64 dtype.
-    """
     sensors = _sensor_raw_arrays(feats)
     all_sensor_specs = CORE_SENSOR_SPECS + EXTRA_SENSOR_SPECS
     u_phys_c1 = u_phys_c1_safe if u_phys_c1_safe is not None else u_phys
@@ -1218,8 +1179,6 @@ def _silu_and_grad(u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass
 class UnifiedExactKeyModel:
-    """Joint exact-key posterior over `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}` with SiLU Residual MLP."""
-
     fin_feature_names: tuple[str, ...]
     mlp_feature_names: tuple[str, ...]
     out_feature_names: tuple[str, ...]
@@ -1245,7 +1204,6 @@ class UnifiedExactKeyModel:
         is_db_fin: np.ndarray | None = None,
         nondb_shift_override: float | None = None,
     ) -> tuple[np.ndarray, float]:
-        """Return unnormalized `(z_fin, z_out)` logits over `{F_q, OUTSIDE_FINALISTS}`."""
         m = len(x_fin)
         if m == 0:
             return np.zeros(0, dtype=np.float64), 0.0
@@ -1277,7 +1235,6 @@ class UnifiedExactKeyModel:
         is_db_fin: np.ndarray | None = None,
         nondb_shift_override: float | None = None,
     ) -> tuple[np.ndarray, float]:
-        """Return `(log_p_fin, log_p_out)` strictly normalized over `{F_q, OUTSIDE_FINALISTS}`."""
         m = len(x_fin)
         if m == 0:
             return np.zeros(0, dtype=np.float64), 0.0
@@ -1346,7 +1303,6 @@ def fit_unified_exact_key_model(
     nondb_logit_shift: float = 0.0,
     seed: int = 20261206,
 ) -> UnifiedExactKeyModel:
-    """Two-stage exact-key fit: (1) convex sign-constrained linear optimum, (2) joint SiLU Residual MLP."""
     d_fin = len(FIN_FEATURE_NAMES)
     d_mlp = len(MLP_FEATURE_NAMES)
     d_out = len(OUT_FEATURE_NAMES)
@@ -1586,8 +1542,6 @@ def fit_unified_exact_key_model(
 
 @dataclass
 class ExactKeyFoldModel:
-    """One outer fold of Issuer v3.3 (base Slim heads + base4 FitGateV2 + C1JointModel + Residual MLP Exact-Key Posterior)."""
-
     fold: int
     base_fold: CleanSlimFoldModel
     exact_key_model: UnifiedExactKeyModel
@@ -1650,13 +1604,6 @@ def _compute_disjoint_oof_meta_preds(
     *,
     min_train_queries: int = 10,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute strictly non-overlapping OOF `(p_abs, sa_logit)` with ZERO in-sample fallback.
-
-    Each `(eval_fold, meta_train_folds)` pair must satisfy `eval_fold not in meta_train_folds`
-    AND `meta_train_folds` must only contain folds whose upstream base-booster predictions never
-    used `eval_fold`. Any fold that cannot be fit (too few queries or single class) remains at
-    exact neutral `(0.5, 0.0)` — never falling back to an in-sample model!
-    """
     nq = len(q_folds)
     p_abs = np.full(nq, 0.5, dtype=np.float64)
     sa_logit = np.zeros(nq, dtype=np.float64)
@@ -1691,7 +1638,6 @@ def train_exact_key_fold(
     precomputed_base_fold: CleanSlimFoldModel | None = None,
     precomputed_oof_preds: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[ExactKeyFoldModel, dict[str, Any], tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Train one outer fold of Issuer v3.1 with strictly nested OOF base predictions."""
     import lightgbm as lgb
 
     from casmi.specworld.clean_slim_issuer import _build_lgb_rank_dataset
@@ -2050,8 +1996,6 @@ def train_exact_key_fold(
 
 
 class UnifiedExactKeyIssuer:
-    """Issuer v3.1: Unified Exact-Key Finalist Posterior across ALL Routes (1..5 fold ensemble)."""
-
     def __init__(self, cfg: ExactKeyIssuerConfig, folds: Sequence[ExactKeyFoldModel]) -> None:
         if not folds:
             raise ValueError("UnifiedExactKeyIssuer requires at least one fold model.")
@@ -2133,7 +2077,6 @@ class UnifiedExactKeyIssuer:
         k: int = 25,
         physics_only: bool = False,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        """Issue Top-`k` exact keys using Unified Exact-Key Finalist Posterior + OUTSIDE_FINALISTS."""
         n = len(feats.qids)
         nq = len(feats.unique_qids)
         if self.cfg.require_isodiff_provenance and n > 0 and (

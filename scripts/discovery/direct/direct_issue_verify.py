@@ -1,10 +1,3 @@
-"""Recover each historical Direct key and score using the standalone ranker.
-
-The only role of evaluation metadata is to assign the already-fitted fold
-and check grades *after* comparing the issued keys and numerical values.
-No model is fitted. Run under cpujob from the project root.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +22,6 @@ TARGET = base.ROOT / "direct_issue"
 
 
 def packages(report):
-    """Export numerical ranks only. Store fold labels in the external verification receipt."""
     require(report["features"][:16] == list(direct_issue.DIRECT), "changed Direct design")
     for population in ("full", "refit"):
         for axis in ("panel", "libraries"):
@@ -46,7 +38,6 @@ def packages(report):
 
 
 def slates(ids, keys, menu):
-    """Reissue from complete raw primary rows. Include duplicate search drawings before collapse."""
     search = (
         pl.scan_parquet(
             checked(base.DATA / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])

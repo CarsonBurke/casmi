@@ -1,9 +1,3 @@
-"""Judge a frozen candidate census, separately from retrieval or fitting.
-
-Use raw drawing keys only to bind predictions. Use the evaluator's canonical keys
-and external truth for scoring. No truth-conditioned deletion or inferred roster.
-"""
-
 from __future__ import annotations
 
 import json
@@ -103,7 +97,6 @@ class Judge:
 
     @classmethod
     def build(cls, panel: pl.DataFrame, census: pl.DataFrame):
-        """census includes every proposed row. Each uid must have a record, even on failure."""
         keys = ["uid", "metric_key"]
         require(
             panel.height
@@ -144,7 +137,6 @@ def paired(
     *,
     interactions: tuple[tuple[str, str, str, str], ...] = (),
 ) -> dict:
-    """One family draw across all arms and cells. Re-normalize each component before mixing."""
     names = list(rr)
     values = np.column_stack(list(rr.values()))
     require(np.isfinite(values).all() and values.min() >= 0 and values.max() <= 1, "invalid RR")

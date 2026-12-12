@@ -1,11 +1,3 @@
-"""Guard the physical TRAIN inputs of a fresh producer and all its parents.
-
-Use paths relative to the project root. A role file is a sorted subset of
-scan_owner.u32le, prior to reindexing. Sample from Prefit.pairs and validate
-observations before transformation. Parent pins must come from the consumer's
-trusted release, never from next to the model being opened.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -81,8 +73,6 @@ class Parent:
 
 
 class _Graph:
-    """Each distinct ancestor is checked once, including across a diamond."""
-
     def __init__(self, metadata_sha256, structures_sha256):
         self.allowed = train.Allowlist()
         self.sources = dict(metadata_sha256=metadata_sha256, structures_sha256=structures_sha256)
@@ -184,7 +174,6 @@ class _Graph:
 
 
 def verify(parents: dict[str, Parent], *, metadata_sha256: str, structures_sha256: str) -> dict[str, str]:
-    """Check a consumer's complete parent map and return the artifact hashes by role."""
     _require(parents, "missing producer pins")
     graph = _Graph(metadata_sha256, structures_sha256)
     hashes = graph.verify(parents)
@@ -208,12 +197,10 @@ class Prefit:
         return hashlib.sha256(self._inputs).hexdigest()
 
     def pairs(self, role: str) -> np.ndarray:
-        """Immutable physical order before batching, masking or internal relabeling."""
         _require(role in self._rows, "undeclared role")
         return self._rows[role].view()
 
     def require_pairs(self, role: str, scans: np.ndarray, mol_ids: np.ndarray) -> None:
-        """Reject any draw outside its declared role, even if authorized for other roles."""
         try:
             self._check_pairs(role, scans, mol_ids)
         except Exception:
@@ -231,7 +218,6 @@ class Prefit:
         )
 
     def seal(self, receipt: Path) -> Parent:
-        """Check for input drift since admission and bind the fresh product without overwrite."""
         path = _path(receipt)
         _require(not self._failed, "physical role check failed")
         _require(self._observed == self._rows.keys(), "missing physical role checks")
@@ -254,7 +240,6 @@ def preflight(
     structures_sha256: str,
     expected_input_sha256: str | None = None,
 ) -> Prefit:
-    """Check declared roles and inherited evidence before a producer starts."""
     graph = _Graph(metadata_sha256, structures_sha256)
     result = Prefit(graph, producer, output, roles, parents)
     if expected_input_sha256 is not None:

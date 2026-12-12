@@ -1,5 +1,3 @@
-"""Blind H proposals under the top-two parent policy. Preserve paths across deletions."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
@@ -53,7 +51,6 @@ def draw(row, op, graph):
 
 @njit(cache=True, nogil=True)
 def duplicates(first, later, parent, row, op, graph):
-    """Certify every putative alias. Do not share order-sensitive triangle projections."""
     ao, _, atoms, _ = graph
     exceptional = np.zeros(len(first), np.bool_)
     for j in range(len(first)):
@@ -115,7 +112,6 @@ def assemble(x, graph, ids):
 
 
 def compact(row, ptr, keys, op, graph):
-    """Use first physical occurrences for locality after checking every equality."""
     first, inverse = np.unique(keys, return_index=True, return_inverse=True)[1:]
     inverse = inverse.reshape(-1)
     published = np.zeros(len(keys), bool)

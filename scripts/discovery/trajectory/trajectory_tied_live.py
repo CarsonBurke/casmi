@@ -1,5 +1,3 @@
-"""Issue historical scores using signed physical ion tuples and the same public transfer basis."""
-
 import argparse
 import json
 from pathlib import Path
@@ -31,9 +29,9 @@ AXES = adapter.AXES
 def binding(fit):
     require(
         len(fit) == 64
-        and common_e.sha(base.__file__) == "7628febbf3640fd4a3667c8a5bdda59ca42d5b3754ad2419f890a10e4e76e466"
+        and common_e.sha(base.__file__) == "a7ef38d7664326a4c91c4f6136d17b805045a293db22b1b7739e751d447ffae5"
         and common_e.sha(adapter.__file__)
-        == "8f6139a39b835e522ffd22637c263d9eb73fdcaa50271d6c3c97304c795402db",
+        == "94e64b9b5ddd52266de00fa08afbd4df9651ed4bda84a22a186ef7bef821d1d9",
         "changed historical support or reader",
     )
     return dict(
@@ -116,6 +114,6 @@ def run(fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     run(parser.parse_args().fit)

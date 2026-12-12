@@ -1,9 +1,3 @@
-"""Recover owner-level attachment observations needed to delete a donor fully.
-
-The original fragments table stores per-fragment partner element unions.
-A projected table cannot retain those union bits from excluded owners.
-"""
-
 from __future__ import annotations
 
 from itertools import chain
@@ -37,11 +31,6 @@ def incidences(table):
 
 
 def contacts(table, graphs):
-    """A neutral open side of a neutral donor has a complementary side or H.
-
-    If every possible complement has the same element the incidence is
-    determined. Revisit the exact cut only for ambiguous owners.
-    """
     owner, part = incidences(table)
     groups = np.argsort(owner, kind="stable")
     off = np.r_[0, np.cumsum(np.bincount(owner))]
@@ -90,7 +79,6 @@ def contacts(table, graphs):
 
 
 def subset(table, partner, keep):
-    """Retain ground graph order. Map old IDs to contiguous positions in the projected reference."""
     who, part = incidences(table)
     require(len(partner) == len(who) and keep.dtype == bool, "invalid role axes")
     which = keep[who]

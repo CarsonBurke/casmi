@@ -1,5 +1,3 @@
-"""Attribute the signed 39963 quality response on nominal raw anchors without labels."""
-
 from __future__ import annotations
 
 import json
@@ -76,7 +74,6 @@ def observations(role):
 
 
 def _secant(a, b, *, silu=False):
-    """Smooth activations. The midpoint derivative is stable at coincident endpoints."""
     a, b = a.double(), b.double()
     fa, fb = a.sigmoid(), b.sigmoid()
     m = (a + b) * 0.5
@@ -90,7 +87,6 @@ def _secant(a, b, *, silu=False):
 
 
 def contributions(net, x, peaks, neighbors, embedding):
-    """Split foreground changes additively given the actual SiLU gates."""
     first, active, read = net.exposure.rule
     base = first(ion_hazard.exposure_features(peaks)) + net.repeat(neighbors.float())
     original, shifted = net.encode[0], net.encode[-1]
@@ -110,7 +106,6 @@ def contributions(net, x, peaks, neighbors, embedding):
 
 
 def projections(net, x, gate, z, by_scan, by_owner):
-    """Split projected squared norm by scale and column under fixed learned gates."""
     result = {}
     first, _, second = net.encode
     for section, (a, b) in SECTIONS.items():

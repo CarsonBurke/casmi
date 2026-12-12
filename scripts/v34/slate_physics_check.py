@@ -1,5 +1,3 @@
-"""Verify the signed physical grid against every development slot and archived pair."""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +56,7 @@ def run(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("sha")
     with Scope() as scope:
         result = run(parser.parse_args().sha)

@@ -1,5 +1,3 @@
-"""Synthetic procurement campaigns with cross-fitted precursor-only posterior odds."""
-
 from time import perf_counter
 
 import numpy as np

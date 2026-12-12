@@ -1,20 +1,3 @@
-"""Training loop and within-molecule localization metrics for `AtomPLDDTHead` on frozen `SpecUni v29`.
-
-Key design choices:
-  1. Single fused packed batch of `2 * B` bags (`[B real bags, B mass-matched shuffled bags]`)
-     sharing the exact same `2 * B` unique molecules `[G_true, G_cand]`, so frozen
-     `SpecUni.encode_molecules_once` runs ONCE per molecule (2x speedup).
-  2. Background threaded `FastBagPacker` prefetch queue (`ThreadPoolExecutor`) so GPU stays
-     saturated without waiting on CPU packing.
-  3. Explicit Anti-Shortcut Loss:
-     - `L_mcs`: per-atom BCE on `(G_cand, S_real)` vs exact MCS mask `y_atom`
-     - `L_rank`: differentiable within-molecule pairwise AUROC surrogate on `(G_cand, S_real)`
-     - `L_true`: per-atom BCE on `(G_true, S_real)` vs `1.0`
-     - `L_pair`: molecule-level logistic margin `mol_score(G_true, S_real) > mol_score(G_cand, S_real)`
-     - `L_shuf_var`: zero within-molecule logit variance on `(G, S_shuf_mass)` (kills topology prior!)
-     - `L_shuf_null`: uniform low target `0.15` on `(G, S_shuf_mass)` (ensures SwapGuard PASS!)
-"""
-
 from __future__ import annotations
 
 import copy
@@ -70,10 +53,6 @@ class TrainPLDDTConfig:
 
 
 def within_molecule_auroc(scores_wrong: np.ndarray, y_correct: np.ndarray) -> float | None:
-    """Exact AUROC for ranking wrong atoms (`y_correct < 0.5`) above right atoms (`y_correct >= 0.5`).
-
-    Returns `None` if all atoms are in one class.
-    """
     is_wrong = y_correct < 0.5
     is_right = y_correct >= 0.5
     n_w = int(is_wrong.sum())
@@ -88,7 +67,6 @@ def within_molecule_auroc(scores_wrong: np.ndarray, y_correct: np.ndarray) -> fl
 
 
 def top_k_wrong_hit_rate(scores_wrong: np.ndarray, y_correct: np.ndarray, k: int = 3) -> tuple[float, float] | None:
-    """Return `(any_hit_in_topk, precision_at_k)` for wrong atoms (`y_correct < 0.5`)."""
     is_wrong = y_correct < 0.5
     n_a = len(y_correct)
     n_w = int(is_wrong.sum())
@@ -112,7 +90,6 @@ def compute_plddt_loss(
     w_shuf_null: float = 0.40,
     shuf_target: float = 0.15,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute supervised MCS BCE + within-molecule ranking + anti-shortcut shuffled-spectrum loss."""
     atom_logit = out["atom_logit"]
     mol_score = out["mol_score"]
     B = y_mcs.shape[0]
@@ -187,7 +164,6 @@ def _build_joint_real_shuf_bags(
     *,
     deterministic_scans: bool = False,
 ) -> list[dict]:
-    """Build `2 * B` bags: `[B real bags, B mass-matched shuffled bags]` sharing the exact same molecules."""
     real_bags: list[dict] = []
     shuf_bags: list[dict] = []
     for idx in pair_indices.tolist():
@@ -229,7 +205,6 @@ def _build_joint_real_shuf_bags(
 
 
 def load_frozen_specuni(ckpt_path: Path, device: torch.device) -> SpecUni:
-    """Load `SpecUni` checkpoint cleanly in eval mode with all parameters frozen."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = SpecUniConfig(**ck["config"])
     model = SpecUni(cfg).to(device)
@@ -257,7 +232,6 @@ def evaluate_plddt_val(
     batch_pairs: int = 12,
     s_max: int = 4,
 ) -> dict[str, float]:
-    """Evaluate `AtomPLDDTHead` + untrained `error-map-v1` baseline on held-out val split (real vs mass-matched shuf)."""
     head.eval()
     rng = np.random.default_rng(0)
     auroc_real: list[float] = []
@@ -360,7 +334,6 @@ def train_atom_plddt(
     *,
     root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Train `AtomPLDDTHead` on frozen `SpecUni v29` with background packing prefetch & EMA."""
     t0 = time.monotonic()
     root = Path(root)
     out_dir = Path(tcfg.out_dir)

@@ -1,5 +1,3 @@
-"""Unit and live-FP16 parity tests for v9-SpecUni-Native decision & serving integration."""
-
 from __future__ import annotations
 
 from pathlib import Path

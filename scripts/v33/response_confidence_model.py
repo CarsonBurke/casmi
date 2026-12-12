@@ -1,10 +1,3 @@
-"""Odd physical log-density contrasts with a prior-aware proper scoring loss.
-
-There is no observed favorite in the paired fit. Marginalize an independent
-favorite with known error rate exactly. A selected finalist can violate this
-independence, so a separate reader tests the assumption on fixed predictions.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,7 +20,6 @@ class Evidence:
 
 
 def aggregate(g, obs, q, n, graph):
-    """Independent nonempty scans, anonymous candidate order. No pair or role input."""
     require(
         g.shape == (len(n), 2, 4)
         and graph.ndim == 3
@@ -103,7 +95,6 @@ def aggregate(g, obs, q, n, graph):
 
 
 def scale(evidence):
-    """Estimate scales on fit scans only. Zero is the origin for every odd feature."""
     d, c, h = evidence.contrast, evidence.reliability, evidence.graph
     return {
         "rms": np.maximum(np.sqrt(np.mean(d**2, axis=0)), 1e-6).tolist(),
@@ -128,7 +119,6 @@ def design(evidence, ref):
 
 
 def loss_grad(w, signed_x, penalty, shifted):
-    """Exact expectation over whether a synthetic favorite names the measured owner."""
     m = signed_x @ w
     loss = np.logaddexp(0, -m)
     derivative = -expit(-m)

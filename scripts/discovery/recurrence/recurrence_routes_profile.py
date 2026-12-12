@@ -1,5 +1,3 @@
-"""Instrument signed recurrent matches and cost a native projection on raw FIT."""
-
 from __future__ import annotations
 
 import argparse

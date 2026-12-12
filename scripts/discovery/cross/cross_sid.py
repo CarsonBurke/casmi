@@ -1,10 +1,3 @@
-"""Exact physical drawing joins in W1 and prospective native offer row order.
-
-Only .allowed denotes an admissible native exact. .alias_sid is a separate
-raw IK14 diagnostic, never an assertion of drawing or metric parity.
-.owner indexes the full signed writer_balanced_inputs catalogue axis.
-"""
-
 import hashlib
 import json
 from pathlib import Path

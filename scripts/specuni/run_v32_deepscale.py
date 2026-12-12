@@ -1,19 +1,3 @@
-"""End-to-end pure-physics pipeline for `SpecUni v32-DeepScale`.
-
-Upgrades over `SpecUni v31-FullCorpus`:
-  1. Balanced `65/35` (`library_open_v2` V4+H2-clean `302.5k` owners + Top-24 Tanimoto hard rivals /
-     clean `s3_fit`) with `2x` Orbitrap upsampling (`orbitrap=2.70`) and whole-bag `0%-CE` dropout
-     (`bag_ce_drop_prob=0.25` on top of per-scan `ce_drop_prob=0.50`).
-  2. Deeper `6L` cross-attention / `4L` axial duel (`d_cross=256`).
-  3. Stage 2 True End-to-End Unfrozen `Forward-v6b`:
-     - `detach_fwd_from_list=False` (allows `L_list` and `L_recip` to sharpen `Forward-v6b`)
-     - Shift-invariant SwapGuard anti-prior loss directly on `ll_fwd_perm` (`fwd_perm_weight=0.45`,
-       `off_weight=0.0`, zero extra forward passes) to drive `head1_fwd_perm` from `0.107 -> <= 0.090`
-     - Gentle `0.03x` LR on `Forward-v6b` + `L2-SP=1500.0` + anchored `bilat_gen_weight=0.30`
-       + `s3_perm_weight=0.45` + `--freeze-latent-ce` + mid-run check at step `2,500`.
-  4. FP16 T4 Eval tuned with `chunk_k=24` so intact H1, NP500, and 300+ cand W1 slates stay `<= 4.5 GiB`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -100,7 +84,6 @@ def _score_panel_cap120k(
     mask_zero_ce: bool = False,
     overflow_stats: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Score a panel with optional `_split_heavy_bags_by_frags(max_frags_per_unit)` so FP16 VRAM stays <= 4.5 GiB."""
     if max_frags_per_unit <= 0:
         return score_specuni_panel(
             model,
@@ -164,7 +147,6 @@ def _eval_k64_closed_kuhn_swapguard(
     chunk_k: int = 24,
     max_frags_per_unit: int = 120_000,
 ) -> dict:
-    """Closed-Kuhn acquisition-matched derangement SwapGuard on NP500-k64 with >=80% (400/500) coverage floor."""
     from scipy.stats import spearmanr as _spearmanr
 
     from casmi.e2s.kpack import PackedSpectra as _PackedSpectra
@@ -413,7 +395,6 @@ def _eval_k128_swapguard(
 
 
 def run_profile(args: argparse.Namespace, device: torch.device) -> dict:
-    """50-step GPU micro-profile + embargo audit + FP16 chunk_k=24 VRAM gate on H1, NP500, and 300+ cand W1."""
     _enable_cuda_fast_math(device)
     t0 = time.monotonic()
 
@@ -762,7 +743,6 @@ def run_gate(
     export_issuer_dir: Path | None = None,
     allow_diagnostic_export: bool = False,
 ) -> dict:
-    """Comprehensive standalone pure-physics evaluation (H1, Zero-CE H1, NP500, W1 Strict, closed-Kuhn k64 & k128 SwapGuard, T4 FP16 cap120k VRAM)."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)

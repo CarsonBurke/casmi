@@ -1,5 +1,3 @@
-"""Held roster comparisons and independent, exact physical projections."""
-
 import numpy as np
 import pytest
 from test_inverse_charge_tree import words

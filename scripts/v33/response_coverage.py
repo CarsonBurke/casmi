@@ -1,5 +1,3 @@
-"""Extend the 36695 per-ion FoldA projection, preserving the original scan slots."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ INVENTORY = ROOT / "geometry.json"
 
 
 def partition(sp, ids, off, slots):
-    """0 = original 48, 1 = remaining eligible, 2 = outside the prefilter."""
     n = sp.off[ids + 1] - sp.off[ids]
     full_off = np.r_[0, np.cumsum(n, dtype=np.int64)]
     local = np.arange(full_off[-1]) - np.repeat(full_off[:-1], n)
@@ -41,7 +38,6 @@ def partition(sp, ids, off, slots):
 
 
 def describe(off, code, w, idx):
-    """Inventory the missing signal on just the requested scans."""
     scan = np.repeat(np.arange(len(off) - 1), np.diff(off))
 
     def totals(x):
@@ -75,7 +71,6 @@ def compare(new, old):
 
 
 def validate(obs, g, code, original, globals_):
-    """Enforce original channel semantics before discarding duplicate observations."""
     global_drift = compare(g, globals_)
     idx = np.flatnonzero(code == 0)
     require(len(idx) == len(original), "wrong original peak count")
@@ -162,7 +157,7 @@ def run(project):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("geometry", "project"))
     args = parser.parse_args()
     with Scope() as scope:

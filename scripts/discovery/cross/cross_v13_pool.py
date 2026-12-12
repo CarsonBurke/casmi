@@ -1,5 +1,3 @@
-"""Stream the release DB join once. Replay native unguided chemistry by owner block."""
-
 import argparse
 import json
 from unittest.mock import patch

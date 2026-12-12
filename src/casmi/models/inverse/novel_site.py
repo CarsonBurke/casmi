@@ -1,20 +1,9 @@
-"""A normalized distribution over complete product graphs from branching proposals."""
-
 import numpy as np
 from numba import njit
 
 
 @njit(cache=True, nogil=True)
 def marginal(ptr, child, code, graph, start, first, last, operators, sites, pairs):
-    """Multiply operator and position probabilities, summing distinct routes to one graph.
-
-    `ptr` partitions operator rows by owner. `child` locates their legal product
-    slots in `code` and `start` locates the matching slots in the full position
-    table. `graph` partitions consecutive unique graph ordinals by owner. Output
-    rows cover owners [first,last) in graph order. Columns select (operator,
-    position) hypotheses. The two stages share the latent operation, never
-    compare logits from different normalizations.
-    """
     if first < 0 or first >= last or last >= len(ptr):
         raise ValueError("invalid owner block")
     n, d = operators.shape

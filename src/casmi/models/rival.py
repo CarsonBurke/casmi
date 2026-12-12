@@ -1,5 +1,3 @@
-"""Set posterior for a fixed reach experiment. No query labels or slot positions as features."""
-
 from __future__ import annotations
 
 import torch
@@ -8,13 +6,6 @@ from torch.nn import functional as F
 
 
 class RivalPosterior(nn.Module):
-    """Read rival evidence in O(candidates), keeping spectral evidence independently trainable.
-
-    Eight learned attention heads choose representatives of the distribution over explanations.
-    A query-specific interaction with that distribution adjusts each candidate's local odds.
-    The outside event is trained on misses; it never consumes an issued rank.
-    """
-
     def __init__(self, width: int = 64):
         super().__init__()
         self.evidence = nn.Sequential(nn.Linear(8, width), nn.SiLU(), nn.Linear(width, width), nn.SiLU())
@@ -31,12 +22,6 @@ class RivalPosterior(nn.Module):
         self.route = nn.Sequential(nn.Linear(2 * (width + 2), width), nn.SiLU(), nn.Linear(width, 3))
 
     def _route(self, scores, evidence, h, masks, generated):
-        """Estimate P(source | spectrum) separately from P(key | source, context).
-
-        The two conditional distributions each sum to one for supported routes.
-        No popularity or source-mass gradient enters the spectral trunk. Empty
-        routes get no candidate probability, including on single-source queries.
-        """
         floor = torch.finfo(torch.float32).min
         e = evidence.detach()[:, None].masked_fill(~masks, floor)
         w = e.softmax(-1).masked_fill(~masks, 0)
@@ -50,7 +35,6 @@ class RivalPosterior(nn.Module):
         return scores + torch.where(generated, shift[:, 1:], shift[:, :1]), odds[:, 2:]
 
     def forward(self, x, generated, valid, attend, reference=False, separate=False, residual=False):
-        """x is [B,K,16], generated and valid are [B,K] masks. Scalar switches select arms."""
         u = x[..., 5:8]
         features = torch.cat((x[..., :5], u * (1.0 - reference * 1.0)), -1)
         h = self.evidence(features)
@@ -79,7 +63,6 @@ class RivalPosterior(nn.Module):
 
 
 def objective(scores, evidence, outside, target, include_outside):
-    """Target K means absent. Misses never become fake positive structures."""
     present = target != scores.size(1)
     physical = F.cross_entropy(
         evidence,

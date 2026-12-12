@@ -1,5 +1,3 @@
-"""Seal a fixed-width W1 control and verified beam injection pair, then read late truth keys."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ def _dense(rows: pl.DataFrame, start: int, cap: int) -> bool:
 
 
 def inject(base: pl.DataFrame, beam: pl.DataFrame, width: int = K) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Put a fixed exact-key-deduped beam prefix behind the highest retained incumbent rows."""
     if (not _dense(base, 0, width) or base.select(KEY).is_duplicated().any()
             or base.select(ID).is_duplicated().any() or beam.select(KEY).is_duplicated().any()
             or beam.select(ID).is_duplicated().any()):
@@ -254,7 +251,7 @@ def measure(data: Path, root: Path, out: Path, scores: Path | None = None) -> di
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     cmds = p.add_subparsers(dest="phase", required=True)
     stage_p = cmds.add_parser("stage")
     read_p = cmds.add_parser("read")

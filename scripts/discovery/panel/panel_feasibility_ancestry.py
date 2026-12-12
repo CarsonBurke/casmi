@@ -1,5 +1,3 @@
-"""Read training lineage only. No query tapes, predictions, scores or protected rosters."""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +55,6 @@ def _json(path):
 
 
 def response():
-    """Bind the corrected full-slate and raw adapters to the same Forward and pair correction."""
     raw = _json(RAW / "manifest.json")["files"]
     model = _json(STUDY / "model_domains/receipt.json")
     physics = _json(STUDY / "physics_domains/receipt.json")
@@ -109,14 +106,12 @@ def _project(source, field, ids, *columns):
 
 
 def confirm_mapping(scans, records):
-    """Require each observed row to preserve physical ownership, including nonrepresentatives."""
     joined = scans.select("mol_id", "scan").join(records.select("mol_id", "scan"), on="scan", validate="1:1")
     require(joined["mol_id"].equals(joined["mol_id_right"]), "physical scan changed owner")
     return joined["scan"]
 
 
 def support_flags(meta, prior, energy):
-    """Proxy the 845 evaluation support rule, preserving every physical acquisition."""
     require(energy.ndim == 2 and len(energy) == len(meta), "unaligned energies")
     pair = ["domain", "adduct"]
     cells = (
@@ -145,7 +140,6 @@ def support_flags(meta, prior, energy):
 
 
 def support(scans, prior):
-    """Stored energy, recorded adduct and domain only. No raw packing or candidate scoring."""
     rows = pl.concat([scans.select("mol_id", "scan"), prior.select("mol_id", "scan")])
     meta = (
         pl.scan_parquet(checked(STORE / "meta.parquet", PINS[STORE / "meta.parquet"]))
@@ -163,8 +157,6 @@ def support(scans, prior):
 
 
 def fold(inputs, owners, scans, prior):
-    """Selection and admission, without assuming a gradient for each admitted recording."""
-
     def signed(path):
         return checked(path, inputs[str(path)])
 
@@ -223,8 +215,6 @@ def writer_inputs():
 
 
 def writer(root, pins, owners, scans):
-    """Project pack pointers and true training flags before joining to any selected recording."""
-
     def path(name):
         return checked(root / name, pins[root / name])
 
@@ -252,7 +242,6 @@ def writer(root, pins, owners, scans):
 
 @njit(cache=True)
 def _hit(left, right, parity_a, parity_b, na, nb, start, stop):
-    """Exact Morgan T >= .65 via the same parity lower bound as the 37192 closure."""
     linked = np.zeros(len(left), np.bool_)
     for i in range(len(left)):
         for j in range(start[i], stop[i]):
@@ -291,7 +280,6 @@ def _cold_scaffold(smiles):
 
 
 def _scaffolds(structures):
-    """Use the same fallback stores as far_panel_chemistry for six non-corpus training drawings."""
     known = _project(checked(SCAFFOLDS, PINS[SCAFFOLDS]), "mol_id", structures["mol_id"], "scaffold")
     missing = structures.select("mol_id", "smiles").join(known, on="mol_id", how="anti")
     require(len(missing) == 6, "unexpected non-corpus roster")
@@ -312,7 +300,6 @@ def _scaffolds(structures):
 
 
 def prior_links(owners, prior, structures):
-    """Direct links to response training and validation. Close over whole families in allocation."""
     route = json.loads(checked(cohort.ROUTE / "manifest.json", cohort.MANIFEST).read_bytes())
     keys = _project(
         checked(cohort.ROUTE / "keys.parquet", route["outputs"]["keys.parquet"]["sha256"]),

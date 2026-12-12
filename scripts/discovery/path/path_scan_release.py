@@ -1,5 +1,3 @@
-"""Full acquisition context projections. Supplied history aliases raw history."""
-
 FIT = "21729ed1afcaa3fdd40cf729d25ee3aa48835aea7765a541d670599b08e2985c"
 RECEIVER = "a9d0b42236b2d3b14bb973a517285d1c5da682c2cc90ded996ad182c290fbb70"
 HISTORY = "ce34872194524cb3e7c8e15a31d7c61ef90522442809e9a4777ab3447ed63769"

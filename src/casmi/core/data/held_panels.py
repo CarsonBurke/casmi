@@ -1,24 +1,3 @@
-"""Training exclusion for held-out evaluation panels: which corpus spectra and structures no model may train on.
-
-`SERIES` is bench's joint development series guard, `data/bench/series-guard/v2`
-(docs/bench.md "Paired scoring and promotion"). It covers the Enveda and NP series panels. A structure is held
-when its key is in held-corpus.parquet (both panels' truths and every measured corpus key at Morgan r2, 2,048-bit
-Tanimoto >= .70 to a truth) or its stereo-free Murcko scaffold is one of held-scaffolds.parquet's 1,318 specific
-cores, or is one of the 51-owner supplement (`series-guard/weights-v3/held-owners.parquet`). A scan is held when its
-structure is held or a reference table lists it: held-reference-scans.parquet, the Enveda and NP processed-copy
-overlays (`{enveda,np}-series/processed-guard-v2/extra-reference-scans.parquet`) and the supplemental closure
-(`weights-v3/held-reference-scans.parquet`); the guard's README fixes this union. A listed scan is found by its
-spectrum_row, the physical row of the spectrum store's meta.parquet, and checked there against both of the guard's
-identities, the release ID (spec_id: the same name means the physical row in data/aligned/wpack2, so no join uses
-it alone) and the owner. A row past the store's end must be a scan the store does not hold.
-
-`CLEAN_SERIES` adds the WFSR and Tübingen whole-source guard for new refits. It holds every source metric key,
-measured direct Morgan neighbours, and audited exact, sparse and processed acquisition copies. The source
-formula table describes identity aliases for re-keying. Formula membership alone has no training effect.
-
-Every table is bound by its sha256, so a rebuilt guard fails loudly instead of silently moving what trains.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,11 +17,6 @@ SCAFFOLDS = (ROOT / "data/tmp/e2s_20261109/scaffolds_487733202f37cf89.parquet",
 
 @dataclass(frozen=True)
 class HeldSource:
-    """Signed owner, physical scan, scaffold and explicit metric key tables for a source.
-
-    Identity formulas are lookup metadata. The optional manifest binds the tables to a particular corpus release.
-    """
-
     corpus: tuple[tuple[Path, str], ...] = ()
     scans: tuple[tuple[Path, str], ...] = ()
     scaffolds: tuple[tuple[Path, str], ...] = ()
@@ -96,11 +70,6 @@ def _bound(path: Path, sha256: str) -> Path:
 
 @dataclass(frozen=True)
 class Exclusion:
-    """Held physical corpus scans, measured owner IDs and metric keys, including keys outside the corpus.
-
-    `identity_formulas` can accelerate exact metric-key lookup. Its values do not define held structures.
-    """
-
     spectra: np.ndarray
     mols: np.ndarray
     keys: pl.Series
@@ -108,8 +77,6 @@ class Exclusion:
 
 
 def _store_rows(scans: pl.DataFrame, meta: pl.DataFrame, path: Path) -> np.ndarray:
-    """The store rows of a reference scan table's scans, each checked against its release ID and owner there; a row
-    past the store's end must be a scan the store does not hold (the guard was cut from a larger release)."""
     if any(scans.null_count().row(0)) or (scans["spectrum_row"] < 0).any():
         raise ValueError(f"{path}: invalid spectrum_row or missing physical scan identity")
     row = scans["spectrum_row"].cast(pl.Int64).to_numpy()
@@ -124,7 +91,6 @@ def _store_rows(scans: pl.DataFrame, meta: pl.DataFrame, path: Path) -> np.ndarr
 
 
 def exclusion(panels: tuple[str, ...] = (SERIES,), corpus: Path = CORPUS, *, bench: Path | None = None) -> Exclusion:
-    """Read the release guard from the registered data root, including from an isolated worktree."""
     def bound(source: tuple[Path, str], root: Path = BENCH) -> Path:
         path, sha256 = source
         if bench is not None:

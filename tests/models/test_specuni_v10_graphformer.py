@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v10-graphformer (`MolGraphormer`, `AtomGraphormerBlock`, GPU SPD + aromatic pair bias)."""
-
 from __future__ import annotations
 
 import sys
@@ -15,12 +13,6 @@ from test_specuni_v7_arch import _make_synthetic_batch, _tiny_cfg  # noqa: E402
 
 
 def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build 4 graphs:
-    0: 6-atom linear chain 0-1-2-3-4-5 (single bonds)
-    1: 6-atom aromatic ring 0-1-2-3-4-5-0 (aromatic bonds, code 4)
-    2: 8-atom linear chain 0-1-2-3-4-5-6-7 (tests clamp at 7 for dist(0,7)=7)
-    3: disconnected 2+2 atoms (0-1 and 2-3) + padded molecule slot test
-    """
     adj = torch.zeros((5, a_max, a_max), dtype=torch.long)
     valid = torch.zeros((5, a_max), dtype=torch.bool)
     hetero = torch.zeros((5, a_max), dtype=torch.bool)
@@ -59,7 +51,6 @@ def _make_chain_and_ring_adj(a_max: int = 10) -> tuple[torch.Tensor, torch.Tenso
 
 
 def _make_tiny_mol_batch(cfg: SpecUniConfig, n_mols: int = 3, seed: int = 7):
-    """Build a minimal packed mol_batch for `SpecUni.encode_molecules_once`."""
     g = torch.Generator().manual_seed(seed)
     atoms_per_mol = [6, 5, 4][:n_mols]
     L = 32
@@ -188,7 +179,6 @@ def test_backward_compat_flag_off() -> None:
 
 
 def test_step0_exact_parity_warm_start() -> None:
-    """Warm-starting a v7-arch model with `use_mol_graphormer=True` must be bit-exact (max_abs_diff == 0.0) at step 0."""
     torch.manual_seed(42)
     cfg_base = _tiny_cfg(
         frag_layers=1,
@@ -225,7 +215,6 @@ def test_step0_exact_parity_warm_start() -> None:
 
 
 def test_gradient_flow_all_graphormer_params() -> None:
-    """Verify gradients flow into every MolGraphormer parameter (including SPD/bond/hetero/arom bias and qkv)."""
     torch.manual_seed(13)
     cfg = _tiny_cfg(frag_layers=1, use_mol_graphormer=True, mol_graphormer_layers=2)
     m = SpecUni(cfg).train()
@@ -254,7 +243,6 @@ def test_gradient_flow_all_graphormer_params() -> None:
 
 
 def test_permutation_equivariance_and_fp16_finiteness() -> None:
-    """Verify molecule/candidate permutation equivariance and FP16/BF16 finiteness including 0-atom padded mols."""
     torch.manual_seed(99)
     adj, valid, hetero = _make_chain_and_ring_adj(a_max=10)
     gf = MolGraphormer(d_model=32, n_layers=2, n_heads=4, ffn_mult=2, dropout=0.0).eval()

@@ -1,5 +1,3 @@
-"""Synthetic, production-width menu for the trainer-to-external-judge boundary."""
-
 import json
 from time import perf_counter
 

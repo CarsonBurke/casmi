@@ -1,5 +1,3 @@
-"""Audit the private Compass v1 rehearsal. Never grades a competition query."""
-
 import argparse
 import csv
 import inspect
@@ -247,7 +245,7 @@ def fetch(output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         "--local", action="store_true", help="Verify the offline package without a hosted pull."

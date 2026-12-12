@@ -1,10 +1,3 @@
-"""First six v31/v32 Part 5 terms on a fixed 845-query measurement axis.
-
-The archived all-data calibration saw evaluation outcomes. Its five OOF
-counterparts saw other evaluation folds. Use raw common E for analysis
-that must avoid any such calibration. No Direct rankings are issued here.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +33,6 @@ def checked(path, sha):
 
 
 def all_data(path):
-    """Authenticate the original release separately from the OOF map."""
     data = json.loads(checked(path, PRIOR).read_bytes())
     internal = data.pop("sha256")
     payload = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
@@ -55,7 +47,6 @@ def all_data(path):
 
 
 def regimes(scan_owner, mh_mass, n):
-    """Use observed neutral masses from MH scans only. NaN denotes another adduct."""
     require(
         scan_owner.shape == mh_mass.shape
         and np.array_equal(np.unique(scan_owner), np.arange(n))
@@ -72,7 +63,6 @@ def regimes(scan_owner, mh_mass, n):
 
 
 def design(raw, forward, regime):
-    """OOF feature order. A missing adduct mean contributes zero after centering."""
     n = len(raw)
     require(
         raw.shape == regime.shape == (n,)
@@ -107,7 +97,6 @@ def apply(x, fold, theta):
 
 
 def invert(x, archived, fold, use, n_folds=5):
-    """Recover a fixed linear map, failing closed unless all untouched scores agree."""
     require(
         archived.shape == fold.shape == use.shape == (len(x),)
         and use.dtype == bool
@@ -137,13 +126,6 @@ def invert(x, archived, fold, use, n_folds=5):
 
 
 def isolate(x, archived, owner, fold, train, regime, exclusive, n_folds=5):
-    """Identify the original six coefficients even if some measured regimes differ.
-
-    Project each owner's observations orthogonal to its E vector to identify
-    the three auxiliary slopes without imposing a regime. Recover E slopes on
-    exclusive keys and verify them against three distinct modes. The original
-    per-owner choice is used for verification only, never as an issuance axis.
-    """
     n = len(fold)
     raw = x[:, :3].sum(axis=1)
     y = np.column_stack((x[:, 3:], archived))

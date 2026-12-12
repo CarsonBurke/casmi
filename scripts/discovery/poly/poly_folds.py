@@ -1,5 +1,3 @@
-"""Complementary-family forward fits for posterior extraction."""
-
 import numpy as np
 import torch
 

@@ -1,5 +1,3 @@
-"""Synthetic projection fixtures only. No experiment products are read."""
-
 import numpy as np
 import pytest
 

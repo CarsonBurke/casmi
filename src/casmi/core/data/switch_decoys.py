@@ -1,39 +1,3 @@
-"""Switch decoys: each training structure's one-edit neighbours under the edit search's own operator, and its switch
-fingerprint bits.
-
-The edit beam (`scripts/editsearch/beam.py`) reaches a query's truth one 2-switch (`casmi.generate.switch`) at a
-time, and its rounds rank a parent's products against one another: competitors one edit from each other, which no
-decoy table holds (the same-formula decoys are other database structures, the hard ones the database's most similar
-isomers). Here every owner's switch products are enumerated (`expand`), the owner itself and the `--exclude`
-structures aside, and a uniform sample of `--per-mol` of them, distinct under the metric, become its decoys
-(`InverseTrainConfig.switch_decoys`). The switch preserves the formula, so every row is of its owner's.
-
-Exclusions, by the grammar's `wl_hash` (a collision excludes one product more, never one less): each `--exclude`
-structure and every structure one switch from it (`--exclude-neighbours`: the evaluated truths and their
-neighbourhoods), and the `--exclude` structures alone (`--exclude-rows`: the rounds' candidates). Keys: a product
-is keyed only where it can share one with a corpus or an excluded structure (`casmi.chem.keys_sharing`, against
-every corpus and excluded SMILES), else null, which the trainer hashes by SMILES (`table_arrays`) and which equals
-no corpus key. A product of an excluded structure's key (a drawing or tautomer of it the graph hash missed; the
-candidates are keyed where their skeleton is a product's) is dropped. A product of
-the owner's own key (a tautomer of it) is dropped, and of products of one key the first drawn is kept
-(`key_duplicates`). The protected keys of a run's manifest are not known here: its veto masks them
-(`scripts/inverse2/editft/switch_masks.py`).
-
-The same pass writes `--bits` (npz): the owners' metric-key hashes (`casmi.inverse.data.key_hash`, ascending,
-distinct: the first owner by mol_id of a key) and their packed switch fingerprints (`fingerprint`, bit b at byte
-b // 8, bit b % 8: `np.unpackbits(..., bitorder="little")`, the encoder yardstick's layout), for the bit head
-(`InverseTrainConfig.aux_bits`). An excluded owner (an evaluated truth, one switch from one, or a round candidate),
-or one the grammar refuses, has none.
-
-Outputs: `--out`.parquet sorted by mol_id, in draw order (mol_id, formula, key, smiles, same_formula, edit_name,
-wl_hash), `--out`_fp/ (inverse-model fingerprints, same row order), their graphs in the graph cache,
-`--out`_owners.parquet (mol_id, n_products: distinct products, itself aside; n_excluded: of them excluded; kept) and
-`--out`.json (the inputs and counts).
-
-    python -m casmi.data.switch_decoys --owners <train-structures.parquet> --exclude-neighbours <truths.parquet> \
-        --exclude-rows <candidates.parquet> --out data/decoys/switch1 --bits <bits.npz>      (CPU)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +28,6 @@ def _init(excluded: np.ndarray) -> None:
 
 
 def graph_hashes(smiles: list[str], neighbours: bool) -> np.ndarray:
-    """The `wl_hash` of each structure the grammar takes and, with `neighbours`, of every one of its switch products."""
     from casmi.generate.switch import expand, from_smiles, wl_hash
 
     out = []
@@ -79,8 +42,6 @@ def graph_hashes(smiles: list[str], neighbours: bool) -> np.ndarray:
 
 
 def among(x: np.ndarray, sorted_set: np.ndarray) -> np.ndarray:
-    """Whether each of `x` is in `sorted_set` (ascending): a binary search per element, where `np.isin` would sort
-    the two million excluded hashes again for every owner."""
     if len(sorted_set) == 0:
         return np.zeros(len(x), bool)
     at = np.searchsorted(sorted_set, x).clip(max=len(sorted_set) - 1)
@@ -88,9 +49,6 @@ def among(x: np.ndarray, sorted_set: np.ndarray) -> np.ndarray:
 
 
 def owner_products(mol_id: int, smiles: str, take: int, seed: int, excluded: np.ndarray):
-    """(products, stats, bits) of one owner: up to `take` of its distinct switch products outside `excluded` (sorted
-    `wl_hash`es), drawn uniformly (seed (`seed`, mol_id)), as (smiles, wl_hash) in draw order, the RDKit refusals
-    skipped; (n_products, n_excluded); and its packed fingerprint (256 uint8) unless it is excluded (None). None for an owner the grammar refuses."""
     from casmi.generate.switch import (
         Graph,
         apply_switch,
@@ -124,8 +82,6 @@ def owner_products(mol_id: int, smiles: str, take: int, seed: int, excluded: np.
 
 
 def chunk_products(part: list[tuple[int, str]], take: int, seed: int):
-    """`owner_products` over a chunk of (mol_id, smiles): product rows (mol_id, draw, smiles, wl_hash), owner rows
-    (mol_id, n_products, n_excluded) and the owners with bits (mol_id, packed rows)."""
     rows, stats, bit_ids, bits = [], [], [], []
     for mol_id, smiles in part:
         got = owner_products(mol_id, smiles, take, seed, _EXCLUDED)
@@ -142,8 +98,6 @@ def chunk_products(part: list[tuple[int, str]], take: int, seed: int):
 
 
 def pooled(fn, parts: list, workers: int, excluded: np.ndarray, *args) -> list:
-    """`fn(part, *args)` per part, in order, over `workers` processes (spawned: polars and numba threads do not
-    survive a fork) that hold `excluded`."""
     if workers <= 1:
         _init(excluded)
         return [fn(p, *args) for p in parts]
@@ -157,8 +111,6 @@ def pooled(fn, parts: list, workers: int, excluded: np.ndarray, *args) -> list:
 
 
 def neighbour_smiles(smiles: list[str]) -> list[str]:
-    """The SMILES of every distinct switch product of each structure (RDKit's refusals aside): the neighbourhoods
-    excluded by key as well as by graph hash."""
     from casmi.generate.switch import Graph, apply_switch, expand, from_smiles, to_smiles
 
     out = []
@@ -175,7 +127,6 @@ def neighbour_smiles(smiles: list[str]) -> list[str]:
 
 
 def excluded_hashes(neighbour_smiles: list[str], row_smiles: list[str], workers: int) -> np.ndarray:
-    """The sorted `wl_hash`es excluded: of `neighbour_smiles` and their switch products, and of `row_smiles`."""
     def parts(xs):
         return [xs[i : i + CHUNK] for i in range(0, len(xs), CHUNK)]
 
@@ -185,14 +136,10 @@ def excluded_hashes(neighbour_smiles: list[str], row_smiles: list[str], workers:
 
 
 def key_strings(keys: np.ndarray) -> pl.Series:
-    """`keys_sharing`'s keys (bytes, b"": none) as strings, null for none."""
     return pl.Series("key", [k.decode() or None for k in keys.tolist()], dtype=pl.String)
 
 
 def select(products: pl.DataFrame, own: pl.DataFrame, keys: np.ndarray, duplicate: np.ndarray, per_mol: int) -> pl.DataFrame:
-    """The kept rows (`COLUMNS`): products (mol_id, draw, smiles, wl_hash) with their `keys` (b"": none can be a
-    corpus structure's) and `duplicate` (a key an earlier draw of the owner holds), the owner's own key and the
-    duplicates dropped, the first `per_mol` draws of each owner left; `own`: (mol_id, key, formula)."""
     t = (products.with_columns(key=key_strings(keys),
                                duplicate=pl.Series(duplicate))
          .join(own.select("mol_id", own_key="key", formula="formula"), on="mol_id", how="left", maintain_order="left"))
@@ -203,7 +150,6 @@ def select(products: pl.DataFrame, own: pl.DataFrame, keys: np.ndarray, duplicat
 
 
 def owner_bits(ids: np.ndarray, packed: np.ndarray, own: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """(hashes ascending, packed rows): one row per metric key of the owners with bits, the lowest mol_id's."""
     from casmi.inverse.data import key_hash
 
     key = dict(zip(own["mol_id"].to_list(), own["key"].to_list(), strict=True))

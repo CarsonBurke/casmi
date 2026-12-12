@@ -1,6 +1,3 @@
-"""Resolve only the missing Direct drawings through the shared cache."""
-
-
 def run():
     import numpy as np
 

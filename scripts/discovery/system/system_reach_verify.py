@@ -1,5 +1,3 @@
-"""Independent dictionary-based readback. Exact registered spellings only."""
-
 import hashlib
 
 import polars as pl

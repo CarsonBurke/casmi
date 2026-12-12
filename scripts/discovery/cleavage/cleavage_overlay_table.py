@@ -1,10 +1,3 @@
-"""Additional physical input table for a frozen native-root intervention.
-
-This table keeps the original candidate ordering, measured support, cut rows,
-losses and identity masks. Only the four root bytes and directional chemical
-features of a truncated drawing are replaced, on a newly packed batch.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +29,6 @@ PRIMARY = ion_hazard_issue.PRIMARY
 
 @lru_cache(maxsize=2)
 def released(axis):
-    """Authenticate once per process. CPU mappings are private and never written."""
     root = cleavage_overlay_issue.TARGET
     receipt = root / "receipt.json"
     require(
@@ -63,8 +55,6 @@ def released(axis):
 
 
 class Activation:
-    """Shared hook for signed and virtual input tables. Never patches a module."""
-
     def activate(self, bridge, sites, raw):
         lookup = raw.locate(bridge, sites)
         self.overlay = cleavage_overlay.Overlay(raw, lookup, self.sites.device)
@@ -86,7 +76,6 @@ class Activation:
         return self.context(ids, capacity, False)[0]
 
     def ring_context(self, ids, packed, chemical=True):
-        """Apply before decoding K2 roots on a fresh ring batch."""
         return self.overlay.apply(
             self.sites,
             self.store.index[ids],
@@ -99,8 +88,6 @@ class Activation:
 
 
 class Table(Activation, TRAIN.Table):
-    """Open each heavy input once, sharing the original release checks."""
-
     def __init__(self, role):
         source = cleavage_fit.binding(role)
         offsets = cleavage_base.load(role)

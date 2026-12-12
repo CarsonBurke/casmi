@@ -1,5 +1,3 @@
-"""Role isolation and byte parity of complementary acquisition views."""
-
 from dataclasses import replace
 from pathlib import Path
 

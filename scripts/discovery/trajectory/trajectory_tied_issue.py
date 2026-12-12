@@ -1,5 +1,3 @@
-"""Score all catalogue positions using only frozen query encoders and their public bases."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -72,11 +70,6 @@ def load(plan, pin):
 
 
 def extended(spectra, ions, basis):
-    """Shared deterministic observation transform, independent of any candidate.
-
-    An inactive branch is identically zero in that model's mass matrix. This
-    permits a single input transform with exactly the same value for every arm.
-    """
     physical = data.Inputs(spectra, np.empty((0, 0), np.uint8), np.empty(0, np.int64), {})
     table = data.Device(physical, device=basis.device)
     require(len(ions) == len(spectra.owners), "mismatched ion axis")
@@ -137,4 +130,4 @@ def tape(pin, fit):
 
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

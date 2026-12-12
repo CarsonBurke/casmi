@@ -1,5 +1,3 @@
-"""Account for losses on fixed development predictions. No rescoring or new fits."""
-
 import json
 
 import numpy as np

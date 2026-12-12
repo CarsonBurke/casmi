@@ -1,5 +1,3 @@
-"""Isolate mismatched width definitions and journal instability on 42119."""
-
 import json
 
 import numpy as np

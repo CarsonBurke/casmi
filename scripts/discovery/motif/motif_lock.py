@@ -1,5 +1,3 @@
-"""Commit the exact receiver order before opening any receiver answer."""
-
 from __future__ import annotations
 
 import argparse
@@ -46,7 +44,7 @@ def lock(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

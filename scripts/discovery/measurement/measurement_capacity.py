@@ -1,5 +1,3 @@
-"""Aggregate opportunities for conditional isomer assignment, production-training inputs only."""
-
 from __future__ import annotations
 
 import hashlib
@@ -75,7 +73,6 @@ class Cells:
 
 
 def physical():
-    """Reconcile the signed issued depth as in deployment_reach without recosting full ranks."""
     pin = deployment_targets.MENU
     doc = json.loads(rel_issue._read(deployment_menu.ROOT / "receipt.json", pin, 65536))
     binding = doc["binding"]
@@ -155,7 +152,6 @@ def physical():
 
 
 def peers(a, b, component):
-    """One or at least two distinct external component contacts for each owner."""
     require(np.all(component[a] != component[b]), "non-independent peer")
     largest = np.full(len(component), -1, np.int64)
     smallest = np.full(len(component), int(component.max()) + 1, np.int64)
@@ -166,7 +162,6 @@ def peers(a, b, component):
 
 
 def chemistry(a, b, packed):
-    """Apply the .65 threshold exactly in integer arithmetic. Unknown fingerprints cannot qualify."""
     counts = np.bitwise_count(packed).sum(1, dtype=np.int32)
     close = np.empty(len(a), bool)
     for i in range(0, len(a), 8192):
@@ -234,7 +229,6 @@ class Pair:
 
 
 def paired(ma, mb):
-    """Positive endpoint margins support the true pairing. Equal scores receive half credit."""
     margin = ma + mb
     wins = (1 + np.sign(ma)) / 2
     other = (1 + np.sign(mb)) / 2
@@ -281,7 +275,6 @@ def margins(a, b, cells, masks):
 
 
 def cycles(formula, contact, bundle, cells):
-    """Retain whole compatible groups only. No score-based selection inside a cycle."""
     eligible = np.flatnonzero(bundle >= 0)
     keys = np.column_stack((formula[eligible], bundle[eligible]))
     group = np.unique(keys, axis=0, return_inverse=True)[1].ravel()

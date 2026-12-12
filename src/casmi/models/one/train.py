@@ -1,28 +1,3 @@
-"""Train the one model's writer and chemistry prior (`casmi.one.diffusion.Denoiser`); invoke through an mlq GPU
-allocation.
-
-    python -m casmi.one.train --out runs/one/NAME [--recipe JSON] [--minutes 12]
-
-A step is one batch of one atom bucket (`casmi.one.data.Batches`): measured-spectrum queries, prior structures with
-synthesised spectra, and prior structures with their formula only (the condition dropped: the chemistry prior). The
-loss is the sum over those three groups of their mean negative ELBO per structure (`Denoiser.loss`, nats), divided
-by `LOSS_SCALE`. Each bucket's loss is compiled once (static shapes); bf16 autocast; NorMuon on the blocks' matrices
-and AdamW on the rest (`casmi.training.make_optimizers`), one optimiser.
-
-Model selection (`Reads`, every `eval_every` steps on the averaged weights): the negative ELBO of the series-held-out
-cell's truths (`casmi.aligned.holdout`: pools z_np, z_other, z_mate) given their spectra and given their formula
-alone, and of the S1 development queries beside them (the in-database cell; S1's keys train in no role), each the mean
-of `READ_DRAWS` fixed draws per structure (a fixed seed: the read is deterministic). `best.pt` holds the averaged
-weights at the lowest held-out z negative ELBO with spectra: the objective is generalisation to structures whose series
-no training row holds, so in-distribution loss never selects. Everything goes to TensorBoard (OUT/tb): train/*,
-read/<cell>/{nelbo,nelbo_formula,evidence}.
-
-The hold-out file's sha256 is kept in every checkpoint; a resume under another hold-out is refused. An invocation
-runs for `--minutes` and saves last.pt; the same command resumes it (weights, moments, averages,
-step, the stream's position), so a run is a chain of 15-minute jobs. Outputs: last.pt, best.pt, status.json,
-reads.jsonl, tb/.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -87,8 +62,6 @@ def tensors(batch: dict[str, np.ndarray], device) -> tuple[Graph, dict[str, torc
 
 def batch_loss(model: Denoiser, g: Graph, evidence: dict[str, torch.Tensor], ok: torch.Tensor, u: torch.Tensor,
                queries: int, evidence_rows: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """The step's loss and per-group (mean nelbo, mean nelbo per variable) (3, 2). Rows: queries, synthesised,
-    formula-only; the evidence covers the first `evidence_rows`."""
     B = g.element.shape[0]
     cond = model.trunk.evidence(g.formula[:evidence_rows], **evidence)
     pad = B - evidence_rows
@@ -109,8 +82,6 @@ def batch_loss(model: Denoiser, g: Graph, evidence: dict[str, torch.Tensor], ok:
 
 
 class Reads:
-    """The development reads (module docstring): per cell, fixed batches of truths with their spectra."""
-
     def __init__(self, recipe: Recipe, config: TrunkConfig):
         from casmi.aligned.holdout import queries
         from casmi.aligned.pack import WriterPack
@@ -166,7 +137,7 @@ class Reads:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--recipe", default="{}")
     ap.add_argument("--minutes", type=float, default=12.0)

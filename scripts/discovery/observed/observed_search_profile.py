@@ -1,5 +1,3 @@
-"""Time the production event kernel on complete physical owner blocks."""
-
 import argparse
 import json
 from time import perf_counter, process_time
@@ -26,7 +24,7 @@ def profile(role, batch, grid, owner, group):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("key")
     args = parser.parse_args()
     with usage.Scope() as scope:

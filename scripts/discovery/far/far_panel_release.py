@@ -1,10 +1,3 @@
-"""Build physically isolated blind queries, a negative control and fresh training data.
-
-Only a single test.parquet and the two approved training files cross to an
-inference experiment. Neither original and corrupted scans together nor any
-parent directory is an allowed runtime input.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -87,7 +80,6 @@ def project(raw, panel):
 
 
 def negative(frame):
-    """Deterministic scan-only placebo. No identity or label is used."""
     stream = []
     for name, y in frame.select("spectrum_id", "ms2_normalized_intensities").iter_rows():
         seed = hashlib.sha256(("within-scan-v1/" + name).encode()).digest()
@@ -119,7 +111,6 @@ def library(frame):
 
 
 def copy_indices(query, bank, available):
-    """Mass-window index only powers candidate filtering. Use the common copy rule."""
     bank._sims = Reflib._sims.__get__(bank)
     blocked = np.zeros(len(bank.precursor_mz), bool)
     check(np.isfinite(bank.precursor_mz[available]).all(), "unresolved precursor")
@@ -142,7 +133,6 @@ def copy_indices(query, bank, available):
 
 
 def components(panel, bits):
-    """Family clusters for paired resampling, independent of the model."""
     parent = list(range(len(panel)))
 
     def root(i):

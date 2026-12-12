@@ -1,5 +1,3 @@
-"""Integration unit tests for SpecUni v12-omni (v7-arch + v9-obs + v10-graphformer + v11-grammarfree)."""
-
 from __future__ import annotations
 
 import sys
@@ -44,7 +42,6 @@ def _with_obs_feats(batch: dict, s_max: int) -> dict:
 
 
 def test_v12_omni_step0_warm_start_parity() -> None:
-    """Warm-starting v12-omni (all 4 flag groups) from a v7-arch model must be bit-exact at step 0."""
     torch.manual_seed(42)
     cfg_v7 = _tiny_cfg(
         use_real_frag_atoms=True,
@@ -81,7 +78,6 @@ def test_v12_omni_step0_warm_start_parity() -> None:
 
 
 def test_v12_omni_forward_rag_from_base_exact_with_r_gf() -> None:
-    """forward_rag_from_base(..., library=None, r_gf=out.r_gf) must match forward_unified when alpha_gf != 0."""
     torch.manual_seed(7)
     cfg = _v12_tiny_cfg(ce_drop_prob=0.0)
     m = SpecUni(cfg).eval()
@@ -117,7 +113,6 @@ def test_v12_omni_forward_rag_from_base_exact_with_r_gf() -> None:
 
 
 def test_v12_omni_finite_gradients_all_4_groups() -> None:
-    """Verify finite non-zero gradients flow into all 4 composed feature groups."""
     torch.manual_seed(11)
     cfg = _v12_tiny_cfg(ce_drop_prob=0.20, ce_aux_weight=0.15)
     m = SpecUni(cfg).train()
@@ -182,7 +177,6 @@ def test_v12_omni_finite_gradients_all_4_groups() -> None:
 
 
 def test_v12_omni_candidate_permutation_equivariance() -> None:
-    """Permuting candidates must permute score, r_cross, s_duel, and h_cand identically."""
     torch.manual_seed(99)
     cfg = _v12_tiny_cfg(ce_drop_prob=0.0)
     m = SpecUni(cfg).eval()
@@ -217,7 +211,6 @@ def test_v12_omni_candidate_permutation_equivariance() -> None:
 
 
 def test_v12_omni_fp16_bf16_finiteness() -> None:
-    """All outputs remain finite under FP16/BF16 with all-NaN CE and padded candidates."""
     torch.manual_seed(123)
     cfg = _v12_tiny_cfg(ce_drop_prob=0.0)
     m = SpecUni(cfg).eval()
@@ -264,7 +257,6 @@ def test_v12_omni_fp16_bf16_finiteness() -> None:
 
 
 def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
-    """gf_unexplained_only=True zeroes delta_ll_gf on supported peaks and preserves gradients on unsupported peaks."""
     from casmi.specuni.losses import build_specuni_param_groups
 
     torch.manual_seed(55)
@@ -326,7 +318,6 @@ def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
 
 
 def test_v15_clean_ce_head1_only_dropout_and_no_prec_iso() -> None:
-    """v15-clean-ce: Head-1-only LatentCE + gf_unexplained_only, no prec_iso_obs/MolGraphormer, spec_batch CE intact."""
     from casmi.specuni.data import _apply_spec_bag_ce_dropout
 
     torch.manual_seed(77)

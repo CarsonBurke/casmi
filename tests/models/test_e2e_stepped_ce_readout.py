@@ -1,5 +1,3 @@
-"""Unit tests for E2E-v2 opt-in stepped-CE multi-energy readout (`fast_v2_step_e3` & `fast_v2_step_e3_nan`)."""
-
 from __future__ import annotations
 
 import math
@@ -34,7 +32,6 @@ def _dummy_out(score: torch.Tensor, ll: torch.Tensor, r_iso: torch.Tensor) -> Is
 
 
 def _run_mocked(s_ce: torch.Tensor, all_slot: torch.Tensor, all_valid: torch.Tensor, mode: str, perm: list[int] | None = None):
-    """Run score_e2e_tta_prod_v1 with deterministic mocked view evaluators to verify exact algebra & invariance."""
     B_q = int(all_slot.shape[0])
     K = 6
     cand_valid = torch.ones((B_q, K), dtype=torch.bool)

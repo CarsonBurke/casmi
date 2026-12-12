@@ -1,5 +1,3 @@
-"""Exact key reuse must preserve selected drawings, candidate order and custom chemistry."""
-
 from __future__ import annotations
 
 import json

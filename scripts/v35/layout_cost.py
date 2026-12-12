@@ -1,5 +1,3 @@
-"""Grade-free resource census and bounded graph-coherent Forward packing."""
-
 from __future__ import annotations
 
 import json
@@ -20,11 +18,6 @@ VISIBLE_KEYS = "cbb082a60bf7ba86d9b5536336eabebdf91ffe294198ca75715466ce42e65e96
 
 
 def schedule(ids, rows, fragments, atoms, *, cap=FRAGMENTS, instances=INSTANCES, policy="coherent"):
-    """Return a permutation and chunk boundaries. Graph attributes use compressed row indices.
-
-    Group all scans of a drawing in one block whenever physically possible. Run the
-    pinned packer on each returned section, then scatter back by the permutation.
-    """
     if (
         ids.ndim != 1
         or ids.shape != rows.shape
@@ -71,7 +64,6 @@ def schedule(ids, rows, fragments, atoms, *, cap=FRAGMENTS, instances=INSTANCES,
 
 
 def blocks(ordered_sizes, limit):
-    """Soft outer limit of raw_reader._blocks. Never split an owner."""
     if limit <= 0 or (ordered_sizes <= 0).any():
         raise ValueError("invalid outer limit or size")
     starts = np.r_[0, ordered_sizes.cumsum()]
@@ -87,7 +79,6 @@ def blocks(ordered_sizes, limit):
 
 
 def balance(mass, n=2):
-    """Assign complete owners to workers by longest processing time first."""
     load = np.zeros(n, np.int64)
     worker = np.empty(len(mass), np.int64)
     for i in np.argsort(-mass, kind="stable"):
@@ -113,7 +104,6 @@ def describe(v):
 
 
 def evidence(width, peaks, ions):
-    """Per-scan rows, nonlinear complete-graph projection and payload bytes."""
     width, peaks, ions = (np.asarray(x, np.int64) for x in (width, peaks, ions))
     if (
         width.shape != peaks.shape
@@ -203,7 +193,6 @@ class Geometry:
         )
 
     def groups(self, mode="single"):
-        """By first occurrence, as in the raw bag reader."""
         _, first, dense = np.unique(self.owner, return_index=True, return_inverse=True)
         original = np.argsort(first)
         mapped = dense[self.ids]

@@ -1,5 +1,3 @@
-"""Restore conditional site likelihoods on the raw 39845 physical candidate support."""
-
 from __future__ import annotations
 
 import sys

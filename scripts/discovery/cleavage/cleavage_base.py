@@ -1,10 +1,3 @@
-"""Frozen unary and outside energies, with the signed menu and no target fields.
-
-The FIT search and conditional memory are cross-fitted. The global linear and
-null coefficients are supervised parameters of this model. Use each pair as
-fixed logit offsets in its own condition, never as features or a score blend.
-"""
-
 from __future__ import annotations
 
 import json
@@ -125,7 +118,6 @@ def pin(role):
 
 
 def load(role):
-    """Return immutable FP32 arrays on the original signed physical axes."""
     release = pin(role)
     if role == "fit":
         return _open(ROOT, release, rel_issue.load_fit())

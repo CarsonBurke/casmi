@@ -1,5 +1,3 @@
-"""Aggregate chemistry opportunity across the certified open input inventories."""
-
 from __future__ import annotations
 
 import json

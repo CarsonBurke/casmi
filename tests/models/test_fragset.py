@@ -17,7 +17,6 @@ needs_cuda = pytest.mark.gpu
 
 
 def random_runs(rng, slots: int, longest: int = 700) -> torch.Tensor:
-    """Non-decreasing run indices with runs of 1..`longest` slots (several blocks, and several runs per block)."""
     sizes = []
     while sum(sizes) < slots:
         sizes.append(int(rng.choice([rng.integers(1, 40), rng.integers(100, 700), longest])))
@@ -163,9 +162,6 @@ def dense_tables(num, idx, nb_k):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_cross_block_mask_against_the_dense_truth(seed):
-    """Cross attention between two run sequences (runs missing on either side, runs straddling blocks, partial last
-    blocks, keys much shorter than queries): every pair of equal runs lies in a partial or full block, full blocks are
-    exactly those whose every pair is equal, no block is both, and the query-side tables are the transpose."""
     rng = np.random.default_rng(seed)
     n_runs = int(rng.integers(5, 60))
     q_sizes, k_sizes = rng.integers(0, 400, n_runs) * (rng.random(n_runs) < .9), rng.integers(0, 30, n_runs)

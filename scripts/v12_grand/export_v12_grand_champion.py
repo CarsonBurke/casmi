@@ -1,15 +1,3 @@
-"""Final tight export of the All-4-Fixes `v12-Grand` Champion (`configs/v12_grand_bundle.json`).
-
-Combines ALL 4 forensic smoking-gun fixes confirmed by the 2x2x2 factorial (`task-547`):
-  1. `rag_free_novelty=True` (0.0 ULP immunity of `pi_slate(q)` / `p_absent(q)` to live RAG decoys).
-  2. Exact live `K=96` (`64/16/16`) W1 plugins (ZERO legacy `lists_s3` fallback backfill).
-  3. Within-formula `_fit_arm1_wf` (`cross_formula_member=False`, `w_phys=0.30`, `hyp_phys_wf=0.80`)
-     preserving strong `W1 C2` (`>0.855`), `C2_disjoint` (`>0.863`), and `C1_disjoint` (`>0.755`).
-  4. Exact `Forward-v5 Anchored Latent-CE` (`with_latent_ce=True`) + `IsoDiff-v2` Top-8 arbitration.
-
-Strict compliance: ZERO sealed H2, ZERO NIST, ZERO `pc_sids`, strict 5-fold family-grouped OOF W1,
-5,000-draw paired family-cluster bootstraps vs `v8-release` (0.526 LB), `v11-Unify` (0.516 LB), and `v12-CommonKey`.
-"""
 from __future__ import annotations
 
 import argparse
@@ -170,7 +158,7 @@ def _fit_phys(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_grand_20261204/champion_export")

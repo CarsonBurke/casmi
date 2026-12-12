@@ -1,5 +1,3 @@
-"""Frozen ResponseReader interventions. Forward passes receive only one scan per batch row."""
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -22,20 +20,17 @@ GROUPS["nonphysical"] = GROUPS["paths"] + GROUPS["edit"]
 
 
 def odd_weights(layer, indices):
-    """Map (x−y)/2 to the part of a branch's preactivation that changes under reversal."""
     n = (layer.in_features - 8) // 2
     ids = list(indices)
     return layer.weight[:, ids] + 2 * layer.weight[:, [n + j for j in ids]]
 
 
 def _shared_residual(_module, _args, output):
-    """Both orientations receive their mean update within the same observation."""
     z = output.unflatten(0, (-1, 2))
     return z.mean(1, keepdim=True).expand_as(z).flatten(0, 1)
 
 
 def ablate(reader, channels, fraction=1.0):
-    """Attenuate a selected input direction while preserving both candidate means."""
     model = deepcopy(reader)
     first = model.embed[0]
     n = (first.in_features - 8) // 2
@@ -57,7 +52,6 @@ def interventions(reader):
 
 
 def trace(reader, x, q, valid):
-    """Extract pooled hidden difference before the last learned linear functional."""
     saved = []
 
     def tap(_module, args, out):
@@ -81,7 +75,6 @@ def trace(reader, x, q, valid):
 
 
 def energies(reader, x, valid):
-    """Squared directional activation magnitudes. Different channels may interfere."""
     dx = (x[:, :, 0] - x[:, :, 1])[valid] * 0.5
     first = reader.embed[0]
     groups = {**GROUPS, "total": tuple(range(dx.shape[-1]))}
@@ -92,12 +85,6 @@ def energies(reader, x, valid):
 
 
 def project(train, weight):
-    """Build fixed heads using only unlabelled paired fit activations.
-
-    If v are columns of generalized eigenvectors with v.T T v = I,
-    T^(-1) C w = v diag(lambda) v.T T w. The two continuous heads
-    below partition the original linear score exactly.
-    """
     x = np.asarray(train, dtype=np.float64)
     w = np.asarray(weight, dtype=np.float64)
     require(x.shape == (len(x), 2, len(w)) and len(x), "expected paired fit responses")

@@ -1,5 +1,3 @@
-"""Reissue completion using Duplex projections, with disjoint diagnostic and visible plans."""
-
 import argparse
 import json
 from pathlib import Path
@@ -201,7 +199,7 @@ def score(root, role, pin):
 
 def main():
     actions = dict(prepare=prepare, caps=caps, build=build, score=score, rank=ranking.rank)
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=(*io.query.DEV, "diagnostic", "test"))
     parser.add_argument("step", choices=actions)
     parser.add_argument("pin")

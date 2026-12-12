@@ -1,5 +1,3 @@
-"""Join signed top-15 issues and compute exposed panel identity components."""
-
 from pathlib import Path
 from types import SimpleNamespace
 

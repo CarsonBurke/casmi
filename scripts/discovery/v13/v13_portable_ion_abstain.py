@@ -1,5 +1,3 @@
-"""Check the reviewed empty-bucket edge on a frozen reader, without a CUDA launch."""
-
 import runpy
 from pathlib import Path
 

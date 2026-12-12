@@ -1,5 +1,3 @@
-"""Price both complementary production readers on the exposed panels with labels absent."""
-
 import argparse
 import json
 from pathlib import Path
@@ -78,7 +76,7 @@ def run(generation):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--fit", required=True)
     args = p.parse_args()
     with usage.Scope() as scope:

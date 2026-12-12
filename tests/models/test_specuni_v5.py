@@ -1,10 +1,3 @@
-"""Focused unit tests for SpecUni v5 upgrades:
-- 6L TreeCrossAxialLayer + 4L SpecDuel CandidateAxisBlock with per-channel learnable LayerScale
-- Exact backward compatibility when `layerscale_init=0.0` (v1..v4 checkpoints have zero extra keys)
-- LayerScale params receive zero weight decay (`ndim <= 1`) and full head LR
-- Strictly V4-clean writer-hard-negative bag loader & `_PrefetchBatches` mixed sampling
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

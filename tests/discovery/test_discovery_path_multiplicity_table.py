@@ -1,5 +1,3 @@
-"""Authenticate the side projection independently of the packed path reader."""
-
 from types import SimpleNamespace
 
 import numpy as np

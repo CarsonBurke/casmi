@@ -1,5 +1,3 @@
-"""Training-fold additive balance fit with an independent local diagnostic after freezing."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ MODEL = ROOT / "model.json"
 
 
 def head(x, w):
-    """Return one linear candidate score, including the frozen raw offset."""
     rms = np.sqrt((x * x).mean(axis=0))
     scale = np.where(rms > 1e-8, rms, 1.0)
     result = rb.fit_arm("balance", x[:, 0], x / scale, w)

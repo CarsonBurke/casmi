@@ -1,5 +1,3 @@
-"""Separate m/z resolution from direct fingerprint supervision at fixed model size."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -144,7 +142,6 @@ def receiver(plain):
 
 
 def encode(models, physical, order, *, device="cuda"):
-    """Upload each signed projection once. The two mass treatments share observations only."""
     grid = receiver(physical)
 
     def adapter(name, plain):
@@ -184,4 +181,4 @@ class MassTrial(catalogue_trial.Trial):
 TRIAL = MassTrial(ISSUE, NAMES, 1024)
 
 if __name__ == "__main__":
-    TRIAL.run(description=__doc__, binding=binding, load=load)
+    TRIAL.run(binding=binding, load=load)

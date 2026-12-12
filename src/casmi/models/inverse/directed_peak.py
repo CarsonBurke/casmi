@@ -1,5 +1,3 @@
-"""Directed site odds under competing explanations of the same acquisition."""
-
 from __future__ import annotations
 
 import torch
@@ -11,7 +9,6 @@ from casmi.inverse.peak_graph_competition import Block
 
 
 def normalized(prices, groups, delta):
-    """Change the conditional isomer distribution, preserving every formula's probability."""
     same = groups[:, None] == groups[:, :, None]
 
     def partition(z):
@@ -22,12 +19,10 @@ def normalized(prices, groups, delta):
 
 
 def competing(groups, target):
-    """Targets are physical FIT slots. All competitors must share the retained formula."""
     return groups == groups.gather(1, target[:, None])
 
 
 def measurements(ions):
-    """Acquisition covariates for the forward channel. No scan IDs, abundances or nominal lookups."""
     mz, loss, pmz, _, _, scan, _, polarity, nce, nscan = ions[..., :10].unbind(-1)
     valid = mz > 0
     same = scan[:, :, None] == scan[:, None]
@@ -59,8 +54,6 @@ def conditional_power(power, acquisition):
 
 
 class Reader(nn.Module):
-    """Each peak attends to its acquisition, then reads the roots of that peak alone."""
-
     def __init__(self, width=192, depth=4):
         super().__init__()
         self.carrier = nn.Embedding(22, 16)

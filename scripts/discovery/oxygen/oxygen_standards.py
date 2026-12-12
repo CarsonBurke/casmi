@@ -1,9 +1,3 @@
-"""Audit the direct LIPID MAPS experimental export against all public chemistry.
-
-Names, structures and measured peaks are never exported. This diagnostic
-cannot certify precursor provenance, protected names or acquisition contact.
-"""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +34,6 @@ AUTHORS = {
 
 
 def projection(meta, pairs, register):
-    """Only trust the explicit LMSD identifier if the archived literal SMILES agrees."""
     key = re.search(r"\((LM\w+)\)$", meta["NAME"])
     require(key is not None, "missing identifier")
     smiles = meta["SMILES"]
@@ -148,7 +141,6 @@ def census(rows):
 
 
 def registry(table):
-    """Several retired synonyms can point to one identical current LMSD drawing."""
     distinct = table.select("lm_id", "inchi_key", "smiles").unique()
     archive = {k: (v, s) for k, v, s in distinct.iter_rows()}
     require(len(distinct) == len(archive), "ambiguous LMSD id")

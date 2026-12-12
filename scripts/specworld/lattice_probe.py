@@ -1,5 +1,3 @@
-"""Formula-disjoint convergence probe outside the complete signed positive tape."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,6 @@ MAX_PEAKS = 128
 
 
 def guarded_probe(data, audit_path, epoch):
-    """Certify untouched physical scans, corrected identities and formulas against V4."""
     seal_path = data / SELECTION / "manifest.json"
     if receipt.file_digest(seal_path)["sha256"] != SELECTION_SHA:
         raise ValueError("independent convergence roster changed")
@@ -71,7 +68,6 @@ def guarded_probe(data, audit_path, epoch):
 
 
 def exclude_outer(data, selection, corpus, probe, keys):
-    """Rebind named outer metric keys and their witnesses in the shared copy registry."""
     guard_path = signed(data / RESERVE_GUARD / "manifest.json", selection["inputs"]["guard"])
     guard = json.loads(guard_path.read_text())
     outer = signed(guard_path.with_name("outer-keys.parquet"), guard["outputs"]["outer-keys.parquet"])

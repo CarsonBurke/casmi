@@ -1,5 +1,3 @@
-"""One anonymous stream of projected dictionaries. No code path accepts truth or source labels."""
-
 from __future__ import annotations
 
 import sys

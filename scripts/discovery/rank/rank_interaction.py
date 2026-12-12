@@ -1,5 +1,3 @@
-"""Compare each expert with the very same alternative before pooling a vote."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +17,6 @@ SOURCES = ("search", "writer", "inverse", "sequence", "physical")
 
 
 def _readings(x):
-    """Measured logits and missingness, not a policy for omitted proposals."""
     names = base.ORIGIN + base.choice_model.DIRECT + base.SEQUENCE + ("forward", "common_e") + base.BATTLES
     v = dict(zip(names, x.T, strict=True))
     y = np.column_stack(
@@ -39,12 +36,6 @@ def _readings(x):
 
 
 def _contests(values, seen, formula):
-    """Candidate i vs j. Trust depends on how much *other* evidence favors j.
-
-    A reader abstains unless it measured both. Each reader can nominate a
-    rival via normalized support. A concentrated slate and a flat slate with
-    identical i-vs-j contrast can then support different prices for that vote.
-    """
     peak = np.maximum(np.where(seen, values, -np.inf).max(axis=0), -1.0e100)
     p = np.exp(np.where(seen, values - peak, -np.inf))
     p /= np.maximum(p.sum(axis=0), 1.0)
@@ -73,7 +64,6 @@ def _contests(values, seen, formula):
 
 
 def _products(x):
-    """Compute symmetric products in row tiles, bounding gather temporaries."""
     n, width = x.shape
     u, v = np.triu_indices(width)
     out = np.empty((n, width + len(u)))

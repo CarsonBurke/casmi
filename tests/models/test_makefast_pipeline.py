@@ -1,5 +1,3 @@
-"""Unit tests & parity checks for makefast-pipeline-v1 optimizations."""
-
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -128,7 +126,6 @@ def tiny_panel(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path, pl
 
 
 def test_numba_grammar_valid_masks_bit_exact_parity() -> None:
-    """Numba `compute_grammar_valid_masks` matches reference PyTorch bit-for-bit across diverse chemistry."""
     smis = [
         "CC(=O)Oc1ccccc1C(=O)O",
         "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
@@ -162,7 +159,6 @@ def test_numba_grammar_valid_masks_bit_exact_parity() -> None:
 
 
 def test_grammar_smoothed_nll_loss_zero_sync_all_pad() -> None:
-    """All-pad batch returns exact 0.0 without `.item()` sync and supports backward."""
     logits = torch.randn((2, 4, 8), requires_grad=True)
     targets = torch.zeros((2, 4), dtype=torch.long)
     valid_mask = torch.zeros((2, 4, 8), dtype=torch.bool)
@@ -174,7 +170,6 @@ def test_grammar_smoothed_nll_loss_zero_sync_all_pad() -> None:
 
 
 def test_fast_bag_packer_registers_random_access(tiny_panel) -> None:
-    """`FastBagPacker` registers read-only store/spectra memmaps in `casmi.cache._RANDOM`."""
     packed_dir, spec_dir, _, _ = tiny_panel
     store = PackedStore(packed_dir)
     spectra = PackedSpectra.load(spec_dir)
@@ -188,7 +183,6 @@ def test_fast_bag_packer_registers_random_access(tiny_panel) -> None:
 
 
 def test_score_specuni_panel_prepacked_and_sort_parity(tiny_panel) -> None:
-    """`score_specuni_panel` with `sort_by_cands` and `prepacked_chunks` matches fresh scoring exactly."""
     packed_dir, spec_dir, qdf, cdf = tiny_panel
     torch.manual_seed(7)
     cfg = _tiny_specuni_cfg()
@@ -216,7 +210,6 @@ def test_score_specuni_panel_prepacked_and_sort_parity(tiny_panel) -> None:
 
 @pytest.mark.slow(reason="runs 2-model SpecUni ensemble twice on CPU for bit-exact parity")
 def test_v10_native_shared_packing_ensemble_parity(tiny_panel, tmp_path: Path) -> None:
-    """`score_v10_native_specuni` with `share_packed_inputs=True` matches `False` bit-for-bit across a 2-model ensemble."""
     packed_dir, spec_dir, qdf, cdf = tiny_panel
     dev = torch.device("cpu")
     ckpts: list[Path] = []

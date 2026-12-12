@@ -1,35 +1,3 @@
-"""Retrieval-augmented forward model: the fragment-grounded forward model conditioned on the measured
-spectra of the target's nearest library structure (`casmi.forward.reference`).
-
-MARASON (docs/papers/marason.md) aligns reference fragments to target fragments with a learned dense graph
-matcher. Here the target and reference are close analogs, so alignment is mostly a join on exact keys:
-
-  * Formula-delta join. A reference fragment either excludes the modification site (same formula u, same
-    m/z) or contains it (formula u - delta, delta = target formula - reference formula). Per target item row
-    (spectrum, formula u) the collator gathers the reference spectrum's annotated item weights at u
-    ("same") and at u - delta ("shifted") from the precomputed annotations: O(rows), no dense match.
-  * Atom mapping. Target atoms whose Weisfeiler-Lehman environment occurs in the reference
-    (`reference.correspondence`) enter the graph transformer as a per-atom embedding, and each fragment
-    gets how many unmapped atoms it holds, so its state knows whether it lies in the shared part.
-  * Learned matching on top. Per (spectrum, fragment) pair a softmax gate over {same, shifted, none}
-    reads the conditioned fragment state, and the gated reference item vector (42 items: H shifts x water
-    losses x carrier, aligned item for item) enters the item head both as features and as a learned
-    per-item additive copy term on the logits.
-
-Spectrum conditions carry the reference's similarity, adduct/domain agreement, collision-energy gap and
-annotated share. A reference is dropped per molecule in training (`ref_dropout`), and molecules without
-one take the same path with every reference input zero, so the model degrades to the plain forward model.
-New parameters are zero-initialised where they enter, so training starts from fwd-v2's function family.
-
-The library itself is a condition the model has to know: the competition's test library
-(`enveda-np-examples`) has almost no training spectra, so its condition row would be untrained.
-`lib_alias` maps it to the same instrument and pipeline's library (`enveda-180`) in training and scoring
-alike; every other library keeps its own row (dropping the library altogether cost pub .054 in v12).
-
-Batches extend `casmi.forward.data.BatchShape` with `RefBatchShape`'s fields; the reference side reads only
-precomputed arrays, so serving encodes no reference molecule.
-"""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
@@ -77,8 +45,6 @@ RAG_INDEX_FIELDS = frozenset({"tok_ref", "spec_ref_lib", "ref_row", "ref_item"})
 
 @dataclass
 class RagSettings:
-    """The reference side of a retrieval-augmented forward run (`casmi.forward.train` `architecture="rag"`)."""
-
     reference_dir: str = "data/tmp/ragfwd_20261108/ref"
     neighbours: str = "neighbours_corpus.npz"
     n_ref_spectra: int = 3
@@ -89,17 +55,6 @@ class RagSettings:
 
 @dataclass(frozen=True)
 class RefBatchShape(BatchShape):
-    """`BatchShape` plus the reference fields:
-
-      tok_ref       per token, the atom's reference correspondence level (N_LEVELS; 0 none)
-      mol_ref       per molecule, whether it has a reference
-      frag_size     per fragment slot, its atom count; frag_unm its unmapped atoms; mol_unm per molecule
-      spec_ref      per spectrum, SPEC_FEATURES; spec_ref_lib its reference's library (NO_LIB none)
-      row_ref_bits  per item row, bit c: the reference has the row's channel-c formula
-      ref_row/ref_item/ref_val  sparse (row, channel * ITEMS + item, weight) reference item weights; padding
-                    points at the dummy row with weight 0
-    """
-
     ref_entries: int = 0
 
     def fields(self):
@@ -125,7 +80,6 @@ class RefBatchShape(BatchShape):
 
 
 def shape_from(record: dict) -> BatchShape:
-    """The batch shape a checkpoint or prepared index recorded."""
     return RefBatchShape(**record) if "ref_entries" in record else BatchShape(**record)
 
 
@@ -139,7 +93,6 @@ def _popcount(x):
 
 @njit(cache=True)
 def fragment_counts(lo, hi, ulo, uhi):
-    """(atoms, unmapped atoms) per fragment from its atom mask words and the unmapped atoms' mask."""
     n = len(lo)
     size = np.empty(n, np.uint8)
     unm = np.empty(n, np.uint8)
@@ -151,9 +104,6 @@ def fragment_counts(lo, hi, ulo, uhi):
 
 @njit(cache=True)
 def transfer(same, shift, formula, item, weight, n_ref_formulas, scale):
-    """Reference item weights per target formula row: for target formula u, the (summed, times `scale`)
-    annotated weights of reference formula same[u] (channel 0) and shift[u] (channel 1), -1 for none.
-    Returns (row, channel * ITEMS + item, weight) entries."""
     flat = formula.astype(np.int64) * ITEMS + item.astype(np.int64)
     order = np.argsort(flat, kind="mergesort")
     keys = flat[order]
@@ -197,25 +147,18 @@ def transfer(same, shift, formula, item, weight, n_ref_formulas, scale):
 
 
 def _lookup(sorted_keys: np.ndarray, order: np.ndarray, keys: np.ndarray) -> np.ndarray:
-    """Positions (in the unsorted table) of `keys` in a key table, -1 where absent."""
     j = np.minimum(np.searchsorted(sorted_keys, keys), len(sorted_keys) - 1)
     return np.where(sorted_keys[j] == keys, order[j], -1)
 
 
 @dataclass(frozen=True)
 class Assignment:
-    """A target item's reference: the reference molecule (corpus id), its similarity, and per target
-    spectrum the pool positions of its reference spectra (possibly none)."""
-
     mol: int
     similarity: float
     spectra: list[np.ndarray]
 
 
 class ReferenceContext:
-    """The fixed reference side a collator reads: pool (spectra, annotations), the corpus molecule store
-    the references live in, and the neighbours of the target store's molecules."""
-
     def __init__(self, settings: RagSettings, neighbours: Neighbours | None, ref_store: MolStore | None = None,
                  pool: Pool | None = None):
         self.settings = settings
@@ -229,18 +172,12 @@ class ReferenceContext:
 
     @lru_cache(maxsize=4096)  # noqa: B019  (per process; the context lives as long as its workers)
     def reference(self, m: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """A reference molecule's atom environment hashes, its formula keys sorted with their order, and its
-        whole formula."""
         st = self.ref_store
         keys = formula_keys(np.asarray(st.formula_table(m)[0]))
         order = np.argsort(keys, kind="stable")
         return molecule_hashes(st, m), keys[order], order, molecule_formula(st, m)
 
     def assign(self, index: int, spectra: SpectrumStore, specs: list[int]) -> Assignment | None:
-        """The reference of target molecule `index` (row of the target store) measured as `specs`: its
-        nearest pool molecule with a spectrum of the specs' majority polarity; per target spectrum, up to
-        `n_ref_spectra` of that molecule's spectra of the same polarity, preferring the same adduct, then
-        the same domain, then the nearest collision energy, all of one adduct."""
         if self.neighbours is None:
             return None
         pool = self.pool
@@ -276,11 +213,6 @@ class ReferenceContext:
 
 
 class RefCollator(Collator):
-    """`Collator` that also fills `RefBatchShape`'s reference fields from a `ReferenceContext`.
-
-    Items are (molecule source, spectra) as for the base collator; a source's index is its row in the
-    target store the context's neighbours describe."""
-
     def __init__(self, spectra: SpectrumStore, shape: RefBatchShape, context: ReferenceContext, **kwargs):
         super().__init__(spectra, shape, **kwargs)
         self.context = context
@@ -352,8 +284,6 @@ class RefCollator(Collator):
 
 
 class RagForwardModel(ForwardModel):
-    """`ForwardModel` conditioned on a reference (module docstring). Batches are `RefBatchShape`'s."""
-
     REFERENCE_MODULES = ("atom_ref", "ref_cond", "ref_lib", "frag_ref", "ref_gate", "gate_presence", "ref_in", "copy")
 
     def __init__(self, cfg: ForwardConfig, rag: RagSettings, *, pair_lse_backend: str = "scatter"):

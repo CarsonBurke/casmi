@@ -1,5 +1,3 @@
-"""Adversarial fixtures for independent measured-bridge controls."""
-
 import numpy as np
 import polars as pl
 import pytest

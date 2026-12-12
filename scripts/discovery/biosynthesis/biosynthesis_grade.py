@@ -1,5 +1,3 @@
-"""Fixed-menu exposure diagnostics after score and candidate ordering have both been sealed."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ PRIOR = {
 
 @njit(cache=True)
 def token(graph):
-    """One-hop neighborhood tokens without atom order or address."""
     n = 0
     codes = np.empty(48, np.uint64)
     for i in range(48):
@@ -249,7 +246,7 @@ def run(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

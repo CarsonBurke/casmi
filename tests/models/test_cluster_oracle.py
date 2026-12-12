@@ -21,7 +21,6 @@ def example(n, edges):
 
 
 def brute(z, c, p, src, dst, ab, h):
-    """Four outcomes per bond. Compute reachability separately for each charge origin."""
     outcomes = list(product(range(4), repeat=len(p)))
     live = torch.tensor(outcomes) == 0
     reach = torch.eye(len(c), dtype=torch.bool).repeat(len(outcomes), 1, 1)

@@ -1,8 +1,3 @@
-"""Frozen generated-evidence interventions on the owner-quarantined score tape.
-
-Run under cpujob as python -m scripts.posterior.proposal_intervention.
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +23,6 @@ ARM = "support"
 
 
 def strata(owner, formula, evidence, rng):
-    """Permutation cells in generated-row space. No answer or identity as input."""
     f = owner.astype(np.int64) * (int(formula.max()) + 1) + formula
     order = np.lexsort((rng.random(len(f)), -evidence, f))
     starts = np.r_[0, np.flatnonzero(np.diff(f[order])) + 1]
@@ -40,7 +34,6 @@ def strata(owner, formula, evidence, rng):
 
 
 def permutation(labels, rng):
-    """Jointly reassign complete proposal records uniformly within their cells."""
     order = np.argsort(labels, kind="stable")
     result = np.empty_like(order)
     result[order] = np.lexsort((rng.random(len(labels)), labels))
@@ -48,14 +41,12 @@ def permutation(labels, rng):
 
 
 def residual(head, support, spectral):
-    """The generated-only MLP evaluation from RivalPosteriorV3.forward."""
     paths = support[:, :5].sum(1, keepdim=True).log1p()
     z = torch.cat((support, spectral, paths), 1)
     return head(z).flatten().float().double().numpy()
 
 
 def partition(scores, owner, n):
-    """A missing source has log mass minus infinity."""
     top = np.full(n, -np.inf)
     np.maximum.at(top, owner, scores)
     mass = np.bincount(owner, weights=np.exp(scores - top[owner]), minlength=n)
@@ -63,13 +54,6 @@ def partition(scores, owner, n):
 
 
 class Intervention:
-    """Recover changes from stored post-G logits without recomputing their context.
-
-    Replacing G by G' adds G'-G within generated rows and then re-normalizes
-    those rows. The source change is the difference of spectral log partitions
-    with G' and G. The other two marginal logits are unchanged.
-    """
-
     def __init__(self, scores, evidence, gen, owner, n, delta):
         self.gen = gen
         self.n = n
@@ -92,7 +76,6 @@ class Intervention:
 
 
 def base_probabilities(scores, miss, gen, owner):
-    """Column order is catalogue, generated, outside."""
     n = len(miss)
     z = np.column_stack([partition(scores[g], owner[g], n) for g in (~gen, gen)])
     p = np.exp(z - np.logaddexp(z[:, 0], z[:, 1])[:, None])
@@ -126,7 +109,6 @@ def calibration(prob, source, generated_nll):
 
 
 def cpu_replay(net, test, extra):
-    """Full CPU BF16 sanity check. The measured endpoint remains the archived GPU tape."""
     scores = []
     for i in range(0, len(test["x"]), 64):
         s = slice(i, i + 64)
@@ -180,7 +162,6 @@ def read(root):
 
 
 def summaries(draws, cells):
-    """Monte Carlo error of each estimated average, separate from family uncertainty."""
     masked = draws[:, cells["c3"]].mean(1)
     members = draws[:, cells["v13_C1C2"]].mean(1)
     return {

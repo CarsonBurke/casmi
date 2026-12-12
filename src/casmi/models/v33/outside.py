@@ -1,5 +1,3 @@
-"""Estimate whether all scored identities are wrong from physical evidence alone."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -9,12 +7,6 @@ from torch.nn import functional as F
 
 
 class OutsideHead(nn.Module):
-    """Compare the physical posterior's expected representation to a typical rival.
-
-    No absolute logit level, context priors, candidate positions or target enter
-    the head. The dual-stream ranker's order conditional on a hit is preserved.
-    """
-
     def __init__(self, width: int, *, detach: bool = False) -> None:
         super().__init__()
         self.detach = detach
@@ -53,7 +45,6 @@ class OutsideHead(nn.Module):
 
 
 def outside_loss(logit: torch.Tensor, target: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """Every nonempty slate is a trial, including genuinely unreached answers."""
     missing = target.eq(-1)
     active = valid.any(-1)
     raw = F.binary_cross_entropy_with_logits(
@@ -63,7 +54,6 @@ def outside_loss(logit: torch.Tensor, target: torch.Tensor, valid: torch.Tensor)
 
 
 def outside_metrics(logits: np.ndarray, target: np.ndarray) -> dict:
-    """Evaluate all questions. The empirical prevalence is a hindsight baseline."""
     y = target == -1
     z = logits.astype(np.float64)
     if not np.isfinite(z).all() or len(z) == 0:

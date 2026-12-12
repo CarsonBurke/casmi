@@ -1,29 +1,3 @@
-"""Forward-v5-Physics: Domain-blind chemistry, low-DOF instrument observation head, true stepped-CE mixture,
-grass-safe peak weighting, and floor-calibrated bilateral censored-spectrum likelihood.
-
-Architectural separation:
-1. Chemistry trunk (`MoleculeEncoder`, `FragmentEncoding`, `FragmentCascadeBlock` with `v4.5` hybrid DAG,
-   `BaseChemCondition`, `EnergyFiLM`, `item_hidden_pre`, `item_out`):
-   - ZERO `domain_id` and ZERO `lib_id` inputs.
-   - Conditioned strictly on molecular graph, adduct, polarity, precursor m/z, and calibrated scalar
-     effective collision energy `CE_eff`.
-2. Low-DOF Instrument Observation Head (`InstrumentObservationHead`, 14 scalars/domain):
-   - Effective collision energy calibration: `(ce_scale, ce_gamma, ce_shift, ce_default)` (4/domain).
-   - Smooth 4-DOF mass transmission `T_dom(row_mass / prec_mz)` anchored at `rho = 0.5` (4/domain).
-   - Censored detection floor `(floor_shift, log_detect_slope)` anchored to each scan's observed floor (2/domain).
-   - Mass-error calibration `(offset_ppm[dom, 2], log_sigma_ppm[dom], log_sigma_abs[dom])` (4/domain).
-3. True Stepped-CE Mixture (`K_E = 3`):
-   - Runs molecule/cascade/base-pair trunk ONCE; evaluates energy-conditioned readout for up to `K_E = 3`
-     energies (`[min, mid, max]` when `n_ce > 3`, exact when `n_ce <= 3`), normalizes each `P_k(item | G, E_k)`,
-     and mixes `P_raw = sum_k pi_k P_k`. Single-CE scans reduce identically to `k = 0`.
-4. Grass-safe peak weights + Floor-calibrated bilateral censored-spectrum objective:
-   - Suppresses `<1%` relative-intensity timsTOF grass via `w_safe ~ peak_w * rel / (rel + grass_tau)`.
-   - Applies censored detection `d_i = sigmoid((log P_raw_i - log f_eff(s)) / sigma_det)` and renormalizes
-     to `P_det`.
-   - Computes observed-peak likelihood `spec_ll` via `match_likelihood`'s exact fused kernels AND exact
-     log-matched detectable mass `smooth_log_M_det` via `casmi.kernels.item_presence`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -109,7 +83,6 @@ _DENOISE_MIN_PEAKS_KEEP: int = 2
 
 
 def _parse_denoise_flags(mode: str) -> tuple[bool, bool, bool]:
-    """Return `(filter_ringing, filter_above_pmz, filter_mass_defect)` for `mode`."""
     m = mode.strip().lower().replace("+", "")
     if m in ("", "raw", "none", "off"):
         return (False, False, False)
@@ -132,8 +105,6 @@ def _parse_denoise_flags(mode: str) -> tuple[bool, bool, bool]:
 
 @dataclass
 class PhysicsV5Config(ForwardConfig):
-    """Configuration for `ForwardPhysicsV5` (inherits `ForwardConfig`, enforces candidate-blind peak gate & no lib)."""
-
     library: bool = False
     noise_gate: str = "peak"
     frag_layers: int = 2
@@ -203,8 +174,6 @@ class PhysicsV5Config(ForwardConfig):
 
 
 class _SafeRowLSE(torch.autograd.Function):
-    """Row-wise masked logsumexp along last dim; backward uses exp(x - out) so only (x, mask, out) are saved."""
-
     @staticmethod
     def forward(ctx, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         valid = mask & torch.isfinite(x)
@@ -230,8 +199,6 @@ class _SafeRowLSE(torch.autograd.Function):
 
 
 class _SafeDimLSE(torch.autograd.Function):
-    """Masked logsumexp along `dim`; backward uses exp(x - out) so only (x, mask, out) are saved."""
-
     @staticmethod
     def forward(ctx, x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
         valid = mask & torch.isfinite(x)
@@ -259,11 +226,6 @@ class _SafeDimLSE(torch.autograd.Function):
 
 
 class _SafeDim0LSEWithRowBias(torch.autograd.Function):
-    """Fused `safe_dim_lse(x + bias[:, :, None], row_live[:, :, None] & item_valid[None] & isfinite(x), dim=0)`.
-
-    Avoids materializing `(K, R, ITEMS)` `lk`, `term_k`, `live_k`, `diff`, and `exp(diff)` intermediates (~2.0 GiB on b0/b1).
-    """
-
     @staticmethod
     def forward(
         ctx,
@@ -299,8 +261,6 @@ class _SafeDim0LSEWithRowBias(torch.autograd.Function):
 
 
 class _SegmentLSE2DAllFinite(torch.autograd.Function):
-    """Exact atomic-free 2D segment logsumexp for finite inputs; saves `(exp_v, s, idx)` and skips `exp` in backward."""
-
     @staticmethod
     def forward(ctx, src: torch.Tensor, idx: torch.Tensor, size: int, presorted: bool) -> torch.Tensor:
         m = segment_amax(src, idx, size)
@@ -324,17 +284,14 @@ class _SegmentLSE2DAllFinite(torch.autograd.Function):
 
 
 def safe_row_lse(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Row-wise logsumexp over `mask` (last dim); all-False/non-finite rows return -inf with exact zero gradient."""
     return _SafeRowLSE.apply(x, mask)
 
 
 def safe_dim_lse(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
-    """NaN-safe logsumexp along `dim` over `mask`; all-False/non-finite slices return -inf with exact zero gradient."""
     return _SafeDimLSE.apply(x, mask, dim)
 
 
 def segment_lse_1d(src: torch.Tensor, idx: torch.Tensor, size: int, *, presorted: bool = True) -> torch.Tensor:
-    """Deterministic, atomic-free, NaN-safe logsumexp of 1D `src` grouped by `idx` in [0, size)."""
     valid = torch.isfinite(src)
     safe_src = torch.where(valid, src, torch.full_like(src, -torch.inf))
     m = segment_amax(safe_src, idx, size)
@@ -348,7 +305,6 @@ def segment_lse_1d(src: torch.Tensor, idx: torch.Tensor, size: int, *, presorted
 def segment_lse_2d(
     src: torch.Tensor, idx: torch.Tensor, size: int, *, presorted: bool = True, all_finite: bool = False
 ) -> torch.Tensor:
-    """Deterministic, atomic-free, NaN-safe logsumexp of 2D `(M, C)` `src` grouped by `idx` in [0, size)."""
     if all_finite:
         if presorted and src.is_cuda:
             return fused_segment_lse_nd(src, idx, size, presorted=True)
@@ -374,12 +330,6 @@ def spec_denoise_keep_mask(
     *,
     presorted: bool = True,
 ) -> torch.Tensor:
-    """Pure-physics GPU SpecDenoise mask (exact parity with `casmi.specuni.denoise`, atomic-free, graph-safe).
-
-    Applies Filters A (ringing sidelobes `0.05 < |mz - pmz| < 0.55`), B (`mz <= pmz + 0.45`), and C
-    (chemically allowed organic/halo/alkali mass-defect envelope for `|charge| == 1`) with exact
-    per-spectrum fallback to all valid positive peaks whenever fewer than `min_peaks_keep` (2) survive.
-    """
     S = spec_valid.shape[0]
     w = peak_w.float()
     ps = peak_spec.long()
@@ -427,13 +377,6 @@ def grass_safe_weights(
     presorted: bool = True,
     peak_keep: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Suppress `<1%` noise grass on dense timsTOF scans and return `(w_safe (Q,), f_obs (S,))` in matched units.
-
-    `peak_w` is `sqrt(I_p) / sum sqrt(I_q)` so relative linear intensity is `(peak_w / max_w_s)^2`.
-    With `tau > 0`, `w_safe ~ peak_w * rel / (rel + tau)` renormalized per spectrum; `tau == 0` keeps `peak_w`
-    renormalized over `peak_keep`. `f_obs(s)` is the weakest positive `w_safe` peak weight of spectrum `s`,
-    clamped to `[1e-4, 0.25]`.
-    """
     with torch.no_grad():
         S = spec_valid.shape[0]
         w = peak_w.float()
@@ -461,12 +404,6 @@ def grass_safe_weights(
 
 
 def encode_formula_abs_sines(counts: torch.Tensor, *, freqs: torch.Tensor | None = None) -> torch.Tensor:
-    """ms-pred abs-sines + log1p formula count encoding: `(..., E) -> (..., E * (1 + len(ABS_SINE_PERIODS)))` in FP32.
-
-    Computes `|sin(pi * count / period)|` across geometric periods `[2, 4, 8, 16, 32, 64]` concatenated with
-    `log1p(count)`. Period `2` directly encodes exact mod-2 parity (H parity / nitrogen rule), while periods
-    `4..64` preserve full resolution at C40+. Computed strictly in FP32 so BF16 autocast never rounds trig angles.
-    """
     with torch.autocast(counts.device.type, enabled=False):
         c = counts.float().clamp(min=0.0)
         if freqs is None:
@@ -490,12 +427,6 @@ def detect_count_spectra(
     presorted: bool = True,
     peak_keep: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Detect integer ion-count spectra (e.g. Enveda timsTOF) and return `(is_count (S,) bool, peak_cnt (Q,) float32)`.
-
-    For each valid scan `s` with finite `BPI > 0`, reconstructs relative linear intensity `rel = (peak_w / max_w_s)^2`
-    in FP64, computes `cnt = rel * BPI`, and marks `is_count[s] = True` iff every valid positive peak satisfies
-    `|cnt - round(cnt)| < max(1e-2, BPI * 2.5e-7)`.
-    """
     S = spec_valid.shape[0]
     Q = peak_w.shape[0]
     dev = peak_w.device
@@ -537,10 +468,6 @@ def apply_count_noise_weights(
     w_min: float = COUNT_SHOT_NOISE_W_MIN,
     presorted: bool = True,
 ) -> torch.Tensor:
-    """Apply smooth shot-noise precision factor `clamp(cnt / (cnt + k0), w_min, 1.0)` on `is_count` scans.
-
-    Renormalizes per scan so scan-level loss scale is unchanged; leaves `is_count == False` scans bit-for-bit unchanged.
-    """
     S = spec_valid.shape[0]
     ps = peak_spec.long()
     is_cnt_p = is_count[ps] & spec_valid[ps]
@@ -562,7 +489,6 @@ def compute_breakdown_features(
     *,
     presorted: bool = True,
 ) -> torch.Tensor:
-    """Strictly candidate-blind, domain-free 9-dim per-scan fragmentation breakdown features `(S, 9)` in FP32."""
     with torch.no_grad():
         S = spec_pmz.shape[0]
         ps = peak_spec.long()
@@ -630,14 +556,6 @@ def compute_breakdown_features(
 
 
 class ForwardLatentCEEstimator(nn.Module):
-    """Amortized per-scan latent CE_eff quadrature estimator from observable spectrum breakdown statistics.
-
-    Strictly candidate-blind (SwapGuard-safe) and zero-initialized so step-0 behavior matches
-    `obs.quadrature_nodes()` identically. Returns `(ce_lat, log_pi_lat, ce_hat_aux)` where
-    `ce_hat_aux` detaches `base_ce_quad` / `base_log_pi` so auxiliary Huber supervision trains
-    only the amortized estimator while bilateral NLL trains both domain quadrature and residuals.
-    """
-
     def __init__(self, n_energies: int = 3, in_dim: int = N_BREAKDOWN_FEATURES, hidden: int = 64):
         super().__init__()
         self.n_energies = int(n_energies)
@@ -673,8 +591,6 @@ class ForwardLatentCEEstimator(nn.Module):
 
 
 class BaseChemCondition(nn.Module):
-    """Domain-blind, library-blind base chemical condition: strictly `(adduct_id, mode, precursor_mz)`."""
-
     def __init__(self, cfg: PhysicsV5Config):
         super().__init__()
         d = cfg.d_model
@@ -694,8 +610,6 @@ class BaseChemCondition(nn.Module):
 
 
 class EnergyFiLM(nn.Module):
-    """Domain-blind continuous collision-energy FiLM: strictly `(ce_eff, has_ce)` -> `(gamma_e, beta_e)`."""
-
     def __init__(self, d_pair: int):
         super().__init__()
         self.d_pair = d_pair
@@ -712,7 +626,6 @@ class EnergyFiLM(nn.Module):
         nn.init.zeros_(self.net[-1].bias)
 
     def forward(self, ce_eff: torch.Tensor, has_ce: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """`ce_eff`: (S, K_E) float32; `has_ce`: (S,) float32 -> `(gamma, beta)` each `(S, K_E, d_pair)`."""
         e = ce_eff.float()
         has = has_ce.float()[:, None].expand_as(e)
         ang = (e / 100.0).unsqueeze(-1) * (self.freqs * math.pi)
@@ -731,7 +644,6 @@ class EnergyFiLM(nn.Module):
 
 
 def _dom_lookup(table: torch.Tensor, dom: torch.Tensor) -> torch.Tensor:
-    """Atomic-free small-table lookup via one-hot matmul (`(S, D) @ (D, ...)`)."""
     n = table.shape[0]
     flat = table.reshape(n, -1)
     dom_c = dom.long().clamp(0, n - 1)
@@ -744,8 +656,6 @@ def _inv_softplus(y: float) -> float:
 
 
 class InstrumentObservationHead(nn.Module):
-    """Low-DOF physical instrument observation model (12–20 scalars per domain, ZERO high-dim embeddings)."""
-
     def __init__(
         self,
         n_domains: int = len(DOMAINS),
@@ -808,7 +718,6 @@ class InstrumentObservationHead(nn.Module):
             self.iso_logit_t2 = None
 
     def isotope_log_transmission(self, domain_id: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Per-spectrum `(log_t1 (S,), log_t2 (S,))` precursor M+1/M+2 transmission relative to M+0."""
         assert self.iso_logit_t1 is not None and self.iso_logit_t2 is not None
         dom = domain_id.long()
         t1_tbl = (1.2 * torch.sigmoid(self.iso_logit_t1)).clamp(min=1e-12)
@@ -816,7 +725,6 @@ class InstrumentObservationHead(nn.Module):
         return _dom_lookup(torch.log(t1_tbl), dom), _dom_lookup(torch.log(t2_tbl), dom)
 
     def quadrature_nodes(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return `(ce_quad (D, K), log_pi_quad (D, K))` for `no_ce_quadrature=True`."""
         assert self.ce_quad_raw is not None and self.quad_pi_logits is not None
         inc = 5.0 + 4.0 * F.softplus(self.ce_quad_raw)
         ce_quad = torch.cumsum(inc, dim=-1).clamp(max=180.0)
@@ -826,12 +734,6 @@ class InstrumentObservationHead(nn.Module):
     def calibrate_ce(
         self, ce: torch.Tensor, precursor_mz: torch.Tensor, domain_id: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Map raw NaN-padded `ce` `(S, MAX_CE_VALUES)` to `(ce_eff, live, log_pi, has_ce)` for `K_E` slots.
-
-        Exact for `n_ce in {1, 2, 3}`; evenly spaced `[min, mid, max]` for `n_ce > 3`; permutation-invariant.
-        When `no_ce_quadrature=True`, missing-CE scans marginalize across all `K_E` learned quadrature nodes.
-        When `learned_stepped_weights=True`, stepped-CE scans weight energies smoothly by `ce_eff`.
-        """
         K = self.n_energies
         dev = ce.device
         known = torch.isfinite(ce) & (ce > 0.0)
@@ -892,7 +794,6 @@ class InstrumentObservationHead(nn.Module):
         *,
         presorted: bool = True,
     ) -> torch.Tensor:
-        """Smooth 4-DOF mass transmission `T_dom(rho)` `(R,)` float32, anchored `T(0.5) == 0`, bounded `[-4, 4]`."""
         rs = row_spec.long()
         pmz = gather(spec_pmz.float().clamp(min=1.0)[:, None], rs, presorted=presorted)[:, 0]
         rho = (row_mass.float() / pmz).clamp(min=0.0, max=1.0)
@@ -905,7 +806,6 @@ class InstrumentObservationHead(nn.Module):
         return 4.0 * torch.tanh(raw / 4.0)
 
     def floor_params(self, f_obs: torch.Tensor, domain_id: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Per-spectrum `(log_f_eff (S,), sigma_det (S,))` anchored to `f_obs`."""
         dom = domain_id.long()
         shift = _dom_lookup(1.5 * torch.tanh(self.floor_shift / 1.5), dom)
         log_f_eff = torch.log(f_obs.float().clamp(min=1e-4)) + shift
@@ -917,11 +817,6 @@ _DUAL_OBSERVE_TRITON = None
 
 
 def _get_dual_observe_triton():
-    """Lazy-compiled Triton kernels fusing Pass 1 & Pass 2 of `combine_energies_dual_observe`.
-
-    Eliminates ~45 eager elementwise kernels and ~2.5 GB of intermediate HBM traffic per call
-    at <= 1e-6 FP32 parity for K in {1, 2, 3} and ITEMS == 16.
-    """
     global _DUAL_OBSERVE_TRITON
     if _DUAL_OBSERVE_TRITON is None:
         import triton
@@ -1069,12 +964,6 @@ _ENERGY_FUSED_TRITON = None
 
 
 def _get_energy_fused_triton():
-    """Lazy-compiled Triton kernels fusing Head-1/Forward-v5 pair-chunk FiLM+GELU and LayerNorm+GELU+item_out+tanh.
-
-    Cuts per-chunk HBM traffic ~8.5x (eliminating `sb_spec` gather, `hp_c` write/read, `gb_k` gather,
-    FP32 intermediate GELU/LayerNorm/GELU buffers, and `torch.cat(per_k_c)`), while matching exact FP32
-    LayerNorm + erf GELU + `item_out` (`ieee` FP32 dot) + `LOGIT_CAP * tanh(raw / LOGIT_CAP)`.
-    """
     global _ENERGY_FUSED_TRITON
     if _ENERGY_FUSED_TRITON is None:
         import triton
@@ -1191,13 +1080,6 @@ def compute_atom_fg_tags(
     bond_tok: torch.Tensor,
     bond_feat: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute 12 per-atom binary functional-group reactivity tags in O(A + B) on GPU (zero molstore rebuild).
-
-    Tags (`LOCAL_FG_NAMES`):
-      0: aliphatic_OH        1: phenolic_OH         2: carboxyl_COOH       3: ester_lactone
-      4: ketone_aldehyde     5: methoxy_OCH3        6: ether_O             7: glycosidic_OCO
-      8: primary_amine       9: amide              10: ring_O_het         11: alpha_CH_to_OH_or_CO
-    """
     T = int(tok_feat.shape[0])
     dev = tok_feat.device
     if T == 0:
@@ -1513,11 +1395,6 @@ def _local_fg_in_out_cpu(
 
 @torch.no_grad()
 def pool_local_fg(batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
-    """Strictly local `(SL, 36)` log1p-scaled FG reactivity features: `[inside(12), outside(12), cut_adj(12)]`.
-
-    ZERO molecule-level FG summary is emitted; `mol_fg` is used strictly as an internal complement
-    accumulator to compute `outside = mol_fg - inside` (matching `fragment_pool`).
-    """
     fg_atom = compute_atom_fg_tags(
         batch["tok_feat"], batch["tok_kind"], batch["bond_tok"], batch["bond_feat"]
     )
@@ -1565,11 +1442,6 @@ def pool_local_fg(batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
 
 
 class SteppedCEWeightMLP(nn.Module):
-    """Domain-blind unconstrained K-way softmax weight MLP over `(ce_eff, log_pmz, adduct_emb)`.
-
-    Zero-initialized final layer so step-0 matches exact uniform weights over live energy slots.
-    """
-
     def __init__(self, n_energies: int, n_adducts: int, adduct_dim: int = 16, hidden: int = 64):
         super().__init__()
         self.n_energies = int(n_energies)
@@ -1592,7 +1464,6 @@ class SteppedCEWeightMLP(nn.Module):
         precursor_mz: torch.Tensor,
         adduct_id: torch.Tensor,
     ) -> torch.Tensor:
-        """Return `(S, K)` log mixture weights over `live` slots (exact `-inf` on inactive slots)."""
         e = torch.where(live, ce_eff.float(), torch.zeros_like(ce_eff, dtype=torch.float32))
         log_pmz = torch.log(precursor_mz.float().clamp(min=50.0) / 300.0).unsqueeze(-1)
         unk = self.adduct_emb.num_embeddings - 1
@@ -1613,8 +1484,6 @@ class SteppedCEWeightMLP(nn.Module):
 
 
 class ForwardPhysicsV5(FragmentEncoding, nn.Module):
-    """Domain-blind physics forward model with stepped-CE mixture and bilateral censored-spectrum likelihood."""
-
     def __init__(self, cfg: PhysicsV5Config):
         super().__init__()
         self.cfg = cfg
@@ -1686,7 +1555,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             )
 
     def _encode_formula_rows(self, batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
-        """Encode fragment & neutral-loss (`clamp(root - frag, min=0)`) formula counts via abs-sines + log1p."""
         fv = batch["formula_vec"].float()
         U, E = fv.shape
         ff = batch["frag_formula"].long()
@@ -1720,7 +1588,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         batch: dict[str, torch.Tensor],
         tok_extra: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """Compute `(frag, glob, local_fg)` once per batch; `local_fg` is `None` unless `use_local_fg=True`."""
         if not self.cfg.use_local_fg:
             frag, glob = (
                 self.fragment_states(batch)
@@ -1735,7 +1602,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         return frag, glob, local_fg
 
     def local_fg_item_bias(self, local_fg: torch.Tensor | None) -> torch.Tensor | None:
-        """Zero-initialized bounded `(SL, n_items)` residual logit gate from local FG reactivity."""
         if local_fg is None or self.local_fg_item_gate is None:
             return None
         with torch.autocast(local_fg.device.type, enabled=False):
@@ -1751,7 +1617,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         precursor_mz: torch.Tensor,
         adduct_id: torch.Tensor,
     ) -> torch.Tensor:
-        """Apply unconstrained K-way softmax `SteppedCEWeightMLP` on known-CE scans when enabled."""
         if self.stepped_weight_net is None:
             return log_pi
         log_pi_mlp = self.stepped_weight_net(ce_eff, live, precursor_mz, adduct_id)
@@ -1762,7 +1627,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         batch: dict[str, torch.Tensor],
         tok_extra: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """States of every fragment slot and molecule."""
         if not self.cfg.use_local_fg:
             return self._fragment_states_base(batch, tok_extra=tok_extra)
         frag, glob, _ = self.fragment_states_with_fg(batch, tok_extra=tok_extra)
@@ -1773,7 +1637,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         batch: dict[str, torch.Tensor],
         tok_extra: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Base fragment states; delegates identically to `FragmentEncoding` unless `use_nl_abs_sines`."""
         if not self.cfg.use_nl_abs_sines:
             return super().fragment_states(batch, tok_extra=tok_extra)
         atom = batch["tok_kind"] == 2
@@ -2005,7 +1868,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         return x
 
     def _apply_item_hidden_pre(self, x: torch.Tensor, act: torch.dtype) -> torch.Tensor:
-        """Apply `item_hidden_pre` keeping activations in `act` (BF16 under autocast) to avoid FP32 LayerNorm bloat."""
         seq = self.item_hidden_pre
         if (
             act == torch.bfloat16
@@ -2219,11 +2081,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
 
     @staticmethod
     def _fused_energy_triton_blocks(dp: int, device: torch.device) -> tuple[int, int, int, int]:
-        """Return `(block_g, block_ln, block_j, required_smem_bytes)` sized safely for `device`.
-
-        Tiled `BLOCK_J = 16` requires exact shared memory `4 * (block_ln + block_j) * dp` bytes on SM75+
-        (`24 KiB` for `D=128`, `32–48 KiB` for `D=256`, `64 KiB` for `D=512`).
-        """
         props = torch.cuda.get_device_properties(device)
         max_smem = int(getattr(props, "shared_memory_per_block", 49152))
         block_g = 32 if dp <= 256 else 16
@@ -2264,7 +2121,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         )
 
     def _prepare_fused_energy_weights(self, projected: torch.Tensor):
-        """Prepare once-per-batch contiguous weights for `_energy_capped_folded_into`."""
         lin_pre = self.item_hidden_pre[1]
         gemm_dtype = (
             torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else lin_pre.weight.dtype
@@ -2287,7 +2143,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         eff_betas: list[torch.Tensor],
         weights_pack,
     ) -> torch.Tensor:
-        """Fused folded-FiLM -> GELU -> Linear -> LayerNorm -> GELU -> item_out -> cap for all active energies."""
         import triton
 
         film_gelu_k, ln_gelu_out_k = _get_energy_fused_triton()
@@ -2356,10 +2211,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         *,
         presorted: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Pure domain-blind chemistry: returns `(row_logits_k (K_E, R, n_items), glob, cond_base)`.
-
-        Zero `domain_id` and zero `lib_id` enter this method.
-        """
         n_items = self.n_items
         frag, glob, local_fg = self.fragment_states_with_fg(batch)
         fg_slot_bias = self.local_fg_item_bias(local_fg)
@@ -2649,10 +2500,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         *,
         peak_valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Candidate-blind per-peak noise gate logits `(Q,)` in FP32.
-
-        When `ce_noise_summary=True`, domain enters strictly through `obs.calibrate_ce`'s low-DOF scalars.
-        """
         with torch.autocast(cond_base.device.type, enabled=False):
             cond_noise = cond_base.float()
             if self.ce_noise_proj is not None and ce_eff is not None and live is not None and has_ce is not None:
@@ -2693,10 +2540,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         is_count: torch.Tensor | None = None,
         spec_bpi: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Apply smooth 4-DOF transmission, stepped-CE mixture, and censored detection floor.
-
-        Returns `(log_P_det (R, ITEMS), item_valid_mask (R, ITEMS))` in float32.
-        """
         dev = row_logits_k.device
         K, R, n_items = row_logits_k.shape
         S = domain_id.shape[0]
@@ -2813,12 +2656,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         is_count: torch.Tensor | None = None,
         spec_bpi: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Fused inference-only computation of BOTH `(log_p_all, log_p_det, item_valid)` in ONE pass.
-
-        Exact 0.0 ULP match to calling `combine_energies_and_observe(..., all_bits)` followed by
-        `combine_energies_and_observe(..., iv)`, sharing `transmission`, `lk`, `segment_lse_2d`,
-        and skipping dead energy slots (`~live.any(dim=0)`).
-        """
         dev = row_logits_k.device
         K, R, n_items = row_logits_k.shape
         if R == 0:
@@ -3011,11 +2848,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         ce_true: torch.Tensor | None = None,
         presorted: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Apply amortized `ForwardLatentCEEstimator` strictly on missing-CE scans (`has_ce == 0`).
-
-        Returns `(ce_eff_out, log_pi_out, ce_aux_per_spec)` where `ce_aux_per_spec` is SmoothL1 loss
-        on known pre-dropout `ce_true > 0` scans (zeros when disabled or `ce_true is None`).
-        """
         S = spec_valid.shape[0]
         if self.latent_ce is None:
             return ce_eff, log_pi, torch.zeros(S, device=ce_eff.device, dtype=torch.float32)
@@ -3057,7 +2889,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         e_peak: torch.Tensor | None = None,
         peak_keep: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Exact smooth log-matched detectable mass `smooth_log_M_det (S,)` and `unmatched_mass (S,)`."""
         R, n_items = log_p_det.shape[0], log_p_det.shape[1]
         dev = log_p_det.device
         S = spec_valid.shape[0]
@@ -3088,7 +2919,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         lt1: torch.Tensor,
         lt2: torch.Tensor,
     ) -> torch.Tensor:
-        """Exact conserved `(R, ITEMS, 3)` log shares of `(M+0, M+1, M+2)` isotope orders per fragment item."""
         from casmi.forward.kinetics import _sum_rows, composition
 
         rs = full["row_spec"].long()
@@ -3124,7 +2954,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         iso: dict[str, torch.Tensor],
         iv_3: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Expand monoisotopic `log_p_det (R, ITEMS)` into conserved `(3R, ITEMS)` sorted isotope sub-rows."""
         dev = log_p_det.device
         R = log_p_det.shape[0]
         S = full["spec_valid"].shape[0]
@@ -3151,7 +2980,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         return_per_peak: bool = False,
         return_post_attr_state: bool = False,
     ) -> dict[str, torch.Tensor]:
-        """Full forward pass from expanded ragged batch `(batch, matching)` through exact matching & bilateral loss."""
         full = batch | matching
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         dev = indexed["row_spec"].device
@@ -3425,8 +3253,6 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
 
 
 class RaggedForwardV5(nn.Module):
-    """Static-shape CUDA-graph / `torch.compile` wrapper for `ForwardPhysicsV5` on `RaggedShape` batches."""
-
     def __init__(self, model: ForwardPhysicsV5, shape, hits: int = 4, *, ce_missing: float = 0.35):
         super().__init__()
         from casmi.e2s.kpack import SIZE_BITS, size_class

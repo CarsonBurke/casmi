@@ -1,5 +1,3 @@
-"""Assemble the portable graph, transition and full-scan readers from their inference dependencies."""
-
 from __future__ import annotations
 
 import io
@@ -66,7 +64,6 @@ SLICES = {
 
 
 def native(source_bytes):
-    """Keep graph topology next to each joint K1/K2 tile until that tile is compacted."""
     replacements = (
         (
             b"from casmi.compile_cache import grant",
@@ -93,12 +90,6 @@ def native(source_bytes):
 
 
 def precision(files):
-    """Keep Triton adjacency and span operations in FP32 even on Turing.
-
-    Scatter addresses and packed native labels are integer. Round the two completed
-    matrices once to BF16 via torch. Every other optional BF16 gather has a torch
-    implementation, and runs there on devices without native BF16 arithmetic.
-    """
     name = C + "trajectory_site_pack.py"
     body = files[name]
     defs = source.selected(source.source_file(C + "cleavage_features"), "_four _write", TORCH)

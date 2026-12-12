@@ -1,5 +1,3 @@
-"""Observed carrier-aware single and double bridge evidence for each competing product."""
-
 import numpy as np
 from numba import njit
 
@@ -12,7 +10,6 @@ WIDTH = 4 * N + 2
 
 @njit(cache=True)
 def tree(atom, ends, order, adj):
-    """Accumulate compositions and bridge intervals in a single depth-first pass."""
     n = len(atom)
     off, nbr, ids = adj
     parent = np.full(n, -1, np.int64)
@@ -65,7 +62,6 @@ def tree(atom, ends, order, adj):
 
 @njit(cache=True, inline="always")
 def central(formulas, enter, stop, a, b, out):
-    """After removing two bridges only the central product touches both breaks."""
     if enter[a] <= enter[b] < stop[a]:
         for k in range(8, 24):
             out[k] = formulas[a, k] - formulas[b, k]

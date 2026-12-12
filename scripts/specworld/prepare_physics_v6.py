@@ -1,5 +1,3 @@
-"""Project audited native physical tapes into compact exact lattice geometry."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def fit_sources(audit, epoch_path, features, admission):
 
 
 def projected_fit_sources(audit, epoch_path, features, admission):
-    """Bind the stored projection to its signed peak manifest and physical inventory."""
     epoch, steps, scans = open_fit(audit, epoch_path)
     open_admission(admission, audit_path=audit, epoch=epoch)
     feature_manifest = features / "manifest.json"
@@ -45,7 +42,6 @@ def projected_fit_sources(audit, epoch_path, features, admission):
     return epoch, steps, scans, binding
 
 def profile_indices(bucket):
-    """Two stable interior tiles per registered shape, independent of model outcome."""
     indices = []
     for b in np.unique(bucket):
         members = np.flatnonzero(bucket == b)
@@ -74,7 +70,6 @@ def held_sources(data):
 
 
 def held_profile_indices(panel):
-    """Take a median and a wide archived-edge tile in each registered native shape."""
     work = np.add.reduceat(panel.edges, panel.inst_off[:-1])
     selected = []
     for b in np.unique(panel.bucket):
@@ -128,7 +123,7 @@ def add_fit_paths(parser):
 
 def main():
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     arms = parser.add_subparsers(dest="role", required=True)
     for role in ("profile", "fit", "held", "probe"):
         arm = arms.add_parser(role)

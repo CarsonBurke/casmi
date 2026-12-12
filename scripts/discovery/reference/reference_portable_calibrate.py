@@ -1,5 +1,3 @@
-"""Calibrate the acquisition null on owners excluded from both reference fits."""
-
 import argparse
 import json
 from pathlib import Path

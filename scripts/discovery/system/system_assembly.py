@@ -1,5 +1,3 @@
-"""Isolated four-ballot worker. Raw terms accompany the original stable order for downstream audits."""
-
 import sys
 from pathlib import Path
 
@@ -38,7 +36,6 @@ SCHEMA.update({k: pl.List(v) for k, v in EVIDENCE.items()})
 
 
 def predict(rows, spectrum, weights, graphs):
-    """Retain the frozen winning spelling for both vote aggregation and physical evidence."""
     names, mass = original.graph_votes(rows, graphs)
     prior = np.log(mass / DENOMINATOR)
     raw = np.zeros(len(names))

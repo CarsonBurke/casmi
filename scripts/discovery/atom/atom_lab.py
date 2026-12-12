@@ -1,5 +1,3 @@
-"""Run pinned graph-reader recipes without modifying prior experiment sources."""
-
 import argparse
 import json
 import math

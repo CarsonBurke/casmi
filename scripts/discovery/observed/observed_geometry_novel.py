@@ -1,9 +1,3 @@
-"""Bridge native generated drawings to the exact same physical reader as catalogue offers.
-
-Drawing codes are local to this call. Neither structure prices nor database identifiers
-are inputs. The caller supplies arbitration only after this module restores all slots.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -49,7 +43,6 @@ def _pad(values):
 
 
 def prepare(columns, index, values):
-    """Unpadded native CSR and [N,K] 1-based local indices, zero only for vacant positions."""
     n = _check(columns, index, values)
     sid = np.arange(n + 1, dtype=np.int32)
     sid[0] = -1
@@ -95,7 +88,6 @@ def prepare(columns, index, values):
 
 
 def infer(inputs, network, mode, scan, *, native_bf16=None, pool=None):
-    """Return the physical log increment only. Reuse the same scan words for all generated menus."""
     from scripts.discovery.observed_geometry_device import Pack
 
     v, second, graph = inputs

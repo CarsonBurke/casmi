@@ -1,7 +1,3 @@
-"""Unit tests for v13 zero-retrain Track A (channel-factored IsoDiff-v2 + calibrated novelty)
-and Track B (SpecEmbed-v2 ±20ppm C1 candidate injection + margin-gated C1 min_prob=0.50).
-"""
-
 from __future__ import annotations
 
 import sys
@@ -124,7 +120,6 @@ def _make_dummy_ck_bundle(
 
 
 def _write_synthetic_store(store_dir: Path, scans: list[dict]) -> SpectrumStore:
-    """Create a tiny valid SpectrumStore on disk for CPU unit tests."""
     store_dir.mkdir(parents=True, exist_ok=True)
     mzs = []
     ints = []
@@ -170,7 +165,6 @@ def _write_synthetic_store(store_dir: Path, scans: list[dict]) -> SpectrumStore:
 
 @pytest.mark.parametrize("mode", ["bayes_renorm", "slot_reorder"])
 def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> None:
-    """Within-channel IsoDiff-v2 preserves exact M_8, H_8, and sum P + P_outside == 1.0."""
     df = pl.DataFrame(
         {
             "qid": [1, 1, 1, 1, 1, 1],
@@ -211,7 +205,6 @@ def test_within_channel_exact_mass_conservation_and_no_cross_leak(mode: str) -> 
 
 
 def test_within_channel_preserves_pi_slate_zero_ulp_and_c1_35_protection() -> None:
-    """`score_common_key_bundle` preserves `pi_slate` to 0.0 ULP and respects `c1_min_prob=0.35`."""
     rows = []
     for qid, c1_p in ((10, 0.40), (20, 0.10)):
         for i, (smi, ik, is_m, d_iso) in enumerate(
@@ -299,7 +292,6 @@ def test_within_channel_preserves_pi_slate_zero_ulp_and_c1_35_protection() -> No
 
 
 def test_hybrid_cross_channel_gate_and_ce0_attenuation() -> None:
-    """Cross-channel flips trigger ONLY when pi_slate >= min_pi AND iso_gate >= min_gate, attenuated by ce0_scale."""
     df = pl.DataFrame(
         {
             "qid": [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5],
@@ -355,7 +347,6 @@ def test_hybrid_cross_channel_gate_and_ce0_attenuation() -> None:
 
 
 def test_iso_hyp_vs_mem_delta_computation_and_bundle_roundtrip(tmp_path: Path) -> None:
-    """Verify `iso_hyp_vs_mem_delta` extraction and full JSON round-trip + legacy backward compatibility."""
     iso_cfg = IsoDiffArbitrationConfig(
         enabled=True,
         alpha=0.22,
@@ -430,7 +421,6 @@ def test_iso_hyp_vs_mem_delta_computation_and_bundle_roundtrip(tmp_path: Path) -
 
 
 def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> None:
-    """Verify V4 `exclude_keys` 0-leak, ±max(20ppm, 0.01Da) window, `max_inject=5` cap, & `build_live_c1_pairs`."""
     h_mass = 1.007276466621
     q_store = _write_synthetic_store(
         tmp_path / "q_store",
@@ -565,7 +555,6 @@ def test_inject_specembed_c1_candidates_v4_zero_leak_and_cap(tmp_path: Path) -> 
 
 
 def test_margin_gated_c1_min_prob_050_store_and_common_key() -> None:
-    """Verify exact margin-gated C1 acceptance in both `C1CandidateStore` and `CommonKey` (`c1_m1_prob`)."""
     df = pl.DataFrame(
         {
             "bag_id": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6],

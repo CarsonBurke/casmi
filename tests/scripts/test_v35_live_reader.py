@@ -1,5 +1,3 @@
-"""Synthetic packed and raw inputs exercising the real V34/V35 readers together."""
-
 import hashlib
 import io
 from types import SimpleNamespace

@@ -1,5 +1,3 @@
-"""Exact foreground and a fixed, full FIT reference law for arbitrary drawings."""
-
 import argparse
 import json
 from pathlib import Path
@@ -163,7 +161,7 @@ def run():
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    argparse.ArgumentParser().parse_args()
     with usage.Scope() as scope:
         run()
     print(usage.process(), scope.report(), torch.cuda.max_memory_reserved() / 2**30)

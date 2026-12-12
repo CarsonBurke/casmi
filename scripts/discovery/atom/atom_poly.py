@@ -1,5 +1,3 @@
-"""FIT-only percolation model of observed product masses."""
-
 import json
 from time import perf_counter
 

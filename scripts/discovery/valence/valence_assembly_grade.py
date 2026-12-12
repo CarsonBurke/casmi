@@ -1,5 +1,3 @@
-"""Grade sealed valence-assembly offers with catalogue priority and expected tie credit."""
-
 import argparse
 
 import numpy as np
@@ -17,7 +15,6 @@ DRAWS = 8192
 
 
 def credit(scores, target):
-    """One value per local identity. Absent truths are zero even on empty menus."""
     truth = scores[np.arange(len(scores)), target]
     hit = np.isfinite(truth)
     above, tied = metric.place(scores, truth[:, None])
@@ -69,7 +66,6 @@ def grade(ids, prices, fixed):
 
 
 def bands(groups, values, draws=DRAWS):
-    """Resample whole clusters, retaining the owner-weighted estimand for each contrast."""
     _, codes = np.unique(groups, return_inverse=True)
     sizes = np.bincount(codes)
     n = len(sizes)

@@ -1,5 +1,3 @@
-"""Grade sealed same-polarity orders and count separately the evidence ceiling."""
-
 import json
 from types import SimpleNamespace
 

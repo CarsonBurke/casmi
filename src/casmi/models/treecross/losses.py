@@ -1,17 +1,3 @@
-"""Leak-immune donor-centered + scale-invariant swapped-perm + dual-bi losses for TreeCrossFormer v4.
-
-Fixes the 3 proven v3-s1 pathologies:
-  1. **Dual Fresh In-Batch `bi` (`0.40 * bi_cross + 0.60 * bi_iso_cent`, ZERO stale FIFO queue!):**
-     - `bi_cross`: 100% fresh symmetric owner-to-owner cross-formula InfoNCE (`B_q x B_q`).
-     - `bi_iso_cent`: donor-centered 16-way same-formula isomer InfoNCE over ALL `(U, K_mem, C)` candidates
-       (`switch1`, `gen_far`, corpus, DB) -> makes rank-1 mass-ring collapse mathematically impossible while keeping
-       zero `mols0`-vs-`mols1` prior leak!
-  2. **Scale-Invariant Variance-Ratio `L_perm_var` & Gauge (NO score shrinkage!):**
-     - Normalizes both `S_perm` deviations and `S_rc` off-diag/truth gauge by `stop_grad(row_std_right).clamp(min=0.5)`,
-       so shrinking logit magnitude `sd_right` gives ZERO reduction in `gauge` or `perm_var`!
-  3. **Bit-exact `perm_ann` on `S_perm`:** eliminates the `ann_zero` 1-bit dead-switch cheat.
-"""
-
 from __future__ import annotations
 
 import math
@@ -25,8 +11,6 @@ from casmi.treecross.model import TreeCrossOut
 
 
 class SymmetricBiQueue:
-    """Optional device-resident FIFO ring buffer (kept for checkpoint backward compatibility; default capacity=0)."""
-
     def __init__(self, capacity: int, d_embed: int, device: torch.device):
         self.capacity = int(capacity)
         self.d_embed = int(d_embed)
@@ -128,7 +112,6 @@ def _shared_peak_margin(
     p_obs: torch.Tensor,
     s_cap: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-group conditional shared-peak log-likelihood margin `ll_shared(own) - ll_shared(riv)`."""
     dev = y_own.device
     si_c = scan_idx.clamp(0, s_cap - 1)
     ar_s = torch.arange(s_cap, device=dev)
@@ -185,7 +168,6 @@ def compute_treecross_loss(
     max_log_tau: float = math.log(25.0),
     bi_queue: SymmetricBiQueue | None = None,
 ) -> TreeCrossLossOut:
-    """Compute full TreeCrossFormer v6.1 loss (MO donor-centered + SO ce_adj+anti-prior + MO-only bi_iso + closest-pmz bi_perm) in fp32."""
     dev = out.score.device
     with torch.autocast(dev.type, enabled=False):
         score = out.score.float()

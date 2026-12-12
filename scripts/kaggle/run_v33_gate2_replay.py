@@ -1,27 +1,4 @@
 #!/usr/bin/env python3
-"""Local Gate-2 Verification for ``v33-joint`` (isolated ``casmi_src.zip``, ``python -I``, Rule-4 parity).
-
-Runs three mandatory checks before pushing to Kaggle:
-  1. **Isolated Contract Check** (``python -I`` importing ONLY from extracted ``casmi_src.zip``):
-     - ``git_sha.txt == v33_release_manifest.json["git_head"]`` (fail-closed Landmine 1)
-     - Zero legacy packages (``v8_unify``, ``v10_native``, ``run_v27_bayesian_serve``) in zip
-     - ``load_joint_v33_checkpoint(joint_v33.pt)`` loads cleanly with ``identical_numerics=True``
-     - ``Reflib`` (with calibration) + ``ReflibV10SketchStore`` load cleanly
-     - Rule-5 hard lock (``np_likeness == 0.0`` on ``is_c3 == 1``) + S9 T4 guard verified
-  2. **End-to-End Raw ``test.parquet`` -> ``submission.csv``** under isolated ``casmi_src.zip``
-     (using ``--python-bin`` e.g. Kaggle-image venv or current interpreter, ``--strict-no-failsafe``):
-     - Validates exact competition schema (``molecule_id,smiles``, 25 unique valid ``metric_key``s),
-       zero fallbacks, zero NaNs, per-stage wall times, peak RSS & VRAM, projected ``2xT4`` wall
-       time for 1,000 test queries.
-  3. **Rule-4 ``Serve == Eval`` Parity on 30-query stratified slice of ``eval_1012_v13cond``**:
-     - Assemble the current policy from raw queries in the worktree. Score its saved
-       inputs independently with panel numerics, then replay the serving scorer on those inputs.
-     - Run the staged zip from raw queries, with a fresh store and no exported candidates.
-       Require identical semantic inputs and >=0.99 top-25 overlap in every stratum, both
-       same-slate and raw. Also require the original same-slate and raw thresholds
-       for comparisons on the v8-seeded archive. Excludes masked-catalogue C3.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -411,11 +388,6 @@ def _parity_by_group(
 def _reference_exclusions(
     raw_pq: Path, data_root: Path, dataset_dir: Path, eval_meta: dict[str, Any], chosen: list[tuple[str, str]],
 ) -> dict[str, list[int]]:
-    """Resolve reference indices outside the isolated scorer. No answer keys in its inputs.
-
-    This parity panel only exercises unmasked catalogue retrieval. A C3 simulation
-    also requires removals from the catalogue, prior and edit seed universes.
-    """
     from casmi.retrieval.reflib_v2 import Reflib
     from casmi.v32.input import load_test_bags
     from casmi.v32.retrieval import bag_to_reflib_scans
@@ -502,7 +474,6 @@ def _write_raw_test_parquet(
 
 
 def _run_replay_child(command: list[str], log: Path, *, env: dict[str, str] | None = None) -> float:
-    """One model process at a time. Keep large generation logs out of the gate process."""
     start = time.perf_counter()
     with log.open("xb") as stream:
         result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
@@ -517,7 +488,6 @@ def _run_replay_child(command: list[str], log: Path, *, env: dict[str, str] | No
 def _run_replay_runner(
     python_bin: str, src: Path, runner: Path, cli: list[str], work: Path,
 ) -> float:
-    """Fresh process, package root and caches. Supply raw inputs and numeric reference masks only."""
     work.mkdir()
     bootstrap = f"""
 import os, random, runpy, sys
@@ -592,12 +562,6 @@ def _require_trace(uid, trace, schema):
 
 
 def _stage_parity(chosen, masks, exported, raw, checks, historical, served):
-    """Localize the first observable change without ascribing causality to unrecorded history.
-
-    Assembly, masks and execution policies are exact. Byte differences from
-    arithmetic (including GPU reductions) are diagnostics. The mandatory
-    same-slate and raw top-25 gates in each stratum remain independent.
-    """
     arithmetic = {"forward_ll", "seed_scores", "ll_fwd", "peak_axis", "peak_scan_pmz", "template_axis",
                   "p_pred", "p_occ", "ll_phys", "delta_ctx", "ll_total", "ordered_submission"}
     traces = []
@@ -660,11 +624,6 @@ def _stage_parity(chosen, masks, exported, raw, checks, historical, served):
 
 
 def _rr25_bound(reference: list[str], actual: list[str]) -> float:
-    """Tight per-query absolute RR@25 change over every possible single truth.
-
-    Top-25 set overlap is invariant to a reversal. This is a label-free bound
-    on the ordered predictions only, not an estimate of the leaderboard score.
-    """
     def weights(ranking):
         return {key: 1 / rank for rank, key in enumerate(ranking[:25], start=1)}
 
@@ -724,7 +683,6 @@ def _run_rule4_parity_30q(
     disable_alt_hyps: bool = False,
     precursor_physics: str | None = None,
 ) -> dict[str, Any]:
-    """Test independent assembly and scoring of unmasked queries, keeping the historical read separate."""
     eval_meta = json.loads((eval_slates_dir / "panel_meta.json").read_text())
     chosen = _select_30_stratified_uids(eval_meta)
     parent = out_dir / "rule4_30q"
@@ -839,7 +797,7 @@ def _run_rule4_parity_30q(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--dataset-dir", type=Path, default=DEFAULT_STAGE_ROOT / "dataset")
     ap.add_argument("--sketches-dataset-dir", type=Path, default=DEFAULT_STAGE_ROOT / "sketches_dataset")
     ap.add_argument("--eval-bags-dir", type=Path, default=DEFAULT_EVAL_BAGS_DIR)

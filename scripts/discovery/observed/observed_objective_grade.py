@@ -1,5 +1,3 @@
-"""Matched raw decisions for physical trials that repeat the cross-formula checkpoint."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ def comparisons(run, pairs):
 
 
 def check(run, effects, doc):
-    """The two reader controls must agree on every physical score, including padding."""
     reference = event.trial(cross.TRIAL)
     old, parent = direct.load(reference, controls.FIT, controls.PIN)
     for arm in ("cross", "repeat"):
@@ -83,7 +80,6 @@ def describe(cell, rows, losses, pairs):
 
 
 def intervals(family, hit, losses, pairs, *, draws=8192):
-    """Family-clustered simultaneous bands over all retained NLL effects per policy."""
     columns = {}
     for a, b in pairs:
         s, f = (losses[a][j] - losses[b][j] for j in (0, 1))
@@ -100,11 +96,6 @@ def intervals(family, hit, losses, pairs, *, draws=8192):
 
 
 def assess(run, fit, pin, role, pairs, *, extra=None, dependencies=()):
-    """Open after issuance, optionally adding user-defined diagnostics on the same positions.
-
-    The callback receives the role, two menu objects by policy, prices by
-    policy and arm, labels, per-arm decisions and decomposed NLL arrays.
-    """
     require(role in event.ROLES, "unsupported raw role")
     tests = comparisons(run, pairs)
     prices, menus, doc = replay(run, fit, pin)

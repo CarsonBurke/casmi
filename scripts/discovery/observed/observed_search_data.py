@@ -1,5 +1,3 @@
-"""Read authenticated composition response tapes without opening any answer joins."""
-
 from __future__ import annotations
 
 import json
@@ -88,7 +86,6 @@ def fit():
 
 
 def raw(role):
-    """Yield the monomer response and only distinct incremental scopes."""
     require(role in arms.PINS, "unknown raw source")
     root, reports = receipt(role)
     values = previous = None

@@ -1,5 +1,3 @@
-"""Matched independent inverse fits. No addresses, scope or chemical classes enter the network."""
-
 from __future__ import annotations
 
 from time import perf_counter
@@ -43,7 +41,6 @@ def objective(
     *,
     kernel,
 ):
-    """38350 with an exact compact negative reduction and an owner-wise multiplier."""
     query, logits = model.spectrum(indices, measurement, kernel=kernel)
     bce = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(1)
     scores = (query @ model.candidate(bits).T).float()
@@ -65,8 +62,6 @@ def objective(
 
 
 class Positive(data.Device):
-    """Load each signed role, upload to its final addresses and release the host bytes."""
-
     def __init__(self, proposal, widths):
         shape = (len(proposal.owners), max(widths))
         self.indices = torch.full(shape, refit.WIDTH, dtype=torch.int32, device="cuda")
@@ -147,7 +142,6 @@ class Table:
 
     @torch.no_grad()
     def _audit(self, proposal):
-        """Check each pass at the full and final batches including high byte offsets and sentinels."""
         n = len(proposal.logical)
         border = 2**32 // stream.WIDTH
         sel = torch.tensor([0, border, border + 1, n - 1, n], device=self.bits.device)
@@ -213,7 +207,6 @@ class Update(adaptive_fit.Update):
 
 
 def optimize(arm, table, epochs):
-    """Use the 38350 eager warmup and shared graph pool with the weighted update."""
     train = Update(arm, table)
     steps = 0
     graphs, timers, history = {}, [], []

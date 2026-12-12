@@ -1,10 +1,3 @@
-"""Public parent writer for fresh measured precursors, without spectral donor anchors.
-
-This module receives the same catalogue, unaided measured projection and Structure
-reader used for retrieval. Width controls acquisition only. Unobserved slots stay
-in the writer normalizer, and catalogue membership is checked before acquisition.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +31,6 @@ def _bounded(pool, work, fn, limit):
 
 
 def parent_values(asset, plans, price, workers):
-    """One physical embedding per requested parent, reused across all measured displacements."""
     import torch
 
     start = perf_counter()
@@ -122,19 +114,12 @@ def _certify(parts, ptr, mask):
 
 
 def _packed_exact(*args):
-    """Do not retain worst-case word buffers for every proxy collision."""
     widths, legal, lengths, keys, words, certified, refused = graphs.exact(*args)
     payload = pa.Codec("zstd", compression_level=1).compress(words, asbytes=True) if len(words) else b""
     return widths, legal, lengths, keys, payload, certified, refused
 
 
 def _accepted(rows, chunks):
-    """A wide-only singleton digest cannot contribute, even when its proxy matched.
-
-    Keep the exact sibling counts and the original order of every surviving site.
-    Each chunk is inflated at most once, directly into the final incidence stream
-    if all its certificates survived. Digest collisions are checked by collapse.
-    """
     widths, legal, lengths, keys = (np.concatenate([x[i] for x in chunks]) for i in range(4))
     ptr = np.r_[0, widths.cumsum()]
     mask = graphs.common(rows["ptr"], rows["eq"], rows["narrow_ptr"], rows["narrow_eq"], ptr, keys)
@@ -165,7 +150,6 @@ def _empty():
 
 
 def expand(rows, grid, blocks, workers):
-    """Generate each public equation once and verify all possible joint reconstructions."""
     if not len(rows["sid"]):
         return _empty(), dict(equations=0)
     start = perf_counter()
@@ -225,7 +209,6 @@ def expand(rows, grid, blocks, workers):
 
 
 def private(rows, products, inventories, counts):
-    """Bind all retained proposals to a role-specific catalogue, then remove listed drawings."""
     start = perf_counter()
     positions = law.agreements(rows, products)
     eligible = perf_counter()
@@ -291,7 +274,6 @@ def acquire(data, values, width=128):
 
 
 def issue(assets, catalogue, raw, price, *, width=128, workers=1):
-    """Return canonical graphs, physical slots and unconditional prior and gain fields."""
     start = perf_counter()
     plans = [law.routes(assets.sid, catalogue, raw)]
     routed = perf_counter()

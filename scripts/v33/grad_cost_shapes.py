@@ -1,5 +1,3 @@
-"""Estimate avoidable rematerialization on fold-1 training shapes, without prediction."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,7 +37,6 @@ def sizes(store, rows, ns, counts):
 
 
 def coverage(shapes, widths, mib):
-    """Cost saved in counts and rows on the registered foldA/s1 BF16 configuration."""
     retained = np.zeros(4, dtype=np.int64)
     total = np.zeros_like(retained)
     skipped = 0

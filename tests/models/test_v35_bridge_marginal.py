@@ -1,5 +1,3 @@
-"""All fixtures are invented neutral graphs. No chemistry or measurement store."""
-
 from dataclasses import replace
 from itertools import combinations, permutations
 from math import log

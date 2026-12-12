@@ -1,24 +1,3 @@
-"""SpecDuel: comparative set-arbitrator with absent-peak falsification & WL structural difference attention.
-
-Architecture overview:
-  1. ForwardEvidenceExtractor: frozen zero-exposure Forward-v4.0 trunk + lightweight trainable
-     zero-init ChemAdapter (fragment embedding + bounded condition-modulated ion logit residual).
-     Runs exact Triton match_likelihood(..., per_peak=True, peak_signal=True, edge_table=True)
-     and extracts both observed peak evidence and top-N_top predicted-but-ABSENT ions per instance.
-  2. ComparativeArbitrator: operates on bag-grouped candidate x scan evidence for arbitrary K >= 2:
-     - Observed differential tensor O[p, k] with within-set contrasts (x - mean_k, x - max_k),
-       edge-pooled WL structural uniqueness u_obs and fragment embedding e_obs.
-     - Comparative Predicted-ABSENT falsification tensor U[g, j, k] using exact 1/mult(j)
-       multiplicity-normalized union across finalists (cancelling shared absent peaks while
-       isolating candidate-specific falsified peaks), with WL uniqueness u_abs and e_abs.
-     - Axial Candidate x (Observed+Absent) layers with strict zero-mean candidate centering.
-     - O(G) 2D multi-scan breakdown kinetics (low/mid/high CE regimes) + candidate-symmetric
-       scan-reliability gate suppressing dead/ringing scans.
-     - Strictly spectrum-gated antisymmetric pairwise arbitrator:
-         A(i, j | S) = beta_fwd * (LL_i - LL_j) + (g(i, j, S) - g(j, i, S))
-       initialized to exact Forward-v4.0 parity at step 0, with Copeland score s_i = mean_{j!=i} A(i, j).
-"""
-
 from __future__ import annotations
 
 import math
@@ -63,7 +42,6 @@ class SpecDuelConfig:
 
 
 def _gather_nd(x: torch.Tensor, idx: torch.Tensor, presorted: bool = False) -> torch.Tensor:
-    """Atomic-free gather supporting arbitrary-rank index tensors and 1D/ND value tensors."""
     if not x.requires_grad:
         return x[idx]
     idx_shape = idx.shape
@@ -78,7 +56,6 @@ def _gather_nd(x: torch.Tensor, idx: torch.Tensor, presorted: bool = False) -> t
 
 
 def _seg_sum(x: torch.Tensor, seg: torch.Tensor, n_seg: int, presorted: bool = False) -> torch.Tensor:
-    """Deterministic atomic-free segmented sum along dim 0: (N, ...) -> (n_seg, ...). Drops indices outside [0, n_seg)."""
     if not x.requires_grad:
         in_range = (seg >= 0) & (seg < n_seg)
         safe_seg = seg.clamp(0, n_seg - 1)
@@ -92,7 +69,6 @@ def _seg_sum(x: torch.Tensor, seg: torch.Tensor, n_seg: int, presorted: bool = F
 
 
 def _seg_max(x: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: torch.Tensor | None = None) -> torch.Tensor:
-    """Segmented max along dim 0, returning 0 for empty segments."""
     vals = x if valid is None else x.masked_fill(~valid.view(-1, *([1] * (x.ndim - 1))), -torch.inf)
     idx = seg.view(-1, *([1] * (x.ndim - 1))).expand_as(vals)
     out = vals.new_full((n_seg, *x.shape[1:]), -torch.inf)
@@ -107,7 +83,6 @@ def _seg_softmax(
     valid: torch.Tensor,
     presorted: bool = False,
 ) -> torch.Tensor:
-    """Numerically stable segmented softmax along dim 0; invalid entries get weight 0."""
     masked = logits.float().masked_fill(~valid, -torch.inf)
     idx = seg.view(-1, *([1] * (logits.ndim - 1))).expand_as(masked)
     mx = masked.new_full((n_seg, *logits.shape[1:]), -torch.inf)
@@ -119,34 +94,24 @@ def _seg_softmax(
 
 
 def _masked_mean_k(x: torch.Tensor, valid: torch.Tensor, dim: int = -2) -> torch.Tensor:
-    """Mean across valid candidates along `dim`, broadcasting back to x's shape."""
     v = valid.unsqueeze(-1).to(x.dtype) if x.ndim == valid.ndim + 1 else valid.to(x.dtype)
     denom = v.sum(dim=dim, keepdim=True).clamp_min(1.0)
     return (x * v).sum(dim=dim, keepdim=True) / denom
 
 
 def _masked_max_k(x: torch.Tensor, valid: torch.Tensor, dim: int = -2) -> torch.Tensor:
-    """Max across valid candidates along `dim`, returning 0 where all invalid."""
     mask = valid.unsqueeze(-1) if x.ndim == valid.ndim + 1 else valid
     out = x.masked_fill(~mask, -torch.inf).amax(dim=dim, keepdim=True)
     return torch.where(torch.isfinite(out), out, torch.zeros_like(out))
 
 
 def _masked_min_k(x: torch.Tensor, valid: torch.Tensor, dim: int = -2) -> torch.Tensor:
-    """Min across valid candidates along `dim`, returning 0 where all invalid."""
     mask = valid.unsqueeze(-1) if x.ndim == valid.ndim + 1 else valid
     out = x.masked_fill(~mask, torch.inf).amin(dim=dim, keepdim=True)
     return torch.where(torch.isfinite(out), out, torch.zeros_like(out))
 
 
 class ChemAdapter(nn.Module):
-    """Lightweight trainable chemistry adapter on Forward-v4.0 fragment states.
-
-    Zero-initialized residual on row_logits guarantees exact Forward-v4.0 parity at step 0,
-    while allowing gradients from observed peaks and absent-peak falsifications to adapt
-    fragment chemistry representations and ion emission logits.
-    """
-
     def __init__(self, cfg: SpecDuelConfig):
         super().__init__()
         self.cfg = cfg
@@ -180,8 +145,6 @@ class ChemAdapter(nn.Module):
 
 
 class CandidateAxisBlock(nn.Module):
-    """Permutation-equivariant candidate-axis contrast attention + zero-mean centering + FFN."""
-
     def __init__(self, d: int, n_heads: int, *, layerscale_init: float = 0.0):
         super().__init__()
         self.d = d
@@ -203,7 +166,6 @@ class CandidateAxisBlock(nn.Module):
             self.ls_ffn = None
 
     def forward(self, x: torch.Tensor, cand_valid: torch.Tensor) -> torch.Tensor:
-        """Args: x (..., K, d), cand_valid (..., K) bool."""
         orig_shape = x.shape
         K, d = orig_shape[-2], orig_shape[-1]
         N = x.numel() // (K * d)
@@ -232,8 +194,6 @@ class CandidateAxisBlock(nn.Module):
 
 
 class ForwardEvidenceExtractor(nn.Module):
-    """Frozen Forward-v4.0 trunk + trainable ChemAdapter producing observed & absent evidence."""
-
     def __init__(self, forward_model: ForwardModel, cfg: SpecDuelConfig):
         super().__init__()
         if forward_model.cfg.library or not forward_model.per_peak_noise or forward_model.residual is not None:
@@ -469,30 +429,6 @@ def build_comparative_absent_tensor(
     tol_abs: float = 0.003,
     max_channels: int = 32,
 ) -> dict[str, torch.Tensor]:
-    """Construct the exact permutation-equivariant Comparative Predicted-ABSENT Tensor U[g, j, k].
-
-    For small/medium K (K * absent_per_cand <= max_channels, e.g. training K=5 -> J=25):
-      Takes each valid candidate's top `absent_per_cand` absent ions as proposals and weights
-      every channel j by exact 1 / mult(j), where mult(j) counts proposals within tol(m_j).
-      Strictly permutation-equivariant, zero loops, exact shared-absent cancellation!
-
-    For wide inference bags (K * absent_per_cand > max_channels, e.g. K=25..128):
-      Selects the top `max_channels` strongest proposals sorted by (P, -mz) (candidate-order
-      invariant!) and weights by exact 1 / mult(j).
-
-    Args:
-        top_mz: (G, K, T) float64
-        top_p: (G, K, T) float32 (differentiable!)
-        top_valid: (G, K, T) bool
-        top_u: (G, K, T, 16) float32
-        top_e: (G, K, T, de) float32 (differentiable!)
-        cand_valid: (G, K) bool
-        prec_mz: (G,) float32
-
-    Returns:
-        dict with P_k (G, J, K), chan_w (G, J), chan_valid (G, J), mz (G, J),
-        u_abs (G, J, K, 16), e_abs (G, J, K, de), P_diff_mean (G, J, K), P_diff_min (G, J, K).
-    """
     G, K, T = top_mz.shape
     de = top_e.shape[-1]
     dev = top_p.device
@@ -552,13 +488,6 @@ def build_comparative_absent_tensor(
 
 
 class ComparativeArbitrator(nn.Module):
-    """Comparative set-arbitrator over K finalists and M physical scans.
-
-    Strictly candidate-permutation equivariant and algebraically antisymmetric:
-        A(i, j | S) = beta_fwd * (LL_i - LL_j) + (g(i, j, S) - g(j, i, S))
-    Initialized so step 0 reproduces Forward-v4.0 exactly.
-    """
-
     def __init__(self, cfg: SpecDuelConfig):
         super().__init__()
         self.cfg = cfg
@@ -905,8 +834,6 @@ class ComparativeArbitrator(nn.Module):
 
 
 class SpecDuel(nn.Module):
-    """End-to-end SpecDuel model combining WL uniqueness, ForwardEvidenceExtractor, and ComparativeArbitrator."""
-
     def __init__(self, forward_model: ForwardModel, cfg: SpecDuelConfig | None = None):
         super().__init__()
         self.cfg = cfg or SpecDuelConfig()
@@ -928,7 +855,6 @@ class SpecDuel(nn.Module):
         inst_cand: torch.Tensor,
         inst_valid: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute per-formula-row WL uniqueness row_wl_u (R, 16) directly from packed ragged arrays."""
         dev = raw["n"].device
         M = shape.mols
         S = shape.spectra
@@ -1015,7 +941,6 @@ class SpecDuel(nn.Module):
         bag_cand_valid: torch.Tensor,
         gpeaks_cap: int,
     ) -> dict[str, torch.Tensor]:
-        """Full static-shape ragged training/eval forward pass (CUDA-graph & compile friendly)."""
         dev = raw["n"].device
         S = shape.spectra
         Q = shape.peaks
@@ -1086,7 +1011,6 @@ class SpecDuel(nn.Module):
 
 
 def _key_loss(logits: torch.Tensor, positive: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """Grouped conditional listwise NLL over competitive bags."""
     truth = valid & positive
     active = truth.any(dim=-1) & (valid & ~positive).any(dim=-1)
     logits = torch.where(active[:, None], logits.float(), 0.0)
@@ -1103,7 +1027,6 @@ def _pairwise_margin_loss(
     valid: torch.Tensor,
     hard_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Pairwise logistic loss on A(truth, rival | S) > 0, upweighting mined hard rivals (zero host sync)."""
     truth = valid & positive
     rival = valid & ~positive
     pair_ok = truth[:, :, None] & rival[:, None, :]
@@ -1134,17 +1057,6 @@ def specduel_loss(
     bag_spec_gate_right: torch.Tensor | None = None,
     bag_spec_gate_wrong: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Multi-task SpecDuel objective:
-      1. Standalone right-spectrum listwise NLL (all K valid candidates).
-      2. Pairwise hard-rival margin loss on A(truth, rival | S_right).
-      3. Incumbent-anchored listwise NLL on (incumbent + anchor_scale * s_right) over mined hard rivals.
-      4. Reciprocal measured-pair flip loss on S_donor (listwise + pairwise A(donor, other | S_donor) > 0).
-      5. Foreign-spectrum zero-arbitration null loss applied STRICTLY to the neural residual
-         (s_neural_wrong entropy uniformity + ||A_neural_wrong||^2 -> 0) AND direct foreign-vs-matched
-         supervision on the candidate-symmetric Spectrum-Support Gate `bag_spec_gate` (2.0 * g_foreign^2
-         + 0.25 * (1 - g_matched)^2) so A_neural -> 0 on foreign spectra without distorting Forward-v4.0!
-      6. Mild L2 regularization on scan-reliability logits so healthy scans stay near uniform weight.
-    """
     l_standalone = _key_loss(s_right, positive, valid)
     l_pair = _pairwise_margin_loss(A_right, positive, valid, hard_mask=mined_valid)
     l_anchor = _key_loss(incumbent.float() + anchor_scale * s_right.float(), positive, valid & mined_valid)

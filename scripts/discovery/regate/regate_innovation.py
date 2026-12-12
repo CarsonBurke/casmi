@@ -1,10 +1,3 @@
-"""Emit calibrated-reader chemistry once on the signed extension, before any outcome or prior.
-
-Only the three original FIT arms run here. Assembly and typed bridge routines
-are shared with the separate production fitting line. No calibration is applied
-to partial candidate sets or virtual-carrier rows.
-"""
-
 from __future__ import annotations
 
 import os
@@ -173,7 +166,6 @@ def check(arrays, old, n):
 
 
 def restore(orders, arrays, old, models):
-    """Preserve products before full in the old address axis, keyed by owner and immutable SID."""
     previous = reader.POLICIES
     require(previous == ("products", "full"), "unknown overlay")
     results = {}

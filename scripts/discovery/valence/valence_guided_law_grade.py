@@ -1,5 +1,3 @@
-"""Independent rank read of fixed chemistry transfer at equal guided support."""
-
 import argparse
 
 import numpy as np

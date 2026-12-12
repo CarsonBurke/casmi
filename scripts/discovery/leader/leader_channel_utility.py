@@ -1,9 +1,3 @@
-"""Fit one channel offset, weighting each rival by the RR cost of crossing it.
-
-The score transform never changes within-channel order. Training knows the key
-only to pick positive comparisons. Feature construction uses all released ranks.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +38,6 @@ class Heads:
 
 
 def summarize(owner, generated, raw, physical):
-    """Rows in owner order with canonical key ties resolved by input order."""
     n = int(owner[-1]) + 1
     require(
         raw.shape == generated.shape == owner.shape
@@ -88,7 +81,6 @@ class Crossings:
 
 
 def rivals(slots, raw, truth, target):
-    """Construct only train comparisons, with owner in the training matrix."""
     require(slots.shape == (len(target), 2, K) and np.isin(target, [0, 1]).all(), "bad training target")
     at = np.arange(len(target))
     own = slots[at, target]
@@ -108,7 +100,6 @@ def rivals(slots, raw, truth, target):
 
 
 def objective(beta, design, pairs, weight):
-    """Logistic surrogate weighted by reciprocal-rank loss."""
     penalty = (design @ beta)[pairs.owner]
     delta = -(pairs.gap + pairs.sign * penalty)
     value = weight @ np.logaddexp(0.0, delta) + 0.5 * (beta @ beta)

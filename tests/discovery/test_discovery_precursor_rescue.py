@@ -1,5 +1,3 @@
-"""Small physical controls for the measurement-only center and the separate judge."""
-
 from dataclasses import replace
 
 import numpy as np

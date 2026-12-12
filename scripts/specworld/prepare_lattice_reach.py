@@ -1,5 +1,3 @@
-"""Project graph feasibility and signed same-formula candidate lists for lattice training."""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +57,6 @@ def prepare_positive(args):
 
 
 def packed_projection(store, spectra, mol, scan, sidecar, cache):
-    """Collate only graphs and measured acquisitions, bypassing cut-grammar padding."""
     drawings, i_mol = first_unique(mol)
     scans, i_spec = np.unique(scan, return_inverse=True)
     atoms = [store.atoms(int(i)) for i in drawings]
@@ -104,7 +101,6 @@ def owner_lists(epoch, source):
 
 
 def equal_formulas(store, rows, valid):
-    """Check the archived Hill grouping against the exact packed count vectors."""
     table = store.formula_counts()
     ends = store.formula_off[rows + 1]
     begins = store.formula_off[rows]
@@ -214,8 +210,6 @@ def prepare_probe(args):
                       args.workers)
 
 class StagedCutCache:
-    """Read cut witnesses directly from the verified native held tile."""
-
     def __init__(self, panel):
         self.panel = panel
         self.conditions = ScanConditions.from_adducts(panel.adducts)
@@ -265,7 +259,7 @@ def prepare_held(args):
     return outputs
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("phase", choices=("positive", "rank", "probe", "held"))
     p.add_argument("--positive", type=Path)
     p.add_argument("--held-tape", type=Path)

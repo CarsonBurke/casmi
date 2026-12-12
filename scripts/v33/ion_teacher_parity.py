@@ -1,10 +1,3 @@
-"""Authenticate a replacement peak selector on the frozen fold-1 paired-ion roster.
-
-Run with python -m scripts.v33.ion_teacher_parity from the repository root.
-This reads measured observations and co-detection labels only. A historical
-reader and its replacement must produce the same bytes for every field.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +16,7 @@ from scripts.v33.ion_teacher_features import MAX_IONS, observations, presence_la
 
 PRIMARY = "913c3e63097398dd9064e4de4847ba8ac834cfe0c6f1c76613ac8fdfb19dfb28"
 ORIGINAL = "0f71437d5e8b246f4788a9a0070d351cbbda800fbd89214e36a75f0782664aef"
-REPLACEMENT = "1771212dbd63db34c8f25e0b9f1e83a99579ca74f0ca6757f9a47e5ec56e1706"
+REPLACEMENT = "c435e152801a3a6ef534995e547ba3df86f38be8135e63bb1d50b0164376c310"
 OBSERVED = "1a637d692f78bb09f5f3ea2e61200be65973b8c776f45ec2f80a7bd817270101"
 
 
@@ -36,7 +29,6 @@ def _digest(peaks, y):
 
 
 def verify_features(expected, metadata, peaks, y):
-    """Only the named replacement may replay this exact teacher input."""
     require(
         _sha(primary.REPORT) == PRIMARY
         and json.loads(primary.REPORT.read_bytes())["inputs"] == expected

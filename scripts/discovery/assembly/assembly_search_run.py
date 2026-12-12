@@ -1,5 +1,3 @@
-"""Bind source-projected arrays to historical signatures and freeze the two search arms."""
-
 from __future__ import annotations
 
 import json

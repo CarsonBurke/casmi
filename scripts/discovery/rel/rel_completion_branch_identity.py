@@ -1,5 +1,3 @@
-"""Validate cross-operator graph merges and catalogue contacts before any scoring."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -70,7 +68,6 @@ def old_addresses():
 
 
 def catalogue(table, keys):
-    """Retain all matching prefix addresses. No owner-specific omission here."""
     store = digests.DigestStore()
     store.check()
     axis = observed_search.catalogue()
@@ -223,6 +220,6 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     run(parser.parse_args().pin)

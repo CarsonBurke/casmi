@@ -1,5 +1,3 @@
-"""Adapt the frozen W1 masked-C3 miss cohort without opening its truth drawings."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -135,7 +133,6 @@ def _issued_db(data: Path, qids: pl.LazyFrame, issue_queries: dict) -> tuple[pl.
 
 
 def _served_db(data: Path, qids: pl.DataFrame, blocked: pl.Series, issue_queries: dict) -> tuple[pl.DataFrame, dict]:
-    """Use the signed served DB order without opening any offline score roster."""
     rows, stamp = _issued_db(data, qids.select("qid").lazy(), issue_queries)
     eligible = (rows.rename({"archive_key": "mkey", "archive_smiles": "smiles", "historical": "score"})
                 .filter(~pl.col("mkey").is_in(blocked.implode()) & pl.col("mkey").str.contains(r"^[A-Z]{14}$")
@@ -236,7 +233,6 @@ def _analogs(data: Path, queries: pl.DataFrame, bags: pl.DataFrame, authority: d
 
 
 def w1_inputs(data: Path, *, db_cap: int = CAP) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Return observed W1 hypotheses, eligible seed lanes and content bindings before labels."""
     if type(db_cap) is not int or db_cap < 1:
         raise ValueError("W1 DB cap must be a positive integer")
     cohort, freeze, binding = _cohort(data)
@@ -256,7 +252,6 @@ def w1_inputs(data: Path, *, db_cap: int = CAP) -> tuple[pl.DataFrame, pl.DataFr
 
 
 def w1_live_inputs(data: Path, requested: pl.Series, *, served_only: bool = False) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    """Project requested bags by qid from the entire frozen W1 slate without its loss strata or truths."""
     if requested.n_unique() != len(requested) or requested.null_count():
         raise ValueError("the live W1 gate must select distinct known query IDs")
     source = data / RECOVERY / "report.json"
@@ -284,7 +279,6 @@ def w1_live_inputs(data: Path, requested: pl.Series, *, served_only: bool = Fals
 
 
 def w1_truths(data: Path, queries: pl.DataFrame, *, binding: dict) -> pl.DataFrame:
-    """Open and bind evaluation labels after the W1 proposals are sealed."""
     cohort, _, label_authority = _cohort(data)
     if any(binding.get(k) != v for k, v in label_authority.items()):
         raise ValueError("W1 late labels use a different signed cohort or issue release than the proposals")

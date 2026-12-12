@@ -1,5 +1,3 @@
-"""Withhold measured donors before ranking. Keep independent catalogue and edit offers."""
-
 import argparse
 import json
 from unittest.mock import patch
@@ -24,7 +22,6 @@ def read(root, name, field="pool"):
 
 
 def clear(pool, excluded):
-    """The exclusion roster is closed under shared train IKs. No surviving donor can take the same alias."""
     removal = excluded.select("qid", "lib_mol_id").unique().with_columns(veto=pl.lit(True))
     flagged = pool.join(
         removal, on=["qid", "lib_mol_id"], how="left", maintain_order="left", validate="m:1"
@@ -44,7 +41,6 @@ def clear(pool, excluded):
 
 
 def restore_generated(block, redraw):
-    """A generated nonmember could have been suppressed by a library-only drawing of the same key."""
     if not len(redraw):
         return block
     from casmi.eval.pool import generated_structures
@@ -63,7 +59,6 @@ def restore_generated(block, redraw):
 
 
 def differential(block, kind, start, scope, ref, **extras):
-    """Bind immutable old prices only to the same literal molecule and measurement."""
     from . import cross_v13_pool as original
 
     name = f"{kind}-{start:03d}"

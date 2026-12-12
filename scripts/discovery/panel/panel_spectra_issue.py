@@ -1,5 +1,3 @@
-"""Compare only allowed measured rows of both CASMI stores and seal their common projection."""
-
 from __future__ import annotations
 
 import hashlib

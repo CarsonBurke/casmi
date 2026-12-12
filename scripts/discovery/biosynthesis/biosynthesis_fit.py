@@ -1,5 +1,3 @@
-"""Optimize graph compatibility on two FIT challenges, with checkpoint choice inside FIT."""
-
 from __future__ import annotations
 
 import argparse
@@ -205,6 +203,6 @@ def main(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["profile", "train"])
     main(parser.parse_args().mode == "profile")

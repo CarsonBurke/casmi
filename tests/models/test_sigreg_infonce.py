@@ -1,5 +1,3 @@
-"""CPU tests cover objective algebra only; neural/capture execution is opt-in CUDA."""
-
 from __future__ import annotations
 
 import os

@@ -1,5 +1,3 @@
-"""Train the catalogue inverse on the weaker decision in each measured pair."""
-
 from __future__ import annotations
 
 import torch
@@ -10,13 +8,6 @@ from casmi.inverse import isomer, refit
 
 
 def paired_loss(scores: Tensor, composition: Tensor, live: Tensor) -> Tensor:
-    """Return the local loss per endpoint using only measured formula mates.
-
-    For two correct-direction margins u and v, the rival logit is
-    max(-u, -v). The diagonal contributes exp(0) to each denominator.
-    Thus a singleton or inactive row has exactly zero loss and gradient.
-    All live diagonal entries must be distinct keys.
-    """
     error = scores - scores.diagonal()[:, None]
     worst = torch.maximum(error, error.T)
     same = (composition[:, None] == composition[None, :]) & live[:, None] & live[None, :]
@@ -37,7 +28,6 @@ def objective(
     *,
     kernel: str = "dense",
 ) -> Tensor:
-    """Keep the catalogue diagnostics unchanged and reuse the measured score matrix."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(dim=1)
     bce = (per_owner * live).sum()

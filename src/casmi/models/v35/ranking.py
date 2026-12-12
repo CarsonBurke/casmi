@@ -1,5 +1,3 @@
-"""Exchange incumbent slots using only live technical support."""
-
 from __future__ import annotations
 
 import re
@@ -9,16 +7,12 @@ import numpy as np
 
 
 class Ranking(NamedTuple):
-    """Aligned scores and an explicit ragged top-k of global input indices."""
-
     scores: np.ndarray
     order: np.ndarray
     start: np.ndarray
 
 
 class Incumbent(NamedTuple):
-    """Bound Direct order reusable across challengers without another key sort."""
-
     start: np.ndarray
     direct: np.ndarray
     owner: np.ndarray
@@ -51,7 +45,6 @@ class Incumbent(NamedTuple):
 
 
 def validate(start, keys, direct, limit=25) -> Incumbent:
-    """Bind one Direct order, rejecting malformed rosters before model execution."""
     keys = np.asarray(keys, dtype=object)
     if keys.ndim != 1:
         raise ValueError("expected a vector of canonical keys")
@@ -88,16 +81,4 @@ def validate(start, keys, direct, limit=25) -> Incumbent:
 
 
 def rank(start, keys, direct, challenger, valid, limit=25) -> Ranking:
-    """Reassign Direct scores among supported keys of the same owner.
-
-    Both input and output starts include the terminal offset. The caller
-    supplies one canonical key per slot. Empty owners emit no indices and
-    short owners emit every key once. Missing owners cannot be inferred.
-
-    First order all slots by decreasing Direct, then ascending key. Fill
-    supported positions only, by decreasing challenger and then incumbent
-    order. Ignore unsupported challenger values. Only exact ties count here.
-    Use the returned order for emission. Sorting the reassigned scores by
-    key again could move unsupported entries inside a tied Direct block.
-    """
     return validate(start, keys, direct, limit).apply(challenger, valid)

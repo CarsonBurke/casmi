@@ -1,5 +1,3 @@
-"""Retain exact authorized physical descriptors and old observation terms in the new traversal."""
-
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor

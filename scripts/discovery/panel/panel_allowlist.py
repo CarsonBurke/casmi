@@ -1,9 +1,3 @@
-"""Read the fixed prospective training allowlist and check observed acquisition pairs.
-
-One instance keeps a verified immutable snapshot. Call require_pairs at each
-physical input boundary, before changing identifiers, merging or filtering.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -71,17 +65,11 @@ class Allowlist:
 
     @property
     def pairs(self) -> np.ndarray:
-        """Read-only two-column [scan, mol_id] in the signed physical namespaces."""
         return self._rows.view()
 
     def require_pairs(
         self, scans: np.ndarray, mol_ids: np.ndarray, *, metadata_sha256: str, structures_sha256: str
     ) -> None:
-        """Reject the whole batch on a mismatched source, recording or owner.
-
-        Repeated use of a valid recording is permitted. A subset cannot be
-        enlarged by looking up other scans from the same owner.
-        """
         _require(
             type(metadata_sha256) is str
             and type(structures_sha256) is str

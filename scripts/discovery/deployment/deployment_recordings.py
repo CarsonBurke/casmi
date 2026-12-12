@@ -1,12 +1,3 @@
-"""A complete owner graph for exact and processed native recordings.
-
-Every compared pair has the same polarity. For each query mass band, an
-equal-list or containing donor must have a native peak in at least one
-hashed bucket occupied by that band. Both orientations are evaluated when
-lengths agree, even on floating-point boundaries. Hash collisions only add
-work. No assignment, eligible roster or control data participates.
-"""
-
 from __future__ import annotations
 
 import json

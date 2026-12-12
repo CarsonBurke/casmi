@@ -1,10 +1,3 @@
-"""Bind measured precursor proposals to exact indexed molecular fingerprints.
-
-The physical asset is query independent. It contains every representative
-prefix in isomer order, omitting only the tails of non-representative drawings.
-Actual menu rows are the union of allowed prefixes after identity exclusions.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -56,7 +49,6 @@ class Index:
 
 
 def index(root, pin):
-    """Authenticate small metadata once. Each consumed tile authenticates on demand."""
     root = Path(root)
     doc = json.loads(_pin(root / "receipt.json", pin, 16384))
     path = root / "blocks.zst"
@@ -123,7 +115,6 @@ class Axes:
 
 
 def axes(search, grid, *, full=False):
-    """Construct one sorted physical position per visible candidate, shared across all owners."""
     r, banned = search.routes, search.banned
     require(
         banned.ndim == 1
@@ -173,7 +164,6 @@ class Packed:
         return (len(self), WIDTH)
 
     def __getitem__(self, key):
-        """Small lookups and parity checks. Use the stream for dense traversal."""
         if isinstance(key, slice):
             key = np.arange(*key.indices(len(self)), dtype=np.int64)
         loc = np.asarray(key)
@@ -210,7 +200,6 @@ class Bank:
 
 
 def from_search(search, grid, *, pin, root=ROOT, full=False, sequential=True):
-    """Kaggle path. Inputs are fresh observed_search.from_parquet and its verified grid."""
     table = index(root, pin)
     require(int(grid.reps.sum()) == table.rows, "different physical catalogue")
     a = axes(search, grid, full=full)
@@ -234,7 +223,6 @@ def from_search(search, grid, *, pin, root=ROOT, full=False, sequential=True):
 
 
 def open_bank(role, pin, *, full=False):
-    """Offline replay path. Resolve only a complete signed observation projection."""
     from scripts.discovery import observed_bank_release, observed_search
 
     panel = observed_search.load(role, pin)

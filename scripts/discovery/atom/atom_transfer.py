@@ -1,5 +1,3 @@
-"""Matched training and sealed release for graph transfer interventions."""
-
 import argparse
 import json
 import math

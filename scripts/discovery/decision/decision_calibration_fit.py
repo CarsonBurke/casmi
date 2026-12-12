@@ -1,10 +1,3 @@
-"""Convex nested choice fitting and family-purged prediction for full Direct menus.
-
-No archive reader. All arrays and fold assignments belong to the caller.
-Every head receives one loss term per applicable owner, including a genuine
-absence from the complete candidate universe. No answer insertion.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -42,7 +35,6 @@ def _label(menu, key):
 
 
 def _objective(beta, design, sizes, chosen, weight, ridge):
-    """Weighted sum of conditional negative log likelihoods and its exact derivative."""
     logp = ragged_logsoftmax(design @ beta, sizes)
     loss = -weight @ logp[chosen] + 0.5 * ridge * (beta @ beta)
     residual = np.exp(logp)
@@ -67,7 +59,6 @@ def _fit(design, sizes, chosen, weight, ridge):
 
 
 def _gate(context, available, outcome, weight, ridge):
-    """Separate slopes versus the last (always possible) option."""
     competitive = available[:, :-1].any(1)
     context, available = context[competitive], available[competitive]
     outcome, weight = outcome[competitive], weight[competitive]
@@ -106,7 +97,6 @@ class Fit(NamedTuple):
 
 
 def fit(menus, truth, *, ridge=1.0, weight=None, tail_context=True) -> Fit:
-    """Fit directly on *training* owners. Missing answers require a known off-menu key."""
     if direct._number(ridge) <= 0 or type(tail_context) is not bool:
         raise ValueError("Expected a positive penalty and a boolean context setting")
     data = batch(menus, tail_context=tail_context)
@@ -153,7 +143,6 @@ def _tags(mapping):
 
 
 def family_split(family, n_folds=5):
-    """Deterministic greedy balance by owner counts, never by outcomes or observed features."""
     _tags(family)
     counts = Counter(family.values())
     if type(n_folds) is not int or not 2 <= n_folds <= len(counts):
@@ -175,11 +164,6 @@ class Crossfit(NamedTuple):
 
 
 def crossfit(menus, truth, family, *, fold=None, weight=None, ridge=1.0, tail_context=True) -> Crossfit:
-    """Evaluate supplied acquisition partitions or a deterministic family split.
-
-    Drop train siblings of *any* held owner, even across acquisition domains.
-    Restrict responses and weights to training IDs before constructing a fit.
-    """
     _bound(menus, truth)
     _bound(menus, family)
     _tags(family)
@@ -210,7 +194,6 @@ def crossfit(menus, truth, family, *, fold=None, weight=None, ridge=1.0, tail_co
 
 
 def grade(predictions: Mapping[str, Forecast], truth, *, weight=None):
-    """Proper scores over explicit support and literal ranked output at both budgets."""
     _bound(predictions, truth)
     if not predictions:
         raise ValueError("Missing predictions")

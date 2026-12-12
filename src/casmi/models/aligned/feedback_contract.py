@@ -1,5 +1,3 @@
-"""Content bindings shared by the guarded feedback and preference runtimes."""
-
 from __future__ import annotations
 
 import json
@@ -55,12 +53,6 @@ def verify_writer_training(paths: dict, config: dict) -> None:
 
 
 def verify_writer_release(path: Path) -> dict:
-    """Verify a producer's admitted writer release and all named safety bindings.
-
-    The release producer owns the fit admission, including processed copies,
-    series, prior and synthetic inputs, no unsafe initializer, and selection.
-    Consumers also verify the live fit/guard content before creating a model.
-    """
     data = read_json(path)
     if data.get("format") != WRITER_FORMAT or data["config"].get("scope") != "joint-key-series-copy":
         raise ValueError("Writer release lacks the joint fit admission")
@@ -111,7 +103,6 @@ def verify_writer_release(path: Path) -> dict:
 
 
 def verify_preference_pack(root: Path, release: Path) -> dict:
-    """Admit a fit-only preference bundle using the same embargo as its writer."""
     live = verify_writer_release(release)
     data = read_json(root / "pack.json")
     if data.get("format") != PREFERENCE_FORMAT or data["config"].get("scope") != "fit":

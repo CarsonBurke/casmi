@@ -1,27 +1,3 @@
-"""Query bags with their candidates' reference rows, in one CSR layout for training and evaluation.
-
-A list is a query bag (store rows of its scans) and its candidates, the metric keys that keep at least one reference
-spectrum, each with up to `R_STORE` reference store rows; `label` is the truth's candidate index, -1 when the truth
-has no reference in the list (the null outcome). Every row index addresses the reference library store
-(`casmi.data.library.reference_store`; corpus rows first), whose arrays `casmi.libmatch.store` holds.
-
-Reference rules, the same for training and evaluation lists:
-- the query's collections serve references under one of three provenance conditions (`PROVENANCE`): none, all, or
-  rivals only. Training mixes them so that provenance cannot stand in for the label (inside one collection a lab's
-  other compounds match by provenance: 10/24 beaten pub C1 queries);
-- copies of a query scan (`casmi.data.mirrors` groups) are never references, and neither is a processed copy (every
-  peak of the smaller spectrum, at least 8, within 1 mDa of the larger's; `processed_copy`);
-- every polarity and both precisions are kept: the model reads them through its alignment channels.
-
-Training lists (`training_lists`): one per (key, collection) anchor of the library outside `excluded_keys`,
-`embargoed_formulas` and the series guard (whole keys: anchors, candidates and references). The truth is referenced
-when it keeps a reference under the list's condition (a C1 list) and not otherwise (a C2 list); the trainer also
-turns C1 lists into C2 lists by dropping the truth's references (its "twin").
-
-Layout (`Lists`): q_off/q_rows (scans), c_off (candidates per list), c_key (key id), r_off/r_rows (references per
-candidate), label, plus per-list `meta` (a polars frame: list id and whatever identifies the source query).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -69,7 +45,6 @@ class Lists:
 
 @njit(parallel=True, cache=True)
 def processed_copy(a, b, mz, off):
-    """Per pair (a[t], b[t]) of store rows: is one a processed copy of the other (`_subset_copy` at 1 mDa)."""
     out = np.zeros(len(a), np.bool_)
     for t in prange(len(a)):
         out[t] = _subset_copy(mz[off[a[t]]:off[a[t] + 1]], mz[off[b[t]]:off[b[t] + 1]])
@@ -77,22 +52,17 @@ def processed_copy(a, b, mz, off):
 
 
 def structures() -> pl.DataFrame:
-    """Library mol id -> metric key, formula, neutral monoisotopic mass, and a dense key id."""
     st = pl.read_parquet(LIBRARY / "structures.parquet", columns=["mol_id", "key", "formula", "mass"])
     keys = st["key"].unique().sort()
     return st.with_columns(key_id=pl.col("key").replace_strict(keys, pl.Series(np.arange(len(keys), dtype=np.int32))))
 
 
 def store_rows() -> pl.DataFrame:
-    """Store row -> mol id, lib, n peaks."""
     meta = pl.read_parquet(LIBRARY / "spectra_store/meta.parquet", columns=["mol_id", "lib", "n_peaks"])
     return meta.with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
 
 
 def assemble(bags: pl.DataFrame, refs: pl.DataFrame, store, seed: int = 0, c_max: int | None = C_MAX) -> Lists:
-    """`bags` (list_id, row): the scans of each list; `refs` (list_id, key_id, row, truth): candidate references,
-    already restricted by the caller's rules except copies of the bag, which are removed here. Candidates keep at most
-    `R_STORE` references (random, seeded) and lists at most `c_max` candidates (the truth always kept; None: all)."""
     rng = np.random.default_rng(seed)
     group = Mirrors.open().group
     bags = bags.sort("list_id", "row")
@@ -135,8 +105,6 @@ def assemble(bags: pl.DataFrame, refs: pl.DataFrame, store, seed: int = 0, c_max
 
 
 def excluded_keys(bench_dev: Path = ROOT / "data/bench/v3/dev") -> set[str]:
-    """Keys no training list may contain: bench v3 dev truths (own-key holdout of the dev read), the series guard v2,
-    and the outer embargoes (Enveda Zenodo panel keys and formulas' keys, bench fresh v1, CASMI 2022, GNPS fresh)."""
     from casmi.data.held_panels import exclusion
 
     keys = set(pl.read_parquet(bench_dev / "queries.parquet")["truth_key"].drop_nulls().to_list())
@@ -165,7 +133,6 @@ OTHER_SHARE = 0.3
 
 
 def _mass_neighbours(formulas: pl.DataFrame) -> pl.DataFrame:
-    """(formula, other): formula pairs whose neutral masses differ by at most `ISOBAR`, or by one hydrogen +- it."""
     f = formulas.sort("mass")
     m = f["mass"].to_numpy()
     name = f["formula"].to_numpy()
@@ -183,13 +150,6 @@ def _mass_neighbours(formulas: pl.DataFrame) -> pl.DataFrame:
 
 
 def training_lists(c2_per_c1: float = 1.0, seed: int = 0) -> Lists:
-    """Lists from the library outside `excluded_keys`, `embargoed_formulas` and the series guard's spectra.
-
-    An anchor is a (key, collection L) with a scan of >= 3 peaks; its bag is up to `Q_STORE` such scans. C1 anchors
-    (key measured in >= 2 collections) all, C2 anchors sampled to `c2_per_c1` of them. Candidates: the anchor, every
-    other key of its formula (random, up to `C_MAX` in all) and other-formula rivals near its mass (`ISOBAR`), each
-    with references capped per (key, collection) before the list's provenance condition (uniform over `PROVENANCE`)
-    is applied; the bag's own scans and their copies are never references."""
     from casmi.data.held_panels import exclusion
     from casmi.data.library import reference_store
 
@@ -243,8 +203,6 @@ def training_lists(c2_per_c1: float = 1.0, seed: int = 0) -> Lists:
 
 
 def _library_refs(rows: pl.DataFrame, bag_libs: pl.DataFrame, cands: pl.DataFrame, provenance: str) -> pl.DataFrame:
-    """References of `cands` (list_id, key_id, truth) among `rows` (row, key_id, lib) under a `PROVENANCE` condition
-    for the lists' collections (`bag_libs`: list_id, lib)."""
     refs = cands.join(rows.select("key_id", "lib", "row"), on="key_id")
     if provenance == "keep":
         return refs.select("list_id", "key_id", "row", "truth")
@@ -255,11 +213,6 @@ def _library_refs(rows: pl.DataFrame, bag_libs: pl.DataFrame, cands: pl.DataFram
 
 def bench_lists(bench_dev: Path = ROOT / "data/bench/v3/dev", usable: np.ndarray | None = None,
                 provenance: str = "rivals", seed: int = 0) -> Lists:
-    """One list per bench v3 dev query: its scans, and every roster key with a reference under the served library
-    mask `usable` (the split's withheld spectra and C2/C3 structures and the C1 mirrors removed:
-    `casmi.eval.library.eval_library`), under a `PROVENANCE` condition for the query's collections: "rivals" is the
-    served condition (the split withholds the truth's spectra in the query's collection, not its rivals'; the truth's
-    non-high-res spectra there, which the split leaves, are dropped too), "drop" removes the collection for all."""
     from casmi.data.library import reference_store
 
     store = reference_store()
@@ -287,12 +240,6 @@ def bench_lists(bench_dev: Path = ROOT / "data/bench/v3/dev", usable: np.ndarray
 
 
 def series_lists(panel: str, provenance: str = "drop", served: bool = False, seed: int = 0) -> Lists:
-    """One list per series-panel query (`data/bench/<panel>/v1`): its scans, and every library key of its formula
-    with a reference outside the bag's copies, under a `PROVENANCE` condition for the bag's collections.
-
-    `served` withholds the series guard's spectra (`casmi.data.held_panels`), as serving does: no panel truth keeps
-    a reference (effective C1 = 0) and close analogues lose theirs. Without it the truth's own library references
-    stay: an own-key holdout C1 population (the guard's keys never enter training), not the served condition."""
     from casmi.data.library import reference_store
 
     store = reference_store()

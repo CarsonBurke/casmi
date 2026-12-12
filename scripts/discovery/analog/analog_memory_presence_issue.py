@@ -1,5 +1,3 @@
-"""Bind all prices before the exposed grading reader can be opened."""
-
 from time import perf_counter
 
 import numpy as np

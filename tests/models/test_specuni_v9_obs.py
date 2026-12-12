@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v9-obs: Latent CE_eff inference, Precursor/Isotope obs features, step-0 parity, grad flow, FP16."""
-
 from __future__ import annotations
 
 import sys
@@ -27,7 +25,6 @@ def _v7_cfg(**overrides) -> SpecUniConfig:
 
 
 def test_v7_parity_when_disabled() -> None:
-    """When use_latent_ce=False and use_prec_iso_obs=False, SpecUni has zero extra params and exact v7 parity."""
     torch.manual_seed(0)
     cfg = _v7_cfg(use_latent_ce=False, use_prec_iso_obs=False)
     m = SpecUni(cfg).eval()
@@ -44,7 +41,6 @@ def test_v7_parity_when_disabled() -> None:
 
 
 def test_step0_parity_when_enabled() -> None:
-    """Warm-starting v9-obs from v7-arch has zero shape mismatches and exact step-0 parity (including NaN-CE)."""
     torch.manual_seed(1)
     cfg_v7 = _v7_cfg(use_latent_ce=False, use_prec_iso_obs=False)
     m_v7 = SpecUni(cfg_v7).eval()
@@ -84,7 +80,6 @@ def test_step0_parity_when_enabled() -> None:
 
 
 def test_compute_scan_obs_stats_exact_isotopes() -> None:
-    """Verify exact precursor survival, M+1/M+2 isotope ratios, breakdown stats, and empty-scan safety."""
     pmz = torch.tensor([300.1000, 400.2000, 250.0000], dtype=torch.float64)
     charge = torch.tensor([1, -1, 1], dtype=torch.long)
     peak_mz = torch.tensor([100.05, 200.08, 300.100, 301.1033, 302.0970, 120.0, 150.0], dtype=torch.float64)
@@ -116,7 +111,6 @@ def test_compute_scan_obs_stats_exact_isotopes() -> None:
 
 
 def test_latent_ce_aux_loss_and_grad_flow() -> None:
-    """Verify auxiliary CE loss and full gradient flow through LatentCEEstimator, prec_iso_cond, and scan_obs_enc."""
     torch.manual_seed(7)
     cfg = _v7_cfg(use_latent_ce=True, use_prec_iso_obs=True, ce_drop_prob=0.40, ce_aux_weight=0.15)
     m = SpecUni(cfg).train()
@@ -162,7 +156,6 @@ def test_latent_ce_aux_loss_and_grad_flow() -> None:
 
 
 def test_fp16_finiteness_and_p_max_agnostic() -> None:
-    """Verify FP16 finiteness and that SpecUni v9-obs runs cleanly at arbitrary P (12, 24, 36)."""
     torch.manual_seed(13)
     cfg = _v7_cfg(use_latent_ce=True, use_prec_iso_obs=True, p_max=16)
     m = SpecUni(cfg).eval()

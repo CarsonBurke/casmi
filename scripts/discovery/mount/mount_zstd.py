@@ -1,5 +1,3 @@
-"""One reproducible encoder for the three previously signed compressed stores."""
-
 from __future__ import annotations
 
 import ctypes

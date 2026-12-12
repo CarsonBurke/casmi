@@ -1,5 +1,3 @@
-"""Measure cross-role lookup exposure using only the two signed m/z projections."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ class Exposure:
 
 
 def histogram(x, support=None, *, block=4096):
-    """One mass draw per uniformly sampled owner. FIT updates use the actual channel power."""
     count = np.zeros(WIDTH, np.int64)
     power, square, probability = np.zeros((3, WIDTH))
     n = len(x.owners)

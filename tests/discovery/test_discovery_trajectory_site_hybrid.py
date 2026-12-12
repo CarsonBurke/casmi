@@ -1,5 +1,3 @@
-"""Boundary and assignment bytes must roundtrip under exact codebook lookups."""
-
 import numpy as np
 import pytest
 

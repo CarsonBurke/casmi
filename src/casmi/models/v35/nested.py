@@ -1,5 +1,3 @@
-"""Estimate the probability that none of a visible set of structures is correct."""
-
 from __future__ import annotations
 
 import torch
@@ -10,11 +8,6 @@ CHANNELS = 38
 
 
 def evidence(x: Tensor, g: Tensor, w: Tensor, valid: Tensor, logits: Tensor) -> Tensor:
-    """Aggregate visible ion evidence by count and intensity for each candidate.
-
-    Inputs come from an independently normalized visible grid. The full
-    competition is a training target only. Zero-ion scans retain globals.
-    """
     if (
         x.ndim != 4
         or x.shape[-1] != 16
@@ -38,7 +31,6 @@ def evidence(x: Tensor, g: Tensor, w: Tensor, valid: Tensor, logits: Tensor) -> 
 
 
 def withheld_probability(logits: Tensor, valid: Tensor) -> Tensor:
-    """Marginalize the hidden half in the complete, fixed teacher distribution."""
     if logits.ndim != 2 or valid.shape != logits.shape or valid.dtype != torch.bool:
         raise ValueError("Inconsistent full slate")
     pos = valid.long().cumsum(1)
@@ -48,8 +40,6 @@ def withheld_probability(logits: Tensor, valid: Tensor) -> Tensor:
 
 
 class Outside(nn.Module):
-    """One symmetric event model per acquisition. Inputs contain visible structures only."""
-
     def __init__(self, arm: str, width: int = 48):
         super().__init__()
         if arm not in ARMS:

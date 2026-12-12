@@ -1,5 +1,3 @@
-"""Training targets only. The other acquisition never appears as a feature."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ LIMIT = 5.0
 
 @njit(cache=True)
 def _single(p, lo, hi, mz, w):
-    """Same inclusive interval and detection rule as presence_labels. Require uniqueness."""
     tol = max(MATCH_ABS, p * MATCH_PPM * 1e-6)
     while lo < hi and mz[lo] < p - tol:
         lo += 1
@@ -41,7 +38,6 @@ def _single(p, lo, hi, mz, w):
 
 @njit(cache=True)
 def _targets(ids, train_pairs, offsets, peaks, presence, off, mz, w, pmz):
-    """Return candidate-independent labels in the original query-only observation order."""
     ratio = np.zeros(len(peaks), np.float32)
     valid = np.zeros(len(peaks), np.bool_)
     mirror = np.full(len(peaks), -1, np.int32)
@@ -98,7 +94,6 @@ def _targets(ids, train_pairs, offsets, peaks, presence, off, mz, w, pmz):
 
 
 def labels(ids, folds, peaks, presence, sp):
-    """The frozen local diagnostic component fold has no intensity targets."""
     require(folds.ndim == 1 and np.isin(folds, np.arange(5)).all(), "Wrong fold roles")
     require(len(ids) == 2 * len(folds) == len(peaks.off) - 1, "Misaligned scan pairs")
     require(len(ids) == len(np.unique(ids)), "Reused acquisition")

@@ -1,5 +1,3 @@
-"""Necessary graph matches before exact W1 donor identity and scaffold lookups."""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +27,6 @@ def _mix(value):
 
 @njit(cache=True)
 def core_hash(atoms, bonds):
-    """Order-invariant signature of the element-labelled heavy 2-core; collisions only retain extra rows."""
     n = len(atoms)
     if not n:
         return np.uint64(0)
@@ -103,7 +100,6 @@ def core_hashes(rows, atom, bond, atom_off, bond_off):
 
 @njit(cache=True)
 def heavy_topology(atoms, bonds):
-    """Hash element-labelled heavy connectivity, independently of bond order and atom order."""
     n = len(atoms)
     if not n:
         return np.uint64(0)
@@ -166,7 +162,6 @@ def reference_cores(scaffolds: pl.Series) -> np.ndarray:
 
 
 def core_candidates(graphs, found: pl.DataFrame, scaffolds: pl.Series, workers: int) -> pl.DataFrame:
-    """Drawings whose packed 2-core rules out a specific Murcko scaffold match."""
     targets = reference_cores(scaffolds)
     if (targets == 0).any() or found.is_empty():
         return pl.DataFrame(schema={"smiles": pl.String, "different_core": pl.Boolean})
@@ -182,7 +177,6 @@ def core_candidates(graphs, found: pl.DataFrame, scaffolds: pl.Series, workers: 
 
 
 def skeleton_lookup(graphs, found: pl.DataFrame) -> pl.DataFrame:
-    """Measured heavy-skeleton digest by exact drawing, when the registered store has it."""
     digests = DigestStore(graphs.root / f"digests_{_code_digest()}")
     if not len(digests):
         return pl.DataFrame(schema={"smiles": pl.String, "skeleton": pl.UInt64})
@@ -205,7 +199,6 @@ def held_skeletons(graphs, held: pl.DataFrame, found: pl.DataFrame) -> pl.DataFr
 
 @njit(cache=True)
 def packed_skeleton(atoms, bonds):
-    """The certified heavy skeleton using the legacy inverse graph's lossless topology."""
     elements = np.empty(len(atoms), np.int64)
     at = np.full(len(atoms), -1, np.int64)
     n = 0
@@ -261,7 +254,6 @@ def legacy_topology_mismatches(rows, enabled, idx, off, targets):
 
 @njit(cache=True)
 def merge_hashes(order, hashes, index_hash, index_check, index_rows):
-    """Visit each complete index once and check both halves of every matched key."""
     rows = np.full(len(order), -1, np.int64)
     pos = 0
     for i in order:
@@ -278,7 +270,6 @@ def merge_hashes(order, hashes, index_hash, index_check, index_rows):
 
 
 def find_drawings(graphs, names: pl.Series) -> pl.DataFrame:
-    """Stream the sorted mapped index once for the full roster instead of rescanning it per request block."""
     from casmi.cache import KeyIndex, key_hashes
 
     if len(names) == 0:
@@ -304,7 +295,6 @@ def find_drawings(graphs, names: pl.Series) -> pl.DataFrame:
 
 
 def stored_keys(path: Path, graphs, found: pl.DataFrame) -> pl.DataFrame:
-    """Read sparse exact metric keys for the graph prefix in IsomerStore row order."""
     meta = json.loads((path / "meta.json").read_text())
     database = json.loads((graphs.root / "database.json").read_text())
     if (database["store_build"], database["rows"]) != (meta["build"], meta["rows"]):
@@ -350,7 +340,6 @@ def legacy_filters(cache: Path, missing: pl.DataFrame, targets: np.ndarray, work
 def graph_filters(cache: Path, rows: pl.DataFrame, core: pl.Expr, key: pl.Expr,
                   scaffolds: pl.Series, held: pl.DataFrame, workers: int,
                   topology: tuple[np.ndarray, pl.Series] | None = None) -> pl.DataFrame:
-    """Only omit expensive matches if the packed necessary conditions can rule them out."""
     graphs = graph_cache(cache)
     requests = rows.filter(core | key).select("smiles", "heavy", core=core, key=key)
     found = find_drawings(graphs, pl.concat([requests["smiles"], held["smiles"].drop_nulls()]).unique())

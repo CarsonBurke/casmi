@@ -1,5 +1,3 @@
-"""Postgrade attribution on frozen literal positions sharing a measured parent."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 

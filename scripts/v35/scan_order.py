@@ -1,9 +1,3 @@
-"""Decompose whole-slate physical transfer into single-scan and pooling effects.
-
-Use the signed V34 model with the measured instrument and the original Direct
-slots. Neither the candidate census nor the incumbent order is reissued.
-"""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +38,6 @@ COLUMNS = SCORES + EFFECTS
 
 
 def predictions(meta, d):
-    """Authenticate the per-acquisition readout against every released slot before grading."""
     path, sha = inputs.FROZEN["model_domains"]
     support = np.diff(d["slot_off"]) > 0
     require(support.all(), "incomplete published slate")
@@ -65,7 +58,6 @@ def predictions(meta, d):
 
 
 def spectra(model):
-    """Use corrected instrument codes and signed acquisition metadata only."""
     domains = slate_physics.receipt(slate_physics_domains.ROOT, model["physics"])
     root = slate_inputs.TRANSFER
     files = slate_physics.receipt(root, slate_inputs.TRANSFER_SHA)["files"]
@@ -80,7 +72,6 @@ def spectra(model):
 
 
 def fragment_share(off, mz, weight, precursor):
-    """The packed weights are normalized square-root intensities."""
     scan = np.repeat(np.arange(len(precursor)), np.diff(off))
     fragment = (mz > 1) & (mz < precursor[scan] - 1.5)
     intensity = np.square(weight, dtype=float)
@@ -96,7 +87,6 @@ def scan_pairs(owner, n):
 
 
 def conditions(owner, n, channel, energy, strength, empty, left, right):
-    """Classify a stepped scan by its full positive level set, preserving unknowns."""
     ce = np.zeros_like(energy)
     for i, row in enumerate(energy):
         levels = np.unique(row[np.isfinite(row) & (row > 0)])
@@ -142,8 +132,6 @@ def conditions(owner, n, channel, energy, strength, empty, left, right):
 
 @dataclass(frozen=True)
 class View:
-    """A list of repeated owner slates in the original within-owner slot order."""
-
     start: np.ndarray
     group: np.ndarray
     slot: np.ndarray
@@ -195,7 +183,6 @@ def acquisition_views(d, values, left, right):
 
 
 def owner_average(values, owner, n):
-    """Return means and a separate support mask. Never count missing pairs as owner losses."""
     sums = np.zeros((n, values.shape[1]))
     np.add.at(sums, owner, values)
     size = np.bincount(owner, minlength=n)
@@ -203,7 +190,6 @@ def owner_average(values, owner, n):
 
 
 def decompose(uniform, pooled):
-    """Each input has one row per observation, raw then conditional."""
     raw, conditional = (pooled - uniform).T
     single = uniform[:, 1] - uniform[:, 0]
     gain = pooled[:, 1] - pooled[:, 0]
@@ -217,8 +203,6 @@ def labeled(x):
 
 
 class FamilyBlocks:
-    """One paired resampling of the original 581 families for all owner contrasts."""
-
     def __init__(self, family, draws=8192):
         unique, self.group = np.unique(family, return_inverse=True)
         n = len(unique)

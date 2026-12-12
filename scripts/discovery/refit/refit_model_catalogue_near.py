@@ -1,5 +1,3 @@
-"""Post-issue attribution of catalogue ranking errors to close and distant isomers."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ THRESHOLDS = (0.65, 0.80)
 
 
 def neighborhoods(bank, layout, answers):
-    """Stream complete formula groups, yielding one exact similarity vector per hit."""
     n = min(len(bank.bits), 120_000)
     data.require(np.diff(bank.off).max() <= n, "unexpected formula width")
     buf = np.empty((n, bank.bits.shape[1]), np.uint8)
@@ -45,7 +42,6 @@ def neighborhoods(bank, layout, answers):
 
 
 def compare(scores, target, similarity):
-    """Pair success and number above/tied by rival set, excluding the answer."""
     higher, tied = metric.place(scores, scores[:, target, None])
     tied[:, target] = False
     closest = similarity == similarity.max()
@@ -63,7 +59,6 @@ def compare(scores, target, similarity):
 
 
 def parts(pair, total, near):
-    """Credit against each set separately and split interacting rank losses symmetrically."""
     values = {"nearest_win": pair}
     for name, counts in (("all", total), ("near", near), ("far", total - near)):
         values[name] = metric.expected_rr(counts[..., 0], counts[..., 1])

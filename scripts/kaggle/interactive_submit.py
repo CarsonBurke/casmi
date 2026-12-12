@@ -3,27 +3,6 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright>=1.49"]
 # ///
-"""Submit to the CASMI26 Kaggle code competition through an interactive GPU session.
-
-Backup path for when batch GPU runs (``kaggle kernels push`` / "Save & Run All")
-sit in "Queued" for hours.  Interactive editor sessions start in about a minute,
-so this script drives the Kaggle editor headlessly:
-
-  1. export the kaggle.com web session cookies from Helium on the SSH host ``amd``
-     (or take ``--cookies FILE``);
-  2. open ``/code/<owner>/<slug>/edit``, check Session options
-     (GPU T4 x2 / pinned environment / internet off);
-  3. Run All, wait for ``commit-stub preflight PASS``, check
-     ``/kaggle/working/submission.csv`` from the console;
-  4. Save Version -> Quick Save with "Save output for this version";
-  5. stop the session;
-  6. confirm the new version's output has ``submission.csv`` via the Kaggle API;
-  7. only with ``--submit``: create the code submission through the official API.
-
-Cookie values are never printed.  Decrypted cookies live only in a mode-0600 file
-inside a mode-0700 directory under /dev/shm and are deleted on exit.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +37,7 @@ CHECK_MARK = "KQ_SUBMISSION_CHECK"
 
 
 class Abort(RuntimeError):
-    """A precondition or UI step failed; message is safe to print."""
+    ...
 
 
 _signal_received: int | None = None
@@ -168,10 +147,6 @@ exit
 
 
 def export_cookies_via_ssh(ssh_host: str, dest: Path) -> None:
-    """Stream decrypted kaggle.com cookies from ``ssh_host`` into ``dest`` (0600).
-
-    ``ssh_host="local"`` reads this machine's own Helium profile instead of going over ssh.
-    """
     script = _REMOTE_SH.replace("__DECRYPT_PY__", _REMOTE_DECRYPT_PY.strip())
     cmd = ["bash", "-s"] if ssh_host == "local" else ["ssh", "-o", "BatchMode=yes", ssh_host, "bash", "-s"]
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -205,7 +180,6 @@ def load_cookies(path: Path) -> list[dict]:
 
 @contextlib.contextmanager
 def private_shm_dir(prefix: str) -> Iterator[Path]:
-    """mode-0700 directory under /dev/shm, removed on exit no matter what."""
     base = SHM if SHM.is_dir() else None
     d = Path(tempfile.mkdtemp(prefix=prefix, dir=base))
     os.chmod(d, 0o700)
@@ -216,10 +190,6 @@ def private_shm_dir(prefix: str) -> Iterator[Path]:
 
 
 def kaggle_py(kaggle_python: Path, code: str, *args: str, timeout: int = 180) -> dict:
-    """Run ``code`` with the kaggle venv's interpreter; it must print one JSON object last.
-
-    HTTP 429 means the request was rejected outright, so retrying is safe even for submissions.
-    """
     for attempt in range(6):
         proc = subprocess.run(
             [str(kaggle_python), "-I", "-c", textwrap.dedent(code), *args],
@@ -304,12 +274,6 @@ with a.build_kaggle_client() as k:
 
 def verify_version_output(kaggle_python: Path, owner: str, slug: str, version: int, timeout: float,
                           expected_bytes: int | None = None) -> int:
-    """Poll until version ``version``'s saved output serves ``submission.csv``; return its row count.
-
-    Uses the versioned DownloadKernelOutput API.  ``kaggle kernels output owner/slug[/N]`` is not
-    used: it ignores N and lists the latest *session run*, which for a kernel whose batch run is
-    still queued (or whose newest version is a Quick Save) comes back empty.
-    """
     deadline = time.monotonic() + timeout
     with private_shm_dir("kq-output-") as d:
         target = d / "submission.csv"
@@ -374,15 +338,12 @@ class Editor:
 
     @staticmethod
     def session_status(text: str) -> str | None:
-        """Most recent session lifecycle line in the console log (it is a rolling window)."""
         pat = re.compile(r"Session is starting\.*|Waiting for the next available notebook\.[^\n]*"
                          r"|Waiting for Jupyter[^\n]*|Session started\.?|Session stopped\.?")
         hits = pat.findall(text)
         return hits[-1].strip() if hits else None
 
     def toolbar_status(self) -> str:
-        """Toolbar status chip, e.g. 'Draft Session off (run a cell to start)', 'Draft Session Running',
-        'Draft Session (3m)'.  The chip's innerText starts with the 'circle' icon ligature."""
         chip = self.page.locator("button").filter(has_text=re.compile(r"^\s*circle"))
         try:
             lines = chip.first.inner_text(timeout=2000).split("\n")[1:]
@@ -397,16 +358,10 @@ class Editor:
         loc.click()
 
     def toolbar_button(self, text: str, exact: bool):
-        """A button whose innerText contains (or equals) ``text``; Kaggle uses icon ligatures."""
         name = re.compile(rf"^\s*{re.escape(text)}\s*$") if exact else re.compile(re.escape(text))
         return self.page.locator("button").filter(has_text=name)
 
     def select_combobox(self, label: str, option: str) -> None:
-        """Pick ``option`` in the MUI select labelled 'Select <label>. ... currently selected.'.
-
-        Option text carries Material icon ligatures (e.g. "done\n\nQuick Save"), so options are
-        matched on their trailing text rather than an exact accessible name.
-        """
         box = self.page.get_by_role("combobox", name=re.compile(rf"^Select {re.escape(label)}\b"))
         box.first.wait_for(state="visible", timeout=15_000)
         if self.combobox_value(label) == option:
@@ -439,7 +394,6 @@ class Editor:
             log(f"note: a session is already running ({chip})")
 
     def combobox_value(self, label: str) -> str | None:
-        """Session-option comboboxes are labelled 'Select <label>. <value> currently selected.'."""
         box = self.page.get_by_role("combobox", name=re.compile(rf"^Select {re.escape(label)}\b"))
         if box.count() == 0:
             return None
@@ -472,11 +426,6 @@ class Editor:
         log(f"session options OK: {accelerator} / {environment} / Internet off")
 
     def start_session(self, deadline: float) -> None:
-        """Start the session before Run All.
-
-        When Run All itself boots the session, the cell's stdout is usually missing from the
-        console (2/2 in testing) even though the cell ran; starting first avoids a re-run.
-        """
         start = self.page.get_by_role("button", name="Start session")
         if not self.session_is_off() or start.count() == 0:
             return
@@ -496,14 +445,6 @@ class Editor:
             self.pause(2000)
 
     def run_all(self, timeout_s: float, idle_grace_s: float = 45, retries: int = 1) -> str:
-        """Run All and wait for the PASS line.
-
-        Completion is read from the console log in the page body.  Kaggle can drop the cell's
-        stdout from the console (seen when Run All booted the session: the script ran, Output
-        grew, but the console only ever showed "Session is starting...").  So the toolbar chip is watched too:
-        once the session has been up and idle (not "Running") for ``idle_grace_s`` without a PASS
-        or failure line, Run All is clicked again in the same live session, up to ``retries`` times.
-        """
         deadline = time.monotonic() + timeout_s
         self.start_session(deadline)
         for attempt in range(retries + 1):
@@ -587,7 +528,6 @@ class Editor:
         return None
 
     def close_overlays(self) -> None:
-        """Dismiss an open Save-version dialog or MUI menu so toolbar clicks are not intercepted."""
         with contextlib.suppress(Exception):
             self.page.keyboard.press("Escape")
         with contextlib.suppress(Exception):
@@ -601,7 +541,6 @@ class Editor:
         return start.count() > 0 and start.first.is_enabled()
 
     def stop_session(self, timeout_s: float = 180) -> bool:
-        """Stop the session; True only once the UI confirms it is off."""
         if not self.session_maybe_running:
             return True
         log("stopping session")
@@ -655,13 +594,6 @@ def launch_browser(p, executable: str | None):
 
 
 def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | None) -> tuple[int | None, bool]:
-    """Drive the editor through Quick Save and output verification.
-
-    Returns (verified version number or None for --check-only, session confirmed stopped).
-    The session is kept alive until the API serves the new version's submission.csv: a Quick
-    Save's output is uploaded from the live session, and stopping right after "Version #N"
-    appears leaves the version stuck at "Starting..." with no output (seen in testing).
-    """
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -709,7 +641,6 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description=__doc__.split("\n\n")[0],
         epilog=textwrap.dedent(f"""\
             examples:
               # run, Quick Save with output, stop; print the version number (no submission)

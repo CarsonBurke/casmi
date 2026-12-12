@@ -1,5 +1,3 @@
-"""Synthetic mass witnesses with a chain, a branched star and a simple cycle."""
-
 from types import SimpleNamespace
 
 import torch

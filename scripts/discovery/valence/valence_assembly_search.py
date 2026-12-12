@@ -1,5 +1,3 @@
-"""Blind multiport assembly by inventory complement lookup. Never opens a target graph."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from heapq import heappush, heapreplace
@@ -97,7 +95,6 @@ def unpack(heap, terminal, hub, n):
 
 @njit(cache=True, nogil=True)
 def scan(target, slots, ids, arity, mass, size, score, quotas, limits):
-    """Prices are in descending order. Complement linked lists are already ordered."""
     top2, top3, second, cores = limits
     q1, q2, q3 = quotas
     t = np.flatnonzero(arity == 1)

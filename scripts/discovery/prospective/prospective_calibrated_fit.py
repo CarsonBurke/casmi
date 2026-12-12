@@ -1,10 +1,3 @@
-"""Produce frozen likelihoods on family-separated calibration and verification cells.
-
-Both fits use one signed table and the original like objective. Only training
-ids enter update graphs. The held pass has no labels and restores the original
-ordered owner slots, including padding, before publishing the FIT-only tape.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -81,7 +74,6 @@ def schedule(cost, mask, epochs, batch):
 
 
 def capacities(one, two, starts, lengths, cost, extra, batches):
-    """Exact componentwise worst case, including repeated cheap padding owners."""
     a, b = (np.add.reduceat(x, starts, axis=0, dtype=np.int64) for x in (one, two))
     require(np.array_equal(a + b, cost) and lengths.sum() == len(one) == len(two), "changed virtual costs")
     flat = np.concatenate([ids.reshape(-1, ids.shape[-1]) for ids, _ in batches])
@@ -236,7 +228,7 @@ def run(sources, *, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

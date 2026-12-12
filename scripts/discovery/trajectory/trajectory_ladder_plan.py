@@ -1,5 +1,3 @@
-"""Balance the full physical catalogue without opening any score or label."""
-
 from __future__ import annotations
 
 import argparse
@@ -130,5 +128,5 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    argparse.ArgumentParser().parse_args()
     publish()

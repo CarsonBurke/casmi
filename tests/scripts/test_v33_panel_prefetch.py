@@ -1,5 +1,3 @@
-"""Panel host prefetch must be an implementation change only."""
-
 import threading
 from dataclasses import replace
 

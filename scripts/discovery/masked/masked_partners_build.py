@@ -1,5 +1,3 @@
-"""Choose non-ring attachments to hide, with equal central atom fields for matched switches."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -39,7 +37,6 @@ def _mix(x):
 
 @njit(cache=True)
 def _shells(atoms, edges, i, j, a, b, d, c, code, buf):
-    """First visible hop separating the two roots on either side. Seven means unresolved."""
     anchors = 7
     tips = 0 if atoms[a] != atoms[d] else 7
     n = len(atoms)

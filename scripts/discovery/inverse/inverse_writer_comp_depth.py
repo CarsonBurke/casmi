@@ -1,5 +1,3 @@
-"""Post-grade exact reach oracle by prefix size. Never an issuance or fitting input."""
-
 import numpy as np
 from numba import njit
 
@@ -19,7 +17,6 @@ CAPS = (1, 8, 25, 128, 512, 1024, 2048, 4096, 8192, 16384, 65536)
 
 @njit(cache=True)
 def count_prefix(options, off, order, source, freq, proxy, score, code):
-    """Compare to exactly the same heap key as 38265 but retain only a count."""
     better = 0
     found = 0
     for x, y in options:

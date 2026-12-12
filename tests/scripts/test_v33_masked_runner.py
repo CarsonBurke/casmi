@@ -1,5 +1,3 @@
-"""Counterfactual catalogue removal is confined to strict, hash-bound development replay."""
-
 import hashlib
 import json
 from dataclasses import asdict, replace
@@ -278,7 +276,6 @@ def test_global_reference_mask_checks_order_and_row_space(tmp_path):
 
 
 def test_masked_positional_isomer_can_be_regenerated_without_catalogue_credit():
-    """Remove p-cresol from the DB and recover it through the actual edit route from o-cresol."""
     mk_fn = cached_metric_key_fn()
     seed, answer = "Cc1ccccc1O", "Cc1ccc(O)cc1"
     seed_key, answer_key = mk_fn(seed), mk_fn(answer)

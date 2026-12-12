@@ -1,5 +1,3 @@
-"""Share all 42022 FIT drawings and extend only distinct native schedule inputs."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

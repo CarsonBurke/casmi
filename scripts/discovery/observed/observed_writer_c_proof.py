@@ -1,5 +1,3 @@
-"""Parity against the independent raw issue at matched 40125 cap logits."""
-
 import numpy as np
 
 from scripts.discovery import observed_writer_c_graph as graph

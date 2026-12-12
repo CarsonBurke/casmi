@@ -1,5 +1,3 @@
-"""Exercise the nested judge using small anonymous acquisition choices only."""
-
 import numpy as np
 import pytest
 
@@ -11,7 +9,6 @@ ARMS = ("hard", "nested", "summary")
 
 
 def _mask(start, second=False):
-    """Scatter the prefix of each anonymous list onto the original candidate axis."""
     queries, positions, bounds = arrangement(start, second=second)
     mask = np.zeros(start[-1], dtype=bool)
     for q, a, b in zip(queries, bounds[:-1], bounds[1:], strict=True):

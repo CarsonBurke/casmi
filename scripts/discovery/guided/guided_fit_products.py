@@ -1,5 +1,3 @@
-"""Deduplicate exact site certificates before either physical teacher sees them."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

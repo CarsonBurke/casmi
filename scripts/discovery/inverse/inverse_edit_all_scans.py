@@ -1,5 +1,3 @@
-"""Normalize directional event weights over every matched acquisition of an observed pair."""
-
 from itertools import groupby
 from types import SimpleNamespace
 

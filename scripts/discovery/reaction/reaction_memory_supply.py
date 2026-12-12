@@ -1,5 +1,3 @@
-"""Production supplement training statistics only. Never expose per-owner prices."""
-
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -138,7 +136,6 @@ def source(pool, *, enrichment=None):
 
 
 def cross_counts(key, owner, fold, y):
-    """One vote per donor and key. Subtract the entire receiving component fold."""
     _, idx = np.unique(key, return_inverse=True)
     n = len(owner)
     cell = idx[:n]

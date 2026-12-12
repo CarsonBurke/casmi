@@ -1,5 +1,3 @@
-"""`exclude_listed` must match the original DataFrame formulation exactly."""
-
 import numpy as np
 import polars as pl
 import pytest
@@ -9,7 +7,6 @@ from casmi.forward.reference import Neighbours
 
 
 def reference(neighbours: Neighbours, candidates: pl.DataFrame, pool_keys: pl.DataFrame):
-    """The original join-based implementation: n*k-row entry frame, then joins."""
     n, k = neighbours.mol.shape
     rows = np.arange(n) if neighbours.rows is None else neighbours.rows
     entries = pl.DataFrame({"t": np.repeat(np.arange(n), k), "j": np.tile(np.arange(k), n),

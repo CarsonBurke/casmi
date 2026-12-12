@@ -1,5 +1,3 @@
-"""One frozen FIT reader, ordered physical projection and original FP32 inventory scores."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -17,8 +15,6 @@ TRIAL = catalogue_trial.Trial(source.ROOT / "prices", ("structure",), 1024)
 
 
 class Layout(stream.Layout):
-    """The signed TRAIN layout, with a separate axis for owners without a formula."""
-
     def __init__(self, bank):
         r = bank.search.routes
         self.roster = r.owner[bank.selected]
@@ -98,7 +94,6 @@ def reader():
 
 
 def queries(model, spectra, layout):
-    """The complete acquisition encoder runs once per owner in physical inventory order."""
     device = model.mass.device
     require(not model.training and spectra.width == issue.refit.WIDTH, "changed encoder")
     inputs = data.Inputs(spectra, np.empty((0, 0), np.uint8), np.empty(0, np.int64), {})

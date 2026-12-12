@@ -1,5 +1,3 @@
-"""V5 conditionals on development-only opaque acquisitions, without grades or proposals."""
-
 from __future__ import annotations
 
 import hashlib
@@ -87,7 +85,6 @@ def _model(manifest):
 
 
 def load_model() -> Writer:
-    """CPU FP32 evaluation weights, no acquisition or retrieval work."""
     return _model(_manifest(only_model=True))[0]
 
 
@@ -123,7 +120,6 @@ def _digest(arrays):
 
 
 def qualify(found, scores, keys):
-    """The unknown-query branch of 37620's qualification, including padded tail."""
     ids = np.full((len(found), 16), -1, np.int32)
     sim = np.zeros((*ids.shape, 2), np.float32)
     for i, hits in enumerate(found):
@@ -168,8 +164,6 @@ def retrieve(src, spectra, analog, threads):
 
 
 class Evidence:
-    """Single-caller CPU batch builder. A native/repair pair shares all formula-dependent work."""
-
     def __init__(self, model, vocab, ids, base, repaired_sw, pack, bank, donors, threads):
         self.model, self.vocab, self.ids = model, vocab, ids
         self._base, self._repair = base, repaired_sw
@@ -217,7 +211,6 @@ class Evidence:
         return v
 
     def rows(self, owner: np.ndarray, formula: np.ndarray, *, repaired: bool):
-        """Gather original-order, writable V5 arrays. The caller may independently mask context."""
         blind.check(
             owner.ndim == 1
             and owner.dtype == np.int64
@@ -249,7 +242,6 @@ class Evidence:
 
 
 def load() -> Evidence:
-    """Bind the signed development projection, run retrieval once and prepare both views."""
     from casmi.aligned.writer_breakdown import Breakdown
 
     model, vocab, ids, physical, pack, bank, threads = _inputs()
@@ -273,7 +265,6 @@ def _probes():
 
 
 def _reference():
-    """Run only as a file under the original 37620 source tree."""
     from scripts.aligned.writer_v5_v4_analogs import INDEX, LIBRARY, AnalogIndex
     from scripts.specworld.evaluate_clean_writer import _acquire
 

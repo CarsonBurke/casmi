@@ -1,5 +1,3 @@
-"""Seal exact writer-only and mixed prefixes with the original metric alias contract."""
-
 from time import perf_counter
 
 import numpy as np
@@ -30,7 +28,6 @@ def binding():
 
 
 def compare(links, issued):
-    """Check the exact original molecular positions, including the retained index and ties."""
     _, prior = narrow.load(CONTROL)
     _, original, _ = policy.encode.narrow.model.load(policy.encode.narrow.PIN)
     _, data = policy.encode.support.load(policy.encode.verify.PIN)

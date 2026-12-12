@@ -1,5 +1,3 @@
-"""Spend the last quarter of a writer's physical graph calls on supported open sites."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,7 +22,6 @@ REWRITE = 4
 
 @njit(cache=True)
 def cuts(first, last):
-    """Retain both the exact port identity and the richer graph for feature computation."""
     labels, edges, order = bits.stitch(first, last)
     n = len(labels)
     off, nbr, edge = csr_of(n, edges, np.arange(len(edges)))
@@ -50,7 +47,6 @@ def cuts(first, last):
 
 
 def roots(lex, paths, values):
-    """Choose roots on previously paid evidence only. Keep their best observed opposite half."""
     partners, drawings = {}, []
     order = np.argsort(-values, kind="stable")[:SEEDS]
     for first, last in paths[order]:
@@ -109,7 +105,6 @@ class Postings:
 
 
 def ordered_routes(keys, lengths, scores, direct):
-    """Interleave local search fronts so a common terminal cannot consume all graph calls."""
     orders = np.empty((3, len(keys)), np.int64)
     orders[0] = np.argsort(-scores[:, 0], kind="stable")
     orders[1] = np.argsort(-scores[:, 1], kind="stable")
@@ -118,7 +113,6 @@ def ordered_routes(keys, lengths, scores, direct):
 
 
 def residuals(lex, query, root, partner, donors):
-    """Admit direct compatible halves, then repair the observed partner and strong alternatives."""
     width = max(lex["key"].shape[1], len(root), len(partner))
     keys = np.zeros((len(donors) + 1, width), np.int32)
     keys[0, : len(partner)] = partner
@@ -135,7 +129,6 @@ def keyview(rows):
 
 
 def initial(lex, pairs, scores, index, baseline):
-    """Recover exact order prior to reading any historical whole-graph energy."""
     ids = search.best(pairs, *index[1:], lex["source"], lex["freq"], scores, False, search.K)
     paths = np.column_stack((ids // search.BASE, ids % search.BASE)).astype(np.int32)
     products = search.certify(lex["key"], lex["length"], paths[:, 0], paths[:, 1])
@@ -146,7 +139,6 @@ def initial(lex, pairs, scores, index, baseline):
 
 
 def route_table(root, partners, width):
-    """Use one common ordered set of residual routes for all three isolated policies."""
     names, lengths, order = partners
     left = np.zeros((1, names.shape[1]), np.int32)
     left[0, : len(root)] = root
@@ -158,12 +150,6 @@ def route_table(root, partners, width):
 
 
 def complete(baseline, order, tables):
-    """Select unique physical products. Unspent slots return to the original additive order.
-
-    A nonnegative ID indexes this owner's original positions. Negative handles
-    name additional rows shared across ablations for *pricing* only. Each arm
-    owns an independent duplicate set and full-graph budget.
-    """
     n = len(order)
     paid = n - n // 4
     require(np.array_equal(np.sort(order), np.arange(n)), "bad control order")

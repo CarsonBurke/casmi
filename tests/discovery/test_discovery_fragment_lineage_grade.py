@@ -1,5 +1,3 @@
-"""Grouped K1/K2 addresses and exact ancestry edge comparisons."""
-
 import numpy as np
 import pytest
 

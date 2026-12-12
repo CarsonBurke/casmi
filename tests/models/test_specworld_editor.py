@@ -1,5 +1,3 @@
-"""Verify the editor's chemistry and shared-evidence interfaces."""
-
 from dataclasses import replace
 
 import pytest
@@ -153,7 +151,6 @@ def test_generated_molecules_enter_one_physics_and_judge_bag():
     assert result.judge.spec_logits.shape == (1, 3)
     assert result.physics.peak_residual.shape == (1, 3, 2)
     assert torch.isfinite(result.judge.total_logits).all()
-
 
 
 def test_supervised_nll_marginalizes_all_exact_paths_and_excludes_unreachable_rows():

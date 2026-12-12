@@ -1,11 +1,3 @@
-"""Factor full-catalogue physical evidence by exact local bridge signatures.
-
-Each signature fixes both directed endpoint inventories, their local graph
-fields and the order of the broken bond. Occurrences retain native order,
-including repeated cuts. A hit record is independent of the rest of the
-drawing given the signature. No measured peak or physical offer is removed.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -97,7 +89,6 @@ def _compress(slots, off, cuts, whole, sites):
 
 
 def inventory(cols):
-    """Use the same cached graph and oriented bridge operator as deployment."""
     seq = np.arange(len(cols["status"]), dtype=np.int32)
     sites = np.empty((len(seq), rel_sites.SITES, rel_sites.WIDTH), np.uint8)
     rel_sites._gather(
@@ -129,7 +120,6 @@ def compress(slots, part, sites):
 
 
 def direct(signatures, values):
-    """Each compressed signature is a one-cut drawing with the exact atom counts."""
     n = len(signatures)
     ids = np.arange(n + 1, dtype=np.int32)
     require(
@@ -155,11 +145,6 @@ def direct(signatures, values):
 
 @njit(cache=True)
 def _pair_keys(peaks):
-    """All positive same-scan differences indexed by measured mass.
-
-    A high peak near the declared precursor need not be its molecular
-    ion. Preserve the exact parent separation for the observation model.
-    """
     count = 0
     size = PEAKS * (PEAKS - 1) // 2
     keys = np.empty((size, 2), np.float64)
@@ -193,12 +178,6 @@ def _pair_keys(peaks):
 
 @njit(cache=True, nogil=True)
 def _pairs(sig, peaks):
-    """Match secondary losses. Direction denotes the side *retaining* charge.
-
-    delta = lost-side mass − h H, where h is a transfer to the retained
-    moiety. Carrier cancels for equal-charge ions in one scan assuming
-    carrier retention. A difference is a witness, not a unique path.
-    """
     keys, head, links, pair = _pair_keys(peaks)
     off = np.empty(len(sig) + 1, np.int32)
     off[0] = n = 0
@@ -254,7 +233,6 @@ def _expand(code, start):
 
 
 def counts(index: Inventory, values):
-    """Count full and contracted work, including every supported event."""
     hits = direct(index.signature, values)
     pairs = ladder(index.signature, values)
     return np.array(

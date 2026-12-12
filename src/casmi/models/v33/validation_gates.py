@@ -1,5 +1,3 @@
-"""Model validation shared by v33 joint training and checkpoint staging."""
-
 from __future__ import annotations
 
 import math
@@ -10,7 +8,6 @@ _RELEASE_MAXIMA = {"k_grad_max_auroc": 0.52, "swap_max_auroc": 0.52, "rival_bias
 
 
 def check_all_validation_gates(val_report: Mapping[str, Any]) -> tuple[bool, list[str]]:
-    """Verify ALL mandatory validation gates passed and are non-vacuous for a joint checkpoint."""
     failures: list[str] = []
 
     kg = val_report.get("k_grad_probe_auc") or {}
@@ -79,7 +76,6 @@ def _positive_count(value: Any) -> bool:
 
 
 def _release_failures(report: Mapping[str, Any], args: Mapping[str, Any] | None) -> list[str]:
-    """Check actual evidence independently of the trainer's configurable verdicts."""
     failures = []
 
     def valid_limit(name: str, recorded: Any) -> bool:
@@ -184,11 +180,6 @@ def _gate_failures(row: Mapping[str, Any], args: Mapping[str, Any] | None) -> li
 
 
 def checkpoint_gate_failures(ckpt: Mapping[str, Any]) -> list[str] | None:
-    """Read best.pt or the exact final epoch of last.pt, regardless of filename.
-
-    None preserves the contract of older exports and Forward initializers without
-    joint gate evidence. A joint trainer payload with skipped validation fails.
-    """
     args = ckpt.get("training_args")
     history = ckpt.get("history")
     if not isinstance(args, Mapping) or _RELEASE_MAXIMA.keys().isdisjoint(args):

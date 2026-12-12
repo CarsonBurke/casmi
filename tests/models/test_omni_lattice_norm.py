@@ -1,8 +1,3 @@
-"""`casmi.omni.lattice_norm`: the exact unseen-lattice normaliser against its oracle, `kinetics.NormaliserRows` over
-the same rows materialised (every unseen row at log weight 0), on toy packed batches: its rows are the host lattice's
-unselected rows (`casmi.omni.lattice.Lattice` drawing all of them), its torch reference and (on the GPU) its fused
-kernel give the oracle's values and gradients, its prep kernels their CPU twins', and it replays in a CUDA graph."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -46,14 +41,11 @@ BATCHES = ((np.array([0, 2, 1, 3, 5, 5, 2]), np.array([0, 3, 6, 1, 7, 8, 0])),
 
 
 def own_formulas(store, i_mol) -> np.ndarray:
-    """Each instance's molecule formula (`Lattice`'s: its store row's last formula)."""
     off = np.asarray(store.formula_off, np.int64)
     return np.asarray(store.formulas)[off[np.asarray(i_mol) + 1] - 1].astype(np.int64)
 
 
 def norm_batch(store, ps, i_mol, i_spec, sample: int = ALL):
-    """A toy batch whose shape holds the exact normaliser's box (`box_counts`), its lattice rows drawn with
-    `sample`: the shape, its buffer and its rows' count."""
     rs = holding_shape(store, ps, i_mol, i_spec)
     lat = Lattice(store, ps, sample)
     total = int(lat.counts(i_mol, i_spec).sum())
@@ -66,9 +58,6 @@ def norm_batch(store, ps, i_mol, i_spec, sample: int = ALL):
 
 
 class Setup(NamedTuple):
-    """S over a toy batch with its exact normaliser (`norm`), the expanded batch, views and index, and acquisition
-    terms, classes and an energy normaliser (random, of the scale a trained model's take)."""
-
     s: Structure
     norm: ExactLatticeNorm
     batch: dict
@@ -97,8 +86,6 @@ def setup_norm(toy, batch: int = 0, device: str = "cpu", seed: int = 0) -> Setup
 
 
 def oracle(t: Setup) -> tuple[NormaliserRows, torch.Tensor]:
-    """`NormaliserRows` over every unseen row materialised (validity left to the oracle's own `item_table`, so the
-    op's intervals are checked too), valued by the same head and psi, and those rows' table terms."""
     box = t.norm.box
     rs, u = unseen_rows(box, items=False)
     dev = u.device
@@ -112,13 +99,11 @@ def oracle(t: Setup) -> tuple[NormaliserRows, torch.Tensor]:
 
 
 def oracle_outputs(nr: NormaliserRows, terms, t: Setup):
-    """The oracle's kinetic, absmax and detected, -inf where an instance's rows hold no valid item (its -1e30)."""
     kin, absmax = nr.kinetic(terms, t.inst, t.cls)
     return _none(kin), absmax, _none(nr.detected(terms, t.inst, t.cls, t.z))
 
 
 def oracle_top(nr: NormaliserRows, terms, t: Setup) -> torch.Tensor:
-    """Per instance the oracle's largest capped logit over its rows' valid items (-inf for none)."""
     k = nr._rows(terms, t.inst, t.cls)
     row = torch.where(k.valid[..., None], k.capped, -torch.inf).flatten(1).amax(1).detach()
     return torch.full((t.inst.shape[0],), -torch.inf, device=row.device).scatter_reduce(0, k.rs, row, "amax")
@@ -130,7 +115,6 @@ def outputs(norm, terms, inst, cls, z):
 
 
 def grads(kin, det, params, seed: int = 1):
-    """Gradients of a random weighting of the finite outputs (what any loss reads)."""
     g = torch.Generator().manual_seed(seed)
     wk = torch.randn(kin.shape, generator=g).to(kin.device)
     wd = torch.randn(det.shape, generator=g).to(det.device)
@@ -154,8 +138,6 @@ def assert_matches(a, b, what: str, rtol: float, atol: float):
 
 @pytest.mark.parametrize("batch", [0, 1])
 def test_unseen_rows_are_the_host_lattices_unselected_rows(toy, batch):  # noqa: F811
-    """The device box less reach and selection, each row with a valid plain item, is per instance exactly the
-    host's unselected lattice (`Lattice` drawing all of it: its sampled rows)."""
     store, ps, _, _ = toy
     i_mol, i_spec = BATCHES[batch]
     shape, buf, _ = norm_batch(store, ps, i_mol, i_spec)
@@ -175,7 +157,6 @@ def test_unseen_rows_are_the_host_lattices_unselected_rows(toy, batch):  # noqa:
 
 
 def test_box_counts_are_the_boxes_the_device_enumerates(toy):  # noqa: F811
-    """`box_counts` per instance is the device box's: its H counts times its heavy combinations."""
     store, ps, _, _ = toy
     i_mol, i_spec = BATCHES[0]
     shape, buf, _ = norm_batch(store, ps, i_mol, i_spec)
@@ -190,7 +171,6 @@ def test_box_counts_are_the_boxes_the_device_enumerates(toy):  # noqa: F811
 
 
 def test_capacity_cut_is_prefix_closed_and_counted(toy):  # noqa: F811
-    """A box capacity short of the batch's drops instances whole from the first that does not fit, counted."""
     store, ps, _, _ = toy
     i_mol, i_spec = BATCHES[0]
     shape, buf, _ = norm_batch(store, ps, i_mol, i_spec)
@@ -207,8 +187,6 @@ def test_capacity_cut_is_prefix_closed_and_counted(toy):  # noqa: F811
 
 @pytest.mark.parametrize("batch", [0, 1])
 def test_reference_is_the_oracle(toy, batch):  # noqa: F811
-    """`_reference` (the CPU path) gives `NormaliserRows`' kinetic and detected masses over the materialised unseen
-    rows, and their gradients into psi, the head, the acquisition terms and z."""
     t = setup_norm(toy, batch)
     nr, terms = oracle(t)
     kin, absmax, det = outputs(t.norm, None, t.inst, t.cls, t.z)
@@ -223,9 +201,6 @@ def test_reference_is_the_oracle(toy, batch):  # noqa: F811
 
 
 def test_exact_check_agrees_chunks_alike_and_flags_a_gap(toy):  # noqa: F811
-    """The read-time check over every instance finds no gap in the op's outputs, whatever its chunking (one
-    instance a chunk, or all in one: alike up to the head's GEMM rounding), skips the instances not asked for, and flags an output off by more than
-    FLAG_NATS (and only it)."""
     t = setup_norm(toy, 0)
     norm, b, inst, cls, z = t.norm, t.batch, t.inst, t.cls, t.z
     with torch.no_grad():
@@ -252,8 +227,6 @@ def test_exact_check_agrees_chunks_alike_and_flags_a_gap(toy):  # noqa: F811
 
 @CUDA
 def test_prep_kernels_are_their_cpu_twins(toy):  # noqa: F811
-    """`lattice_combos` and `lattice_hv` (and its backward) on the GPU are their CPU implementations' (the
-    intervals as H-count sets: an empty one has many spellings)."""
     box = setup_norm(toy, 0, "cuda").norm.box
     cbox = setup_norm(toy, 0, "cpu").norm.box
     assert torch.equal(box.gc.cpu(), cbox.gc)
@@ -282,8 +255,6 @@ def test_prep_kernels_are_their_cpu_twins(toy):  # noqa: F811
 @CUDA
 @pytest.mark.parametrize("batch", [0, 1])
 def test_fused_kernel_is_the_oracle(toy, batch):  # noqa: F811
-    """The fused kernel's kinetic and detected masses and gradients against the oracle's (values 1e-5, gradients
-    1e-4) and the torch reference's on the same device tables."""
     t = setup_norm(toy, batch, "cuda")
     norm, inst, cls, z = t.norm, t.inst, t.cls, t.z
     assert int(norm.overflow) == 0
@@ -311,10 +282,6 @@ def test_fused_kernel_is_the_oracle(toy, batch):  # noqa: F811
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
 @pytest.mark.parametrize(("batch", "z_shift"), [(0, 0.0), (1, 0.0), (0, -40.0)])
 def test_normalise_is_the_oracle(toy, batch, z_shift, device):  # noqa: F811
-    """`normalise` (both passes and the hook's merge in one op, one backward pass on the GPU) gives what
-    `kinetics._row_logits` composes from the oracle, its merged energy normaliser and the detected mass under it,
-    and their gradients (values 1e-5, gradients 1e-4), and sets the monitors as `kinetic` does; also where the
-    unseen rows' kinetic mass dominates z (z shifted down), so the merge's gradient runs mostly through them."""
     t = setup_norm(toy, batch, device)
     if z_shift:
         t = t._replace(z=(t.z.detach() + z_shift).requires_grad_())
@@ -337,10 +304,6 @@ def test_normalise_is_the_oracle(toy, batch, z_shift, device):  # noqa: F811
 @CUDA
 @pytest.mark.parametrize("fused", [False, True])
 def test_whole_path_replays_in_a_cuda_graph(toy, fused):  # noqa: F811
-    """The whole training path (`LatticeHead.norm`'s box and tables, both passes, the hook's merge of the kinetic
-    mass into z, and the backward into psi, the head, the acquisition terms and z; as `normalise` or as its three
-    steps) captured once replays a new step's psi, acquisition terms and z (copied into the static inputs) to the
-    eager values and gradients, bit for bit: no host sync or host constant in the step."""
     t = setup_norm(toy, 0, "cuda")
     head = t.s.lattice
     psi, inst, z = (x.detach().clone().requires_grad_() for x in (t.norm.psi, t.inst, t.z))
@@ -377,8 +340,6 @@ def test_whole_path_replays_in_a_cuda_graph(toy, fused):  # noqa: F811
 
 
 def test_box_is_full_precision_under_autocast(toy):  # noqa: F811
-    """`lattice_box` and the tables under the trainer's bf16 autocast are what they are without it (the isotope
-    sums float32, as the oracle's): the op owns its precision."""
     t = setup_norm(toy, 0)
     head = t.s.lattice
     with torch.no_grad():

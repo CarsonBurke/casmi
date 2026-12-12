@@ -1,6 +1,3 @@
-"""Exact candidate burden if only an isolated encoded neutral token reaches search."""
-
-
 import numpy as np
 import polars as pl
 

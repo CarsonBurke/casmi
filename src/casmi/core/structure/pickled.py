@@ -1,26 +1,3 @@
-"""Drawn graphs and inverse fingerprints of parsed molecules, read from RDKit's own serialisation in numba.
-
-`casmi.structure.graph.drawn_graph` and `casmi.inverse.fingerprint.fingerprint_mol` read a molecule through RDKit's
-Python API, a call an atom or bond: ~.12 and ~.20 ms a structure of a worker's time. `records` reads the same facts
-from `Mol.ToBinary()` (the molecule as RDKit holds it: its atoms with their computed valences and hybridisation,
-its bonds, the rings its parse found) and computes both records of a chunk of molecules in one numba call, equal to
-those functions' byte for byte:
-  - the drawn graph (`drawn_graph`'s nine atom and three bond features, in RDKit's atom and bond order);
-  - the count fingerprint (`fingerprint_mol`): RDKit's Morgan (radius 3, 4096 bits), atom-pair (2048) and
-    topological-torsion (1024) generators at their defaults. Their atom invariants, their 32-bit boost
-    `hash_combine` hashing and their environment rules (Morgan's dedup of equal bond neighbourhoods, atom pairs at
-    topological distance 1-30, torsions over the 4-atom paths of non-hydrogen atoms, 3-rings closed included) are
-    RDKit 2026.03's, read from its sources (MorganGenerator.cpp, AtomPairGenerator.cpp,
-    TopologicalTorsionGenerator.cpp, FingerprintUtil.cpp, Subgraphs.cpp).
-What the reader does not cover, it hands back (`status` FALLBACK) and `records` makes with those functions instead:
-another pickle version (any RDKit but the 2026.03 format, 16.3), query, mapped, dummy-labelled or monomer atoms,
-isotopes, atomic number 0, bond types other than single, double, triple and aromatic, bonds with query or end-point
-data, a molecule without ring info, and an atom RDKit would reject (explicit valence below its bonds). The gate
-(data/tmp/gen_20261122/fastfeat/gate) and `tests/core/test_pickled.py` hold it equal on real structures.
-
-Torch-free, like every module a record worker imports.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -83,13 +60,11 @@ ONE = np.uint64(1)
 
 @njit(inline="always")
 def _combine(seed, v):
-    """gboost::hash_combine on 32-bit hashes (both < 2**32, as uint64)."""
     return (seed ^ ((v + GOLDEN + (seed << U6) + (seed >> U2)) & M32)) & M32
 
 
 @njit(inline="always")
 def _u32(v):
-    """An int as the uint32 it is cast to (as uint64)."""
     return np.uint64(v & 0xFFFFFFFF)
 
 
@@ -106,7 +81,6 @@ def _index(b, p, wide):
 
 @njit(cache=True)
 def _parse(b, p, q):
-    """The atoms, bonds and ring counts of the pickle b[p:q], or ok False where the reader does not cover it."""
     z8 = np.zeros(0, np.int64)
     fail = (False, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8, z8)
     if q - p < 30 or not (b[p] == 0xEF and b[p + 1] == 0xBE and b[p + 2] == 0xAD and b[p + 3] == 0xDE):
@@ -268,8 +242,6 @@ def _set_hash(words):
 
 @njit(cache=True)
 def _morgan(n, m, anum, charge, toths, deg, nring, nb_off, nb_atom, nb_bond, btype, counts, touched, nt):
-    """MorganEnvGenerator at radius 3 with MorganAtomInvGenerator's connectivity invariants and the bond types as
-    bond invariants: every environment's bit (its code modulo 4096) counted into `counts`."""
     size = np.uint64(FP_MORGAN)
     cur = np.zeros(n, np.uint64)
     for a in range(n):
@@ -354,7 +326,6 @@ def _morgan(n, m, anum, charge, toths, deg, nring, nb_off, nb_atom, nb_bond, bty
 
 @njit(inline="always")
 def _atom_code(a, anum, arom, hyb, nexh, expv, deg):
-    """AtomPairs::getAtomCode(atom, 0, false), or -1 where numPiElectrons would fail RDKit's invariant."""
     if arom[a]:
         npi = 1
     elif hyb[a] != SP3:
@@ -368,8 +339,6 @@ def _atom_code(a, anum, arom, hyb, nexh, expv, deg):
 
 @njit(cache=True)
 def _pairs_torsions(n, m, anum, code, bu, bv, nb_off, nb_atom, counts, touched, nt):
-    """The atom-pair (AtomPairEnvGenerator: pairs at topological distance 1-30) and torsion (the 4-atom paths of
-    non-hydrogen atoms, simple or closing a 3-ring, codes less 2 for the torsion correction) environments' bits."""
     pair_size, tt_size = np.uint64(FP_PAIR), np.uint64(FP_TORSION)
     dist = np.full(n, -1, np.int64)
     queue = np.zeros(n, np.int64)
@@ -447,8 +416,6 @@ def _pairs_torsions(n, m, anum, code, bu, bv, nb_off, nb_atom, counts, touched, 
 
 @njit(cache=True)
 def _chunk(b, off, want_drawn, want_fp):
-    """Each pickle's status, drawn graph (where `want_drawn[i]`) and fingerprint (where `want_fp`), as CSR
-    columns; a record's entries are empty where it falls back."""
     k = len(off) - 1
     status = np.zeros(k, np.uint8)
     na = nb = nf = 0
@@ -525,10 +492,6 @@ def _chunk(b, off, want_drawn, want_fp):
 
 def records(mols: Sequence[Chem.Mol | None], drawn: bool | Sequence[bool] = True,
             fp: bool = True) -> tuple[list | None, list | None]:
-    """(`drawn_graph` of each molecule, `fingerprint_mol` of each), each a list in `mols`' order: the graphs where
-    `drawn` (True, or per molecule; None where not asked, no list where none is), the fingerprints where `fp` (else
-    no list). A molecule the pickle reader does not cover, or every one under another RDKit than `RDKIT_VERSION`,
-    is made by those functions."""
     want = np.broadcast_to(np.asarray(drawn, np.bool_), (len(mols),))
     if rdkit.__version__ == RDKIT_VERSION:
         bins = [b"" if m is None else m.ToBinary() for m in mols]

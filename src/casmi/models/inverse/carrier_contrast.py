@@ -1,5 +1,3 @@
-"""Charge distributions learned under matched interventions on observed fragment assignments."""
-
 from __future__ import annotations
 
 import torch
@@ -14,7 +12,6 @@ def opposite(x):
 
 
 def comparison(pred, counts, scores, groups, target, top=8):
-    """Score the swap only at true subprecursor contacts shared at the same two multiplicities."""
     y = target[:, None]
     valid = groups == groups.gather(1, y)
     candidate = torch.arange(scores.size(1), device=scores.device)[None]
@@ -49,7 +46,6 @@ def loss(signal, counts, scores, groups, target, *, top=8):
 
 
 def enrichment(flux, fraction):
-    """Retained and complementary occupancy relative to atom fractions, 10% mobile."""
     part = fraction.float()[:, None]
     keep = 0.9 * flux / part.clamp_min(1 / 128)
     lose = -0.9 * flux / (1 - part).clamp_min(1 / 128)

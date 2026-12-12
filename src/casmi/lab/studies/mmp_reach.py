@@ -1,46 +1,3 @@
-"""Can substituents read from the data reach natural products first reported after a cutoff?
-
-`casmi.studies.temporal_reach` rolls the structure database back to a year and finds that the one-edit grammar
-(`casmi.generate.edits`, 14 hand-written groups) reaches .275 of the natural products reported later. Here the
-groups are read from the world instead (ABLATIONS.md, "Pre-registration B"). Every world natural product is cut
-at each acyclic single bond between heavy atoms and at each hydrogen on a heavy atom; a cut is a core carrying
-an attachment mark and the substituent that was on it (`cut`). The vocabulary is the substituents found on at
-least `--min-cores` distinct world cores. A target is reached by one exchange when one of its cuts has a core
-with at least half of its heavy atoms that some other world molecule carries with another substituent on the
-same mark, and a substituent in the vocabulary. The exchange is read as `removed` (the world molecule has a
-group where the target has H), `added` (H where the target has a group), `exchanged` (group for group) or
-`moved` (the same core unmarked: the world molecule carries its group on another atom).
-
-The world is the natural products the grammar seeds from: in COCONUT or LOTUS, and either dated before the
-year or with a CID at or below the cut (`world_structures`; the predicate of `temporal_reach.world_lookup`).
-`temporal_reach` splits world from targets by the standard InChIKey block, so a target's stereoisomers are never
-in the world but a tautomer under another key can be; a seed with the molecule's own `metric_key` never counts
-here, and `known` and `tautomer_known` say which sample molecules the world already holds. The vocabulary
-counts a molecule sees leave out the cores that only world molecules of its own key carry (`own_counts`).
-
-Molecules are cut as the stereo-free canonical tautomer that `casmi.chem.metric_key` hashes, and cores and
-substituents are compared as canonical SMILES of that form. Two drawings of one molecule therefore cut alike,
-but a core whose preferred tautomer changes with its substituent does not match as a string. Matches are kept
-by how they were found: `form` when the two cores are one string, `key` when coupling the seed's core with the
-molecule's substituent gives the molecule's `metric_key` (`exchange_by_key`; cores of one element graph and
-formula). A generator that cuts the seed's canonical form may be unable to make an `added` found by key,
-because that form need not carry the hydrogen the substituent replaces: `rebuild` hands such a generator the
-seed's database SMILES and the substituent and keys what it makes. Every other match was found on a cut of
-the seed's form, so `rebuild` is no second check of those. Reach with the key path is the upper figure for
-such a generator, reach without the `added` it does not make the lower.
-Two exchanges are matched as strings only. Not unified, so missed rather than falsely reached: charge-separated
-or protonation variants of one group (a sulfate and its anion are two substituents), and isotope labels.
-
-    python -m casmi.studies.mmp_reach index --years Y --out OUT    # world molecules and cuts, in shards
-    python -m casmi.studies.mmp_reach reach --sample S --out OUT   # one exchange; neighbours
-    python -m casmi.studies.mmp_reach pairs --out OUT              # world cores under two marks, in shards
-    python -m casmi.studies.mmp_reach cost --out OUT               # products a generator emits per target
-    python -m casmi.studies.mmp_reach report --out OUT
-
-`index` and `pairs` stop after `--minutes` and resume from the shards already written; `reach` resumes from
-the tables under OUT/stages.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -88,13 +45,10 @@ ONE_FORM = pl.any_horizontal("removed_form", "added_form", "exchanged_form")
 
 
 def graph(smiles: str) -> str:
-    """The structure's atoms and connections alone: bond orders, hydrogens and charges erased, attachment marks
-    kept. Tautomers share it, so it is a cheap screen before two structures' keys are compared."""
     return rdMolHash.MolHash(Chem.MolFromSmiles(smiles), rdMolHash.HashFunction.ElementGraph)
 
 
 def double_sites(mol: Chem.Mol) -> Iterator[tuple[tuple[int, ...], tuple[int, ...], frozenset[int]]]:
-    """(bonds, hydrogens, the core's atoms) of every cut of two substituents off one core."""
     bonds, hydrogens = sites(mol)
     everything = frozenset(range(mol.GetNumAtoms()))
     side = {}
@@ -122,9 +76,6 @@ CUTS = {"id": pl.UInt32, "core": pl.String, "sub": pl.String, "n_core": pl.UInt1
 
 
 def _single(task: tuple[int, str]) -> tuple[tuple | None, list[tuple]]:
-    """A structure's MOLS row and its single cuts' CUTS rows. `free` is the core without its mark (the mark
-    read as H) and `core_graph` the `graph` of the marked core; both are written for cuts at bonds only (at a
-    hydrogen the free core is the molecule itself)."""
     i, smiles = task
     std = standardise(smiles)
     if std is None:
@@ -141,7 +92,6 @@ def _pool(workers: int) -> mp.pool.Pool:
 
 
 def cut_tables(structures: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """(MOLS, CUTS) of `structures` (id, smiles); a structure `standardise` rejects is in neither."""
     mols, cuts = [], []
     with _pool(workers) as pool:
         for mol, rows in pool.imap_unordered(_single, structures.select("id", "smiles").iter_rows(), chunksize=16):
@@ -159,8 +109,6 @@ def _write(frame: pl.DataFrame, path: Path) -> None:
 
 
 def _staged(path: Path, build: Callable[[], pl.DataFrame]) -> pl.DataFrame:
-    """The table at `path`, built and written if it is not there, so that a command stopped at a time limit
-    resumes. The caller names the directory after the inputs."""
     if not path.exists():
         started = time.monotonic()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -170,7 +118,6 @@ def _staged(path: Path, build: Callable[[], pl.DataFrame]) -> pl.DataFrame:
 
 
 def _missing(directory: Path, name: str, shards: int, started: float, minutes: float) -> Iterator[tuple[int, Path]]:
-    """The shards of `name` not yet written, until the time is spent."""
     directory.mkdir(parents=True, exist_ok=True)
     todo = [(i, directory / f"{name}-{i:03d}.parquet") for i in range(shards)]
     todo = [(i, p) for i, p in todo if not p.exists()]
@@ -182,10 +129,6 @@ def _missing(directory: Path, name: str, shards: int, started: float, minutes: f
 
 
 def world_structures(years: pl.DataFrame, year: int, cid_cut: int) -> pl.DataFrame:
-    """(id, ik14, smiles) of the natural products in `temporal_reach`'s strict world, the one its seeds are looked
-    up in (`world_lookup`): COCONUT or LOTUS structures with a PubChem CID up to `cid_cut` or a reference dated
-    before `year`. Most have no dated reference, so this is wider than the dated structures its targets and
-    controls are drawn from. The database has one row per ik14."""
     con = duckdb.connect()
     con.register("y", years.to_arrow())
     return con.execute(f"""
@@ -196,19 +139,15 @@ def world_structures(years: pl.DataFrame, year: int, cid_cut: int) -> pl.DataFra
 
 
 def world_digest(out: Path) -> str:
-    """A digest of the names and sizes of the index's shards."""
     shards = sorted((out / "world").glob("*.parquet"))
     return hashlib.sha1("".join(f"{p.name}:{p.stat().st_size};" for p in shards).encode()).hexdigest()[:12]
 
 
 def seal(out: Path, molecules: int) -> None:
-    """Marks the index whole, with the number of world molecules it was to cut."""
     (out / "world/index.json").write_text(json.dumps({"molecules": molecules, "digest": world_digest(out)}))
 
 
 def world_tables(out: Path) -> tuple[pl.LazyFrame, pl.LazyFrame]:
-    """The index: world molecules (MOLS with ik14 and the database SMILES) and their single cuts. A world with
-    shards missing reaches less, so an index that is not sealed, or changed since, is refused."""
     sealed = out / "world/index.json"
     if not sealed.exists() or json.loads(sealed.read_text())["digest"] != world_digest(out):
         raise RuntimeError(f"the index under {out} is incomplete or has changed since it was sealed: run `index`")
@@ -216,14 +155,12 @@ def world_tables(out: Path) -> tuple[pl.LazyFrame, pl.LazyFrame]:
 
 
 def _of_this_world(out: Path) -> None:
-    """Refuses `reach`'s tables under `out` if they were made from another index than the one there now."""
     made = out / "reach.json"
     if not made.exists() or json.loads(made.read_text())["world"] != world_digest(out):
         raise RuntimeError(f"the reach tables under {out} are not of its index: run `reach`")
 
 
 def vocabulary(cuts: pl.LazyFrame) -> pl.DataFrame:
-    """Per substituent, the number of distinct cores it is found on that are at least half of their molecule."""
     return (cuts.filter(pl.col("n_core") >= pl.col("n_sub")).group_by("sub")
             .agg(cores=pl.col("core").n_unique(), n_sub=pl.col("n_sub").first(), formula=pl.col("sub_formula").first())
             .sort("cores", "sub", descending=[True, False]).collect())
@@ -233,9 +170,6 @@ MATCH = ("id", "kind", "core", "sub", "cores", "seed", "seed_sub", "how")
 
 
 def own_counts(sample: pl.DataFrame, cuts: pl.DataFrame, vocab: pl.DataFrame, out: Path) -> pl.DataFrame:
-    """`cuts`, the sample's, with `cores`: the vocabulary count of the cut's substituent in a world without the
-    molecules that have the sample molecule's own key (a control is in the world): the distinct world cores that
-    carry the substituent, less those only such molecules carry it on. 0 for a substituent the world lacks."""
     mols, world = world_tables(out)
     world = world.filter(pl.col("n_core") >= pl.col("n_sub")).join(mols.select("id", "key"), on="id")
     mine = (world.join(sample.lazy().select("key", sample="id"), on="key").select("sample", "core", "sub").unique()
@@ -249,13 +183,6 @@ def own_counts(sample: pl.DataFrame, cuts: pl.DataFrame, vocab: pl.DataFrame, ou
 
 
 def one_exchange(sample: pl.DataFrame, cuts: pl.DataFrame, out: Path) -> pl.DataFrame:
-    """MATCH rows: sample molecule `id` is world molecule `seed` with `sub` in place of `seed_sub` on `core`,
-    which is at least half of `id`. For `moved`, `core` is unmarked and `seed_sub`, the same group or another,
-    sat on another of its atoms.
-    `cuts` carries `own_counts`' `cores`; rows of every count are kept, the caller sets the vocabulary. No row
-    has a seed with the molecule's own key. `how` is "form": the cores are the same string, so the two
-    molecules are drawn in the same tautomer and the exchange holds by construction (`exchange_by_key` finds the
-    others)."""
     mols, world = world_tables(out)
     world = world.rename({"id": "seed", "sub": "seed_sub"}).join(mols.select(seed="id", seed_key="key"), on="seed")
     own = cuts.lazy().filter(pl.col("n_core") >= pl.col("n_sub")).join(sample.lazy().select("id", "key"), on="id")
@@ -274,19 +201,15 @@ def one_exchange(sample: pl.DataFrame, cuts: pl.DataFrame, out: Path) -> pl.Data
 
 
 def _product_smiles(task: tuple[str, str]) -> str | None:
-    """The canonical SMILES of a core with a substituent on its mark."""
     return couple(task[0], (task[1],))
 
 
 def _product_key(task: tuple[str, str]) -> str | None:
-    """The key of a core with a substituent on its mark."""
     product = couple(task[0], (task[1],))
     return metric_key(product) if product is not None else None
 
 
 def _keyed(pool: mp.pool.Pool, frame: pl.DataFrame, core: str, sub: str | None = None) -> pl.DataFrame:
-    """`frame` with `product_key`: the key of its `core` column's core with the `sub` column's substituent on
-    its mark or, without `sub`, of the `core` column's structure as it is. Each distinct product is keyed once."""
     by = [core] if sub is None else [core, sub]
     distinct = frame.select(by).unique()
     keys = pool.map(metric_key, distinct[core], chunksize=32) if sub is None else pool.map(_product_key, distinct.iter_rows(), chunksize=32)
@@ -294,19 +217,6 @@ def _keyed(pool: mp.pool.Pool, frame: pl.DataFrame, core: str, sub: str | None =
 
 
 def exchange_by_key(sample: pl.DataFrame, cuts: pl.DataFrame, out: Path, min_cores: int, workers: int) -> pl.DataFrame:
-    """MATCH rows with `how` "key" for the one exchanges that hold between tautomers: the seed is drawn in
-    another form than the molecule, so their cores differ as strings. Each is judged by `metric_key`, after a
-    screen by formula and `graph`, which tautomers share:
-
-    - `added`: the molecule's core with H on its mark has a world molecule's key;
-    - `removed`: a world molecule's core with H on its mark has the molecule's key;
-    - `exchanged`: a world core of the same graph and formula, with the molecule's substituent on its mark,
-      has the molecule's key. (The mark is on the same atom; a group that sits on another atom of the seed's
-      form than of the molecule's is found for the H kinds only.)
-
-    The atoms off the mark are the same in number on both sides, so a seed that differs in protonation, which
-    the key does not see, is not one. Only substituents on `min_cores` world cores are tried. The H kinds
-    find `one_exchange`'s rows of such substituents again; `exchanged` never does, its cores differ."""
     mols, world = world_tables(out)
     seeds = mols.select(seed="id", seed_key="key", seed_graph="graph", seed_formula="formula")
     world = world.filter(pl.col("free").is_not_null()).rename({"id": "seed", "sub": "seed_sub"}).join(seeds, on="seed")
@@ -347,10 +257,6 @@ def exchange_by_key(sample: pl.DataFrame, cuts: pl.DataFrame, out: Path, min_cor
 
 
 def _rebuilt(task: tuple[str, str, str, str]) -> bool:
-    """Whether a generator that is given the seed's database SMILES and the substituent makes the molecule with
-    `key`: it cuts the seed as the index does and puts `sub` in place of another substituent on the cores whose
-    formula `need` fits the molecule's. The molecule's own cut is not used, so a seed drawn in a tautomer that
-    has no H where the substituent goes fails."""
     smiles, sub, need, key = task
     std = standardise(smiles)
     if std is None:
@@ -360,9 +266,6 @@ def _rebuilt(task: tuple[str, str, str, str]) -> bool:
 
 
 def rebuild(matches: pl.DataFrame, sample: pl.DataFrame, cuts: pl.DataFrame, out: Path, tries: int, workers: int) -> pl.DataFrame:
-    """(id, seed, built): `_rebuilt` for up to `tries` seeds per molecule of `matches`, which are the `added`
-    exchanges found by key. Those are the only ones a generator working on the seed's canonical form can miss:
-    every other match was found on a cut of that form."""
     tried = matches.select("id", "seed", "sub").unique().sort("id", "seed", "sub").group_by("id", maintain_order=True).head(tries)
     formulas = cuts.select("sub", "sub_formula").unique()
     seeds = world_tables(out)[0].select(seed="id", seed_smiles="smiles").collect()
@@ -376,8 +279,6 @@ def rebuild(matches: pl.DataFrame, sample: pl.DataFrame, cuts: pl.DataFrame, out
 
 
 def neighbours(sample: pl.DataFrame, out: Path, k: int, workers: int) -> pl.DataFrame:
-    """(id, seed, rank, tanimoto): the `k` world natural products nearest each sample molecule by Morgan
-    fingerprint (`casmi.chem`), molecules with its own key left out."""
     world = world_tables(out)[0].select("id", "smiles", "key").collect()
     fp = morgan_fingerprints(world["smiles"].to_list(), workers)
     bits = np.bitwise_count(fp).sum(1, dtype=np.int32)
@@ -395,7 +296,6 @@ def neighbours(sample: pl.DataFrame, out: Path, k: int, workers: int) -> pl.Data
 
 
 def _tautomers(task: tuple[int, str]) -> list[tuple[int, str]]:
-    """(id, ik14) of every tautomer the metric's enumerator gives for a structure."""
     i, smiles = task
     mol = Chem.MolFromSmiles(smiles)
     Chem.RemoveStereochemistry(mol)
@@ -406,9 +306,6 @@ def _tautomers(task: tuple[int, str]) -> list[tuple[int, str]]:
 
 
 def tautomer_known(sample: pl.DataFrame, years: pl.DataFrame, year: int, cid_cut: int, workers: int) -> pl.DataFrame:
-    """(id, tautomer_known): a tautomer of the molecule, under another ik14, is in the strict world. This is
-    the leak `temporal_reach` leaves open: it dates and looks up structures by ik14, which stereoisomers share
-    and tautomers need not."""
     with _pool(workers) as pool:
         rows = [r for part in pool.imap_unordered(_tautomers, sample.select("id", "smiles").iter_rows(), chunksize=8)
                 for r in part]
@@ -474,8 +371,6 @@ def _hashes(strings: Sequence[str]) -> np.ndarray:
 
 
 def _doubles(task: tuple[int, str]) -> list[tuple]:
-    """(id, core, the two substituents sorted, the core's formula) of a molecule's cuts of two substituents off
-    a core with at least half of its heavy atoms."""
     i, smiles = task
     mol = Chem.MolFromSmiles(smiles)
     rows = set()
@@ -494,8 +389,6 @@ def _want(hashes: np.ndarray, elements: frozenset[str]) -> None:
 
 
 def _double_cores(task: tuple[int, str]) -> list[tuple[int, str]]:
-    """(seed, core) of a world molecule's cuts of two substituents whose core is one a sample molecule wants.
-    Cores of other formulas are not written out."""
     seed, smiles = task
     hashes, elements = _WANTED
     mol = Chem.MolFromSmiles(smiles)
@@ -561,12 +454,6 @@ def pairs(args: argparse.Namespace) -> None:
 
 
 def cost(args: argparse.Namespace) -> None:
-    """Per target one exchange reaches, what a generator makes with the target's formula from two sets of seeds:
-    `near`, the nearest world molecules, exchanging at any of their cuts; and `shared`, every world molecule
-    that carries a marked core of at least half the target, exchanging on that core. Counted as (core,
-    substituent) pairs and as distinct product SMILES for every target and, for the `near` products of
-    `--n-keyed` of them, as distinct keys. Tautomers are one key and can be several SMILES, so the SMILES
-    count bounds the keys from above; keying is the slow part."""
     _of_this_world(args.out)
     sample = pl.read_parquet(args.out / "sample.parquet")
     reached = sample.filter((pl.col("group") == "target") & ONE).select("id", "formula", "key")
@@ -655,11 +542,6 @@ def _binned(column: str) -> pl.Expr:
 
 
 def reach_tables(sample: pl.DataFrame) -> dict[str, pl.DataFrame]:
-    """The reach tables of the per-molecule frame `reach` writes, joined with `pairs`' when it has run. In a
-    row's name, "same form" counts only seeds whose core is the molecule's as a string; `removed` is a world
-    molecule that carries a group where the molecule has H, `added` one that has H where it has a group. "Made
-    on the seeds' canonical form" leaves out the `added` found by key that `rebuild` does not make; it is no
-    second check of the others."""
     groups = pl.col("group")
     rates = {"n": pl.len(),
              **{f"{k}, same form": pl.col(f"{k}_form").mean() for k in KINDS},
@@ -697,10 +579,6 @@ def reach_tables(sample: pl.DataFrame) -> dict[str, pl.DataFrame]:
 
 
 def cost_tables(cost: pl.DataFrame) -> dict[str, pl.DataFrame]:
-    """Per seed set and vocabulary count, the products a generator makes with the target's formula, in three
-    counts that are not to be compared across tables: distinct keys (keyed targets, `near` only), distinct
-    SMILES (tautomers apart: at least the keys) and (core, substituent) pairs (a product once per way of making
-    it), with whether the truth is one."""
     keyed = cost.filter("keyed")
 
     def rows(frame: pl.DataFrame, sets: tuple[str, ...], count: str, truth: str | None) -> pl.DataFrame:

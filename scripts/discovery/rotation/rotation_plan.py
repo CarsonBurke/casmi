@@ -1,5 +1,3 @@
-"""A formula-local permutation shared by 24 passes of the catalogue trainer."""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +20,6 @@ def require(ok, message):
 
 
 def geometry(bank):
-    """Local tape offsets use formula order, emitted rows use physical order."""
     sizes = np.minimum(bank.population, EPOCHS * fixed.K)
     tail = sizes - np.diff(bank.off)
     groups = np.argsort(bank.rep_start)
@@ -41,7 +38,6 @@ def geometry(bank):
 
 
 def _sample(vector, size, first, excluded, length):
-    """Condition on the old subset. Reorder its rows before a partial wrap."""
     holes = np.sort(np.r_[first, excluded])
     require(
         not len(holes) or (holes[0] >= 0 and holes[-1] < size and np.all(np.diff(holes) > 0)),
@@ -63,7 +59,6 @@ def _sample(vector, size, first, excluded, length):
 
 
 def sample(bank, excluded):
-    """The old witness list uses the concatenated native group intervals."""
     native = np.r_[np.int64(0), bank.native.cumsum()]
     cuts = np.searchsorted(excluded, native)
     require(

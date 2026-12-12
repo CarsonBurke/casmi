@@ -1,10 +1,3 @@
-"""Host-only, lazy disk backing for Heavy3CutMolStore.
-
-A heavy row is immutable for the lifetime of a molstore generation. A lock per
-bucket serialises concurrent cold misses across threads and jobs. Hits need no
-lock. The atomic rename publishes the whole checked record at once.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -62,7 +55,6 @@ def _algorithm() -> str:
 
 
 def _from_suffix(store, row, extra, index, af, bd, bf, hy) -> ms.MolRecord:
-    """Reassemble the raw prefix from the depth-two base and exact overflow_k3_v1 suffix."""
     cap = max(store.raw_cap, store.max_fragments)
     start, end = store.frag_off[row : row + 2]
     a = slice(start, min(end, start + cap))

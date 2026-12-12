@@ -1,5 +1,3 @@
-"""Enumerate vertex subsets independently of the device cut representations."""
-
 import torch
 
 from casmi import usage

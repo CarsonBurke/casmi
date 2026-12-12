@@ -1,5 +1,3 @@
-"""Issue native graphs, physical coordinates and alias tokens without answer access."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

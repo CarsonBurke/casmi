@@ -1,5 +1,3 @@
-"""Private assignment of source IDs to metric keys after the immutable raw scan projection."""
-
 from __future__ import annotations
 
 import hashlib

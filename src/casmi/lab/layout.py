@@ -1,31 +1,3 @@
-"""Where each file of the repository belongs, the import contract between `casmi`'s layers, and the tool that puts
-files where they belong.
-
-`casmi` is five layers. A module imports only from its own layer and those below it; `models` and `pipeline` are
-peers and may import each other:
-
-    lab        the research harness: studies and this layout
-    pipeline   models composed into a ranking and a submission: retrieval stages, rankers, fusion, serving engines
-    models     the learned and physical models: forward, inverse, omni, e2s, writers and the rest
-    nn         training machinery: transformer blocks, optimisers, CUDA graphs, batch buffers, checkpoints
-    core       the domain and its data: chemistry, spectra, structures, stores, caches, the metric, evaluation panels
-
-Outside `src`:
-
-    scripts/discovery/<prefix>/   a discovery script `<prefix>_<rest>.py` (its arm's first word); a script named
-                                  exactly `<prefix>.py` is the group's `__init__.py`
-    tests/<area>/                 a test file under the layer it tests (`TEST_AREAS`, `test_area`)
-    docs/history/                 a dated snapshot (`<name>-YYYY-MM-DD.md`); docs/ keeps the maintained documents
-
-The move kept every moved file's bytes, so the digests that pin experiment artefacts to their code still hold, and
-git sees each move as a rename; a former module name still imports (`casmi._moved`). Only what a move breaks was
-edited: a path climbed to from `__file__` past the moved unit, and a repository path written in a string.
-
-    python -m casmi.lab.layout check     # what tests/lab/test_layout.py checks: placement and the layer contract
-    python -m casmi.lab.layout move      # put every misplaced file where it belongs (repeatable)
-    python -m casmi.lab.layout rewrite   # rename former module names to current ones in code and docs
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -94,7 +66,6 @@ def tracked(root: Path = ROOT) -> list[str]:
 
 
 def layer_of(module: str) -> str | None:
-    """The layer of a `casmi` module named either way (`casmi.chem`, `casmi.core.chem`), else None."""
     parts = _moved.canonical(module).split(".")
     if len(parts) >= 2 and parts[0] == "casmi" and parts[1] in LAYERS:
         return parts[1]
@@ -102,13 +73,11 @@ def layer_of(module: str) -> str | None:
 
 
 def discovery_group(stem: str) -> str | None:
-    """The group directory of the discovery script `stem` (its first word), or None when it has none."""
     prefix = stem.split("_", 1)[0]
     return prefix if prefix and prefix.isidentifier() else None
 
 
 def place_src(path: str) -> str | None:
-    """Where the file at src/casmi/<top>... belongs, if elsewhere."""
     parts = path.split("/")
     if parts[:2] != ["src", "casmi"] or len(parts) < 3 or parts[2] in SRC_KEEP:
         return None
@@ -119,7 +88,6 @@ def place_src(path: str) -> str | None:
 
 
 def place_discovery(path: str) -> str | None:
-    """Where a file directly in scripts/discovery/ belongs, if elsewhere."""
     parts = path.split("/")
     if "/".join(parts[:2]) != DISCOVERY or len(parts) != 3 or parts[2] == "__init__.py":
         return None
@@ -136,7 +104,6 @@ _REF = re.compile(r"\bcasmi(?:\.[A-Za-z_][A-Za-z0-9_]*)+|from casmi import ([A-Z
 
 
 def test_area(path: str, text: str) -> str:
-    """The area of tests/ a test file belongs to: what it tests, read from its name and what it imports."""
     name = PurePosixPath(path).name
     if name.startswith("test_discovery") or "scripts.discovery" in text or "scripts/discovery" in text:
         return "discovery"
@@ -157,7 +124,6 @@ def test_area(path: str, text: str) -> str:
 
 
 def place_test(path: str, root: Path = ROOT) -> str | None:
-    """Where a test file directly in tests/ belongs, if elsewhere; helpers and the conftest stay."""
     parts = path.split("/")
     if parts[0] != "tests" or len(parts) != 2 or not parts[1].startswith("test_") or not parts[1].endswith(".py"):
         return None
@@ -168,7 +134,6 @@ ENTRY = ("AGENTS.md", "ABLATIONS.md", "docs/README.md", "docs/STATE.md")
 
 
 def current_docs(root: Path = ROOT) -> frozenset[str]:
-    """The docs/ files an entry point links to or names: maintained, whatever their name says."""
     out = set()
     for entry in ENTRY:
         if (f := root / entry).exists():
@@ -179,7 +144,6 @@ def current_docs(root: Path = ROOT) -> frozenset[str]:
 
 
 def place_doc(path: str, current: frozenset[str] = frozenset()) -> str | None:
-    """A dated snapshot directly in docs/ that no entry point names belongs in docs/history/."""
     parts = path.split("/")
     if (parts[0] != "docs" or len(parts) != 2 or parts[1] in DOCS_KEEP or not DATED.search(parts[1])
             or parts[1] in current):
@@ -188,7 +152,6 @@ def place_doc(path: str, current: frozenset[str] = frozenset()) -> str | None:
 
 
 def plan(root: Path = ROOT) -> dict[str, str]:
-    """Every tracked file not where it belongs -> where it belongs."""
     out, current = {}, current_docs(root)
     for p in tracked(root):
         new = place_src(p) or place_discovery(p) or place_test(p, root) or place_doc(p, current)
@@ -198,7 +161,6 @@ def plan(root: Path = ROOT) -> dict[str, str]:
 
 
 def _unit(old: str) -> str:
-    """The unit a file moved with: its src package (moved whole), else the file itself."""
     parts = old.split("/")
     if parts[:2] == ["src", "casmi"] and len(parts) > 3:
         return "/".join(parts[:3])
@@ -206,24 +168,15 @@ def _unit(old: str) -> str:
 
 
 def _byte_col(line: str, col: int) -> int:
-    """The character index in `line` of ast's UTF-8 byte offset `col`."""
     return len(line.encode()[:col].decode(errors="replace"))
 
 
 class Chain:
-    """A path climbed to from `__file__`: `levels` climbed, the `node` of the last climb (which spans the whole
-    expression) and its `kind` (`parent`, `parents` with index `k`, `dirname`, `with_name`), the expression `base`
-    it climbed from, and the node `outer` that uses it. `Path(__file__).parent` climbs 1, `.parents[k]` k + 1,
-    `os.path.dirname(...)` 1 and `.with_name(...)` 1; `.resolve()`, `.absolute()` and `os.path.abspath/realpath`
-    climb none."""
-
     def __init__(self, levels, node, kind, k, base, outer):
         self.levels, self.node, self.kind, self.k, self.base, self.outer = levels, node, kind, k, base, outer
 
 
 def file_chains(source: str) -> Iterator[Chain]:
-    """Each climb from a file's own path: `__file__`, or a name bound to it alone (`here = Path(__file__).resolve()`,
-    then `here.parents[2]`), through `parent`, `parents[k]`, `dirname` or `with_name`."""
     tree = ast.parse(source)
     parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     wraps = {"Path", "PurePath", "PosixPath", "PurePosixPath", "abspath", "realpath", "normpath", "fspath", "str"}
@@ -284,7 +237,6 @@ def file_chains(source: str) -> Iterator[Chain]:
 
 
 def _apply(lines: list[str], edits: list[tuple[int, int, int, int, str]]) -> str:
-    """`lines` with each (line, col, end line, end col, text) span replaced, ast offsets in UTF-8 bytes."""
     for l0, c0, l1, c1, text in sorted(edits, reverse=True):
         first, last = lines[l0 - 1], lines[l1 - 1]
         lines[l0 - 1:l1] = [first[:_byte_col(first, c0)] + text + last[_byte_col(last, c1):]]
@@ -296,16 +248,6 @@ def _span(node: ast.AST, text: str) -> tuple[int, int, int, int, str]:
 
 
 def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | None = None) -> tuple[str, list[str]]:
-    """`source` (the file moved from `old` to `new`) with each path climbed to from `__file__` past the unit it
-    moved with reaching the same directory as before, and what it could not fix.
-
-    A discovery script that found another beside it (`.with_name(x)`, `.parent / "x.py"`) is left byte-identical
-    when `x` moved into its group too, and otherwise reaches `x` by its path from the discovery directory
-    (`.parents[1].joinpath("group/x.py")`), importing nothing new: a script copied into a kernel or run on the
-    standard library alone stays so. A name that is no moved file (a payload a script writes beside itself) stays
-    beside it, and a computed name or a discovery directory kept in a variable is reported. Another sibling that
-    moved elsewhere (`moves`, the whole move's map: a test now in another area) is reached by its path from the
-    directory both shared."""
     delta = len(PurePosixPath(new).parts) - len(PurePosixPath(old).parts)
     unit = PurePosixPath(_unit(old))
     discovery = new.startswith(DISCOVERY + "/")
@@ -373,8 +315,6 @@ def fix_file_chains(source: str, old: str, new: str, moves: dict[str, str] | Non
 
 
 def drop_unused(source: str, name: str, module: str) -> str:
-    """`source` without `name` in its `from module import ...` once nothing else names it (an edit took its last
-    use)."""
     tree = ast.parse(source)
     if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(tree)):
         return source
@@ -396,7 +336,6 @@ _TOKEN = re.compile(r"(?<![\w./-])(?:src/casmi|scripts/discovery|tests|docs)/[A-
 
 
 def relocate(token: str, moves: dict[str, str]) -> str | None:
-    """Where the repository path (or glob) `token` points now, if it moved."""
     body = token.rstrip(".")
     tail = token[len(body):]
     if body in moves:
@@ -416,9 +355,6 @@ def relocate(token: str, moves: dict[str, str]) -> str | None:
 
 
 def relocate_text(text: str, moves: dict[str, str], bundle: bool = False) -> str:
-    """`text` with each repository path in it pointing where its file is now. In a file that names files by their
-    place in a staged bundle (`bundled`), only `src/casmi/...` is a repository path; a `scripts/discovery/...`
-    there is a bundle's name for a script, kept as it is (the file reads its source through `source_path`)."""
     def sub(m: re.Match) -> str:
         token = m.group(0)
         if bundle and not token.startswith("src/casmi/"):
@@ -438,7 +374,6 @@ _LINK = re.compile(r"(\]\()([^)\s#]+)(#[^)\s]*)?(\))")
 
 
 def relink(text: str, old: str, new: str, moves: dict[str, str]) -> str:
-    """Markdown `text` moved from `old` to `new`, its relative links pointing where their targets are now."""
     def fix(m: re.Match) -> str:
         target = m.group(2)
         if re.match(r"[a-z]+:", target) or target.startswith("/"):
@@ -455,16 +390,10 @@ def frozen(path: str) -> bool:
 
 
 def bundled(text: str) -> bool:
-    """Whether a file names source files by their place inside a staged bundle (`"casmi/<module>"`): such a name
-    is the bundle's layout, which must not change; the file reads its sources through `source_path`."""
     return re.search(r"[\"']casmi/[a-z0-9_]+", text) is not None
 
 
 def source_path(name: str, root: Path = ROOT) -> Path:
-    """The file, in the tree at `root`, of a source named as a bundle or pin names it: `casmi/<module>` (under
-    src/), `scripts/discovery/<stem>` or another repository path, with or without `.py`, or a dotted module name.
-    The name is read as given first, so a tree from before the move resolves too; else by where it moved. A name
-    found nowhere returns its path as given, for the caller's read to fail on."""
     root = Path(root)
     dotted = "/" not in name and not name.endswith(".py")
     rel = name.replace(".", "/") if dotted else name
@@ -496,8 +425,6 @@ exec(_spec.loader.get_code(__package__), globals())
 
 
 def group_mains(root: Path = ROOT) -> list[Path]:
-    """Write a `__main__.py` for each discovery group whose `__init__.py` is a script (a former `<prefix>.py` with a
-    main block) that has none: `python -m` cannot run a package's `__init__.py` itself. Returns those written."""
     written = []
     for init in sorted((root / DISCOVERY).glob("*/__init__.py")):
         main = init.with_name("__main__.py")
@@ -514,8 +441,6 @@ def group_mains(root: Path = ROOT) -> list[Path]:
 
 
 def retarget(root: Path, moves: dict[str, str]) -> list[str]:
-    """Point each tracked symlink to a moved file at its new place. The link itself stays (a kernel overlay's
-    `casmi/forest.py` keeps the name its kernel imports). Returns the links changed."""
     changed = []
     for entry in git("ls-files", "-s", "-z", cwd=root).split("\0"):
         if not entry.startswith("120000 "):
@@ -532,8 +457,6 @@ def retarget(root: Path, moves: dict[str, str]) -> list[str]:
 
 
 def move(root: Path = ROOT, dry_run: bool = False) -> dict[str, str]:
-    """Put every misplaced file where it belongs (`plan`), then edit what the move broke (see the module
-    docstring). Repeatable: on a tree already in place it changes nothing."""
     moves = plan(root)
     if dry_run:
         return moves
@@ -576,9 +499,6 @@ def move(root: Path = ROOT, dry_run: bool = False) -> dict[str, str]:
 
 
 def imports(root: Path = ROOT, screen: Callable[[str, bytes], bool] | None = None) -> Iterator[tuple[str, str, int]]:
-    """(importer, imported, line) for every import of a `casmi` module by a `casmi` module, at any depth,
-    both named by their current names. `screen(importer, source)`, if given, skips the files it is false for
-    unparsed: a cheap test that must hold for every file with an import of interest."""
     src = root / "src"
     for path in sorted((src / "casmi").rglob("*.py")):
         rel = path.relative_to(src).with_suffix("")
@@ -607,8 +527,6 @@ def imports(root: Path = ROOT, screen: Callable[[str, bytes], bool] | None = Non
 
 
 def _above(layer: str) -> re.Pattern[bytes]:
-    """Text in any import of a module above `layer`: its name (current or former, `casmi.models.x`, `casmi.x`),
-    `from casmi import`, or a relative import climbing out of its layer."""
     names = [n for n, rank in RANK.items() if rank > RANK[layer]]
     names += [n for n, owner in OWNER.items() if RANK[owner] > RANK[layer]]
     alt = b"|".join(re.escape(n.encode()) for n in names)
@@ -616,8 +534,6 @@ def _above(layer: str) -> re.Pattern[bytes]:
 
 
 def violations(root: Path = ROOT) -> list[str]:
-    """`importer -> imported` for each import that reaches above the importer's layer, one per pair of
-    top-level packages (`casmi.core.data -> casmi.models.inverse`)."""
     above = {layer: _above(layer) for layer in RANK}
 
     def screen(name: str, source: bytes) -> bool:
@@ -640,11 +556,6 @@ _BESIDE = re.compile(rb"parents\[1\] / \"(\w+)\"")
 
 
 def strays(root: Path = ROOT) -> Iterator[str]:
-    """Each discovery import of a script in another group by a path only the importer's group gives: `from .x
-    import` (its package is its group) or a bare `import x` (run as a file, sys.path[0] is its group). Import such a
-    script by package (`from ..<group> import x`, or `from scripts.discovery import x`, which its former name
-    resolves from anywhere), or put its group on sys.path first (`Path(__file__).resolve().parents[1] / "<group>"`):
-    a script run as a file then imports nothing it did not before."""
     base = root / DISCOVERY
     group_of: dict[str, str] = {}
     for path in base.glob("*/*.py"):
@@ -682,7 +593,6 @@ def strays(root: Path = ROOT) -> Iterator[str]:
 
 
 def unlayered(root: Path = ROOT) -> list[str]:
-    """What sits directly in src/casmi/ but in no layer: a module or package added there since `LAYERS` was written."""
     tops = set()
     for p in tracked(root):
         parts = p.split("/")
@@ -693,7 +603,6 @@ def unlayered(root: Path = ROOT) -> list[str]:
 
 
 def check(root: Path = ROOT) -> list[str]:
-    """What is out of place, and each import against the layer contract not in `ALLOWED`."""
     errors = [f"misplaced: {old} -> {new}" for old, new in plan(root).items()]
     errors += [f"in no layer: src/casmi/{top} (move it into a layer's package, or name its layer in "
                f"casmi.lab.layout.LAYERS)" for top in unlayered(root)]
@@ -721,9 +630,6 @@ def _canonical_dotted(m: re.Match) -> str:
 
 
 def rewrite_imports(source: str) -> str:
-    """`source` naming every moved module by its current name: dotted names anywhere (imports, `-m`, patch
-    targets, docs), and each `from casmi import a, b` / `from scripts.discovery import a, b` split by where its
-    names now live."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -748,7 +654,6 @@ def rewrite_imports(source: str) -> str:
 
 
 def rewrite(root: Path = ROOT, paths: Iterable[str] | None = None) -> list[str]:
-    """Rename former module names to current ones in every tracked text file outside `FROZEN`; the changed files."""
     changed = []
     for path in paths or tracked(root):
         if frozen(path) or path == "src/casmi/_moved.py":
@@ -772,8 +677,6 @@ def _sha(data: bytes) -> str:
 
 
 def _pin(text: str, swap: dict[str, tuple[str, int, int]]) -> str:
-    """`text` with each digest in `swap` (old digest -> new digest, old size, new size) replaced, and an old size
-    pinned beside it (`bytes`/`size`, within a line either side of the digest) replaced by the new."""
     out = _SHA.sub(lambda m: swap[m.group(0)][0] if m.group(0) in swap else m.group(0), text)
     for new, size, now in {v for k, v in swap.items() if k in text}:
         if size == now:
@@ -785,14 +688,6 @@ def _pin(text: str, swap: dict[str, tuple[str, int, int]]) -> str:
 
 
 def repin(base: str, root: Path = ROOT) -> list[dict]:
-    """Point every sha256 pin of a file the layout edited at its current bytes, and write the ledger.
-
-    A file moved with a path anchor (`Path(__file__).parents[2]`) or an import fixed has new bytes; a pin of its
-    former bytes (a script checking the code it runs, a release closure) would refuse it. Each pin of a former
-    digest, in a file not frozen, becomes the current one, and a byte size beside it the current size. Re-pinning
-    edits the pinning file, whose own pins then follow, to a fixed point. Records and frozen kernels keep the
-    digests of their day: the ledger (`src/casmi/lab/layout-repin.json`, path, former path, digests and sizes)
-    translates them, and each entry's diff from `base` is the layout's edits alone."""
     ledger = {e["path"]: e for e in json.loads(REPIN.read_text())} if REPIN.exists() else {}
     status = git("diff", "-M", "--name-status", "-z", base, cwd=root).split("\0")
     former, i = {}, 0
@@ -854,8 +749,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
-                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("move", help="put every misplaced file where it belongs")
     m.add_argument("--dry-run", action="store_true", help="list the moves only")

@@ -1,9 +1,3 @@
-"""Controller-side contract for the 37164 four-ballot issuer evaluated by 37178.
-
-Read only the published receipts and code here. The controller supplies authenticated
-parameter bytes and source masks in compact-owner order. Never expose masks to inference.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -74,7 +68,6 @@ class FrozenRows:
     weights: np.ndarray
 
     def indices(self, masks):
-        """Exact source deployment only. Distinct source masks can have byte-identical coefficients."""
         _require(masks.ndim == 2 and masks.shape[1] == N_OWNERS and masks.dtype == bool, "wrong source axis")
         lookup = {v.tobytes(): i for i, v in enumerate(self.deployment)}
         return np.array([lookup.get(row.tobytes(), -1) for row in masks], dtype=np.int64)
@@ -86,11 +79,6 @@ class FrozenRows:
         return self.weights[index]
 
     def verify_projection(self, *, deployment, eligible, historical, group, weights, matched):
-        """Check the caller's fit ledger against independently authenticated per-query donor masks.
-
-        Return the novel rows. This cannot attest their optimization or a donor column that
-        was absent from every old deployment. The new producer must bind its fit separately.
-        """
         n = len(deployment)
         _axes(deployment, eligible, weights, n)
         _require(
@@ -123,7 +111,6 @@ class Contract:
     row_hashes: tuple[str, ...]
 
     def bind(self, archive: bytes):
-        """Authenticate the entire original archive, then both historical per-worker projections."""
         _require(_sha(archive) == self.parameters, "changed parameter archive")
         with np.load(io.BytesIO(archive), allow_pickle=False) as src:
             rows = FrozenRows(src["deployment"], src["eligible"], src["weights"])
@@ -137,7 +124,6 @@ class Contract:
 
 
 def load(root=Path("data/tmp")):
-    """Verify original parameter, evidence, graph and ordered ballot metadata without a panel read."""
     bank = root / "discovery_assembly_rank_20261211"
     fit = _receipt(bank / "fit.json", FIT)
     graph = _receipt(bank / "graphs.json", GRAPH)
@@ -175,11 +161,6 @@ def load(root=Path("data/tmp")):
 
 
 def verify_response(ballots, graphs, spectrum, coefficients, response):
-    """Check one adapter fixture in the original worker's units, ordering and charged positions.
-
-    Supply named ballots, the trusted (certificate, packed-path) map by spelling, and the
-    one-query output of assembly_rank.measurements. This does not authenticate their source.
-    """
     from scripts.discovery import assembly_rank as worker
 
     _require(set(ballots) == set(ROLES) and worker.ROLES == ROLES, "wrong four-ballot contract")

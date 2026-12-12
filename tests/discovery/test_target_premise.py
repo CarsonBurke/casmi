@@ -1,5 +1,3 @@
-"""Synthetic ranks only. No archives or hidden data."""
-
 import numpy as np
 import pytest
 

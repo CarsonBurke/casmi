@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v28-ScratchHead1-Physics (custom v5_run_dir, scratch Head-1, v26 physics lock, seed independence)."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ from casmi.specuni.train import V5_RUN_DIR
 
 
 def test_v5_run_dir_propagates_custom_physics_config(tmp_path: Path) -> None:
-    """Custom scratch ForwardPhysicsV5 config.json (`absence_weight=0.35`, `grass_tau=0.003`) propagates cleanly."""
     base_cfg = json.loads((V5_RUN_DIR / "config.json").read_text())
     base_cfg["model"]["absence_weight"] = 0.35
     base_cfg["model"]["grass_tau"] = 0.003
@@ -49,7 +46,6 @@ def test_v5_run_dir_propagates_custom_physics_config(tmp_path: Path) -> None:
 
 
 def test_scratch_head1_transfer_and_freeze_lock(tmp_path: Path) -> None:
-    """Bit-identical `forward_v5.*` + `latent_ce_est.*` transfer from scratch Stage-1 into frozen Stage-2a v26 physics."""
     cfg_s1 = SpecUniConfig(
         d_mol=64,
         mol_layers=2,
@@ -132,7 +128,6 @@ def test_scratch_head1_transfer_and_freeze_lock(tmp_path: Path) -> None:
 
 
 def test_forward_v5_seed_changes_epoch_schedule() -> None:
-    """Passing a different seed offset into `order_for` produces an independent permutation order."""
     import sys
     from types import SimpleNamespace
 

@@ -1,5 +1,3 @@
-"""Exact public-key and generated-key alias classes, before any answer access."""
-
 import argparse
 import json
 
@@ -33,7 +31,6 @@ def names(graph, ids):
 
 
 def classes(index, db, h):
-    """Reserve all public classes first. Classes are internal equality tokens only."""
     n, width = index.shape
     out = np.tile(np.arange(1, 17 + width, dtype=np.uint8), (n, 1))
     for j in range(width):

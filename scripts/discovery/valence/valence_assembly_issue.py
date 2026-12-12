@@ -1,5 +1,3 @@
-"""Seal standalone whole-graph likelihoods for blind direct versus multiport generation."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -101,7 +99,6 @@ def load(pin):
 
 
 def schedule(qidx, positions, physical, tile):
-    """One candidate projection per physical graph and route, one complete score per assignment."""
     order = np.argsort(physical, kind="stable")
     physical = physical[order]
     qidx = qidx[order]

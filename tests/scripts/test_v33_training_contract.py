@@ -1,5 +1,3 @@
-"""Acquisition export-to-trainer bindings. Only tiny synthetic fixtures, no model evaluation."""
-
 import json
 from dataclasses import replace
 from types import SimpleNamespace

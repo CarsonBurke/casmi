@@ -1,5 +1,3 @@
-"""Prepare physical analog context for frozen np500, H1 and W1 rosters."""
-
 from __future__ import annotations
 
 import argparse
@@ -190,7 +188,7 @@ def build(data: Path, coverage: Path, panel: str, out: Path, workers: int) -> di
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("panel", choices=("np500", "np500-perm", "h1", "w1"))
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--coverage", type=Path, required=True)

@@ -1,5 +1,3 @@
-"""Calibrated held menus and permitted reference metadata, before measured comparisons."""
-
 import json
 from pathlib import Path
 

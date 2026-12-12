@@ -1,5 +1,3 @@
-"""Numerical and authentication contracts shared by the V34 training and slate readers."""
-
 import json
 from itertools import combinations
 

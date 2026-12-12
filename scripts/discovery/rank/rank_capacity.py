@@ -1,10 +1,3 @@
-"""Exact positive-dependence certificates and conservative RR loss packing.
-
-All certificates live only in memory. A nonempty positive combination
-of answer-minus-rival differences that is exactly zero rules out strict
-wins on the whole support under one linear score.
-"""
-
 from __future__ import annotations
 
 import time
@@ -31,7 +24,6 @@ def _lp(c, **kw):
 
 
 def dyadic(x):
-    """Scale each represented binary64 column to *exact* integers before subtracting."""
     require(np.isfinite(x).all() and x.dtype == np.float64, "invalid coordinates")
     exponents = np.frexp(x)[1].min(axis=0)
     powers = 53 - np.minimum(0, exponents)
@@ -41,12 +33,6 @@ def dyadic(x):
 
 
 def positive_null(rows, pivot):
-    """Integer Bareiss elimination. Check all columns, including unpivoted ones.
-
-    A nonzero minor of size m−1 and a positive exact null vector imply a
-    minimal linear dependence of the m selected rows. QR and the numerical
-    LP only select candidate rows and columns, never certify them.
-    """
     m = len(rows)
     if m < 2 or len(pivot) != m - 1:
         return None
@@ -75,8 +61,6 @@ def positive_null(rows, pivot):
 
 
 class Differences:
-    """Store the original exact operands, and a scaled floating search matrix."""
-
     def __init__(self, x, truth, other, signs=(0, 1, 3, 5)):
         self.truth = truth
         self.other = other
@@ -111,7 +95,6 @@ class Differences:
         return positive_null([self.row(int(i)) for i in subset], perm[: len(subset) - 1])
 
     def circuit(self, ids, *, signed=False, cost=None):
-        """Seek one contradiction. A numerical solver failure is inconclusive."""
         if not len(ids):
             return None
         if signed:
@@ -129,7 +112,6 @@ class Differences:
         return None
 
     def feasible(self, ids, signed=False):
-        """Find a strict ordering, then verify every inequality in integer arithmetic."""
         if not len(ids):
             return True
         if signed:
@@ -151,7 +133,6 @@ class Differences:
         return self._powers
 
     def breaks(self, proof, left, right):
-        """Whether adding one product coordinate removes this minimal dependence."""
         ids, w = proof
         value = 0
         for i, t in zip(ids, w, strict=True):
@@ -162,7 +143,6 @@ class Differences:
 
 
 def tie_loss(m):
-    """Minimum expected RR25 loss if m rivals are at least level with the answer."""
     return 1 - sum((Fraction(1, i) for i in range(1, min(25, m + 1) + 1)), Fraction()) / (m + 1)
 
 
@@ -175,7 +155,6 @@ def incidence(sets, n):
 
 
 def min_failures(sets, owner, deadline=float("inf")):
-    """A fractional disjoint packing gives a lower bound on failed owner count."""
     if not sets or time.process_time() >= deadline:
         return 0
     m = incidence([owner[a] for a in sets], owner.max() + 1)
@@ -188,13 +167,6 @@ def min_failures(sets, owner, deadline=float("inf")):
 
 
 def packed_loss(sets, owner, weights, steps=6, deadline=float("inf")):
-    """Allow multiple failures per owner using sorted-prefix loss constraints.
-
-    Every positive circuit needs at least one nonpositive margin. A failed
-    edge can service all circuits containing it. For m failures on an owner,
-    bound paid mass by the m largest incident edge loads. No independence
-    across repeated owners or across circuits is assumed.
-    """
     if not sets or time.process_time() >= deadline:
         return Fraction()
     ids = np.unique(np.concatenate(sets))

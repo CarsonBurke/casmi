@@ -1,5 +1,3 @@
-"""Recurrent publication forecasts with missed reports retained at zero credit."""
-
 import json
 
 import numpy as np
@@ -19,7 +17,7 @@ def release(cut):
     require(
         doc["events"] == issue.EVENTS
         and doc["program"] == "29031c794fe368a3052b797e8607ef2965255435afdc3a7ebf5257af94259237"
-        and digest(issue.__file__) == "d26a2a4dae8e81dde24f3af702860164d8f705235b53fe21d35154deee0f3db7"
+        and digest(issue.__file__) == "a0f51d3605b617c7a80269ced271d96dabce718e54b8384f075f09117d93812b"
         and not doc["promotion"]
         and tuple(doc["arms"]) == ARMS,
         "changed future rate release",

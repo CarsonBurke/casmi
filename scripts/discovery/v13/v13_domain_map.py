@@ -1,5 +1,3 @@
-"""Read existing cache addresses for all requested candidates in archive order."""
-
 import numpy as np
 import polars as pl
 

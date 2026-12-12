@@ -1,11 +1,3 @@
-"""Pack the complete FIT and deployment-only B4 graph union losslessly.
-
-Each code stores both low pointer bytes and a dictionary ordinal. The
-dictionary includes the upper bits of both pointers, so large or unusual
-drawings have the exact same reconstruction guarantee as ordinary ones.
-Only new path spans are materialized. Shared spans keep prior coordinates.
-"""
-
 from __future__ import annotations
 
 import hashlib

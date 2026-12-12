@@ -1,10 +1,3 @@
-"""Lossless, process-local replay of a *frozen* whole-slate physical calculation.
-
-Recompute the trainable moment projection and every judge layer on each call.
-The anonymous backing file cannot be consumed by a later fit or by another model.
-No support for a trainable or stochastic Forward, or learned axis selection.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,8 +23,6 @@ class _Entry:
 
 @dataclass(frozen=True, slots=True)
 class FrozenHit:
-    """Verified bytes from one immutable entry, or a demand read for large hits."""
-
     entry: _Entry
     payload: bytes | None
 
@@ -54,8 +45,6 @@ def _precision(device: torch.device) -> tuple:
 
 @dataclass(frozen=True, slots=True)
 class FrozenReader:
-    """Read-only worker probe. Never access model tensors, RNGs or CUDA in a worker."""
-
     cache: FrozenGrid
     precision: tuple
     depth: int
@@ -85,7 +74,6 @@ class FrozenReader:
 
 
 def _slate(inputs, ms, spectra) -> bytes:
-    """Bind the effective, possibly truncated batch including all censoring data."""
     h = hashlib.sha256()
 
     def append(a):
@@ -130,8 +118,6 @@ def _slate(inputs, ms, spectra) -> bytes:
 
 
 class FrozenGrid:
-    """An append-only file, an in-memory index, and sparse FP32 posterior rows."""
-
     def __init__(self, model, ms, spectra, directory: Path):
         if (
             not model.joint_cfg.freeze_forward
@@ -177,11 +163,6 @@ class FrozenGrid:
         )
 
     def reader(self, device: torch.device, depth: int, *, budget_bytes: int = 64 << 20) -> FrozenReader:
-        """Capture the training thread's autocast settings under its usual context.
-
-        Reserve for the bounded worker queue, the current batch and a writable
-        copy at consumption. Larger hits still need no molecule pack.
-        """
         if depth < 1 or budget_bytes < 0:
             raise ValueError("Invalid frozen prefetch depth or byte budget")
         return FrozenReader(self, _precision(device), depth, budget_bytes // (depth + 2))

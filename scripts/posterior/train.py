@@ -1,5 +1,3 @@
-"""Run the fixed factorial on the GPU, without access to validation labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ def load(path: Path, sha: str):
 
 
 def features(data, flags):
-    """Apply only the registered auxiliary-channel ablations to a private copy."""
     if len(flags) == 4 or not any(flags[5:]):
         return data
     x = data["x"].clone()
@@ -197,7 +194,7 @@ def main(root: Path, out: Path, study: str):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("root", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--study", choices=tuple(STUDIES), default="factorial")

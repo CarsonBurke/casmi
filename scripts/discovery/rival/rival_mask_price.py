@@ -1,5 +1,3 @@
-"""Exact OOF native prices with a positive control for every physical seed."""
-
 import argparse
 import json
 from time import perf_counter
@@ -152,7 +150,7 @@ def issue(scope, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         issue(scope, parser.parse_args().pin)

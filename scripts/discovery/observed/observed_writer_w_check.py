@@ -1,5 +1,3 @@
-"""Reconcile the bounded certification path with the complete signed 40777 control."""
-
 import json
 
 from casmi import usage

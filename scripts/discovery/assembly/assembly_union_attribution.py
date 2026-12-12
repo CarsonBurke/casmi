@@ -1,5 +1,3 @@
-"""Post-lock decomposition of paid reciprocal rank over the observed proposal support."""
-
 from __future__ import annotations
 
 import json

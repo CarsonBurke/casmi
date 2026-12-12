@@ -1,25 +1,3 @@
-"""Single-job V4-clean training + in-process W1/v9_clean/SpecUni/NP500/SwapGuard eval for C1PeakFormer.
-
-Architecture & Training:
-  1. SpecDenoise ABC + Top-48 Peak-Set Bi-Directional Cross-Attention (`C1PeakFormer`, ~1.31M params):
-     - Intra-scan self-attention run ONCE per unique scan.
-     - 2-layer symmetric bi-directional cross-attention with continuous pairwise `(Delta_mz, Delta_nl, Delta_carrier)`
-       multi-scale RBF/ppm/signed-drift attention bias, fused with `v3`'s 28-dim exact 3-coordinate drift-coherence
-       and compatible-scan features (`compat_pol_mf`, `compat_add_mf`, `compat_ce_mf`).
-  2. Within-Bag Competitive Set Self-Attention Head:
-     - Trained on V4-clean competitive query bags (multi-candidate positive bags with Tanimoto-high isomer rivals,
-       solo `M=1` positive bags, all-negative `M=1..6` isomer bags mimicking NP500/C2/C3, and SwapGuard bags)
-       with joint binary BCE + kind-aware hard-FP penalty + `(C+1)`-way absent-option listwise CE.
-  3. High-utilization RTX 5090 execution:
-     - GPU-resident deduplicated scan & pair tables (~200 MB VRAM), BF16 autocast, `torch.compile(dynamic=True)`
-       on peak-set & cross-attention blocks, zero Python loops / CPU syncs inside training steps.
-
-Strict compliance:
-  - ZERO NIST, ZERO third-party weights, ZERO pc_sids, ZERO catalog prior, NEVER touches sealed H2.
-  - Training strictly uses V4-clean `guard-v2/fit-scans.npy` excluding ALL blocked keys and `held-owners.npy`.
-  - Validation, early stopping & temperature calibration strictly use V4-clean `selection-scans.npy`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -101,7 +79,6 @@ def _mine_tanimoto_multi_neighbors(
     tan_hi: float = 0.98,
     max_scan: int = 512,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """For each anchor position in `ord_m`, find up to `k_max` distinct high-Tanimoto different-key neighbors."""
     n = len(anchors)
     n_words = group_fp.shape[1]
     out_g2 = np.full((n, k_max), -1, dtype=np.int32)
@@ -202,17 +179,6 @@ def _sample_query_bags_from_pool(
     xpol_neg_frac: float = 0.15,
     seed: int = 20261202,
 ) -> tuple[list[list[tuple[np.ndarray, np.ndarray, float, int]]], dict]:
-    """Sample V4-clean competitive query-bags `[[(qa, rb, y, kind), ...], ...]`.
-
-    Candidate `kind` codes:
-      - `1`: same-polarity cross-library positive
-      - `2`: same-polarity cross-CE / multi-scan positive
-      - `4`: same-polarity explicit cross-adduct positive (`[M+Na]+`/`[M+NH4]+`/`[M-H2O+H]+` vs `[M+H]+`, etc.)
-      - `5`: explicit cross-polarity positive (`[M-H]-` vs `[M+H]+`, pure or mixed-pol ref)
-      - `3`: high-Tanimoto structural isomer negative (`0.55 <= Tan <= 0.98`)
-      - `0`: general 20-mDa isobaric isomer negative (same-pol or cross-pol)
-      - `-1`: SwapGuard unrelated-molecule negative
-    """
     rng = np.random.default_rng(seed)
     car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
 
@@ -332,11 +298,6 @@ def _sample_query_bags_from_pool(
         return qa.astype(np.int64), rb.astype(np.int64)
 
     def _maybe_mix_opp_pos(gi: int, q_comps: set[int], r_rows: np.ndarray) -> np.ndarray:
-        """Symmetrically mix 1..3 opposite-polarity scans of the SAME key into 30% of same-pol positives.
-
-        Matches `_pick_ref_scans(allow_mix_opp=True)` on negatives so `P(y=1 | mixed_pol_bag) == P(y=1 | same_pol_bag)`
-        and prevents any mixed-polarity shortcut in either direction!
-        """
         if rng.random() >= 0.30:
             return r_rows
         kid = int(group_key_id[gi])
@@ -392,7 +353,6 @@ def _sample_query_bags_from_pool(
         return spec_rows[q_pick], _maybe_mix_opp_pos(gi, q_comps, spec_rows[r_pick]), 2
 
     def _sample_pos_xadduct(gi: int) -> tuple[np.ndarray, np.ndarray, int] | None:
-        """Explicit cross-adduct same-polarity positive (`[M+Na]+`/`[M+NH4]+`/`[M-H2O+H]+` vs `[M+H]+`, etc.)."""
         s, e = all_groups[gi]
         uads = np.unique(adducts[s:e])
         if len(uads) < 2:
@@ -414,7 +374,6 @@ def _sample_query_bags_from_pool(
         return spec_rows[q_pick], _maybe_mix_opp_pos(gi, q_comps, spec_rows[r_pick]), 4
 
     def _sample_pos_xpol(g_q: int, g_r_opp: int) -> tuple[np.ndarray, np.ndarray, int] | None:
-        """Pure cross-polarity positive (`[M-H]-` vs `[M+H]+`, strictly `same_pol == 0`, `comps[q] != comps[r]`)."""
         sq0, eq0 = all_groups[g_q]
         sr0, er0 = all_groups[g_r_opp]
         q_idxs = np.arange(sq0, eq0)
@@ -429,7 +388,6 @@ def _sample_query_bags_from_pool(
         return spec_rows[q_pick], spec_rows[r_pick], 5
 
     def _sample_rivals_opp_pol(gi: int, n_want: int, used_keys: set[int]) -> list[tuple[int, int]]:
-        """Sample up to `n_want` distinct cross-polarity isobaric rivals within ±0.02 Da neutral mass."""
         opp_pval = -int(group_pol[gi])
         if n_want <= 0 or opp_pval not in group_win_ord:
             return []
@@ -453,7 +411,6 @@ def _sample_query_bags_from_pool(
         return rivals
 
     def _sample_rivals(gi: int, n_want: int, *, include_xpol: bool = False) -> list[tuple[int, int]]:
-        """Return up to `n_want` distinct `(neg_gid, kind)` rivals from gi's 20-mDa window (Tanimoto first)."""
         rivals: list[tuple[int, int]] = []
         used_keys = {int(group_key_id[gi])}
         if include_xpol and n_want >= 1:
@@ -829,8 +786,6 @@ def _sample_query_bags_from_pool(
 
 
 class _GPUQueryBagDataset:
-    """GPU-resident deduplicated scan + pair + candidate + query-bag dataset (zero CPU loops/syncs in train step)."""
-
     def __init__(
         self,
         query_bags: list[list[tuple[np.ndarray, np.ndarray, float, int]]],
@@ -960,7 +915,6 @@ def _forward_query_batch(
     ds: _GPUQueryBagDataset,
     q_idx: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-GPU batched forward over `B_q` query-bags -> `(comp_logit, marg_logit, max_pl, c_mask, y, kind, target)`."""
     bq = q_idx.shape[0]
     c_max = ds.c_max
     m_max = ds.m_max
@@ -1129,7 +1083,6 @@ def _eval_val_dataset(model: C1PeakFormer, ds: _GPUQueryBagDataset, batch_size: 
 
 
 def _fit_temperature_calibration(model: C1PeakFormer, ds: _GPUQueryBagDataset) -> dict:
-    """Fit 2-parameter Platt/temperature scaling `(cal_temp, cal_bias)` strictly on V4-clean selection validation."""
     comp_q, _ = _predict_val(model, ds)
     m = ds.q_cand_mask_np
     logits_np = comp_q[m]

@@ -1,5 +1,3 @@
-"""Compact supervision eligibility independent of all evaluation outcomes."""
-
 import json
 from pathlib import Path
 

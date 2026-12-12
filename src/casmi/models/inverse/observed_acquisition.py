@@ -1,5 +1,3 @@
-"""Portable late precursor correction on any observed owner-by-composition menu."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -16,7 +14,6 @@ CARRIER = tuple(physical.FEATURES[i] for i in COLUMNS)
 
 
 def observations(batch, scans):
-    """Compress repeated energies at one m/z without counting them as independent evidence."""
     scans = np.asarray(scans)
     if (
         scans.ndim != 1
@@ -57,7 +54,6 @@ def coefficients(weights):
 
 
 def transport(values, weights):
-    """Honor the same binary16 feature quantization and fixed accumulation at every call."""
     if values.ndim != 2 or values.shape[1] != WIDTH:
         raise ValueError("wrong evidence basis")
     x = np.asarray(values, np.float16)
@@ -70,7 +66,6 @@ def transport(values, weights):
 
 
 def coordinates(groups):
-    """Use a unique address per (owner, formula). Duplicates must receive identical prices."""
     if groups.ndim != 2 or groups.dtype.kind != "i" or (groups < -1).any() or (groups >= 2**32).any():
         raise ValueError("invalid formulation axis")
     i, j = np.nonzero(groups >= 0)
@@ -86,7 +81,6 @@ def coordinates(groups):
 
 
 def correction(batch, scans, grid, groups, weights):
-    """Return float64 increments aligned to pre-reader scores. Zero padding is preserved."""
     positions, counts, formula, inv = coordinates(groups)
     out = np.zeros(groups.shape, np.float64)
     w = coefficients(weights)

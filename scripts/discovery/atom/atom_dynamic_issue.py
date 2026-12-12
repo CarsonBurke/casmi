@@ -1,5 +1,3 @@
-"""Challenge issuance for readers that encode explicit scan identities."""
-
 import numpy as np
 import torch
 

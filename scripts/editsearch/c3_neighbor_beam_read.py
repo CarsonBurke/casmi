@@ -1,5 +1,3 @@
-"""Compare sealed C3 neighbor beam arms with late metric-key labels."""
-
 from __future__ import annotations
 
 import argparse
@@ -242,7 +240,7 @@ def audit(data: Path, slate: Path, ledger: Path, out: Path, scores: Path | None 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--slate", type=Path, required=True)
     ap.add_argument("--ledger", type=Path, required=True)

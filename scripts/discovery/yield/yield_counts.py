@@ -1,5 +1,3 @@
-"""Freeze sparse product opportunities on exposed menus before a new score is read."""
-
 from __future__ import annotations
 
 import argparse
@@ -43,7 +41,6 @@ FIELDS = (
 
 
 def roster(target, valid, same, tape, *, all_slots=False):
-    """Freeze rival identities without consulting an experimental reader."""
     n, width = valid.shape
     row = np.arange(n)
     offered = valid & (target[:, None] < width)
@@ -262,7 +259,7 @@ def load(role, pin, ref):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     dest = ROOT / args.role

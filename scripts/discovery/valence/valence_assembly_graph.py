@@ -1,5 +1,3 @@
-"""Assemble a center and independent branches while consuming exactly one bond per port."""
-
 import numpy as np
 from numba import njit
 
@@ -30,7 +28,6 @@ def _write(key, atoms, ends, order, slots, offset, k):
 
 @njit(cache=True)
 def assemble(data, off, recipe):
-    """[center, a, b, c], -1 for absent. Attach a,b,c in canonical center slot order."""
     center, a, b, c = recipe
     if center < -1 or a < 0 or b < 0 or c < -1 or (center == -1 and c >= 0):
         raise ValueError("invalid assembly")

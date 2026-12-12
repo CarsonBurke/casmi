@@ -1,5 +1,3 @@
-"""Immutable transition side tables, with separate FIT and receiver roots."""
-
 from __future__ import annotations
 
 import hashlib
@@ -106,8 +104,6 @@ def validate(role, stats, shape):
 
 
 class Sink:
-    """Bounded, one-pass authenticated streams. No staging of whole roles in memory."""
-
     def __init__(self, stage, role):
         self.role = role
         self.root = stage
@@ -161,7 +157,6 @@ class Sink:
 
 
 def load(role, pin, *, verify=False):
-    """Attest the source release and immutable inodes. Slow verification rehashes all bytes."""
     require(role in FIELDS and len(pin) == 64, "wrong role or missing pin")
     root = ROOT / ("inputs-" + role)
     require(

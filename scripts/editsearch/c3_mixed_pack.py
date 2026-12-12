@@ -1,5 +1,3 @@
-"""Freeze guarded measured and direct-catalogue parent slots for mixed writer fit."""
-
 from __future__ import annotations
 
 import argparse
@@ -44,7 +42,6 @@ SLOT_FIELDS = {"pack_mol": pl.UInt32, "slot": pl.UInt8, "parent": pl.Int32, "met
 
 
 def copy_guard(data: Path, c3: Path) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Bind complete physical copy closure, including W1 source and C3 held acquisitions."""
     from scripts.omni_np.reclose_v3 import registered_copy_components
 
     components, w1, _, reserve, reserve_source, used = registered_copy_components(data)
@@ -76,7 +73,6 @@ def copy_guard(data: Path, c3: Path) -> tuple[np.ndarray, np.ndarray, dict]:
 
 
 def fit_queries(queries: pl.DataFrame, copies: np.ndarray) -> pl.DataFrame:
-    """Keep one signed measured bag per resolved molecular identity."""
     q = (queries.with_columns(n_scans=pl.col("spectra").list.len())
          .sort(["metric_key", "n_scans", "bag_id"], descending=[False, True, False])
          .unique("metric_key", keep="first", maintain_order=True).drop("n_scans"))
@@ -101,7 +97,6 @@ def query_rows(queries: pl.DataFrame, count: int) -> tuple[np.ndarray, np.ndarra
 
 
 def assemble_slots(count: int, measured: pl.DataFrame, catalogue: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Retain archived positions and clear the DB copy of a mixed duplicate."""
     slots = np.full((count, len(ANALOG_ARMS), WIDTH), -1, np.int32)
     kinds = np.zeros(slots.shape, np.uint8)
     for arm, lane, kind, start in ((0, measured, MEASURED, 0), (1, catalogue, DB, 2)):
@@ -188,7 +183,6 @@ def measured_slots(data: Path, pack: Path, bank: Path, native, queries: pl.DataF
 
 
 def frozen_catalogue_lane(pool: pl.DataFrame, queries: pl.DataFrame, blocked: pl.Series) -> pl.DataFrame:
-    """Freeze ranks by physical catalogue order, then withhold guarded and self identities."""
     keys = queries.select("qid", "pack_mol", "formula", qkey="metric_key")
     frozen = (pool.join(keys.select("formula").unique(), on="formula", how="semi").sort("formula", "isomer_row")
               .group_by("formula", maintain_order=True).head(WIDTH)
@@ -200,7 +194,6 @@ def frozen_catalogue_lane(pool: pl.DataFrame, queries: pl.DataFrame, blocked: pl
 
 def native_pmi_lane(pool: pl.DataFrame, queries: pl.DataFrame, blocked: pl.Series,
                     ranks: pl.DataFrame) -> pl.DataFrame:
-    """Join an admitted rank onto the same direct physical catalogue as the control."""
     fields = ["isomer_row", "formula", "metric_key", "smiles"]
     matched = (ranks.join(queries.select("qid", "pack_mol", "formula", qkey="metric_key"),
                           on=["qid", "formula"], validate="m:1")
@@ -322,7 +315,7 @@ def stage(data: Path, pack: Path, c3: Path, analog: Path, out: Path, db_source: 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("data", "pack", "c3", "analog", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--db-source", choices=("catalogue-order", "pmi"), required=True)

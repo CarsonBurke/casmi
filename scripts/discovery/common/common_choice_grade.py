@@ -1,9 +1,3 @@
-"""Independent external judgment of common raw E on the fixed Direct offer list.
-
-Build the design before opening the development ledger. The trainer receives
-no owner names, metric keys, held outcomes, library labels or judge masks.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,33 +43,31 @@ V8 = "fa6c32786fac5e2382060c31311d3e5e04e9f3c33f98c6a604714c54b66cace2"
 V10 = "0c073975f09571d381103ade8ac6a9c41f97d79c9615b6b53659468ba7d80ab5"
 FORWARD = "879662f99ef89d5bc97ae2bd9610f17425f9c43c2f7aec994bd74a6dbc5c30ea"
 PINS = {
-    common_e: "b04a38b81c696a87ac30749a427dca30ee1fa30e586305e8203d40b068b3783f",
-    reference: "1654b1f5dbd5d066ace883a25cbb131b7e5f23170d37abe1e045bc18fbb12746",
-    source_mask_grade: "cd5a252eb9327ec6c8c536d0f9ec14e791f6d8c16150b38b487f7e7355c9611a",
+    common_e: "839f9c061a24444800b5235ef433d429de42066252206cf019db8a0db5e8e08b",
+    reference: "c215528797943d5beb8e8f6c946ca507e058eec4da8a741572c5d4eed36bfc97",
+    source_mask_grade: "e28403aa9552fe9d57cdc38f03262c563caf8c870fbf760a858c5d4701886ec6",
     **reference.PINS,
     **source_mask_grade.PINS,
     choice: "ad9ba3ad1b5d0c038a507f61099d5f24ea50b0dba6ca6ed87e266639155d8fcb",
-    choice.audit: "93b917a96d13b4b176d45bb4c7962c9df4e82aa91e5e6b31abe378d70a60eb32",
-    choice.choice_inputs: "b4db85ac60fa987b94e6ec9665241d30aabaebae949c33cfd8f4ac10611949e3",
-    choice_model: "98018bbec318650cdeeede20b50ca55c5ded6e257120de1465b5e1867b60f0d5",
-    choice.choice_observations: "2ab58176757f21dd606d8d3cc3db609d563acfd7e0309e5f4ac1a85380e0d95e",
-    uniform_spelling: "f13d35768a9c4c8c82f725420795215540f3880fcad63fa28d744f23ffe29847",
-    uniform_spelling.archive: "f6517c5ede5f902533d180177673d45d0a900c538d06b70ae425119b83c82b8a",
-    density_inputs: "acbf076bee2328253ead11e485485dba3392fff16f13f95a4abcdf5c227b5b39",
-    density_grade: "d73d2711d5e6cf3ac6c1e2cfb4459371e27ec006dc237baf4dcd77a17abc4cbf",
-    system_policy: "867576c39833b8e2bb22539e5299e525019f51b23d65407be776a7158187232e",
-    system_reach: "d41d51bd23b0bbe49782f2456dc8f25b28d2a1720304fed00f134507179a1d01",
+    choice.audit: "6ffe5a8bc0bd52b1f1b2534e971cc48a2594406fcbe54131d3a6436f39c670b3",
+    choice.choice_inputs: "d7289c9c7cd7ed111a926960cf5a095e31b4a9898e9c177ee487b0d150d09d05",
+    choice_model: "dcb6290626bff4c86af4445db133bda87164f6737228e078e09111172aad7f5b",
+    choice.choice_observations: "a9b591ffffb2cb40c8672258c6240ad3b5126a4be6da558b7b9247e5a6f88515",
+    uniform_spelling: "6af16ac6e570d68176cf4a84dd4e1938a6a3795ad77c0185ffa93d7510c3eb99",
+    uniform_spelling.archive: "bddcdead2f93fd19bc0f67e74a8dd79c7949dbdcb515287ae605541888622fe2",
+    density_inputs: "30d8b9963df956b2b740d3ec413d20e9a23f72987c925aacc95bf771378d3a11",
+    density_grade: "ec318ae8cc1c4963016868c560ee8b8004214308dfb576a2d93a48ed6a9aaed3",
+    system_policy: "cb1cba9a6821fa1216cffddf854129d16e4c5515e22b6818f4fd8e5f52a1c99a",
+    system_reach: "6822b5b2b5d82dfad176dadc0bae6271d950d1bbc194614442542f4e63159961",
     anchor: "21069b3fd8b3ea71c5c540fe06071eb96818198a109853f92a703c918aa00ab6",
-    inverse_mechanism: "ec9420fdacc29bea516138284f40b89e960e66359de8fb29cb43a84aa05d04a9",
-    free_pricing.domains: "2733467d60543dd770f4117033af941212cdd4d56a169b783b319623861f1fdc",
+    inverse_mechanism: "ddb7c14f439746b42735512f6c7dfd234f30ffc26a63ad23e76bef16a7749d3d",
+    free_pricing.domains: "2c01582ea8524a08fb2f5bb213735148670219848c66927825aa3fc4a6e6894e",
     replay: "4fa957c8795848092ed6e4e16555a95608ec2e423743c18fcd72fbccab256b16",
     metric: "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c",
 }
 
 
 class Matched:
-    """One decision model, two independently authenticated physical releases."""
-
     def __init__(self, model):
         arms = set(model.ARMS)
         require(
@@ -107,7 +99,6 @@ class Matched:
 
 
 def freeze(value):
-    """Make the numerical arrays read-only and hash shapes, axes and data in order."""
     h = hashlib.sha256()
 
     def visit(v):
@@ -135,7 +126,6 @@ def freeze(value):
 
 
 def numerical_menu(base, canonical):
-    """Reproduce just the historical Direct and Direct + canonical N designs."""
     direct = base.x[metrics.DIRECT]
     native = uniform_grade.transform(canonical, base.owner, base.start)[0]["native"]
     extended = np.column_stack((direct, 0.5 * (canonical["length"] == 0), native))
@@ -156,7 +146,6 @@ def numerical_menu(base, canonical):
 
 
 def prepare(model, raw_sha):
-    """Construct the complete immutable model input without any historical answer read."""
     for module, pin in PINS.items():
         checked(Path(module.__file__), pin)
     require(
@@ -223,7 +212,6 @@ def archived(path, pin):
 
 
 def references(ids, prepared):
-    """Read historical grade artifacts only after the new design has been fixed."""
     old, _ = anchor.controls()
     native = archived(canonical_grade.ROOT / f"grade_{reference.PIN}.json", reference.GRADE)
     field = archived(reference.ROOT / "receipt.json", FIELD)
@@ -245,7 +233,6 @@ def references(ids, prepared):
 
 
 def fit_partitioned(model, design, menu, truth, family, axis, active, old, native):
-    """Only labels in the training projection can reach the model. No outcome for any other key."""
     owner = menu.owner
     require(
         truth.shape == owner.shape
@@ -433,7 +420,7 @@ def run(model, raw_sha, model_sha):
 def main():
     from scripts.discovery import common_choice
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--raw-sha", required=True)
     parser.add_argument("--model-sha", required=True)
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""Fixed source-mass contrasts on the signed Direct development slate."""
-
 import json
 from pathlib import Path
 
@@ -12,7 +10,6 @@ MODEL = "bd417cfa501dfcd3353aa358e6fdf2b4a97ac1e38e8683bf0f8049f54acadd35"
 
 
 def alternatives(start, owner, source, scores, width):
-    """Subtract log count or log effective count within owner and source."""
     group = width * owner + source
     count = np.bincount(group)
     if width == 2:

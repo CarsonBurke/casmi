@@ -1,5 +1,3 @@
-"""Historical H1 and NP500 diagnostics for a frozen six-way endpoint intervention."""
-
 import argparse
 
 import numpy as np

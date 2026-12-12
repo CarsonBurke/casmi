@@ -1,5 +1,3 @@
-"""After release, audit unresolved historical keys and the global exclusion policy."""
-
 import json
 
 import numpy as np

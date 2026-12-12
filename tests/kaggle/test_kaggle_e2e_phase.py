@@ -1,7 +1,3 @@
-"""scripts/kaggle/e2e_phase.py: the writer kernel's setup and stages in two processes, as one run. The faults it
-guards against fail quietly: a kernel whose `main` does more than setup-then-serve split anyway, the setup's state or
-the mount lane's record lost between the phases, or the queue wait between them on the kernel's clock (its stamps and
-the qualification's budget)."""
 import importlib.util
 import json
 import os
@@ -164,8 +160,6 @@ def test_serve_keeps_the_setups_path_when_the_setup_adds_a_pth(kernel, tmp_path)
 
 
 def test_from_a_shell_an_e2e_refuses_a_venv_outside_its_scratch(tmp_path):
-    """Run from a shell, local_e2e.sh holds its venv's lock across its GPU job's queue wait; on a shared venv, an e2e
-    queued as a GPU job that waits on that lock holding its lease could keep it queued for good."""
     scratch, test, overlay = (tmp_path / n for n in ("scratch", "test", "overlay"))
     for d in (test, overlay):
         d.mkdir()

@@ -1,7 +1,3 @@
-"""Kaggle's read-only catalogue of fp and molgraph records: `casmi.structure.featurise` copies a structure's records
-from it into the writable stores rather than computing them (`rows_of`, `interleave`). The Morgan r2/2048 bit store
-reads its catalogue drawings' records from the isomer store (`plan_morgan`)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +33,6 @@ MIRROR_GAP = 32 << 20
 
 
 def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None:
-    """Pure-stdlib forbidden-path guard matching the v14 launcher & release contract."""
     parts = [p.lower() for p in path.parts]
     for idx, part in enumerate(parts):
         if part.startswith("h2_frozen"):
@@ -51,7 +46,6 @@ def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None
 
 
 def _assert_confined_path(path: Path, *, allow_root: Path, context: str) -> Path:
-    """Confine `path` (logical, raw symlink target, resolved target + forbidden-path guard) to `allow_root` BEFORE stat/mmap/open."""
     raw_p = Path(path)
     root_p = Path(allow_root)
     _check_forbidden_path_parts(raw_p, context=context, label="logical")
@@ -118,7 +112,6 @@ def archive_stem(number: int) -> str:
 
 
 def payload_roots(root: Path, shards: list[dict]) -> dict[str, Path]:
-    """Kaggle expands the archives into directories named after their ZIP stems."""
     _assert_confined_path(root, allow_root=root, context="payload_roots:root")
     keys_dir = root / "keys"
     if os.path.islink(keys_dir) or keys_dir.exists():
@@ -136,7 +129,6 @@ def payload_roots(root: Path, shards: list[dict]) -> dict[str, Path]:
 
 @lru_cache(maxsize=4)
 def open_catalogue(root: Path, digest: str):
-    """The published digest pins the manifest and its payload receipts."""
     root = Path(root)
     _assert_confined_path(root, allow_root=root, context="open_catalogue:root")
     manifest_p = root / MANIFEST
@@ -262,7 +254,6 @@ def restore_order(parts, size, names):
 
 
 def rows_of(root: Path, smiles: list[str]) -> np.ndarray:
-    """Each of `smiles`' row in the catalogue at `root` (pinned by `PIN`), -1 where it holds none."""
     _, index, arrays, _ = open_catalogue(root, os.environ[PIN])
     rows = np.full(len(smiles), -1, np.int64)
     for start in range(0, len(smiles), KeyedStore.LOOKUP_CHUNK):
@@ -279,9 +270,6 @@ def rows_of(root: Path, smiles: list[str]) -> np.ndarray:
 
 
 def interleave(store: str, rows: np.ndarray, values: dict[str, np.ndarray], lengths: dict[str, np.ndarray]):
-    """A chunk of the `store`'s records (`fp` or `molgraph`) in order: the catalogue's at `rows` (>= 0) and, in
-    the others' places, the records made for them (`values`, `lengths`, in order), as `casmi.cache.CSRCache` takes
-    them."""
     root, digest = Path(os.environ[ENV]), os.environ[PIN]
     kind = STORE_KINDS[store]
     manifest, index, _, ends = open_catalogue(root, digest)
@@ -313,12 +301,6 @@ def interleave(store: str, rows: np.ndarray, values: dict[str, np.ndarray], leng
 
 
 def isomer_store(manifest: dict) -> Path | None:
-    """The packed Morgan store (`ISOMERS`) when it covers this catalogue's database, rows for rows, and is on local
-    disk: its meta.json names the database digest the manifest is bound to, its arrays have the shapes meta.json
-    gives and its row map points inside them, and the catalogue holds every database row from the first. A store
-    whose arrays are links, or resolve into Kaggle's input mount (which reads scattered pages at about 0.05 MB/s), is
-    not used until the kernel has copied it locally: computing is faster than faulting it in. Any doubt about the
-    store (absent, malformed, partial) answers None, so the rows are computed."""
     files = [ISOMERS / name for name in ISOMER_FILES]
     if (manifest.get("first_group", 0) != 0 or manifest["rows"] != manifest.get("catalogue_rows")
             or any(f.is_symlink() or not f.is_file() or f.resolve().is_relative_to(INPUT_MOUNT) for f in files)):
@@ -347,15 +329,11 @@ def _isomer_arrays(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 @lru_cache(maxsize=2)
 def _row_map_inside(path: Path) -> bool:
-    """Whether every entry of the store's row map is -1 (row dropped) or a row of its fingerprints: one pass over the
-    map, once a process (the parent's, before any worker reads the store)."""
     fp, rows = _isomer_arrays(path)
     return not len(rows) or (int(rows.min()) >= -1 and int(rows.max()) < len(fp))
 
 
 def unpack_morgan(fp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(on-bit indices, concatenated, as uint16; per-row counts) of packed rows `fp`: `chem.pack_morgan` inverted, so
-    the records `chem._morgan_bits_chunk` computes (ascending bits; an unparsable drawing's zero row is empty)."""
     bits = np.unpackbits(np.ascontiguousarray(fp).view(np.uint8), axis=1)
     _, idx = np.nonzero(bits)
     return idx.astype(np.uint16), bits.sum(1, dtype=np.int64)
@@ -376,11 +354,6 @@ def _morgan_chunk(task):
 
 
 def plan_morgan(cache, smiles: list[str], chunk: int, root: Path):
-    """(compute, tasks) of the Morgan bit cache's append of `smiles` (`CSRCache._append`): catalogue drawings'
-    records unpacked from the isomer store by database row (catalogue row = database row; `isomer_store`);
-    drawings off the catalogue and rows the store dropped computed, and every drawing when there is no matching
-    store ((None, None): the cache's own compute). A mirror's spans do not apply: the store is read whole,
-    from local disk (`isomer_store`)."""
     digest = os.environ[PIN]
     manifest, index, arrays, _ = open_catalogue(root, digest)
     path = isomer_store(manifest)
@@ -402,7 +375,6 @@ def plan_morgan(cache, smiles: list[str], chunk: int, root: Path):
 
 
 def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:
-    """Whether each of `rows` lies in one of `spans`, sorted disjoint [start, stop) intervals."""
     if not len(spans):
         return np.zeros(len(rows), bool)
     at = np.searchsorted(spans[:, 0], rows, side="right") - 1
@@ -419,8 +391,6 @@ def _pread(fd: int, buffer: memoryview, offset: int) -> None:
 
 
 def coalesced(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
-    """`ranges` (byte [start, stop) intervals) in offset order, with any two at most `gap` bytes apart (or
-    overlapping) read as one."""
     out: list[list[int]] = []
     for start, stop in sorted(r for r in ranges if r[1] > r[0]):
         if out and start - out[-1][1] <= gap:
@@ -440,9 +410,6 @@ def _copy_ranges(
     source_root: Path | None = None,
     destination_root: Path | None = None,
 ) -> int:
-    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), on one thread
-    in offset order, `coalesced` by `gap`, in reads of at most `request` bytes; returns the bytes copied. With no
-    ranges `source` is not opened."""
     source = Path(source)
     destination = Path(destination)
     _assert_confined_path(
@@ -478,14 +445,6 @@ def _copy_ranges(
 
 def mirror(source: Path, destination: Path, digest: str, spans: np.ndarray, request: int = MIRROR_REQUEST,
            gap: int = MIRROR_GAP) -> dict:
-    """A local copy at `destination` of the catalogue at `source` (a Kaggle mount) holding only the records of
-    catalogue rows `spans` (sorted disjoint [start, stop) intervals; the catalogue is in database row order, so a
-    query's mass window is one), read on one thread in offset order, in large requests (`_copy_ranges`): the mount
-    serves one read at a time and reads scattered pages at a small fraction of its sequential rate. Offsets, keys and
-    the manifest are copied whole, payloads as files of their full size with holes outside the spans (and the gaps
-    read through), which `rows_of` never reads (`SPANS`: a hit outside is a miss). A shard no span reaches is read not
-    at all, its files all holes: `rows_of` turns its rows to misses, so `interleave` never opens its columns.
-    Built beside `destination` and renamed into place, so a partial mirror is never opened. Returns tallies."""
     source = Path(source)
     destination = Path(destination)
     _assert_confined_path(source, allow_root=source, context="mirror:source")

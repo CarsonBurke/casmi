@@ -1,5 +1,3 @@
-"""Conservation and sensitivity tests with a fully specified artificial mixture."""
-
 import numpy as np
 import pytest
 

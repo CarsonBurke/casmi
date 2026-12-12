@@ -1,5 +1,3 @@
-"""Static singular-value participation and embedding exposure. No receiver or network execution."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 
 def participation(input_gram, output_gram):
-    """Return ||AB||_F^4 / ||(AB)^T AB||_F^2 from A^T A and B B^T."""
     m = input_gram.astype(float) @ output_gram.astype(float)
     return float(m.trace() ** 2 / np.einsum("ij,ji", m, m))
 

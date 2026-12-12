@@ -1,5 +1,3 @@
-"""Verify the isolated GNPS control against unpartitioned physical and raw assays."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ OUT = issue.masks.ROOT.parent / "residual.json"
 
 @njit(cache=True)
 def check(q, r, same, flags):
-    """The mass window and size constraints are necessary conditions only."""
     seen = exact = 0
     for i in range(len(q.pmz)):
         a, b = q.off[i], q.off[i + 1]

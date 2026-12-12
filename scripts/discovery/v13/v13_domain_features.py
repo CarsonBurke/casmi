@@ -1,5 +1,3 @@
-"""Frozen Stage A features, caching the 82 invariant fields only once per candidate."""
-
 import argparse
 import json
 import time

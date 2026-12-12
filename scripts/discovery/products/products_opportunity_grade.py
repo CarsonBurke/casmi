@@ -1,5 +1,3 @@
-"""Attribution and rank reads after both product interventions are closed."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ ANCHORS = {
 
 
 def inputs(role, proof, menus, anchor):
-    """No answer access until the physical release and menu have been authenticated."""
     m = menus["products"]
     require(
         role in ANCHORS
@@ -87,7 +84,6 @@ def attach(role):
 
 
 def exposure(peaks, w):
-    """Derivative on the observed input domain, checked against the tape."""
     x = peaks.astype(np.float32, copy=False)
     mz, loss, pmz, f, power, _, _, pol, count, scans = x[..., :10].transpose(2, 0, 1)
     ce = x[..., 10:].sum(-1) / np.maximum(1, count)
@@ -188,7 +184,6 @@ def subset(p, values):
 
 
 def rival(p, fields, scores, rows, mask, leaders):
-    """Actual retained decision. Hold challenger fixed across every intervention."""
     i = np.flatnonzero(mask & (leaders != p.target) & (p.target < p.m.sid.shape[1]))
     if not len(i):
         return dict(n=0)
@@ -301,7 +296,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=list(ANCHORS))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(parser.parse_args().role, scope)

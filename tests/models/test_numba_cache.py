@@ -1,7 +1,3 @@
-"""`casmi.numba_cache`: casmi's jitted functions cache by their import closure's bytes in one user-wide directory, so
-a second process (another snapshot of the same code) loads what the first compiled, and an edit to a module the
-function's file imports moves it to a fresh entry. CPU only."""
-
 import json
 import os
 import subprocess

@@ -1,5 +1,3 @@
-"""Register stack specialization for the signed molecular postorders (stack at most 5)."""
-
 from functools import cache
 from pathlib import Path
 
@@ -67,7 +65,6 @@ class _Transfer(torch.autograd.Function):
 
 
 def polynomial(phase, mass, charge, keep, children, size, exchange, hydrogen):
-    """One certified postorder per row. Both frequency tables are fixed."""
     args = (phase, mass, charge, keep, children, size, exchange, hydrogen)
     if (
         phase.ndim != 2

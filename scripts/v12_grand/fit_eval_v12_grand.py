@@ -1,17 +1,3 @@
-"""Unified `v12-Grand` Offline Fit & Selection Ladder.
-
-Strict compliance:
-  - ZERO sealed H2 access (`check_unsealed` on every path), ZERO NIST, ZERO `pc_sids`, strict V4 zero-exposure.
-  - Strict 5-fold family-grouped OOF CV on W1 across EVERY fitted component
-    (`PurePhysicsModel.fit_regime`, `Arm1WithinFormulaModel`, `ConformalNoveltyModel`,
-     `CommonKeyPosteriorModel`, and `IsoDiff-v2` 1-DOF `alpha`).
-  - Zero-shot evaluation on `H1`, `NP500` (ALL / `[M+Na]+` / `Neg` / `CE1` / `CE0`), `SwapGuard`,
-    and the Zero-H2 Board-Matched Evaluation Gate (`BMG`).
-  - Strict Selection Gate: exports the single cleanest winner to `configs/v12_grand_bundle.json`
-    ONLY if it strictly beats BOTH `v11_unify_ref` AND `v12_commonkey_ref` on `BMG`,
-    improves `W1 EnvNP`, `W1 C3`, and `H1` with no material `NP500`/`W1 C2` regression,
-    and strictly passes `SwapGuard` (`perm_mrr <= 0.100`, `med_rho <= 0.250`).
-"""
 from __future__ import annotations
 
 import argparse
@@ -135,7 +121,6 @@ def _splice_e2e_stepped(
     *,
     target_col: str = "e2e_score",
 ) -> tuple[pl.DataFrame, int]:
-    """Splice `fast_v2_step_e3_nan` E2E-v2 scores onto stepped queries (0.0 ULP unchanged elsewhere)."""
     if step_path is None or not step_path.is_file() or target_col not in df.columns:
         return df, 0
     st_df = pl.read_parquet(check_unsealed(step_path))
@@ -162,7 +147,6 @@ def _splice_e2e_stepped(
 
 
 def _attach_isodiff_scores(common_df: pl.DataFrame, iso_path: Path) -> tuple[pl.DataFrame, float]:
-    """Left-join IsoDiff-v2 Top-8 scores `(iso_delta, iso_gate, iso_score, iso_bilat)` by `(qid, metric_key)`."""
     drop_c = [c for c in ("iso_delta", "iso_gate", "iso_score", "iso_bilat") if c in common_df.columns]
     base = common_df.drop(drop_c) if drop_c else common_df
     iso = pl.read_parquet(check_unsealed(iso_path))
@@ -188,7 +172,6 @@ def _eval_swapguard_with_isodiff(
     alpha: float = 0.0,
     score_col: str = "iso_gate_delta",
 ) -> dict:
-    """Evaluate official 500q SwapGuard on `PurePhysicsModel` + optional IsoDiff-v2 Top-8 arbitration."""
     sc_r = phys.score(sg_r, group=("qid",))
     sc_p = phys.score(sg_p, group=("qid",))
 
@@ -507,7 +490,6 @@ def _evaluate_isodiff_overlay(
     c1_min_prob: float = 0.80,
     alpha_grid: tuple[float, ...] = (0.0, 0.08, 0.14, 0.22, 0.30, 0.40),
 ) -> tuple[dict, CommonKeyBundle, dict[str, np.ndarray], dict[str, str]]:
-    """5-fold family-grouped OOF alpha selection on W1 + zero-shot H1/NP500/SG for IsoDiff-v2 Top-8 arbitration."""
     ev_dir = check_unsealed(ISODIFF_DIR / f"eval_{epoch_tag}_full")
     w1_iso, cov_w1 = _attach_isodiff_scores(w1_c, ev_dir / "w1_isodiff.parquet")
     h1_iso, cov_h1 = _attach_isodiff_scores(h1_c, ev_dir / "h1_isodiff.parquet")
@@ -599,7 +581,7 @@ def _evaluate_isodiff_overlay(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--stepped-dir", type=Path, default=DEFAULT_STEPPED_DIR)

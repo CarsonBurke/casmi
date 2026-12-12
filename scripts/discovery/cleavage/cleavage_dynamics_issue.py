@@ -1,5 +1,3 @@
-"""Reissue the exact 40077 factor comparator with three independent matched optimizer trials."""
-
 from __future__ import annotations
 
 import sys
@@ -74,7 +72,6 @@ def load(pin, fit, role):
 
 
 def grade_checks(tape, base, valid):
-    """Require byte-identical scores for every control candidate before grading."""
     (role,) = [k for k in CONTROL if cleavage_base.pin(k) == base.sha256]
     before = parent.load(CONTROL[role], PARENT, role)
     data.require(before.menu == tape.menu == base.menu, "different control roles")

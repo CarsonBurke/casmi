@@ -1,5 +1,3 @@
-"""Lock fresh joint scores and exact proposal addresses before opening either benchmark."""
-
 from __future__ import annotations
 
 import argparse
@@ -105,7 +103,7 @@ def sealed(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         io.publish(io.ROOT / "prices.json", scope, **run(parser.parse_args().pin))

@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni-C1-Unified (`use_exact_flash_feat` + `use_c1_readout` + `C1CandidateStore`)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -65,7 +63,6 @@ def _make_dummy_evidence(B: int = 2, K: int = 5, P: int = 8, R_peak: int = 2, R:
 
 
 def test_backward_compat_and_zero_init_step0_parity() -> None:
-    """Default flags match legacy v1..v17 state_dict; enabled flags give exact step-0 parity."""
     ev, pv, cv, w, cfid, ctx = _make_dummy_evidence()
 
     torch.manual_seed(7)
@@ -95,7 +92,6 @@ def test_backward_compat_and_zero_init_step0_parity() -> None:
 
 
 def test_exact_flash_feat_gradient_flow() -> None:
-    """`exact_flash_proj` receives nonzero gradient when `same_key=True` and `flash_entropy > 0`."""
     ev, pv, cv, w, cfid, ctx = _make_dummy_evidence()
     ro = LibraryDonorReadout(
         d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True,
@@ -111,7 +107,6 @@ def test_exact_flash_feat_gradient_flow() -> None:
 
 
 def test_swapguard_zero_fp_and_k_equivariance() -> None:
-    """SwapGuard perm bags (`c1_has_match=False` or `c1_prob=0`) get exact 0.0; K-permutation equivariant."""
     ev, pv, cv, w, cfid, ctx = _make_dummy_evidence()
     ro = LibraryDonorReadout(
         d_model=32, d_lib=16, n_heads=4, dropout=0.0, flash_analog=True, direct_logit=True,
@@ -162,7 +157,6 @@ def test_swapguard_zero_fp_and_k_equivariance() -> None:
 
 
 def test_c1_candidate_store_dedup_and_zero_floor() -> None:
-    """`C1CandidateStore` deduplicates by max `c1_prob`, floors zero-matched rows to exact 0, and pads missing."""
     df = pl.DataFrame(
         {
             "bag_id": [10, 10, 10, 20],
@@ -184,7 +178,6 @@ def test_c1_candidate_store_dedup_and_zero_floor() -> None:
 
 
 def test_specuni_forward_rag_from_base_unified() -> None:
-    """`SpecUni.forward_rag_from_base` integrates `use_exact_flash_feat` + `use_c1_readout` cleanly."""
     cfg = SpecUniConfig(
         d_mol=32, mol_layers=1, mol_heads=4, d_pair=16, frag_layers=1, frag_heads=2,
         d_spec=32, spec_layers=1, spec_heads=4, d_cross=32, cross_layers=1, cross_heads=4,
@@ -222,7 +215,6 @@ def test_specuni_forward_rag_from_base_unified() -> None:
 
 
 def test_v4_zero_leakage_s3_fit_pairing(tmp_path) -> None:
-    """`build_s3_fit_c1_pairs` strictly excludes blocked keys, held owners, same-lib, and copy-components."""
     k1 = "AAAAAAAAAAAAAA"
     k_blk = "BBBBBBBBBBBBBB"
     k2 = "CCCCCCCCCCCCCC"

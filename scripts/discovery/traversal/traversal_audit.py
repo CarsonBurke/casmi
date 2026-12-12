@@ -1,9 +1,3 @@
-"""Read-only checks on the signed 37818 traversal and same-composition diagnostic.
-
-No encoder, new nominations, fitting, gate or release. Only the frozen
-canonical N within-formula metric is evaluated, with two grouping conventions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +19,6 @@ ARM = "spelling/canonical/native"
 
 
 def verify_drawings(inputs, scored, changed):
-    """Derive the equivalence indicators and support from the three token tables."""
     lengths = np.column_stack([n for _, n in inputs])
     live = (lengths > 0).all(axis=1)
     require(
@@ -41,7 +34,6 @@ def verify_drawings(inputs, scored, changed):
 
 
 def projection():
-    """Bind the exact key axis, signed 37736 counts and proposal routes before answers."""
     from scripts.v33.masked_policy import opaque
 
     meta = json.loads(
@@ -92,7 +84,6 @@ def projection():
 
 
 def census(start, truth, prior, formula, score):
-    """Compare rival membership within each owner. Zero-credit owners retain their denominator."""
     n = len(start)
     m = len(score)
     valid = np.isfinite(score)
@@ -149,7 +140,6 @@ def compare(totals, rr, mask):
 
 
 def provenance(truth, score, selected, generated, changed):
-    """Numerator is raw = canonical over supported literal slots. Each slot enters once."""
     valid = selected & np.isfinite(score)
     out = {}
     for label, rows in (("answer", truth), ("rival", ~truth)):

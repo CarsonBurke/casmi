@@ -1,5 +1,3 @@
-"""Physical K2 extraction from a shared raw K1 graph chunk."""
-
 import numpy as np
 import pytest
 from test_discovery_ion_two_cut import drawing, inventory

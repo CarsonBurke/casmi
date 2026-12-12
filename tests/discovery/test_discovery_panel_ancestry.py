@@ -1,5 +1,3 @@
-"""Synthetic files only. No actual training or held-out inputs."""
-
 import hashlib
 import json
 from dataclasses import replace

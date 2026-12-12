@@ -1,5 +1,3 @@
-"""Historical paired family comparisons with a frozen seven-effect analysis."""
-
 import argparse
 import json
 
@@ -20,11 +18,11 @@ from scripts.v33.masked_policy import population
 
 def release(pin, fit):
     require(
-        common_e.sha(baseline.__file__) == "89c624efdd88b9890e2f84eb7c1b41f32ef38cf869a17b47c442a734530d90ad"
+        common_e.sha(baseline.__file__) == "b237b8706bbee90dff883cd4ab2f05b726bc52e4cc3fec450bd311296709d3cb"
         and common_e.sha(protocol.previous.__file__) == protocol.PRIOR
-        and common_e.sha(judge.__file__) == "44719fe0b3bb1602cb92eebcdc2f4c9d8642856312c3b1d6cdad1346443dc9e3"
+        and common_e.sha(judge.__file__) == "22063a72ba8268c17160ae8c8d1975a52fbae7dd930e42c80f8c475aedb6c3bd"
         and common_e.sha(judge.previous.__file__)
-        == "d0286d5d94a768ba79a967db793745351feaa56a615d2682247b8abd8a768a79"
+        == "df0ea3b492eae19b9ca1e5cbc8ca1648edd09ed9ef582c09974bea823e1b8575"
         and issue.AXES == judge.AXES
         and (judge.CONTROL, *issue.ARMS) == protocol.ARMS,
         "changed transfer comparison",
@@ -63,7 +61,6 @@ def rename(values, old, new):
 
 
 def summarize(family, masked, active, rr, cohorts, *, draws=system_grade.DRAWS):
-    """Bind trial names only outside the fixed statistical procedure."""
     old, new = baseline.ARMS, protocol.ARMS
     values = {k: rename(x, new, old) for k, x in rr.items()}
     report = baseline.summarize(family, masked, active, values, cohorts, draws=draws)
@@ -110,7 +107,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     args = parser.parse_args()

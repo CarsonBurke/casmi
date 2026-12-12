@@ -1,5 +1,3 @@
-"""Issue and verify the opaque prospective development projection, without custody data."""
-
 from casmi import usage
 from scripts.discovery import observed_search as search
 from scripts.discovery import prospective

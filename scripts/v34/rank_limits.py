@@ -1,5 +1,3 @@
-"""Ex-post gain limits for unaltered slots. Nothing in this module selects predictions."""
-
 import json
 from pathlib import Path
 

@@ -28,7 +28,6 @@ def _spectrum(pmz, n=30, base=None):
 
 
 def _write_lib(path, specs, charges=(0, 0, 0, 0)):
-    """specs: (mol, pmz, neg, mz, y, lib); mols 0/1 are isomers 1.7 ppm apart."""
     masses = np.array([300.0, 300.0005, 450.0, 520.0])
     mks = np.array([A, B, C, D], "S14")
     specs = sorted(specs, key=lambda s: (s[2], s[1]))
@@ -170,7 +169,6 @@ def test_calibration_design_is_monotone_and_shares_base():
 
 
 def test_fix5a_unified_copy_rule_and_adduct_shift_in_both_paths(tmp_path):
-    """Fix 5a: unified is_query_copy_mask catches frag=1.0 3-peak copies & adduct-shifted copies while keeping 0.96 replicates."""
     from casmi.retrieval.reflib_v2 import (
         COPY_ADDUCT_DELTAS_NEG,
         COPY_ADDUCT_DELTAS_POS,

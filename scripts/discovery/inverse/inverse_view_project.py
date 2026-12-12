@@ -1,5 +1,3 @@
-"""Price four measurements per owner using one 40125 Structure and shared physical codes."""
-
 from __future__ import annotations
 
 import json
@@ -96,7 +94,6 @@ def read(doc):
 
 
 def plan(take, count, owners, window):
-    """Reuse a drawing first seen in profile for every later matching menu position."""
     require(
         take.shape == owners.shape
         and np.all((take >= 0) & (take < count))
@@ -130,7 +127,6 @@ def parity(z, reference):
 
 
 def _encode(model, z):
-    """Keep original BF16 sparse casts, owner order and full-input batch boundaries."""
     layout = SimpleNamespace(offsets=np.r_[0, z["valid"].sum(1).cumsum()])
     return torch.stack(
         [observed_issue.encode(model, (z["ptr"], z["idx"], value), layout) for value in z["values"]],
@@ -139,7 +135,6 @@ def _encode(model, z):
 
 
 def _contract(query, code, row, column):
-    """A batch of four by one score tiles. No all-owner by all-drawing cross product."""
     left = query.index_select(0, row)
     right = code.index_select(0, column)
     return torch.bmm(left, right.unsqueeze(-1)).squeeze(-1)
@@ -187,7 +182,6 @@ def project(model, roles, take, bits, *, profile=NPROFILE):
 
 
 def deltas(roles, result):
-    """Only the differences to the original repricing are needed in the next CPU stage."""
     out, cursor = {}, 0
     for role, z in roles.items():
         valid = z["valid"]

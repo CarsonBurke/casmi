@@ -1,5 +1,3 @@
-"""Bindings for the fresh measured-only C3 PMI writer."""
-
 from __future__ import annotations
 
 from pathlib import Path

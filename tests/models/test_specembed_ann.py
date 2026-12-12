@@ -1,5 +1,3 @@
-"""Unit tests for SpecEmbed-ANN v1 (src/casmi/models/analogs_embed.py)."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Pack complete acquisitions by owner, with one upload for both treatments."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,8 +8,6 @@ from scripts.discovery.refit_model_data import require
 
 
 class Rows:
-    """Keep scans resident and materialize marginal moments once per release."""
-
     def __init__(self, x, owners, device, *, width=WIDTH):
         n = len(owners)
         offsets = x.owner_offsets
@@ -58,7 +54,6 @@ class Rows:
             self.var[a:b] = (second - self.mean[a:b].square()).clamp_min_(0)
 
     def batch(self, ids, capacity=None, *, arm="paired"):
-        """Compact scans for a preverified graph capacity, or exact dynamic length."""
         if arm == "diagonal":
             return self.mean[ids], self.var[ids]
         if arm != "paired":

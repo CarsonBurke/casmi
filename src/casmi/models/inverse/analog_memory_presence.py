@@ -1,10 +1,3 @@
-"""One missing-identity event among competing sources on each measured formula.
-
-The evidence model is called once for each exposed drawing. Column order is
-catalogue, completion, hydrogen relocation, cross-formula proposal. A source
-with no exposed positions has no right to distribute its unavailable mass.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -29,13 +22,11 @@ POLICIES = (
 
 
 def _sum(x, axis):
-    """Log mass, returning zero log units for an empty anchor set."""
     live = np.isfinite(x).any(axis)
     return np.where(live, logsumexp(x, axis=axis), 0.0)
 
 
 def _grouped(x, code, n):
-    """Unnormalized log mass of each (owner, formula). Padding has zero probability."""
     out = np.full(n, -np.inf)
     np.maximum.at(out, code, x)
     active = np.isfinite(out)
@@ -47,8 +38,6 @@ def _grouped(x, code, n):
 
 @dataclass(slots=True)
 class Classes:
-    """Sparse tie resolution for a fixed axis of available metric identities."""
-
     blocked: np.ndarray
     repeated: np.ndarray
     starts: np.ndarray
@@ -74,11 +63,6 @@ class Classes:
         return cls(aliases < 0, live[repeated], starts, classes)
 
     def conditioned(self, code):
-        """Restrict pre-physical ties to identical elemental vectors.
-
-        Two charge states may share a metric identity while competing on
-        separate formulas. They lose the nonwinning proposal only on issue.
-        """
         if not len(self.repeated):
             return self
         labels = code.ravel()[self.repeated]
@@ -91,7 +75,6 @@ class Classes:
         return Classes(self.blocked, self.repeated[order], starts, classes)
 
     def distinct(self, values):
-        """Highest updated price per key, with the first physical occurrence winning ties."""
         if values.shape != self.blocked.shape:
             raise ValueError("incompatible metric axis")
         y = np.array(values, dtype=np.float64, order="C")
@@ -108,8 +91,6 @@ class Classes:
 
 
 class Inventory:
-    """Observed source exposures shared across interventions on a single reader."""
-
     def __init__(self, prior, before, alias, index, gain, increment):
         n, w = prior.shape
         if not (

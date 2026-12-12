@@ -1,5 +1,3 @@
-"""Synthetic tests for custody, status reconstruction and source transfer."""
-
 import numpy as np
 import polars as pl
 import pytest

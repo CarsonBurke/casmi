@@ -1,5 +1,3 @@
-"""Grade the preregistered fixed support partition on the existing released slots."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ CONTROL = {
 
 
 def statistics(family, values):
-    """Family intervals for every registered comparison, separately for each estimand."""
     n = len(family)
     if not n:
         return dict(n=0)

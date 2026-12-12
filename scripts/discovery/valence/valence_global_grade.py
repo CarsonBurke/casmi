@@ -1,5 +1,3 @@
-"""Paired evaluation of frozen valence shifts on previously exposed chemistry only."""
-
 import argparse
 
 import numpy as np

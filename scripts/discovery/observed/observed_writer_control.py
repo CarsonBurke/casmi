@@ -1,5 +1,3 @@
-"""Instantiate only the matching exposed inventory. Apply role exclusions before any contacts."""
-
 from pathlib import Path
 
 from scripts.discovery import observed_product_mount as mount

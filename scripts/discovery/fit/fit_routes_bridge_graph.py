@@ -1,10 +1,3 @@
-"""Project new physical FIT molecules once for K1, K2 and local site features.
-
-Rows already represented on the original FIT menu never enter the graph
-reader. For the others, gather short ordered MolStore prefixes just once
-for both event types. Atom and edge columns come from signed native tiles.
-"""
-
 from __future__ import annotations
 
 from collections import deque
@@ -42,7 +35,6 @@ def _degrees(mol, starts, features):
 
 
 def bounds(rows, frag):
-    """Sort by physical mask offset, retaining at most the K1+K2 prefix."""
     cached = np.flatnonzero(rows >= 0)
     sorted_rows = cached[rows[cached].argsort(kind="stable")]
     ids = rows[sorted_rows]
@@ -104,7 +96,6 @@ def companion(local, cache, inventory):
 
 
 def inventory(cols, local, fragment):
-    """Recover false bridge flags only after a verified geometry discrepancy."""
     seq = np.arange(len(local), dtype=np.int32)
     try:
         first, _ = graph._part(seq, local, cols, fragment, False)
@@ -151,7 +142,6 @@ def native(cols, cache, span):
 
 
 def parallel(fn, items):
-    """Submit in bounded native chunks. Deliver in physical order."""
     workers = min(grant(), 4)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = deque()
@@ -190,7 +180,6 @@ def _copy(order, offsets, cuts, mask, slots, outside, features, words):
 
 
 def interleave(old, sites, existing, part, new_sites):
-    """Interleave canonical addresses, preserving raw atom order in both sources."""
     reused = np.flatnonzero(existing >= 0)
     fresh = np.flatnonzero(existing < 0)
     order = existing[reused]

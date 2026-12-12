@@ -1,5 +1,3 @@
-"""Physical mass-spectrometry likelihoods and signal extractors."""
-
 from casmi.physics.precursor_iso_ppm import (
     DM_BR81,
     DM_C13,

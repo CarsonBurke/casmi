@@ -1,5 +1,3 @@
-"""Production-only atom training measurements. Preserve all 39714 owners in 39766 order."""
-
 from __future__ import annotations
 
 import hashlib

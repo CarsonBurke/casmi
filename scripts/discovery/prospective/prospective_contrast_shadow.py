@@ -1,5 +1,3 @@
-"""Physically addressed paired controls for a fixed, label-free projection."""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +44,6 @@ def eligible(mz, pmz, d):
 
 
 def shift(plan, t, b, d):
-    """Keep precisely the same exposure and address, altering m/z before rounding."""
     ids = plan.occurrences
     mz = b.mz[ids]
     source = np.searchsorted(t.peaks[1:], ids, side="right")

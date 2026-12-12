@@ -1,5 +1,3 @@
-"""Test probabilities, realized scores and the implicit utility gradient independently."""
-
 import math
 
 import numpy as np

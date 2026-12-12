@@ -1,5 +1,3 @@
-"""Family uncertainty, chemistry support and size-matched topology controls."""
-
 from __future__ import annotations
 
 import argparse
@@ -94,7 +92,6 @@ def support():
 
 
 def matched_rr(width, higher, tied, keep):
-    """Expected credit from knowing nothing except the number of surviving rivals."""
     require(
         (keep > 0).all() and (keep <= width).all() and (higher + tied < width).all(),
         "bad oracle width",

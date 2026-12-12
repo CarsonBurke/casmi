@@ -1,7 +1,3 @@
-"""`casmi.omni.prior`: the scalar prior's fit (`ScalarPrior.fit`) recovers the rule it is fitted to, holds the
-classes it is told to hold at their offset from natural, and `molecule_classes` reads the structure database's
-classes."""
-
 from __future__ import annotations
 
 import numpy as np

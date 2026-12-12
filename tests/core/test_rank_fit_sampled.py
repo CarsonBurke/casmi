@@ -1,5 +1,3 @@
-"""The sampled ranker's concurrent folds train the boosters a sequential fit would."""
-
 import json
 
 import lightgbm as lgb

@@ -1,5 +1,3 @@
-"""Address two isolated observations on a single, authenticated physical graph axis."""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +29,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def fit():
-    """Exact 39151 inputs, reusing each verified owner, coordinate and event axis once."""
     menu = rel_issue.load_fit()
     ions = rel_ions.load_fit()
     sites = rel_site_inputs.load("fit")
@@ -74,7 +71,6 @@ def offsets(sizes):
 
 
 def shared(left, right, picks):
-    """Resolve drawing IDs only. Never join event or measurement axes across populations."""
     mapping = []
     used = []
     for x, rows in zip((left, right), picks, strict=True):
@@ -168,7 +164,6 @@ def layout(inputs, picks):
 
 
 def composition(left, right, picks):
-    """Read registered formulas without custody labels, including wholly unavailable menus."""
     bank = left.menu.bits.bank
     meta = json.loads(deployment_inputs.read(deployment_inputs.ROOT / "receipt.json", deployment_release.SHA))
     n = meta["geometry"][0]

@@ -1,5 +1,3 @@
-"""Normalized detector likelihood via two exactly reflected coordinate systems."""
-
 from typing import NamedTuple
 
 import torch
@@ -41,8 +39,6 @@ class Emission(NamedTuple):
 
 
 class Decoder(nn.Module):
-    """Sample orientation, mass block, nominal position, and finally mass defect."""
-
     def __init__(self, d=128, blocks=32, span=64, ticks=512):
         super().__init__()
         self.blocks = blocks

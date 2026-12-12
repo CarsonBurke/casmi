@@ -1,5 +1,3 @@
-"""FIT-only blind interventions. Keep gather addresses and labels out of learned inputs."""
-
 import json
 from dataclasses import dataclass
 
@@ -41,7 +39,6 @@ def addresses(intervention, n):
 
 
 def resolve(classes, native, db, h):
-    """Prefer active DB, then highest native H, tie by compact visible parent and site."""
     i = np.arange(len(classes))[:, None]
     group = classes[i, h + 16]
     available = group != 0
@@ -142,7 +139,6 @@ def local(pin, device):
 
 
 def append(base, pin):
-    """Return segment.Inputs with physical [70902,144] slots. 140:144 are reserved."""
     from scripts.discovery.rotation_grade_issue import read_receipt
 
     native = read_receipt(geometry.graphs.ROOT / "fit" / "receipt.json", geometry.graphs.PINS["fit"])

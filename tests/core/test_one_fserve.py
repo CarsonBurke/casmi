@@ -9,8 +9,6 @@ from casmi.spectra import MAX_CE_VALUES, AdductVocab
 
 
 class Spectra:
-    """Four spectra in the `PackedSpectra.build` interface of a `SpectrumStore`, the last of an unknown adduct."""
-
     adducts = AdductVocab(["[M+H]+", "[M-H]-"])
     adduct_id = np.array([0, 1, 0, -1])
     lib_id = domain_id = np.zeros(4, np.int64)
@@ -23,7 +21,6 @@ class Spectra:
 
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
-    """The shared molecule cache, in a temporary directory."""
     from casmi.structure.graph import graph_cache
 
     def tmp_cache():

@@ -1,5 +1,3 @@
-"""Read the preassigned fold selector without returning panel labels or metadata."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ from casmi.eval.transfer import checked
 
 
 def panel_folds(ids) -> np.ndarray:
-    """Give the external Direct issuer only its ordered coefficient row indices."""
     ordered = list(ids)
     require(len(ordered) == 845 and ordered == sorted(set(ordered)), "invalid Direct owner order")
     path = Path("data/tmp/v32_full_run_20261211/slates/eval_1012_v13cond/panel_meta.json")

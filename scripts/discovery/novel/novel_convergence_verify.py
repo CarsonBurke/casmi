@@ -1,5 +1,3 @@
-"""Verify every supporting edit against the complete proposed drawing and measured composition."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,5 +1,3 @@
-"""Compare both complete pipelines on the same query and family axes after issue."""
-
 import argparse
 import json
 
@@ -97,7 +95,7 @@ def measure(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

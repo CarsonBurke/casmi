@@ -1,5 +1,3 @@
-"""Calibrate a candidate-antisymmetric analogue contrast on non-diagnostic components."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,6 @@ NAMES = [kind + "_" + name for kind in ("morgan", "exclusive") for name in CHANN
 
 
 def associations(similarity, observed):
-    """Control for greater overall similarity to *both* candidates under an edit."""
     x, y = similarity
     signal = observed**2
     differential = x - y
@@ -63,7 +60,6 @@ def associations(similarity, observed):
 
 
 def supported(sim):
-    """Require one measured strongest donor. Never use library row order as evidence."""
     if len(sim) < 2 or not np.isfinite(sim).all():
         return False
     peak = np.max(sim)
@@ -71,12 +67,10 @@ def supported(sim):
 
 
 def features(bits, fp, sim):
-    """Fail closed on a silent scan or a tied winner."""
     return registered_features(bits, fp, sim) if supported(sim) else np.zeros(len(NAMES))
 
 
 def registered_features(bits, fp, sim):
-    """Original 37165 estimator, for fixed-fit reproduction and ablation only."""
     if len(sim) < 2:
         return np.zeros(len(NAMES))
     tan = model.tanimoto(bits, fp)
@@ -88,7 +82,6 @@ def registered_features(bits, fp, sim):
 
 
 def fit(train):
-    """Row i contains both independent decisions for a single matched pair."""
     require(train.ndim == 3 and train.shape[1:] == (2, len(NAMES)), "wrong fit inputs")
     x = train.reshape(-1, len(NAMES))
     scale = np.sqrt((x**2).mean(axis=0))

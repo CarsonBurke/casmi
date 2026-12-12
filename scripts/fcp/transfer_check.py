@@ -1,9 +1,3 @@
-"""GPU contracts and full-shape transfer feasibility; exclusively run through mlq.
-
-The readout mode consumes the complete frozen W1 peak population. Export mode
-requires the complete prepared candidate cache. Profiled optimization steps are
-compute/correctness evidence only and never become nested fit artifacts.
-"""
 from __future__ import annotations
 
 import argparse
@@ -215,7 +209,7 @@ def export(args, manifest, worker):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--kind', choices=('export', 'readout'), required=True)
     parser.add_argument('--out', type=Path, required=True)

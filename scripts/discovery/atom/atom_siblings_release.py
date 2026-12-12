@@ -1,5 +1,3 @@
-"""Signed trailing 16 columns of the 39785 FIT menu. No ranker or target access."""
-
 from types import SimpleNamespace
 
 import numpy as np

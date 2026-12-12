@@ -1,5 +1,3 @@
-"""Authenticate only required native projections and publish compact schedules."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

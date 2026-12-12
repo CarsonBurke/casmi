@@ -1,5 +1,3 @@
-"""A paired negative swap and an expanded generated fit. No evaluation responses."""
-
 import hashlib
 import json
 from collections import Counter
@@ -41,7 +39,6 @@ def _tie(data):
 
 
 def training_menu(rows, graphs):
-    """Group graph votes without revealing any source rank to the fit."""
     names = {s for stream in rows for s in stream if s}
     best = {}
     for name in sorted(names, key=lambda s: _tie(s.encode())):
@@ -50,12 +47,6 @@ def training_menu(rows, graphs):
 
 
 def canonical(menus, targets, target_keys):
-    """Resolve every possible within-question canonical collision, including the target.
-
-    Equal metric keys imply identical heavy skeletons (casmi.structure.skeleton).
-    No held-key availability or preexisting spelling status affects selection.
-    Return None only for a structure with no other matching skeleton.
-    """
     rows = [[t, *menu] for menu, t in zip(menus, targets, strict=True)]
     require(
         len(rows) == len(target_keys) and all(isinstance(t, str) and len(t) == 14 for t in target_keys),
@@ -92,7 +83,6 @@ def fit(competitions, geometry=False):
 
 
 def matched(measured, generated):
-    """Only questions offering at least one real rival in each comparison."""
     keys = [k for k in measured if len(measured[k]) > 1 and len(generated[k]) > 1]
     return keys, [k for k in generated if len(generated[k]) > 1]
 

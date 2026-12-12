@@ -1,8 +1,3 @@
-"""FCP diagnostic export preserving its frozen model and gate-free W1 peak semantics.
-
-Execute this file with PYTHONPATH pointing at the frozen FCP source. No archived
-model is loaded, and no training parameters or likelihood calculation are changed.
-"""
 from __future__ import annotations
 
 import argparse
@@ -29,7 +24,6 @@ def file_hash(path):
 
 
 def peak_descriptors(mz, intensity, precursor_mz, tol_ppm, tol_abs):
-    """Exact four-descriptor W1 contract, independent of the FCP data module."""
     tol = np.maximum(tol_ppm * 1e-6 * mz, tol_abs)
     iso = ((np.abs(mz[:, None] - mz[None, :] - 1.0033548) <= tol[:, None]) &
            (intensity[None, :] > intensity[:, None])).any(1)
@@ -38,8 +32,6 @@ def peak_descriptors(mz, intensity, precursor_mz, tol_ppm, tol_abs):
 
 
 def gate_free_density(out, batch, model):
-    """Density relative to uniform, excluding the learned noise gate (per spectrum, or a per-peak gate,
-    whose `log_item` is already gate-free)."""
     from casmi.forward.likelihood import scatter_lse
     peak_spec = batch['peak_spec'].long()
     e_peak = batch['e_peak'].long()
@@ -107,7 +99,6 @@ class PackedPeaks(IterableDataset):
 
 
 def peak_positions(slot: np.ndarray, bases: np.ndarray):
-    """Map collated real peaks to their candidate-local export; padding is omitted."""
     real = slot < len(bases)
     slots = slot[real]
     padding_in_middle = (~real).any() and real[np.flatnonzero(~real)[0]:].any()
@@ -120,7 +111,6 @@ def peak_positions(slot: np.ndarray, bases: np.ndarray):
 
 
 def verify_candidate_cache(path):
-    """Producer hashes bind immutable payload stats, checked without rereading giant arrays."""
     metadata = path / 'transfer_cache.json'
     if not (path / 'COMPLETED').exists() or not metadata.exists():
         raise ValueError('complete separately queued transfer candidate cache required')
@@ -138,7 +128,6 @@ def verify_candidate_cache(path):
 
 
 def prepared_plan(args, cfg):
-    """Full original shortlist and prepared fragments; no hidden cache build in a GPU lease."""
     from casmi.forward.data import item_costs
     from casmi.forward.train import fit_batch_shape, make_collator
     from casmi.molstore import MolStore
@@ -339,7 +328,7 @@ def export(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--checkpoint', type=Path, required=True)
     parser.add_argument('--candidates', type=Path, required=True)
     parser.add_argument('--queries', type=Path, required=True)

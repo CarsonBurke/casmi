@@ -1,5 +1,3 @@
-"""Exact cyclic scan subsampling for a finite systematic peak table."""
-
 import torch
 
 from scripts.discovery import atom_crop, atom_race

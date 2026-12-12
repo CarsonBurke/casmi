@@ -1,5 +1,3 @@
-"""Five label-blind folds over the positive TRAIN roster. Emit only aggregates."""
-
 from __future__ import annotations
 
 import heapq
@@ -40,7 +38,6 @@ def _families(approved):
 
 
 def _assign(scans, owners):
-    """Largest family first. Inputs follow ascending preclosed family ID."""
     _require(len(scans) >= COUNT, "too few families")
     heap = [(0, 0, i) for i in range(COUNT)]
     fold = np.empty(len(scans), dtype=np.uint8)

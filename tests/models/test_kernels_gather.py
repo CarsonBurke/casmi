@@ -5,8 +5,6 @@ from casmi.kernels.gather import gather, injective_gather, segment_pool, segment
 
 
 def _case(device, dtype, m=5000, rows=300, f=200, seed=0):
-    """Indices with the shapes the model gathers with: a few rows with hundreds of entries (a molecule's slots),
-    many with a few, some with none."""
     g = torch.Generator().manual_seed(seed)
     heavy = torch.randint(0, 8, (m // 2,), generator=g)
     light = torch.randint(0, rows - 20, (m - m // 2,), generator=g)
@@ -74,8 +72,6 @@ def test_gather_backward_on_the_gpu_is_exact_deterministic_and_capturable(dtype)
 
 @pytest.mark.gpu
 def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
-    """Out-of-range indices contribute nothing; (M, K) indices count each grad row once per occurrence; one row
-    owning nearly every entry (the padding rows of the model) is summed like any other."""
     g = torch.Generator().manual_seed(1)
     m, rows, f = 70_000, 50, 96
     idx = torch.randint(0, rows, (m, 3), generator=g)
@@ -96,8 +92,6 @@ def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_segment_sum_presorted_is_the_sorted_sum_bitwise(dtype):
-    """A nondecreasing index (the model's instance, table and edge keys) skips the sort: the same sums, bit for bit,
-    with its out-of-range tail (the padding rows' dummy key) and a row spanning many blocks."""
     g = torch.Generator().manual_seed(2)
     m, rows, f = 300_000, 9000, 37
     idx = torch.sort(torch.randint(0, rows, (m,), generator=g)).values
@@ -121,8 +115,6 @@ def test_segment_sum_presorted_is_the_sorted_sum_bitwise(dtype):
 
 
 def _partial_bijection(n: int, rows: int, kept: int, seed: int):
-    """A one-to-one map from `kept` of n entries onto `kept` of `rows` sources, with its inverse. Dropped entries
-    point at source 0 (the dummy the model's masks use), and unread sources point at entry 0."""
     g = torch.Generator().manual_seed(seed)
     out_at = torch.randperm(n, generator=g)[:kept]
     src = torch.randperm(rows, generator=g)[:kept]
@@ -134,8 +126,6 @@ def _partial_bijection(n: int, rows: int, kept: int, seed: int):
 
 @pytest.mark.parametrize("kept", [0, 7, 23])
 def test_injective_gather_values_and_gradients_match_indexing(kept):
-    """Kept entries are x[idx], dropped ones exactly zero. The gradient, a gather by the inverse, equals autograd's
-    scatter of the masked plain gather (index_put), every unread source and the dummy source 0 included."""
     idx, inv, keep, inv_keep = _partial_bijection(30, 23, kept, seed=kept)
     x = torch.randn(23, 5, dtype=torch.float64, requires_grad=True)
     ref = torch.randn(23, 5, dtype=torch.float64, requires_grad=True)
@@ -151,8 +141,6 @@ def test_injective_gather_values_and_gradients_match_indexing(kept):
 
 
 def test_injective_gather_gradcheck_float64_with_masks_and_dim():
-    """gradcheck and gradgradcheck (the backward is itself an injective gather), on dim 0 with both masks and on the
-    last dim by an involution (rotate's swap: inv None)."""
     idx, inv, keep, inv_keep = _partial_bijection(9, 7, 5, seed=3)
     x = torch.randn(7, 3, dtype=torch.float64, requires_grad=True)
     f = lambda t: injective_gather(t, idx, inv, keep, inv_keep)  # noqa: E731

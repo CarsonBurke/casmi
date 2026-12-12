@@ -1,5 +1,3 @@
-"""Charged components with reversible hydrogen exchange between cut endpoints."""
-
 import torch
 from torch import nn
 

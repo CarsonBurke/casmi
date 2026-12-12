@@ -1,21 +1,3 @@
-"""Independent Out-of-Fold Search-Calibrated Challenger Verifier (`SpecWorld GC v5`).
-
-Architectural design:
-  - Strictly **5-fold family-grouped OOF** (`casmi.v8_unify.decision.make_family_folds`) with
-    **nested inner-fold threshold calibration** (zero H1, NP500, z_np, or H2 tuning!).
-  - Low-DOF L2-regularized logistic verifier (`<= 14` physically grounded features, ZERO LightGBM,
-    ZERO `in_library`, ZERO `pc_sids` — enforced fail-closed!).
-  - Trained directly on **hard negatives actually selected by `GC v5` search**, INCLUDING
-    **DB-present queries (`W1 C1/C2/EnvNP_DB`) where EVERY generated proposal is wrong**,
-    calibrated directly against the actual issued incumbent (`Fwd6b + E2Ev10.2 + E2Ev2 +
-    SpecEmbed-v3` big-endian analog-Tanimoto + `fit_gate`).
-  - Protects DB Rank-1 (`0` R1 theft on `H1`, `<= 1` on `NP500`, `0` regression on `W1_EnvNP_DB`)
-    via C1 lock + calibrated Rank-1 gate + Rank-2..K slot placement so strong challengers enter at
-    Ranks 1–3 on DB-absent queries without stealing Rank-1 on DB-present queries.
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`, ZERO `in_library`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -55,7 +37,6 @@ VERIFIER_FEATURE_NAMES: tuple[str, ...] = (
 
 
 def assert_clean_verifier_features(feature_names: Sequence[str]) -> None:
-    """Fail closed if any forbidden feature (`in_library`, `pc_sids`) appears."""
     bad = [
         c
         for c in feature_names
@@ -72,8 +53,6 @@ def _sigmoid(x: np.ndarray | float) -> np.ndarray:
 
 @dataclass(frozen=True)
 class ChallengerVerifierConfig:
-    """Hyperparameters & calibrated issuance thresholds for the OOF Challenger Verifier."""
-
     feature_names: tuple[str, ...] = VERIFIER_FEATURE_NAMES
     l2_reg: float = 0.05
     db_present_neg_weight: float = 2.0
@@ -100,8 +79,6 @@ class ChallengerVerifierConfig:
 
 @dataclass(frozen=True)
 class ChallengerVerifierModel:
-    """Fitted low-DOF logistic challenger verifier with standardization stats."""
-
     feature_names: tuple[str, ...]
     mean: tuple[float, ...]
     std: tuple[float, ...]
@@ -176,13 +153,6 @@ def compute_incumbent_context(
     c1_min_peaks: int = 2,
     fwd6_sd_floor: float = 1.8,
 ) -> dict[int, dict[str, float]]:
-    """Summarize each query's issued DB incumbent slate using ONLY clean slim signals.
-
-    Reads: `fwd6_lce_bilat`, `fwd6_explained`, `e2e_score` (or `e2e_tta_score`), `e2e_v2_score`,
-    `c1_prob`/`c1_max_n_matched`, `ana_lib_cos_tan` (SpecEmbed-v3 big-endian analog-Tanimoto),
-    and `rank_col` (the actual issued incumbent ranking score).
-    NEVER reads `in_library` or `pc_sids`!
-    """
     if db_df.is_empty():
         return {}
     cols = set(db_df.columns)
@@ -318,7 +288,6 @@ def build_challenger_feature_matrix(
     feature_names: Sequence[str] = VERIFIER_FEATURE_NAMES,
     fwd6_sd_floor: float = 1.8,
 ) -> np.ndarray:
-    """Build `(N_cand, F)` feature matrix for novel challengers against each query's issued incumbent."""
     assert_clean_verifier_features(feature_names)
     n = cand_df.height
     if n == 0:
@@ -431,7 +400,6 @@ def fit_challenger_verifier_fold(
     *,
     cfg: ChallengerVerifierConfig | None = None,
 ) -> ChallengerVerifierModel:
-    """Fit one low-DOF L2-regularized logistic challenger verifier fold via L-BFGS-B."""
     use_cfg = cfg if cfg is not None else ChallengerVerifierConfig()
     assert_clean_verifier_features(use_cfg.feature_names)
     x = np.asarray(x_train, dtype=np.float64)
@@ -486,10 +454,6 @@ def calibrate_thresholds_nested(
     base_cfg: ChallengerVerifierConfig,
     max_db_r1_theft_rate: float = 0.0,
 ) -> ChallengerVerifierConfig:
-    """Calibrate Rank-1 and Rank-2 verifier thresholds strictly on an inner validation fold.
-
-    Maximizes estimated C3 MRR gain subject to strict DB-present Rank-1 theft protection.
-    """
     q_to_rows: dict[int, list[int]] = {}
     for i, q in enumerate(val_qids.tolist()):
         q_to_rows.setdefault(q, []).append(i)
@@ -578,12 +542,6 @@ def train_oof_challenger_verifier(
     n_folds: int = 5,
     cfg: ChallengerVerifierConfig | None = None,
 ) -> tuple[list[ChallengerVerifierModel], np.ndarray, dict[str, Any]]:
-    """Train strictly 5-fold family-grouped OOF challenger verifiers with nested inner-fold calibration.
-
-    - Outer test fold `f` is NEVER touched during weight fitting OR threshold calibration!
-    - Inner validation fold `(f + 1) % n_folds` selects thresholds; remaining 3 folds fit weights.
-    - Returns `(fold_models, oof_probs, summary)`.
-    """
     use_cfg = cfg if cfg is not None else ChallengerVerifierConfig()
     assert_clean_verifier_features(use_cfg.feature_names)
 
@@ -606,7 +564,6 @@ def train_oof_challenger_verifier(
     neg_raw = np.where(is_true, 0.0, neg_raw)
 
     def _fold_weights(mask: np.ndarray) -> np.ndarray:
-        """Compute class-balanced sample weights strictly within `mask` (zero cross-fold leakage!)."""
         m_pos = is_true[mask]
         m_neg_raw = neg_raw[mask]
         n_pos = max(1.0, float(m_pos.sum()))
@@ -673,7 +630,6 @@ def predict_ensemble_challenger_proba(
     models: Sequence[ChallengerVerifierModel],
     x: np.ndarray,
 ) -> tuple[np.ndarray, ChallengerVerifierConfig]:
-    """Zero-shot ensemble probability across 5 OOF fold models (for H1, NP500, z_np, SwapGuard)."""
     if not models:
         raise ValueError("models must be non-empty")
     probs = np.mean([m.predict_proba(x) for m in models], axis=0)
@@ -693,22 +649,6 @@ def issue_top25_with_challenger_verifier(
     rank_col: str = "base_score",
     k: int = 25,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Issue Top-K canonical `metric_key` predictions merging DB incumbents with verified challengers.
-
-    Issuance rules (per query):
-      - Empty DB: emit Top-K unique challengers ordered by `cand_probs` (ties broken by `fwd6_lce_bilat`).
-      - DB-present:
-        1. C1-locked (`inc_c1_m1_prob >= c1_lock_thresh`): challengers NEVER enter Ranks 1..3;
-           only tail slots `>= 8` if above `tail_prob_thresh`.
-        2. Rank-1 promotion: ONLY if top challenger `h1` passes ALL 3 guards:
-           `p_win(h1) >= r1_prob_thresh`, `d_fwd6_lce_vs_m1_z >= r1_min_d_fwd6_z`,
-           `abs_fwd6_expl_h >= max(r1_min_abs_expl, swapguard_min_abs_expl)`.
-        3. Rank-2..K placement: challengers passing `r2_prob_thresh` & `r2_min_d_fwd6_z` &
-           `abs_fwd6_expl_h >= max(r2_min_abs_expl, swapguard_min_abs_expl)` enter immediately
-           after DB Rank-1 (strictly protecting DB Rank-1!), up to `max_r2_slots`.
-        4. Tail placement: remaining challengers passing `tail_prob_thresh` & `tail_min_d_fwd6_z`
-           & `swapguard_min_abs_expl` fill tail slots (up to `max_total_slots_db_present`).
-    """
     use_cfg = cfg if cfg is not None else ChallengerVerifierConfig()
     mk_db_col = "metric_key" if "metric_key" in db_df.columns else "key"
     rk_col = rank_col if rank_col in db_df.columns else ("u_member" if "u_member" in db_df.columns else "fwd6_lce_bilat")
@@ -899,7 +839,6 @@ def issue_top25_oof_by_fold(
     rank_col: str = "base_score",
     k: int = 25,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Strictly per-outer-fold OOF issuance: each outer fold `f` uses ONLY `fold_models[f].cfg`."""
     all_qids = set()
     if not db_df.is_empty():
         all_qids.update(int(q) for q in db_df["qid"].unique().to_list())

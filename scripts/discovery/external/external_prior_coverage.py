@@ -1,5 +1,3 @@
-"""Read-only developmental exposure diagnostic on already-issued sparse observation maps."""
-
 from __future__ import annotations
 
 import json

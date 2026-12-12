@@ -1,5 +1,3 @@
-"""A paired 2x2 TRAIN comparison of fragment resolution and Morgan-2 supervision."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,7 @@ from scripts.discovery import mass_issue as issuer
 from scripts.discovery import round_grade as lab
 from scripts.discovery.refit_model_data import require
 
-JUDGE = "81c9769eb2c94ea4832036819b0ca87014b0561f4082c81ae3632a107084f82b"
+JUDGE = "2326422f544eaaace98fb42f49d7b7f3b699fab31fd5674658ac285935b3860e"
 CONTROL = "structure"
 NEW = ("mass", "anchor", "joint")
 ARMS = (CONTROL, *NEW)
@@ -101,7 +99,6 @@ def scores(pin, fit):
 
 
 def bind(cells, reference, slots=SLOTS):
-    """Translate frozen helpers' positional labels and verify the comparator in every stratum."""
     for row in cells.values():
         for field in ("scores", "ties"):
             if field in row:
@@ -118,7 +115,6 @@ def bind(cells, reference, slots=SLOTS):
 
 
 def factorial(family, metrics, *, draws=lab.judge.DRAWS):
-    """Resample all effects jointly over families and correct separately per metric."""
     values = np.stack(tuple(metrics.values()), axis=2).astype(np.float64, copy=False)
     require(
         values.shape == (len(family), len(ARMS), len(metrics))
@@ -150,7 +146,6 @@ def factorial(family, metrics, *, draws=lab.judge.DRAWS):
 
 
 def expand_primary(primary, effects):
-    """Keep downstream readers of cells.all on the same six-contrast family."""
     for name, metrics in primary["matched"].items():
         for key, result in metrics.items():
             row = effects[key]["effects"][name]
@@ -220,7 +215,7 @@ def run(pin, fit):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     parser.add_argument("--fit", required=True)
     args = parser.parse_args()

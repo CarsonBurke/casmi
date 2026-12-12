@@ -1,5 +1,3 @@
-"""The portable parent filter preserves exact edits, source rights and acquisition mass."""
-
 from types import SimpleNamespace
 
 import numpy as np

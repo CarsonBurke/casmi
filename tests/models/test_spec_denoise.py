@@ -1,5 +1,3 @@
-"""Unit tests for pure-physics MS/MS spectrum denoising (`casmi.specuni.denoise`)."""
-
 from __future__ import annotations
 
 import numpy as np

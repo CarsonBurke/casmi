@@ -1,12 +1,3 @@
-"""Membership of candidate structures in the allowed curated databases (HMDB, ChEBI, LIPID MAPS, NPAtlas).
-
-`build` folds the normalized per-source parquets written by `scripts/data_survey/parse_dbs.py` into one
-keyed table, `TABLE`; `flags` attaches its membership columns to candidate rows by InChIKey first block.
-Training studies and the serving Stage 2 use the same join, so a flag means the same thing in both.
-
-Run `python -m casmi.data.curated` to rebuild the table from `data/db/external/`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +12,6 @@ COLUMNS = set(SOURCES)
 
 
 def build(external: Path, out: Path = TABLE) -> pl.DataFrame:
-    """One row per ik14 present in any source, with a non-null boolean flag per source."""
     keys = pl.concat([
         pl.read_parquet(external / f"{name}.parquet", columns=["ik14"]).drop_nulls().unique()
         .with_columns(source=pl.lit(flag))
@@ -38,7 +28,6 @@ def build(external: Path, out: Path = TABLE) -> pl.DataFrame:
 
 
 def flags(candidates: pl.DataFrame, table: Path | None = None) -> pl.DataFrame:
-    """Return candidates' (qid, ik14) keys with every curated-membership flag, absent keys False."""
     table = TABLE if table is None else table
     if not table.is_file():
         raise FileNotFoundError(f"curated membership table is missing: {table}")
@@ -58,7 +47,7 @@ def flags(candidates: pl.DataFrame, table: Path | None = None) -> pl.DataFrame:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--external", type=Path, default=ROOT / "data/db/external")
     parser.add_argument("--out", type=Path, default=TABLE)
     args = parser.parse_args()

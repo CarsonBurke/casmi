@@ -1,9 +1,3 @@
-"""Frozen physical score decomposition for previously issued Direct comparisons.
-
-Only grade() and related readout functions consume truth or the Direct scores.
-The one-sided ion detector never receives the source or the opposite observation.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +29,6 @@ def _diff(x):
 
 
 def ion_terms(obs, features, exact):
-    """Distinguish structural availability, intensity validity, and likelihood direction."""
     require(obs.shape == (len(obs), 2, 16) and features.shape == (len(obs), 2, 32), "invalid evidence")
     require(np.allclose(obs[:, 0, 7], obs[:, 1, 7], rtol=1e-5, atol=1e-6), "unequal observed weights")
     weight = obs[:, :, 7].astype(float)
@@ -94,7 +87,6 @@ def ion_terms(obs, features, exact):
 
 
 def score(obs, global_scores, features, exact, off, duel_off, sign):
-    """Reassemble global physical margins, preserving zero-selected-peak scans."""
     require(len(obs) == off[-1] and len(global_scores) == len(off) - 1, "scan alignment")
     require(len(sign) == len(duel_off) - 1 and (np.abs(sign) == 1).all(), "unknown orientation")
     n_scans = np.diff(duel_off)
@@ -172,7 +164,6 @@ def _inputs():
 
 
 def attribution(raw, term, first, second, potential, count=None):
-    """Swap sensitivity, including all Direct incumbents and challengers in the denominator."""
     contested = first | second
     flip = raw < 0
     without = raw - term < 0

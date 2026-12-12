@@ -1,5 +1,3 @@
-"""Emit private complete structures under raw measured formula evidence; no answer access."""
-
 import argparse
 import mmap
 from concurrent.futures import ThreadPoolExecutor
@@ -63,7 +61,6 @@ def references(role, joint):
 
 
 def seeds(sid, groups, score, route):
-    """Best joint and strongest distinct native-evidence survivor among supported formulas."""
     valid = (sid >= 0) & np.isin(groups, route)
     out = np.full((len(route), 2), -1, np.int64)
     if valid.any():
@@ -136,7 +133,6 @@ def private(args, values, limit, ns):
 
 
 def cached():
-    """Optional physical features only. No prior score, receiver or choice enters proposal selection."""
     from scripts.discovery import rel_completion_issue
 
     old, meta, _ = source.support("structure", rel_completion_issue.STRUCTURE)
@@ -176,7 +172,6 @@ def reuse(archived, exact, packed):
 
 
 def produce(lex, index, ns, columns, archived, ids, pairs, req, prices):
-    """Pool only physical work after owner-specific choices; coalesce exact products."""
     options = np.asarray(pairs, np.int64).reshape(-1, 2)
     args = options, *index[1:], lex["source"], lex["freq"]
     choices = [private(args, prices[req["owner"][j]], req["budget"][j], ns) for j in ids]
@@ -366,7 +361,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     profile = parser.parse_args().mode == "profile"
     with usage.Scope() as scope, TemporaryDirectory(dir=supply.ROOT) as tmp:

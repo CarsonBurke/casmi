@@ -1,5 +1,3 @@
-"""Exact cyclic prefixes and DFS intervals on the 41372 H1+NP500 literal dictionary."""
-
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -85,10 +83,6 @@ def build(scope):
 
 
 def axes(pin):
-    """Return measurements, menu, segment.Inputs, literal loc, depth by panel.
-
-    loc indexes a padded [owner,slot] matrix in the original archive's row order.
-    """
     doc = read_receipt(ROOT / "pairs.json", pin)
     require(
         doc["binding"] == binding() and not doc["allow_evaluation"] and not doc["allow_promotion"],

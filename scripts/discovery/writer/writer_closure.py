@@ -1,5 +1,3 @@
-"""Post-grade oracle for terminal reuse. No target-conditioned evidence may enter proposals."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ def unpack(code):
 
 @njit(cache=True)
 def arm(key):
-    """Canonicalize a donor side again under exactly the generated drawing semantics."""
     labels, edges, feat = unpack(key)
     labels &= (grammar.RING - 1) | grammar.PORT
     port = np.flatnonzero(labels & grammar.PORT)
@@ -54,7 +51,6 @@ def arm(key):
 
 @njit(cache=True)
 def find_terminals(products, roots, signatures, reference):
-    """All balanced proper bridges. Signatures only reject candidates before exact equality."""
     seen_at = np.full(len(reference), NEVER, np.int64)
     opposite = np.zeros(len(products), np.bool_)
     charges = np.empty(len(products), np.int64)
@@ -113,7 +109,6 @@ def available(graph):
 
 
 def supported(parts):
-    """Check exact donor labels, source disjointness and the actual balanced lexicon."""
     lex = pack.load()
     desired = {a for owner in parts for pair in owner for a in pair}
     lookup = {}

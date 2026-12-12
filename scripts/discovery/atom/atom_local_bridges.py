@@ -1,5 +1,3 @@
-"""Native lowlinks on the single shared signed H1 and NP500 graph dictionary."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np

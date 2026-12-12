@@ -1,5 +1,3 @@
-"""Paired exposed member-only read across two rival distributions."""
-
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +31,6 @@ def summarize(ref, groups, scores, mask):
 
 
 def thin(x, rows, size):
-    """Average over a uniform truth tie position and uniform rival subsampling."""
     count = x["ties"][rows] + 1
     a = np.repeat(np.arange(len(rows)), count)
     b = x["above"][rows][a] + np.arange(len(a)) - np.repeat(count.cumsum() - count, count)

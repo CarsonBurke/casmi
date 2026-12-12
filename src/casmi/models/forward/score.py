@@ -1,9 +1,3 @@
-"""Score (candidate structure, query spectra) pairs with a trained forward model.
-
-    uv run python -m casmi.forward.score --ckpt runs/forward/base/best.pt \
-        --candidates data/eval/candidates.parquet --out data/eval/scores/base.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -45,9 +39,6 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 class PackedItems(IterableDataset):
-    """Units (owner, molecule index, spectra) packed in order into batches of `collator.shape`; every batch carries
-    each of its spectra's owner (`owner`): the unit's item id, or an array of one id per spectrum."""
-
     def __init__(self, store: MolStore, collator: Collator, units: list[tuple[int, int, list[int]]], costs: np.ndarray):
         self.store, self.collator = store, collator
         ends = pack_greedy(costs, collator.shape.limits())
@@ -70,7 +61,6 @@ class PackedItems(IterableDataset):
 
 
 def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "scatter") -> tuple[ForwardModel | LocalForwardModel, TrainConfig]:
-    """The checkpoint's model (eval mode, on `device`) and its training configuration."""
     backend = check_pair_lse_backend(pair_lse_backend)
     if backend != "scatter":
         if torch.device(device).type != "cuda":
@@ -94,11 +84,6 @@ def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "sca
 @torch.no_grad()
 def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14,
                 *, pair_lse_backend: str | None = None, neighbours=None, per_spectrum: bool = False):
-    """Per item: summed log-likelihood over its spectra and mean explained intensity fraction. A
-    retrieval-augmented model reads `neighbours` (`casmi.forward.reference.Neighbours`, rows of `store`;
-    None scores every item without a reference). `per_spectrum`: instead each spectrum's log-likelihood and
-    explained fraction, flat in item order. One molecule read against many spectra (a candidate against several
-    spectrum sets) is then one item, its graph collated once per `spectra_per_mol` spectra rather than once per set."""
     model_backend = getattr(model, "pair_lse_backend", "scatter")
     backend = check_pair_lse_backend(pair_lse_backend if pair_lse_backend is not None else model_backend)
     if backend != model_backend:
@@ -150,11 +135,6 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
 
 
 def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarray]:
-    """Shared content-bound records and rows aligned to `smiles`, including repeated structures.
-
-    Only previously unseen exact SMILES are featurised; the append-only cache names the RDKit
-    version, featuriser and fragment limits. A local shortlist change never rebuilds old records.
-    """
     cache = mol_cache()
     rows = cache.rows(pl.Series(smiles, dtype=pl.String), workers=workers, chunk=256)
     return MolStore(cache), rows
@@ -163,9 +143,6 @@ def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarr
 def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra: SpectrumStore,
                    workers: int, *, pair_lse_backend: str = "scatter", strict_numerics: bool = False,
                    pair_budget: int | None = None) -> pl.DataFrame:
-    """(qid, ik14, fwd_ll, fwd_explained) for `cands` (qid, ik14, smiles), each candidate scored against its
-    query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise.
-    `pair_budget` overrides the checkpoint's inference batch capacity."""
     backend = check_pair_lse_backend(pair_lse_backend)
     if pair_budget is not None and pair_budget <= 0:
         raise ValueError("pair budget must be positive")

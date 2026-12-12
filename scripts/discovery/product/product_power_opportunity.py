@@ -1,5 +1,3 @@
-"""Aggregate in-scan product availability on already issued public development tapes."""
-
 from __future__ import annotations
 
 import argparse
@@ -140,7 +138,6 @@ def raw(role):
 
 
 def incidence(slots, offsets, hits, width):
-    """One Boolean per physical peak, with a second arm at a fixed 5 mDa residual."""
     slots = np.asarray(slots, np.int64)
     start = offsets[slots].astype(np.int64)
     count = offsets[slots + 1] - start
@@ -276,7 +273,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("receiver", "history", "prospective"))
     args = parser.parse_args()
     with usage.Scope() as scope:

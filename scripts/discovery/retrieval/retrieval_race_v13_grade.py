@@ -1,5 +1,3 @@
-"""Grade signed production rival estimates in fixed v13 slots."""
-
 import argparse
 import json
 
@@ -51,7 +49,7 @@ def run(name, generation, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     for key in ("generation", "issue", "name"):
         p.add_argument("--" + key, required=True)
     args = p.parse_args()

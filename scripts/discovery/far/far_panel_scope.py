@@ -1,9 +1,3 @@
-"""Additional training-custody projection for a larger fresh measured-only model.
-
-No archived prior, simulation, graph task, candidate list or fitted checkpoint is
-admissible. The compact role is already physically projected in frozen/fit.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -60,7 +54,6 @@ def provenance(panel, test):
 
 
 def protect_copies(inputs, panel, test, teacher):
-    """Check every recording admitted before the new panel, including extra corpus rows."""
     chosen = provenance(panel, test)
     name = "corpus/spectra_store/meta.parquet"
     meta = pl.read_parquet(

@@ -1,5 +1,3 @@
-"""Contrast the raw emitter with fixed bounded evidence, on exposed outcomes only."""
-
 from __future__ import annotations
 
 import argparse
@@ -92,7 +90,6 @@ def shifts(family, table):
 
 
 def compare(mask, rows, truth, table):
-    """Credit the original rank treatment and track agreement with fixed prior."""
     answered = mask[truth.rows]
     covered = mask & rows[REFERENCE]["match"]
     k2 = rows[REFERENCE]
@@ -172,7 +169,7 @@ def run(role, scope):
 
 
 if __name__ == "__main__":
-    args = argparse.ArgumentParser(description=__doc__)
+    args = argparse.ArgumentParser()
     args.add_argument("role", choices=list(trial.ROLES))
     with usage.Scope() as scope, threadpool_limits(limits=1):
         run(args.parse_args().role, scope)

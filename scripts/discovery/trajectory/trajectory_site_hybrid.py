@@ -1,16 +1,3 @@
-"""One resident, owner-mixed physical training store. Deployment exposure only.
-
-planned = prepare()
-table = Table(planned)
-# optional path_context_deploy.attach(table, planned)
-order, valid, cap = table.schedule()
-args, rows = table.batch(ids, cap)
-graph = context(table, rows, args)
-# use table.neighbors[rows.ids], graph and any exposure-specific features.
-# restore each model's increments through rows.restore before the objective.
-# include graph.error, args[0][0].overflow and args[3].batch.overflow in guards.
-"""
-
 from __future__ import annotations
 
 import json
@@ -78,8 +65,6 @@ def prepare():
 
 
 class Selected:
-    """Verified one-pass projection of aligned 32- or 64-bit records."""
-
     def __init__(self, destination, starts, ends, dtype):
         self.cursor = self.consumed = 0
         self.destination = destination

@@ -1,12 +1,3 @@
-"""Authenticated FIT-only physical inputs on the raw products menu.
-
-load(pin) returns the ordinary Conditional. Its .source carries public
-logits, native logits and 96 declared measurement tuples. .owner and
-.position map virtual rows and slots back to the original FIT menu.
-reused(pin, bridge) and novel(pin, bridge) are K2 build aids. Neither is
-a feature available to any reader.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -106,7 +97,6 @@ def _read(doc, spec, sections, stage=None, workers=None):
 
 
 def _coverage(raw, v, owner, position, index):
-    """Check virtual owner and candidate identity with a bounded live block."""
     require(
         owner.shape == (v,)
         and len(owner) > 0
@@ -135,7 +125,6 @@ def _coverage(raw, v, owner, position, index):
 
 
 def load(pin, *, stage=None, stats=None, staged=None, workers=None, menu_out=None):
-    """Return a validated virtual view. No optional scratch escapes before checks."""
     from scripts.discovery import fit_routes_menu
 
     t = perf_counter()
@@ -241,11 +230,9 @@ def _aux(pin, virtual, section):
 
 
 def reused(pin, bridge):
-    """Virtual-slot → certified original FIT physical flat slot or -1."""
     return _aux(pin, bridge, "join")["reuse"]
 
 
 def novel(pin, bridge):
-    """No padding. Original FIT catalogue entries are deliberately absent."""
     x = _aux(pin, bridge, "new")
     return SimpleNamespace(sid=x.pop("novel"), **x)

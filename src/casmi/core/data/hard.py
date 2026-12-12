@@ -1,22 +1,3 @@
-"""Hard same-formula decoys: for each corpus structure, the database isomers most similar to it.
-
-A test query ranks its truth against every database isomer of its formula (median ~5,000), and the
-isomers that outrank it are its structural relatives: the inverse model's confusers among eval C2
-truths have mean Morgan Tanimoto 0.39 (np) / 0.49 (pub) to the truth against 0.23-0.26 for random
-isomers, and 94 % are PubChem compounds outside COCONUT/LOTUS. The same-formula decoys
-(`casmi.data.decoys`, a random 48 per formula) rarely contain them. Here each structure gets the
-`--per-mol` isomers of highest Morgan (radius 2, 2048 bits) Tanimoto among the first `--scan` database
-rows of its formula, in the decoys' order (`hash(ik14)`, so a superset of them), other than itself.
-
-Rows carry their metric key, so training excludes held-out structures exactly (and the structure's own
-tautomers).
-
-Output: data/decoys/hard.parquet sorted by mol_id (mol_id, formula, key, smiles, tanimoto),
-data/decoys/hard_fp/ (inverse-model fingerprints, same row order) and their graphs in the graph cache.
-
-    uv run python -m casmi.data.hard
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -48,8 +29,6 @@ def _fingerprints(smiles: list[str]) -> list:
 
 
 def _most_similar(task: tuple) -> list[tuple[int, int, float]]:
-    """(mol_id, database row, tanimoto): each owner's `k` most similar isomers of one formula, other than
-    the owner's own ik14s."""
     RDLogger.DisableLog("rdApp.*")
     mol_ids, owner_smiles, owner_ik14s, iso_smiles, iso_ik14, iso_rows, k = task
     fps = _fingerprints(iso_smiles)

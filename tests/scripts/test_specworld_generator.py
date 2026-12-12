@@ -37,7 +37,6 @@ def _cycle(n):
 
 
 def _ring_decoder(cfg, bond=None):
-    """Controlled decoder weights for the graph readout, without fitting to the fixture."""
     generator = SpecWorldGenerator(cfg, width=32, layers=2, latent_dim=8, max_atoms=8).eval()
     bonds = _cycle(6) if bond is None else bond
     n = len(bonds)

@@ -1,5 +1,3 @@
-"""Re-walk the emitted routes and compare the sealed offers with FIT labels only after publication."""
-
 import numpy as np
 from numba import njit
 

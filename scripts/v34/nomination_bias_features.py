@@ -1,5 +1,3 @@
-"""Independent candidate chemistry and scan summaries, plus numerical provenance controls."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ def _structures(p, rows):
 
 
 def _graph(rows):
-    """Reduce mapped atom and bond counts once per drawing."""
     store = MolStore(mol_cache())
     col = store._mapped
     for name in ("frag_off", "formula_off", "atom_off", "bond_off", "atom_feat", "bond_feat"):
@@ -103,7 +100,6 @@ def _graph(rows):
 
 
 def chemistry(p, rows, grid):
-    """This table has one record per structure, shared by every scan in its cell."""
     fp, lexical = _structures(p, rows)
     bits = np.bitwise_count(fp).sum(1)
     q, c = grid.query, grid.candidate
@@ -124,8 +120,6 @@ def chemistry(p, rows, grid):
 
 
 def acquisition(ids):
-    """No masses or peaks matched to competing structures. Summary comes from the selected scan only."""
-
     def read(name):
         return np.load(nomination.SPECTRA / (name + ".npy"), mmap_mode="r", allow_pickle=False)
 
@@ -156,7 +150,6 @@ def acquisition(ids):
 
 
 def products(grid, chemistry, summary):
-    """Cross candidate variation with measured summary without reading peers' scans."""
     z = chemistry[grid.candidate][:, [0, 1, 2, 4, 13, 16, 20, 21]]
     centered = z - np.repeat(
         np.add.reduceat(z, grid.start[:-1], axis=0) / grid.width[:, None], grid.width, axis=0
@@ -167,7 +160,6 @@ def products(grid, chemistry, summary):
 
 
 def numeric(obs, g, off):
-    """Low bits of global floats and nonzero peak scores, excluding any identifiers."""
     require(
         off[0] == 0
         and off[-1] == len(obs)
@@ -190,7 +182,6 @@ def numeric(obs, g, off):
 
 
 def controls(obs, g, off):
-    """Measure physical strengths and incidence of exact constants in emitted scores."""
     bins = np.repeat(np.arange(len(g)), np.diff(off))
 
     def total(v):
@@ -248,7 +239,6 @@ def physical(sha, full, keep):
 
 
 def shared_weights(start, off, weights):
-    """One measured weight per peak ordinal, symmetrically shared across all columns."""
     counts = np.diff(off)
     k = np.diff(start)
     require(
@@ -271,7 +261,6 @@ def shared_weights(start, off, weights):
 
 
 def residuals(w, p):
-    """Same measured weights and predictions, changing only log arithmetic and clipping."""
     valid = p > 0
 
     def difference(dtype):

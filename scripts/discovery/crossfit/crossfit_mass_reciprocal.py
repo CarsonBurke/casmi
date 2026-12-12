@@ -1,5 +1,3 @@
-"""Resolve repeated negative contact into common and spectrum-dependent preferences."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ MEASURES = ("a", "b", "common", "discrimination", "prefer_i_on_i", "prefer_i_on_
 
 
 def pairs(group, exposed, control):
-    """Cartesian product of the two disjoint states inside each formula."""
     require(not (exposed & control).any(), "overlapping contact states")
     i, j = np.flatnonzero(exposed), np.flatnonzero(control)
     j = j[np.argsort(group[j], kind="stable")]
@@ -34,7 +31,6 @@ def pairs(group, exposed, control):
 
 
 def measures(a, b):
-    """Both margins face the contacted answer, including on the other query."""
     return np.stack(
         (
             a,
@@ -51,7 +47,6 @@ def measures(a, b):
 
 
 def collapse(i, values):
-    """Weight contacted answers equally, averaging over all their peers."""
     require(len(i) == len(values) and np.all(np.diff(i) >= 0), "disordered answers")
     owners, first, counts = np.unique(i, return_index=True, return_counts=True)
     return owners, np.add.reduceat(values, first, axis=0) / counts[:, None, None]

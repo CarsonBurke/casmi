@@ -1,5 +1,3 @@
-"""Exercise the generated Compass script with a local mirror of the mounted release."""
-
 import json
 import os
 import shutil

@@ -1,5 +1,3 @@
-"""Unified training losses, dual SwapGuard regularization, L2-SP anchor, and LR parameter groups for SpecUni v1."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -34,7 +32,6 @@ def listwise_present_loss(
     bag_has_truth: torch.Tensor,
     active: torch.Tensor,
 ) -> torch.Tensor:
-    """Conditional listwise NLL over present bags with >= 2 valid candidates."""
     B_q, C = score.shape
     has_t = active.bool() & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < C) & (cand_valid.sum(dim=-1) >= 2)
     tgt = truth_idx.clamp(0, C - 1)
@@ -52,16 +49,6 @@ def reciprocal_isomer_loss(
     bag_has_truth: torch.Tensor,
     active: torch.Tensor,
 ) -> torch.Tensor:
-    """Reciprocal measured-isomer loss on `(A, B)` under `(S_A, S_B)`.
-
-    Combines:
-      1. Symmetric directional logistic loss `l_dir = 0.5 * (softplus(-d_A) + softplus(-d_B))` where
-         `d_A = s(S_A, A) - s(S_A, B)` and `d_B = s(S_B, B) - s(S_B, A)`, which penalizes per-spectrum
-         mistakes (invariant to scan offsets `c(S)` but NOT invariant to additive molecular priors `b(A) - b(B)`;
-         for equal margins it is minimized at `b(A) == b(B)`).
-      2. Crossed double-difference loss `l_cross = softplus(-0.5 * (d_A + d_B))` — ONLY this crossed term
-         is strictly algebraically invariant to any static additive molecular prior `b(mol)` and scan offset `c(S)`.
-    """
     if partner_idx is None or mate_bag is None:
         return score.new_zeros((), dtype=torch.float32)
     B_q, C = score.shape
@@ -118,7 +105,6 @@ def absent_bce_loss(
     bag_has_truth: torch.Tensor,
     active: torch.Tensor,
 ) -> torch.Tensor:
-    """Calibrated BCE on `logit_absent = z_absent - lse(score)` over present + absent bags."""
     if z_absent is None:
         return score.new_zeros((), dtype=torch.float32)
     act = active.bool() & cand_valid.any(dim=-1)
@@ -145,7 +131,6 @@ def r_cross_swapguard_loss(
     cov_weight: float = 0.5,
     off_weight: float = 0.25,
 ) -> torch.Tensor:
-    """Scale-normalized SwapGuard anti-prior loss (`s3_r_iso_perm_loss` with `p_sd_floor=0.05, var_weight=1.0, z_clip=0.0`)."""
     if r_perm is None or r_perm.shape[0] == 0:
         return r_right.new_zeros((), dtype=torch.float32)
     B_p, C = r_perm.shape
@@ -208,7 +193,6 @@ def specduel_foreign_null_loss(
     bag_spec_gate_perm: torch.Tensor | None,
     cand_valid_right: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """SpecDuel foreign-null (`1.5*l_null_ent + 3.0*l_null_quad`) + `l_gate` strictly on A_neural & bag_spec_gate."""
     dev = bag_spec_gate_right.device
     if s_duel_perm is None or A_neural_perm is None or bag_spec_gate_perm is None:
         z = bag_spec_gate_right.new_zeros((), dtype=torch.float32)
@@ -237,8 +221,6 @@ def specduel_foreign_null_loss(
 
 
 class _L2SPAnchors(list):
-    """List of `(param, ref)` pairs with a cached flat float32 reference vector for 2-kernel L2-SP."""
-
     def __init__(self, pairs: list[tuple[nn.Parameter, torch.Tensor]]):
         super().__init__(pairs)
         self._ref_flat: torch.Tensor | None = None
@@ -249,7 +231,6 @@ class _L2SPAnchors(list):
 
 
 def build_l2sp_anchors(model: SpecUni) -> list[tuple[nn.Parameter, torch.Tensor]]:
-    """Snapshot warm-started ForwardPhysicsV5 parameters for L2-SP regularization."""
     anchors: list[tuple[nn.Parameter, torch.Tensor]] = []
     for p in model.forward_v5.parameters():
         if p.requires_grad:
@@ -258,7 +239,6 @@ def build_l2sp_anchors(model: SpecUni) -> list[tuple[nn.Parameter, torch.Tensor]
 
 
 def compute_l2sp(anchors: list[tuple[nn.Parameter, torch.Tensor]]) -> torch.Tensor:
-    """Mean squared deviation from warm-start anchors (2 fused kernels instead of ~500 per-param launches)."""
     if not anchors:
         return torch.tensor(0.0)
     dev = anchors[0][0].device
@@ -289,7 +269,6 @@ def build_specuni_param_groups(
     weight_decay: float = 0.02,
     freeze_bottom_gnn_layers: int = 0,
 ) -> list[dict]:
-    """Parameter groups enforcing layer-wise GNN LR (`bottom_gnn_lr_scale` / `backbone_lr_scale`, `0.05x` on cascade/`item_out`)."""
     if freeze_bottom_gnn_layers > 0:
         for attr in ("atom_emb", "spd_bias", "bond_bias", "global_tok"):
             mod_or_p = getattr(model.forward_v5.mol, attr, None)
@@ -402,13 +381,6 @@ def compute_specuni_loss(
     recip_weight: float = 0.0,
     detach_fwd_from_list: bool = True,
 ) -> SpecUniLossOut:
-    """Complete anti-interference SpecUni v1 training objective.
-
-    Anti-interference firewall:
-      - `detach_fwd_from_list=True` blocks discriminative `L_list` from injecting corpus-prior drift
-        into Head 1's calibrated generative emission (`LL_fwd` stays supervised strictly by `L_bilat_gen`).
-      - Auxiliary `listwise(r_cross)` & `listwise(s_duel)` prevent residual collapse under SwapGuard reg.
-    """
     if detach_fwd_from_list:
         if out.score_fwd_detached is not None:
             score_list = out.score_fwd_detached

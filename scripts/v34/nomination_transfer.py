@@ -1,5 +1,3 @@
-"""Judge the frozen nominee tape with fixed 9:1 odds and a neutral control."""
-
 from __future__ import annotations
 
 import io
@@ -57,7 +55,6 @@ def grade(fixed, eligible, margins):
 
 
 def load_transfer(root, meta):
-    """Read the same signed scan and judge axes for both registered physics sources."""
     require(
         meta["model"] == nomination_issue.FIT
         and meta["projection"] == judge.RECEIPT

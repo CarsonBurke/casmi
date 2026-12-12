@@ -1,5 +1,3 @@
-"""Fit normalized lattice physics on every signed V4 physical positive."""
-
 from __future__ import annotations
 
 import argparse
@@ -44,7 +42,6 @@ def model_for(config):
 
 
 def verify_fit_tiles(tape, epoch, *, profile):
-    """Verify both one-draw coverage and each stage's acquisition order."""
     steps = len(epoch.step_scan_count)
     if not profile:
         tape.full_order(steps)
@@ -59,9 +56,7 @@ def verify_fit_tiles(tape, epoch, *, profile):
             raise ValueError("staged positive tile changed the admitted scan ordinals")
 
 
-
 def load_continuation(parent, parent_sha, ema_sha, config):
-    """Bind the selected EMA from a capped fit to the identical signed inputs."""
     result_path = parent / "result.json"
     ema_path = parent / "best_probe_ema.pt"
     result_digest = receipt.file_digest(result_path)
@@ -103,7 +98,6 @@ def load_continuation(parent, parent_sha, ema_sha, config):
     }
 
 def checked_endpoint(run, audit_path):
-    """Only a complete, finite, probe-selected endpoint can score sealed lanes."""
     audit = open_audit(audit_path)
     result = json.loads((run / "result.json").read_text())
     endpoint = run / "ema_fixed.pt"
@@ -160,7 +154,6 @@ def schedule_for(tape, e, *, epoch_offset=0):
 
 
 def profile_fit_schedule(tape, cycles):
-    """Capture every full-fit bucket at a representative real tile."""
     work = np.asarray([8 * s.prefixes + 2 * s.nodes + s.edges for s in tape.actual])
     sample = []
     for i in range(len(tape.shapes)):
@@ -171,8 +164,6 @@ def profile_fit_schedule(tape, cycles):
 
 
 class PinnedIngress:
-    """Reuse two pinned host buffers, with acquisition copies fenced by CUDA events."""
-
     def __init__(self, tape):
         capacity = max(shape.layout()[1] for shape in tape.shapes)
         self.slots = [torch.empty(capacity, dtype=torch.uint8, pin_memory=True) for _ in range(2)]
@@ -194,7 +185,6 @@ class PinnedIngress:
 
 
 def page_batches(tape, order, workers, *, epoch=None):
-    """Workers decompress pageable buffers and never enter the CUDA runtime."""
     return ordered_map(lambda i: tape.load(i, epoch=epoch, pin=False), order, workers)
 
 
@@ -241,7 +231,6 @@ def reader_for(net, tape, device):
 
 @torch.no_grad()
 def read_tape(tape, readers, workers, *, device, ingress=None):
-    """Retain signed physical instance order; aggregate no candidate scores here."""
     order = np.arange(len(tape))
     offset = np.r_[0, np.cumsum([sh.instances for sh in tape.actual])]
     like = torch.empty((2, int(offset[-1])), dtype=torch.float32, device=device)
@@ -454,7 +443,7 @@ def main():
     if not os.getenv("MLQ_JOB_ID"):
         raise RuntimeError("lattice training requires mlq and gpuscope")
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     add_fit_paths(p)
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--tape", type=Path, required=True)

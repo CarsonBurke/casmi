@@ -1,5 +1,3 @@
-"""One receptor-free projection for each active neutral part, reusing verified terminal bits."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 

@@ -1,5 +1,3 @@
-"""Build and bind native peak-noise features without repacking graphs or spectra."""
-
 from __future__ import annotations
 
 import argparse
@@ -62,7 +60,6 @@ class PeakFeatureSidecar:
         return cls(np.asarray(off), np.asarray(features), receipt.file_digest(path / "manifest.json"))
 
     def copy(self, out: np.ndarray, scans: np.ndarray, counts: np.ndarray | None = None) -> None:
-        """Fill the live prefix of the batch's compact, distinct-spectrum peak column."""
         scans = np.asarray(scans, np.int64)
         if (scans.ndim != 1 or not len(scans) or np.any(scans[1:] <= scans[:-1])
                 or scans[0] < 0 or scans[-1] >= len(self.off) - 1):
@@ -77,7 +74,6 @@ class PeakFeatureSidecar:
 
 
 def scan_features(raw: SpectrumStore, packed: PackedSpectra, scan_id: int) -> np.ndarray:
-    """Reference extraction using the same retained rows, tie rule, and weights as packing."""
     lo, hi = packed.off[scan_id:scan_id + 2]
     mz, weights, features = PackedSpectra._peaks(raw, scan_id, int(hi - lo), .5, True, MATCH_PPM, MATCH_ABS)
     if (not np.array_equal(mz, packed.mz[lo:hi]) or not np.array_equal(weights, packed.w[lo:hi])
@@ -89,7 +85,6 @@ def scan_features(raw: SpectrumStore, packed: PackedSpectra, scan_id: int) -> np
 @njit(cache=True, nogil=True)
 def _features_chunk(scans, raw_off, raw_mz, raw_intensity, packed_off, packed_mz, packed_w, pmz, off,
                     truncated_rows, out):
-    """Apply the native feature kernel in chunks, deferring NumPy weight roundoff cases."""
     out_begin = off[scans[0]]
     n_truncated = 0
     retry = []
@@ -120,7 +115,6 @@ def _binding(path: Path) -> dict:
 
 
 def build(raw_path: Path, packed_path: Path, scans: np.ndarray, inputs: dict, out: Path) -> dict:
-    """Write one mapped feature column aligned to a subset of the physical scan rows."""
     raw_path, packed_path, out = raw_path.resolve(), packed_path.resolve(), out.resolve()
     if out.exists():
         raise FileExistsError(out)
@@ -231,7 +225,7 @@ def prepare_eval(staged_path: Path, out: Path) -> dict:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="phase", required=True)
     fit = sub.add_parser("fit")
     fit.add_argument("--data", type=Path, default=Path("data"))

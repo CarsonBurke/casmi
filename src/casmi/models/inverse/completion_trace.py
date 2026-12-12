@@ -1,5 +1,3 @@
-"""Coverage-adjusted source probabilities, and exact diagnostics for one-bridge moves."""
-
 import numpy as np
 from numba import njit
 
@@ -8,10 +6,6 @@ from casmi.structure.certify import BOND_LABELS, certificate, csr_of, skeleton_c
 
 
 def allocate(catalogue, novel, prior, exposure):
-    """Inputs are normalized within each source after collapsing exact duplicates.
-
-    The residual probability prior * (1 - exposure) is unavailable to either source.
-    """
     if not (0 < prior < 1 and 0 <= exposure <= 1 + 1e-9 and len(catalogue)):
         raise ValueError("invalid source or exposure")
     if (exposure == 0) != (len(novel) == 0):
@@ -23,11 +17,6 @@ def allocate(catalogue, novel, prior, exposure):
 
 @njit(cache=True)
 def related(labels, edges, orders, other):
-    """Compare the receiving graph with a physical whole-graph certificate.
-
-    A one-transfer witness keeps the original single bridge's other endpoint,
-    moves this endpoint to another atom of its component, and transfers one H.
-    """
     n = other[0]
     if n != len(labels):
         return False, False

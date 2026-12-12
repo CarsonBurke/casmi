@@ -1,10 +1,3 @@
-"""Exact acquisition-to-composition enumeration over a catalogue-independent domain.
-
-Sort tail count vectors by residue modulo carbon. One residue probe per H count
-then yields every admissible C count. No assumptions about source molecules,
-formula prevalence, hydrogen parity or valence-neutral structural parents.
-"""
-
 from __future__ import annotations
 
 import math
@@ -45,7 +38,6 @@ class Bands(NamedTuple):
 
 
 def cost(v):
-    """Complexity budget in twelfths. N and O may vary freely in the core."""
     a = v[:, 4:].astype(np.int32)
     major = np.maximum(v[:, 2].astype(np.int32) - 8, 0) * 3 + np.maximum(v[:, 3].astype(np.int32) - 16, 0)
     return major + np.where(a > 0, FIRST + NEXT * (a - 1), 0).sum(1)
@@ -145,7 +137,6 @@ def branches(ad, pmz, vocab, broad=True):
 
 
 def compatible(v, bands):
-    """Independent membership predicate for diagnostics and small fixtures."""
     if v.ndim != 2 or v.shape[1] != 16 or v.dtype.kind not in "iu":
         raise ValueError("invalid counts")
     masses = v.astype(np.float64) @ MASS
@@ -172,7 +163,6 @@ def _covered(bands, j, tail, h, c, mass):
 
 @njit(cache=True, nogil=True)
 def _walk(table, bands, begin, end, offsets, out):
-    """One analytic hydrogen limit and one probe per H. No carbon loop."""
     writes = 0
     probes = 0
     fill = out.shape[0] > 0
@@ -220,7 +210,6 @@ def census(bands, table=None):
 
 
 def candidates(bands, table=None, block=131072, offsets=None):
-    """Generate complete disjoint carrier blocks, including multiply charged ions."""
     table = index() if table is None else table
     if block <= 0:
         raise ValueError("nonpositive block")

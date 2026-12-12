@@ -1,5 +1,3 @@
-"""Synthetic selected-row and masked-export checks for the bound A1 policy."""
-
 import hashlib
 import json
 from dataclasses import asdict, replace

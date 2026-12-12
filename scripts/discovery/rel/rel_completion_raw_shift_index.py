@@ -1,5 +1,3 @@
-"""Issue a query-independent relocation index and private sparse two-hop evidence."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -141,7 +139,7 @@ def load(pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("profile", "issue"))
     profile = p.parse_args().stage == "profile"
     ROOT.mkdir(exist_ok=True)

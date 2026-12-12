@@ -1,5 +1,3 @@
-"""Read a complete transport release only after validating both kinds of axes."""
-
 import sys
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Compare frozen raw FIT lookup kernels on the exact padded virtual addressing."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Prove composition-level proposal closure before changing the live inverse state."""
-
 from __future__ import annotations
 
 from time import perf_counter

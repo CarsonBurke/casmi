@@ -1,5 +1,3 @@
-"""Production-only joint update on raw FIT and authorized supplemental measurements."""
-
 from __future__ import annotations
 
 import argparse
@@ -183,7 +181,7 @@ def models(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "fit"))
     parser.add_argument("--profile-pin")
     args = parser.parse_args()

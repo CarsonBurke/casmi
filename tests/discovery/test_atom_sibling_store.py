@@ -1,5 +1,3 @@
-"""A local drawing zero must stay padding in graph, K1 and K2 arrays."""
-
 import torch
 
 from scripts.discovery import atom_sibling_store as store

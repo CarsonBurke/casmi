@@ -1,9 +1,3 @@
-"""Derive attachment-ready units from elementary valence and substitution rules.
-
-No input molecules. Only generated parent spellings are looked up in the shared
-drawn graph cache. There is no query, reference library or database lookup.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,13 +27,11 @@ class Unit:
 
 
 def aliphatic(n, doubles=(), branches=None):
-    """Tail of an n-carbon acid. Positions are numbered from the carboxyl carbon."""
     branches = branches or {}
     return "".join("C" + branches.get(i, "") + ("=" if i in doubles else "") for i in range(2, n + 1))
 
 
 def lipids():
-    """Constitutional changes span terminal groups, chain length, branches, oxidation and alkene positions."""
     for n in range(1, 31):
         prior = (0 if n in {2, 4, 6, 8, 10, 12, 14, 16, 18} else 0.4) + 0.5 * (n > 24)
         yield Unit("acid", "chain", "O=C(O)" + aliphatic(n), prior)
@@ -98,7 +90,6 @@ def lipids():
 
 
 def residues():
-    """Side-chain algebra shared by carboxylic, amino, alcohol and internal residues."""
     chains = (
         "",
         "C",
@@ -177,7 +168,6 @@ def residues():
 
 
 def aromatic():
-    """Vary substitution sites, linker oxidation and linkage length independently."""
     species = [
         ("c1ccccc1", 0.0),
         ("c1ccncc1", 0.8),
@@ -209,7 +199,6 @@ def aromatic():
 
 
 def ring_units():
-    """Fused sterane C1..C17 numbering, side-chain homologation and oxygenation choices."""
     for length in (1, 2, 3):
         for states in product(("", "(O)", "(=O)"), repeat=4):
             o3, o6, o7, o12 = states
@@ -245,7 +234,6 @@ def primitives():
 
 
 def open_unit(spec, graph):
-    """Open the marked C-O or terminal X-H bond in the specified drawing."""
     atom, ends, feat = graph
     bond = feat[:, 0].copy()
     off, nbr, _ = csr_of(len(atom), ends, bond)
@@ -268,7 +256,6 @@ def open_unit(spec, graph):
 
 
 def catalog(specs, graphs):
-    """One best generative cost per rooted drawing, including symmetry-equivalent substitutions."""
     rows = {"acid": {}, "base": {}, "link": {}}
     for spec in specs:
         graph = graphs[spec.parent]

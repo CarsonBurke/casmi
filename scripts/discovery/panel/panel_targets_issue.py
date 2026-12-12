@@ -1,5 +1,3 @@
-"""Issue TRAIN labels only after independent owner, scan, metric and graph checks."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ from scripts.discovery.panel_targets import _require
 
 
 def _source(a):
-    """Materialize only the positive IDs and physical scans bound by the TRAIN allowlist."""
     route = json.loads(checked(source.ROUTE / "manifest.json", source.MANIFEST).read_bytes())
 
     def read(name):
@@ -125,7 +122,6 @@ def _pending():
 
 
 def prepare():
-    """Produce an untrusted staging directory. The loader cannot open this release yet."""
     pending = _pending()
     _require(not targets.ROOT.exists() and not pending.exists(), "existing target package")
     payload, proof = build()
@@ -142,7 +138,6 @@ def prepare():
 
 
 def publish():
-    """Recheck the independently pinned release and atomically expose the exact checked bytes."""
     _require(not targets.ROOT.exists(), "existing target package")
     pending = _pending()
     targets._read(pending)
@@ -151,7 +146,7 @@ def publish():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("prepare", "publish"))
     args = parser.parse_args()
     (prepare if args.command == "prepare" else publish)()

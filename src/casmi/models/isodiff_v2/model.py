@@ -1,22 +1,3 @@
-"""IsoDiff-v2: Strictly Antisymmetric, Zero-Prior-Guaranteed Differential Top-8 Finalist Arbitrator
-with Dual-Polarity & Multi-Energy Cross-View Self-Consistency.
-
-Mathematical Guarantees (verified by unit tests in `tests/models/test_isodiff_v2.py`):
-  1. Exact Algebraic Antisymmetry:
-         A(i, j | S) = -A(j, i | S)   (< 1e-6 float32)
-     via A_neural(i, j) = g_bag(S) * C * tanh((f(i > j | S) - f(j > i | S)) / C).
-  2. Exact Candidate-Permutation Equivariance:
-         delta_score(pi(C), S) == pi(delta_score(C, S))   (< 1e-5 float32).
-  3. Exact Zero-Spectrum & Uninformative-Spectrum Vanishing (Zero Structure Prior):
-         - When S has zero valid peaks or max_k explained == 0: A_neural(i, j | S) == 0.0 identically.
-         - When candidates i and j have identical Forward-v5 peak/absent predictions on S
-           (even with completely different molecular graphs!): every peak/absent value is gated by
-           differential disagreement `diff_act(i, j)`, forcing f(i > j) == f(j > i) -> A_neural(i, j) == 0.0!
-  4. Cycle-Free Hodge / Copeland Projection:
-         delta_score_i = (1 / (M - 1)) * sum_{j != i, valid} A_neural(i, j | S)
-     (exact L2-optimal cycle-free projection onto scalar scores, strictly zero-sum).
-"""
-
 from __future__ import annotations
 
 import math
@@ -64,8 +45,6 @@ class IsoDiffV2Config:
 
 
 class IsoDiffV2Arbitrator(nn.Module):
-    """Pairwise Graph-Diff x Differential-Peak Cross-Attention Arbitrator with Dual-Polarity & Multi-CE Consistency."""
-
     def __init__(self, cfg: IsoDiffV2Config):
         super().__init__()
         self.cfg = cfg
@@ -596,8 +575,6 @@ class IsoDiffV2Arbitrator(nn.Module):
 
 
 class IsoDiffV2(nn.Module):
-    """End-to-end IsoDiff-v2 combining frozen Forward-v5-10xData-ZeroCE extractor + IsoDiffV2Arbitrator."""
-
     def __init__(self, forward_v5, cfg: IsoDiffV2Config | None = None):
         super().__init__()
         self.cfg = cfg or IsoDiffV2Config()
@@ -630,7 +607,6 @@ class IsoDiffV2(nn.Module):
         bag_cand_valid: torch.Tensor,
         gpeaks_cap: int,
     ) -> dict[str, torch.Tensor]:
-        """Fused training forward pass on a static ragged tile (right + wrong views encoded once!)."""
         dev = raw["n"].device
         S = shape.spectra
         G = group_bag.shape[0]
@@ -802,12 +778,6 @@ def compute_sub_diff_embeddings(
     pair_diff: torch.Tensor,
     n_mols: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pool frozen Forward-v5 MoleculeEncoder atom embeddings over the exact unique subgraph diff_{i\\j}.
-
-    Returns:
-        sub_diff_emb: (B, K, K, de) float32
-        sub_diff_frac: (B, K, K, 4) float32 fraction of atoms differing at radii r=0..3
-    """
     B, K, _, A_use, _ = pair_diff.shape
     de = atom_h_tok.shape[-1]
     dev = atom_h_tok.device
@@ -852,13 +822,6 @@ def isodiff_v2_loss(
     use_recip: torch.Tensor | None,
     incumbent_ll: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Direct non-dormant objective for IsoDiff-v2:
-      1. RR-weighted Pairwise BCE + Margin Loss directly on A_neural(truth, blocker) AND A_total(truth, blocker),
-      2. Top-8 Listwise Softmax CE Loss on delta_score AND total scores,
-      3. Reciprocal Measured-Pair Flip Loss (on real component-disjoint isomer spectra),
-      4. Foreign-Spectrum SwapGuard Null Loss (A_neural^2 -> 0, bag_spec_gate -> 0 on foreign spectra)
-         + balanced matched-spectrum gate supervision + mild scan-reliability L2.
-    """
     B, K = bag_valid.shape
     dev = bag_valid.device
     A_n = out_right["A_neural"]

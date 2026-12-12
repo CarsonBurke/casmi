@@ -1,5 +1,3 @@
-"""Matched optimizer trials on the 40077 factor reader and physical 39845 menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +52,6 @@ def contract():
 
 
 def rates(arm, shape):
-    """Keep the exact warmup and peak. Shift the start of cooldown to the final pass."""
     require(arm in (*ARMS, "factor") and shape[0] == EPOCHS, "wrong optimizer or schedule")
     n = int(np.prod(shape))
     original = refit_model.learning_rates(n)
@@ -67,7 +64,6 @@ def rates(arm, shape):
 
 
 def diagnostics(records, initial, rate):
-    """Unpack a few on-trajectory snapshots after all timed steps have finished."""
     retention = np.cumprod(1.0 - dynamics.DECAY * rate.ravel().astype(float))
     rows = {}
     names = ["+".join(group) for group in dynamics.GROUPS]
@@ -179,7 +175,6 @@ def train(table, targets, dev, cap, arm, profile, host_rates):
 
 
 def selection(array, *, profile):
-    """Contiguous warmup, including the original step-to-batch assignment."""
     if not profile:
         return array
     tail = array.shape[2:]
@@ -230,7 +225,7 @@ def run(sources, *, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

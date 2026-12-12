@@ -1,5 +1,3 @@
-"""After-lock endpoint support, independent exact grading and novelty accounting."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ LEVELS = ("junction", "generated", "measured", "paired", "new", "mass")
 
 
 def projection(table, bits, masks):
-    """One exact role byte per open site and distinct mask, with no removed-owner bits."""
     unique, fold = np.unique(masks, axis=0, return_inverse=True)
     owner, part = incidences(table)
     boundaries = np.flatnonzero(np.r_[True, np.diff(part) != 0])
@@ -44,8 +41,6 @@ def by_topology(skeletons):
 
 
 class Witness:
-    """An exact mixed hit requires complementary rooted heavy sides of the same bridge."""
-
     def __init__(self, table, tables):
         existing = dict(zip(table["drawing"], range(len(table)), strict=True))
         synthetic = pl.concat(tables[:2])

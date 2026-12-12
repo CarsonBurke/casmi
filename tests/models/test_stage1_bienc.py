@@ -1,5 +1,3 @@
-"""Fast CPU unit tests for Stage1-BiEnc (`casmi.treecross.bienc`)."""
-
 from __future__ import annotations
 
 import math

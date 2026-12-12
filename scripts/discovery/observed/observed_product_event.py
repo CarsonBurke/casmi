@@ -1,5 +1,3 @@
-"""Issue a single raw products policy on both exposed acquisitions before grading."""
-
 from __future__ import annotations
 
 import argparse
@@ -84,7 +82,6 @@ def axes(menu):
 
 
 def project(role, order, owner, early, novel):
-    """Keep the signed K2 dictionary axis while resolving only the products incidences."""
     require(role in event.ROLES, "unsupported raw product role")
     previous = resolve.initial.load(role)
     original = previous.source
@@ -119,7 +116,6 @@ def project(role, order, owner, early, novel):
 
 
 def inputs(order, source):
-    """Read each shared drawing overlay once and release each shard as consumed."""
     early = resolve.ext.load(resolve.products.EXTENDED)[0]
     novel = resolve.products.load(resolve.PIN)[0]
     for role in event.ROLES:
@@ -249,7 +245,7 @@ def prices(run, fit, pin, *, verify=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("module")
     parser.add_argument("fit")
     args = parser.parse_args()

@@ -1,5 +1,3 @@
-"""CPU-only unit tests (<2s each) for ``E-v33-full`` (``BilateralPairformerV33``, ``bilateral_packer``, ``train_e_v33``)."""
-
 from __future__ import annotations
 
 import sys
@@ -123,7 +121,6 @@ def _make_synthetic_bag(
 
 
 def _activate_zero_init_branches(model: BilateralPairformerV33, scale: float = 0.05) -> None:
-    """Perturb zero-init residual gates/heads deterministically so tests exercise every branch."""
     gen = torch.Generator().manual_seed(12345)
     with torch.no_grad():
         for name, p in model.named_parameters():
@@ -140,7 +137,6 @@ def _activate_zero_init_branches(model: BilateralPairformerV33, scale: float = 0
 
 
 def test_packer_disagreement_ranking_beats_majority_shared_bin() -> None:
-    """Upgrade #1: Single-rival smoking-gun absent bin MUST beat majority-shared absent bin."""
     C = 20
     obs_mz = np.array([100.0, 140.0], dtype=np.float64)
     obs_int = np.array([1.0, 0.5], dtype=np.float32)
@@ -194,7 +190,6 @@ def test_packer_disagreement_ranking_beats_majority_shared_bin() -> None:
 
 
 def test_packer_physical_absence_window_raw_suppressed_and_per_scan_ce() -> None:
-    """Upgrade #2 + learned PeakDetectionHead channels: soft boundary default & optional hard window clip."""
     C = 4
     pmz = 300.0
     pred_mz = np.array([45.0, 120.0, 140.0, 160.0, 180.0, 301.0], dtype=np.float64)
@@ -273,7 +268,6 @@ def test_packer_physical_absence_window_raw_suppressed_and_per_scan_ce() -> None
 
 
 def test_packer_per_scan_quota_and_128_plus_64_capacity() -> None:
-    """Upgrade #3: Water-filling per-scan quota balances multi-CE scans; 128+64=192 config works."""
     C = 4
     rng = np.random.default_rng(7)
     counts = (10, 40, 120)
@@ -316,7 +310,6 @@ def test_packer_per_scan_quota_and_128_plus_64_capacity() -> None:
 
 
 def test_packer_precursor_peak_separation_and_ablation() -> None:
-    """Surviving precursor peak (|mz - pmz| <= 1.5 Da) is separated into precursor_survival & excluded from P_obs."""
     C = 4
     pmz = 300.0
     mz = np.array([120.0, 180.0, 300.0], dtype=np.float64)
@@ -354,7 +347,6 @@ def test_packer_precursor_peak_separation_and_ablation() -> None:
 
 
 def test_exact_candidate_permutation_equivariance_packer_and_model() -> None:
-    """Permuting candidate order produces identical absent bins and identical scores (< 1e-4)."""
     C = 10
     rng = np.random.default_rng(42)
     perm = rng.permutation(C)
@@ -463,7 +455,6 @@ def test_exact_candidate_permutation_equivariance_packer_and_model() -> None:
 
 
 def test_padding_invariance_candidates_peaks_and_templates() -> None:
-    """Padding extra invalid candidates, peaks, or templates changes valid outputs by < 1e-5."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bag = _make_synthetic_bag(seed=11, n_cands=6, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
     cfg = BilateralPairformerConfig(
@@ -511,7 +502,6 @@ def test_padding_invariance_candidates_peaks_and_templates() -> None:
 
 
 def test_rule5_stream_a_zero_prior_isolation_c3_np_likeness_and_unexp_summary() -> None:
-    """Stream A MUST have EXACT 0.0 sensitivity to ctx_feat; C3 np_likeness MUST be strictly 0."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bag = _make_synthetic_bag(seed=21, n_cands=8, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
     cfg = BilateralPairformerConfig(
@@ -569,7 +559,6 @@ def test_rule5_stream_a_zero_prior_isolation_c3_np_likeness_and_unexp_summary() 
 
 
 def test_zero_init_template_identity_and_missing_templates() -> None:
-    """Untrained template branch adds exact 0.0; M=0 / all-False / None templates are finite & identical."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bag = _make_synthetic_bag(seed=33, n_cands=6, n_templates=4, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
     cfg = BilateralPairformerConfig(
@@ -619,7 +608,6 @@ def test_zero_init_template_identity_and_missing_templates() -> None:
 
 @pytest.mark.parametrize("context_mode", ("dual_stream", "context_in_trunk", "posthoc_pi_only"))
 def test_gradient_flow_every_branch_and_mode(context_mode: str) -> None:
-    """Verify non-zero finite gradients flow through EVERY trainable branch in all 3 context modes."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bags = [
         _make_synthetic_bag(seed=100 + i, n_cands=6, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
@@ -704,7 +692,6 @@ def test_gradient_flow_every_branch_and_mode(context_mode: str) -> None:
 
 
 def test_ablation_toggles_no_templates_no_absent_no_cand_axis() -> None:
-    """Verify clean forward+backward with --no-templates, --no-absent-peaks, --no-candidate-axis."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bag = _make_synthetic_bag(seed=55, n_cands=6, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
     cfg = BilateralPairformerConfig(
@@ -731,7 +718,6 @@ def test_ablation_toggles_no_templates_no_absent_no_cand_axis() -> None:
 
 
 def test_normuon_adamw_param_partition_ema_and_schedule() -> None:
-    """Verify exact NorMuon/AdamW param partition (0 WD on norms/biases/embeddings), EMA, and WSD."""
     cfg = BilateralPairformerConfig(d_model=32, n_layers=2, n_heads=4, d_ff=64, sketch_dim=16, cand_phys_dim=8, ctx_dim=12)
     model = BilateralPairformerV33(cfg)
 
@@ -774,7 +760,6 @@ def test_normuon_adamw_param_partition_ema_and_schedule() -> None:
 
 
 def test_trainer_one_step_and_full_cli_with_validation_gates(tmp_path: Path) -> None:
-    """Synthetic 1-step NorMuon training loop + validation gates (swap, tmpl, absent-perm, cleared-prior)."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     train_bags = [
         _make_synthetic_bag(seed=200 + i, n_cands=6, pmz=350.0 + 0.5 * (i % 2), sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
@@ -858,7 +843,6 @@ def test_trainer_one_step_and_full_cli_with_validation_gates(tmp_path: Path) -> 
 
 
 def test_dual_stream_exact_zero_ctx_gradient_leak_into_stream_a() -> None:
-    """P0 #2: In dual_stream joint training, mutating ctx_feat MUST change Stream A gradients by EXACT 0.0."""
     sketch_dim, ctx_dim, cand_phys_dim = 16, 12, 8
     bags = [
         _make_synthetic_bag(seed=400 + i, n_cands=6, sketch_dim=sketch_dim, ctx_dim=ctx_dim, cand_phys_dim=cand_phys_dim)
@@ -900,7 +884,6 @@ def test_dual_stream_exact_zero_ctx_gradient_leak_into_stream_a() -> None:
 
 
 def test_ema_unwraps_orig_mod_and_normuon_survives_sketch_toggle() -> None:
-    """P0 #1 & P1 #7: ModelEMA updates cleanly through _orig_mod wrappers; NorMuon survives cand_sketch=None toggle."""
     cfg = BilateralPairformerConfig(
         d_model=32, n_layers=1, n_heads=4, d_ff=64, sketch_dim=32, cand_phys_dim=8, ctx_dim=12
     )
@@ -936,7 +919,6 @@ def test_ema_unwraps_orig_mod_and_normuon_survives_sketch_toggle() -> None:
 
 
 def test_collate_mixed_templates_separate_obs_abs_caps_no_gen_negatives_and_sort() -> None:
-    """P0 #5, P1 #8, P2 #11: Mixed M=0/M=3 templates, separate obs/abs caps, C3 --no-gen-negatives, template sorting."""
     from casmi.v33 import compute_v33_same_precursor_swap_gate, pack_templates
 
     t_lo = TemplateSpectrum(mz=np.array([100.0]), intensity=np.array([1.0], dtype=np.float32), precursor_mz=300.0, sim=0.2)
@@ -981,7 +963,6 @@ def test_collate_mixed_templates_separate_obs_abs_caps_no_gen_negatives_and_sort
 
 
 def test_fix3_occupancy_head_no_p_pred_cap_and_truth_only_bce() -> None:
-    """Fix 3 (§2.2): 2%-intensity ion achieves p_occ >= 0.90 & absence penalty <= -2.3 nats; BCE is truth-only."""
     from casmi.v33.bilateral_packer import PEAK_STATIC_DIM
     from casmi.v33.bilateral_pairformer import PeakDetectionHead, compute_truth_occupancy_bce
 
@@ -1038,7 +1019,6 @@ def test_fix3_occupancy_head_no_p_pred_cap_and_truth_only_bce() -> None:
 
 
 def test_fix4_template_match_bias_per_scan_dpmz() -> None:
-    """Fix 4 (§2.3): scan 1 (+21.98 Da) aligns with template at scan1_pmz - tmpl_pmz, NOT scan0_pmz - tmpl_pmz!"""
     from casmi.v33.bilateral_pairformer import TemplateMatchBias
 
     tmb = TemplateMatchBias(n_heads=2, tol_da=0.015, ppm_tol=20.0)

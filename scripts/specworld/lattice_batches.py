@@ -1,5 +1,3 @@
-"""Fragment-free projections of the signed physical tapes for the lattice reader."""
-
 from __future__ import annotations
 
 import json
@@ -123,7 +121,6 @@ class LatticeShape:
 
 
 def expand_graph(v, shape):
-    """Expand only the atom graph, using native block mask and global-token codes."""
     n_mol = v["n"][0]
     length, rows = shape.row_len, shape.rows
     n_token = length * rows
@@ -167,7 +164,6 @@ def expand_graph(v, shape):
 
 
 def prefix_paths(counts, carrier, upper, lower):
-    """Recorded parent transitions and terminal digits for each matched count node."""
     before = np.zeros_like(counts, dtype=I16)
     previous = np.full(len(counts), -1, dtype=I32)
     previous_count = np.zeros(len(counts), dtype=I16)
@@ -233,8 +229,6 @@ class ScanConditions:
 
 
 class MatchCache:
-    """Worker-local bounded cache of one exact lattice match/trie per formula and scan."""
-
     def __init__(self, adducts, *, reuse=True):
         self.adducts = adducts
         self.reuse = reuse
@@ -266,7 +260,6 @@ class MatchCache:
 
 
 def matches_for_tile(cache, scans, formulas, i_mol, i_spec, adduct, pmz, p_off, mz, *, i_start=0):
-    """Attach shared scan/formula matches to each candidate without losing any ion edge."""
     prefix, node, obs = 0, 0, 0
     columns = {}
     for j, (m, s) in enumerate(zip(i_mol, i_spec, strict=True), i_start):
@@ -305,7 +298,6 @@ def copy_features(sidecar, scans, lengths, peak):
 
 
 def project_native(shape, v, physical_scans, sidecar, cache):
-    """Produce exact-size lattice inputs from the native graph and peak records."""
     m, inst = map(int, v["n"])
     i_mol, i_spec = (v[name][:inst] for name in ("i_mol", "i_spec"))
     scans = physical_slots(i_spec, physical_scans)
@@ -355,7 +347,6 @@ def project_native(shape, v, physical_scans, sidecar, cache):
 
 
 def ordered_map(fn, items, workers):
-    """Run exactly one bounded task per tile and return submission order."""
     width = max(1, min(workers, grant()))
     indices = iter(items)
     if width == 1:
@@ -371,7 +362,6 @@ def ordered_map(fn, items, workers):
 
 
 def bucket_shapes(sizes, buckets, *, carriers=None):
-    """Choose static capacities from observed exact geometry, with no clipping."""
     if not sizes or buckets < 1:
         raise ValueError("empty lattice geometry or invalid bucket count")
     keys = tuple(f.name for f in fields(LatticeShape))
@@ -401,7 +391,6 @@ def _same_row_copy(src, dst):
 
 
 def stage(out, source, indices, offsets, physical, sidecar, adducts, binding, workers, buckets=3):
-    """Project the registered scanner tile and attach exact spectrum-to-lattice geometry."""
     def project(step, cache):
         step = int(step)
         native = source.shapes[int(source.steps.bucket[step])]
@@ -413,7 +402,6 @@ def stage(out, source, indices, offsets, physical, sidecar, adducts, binding, wo
 
 
 def write_stage(out, indices, project, adducts, binding, workers, *, buckets):
-    """Write only live graph, scan and lattice geometry, preserving original tile order."""
     out = Path(out)
     if out.exists():
         raise FileExistsError(out)
@@ -467,8 +455,6 @@ def write_stage(out, indices, project, adducts, binding, workers, *, buckets):
 
 
 class LatticeTape:
-    """Mmap exact live tiles and materialize their checked static bucket on demand."""
-
     def __init__(self, path, binding):
         self.path = Path(path)
         self.manifest_path = self.path / "manifest.json"

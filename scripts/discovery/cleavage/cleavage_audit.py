@@ -1,10 +1,3 @@
-"""Freeze sensitivity of the directed reader before observing any labels.
-
-The code reuses the trained root and mark maps. Every intervention shares the
-original assignment tape. A score for a drawing depends only on that drawing
-and query, so gradients of their sum give independent input derivatives.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -81,12 +74,6 @@ def binding(role):
 
 
 def scan_context(peaks):
-    """Mean intensity marks among ions of this scan and fractional occurrence per scan.
-
-    Each represented peak has one unit of support. Observations in other
-    scans at the same carrier and within 2mDa or 5ppm of this m/z share
-    that unit when we discount repeated mass evidence.
-    """
     mz, fraction, power, scan, adduct = (peaks[..., i] for i in (0, 3, 4, 5, 6))
     live = mz > 0
     w = ((scan[:, :, None] == scan[:, None, :]) & live[:, :, None] & live[:, None, :]).float()
@@ -106,7 +93,6 @@ def scan_context(peaks):
 
 
 def interventions(net, inputs, peaks):
-    """Compute every counterfactual and local response on one device batch."""
     b, sides, marks, exposure, width, npeak = inputs
     size = len(exposure) * width
     npk = size * npeak
@@ -380,7 +366,7 @@ def read(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     parser.add_argument("--role", choices=list(PINS))
     args = parser.parse_args()

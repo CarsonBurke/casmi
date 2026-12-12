@@ -1,5 +1,3 @@
-"""No release, label or public metric table is touched by these fixtures."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace

@@ -1,5 +1,3 @@
-"""Tests for exact support and the shared physics interface."""
-
 from dataclasses import fields, replace
 
 import pytest

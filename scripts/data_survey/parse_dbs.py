@@ -1,13 +1,3 @@
-"""Parse newly allowed structure DB dumps into one normalized parquet per source.
-
-Input files are untrusted downloads; they are read as data only (text/TSV/SDF property blocks), never
-executed. Run with `uv run python -I scripts/data_survey/parse_dbs.py --raw data/raw --out data/db/external`.
-
-Each output row: source, source_id, name, smiles (as deposited), ik14 (RDKit InChIKey first block, the
-key data/db/structures.parquet uses), metric_key (casmi.chem.metric_key), formula, mono, charge,
-admissible (passes the structure-DB admission rules of casmi.data.structure_db), plus per-source extras.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +20,6 @@ ISOTOPE = re.compile(r"\[[0-9]+[A-Z]")
 
 
 def sdf_records(stream: io.TextIOBase, fields: tuple[str, ...]):
-    """Yield dicts of the requested SDF data fields; the molblock is skipped."""
     rec: dict[str, str] = {}
     key = None
     for line in stream:

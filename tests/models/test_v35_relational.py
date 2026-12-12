@@ -1,5 +1,3 @@
-"""Conservation and information-flow checks on the entire relation reader."""
-
 import pytest
 import torch
 

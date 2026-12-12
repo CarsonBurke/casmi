@@ -1,5 +1,3 @@
-"""Resolve only blinded shortlisted actions and protect all native starts in a finite issue."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ from scripts.discovery.site_choice_eval import ENCODER, coverage
 
 
 def resolve(action: Action, graph):
-    """The action → sanitised SMILES step used once per distinct shortlisted product."""
     atoms, _, feats = graph
     ends, hs = action.apply(graph)
     bonds = np.zeros((len(atoms), len(atoms)), dtype=np.uint8)
@@ -38,7 +35,6 @@ def resolve(action: Action, graph):
 
 
 def nominate(starts, graphs, logits, inspect=None):
-    """First fix action IDs in each policy, then pass frozen choices to an optional drawing inspector."""
     cache, queues, finalists = {}, {}, {}
     usage = Counter(s.smiles for query in starts.values() for s in query)
     for uid, parents in starts.items():
@@ -63,7 +59,6 @@ def nominate(starts, graphs, logits, inspect=None):
 
 
 def named(queues, finalists, graphs):
-    """Resolve the finite union only. Failed chemistry consumes a nomination."""
     digest = hashlib.sha256()
     for uid, arms in sorted(queues.items()):
         for policy, keys in sorted(arms.items()):
@@ -86,7 +81,6 @@ def named(queues, finalists, graphs):
 
 
 def place(writer, primary, edits, *, fill=True):
-    """Immutable V5 then v32 starts. Add nominated edits before the remaining search options."""
     rows = writer + primary[:4] + edits + (primary[4:] if fill else [])
     seen, out = set(), []
     for smi, key in rows:
@@ -99,7 +93,6 @@ def place(writer, primary, edits, *, fill=True):
 
 
 def issue(slates, offers):
-    """Create canonical, nonempty lists. No labels are needed to issue the competition."""
     lists = defaultdict(dict)
     for uid, arms in offers.items():
         writer = [(s.smiles, s.key) for s in slates["v5"][1][uid]]
@@ -116,7 +109,6 @@ def issue(slates, offers):
 
 
 def grade(panel, lists, missing):
-    """Every method is read on the same queries with missing answers zero."""
     groups = np.unique(panel["family"].to_numpy(), return_inverse=True)[1]
     n = int(groups.max()) + 1
     rng = np.random.default_rng(20261211)

@@ -1,5 +1,3 @@
-"""Explain the presigned conditional odds by source and prior concentration."""
-
 from __future__ import annotations
 
 import argparse
@@ -118,7 +116,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=issue.ROLES)
     role = parser.parse_args().role
     path = issue.ROOT / (role + "_concentration.json")

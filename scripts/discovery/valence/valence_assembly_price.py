@@ -1,5 +1,3 @@
-"""Frozen FIT-only cap scores. Candidate addresses follow the filtered graph-key order."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter

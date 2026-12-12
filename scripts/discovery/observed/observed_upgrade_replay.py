@@ -1,5 +1,3 @@
-"""Verify a single exported reader against the fixed, measured 39862 supports."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""The order audit must preserve the compact gradient path, support and controls."""
-
 from dataclasses import replace
 
 import pytest

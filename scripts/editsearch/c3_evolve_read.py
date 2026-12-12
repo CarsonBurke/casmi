@@ -1,5 +1,3 @@
-"""Read exact nomination survival and paired issuance on the C3 panels."""
-
 from __future__ import annotations
 
 import argparse
@@ -72,7 +70,7 @@ def _truth_path(root: Path) -> Path:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--reference", type=Path, required=True)
     ap.add_argument("--panel", choices=PANELS)

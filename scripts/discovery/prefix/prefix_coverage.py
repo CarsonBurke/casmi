@@ -1,5 +1,3 @@
-"""Optimize expected first-hit reciprocal rank on two ordered, overlapping answer sets."""
-
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,11 +21,6 @@ WEIGHT = -np.diff(np.r_[1 / np.arange(1, K + 1), 0.0])
 
 
 def coverage(counts, sizes):
-    """Each cell (i,j) spends i DB requests, j fresh requests, reallocating spills.
-
-    Counts hold earlier and tied negatives in each route. Independent ordering
-    inside the two tie groups makes the joint miss probability their product.
-    """
     require(
         counts.shape == (len(sizes), 2, 2)
         and sizes.shape == (len(counts), 2)
@@ -49,7 +42,6 @@ def coverage(counts, sizes):
 
 
 def path(prob):
-    """Optimal sequence for each row. Represent a prefix by its writer count."""
     require(
         prob.ndim == 2 and prob.shape[1] == len(ROWS) and np.isfinite(prob).all(), "invalid prefix outcomes"
     )
@@ -80,7 +72,6 @@ def credit(c, routes):
 
 
 def cells(x, active, fit):
-    """Use only the fitting rows' observable head contrasts to find tertiles."""
     if not (active & fit).any():
         return np.zeros(len(fit), int)
     bounds = np.quantile(x[active & fit], [1 / 3, 2 / 3], axis=0)
@@ -89,7 +80,6 @@ def cells(x, active, fit):
 
 
 def learn(c, x, size, missing, family, libs):
-    """Estimate union coverage per prefix using the target status mix in each split."""
     active = size[:, 1] > 0
     shape = (len(c), len(PRIORS), 2, K)
     methods = {s: np.full(shape, -1, np.int16) for s in ("family", "library")}

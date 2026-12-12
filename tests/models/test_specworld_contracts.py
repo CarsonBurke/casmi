@@ -1,5 +1,3 @@
-"""Contract validation tests for SpecWorld's unified four-module interfaces."""
-
 from __future__ import annotations
 
 import pytest

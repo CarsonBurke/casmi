@@ -1,5 +1,3 @@
-"""One blind stream of anonymous projections. There is no source or grade input."""
-
 from __future__ import annotations
 
 import sys

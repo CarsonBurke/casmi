@@ -1,5 +1,3 @@
-"""Exposed diagnostic only. Grade after authenticating all physical decisions."""
-
 import argparse
 import json
 from types import SimpleNamespace

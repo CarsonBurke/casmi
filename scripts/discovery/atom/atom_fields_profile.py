@@ -1,5 +1,3 @@
-"""Captured interleaved categorical field embedding forward and weight gradient."""
-
 from time import perf_counter
 
 import torch

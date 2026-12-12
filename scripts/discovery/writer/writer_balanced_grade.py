@@ -1,5 +1,3 @@
-"""Grade signed deployment scores on the two previously exposed owner axes only."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ BASELINE = {
 
 
 def identify(index, active, sk, truth, keys, resolve):
-    """Screen within owner only. Unknown skeletons always require exact metric resolution."""
     owner, slot = np.nonzero(active & ((sk == 0) | (sk == truth[:, None])))
     ids, inverse = np.unique(index[owner, slot], return_inverse=True)
     exact = resolve(ids) if len(ids) else np.empty(0, "S14")
@@ -50,7 +47,6 @@ def target(db, x, truth, keys):
 
 
 def composition(known, formula):
-    """Map known catalogue compositions onto the joint elemental axis for loss attribution."""
     out = np.full(len(known), -1, np.int32)
     ix = np.flatnonzero(known >= 0)
     if len(formula) and len(ix):
@@ -165,7 +161,7 @@ def grade(role, pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=io.ROLES)
     parser.add_argument("pin")
     args = parser.parse_args()

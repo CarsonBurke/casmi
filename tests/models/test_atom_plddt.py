@@ -1,5 +1,3 @@
-"""Unit tests for Track G: Atom-pLDDT MCS labels, head architecture, anti-shortcut loss, and 2-switch search."""
-
 from __future__ import annotations
 
 import numpy as np

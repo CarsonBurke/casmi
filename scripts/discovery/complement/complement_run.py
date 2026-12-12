@@ -1,5 +1,3 @@
-"""Project the same donor vetoes and freeze extended-chemistry proposals. No grading or answer queries."""
-
 from __future__ import annotations
 
 import os
@@ -64,7 +62,6 @@ def isolate(folder):
 
 
 def project(root, allowed, roster, arms, signature, fit, matrix):
-    """Layout matches the signed 36849 views. Extra inputs are the two connector assets only."""
     unique, group = np.unique(allowed, axis=0, return_inverse=True)
     responses = {k: [] for k in arms}
     views = []

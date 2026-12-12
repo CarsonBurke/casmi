@@ -1,5 +1,3 @@
-"""Answer-free K15 physical axes, complete cubic boundary census, and MolStore cache join."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 

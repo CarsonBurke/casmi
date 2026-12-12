@@ -1,5 +1,3 @@
-"""Post-issue test of ion transitions at exactly matched absolute-product support."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,11 +34,6 @@ INTERNAL = [*range(3, 28, 4), *range(28, 32)]
 
 
 def multiple(moments):
-    """Certify at least two weighted pair observations per oriented side, despite companding.
-
-    Each pair has only one H state for a specified loss. The sum's lower bound must
-    exceed the strongest pair's upper bound, even allowing byte rounding.
-    """
     low = np.maximum(moments[..., 3:28:4].astype(float) - 0.5, 0)
     high = moments[..., 28].astype(float) + 0.5
     maximum = np.divide(high, 255 - high, out=np.full_like(high, np.inf), where=high < 255)
@@ -48,7 +41,6 @@ def multiple(moments):
 
 
 def undirected(moments):
-    """Exact side-vector identifiers, paired per cut up to interchange of storage endpoints."""
     require(moments.dtype == np.uint8 and moments.ndim == 3 and moments.shape[1] == 2, "invalid marks")
     vectors = np.ascontiguousarray(moments).view(f"V{moments.shape[2]}").reshape(-1)
     _, ids = np.unique(vectors, return_inverse=True)
@@ -76,7 +68,6 @@ def same_multiset(off, keys, left, right):
 
 
 def equal_records(slot, keys, n, left, right):
-    """Ignore empty pairs. Retain repeated measured cuts with their actual multiplicity."""
     active = keys > 0
     rows, values = slot[active], keys[active]
     off = np.r_[0, np.bincount(rows, minlength=n).cumsum()]
@@ -86,7 +77,6 @@ def equal_records(slot, keys, n, left, right):
 
 @njit(cache=True)
 def absolute_cuts(slots, start, hit_off, hits):
-    """Whether either direction of a bridge has an absolute K1 assignment."""
     out = np.zeros(start[-1], np.bool_)
     for i in range(len(slots)):
         s = slots[i]
@@ -279,7 +269,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

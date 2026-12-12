@@ -1,10 +1,3 @@
-"""Family-isolated producer fits and complete out-of-fold dispatch on TRAIN.
-
-The receiver is for producing new features only. An optional selector can
-choose this producer, but neither fold can occur in any upstream training
-role, including selection, donors, calibration, references or a warm start.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +37,6 @@ class Split:
         _require(self.receiver != self.selection, "receiver used for selection")
 
     def rows(self):
-        """Return sorted physical pairs. Only fit and selection are trainer inputs."""
         a = _allocation()
         other = [i for i in range(folds.COUNT) if i not in (self.receiver, self.selection)]
         result = dict(fit=a.rows(other), receiver=a.rows([self.receiver]))
@@ -68,7 +60,6 @@ def _pin(split, training_sha256):
 
 
 def plan_sha256(*, split: Split, **declaration):
-    """Freeze this value independently for each receiving fold before training."""
     return _pin(split, training.plan_sha256(**declaration))
 
 
@@ -79,8 +70,6 @@ def _read(path, expected):
 
 
 class _Audit:
-    """Check role scopes before dispatch. The existing guard authenticates model bytes."""
-
     def __init__(self, allocation):
         self.a = allocation
         self.roles = {}
@@ -163,7 +152,6 @@ class _Audit:
 
 
 def fit(*, split: Split, expected_plan_sha256: str, train, **declaration) -> ancestry.Parent:
-    """Reject contaminated ancestors before invoking the existing physical trainer."""
     recipe = training._recipe(**declaration)
     training_pin = hashlib.sha256(ancestry._encode(recipe)).hexdigest()
     _require(_pin(split, training_pin) == expected_plan_sha256, "changed inner plan")
@@ -179,7 +167,6 @@ class Route:
 
 
 def verify_oof(models: dict[Split, ancestry.Parent], *, expected_plans: dict[Split, str]) -> dict[int, Route]:
-    """Verify independently pinned roots once, then route every acquisition to its own model."""
     _require(
         len(models) == folds.COUNT
         and models.keys() == expected_plans.keys()

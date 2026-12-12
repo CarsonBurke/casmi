@@ -1,5 +1,3 @@
-"""Freeze all raw writer interleavings and availability probabilities before grading."""
-
 from time import perf_counter
 
 import numpy as np

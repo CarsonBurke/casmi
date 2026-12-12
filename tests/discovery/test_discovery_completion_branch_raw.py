@@ -1,5 +1,3 @@
-"""Address and physical unit checks on the untrained fitting table."""
-
 import numpy as np
 import pytest
 

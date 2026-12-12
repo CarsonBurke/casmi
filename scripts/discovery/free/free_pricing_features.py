@@ -1,5 +1,3 @@
-"""Lift authenticated writer offers into the exact Direct choice space, before any grading."""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -35,8 +33,6 @@ COLUMNS["both"] = (*COLUMNS["native"], *COLUMNS["free"], *AGREEMENT)
 
 @dataclass(frozen=True)
 class Offers:
-    """Rows in pre-existing Direct order. No support is distinct from a low likelihood."""
-
     present: np.ndarray
     lead: np.ndarray
     conditional: np.ndarray
@@ -63,7 +59,6 @@ class Offers:
 
 
 def project(keys, start, offered, score, route):
-    """All K16 proposals set the comparison scale, including those outside Direct."""
     n = len(start)
     require(
         offered.ndim == 2
@@ -122,7 +117,6 @@ def project(keys, start, offered, score, route):
 
 
 def observations(ids, keys, start, pair):
-    """Recover signed origin scores in proposal order after independent roster checks."""
     issued, _ = free_grade.blind(ids, pair)
     ordered = np.array([free_grade.opaque(uid) for uid in ids])
     restore = np.argsort(np.argsort(ordered))
@@ -141,7 +135,6 @@ def observations(ids, keys, start, pair):
 
 
 def augment(menu, native, free):
-    """Keep the marginal designs exactly nested. The joint block alone sees both writers."""
     direct = menu.x["direct"]
     require(
         direct.shape == (len(menu.owner), len(DIRECT))

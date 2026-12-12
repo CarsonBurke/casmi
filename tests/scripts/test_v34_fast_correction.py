@@ -1,5 +1,3 @@
-"""Exactness of nomination-conditioned outputs under the complete physical graph."""
-
 import numpy as np
 import pytest
 from test_v34_slate_model import issuer as issuer

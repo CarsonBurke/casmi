@@ -1,5 +1,3 @@
-"""Encode each spectrum once. Reuse its exact energy for graph search and scoring."""
-
 from __future__ import annotations
 
 import hashlib
@@ -60,7 +58,6 @@ def embed(model, packed, shifts):
 
 
 def check_against_database(owners, formula, model, query, shifts):
-    """One pre-existing physical slot per owner, independent of truth or ranking."""
     bank, layout = catalogue_replay.open_bank(catalogue_replay.RECEIPT_SHA)
     ix = np.searchsorted(bank.owners, owners)
     require(

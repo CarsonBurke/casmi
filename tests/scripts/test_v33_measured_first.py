@@ -1,5 +1,3 @@
-"""Opt-in replacement of predicted absences by actual observations."""
-
 from dataclasses import asdict, replace
 
 import numpy as np

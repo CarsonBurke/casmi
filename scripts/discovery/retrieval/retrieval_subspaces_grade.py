@@ -1,5 +1,3 @@
-"""Grade issued TRAIN prices and carry every training negative exposure in the denominator."""
-
 import argparse
 import json
 
@@ -96,7 +94,7 @@ def run(pin, fit):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--fit", required=True)
     p.add_argument("--issue", required=True)
     args = p.parse_args()

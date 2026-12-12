@@ -1,5 +1,3 @@
-"""Archive identity checks must hold independently of payload scheduling."""
-
 from __future__ import annotations
 
 import json

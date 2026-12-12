@@ -1,5 +1,3 @@
-"""End-to-end opportunity likelihood, with explicit projected equivalent products."""
-
 import numpy as np
 import pytest
 import torch

@@ -1,5 +1,3 @@
-"""Fit and profile fresh PathIon on the signed, guarded V4 crossed-slate archive."""
-
 from __future__ import annotations
 
 import argparse
@@ -133,7 +131,7 @@ def train(guard: Path, out: Path, workers: int, recipe: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--guard", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=2)

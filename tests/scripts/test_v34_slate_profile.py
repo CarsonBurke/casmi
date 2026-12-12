@@ -1,5 +1,3 @@
-"""Synthetic only. No latency thresholds or real tapes."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Estimate analogue-specific match baselines from library pseudo-queries only."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ MIXED = "c7d075e95d6ead1e009f61351753059db751b25c286bc5cb65d52b2e7ef346cc"
 
 
 def centered(tan, scores, reference):
-    """Compare evidence over each donor's baseline at the query's match scale."""
     if len(scores) < 2:
         return 0.0
     require(tan.shape == (2, len(scores)) and scores.shape == reference.shape, "unaligned donor score")
@@ -37,11 +34,6 @@ def centered(tan, scores, reference):
 
 
 def centre_reference(inv, refs, adduct, energy):
-    """Treat each unique donor as an unlabelled measurement of the neighbourhood.
-
-    One representative per key, chosen without salience or similarity scores.
-    Self-comparisons are excluded from every baseline.
-    """
     lib = inv.lib
     dd = np.abs(lib.spec_ce[refs] - energy)
     distant = np.where(np.isfinite(dd) & (lib.spec_ce[refs] > 0), dd, np.inf)
@@ -61,7 +53,6 @@ def centre_reference(inv, refs, adduct, energy):
 
 
 def contrast(groups, values, reference):
-    """Pair-weighted accuracy gain. Components are the resampling unit."""
     outcome = lambda m: (m > 1e-10).astype(float) + 0.5 * (abs(m) <= 1e-10)  # noqa: E731
     d = outcome(values * [1, -1]) - outcome(reference * [1, -1])
     ix, counts = component_draws(groups, 4096)
@@ -75,7 +66,6 @@ def contrast(groups, values, reference):
 
 
 def evaluate(inv, scans, modes, adducts, energy, bits, keys):
-    """The cache depends only on donor identities and observed chemical conditions."""
     chosen, _ = inv.nearest(bits, modes, np.repeat(keys, 2, axis=0))
     raw_vote = np.zeros(len(scans))
     correction = np.zeros_like(raw_vote)

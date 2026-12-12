@@ -1,5 +1,3 @@
-"""Define feature-family interventions from the released boosters' own feature headers."""
-
 from __future__ import annotations
 
 import json

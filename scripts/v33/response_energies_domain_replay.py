@@ -1,5 +1,3 @@
-"""Authenticate the pre-fix transfer lineage and reproduce every archived packed spectrum array."""
-
 from __future__ import annotations
 
 import hashlib

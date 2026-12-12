@@ -1,10 +1,3 @@
-"""Aggregate-only comparison of fixed inverse energies on exposed development slates.
-
-The controls and the top 25 for each query are reconstructed before answer
-access. No roster label, proposal origin, composition or fit evidence enters
-the inverse score. The incumbent stack is descriptive context only.
-"""
-
 import json
 
 import numpy as np
@@ -22,7 +15,7 @@ from scripts.posterior import domains
 from scripts.v34 import slate_prior
 
 PIN = "e01d023823ab3359a6120dce0d0c16a6b9e7776f6db27e76623819cb299a5e9f"
-LOADER = "6aff2e84ef99f70acb4933164de070062c2acc13082a224465a4e564444b609d"
+LOADER = "48bc3bbfa982927dff1ef9c90a521bcf2ff6fd64b2f7399a2bfcdbf2c126ef13"
 ARMS = ("catalogue", "pair", "local", "smooth", "views", "regular", "combined")
 CONTRASTS = [(k, "spec2fp") for k in ARMS] + [(k, "catalogue") for k in ARMS[1:]]
 
@@ -66,7 +59,6 @@ def predictions():
 
 
 def movements(rr, active):
-    """Describe head errors and rank shifts without dropping any zero-credit answers."""
     out = {}
     for a, b in CONTRASTS:
         new, old = rr[a][active], rr[b][active]

@@ -1,5 +1,3 @@
-"""Apply matched cross-fitted calibration to every physical transport control."""
-
 import numpy as np
 
 from casmi import usage

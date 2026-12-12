@@ -1,5 +1,3 @@
-"""FIT-only measured loss gradients downstream and upstream of formula calibration."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,6 @@ A, B = 0.56, 0.39
 
 
 def autograd_check(p, u, d, group, y, gradients, physical):
-    """Cross-check the complete chain against actual scalar pricing and loss autograd."""
     ids = np.linspace(0, len(p) - 1, 12, dtype=int)
     prior, native, delta, groups, target = [torch.from_numpy(x[ids]) for x in (p, u, d, group, y)]
     delta.requires_grad_()
@@ -39,7 +36,6 @@ def autograd_check(p, u, d, group, y, gradients, physical):
 
 
 def estimates(ids, y, group, z, p, actual, physical, utility):
-    """Size and direction of each upstream gradient, including same-formula alternatives."""
     live = group >= 0
     i = np.arange(len(z))
     target = np.arange(z.shape[1])[None, :] == y[:, None]
@@ -135,7 +131,6 @@ def estimates(ids, y, group, z, p, actual, physical, utility):
 
 
 def alternatives(groups, ids, y, z, baseline, variants):
-    """Frozen changes to the normalizer. Shifts do not alter within-formula odds for fixed a."""
     i = np.arange(len(y))
 
     def metrics(v):

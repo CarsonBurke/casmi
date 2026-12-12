@@ -1,5 +1,3 @@
-"""Reallocate source mass while preserving the single network's conditional odds."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ PIN = "6d37ec0be4f577a998c8ce716cd684c116aa0212862c746df9107771e126cff1"
 
 
 def normalize(values):
-    """Separate the within-set log odds from its search-sensitive log partition."""
     scores = np.asarray(values, dtype=np.float64)
     require(scores.ndim == 1 and np.isfinite(scores).all(), "invalid scores")
     if not len(scores):
@@ -30,7 +27,6 @@ def normalize(values):
 
 
 def conditional(catalogue, novel, p):
-    """KL projection. Catalogue and novel contain *normalized* disjoint log scores."""
     require(len(catalogue) and 0 < p < 1, "invalid source support")
     if not len(novel):
         return catalogue.copy()
@@ -107,8 +103,6 @@ def evaluate():
 
 
 def endpoints(delta, draws):
-    """Fixed-policy break-even when varying the population frequency of absent owners."""
-
     def threshold(values):
         indexed, absent = values[..., 0], values[..., 1]
         gap = absent - indexed

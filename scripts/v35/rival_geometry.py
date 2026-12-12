@@ -1,5 +1,3 @@
-"""Exact leader-plus-three geometry and ambiguity, without answer labels."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,17 +20,12 @@ PATTERNS = np.asarray(list(combinations_with_replacement(range(B), 3)))
 
 
 def ways(n):
-    """Ordered sample counts grouped by the sorted histogram of the three bins."""
     a, b, c = PATTERNS.T
     multiplicity = np.where(a == c, 1, np.where((a == b) | (b == c), 3, 6))
     return n[:, a] * (n[:, b] - (a == b)) * (n[:, c] - (a == c) - (b == c)) * multiplicity
 
 
 def expected_size(count, histogram, t, squared):
-    """16 / expected squared Frobenius norm, conditional on each T histogram.
-
-    Use unordered pair means within bins and between-bin Cartesian means.
-    """
     single = np.einsum("ni,nij->nj", t * t, histogram) / np.maximum(count, 1)
     totals = histogram.swapaxes(1, 2) @ (squared @ histogram)
     sizes = count[:, :, None] * count[:, None, :]
@@ -47,7 +40,6 @@ def expected_size(count, histogram, t, squared):
 
 
 def grouped(t, mask, safe, squared):
-    """Exact probabilities and first two structure moments in each attainable stratum."""
     n = mask.sum(1)
     require(
         (n >= 3).all() and t.shape == mask.shape == safe.shape and squared.shape == (*t.shape, t.shape[1]),
@@ -72,8 +64,6 @@ def grouped(t, mask, safe, squared):
 
 @dataclass
 class Results:
-    """Sparse histogram of a scan uniform draw followed by a rival triple."""
-
     mass: np.ndarray
     ambiguous: np.ndarray
     pattern: np.ndarray
@@ -116,7 +106,6 @@ def standardize(reference, target, level):
 
 
 def anchor_top3(order, eligible, safe):
-    """Probability of a ≤1 nat rival among the three highest prescores, averaging boundary ties."""
     top = np.partition(np.where(eligible, order, -np.inf), -3, axis=1)[:, -3]
     require(np.isfinite(top).all(), "fewer than three ordered rivals")
     must = eligible & (order > top[:, None])
@@ -279,8 +268,6 @@ def describe(name, menu, reference=None):
 
 
 def nearest_energy(t, eligible, square):
-    """Expected kernel energy for the three nearest rivals, including boundary ties."""
-
     def cross(x, y):
         return np.einsum("ni,nij,nj->n", x, square, y)
 
@@ -333,7 +320,6 @@ def observed(menu, distant):
 
 
 def distinct_matches(x, y, fit_cluster, owner):
-    """Choose one edge per component and owner, maximizing coverage before proximity."""
     edge = cKDTree(y).sparse_distance_matrix(cKDTree(x), 1 + 1e-9, p=np.inf, output_type="coo_matrix")
     query, ref = edge.row, edge.col
     if not len(query):

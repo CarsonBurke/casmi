@@ -1,9 +1,3 @@
-"""Resolve the exact Writer V5 K16 prefix by advancing a per-query score frontier.
-
-Run on CPU with the same pinned tree as issue_blind.py. Only generated token
-strings reach the shared metric-key cache. No model has access to cache hits.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +25,7 @@ else:
 
 TARGET = ROOT / "raw-v5-offers"
 MANIFEST = "54727b31aa5a339bc1a372526a6482d998121e543257db9f3ddee8568bfeb51f"
-DECODER = "f2d0afd15d04ca08a8ed72f13a8188f13a9d61e268024cbec6de0a4469c7385d"
+DECODER = "36377ef4c81c3588017fd4900ef2b955b3ff4499b9d908071a6ae100bb64792e"
 DRAWS = (320, 128, 64)
 LIMIT = 16
 COLUMNS = {
@@ -60,7 +54,6 @@ def exact_mass(formula):
 
 
 def rank(tokens, done, scores, routes, formulas, resolve, cap=LIMIT):
-    """Match the legacy score order exactly, stopping once the prefix is certified."""
     valid = done & np.isfinite(scores)
     check(
         tokens.shape[:2] == done.shape == scores.shape
@@ -209,7 +202,7 @@ def build(digest):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--decode-sha256", required=True)
     args = parser.parse_args()
     check(not TARGET.exists(), "release already present")

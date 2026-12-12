@@ -1,17 +1,3 @@
-"""Exact six-step graph input on the new cross-formula carrier schedule.
-
-FIT training:
-    activate(table, epochs=4, batch=128)
-    args, rows = table.batch(ids, cap)
-    graph = context(table, rows, args)
-    # use table.neighbors[rows.ids] and rows.restore(scores)
-Existing supplied trajectory_site_fit.Table or raw trajectory_site_issue.EventTable:
-    args = table.batch(ids, cap)
-    graph = context(table, ids, args)
-
-Both callers must include graph.error in their overflow guard.
-"""
-
 from __future__ import annotations
 
 import torch

@@ -1,5 +1,3 @@
-"""Public occurrence measures on authenticated two-cut and written menus."""
-
 from __future__ import annotations
 
 import json

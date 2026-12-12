@@ -1,5 +1,3 @@
-"""Detached independent-observation role for coverage studies. No whole-library inputs."""
-
 from __future__ import annotations
 
 import json

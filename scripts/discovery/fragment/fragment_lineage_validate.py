@@ -1,5 +1,3 @@
-"""Compare a small, reordered view of real device rows to independent oracles."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

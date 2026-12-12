@@ -1,5 +1,3 @@
-"""Fixed-support counterfactuals on the previously released 39334 answer axis."""
-
 from __future__ import annotations
 
 import json

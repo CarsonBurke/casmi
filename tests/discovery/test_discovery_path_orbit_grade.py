@@ -1,5 +1,3 @@
-"""Multiplicity diagnostics use real drawing opportunities and fixed, eligible offers."""
-
 from types import SimpleNamespace
 
 import numpy as np

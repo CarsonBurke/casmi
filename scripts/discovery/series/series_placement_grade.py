@@ -1,5 +1,3 @@
-"""Measure conditional placement and its displacement of correct incumbents on exposed controls."""
-
 import argparse
 import json
 

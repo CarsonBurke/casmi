@@ -1,6 +1,3 @@
-"""Unit tests for Forward-v5-Contrastive: peak-level contrastive gradient flow into GNN+cascade,
-exact candidate permutation equivariance, shift-invariant SwapGuard, and FP16/BF16 finiteness."""
-
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -70,10 +67,6 @@ def _tiny_contrastive_cfg(**overrides) -> ForwardContrastiveConfig:
 
 
 def _make_synthetic_head1_batch(B_r: int = 2, C: int = 3, B_p: int = 2, seed: int = 11):
-    """Build a self-contained synthetic expanded batch with 2 right bags + 2 perm bags x C candidates on CPU.
-
-    Each candidate has distinct fragment masses so truth & rivals differ on diagnostic peaks!
-    """
     torch.manual_seed(seed)
     B_tot = B_r + B_p
     N_mol = B_r * C
@@ -373,7 +366,6 @@ def _run_synthetic_forward(model: ForwardContrastiveV5, batch, physical, meta) -
 
 
 def test_peak_contrastive_grad_flows_into_gnn_and_cascade() -> None:
-    """Verify peak-level contrastive loss alone sends non-zero finite gradients into mol GNN + fragment cascade!"""
     torch.manual_seed(0)
     model = ForwardContrastiveV5(_tiny_contrastive_cfg()).train()
     batch, physical, meta = _make_synthetic_head1_batch(B_r=2, C=3, B_p=2)
@@ -405,7 +397,6 @@ def test_peak_contrastive_grad_flows_into_gnn_and_cascade() -> None:
 
 
 def test_full_loss_grad_and_latent_ce() -> None:
-    """Verify complete contrastive loss (list + peak + bilat_gen + SwapGuard + L2-SP + CE aux) is finite and updates all groups."""
     torch.manual_seed(2)
     model = ForwardContrastiveV5(_tiny_contrastive_cfg()).train()
     anchors = build_fwd_l2sp_anchors(model)
@@ -434,7 +425,6 @@ def test_full_loss_grad_and_latent_ce() -> None:
 
 
 def test_candidate_permutation_equivariance_and_shift_invariance() -> None:
-    """Verify exact permutation invariance of all contrastive losses and exact shift-invariance of fwd_swapguard_loss."""
     torch.manual_seed(3)
     B_r, B_p, C = 2, 2, 4
     G = 2
@@ -496,7 +486,6 @@ def test_candidate_permutation_equivariance_and_shift_invariance() -> None:
 
 
 def test_fp16_bf16_finiteness_and_specuni_warmstart_compat(tmp_path: Path) -> None:
-    """Verify BF16/FP16 finiteness and exact drop-in compatibility with SpecUni.load_forward_v5_warm_start."""
     torch.manual_seed(4)
     model = ForwardContrastiveV5(_tiny_contrastive_cfg()).eval()
     batch, physical, meta = _make_synthetic_head1_batch(B_r=2, C=3, B_p=2)

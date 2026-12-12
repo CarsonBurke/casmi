@@ -1,5 +1,3 @@
-"""Score complete acquisition slates from supplied FoldA arrays and fitted V35 weights."""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +33,6 @@ def _restore(arm, state, device):
 
 
 def load(weights_bytes: bytes, sha256: str, device: str | torch.device) -> dict[str, PeakCompetition]:
-    """Verify immutable bytes against the caller's pin before decoding tensor-only state."""
     if type(weights_bytes) is not bytes or hashlib.sha256(weights_bytes).hexdigest() != sha256:
         raise ValueError("Wrong V35 weights digest")
     try:
@@ -66,7 +63,6 @@ def _check(data):
 
 @torch.no_grad()
 def score(models, data, device: str | torch.device) -> dict[str, np.ndarray]:
-    """Return float64 logits per scan and distinct drawing, before slot aggregation."""
     if tuple(models) != ARMS or any(
         not isinstance(m, PeakCompetition) or m.arm != arm or m.training for arm, m in models.items()
     ):

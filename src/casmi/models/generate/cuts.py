@@ -1,13 +1,3 @@
-"""Substituent cuts of a molecule and their reverse: the operations of the exchange generators.
-
-A cut is a core carrying an attachment mark and the substituent that was on it (`cut`, `single_cuts`); `couple`
-puts a substituent on a core's mark. Molecules are cut as the stereo-free canonical tautomer that
-`casmi.chem.metric_key` hashes (`standardise`), and cores and substituents are compared as canonical SMILES of
-that form. `casmi.studies.mmp_reach` reads the vocabulary of substituents with these from a world of natural
-products; `casmi.generate.exchange` and `casmi.generate.reach` generate with them. Imports RDKit and
-`casmi.chem` only: this is what a serving kernel ships.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -23,8 +13,6 @@ HYDROGEN = "[H]*"
 
 
 def standardise(smiles: str) -> tuple[str, str] | None:
-    """(SMILES, key) of the stereo-free canonical tautomer: the form `metric_key` hashes, and that key. None
-    for a structure that does not parse, has no key or is more than one fragment."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -39,7 +27,6 @@ def standardise(smiles: str) -> tuple[str, str] | None:
 
 
 def sites(mol: Chem.Mol) -> tuple[list[int], list[int]]:
-    """Where a substituent sits: the acyclic single bonds between heavy atoms, and the heavy atoms with an H."""
     bonds = [b.GetIdx() for b in mol.GetBonds()
              if b.GetBondType() == Chem.BondType.SINGLE and not b.IsInRing()
              and b.GetBeginAtom().GetAtomicNum() > 1 and b.GetEndAtom().GetAtomicNum() > 1]
@@ -48,9 +35,6 @@ def sites(mol: Chem.Mol) -> tuple[list[int], list[int]]:
 
 @dataclass(frozen=True)
 class Cut:
-    """A molecule read as a core and the substituents on its marks. A core or substituent is a canonical SMILES
-    with `*` on the attachment; formulas count the atoms without the marks."""
-
     core: str
     subs: tuple[str, ...]
     n_core: int
@@ -60,7 +44,6 @@ class Cut:
 
 
 def _formula(mol: Chem.Mol, atoms: Sequence[int], hydrogens: bool = True) -> str:
-    """Hill formula of `atoms`, attachment marks left out; without `hydrogens`, of the heavy atoms alone."""
     counts = Counter()
     for i in atoms:
         atom = mol.GetAtomWithIdx(i)
@@ -71,8 +54,6 @@ def _formula(mol: Chem.Mol, atoms: Sequence[int], hydrogens: bool = True) -> str
 
 
 def _marked(mol: Chem.Mol, bonds: Sequence[int], hydrogens: Sequence[int]) -> tuple[Chem.Mol, dict[int, int]]:
-    """`mol` with a mark atom in place of one hydrogen of each of `hydrogens` and on both ends of each of
-    `bonds`, which are broken; and per mark atom the number of its cut (hydrogens first)."""
     rw = Chem.RWMol(mol)
     number = {}
     for n, a in enumerate(hydrogens):
@@ -91,13 +72,10 @@ def _marked(mol: Chem.Mol, bonds: Sequence[int], hydrogens: Sequence[int]) -> tu
 
 
 def cut(mol: Chem.Mol, bonds: Sequence[int] = (), hydrogens: Sequence[int] = ()) -> list[Cut]:
-    """`mol` cut at `bonds` and at one hydrogen of each of `hydrogens` (an atom may be named once per H). Every
-    fragment that holds an end of all the cuts is a core: both sides of a single bond, else the one between."""
     return [c for c, _ in cut_pieces(mol, bonds, hydrogens)]
 
 
 def cut_pieces(mol: Chem.Mol, bonds: Sequence[int] = (), hydrogens: Sequence[int] = ()) -> list[tuple[Cut, tuple[int, ...]]]:
-    """`cut`'s cuts, each with the atoms of `mol` its core holds."""
     parts, number = _marked(mol, bonds, hydrogens)
     frags = Chem.GetMolFrags(parts)
     pieces = []
@@ -119,13 +97,11 @@ def cut_pieces(mol: Chem.Mol, bonds: Sequence[int] = (), hydrogens: Sequence[int
 
 
 def marked_core(mol: Chem.Mol, bonds: Sequence[int], hydrogens: Sequence[int], atom: int) -> str:
-    """The core `cut` writes for the fragment that holds `atom`, without writing the substituents."""
     parts, _ = _marked(mol, bonds, hydrogens)
     return Chem.MolFragmentToSmiles(parts, atomsToUse=next(list(f) for f in Chem.GetMolFrags(parts) if atom in f))
 
 
 def couple(core: str, subs: Sequence[str]) -> str | None:
-    """The molecule a core makes with a substituent on each of its marks, in the order of the marks."""
     mol = Chem.MolFromSmiles(core)
     if mol is None:
         return None
@@ -155,7 +131,6 @@ def couple(core: str, subs: Sequence[str]) -> str | None:
 
 
 def single_cuts(mol: Chem.Mol) -> list[Cut]:
-    """Every cut of one substituent, each distinct (core, substituent) once."""
     bonds, hydrogens = sites(mol)
     cuts = [c for b in bonds for c in cut(mol, bonds=(b,))] + [c for a in hydrogens for c in cut(mol, hydrogens=(a,))]
     return list(dict.fromkeys(cuts))
@@ -163,7 +138,6 @@ def single_cuts(mol: Chem.Mol) -> list[Cut]:
 
 @lru_cache(maxsize=1 << 16)
 def complement(formula: str, part: str) -> str | None:
-    """The formula left of `formula` once `part` is taken out, or None if `part` does not fit in it."""
     left = Counter(parse_formula(formula))
     left.subtract(parse_formula(part))
     return None if min(left.values()) < 0 else hill(left)
@@ -171,10 +145,6 @@ def complement(formula: str, part: str) -> str | None:
 
 def emitted(cuts: Sequence[tuple[int, int, int, str]], vocab: dict[str, list[tuple[int, int, int]]],
             formula: str) -> dict[tuple[int, int], int]:
-    """What exchanging one substituent of the seeds makes with the formula `formula`: per product (core,
-    substituent) the vocabulary count of its substituent. `cuts` are the seeds' (core, substituent, core heavy
-    atoms, core formula) and `vocab` gives per formula the (substituent, heavy atoms, count); cores and
-    substituents are numbered. A product keeps at least half of its heavy atoms in the core, as reach requires."""
     out = {}
     for core, sub, n_core, core_formula in cuts:
         need = complement(formula, core_formula)

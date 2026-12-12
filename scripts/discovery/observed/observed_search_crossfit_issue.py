@@ -1,5 +1,3 @@
-"""Fill newly acquired product evidence with the same family-excluded readout."""
-
 from __future__ import annotations
 
 import argparse

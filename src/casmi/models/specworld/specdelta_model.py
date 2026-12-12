@@ -1,17 +1,3 @@
-"""SpecDeltaNet v1 — Compact, T4-Friendly Cross-Analog Neural Scorer.
-
-Takes `(B, K, M, 26)` fragment-aligned delta-spectrum physics tensors and `(B, K, M)`
-validity masks (strictly zeroing `metric_key(A) == metric_key(C)`), and outputs:
-  - `sdelta_score` (`(B, K)`): full cross-analog compatibility score (trained with
-    explicit SwapGuard permutation-neutrality & decorrelation losses).
-  - `sdelta_shift_align` (`(B, K)`): strictly `mu_cons`-free pure peak-shift /
-    conserved / vanished fragment-atom localization score (index 3 `mu_cons` is
-    hard-zeroed at the input of this branch!).
-
-Zero candidate-only metadata, zero `pc_sids`, zero `in_library`, <= 0.2 GiB FP16 VRAM
-on T4, < 1 min / 2,000q serving budget.
-"""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -38,7 +24,6 @@ class SpecDeltaConfig:
 
 
 def _compress_features(x: torch.Tensor) -> torch.Tensor:
-    """Smooth bounded compression of raw 26-dim physics features (counts & ratios)."""
     x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     return torch.sign(x) * torch.log1p(torch.abs(x))
 
@@ -123,15 +108,6 @@ class SpecDeltaNetV1(nn.Module):
         x: torch.Tensor,
         valid_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Forward pass.
-
-        Args:
-            x: `(..., M, 26)` raw physics features
-            valid_mask: `(..., M)` bool (`True` = valid non-exact analog)
-
-        Returns:
-            `(sdelta_score, sdelta_shift_align)` each of shape `(...)`.
-        """
         lead_shape = x.shape[:-2]
         m = x.shape[-2]
         n = int(torch.tensor(lead_shape).prod().item()) if lead_shape else 1
@@ -176,7 +152,6 @@ def specdelta_loss(
     perm_std_floor: float = 0.10,
     w_perm_unif: float = 0.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Listwise CE on real bags (index 0 = truth) + explicit SwapGuard anti-shortcut loss."""
     mask_neg = ~cand_valid
     logits_f = (s_real_full / temp).masked_fill(mask_neg, -1e4)
     logits_s = (s_real_shift / temp).masked_fill(mask_neg, -1e4)
@@ -250,8 +225,6 @@ class SpecDeltaV2Config:
 
 
 class MaskedSelfAttnBlock(nn.Module):
-    """Pre-LN SDPA Transformer block (used for both Cross-Analog and Sibling-Contrast layers)."""
-
     def __init__(self, d_model: int, n_heads: int, ffn_dim: int, dropout: float = 0.10) -> None:
         super().__init__()
         assert d_model % n_heads == 0
@@ -298,11 +271,6 @@ def _per_analog_relative_contrast(
     valid_mask: torch.Tensor,
     cand_valid: torch.Tensor,
 ) -> torch.Tensor:
-    """Center each candidate's feature vector against competing same-formula siblings sharing analog `m`.
-
-    100% permutation-equivariant over candidates `K`. Zeroes out slots with `< 2` valid siblings
-    or invalid `(k, m)` entries.
-    """
     vm = valid_mask & cand_valid.unsqueeze(-1)
     vm_f = vm.unsqueeze(-1).to(x_comp.dtype)
     cnt_m = vm_f.sum(dim=1, keepdim=True)
@@ -312,8 +280,6 @@ def _per_analog_relative_contrast(
 
 
 class SpecDeltaNetV2(nn.Module):
-    """Cross-Analog (4L) + Sibling-Contrast (2L) Transformer over `(B, K, M, 44)` physics tensors."""
-
     def __init__(self, cfg: SpecDeltaV2Config | None = None) -> None:
         super().__init__()
         self.cfg = cfg or SpecDeltaV2Config()
@@ -393,16 +359,6 @@ class SpecDeltaNetV2(nn.Module):
         valid_mask: torch.Tensor,
         cand_valid: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Forward pass over `(B, K, M, F)` same-formula isomer slates.
-
-        Args:
-            x: `(B, K, M, 44)` (or `(K, M, 44)`) raw physics features.
-            valid_mask: `(B, K, M)` bool (`True` = valid non-exact analog).
-            cand_valid: optional `(B, K)` bool (`True` = active candidate slot).
-
-        Returns:
-            `(sdelta_score, sdelta_shift_align)` each of shape `(B, K)` (or `(K,)`).
-        """
         squeeze_b = x.ndim == 3
         if squeeze_b:
             x = x.unsqueeze(0)

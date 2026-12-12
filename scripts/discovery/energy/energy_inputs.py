@@ -1,5 +1,3 @@
-"""Augment an already role-projected spectrum, preserving all original columns."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,11 +22,6 @@ class Augmented:
 
 
 def observations(table, moments, owners, *, flipped=False):
-    """Keep the base row exactly, remapping the former padding index.
-
-    A zero at the prior pad index would otherwise overwrite the first new
-    coordinate in scatter-based encoders. The two rows share one final pad.
-    """
     n = len(owners)
     ptr = moments.indptr
     lengths = np.diff(ptr)

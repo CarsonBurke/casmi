@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni v18-stepchange (`AtomPeak` + `PeakDuel` + Tanimoto-Hard `V4ExpandedBagSource`)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -67,7 +65,6 @@ def _tiny_cfg(**overrides) -> SpecUniConfig:
 
 
 def test_backward_compat_defaults_and_ckpt_loading():
-    """Defaults are False; existing checkpoints load strictly and warm-start v18 with 0 unexpected keys."""
     cfg_default = SpecUniConfig()
     assert cfg_default.use_atom_peak is False
     assert cfg_default.use_peak_duel is False
@@ -97,7 +94,6 @@ def test_backward_compat_defaults_and_ckpt_loading():
 
 
 def test_atom_peak_zero_init_identity_and_grad_flow():
-    """AtomPeak is exact 0.0 at init, gives immediate gate grad, and flows grads to mol_atoms & qp."""
     torch.manual_seed(0)
     ap = AtomPeakCrossAttn(d_mol=32, d_spec=48, d_cross=32, d_ap=16, n_heads=4, dropout=0.0)
     N_mol, A, B_q, C, P = 6, 8, 2, 4, 12
@@ -166,7 +162,6 @@ def test_atom_peak_zero_init_identity_and_grad_flow():
 
 
 def test_peak_duel_zero_init_and_permutation_equivariance():
-    """PeakDuel is exact 0.0 at init, exact leave-one-out max, and strictly permutation-equivariant."""
     torch.manual_seed(1)
     B, K, P, d_spec, d_duel = 2, 5, 10, 48, 32
     pd_blk = PeakDuelBlock(d_spec=d_spec, d_duel=d_duel, d_pd=16)
@@ -208,7 +203,6 @@ def test_peak_duel_zero_init_and_permutation_equivariance():
 
 
 def test_tanimoto_hard_mining_and_bag_sampling():
-    """Exact Numba Tanimoto top-K mining excludes self/same-key, dedupes keys, and mixes 50/50 in sample_bag."""
     owner_fp = np.zeros((1, 32), dtype=np.uint64)
     owner_fp[0, 0] = np.uint64(0xFFFF)
     owner_pop = _popcount_fp_matrix(owner_fp)
@@ -287,7 +281,6 @@ def test_tanimoto_hard_mining_and_bag_sampling():
 
 
 def test_tanimoto_hard_cache_strict_v4_clean():
-    """If the persistent Tanimoto-Hard V4 cache exists on disk, verify 0 blocked keys and valid metadata."""
     import json
 
     from casmi.specuni.data import ROOT
@@ -308,7 +301,6 @@ def test_tanimoto_hard_cache_strict_v4_clean():
 
 
 def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
-    """--init-head1-only loads ONLY forward_v5 bit-identically, keeps Heads 2/3/AtomPeak fresh, and locks Head-1 during training."""
     import copy
 
     from casmi.e2s.kpack import PackedSpectra, PackedStore
@@ -439,7 +431,6 @@ def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
 
 
 def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
-    """--init-head1-and-duel loads forward_v5 (frozen bit-exact) + compatible duel_head, leaving peak_duel/cross_layers/atom_peak/spec/absent fresh; --expanded-min-mass 450.0 strictly filters light owners."""
     import copy
 
     from casmi.specuni.data import sample_weighted_epoch_order

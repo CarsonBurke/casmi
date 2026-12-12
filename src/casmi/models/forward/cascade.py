@@ -1,20 +1,3 @@
-"""Fast native-BF16 inter-fragment cascade competition (`frag_cascade=True`).
-
-Models the four physical competition channels among a molecule's enumerated fragments with FP32 residual
-accumulation and native BF16 Tensor Core matmuls/attention:
-  1. Exact cleavage-complement pairing (M \\ f): Stevenson's rule / charge-retention competition between
-     opposite sides of a cleaved bond set, found in O(N log N) via 128-bit mask lookup verified for exact equality.
-  2. Exact isomer-formula competition: leave-one-out mean over fragments sharing the same (molecule, formula)
-     via deterministic `segment_pool`.
-  3. Subgraph-containment & shared-atom geometry:
-     - `dag_mode=False` (v4.0): O(N) 16-byte lookup projection (u_f / 4.0, u_f / n_in) injected into Q and K.
-     - `dag_mode=True` (v4.4): zero-atomic 4-head exact 128-bit DAG `mask_mod` (children, parents, disjoint, global).
-     - `dag_mode="hybrid"` (v4.5): Heads 0+1 exact 128-bit DAG `mask_mod` (children, parents, zero geo_q/geo_k blowup)
-       + Heads 2+3 full-molecule `same_run` with continuous v4.0 `geo_q`/`geo_k` overlap routing.
-  4. Intra-molecule cascade self-attention: BF16 `flex_attention` on SM80+, packed SDPA for CPU and T4, and
-     an opt-in shape-static ragged FP16 backend for full within-run inference on SM75+.
-"""
-
 from __future__ import annotations
 
 import math
@@ -50,7 +33,6 @@ DAG_MODES = (False, True, "hybrid")
 
 
 def run_all_partial_blocks(run: torch.Tensor, width: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """All reachable intra-run blocks `[first_i..last_i]` marked partial so head-specific `mask_mod` runs everywhere."""
     nb = -(-run.shape[0] // BLOCK)
     pad = run[-1:] + 1
     r = torch.cat([run, pad.expand(nb * BLOCK - run.shape[0])]).view(nb, BLOCK)
@@ -74,14 +56,6 @@ def dag_head_mask(
     *,
     hybrid: bool = False,
 ) -> torch.Tensor:
-    """Exact 128-bit 4-head structural DAG attention mask (`score_mod=None`, zero atomics, 100% N_mol-invariant).
-
-    Head types (`h & 3`):
-      - 0: exact subgraph children (`k <= q`, downward fragmentation cascade) + self
-      - 1: exact subgraph parents (`q <= k`, upward precursor cascade, incl. 2-cut ring cleavages) + self
-      - 2: exact disjoint competitors (`(m_q & m_k) == 0`) + self when `hybrid=False`; full `same_run` when `hybrid=True`
-      - 3: full molecule global competition (`same_run`)
-    """
     same = run[qi] == run[ki]
     lq, hq, lk, hk = lo[qi], hi[qi], lo[ki], hi[ki]
     is_child = ((lk & ~lq) == 0) & ((hk & ~hq) == 0)
@@ -105,8 +79,6 @@ def _flex_run_attention(
     full_kv_num_blocks: torch.Tensor,
     full_kv_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Dynamic-length intra-run flex_attention (constructs `BlockMask` inside the compiled region so `seq_lengths`
-    tracks `q.shape[2]` symbolically without per-length recompiles under compacted training / eval batches)."""
     n = q.shape[2]
 
     def same_run(b, h, q_idx, k_idx):
@@ -138,7 +110,6 @@ def _flex_dag_mask_attention(
     kv_num_blocks: torch.Tensor,
     kv_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Dynamic-length zero-atomic BF16 flex_attention with exact 128-bit 4-head DAG `mask_mod` (`score_mod=None`)."""
     n = q.shape[2]
 
     def mask_mod(b, h, qi, ki):
@@ -170,7 +141,6 @@ def _flex_hybrid_dag_attention(
     kv_num_blocks: torch.Tensor,
     kv_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Dynamic-length zero-atomic BF16 flex_attention with 2+2 hybrid DAG `mask_mod` (H0 child, H1 parent, H2-3 full)."""
     n = q.shape[2]
 
     def mask_mod(b, h, qi, ki):
@@ -202,7 +172,6 @@ def _flex_dag_2h_attention(
     kv_num_blocks: torch.Tensor,
     kv_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Dynamic-length zero-atomic BF16 flex_attention for 2-type exact 128-bit DAG heads (h&1==0 child, h&1==1 parent)."""
     n = q.shape[2]
 
     def mask_mod(b, h, qi, ki):
@@ -243,7 +212,6 @@ def _segment_sum_plan(
     offsets: torch.Tensor,
     rows: int,
 ) -> torch.Tensor:
-    """`segment_sum` reusing precomputed `(keys, perm, offsets)` so `torch.sort` + `searchsorted` run once."""
     if grad.device.type != "cuda":
         keep = (keys >= 0) & (keys < rows)
         return (
@@ -378,13 +346,6 @@ _SSMAX_INIT_ALPHA = math.log(math.e - 1.0)
 
 
 def adduct_ion_modes(adducts: tuple[str, ...] | list[str]) -> list[int]:
-    """Deterministic chemical mapping from adduct strings to 3 ionization-competition modes (zero dataset IDs).
-
-    Uses `casmi.forward.kinetics.adduct_tables` (`ADDUCT_CLASSES = protonated, metal, solvent, deprotonated, anion`):
-      - 0: protonated / protic-solvent positive ions (`[M+H]+`, `[M+NH4]+`, `[M-H2O+H]+`, ...)
-      - 1: alkali-metal positive ions (`[M+Na]+`, `[M+K]+`, `[M+2Na-H]+`, ...)
-      - 2: deprotonated / anion negative ions (`[M-H]-`, `[M+Cl]-`, `[M+CH2O2-H]-`, ...)
-    """
     from casmi.forward.kinetics import adduct_tables
 
     cls = adduct_tables(tuple(adducts))["cls"]
@@ -392,7 +353,6 @@ def adduct_ion_modes(adducts: tuple[str, ...] | list[str]) -> list[int]:
 
 
 def _hash_mask(mol: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
-    """Deterministic int64 hash of (mol, lo, hi) for fast complement search (exact match checked after lookup)."""
     h = mol.to(torch.int64) * _C1
     h = (h ^ lo) * _C2
     h = (h ^ hi) * _C3
@@ -400,7 +360,6 @@ def _hash_mask(mol: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.T
 
 
 def _popcount_i64(x: torch.Tensor) -> torch.Tensor:
-    """Exact bit-count of signed int64 words via SWAR (avoids the (N, 2, 64) ~1 GiB expansion on padded batches)."""
     lo32 = x & 0xFFFFFFFF
     hi32 = (x >> 32) & 0xFFFFFFFF
 
@@ -414,12 +373,10 @@ def _popcount_i64(x: torch.Tensor) -> torch.Tensor:
 
 
 def _atom_counts_128(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
-    """(slots,) int32 exact bit-count across two 64-bit mask words in O(slots) memory."""
     return _popcount_i64(lo) + _popcount_i64(hi)
 
 
 def _full_mol_masks(n_atoms: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """(lo, hi) int64 128-bit atom masks with bits 0..n_atoms-1 set (UB-free exact for 0..128 atoms)."""
     a = n_atoms.to(torch.int64)
     imax = torch.full_like(a, torch.iinfo(torch.int64).max)
     neg1 = torch.full_like(a, -1)
@@ -434,7 +391,6 @@ def _full_mol_masks(n_atoms: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _build_byte_table(dim: int = GEO_PROJ_DIM) -> torch.Tensor:
-    """Fixed (16, 256, dim) float32 lookup table for exact 128-bit mask @ P (orthogonalized 32-dim blocks)."""
     gen = torch.Generator(device="cpu").manual_seed(20261127)
     blocks = []
     for _ in range(4):
@@ -447,7 +403,6 @@ def _build_byte_table(dim: int = GEO_PROJ_DIM) -> torch.Tensor:
 
 
 def project_masks(lo: torch.Tensor, hi: torch.Tensor, byte_table: torch.Tensor) -> torch.Tensor:
-    """Exact (SL, GEO_PROJ_DIM) float32 projection of 128-bit atom masks via 16 L1-cached byte lookups."""
     out = byte_table[0, lo & 0xFF]
     for b in range(1, 8):
         out = out + byte_table[b, (lo >> (8 * b)) & 0xFF]
@@ -457,8 +412,6 @@ def project_masks(lo: torch.Tensor, hi: torch.Tensor, byte_table: torch.Tensor) 
 
 
 class CascadeContext:
-    """Precomputed static-shape cascade geometry for one batch's fragment slots (CUDA-graph & compile safe)."""
-
     def __init__(
         self,
         run: torch.Tensor,
@@ -683,12 +636,10 @@ class CascadeContext:
 
 
 def _can_flex_cascade(device: torch.device) -> bool:
-    """FlexAttention requires Ampere+ (SM80+)."""
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
 
 
 def supports_triton_run_attn(device: torch.device, head_dim: int | None, dtype: torch.dtype) -> bool:
-    """Whether SM75+ deterministic Triton FlashAttention applies for inference on `(device, head_dim, dtype)`."""
     if (
         device.type != "cuda"
         or head_dim not in (16, 32, 64, 128)
@@ -701,7 +652,6 @@ def supports_triton_run_attn(device: torch.device, head_dim: int | None, dtype: 
 
 
 def _can_triton_run_attn(device: torch.device, head_dim: int | None) -> bool:
-    """SM75+ (T4 through Blackwell) deterministic Triton FlashAttention for FP16/BF16 inference."""
     if torch.is_grad_enabled() or not torch.is_autocast_enabled("cuda"):
         return False
     return supports_triton_run_attn(device, head_dim, torch.get_autocast_dtype("cuda"))
@@ -727,8 +677,6 @@ def _build_packed_sdpa_plan(
     valid: torch.Tensor | None = None,
     h_ref: int = 4,
 ) -> tuple[tuple[int, int, torch.Tensor, torch.Tensor, torch.Tensor], ...]:
-    """Precompute length-bucketed, memory-capped gather/scatter indices ONCE per batch (`CascadeContext.build`)
-    so multi-layer T4 SM75 cascade inference incurs zero per-layer CPU-GPU syncs or index rebuilds."""
     if run.numel() == 0:
         return ()
     dev = run.device
@@ -781,13 +729,6 @@ def _packed_run_sdpa(
     valid: torch.Tensor | None = None,
     plan: tuple | None = None,
 ) -> torch.Tensor:
-    """Exact deterministic memory-bounded within-run SDPA fallback for CPU and pre-Ampere GPUs (Kaggle T4 SM75).
-
-    Buckets contiguous runs by length and chunks both batch and query dimensions so peak attention-matrix memory
-    stays <= ~16 MiB even under deterministic Math SDPA on heavy natural products (`L >> 256`) and large batches,
-    eliminating the O(n_runs * L_max^2) 26+ GiB VRAM blowup of naive global padding. Skips pure-padding runs when
-    `valid` is provided and reuses precomputed `CascadeContext.sdpa_plan` across cascade layers.
-    """
     _, H, N, hd = q.shape
     if N == 0:
         return q.new_empty(q.shape)
@@ -837,11 +778,6 @@ def _packed_dag_sdpa(
     *,
     hybrid: bool = False,
 ) -> torch.Tensor:
-    """Exact deterministic within-run DAG-masked SDPA fallback for CPU and pre-Ampere GPUs (e.g. Kaggle T4 SM75).
-
-    Packs small/medium runs (`L <= 512`) into one batched `(R, H, L_max, L_max)` call and processes any heavy
-    `L > 512` molecule run individually so peak mask memory stays bounded (<= ~225 MB even at 7,500 fragments).
-    """
     _, H, N, hd = q.shape
     if N == 0:
         return q.new_empty(q.shape)
@@ -983,12 +919,10 @@ def _cpu_run_attention(
     valid: torch.Tensor | None = None,
     plan: tuple | None = None,
 ) -> torch.Tensor:
-    """Exact CPU / SM75 reference for within-run SDPA (SM80+ CUDA runs `_flex_fast`)."""
     return _packed_run_sdpa(q, k, v, run, valid=valid, plan=plan)
 
 
 def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
-    """Concatenate (h, cleavage complement M \\ f, leave-one-out same-formula isomer mean, struct_feat)."""
     h_comp = injective_gather(h, ctx.comp_idx, None) * ctx.has_comp[:, None].to(act)
     with torch.autocast(dev, enabled=False):
         hf = h.float()
@@ -1006,19 +940,6 @@ def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torc
 
 
 class FragmentCascadeBlock(nn.Module):
-    """Native-BF16 inter-fragment cascade competition block with FP32 residual stream.
-
-    Combines:
-      1. Exact local competition (cleavage complement M \\ f + same-formula isomers + 8-dim structural features)
-      2. Pure BF16 intra-molecule self-attention (`score_mod=None`):
-         - `exact_dag=False`: factorized bitmask-containment Q/K routing + optional `ssmax`
-         - `exact_dag=True`: 4-head exact 128-bit DAG `mask_mod` (children, parents, disjoint, global)
-         - `exact_dag="hybrid"`: 2+2 hybrid — Heads 0+1 exact 128-bit DAG (children, parents, zero geo blowup)
-           + Heads 2+3 full-molecule `same_run` with continuous v4.0 `geo_q`/`geo_k` overlap routing
-      3. Pre-norm ReLU^2 FFN.
-    All residual output projections and geo Q/K adapters start at zero (exact identity at init).
-    """
-
     def __init__(
         self,
         d: int,
@@ -1214,12 +1135,6 @@ class FragmentCascadeBlock(nn.Module):
 
 
 class IonModeCascadeHead(nn.Module):
-    """Lightweight ionization-mode-specific Stevenson complement + isomer competition head (runs once per molecule).
-
-    Outputs `(SL, n_modes, d)` FP32 fragment states so positive-protic, alkali-metal, and negative/anion modes
-    learn independent (including opposite-sign) charge-retention competition without extra attention passes.
-    """
-
     def __init__(self, d: int, n_modes: int = ION_MODES, zero_init: bool = True):
         super().__init__()
         self.d = d

@@ -1,5 +1,3 @@
-"""Supplementary cells and leave-exposure-family-out refits of the locked arbiter."""
-
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +34,6 @@ VIEWS = (
 
 
 def family_exclusion(ids, families, mask, expected_order):
-    """Translate the signed opaque order once, outside the numeric model."""
     opaque = np.array([model.opaque(u) for u in ids])
     order = np.argsort(opaque)
     digest = hashlib.sha256("\n".join(opaque[order]).encode()).hexdigest()

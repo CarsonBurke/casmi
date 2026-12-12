@@ -1,10 +1,3 @@
-"""Preserve the directed endpoint chemistry attached to each observed product.
-
-Store one row per nonempty (owner, drawing, ion, boundary depth). Quantize
-tanh states before reduction so indexed sums are exact and deterministic.
-No explicit peak power enters the endpoint chemistry, including the pooling.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +29,6 @@ BATCH = 128
 
 
 def directed(state):
-    """A retained directed message minus half of the corresponding leaving side."""
     reverse = state.view(-1, 2, 16).flip(1).view_as(state)
     return ((state.float() * 2 - reverse.float()) * (127 / 3)).round()
 
@@ -181,7 +173,7 @@ def held(net, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("fit", "held"))
     mode = parser.parse_args().mode
     with usage.Scope() as scope, torch.no_grad():

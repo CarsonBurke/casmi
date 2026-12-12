@@ -1,5 +1,3 @@
-"""Compare C3 issuance on a frozen union using provenance-free scores and metric-key truths."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,7 +17,6 @@ QUERY = KEY[:2]
 
 
 def _calibrate(table: pl.DataFrame, heads: tuple[str, ...], *, panel_fallback: bool = False) -> pl.DataFrame:
-    """Use the fixed base slate as the normalization reference for every arm of a query."""
     base = table.filter("base")
     metrics = []
     for col in heads:
@@ -70,7 +67,6 @@ def _read_arm(rows: pl.DataFrame, truths: pl.DataFrame, arm: str) -> pl.DataFram
 
 
 def choose_rewrites(candidates: pl.DataFrame, writer: pl.DataFrame, draws: int = 8, guidance: float = .6) -> pl.DataFrame:
-    """Sample the lossless writer's PMI-guided distribution on each finite masked candidate menu."""
     rows = (candidates.select(KEY).unique().join(writer.select(*KEY, "writer_canon", "writer_prior"),
                                                 on=KEY, how="inner", validate="1:1")
             .with_columns(logit=pl.col("writer_canon") * (1 + guidance) - pl.col("writer_prior") * guidance)
@@ -137,7 +133,6 @@ def summarize(readout: pl.DataFrame) -> tuple[list[dict], list[dict]]:
 
 
 def truth_aliases(drawings: pl.DataFrame, truths: pl.DataFrame) -> pl.DataFrame:
-    """Resolve only candidate drawings capable of matching their held measurement's metric key."""
     groups = bag_index(truths)
     labeled = truths.join(groups, on=QUERY, validate="1:1")
     drawn = (drawings.select(*KEY, "smiles").unique(KEY, maintain_order=True)
@@ -149,7 +144,7 @@ def truth_aliases(drawings: pl.DataFrame, truths: pl.DataFrame) -> pl.DataFrame:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--edits", type=Path, nargs="+", required=True)
     ap.add_argument("--inverse", type=Path, nargs="+", required=True)

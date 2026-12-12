@@ -1,5 +1,3 @@
-"""Gather a one-use Structure stream for the union of the requested parent rows."""
-
 import hashlib
 import os
 from time import perf_counter
@@ -52,7 +50,6 @@ def routes():
 
 
 def addresses(grid, sid):
-    """Convert physical sids to logical representative-only offsets and verify the inverse."""
     group = np.searchsorted(grid.off, sid, side="right") - 1
     relative = sid - grid.off[group]
     require(np.all((relative >= 0) & (relative < grid.reps[group])), "non-representative parent")

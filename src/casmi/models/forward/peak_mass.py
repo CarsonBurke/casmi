@@ -1,5 +1,3 @@
-"""Conserved projection of detected kinetic ion mass onto retained observed peaks."""
-
 from __future__ import annotations
 
 import math
@@ -19,7 +17,6 @@ class PeakMass(NamedTuple):
 
 
 def allocation(item: torch.Tensor, dmz: torch.Tensor, live: torch.Tensor) -> torch.Tensor:
-    """Split each native ion's mass over its window edges; each active ion has total allocation one."""
     if item.numel() == 0:
         return dmz
     with torch.no_grad():
@@ -35,14 +32,6 @@ def allocation(item: torch.Tensor, dmz: torch.Tensor, live: torch.Tensor) -> tor
 def retained_peak_mass(item: torch.Tensor, peak: torch.Tensor, log_share: torch.Tensor, dmz: torch.Tensor,
                        n: torch.Tensor, peak_mz: torch.Tensor, peak_spec: torch.Tensor, spec_valid: torch.Tensor,
                        peak_w: torch.Tensor) -> PeakMass:
-    """Project each detected ion probability once without renormalizing on matched observations.
-
-    Matching is a fixed, finite mass window. Prediction distributes each matched ion across eligible peaks
-    by calibrated Gaussian weights. Isobaric distinct ions contribute their separate probability masses. The
-    unmatched mass includes every detected model component outside the retained windows. It is conditional on
-    native chemical support and acquisition censoring. The observation's packed sqrt-intensity is squared and
-    normalized. Exact same-mass observed peaks in the same acquisition are coalesced into their first slot.
-    """
     peak = peak.long()
     peak_spec = peak_spec.long()
     peaks, scans = peak_spec.numel(), spec_valid.numel()
@@ -73,13 +62,6 @@ def retained_peak_mass(item: torch.Tensor, peak: torch.Tensor, log_share: torch.
 def bright_absence(logits: torch.Tensor, valid: torch.Tensor, row_spec: torch.Tensor, log_z: torch.Tensor,
                    edge_item: torch.Tensor, n: torch.Tensor, peaks: PeakMass, peak_spec: torch.Tensor,
                    spec_valid: torch.Tensor, cut: torch.Tensor) -> torch.Tensor:
-    """Penalty for the strongest detected ion lacking a retained mass-window match.
-
-    The soft threshold is a fixed fraction of the observed retained base peak in the same normalized intensity
-    units, raised to the faintest retained peak if a raw spectrum was truncated. The brightest unmatched ion
-    is a lower bound on the concentration of missing mass: separate ions below the threshold
-    may form one unresolved peak. No ion predicted solely by the conditioned noise peak can trigger the veto.
-    """
     rows, items = logits.shape
     present = item_presence(edge_item, n, rows, items)
     unseen = (valid & ~present)[:, None].bitwise_and(
@@ -98,13 +80,5 @@ def bright_absence(logits: torch.Tensor, valid: torch.Tensor, row_spec: torch.Te
 def truth_peak_mass_loss(spec_ll: torch.Tensor, divergence: torch.Tensor, bright_veto: torch.Tensor,
                          truth_inst_mask: torch.Tensor, *, linear_weight: float = .5,
                          veto_weight: float = .5) -> torch.Tensor:
-    """Average dual-scale spectral loss over valid truth acquisitions.
-
-    All tensors share the same candidate–scan instance layout. The truth mask marks only live truth
-    instances. The likelihood uses native square-root intensities, divergence uses conserved linear
-    intensities in nats, and the veto penalizes a strong absent ion above the censoring threshold.
-    The original likelihood remains available to the ranking head. Absent truths and padding add
-    zero, including batches with no valid truth acquisition. The reduction stays on device.
-    """
     per_inst = -spec_ll.float() + linear_weight * divergence.float() + veto_weight * bright_veto.float()
     return torch.where(truth_inst_mask, per_inst, 0.0).sum() / truth_inst_mask.sum().clamp_min(1)

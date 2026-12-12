@@ -1,5 +1,3 @@
-"""Candidate ordering, native addresses, immutable release scope and miss semantics."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Whole-owner KV movement at V5 EOS checks, using generated decoder inputs only."""
-
 from copy import deepcopy
 from dataclasses import replace
 

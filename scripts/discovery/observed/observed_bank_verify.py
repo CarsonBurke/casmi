@@ -1,5 +1,3 @@
-"""Verify on-the-fly observations against the signed tape, before scoring or grading."""
-
 import hashlib
 import json
 from pathlib import Path

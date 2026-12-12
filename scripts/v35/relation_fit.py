@@ -1,5 +1,3 @@
-"""Fit local, relational and recycled scorers on the same signed V35 training cells."""
-
 from __future__ import annotations
 
 import argparse
@@ -66,7 +64,6 @@ def _initial_digest(model):
 
 
 def initialize():
-    """Check the entire CPU state before any treatment updates its parameters."""
     models = {}
     with torch.random.fork_rng(devices=[]):
         for arm in relational.ARMS:
@@ -79,7 +76,6 @@ def initialize():
 
 
 def fit_arm(batches, model, device, *, epochs=EPOCHS):
-    """Match the original choices optimizer, scan weighting and batch order."""
     model = model.train().to(device)
     backend = torch.device(device).type
     cuda = backend == "cuda"
@@ -126,7 +122,6 @@ def _state(model, state):
 
 
 def load(fit_sha, device):
-    """Authenticate the fit independently of the inference data and return all frozen arms."""
     meta = json.loads(authenticated(OUTPUT / "receipt.json", fit_sha))
     if any(meta.get(k) != v for k, v in contract().items()) or meta["allow_promotion"] is not False:
         raise ValueError("Changed relation fit contract")
@@ -195,7 +190,7 @@ def run(stage, grid_sha, device):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--grid-sha", required=True)
     args = cli.parse_args()
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)

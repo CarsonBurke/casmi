@@ -1,13 +1,3 @@
-"""Profile of the structures a test C2 query can have: known, but without public spectra.
-
-The reference set is every COCONUT/LOTUS structure whose standard InChIKey14 has no spectrum in the
-corpus. Prints the joint distribution of a random sample over library coverage (`casmi.eval.coverage`,
-`COVERAGE_EDGES`) and database popularity (`POPULARITY_EDGES`), the `NO_SPECTRA_SHARE` constant of
-`casmi.eval.report`, next to the eval C2/C3 truths' distributions per pool.
-
-    uv run python -m casmi.studies.c2_reference
-"""
-
 from __future__ import annotations
 
 import argparse

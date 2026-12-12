@@ -1,5 +1,3 @@
-"""One Forward pass per eligible new graph and measurement, with grouped chemistry."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,6 @@ pack = physics.async_pack
 
 
 def blocks(pair, nf, *, distinct=125_000, expanded=255_900, instances=750):
-    """Bound both graph and graph-times-condition work. Keep all energies together if possible."""
     require(
         len(pair) > 0 and len(nf) == 2 * len(pair) and (np.diff(pair.astype(np.int64)) >= 0).all(),
         "wrong graph or condition axis",
@@ -49,7 +46,6 @@ def blocks(pair, nf, *, distinct=125_000, expanded=255_900, instances=750):
 
 
 def schedule(pair, nf):
-    """Each call sees only one owner's conditions per pair. The second call reuses the gather."""
     for sl in blocks(pair, nf):
         ix = np.arange(sl.start // 2, sl.stop // 2)
         first = 2 * ix + (pair[ix].astype(np.int64) & 1)

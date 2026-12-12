@@ -1,27 +1,3 @@
-"""Paired-difference power of the 133-molecule public board, from archived per-query reads.
-
-The public score of a submission is the mean reciprocal rank over 133 hidden molecules. Two submissions A and B
-differ only on queries whose issued list changes in a way that moves the truth, so the public difference is
-D = mean_i d_i over the board with d_i = RR_B(i) - RR_A(i), zero on untouched molecules. Treating the board as 133
-draws from the hidden population, D ~ N(Delta, sigma_d^2 / 133) with sigma_d^2 = f m2 - Delta^2, where f is the
-touched share and m2 = E[d^2 | touched]. Every number here comes from offline per-query outcomes on the 2,750
-archived evaluation queries, reweighted to a stated source mix; the hidden mix is unknown, so each read is given
-per mix.
-
-Reads:
-  1. the incumbent chain's observed public steps beside their offline paired reads;
-  2. a transfer fit of all 23 public arms (and the near-incumbent family) on their offline paired deltas;
-  3. candidates against .510 (the write gates on branch `gate`);
-  4. subset-mask probes: .510 answers on an observable subset of queries, nothing elsewhere;
-  5. the minimum detectable effect as a function of touched share.
-
-Inputs (all archived, read-only):
-  - Astra's 23-arm response matrix with public scores (challenge_c2_attribution/responses.parquet, result.json);
-  - the exact .510 replay per query (challenge_native_sim/binding/joint_incumbents_2750/queried.parquet);
-  - the write-gate per-query reads (gate_20261120/run2/per_query.parquet);
-  - the eval manifest rows (eval_lists/v1/rows.parquet) for the fused head's catalogue flags.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,10 +30,6 @@ PROBE_FLAGS = ("np_head", "pubchem_head", "library_head")
 
 
 def head_flags() -> pl.DataFrame:
-    """Catalogue flags of each query's fused (weight-2) head, the row the kernel can read at runtime on hidden data.
-
-    The .510 head equals the fused head except where a write is inserted at rank one, which the -.5 bias makes rare.
-    """
     rows = pl.read_parquet(DATA / "eval_lists/v1/rows.parquet",
                            columns=["qid", "incumbent_rank", "in_coconut", "in_lotus", "in_pubchem", "in_library"])
     return (rows.filter(pl.col("incumbent_rank") == 1)
@@ -88,7 +60,6 @@ def load() -> tuple[pl.DataFrame, dict[str, float]]:
 
 
 def mixes(df: pl.DataFrame) -> dict[str, np.ndarray]:
-    """Query weights (summing to one) for each hidden-mix scenario."""
     out = {}
     for pool in ("pub", "np", "e180"):
         w = (df["pool"] == pool).to_numpy().astype(float)
@@ -119,13 +90,6 @@ def paired(d: np.ndarray, w: np.ndarray) -> dict[str, float]:
 
 
 def mde_curve(m2_values=(0.05, 0.10, 0.25), rhos=(1.0, 0.6, 0.3, 0.15)) -> pl.DataFrame:
-    """Smallest detectable public delta (one-sided .05, power .8) for a change touching share f of hidden queries.
-
-    Per touched query let mu = E[d | touched], m2 = E[d^2 | touched] and rho = mu / sqrt(m2), the per-touched-query
-    signal-to-RMS ratio (1 when every touched query moves by the same gain; near 0 for churn whose gains and losses
-    cancel). Then Delta = f mu and sigma_d^2 = f m2 - Delta^2, and Delta = (z_a + z_b) sigma_d / sqrt(133) gives
-    f_min = k / (rho^2 (1 + k)) with k = (z_a + z_b)^2 / 133, independent of m2; m2 only scales Delta_min.
-    """
     k = (Z_ALPHA_ONE + Z_POWER) ** 2 / N_BOARD
     rows = []
     for rho in rhos:
@@ -137,7 +101,6 @@ def mde_curve(m2_values=(0.05, 0.10, 0.25), rhos=(1.0, 0.6, 0.3, 0.15)) -> pl.Da
 
 
 def calibration(df: pl.DataFrame, public: dict[str, float], w_all: dict[str, np.ndarray], ref: str) -> list[dict]:
-    """Observed public delta against the offline paired delta, per arm and mix, relative to `ref`."""
     rows = []
     for arm, score in public.items():
         if arm == ref or arm not in df.columns:
@@ -153,14 +116,6 @@ def calibration(df: pl.DataFrame, public: dict[str, float], w_all: dict[str, np.
 
 
 def fit_transfer(df: pl.DataFrame, public: dict[str, float], w: np.ndarray, arms: list[str], ref: str) -> dict:
-    """Generalised least squares of public deltas on offline deltas through the origin, over `arms` against `ref`.
-
-    Every public delta against `ref` shares the board's 133 draws, so their errors are correlated:
-    Cov(D_j, D_k) = Cov_w(d_j, d_k) / 133 with d_j = RR_j - RR_ref per query. Fitting as if independent overstates the
-    information (most of all against the best-scoring reference). chi2/dof near 1 means the board behaves as 133
-    draws from the mix at one transfer slope. The SE is inflated by chi2/dof when that is above 1. Offline deltas are
-    themselves estimates, which attenuates k on small mixes (np, native judge); this fit does not correct for it.
-    """
     arms = [a for a in arms if a != ref and a in public]
     d = np.column_stack([(df[a] - df[ref]).to_numpy() for a in arms])
     ok = ~np.isnan(d).any(axis=1)
@@ -186,12 +141,6 @@ def fit_transfer(df: pl.DataFrame, public: dict[str, float], w: np.ndarray, arms
 
 
 def subset_probe(df: pl.DataFrame, w_all: dict[str, np.ndarray], flag: str) -> list[dict]:
-    """Public score of a probe that issues the .510 lists on queries with `flag` and nothing elsewhere.
-
-    The score is the board's .510 credit carried by that subset, M(S) = mean_i RR_i 1[i in S]; its complement is
-    .510 - M(S). The board SD is that of RR_i 1[i in S] over 133 draws. `credit_share` = M(S) / mean RR is the
-    scale-free quantity to compare with the board, whose .510 sits below every offline mix's level.
-    """
     rows = []
     rr = df["rel510"].to_numpy()
     for subset, mask in ((flag, df[flag].to_numpy()), (f"not_{flag}", ~df[flag].to_numpy())):

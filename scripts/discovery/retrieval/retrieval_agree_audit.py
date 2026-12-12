@@ -1,5 +1,3 @@
-"""Audit raw axis mapping, packed identity and same-source historical opportunities."""
-
 import argparse
 import json
 import sys
@@ -117,7 +115,7 @@ def audit(name):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("name", choices=("h1", "np500"))
     name = p.parse_args().name
     with usage.Scope() as scope:

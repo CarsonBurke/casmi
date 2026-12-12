@@ -1,5 +1,3 @@
-"""Raw development receipts. Registration and grading share the same contract."""
-
 from __future__ import annotations
 
 import hashlib
@@ -111,7 +109,6 @@ def _identity(groups):
 
 @contextmanager
 def inventory(args):
-    """Hash once, then restat the entire namespace to catch edits and new optional inputs."""
     inputs = _inputs(args)
     before = _identity(inputs)
 
@@ -160,7 +157,6 @@ def check_header(receipt):
 
 
 def conditions(digest, report, assets):
-    """Bind effective runtime modes chosen by the checkpoint or host, outside the CLI policy."""
     meta = report["checkpoint_meta"]
     context = meta.get("a1_context")
     check_context(context)
@@ -239,8 +235,6 @@ def validate_support(support, ids, empty):
 
 @dataclass(frozen=True)
 class Registration:
-    """Known inputs are external to both arms, never inferred from a release."""
-
     size: int
     pins: dict[str, str]
     writer_sha: str
@@ -324,7 +318,6 @@ class Registration:
         return conditions(digest, report, assets)
 
     def products(self, root, ids, receipt, *, issuing=False):
-        """Validate the full unlabeled output before publication and again at grading."""
         paths = {name: root / name for name in FILES}
         before = {k: raw_file_identity(p) for k, p in paths.items()}
         files = {k: sha(p) for k, p in paths.items()}

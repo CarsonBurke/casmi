@@ -1,5 +1,3 @@
-"""Export a single combined identity exclusion for open-library donor construction."""
-
 import numpy as np
 import polars as pl
 

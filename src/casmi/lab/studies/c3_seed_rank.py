@@ -1,16 +1,3 @@
-"""Can a query's own candidates pick out the database seed of its missing C3 truth?
-
-`casmi.studies.c3_reach` finds, for each missed C3 truth, the database structures one edit away that
-regenerate it; nearly all are PubChem-only, which the generator does not seed from. Seeding from every
-PubChem structure in each edit's mass window is a haystack (thousands of seeds a window, each with
-several products). Here the window's structures are ranked by their Morgan Tanimoto to the query's top
-stage-1 candidates (its best guesses, which resemble the truth: median nearest same-formula candidate
-0.68), and we report where the true seeds land, per edit, against the window's size. A seed rank of
-r means generating from the top r seeds of that edit's window recovers the truth.
-
-    CUDA_VISIBLE_DEVICES= python -m casmi.studies.c3_seed_rank --reach data/tmp/c3_reach.parquet
-"""
-
 from __future__ import annotations
 
 import argparse

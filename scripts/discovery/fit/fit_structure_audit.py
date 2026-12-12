@@ -1,5 +1,3 @@
-"""Audit direct-only Structure draws against a literal uniform catalogue reconstruction."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ def lottery(domain, formula):
 
 
 def literal(formula, start, stop, positives):
-    """Expand actual representatives. No rank compression or shared training sampler."""
     require(
         start < stop and ((positives >= start) & (positives < stop)).all(),
         "foreign direct answer",
@@ -45,7 +42,6 @@ def literal(formula, start, stop, positives):
 
 
 def verify(bank, lex, donor, positives, draws):
-    """This reconstruction takes no scoring-role answers or previous exclusion list."""
     names = np.argsort(lex)[bank.group[donor]]
     n = len(lex)
     count = np.bincount(names, minlength=n)
@@ -97,7 +93,6 @@ def verify(bank, lex, donor, positives, draws):
 
 
 def contact(draws, slots):
-    """Only after checking the proposal, count direct impressions per FIT physical answer."""
     pos = np.searchsorted(draws.slots, slots).clip(max=len(draws.slots) - 1)
     seen = np.bincount(draws.maps[:, :-1].ravel(), minlength=len(draws.slots))
     require((seen <= EPOCHS).all(), "more than one candidate occurrence per pass")
@@ -143,7 +138,7 @@ def audit(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     args = parser.parse_args()
     with usage.Scope() as scope:

@@ -1,5 +1,3 @@
-"""Condition on exclusive detections only in the local judge. Rank using all query ions."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -33,7 +31,6 @@ def strata(pairs, store):
 
 
 def scores(logits, lengths, weights):
-    """One-scan log odds. No labels or second measured spectrum enter the decision."""
     if (lengths <= 0).any() or lengths.sum() != len(logits):
         raise ValueError("Expected nonempty study queries")
     start = np.r_[0, np.cumsum(lengths[:-1])]
@@ -61,7 +58,6 @@ def measure(conditional, margins, lengths, label, weight):
 
 
 def group_result(rows, components, mask):
-    """Paired ratios of sums in a component bootstrap. Include both query orientations."""
     _, blocks = np.unique(components[mask], return_inverse=True)
     n = len(blocks)
     n_groups = int(blocks.max()) + 1

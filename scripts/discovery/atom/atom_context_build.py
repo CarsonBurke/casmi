@@ -1,5 +1,3 @@
-"""Pack authenticated graph columns by unique drawing, never by measurement or label."""
-
 import argparse
 import hashlib
 import json

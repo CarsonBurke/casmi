@@ -1,5 +1,3 @@
-"""Canonical spelling and native atom order for a shared, sparse proposal dictionary."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,7 +16,6 @@ class Result:
 
 
 def gather(cols, rows):
-    """Native CSR rows in the given order, including the empty subtable."""
     out = {"status": cols["status"][rows]}
     for key, arrays in (("atom_off", ("atom",)), ("bond_off", ("bond", "bond_feat"))):
         src = cols[key]
@@ -33,7 +30,6 @@ def gather(cols, rows):
 
 
 def subset(result, slots):
-    """Extract a proposal branch. Its support still refers to the same input dictionary."""
     block = result.index[:, slots]
     require(block.ndim == 2, "expected a proposal column slice")
     counts = np.bincount(block.reshape(-1), minlength=len(result.selected) + 1)
@@ -44,7 +40,6 @@ def subset(result, slots):
 
 
 def render(raw, off, indices, *, workers=1):
-    """One-based addresses into distinct certificates. Invalid spellings cost their slots."""
     from scripts.discovery import observed_writer_records as records
 
     require(

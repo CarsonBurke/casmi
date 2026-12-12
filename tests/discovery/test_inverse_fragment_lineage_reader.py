@@ -1,5 +1,3 @@
-"""A path ensemble's values and derivatives against explicit enumeration."""
-
 import pytest
 import torch
 from test_inverse_observable_products import _args

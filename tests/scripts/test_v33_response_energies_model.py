@@ -1,5 +1,3 @@
-"""Controlled dose sweeps exercise both the measured signal and its invariants."""
-
 import numpy as np
 import pytest
 

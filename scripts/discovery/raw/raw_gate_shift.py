@@ -1,5 +1,3 @@
-"""Apply the TRAIN mass frontier to raw historical queries and a globally masked index."""
-
 import json
 
 import numpy as np

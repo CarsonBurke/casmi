@@ -1,5 +1,3 @@
-"""External exposure audit against exactly Fold A stage 1 and the two issuer drawings."""
-
 from __future__ import annotations
 
 import json
@@ -23,8 +21,6 @@ FORWARD = "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"
 
 
 class ExternalScans(Reflib):
-    """Keep the competition copy rule on the extra scans' original mass grid."""
-
     def __init__(self, scans):
         self.precursor_mz = scans["precursor_mz"].to_numpy()
         self.is_neg = (scans["mode"] == "negative").to_numpy()

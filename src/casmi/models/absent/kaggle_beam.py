@@ -1,5 +1,3 @@
-"""Run the bounded C3 shadow policy on an already scored, physically ordered slate."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +35,6 @@ FOUNDER_COLUMNS = ("qid", "source", "rank", "mkey", "smiles")
 
 
 def route(scores: pl.DataFrame, slate: pl.DataFrame, bags: pl.DataFrame, budget_pct: int) -> pl.DataFrame:
-    """Choose work by the original bag probability with a deterministic budget tie-break."""
     if not 1 <= budget_pct <= 100:
         raise ValueError("the live beam budget must be between 1 and 100 percent")
     ids = bags.select("qid")
@@ -65,7 +62,6 @@ def observations(store: SpectrumStore, scans: list[int]) -> list[tuple[str, np.n
 
 
 def served_founders(incumbent: pl.LazyFrame, qids: pl.LazyFrame, workers: int) -> pl.DataFrame:
-    """Take eight distinct eligible DB keys in the full incumbent rank order."""
     eligible = (incumbent.filter(pl.col("db_eligible").fill_null(False) & pl.col("score").is_finite()
                                  & (pl.col("smiles").str.len_bytes() > 0))
                 .cast({"qid": pl.Int64}).join(qids, on="qid", how="semi"))
@@ -97,7 +93,6 @@ def shadow(scores: pl.DataFrame, slate: pl.DataFrame, candidates: pl.LazyFrame, 
            founders: pl.LazyFrame, store: SpectrumStore, *, budget_pct: int, workers: int,
            incumbent: pl.LazyFrame | None = None, served_only: bool = False,
            ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Return the gated requests and only the changed mixed bags. Founders are already copy-screened."""
     if served_only and incumbent is None:
         raise ValueError("served-only founders require the full permitted incumbent ranking")
     gate = route(scores, slate, bags, budget_pct)
@@ -195,7 +190,6 @@ def _store_stamp(root: Path) -> dict:
 
 
 def input_binding(sources: dict[str, Path], spectra: Path) -> dict:
-    """Bind the already verified score, candidate, scan and founder generation as a single input."""
     return {"format": INPUT_FORMAT, "inputs": {name: receipt.file_digest(path) for name, path in sources.items()},
             "spectra": _store_stamp(spectra)}
 
@@ -209,7 +203,6 @@ def counted_generation(pack: Path) -> dict:
 def publish_live_inputs(out: Path, pack: Path, proposals: pl.DataFrame, scores: Path, slate: Path,
                         incumbent: Path, queries: Path, spectra: Path, reference_root: Path, hybrid_manifest: Path,
                         library: dict, generation: dict) -> str:
-    """Export the scored slate and guarded donors before their temporary pack closes."""
     metadata = library["library_sidecar"] / "manifest.json"
     raw = metadata.read_bytes()
     if hashlib.sha256(raw).hexdigest() != library["library_sha"]:
@@ -275,7 +268,7 @@ def publish_live_inputs(out: Path, pack: Path, proposals: pl.DataFrame, scores: 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     for name in ("scores", "slate", "candidates", "bags", "founders", "spectra", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     ap.add_argument("--incumbent", type=Path, help="Full pre-IsoFormer ranking used to choose the beam formula")

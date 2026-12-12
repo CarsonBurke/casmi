@@ -1,49 +1,4 @@
 #!/usr/bin/env -S python3 -I
-"""Replay mlqd's controlled admission over recorded history, to predict the card's idle-while-queued share under other
-admission policies before anyone changes one.
-
-    scripts/host/admission_replay.py [--since UNIX] [--until UNIX] [--split UNIX] [--foreign-vram 2.2,4,6,carry]
-                                     [--json OUT]
-
-Inputs (read-only): mlqd's database (every job on the host, any project: declarations, the forecast each attempt was
-charged, its measured peaks and wall, holds, dependencies, priority changes) and gpulog's 10 s samples
-(~/.local/state/casmi/gpu.jsonl: card power and VRAM use, the running set, the controller's gate and memory headroom;
-the gate and headroom since 2026-11-23 13:27, what mlqd charged each running job since 18:40).
-
-What is exogenous, taken from the record as it was: the host's memory beside our jobs (the recorded headroom plus
-what the jobs really running were charged, so foreign use such as the desktop's is kept), the pressure gates (desktop
-and jobs memory), job arrivals, holds, cancellations of queued jobs, and every attempt's run time once started (a
-job that ran twice runs twice, requeued when its first attempt ends; its dependents wait for the last). What the
-replay decides: when each queued job starts, by a re-implementation of mlqd's pass (mlqueue/src/scheduler.rs
-plan_pass_with and controller.rs ResourceFit: priority/readiness FIFO, the EASY-backfill reservation with its bypass
-frontier, memory/CPU/VRAM fit with the post-ramp measured memory charge, the AIMD ramp window).
-
-A child is ready when its parents finish in the replay (its recorded job_ready is when they really did), keeping its
-recorded ready sequence. A job cancelled while queued runs, if the replay starts it, only until its cancel; one
-resubmitted under the same name (RESUBMIT_S) never runs, as the resubmit stands for it. mlqd's own `tiny` and
-`latePeak` verdicts are read from each job's forecast. What the replay still does not model, with the direction it
-errs: lease-count limits on lower-priority backfill (`leaves_count_room`; casmi passes no --max-parallel-runs) and
-`urgent` children are not modelled (more and fewer starts, both rare); VRAM floors and retry delays are ignored
-(slightly more starts); a job's peaks are the largest over its attempts (slightly fewer); a child keeps its recorded
-ready sequence (an early child ranks later than mlqd would rank it).
-
-Foreign VRAM (the desktop's: 4-13 GiB on 2026-11-23, a game and a video player among it) is not in the log, and our
-jobs hold far less than their peaks most of the time, so it cannot be subtracted out. Each policy runs under several
-assumptions (constants, and "carry": the last reading with no job of ours on the card) and reports the mean with the
-range. The range is also the replay's own path dependence: one start that differs moves every later one, so a
-difference between policies inside their ranges is not resolved.
-
-The card: a sample is idle when its mean power is under 120 W (gpulog's rule; a desktop game's draw reads as busy).
-Each GPU job j gets a busy probability b_j fitted to the record by maximum likelihood (a sample is idle with
-probability prod over running GPU jobs of 1 - b_j); a job never seen running gets its name family's mean, else the
-overall mean. A sample counts as "GPU work queued" when an eligible job declaring VRAM waits (gpulog's rule). That
-share's denominator moves with the policy (a policy that starts GPU jobs sooner queues less), so card-busy hours and
-GPU waits are printed beside it and read first.
-
-Validation, printed first: the share measured from power, the share the power model gives on the real schedule, the
-real card-busy hours and GPU wait; then the replay under mlqd's own policy, with the share of GPU jobs it starts
-within 5 min of the record. Only then are the alternatives worth reading. Stdlib only.
-"""
 import argparse
 import json
 import math
@@ -128,9 +83,6 @@ class Job:
         return self.mem <= TINY_MEM and self.vram == 0 and self.cpu <= TINY_CPU
 
     def mem_charge(self, since: float, policy) -> float:
-        """mlqd's memory_charge: the forecast in the ramp, then the peak so far with a quarter's margin, at most the
-        forecast. The peak so far is taken as the run's peak from the ramp's end: most jobs reach it early, and a later
-        peak would make the drained host (headroom plus every charge) smaller than mlqd saw."""
         cap = self.queued_mem(policy)
         if since < RAMP_S or not self.res_peak or self.late_peak:
             return cap
@@ -252,7 +204,6 @@ def load(since: float, until: float):
 
 
 def fit_power(jobs: dict, rows: list) -> tuple[dict, float]:
-    """b_j by maximum likelihood over the samples (idle iff W < IDLE_W), by coordinate ascent on a grid."""
     gpu = lambda i: i in jobs and jobs[i].gpu
     samples = [([i for i in r["running"] if gpu(i)], r["w"] < IDLE_W) for r in rows if r["dt"] <= GAP_S]
     samples = [(s, idle) for s, idle in samples if s]
@@ -287,7 +238,6 @@ def families(jobs, b):
 
 
 def gate_closed(gate: str | None, policy: Policy) -> bool:
-    """A recorded pressure gate, under the policy's threshold for the jobs gate. Ramp-window gates are the replay's."""
     if not gate or "ramping" in gate:
         return False
     m = re.match(r"(.+?) ([\d.]+)% >=", gate)
@@ -476,8 +426,6 @@ class Sim:
 
 
 class Fit:
-    """controller.rs ResourceFit, for one pass."""
-
     def __init__(self, sim, t, mem, cpu, grants, vram, drained_mem, drained_vram, run, budget):
         self.sim, self.t, self.p = sim, t, sim.p
         self.mem, self.cpu, self.grants, self.vram = mem, cpu, grants, vram
@@ -558,14 +506,10 @@ class Fit:
 
 
 def attempt_start(j, t):
-    """When the real attempt of j running at t began."""
     return max((a for a, _ in j.runs if a <= t), default=j.start)
 
 
 def base_memory(jobs, r, policy0, foreign):
-    """What our jobs could have had at sample r with none of them running: memory is the recorded headroom plus what
-    the jobs really running were charged (mlqd's own charge rule, under its real policy); VRAM is the card less the
-    reserve and the foreign use given."""
     if r.get("headroom_gib") is None:
         return None
     mem = r["headroom_gib"] * GIB
@@ -578,9 +522,6 @@ def base_memory(jobs, r, policy0, foreign):
 
 
 def foreign_vram(jobs, rows, default):
-    """Foreign VRAM use (the desktop's, and whatever of ours declares none) per sample. The log has no per-job VRAM
-    and a job holds far less than its peak most of the time, so it is exact only where no job of ours that holds
-    VRAM runs: there it is the card's use. Elsewhere it carries the last exact reading, `default` before the first."""
     out, last = [], default
     for r in rows:
         if not any(i in jobs and (jobs[i].vram or jobs[i].vram_peak) for i in r["running"]):
@@ -590,7 +531,6 @@ def foreign_vram(jobs, rows, default):
 
 
 def all_bases(jobs, rows, foreign="carry"):
-    """base_memory per sample; foreign VRAM a constant (GiB) or "carry" (foreign_vram)."""
     fv = foreign_vram(jobs, rows, VRAM_FOREIGN) if foreign == "carry" else [float(foreign) * GIB] * len(rows)
     bases = [base_memory(jobs, r, Policy(), f) for r, f in zip(rows, fv)]
     known = next((b for b in bases if b is not None), None)
@@ -619,7 +559,6 @@ def share(out, lo, hi):
 
 
 def real_eligible(j) -> float:
-    """When j could first start in the record: ready (a child: its parents done), and past any hold then."""
     t = j.real_ready
     for a, b in sorted(j.held):
         if a <= t < b:
@@ -628,7 +567,6 @@ def real_eligible(j) -> float:
 
 
 def measured(rows, jobs, busy, lo, hi):
-    """The share from power (gpulog's rule), and from the power model on the real running set."""
     q = idle_w = idle_m = 0.0
     for r in rows:
         if not (lo <= r["t"] < hi) or r["dt"] > GAP_S or not any(
@@ -641,7 +579,7 @@ def measured(rows, jobs, busy, lo, hi):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--since", type=float, default=None, help="unix s (default: the first sample with a gate)")
     ap.add_argument("--until", type=float, default=time.time())
     ap.add_argument("--split", type=float, action="append", default=[], help="window boundaries to report apart")

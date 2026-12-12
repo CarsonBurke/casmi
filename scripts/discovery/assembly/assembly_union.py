@@ -1,5 +1,3 @@
-"""Rank only the four signed proposals. No source, molecular store or query feature input."""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +35,6 @@ def votes(row):
 
 
 def combined(ballots, weights, ties):
-    """Consensus at drawing-spelling level. Sorting uses exact rational sums."""
     totals = {}
     for ballot, weight in zip(ballots, weights, strict=True):
         if weight:
@@ -47,7 +44,6 @@ def combined(ballots, weights, ties):
 
 
 def interleave(streams):
-    """Spend exactly one slot on the scheduled stream even when it has no more candidates."""
     streams = list(map(iter, streams))
     used = set()
     out = []

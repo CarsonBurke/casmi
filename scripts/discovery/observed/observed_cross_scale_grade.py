@@ -1,5 +1,3 @@
-"""Identify score changes left unexplained by chemistry scale on the two exposed rosters."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +25,6 @@ TOL = 1e-5
 
 
 def attribution(values):
-    """Shapley contributions over the two replacement orders, represented as paired means."""
     out = dict(values)
     for old in issue.OLD:
         effect = {}
@@ -45,7 +42,6 @@ def attribution(values):
 
 
 def endpoints(family, rows, losses, draws=8192):
-    """Bootstrap all retained components together, holding diagnostic scales fixed."""
     hit = rows["cross"]["match"]
     components = {
         "structure": attribution({k: v[0] for k, v in losses.items()}),
@@ -74,7 +70,6 @@ def endpoints(family, rows, losses, draws=8192):
 
 
 def rivals(menu, target, reference, new):
-    """Choose the old rival by complete probability, compare evidence with the base subtracted."""
     g = issue.Geometry(menu.groups, menu.scores)
     old = reference[g.cells]
     after = new[g.cells]
@@ -230,7 +225,7 @@ def assess(role):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("role", choices=issue.event.ROLES)
     args = cli.parse_args()
     with usage.Scope() as scope:

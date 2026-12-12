@@ -1,9 +1,3 @@
-"""Bring a new physical axis onto the verified native directed graph releases.
-
-Source order is irrelevant to the output. Shared words and pair rows remain
-in the original releases. Only new chemistry and address spans are stored.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -77,7 +71,6 @@ def routes():
 
 
 def shared(one, two, old, prior, seen, source):
-    """Validate both directions, including broken edge labels, before reuse."""
     a = np.searchsorted(old.sid, one.sid)
     b = np.flatnonzero((a < len(old.sid)) & ~seen)
     chosen = b[old.sid[a[b]] == one.sid[b]]

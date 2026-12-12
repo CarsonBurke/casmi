@@ -1,10 +1,3 @@
-"""Blind Direct scores for the fixed development shortlist.
-
-Each query starts at start[i] and ends just before start[i+1], or len(mk)
-for the final query. Both scores are higher-is-better. Channel 0 is search,
-1 shared and 2 writer only. Generated describes the retained drawing.
-"""
-
 from __future__ import annotations
 
 import io
@@ -20,7 +13,6 @@ FIELDS = ("start", "direct", "direct_library", "generated", "channel")
 
 
 def _keys(meta, owner):
-    """Recover the string axes bound by both prediction archives."""
     prior.require(
         prior.sha(Path(observations.__file__).read_bytes()) == meta["sources"][observations.__name__],
         "changed observation producer",
@@ -48,7 +40,6 @@ def _keys(meta, owner):
 
 
 def load() -> dict[str, np.ndarray]:
-    """Return seven read-only arrays in the original Direct order, including fallback scores."""
     meta, data = prior.load_with_receipt(PRIOR)
     uid, mk = _keys(meta, data["owner"])
     uid.setflags(write=False)

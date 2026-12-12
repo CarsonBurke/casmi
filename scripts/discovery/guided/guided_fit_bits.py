@@ -1,5 +1,3 @@
-"""Project one packed record per certified drawing after checking every target composition."""
-
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor

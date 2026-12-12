@@ -1,5 +1,3 @@
-"""Synthetic-only checks of deployment proposal construction."""
-
 from dataclasses import replace
 from types import SimpleNamespace
 

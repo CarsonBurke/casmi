@@ -1,5 +1,3 @@
-"""Account for reach, conditional order and competing formula mass on signed FIT training rows."""
-
 from __future__ import annotations
 
 import argparse
@@ -77,7 +75,6 @@ def cluster_summary(delta, family):
 
 
 def check_native(menu, bank, truth):
-    """Compare all retained supplied-group scores with the independent OOF tape."""
     _, layout = rel_bank.open_bank()
     reference, _ = fit_structure_issue.tape()
     first = bank.rep_start[bank.group]
@@ -210,7 +207,7 @@ def main(pin, scope):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("pin")
     args = cli.parse_args()
     with usage.Scope() as resources:

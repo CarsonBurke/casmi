@@ -1,10 +1,3 @@
-"""A compact Jacobian for a whole-slate forward value.
-
-Rows follow the already drawn label-blind mask in bag and candidate order.
-We keep the judge's full activation. Only gradients entering the sampled
-physical model and the optional importance factors need these coordinates.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,8 +26,6 @@ class _SampledValue(torch.autograd.Function):
 
 @dataclass(frozen=True)
 class SampledGrid:
-    """Map original candidate slots to the rows actually computed with grad."""
-
     width: int
     slots: np.ndarray
     rows: torch.Tensor
@@ -67,7 +58,6 @@ class SampledGrid:
         return flat if self.compact is None else flat.index_select(0, self.compact)
 
     def select(self, full: torch.Tensor) -> torch.Tensor:
-        """Take the same rows after a reduction whose full input order matters."""
         shape = (full.shape[0], self.width, *full.shape[2:])
         selected = full.flatten(0, 1).index_select(0, self.rows)
         if self.compact is not None:
@@ -75,7 +65,6 @@ class SampledGrid:
         return selected.view(shape)
 
     def route(self, exact: torch.Tensor, sampled: torch.Tensor) -> torch.Tensor:
-        """Require successful numerical checks before routing any differentiable field."""
         if sampled.requires_grad:
             return _SampledValue.apply(exact, sampled, self.rows, self.compact, self.weight)
         if self.weight is not None:

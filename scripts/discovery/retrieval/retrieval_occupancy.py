@@ -1,5 +1,3 @@
-"""Separate positive and absent evidence using FIT-only conditional occurrence priors."""
-
 import sys
 from pathlib import Path
 
@@ -39,7 +37,6 @@ def declaration(root):
 
 @njit(cache=True)
 def accumulate(ptr, indices, values, width):
-    """One binary and one compressed-amplitude accumulation per distinct retained token."""
     sums = np.zeros((2, CELLS, width), np.float32)
     rows = np.zeros(CELLS, np.int64)
     for owner in range(len(ptr) - 1):

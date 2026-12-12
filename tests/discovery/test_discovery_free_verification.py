@@ -1,5 +1,3 @@
-"""Independent warm-only checks. No live data, resolver code, or molecular parsing."""
-
 from types import SimpleNamespace
 
 import numpy as np

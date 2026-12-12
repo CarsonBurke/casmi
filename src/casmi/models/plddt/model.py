@@ -1,29 +1,3 @@
-"""Per-Atom MCS Correctness (Atom-pLDDT) Head attached onto frozen SpecUni v29.
-
-Inputs (all derived from frozen `SpecUni v29` MoleculeEncoder + MultiScanBagEncoder + Head-1):
-  1. `atom_ev (B_q, C, A_max, 20)`: Multi-scale per-atom fragment-explanation & absent-ion evidence
-     projected onto exact real fragment atom bitmasks (`frag_lo`/`frag_hi`):
-     - observed-peak soft/hard support, size-weighted specific support (`1/sqrt(frag_size)`),
-       sub-half-molecule support (`frag_frac < 0.5`), complement-fragment support, brightest
-       supported peak, gain, ppm mass accuracy, log_p_det, log1p(matched_peaks)
-     - predicted-but-absent bright ions: total absent mass, size-weighted specific absence,
-       sub-half absence, brightest absent ion, complement absence, log-odds ratio
-     - global candidate spectrum fit context (`bilateral_ll`, `explained`, `unmatched_mass`)
-       and coverage-normalized support/absence ratios.
-  2. `peak_cand_feat (B_q, C, P_max, 4)`: Per-peak candidate explanation residuals (`resp`,
-     `supported`, `asinh(gain)`, unexplained peak weight) so atom-peak cross-attention sees
-     BOTH explained peaks AND bright unexplained observed peaks!
-  3. `atom_peak_bias (B_q, C, A_max, P_max)`: Physical fragment-bitmask match matrix between
-     heavy atom `a` and observed peak `p`.
-  4. `mol_bond_adj (B_q, C, A_max, A_max)`: Covalent bond adjacency (extended to 2-hop graph
-     distance) for bond-contextual message passing that resolves fragment set-differences.
-
-Anti-shortcut architecture:
-  - NO direct skip connection from frozen `atom_states` to the output logit `z_atom`!
-  - `atom_states` only queries observed peaks in Atom-Peak Cross-Attention and enters the
-    fused representation through a spectrum-evidence gate `ev_gate(h_ev, h_cross)`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -49,8 +23,6 @@ N_PEAK_CAND_FEAT = 4
 
 @dataclass
 class AtomPLDDTConfig:
-    """Hyperparameters for `AtomPLDDTHead`."""
-
     d_mol: int = 256
     d_spec: int = 384
     d_head: int = 128
@@ -70,9 +42,6 @@ def _compute_formula_atom_fractions_and_sizes(
     physical: dict[str, torch.Tensor],
     a_max: int = 80,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute exact per-formula atom membership fraction `form_atoms (U, a_max)`,
-    fragment heavy-atom count `frag_size (U,)`, and parent molecule heavy-atom count `mol_size (U,)`.
-    """
     dev = raw["frag_lo"].device
     if "formula_mol" in physical:
         U = int(physical["formula_mol"].shape[0])
@@ -134,11 +103,6 @@ def extract_frozen_specuni_features(
     p_max: int | None = None,
     s_max: int | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Run ONLY frozen `SpecUni v29` MoleculeEncoder + MultiScanBagEncoder + Head-1 Forward,
-    and extract rich multi-scale per-atom fragment-explanation tensors + atom-peak match matrices.
-
-    Skips Head 2 TreeCross, Head 3 SpecDuel, Head 4 Absent, and RAG completely for maximum speed.
-    """
     dev = raw["n"].device
     a_max = int(model.cfg.a_max)
     p_max_eff = int(model.cfg.p_max if p_max is None else p_max)
@@ -432,7 +396,6 @@ def extract_frozen_specuni_features(
 
 
 def _bond_distance_classes(bond_adj: torch.Tensor) -> torch.Tensor:
-    """Compute 4-class graph proximity tensor `(..., A, A)` in `{0: self, 1: 1-hop, 2: 2-hop, 3: >=3-hop}`."""
     A = bond_adj.shape[-1]
     adj1 = (bond_adj > 0).float()
     adj2 = (torch.matmul(adj1, adj1) > 0.5)
@@ -445,8 +408,6 @@ def _bond_distance_classes(bond_adj: torch.Tensor) -> torch.Tensor:
 
 
 class AtomPeakCrossAttention(nn.Module):
-    """Physics-biased multi-head cross-attention from heavy atoms (Q) to observed spectrum peaks (K, V)."""
-
     def __init__(self, d_head: int, n_heads: int, dropout: float = 0.05):
         super().__init__()
         assert d_head % n_heads == 0
@@ -494,8 +455,6 @@ class AtomPeakCrossAttention(nn.Module):
 
 
 class BondContextBlock(nn.Module):
-    """Bond-distance biased Transformer block over heavy atoms to resolve fragment set-differences."""
-
     def __init__(self, d_head: int, n_heads: int, dropout: float = 0.05):
         super().__init__()
         assert d_head % n_heads == 0
@@ -542,12 +501,6 @@ class BondContextBlock(nn.Module):
 
 
 class AtomPLDDTHead(nn.Module):
-    """Lightweight AlphaFold-style Per-Atom MCS Correctness Head (~0.75M params).
-
-    Predicts per-atom correctness logits `atom_logit (B_q, C, A_max)` -> `p_atom = sigmoid(atom_logit)`
-    estimating `P(atom a is in MCS(G_cand, G*) | G_cand, Spectrum)`.
-    """
-
     def __init__(self, cfg: AtomPLDDTConfig | None = None):
         super().__init__()
         self.cfg = AtomPLDDTConfig() if cfg is None else cfg

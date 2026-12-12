@@ -1,18 +1,3 @@
-"""IsoDiff-v3: Strictly Antisymmetric, Zero-Prior-Guaranteed Dual-Backbone (Forward-v5 LCE + Forward-v4.5)
-Differential Top-8 Finalist Arbitrator with Latent-CE Multi-Energy & Dual-Polarity Self-Consistency.
-
-Mathematical Guarantees (verified by unit tests in `tests/models/test_isodiff_v3.py`):
-  1. Exact Algebraic Antisymmetry:
-         A(i, j | S) = -A(j, i | S)   (< 1e-6 float32)
-  2. Exact Candidate-Permutation Equivariance (including GPU Anchored Latent-CE posterior q_s(e)):
-         delta_score(pi(C), S) == pi(delta_score(C, S))   (< 1e-5 float32)
-  3. Exact Zero-Spectrum & Uninformative-Spectrum Vanishing (Zero Structure Prior):
-         - Empty spectrum -> A_neural == 0.0, delta_score == 0.0, bag_spec_gate == 0.0 identically.
-         - Identical Forward-v5 & Forward-v4.5 predictions across distinct graphs -> A_neural == 0.0 (< 1e-6).
-  4. Cycle-Free Hodge / Copeland Projection:
-         delta_score_i = (1 / (M - 1)) * sum_{j != i, valid} A_neural(i, j | S)   (strictly zero-sum).
-"""
-
 from __future__ import annotations
 
 import math
@@ -67,8 +52,6 @@ class IsoDiffV3Config:
 
 
 class IsoDiffV3Arbitrator(nn.Module):
-    """Dual-Backbone (Forward-v5 Anchored Latent-CE + Forward-v4.5) Pairwise Graph-Diff Arbitrator."""
-
     def __init__(self, cfg: IsoDiffV3Config):
         super().__init__()
         self.cfg = cfg
@@ -786,8 +769,6 @@ class IsoDiffV3Arbitrator(nn.Module):
 
 
 class IsoDiffV3(nn.Module):
-    """End-to-end IsoDiff-v3: DualBackboneLatentCEExtractor + IsoDiffV3Arbitrator."""
-
     def __init__(self, forward_v5, forward_v45=None, cfg: IsoDiffV3Config | None = None):
         super().__init__()
         self.cfg = cfg or IsoDiffV3Config(use_fwd45=(forward_v45 is not None))
@@ -1055,13 +1036,6 @@ def isodiff_v3_loss(
     use_recip: torch.Tensor | None,
     label_smoothing: float = 0.03,
 ) -> dict[str, torch.Tensor]:
-    """Calibrated Dual-Backbone + 0%-CE Uncertainty-Aware Objective for IsoDiff-v3:
-      1. Dual-backbone hard-blocker weighted pairwise BCE + margin on A_neural and A_total,
-      2. Label-smoothed Top-8 listwise CE on delta_score and total scores,
-      3. Reciprocal measured-partner flip loss,
-      4. Margin-calibrated bag_spec_gate supervision (target in [0.50, 1.00] on matched bags,
-         0.0 on foreign SwapGuard null bags, upweighted 1.35x on 0%-CE bags to prevent 0%-CE overconfidence!).
-    """
     B, K = bag_valid.shape
     dev = bag_valid.device
     A_n = out_right["A_neural"]

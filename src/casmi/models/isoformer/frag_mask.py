@@ -1,15 +1,3 @@
-"""Exact fragment-to-atom membership posterior `P_in_frag(b, k, p, a)` for Fragment-Membership-Masked `(Peak, Atom)`
-cross-attention and Differentiable ModiFinder peak-shift-to-atom binding.
-
-Uses `bb.frag_lo` / `bb.frag_hi` (128-bit heavy-atom bitmasks per fragment slot, bit `a` -> `mol_tokens[m, 1 + a]`),
-`bb.slot_formula` (slot -> formula row), and `t_live` / `rp.pi` (kinetic edge posterior responsibilities):
-  1. `M_row[r, 1 + a]` = exact fraction of enumerated fragments of formula row `r` containing heavy atom `a`
-     (`M_row[:, 0] = 0.0` for the global `[CLS]` token). Computed on CUDA with a bit-exact deterministic `int32`
-     atomic-add Triton kernel (`< 0.08 ms`, zero `(SL, A)` intermediate!) and an exact PyTorch CPU fallback.
-  2. `P_in_frag_inst[p_inst, a] = sum_{e -> p_inst} rp.pi[e] * M_row[table_row[e], a]` via deterministic `segment_pool`.
-  3. Gathered into `(B_q, K, P, A_batch)` in `float16` (zero on unexplained peaks and padding).
-"""
-
 from __future__ import annotations
 
 import torch
@@ -64,11 +52,6 @@ if _HAS_TRITON:
 
 @torch.no_grad()
 def compute_row_atom_membership(bb: BackboneOut, a_batch: int) -> torch.Tensor:
-    """Compute exact per-formula-row atom membership fraction `(F_rows, a_batch)` float32 in `[0, 1]`.
-
-    Column 0 (`glob`) is identically `0.0`; column `1 + a` is the fraction of enumerated fragments of formula row `r`
-    that contain heavy atom `a`.
-    """
     F_rows = bb.row_state.shape[0]
     dev = bb.row_state.device
     if bb.frag_lo is None or bb.frag_hi is None or bb.slot_formula is None or a_batch <= 1:
@@ -120,12 +103,6 @@ def compute_peak_atom_membership(
     ok: torch.Tensor,
     a_batch: int,
 ) -> torch.Tensor:
-    """Compute exact per-(query, cand, peak, atom) fragment-membership posterior `(B_q, K, P, a_batch)` float16.
-
-    `frag_prob[b, k, p, 1 + a]` is the posterior probability (weighted by kinetic edge responsibilities `rp.pi`) that
-    heavy atom `a` belongs to the fragment ion explaining peak `p`. Column `0` (`glob`) and unexplained/padding peaks
-    are identically `0.0`.
-    """
     B_q, K, P = inst_peak.shape
     dev = inst_peak.device
     out_dtype = torch.float16 if dev.type == "cuda" else torch.float32

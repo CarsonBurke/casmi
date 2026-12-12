@@ -1,5 +1,3 @@
-"""Parity against every signed receiver site byte, independent of query answers."""
-
 from __future__ import annotations
 
 import argparse
@@ -42,7 +40,7 @@ def verify(root, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("root", type=Path)
     p.add_argument("pin")
     args = p.parse_args()

@@ -1,9 +1,3 @@
-"""Diagnose the gap between low exclusive-ion loss and one-sided assignment.
-
-Continue fixed local and linked models on the original training components only.
-The two held spectra meet only in the diagnostics.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +31,6 @@ def load_model(arm, params):
 
 
 def objective_loss(logits, label, owner_x, scan, lengths, objective):
-    """Labels apply to local losses only. Whole-query assignment receives the owner once."""
     exclusive = label < 2
     n = len(lengths)
 
@@ -60,7 +53,6 @@ def objective_loss(logits, label, owner_x, scan, lengths, objective):
 
 
 def train(model, x, q, labels, lengths, held, objective):
-    """Pack complete scan slices. Never concatenate one observation as features of another."""
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=0.001)
     offset = np.r_[0, np.cumsum(lengths)]
@@ -96,7 +88,6 @@ def train(model, x, q, labels, lengths, held, objective):
 
 
 def split_votes(logits, lengths, labels):
-    """Oracle split for diagnosis only. Shared labels are unavailable to the deployed score."""
     exclusive = labels < 2
     total = judge.scores(logits, lengths, np.repeat(1.0 / lengths, lengths))
     part = judge.scores(logits * exclusive, lengths, np.repeat(1.0 / lengths, lengths))

@@ -1,5 +1,3 @@
-"""Isolate the historical contribution of portable public evidence on fixed scalar decisions."""
-
 import argparse
 import json
 
@@ -197,7 +195,7 @@ def grade(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin")
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

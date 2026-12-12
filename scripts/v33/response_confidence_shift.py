@@ -1,5 +1,3 @@
-"""Uncertainty on the frozen 9:1 conditional shift decomposition. No fitting."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ def sample(groups, values, rng, draws):
 
 
 def estimate(scans, assignment, gap, first, families, near, components, draws=grade.DRAWS):
-    """Conditional error rates are computed per challenge, then within each resample."""
     require(
         scans.shape == assignment.shape == gap.shape == first.shape == families.shape
         and first.dtype == bool

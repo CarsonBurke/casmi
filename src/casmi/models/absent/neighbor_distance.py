@@ -1,5 +1,3 @@
-"""Stereo-free structural distances for a truth drawing and a retrieved neighbor."""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -18,8 +16,6 @@ MIN_BRICS_HEAVY_ATOMS = 3
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Drawing:
-    """Worker-local, read-only graph and features reusable across comparisons."""
-
     smiles: str
     mol: Chem.Mol
     heavy: int
@@ -51,7 +47,6 @@ class PairMetrics:
 
 @lru_cache(maxsize=4096)
 def load_drawing(smiles: str) -> Drawing | None:
-    """Parse a drawing once per worker and cache its labeled Murcko and BRICS parts."""
     if not smiles:
         return None
     mol = Chem.MolFromSmiles(smiles)
@@ -79,7 +74,6 @@ def load_drawing(smiles: str) -> Drawing | None:
 
 
 def _whole_tree_match(smaller: Drawing, larger: Drawing) -> tuple[int, ...]:
-    """A full connected tree match is an exact certificate when both graphs have no rings."""
     if not (smaller.connected and smaller.acyclic and larger.acyclic):
         return ()
     match = larger.mol.GetSubstructMatch(smaller.mol)
@@ -108,11 +102,6 @@ def _unmatched_components(mol: Chem.Mol, matched: set[int]) -> int:
 
 
 def _edit_ops(a: Chem.Mol, b: Chem.Mol, ma: tuple[int, ...], mb: tuple[int, ...]) -> int:
-    """Count one add/drop per unmatched component and one operation per changed mapped bond.
-
-    This count uses the first embedding of a single strict MCS witness. A relocation
-    can require two operations, and charge, isotope, and hydrogen changes are ignored.
-    """
     def bonds(mol: Chem.Mol, match: tuple[int, ...]) -> dict[tuple[int, int], Chem.BondType]:
         slots = {atom: pos for pos, atom in enumerate(match)}
         out = {}
@@ -161,11 +150,6 @@ def _mcs(
 
 
 def compare_drawings(truth: Drawing, candidate: Drawing, timeout: int = 1) -> PairMetrics:
-    """Compare heavy graphs by a connected, element- and bond-exact, complete-ring MCS.
-
-    Canceled searches report the witness as a lower bound and element overlap as an
-    upper bound. Jaccard uses the heavy-atom counts of both drawings, including salts.
-    """
     if isinstance(timeout, bool):
         raise ValueError("timeout must be a positive integer in seconds")
     try:

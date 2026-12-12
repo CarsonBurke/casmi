@@ -1,5 +1,3 @@
-"""Authenticate the production donor namespace before opening any spectral records."""
-
 from pathlib import Path
 
 import numpy as np

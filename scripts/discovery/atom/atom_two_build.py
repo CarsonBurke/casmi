@@ -1,5 +1,3 @@
-"""Build DFS intervals and interned ring product coordinates on 41207 and 41331."""
-
 import argparse
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +23,6 @@ MASK = build.graphs.MASK
 
 @njit(cache=True, nogil=True)
 def intervals(start, end, ao, bo, bonds, off, u, v, span):
-    """A bridge always joins a DFS vertex to a child. Its child subtree is contiguous."""
     adj = np.empty((128, 8), np.int32)
     degree = np.empty(128, np.int32)
     parent = np.empty_like(degree)
@@ -101,7 +98,6 @@ def uncached(atomic, bonds, u, v, ring, group):
 
 @njit(cache=True)
 def copy_runs(ring, group, n, base, u, v, prefix, order, length):
-    """Sort by class length, preserving the physical cyclic order inside each class."""
     k = count = 0
     pos = 0
     while pos < len(group):
@@ -177,7 +173,6 @@ def project(start, end, graph, bridge, prior, lookup, out):
 
 @njit(cache=True)
 def intern(offsets, u, v, prefix, actual):
-    """Four exact class-end bitsets identify any partition with up to 256 rows."""
     layout = np.empty((len(actual), 2), np.int32)
     masks = np.zeros(4, np.uint64)
     seen = {}

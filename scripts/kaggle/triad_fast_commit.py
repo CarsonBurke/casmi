@@ -1,5 +1,3 @@
-"""Keep Triad rerun intact and restore the v13 visible preflight."""
-
 import ast
 import hashlib
 import json

@@ -1,15 +1,3 @@
-"""Standalone v32 primary search + V5 Direct ranker. Only NumPy is required.
-
-The caller supplies canonical keys, a complete primary search list and ordered
-writer proposals. For every shared key use the same best primary drawing for
-its fingerprint and physics, breaking equal scores by ascending raw key.
-The writer drawing is used only for a novel key.
-
-There is no query metadata, label, family or domain in either scoring call.
-The external evaluator selects a fixed coefficient row before scoring. An
-average over rows is defined only for genuinely new queries.
-"""
-
 from __future__ import annotations
 
 import json
@@ -65,7 +53,6 @@ def _matrix(rows, width):
 
 
 def pack_weights(direct, global_) -> bytes:
-    """Serialize rank parameters only. Both arrays have the same external fold order."""
     d, g = _matrix(direct, len(DIRECT)), _matrix(global_, len(GLOBAL))
     if len(d) != len(g):
         raise ValueError("mismatched coefficient rows")
@@ -87,8 +74,6 @@ class Evidence(NamedTuple):
 
 
 class Shortlist:
-    """Build once before gathering per-key observations or scoring either variant."""
-
     __slots__ = ("keys", "origin", "search_rank", "search_score", "writer_rank")
 
     def __init__(self, search: Iterable[tuple[str, float]], writer: Iterable[str]):
@@ -206,7 +191,6 @@ class DirectIssuer:
         self._weights.setflags(write=False)
 
     def score(self, slate: Shortlist, evidence: Mapping[str, Evidence]) -> np.ndarray:
-        """Return float64 scores aligned to slate.keys, with no padding."""
         if type(slate) is not Shortlist or not isinstance(evidence, Mapping):
             raise ValueError("expected a shortlist and per-key evidence")
         search = np.isfinite(slate.search_rank).any()
@@ -226,7 +210,6 @@ class DirectIssuer:
         return scores
 
     def rank(self, slate: Shortlist, evidence: Mapping[str, Evidence]) -> list[str]:
-        """Choose deterministic top-25 by descending logit, then ascending canonical key."""
         scores = self.score(slate, evidence)
         return [slate.keys[i] for i in np.lexsort((slate.keys, -scores))[:DEPTH]]
 
@@ -246,13 +229,6 @@ def _packed(row):
 
 
 class InverseProjection:
-    """Spec2FP-v4 window projection for previously unscored writer proposals.
-
-    The two arrays below are the last molecule projection weights; the
-    per-acquisition spectrum embedding and bit logits are supplied separately.
-    This keeps any owner lookup in the caller, outside the numerical path.
-    """
-
     __slots__ = ("_weight", "_bias", "_tau", "_nb")
 
     def __init__(self, mol_m2_weight_t: np.ndarray, mol_bias: np.ndarray, tau_joint: float, nb_coeff: float):
@@ -271,11 +247,6 @@ class InverseProjection:
         z_spec: np.ndarray,
         z_rank: np.ndarray,
     ) -> dict[str, Evidence]:
-        """Gather per canonical key, using primary drawings where available.
-
-        Each fingerprint is 256 cached bytes, Morgan radius 2, big bit order.
-        Supply exactly (log_p_ppm, log_p_iso, log_L_E) on retained search keys.
-        """
         _array(z_spec, (256,))
         _array(z_rank, (2048,))
         selected = {k for k, v in zip(slate.keys, slate.search_score, strict=True) if math.isfinite(v)}

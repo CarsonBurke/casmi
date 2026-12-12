@@ -1,5 +1,3 @@
-"""Count paid and retained incremental answers only on the original exposed owner axes."""
-
 import argparse
 
 import numpy as np

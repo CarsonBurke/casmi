@@ -1,5 +1,3 @@
-"""Project only new owner–structure pairs and one shared sentinel on each affected owner."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ def binding():
 
 
 def selected(sid, take, width=WIDTH):
-    """One control for each owner with added offers. May split long lists into several rows."""
     require(
         width > 0
         and sid.shape == take.shape
@@ -81,7 +78,6 @@ def selected(sid, take, width=WIDTH):
 
 
 def assemble(effects, take, owner, position, new, sid):
-    """Restore by address, with complete and exact shared evidence verification."""
     require(
         effects.shape == (2, *sid.shape)
         and take.shape == sid.shape
@@ -114,7 +110,6 @@ def assemble(effects, take, owner, position, new, sid):
 
 
 def ring_coordinates(role, source):
-    """Only physical columns are needed. Avoid reading old addressed event lists."""
     root = witness.ROOT
     receipt = root / "receipt.json"
     require(receipt.absolute() == receipt.resolve() and digest(receipt) == existing.PIN, "wrong K2 release")
@@ -132,7 +127,6 @@ def ring_coordinates(role, source):
 
 
 def drawings(sid, sources):
-    """Use prior K1 and K2 drawing dictionaries. Pack unseen portion in one graph pass."""
     remain = np.arange(1, len(sid), dtype=np.int32)
     covered = []
     primary = []

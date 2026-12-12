@@ -1,13 +1,3 @@
-"""Check tracked internal Python imports for all discovery and v33 scripts.
-
-Run python scripts/host/audit_replay_imports.py [REVISION]. Reads Git objects
-only. Neither untracked modules nor the active Python environment can rescue
-a broken checkout. This checks static imports, including inside functions,
-without launching training or reading any dataset. Runtime imports constructed
-from strings, symbol signatures and third-party packages are outside its scope.
-The optional motif paths are reported separately and never silently suppressed.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +49,6 @@ def modules(revision: str) -> dict[str, Source]:
 
 
 def imports(raw: bytes, package: str):
-    """Return module references, source lines and enclosing functions."""
     tree = ast.parse(raw)
     references = []
 
@@ -81,7 +70,6 @@ def imports(raw: bytes, package: str):
 
 
 def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read: Callable[[str], bytes]):
-    """Follow each revision separately, even when the same module occurs in multiple trees."""
     roots = sorted(k for k in current if k.startswith(("scripts.discovery.", "scripts.v33.")))
     if not roots:
         raise ValueError("No discovery or v33 scripts")
@@ -170,7 +158,7 @@ def audit(current: dict[str, Source], pinned: dict[str, dict[str, Source]], read
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("revision", nargs="?", default="HEAD")
     args = parser.parse_args()
     tree = modules(args.revision)

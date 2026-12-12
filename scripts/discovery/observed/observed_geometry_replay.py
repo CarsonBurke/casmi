@@ -1,5 +1,3 @@
-"""Use isolated release modules and signed physical columns to check three independent responses."""
-
 from __future__ import annotations
 
 import io
@@ -59,7 +57,6 @@ ROLES = ("history", "prospective")
 
 @contextmanager
 def isolated(archive=ARCHIVE, filename="geometry.zip"):
-    """Permit versioned and reference modules in one process. Only relocate import roots."""
     namespace = "_casmi_release"
     require(namespace not in sys.modules, "archive namespace already loaded")
     with TemporaryDirectory(dir=ROOT) as tmp:

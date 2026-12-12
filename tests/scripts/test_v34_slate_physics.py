@@ -1,5 +1,3 @@
-"""Authenticated projection and exact preservation of ordered scan–graph evidence."""
-
 import json
 
 import numpy as np

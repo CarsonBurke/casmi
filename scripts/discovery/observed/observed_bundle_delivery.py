@@ -1,5 +1,3 @@
-"""Stage only a local private kernel and dataset metadata. No network operations."""
-
 import hashlib
 import json
 from pathlib import Path

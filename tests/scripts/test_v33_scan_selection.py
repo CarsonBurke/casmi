@@ -1,5 +1,3 @@
-"""Production packer, metadata, capture and explicit scan-selection policy guards."""
-
 from __future__ import annotations
 
 import hashlib

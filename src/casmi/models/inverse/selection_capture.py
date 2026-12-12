@@ -1,5 +1,3 @@
-"""Infer relative registry omissions in each composition from list overlap."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -32,7 +30,6 @@ def _omissions(off, reps, flags, denied):
 
 
 def omissions(off, reps, flags, denied):
-    """Apply the same global withdrawal to every formula before computing overlap."""
     if not (
         off.ndim == reps.ndim == flags.ndim == denied.ndim == 1
         and len(off) == len(reps) + 1
@@ -51,7 +48,6 @@ def omissions(off, reps, flags, denied):
 
 
 def coincidence(counts):
-    """One pooled overlap regularizes singleton products across visible compositions."""
     if not (counts.ndim == 2 and counts.shape[1] == 3 and counts.dtype.kind == "i" and (counts >= 0).all()):
         raise ValueError("invalid capture counts")
     a, b, both = counts.astype(np.float64).T
@@ -79,7 +75,6 @@ def relative(est, total, log_q):
 
 
 def apply(group, old, totals, counts, hidden):
-    """Correct the old extra count once. Written keys retain their search probability."""
     z = old["base"]
     if not (
         group.shape == z.shape

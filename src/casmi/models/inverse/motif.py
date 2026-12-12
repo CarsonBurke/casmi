@@ -1,5 +1,3 @@
-"""Predict the spectrum's log-odds increments for variable structural features."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,7 +15,6 @@ ARMS = ("conditional", "balanced")
 
 
 def weights(counts: Tensor, sizes: Tensor, prior: Tensor, channels=isomer.CHANNELS) -> Tensor:
-    """Match expected squared gradient at zero evidence, regularizing small sets."""
     p = counts.float() / sizes[:, None]
     variance = torch.stack([v.sum(1) for v in (p * (1 - p)).split(channels, dim=1)], dim=1)
     q = prior.sigmoid()
@@ -26,7 +23,6 @@ def weights(counts: Tensor, sizes: Tensor, prior: Tensor, channels=isomer.CHANNE
 
 
 def reference(logits, y, prior, counts, sizes, valid, *, balanced, channels=isomer.CHANNELS):
-    """Dense definition for CPU tests and a physical GPU check before graph capture."""
     n = sizes[:, None].to(logits.dtype)
     k = counts.to(logits.dtype)
     variable = (k > 0) & (k < n)
@@ -92,8 +88,6 @@ def _evaluate(
 
 
 class _Fused(torch.autograd.Function):
-    """Store the derivative only, avoiding dense gathered priors and posterior arrays."""
-
     @staticmethod
     def forward(ctx, logits, y, prior, counts, sizes, groups, weight, live, balanced):
         n, d = logits.shape
@@ -177,7 +171,6 @@ def objective(
     arm,
     kernel,
 ):
-    """Preserve exactly the three retrieval objectives and their original coefficients."""
     query, logits = model.spectrum(indices, observation, kernel=kernel)
     bce = support.loss(logits, bits, model.prior, ids, live, arm)
     scores = (query @ model.candidate(bits).T).float()

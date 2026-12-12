@@ -1,21 +1,3 @@
-"""The negative mask of the switch decoys (casmi.data.switch_decoys) under S1-P's protected population, and the
-arm manifest that adds it to S1-P's.
-
-The veto is bench's `negative_masks` (refit_inverse.py) over the one table, with no owner or formula scope, keyed
-through main's skeleton gate in the three runs of lists_masks.py, whose `gate_keys` and `emit_targets` this reuses:
-every row whose drawing has a protected metric key (novel-z's population, prepare_arm.novel_z_population: a superset
-of S1-P's), carries a Zenodo confirmation formula, or has a held specific Murcko scaffold (CandidateGuard) is masked,
-for training and for selection alike. The table is new, so its split-level ("legacy") mask is all False: the
-held-out owners' keys are masked by the trainer itself (MoleculeData), and the evaluated truths and their
-one-switch neighbourhoods were never drawn (casmi.data.switch_decoys' exclusions).
-1. `--emit DIR` (bench's sealed tool source): the drawings the shared literal cache lacks, and the targets.
-2. `../refit/list_keys.py DIR` (main's source): their keys through `keys_sharing`.
-3. `--keys DIR --out OUT` (bench's sealed tool source): the masks in OUT, and OUT/negative-identity.json: S1-P's
-   manifest (every split and source as it is) with the `switch` source added.
-
-    PYTHONPATH=<paths.TOOL_SRC>:<this worktree> python scripts/inverse2/editft/switch_masks.py --emit DIR
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,7 +19,6 @@ S1P = SCRATCH / "s1-novel-z/inverse-prepared/negative-identity.json"
 
 
 def legacy(directory: Path) -> dict:
-    """The table's record with an all-False split-level mask, written to `directory` (negative_masks' `base`)."""
     rows = pl.scan_parquet(DATA.parent / TABLE).select(pl.len()).collect().item()
     zeros = directory / f"{SOURCE}-legacy.npy"
     if not zeros.exists():
@@ -69,7 +50,7 @@ def veto(phase: str, directory: Path, out: Path, published: Path, workers: int, 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     phase = p.add_mutually_exclusive_group(required=True)
     phase.add_argument("--emit", type=Path, metavar="DIR")
     phase.add_argument("--keys", type=Path, metavar="DIR")

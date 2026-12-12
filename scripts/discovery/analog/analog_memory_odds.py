@@ -1,5 +1,3 @@
-"""Non-fitted exposure adjustments to a single market of priced structure hypotheses."""
-
 from __future__ import annotations
 
 import hashlib

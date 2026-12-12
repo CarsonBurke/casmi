@@ -1,5 +1,3 @@
-"""Fragment-grounded forward model: log P(spectrum | molecule, conditions)."""
-
 from __future__ import annotations
 
 import math
@@ -122,9 +120,6 @@ class ForwardConfig:
 
 
 def recorded_model(rec: dict, cls: type = ForwardConfig) -> dict:
-    """A recorded model config (`asdict` of a `cls`, JSON form) with the fields newer than its record at their
-    defaults, as the record's run built them: what compares equal to `asdict` of today's config of that run. Keys
-    outside `cls` stay, so a field since removed still compares unequal."""
     return {f.name: f.default for f in fields(cls) if f.default is not MISSING} | rec
 
 INDEX_FIELDS = frozenset({
@@ -143,10 +138,6 @@ _CAP_SUMS = len(CAP_STATS) - len(CAP_EXTREMES)
 
 
 def cap_stats(raw: torch.Tensor, cap: float, valid: torch.Tensor | None = None) -> torch.Tensor:
-    """(len(CAP_STATS),) float64: of the entries of `raw` (before the soft cap cap * tanh(raw / cap)) that `valid`
-    (broadcast to raw; None: all) marks, how many there are, how many have |x| over CAP_NEAR cap and over cap, the
-    sums of those |x|, and the largest and smallest x, signed (-inf, inf: none). `merge_cap` joins two. Detached, on
-    the device: no synchronisation."""
     x = raw.detach().float()
     if not x.numel():
         return cap_empty(x.device)
@@ -160,22 +151,17 @@ def cap_stats(raw: torch.Tensor, cap: float, valid: torch.Tensor | None = None) 
 
 
 def cap_empty(device: torch.device | str) -> torch.Tensor:
-    """The `cap_stats` of no entries (0 counts and sums, extremes -inf and inf): `merge_cap`'s identity. Device fills
-    alone, so a CUDA graph may capture it."""
     e = torch.zeros(len(CAP_STATS), dtype=torch.float64, device=device)
     e[_CAP_SUMS], e[_CAP_SUMS + 1] = -math.inf, math.inf
     return e
 
 
 def merge_cap(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    """Two `cap_stats` (..., len(CAP_STATS)) joined: the counts and sums added, the extremes reduced."""
     ends = [f(a[..., i], b[..., i]) for i, f in enumerate(CAP_EXTREMES.values(), _CAP_SUMS)]
     return torch.cat([a[..., :_CAP_SUMS] + b[..., :_CAP_SUMS], torch.stack(ends, -1)], -1)
 
 
 class _RowsToChunks(torch.autograd.Function):
-    """`x[chunk_row]` (rows to their chunks), with the backward of the one-hot product `onehot(chunk_row) @ x`."""
-
     @staticmethod
     def forward(ctx, x: torch.Tensor, chunk_row: torch.Tensor) -> torch.Tensor:
         ctx.save_for_backward(chunk_row)
@@ -190,27 +176,15 @@ class _RowsToChunks(torch.autograd.Function):
 
 
 def rows_to_chunks(x: torch.Tensor, chunk_row: torch.Tensor) -> torch.Tensor:
-    """Each chunk's copy of its token row's columns: (rows, F) -> (C, F). The forward is a gather, bitwise the
-    one-hot product `onehot(chunk_row) @ x` it replaces (a one-hot row times x adds exact zeros) at a fraction of its
-    cost; the backward is that product's backward, one small GEMM, because a gather's backward would be tens of
-    millions of atomic adds (a row has dozens of chunks). Like the product's, it runs at the autocast precision
-    the compiled backward is traced under (bf16 in a bf16 step)."""
     return _RowsToChunks.apply(x, chunk_row)
 
 
 def multi_hot(idx: torch.Tensor, sizes) -> torch.Tensor:
-    """(..., k) indices into k vocabularies of these sizes -> (..., sum(sizes)) indicator over their
-    concatenation. Multiplied by a table it is an embedding lookup whose backward is one small GEMM: an
-    embedding's backward scatters with atomic adds, which serialise when a few rows receive many indices. For
-    one index into one table over many rows, `casmi.kernels.gather` is cheaper: a lookup whose backward is a
-    deterministic segmented sum, with no (rows, sum(sizes)) indicator."""
     return torch.cat([idx[..., i, None] == torch.arange(n, device=idx.device) for i, n in enumerate(sizes)], -1)
 
 
 def embed_sum(idx: torch.Tensor, tables, hide: torch.Tensor | None = None,
               unknown: torch.Tensor | None = None) -> torch.Tensor:
-    """sum_i tables[i](idx[..., i]), exactly (float32), through `multi_hot`; where `hide` (..., k bool)
-    is set, `unknown[i]` (k, d) stands in for feature i's embedding."""
     sizes = [t.num_embeddings for t in tables]
     weight = torch.cat([t.weight for t in tables])
     with torch.autocast(idx.device.type, enabled=False):
@@ -223,13 +197,6 @@ def embed_sum(idx: torch.Tensor, tables, hide: torch.Tensor | None = None,
 
 
 class MoleculeEncoder(nn.Module):
-    """Graph transformer over heavy atoms with shortest-path and bond-type attention biases, plus a
-    global token per molecule. Molecules are packed into token rows (see BatchShape); attention is
-    block-diagonal within a row.
-
-    The global tokens start as one learned vector, or, with `global_input`, as a per-molecule input
-    (`forward`'s `glob`: a summary of the molecule computed elsewhere, e.g. from its fingerprint)."""
-
     def __init__(self, cfg: ForwardConfig, global_input: bool = False):
         super().__init__()
         d, h = cfg.d_model, cfg.n_heads
@@ -246,13 +213,6 @@ class MoleculeEncoder(nn.Module):
         self.heads = h
 
     def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        """(rows, heads, L, L) bias from the pair codes. A one-hot matmul rather than an embedding lookup:
-        its backward is one small GEMM instead of millions of atomic adds into a few dozen rows.
-
-        The GEMM is batched head-major, so the bias comes out in the layout attention reads. Computed
-        position-major and permuted, Inductor (torch 2.14) hands the permuted buffer to the first layer's
-        efficient attention, which needs a dense last dimension, whenever the bias is not needed for the
-        backward (a run that trains none of the encoder: `casmi.forward.train.train_only_lib_row`)."""
         rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
@@ -268,11 +228,6 @@ class MoleculeEncoder(nn.Module):
                 glob: torch.Tensor | None = None, tok_mol: torch.Tensor | None = None,
                 hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
                 extra: torch.Tensor | None = None):
-        """Token states (flat) and each molecule's global-token state. With `global_input`, `glob`
-        (molecules, d) holds the global tokens' inputs and `tok_mol` each token's molecule. Where `hide`
-        (flat tokens, atom features; bool) is set, the learned `unknown` (atom features, d) stands in for
-        that feature's embedding (masked-atom pretraining). `extra` (flat tokens, d) is added to the token
-        embeddings (per-atom conditioning, e.g. `casmi.forward.rag`'s reference correspondence)."""
         rows, L, _ = pair_code.shape
         x = embed_sum(tok_feat, self.atom_emb, hide, unknown)
         if extra is not None:
@@ -291,10 +246,6 @@ class MoleculeEncoder(nn.Module):
 
 
 class ConditionEncoder(nn.Module):
-    """The acquisition condition per spectrum: adduct, polarity, energies and precursor m/z, plus the labels of where
-    it was measured: the library where `cfg.library` (fwd-v2's), the domain (instrument class) where `domain`. An id
-    of a label left out is ignored (None is fine)."""
-
     def __init__(self, cfg: ForwardConfig, domain: bool = True):
         super().__init__()
         d = cfg.d_model
@@ -306,7 +257,6 @@ class ConditionEncoder(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
 
     def forward(self, adduct_id, lib_id, domain_id, mode, ce, precursor_mz, extra=None):
-        """The normalised condition per spectrum; `extra` (spectra, d) joins the summed embeddings."""
         known = torch.isfinite(ce) & (ce > 0.0)
         n = known.sum(1, keepdim=True).clamp(min=1)
         vals = torch.where(known, ce, torch.zeros_like(ce))
@@ -333,17 +283,6 @@ class ConditionEncoder(nn.Module):
 
 
 class PeakNoise(nn.Module):
-    """Noise logit of every observed peak from the measured spectrum and its acquisition alone.
-
-    Whether a peak is noise is a property of the measurement, not of a structure hypothesis: every candidate
-    for a spectrum is scored under the same per-peak noise probabilities and differs only in its item
-    distribution. Inputs are the peak's `casmi.forward.data.peak_features` (position, intensity and rank,
-    isotope relations, mass defects) and the acquisition condition, which must not carry candidate
-    information. Peaks see their spectrum through `layers` rounds of set pooling (mean and max over the
-    spectrum's peaks), cheap next to the (spectrum, fragment) pairs; pairwise mass relations beyond the 13C
-    isotope features are left out. Starts as the constant logit PEAK_NOISE_INIT (zero output weights, zero
-    residual branches)."""
-
     def __init__(self, cfg: ForwardConfig):
         super().__init__()
         d = cfg.noise_dim
@@ -368,14 +307,6 @@ class PeakNoise(nn.Module):
         *,
         peak_valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """(peaks,) float32 raw logits; `cond` (spectra, d_model) the acquisition condition.
-
-        Runs in float32 under any autocast. Every candidate of a spectrum must get the same gate, but packing places
-        a spectrum's peaks at different batch positions and among different neighbours. Low-precision matmul
-        tiling and atomic pooling then perturb the logits (about 1e-3 in BF16), which is a small
-        candidate-dependent term. Pooling is a deterministic segmented sum (`segment_pool`) and the broadcasts back are
-        `gather`s (no atomic adds in the backward either), so a spectrum's gate does not depend on its batch even at
-        the last bit. The module costs O(peaks), negligible next to the (spectrum, fragment) pairs."""
         with torch.autocast(peak_feat.device.type, enabled=False):
             S = cond.shape[0]
             h = self.peak_in(peak_feat.float()) + gather(self.cond_in(cond.float()), peak_spec)
@@ -405,7 +336,6 @@ _FP16_FRAGMENT_HIDDEN_TILE_BYTES = 64 << 20
 
 def _bounded_fragment_sum(h, per_cut, directed, per_form, formula, per_mol, molecule, cuts_table, cuts,
                           *, max_cut_bytes: int = 256 << 20) -> torch.Tensor:
-    """Keep the eager FP16 inference gather temporary bounded while retaining each slot's FP32 sum."""
     result = h.float()
     cut_bytes = per_cut.element_size() * per_cut.shape[1] * directed.shape[1]
     chunk = max(1, max_cut_bytes // cut_bytes)
@@ -419,11 +349,6 @@ def _bounded_fragment_sum(h, per_cut, directed, per_form, formula, per_mol, mole
 
 
 class FragmentEncoding:
-    """The fragment trunk of `ForwardModel` (molecule encoder, fragment pooling, cut and formula blocks,
-    `fragment_states`), as a mixin of an `nn.Module` with `cfg` and `mol`: `ForwardModel` builds it interleaved with
-    its pair head (`__init__`'s order is its initialisation stream), `casmi.omni.structure.FragmentEncoder` alone.
-    The module names are the same in both, so one state dict serves either."""
-
     def _build_pooling(self, cfg: ForwardConfig) -> None:
         d = cfg.d_model
         self.pool_q = nn.Linear(d, cfg.attn_pool_heads)
@@ -449,8 +374,6 @@ class FragmentEncoding:
 
     def fragment_states(self, batch: dict[str, torch.Tensor],
                         tok_extra: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """States of every fragment slot (padding slots included) and of every molecule; `tok_extra` is
-        `MoleculeEncoder`'s per-token `extra`."""
         atom = batch["tok_kind"] == 2
         atom_h, glob = self.mol(batch["tok_feat"], batch["tok_kind"], batch["pair_code"], batch["mol_tok"],
                                 extra=tok_extra)
@@ -571,10 +494,6 @@ class FragmentEncoding:
 
 
 class PairHeading:
-    """The FiLM pair head of `ForwardModel` (fragment projection and set blocks, FiLM, item decoder, noise gate,
-    measurement model) past `cond`, as a mixin of an `nn.Module` with `cfg` and `cond`; `casmi.omni.emission.
-    PairHead` builds it alone (`FragmentEncoding`'s note)."""
-
     def _build_pair(self, cfg: ForwardConfig) -> None:
         d = cfg.d_model
         dp = cfg.d_pair
@@ -616,7 +535,6 @@ class PairHeading:
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
     def set_adduct_modes(self, adducts: tuple[str, ...] | list[str]) -> None:
-        """Populate the persistent chemical adduct-to-ionization-mode table from the adduct vocabulary."""
         if not self.cfg.frag_cascade_modes:
             return
         if len(adducts) != self.cfg.n_adducts:
@@ -625,7 +543,6 @@ class PairHeading:
         self.adduct_ion_mode.copy_(modes)
 
     def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
-        """Projected fragment states with molecule-local set/cascade attention, before FiLM."""
         fm, lo, hi = (batch['frag_mol'], batch['frag_lo'], batch['frag_hi'])
         chunk_len = lo.shape[0] // batch['chunk_row'].shape[0]
         if self.cfg.frag_cascade:
@@ -656,13 +573,6 @@ class PairHeading:
         return self.cfg.noise_gate == "peak"
 
     def noise_logits(self, batch: dict[str, torch.Tensor], glob: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
-        """Bounded noise-gate logits, `mixture_likelihood`'s `t`: per spectrum from each spectrum's molecule
-        (`glob`) and `cond` ("molecule"), or per peak from the spectrum alone ("peak", `PeakNoise`).
-
-        "peak" ignores `glob` and `cond`. It re-encodes the acquisition condition from the batch's acquisition
-        fields, in float32 like `PeakNoise`. A condition that carries candidate information, such as a reference
-        retrieved for the candidate (`casmi.forward.rag`), would reopen the per-candidate noise loophole.
-        Low-precision batch-shape-dependent rounding would also let packing reach the gate."""
         if self.per_peak_noise:
             with torch.autocast(batch["peak_feat"].device.type, enabled=False):
                 acquisition = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"],
@@ -677,10 +587,6 @@ def build_forward(
     cfg: ForwardConfig, trunk: FragmentEncoding, head: PairHeading, *,
     molecule_encoder=MoleculeEncoder, condition_encoder=ConditionEncoder,
 ) -> None:
-    """`ForwardModel`'s construction, the one order: the trunk's modules (`mol`, pooling, query pooling) and the
-    head's (`cond`, the pair head) interleaved in one RNG stream. `ForwardModel` is both; `casmi.omni` builds two
-    modules from the same stream, so a split model's fresh initialisation is `ForwardModel`'s (and rung 1's)
-    parameter for parameter."""
     trunk.mol = molecule_encoder(cfg)
     head.cond = condition_encoder(cfg)
     trunk._build_pooling(cfg)
@@ -709,12 +615,6 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         return (self.item_out,) if self.residual is None else (self.item_out, self.residual.terms, self.residual.share)
 
     def _validate_forward(self, batch, *, amp_dtype=None):
-        """Host admission on every direct/compiled invocation and public replay.
-
-        A replay validates its declared capture AMP policy outside autocast; a
-        direct invocation must actually be inside native BF16 autocast. The CPU
-        descriptor validation contract is enforced on each scoring host buffer.
-        """
         backend = check_pair_lse_backend(self.pair_lse_backend)
         if backend != "scatter":
             require_segment_inference(self.training, batch["pair_row"].device)
@@ -728,16 +628,13 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         return backend
 
     def _static_forward(self):
-        """Internal compilation protocol; public compile_static retains host checks."""
         return self._forward_tensor, self._validate_forward
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Public direct entrypoint, including host admission before tensor execution."""
         self._validate_forward(batch)
         return self._forward_tensor(batch)
 
     def _ion_logits(self, batch: dict[str, torch.Tensor]):
-        """Aggregate fragment pathways by ion formula and item before acquisition matching."""
         frag, glob = self.fragment_states(batch)
         with torch.autocast(frag.device.type, enabled=False):
             cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"],
@@ -772,7 +669,6 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         return row_logits, glob, cond, raw_logits.detach().abs().amax()
 
     def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Tensor body reached after the public forward or capture admission check."""
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         row_logits, glob, cond, logit_absmax = self._ion_logits(batch)
         t = self.noise_logits(batch, glob, cond)

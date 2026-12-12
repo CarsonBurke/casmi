@@ -1,9 +1,3 @@
-"""`casmi.omni.evaluate`: the within-formula reorder that gives a same-formula score W1's headline (W1 by its own
-scores is W1; a group keeps its positions; ties, unscored rows and unscored groups), the table's per-query cells,
-the table reader's layout (every cell read once, on the toy store), a run's recorded config in this tree, and on
-the GPU the table reader against the training reads' own per-query read, and its captured graphs reading another
-network loaded in place; the configs a shared compile groups (`graph_key`) and the fields it assumes unread."""
-
 from __future__ import annotations
 
 import copy
@@ -33,15 +27,12 @@ KEYS = ["qid", "ik14"]
 
 
 def ranked(rows) -> pl.DataFrame:
-    """A shortlist slice: (qid, formula, ik14, rank_score, rank_score_non_np, score, score_non_np)."""
     return pl.DataFrame(rows, schema={"qid": pl.UInt32, "formula": pl.String, "ik14": pl.String, "rank_score": pl.Float64,
                                       "rank_score_non_np": pl.Float64, "score": pl.Float64,
                                       "score_non_np": pl.Float64}, orient="row")
 
 
 def test_within_formula_moves_rows_within_their_groups_positions():
-    """Query 0's formula A reversed by the score (its twin by its own order); B, unscored, kept; query 1's group
-    with a tie (the pair takes its values' mean) and an unscored row (last)."""
     t = ranked([
         (0, "A", "a1", 3.0, 3.5, 1.0, 2.0), (0, "A", "a2", 2.0, 2.5, 2.0, 3.0), (0, "A", "a3", 1.0, 0.5, 3.0, 1.0),
         (0, "B", "b1", 5.0, 5.0, None, None), (0, "B", "b2", 4.0, 4.0, None, None),
@@ -55,8 +46,6 @@ def test_within_formula_moves_rows_within_their_groups_positions():
 
 
 def test_within_formula_by_w1s_own_scores_is_w1():
-    """W1's scores as the score (ties among them included): every value back where it was, so the headline is W1's
-    (`self_check` on the real tables reads .5415)."""
     rng = np.random.default_rng(0)
     n = 400
     w = np.round(rng.normal(size=n), 1)
@@ -75,8 +64,6 @@ def test_within_formula_refuses_scores_that_match_no_row():
 
 
 def test_read_cells_are_rows_against_their_querys_spectra():
-    """A cell per scored row, its id the row's table index; each against every spectrum of its query; unscored rows
-    (no record, or a query without spectra) read nothing."""
     t = pl.DataFrame({"qid": [7, 7, 3, 3, 9], "row": [0, 1, 2, 0, 4], "ok": [True, True, False, True, False]},
                      schema_overrides={"qid": pl.UInt32})
     q = pl.DataFrame({"qid": [3, 7, 9], "spectra": [[5], [1, 2], []]},
@@ -88,8 +75,6 @@ def test_read_cells_are_rows_against_their_querys_spectra():
 
 
 def toy_tables(toy, tmp_path):  # noqa: F811
-    """Two toy tables (`toy` store): three queries (one longer than a unit's columns), and the later two alone; per
-    table its cells and its (read set, edges, raw peaks), and the config."""
     store, ps, _, _ = toy
     spec = {0: [0, 2], 1: [1], 2: [2, 3]}
     rows = {0: [0, 1], 1: [2, 3, 4, 0, 5, 1, 3, 2, 4, 5], 2: [1]}
@@ -106,8 +91,6 @@ def toy_tables(toy, tmp_path):  # noqa: F811
 
 
 def guarded(cfg: OConfig) -> OConfig:
-    """`cfg`, raising on any read of an `evaluate.UNREAD` field: what a shared compile assumes no read sees."""
-
     class Guarded(type(cfg)):
         def __getattribute__(self, name):
             if name in ev.UNREAD:
@@ -120,8 +103,6 @@ def guarded(cfg: OConfig) -> OConfig:
 
 
 def test_the_table_layout_reads_no_unread_field(toy, tmp_path):  # noqa: F811
-    """`TableReader`'s fit under a config that raises on every `UNREAD` field: the layout of the plain config (its
-    graphs and read: `test_table_reads_are_the_training_reads`, on the GPU)."""
     cfg, tables = toy_tables(toy, tmp_path)
     plain = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
     with pytest.raises(AssertionError, match="UNREAD"):
@@ -132,9 +113,6 @@ def test_the_table_layout_reads_no_unread_field(toy, tmp_path):  # noqa: F811
 
 
 def test_graph_key_groups_runs_differing_in_training_alone():
-    """Every `UNREAD` name is a run config field (a stale name would hide a renamed one); configs differing in unread
-    fields alone share a key, in a read one (the candidates read) they do not, and another network structure never
-    does, nor loads into this one's tensors."""
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniModel
 
@@ -157,9 +135,6 @@ def test_graph_key_groups_runs_differing_in_training_alone():
 
 
 def test_a_family_reads_each_member_under_one_capture_a_precision():
-    """`read_order`: every read paired with its own member, the reads grouped by precision (members and reads in
-    their given order within one), and a capture before the first read of each precision only; another family's
-    reads are not its."""
     a, b = (Path("a.pt"), False, "cfg-a", "net-a", {}), (Path("b.pt"), False, "cfg-b", "net-b", {})
     reads = [ev.Read("a16", Path("a.pt")), ev.Read("b32", Path("b.pt"), amp=torch.float32),
              ev.Read("b16", Path("b.pt")), ev.Read("a32", Path("a.pt"), amp=torch.float32),
@@ -169,9 +144,6 @@ def test_a_family_reads_each_member_under_one_capture_a_precision():
 
 
 def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
-    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
-    a second table, the first's later queries alone, read beside it under the one shape family; the layout fitted
-    without a GPU."""
     cfg, tables = toy_tables(toy, tmp_path)
     reader = ev.TableReader(cfg, 4, torch.device("cpu"), {n: t for n, (_, t) in tables.items()})
     assert reader.raw_peaks_of("part") is None
@@ -187,10 +159,6 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
 
 
 def test_table_reader_lays_the_fitted_batches_out_in_size_classes(toy, tmp_path, monkeypatch):  # noqa: F811
-    """`QueryLayout._fit` packs under the fitted shape and lays the batches out in its size classes
-    (`kpack.canonical`): the batches and their cells are the fitted layout's (bits past any count: each value its
-    own class), each shape's snapped capacities, token rows and chunks a size class at or above the fitted, and
-    each batch in a shape that holds it."""
     from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, size_class
 
     cfg, tables = toy_tables(toy, tmp_path)
@@ -233,9 +201,6 @@ def test_a_malformed_read_spec_is_refused(spec):
 
 
 def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa: F811
-    """Per table row: score = ll + r_cell + r_list; the per-spectrum log-likelihood's max/mean/min and count over its
-    query's spectra; the network's prior of its molecule; null for an unscored row (and one past the last read
-    cell)."""
     store, ps, _, _ = toy
     t = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["a", "b", "c", "d"], "row": [0, 1, 2, 3],
                       "ok": [True, True, True, False]}, schema_overrides={"qid": pl.UInt32})
@@ -256,8 +221,6 @@ def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa:
 
 
 def test_complement_leaves_out_rows_scored_through_the_same_spectra(tmp_path):
-    """A row another table scored is left out only if that table read its query through the spectra this build
-    reads; an unscored row there, or a query read through other spectra (an older filter), stays to be read here."""
     old = tmp_path / "old"
     old.mkdir()
     pl.DataFrame({"qid": [1, 1, 2, 3], "ik14": ["a", "b", "c", "d"], "ok": [True, False, True, True]},
@@ -272,10 +235,6 @@ def test_complement_leaves_out_rows_scored_through_the_same_spectra(tmp_path):
 
 
 def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_path, monkeypatch):
-    """A run's recorded config (`asdict`, through JSON) back as its `OConfig`. The run ran in snapshot `a`, since
-    pruned; it is read from the tree and from another snapshot `b` (whose ROOT is `.snap/b`, as a job's is), each
-    with runs and data linked as `snap_submit` links them. Its paths are the same files either way; names, unset
-    paths ("") and relative paths are kept."""
     import json
 
     main = tmp_path / "main"
@@ -302,9 +261,6 @@ def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_
 
 
 def test_run_config_drops_removed_fields_and_refuses_what_this_tree_does_not_train():
-    """A finished run's config from before a training choice was removed: the removed field is dropped (the
-    two-stream runs' `nll`, `schedule_pairs`; reads use the network and read fields), and a combination no longer
-    trained (group units with phase B, the old matching arm) is refused, pointing at the run's snapshot."""
     import json
 
     recorded = json.loads(json.dumps(dataclasses.asdict(OConfig(**LADDER["omni"] | {"ladder": "omni-e1"}))))
@@ -331,8 +287,6 @@ def test_kinetic_precursor_uses_signed_neutral_domain(tmp_path):
 
 
 def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
-    """The network is rebuilt from the configs the checkpoint recorded, no fwd-v2 checkpoint or corpus needed (its
-    run's paths name files that do not exist here), its weights and adduct vocabulary as trained."""
     from test_omni import KIN
 
     from casmi.omni.model import OmniConfig, OmniModel
@@ -351,7 +305,6 @@ def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
 
 
 def omni_checkpoint(path: Path) -> Path:
-    """A small omni network's averaged weights at `path` (`train`'s ema_<step>.pt), readable from itself alone."""
     from test_omni import KIN
 
     from casmi.omni.model import OmniConfig, OmniModel
@@ -366,9 +319,6 @@ def omni_checkpoint(path: Path) -> Path:
 
 @pytest.mark.parametrize("shapes", ["file", True, False])
 def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, shapes):
-    """`score`'s read loop on the host (the GPU's parts faked): every read written, each table counted and read
-    under the shape family `shapes` names (a file, the cache's default, or none: fitted alone), and a family the
-    reader grew saved back."""
     from types import SimpleNamespace
 
     from casmi.omni import train as otrain
@@ -428,10 +378,6 @@ def test_score_reads_every_member_under_its_shape_family(tmp_path, monkeypatch, 
 
 
 def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatch, capsys):
-    """A table with no ok row, and one whose ok rows' queries have no spectrum, have no cell to read (2026-11-21:
-    the recond w1-fix cut's crashed the reader's shape fit): neither reaches a reader, each warns, and each read
-    writes every row's score and channels null (the channels' schema a read's) and a record of no cell. Neither
-    table's store nor spectra is opened: they are absent here."""
     def fail(*a, **k):
         raise AssertionError("a table without a cell to read reached the reader")
 
@@ -471,8 +417,6 @@ def test_a_table_without_a_cell_to_read_is_written_unscored(tmp_path, monkeypatc
 
 
 def test_an_unscored_tables_channels_have_a_reads_schema(toy):  # noqa: F811
-    """The empty read `write_unscored` records (`nothing_read`) gives the channels a read gives (`channels` on a
-    real read set), all null."""
     store, ps, _, _ = toy
     t = pl.DataFrame({"qid": [0, 1], "ik14": ["a", "b"], "row": [0, 1], "ok": [True, True]},
                      schema_overrides={"qid": pl.UInt32})
@@ -495,8 +439,6 @@ def ragged_shape(**kw) -> RaggedShape:
 
 
 def test_the_merge_holds_both_shapes():
-    """Each capacity the larger, the fragment chunks the larger beside the larger rows (chunks carry a row's padding
-    each, so the merge's fragment room is either's at least); fixed fields must agree."""
     a, b = ragged_shape(rows=8, chunks=12, atoms=2048, mols=128), ragged_shape(rows=4, chunks=14, edges=128)
     m = oshapes.merge(a, b)
     assert (m.rows, m.chunks, m.mols, m.edges) == (8, 18, 128, 128)
@@ -507,8 +449,6 @@ def test_the_merge_holds_both_shapes():
 
 
 def test_a_family_round_trips_its_file_beside_another_configs(toy, tmp_path):  # noqa: F811
-    """A file holds one family per read config: each loads its own, an absent one loads empty, and saving one keeps
-    the other's entry."""
     cfg, tables = toy_tables(toy, tmp_path)
     fam = family_reader(cfg, tables).family
     path = tmp_path / "f.json"
@@ -523,7 +463,6 @@ def test_a_family_round_trips_its_file_beside_another_configs(toy, tmp_path):  #
 
 
 def test_save_merges_what_another_process_wrote(toy, tmp_path):  # noqa: F811
-    """A family saved over one another process grew keeps both's growth (the union): neither is lost."""
     cfg, tables = toy_tables(toy, tmp_path)
     fam = family_reader(cfg, tables).family
     path = tmp_path / "f.json"
@@ -538,8 +477,6 @@ def test_save_merges_what_another_process_wrote(toy, tmp_path):  # noqa: F811
 
 
 def test_a_table_its_family_holds_reads_in_it_unchanged(toy, tmp_path):  # noqa: F811
-    """Without a family the layout is the fitted one (a family made of it); under that family the same tables read in
-    the same shapes and batches and leave it as it was: a fixed point."""
     cfg, tables = toy_tables(toy, tmp_path)
     plain = family_reader(cfg, tables)
     ends = {n: tables[n][1][0].ends.copy() for n in tables}
@@ -551,9 +488,6 @@ def test_a_table_its_family_holds_reads_in_it_unchanged(toy, tmp_path):  # noqa:
 
 
 def test_a_table_reads_in_a_larger_family_and_leaves_it_unchanged(toy, tmp_path):  # noqa: F811
-    """A family larger than a table's fit (another table's, wider everywhere) holds it: the table reads in the
-    family's shapes, each batch in a bucket that holds it (collated, which raises past any capacity), and the family
-    does not change."""
     cfg, tables = toy_tables(toy, tmp_path)
     fam = family_reader(cfg, tables).family
     grow = lambda sh: dataclasses.replace(sh, mols=sh.mols * 2, uspectra=sh.uspectra * 2, edges=sh.edges * 2)  # noqa: E731
@@ -569,9 +503,6 @@ def test_a_table_reads_in_a_larger_family_and_leaves_it_unchanged(toy, tmp_path)
 
 
 def test_a_table_beyond_its_family_grows_it_where_it_needs(toy, tmp_path):  # noqa: F811
-    """A family fitted to a part of the table (its later queries) grows to read the whole: the fitted caps and the
-    canonical shape no smaller anywhere, the lower buckets kept, the top bucket alone grown; the grown family then
-    holds the whole table unchanged, and the part too."""
     cfg, tables = toy_tables(toy, tmp_path)
     small = family_reader(cfg, tables, names=("part",)).family
     cfg, tables = toy_tables(toy, tmp_path)
@@ -594,9 +525,6 @@ def test_the_ladder_grows_its_top_bucket_alone():
 
 
 def test_a_short_ladder_gains_buckets_and_holds_what_it_held():
-    """A ladder its first table fitted short (one bucket) refits to `k` buckets over its own and the new batches
-    (`rebucket`): every batch the old bucket held a new one holds, a refit over nothing new is the same ladder,
-    and it never has more than `k` buckets."""
     one = oshapes.ShapeFamily({}, chunks=(16,), rows=(4,))
     c, r = np.array([16, 48, 64, 160, 160]), np.array([2, 8, 4, 16, 4])
     g = one.rebucket(c, r, 3)
@@ -607,8 +535,6 @@ def test_a_short_ladder_gains_buckets_and_holds_what_it_held():
 
 
 def test_the_count_shape_is_canonical_and_grows_by_merge(toy, tmp_path):  # noqa: F811
-    """`fit_count`: the count's own fit, canonical and merged into the family's; counts whose fits differ by a little
-    share it, and a larger fit grows it to hold both."""
     from casmi.e2s.kpack import Costs
 
     cfg, tables = toy_tables(toy, tmp_path)
@@ -630,8 +556,6 @@ GROWN = ("mols", "bonds", "formulas", "codes")
 
 
 def test_saves_from_stale_reads_lose_no_growth(toy, tmp_path):  # noqa: F811
-    """Processes that each read the family file before any of them wrote it, each growing another capacity, then
-    saving in turn (the lock serialises the saves, not the reads): every one's growth is in the file after."""
     cfg, tables = toy_tables(toy, tmp_path)
     fam = family_reader(cfg, tables).family
     path = tmp_path / "f.json"
@@ -646,8 +570,6 @@ def test_saves_from_stale_reads_lose_no_growth(toy, tmp_path):  # noqa: F811
 
 @pytest.mark.gpu
 def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
-    """S1's own read (read 0) as a table: the table reader scores each cell as the training reads' per-query reader
-    (`QueryReader`, set "s1") does, on one network, to bf16's rounding (other batches, other reduction orders)."""
     from casmi.e2s.kpack import PackedSpectra, PackedStore
     from casmi.omni import train as otrain
 
@@ -693,11 +615,6 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
 
 @pytest.mark.gpu
 def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
-    """A table read in a shape family larger than its own fit (`casmi.omni.shapes`: every capacity and bucket
-    doubled, the window rows wider) scores each cell as its fitted read does, at fp32 to its rounding (other batch
-    paddings, other reduction orders), and fp16's within its own; the reader retabled to another table (half the
-    cells) and back under the same family compiles nothing new and reads each as before. The edge count in the
-    family's count shape counts each instance's edges as the count's own fit does, exactly."""
     from casmi.e2s import ktrain
     from casmi.e2s.kpack import Costs, PackedSpectra, PackedStore
     from casmi.omni import shapes as oshapes
@@ -797,8 +714,6 @@ def test_a_family_reads_as_the_fitted_read(kdirs, deterministic):  # noqa: F811
 
 
 def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
-    """answers.parquet's own qid is another numbering than the input's row (bench's score files); the answer a
-    query gets is its molecule's, never the one sharing its qid."""
     (tmp_path / "input").mkdir()
     pl.DataFrame({"molecule_id": ["m2", "m0", "m1"], "spectra": [[5], [3, 4], []]}).write_parquet(
         tmp_path / "input/queries.parquet")
@@ -815,7 +730,6 @@ def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
 
 
 def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monkeypatch):
-    """The view is cached beside its inputs' digests: a second read does not rebuild it; a changed input does."""
     from casmi.e2s import evaluate as e2s_eval
 
     files = {n: tmp_path / f"{n}.bin" for n in ("POOL", "STAGE1", "SERVED", "W1_SHORT")}
@@ -833,8 +747,6 @@ def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monke
 
 
 class _Store:
-    """An isomer store's per-row ik14, metric key and SMILES, row r's all `K<r>`."""
-
     def __init__(self, n: int):
         self.ik14 = np.array([f"K{r:013d}" for r in range(n)], "S14")
 
@@ -846,8 +758,6 @@ class _Store:
 
 
 class _Roster:
-    """Two panel queries: one formula of 4 identities (truth row 2), one of 300 (truth row 150)."""
-
     def __init__(self):
         from types import SimpleNamespace
 
@@ -865,7 +775,6 @@ class _Roster:
 
 
 def _answers(keys):
-    """A panel's input queries 5 and 3: their numbering is neither the roster's qid nor its `local`."""
     return pl.DataFrame({"qid": pl.Series([5, 3], dtype=pl.UInt32), "key": keys})
 
 
@@ -890,8 +799,6 @@ def test_roster_rows_refuse_truths_that_do_not_pair_with_the_answers(keys):
 
 
 class _Spectra:
-    """Three spectra: 4 peaks, none, and one at the store's 512-peak limit."""
-
     def __init__(self):
         rng = np.random.default_rng(0)
         lens = np.array([4, 0, 512])
@@ -934,10 +841,6 @@ def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
 
 
 def test_a_count_plan_makes_counts_host_checks(tmp_path):
-    """`count_plan` (`count`'s every step before the GPU, `score --check`'s): a count its count.json records under
-    this basis is reused only if it holds exactly the read set's instances (22957 failed on that after 9.7 h
-    queued); one it does not record is counted, less what an edge base holds; a non-kinetics network has no count.
-    `count` follows the plan: with every instance in the base it counts none, and its count is then reused."""
     kin, other = dataclasses.replace(OConfig(), emission="kinetics"), dataclasses.replace(OConfig(), emission="pair")
     adducts, corpus = ("[M+H]+",), tuple(ev.otrain.corpus_adducts())
     (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
@@ -971,8 +874,6 @@ def test_a_count_plan_makes_counts_host_checks(tmp_path):
 
 
 def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  # noqa: F811
-    """`score --check` keys each table once for all its networks: a read set's instances are every cell against its
-    query's spectra, whatever `cands` units it is cut into (one query here is longer than any width's unit)."""
     store, ps, _, _ = toy
     _, tables = toy_tables(toy, tmp_path)
     for cells, _ in tables.values():
@@ -982,9 +883,6 @@ def test_a_read_sets_instances_do_not_depend_on_the_unit_width(toy, tmp_path):  
 
 
 def test_score_check_runs_the_reads_checks_on_the_host(toy, tmp_path, monkeypatch, deny_cuda):  # noqa: F811
-    """`score(check=True)` builds the networks and each table's read set and plans its count, touching no GPU and
-    writing nothing: it passes on a count of the read set's instances and refuses one of other instances, as the
-    read itself would only after its queue wait."""
     store, ps, _, _ = toy
 
     def gpu(*a, **k):

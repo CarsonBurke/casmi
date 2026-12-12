@@ -1,5 +1,3 @@
-"""Composition losses on addresses retained under both admission policies."""
-
 import json
 
 import numpy as np

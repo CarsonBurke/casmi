@@ -1,5 +1,3 @@
-"""Independent assembly adapter checks. Parameter matrices and candidate rows here are synthetic."""
-
 import hashlib
 import io
 from pathlib import Path

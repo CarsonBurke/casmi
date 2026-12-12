@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Score a strict, unlabelled run_v33_serve.py --export-slates directory with panel numerics.
-
-The export is bound to the Pass-1 checkpoint. Run it again for a different Forward model.
-No catalogue, generation assets, answer key, or previous serving predictions are read.
-Historical v8 slates are an optional, separate Rule-4 diagnostic invocation.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -49,7 +42,6 @@ from scripts.v33.eval_joint_v33_panel import (  # noqa: E402
 
 
 def verify_export(root: Path, ckpt: Path, *, training_cache: dict[str, str] | None = None) -> dict[str, Any]:
-    """Verify all files, including mutable store indices and data, before deserializing."""
     path = root / "receipt.json"
     receipt = json.loads(path.read_text())
     if receipt["version"] != 1 or receipt["assembly_only"] is not True:
@@ -88,7 +80,6 @@ def _check_shard(bags, metas, cache, spectra, receipt) -> None:
 
 
 def _verified_empty_support(receipt: dict[str, Any], spectra: PackedSpectra) -> list[str]:
-    """Only an explicitly attested catalogue miss may lack a scored bag."""
     if "catalogue_exclusions_sha256" not in receipt["provenance"]:
         if "empty_support" in receipt or "empty_scan_ids" in receipt:
             raise ValueError("Empty support requires catalogue replay")
@@ -147,7 +138,6 @@ def _same_slate_check(g: pl.DataFrame, out: dict[str, np.ndarray], ref: dict[str
 def score_shard(
     model, bags, metas, ms, spectra, key_rows, *, check_serving: bool, amp_dtype, audit_stages: bool = False,
 ):
-    """Use the panel reference scorer with full slates. Never pass targets into either model."""
     if any(b.target != -1 or np.any(m["is_true"]) for b, m in zip(bags, metas, strict=True)):
         raise ValueError("Replay scoring requires unlabelled bags")
     uids = [m["query_id"] for m in metas]
@@ -204,7 +194,7 @@ def score_shard(
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--export-dir", type=Path)
     source.add_argument("--historical-bags", type=Path)

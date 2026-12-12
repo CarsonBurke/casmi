@@ -1,5 +1,3 @@
-"""Frozen V5 geometry controls on small synthetic evidence and nonzero projections."""
-
 import numpy as np
 import pytest
 import torch

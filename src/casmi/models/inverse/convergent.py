@@ -1,15 +1,7 @@
-"""Physical-parent selection independent of repeated rows, sites and symmetric spellings."""
-
 import numpy as np
 
 
 def distinct_top(score, skeleton, positions, budget):
-    """Take all equations down through the kth distinct heavy skeleton, including ties.
-
-    Duplicated parents cannot shrink the beam. Alternative equations from a shared
-    skeleton remain available, but never count as distinct independent parents.
-    A missing skeleton is never counted.
-    """
     if budget < 0:
         raise ValueError("negative distinct parent budget")
     if not budget or not len(positions):
@@ -37,7 +29,6 @@ def distinct_top(score, skeleton, positions, budget):
 
 
 def choose(score, skeleton, natural, width, extra):
-    """Global parents followed by additional natural-product skeletons."""
     if not (score.shape == skeleton.shape == natural.shape and score.ndim == 1 and np.isfinite(score).all()):
         raise ValueError("invalid measured equations")
     primary = distinct_top(score, skeleton, np.arange(len(score)), width)
@@ -49,7 +40,6 @@ def choose(score, skeleton, natural, width, extra):
 
 
 def physical(sid, shift, size):
-    """An equation can have many owners. Canonical expansion is performed once."""
     if not (sid.shape == shift.shape and (sid >= 0).all() and (shift >= 0).all() and (shift < size).all()):
         raise ValueError("invalid graph or displacement")
     return sid.astype(np.int64) * size + shift

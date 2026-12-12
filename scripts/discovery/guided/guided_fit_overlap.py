@@ -1,5 +1,3 @@
-"""Measure structural resemblance to the first live listed candidate in exposed W1."""
-
 import numpy as np
 import polars as pl
 from casmi import usage

@@ -1,18 +1,3 @@
-"""Forward-only FiLM/pair MLP and row log-sum-exp for sorted read pairs.
-
-No pair-sized activation reaches global memory. Fixed pair tiles gather projected
-fragments, run both matrix products and reduce contiguous formula rows. Only the
-first/last row of each tile survives into a much smaller reduction level. Repeating
-that reduction balances even an all-padding batch without floating-point atomics.
-
-The CUDA path takes power-of-two widths >= 16 (the model's d_pair) and fp32 parameters, with bf16 hidden
-linear boundaries under CUDA autocast. CPU dispatch runs the original torch
-sequence, including its native autocast behavior. Call under no_grad/inference_mode:
-this operator deliberately has no backward. Pointwise FMA contraction matches
-the compiled torch read: disabling it can cross bf16 rounding boundaries before
-the hidden linear, amplified by LayerNorm and the trained output head.
-"""
-
 from __future__ import annotations
 
 import math
@@ -37,12 +22,6 @@ def _segadd(ka, va, kb, vb):
 def _store_segments(keys, values, OUT, NEXT_KEYS, NEXT_VALUES, N: tl.constexpr,
                     R: tl.constexpr, ITEMS: tl.constexpr, BI: tl.constexpr,
                     B: tl.constexpr, FINAL: tl.constexpr):
-    """Emit complete segments and two boundary records, in sorted order.
-
-    Equal first/last keys use one nonzero record and a zero second record. Every
-    row is written exactly once, at the level where its full segment fits a tile.
-    Keys R are the masked tail and never write OUT.
-    """
     block = tl.program_id(0)
     lane, col = tl.arange(0, B), tl.arange(0, BI)
     _, sums = tl.associative_scan((tl.broadcast_to(keys[:, None], (B, BI)), values), 0, _segadd)
@@ -152,11 +131,6 @@ def pair_lse_reference(projected: torch.Tensor, gamma: torch.Tensor, beta: torch
                        norm_bias: torch.Tensor, out_weight: torch.Tensor, out_bias: torch.Tensor,
                        pair_frag: torch.Tensor, pair_row: torch.Tensor, row_spec: torch.Tensor,
                        eps: float = 1e-5, cap: float = LOGIT_CAP) -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact torch sequence replaced by pair_lse; also return detached raw absmax.
-
-    This remains differentiable as an accuracy oracle. Only the public fused
-    operator rejects grad-enabled calls. Empty pair sets have raw absmax zero.
-    """
     spec = row_spec[pair_row]
     h = projected[pair_frag] * (1 + torch.tanh(gamma[spec])) + beta[spec]
     h = F.gelu(h)
@@ -225,15 +199,6 @@ def pair_lse(projected: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor,
              norm_bias: torch.Tensor, out_weight: torch.Tensor, out_bias: torch.Tensor,
              pair_frag: torch.Tensor, pair_row: torch.Tensor, row_spec: torch.Tensor,
              eps: float = 1e-5, cap: float = LOGIT_CAP) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return (row_logits [R, ITEMS] fp32, detached scalar raw-logit absmax).
-
-    pair_row must be nondecreasing and in [0,R); empty rows give -inf. All pairs,
-    including padding at row R-1, count. Valid pair_frag and row_spec indexes are
-    required. The checks below inspect metadata only, so capture never host-syncs.
-    CUDA supports fp32 and CUDA bf16 autocast; its parameters/FiLM stay fp32.
-    Gamma/beta may be chunks of a wider conditioning tensor (strided dim 0).
-    CPU uses the exact original torch sequence and supports arbitrary widths.
-    """
     floats = (projected, gamma, beta, weight, bias, norm_weight, norm_bias, out_weight, out_bias)
     indexes = (pair_frag, pair_row, row_spec)
     if torch.is_grad_enabled() and any(t.requires_grad for t in floats):

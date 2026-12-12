@@ -1,5 +1,3 @@
-"""Only fixtures. The separate parity harness runs the actual archived FoldA on CPU."""
-
 import json
 from types import SimpleNamespace
 

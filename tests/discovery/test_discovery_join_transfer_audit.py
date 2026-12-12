@@ -1,5 +1,3 @@
-"""Reference comparison of the FIT-only confounding diagnostic to explicit score matrices."""
-
 import numpy as np
 
 from scripts.discovery import join_transfer_audit as audit

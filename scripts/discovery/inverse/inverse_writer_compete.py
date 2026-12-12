@@ -1,5 +1,3 @@
-"""Raw and exact-deduplicated catalogue competition for one fixed inverse."""
-
 import numpy as np
 from numba import njit
 
@@ -33,7 +31,6 @@ def digests(keys):
 
 
 def duplicates(keys, physical, identity, columns):
-    """Check every digest contact against an actual catalogue certificate."""
     existing = identity[physical]
     order = np.argsort(existing)
     existing = existing[order]
@@ -51,7 +48,6 @@ def duplicates(keys, physical, identity, columns):
 
 
 def placement(mask, prices, rivals):
-    """Use canonical tie credit and separate stable physical rank, with DB first."""
     found = np.flatnonzero(mask)
     if not len(found):
         return np.zeros(8)

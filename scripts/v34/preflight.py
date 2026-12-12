@@ -1,10 +1,3 @@
-"""Stage and inspect a sealed diagnostic package of V34 matched readers.
-
-Stage in a repository checkout. The check command is standalone and needs only
-the package, its separately retained manifest SHA-256 and runtime libraries.
-A candidate is a separate directory. Its receipts are technical evidence only.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -25,8 +18,8 @@ FORWARD = "be0e1c8a9b0a58de0ed3f034be82b719be4074365afb7b87b069c2c030103bee"
 CONFIG = "545185cdbf6deda6c6d452c8158ea4e3bf5ff2cd8647760eafb338e459d33a3c"
 CALIBRATION = "82065f5997e7d04b5d74f5dca0d0a2ab6b3efaaccbb64a328a7fe96e2bf727eb"
 ISSUE = "b35f36adcdb1962c768e3950420b917f24d5271dadffca4391751ed4beaee8b7"
-GRID = "c2d3897d22e45d9775647827da5797a2bdb9c4ef2444a8493cfdcb77b9fc6da0"
-BACKEND = "57e7028ec5c7c51c2fbd2f1bbbd47c02d1dbf8f06b144625122bf677895868b3"
+GRID = "bf3734ce815b2d425e960b504c5ebd851088fff0cd20342c79e8f1e6b3ab60e0"
+BACKEND = "25b18060719604a7a781d4495eb7278af09f135c7d619e3c16f5900aa819be66"
 MODEL_DIR = "data/tmp/v34_model_20261211"
 ISSUE_DIR = "data/tmp/v34_issue_physical_20261211"
 FOLD = "runs/forward_v10_oof2fold/full/foldA/stage1"
@@ -54,7 +47,6 @@ def read(path, expected=None):
 
 
 def assets(root):
-    """Return only inference assets and lineage metadata, never prediction or label tapes."""
     fit = read(root / MODEL_DIR / "receipt.json", MODEL)
     issue = read(root / ISSUE_DIR / "receipt.json", ISSUE)
     physical = read(root / "data/tmp/v33_physical_correction_20261211/frozen.json", CALIBRATION)
@@ -146,7 +138,6 @@ def verify_inventory(root, expected):
 
 
 def stage(root, directory):
-    """Build the reader fixture only. Publication is atomic and never overwrites another tree."""
     repo = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repo))
     from scripts.kaggle.stage_v33_joint import _reflink_copy, collect_v33_import_closure
@@ -214,7 +205,6 @@ def stage(root, directory):
 
 
 def inspect(root, identity):
-    """Use no repository imports, editable packages or shared stores in the scoring subprocess."""
     root = root.resolve()
     manifest = verify_inventory(root, identity)
     with tempfile.TemporaryDirectory(dir=root.parent) as temp:
@@ -250,7 +240,6 @@ def inspect(root, identity):
 
 
 def check_parity(report):
-    """Replay groups follow scripts.kaggle.run_v33_gate2_replay, including denominator."""
     require(
         report.get("all_passed") is True and report.get("trained_checkpoint") is True,
         "missing complete trained replay",
@@ -302,7 +291,6 @@ def check_parity(report):
 
 
 def check_runtime(candidate, runtime, reader_id, assets):
-    """Verify the separate, deployable file tree. The fixture can never act as that tree."""
     require(
         runtime["schema"] == "casmi.v34.runtime.v1" and runtime["diagnostic_only"] is False,
         "expected a distinct runtime manifest",
@@ -336,7 +324,6 @@ def check_runtime(candidate, runtime, reader_id, assets):
 
 
 def check_ranks(candidate, data):
-    """Read only the unlabelled issuance and the matched population's exclusion summary."""
     n = data["n_queries"]
     require(
         data["schema"] == "casmi.v34.raw-ranks.v1"
@@ -373,7 +360,6 @@ def check_ranks(candidate, data):
 
 
 def deployment_gaps(candidate, result, files):
-    """Evaluate technical evidence only. Never submit or grant promotion."""
     missing = {
         "runtime_manifest.json": "raw runner, retrieval, feature projection, ranker, kernel and offline dependencies",
         "eligible_ranks.json": "raw, eligible complete rankings and independent OOF evidence",
@@ -410,7 +396,7 @@ def deployment_gaps(candidate, result, files):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     command = p.add_subparsers(dest="mode", required=True)
     build = command.add_parser("stage", help="Create a new diagnostic-only package")
     build.add_argument(

@@ -1,4 +1,3 @@
-"""Compare bounded chemistry selection against exhaustive metric-key selection."""
 import math
 
 import numpy as np

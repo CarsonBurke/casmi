@@ -1,29 +1,3 @@
-"""S, the structure trunk: per candidate and query-free, the molecule's atom and fragment states, its formula rows
-and lattice rows, and per row and adduct class the kinetic numbers the emission reads
-(`docs/history/omni-model-2026-11-15.md`, "The network"; target design, sections 3-5). Owner: the S builder.
-
-The trunk is fwd-v2's fragment encoder (`FragmentEncoder`: graph transformer, fragment pooling, the cut and formula
-blocks, the fused kernels; `casmi.forward.model.FragmentEncoding`'s computation, not a copy), named as in
-`ForwardModel`, so the encoder's keys of a fwd-v2 checkpoint load into it as they are (`OmniModel.load_forward`).
-fwd-v2's pair head is not here: it is E's control form (`casmi.omni.emission.PairHead`).
-
-New here (the builder's): `RowHead`, per formula row its kinetic numbers and state from the fragment slot states
-pooled to their formulas (fragments pool to formula rows before anything spectrum-dependent: ~262 rows against
-~638 fragments a molecule); `LatticeHead`, per lattice row the factorised rearrangement path psi(c) x e(u, a) in the
-same layout, so E normalises fragment and lattice rows together and a predicted-but-missing ion is paid for.
-
-Lattice rows (the lead's layout, `contracts.OmniShape.lattice`): per instance (molecule x spectrum slot), only the
-subformulas of the molecule's formula that annotate an observed peak of that spectrum and that no fragment row
-reaches (the selected rows), then a uniform sample of the rest of the lattice (the sampled rows, which stand for
-all the unobserved lattice mass in E's normaliser, weighted by `contracts.lattice_index`'s lattice_logw), both
-enumerated on the host by the collator (`casmi.omni.lattice`, this builder's, torch-free; `contracts` fixes the
-fields). A row's numbers depend on (c, u, a) only, never on the spectrum that selected or drew it, so one function
-scores both kinds; a lattice row fills only its instance's adduct-class block (`LatticeHead`'s `adduct_class`).
-
-C1 holds here by construction of the objective, not of S: the rows carry the molecule state (rung 2's head adds it
-to every formula row), and the donor-centred matching cancels whatever S says about c alone.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -46,17 +20,9 @@ from casmi.omni.lattice_norm import CONSTANTS, ExactLatticeNorm, constants, latt
 
 
 class FragmentEncoder(FragmentEncoding, nn.Module):
-    """fwd-v2's trunk alone (module docstring): `forward(batch)` is `fragment_states`, the fragment slot states
-    (slots, out_dim) at the autocast dtype (after optional intra-molecule `frag_proj` + `frag_set` cascade
-    context under the kinetics emission) and the molecule states (mols, d_model)."""
-
     output_layers: tuple[nn.Linear, ...] = ()
 
     def __init__(self, cfg: ForwardConfig, build: bool = True, *, with_cascade: bool = False):
-        """`build` False: the modules come from `casmi.forward.model.build_forward` (`OmniModel`: rung 1's stream,
-        interleaved with the pair head's). `with_cascade`: carry `frag_proj`, `frag_set` and `cascade_byte_table`
-        on the encoder itself (used under `emission="kinetics"` when `cfg.frag_layers > 0`, where `PairHead` is
-        not kept)."""
         super().__init__()
         self.cfg = cfg
         self.frag_proj: nn.Linear | None = None
@@ -90,7 +56,6 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
             self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
 
     def attach_cascade(self, pair: PairHeading) -> None:
-        """Adopt `pair`'s `frag_proj`, `frag_set` and `cascade_byte_table` built in `build_forward`'s RNG stream."""
         if not self.cfg.frag_layers:
             return
         self.frag_proj = pair.frag_proj
@@ -130,16 +95,6 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
 
 
 class RowHead(nn.Module):
-    """Per formula row: ROW_TERMS kinetic numbers (`casmi.omni.contracts.RowTerms`: per adduct class alpha, kappa,
-    E; eta; w) and a d_row state, from the slot states pooled to their formula (`structure_index`'s slot_formula),
-    the formula's composition and its molecule's state. Rung 2's `FormulaKinetics`
-    (`.worktrees/rung2/src/casmi/forward/model.py`) is the form: multi-head attention pooling with bounded scores
-    (exp(s) needs no per-formula max), the pooled state, the composition and the slot count, and the molecule state
-    each projected to d_row, a narrow MLP (the row state), and the output projection, zero (every item starts
-    uniform) and float32 (bf16 logits quantise at ~.05 nats, the size of close isomers' gaps). The pooling sums
-    are `segment_pool`'s, float32 and deterministic.
-    `terms` False (the pair emission, which reads no kinetic numbers): the state alone, no output projection."""
-
     def __init__(self, d_model: int, d_row: int, heads: int, terms: bool = True, *, d_frag: int | None = None):
         super().__init__()
         df = d_model if d_frag is None else d_frag
@@ -161,8 +116,6 @@ class RowHead(nn.Module):
 
     def forward(self, frag: torch.Tensor, glob: torch.Tensor, batch: dict[str, torch.Tensor],
                 index: dict[str, torch.Tensor]) -> tuple[torch.Tensor | None, torch.Tensor]:
-        """(formulas, ROW_TERMS) float32 (None without `terms`) and (formulas, d_row): `frag` (slots, d_model), `glob` (mols, d_model),
-        `batch` the expanded batch (its formula_vec), `index` `structure_index`'s."""
         dev = frag.device.type
         fv = batch["formula_vec"].float()
         U = fv.shape[0]
@@ -188,17 +141,6 @@ class RowHead(nn.Module):
 
 
 class LatticeHead(nn.Module):
-    """Per lattice row (module docstring), the kinetic numbers through the factorised path: a molecule factor
-    psi(c) (d_psi, from its state) times a row factor e(u, a) (d_psi, from u's composition, its complement M - u in
-    the molecule's formula M, its mass share and the instance's adduct class a), so the structure dependence is one
-    vector per molecule and the cost one small product per row. h = psi(c) * e(u, a) gives the row's class-a block
-    (alpha, kappa, E), written into block a of the RowTerms layout (the other classes' blocks 0: no instance reads
-    them), its eta and w, and its d_row state; selected and sampled rows alike, and the unseen lattice through the
-    exact normaliser (`norm`, `casmi.omni.lattice_norm`), which reads these same weights. Output projections start
-    at zero and run in float32, as `RowHead`'s.
-    `adducts`: rung 2's `adduct_tables` of the vocabulary (each adduct's class, carrier, precursor delta).
-    `state` False (neither R nor G runs): no state projection, which nothing would train."""
-
     def __init__(self, d_model: int, d_row: int, d_psi: int, adducts: dict[str, np.ndarray], state: bool = True):
         super().__init__()
         self.d_model, self.d_row, self.d_psi = d_model, d_row, d_psi
@@ -223,15 +165,11 @@ class LatticeHead(nn.Module):
             nn.init.zeros_(layer.bias)
 
     def factor(self, glob: torch.Tensor) -> torch.Tensor:
-        """psi(c) (mols, d_psi) float32 from the molecule states."""
         with torch.autocast(glob.device.type, enabled=False):
             return self.psi(glob.float())
 
     def rows(self, psi: torch.Tensor, u: torch.Tensor, mass: torch.Tensor, M: torch.Tensor, mol: torch.Tensor,
              cls: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """(n, ROW_TERMS) float32 and (n, d_row) (None without `state`) of rows u (n, ELEMENTS) with masses (n,)
-        float64 of molecules `mol` with formulas M (n, ELEMENTS) under adduct classes `cls`; rows not `valid` read
-        0, whatever their bytes (a product with the mask would keep a NaN and its gradient)."""
         C = len(ADDUCT_CLASSES)
         with torch.autocast(psi.device.type, enabled=False):
             u = torch.where(valid[:, None], u, 0).float()
@@ -249,10 +187,6 @@ class LatticeHead(nn.Module):
 
     def forward(self, psi: torch.Tensor, v: dict[str, torch.Tensor], shape: OmniShape, formula_vec: torch.Tensor,
                 index: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """(lattice, ROW_TERMS) float32 and (lattice, d_row) (None without `state`): the batch's lattice rows, selected
-        and sampled (`v`'s lattice, lattice_mass, i_spec, s_adduct; `index` `structure_index`'s with
-        `contracts.lattice_index`'s: each row's instance and molecule, each instance's own formula; `formula_vec` the
-        batch's formulas, the complement's reference), under the molecule factors `psi` (`factor`)."""
         S = shape.spectra
         valid = index["lattice_valid"]
         inst = index["lattice_inst"].clamp(max=S - 1)
@@ -262,7 +196,6 @@ class LatticeHead(nn.Module):
 
     def norm(self, psi: torch.Tensor, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], shape: OmniShape,
              index: dict[str, torch.Tensor]) -> ExactLatticeNorm:
-        """The batch's exact unseen-lattice normaliser (`contracts.LatticeNorm`) over these weights."""
         tables = {"carrier": self.adduct_carrier, "has_carrier": self.adduct_has_carrier, "delta": self.adduct_delta}
         tables |= {k: getattr(self, f"norm_{k}") for k in CONSTANTS}
         box = lattice_box(batch, v, index, tables, psi.shape[0], shape.lattice_box, shape.lattice_combos)
@@ -270,10 +203,6 @@ class LatticeHead(nn.Module):
 
 
 class Structure(nn.Module):
-    """S (module docstring). `kinetics`: the emission reads kinetic numbers (`RowHead`); `lattice`: lattice rows
-    too; `row_state`: S must emit row states (R or G runs); `encoder` a trunk built elsewhere (`OmniModel`'s, in
-    rung 1's stream), else its own."""
-
     def __init__(self, model_cfg: ForwardConfig, kinetics: bool, lattice: bool, row_state: bool, d_row: int,
                  d_psi: int, adducts: dict[str, np.ndarray] | None = None, encoder: FragmentEncoder | None = None):
         super().__init__()
@@ -293,21 +222,16 @@ class Structure(nn.Module):
             self.lattice = LatticeHead(d, d_row, d_psi, adducts, row_state) if lattice else None
 
     def state_only(self) -> list[nn.Module]:
-        """The submodules only the row states reach, so only R's and G's losses train them (`OmniModel.param_sets`):
-        the whole row head under the pair emission (it reads no kinetic numbers), the lattice's state projection."""
         out = [self.rows] if self.rows is not None and not self.kinetics else []
         return out + ([self.lattice.state] if self.lattice is not None and self.lattice.state is not None else [])
 
     @property
     def output_layers(self) -> tuple[nn.Linear, ...]:
-        """Output projections Muon leaves to AdamW (`casmi.forward.train.hidden_matrices`' rule)."""
         heads = [m for m in (self.rows, self.lattice) if m is not None]
         return tuple(layer for h in heads for layer in h.output_layers)
 
     def forward(self, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor], shape: OmniShape,
                 index: dict[str, torch.Tensor] | None) -> StructureOut:
-        """`batch`: the expanded batch (`gpumatch.expand`'s two dicts merged, index fields int64); `v` the host
-        fields; `index` `structure_index`'s, with `lattice_index`'s where lattice rows run."""
         frag, glob = self.encoder(batch)
         if self.rows is None:
             return StructureOut(frag, glob)

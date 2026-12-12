@@ -1,10 +1,3 @@
-"""Strictly masked, development-only Writer V5 proposal replay.
-
-The input release has no labels. Canonical keys and fingerprints are cached on
-the exact emitted drawing before the run. Native rank orders the append only.
-It is never supplied to the model. The ordinary candidate prefix is immutable.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -101,7 +94,6 @@ FEATURE_DTYPE = np.dtype([("molecule_id", "S20"), ("rank", "u1"), ("key", "S14")
 
 
 def _features(offers: pl.DataFrame, values: np.ndarray) -> np.ndarray:
-    """The isolated process never consults a corpus cache for writer rows."""
     if (
         values.dtype != FEATURE_DTYPE
         or values.shape != (len(offers),)
@@ -125,8 +117,6 @@ class _Proposal:
 
 @dataclass(frozen=True, slots=True)
 class WriterOffers:
-    """One immutable measured proposal list for each raw acquisition."""
-
     _queries: Mapping[str, tuple[_Proposal, ...]]
     _acquisitions: bytes
     _keys: Mapping[str, str]
@@ -182,7 +172,6 @@ class WriterOffers:
         return canonical
 
     def append(self, uid: str, assembly: dict[str, Any], mk_fn: Callable, scorer: Any) -> list[str]:
-        """Append the canonical set difference after every other proposal source."""
         group = self._queries[uid]
         if not group:
             return []

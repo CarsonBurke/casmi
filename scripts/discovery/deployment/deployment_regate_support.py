@@ -1,5 +1,3 @@
-"""Map four new diagnostic orders to previous corrections or a shared physical request."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -30,7 +28,6 @@ def keys(owner, sid):
 
 
 def locate(sorted_keys, sought):
-    """Return positions in the requested inventory only, skipping unrelated old rows."""
     if len(sorted_keys) == 0:
         return np.empty(0, np.int32), np.empty(0, np.int32)
     at = np.searchsorted(sorted_keys, sought).clip(max=len(sorted_keys) - 1)
@@ -39,7 +36,6 @@ def locate(sorted_keys, sought):
 
 
 def canonical(views, n, width):
-    """Verify each repeated drawing has one immutable formula and raw score address."""
     axes = []
     order = (issuer.ORIGINAL, *ARMS)
     for arm in order:
@@ -78,7 +74,6 @@ def canonical(views, n, width):
 
 
 def index_role(views, n, shift, width=WIDTH):
-    """Use -1 for padding, -2-col for old exposure, positive or zero for new addresses."""
     unique, prior, back, axes = canonical(views, n, width)
     keep = prior <= 0
     added = prior < 0

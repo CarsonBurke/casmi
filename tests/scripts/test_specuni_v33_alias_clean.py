@@ -1,5 +1,3 @@
-"""Unit tests for `SpecUni v33-AliasClean` fail-closed input audit and `su33_*` allowlist."""
-
 from __future__ import annotations
 
 import hashlib

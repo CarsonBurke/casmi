@@ -16,7 +16,6 @@ PEAKS = ((65.039, 10544.0), (77.0386, 900559.0), (109.0107, 195974.0))
 
 
 def row(title: str, smiles: str, adduct: str, energies: str, peaks=PEAKS) -> dict:
-    """A spectrum as the release files it: strings throughout, the precursor that of the adduct's ion."""
     mol = Chem.MolFromSmiles(smiles)
     return {"title": title, "pepmass": f"{parse_adduct(formula_adduct(adduct)).ion_mz(ExactMolWt(mol)):.6f}",
             "adduct": adduct, "collision_energies": energies,

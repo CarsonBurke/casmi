@@ -1,5 +1,3 @@
-"""Judge-only export of the three previously audited acquisition exposures."""
-
 import hashlib
 import json
 from pathlib import Path

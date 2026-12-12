@@ -1,5 +1,3 @@
-"""Read the sealed TRAIN-only continuation of the uniform catalogue sample."""
-
 from __future__ import annotations
 
 import hashlib
@@ -94,7 +92,6 @@ def load(bank, *, verify_bits=False):
 
 
 def address_maps(bank, order):
-    """Translate old logical slots to physical bit rows. The terminal slot pads every pass."""
     offsets, groups, base = rotation_plan.check_order(bank, order)
     lengths = np.diff(bank.off)
     tails = np.diff(offsets) - lengths

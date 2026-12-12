@@ -1,4 +1,3 @@
-"""Lossless mask representation: byte values, positions, striding and padding."""
 import numpy as np
 import pytest
 import torch
@@ -71,12 +70,6 @@ def test_full_production_shape_compiled_captured_byte_decode_is_exact():
 
 @pytest.mark.gpu
 def test_nonzero_alternative_head_matches_frozen_boolean_head_outputs_and_gradients(monkeypatch):
-    """The packed alternative masks give the frozen fast_v3 head's (boolean atoms) outputs and gradients. The frozen
-    head predates the last block run for the condition token alone (972a9107; `test_inverse_cross_head` checks it
-    against the full stack), so both heads run every block whole: what differs is the mask representation alone,
-    and the outputs agree bit for bit (job 24104). With the shortcut on, the bf16 read-out state moves by up to
-    8.8e-3 (other GEMM shapes, other accumulation orders), within either path's own bf16 error against float32
-    (1.1e-2 frozen, 1.2e-2 shortcut)."""
     import importlib.util
     import sys
     from pathlib import Path

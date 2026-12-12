@@ -1,5 +1,3 @@
-"""Compare the signed sketch to uncompressed held-family ion transfer in paired margins."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def target_margins(bits, group, folds, difference, sketch, *, chunk=2048):
-    """Distribute each d or P Pᵀ d through centering and the transfer expression."""
     axes = np.concatenate((difference, (difference @ sketch) @ sketch.T), axis=0)
     raw = np.empty((len(bits), len(axes)), dtype=np.float32)
     for lo in range(0, len(bits), chunk):
@@ -68,7 +65,6 @@ def pooled(x, recipient, target):
 
 
 def physical(ions, recipient, target, *, chunk=384):
-    """Only target-reachable coordinates need first and second moments."""
     active = recipient.ne(0).any(0).nonzero().flatten()
     q = recipient[:, active].bfloat16().float()
     moment = torch.zeros((len(active), target.shape[1]))

@@ -1,5 +1,3 @@
-"""Time the authenticated FIT source through a full no-label gradient replay."""
-
 from __future__ import annotations
 
 import json

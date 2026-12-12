@@ -1,5 +1,3 @@
-"""Miniature synthetic release. No archived tape or answer files."""
-
 import numpy as np
 import polars as pl
 import pytest

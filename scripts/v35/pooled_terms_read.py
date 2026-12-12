@@ -1,5 +1,3 @@
-"""Post-issue measurements only. No new scores leave the judge."""
-
 from __future__ import annotations
 
 import json
@@ -82,7 +80,6 @@ def read():
 
 
 def clean_masks(c, masks, gates):
-    """Owner and endpoint exposure are joint requirements for each lineage."""
     channels = {}
     for name in ("forward", "response"):
         owners, keys = (masks[f"{name}_{axis}"] for axis in ("owner", "endpoint"))
@@ -92,7 +89,6 @@ def clean_masks(c, masks, gates):
 
 
 def coverage(c, channels, clean):
-    """Counts by actual drawing origin and by retained proposer support."""
     from scripts.v34.slate_prior import SOURCES
 
     slices = {"all": np.ones_like(c.generated), "catalogue": ~c.generated, "generated": c.generated}

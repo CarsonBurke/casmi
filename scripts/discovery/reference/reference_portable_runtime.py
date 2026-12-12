@@ -1,5 +1,3 @@
-"""Portable measured identity evidence, independent of the candidate energy model."""
-
 from __future__ import annotations
 
 import hashlib
@@ -31,7 +29,6 @@ def digest(path):
 
 
 def load_index(root, pin):
-    """No project filesystem, corpus, identity cache or access to answers required."""
     root = Path(root)
     blob = (root / "manifest.json").read_bytes()
     require(hashlib.sha256(blob).hexdigest() == pin, "unknown measured index")
@@ -83,7 +80,6 @@ def load_index(root, pin):
 
 
 def observations(path):
-    """Every measured acquisition is eligible to veto a contact, including unsupported carriers."""
     cols = [
         "molecule_id",
         "precursor_mz",
@@ -133,7 +129,6 @@ def observations(path):
 
 @njit(cache=True, parallel=True)
 def contacts(owner, local, starts, raw, clean, peaks, full, trimmed, reference):
-    """Symmetric cross-carrier screen. Rows already share a nominated identity."""
     result = np.zeros(len(local), np.uint8)
     for i in prange(len(local)):
         d = local[i]
@@ -189,7 +184,6 @@ def boundaries(donors, selection):
 
 
 def evaluate(index, q, n):
-    """Bound working storage independently of query and database sizes."""
     rows = np.arange(len(q.pmz))
     full = match._prepare(rows, q.native, q.pmz)
     trimmed = full if q.native is q.clean else match._prepare(rows, q.clean, q.pmz)
@@ -253,7 +247,6 @@ def measure(index, q, allowed=None):
 
 
 def address(index, table, bank):
-    """Join all canonical representatives under exactly the active bank and exclusions."""
     require(np.array_equal(table.ids, bank.ids), "query order drift")
     routes = bank.search.routes
     active = bank.selected
@@ -295,7 +288,6 @@ def scores(table, weights):
 
 
 def increment(table, opportunity, edges, chosen, energy, prior):
-    """Access log-odds for an arbitrary K-column physical readout without branch labels."""
     require(
         0 < prior < 1
         and chosen.sid.shape == energy.shape == chosen.positions.shape
@@ -327,13 +319,6 @@ def increment(table, opportunity, edges, chosen, energy, prior):
 
 
 def conditional_tail(total, peaks, null):
-    """Log tail evidence under one-sided excess, using finite-sample null ranks.
-
-    Under an exchangeable null, (1 + #null at least as high)/(m+1) is a
-    conservative p-value in each fixed peak stratum. Integrating a*p**(a-1)
-    for 0<a<1 gives an e-value without choosing a single alternative strength.
-    The index and query distribution can differ from this calibration set.
-    """
     require(total.shape == peaks.shape and not np.isnan(total).any(), "invalid access observations")
     bins = np.searchsorted(null.cuts, peaks)
     result = np.zeros(len(total))
@@ -350,7 +335,6 @@ def conditional_tail(total, peaks, null):
 
 
 def constrained(table, original, null):
-    """Require both predictive support and sufficient evidence against the empirical null."""
     upper = conditional_tail(original.total, table.peaks, null)
     new = np.minimum(original.total, upper)
     supported = np.isfinite(original.total)

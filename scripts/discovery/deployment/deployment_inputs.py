@@ -1,5 +1,3 @@
-"""Reader for an anonymous, detached acquisition projection for deployment only."""
-
 from __future__ import annotations
 
 import hashlib

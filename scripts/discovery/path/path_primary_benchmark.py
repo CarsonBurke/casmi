@@ -1,5 +1,3 @@
-"""Secondary and primary vector message efficiency on the same immutable input."""
-
 from __future__ import annotations
 
 import torch

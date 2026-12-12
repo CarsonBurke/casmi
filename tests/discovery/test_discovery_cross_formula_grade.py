@@ -1,5 +1,3 @@
-"""Synthetic exposure and calibration controls for cross-formula grading."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,4 +1,3 @@
-"""Candidate-only subgraph emissions and spectrum likelihood."""
 from __future__ import annotations
 
 import math
@@ -48,7 +47,6 @@ def exact_counts(soft: torch.Tensor, precursor: torch.Tensor) -> torch.Tensor:
 
 
 def breakdown_distribution(curve, noise_logit, valid, energy):
-    """Softmax over fragment slots and background at each requested energy."""
     a, rise, fall, onset, offset = curve.unbind(-1)
     e = energy[:, :, None]
     logits = a[:, None] + rise[:, None] * F.softplus((e - onset[:, None]) / 10)
@@ -58,7 +56,6 @@ def breakdown_distribution(curve, noise_logit, valid, energy):
 
 
 def scan_likelihood(peak_p, weight, known, latent_count):
-    """Mix known-CE ion probabilities, or marginalize a common scan-level latent CE."""
     n = known.sum(-1, keepdim=True).clamp_min(1)
     mixed = (peak_p[:, :-latent_count] * known[:, :, None]).sum(1) / n
     ramp_ll = (mixed.clamp_min(1e-25).log() * weight).sum(-1)
@@ -67,7 +64,6 @@ def scan_likelihood(peak_p, weight, known, latent_count):
 
 
 def ion_matches(peak_mz, ion_mz):
-    """Return the nearest centroid and its in-window mask, with no ion x peak array."""
     masses = ion_mz.flatten(1).contiguous()
     right = torch.searchsorted(peak_mz.contiguous(), masses, out_int32=True)
     left = (right - 1).clamp_min(0)
@@ -188,7 +184,6 @@ class NeuralMS(nn.Module):
 
 
 def alignment_loss(ions, mz, weight):
-    """Bidirectional mass supervision with narrow and broad Gaussian scales."""
     delta = ions.soft_mz.flatten(1)[..., None] - torch.where(weight > 0, mz, 1e4)[:, None]
     square = delta.square()
     carriers = (ions.soft_mz[..., :1] != ions.soft_mz[..., 1:]).any(-1)

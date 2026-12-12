@@ -1,5 +1,3 @@
-"""Prespecified all-seven means and refits on the frozen development shortlists."""
-
 import hashlib
 import inspect
 import json
@@ -25,7 +23,6 @@ CONDITIONAL = [("replacement", "old_scalar"), ("replacement", "direct"), ("augme
 
 
 def all_seven(rows):
-    """Use the signed TRAIN extension policy, preserving float64 accumulation."""
     require(
         hashlib.sha256(inspect.getsource(round_diversity.extend).encode()).hexdigest() == MEAN
         and tuple(round_diversity.grade.ARMS) == base.ARMS
@@ -43,7 +40,6 @@ def all_seven(rows):
 
 
 def substitute(menu, energy):
-    """Replace just the three score terms on matched designs, holding provenance and physics fixed."""
     x = menu.x["direct"]
     require(
         x.shape == (len(menu.owner), 16)

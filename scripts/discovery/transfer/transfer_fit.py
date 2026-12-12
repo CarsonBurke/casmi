@@ -1,5 +1,3 @@
-"""Fit a conditional error model using only other families from the same excluded search route."""
-
 from __future__ import annotations
 
 import argparse
@@ -129,7 +127,6 @@ def prepare_table(table, role):
 
 
 def accumulate(table, ids, cells, target):
-    """Compute one signed summary, streaming each donor exactly once."""
     total = None
     for ix in ids.split(DONOR_BATCH):
         chunks = []
@@ -285,7 +282,7 @@ def load(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "profile", "fit", "worker"])
     parser.add_argument("--pin")
     parser.add_argument("--sources")

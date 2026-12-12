@@ -1,5 +1,3 @@
-"""Only synthetic records and tiny tensors. No competition or development assets."""
-
 import json
 
 import numpy as np

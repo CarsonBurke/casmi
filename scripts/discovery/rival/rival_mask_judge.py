@@ -1,5 +1,3 @@
-"""Post-seal FIT-only graph grade of the blind parent-local prices."""
-
 import argparse
 import json
 

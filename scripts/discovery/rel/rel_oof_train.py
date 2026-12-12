@@ -1,9 +1,3 @@
-"""Cross-fit Structure on physical subsets of the FIT-only projection.
-
-The child process shares only the fixed catalogue between calls. Recompute
-both the owner moments and the complete optimizer trajectory for each role.
-"""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +23,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def project(inputs, role):
-    """Select complete owners and all of their scans before any derived quantities."""
     x = inputs.spectra.for_fit(role)
     ids = np.searchsorted(inputs.spectra.owners, x.owners)
     require(
@@ -54,7 +47,6 @@ def project(inputs, role):
 
 
 def schedule(groups, off):
-    """Retain global formula IDs so the original draws address the same physical rows."""
     ids, live = data.grouped_batches(groups, base.EPOCHS, chunk=isomer_fit.CHUNK)
     require(
         np.array_equal(
@@ -75,8 +67,6 @@ def schedule(groups, off):
 
 
 class Alternatives:
-    """One authenticated device upload, no spectra, target bits or fitted quantities."""
-
     def __init__(self):
         base.configure()
         bank = isomer_support.load()
@@ -108,8 +98,6 @@ def _alternatives():
 
 
 class Training(rotation_inputs.Training):
-    """Build the same training interface without computing a prior over withheld positives."""
-
     def __init__(self, inputs, fixed):
         ids = np.searchsorted(fixed.owners, inputs.spectra.owners)
         require(
@@ -135,7 +123,6 @@ class Training(rotation_inputs.Training):
 
 
 def run(role_path, expected, output):
-    """Only the physical parent can supply an output file descriptor. Profiling has none."""
     start = perf_counter()
     raw = role_path.read_bytes()
     require(data.sha(np.frombuffer(raw, np.uint8)) == expected, "changed role in worker")

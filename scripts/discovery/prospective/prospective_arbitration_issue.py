@@ -1,5 +1,3 @@
-"""Seal source evidence interventions before opening either exposed set of grades."""
-
 from copy import copy
 from pathlib import Path
 from time import perf_counter
@@ -23,7 +21,6 @@ LEVELS = {"0": 0.0, "h": 0.5, "1": 1.0}
 
 
 def change(p, aliases, sl):
-    """Change in source odds vs catalogue, before exposure and cross-channel alias resolution."""
     before = np.where(p.active[:, sl], p.base[:, sl], -np.inf)
     old = agency._sum(aliases.distinct(before), 1)
     new = agency._sum(aliases.distinct(before + p.between[:, sl]), 1)
@@ -40,12 +37,6 @@ def changes(p, alias):
 
 
 def recover(p, delta, known, c=1.0, w=0.0, *, arithmetic=False, strict=False, no_gain=False):
-    """Change baseline measurement response, leaving the absolute likelihood of extra paths intact.
-
-    In Posterior.price 'corrected' is read only in the W offset. W's pre-existing anchor is
-    volume-preserving and C's anchor is free. Apply the interventions *before* alias choice
-    and the shared within-composition normalizer. Never mutate the signed posterior.
-    """
     require(delta.shape == (len(p.base), 2) and 0 <= c <= 1 and 0 <= w <= 1, "bad recovery law")
     q = copy(p)
     start = p.width + p.k

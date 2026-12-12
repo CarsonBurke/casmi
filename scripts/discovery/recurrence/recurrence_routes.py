@@ -1,20 +1,3 @@
-"""Compact physical recurrence, shared by archived and newly projected incidences.
-
-Every qualifying pair is directly reciprocal on different acquisitions. A
-component may contain many such pairs. Each projected event represents exactly
-one (component, ordered molecular route, displacement), irrespective of how
-many distinct scans corroborate it. K1/K2 atom addressing stays native.
-
-The 10-byte profile layout is provisional until measured on FIT. Bytes 0..1
-are the little-endian component within owner. Bytes 2..4 preserve physical
-hit[1:4] with bit 7 of byte 2 set for K2. Byte 5 holds displacement (0,1,2
-for measured, +11.2334 mDa, -11.2334 mDa), two retained isotope bits and
-high two bits each of bytes 6,7 (mark ordinal within component and count of
-coherent acquisitions). Bytes 8,9 are signed joint-window fractions scaled
-to 127 and biased by 128, direct and complement at the strongest projected
-observation. Statistical dependence between these residuals is preserved.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -49,7 +32,6 @@ class Components(NamedTuple):
 
 
 def components(x, batch, carriers):
-    """Reuse the exact 39916 rule. Apply both shoulder exclusions symmetrically."""
     from scripts.discovery import observed_tail_components as paired
 
     ids, axis, _, links, _ = audit.plan(x, batch, carriers)
@@ -87,7 +69,6 @@ def components(x, batch, carriers):
 
 @njit(cache=True, inline="always")
 def route(h1, h2, h3, mode, isotope, adduct, sign, element):
-    """Pack a directed branch, excluding chemical aliases across differently assigned scans."""
     declared = bool(h1 & 16) if mode else bool(h3 & 8)
     carrier = 2 + int(adduct) if declared else int(sign < 0)
     species = int(element) + 1 if isotope else 0
@@ -113,7 +94,6 @@ def _grow(old):
 
 @njit(cache=True, inline="always")
 def _phase(d, c, measurement):
-    """Joint tight projection. The fixed displacements conserve d+c."""
     bits = 0
     if abs(d) <= measurement[3] and abs(c) <= measurement[4]:
         bits |= 1
@@ -219,7 +199,6 @@ def _flush(x, records, count, events, cursor):
 
 @njit(cache=True, nogil=True)
 def reference(rows, starts, width, row, incidence):
-    """Project preexisting signed measurements without a second chemical search."""
     first, second, occurrence, carrier, polarity, element = incidence
     x = scratch(row)
     records = np.empty((256, 6), np.int64)

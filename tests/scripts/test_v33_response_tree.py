@@ -1,5 +1,3 @@
-"""Small physical and adversarial controls for the single-scan tree."""
-
 import numpy as np
 import polars as pl
 import pytest

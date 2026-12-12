@@ -1,5 +1,3 @@
-"""Pair acquisition swaps and bound attenuation of each within-reader correction."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ from scripts.discovery.refit_model_data import require
 
 
 def linked(family, donor):
-    """The same spectrum can affect two owners. Bootstrap their families jointly."""
     ids = np.arange(len(family))
     result = grade.domains.family_union(family, np.r_[ids, donor], np.r_[ids, ids])
     require(np.array_equal(result, result[donor]), "donor split across clusters")
@@ -31,7 +28,6 @@ def linked(family, donor):
 
 
 def composition(formula, groups, donor, families):
-    """Actual composition after the frozen physical intervention, never available to matching."""
     moved = donor != np.arange(len(donor))
     exact = moved & (formula == formula[donor])
     desc = {}
@@ -56,7 +52,6 @@ def composition(formula, groups, donor, families):
 
 
 def scale_terms():
-    """Read only the learned scalar applied to the original price, no fit on historical labels."""
     proof = json.loads(checked(rel_reader_fit.ROOT / "fit/fit.json", swap.FIT).read_bytes())
     path = checked(Path(proof["parent"]["artifact"]), proof["weights"])
     states = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
@@ -69,7 +64,6 @@ def centered(x, start, owner):
 
 
 def relation(x, y, start, owner, left, right, eligible):
-    """One comparison per owner independent of the number of offered alternatives."""
     xy, xx, yy = (np.add.reduceat(a, start) for a in (x * y, x * x, y * y))
     denom = np.sqrt(xx * yy)
     corr = xy[eligible] / denom[eligible]
@@ -196,6 +190,6 @@ def main(pin):
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--issue", required=True)
     main(parser.parse_args().issue)

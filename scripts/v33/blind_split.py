@@ -1,15 +1,3 @@
-"""Freeze the Arm A fold-0 ranking check before selecting a joint checkpoint.
-
-Only development bags are materialized. The confirmation roster is fixed on
-source owners, *including retrieval misses*. Each later read must account for
-missing bags separately. This is a conditional ranking comparison. The
-upstream retriever used cross-fitting, so this cannot certify a blind test of
-the whole system.
-
-Run from the main tree via cpujob with --out-dir data/tmp/v33_blind_20261211.
-Use OUT/dev for --val-bags. Do not pass the original val directory.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -58,7 +46,6 @@ class Owner:
 def _forward_population(
     owners: pl.DataFrame, inputs: dict[str, str]
 ) -> tuple[np.ndarray, set[str], set[str]]:
-    """Reconstruct membership, including external scans, from the fixed-step checkpoint."""
     ckpt = torch.load(FORWARD, map_location="meta", weights_only=False)
     cfg = ckpt["config"]
     config = FORWARD.with_name("config.json")
@@ -181,7 +168,6 @@ def _source(inputs: dict[str, str]) -> tuple[dict[int, Owner], dict[int, Owner],
 def _bags(
     directory: Path, inputs: dict[str, str], fold: int, source: dict[int, Owner]
 ) -> Iterator[tuple[int, dict, dict]]:
-    """Use both canonical and raw candidate keys. Never load all shards together."""
     seen: set[int] = set()
     for path in sorted(directory.glob("bags_shard_*.pt")):
         digest = _sha(path)
@@ -211,7 +197,6 @@ def _bags(
 
 
 def _components(owners: dict[int, Owner]) -> Iterable[set[int]]:
-    """Transitive closure across formulas, skeletons, aliases and acquisitions."""
     index: dict[tuple[str, object], list[int]] = defaultdict(list)
     for i, owner in owners.items():
         index["formula", owner.formula].append(i)
@@ -249,7 +234,6 @@ def partition(
     dev_candidates: dict[int, set[str]],
     inconsistent: set[int],
 ) -> dict[int, str]:
-    """Allocate on the unfiltered owner roster. Retrieval success never selects a confirmation owner."""
     roles: dict[int, str] = {}
     for i, owner in owners.items():
         if owner.aliases & forward_keys:
@@ -369,7 +353,7 @@ def build(out: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", required=True, type=Path)
     out = parser.parse_args().out_dir.resolve()
     if out.exists():

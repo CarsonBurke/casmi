@@ -1,5 +1,3 @@
-"""Issue missing-formula proposals without observing label or membership outcomes."""
-
 import json
 from functools import lru_cache
 
@@ -32,7 +30,6 @@ def masses(raw, off):
 
 
 def offers(centers, prior, proposed):
-    """proposed holds (mass, cut votes) in the original series-product order."""
     out = np.full((3, 3), -1, np.int32)
     if not len(centers):
         return out

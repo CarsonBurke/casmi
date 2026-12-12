@@ -9,7 +9,6 @@ from casmi import disk
 
 
 def _shares(path: Path) -> bool:
-    """Whether every extent of `path` is shared with another file (FIEMAP's shared flag, as `filefrag` prints it)."""
     lines = subprocess.run(["filefrag", "-v", str(path)], check=True, capture_output=True, text=True).stdout.splitlines()
     extents = [line for line in lines if line.strip()[:1].isdigit() and ":" in line]
     return bool(extents) and all("shared" in line for line in extents)
@@ -27,8 +26,6 @@ def _can_reflink(where: Path) -> bool:
 
 @pytest.fixture
 def cow_dir(tmp_path):
-    """A directory on a filesystem that shares extents: the test's own where it can (not on tmpfs), else one under the
-    repository's .pytest_cache (the repository's filesystem); skips where neither can."""
     if _can_reflink(tmp_path):
         yield tmp_path
         return
@@ -78,8 +75,6 @@ def test_a_clone_shares_its_sources_extents_and_keeps_the_tree(cow_dir):
 
 @pytest.fixture
 def flat_dir(tmp_path):
-    """A directory on a filesystem that can't share extents: the test's own where it can't (a tmpfs /tmp), else one in
-    /dev/shm (tmpfs; an mlq job's /tmp may be on disk); skips where neither is."""
     if not _can_reflink(tmp_path):
         yield tmp_path
         return

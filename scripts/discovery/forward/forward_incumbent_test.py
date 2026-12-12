@@ -1,5 +1,3 @@
-"""Small overlap and margin fixtures for the retrospective comparisons."""
-
 import numpy as np
 import polars as pl
 

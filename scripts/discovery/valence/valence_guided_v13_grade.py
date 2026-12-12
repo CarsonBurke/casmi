@@ -1,5 +1,3 @@
-"""Resolve held-key availability and rank for the signed W1 hypothesis permutations."""
-
 import argparse
 
 import numpy as np

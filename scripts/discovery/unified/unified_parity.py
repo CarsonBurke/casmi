@@ -1,5 +1,3 @@
-"""Read physical cross-route contacts and split head margins, without changing rankings."""
-
 import json
 
 import numpy as np
@@ -16,7 +14,6 @@ SPLITS = (256, 768, 1024)
 
 
 def contacts(codes, existing, expected):
-    """Only accept a digest join when all matches are unambiguous and equal verified counts."""
     order = np.argsort(existing)
     sorted_ids = existing[order]
     lo = np.searchsorted(sorted_ids, codes)
@@ -27,7 +24,6 @@ def contacts(codes, existing, expected):
 
 
 def split(packed, query, total):
-    """Isomer('catalogue') concatenates a unit bit vector and a unit learned embedding."""
     active = np.unpackbits(packed, bitorder="big").astype(float)
     scale = np.sqrt(active.sum())
     require(scale > 0 and len(query) > len(active), "bad packed vector")

@@ -1,5 +1,3 @@
-"""Price the matched FP32 continuation on signed writer bags and score buckets."""
-
 import argparse
 from dataclasses import replace
 import json
@@ -47,7 +45,6 @@ def encode(model, formula, evidence):
 
 
 def read(model, groups, formula, memory, mask):
-    """Share differentiable FP32 cross projections across spellings and length buckets."""
     with torch.autocast("cuda", enabled=False):
         memory = memory.float()
         states = []
@@ -272,7 +269,7 @@ def profile():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     stage = ap.add_mutually_exclusive_group(required=True)
     stage.add_argument("--profile", type=Path)
     stage.add_argument("--fit", choices=("mle", "listwise"))

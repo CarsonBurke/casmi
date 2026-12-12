@@ -1,5 +1,3 @@
-"""Geometry, scan independence, mirrored direction and locked training folds."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

@@ -1,9 +1,3 @@
-"""Post-issue dependence diagnostic. Read only fixed scores, axes and eligibility bits.
-
-Eligibility never leaves this job. No rank lists, modified scores or owner-level
-records are written or offered to a judge.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -85,7 +79,6 @@ def _differences(groups, a, b):
 
 
 def restricted_variants(data, prior, model, edges, pool, retained, vertex):
-    """The identical rival deletion for order comparisons and metric bounds."""
     limited = checks.slot_mean(data, checks.potentials(data["scan_ids"], edges, vertex))
     return {
         "conditional": (model["conditional"], limited),
@@ -95,7 +88,6 @@ def restricted_variants(data, prior, model, edges, pool, retained, vertex):
 
 
 def report(data, prior, model, arrays, pool, eligible, retained):
-    """Keep the Direct score fixed. Only vary post-hoc rival inclusion in the two aggregations."""
     require(eligible.shape == data["start"].shape and eligible.dtype == np.bool_, "invalid owner flags")
     require(retained.shape == data["owner"].shape and retained.dtype == np.bool_, "invalid slot flags")
     require(
@@ -133,7 +125,7 @@ def report(data, prior, model, arrays, pool, eligible, retained):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     cli.add_argument("--domains", action="store_true", help="verify the registered domain correction")
     release = audit.CORRECTED if cli.parse_args().domains else audit.ORIGINAL
     with Scope() as scope:

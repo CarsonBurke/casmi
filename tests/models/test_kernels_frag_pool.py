@@ -1,12 +1,3 @@
-"""Queued CUDA checks for fragment pooling, including the padded-index contract.
-
-FP32 reductions may reorder up to O(tokens + slots) additions. The tolerances
-below allow their usual few-ULP absolute error near cancellation, with tighter
-relative error away from zero. BF16 outputs get one BF16 rounding allowance;
-atom-side derivatives are still compared in FP32. The implementation uses
-IEEE products, FP32 accumulation, and FP32 complement subtraction.
-"""
-
 import numpy as np
 import pytest
 import torch
@@ -18,7 +9,6 @@ pytestmark = pytest.mark.gpu
 
 
 def fragment_pool(*args, **kwargs):
-    """(mean_in, attn_in, mean_out): views of the kernel's packed (slots, 3d) output."""
     out = packed_pool(*args, **kwargs)
     return out.split(out.shape[-1] // 3, -1)
 
@@ -29,7 +19,6 @@ def reference(*args, **kwargs):
 
 
 def make_case(length=160, d=32, p=4, slots_per_chunk=19):
-    """Unsorted chunk rows, a row without chunks, signed high bits, and mol-0 padding."""
     rng = np.random.default_rng(53)
     rows, chunks = 4, 7
     chunk_row = np.array([2, 0, 1, 0, 2, 0, 0], dtype=np.int64)
@@ -170,7 +159,6 @@ def test_nonzero_numerator_at_denominator_clamp(scale):
 
 
 def test_single_atom_is_exact_fp32():
-    """There is no summation-order allowance for a one-edge pooling identity."""
     torch.manual_seed(193)
     h = torch.randn((1, 32, 64), device="cuda")
     v = torch.randn_like(h)
@@ -202,7 +190,6 @@ def test_pool_projection_parameter_gradients():
 
 
 def test_large_fragment_complement_against_float64():
-    """A 127/128-atom complement must retain FP32 subtraction accuracy."""
     args = make_case()
     with torch.no_grad():
         atom = args[0].abs().sum(-1) != 0

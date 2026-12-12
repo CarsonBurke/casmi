@@ -1,5 +1,3 @@
-"""Aggregate-only historical gap audit at fixed, pre-existing joint offer prices."""
-
 from pathlib import Path
 
 import numpy as np

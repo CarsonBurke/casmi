@@ -1,20 +1,3 @@
-"""Clean, auditable Top-25 Displacement Policy sitting strictly between `score_bundle` and `issue_top25_from_scores`.
-
-Architectural principle (`v14-specworld-clean-issuer`):
-  - `score_bundle` (`v13-v8contract`: PurePhysics + native WF Arm1 + frozen `v8` Arm2) runs UNMODIFIED on the
-    Stage-A slate so `Arm2` `pi(q)` and within-channel `w_c2` balance can NEVER silently drift or collapse.
-  - This module applies explicit, calibrated, per-query auditable Top-25 displacement rules for:
-      1. `C1BagGraphMatcher v4` exact-match promotions (Tier-1 Rank-1, Tier-2 bounded Rank-2 with physics floor),
-      2. Calibrated Pass-2 C3 writers (`IsoRefine v2 + Modular NP v2 + SpecGen v4`, source=`pass2_c3`) and
-         `SpecWorld GraphCompletionDecoder v2` (source=`gc_v2`), gated strictly by a RAG-free DB-only C3 gate
-         and scored on pairwise per-query pure physics (zero `_center_global_scale` cohort drift!).
-  - Returns `(out_slots, out_scores, key_map, audit)` where feeding `(out_slots, out_scores)` straight into
-    `issue_top25_from_scores` emits the EXACT policy-ordered Top-25 distinct `metric_key` list, while queries
-    with 0 displacements preserve `base_scores` bit-for-bit (`0.0 ULP`).
-
-ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -62,8 +45,6 @@ def _sigmoid(x: np.ndarray | float) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Top25DisplacementConfig:
-    """JSON-serializable configuration for the auditable `v14` Top-25 Displacement Policy."""
-
     enabled: bool = True
     k: int = 25
 
@@ -139,18 +120,6 @@ def compute_clean_c3_gate_features(
     c1_min_peaks: int = 2,
     key_map: dict[str, str] | None = None,
 ) -> pl.DataFrame:
-    """Compute strictly scale-invariant, RAG-free query-level DB uncertainty features from Pass-1.
-
-    Features:
-      - `m_cnt`: count of DB member rows (`member & ~written`)
-      - `mem_ent`: Shannon entropy of softmax over top-25 DB member scores (scale-invariant)
-      - `u_m1_margin_z`: `(m1 - m2) / sd(top25)` on `u_member` (or `base_scores`), clipped `[0, 4]`
-      - `s2_m1_margin_z`: `(m1_s2 - m2_s2) / sd(s2)` on DB members, clipped `[0, 4]`
-      - `c1_m1_prob`: max `c1_prob` among DB members with `c1_max_n_matched >= c1_min_peaks`
-      - `e2e_p_absent_c`: `clip(e2e_p_absent, 0, 1) - 0.5` (0.0 when absent)
-      - `m_max_phys`: max `phys_scores` among DB members (for downstream Pass-2 comparison)
-      - `m_mean_phys`, `m_sd_phys`: Pass-1 DB member mean/sd of `phys_scores`
-    """
     schema = {
         "qid": pl.Int64,
         "m_cnt": pl.Int64,
@@ -371,7 +340,6 @@ def fit_clean_c3_gate_model(
     board_cfg: BoardGateConfig | None = None,
     l2: float = 0.01,
 ) -> tuple[float, tuple[float, ...], tuple[str, ...]]:
-    """Fit monotone board-weighted RAG-free DB-only C3 gate strictly on W1 training folds."""
     bcfg = board_cfg if board_cfg is not None else BoardGateConfig()
     j = owners.select("qid", "cls").join(q_feats, on="qid", how="left", maintain_order="left")
     active = tuple(c for c in feature_names if c in j.columns)
@@ -417,7 +385,6 @@ def predict_clean_c3_gate(
     all_qids: Sequence[int] | None = None,
     max_frac_override: float | None = None,
 ) -> tuple[list[int], pl.DataFrame, dict[str, Any]]:
-    """Select queries for Pass-2 C3 + `GraphCompletionDecoder v2` using strictly RAG-free DB features."""
     if all_qids is not None:
         q_uni = sorted({int(q) for q in all_qids})
     elif not q_feats.is_empty():
@@ -513,7 +480,6 @@ def fit_pass2_displacement_model(
     l2: float = 0.01,
     c3_prior_scale: float = 1.0,
 ) -> tuple[float, tuple[float, ...], tuple[str, ...]]:
-    """Fit monotone board-weighted Pass-2 displacement probability `P_disp(q)` strictly on W1 folds."""
     bcfg = board_cfg if board_cfg is not None else BoardGateConfig()
     ow_cols = [c for c in ("qid", "cls", "pool", "family") if c in owners.columns]
     j = owners.select(ow_cols).join(q_feats_with_p2, on="qid", how="inner", maintain_order="left")
@@ -592,7 +558,6 @@ def _max_pass2_interleave_capacity(
     *,
     two_to_one: bool = False,
 ) -> int:
-    """Exact max number of Pass-2 items `_interleave_pass2_with_base` can place into `rem_slots`."""
     if rem_slots <= 0:
         return 0
     if n_base_rem <= 0:
@@ -620,16 +585,6 @@ def _interleave_pass2_with_base(
     two_to_one: bool = False,
     protect_stagea_writers: bool = False,
 ) -> list[tuple[str, str, str, int | float, bool]]:
-    """Merge `base_list` `[(mk, smi, src, base_rk)]` and `p2_list` `[(mk, smi, src, score)]` cleanly.
-
-    Returns list of `(mk, smi, src, meta_val, is_p2)` of length `<= k` with strictly distinct `mk`.
-    - Prefix `base_list[:start_rank-1]` stays strictly untouched!
-    - From `start_rank` onward, interleaves `p2_list[:k_alloc]` with remaining `base_list`
-      (1:1 alternating, or 2:1 when `two_to_one=True` for ultra-high-confidence C3 / empty-DB),
-      minimizing worst-case C2 harm while capturing full Top-1..Top-5 C3 MRR!
-    - When `protect_stagea_writers=True` and base items would be evicted at the Top-25 tail,
-      preserves Stage-A `SRC_WRI` items ahead of evicted non-writer tail items.
-    """
     out: list[tuple[str, str, str, int | float, bool]] = []
     seen: set[str] = set()
 
@@ -705,36 +660,6 @@ def apply_top25_displacement_policy(
     active_qids: Sequence[int] | None = None,
     upstream_processed_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict[str, Any]]:
-    """Apply the auditable `Top25DisplacementPolicy` strictly between `score_bundle` and `issue_top25_from_scores`.
-
-    Parameters
-    ----------
-    slots:
-        Stage-A `slot_fill` DataFrame (`qid`, `ik14`, `smiles`, `member`, `written`, ...).
-    base_scores:
-        Per-row score vector returned by unmodified `score_bundle(slots, bundle, sf_w, arm="arm2")`.
-    policy:
-        `Top25DisplacementConfig`. When `policy.enabled=False`, returns `(slots, base_scores, km, audit)`
-        with exact `0.0 ULP` preservation.
-    c1_df:
-        Optional DataFrame with `(qid/bag_id, key/ik14, c1_prob, c1_max_n_matched)` from `C1BagGraphMatcher v4`.
-        If None, reads `c1_prob` and `c1_max_n_matched` directly from `slots` when present.
-    pass2_cands:
-        Optional DataFrame of Pass-2 novel candidates with columns:
-        `qid`, `ik14`, `smiles`, `metric_key` (optional), `source` (`"pass2_c3"` or `"gc_v2"`),
-        `p2_phys_score` (on the SAME physical scale as `phys_scores` or already standardized per query),
-        and optional `fh_gap` (0.0 if absent).
-    phys_scores:
-        Optional per-row pure-physics scores on `slots` (aligned to `pass2_cands["p2_phys_score"]`).
-    u_member_scores:
-        Optional per-row Arm1 member scores on `slots` for scale-invariant `mem_ent` & `u_m1_margin_z`.
-
-    Returns
-    -------
-    `(out_slots, out_scores, key_map, audit_dict)`
-        Feeding `(out_slots, out_scores, key_map)` into `issue_top25_from_scores` emits the exact
-        policy-ordered Top-25 with zero duplicate `metric_key`s and exact `0.0 ULP` no-op on untouched queries.
-    """
     assert_no_forbidden_features(slots.columns, context="top25-displacement-slots")
     if pass2_cands is not None and not pass2_cands.is_empty():
         assert_no_forbidden_features(pass2_cands.columns, context="top25-displacement-pass2")

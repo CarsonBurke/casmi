@@ -1,5 +1,3 @@
-"""Direction, chemical labels, paired geometry, real propagator gradients and erasure."""
-
 from types import SimpleNamespace
 
 import numpy as np

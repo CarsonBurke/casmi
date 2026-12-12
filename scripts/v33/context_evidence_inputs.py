@@ -1,5 +1,3 @@
-"""Read only the immutable repaired training roster. Labels stay out of model inputs."""
-
 from __future__ import annotations
 
 import hashlib
@@ -160,7 +158,6 @@ def closure(groups, initial):
 
 
 def held_cohort(r: Roster, keep: np.ndarray, name: str):
-    """Purge connected owners plus training bags offering a held identity, including misses."""
     test = keep & (r.cohort == name)
     excluded = closure(r.related, test)
     forbidden = set().union(*(r.keys[i] for i in np.flatnonzero(excluded)))

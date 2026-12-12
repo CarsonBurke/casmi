@@ -1,5 +1,3 @@
-"""Audit all selected menus for repeated molecular answers without opening targets."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,7 +9,6 @@ from scripts.discovery.refit_catalogue import _check as require
 
 
 def ambiguous(sid, skeletons):
-    """Return owner and sid of *every* member of a shared skeleton class."""
     require(
         sid.dtype.kind == "i" and sid.ndim == 2 and np.all((sid >= -1) & (sid < len(skeletons))),
         "invalid physical ids",
@@ -31,7 +28,6 @@ def ambiguous(sid, skeletons):
 
 
 def repeated(owners, keys):
-    """Count additional appearances of the same metric key for the same owner."""
     require(len(keys) == len(owners) and np.all(keys != b""), "unknown key")
     order = np.lexsort((keys, owners))
     a, b = order[:-1], order[1:]

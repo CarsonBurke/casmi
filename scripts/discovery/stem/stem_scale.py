@@ -1,5 +1,3 @@
-"""Post-grade TRAIN read of learned and explicit candidate normalizations."""
-
 from __future__ import annotations
 
 import json
@@ -24,12 +22,10 @@ def inverse_sd(x, layer):
 
 
 def margins(query, vectors, scale, a, b):
-    """Equal coefficient on each drawing, using their symmetric mean scale."""
     return lab.pair_scores(query.numpy(), vectors.numpy(), a, b) * ((scale[a] + scale[b]) * 0.5).numpy()
 
 
 def decompose(model, q, bits, a, b):
-    """Factor both affine branches. Keep the realized residual and last bias fixed."""
     require(not model.training and model.policy == "catalogue", "expected frozen catalogue")
     require(len(model.channels) == len(CHANNELS), "unexpected fingerprint layout")
     d = lab.drawing(model, bits)

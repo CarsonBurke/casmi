@@ -1,5 +1,3 @@
-"""Price exact exposed W1, H1 and NP500 offers without loading any label or rank."""
-
 import argparse
 import json
 from pathlib import Path
@@ -94,7 +92,7 @@ def run(generation, prepared):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--generation", required=True)
     p.add_argument("--prepared", required=True)
     args = p.parse_args()

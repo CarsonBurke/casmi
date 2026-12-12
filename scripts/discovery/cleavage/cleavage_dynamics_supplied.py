@@ -1,11 +1,3 @@
-"""Grade independently signed optimizer treatments against the actual archived control.
-
-The supplied CUDA issuer does not require deterministic reductions. Re-running
-the control changed scores, so its reissue is a replay diagnostic only. Read
-all original comparator bytes, including null prices, from the 40093 release.
-Neither release is rewritten, and the comparison has a distinct content hash.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +47,6 @@ def discrepancy(before, after, valid):
 
 
 def comparison(current, previous, valid):
-    """Select one entire independently issued model for each requested arm."""
     require(current.menu == previous.menu and current.arms == trial.ARMS, "changed physical issue")
     plan = {name: previous if name in CONTROL else current for name in trial.ARMS}
     diagnostics = {}
@@ -163,7 +154,7 @@ def assess(role):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(ISSUE))
     role = parser.parse_args().role
     path = trial.TRAIN.ROOT / "archived_comparison" / role

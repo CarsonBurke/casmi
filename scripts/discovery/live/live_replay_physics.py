@@ -1,9 +1,3 @@
-"""Compare archived primary precursor terms to current raw observation math.
-
-This independent projection retains the physical candidate order throughout.
-No E, prior, scores, teacher metadata or answer columns are used.
-"""
-
 from __future__ import annotations
 
 from collections import Counter

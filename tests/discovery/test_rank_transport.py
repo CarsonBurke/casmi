@@ -1,5 +1,3 @@
-"""Synthetic stress comparisons, no panel inputs."""
-
 import numpy as np
 import pytest
 from scipy.optimize import linprog

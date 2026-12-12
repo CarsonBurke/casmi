@@ -1,10 +1,3 @@
-"""Physical support partitions for conditional chemical odds.
-
-Class labels are local to one restored owner, even if its candidates route
-through different virtual rows. The first matching slot is a canonical
-representative. Only equality is used by the model.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -108,7 +101,6 @@ def label(table):
 
 
 def classify(groups: np.ndarray, first: np.ndarray, second: np.ndarray):
-    """Portable exact equivalence on two [3,owner,offer] occupancy words."""
     if not (
         groups.ndim == 2
         and 0 < groups.shape[1] <= 128
@@ -134,7 +126,6 @@ def classify(groups: np.ndarray, first: np.ndarray, second: np.ndarray):
 
 
 def adjust(base, delta, labels):
-    """Preserve every class mass and both values and gradients on singleton classes."""
     if (
         base.ndim != 2
         or labels.shape != base.shape
@@ -155,7 +146,6 @@ def adjust(base, delta, labels):
 
 
 def restore(base, delta, labels):
-    """FP64 deployment. Background-zero padding and no dependence on class numbering."""
     if not (
         base.shape == delta.shape == labels.shape
         and base.ndim == 2

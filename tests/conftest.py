@@ -1,40 +1,3 @@
-"""The suite runs on a shared machine, so every test must be near-free, and tests the code of the tree they sit in.
-
-Set here, before anything imports numpy, torch, polars, numba or casmi, for this process and every subprocess a test
-starts (they inherit the environment):
-- Native thread pools: CASMI_TEST_THREADS each (default 1), set outright. The venv's casmi_threads.pth has already
-  set them to its own default at interpreter start, so a default here would never apply.
-- This tree's code: pyproject's `pythonpath = ["src"]` puts its src first in this process however pytest is started
-  (and this sets the venv hook's `SRC` to it); PYTHONPATH and CASMI_PARENT_SRC name it for subprocesses, so one run
-  with `python -I` imports this tree's casmi too, not the venv's (scripts/host/casmi_tree.py). A subprocess running
-  another tree's script runs that tree's; one meant to run another tree's code by its cwd alone sets PYTHONPATH.
-- Caches: CASMI_CACHE_ROOT is a private link that each test repoints to an empty directory of its own
-  (`_private_caches`), so no test reads or extends the repository's cross-run caches (`casmi.cache`), and no test
-  sees another's rows: every cache path any module derives (constants, defaults, subprocesses') goes through it.
-  The path is the same in every test, so after each test the memoised readers keyed by it are dropped (functions
-  under `functools.cache` taking a `Path`; entries of module-level dicts keyed by a path under it), and a subprocess
-  still running after its test is listed: it would write into the session directory. Outside tests (module and
-  session fixtures) the link names a session directory; what a module fixture writes there through it is not seen
-  by its tests, which each get an empty one.
-
-A test that needs a CUDA device is marked `@pytest.mark.gpu` and declares nothing else: it runs in an mlq job with a
-device and skips anywhere else, and a test not so marked that initialises CUDA fails (`pytest_runtest_call`), so
-`-m gpu` is every GPU test and `-m "not gpu"` touches no GPU.
-
-Per test, the call phase's CPU time (all threads, waited-for subprocesses and forkserver workers) outside imports
-and numba compiles (first-use costs, paid by whichever test runs first) is measured against CASMI_TEST_CPU_BUDGET
-seconds (default 2). The tests over it are listed after the run; with CASMI_TEST_CPU_STRICT=1 they fail, unless
-marked `@pytest.mark.slow(reason=...)`. CPU, not wall time: wall time on a loaded host measures the host.
-
-Per test, too, the peak memory over its start, less what module loads add (first uses again), is measured against
-CASMI_TEST_MEM_BUDGET MB (default 300), and the tests over it are listed after the run (report only). The peak is the
-larger of this process's (`VmHWM`, reset per test through `/proc/self/clear_refs`) and, when the run has a cgroup to
-itself (`scripts/host/cpujob`, `systemd-run --scope`), the cgroup's (`memory.peak`, reset per test), which counts its
-subprocesses, pool workers and the tmpfs files it writes. After the run come the files costing the most CPU and memory.
-With CASMI_TEST_USAGE=path, every test's CPU, peak and the resident size after it go to that TSV as each test ends, so
-a run killed for its memory still names the tests before it and shows what they left resident.
-"""
-
 import contextlib
 import inspect
 import os
@@ -80,10 +43,6 @@ os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 
 
 def gpu_admitted(environ, cgroup: str) -> bool:
-    """Whether a process with this environment and /proc/self/cgroup was admitted to the card: an mlq job (mlq sets
-    MLQ_JOB_ID in every job), or one in a scope gpuscope's ledger admitted outside mlq (`casmi-gpu-*`,
-    scripts/host/gpuscope's SCOPE_PREFIX; read from the cgroup, not the environment, so a process that left the
-    scope is not taken for one in it)."""
     return "MLQ_JOB_ID" in environ or any(line.rpartition("/")[2].startswith("casmi-gpu-")
                                           for line in cgroup.splitlines())
 
@@ -100,8 +59,6 @@ GPU_HIDDEN = not GPU_ADMITTED and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
 
 
 def _hide_gpu() -> None:
-    """Hide the devices; Triton kernels then run in Triton's interpreter on host tensors (it decides when a kernel is
-    decorated, so this runs before collection imports them)."""
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault("TRITON_INTERPRET", "1")
 
@@ -127,7 +84,6 @@ _USAGE_TSV = None
 
 
 def _selects_no_gpu_test(markexpr: str) -> bool:
-    """Whether `-m markexpr` deselects every test marked gpu, whatever other marks it carries."""
     if not markexpr:
         return False
     from _pytest.mark.expression import Expression
@@ -137,11 +93,6 @@ def _selects_no_gpu_test(markexpr: str) -> bool:
 
 
 def pytest_configure(config) -> None:
-    """A run that selects no GPU test (`-m "not gpu"`) hides the devices even in an mlq job: torch.compile saves and
-    restores the CUDA RNG state around every frame it compiles when a device is visible, which initialises CUDA in a
-    CPU-only test (mlq 23211: two CPU tests compiling on the CPU, failed by `pytest_runtest_call`), and a CPU job,
-    admitted with no VRAM, would hold a CUDA context. Set here, before collection imports torch's users; conftest
-    itself imports torch only inside hooks."""
     global _USAGE_TSV, GPU_HIDDEN
     if not GPU_HIDDEN and _selects_no_gpu_test(config.getoption("markexpr") or ""):
         GPU_HIDDEN = True
@@ -206,7 +157,6 @@ def _read(path: str) -> str:
 
 
 def _children(pid: int | str = "self") -> set[int]:
-    """The live (not zombie) child processes of `pid`."""
     pids = set()
     with contextlib.suppress(OSError):
         for task in os.listdir(f"/proc/{pid}/task"):
@@ -216,7 +166,6 @@ def _children(pid: int | str = "self") -> set[int]:
 
 
 def _stat(pid: int) -> list[str] | None:
-    """/proc/`pid`/stat's fields after the command name (field 3 on), or None if it is gone."""
     try:
         return _read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()
     except (OSError, IndexError):
@@ -229,8 +178,6 @@ def _state(pid: int) -> str | None:
 
 
 def _strays() -> set[int]:
-    """Processes that may outlive a test: this process's children, but multiprocessing's forkserver and resource
-    tracker (they serve every test), and the forkserver's workers."""
     server = _forkserver()
     tracker = getattr(getattr(sys.modules.get("multiprocessing.resource_tracker"), "_resource_tracker", None), "_pid",
                       None)
@@ -241,8 +188,6 @@ _PATH_MEMOS: dict[str, list] = {}
 
 
 def _clear_path_memos() -> None:
-    """Drop what casmi's modules memoised by a path: functools caches of functions taking a Path (all their
-    entries), and the entries of module-level dicts keyed by a path under the cache link (`molstore._GRAPHS`)."""
     roots = (str(_CACHE_LINK), str(_CACHES))
     for name, module in list(sys.modules.items()):
         if not name.startswith("casmi") or module is None:
@@ -266,7 +211,6 @@ def _takes_path(f) -> bool:
 
 
 def _point_cache_link(target: Path) -> None:
-    """Repoint the cache link at `target` in one step (a link renamed over it)."""
     link = _CACHES / f".link-{target.name}"
     os.symlink(target, link)
     if os.path.isdir(_CACHE_LINK) and not os.path.islink(_CACHE_LINK):
@@ -276,8 +220,6 @@ def _point_cache_link(target: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _private_caches(request):
-    """Point the cache link at a fresh directory for this test, and back at the session directory after it (module
-    and session fixtures set up between tests write there), then remove the test's (module docstring)."""
     target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
     _point_cache_link(target)
     before = _strays()
@@ -291,14 +233,10 @@ def _private_caches(request):
 
 @pytest.fixture
 def kin_checkpoint():
-    """`kin_checkpoint(path, cfg, adducts, seed=1)` writes a rung 2 kinetics checkpoint (test_omni_train's and
-    test_omni_density_floor's)."""
     return _kin_checkpoint
 
 
 def _kin_checkpoint(path, cfg, adducts, seed=1):
-    """A rung 2 kinetics checkpoint as `ktrain` writes it (`KNet`'s forward model under `f.`, its library weights
-    with it), from a Q-off kinetics omni model's S and E (perturbed: zero-initialised outputs would hide a miss)."""
     import dataclasses
 
     import torch
@@ -321,7 +259,6 @@ def _kin_checkpoint(path, cfg, adducts, seed=1):
 
 @pytest.fixture
 def deterministic():
-    """Deterministic kernels (no atomics in reductions), so identical computations agree bitwise."""
     import torch
 
     torch.use_deterministic_algorithms(True)
@@ -330,16 +267,6 @@ def deterministic():
 
 
 def pytest_runtest_setup(item) -> None:
-    """A test marked gpu runs only in an mlq job with a CUDA device, and skips anywhere else: the mark is the whole
-    of what a GPU test declares (no skipif of its own), so `-m gpu` selects every GPU test and `-m "not gpu"` none.
-
-    Every test not marked gpu runs with deterministic algorithms where torch is loaded (every test module that
-    uses torch imports it at collection): CPU float accumulation through `index_put_(accumulate=True)` (the backward
-    of an indexed gather, `x[idx]`) otherwise adds in parallel with atomics, and the same backward differed run to
-    run by a few ulp (omni2, data/tmp/omni2_20261121/flaky: up to 1.09 of test_omni_loss_is_the_same_in_a_padded_shape's
-    tolerance, 1 in 12 runs). A CPU test's comparisons are then of the arithmetic it claims to test, not of thread
-    timing. GPU tests choose for themselves (the flag changes Inductor's kernels and refuses some CUDA ops). Torch is
-    imported for a GPU test only."""
     gpu = item.get_closest_marker("gpu") is not None
     if gpu and GPU_HIDDEN:
         pytest.skip("a GPU test: queue it through mlq or gpuscope")
@@ -356,9 +283,6 @@ def pytest_runtest_setup(item) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
-    """A test not marked gpu that initialises CUDA fails: it would use a GPU in a run with no admission for one (a
-    CPU runner inside an mlq job, `-m "not gpu"`). CUDA's first initialisation in a process goes through
-    `torch.cuda._lazy_init`, which refuses for the call; a test that imports torch in its body is caught after it."""
     if item.get_closest_marker("gpu") is not None:
         return (yield)
     torch = sys.modules.get("torch")
@@ -384,8 +308,6 @@ def pytest_runtest_call(item):
 
 @pytest.fixture
 def deny_cuda(monkeypatch):
-    """The test's code path must not touch CUDA. Other tests in the same process may already have initialised it,
-    so trap any attempt (`torch.cuda._lazy_init` is called on every CUDA entry) instead of reading the global flag."""
     import torch
 
     was = torch.cuda.is_initialized()
@@ -400,8 +322,6 @@ def deny_cuda(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _fresh_dynamo():
-    """Compiled code objects and their recompile counts are process-global: without a reset, one test's compiles
-    count against another's `recompile_limit` (a hard failure under fullgraph)."""
     yield
     torch = sys.modules.get("torch")
     if torch is not None and "torch._dynamo" in sys.modules:
@@ -409,9 +329,6 @@ def _fresh_dynamo():
 
 
 class _FirstUse:
-    """CPU time spent loading modules and compiling numba functions (the outermost only): first-use costs, paid by
-    whichever test happens to run first, so the budget leaves them out."""
-
     def __init__(self):
         self.cpu, self.rss, self._depth, self._numba = 0.0, 0, 0, False
         _bootstrap._find_and_load = self.timed(_bootstrap._find_and_load)
@@ -441,12 +358,10 @@ _MB = 1e6
 
 
 def _rss() -> int:
-    """This process's resident bytes now."""
     return int(_read("/proc/self/statm").split()[1]) * _PAGE
 
 
 def _own_peak_reset() -> int:
-    """Reset this process's peak resident size (`VmHWM`) to its current one, and return that."""
     fd = os.open("/proc/self/clear_refs", os.O_WRONLY)
     try:
         os.write(fd, b"5")
@@ -474,10 +389,6 @@ def _descends(pid: int, ancestor: int) -> bool:
 
 
 class _CgroupPeak:
-    """The peak memory of this run's cgroup since the last `reset`, when the cgroup holds this process and its
-    descendants only (a `systemd-run --scope` of its own). `memory.peak` resets for reads through the descriptor
-    that wrote to it (Linux 6.12 and later); `fd` is None where the cgroup is shared or the kernel cannot."""
-
     def __init__(self):
         self.fd, self.path = None, None
         with contextlib.suppress(OSError, ValueError, IndexError):
@@ -492,7 +403,6 @@ class _CgroupPeak:
                 self.fd, self.path = fd, path
 
     def reset(self) -> int:
-        """Reset the peak to the cgroup's current memory, and return that."""
         os.write(self.fd, b"reset")
         return int(_read(self.path + "/memory.current"))
 
@@ -506,13 +416,11 @@ _TICK = os.sysconf("SC_CLK_TCK")
 
 
 def _waited_cpu(pid: int) -> float:
-    """CPU of the children `pid` has waited for (/proc stat cutime + cstime)."""
     fields = _stat(pid)
     return (int(fields[13]) + int(fields[14])) / _TICK if fields else 0.0
 
 
 def _cpu() -> float:
-    """This process's CPU, its waited-for children's and the forkserver's reaped workers', less first uses."""
     t, server = os.times(), _forkserver()
     workers = _waited_cpu(server) if server else 0.0
     return time.process_time() + t.children_user + t.children_system + workers - _FIRST_USE.cpu
@@ -528,8 +436,6 @@ def pytest_runtest_protocol(item, nextitem):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Measure a test's call phase against the CPU budget (outside imports): listed after the run, failed under
-    CASMI_TEST_CPU_STRICT=1, unless marked slow."""
     report = yield
     if call.when == "teardown":
         own, group, loads = item.stash[_MEM]

@@ -1,10 +1,3 @@
-"""Keep catalogue training in a fresh process downstream of physical validation.
-
-Plan.fit owns the exclusive output file and verifies all pairs in the parent.
-The worker receives a code pin and the weights file descriptor. It reloads
-only the fit projection. This separates data loading paths, not OS privileges.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,8 +25,6 @@ def publish(fd, weights, report):
 
 
 def serializer(module, sources, stats):
-    """Return a Plan.fit writer. A failed worker triggers normal producer rollback."""
-
     def write(stream):
         fd = stream.fileno()
         if stream.tell() != 0 or stats:

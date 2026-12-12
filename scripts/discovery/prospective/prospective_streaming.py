@@ -1,5 +1,3 @@
-"""Record-wise public acquisition stream without whole-column eager prefetch."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,7 +21,6 @@ PREFIX = 2184776
 
 
 def batches(*, baseline=False):
-    """Always address all observed rows by physical ordinal, retaining unknown modes."""
     options = {} if baseline else dict(pre_buffer=False, memory_map=True)
     pf = pq.ParquetFile(raw.RAW, **options)
     require(pf.metadata.num_rows == TOTAL, "changed raw namespace")

@@ -1,5 +1,3 @@
-"""Post-lock analysis. No in-sample target or receipt can enter the rank worker."""
-
 import hashlib
 import io
 import json

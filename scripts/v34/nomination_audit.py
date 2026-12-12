@@ -1,5 +1,3 @@
-"""Judge-only validation of independently reconstructed acquisition cells and component closure."""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +21,6 @@ ARCHIVE_PATH = Path("data/tmp/v34_physics_20261211")
 
 
 def components(formula, skeleton):
-    """Connected components of the bipartite graph independent of union-find order."""
     require(len(formula) == len(skeleton) and np.all(skeleton > 0), "unresolved skeleton")
     adj = defaultdict(set)
     for f, s in zip(formula, skeleton, strict=True):
@@ -46,7 +43,6 @@ def components(formula, skeleton):
 
 
 def partition(keys):
-    """Cell IDs, full widths and stable owner order from value tuples."""
     groups = defaultdict(list)
     for i, key in enumerate(keys):
         groups[key].append(i)
@@ -60,7 +56,6 @@ def partition(keys):
 
 
 def verify_grid(cell, start, candidate):
-    """Compare a role's full CSR against independent named-cell membership."""
     require(start.dtype == candidate.dtype == np.int64, "wrong index type")
     members = defaultdict(list)
     for i, key in enumerate(cell):
@@ -82,7 +77,6 @@ def verify_grid(cell, start, candidate):
 
 
 def sensitivity(trigger, cell, group):
-    """Mark the complete grouping unit whenever any selected scan is affected."""
     require(trigger.dtype == bool and cell.shape == trigger.shape == group.shape, "invalid flags")
     return dict(
         query=trigger,
@@ -231,7 +225,6 @@ def audit_axes(owners, cell):
 
 
 def copy_edges(bank, batch=512):
-    """All directions and all roles. Keep only exact production hits, never a dense pair matrix."""
     from casmi.retrieval import reflib_v2 as lib
     from scripts.v33.energy_roles_guard import occupancy, possible
 

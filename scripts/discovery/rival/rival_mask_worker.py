@@ -1,5 +1,3 @@
-"""Load only the calling process's task. Keep chemistry workers free of model imports."""
-
 if __name__ == "__main__":
     import argparse
 

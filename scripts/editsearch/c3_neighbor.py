@@ -1,4 +1,3 @@
-"""Measure scaffold and edit distance on frozen C3 retrieval slates."""
 from __future__ import annotations
 
 import argparse
@@ -232,7 +231,7 @@ def evaluate(data: Path, slate: Path, out: Path, timeout: int) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data"))
     sub = p.add_subparsers(dest="step", required=True)
     for step in ("stage", "read"):

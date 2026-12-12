@@ -1,10 +1,3 @@
-"""Contrast rival chemical identities *after* restoring all precursor routes.
-
-The nominal log score distinguishes isomers. Its absolute level determines
-whether a composition can displace another. Those two decisions have quite
-different robustness to an error in total predicted fragmentation activity.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -17,13 +10,6 @@ ARMS = ("restricted", "blind", "cross", "outside", "separated")
 
 
 class Coverage(nn.Module):
-    """Posterior chance the answer is in the menu, trained on actual misses.
-
-    Any shift of all retrieval log scores, including the exhaustive
-    partition, cancels. A common shift of measured molecule evidence does
-    not cancel. Gradients on missed queries reduce that evidence.
-    """
-
     def __init__(self):
         super().__init__()
         self.prior = nn.Sequential(nn.Linear(4, 16), nn.SiLU(), nn.Linear(16, 1))
@@ -55,8 +41,6 @@ class Coverage(nn.Module):
 
 
 class Reader(yield_reader.Reader):
-    """Keep the same chemistry across the five training objectives."""
-
     def __init__(self, arm: str):
         if arm not in ARMS:
             raise ValueError("unknown composition objective")
@@ -80,13 +64,6 @@ def objective(
     coverage=None,
     description=None,
 ) -> Tensor:
-    """Return summed training loss, conditional log loss, hits and reached.
-
-    Every row has a finite prior for at least one position. Group -1 is
-    padding, and target K is an observed search failure. The restricted
-    contrast sees only the composition of the retained true answer. Never
-    use this training-only mask to compute an emitted score.
-    """
     if arm not in ARMS or prior.shape != groups.shape or targets.shape != prior.shape[:1]:
         raise ValueError("wrong grouped competition")
     hierarchical = arm == "separated"

@@ -1,28 +1,3 @@
-"""ZODIAC-style Soft Loopy-BP / Damped Mean-Field Joint Batch Posterior.
-
-Vectorized, 0-GPU CPU message-passing layer over an N-bag MS/MS batch (N <= 500,
-<0.5s CPU). Softly couples per-bag candidate posteriors across spectrally linked
-bags (same-polarity shifted modified cosine) using structural Tanimoto similarity
-and optional exact-delta-m consistency and soft uniqueness penalties.
-
-Mathematical formulation (synchronous damped mean-field, T iterations, eta in (0, 1]):
-
-    u_i(m_i) = log_p0_i(m_i)
-             + sum_{j in N(i)} w_batch * sim_ij * sum_{m_j} q_j^{(t-1)}(m_j) * K_ij(m_i, m_j)
-             - w_uniq * sum_{j != i} q_j^{(t-1)}(key_i)
-
-    K_ij(m_i, m_j) = Tan(m_i, m_j) * (1 + w_dm * I(|(mass(m_i) - mass(m_j)) - (pmz_i - pmz_j)| <= dm_tol_da))
-
-    log_q_target_i = log_softmax(u_i)
-    log_q_i^{(t)}  = log_softmax((1 - eta) * log_q_i^{(t-1)} + eta * log_q_target_i)
-
-Properties:
-  - Strictly soft (never hard greedy ID propagation).
-  - Synchronous Jacobi updates: strictly invariant to bag ordering and candidate ordering.
-  - Exact identity (returns normalized log_p0) when w_batch == 0 and w_uniq == 0, or when
-    no edges exist and w_uniq == 0.
-"""
-
 from __future__ import annotations
 
 import time
@@ -36,8 +11,6 @@ from numba import njit
 
 @dataclass(frozen=True)
 class BatchBPConfig:
-    """Hyperparameters for damped mean-field / soft loopy-BP over an N-bag batch."""
-
     w_batch: float = 1.0
     w_dm: float = 0.0
     dm_tol_da: float = 0.01
@@ -64,13 +37,6 @@ class BatchBPConfig:
 
 @dataclass(frozen=True)
 class BatchEdgeGraph:
-    """Directed spectral-similarity edges (src -> dst) over an N-bag batch.
-
-    For edge e: bag ``src[e]`` sends a message to bag ``dst[e]`` with spectral
-    similarity ``sim[e]`` and optional signed precursor difference
-    ``delta_pmz[e] = pmz(dst[e]) - pmz(src[e])``.
-    """
-
     src: np.ndarray
     dst: np.ndarray
     sim: np.ndarray
@@ -99,8 +65,6 @@ class BatchEdgeGraph:
 
 @dataclass(frozen=True)
 class BatchBPResult:
-    """Output of damped mean-field joint batch posterior inference."""
-
     log_posteriors: list[np.ndarray]
     posteriors: list[np.ndarray]
     p_absent: np.ndarray | None
@@ -135,12 +99,6 @@ def _compute_edge_kernels_numba(
     w_dm: float,
     dm_tol_da: float,
 ) -> None:
-    """Compute pairwise Tanimoto (optionally * (1 + w_dm * I(|dm_err| <= dm_tol_da)))
-    for each unique undirected bag pair (u_a[e], u_b[e]).
-
-    Stored in row-major order (K_a, K_b) at out_k[out_off[e] : out_off[e+1]].
-    u_delta_pmz[e] is pmz(u_a[e]) - pmz(u_b[e]).
-    """
     n_words = fp_u64.shape[1]
     n_edges = len(u_a)
     for e in range(n_edges):
@@ -184,10 +142,6 @@ def _log_softmax_slice(
     has_absent: bool,
     log_p_abs_val: float,
 ) -> float:
-    """Normalize src[start:end] (and optional absent mass) into dst[start:end].
-
-    Returns p_absent if has_absent else 0.0.
-    """
     if end <= start:
         return 1.0 if has_absent else 0.0
     m = src[start]
@@ -230,7 +184,6 @@ def _bp_iterate_numba(
     damping: float,
     tol: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, float, bool]:
-    """Run synchronous damped mean-field BP iterations in float64."""
     n_bags = len(offsets) - 1
     total_cands = len(log_p0)
     log_q = np.empty(total_cands, dtype=np.float64)
@@ -377,7 +330,6 @@ def _modified_cosine_pair(
     shift: float,
     tol: float,
 ) -> tuple[float, int]:
-    """Exact greedy shifted modified cosine (GNPS / matchms / casmi.studies.netseed)."""
     na = len(mz_a)
     nb = len(mz_b)
     if na == 0 or nb == 0:
@@ -426,13 +378,6 @@ def _pairwise_bag_modcos_numba(
     tol_da: float,
     min_matched: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute exact best same-polarity shifted modified cosine for all bag pairs (i, j).
-
-    Returns symmetric (N, N) arrays:
-      - best_sim[i, j]     : max shifted modcos over same-polarity spectrum pairs (0 if < min_matched)
-      - best_dpmz[i, j]    : pmz(i) - pmz(j) of the winning spectrum pair
-      - best_matched[i, j] : matched peak count of the winning spectrum pair
-    """
     best_sim = np.zeros((n_bags, n_bags), dtype=np.float64)
     best_dpmz = np.zeros((n_bags, n_bags), dtype=np.float64)
     best_matched = np.zeros((n_bags, n_bags), dtype=np.int32)
@@ -483,13 +428,6 @@ def clean_spectrum_for_modcos(
     precursor_window_da: float = 1.6,
     min_ms2_diff_da: float = 0.05,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Clean one MS/MS spectrum and return ascending (mz_f64, unit_sqrt_w_f64).
-
-    Removes peaks >= precursor_mz - precursor_window_da (preventing trivial
-    precursor-ion alignment on shifted modified cosine), denoises below
-    ``noise_threshold`` of base peak, greedily centroids peaks within
-    ``min_ms2_diff_da``, and applies sqrt-intensity unit L2 normalization.
-    """
     mz_arr = np.asarray(mz, dtype=np.float64)
     int_arr = np.asarray(intensity, dtype=np.float64)
     if mz_arr.size == 0 or int_arr.size == 0:
@@ -567,16 +505,6 @@ def build_spectral_edges(
     min_ms2_diff_da: float = 0.05,
     symmetrize: bool = False,
 ) -> tuple[BatchEdgeGraph, np.ndarray]:
-    """Build directed spectral-similarity edges (src -> dst) via exact shifted modcos.
-
-    Each bag may have 1 or more spectra; the similarity between two bags i != j is
-    the maximum exact shifted modified cosine over all same-polarity spectrum pairs
-    with at least ``min_matched`` matched peaks. For each target bag ``dst = i``,
-    keeps up to ``top_k_nb`` neighbors ``src = j`` with ``sim_ij >= min_sim``.
-
-    Returns:
-        ``(edge_graph, max_sim_per_bag)`` where ``max_sim_per_bag`` has shape ``(N,)``.
-    """
     bag_arr = np.asarray(bag_indices, dtype=np.int64)
     n_spec = len(bag_arr)
     if n_bags is None:
@@ -697,7 +625,6 @@ def build_spectral_edges(
 
 
 def _pack_fp_to_u64(fp: np.ndarray) -> np.ndarray:
-    """Canonicalize candidate FP2048 array to contiguous uint64 shape (K, 32)."""
     arr = np.asarray(fp)
     if arr.ndim == 1 and arr.size == 0:
         return np.zeros((0, 32), dtype=np.uint64)
@@ -774,26 +701,6 @@ def run_batch_bp(
     cand_keys: Sequence[Sequence[str]] | None = None,
     log_p_absent: np.ndarray | None = None,
 ) -> BatchBPResult:
-    """Run damped mean-field / soft loopy-BP over an N-bag batch.
-
-    Args:
-        log_p0: Length-N sequence of 1D arrays of initial log-posteriors over
-            ``metric_key``-aggregated candidates per bag.
-        fps: Length-N sequence of candidate FP2048 fingerprints per bag
-            (each ``(K_i, 32) uint64``, ``(K_i, 256) uint8``, or ``(K_i, 2048)`` bits).
-        edges: Directed spectral-similarity edges ``(src_j, dst_i, sim_ij)`` (or
-            ``BatchEdgeGraph`` with optional ``delta_pmz = pmz_dst - pmz_src``).
-        config: ``BatchBPConfig`` hyperparameters.
-        fp_pops: Optional precomputed popcounts ``(K_i,)`` per bag.
-        cand_masses: Optional exact neutral masses ``(K_i,)`` per bag for exact-``Δm``
-            consistency when ``config.w_dm > 0`` and ``edges.delta_pmz`` is set.
-        cand_keys: Optional ``metric_key`` strings ``(K_i,)`` per bag for soft
-            uniqueness penalty when ``config.w_uniq > 0``.
-        log_p_absent: Optional ``(N,)`` array of absent-class log scores per bag.
-
-    Returns:
-        ``BatchBPResult`` with updated per-bag ``log_posteriors`` and ``posteriors``.
-    """
     t0 = time.perf_counter()
     cfg = config if config is not None else BatchBPConfig()
     n_bags = len(log_p0)

@@ -1,5 +1,3 @@
-"""Mechanism checks for signed scan-context and density interventions."""
-
 import numpy as np
 import pytest
 

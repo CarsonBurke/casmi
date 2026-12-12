@@ -1,9 +1,3 @@
-"""Retrospective limits on prior and likelihood corrections, fixed Direct support.
-
-This is an answer-consuming diagnostic. It cannot issue a ranking or choose
-an operating point. The original development slate was selected using spectra.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,12 +19,6 @@ GRID = (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0)
 
 
 def factors(d):
-    """Decompose database weights, proposal multiplicity, and measured evidence.
-
-    A shared canonical slot belongs to two routes. Sum its probability before
-    taking a logarithm. The writer has no search observation. In both likelihood
-    interventions its prior mass and its conditional distribution stay fixed.
-    """
     start, owner = d["start"], d["owner"]
     c, ll = d["catalogue"], d["ll_E"]
     generated, search = d["generated"], d["is_search"]

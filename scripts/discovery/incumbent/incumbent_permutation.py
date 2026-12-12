@@ -1,5 +1,3 @@
-"""Distinguish query-specific information from a marginal shift in channel odds."""
-
 from __future__ import annotations
 
 import json
@@ -25,8 +23,6 @@ PAIRS = [(name.split("_no_")[0], name) for name in ARMS if "_no_" in name]
 
 @dataclass(frozen=True)
 class RankResponse:
-    """Scores are a step function of log channel odds. At most K jumps affect RR@K."""
-
     floor: float
     threshold: np.ndarray
     jump: np.ndarray
@@ -34,7 +30,6 @@ class RankResponse:
     generated: bool
 
     def mean(self, values):
-        """Uniform expectation over a sorted empirical distribution of log odds."""
         if not len(self.threshold):
             return self.floor
         before = np.searchsorted(values, self.threshold, side="left")
@@ -68,7 +63,6 @@ def response(proposal, truth):
 
 
 def controls(odds, generated_first):
-    """The two nulls retain the distribution of each group's realized scalar increment."""
     active = np.array([item is not None for item in odds])
     pools = {}
     for full, removed in PAIRS:

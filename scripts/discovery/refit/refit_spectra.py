@@ -1,5 +1,3 @@
-"""Approved owner-local CSR observations. Subset by complete role pairs before fitting."""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,8 +42,6 @@ def _offsets(counts):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Spectra:
-    """Byte-backed, immutable public arrays with fresh headers on every access."""
-
     _owners: bytes
     _owner_offsets: bytes
     _scan: bytes
@@ -83,7 +79,6 @@ class Spectra:
         return np.frombuffer(self._values, "<f4")
 
     def row_ids(self, rows: np.ndarray) -> np.ndarray:
-        """Validate sorted [physical scan, owner] roles, returning ascending owner positions."""
         _require(
             type(rows) is np.ndarray
             and rows.ndim == 2
@@ -115,7 +110,6 @@ class Spectra:
         return ids
 
     def for_fit(self, rows: np.ndarray) -> Spectra:
-        """Project approved observations onto a declared fit or scoring role, without refitting weights."""
         ids = self.row_ids(rows)
         keep = np.zeros(len(self), bool)
         keep[ids] = True

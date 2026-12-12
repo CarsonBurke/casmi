@@ -1,5 +1,3 @@
-"""Restore just the 42239 raw energies for direct W1 tautomer attribution."""
-
 import json
 from pathlib import Path
 

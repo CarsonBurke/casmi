@@ -1,5 +1,3 @@
-"""Single-model competition checks using tiny independent lists."""
-
 import json
 
 import numpy as np

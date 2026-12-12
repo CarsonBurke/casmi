@@ -1,5 +1,3 @@
-"""Private reconstruction of the frozen primary roles. Only the fit pairs leave this process."""
-
 from __future__ import annotations
 
 import hashlib

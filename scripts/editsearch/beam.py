@@ -1,33 +1,3 @@
-"""Search reach of a 2-switch beam from catalogue seeds under three guides (CPU only, no training).
-
-`ceiling.py` / `npseries.py` measure how far the truth is from its seeds (n_diff); this measures whether a beam over
-`casmi.generate.switch` edits gets there, and whether a deployable guide would then select it. A global beam of
-width B starts from a query's same-formula seeds of one selector; each round expands every state by every valid
-2-switch (Numba, no RDKit), drops products seen before (Kekulé-invariant `wl_hash`) and keeps the B best by the
-guide, for `depth` rounds (never stopping early, so every arm generates its full budget):
-  oracle   `fingerprint` Tanimoto to the truth: an upper bound on any guide (Tanimoto is not edit distance, so a
-           monotone path need not exist; that is what it measures)
-  refs     largest Tanimoto to reference structures that never read the truth: writer A's top 5 distinct draws on
-           novel_z (`novel:az`; A trained under novel_z) or a seed selector's top 5 (`seeds:inv`, the inverse's
-           catalogue picks on np-series). Deployable as is.
-  noisy    the oracle's truth fingerprint corrupted to Tanimoto `--noise` with the truth (a sqrt(t) share of its bits
-           kept, uniform false bits added): what a spectrum-to-fingerprint predictor of that quality would give as
-           a guide that is pure Numba in the loop. Uniform errors are a simulation: a real predictor's errors are
-           chemically correlated
-  decoy    a fingerprint on the line from the selector's top seed (a wrong analogue) to the truth: the analogue's
-           bits, with each bit where the two differ switched to the truth's with probability `--noise`. Errors are
-           then the analogue's chemistry, as a predictor that recognises the series but not the edit would make them
-           (p 0 is the analogue alone, p 1 the oracle)
-  random   B uniform products (the floor)
-A product on the truth's heavy-atom skeleton (`skeleton_hash`: every drawing of the truth shares it) is confirmed by metric key (`casmi.chem.TruthMatch`; RDKit, rare: only on a hash match), at every depth. The
-truth's rank, by its best-scoring drawing, among all distinct products by the guide's score (ties with other products
-counted against it; its other drawings are the truth, not rivals) gives reach@K for a search that emits its K best:
-under `refs` that is a deployable reach with no learned component; under `oracle` it is 1 wherever the truth's own
-drawing is reached, and only `generated` is read.
-
-    beam.py DIR --selector az --guide refs --refs novel:az --width 32 --depth 4
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +34,6 @@ def graph_fp(smiles: str) -> np.ndarray | None:
 
 
 def corrupt(fp: np.ndarray, t: float, rng: np.random.Generator) -> np.ndarray:
-    """A fingerprint at Tanimoto ~t to `fp`: sqrt(t) of its on bits kept, uniform off bits added to make up t."""
     bits = np.unpackbits(fp.view(np.uint8))
     on, off = np.flatnonzero(bits), np.flatnonzero(bits == 0)
     keep = rng.choice(on, max(1, round(len(on) * t ** 0.5)), replace=False)

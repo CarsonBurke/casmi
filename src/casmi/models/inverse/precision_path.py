@@ -1,10 +1,3 @@
-"""Scan-dependent measurement law for directed charged path readers.
-
-Head owns only the observation law. Callers can update molecular states,
-directed sides, roots or reliability before asking for mass and integral.
-All assignments of the same measured peak receive the same calibration.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -18,12 +11,6 @@ MODES = ("aligned", "zeroed", "surviving", "erased", "without")
 
 
 def affine(peaks, raw):
-    """Predict a common affine response for all anchors from one scan.
-
-    Product and parent displacement are in 1e-5 Da, measured minus true.
-    Each response permits up to ±0.8 mDa additive and ±4 ppm relative.
-    The local acquisition number is used only for grouping.
-    """
     valid = peaks[..., 2] > 0
     key = peaks[..., 5]
     same = (key[:, :, None] == key[:, None, :]) & valid[:, :, None] & valid[:, None, :]
@@ -36,7 +23,6 @@ def affine(peaks, raw):
 
 
 def probabilities(output, product, metadata, log_scale):
-    """Four conditional components, drift, log scale and nuisance probability."""
     logits = output.float()
     mix = 0.99 * logits[..., :5].softmax(-1)[..., :4]
     state = torch.stack((product, metadata, log_scale, logits[..., 5].sigmoid()), -1)
@@ -44,13 +30,6 @@ def probabilities(output, product, metadata, log_scale):
 
 
 class _Charged:
-    """Bind a caller's states and the exact 39996 physical rate calculation.
-
-    The likelihood must enter both the initial posterior message and the
-    final assignment. Borrow the same implementation without adding a
-    second copy of the physical parameters or mutating the caller.
-    """
-
     primary_rates = residual_background.Reader.primary_rates
     rates = residual_background.Reader.rates
 
@@ -111,11 +90,6 @@ class Head(nn.Module):
         mode="aligned",
         secondary_shift=None,
     ):
-        """Return flat K-by-peak intensities and [batch,K] opportunity area.
-
-        A secondary overlay, e.g. a structural segment embedding, is added
-        *after* removing the raw charged residual channels.
-        """
         b, sides, marks, scans, width, n = primary
         params = self.estimate(peaks, neighbors, context, mode=mode)
         s = density.support(b, second.batch, peaks, width, surviving=mode == "surviving")

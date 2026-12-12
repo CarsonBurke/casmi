@@ -1,5 +1,3 @@
-"""Exposed capacity over convex prices of two weak-peak readers and amplitude."""
-
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import logsumexp, softmax
@@ -20,7 +18,6 @@ def tape(p):
 
 
 def intersections(events):
-    """Traverse each separating line and the boundary, perturbing each segment to both open sides."""
     axes = np.vstack([np.eye(3), events])
     axes = axes / np.abs(axes).max(1, keepdims=True)
     yield np.eye(3)

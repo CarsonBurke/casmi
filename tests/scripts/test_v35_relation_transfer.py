@@ -1,5 +1,3 @@
-"""Synthetic relation curves. No fit, grade, or owner archives are opened."""
-
 import json
 
 import numpy as np

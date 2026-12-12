@@ -1,5 +1,3 @@
-"""Bind joint held scans to the frozen W1 reference and recompute reference evidence."""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +38,6 @@ def read_json(path: Path) -> dict:
 
 
 def veto_rows(path: Path, reference: pl.DataFrame, expected: dict) -> np.ndarray:
-    """Return physical ordinals only after verifying their original serving identities."""
     rows = pl.read_parquet(signed(path, expected), columns=["spectrum_row", *IDENTITY])
     ordinals = rows["spectrum_row"].to_numpy()
     if (ordinals.dtype.kind not in "iu" or (ordinals < 0).any()
@@ -63,13 +60,11 @@ def prefix_matches(released: Path, serving: Path) -> bool:
 
 
 def withheld_owners(released: pl.DataFrame, keep: np.ndarray) -> np.ndarray:
-    """A W1 library owner survives if it has any retained released acquisition."""
     owners = released["mol_id"].to_numpy()
     return np.setdiff1d(np.unique(owners[~keep]), np.unique(owners[keep]))
 
 
 def ensure_search_compatible(frozen: Path) -> dict:
-    """The reused index, cleaning and native search constants have the same interpretation."""
     from casmi import analogs
 
     def definitions(path: Path) -> dict:
@@ -93,7 +88,6 @@ def ensure_search_compatible(frozen: Path) -> dict:
 
 
 def mount_index(data: Path, out: Path, released: pl.DataFrame, release_sha: str) -> dict:
-    """Expose the signed W1 projection to the current masked index reader without copying arrays."""
     overlay = data / "kaggle/casmi-overlay-v10-guided-entropy-pipefast"
     header = overlay / "casmi-overlay.json"
     binding = read_json(header)["entropy_reference"]
@@ -236,7 +230,6 @@ def test_inputs(test: Path) -> dict:
 
 
 def load_hits(path: Path, reference: Path, test: Path, development: dict | None = None) -> pl.DataFrame:
-    """Check that a hit table was computed for these blinded acquisitions and this reference mask."""
     path = path / "analogs.parquet" if path.is_dir() else path
     binding = read_json(path.parent / "manifest.json")
     if binding["reference"] != digest(reference / "manifest.json") or binding["test"] != test_inputs(test):
@@ -285,7 +278,6 @@ def search(reference: Path, test: Path, out: Path, workers: int, development_arm
 
 @njit(cache=True, nogil=True)
 def pack_morgan(idx, off, rows):
-    """Gather the frozen Morgan CSR into its packed, big-endian bit order."""
     result = np.zeros((len(rows), 256), np.uint8)
     for pos in np.argsort(rows, kind="mergesort"):
         row = rows[pos]
@@ -338,7 +330,6 @@ def cached_morgan(smiles: list[str], workers: int = 1, chunk: int = 8192) -> np.
 
 def cpu_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore, reference: Path,
                  hits: pl.DataFrame, *, workers: int) -> pl.DataFrame:
-    """Run the deployed ranker's library and structural-analogue feature functions in its namespace."""
     from casmi import analogs, submit
     from casmi.spectra import SpectrumStore
 
@@ -378,7 +369,7 @@ def cpu_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore, reference: P
 def main() -> None:
     from casmi import receipt, usage
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="phase", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("--data", type=Path, required=True)

@@ -1,5 +1,3 @@
-"""Freeze one-sided local_query evidence for the guarded local held role, including all anchors."""
-
 from __future__ import annotations
 
 import json

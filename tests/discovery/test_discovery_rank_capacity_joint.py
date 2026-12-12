@@ -1,5 +1,3 @@
-"""Strict cross-library protection and inheritance fixtures."""
-
 import numpy as np
 
 from scripts.discovery import rank_capacity as cap

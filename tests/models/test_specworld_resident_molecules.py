@@ -1,5 +1,3 @@
-"""The resident path reconstructs the exact native molecule batch."""
-
 from dataclasses import fields
 
 import numpy as np

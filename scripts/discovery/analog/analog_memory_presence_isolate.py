@@ -1,5 +1,3 @@
-"""Second and third corners of source volume × evidence freedom, prior to opening outcomes."""
-
 import numpy as np
 
 from casmi import usage

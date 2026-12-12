@@ -1,6 +1,3 @@
-"""Toy inputs the inverse model's test modules share (a test module imports no other: tests/core/test_suite_rules.py):
-the SMILES rows, spectra and a MoleculeData stand-in, and the fingerprint store of the SMILES."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,7 +12,6 @@ SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles"
 
 
 def fp_store(out: Path) -> FingerprintStore:
-    """The fingerprint store of SMILES, built at `out` (a fresh directory)."""
     build_fp_store(SMILES, out, workers=2, chunk=2)
     return FingerprintStore.load(out)
 
@@ -40,9 +36,6 @@ class ToySpectra:
 
 
 class ToyMolecules:
-    """A MoleculeData stand-in: structures 0..n-1 (formula m // 4, so four per formula; hash m), each with five
-    generated, three hard and six mined same-formula rows and a formula decoy pool, hashes unique per row."""
-
     def __init__(self, n: int = 12, store: FingerprintStore | None = None):
         self.n, self.store = n, store
         self.formulas = [np.repeat(np.arange(n) // 4, 1)[:, None].astype(np.int16)] + [None] * 5

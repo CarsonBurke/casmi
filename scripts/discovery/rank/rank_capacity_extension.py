@@ -1,5 +1,3 @@
-"""Exact capacity checks on retained 37958 choices. Publish only aggregates."""
-
 from __future__ import annotations
 
 import json
@@ -27,13 +25,11 @@ def augmented(x):
 
 
 def collisions(x, truth):
-    """Count cross-role equivalence classes under exact equality of complete row inputs."""
     code = np.unique(x, axis=0, return_inverse=True)[1]
     return int(np.intersect1d(code[truth], code[~truth]).size)
 
 
 def verified(d, ids, beta):
-    """Evaluate strict margins over binary64 observations using exact integers."""
     ratios = [float(t).as_integer_ratio() for t in beta]
     den = [b << int(p) for (_, b), p in zip(ratios, d.powers, strict=True)]
     common = max(den)
@@ -49,7 +45,6 @@ class Check:
 
 
 def check(d, anchors, initial, goal):
-    """Grow a small LP by adding violated constraints. Certify decisions independently."""
     scope = np.r_[anchors, goal]
     ids = np.r_[scope, d.extra]
     selected = np.r_[initial, goal, d.extra]
@@ -94,12 +89,6 @@ def hardest(q, ids, gap):
 
 
 def protect(p, designs, q, deadline):
-    """Try each missed first while preserving ALL firsts in that receiving library.
-
-    Protected constraints may be reused. When a proof is found, only remove
-    the involved *new* edges. Each further proof forces an additional failure
-    on the new owner, conditional on keeping every protected strict first.
-    """
     first = p["rr"] == 1
     goals = np.unique(q[~first[q]])
     gap = p["held"][designs[0].truth] - p["held"][designs[0].other]

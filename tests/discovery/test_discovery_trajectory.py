@@ -1,5 +1,3 @@
-"""Ensure paired effects retain both owner and arm axes under family weighting."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Seal the signed inverse and reference features for one W1 training roster."""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +59,7 @@ def assemble(donors: Path, roster: Path, plan: Path, scores: Path, reference_sco
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     for name in ("donors", "roster", "plan", "inverse", "reference", "out"):
         p.add_argument(f"--{name}", required=True, type=Path)
     p.add_argument("--without-library", action="store_true")

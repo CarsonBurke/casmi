@@ -1,5 +1,3 @@
-"""Check the accelerated endpoint witness against an independent enumeration."""
-
 from types import SimpleNamespace
 
 import torch

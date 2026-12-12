@@ -1,5 +1,3 @@
-"""Exact branch inventories and donor counts by authorized producer route."""
-
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -36,7 +34,6 @@ def load(pin):
 
 
 def frequency(a):
-    """Frequency counts distinct donor owners, excluding the recipient's half before any ordering."""
     counts = np.zeros((2, len(a["off"]) - 1), np.int32)
     for source, which in (("terminal", [0, 1]), ("block", [0])):
         row = np.repeat(np.arange(len(a["route"])), np.diff(a[source + "_off"]) * len(which))

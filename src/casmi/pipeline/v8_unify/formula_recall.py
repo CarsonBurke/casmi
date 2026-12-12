@@ -1,19 +1,3 @@
-"""Stage-1 formula-guided window rescue, formula menu fusion, and wide-to-shelf selection.
-
-Strictly zero-leak, zero-``pc_sids``, Kaggle-servable primitives:
-  1. ``score_formula_head_blind``: runs ``analog_v5_24k`` autoregressive ``FormulaHead``
-     strictly from measured ``precursor_mz`` + ``adduct_line`` over ``±tol_ppm``
-     (default ``±20 ppm``, min ``±0.005 Da``) and returns normalized formula posteriors.
-  2. ``select_window_rescue_formulas``: selects only the ``FormulaHead`` top-K formulas
-     that fall outside the ``±10 ppm`` Stage-1 pool (avoiding a 2x global DB blowup).
-  3. ``fetch_formula_candidates``: retrieves exact DB structures for rescued ``(qid, formula)``
-     targets from ``library_structures()``.
-  4. ``fuse_formula_menu``: combines Stage-1 formula rankings with ``FormulaHead``
-     (``slot3``, ``rrf``, or posterior fusion).
-  5. ``select_shelf_with_quotas``: Stage-1 wide-to-shelf selection with optional
-     zero-``pc_sids`` pure-spectral quota and ``FormulaHead`` formula-slot guarantee.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -35,16 +19,11 @@ from casmi.v8_unify.release_contract import validate_formula_index_dir
 
 @dataclass(frozen=True)
 class MassFormulaIndex:
-    """Lightweight sorted `(mass, formula)` index compatible with both `package-v7/formula/index`
-    (`2.93M` formulas across `90–1600 Da`) and `WriterPack` (`FormulaIndex`, `493k` formulas)."""
-
     mass: np.ndarray
     formula: np.ndarray
 
 
 def load_formula_index(path: str | Path) -> MassFormulaIndex:
-    """Load a memory-mapped sorted `(mass, formula)` index from either `package-v7/formula/index`
-    (`group_mass.npy`/`group_formula.npy`) or a `WriterPack` (`f_mass.npy`/`f_formula.npy`)."""
     p = Path(path)
     mass_name, form_name = validate_formula_index_dir(p, context="load_formula_index")
     f_mass = np.load(p / mass_name, mmap_mode="r")
@@ -62,7 +41,6 @@ def attach_formula_head_scores(
     slate: pl.DataFrame,
     fh_df: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Attach blind `FormulaHead` `(fh_logp, fh_prob, fh_rank)` onto a `v10/v11` slate by `(qid, formula)`."""
     drop_existing = [c for c in ("fh_logp", "fh_prob", "fh_rank") if c in slate.columns]
     base = slate.drop(drop_existing) if drop_existing else slate
     if fh_df.is_empty():
@@ -135,13 +113,6 @@ def score_formula_head_blind(
     cand_chunk: int = 256,
     device: torch.device,
 ) -> pl.DataFrame:
-    """Score exact-mass feasible formulas strictly blind using ``analog_v5_24k`` ``FormulaHead``.
-
-    Zero truth peeking: neutral mass ``M_0`` is inferred solely from measured ``s_pmz`` and
-    ``model.adduct_line``. Batches ``encode_blind_for_formula`` across ``batch_size`` queries
-    for ~5-10x faster GPU throughput while keeping peak VRAM < 2 GiB. Returns one row per
-    ``(qid, formula)`` up to ``top_k`` per query.
-    """
     dtype = inference_autocast_dtype(device, fp32=False)
     cfg = model.config
     fields = evidence_fields(cfg)
@@ -288,9 +259,6 @@ def select_window_rescue_formulas(
     top_k: int = 3,
     min_prob: float = 0.0,
 ) -> pl.DataFrame:
-    """Return ``(qid, formula)`` from ``fh_df`` (``fh_rank <= top_k``, ``fh_prob >= min_prob``)
-    that are NOT already present in ``existing_formulas`` (``qid, formula``).
-    """
     existing = existing_formulas.select(
         pl.col("qid").cast(pl.Int64),
         pl.col("formula").cast(pl.String),
@@ -309,14 +277,6 @@ def fuse_formula_menu(
     mode: str = "slot3",
     k: int = 5,
 ) -> list[str]:
-    """Combine Stage-1 formula order and ``FormulaHead`` formula order into a top-``k`` menu.
-
-    Supported modes:
-      - ``slot3``: ``[s1[0], s1[1], first fh not in top-2, remaining s1 then fh]``
-      - ``slot2``: ``[s1[0], first fh not in top-1, remaining s1 then fh]``
-      - ``rrf``: Reciprocal Rank Fusion ``1/(2 + r_s1) + 1/(2 + r_fh)``
-      - ``s1_only`` / ``fh_only``: single-source baselines
-    """
     s1 = list(dict.fromkeys(s1_formulas))
     fh = list(dict.fromkeys(fh_formulas))
     if mode == "s1_only":
@@ -363,18 +323,6 @@ def select_shelf_with_quotas(
     fh_top_k: int = 1,
     fh_quota_per_formula: int = 0,
 ) -> pl.DataFrame:
-    """Select up to ``top_k`` rows per ``qid`` from ``wide_df`` with optional rescue quotas.
-
-    Quotas are strictly zero-leak and deterministic:
-      1. Primary slots: top ``top_k - spectral_quota - reserved_fh`` rows by ``score_col``.
-      2. Pure-spectral quota (if ``spectral_col`` and ``spectral_quota > 0``): fills up to
-         ``spectral_quota`` additional unique ``(qid, ik14)`` rows by ``spectral_col`` descending,
-         rescuing low-popularity structures penalized by Stage-1 priors.
-      3. FormulaHead quota (if ``fh_df`` and ``fh_quota_per_formula > 0``): for each query's
-         top-``fh_top_k`` ``FormulaHead`` formulas that received 0 rows in the primary selection,
-         reserves up to ``fh_quota_per_formula`` highest-scoring rows of that formula.
-      4. Any unused quota is backfilled by ``score_col`` so total rows/query stays ``<= top_k``.
-    """
     if top_k <= 0:
         raise ValueError("top_k must be positive")
     if spectral_quota < 0 or fh_quota_per_formula < 0:
@@ -489,17 +437,6 @@ def rescue_candidates_with_formula_head(
     database=None,
     device: torch.device | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Append ``±tol_ppm`` DB candidates ONLY for ``FormulaHead`` top-K formulas missing from ``cands``.
-
-    Strictly zero-leak, zero-``pc_sids``, Kaggle-servable Stage-1 window rescue:
-      1. Runs blind ``FormulaHead`` (`score_formula_head_blind`) from measured ``precursor_mz`` +
-         ``adduct`` over ``±tol_ppm`` (`±20 ppm` default).
-      2. Selects only ``(qid, formula)`` with ``fh_rank <= top_k`` and ``fh_prob >= min_prob``
-         absent from ``cands``'s existing ``±10 ppm`` formula set.
-      3. Calls ``build_candidates`` ONLY on the rescued queries at ``tol_ppm``, semi-joins to
-         the rescued ``(qid, formula)`` targets, anti-joins existing ``(qid, ik14)`` rows, and
-         concatenates with exact schema parity.
-    """
     import gc
     import time
     from pathlib import Path

@@ -1,11 +1,3 @@
-"""Expand the shared physical index into exact, candidate-local event batches.
-
-Storage contains integer references to 7-word bridge signatures and
-owner-specific chemical assignments. Preserve the candidate-local peak,
-cut and incidence axes in both directions. No dense offer × peak × cut
-intermediate. Dynamic menus require only a new per-block order and cost.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -28,7 +20,6 @@ class Physical(NamedTuple):
 
 
 def reference(data, ids, active, block):
-    """Unpadded CPU materialization used for independent GPU parity tests."""
     rows = np.asarray(ids, dtype=np.int64)[:, None] * block + np.arange(block)
     valid = np.asarray(active, bool)[:, None] & (rows < len(data["hit_count"]))
     slot = np.where(valid, rows, 0).ravel()
@@ -140,8 +131,6 @@ def _pack(
 
 
 class Store:
-    """Read-only compressed archive. Padded slots write only to the terminal sentinel."""
-
     def __init__(self, data, block):
         def upload(a):
             with warnings.catch_warnings():
@@ -224,7 +213,6 @@ class Store:
 
 
 def check(data, ids, active, block, got):
-    """Validate every reconstructed byte in a real packed device batch."""
     target = reference(data, ids, active, block)
     if got.batch.overflow.item():
         raise ValueError("overflow while verifying real path")

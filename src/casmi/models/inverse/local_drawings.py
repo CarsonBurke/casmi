@@ -1,5 +1,3 @@
-"""Exact, variable-length address transport for products of a local graph transducer."""
-
 import numpy as np
 from numba import njit
 
@@ -22,7 +20,6 @@ def _duplicates(raw, off, take, slot):
 
 
 def collapse(raw, off, digest):
-    """Endpoint symmetry and distinct parents can yield the same physical proposal."""
     if not (
         len(off) == len(digest) + 1
         and off[0] == 0
@@ -58,7 +55,6 @@ def trim(raw, off, take):
 
 @njit(cache=True, nogil=True)
 def site_values(handle, rows, anchors, field):
-    """Measured support compatible with the change, before any owner labels."""
     result = np.zeros(len(rows), np.float32)
     for k in range(len(rows)):
         ix = anchors[rows[k]]
@@ -72,7 +68,6 @@ def site_values(handle, rows, anchors, field):
 
 @njit(cache=True, nogil=True)
 def formula_matches(raw, ptr, expected, level):
-    """Every drawing must have precisely the non-oracle formula claimed by its parent shift."""
     scratch = np.zeros(expected.shape[1], np.int16)
     for i, request in enumerate(level):
         start = ptr[i]
@@ -92,7 +87,6 @@ def formula_matches(raw, ptr, expected, level):
 
 @njit(cache=True, nogil=True)
 def graph(code):
-    """Recover atom order from a canonical drawing and derive aromatic and cycle flags."""
     n = code[0]
     labels = code[1 : n + 1].astype(np.int64)
     size = len(code) - n - 1

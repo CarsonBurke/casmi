@@ -1,5 +1,3 @@
-"""Check exact CUDA-graph neighborhood inputs on every signed historical bridge and ring."""
-
 from __future__ import annotations
 
 import json

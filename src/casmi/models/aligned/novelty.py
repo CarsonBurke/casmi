@@ -1,17 +1,3 @@
-"""How near each query's truth is to what the writer trains on: its nearest neighbour by Morgan Tanimoto.
-
-    python -m casmi.aligned.novelty [--out data/aligned/novelty.parquet] [--threads 8]
-
-For every S1 and evaluation query of the pack: `prior_nn`, the largest Tanimoto (Morgan r2, 2048 bits,
-`casmi.chem.morgan_fingerprints`) between its truth and a usable prior structure (`data/denovo/corpus`, its
-`excluded` rows left out), and `train_nn`, the same against the training molecules (`molecules.parquet`'s `train`).
-Reach is read by bands of max(prior_nn, train_nn): a truth with a near-identical training structure is regenerated,
-not written (`docs/history/aligned-design-2026-11-16.md`, Reads).
-
-The scan is exact. A row whose bit count rules out beating the query's best so far (min/max of the two counts bounds
-Tanimoto) is skipped, so most of the 8.4M x queries pairs cost one comparison.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -40,7 +26,6 @@ def _bits(x):
 
 @njit(cache=True, parallel=True)
 def nearest(queries: np.ndarray, rows: np.ndarray, usable: np.ndarray) -> np.ndarray:
-    """Per query fingerprint (packed uint64 words), the largest Tanimoto to a usable row."""
     W = queries.shape[1]
     row_bits = np.zeros(len(rows), np.int64)
     for r in prange(len(rows)):
@@ -71,7 +56,7 @@ def nearest(queries: np.ndarray, rows: np.ndarray, usable: np.ndarray) -> np.nda
 def main() -> None:
     from casmi.chem import morgan_fingerprints
 
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--threads", type=int, default=8)

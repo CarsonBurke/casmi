@@ -1,5 +1,3 @@
-"""Project public drawn keys once, then prove that all exact contacts survive the short index."""
-
 from __future__ import annotations
 
 import hashlib

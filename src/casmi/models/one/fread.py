@@ -1,31 +1,3 @@
-"""F's score of a candidate table (`casmi.aligned.score`'s layout: rows (qid, ik14), one parquet per score with
-columns qid, ik14, score, null where unscored), from a checkpoint of `casmi.one.ftrain`.
-
-    python -m casmi.one.fread prepare --cands data/aligned/cands_holdout --queries Q.parquet --out OUT [--drop QID ...]
-    python -m casmi.one.fread read --run runs/one/forward/f0 --out OUT --shard I --shards N
-    python -m casmi.one.fread finish --run runs/one/forward/f0 --out OUT [--label TEXT]
-    python -m casmi.one.fread fill --out OUT --part PART   (PART: a read prepared with --only OUT's unscored)
-
-Structures. Each candidate is read through its canonical spelling in the candidate store (the drawing the writer
-read: `casmi.chem.canonical_drawing` for a hold-out's lists), never another source's SMILES. A candidate the store
-could not spell (a token outside the writer's vocabulary, e.g. a radical or charged carbon, or a spelling past its
-length: 172 of cands_holdout's 3.87M) is drawn here the same way from the database's drawing (`respell`): F needs
-a graph, not a vocabulary. `prepare` resolves the
-spellings to rows of the shared drawn-graph store (`casmi.structure.graph.graph_cache`: RDKit once per distinct
-spelling, appended there), and the read workers make each record from those graph arrays (`casmi.molstore.
-record_from_graph`, no RDKit), formulas in mass order as `casmi.e2s.kpack.pack_store` lays them out, so a record
-is the one a `PackedStore` of the same structure gives (tests/models/test_one_fread.py). Records are not stored: at
-~23 kB each a store of a list's millions would cost far more disk than the ~0.2 ms a structure the workers spend
-making them (0.47 ms a structure in all, as wire batches: the read is GPU-bound at 4 workers, job 21377).
-
-Spectra. `--queries` gives each query's spectra (qid, spec_id: the corpus spectrum store's ids). `prepare` packs
-exactly those (`PackedSpectra.build` with fwd-v2's peak settings, as kgroups packs its members').
-
-A row's score is the sum of its structure's log-likelihoods over its query's spectra. A row is unscored (null; a
-read counts it level with the truth) when it has no structure source, its graph is outside the trunk's support or its
-record is unusable. Queries in `--drop` leave the output (and `finish`'s record says so).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -50,8 +22,6 @@ SPECIALS = ("<bos>", "<eos>", "<pad>")
 
 
 def spellings(cands: Path) -> pl.DataFrame:
-    """Per candidate of a candidate store (`casmi.aligned.score.Candidates`' files): ik14 and its canonical
-    spelling as SMILES (null: none)."""
     tokens = json.loads((cands / "vocab.json").read_text())["tokens"]
     skip = np.array([t in SPECIALS for t in tokens])
     sp_tok, sp_off, c_sp = np.load(cands / "sp_tok.npy"), np.load(cands / "sp_off.npy"), np.load(cands / "c_sp.npy")
@@ -68,9 +38,6 @@ def spellings(cands: Path) -> pl.DataFrame:
 
 
 def drawing_smiles(smiles: list[str]) -> list[str | None]:
-    """Each structure's canonical SMILES, stereo removed, of its `casmi.chem.canonical_drawing`: the string
-    `casmi.aligned.pack._spell` makes a canonical spelling of, here without the writer's vocabulary or length
-    limit (None: RDKit refuses the SMILES)."""
     from rdkit import Chem
 
     from casmi.chem import canonical_drawing
@@ -86,10 +53,6 @@ def drawing_smiles(smiles: list[str]) -> list[str | None]:
 
 
 def respell(sp: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
-    """`spellings` with the candidates the store left unspelled (a token outside the writer's vocabulary or a
-    spelling past its length) drawn here (`drawing_smiles`) from the database's drawing at the table's `row`;
-    `respelled` marks them. A candidate the database lacks (`row` -1: a truth outside the store) has no source here
-    and stays null."""
     from casmi.e2s.isomers import IsomerStore
 
     miss = sp.filter(pl.col("smiles").is_null()).select("ik14").join(
@@ -105,9 +68,6 @@ def respell(sp: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
 
 
 def graph_supported(cols: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
-    """Per drawn-graph store row: a graph the trunk reads in some bucket (atoms 1..the largest bucket's, at most
-    `fdata.MAX_HS` hydrogens and charge within +-1 on every atom; the checks `fdata.record` and `ftrain.supported`
-    make on a packed record). Reads only these rows' atoms."""
     from casmi.structure.graph import CHARGE, HS, OK
 
     off = np.asarray(cols["atom_off"])
@@ -128,10 +88,6 @@ def _atoms_supported(atom, off, rows, hs, charge, max_hs):
 
 
 class GraphRecords:
-    """`fdata.record`'s store interface over a drawn-graph store's rows: each row's `casmi.molstore.MolRecord`
-    from its graph (`record_from_graph`), formulas sorted by mass (stable) as a `PackedStore` holds them. The last
-    row asked for is kept, since `fdata.record` reads one row several times."""
-
     def __init__(self, cols: dict[str, np.ndarray]):
         self.cols = cols
         self._i, self._r = -1, None
@@ -171,8 +127,6 @@ class GraphRecords:
 
 
 class _Status:
-    """`fdata.record` reads `store.status[i]`."""
-
     def __init__(self, recs: GraphRecords):
         self.recs = recs
 
@@ -181,8 +135,6 @@ class _Status:
 
 
 class RegisteredRecords:
-    """Committed molstore records addressed by original graph SID, in F's stable mass order."""
-
     def __init__(self, store, rows):
         self.store, self.rows = store, rows
         self.status = {sid: int(store.status[row]) for sid, row in rows.items()}
@@ -214,8 +166,6 @@ class RegisteredRecords:
 
 
 def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int, only: Path | None = None) -> None:
-    """The read's inputs at `out` (module docstring). `only`: a parquet of ik14, the table's rows restricted to those
-    candidates (a read that fills another's unscored rows, `fill`)."""
     from casmi import usage
     from casmi.e2s.kgroups import FWD_V2
     from casmi.e2s.kpack import PackedSpectra
@@ -276,7 +226,6 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
 
 
 def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray]]:
-    """Instances (sorted by row) as (bucket, instance indices) chunks of at most a bucket's rows structures."""
     urow, start = np.unique(rows, return_index=True)
     ends = np.r_[start[1:], len(rows)]
     n = atom_off[urow + 1] - atom_off[urow]
@@ -291,11 +240,6 @@ def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray
 
 
 class Stream(torch.utils.data.IterableDataset):
-    """Collated batches of a shard's chunks, round-robin over workers (as `ftrain.ReadStream`, over graph rows):
-    each the `fdata.Batch` fields, `inst` (the instance per spectrum slot, -1 none) and `bucket`; `wire`: each
-    `buf`, a wire batch's flat buffer (`fdata.Wire`, the instances its `slot`), and `bucket`. A structure whose
-    record is unusable is left out (its instances stay unread)."""
-
     molstore_rows = False
     view_cache = 4096
     profile_batches = False
@@ -404,7 +348,6 @@ class Stream(torch.utils.data.IterableDataset):
 
 
 def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
-    """A run's last.pt with its EMA weights loaded (the weights `ftrain`'s reads use)."""
     from casmi.one.forward import ForwardConfig
     from casmi.one.ftrain import FModel, restore
     from casmi.one.trunk import TrunkConfig
@@ -421,10 +364,6 @@ _DEFAULT_LOAD = load
 
 
 def read(run: Path, out: Path, shard: int, shards: int, workers: int, wire: bool = True) -> None:
-    """Shard `shard` of `shards`' instance log-likelihoods. `wire` (the default): wire batches, each one flat buffer
-    copied into a bucket's static device buffer and read by a CUDA graph of `fdata.on_device` and F's forward
-    (`casmi.cuda_graph.GraphedForward`, one memory pool for the buckets), so the main process pins and copies one
-    tensor a batch and launches one graph. Plain batches use compiled F, launched kernel by kernel."""
     _read(run, out, shard, shards, workers, wire)
 
 
@@ -440,7 +379,6 @@ def frozen_cache_dir() -> Path:
 
 
 def fp32_wire_reader(model: torch.nn.Module, device: torch.device):
-    """Read the normal wire in IEEE FP32 for paired reference measurements."""
     from casmi.device import require_fp32_matmul
 
     def read(bucket, batch):
@@ -455,7 +393,6 @@ def fp32_wire_reader(model: torch.nn.Module, device: torch.device):
 
 @torch.no_grad()
 def score_batches(batches, n, device, *, graphs=None, plain=None, sample_every=32, on_first_batch=None):
-    """Execute native batches and scatter likelihoods back into the original instance slots."""
     result = torch.full((n + 1,), torch.nan, device=device)
     counts = defaultdict(Counter)
     events = defaultdict(list)
@@ -591,9 +528,6 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
 
 
 def row_scores(t: pl.DataFrame, rows: np.ndarray, specs: np.ndarray, ll: np.ndarray) -> pl.Series:
-    """Per table row (`t`: graph, supported, spec_id list), the sum of its instances' log-likelihoods (instances
-    (rows, specs) sorted by (row, spec), `ll` NaN where unread); null where it has no graph, is unsupported or any
-    of its instances is unread."""
     key = (rows.astype(np.int64) << 32) | specs.astype(np.int64)
     e = t.with_row_index("i").select("i", "graph", "supported", "spec_id").explode("spec_id", empty_as_null=False)
     k = (e["graph"].fill_null(-1).to_numpy().astype(np.int64) << 32) | e["spec_id"].to_numpy().astype(np.int64)
@@ -606,8 +540,6 @@ def row_scores(t: pl.DataFrame, rows: np.ndarray, specs: np.ndarray, ll: np.ndar
 
 
 def finish(run: Path, out: Path, label: str) -> None:
-    """The shards' instance log-likelihoods summed per table row into scores/f_ll.parquet (qid, ik14, score), and
-    scores/f.json with the run's step, the hold-out binding and the unscored counts per query."""
     d = np.load(out / "instances.npz")
     parts = sorted(out.glob("ll_*.npz"))
     shards = json.loads((out / "read_0.json").read_text())["shards"]
@@ -636,9 +568,6 @@ def finish(run: Path, out: Path, label: str) -> None:
 
 
 def fill(out: Path, part: Path) -> None:
-    """`out`'s unscored rows (scores/f_ll.parquet null) scored from `part`, a read of the same run and table
-    restricted to them (`prepare --only`): each filled row must be null in `out` and scored in `part`; scores/f.json
-    records the fill."""
     main_rec, part_rec = (json.loads((d / "scores" / "f.json").read_text()) for d in (out, part))
     assert main_rec["step"] == part_rec["step"], "the fill read another checkpoint"
     assert main_rec["prepare"]["cands"] == part_rec["prepare"]["cands"], "the fill read another table"
@@ -661,7 +590,7 @@ def fill(out: Path, part: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=("prepare", "read", "finish", "fill"))
     ap.add_argument("--cands", type=Path)
     ap.add_argument("--queries", type=Path)

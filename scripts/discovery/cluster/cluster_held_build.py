@@ -1,5 +1,3 @@
-"""Reuse 42074 and project only missing ordered graphs of held FIT rivals."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,5 +1,3 @@
-"""Restore all independently eligible kinetic fit acquisitions under the current joint copy guard."""
-
 from __future__ import annotations
 
 import argparse
@@ -203,7 +201,7 @@ def build(data: Path, guard: Path, previous: Path, stage: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--guard", type=Path, required=True)
     parser.add_argument("--previous", type=Path, default=Path("data") / FIT_DIR / "manifest.json")

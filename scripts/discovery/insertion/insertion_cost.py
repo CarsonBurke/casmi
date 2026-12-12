@@ -1,11 +1,3 @@
-"""Expected RR@25 for strict orders of distinct, already canonical metric keys.
-
-Pass ordered mappings of unconditional answer probabilities for one query.
-Direct stays fixed. Its missing mass includes all new keys and any answer
-outside both lists (zero RR). If Direct is conditional on a hit, multiply
-by hit probability first. Assembly scores and votes need separate calibration.
-"""
-
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -39,11 +31,6 @@ def _masses(values):
 
 
 def insertion_curve(direct: Mapping[str, float], p: float = 0) -> tuple[Insertion, ...]:
-    """Each possible rank for one fresh key. Strict gain iff break_even < p <= outside.
-
-    P(answer is new key | Direct misses) must exceed break_even / outside
-    when outside is positive. A short list has a free append position.
-    """
     q = _masses(direct.values())
     outside = 1 - sum(q)
     (offer,) = _masses([p])
@@ -60,14 +47,6 @@ def insertion_curve(direct: Mapping[str, float], p: float = 0) -> tuple[Insertio
 
 
 def optimal_merge(direct: Mapping[str, float], menu: Mapping[str, float]) -> Plan:
-    """Best Direct-prefix interleaving with any ordered subsequence of menu.
-
-    Menu masses may also be simultaneous lower bounds. With fixed Direct
-    and unrestricted residual outside both lists, setting every menu mass
-    to its floor is feasible and minimizes every plan's RR simultaneously.
-    Thus this same DP maximizes worst-case gain for that uncertainty set.
-    Equal rewards prefer fewer insertions.
-    """
     if direct.keys() & menu.keys():
         raise ValueError("menu must contain only new metric keys")
     keys = (*direct, *menu)

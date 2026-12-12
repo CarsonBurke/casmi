@@ -1,5 +1,3 @@
-"""External diagnostics on held predictions. Nothing in this module enters a fit."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -14,7 +12,6 @@ CONTROLS = (DIRECT, NATIVE)
 
 
 def comparisons(model):
-    """Both registered baselines for every new arm, with simultaneous coverage."""
     names = (*CONTROLS, *model.ARMS)
     require(
         model.PRIMARY == "conditional"
@@ -33,7 +30,6 @@ def comparisons(model):
 
 
 def composition(formula, known):
-    """Group as-drawn counts. Unknown formulas stay singletons and never serve as matches."""
     require(
         formula.shape == (len(known), 16)
         and formula.dtype.kind in "iu"
@@ -50,7 +46,6 @@ def composition(formula, known):
 
 
 def contribution_masks(views):
-    """Four disjoint sources of movement in the registered 85/15 metric."""
     members, masked = views["v13_C1C2"], views["c3"]
     exclusive, shared_np = views["writer_only"], views["np_shared"]
     require(
@@ -71,7 +66,6 @@ def contribution_masks(views):
 
 
 def ranking_outcomes(menu, target, keys, truth, same, active, scores):
-    """Keep the literal paid rank separate from tie-expected reciprocal rank."""
     require(set(CONTROLS) <= scores.keys(), "missing control")
     credits, ranks, orders = {}, {}, {}
     for arm, z in scores.items():
@@ -90,7 +84,6 @@ def ranking_outcomes(menu, target, keys, truth, same, active, scores):
 
 
 def diagnostics(menu, truth, z, incumbent, wrong, active, views):
-    """Mass and NLL are conditional on the menu. Strongest wrong key is fixed by Direct + N."""
     start, owner = menu.start, menu.owner
     offer = menu.x[DIRECT][:, 2] == 1
     row = np.maximum.reduceat(np.where(truth, np.arange(len(owner)), -1), start)

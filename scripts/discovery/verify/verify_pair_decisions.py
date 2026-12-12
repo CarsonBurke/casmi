@@ -1,5 +1,3 @@
-"""Verify matched interventions directly from individual alternatives, independently of the rank kernel."""
-
 import numpy as np
 from threadpoolctl import threadpool_limits
 
@@ -16,7 +14,6 @@ REFERENCE = "138cfb968b4b0a8c81efad0b43373eab776f394aa2980e1fa96436f577a97f28"
 
 
 def endpoint(row, target, peer):
-    """Highest other competitor excluding the true structure and the matched peer."""
     require(0 <= target < len(row) and 0 <= peer < len(row) and target != peer, "bad identities")
     x, y = sorted((target, peer))
     third = max(float(v.max(initial=-np.inf)) for v in (row[:x], row[x + 1 : y], row[y + 1 :]))

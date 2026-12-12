@@ -1,5 +1,3 @@
-"""Fused conditional-density evaluation and adjoints for learned calibration."""
-
 from __future__ import annotations
 
 import torch

@@ -1,5 +1,3 @@
-"""Exactness of the batched and sparse stage-one window operations."""
-
 import numpy as np
 import pytest
 from test_v33_masked_catalogue import REMOVED, N, _catalogue

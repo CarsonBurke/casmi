@@ -1,5 +1,3 @@
-"""Only the 15 strictly priced metric leaders are eligible to exchange ranks."""
-
 import numpy as np
 import polars as pl
 import pytest

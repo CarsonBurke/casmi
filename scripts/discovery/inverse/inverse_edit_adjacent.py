@@ -1,5 +1,3 @@
-"""Require a directly resolved measured-parent comparison for every rank crossing."""
-
 from itertools import combinations
 from types import SimpleNamespace
 

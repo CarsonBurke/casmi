@@ -1,5 +1,3 @@
-"""Compact identities for many graph edits. A move is only a handle, never a chemical identity."""
-
 import numpy as np
 from numba import njit
 
@@ -14,7 +12,6 @@ RULE = np.concatenate(parent.RULES).astype(np.int64)
 
 @njit(cache=True, nogil=True)
 def encode(move):
-    """Four signed local coordinates, with -1 denoting an omitted vertex or bond."""
     packed = np.uint64(0)
     for j in range(4):
         if move[j] < -1 or move[j] > 65534:
@@ -50,7 +47,6 @@ def native(i, ao, atoms, bo, bond, bond_feat):
 
 @njit(cache=True, nogil=True)
 def compress(codes, keys, moves, out):
-    """One canonical product per source equation regardless of the number of equivalent sites."""
     order = np.argsort(keys)
     n = 0
     for j, k in enumerate(order):
@@ -72,7 +68,6 @@ def compress(codes, keys, moves, out):
 
 @njit(cache=True, nogil=True)
 def batch(index, shift, ao, atom, bo, bond, bond_feat):
-    """Use bounded output buffers. Keep one physical equation in canonical form at a time."""
     out = np.empty((16 * len(index), 2), np.uint64)
     counts = np.empty(len(index), np.int32)
     used = 0

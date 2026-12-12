@@ -1,5 +1,3 @@
-"""Read heavy-atom certificates from both registered databases, extending only missing keys."""
-
 from __future__ import annotations
 
 import argparse

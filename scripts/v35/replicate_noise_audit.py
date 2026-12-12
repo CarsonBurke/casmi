@@ -1,5 +1,3 @@
-"""Held descriptive decomposition of residuals in the actual candidate direction."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,6 @@ REFERENCE = "878f5b9d59f169e23aa8087cb907a32f1c24ddb71992de1e64cda2239ec6b916"
 
 
 def projection(index, residual, variance, side):
-    """Condition on a fixed contrast. Centering changes the ideal diagonal share."""
     n = len(side)
     norm = 1 / variance
     sign = 1 - 2 * side

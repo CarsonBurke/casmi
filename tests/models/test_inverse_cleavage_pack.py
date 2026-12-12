@@ -1,5 +1,3 @@
-"""Both sparse axes, repeated rows, graph replay, and padded outputs."""
-
 from types import SimpleNamespace
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Trainer control-flow contracts, without running a model on CPU."""
-
 import json
 import random
 from types import SimpleNamespace
@@ -106,9 +104,6 @@ def test_terminal_resume_repairs_stale_metadata_after_checkpoint_rename(tmp_path
 
 
 class Epochs:
-    """A loader over fixed epochs of planned batches, each a list of its parts; it reads the sampler's epoch and
-    skip when iterated, as `make_loader`'s workers do."""
-
     def __init__(self, sampler, epochs):
         self.sampler, self.epochs = sampler, epochs
 
@@ -118,7 +113,6 @@ class Epochs:
 
 
 def schedule(epochs, total, progress=None, epoch=0, stop=None):
-    """(part, position, completes) of each update, and the final progress."""
     sampler = SimpleNamespace(epoch=epoch, skip=0)
     progress = progress or Progress()
     out = []

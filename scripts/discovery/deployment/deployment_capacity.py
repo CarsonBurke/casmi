@@ -1,5 +1,3 @@
-"""Price a separate production-only B4 supplement, behind opaque role controls."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -67,7 +65,6 @@ def source_rows():
 
 
 def eligible_formula(names, charge):
-    """Map composition before seeing the catalogue. Never drop a valid missing composition."""
     words, ix = np.unique(names, return_inverse=True)
     words = words.tolist()
     matrix = np.zeros((len(words), len(chem.ELEMENTS)), np.int16)
@@ -86,7 +83,6 @@ def eligible_formula(names, charge):
 
 
 def ledger(mol):
-    """Known acquisition aliases on *all* siblings, including discarded and contradictory rows."""
     prefix = mol[: base.ROW]
     mirror = np.load(base.c.MIRRORS, mmap_mode="r", allow_pickle=False)
     with np.load(base.c.COPIES, allow_pickle=False) as p:
@@ -114,7 +110,6 @@ def merge(group, links):
 
 
 def metric_axis(canonical, vectors, allowed):
-    """Reject every inconsistent key, even when the conflicting drawing has no permitted scan."""
     _, first, group = np.unique(canonical, return_index=True, return_inverse=True)
     same = (vectors == vectors[first[group]]).all(axis=1)
     return group, ~graph.touches(group, ~allowed | ~same)
@@ -145,7 +140,7 @@ def pricing(keys, formula, rows):
     from scripts.discovery import deployment_menu_input as menu
 
     require(
-        sha(menu.__file__) == "59e99747911fcc9ff050ea3db392f89610cf2384fb1f893bc750d1a3ee129003",
+        sha(menu.__file__) == "fa39510b0d78fbf28b24ed7861e2f047c8136577ba23e666c7dfedcdd7e85cc0",
         "changed deployment calculator",
     )
     ids = rows["mol_id"].to_numpy()

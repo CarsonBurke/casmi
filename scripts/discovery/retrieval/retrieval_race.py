@@ -1,5 +1,3 @@
-"""Train matched Duplex readers on conditional choices from an independent race."""
-
 import argparse
 import json
 import sys
@@ -112,7 +110,6 @@ class Table:
 
 
 def choice(scores, adjust, valid, live):
-    """A missing target contributes exactly zero energy and zero gradient."""
     active = live & valid[:, 0]
     z = (scores.float() + adjust).masked_fill(~valid, -torch.inf)
     z = torch.where(active[:, None], z, 0.0)
@@ -259,7 +256,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

@@ -1,5 +1,3 @@
-"""Globally learned and acquisition-conditioned spectral response curves."""
-
 import sys
 from pathlib import Path
 
@@ -37,7 +35,6 @@ def upload(original, device):
 
 
 def response(table, channel, weights):
-    """Interpolate the two correction curves per ion. Return two iso-power channels."""
     values = weights.float()
     power = values.square().sum(1, keepdim=True)
     total = values.sum(1, keepdim=True)

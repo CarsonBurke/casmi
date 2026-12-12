@@ -1,5 +1,3 @@
-"""Literal family resampling, independent of the replay and production score reducers."""
-
 from math import fsum
 from statistics import stdev
 
@@ -37,7 +35,6 @@ def _case():
 
 
 def _literal(indices, cells, values):
-    """One vote per view, even when a resampled family contributes several views."""
     grade = {}
     for name, mask in cells.items():
         selected = [values[i] for i in indices if mask[i]]

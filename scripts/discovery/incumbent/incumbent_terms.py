@@ -1,5 +1,3 @@
-"""Ablate channel price evidence while retaining the modern issuer and every key."""
-
 from __future__ import annotations
 
 import json
@@ -70,9 +68,6 @@ def inputs(qids):
 
 
 def lite_features(rows, weights, arm1):
-    """Omit the Stage B physical residual. SlotFill's listed terms are invariant
-    to reassigning the same multiset of release and s values among members.
-    """
     frame = slotfill.features(rows)
     x = slotfill.design(frame, weights.names)
     coefficients = dict(zip(weights.names, weights.coef, strict=True))
@@ -113,7 +108,6 @@ def level(x, w):
 
 
 def lite_terms(h, m_release, f0, release, leaders, bias, w):
-    """Score the channel from W1 Stage A alone, without historical final scores."""
     out = {}
     for k in LITE:
         idx = h[np.argmax(leaders[k][h])]

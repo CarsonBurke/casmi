@@ -1,5 +1,3 @@
-"""Frozen four-reader ABSENT routing for blind C3 generation on a counted S2o pack."""
-
 from __future__ import annotations
 
 import argparse
@@ -25,7 +23,6 @@ WIDE_BUDGETS = (35, 50)
 
 
 def acquisition_guard(queries: pl.DataFrame, spectra: Path) -> pl.DataFrame:
-    """Admit measured CE or a fully recognized QTOF/timsTOF scan roster."""
     q = queries.select(pl.col("qid"), pl.col("spectra").cast(pl.List(pl.Int64)))
     if q["qid"].null_count() or q["qid"].is_duplicated().any() or q["spectra"].null_count():
         raise ValueError("the C3 route needs one physical acquisition list per query")
@@ -57,7 +54,6 @@ def acquisition_guard(queries: pl.DataFrame, spectra: Path) -> pl.DataFrame:
 
 def request_table(predicted: pl.DataFrame, queries: pl.DataFrame, guard: pl.DataFrame,
                   budget_pct: int = DEFAULT_BUDGET_PCT) -> pl.DataFrame:
-    """Allot a fraction of the full roster before applying the acquisition guard."""
     if budget_pct not in (DEFAULT_BUDGET_PCT, *WIDE_BUDGETS):
         raise ValueError("unsupported C3 request budget")
     q = queries.select("qid", "spectra")
@@ -83,7 +79,6 @@ def request_table(predicted: pl.DataFrame, queries: pl.DataFrame, guard: pl.Data
 
 
 def four_reader_slate(proposals: pl.DataFrame, counted: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """Use exact metric-key deduplication and the four readers of the fitted route."""
     rows = proposals
     if "mkey" not in rows.columns:
         from casmi.chem import metric_keys
@@ -101,7 +96,6 @@ def four_reader_slate(proposals: pl.DataFrame, counted: pl.DataFrame, workers: i
 
 
 def probabilities(scores: pl.DataFrame) -> pl.DataFrame:
-    """Preserve the original router's float64 ABSENT normalization."""
     from casmi.isoformer.eval import bag_absent_probabilities
 
     ids = scores["qid"].to_numpy()
@@ -117,7 +111,6 @@ def probabilities(scores: pl.DataFrame) -> pl.DataFrame:
 
 
 def model_paths(release: Path) -> tuple[Path, Path]:
-    """Require the independent admitted head/base pair, with no RAG options."""
     binding = json.loads((release / "router.json").read_text())
     if (binding["format"], binding["ablation"], binding["readers"]) != (FORMAT, "no-rag", list(READERS)):
         raise ValueError("unrecognized C3 serving router")
@@ -130,13 +123,11 @@ def model_paths(release: Path) -> tuple[Path, Path]:
 
 
 def load_queries(path: Path) -> pl.DataFrame:
-    """Follow the incumbent query-ID convention for both test and archived stores."""
     return read_queries(path).select("qid", "spectra")
 
 
 def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path, out: Path, workers: int,
         budget_pct: int = DEFAULT_BUDGET_PCT) -> dict:
-    """Score a label-free live counted slate, then export only guarded requests."""
     import torch
 
     from casmi.isoformer.kaggle_serve import configure_fp16, materialize_nominees
@@ -207,7 +198,7 @@ def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path
 
 
 def main() -> None:
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser()
     for name in ("pack", "proposals", "queries", "spectra", "release", "out"):
         cli.add_argument(f"--{name}", type=Path, required=True)
     cli.add_argument("--workers", type=int, default=2)

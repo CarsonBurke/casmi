@@ -1,5 +1,3 @@
-"""Check the injected C3 fault against the same run's native pure legacy +2q parent."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,7 @@ def digest(path: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
     parser.add_argument("receipt", type=Path)
     args = parser.parse_args()

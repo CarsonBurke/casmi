@@ -1,16 +1,3 @@
-"""Packed, memory-mapped molecule store: graph features and bond-cleavage fragments.
-
-Candidate molecules can live in one store shared by every run (`mol_cache`, keyed by SMILES), so that a
-run featurises only the molecules no earlier run has. A store of fixed molecules in a fixed order
-(the training corpus, indexed by molecule id) is built at a path (`build_store`). Both hold the same records:
-  atom_feat      (A, N_ATOM_FEAT) int8      atom_off   (M+1,)
-  bonds          (B, 2) int16, bond_feat (B, N_BOND_FEAT) int8   bond_off (M+1,)
-  frag_lo/hi     (F,) uint64 atom bitmasks; frag_cuts (F,) int8; frag_cut_bonds (F, K) int16;
-  frag_formula   (F,) int32 index into the molecule's unique formulas      frag_off (M+1,)
-  formulas       (U, n_elements) int16; formula_mass (U,) float64          formula_off (M+1,)
-  status         (M,) int8: 0 ok, 1 fragments truncated to K-1 cuts, 2 unusable molecule
-"""
-
 from __future__ import annotations
 
 import ast
@@ -124,9 +111,6 @@ def _empty_record() -> MolRecord:
 
 
 def unique_formulas(formulas: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """`np.unique(formulas, axis=0, return_inverse=True)`, several times faster: each row as one integer in
-    mixed radix (column ranges as digits, the first column most significant) orders the rows as the
-    row-wise sort does. Falls back to the row-wise sort when the ranges' product overflows int64."""
     if not len(formulas):
         return np.unique(formulas, axis=0, return_inverse=True)
     lo = formulas.min(0).astype(np.int64)
@@ -173,14 +157,6 @@ def process_smiles(smiles: str, max_k: int = MAX_K, max_fragments: int = MAX_FRA
 
 def record_from_graph(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, hydrogens: np.ndarray,
                       max_k: int = MAX_K, max_fragments: int = MAX_FRAGMENTS) -> MolRecord:
-    """`process_smiles`'s record from the structure's featurised graph, without RDKit: `atom_feat` as
-    `atom_features` gives it, `bonds` and `bond_feat` as `bond_features` does (RDKit's bond order, which
-    `frag_cut_bonds` indexes), and the exact hydrogen counts (`atom_feat` clips them at 4). A graph of no atoms
-    is an unusable molecule.
-
-    The fragment half repeats `process_smiles`'s: that function's source names the shared store
-    (`_featuriser_digest`), so it is left as it is, and `tests/scripts/test_molstore.py` holds the two equal record for
-    record."""
     n = len(atom_feat)
     if not 0 < n <= fragments.MAX_ATOMS:
         return _empty_record()
@@ -197,10 +173,6 @@ def record_from_graph(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.nd
 
 def computed_record(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, hydrogens: np.ndarray,
                     status: int) -> MolRecord:
-    """The record the shared store computes when read (`MolStore`, over a store of `STORED_GROUPS`): its row's
-    graph columns and status, the fragments enumerated at the cuts the status says (`MAX_K`, or one fewer for a
-    status-1 molecule, whose K-cut enumeration overflowed), so a read never repeats the overflowing pass.
-    `record_from_graph`'s record, byte for byte (`compact`'s verify, every row of the store)."""
     if status == 2:
         return _empty_record()
     graph = _graph_of(atom_feat, bonds, bond_feat, hydrogens)
@@ -233,10 +205,6 @@ _RADIX = 1 << 62
 def _fill_computed(rows, status, atom_feat, hydrogens, atom_off, bonds, bond_off, frag_off, formula_off, frag_at,
                    formula_at, lo_out, hi_out, cuts_out, cut_bonds_out, frag_formula_out, formulas_out, max_k,
                    max_fragments, n_elements, h_index, radix):
-    """`computed_record`'s fragment and formula columns (all but `formula_mass`) of each of `rows`, written into the
-    out arrays from its `frag_at` and `formula_at` entries on, in one compiled pass with the GIL released. Per row
-    k, `flags[k]`: 0 written; 1 not written, its formula ranges too wide to key below `radix` (`_RADIX`; the caller
-    computes it as `computed_record` does); 2 its counts are not the store's (`frag_off`, `formula_off`)."""
     flags = np.zeros(len(rows), np.int8)
     for k in range(len(rows)):
         r = rows[k]
@@ -323,15 +291,10 @@ COMPUTED = [name for g in ("frag_off", "formula_off") for name in GROUPS[g]]
 
 
 def stored_groups(root: Path) -> dict:
-    """The layout of the shared store at `root`: `GROUPS` while it holds the full records (`frag_lo.bin` a file,
-    before `compact`), else `STORED_GROUPS` (a new store's too). `compact` leaves a directory at each removed
-    column's path, so code from before it fails to open or append to the store rather than read zeros."""
     return GROUPS if (root / "frag_lo.bin").is_file() else STORED_GROUPS
 
 
 def _columns(recs: list[MolRecord], hydrogens: list[np.ndarray] | None = None, groups: dict = GROUPS):
-    """Records as a chunk of columns (`groups`' columns, entries back to back in order) and every record group's
-    row lengths, as `CSRCache` appends them; `hydrogens` (each record's atoms') for a store of `STORED_GROUPS`."""
     extra = {} if hydrogens is None else {"hydrogens": hydrogens}
     values = {}
     for cols in groups.values():
@@ -344,7 +307,6 @@ def _columns(recs: list[MolRecord], hydrogens: list[np.ndarray] | None = None, g
 
 
 def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """A chunk's records as columns (entries concatenated in order) and each group's row lengths."""
     recs = [process_smiles(s) for s in smiles]
     values = {name: np.concatenate([np.asarray(getattr(r, name), dtype).reshape(-1, *shape) for r in recs])
               for name, (dtype, shape) in COLUMNS.items()}
@@ -354,7 +316,6 @@ def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str,
 
 
 def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 256) -> None:
-    """Process SMILES in parallel and stream the packed arrays to disk, molecule i being `smiles[i]`."""
     out.mkdir(parents=True, exist_ok=True)
     lengths = {g: [] for g in GROUPS if g is not None}
     chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
@@ -381,17 +342,11 @@ SAME_RECORDS = {
 
 
 def store_digest() -> str:
-    """The digest naming the shared store: the featuriser's (`_featuriser_digest`), or the one whose records it
-    is shown to repeat (`SAME_RECORDS`)."""
     digest = _featuriser_digest()
     return SAME_RECORDS.get(digest, digest)
 
 
 def _featuriser_digest() -> str:
-    """Identity of everything a record depends on besides RDKit (whose version names `CACHE`): the
-    featurising code (all of `casmi.fragments`, this module's record functions), the element table and
-    the record layout. Changing any of it names a new shared store, so a stale one is never read (the
-    old one is left for deletion)."""
     from casmi.structure import graph
 
     sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
@@ -403,8 +358,6 @@ def _featuriser_digest() -> str:
 
 
 def _without_docstrings(tree: ast.Module) -> ast.Module:
-    """`tree` without its docstrings, so that (with comments and layout, which the syntax tree drops)
-    editing them keeps the featuriser's identity."""
     for node in ast.walk(tree):
         body = getattr(node, "body", None)
         if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
@@ -414,10 +367,6 @@ def _without_docstrings(tree: ast.Module) -> ast.Module:
 
 
 def mol_cache(cache: Path | None = None) -> CSRCache:
-    """The candidate molecules' records shared across runs, keyed by exact SMILES (an InChIKey prefix would
-    merge stereoisomers, whose atom order and so records can differ). The name pins the featuriser and
-    the fragment limits, which decide a molecule's status. Records it lacks are made from the drawn-graph
-    store (`GraphRecordCache`)."""
     from casmi.structure.graph import graph_cache
 
     root = CACHE if cache is None else cache / CACHE.name
@@ -425,11 +374,6 @@ def mol_cache(cache: Path | None = None) -> CSRCache:
 
 
 class GraphRecordCache(CSRCache):
-    """The shared record store, whose records are made by `casmi.structure.featurise` (`rows` is its `ensure`) from
-    drawn graphs without RDKit (`record_from_graph`): the drawn store's where it holds the structure, else one
-    parse's (which then fills the drawn store too, once it holds its database rows). Records equal
-    `process_smiles`'s (`tests/scripts/test_molstore.py`, `tests/core/test_featurise.py`)."""
-
     def __init__(self, root: Path, graphs: CSRCache):
         groups = stored_groups(root)
         super().__init__(root, None, groups)
@@ -437,32 +381,16 @@ class GraphRecordCache(CSRCache):
         self.graphs = self.drawn = graphs
 
     def _writable(self) -> None:
-        """Refuses, under the lock, a store whose layout moved since this cache was opened (a compaction,
-        `scripts/maint/compact_molstore.py`, or its rollback): rows appended in the old layout would leave the new
-        one's columns short. Every append checks it (`CSRCache.rows`, `add`, `appending`)."""
         if stored_groups(self.root) is not (STORED_GROUPS if self.computed else GROUPS):
             raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
 
     def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        """Store row of every entry of `smiles`, appending the records it lacks."""
         from casmi.structure import featurise
 
         return featurise.store_rows(self, "molstore", smiles, workers, chunk, commit_rows)
 
 
 class MolStore:
-    """Read-only view over packed records (memory-mapped): the store `build_store` wrote at a path, or the
-    committed rows of a shared store (`mol_cache`), molecule i being its row i.
-
-    Columns are plain ndarray views of their maps: slicing a `np.memmap` costs several microseconds of
-    subclass bookkeeping per call, which collation does hundreds of thousands of times a batch. The maps
-    themselves stay in `_mapped` for page-cache advice (`read_ahead`).
-
-    Over a shared store of `STORED_GROUPS` (`computed`), a molecule's fragments and formulas are computed when read
-    (`record`), and the most recent records are held (about `HELD_BYTES`), since a collator reads a batch's formula
-    tables and then its fragments. Their columns are not attributes; a reader of many records asks for them in one
-    call (`records`, `kpack.pack_store`)."""
-
     HELD_BYTES = 256 << 20
     computed = False
     has_overlay = False
@@ -485,10 +413,6 @@ class MolStore:
         self._process_state()
 
     def _process_state(self, shared: bool = False) -> None:
-        """This process's own held records, lock and read-ahead thread: a store forked or unpickled into a child (a
-        loader's worker) gets fresh ones there (`_own`), not its parent's (a lock a parent's thread held at the fork,
-        a thread that stayed behind). A child is `shared`: one of several workers on the job's CPU grant, its
-        read-ahead computes on one thread."""
         self._pid = os.getpid()
         self._shared = shared
         self._held: OrderedDict[int, MolRecord] = OrderedDict()
@@ -521,19 +445,6 @@ class MolStore:
         self._process_state(shared=True)
 
     def read_ahead(self, mols: np.ndarray, threads: int | None = None, compute: bool = True) -> None:
-        """Starts reading these molecules' records into the page cache (`casmi.cache.read_ahead`): call it
-        for a batch's molecules before collating it (or, better, while collating the one before). A store
-        read this way is read at random, and from the first call the kernel is told so
-        (`casmi.cache.random_access`): its own read-ahead around each page fault, megabytes a fault on these
-        files, is several times what the batch needs.
-
-        A computed store reads its graph columns alone, and starts computing the records not held, in the
-        background on `threads` threads (by default the job's CPU grant, `compile_cache.grant`, or one in a
-        loader's worker) into the held records, where `record` finds them (waiting for those still computing); not
-        with `compute` false (a caller computing them itself, `fill`). The first computes one record here: the
-        canary's verdict is the caller's, and the compiled pass and every compiled function a record's computation
-        dispatches from Python (`_load_dispatchers`) are loaded before a thread holds numba's compiler lock, which a
-        process forked meanwhile (a loader's worker) would find held forever."""
         columns = self._record_columns()
         if not self._random:
             for column, _ in columns:
@@ -563,8 +474,6 @@ class MolStore:
                 self._pending[i] = batch
 
     def _hold(self, rows: np.ndarray, threads: int) -> None:
-        """Computes the records of `rows` (`records`) into the held ones, each its own copy: a view would keep its
-        whole batch alive after the rest was evicted."""
         try:
             for values, lengths in self.records(rows, threads, chunk=len(rows)):
                 cols = [(values[name], np.r_[0, np.cumsum(lengths[g])].tolist()) for g, names in GROUPS.items()
@@ -582,8 +491,6 @@ class MolStore:
                     self._pending.pop(i, None)
 
     def _ahead_died(self, batches: queue.SimpleQueue, error: BaseException) -> None:
-        """The read-ahead thread is dying of `error`: fails every batch still queued (their readers compute their rows
-        alone, `record`), releases their rows, and leaves the next `read_ahead` to start a thread."""
         with self._lock:
             while True:
                 try:
@@ -598,7 +505,6 @@ class MolStore:
                 self._ahead = None
 
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
-        """(map, row offsets) of every stored column holding variable-length records: what `read_ahead` reads."""
         return [(self._mapped[name], getattr(self, group)) for group, cols in self._groups.items() if group is not None
                 for name in cols]
 
@@ -606,7 +512,6 @@ class MolStore:
         return self.atom_feat[self.atom_off[i] : self.atom_off[i + 1]]
 
     def group_sizes(self, group: str, rows: np.ndarray) -> np.ndarray:
-        """Per-row entry counts for `group` (`atom_off`, `bond_off`, `frag_off`, `formula_off`)."""
         rows = np.asarray(rows, np.int64)
         off = getattr(self, group)
         return (off[rows + 1] - off[rows]).astype(np.int64)
@@ -630,7 +535,6 @@ class MolStore:
         return self.formulas[s], self.formula_mass[s]
 
     def record(self, i: int) -> MolRecord:
-        """Molecule i's whole record: as stored, or computed (`computed_record`; held, `HELD_BYTES`)."""
         i = int(i)
         self._own()
         if not self.computed:
@@ -652,8 +556,6 @@ class MolStore:
         return self._keep(i, self._compute(i))
 
     def _keep(self, i: int, rec: MolRecord) -> MolRecord:
-        """Holds record i (the most recent `HELD_BYTES` are held), read-only: it is every reader's, as a map's
-        slice is."""
         for x in vars(rec).values():
             if isinstance(x, np.ndarray):
                 x.flags.writeable = False
@@ -670,10 +572,6 @@ class MolStore:
         return rec
 
     def check_canary(self) -> None:
-        """Computes the rows `canary.json` names (written by the store's compaction) and checks each record's digest
-        (`record_digest`): a numba, numpy or BLAS change (formula_mass is a matrix product) that moved a computed
-        record fails here, before any reader uses one. Nothing for a store without the file (one built
-        compact)."""
         with _CANARY_LOCK:
             if self._canary_error is not None:
                 raise self._canary_error
@@ -702,10 +600,6 @@ class MolStore:
                          *(out[name] for name in COMPUTED))
 
     def fill(self, rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.ndarray], threads: int = 1) -> None:
-        """Writes the fragment and formula columns (`COMPUTED`) of the records of `rows` into `out` (each column's
-        array, as `COLUMNS` shapes it): record k's fragments from entry `at["frag_off"][k]` on, its formulas from
-        `at["formula_off"][k]` on. Computed (`computed_record`'s columns, byte for byte) on `threads` threads in one
-        compiled pass each, with the GIL released; copied from a store that holds them."""
         rows = np.asarray(rows, np.int64)
         fa, ua = np.asarray(at["frag_off"], np.int64), np.asarray(at["formula_off"], np.int64)
         if not self.computed:
@@ -730,9 +624,6 @@ class MolStore:
         fill_computed(vars(self), rows, out, fa, ua, str(self.root), radix)
 
     def records(self, rows: np.ndarray, threads: int = 1, chunk: int = 8192):
-        """The records of `rows`, in order, as chunks of at most `chunk` (columns, each group's row lengths) as
-        `_columns` returns them: their fragments and formulas computed on `threads` threads for a computed store
-        (`fill`), else sliced from the stored columns."""
         rows = np.asarray(rows, np.int64)
         for k in range(0, len(rows), chunk):
             t = rows[k : k + chunk]
@@ -754,10 +645,6 @@ class MolStore:
 
 def fill_computed(src: dict[str, np.ndarray], rows: np.ndarray, out: dict[str, np.ndarray], fa: np.ndarray,
                   ua: np.ndarray, where: str = "", radix: int = _RADIX) -> None:
-    """`MolStore.fill`'s work on one thread, over a store's stored columns `src` (status, atom_feat, hydrogens and
-    every group's offsets, the full store's as well: `compact_molstore.py verify` checks this against its stored
-    records): the compiled pass (`_fill_computed`), `computed_record` for a row it leaves, then each record's
-    formula masses as `_fragment_record` takes them, one matrix product a record."""
     rows, fa, ua = (np.asarray(x, np.int64) for x in (rows, fa, ua))
     _check_room(rows, out, {"frag_off": fa, "formula_off": ua}, src, where)
     flags = _fill_computed(rows, src["status"], src["atom_feat"], src["hydrogens"], src["atom_off"], src["bonds"],
@@ -785,10 +672,6 @@ def fill_computed(src: dict[str, np.ndarray], rows: np.ndarray, out: dict[str, n
 
 
 def _read_ahead_thread(ref: weakref.ref, batches: queue.SimpleQueue) -> None:
-    """A store's read-ahead thread (`MolStore.read_ahead`): runs its batches in order, each into its future. It holds
-    the store only while computing a batch, so a store dropped is freed with its held records, and its finaliser's
-    `None` ends the thread. A thread that dies (a `BaseException`) fails its batch and every queued one first: no
-    reader waits on a batch forever, and the store's next `read_ahead` starts a thread again."""
     while (item := batches.get()) is not None:
         batch, rows, threads = item
         del item
@@ -810,15 +693,10 @@ def _read_ahead_thread(ref: weakref.ref, batches: queue.SimpleQueue) -> None:
 
 @functools.cache
 def _load_dispatchers() -> None:
-    """Loads every compiled function a record's computation dispatches from Python (`computed_record`, for a row whose
-    formula ranges are too wide for `_fill_computed`'s key): a first dispatch holds numba's compiler lock, which a
-    process forked meanwhile (a loader's worker) finds held forever. Once a process, and its forks inherit it."""
     process_smiles("CC(=O)O")
 
 
 def _check_room(rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.ndarray], offsets: dict, where: str) -> None:
-    """Raises unless each computed column in `out` has room for the records of `rows` from `at` on (`fill`'s
-    compiled writes check no bounds)."""
     for g, start in at.items():
         if len(start) != len(rows):
             raise ValueError(f"{where}: {len(rows)} rows but {len(start)} {g} starts")
@@ -835,13 +713,11 @@ def _check_room(rows: np.ndarray, out: dict[str, np.ndarray], at: dict[str, np.n
 
 
 def _computed_arrays(n_frags: int, n_formulas: int) -> dict[str, np.ndarray]:
-    """Room for `n_frags` fragments' and `n_formulas` formulas' computed columns (`COMPUTED`)."""
     return {name: np.empty((n_frags if name in GROUPS["frag_off"] else n_formulas, *shape), dtype)
             for name in COMPUTED for dtype, shape in [COLUMNS[name]]}
 
 
 def record_digest(rec: MolRecord) -> str:
-    """A digest of every column of a record (dtype, shape and bytes) and its status."""
     h = hashlib.sha256(str(int(rec.status)).encode())
     for name in COLUMNS:
         if name != "status":
@@ -865,11 +741,6 @@ def _cut_lability_scores(
     elements: np.ndarray,
     c_index: int,
 ) -> np.ndarray:
-    """Chemical cleavage lability penalty per fragment (lower = more labile = kept first).
-
-    Prioritizes acyclic single heteroatom bonds (glycosidic C-O, ester C-O, amide C-N = 0)
-    over C-C (+2), ring bonds (+4), and multiple/aromatic bonds (+2..+4).
-    """
     nf = len(cuts)
     out = np.zeros(nf, np.int32)
     width = cut_bonds.shape[1]
@@ -906,13 +777,6 @@ def _select_formula_deduped_indices(
     lability: np.ndarray,
     max_fragments: int,
 ) -> np.ndarray:
-    """Select up to `max_fragments` fragment indices, retaining all `k <= 2` cuts and
-    formula-deduplicating `k == 3` cuts by `(rank_within_formula, lability, orig_idx)`.
-
-    Every unique 3-cut formula gets its most labile representative first (`rank == 0`),
-    guaranteeing 100% unique 3-cut formula coverage whenever `n_k012 + n_unique_k3 <= max_fragments`,
-    then remaining budget is filled round-robin across formulas by lability.
-    """
     nf = len(cuts)
     if nf <= max_fragments:
         out = np.empty(nf, np.int64)
@@ -983,12 +847,6 @@ def fragment_3cut_deduped(
     max_fragments: int = MAX_FRAGMENTS,
     raw_cap: int = RAW_3CUT_CAP,
 ) -> fragments.Fragments:
-    """Enumerate up to `max_k` cuts with a high raw cap (`raw_cap`), then apply
-    lability-prioritized formula deduplication when raw fragments exceed `max_fragments`.
-
-    Preserves all `k <= 2` cuts and 100% of unique 3-cut formulas (for all realistic heavy NPs)
-    within the `max_fragments` budget instead of dropping to `max_k - 1` (2 cuts).
-    """
     cap = max(int(max_fragments), int(raw_cap))
     frags = fragments.fragment(graph, max_k, cap)
     return _select_3cut(graph, frags, max_fragments)
@@ -997,7 +855,6 @@ def fragment_3cut_deduped(
 def _select_3cut(
     graph: fragments.MolGraph, frags: fragments.Fragments, max_fragments: int
 ) -> fragments.Fragments:
-    """Same selection for freshly enumerated fragments and stored exact depth-three extensions."""
     if len(frags.lo) <= max_fragments and not frags.overflowed:
         return frags
     if len(frags.lo) <= max_fragments:
@@ -1038,7 +895,6 @@ def process_smiles_3cut_deduped(
     max_fragments: int = MAX_FRAGMENTS,
     raw_cap: int = RAW_3CUT_CAP,
 ) -> MolRecord:
-    """`process_smiles` with 3-cut formula-deduped heavy-NP retention instead of 2-cut fallback."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return _empty_record()
@@ -1059,7 +915,6 @@ def record_from_graph_3cut_deduped(
     max_fragments: int = MAX_FRAGMENTS,
     raw_cap: int = RAW_3CUT_CAP,
 ) -> MolRecord:
-    """`record_from_graph` with 3-cut formula-deduped heavy-NP retention instead of 2-cut fallback."""
     n = len(atom_feat)
     if not 0 < n <= fragments.MAX_ATOMS:
         return _empty_record()
@@ -1069,15 +924,6 @@ def record_from_graph_3cut_deduped(
 
 
 class Heavy3CutMolStore(MolStore):
-    """`MolStore` view that transparently upgrades `status == 1` (2-cut-truncated) molecules
-    to 3-cut formula-deduped records (`fragment_3cut_deduped`) while keeping `status == 0`
-    rows zero-copy against the shared base store.
-
-    Compatible with `kpack.gather_into` (`has_overlay = True` + `group_sizes` + `fill`),
-    thread-safe, and bounded to `max_cache_bytes` LRU memory. Host training can opt into
-    a sparse, shared disk cache of selected rows with `persistent=True`.
-    """
-
     has_overlay = True
 
     def __init__(
@@ -1186,7 +1032,6 @@ class Heavy3CutMolStore(MolStore):
             self._upgraded_sizes.popitem(last=False)
 
     def precompute_rows(self, rows: np.ndarray, threads: int | None = None) -> int:
-        """Warm the 3-cut cache for all `status == 1` entries in `rows`."""
         rows = np.unique(np.asarray(rows, np.int64))
         s1 = rows[(rows >= 0) & (rows < len(self)) & (self.status[np.clip(rows, 0, len(self) - 1)] == 1)]
         if not len(s1):

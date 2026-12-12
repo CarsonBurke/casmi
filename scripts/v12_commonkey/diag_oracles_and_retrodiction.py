@@ -1,11 +1,3 @@
-"""Diagnostic suite for Breakthrough #1:
-  1. Board-Matched Evaluation Gate + Retrodiction Test (v7-fix 0.518, v8-release 0.526, v10.6 0.492, v11-Unify, v11 delta=-8).
-  2. Exact Deduplicated v11 Issuance Oracles (frozen within-channel interleaving vs free reordering of unique metric_keys).
-  3. Absolute Spectral-Fit Novelty Evidence (Claude B2): conformal p-value & residualized AUC on W1 C3(np+pub) vs C2, H1, NP500.
-
-ZERO H2 access (`check_unsealed`), ZERO NIST, ZERO `pc_sids`.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -80,7 +72,6 @@ def _replay_v106_exact(
     key_map: dict[str, str],
     workers: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, str]]:
-    """Faithfully replay v10.6 Clean-Fusion (0.492 LB: 3eng_bal_20_15_20, member_qid_renorm, w_s2=1.0, pi_bias=-2.40)."""
     import importlib.util
 
     cal_path = check_unsealed(DATA / "tmp/v106_clean_fusion_20261203/calibrate_v106_unsealed.py")
@@ -176,7 +167,6 @@ def _compute_dedup_oracles(
     key_map: dict[str, str],
     workers: int,
 ) -> tuple[dict, dict[str, str]]:
-    """Compute exact deduplicated (1 row per unique metric_key) v11 oracles & channel-swap stats."""
     all_sm = slots["smiles"].drop_nulls().unique().to_list()
     key_map = resolve_metric_keys(all_sm, key_map, workers=workers)
 
@@ -331,7 +321,6 @@ def _extract_best_member_novelty_table(
     fwd5_extra_path: Path | None = None,
     ana_extra_df: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
-    """Compute per-query best-DB-member absolute spectral-fit features + library-analog density."""
     work = slots
     if fwd5_extra_path is not None and fwd5_extra_path.is_file():
         f5x = (
@@ -426,7 +415,6 @@ def _audit_absolute_novelty(
     h1_nov: pl.DataFrame,
     np_nov: pl.DataFrame,
 ) -> dict:
-    """Audit raw and conformal-calibrated absolute spectral-fit novelty features (Claude B2)."""
     w1_j = w1_owners.select("qid", "pool", "cls").with_columns(pl.Series("fold", w1_folds)).join(
         w1_nov, on="qid", how="left", maintain_order="left"
     )

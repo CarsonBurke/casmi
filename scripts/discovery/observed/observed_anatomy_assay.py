@@ -1,5 +1,3 @@
-"""Read fixed-composition assay interventions and same-pool chemistry diagnostics."""
-
 from __future__ import annotations
 
 import argparse

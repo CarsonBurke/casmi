@@ -1,5 +1,3 @@
-"""Regularized conditional site likelihood and owner-balanced ranking reads."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +17,6 @@ def owner_weights(owner):
 
 
 def train(x, counts, owner, target):
-    """Each training owner contributes one unit, divided over measured choices."""
     off = starts(counts)
     groups = np.repeat(np.arange(len(counts)), counts)
     require(
@@ -57,7 +54,6 @@ def train(x, counts, owner, target):
 
 
 def score(x, counts, beta):
-    """Blind grouped odds. Centering changes neither conditional probabilities nor order."""
     raw = x @ beta
     return raw - np.repeat(np.add.reduceat(raw, starts(counts)) / counts, counts)
 
@@ -87,7 +83,6 @@ def owners(mask, owner, x):
 
 
 def summary(grades, counts, owner, family, mask):
-    """Resample entire components and normalize by owners per draw."""
     if not mask.any():
         return None
     names = list(grades)

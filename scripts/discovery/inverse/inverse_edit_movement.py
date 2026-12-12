@@ -1,5 +1,3 @@
-"""Estimate which measured donor products move, then apply to signed v13 alternatives."""
-
 from collections import defaultdict
 from functools import lru_cache
 from time import perf_counter

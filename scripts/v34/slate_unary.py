@@ -1,9 +1,3 @@
-"""Structure-local additive physical scores over the same measured FoldA peaks.
-
-Each graph is reduced independently. Candidate identity and other graphs are
-absent from the scoring API. Differences enter training only after reduction.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,7 +9,6 @@ BLOCK = 2048
 
 
 def features(a, g, off):
-    """One 52-dimensional observed-evidence vector per acquisition and drawing."""
     n = len(g)
     require(
         g.shape == (n, 4)
@@ -97,7 +90,6 @@ def gather(off, ids):
 
 
 def differences(obs, g, off, pair_scans):
-    """The two columns share no features. X-minus-Y convention for both acquisitions."""
     result = np.empty((len(pair_scans), WIDTH))
     for start in range(0, len(result), BLOCK):
         ids = pair_scans[start : start + BLOCK]
@@ -109,7 +101,6 @@ def differences(obs, g, off, pair_scans):
 
 
 def score(obs, g, off, rows, weights):
-    """Absolute candidate potentials. Row selection may cover any ordered subset."""
     require(
         weights.shape == (WIDTH,)
         and np.isfinite(weights).all()
@@ -132,7 +123,6 @@ def score(obs, g, off, rows, weights):
 
 
 def centered(v, ids):
-    """A query-dependent constant cancels exactly in all within-scan differences."""
     require(
         v.ndim == 1 and ids.dtype == np.int64 and ids.shape == v.shape and (ids >= 0).all(),
         "invalid measurement rows",

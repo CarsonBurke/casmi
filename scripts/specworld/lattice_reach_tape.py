@@ -1,5 +1,3 @@
-"""Attach sealed connected-fragment priors to an existing exact lattice tape."""
-
 from __future__ import annotations
 
 import json
@@ -41,8 +39,6 @@ class ReachShape(LatticeShape):
 
 
 class CutCache:
-    """Read exact cached packed formulas and minimum cut counts once per resident key."""
-
     def __init__(self, store, adducts):
         self.store = PackedStore(store)
         self.conditions = ScanConditions.from_adducts(adducts)
@@ -56,7 +52,6 @@ class CutCache:
         return cut_distribution(forms, frag_formula, frag_cuts, upper, lower)
 
     def project(self, vals, rows, n_nodes):
-        """Recover exact matched count paths which are already encoded by the trie."""
         instances = vals["lattice_inst"][:n_nodes]
         changes = np.r_[0, np.flatnonzero(np.diff(instances)) + 1, n_nodes]
         output = np.empty(n_nodes, np.float32)
@@ -88,7 +83,6 @@ ELEMENT_DEPTH = np.argsort(ELEMENT_ORDER)
 
 
 def write_cut_tape(base, out, cache, drawings, binding, workers, truth=None):
-    """Persist the additional per-node law, in exactly the base tape instance order."""
     if out.exists():
         raise FileExistsError(out)
     instance_off = np.r_[0, np.cumsum([shape.instances for shape in base.actual])]

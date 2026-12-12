@@ -1,10 +1,3 @@
-"""Allocate physical-reader positions by their expected contribution to RR@25.
-
-The initial paid prefix is measured. Remaining candidates keep product order
-and have exchangeable, independent background log-likelihood increments.
-Only the pilot and product scores enter the policy.
-"""
-
 from __future__ import annotations
 
 import math
@@ -18,7 +11,6 @@ MODES = ("fixed", "confidence", "coverage", "static", "value")
 
 
 def confidence(width, log_peak):
-    """Inverse-root confidence under the same depth limits as 39953."""
     if width.shape != log_peak.shape or (width < 0).any() or not np.isfinite(log_peak).all():
         raise ValueError("invalid confidence observations")
     priority = np.exp(-0.5 * log_peak)
@@ -42,7 +34,6 @@ def confidence(width, log_peak):
 
 
 def moments(prior, evidence, tail):
-    """Background mean log likelihood and variance from two moment constraints."""
     if not (
         prior.shape == evidence.shape == (PAID,)
         and np.isfinite(prior).all()
@@ -65,7 +56,6 @@ def moments(prior, evidence, tail):
 
 @njit(cache=True)
 def _option(price, threshold, sigma):
-    """Mean normalized mass above strike and the probability of crossing it."""
     if threshold == -np.inf:
         return math.exp(price), 1.0
     if threshold == np.inf:
@@ -86,14 +76,6 @@ def _option(price, threshold, sigma):
 
 @njit(cache=True)
 def _integrate(grid, paid, mean, sigma):
-    """Upper and lower monotone quadrature for the incremental decision utility.
-
-    At threshold t, H[k] is E[1/(1+k+N)] with the reciprocal truncated at
-    rank 25 and N the number of earlier extra candidates exceeding t. A new
-    Bernoulli exceedance yields a two-term recursion. Between two knots the
-    known count k is constant and H is monotone in t. Integrate the candidate
-    tail on each interval exactly by differencing call values at its ends.
-    """
     m = len(grid)
     pressure = np.empty((m, PAID + 1))
     rank = np.empty(m - 1, np.int64)
@@ -127,11 +109,6 @@ def _integrate(grid, paid, mean, sigma):
 
 
 def values(prior, evidence, tail, *, subdivisions=2):
-    """Marginal value along a decreasing product prefix extending beyond rank 25.
-
-    tail is logsumexp over all raw offers outside the physical pilot. Return
-    static, lower and upper dynamic values at each additional candidate.
-    """
     if (
         prior.ndim != 1
         or len(prior) <= PAID
@@ -163,12 +140,6 @@ def values(prior, evidence, tail, *, subdivisions=2):
 
 
 def allocate(offset, merit, mass, budget):
-    """Globally optimal unit-cost allocation for sorted nonincreasing increments.
-
-    offset indexes only the optional suffix. Product mass breaks ties, then
-    physical owner order and candidate rank. Covers exactly the requested
-    number of new slots.
-    """
     n = np.diff(offset)
     if not (
         offset.ndim == 1

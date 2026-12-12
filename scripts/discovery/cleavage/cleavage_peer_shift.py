@@ -1,5 +1,3 @@
-"""Compare fixed peak support under two exposed searches on the same acquisitions."""
-
 from __future__ import annotations
 
 import json
@@ -28,9 +26,6 @@ METRICS = ("rare", "common", "unique", "rare_repeated", "unique_repeated")
 
 @njit(cache=True)
 def support(size, hits, draw, probe, repeat):
-    """Convolve independent hypergeometrics for each ion. Dependence among ions
-    is immaterial for the expected count, by linearity of expectation.
-    """
     n, g, p = hits.shape
     out = np.zeros((n, len(METRICS)))
     cap = 128
@@ -82,7 +77,6 @@ def support(size, hits, draw, probe, repeat):
 
 
 def occupancy(offsets, hits, shape):
-    """Coalesce all supported assignments to a single candidate and measured tuple."""
     require(len(offsets) == np.prod(shape) + 1 and offsets[0] == 0 and offsets[-1] == len(hits), "wrong CSR")
     out = np.zeros((*shape, WIDTH), bool)
     row = np.repeat(np.arange(out.shape[0] * out.shape[1]), np.diff(offsets))
@@ -154,9 +148,6 @@ def signed(path, sha):
 
 
 def product_layer(module, pin, raw):
-    """Scope the overlay read to the requested history axis. Its dictionary
-    is shared across releases and stores only physical drawing features.
-    """
     root = module.ROOT / "inputs"
     proof = json.loads(signed(root / "receipt.json", pin).read_bytes())
     require(proof["binding"] == module.proof(), "wrong physical source")
@@ -345,7 +336,6 @@ def paired():
 
 
 def native(menu, rep):
-    """Within each original menu, compare against non-target competitors."""
     size = menu.valid.sum(1)[:, None, None] - 1
     freq = menu.covered.sum(1)[:, None, :]
     r = (freq - 1) * 10 <= size

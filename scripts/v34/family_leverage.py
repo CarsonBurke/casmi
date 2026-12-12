@@ -1,5 +1,3 @@
-"""Delete merged families from fixed strict pool vs Direct development contrasts."""
-
 import json
 
 import numpy as np
@@ -29,7 +27,6 @@ def concentration(group, mass):
 
 
 def deletions(group, masked, values):
-    """One row per family, one column per paired contrast. Renormalize each class."""
     n = int(group.max()) + 1
     leave = np.zeros((n, values.shape[1]))
     for mask, share in ((~masked, 0.85), (masked, 0.15)):

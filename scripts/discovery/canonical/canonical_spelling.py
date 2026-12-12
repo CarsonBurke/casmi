@@ -1,9 +1,3 @@
-"""The canonical (nonrandom) V5 training spelling from the signed as-drawn graph.
-
-The stored property is independent of spelling vocabulary, query and candidate.
-The release binds only the accepted Direct slots and intersects the 37736 mask.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -37,7 +31,6 @@ for symbol, z in u.Z.items():
 
 
 def _semantic(atom):
-    """Same high bits as u._labels, including the full state of out-of-vocab atoms."""
     e, d, h, q, ar, valence = atom[:, [0, 1, 2, 3, 4, 8]].astype(np.int64).T
     z = np.array([u.Z.get(s, 0) for s in u.ELEMENTS])[e]
     require(
@@ -54,7 +47,6 @@ def _semantic(atom):
 
 @njit(cache=True)
 def _certs(labels, ends, bond, aoff, boff):
-    """Canonical graph key. Keep the ordered graph if symmetry search refuses it."""
     starts = aoff + boff + np.arange(len(aoff))
     flat = np.empty(starts[-1], np.uint32)
     ordered = 0
@@ -101,7 +93,6 @@ def _tensors(key):
 
 
 def _emit(key):
-    """The only RDKit path. Called once per missing cache key and never per slot."""
     t, lab = _tensors(key)
     try:
         mol = lex.stereo_free(graphs.to_mol(t))
@@ -135,7 +126,6 @@ def _property(keys, workers):
 
 
 def _legacy():
-    """Only exact stereo-free canonical fixed points can retain the original atom order."""
     points = set()
     for folder, column in LEGACY:
         parts = sorted((cache.CACHE / folder).glob("*.parquet"))
@@ -151,7 +141,6 @@ def _legacy():
 
 
 def _fixed(g, keys, base, vocab, tables, known):
-    """A legacy fixed point needs a full lexical proof against the original numbered graph."""
     law, punct, read = tables
     fixed = {}
     labels = u._labels(g.atom, law)
@@ -288,7 +277,6 @@ def _build():
 
 
 def load(sha: str) -> u.original.Inputs:
-    """Consume signed tokens only, without physical graph reads or RDKit computation."""
     require(
         not ROOT.is_symlink()
         and ROOT.is_dir()

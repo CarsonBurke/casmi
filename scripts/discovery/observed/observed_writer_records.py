@@ -1,5 +1,3 @@
-"""Development source for the spelling renderer. Preserve every earlier drawing store."""
-
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +14,6 @@ ROOT = Path("data/tmp/discovery_observed_writer_20261212")
 
 
 def read(raw, off, selected, workers):
-    """Read from signed common and generated stores before requesting novel graph rows."""
     texts = export.literals(raw, off, selected, workers)
     names = pl.Series("smiles", [t for t in texts if t], pl.String)
     if not len(names):

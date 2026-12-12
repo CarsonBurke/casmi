@@ -1,6 +1,3 @@
-"""The per-epoch input proof of a training run (`casmi.input_digest`): deterministic for the same inputs, changed by
-any changed sampling decision, byte or batch order, carried across a resume, and read back by a replay's check."""
-
 from __future__ import annotations
 
 import json
@@ -82,7 +79,6 @@ def test_a_changed_byte_word_order_batch_order_or_plan_changes_its_digest():
 
 
 def test_no_single_word_change_leaves_a_batch_checksum_unchanged():
-    """checksum moves by weight * delta mod 2**64 with an odd weight: never 0 for a nonzero delta."""
     w = torch.from_numpy(np.random.default_rng(1).integers(-2**31, 2**31, 257, dtype=np.int64).astype(np.int32))
     base = int(checksum(w))
     for i in (0, 1, 128, 256):
@@ -148,8 +144,6 @@ def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
 
 
 def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(store):
-    """Two samplers of the same config and seed, collated on the host, give the same epoch records; another seed
-    gives other plans and other bytes."""
     from casmi.inverse.collate import HostCollator
     from casmi.inverse.train import ContrastiveBatches, InverseTrainConfig
 
@@ -198,7 +192,6 @@ def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(stor
 
 
 def test_a_graphed_step_shows_each_loaded_batch_to_its_observer_before_the_body(monkeypatch):
-    """`after_load` sees every call's loaded buffer once, eager, capturing and replaying alike, before the body."""
     from types import SimpleNamespace
 
     import casmi.cuda_graph as graphs
@@ -223,8 +216,6 @@ def test_a_graphed_step_shows_each_loaded_batch_to_its_observer_before_the_body(
 
 @pytest.mark.gpu
 def test_the_device_fold_matches_the_host_fold_and_queues_no_sync():
-    """The compiled CUDA fold gives the CPU's integers on an S1-A-sized batch, and observing queues work without a
-    host sync (only `close` reads back)."""
     rng = np.random.default_rng(0)
     host = [torch.from_numpy(rng.integers(0, 256, 64 << 20, dtype=np.uint8)) for _ in range(2)]
     cpu, gpu = InputDigest("cpu"), InputDigest("cuda")

@@ -1,5 +1,3 @@
-"""Replay a frozen peak reader on the two exposed raw products axes without labels."""
-
 import argparse
 import json
 
@@ -51,7 +49,6 @@ def data(role, menu, prices, doc):
 
 
 def matched(sites, count, group):
-    """Replace directed messages only inside a composition × peak × route-count cell."""
     a, b = (16 * count).long().unbind(-1)
     keys = (group.long()[:, :, None] * 16384 + a * 128 + b).transpose(1, 2)
     keys, order = keys.sort(-1)
@@ -119,7 +116,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     with usage.Scope() as scope:
         report = run(parser.parse_args().pin)

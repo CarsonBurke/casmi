@@ -1,5 +1,3 @@
-"""Limit ion comparisons to the families that actually occur in each tested assignment."""
-
 from __future__ import annotations
 
 import json

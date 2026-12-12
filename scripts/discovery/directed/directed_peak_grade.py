@@ -1,5 +1,3 @@
-"""Compare sealed residual scores with tie credit and paired family uncertainty."""
-
 import argparse
 import json
 
@@ -74,7 +72,6 @@ def paired(rows, family, selected):
 
 
 def diversity(role, m, y, scores):
-    """Truth vs highest-priced other same-formula drawing, scalar ties by menu order."""
     scalar = scores["scalar"]
     root = issue.ROOT / role
     path = issue.ROOT / "held.json"
@@ -164,7 +161,7 @@ def grade(role, view):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("pin")
     pin = parser.parse_args().pin
     with usage.Scope() as scope, threadpool_limits(limits=1):

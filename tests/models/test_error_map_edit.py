@@ -1,5 +1,3 @@
-"""Unit tests for SpecUni Error-Map Guided 1-Edit Search (`casmi.absent.error_map_edit`)."""
-
 from __future__ import annotations
 
 import inspect
@@ -16,11 +14,6 @@ from casmi.generate.switch import from_smiles, switches, units
 
 
 def _synthetic_error_map_fixture(abs_p_sub1: float = 0.85, abs_p_intact: float = 0.90):
-    """Build a minimal 6-atom molecule fixture with 3 formulas:
-    - formula 0: atoms {0, 1, 2} (mask 0b000111 = 7)  -> bright ABSENT ion
-    - formula 1: atoms {3, 4, 5} (mask 0b111000 = 56) -> SUPPORTED observed peak
-    - formula 2: atoms {0..5}    (mask 0b111111 = 63) -> intact precursor (excluded when exclude_intact=True)
-    """
     raw = {
         "n": torch.tensor([6], dtype=torch.long),
         "m_atoms": torch.tensor([6], dtype=torch.long),

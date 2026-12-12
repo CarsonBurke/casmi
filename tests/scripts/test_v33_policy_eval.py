@@ -1,5 +1,3 @@
-"""The training policy is a label-blind intervention on the same input queries."""
-
 import hashlib
 import json
 from dataclasses import replace

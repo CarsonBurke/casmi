@@ -1,5 +1,3 @@
-"""Unit tests for the zero-H2 Board-Matched Evaluation Gate and v12-CommonKey Bayesian Posterior Issuer."""
-
 from __future__ import annotations
 
 import sys
@@ -490,8 +488,6 @@ def _make_fitted_commonkey_bundle() -> tuple[CommonKeyBundle, slotfill.Weights, 
 
 
 def test_p1_a1_commonkey_native_kaggle_slate_and_slot_fill_join_preserves_null_s2() -> None:
-    """P1-A1: CommonKey must score default native Kaggle slates (stripped s2/s, live phys_* cols)
-    AND join scored_slate onto full_slots while preserving genuine rescue s2=NULL rows cleanly."""
     from casmi.v8_unify.common_key import score_common_key_on_slot_fill
     from casmi.v8_unify.decision import prepare_slot_fill_with_scored_slate
     from casmi.v10_native.serve import sanitize_v10_slots
@@ -600,7 +596,6 @@ def test_p1_a1_commonkey_native_kaggle_slate_and_slot_fill_join_preserves_null_s
 
 
 def test_p1_a2_fit_eval_refuses_export_when_no_arm_passes_gates(tmp_path: Path) -> None:
-    """P1-A2: fit_eval_v12_commonkey must raise and NEVER overwrite bundle_out when NO arm passes all gates."""
     from scripts.v12_commonkey.fit_eval_v12_commonkey import _select_and_export_winner
 
     bundle, *_ = _make_fitted_commonkey_bundle()
@@ -644,8 +639,6 @@ def test_p1_a2_fit_eval_refuses_export_when_no_arm_passes_gates(tmp_path: Path) 
 
 
 def test_p2_a1_dedupe_resolves_canonical_metric_key_and_is_order_independent() -> None:
-    """P2-A1: Resolve canonical metric_key BEFORE dedup even when stale/raw metric_key is present,
-    and select representatives deterministically via (route_prio, release/score desc, s2 desc nulls_last, ik14 asc, smiles asc)."""
     df_taut = pl.DataFrame({
         "qid": [1, 1],
         "ik14": ["CSCPPACGZOOCGX", "NARVIWMVBMUEOG"],
@@ -683,7 +676,6 @@ def test_p2_a1_dedupe_resolves_canonical_metric_key_and_is_order_independent() -
 
 
 def test_p2_a2_null_route_flags_and_query_meta_only_empty_slates() -> None:
-    """P2-A2: Normalize null route flags on BOTH duplicate & no-duplicate paths, and preserve query_meta-only empty slates."""
     df_nodup = pl.DataFrame({
         "qid": [1, 1],
         "ik14": ["K1", "K2"],
@@ -721,7 +713,6 @@ def test_p2_a2_null_route_flags_and_query_meta_only_empty_slates() -> None:
 
 
 def test_p2_a3_posterior_mass_normalization_strictly_sums_to_one_above_k_norm() -> None:
-    """P2-A3: Route probabilities and total posterior mass must sum strictly to 1.0 even when n_m, n_h > k_norm=25."""
     from casmi.v8_unify.common_key import _normalized_route_logp
 
     n_m, n_h = 40, 35
@@ -765,7 +756,6 @@ def test_p2_a3_posterior_mass_normalization_strictly_sums_to_one_above_k_norm() 
 
 
 def test_p2_a4_novelty_route_fit_excludes_c2_owner_events() -> None:
-    """P2-A4: Novelty-route conditional fit must filter by owner event (cls == 'C3') so C2 truths NEVER train (tau_h, gamma_h)."""
     from casmi.v8_unify.common_key import _fit_conditional_route
 
     owners = pl.DataFrame({
@@ -802,7 +792,6 @@ def test_p2_a4_novelty_route_fit_excludes_c2_owner_events() -> None:
 
 
 def test_p2_a5_conformal_novelty_ties_and_heldout_family_residuals() -> None:
-    """P2-A5: Ties count in conformal upper tail (>=) and held-out family residuals are used during fit."""
     from casmi.v8_unify.common_key import ConformalCalibrator
 
     cal = ConformalCalibrator(
@@ -845,8 +834,6 @@ def test_p2_a5_conformal_novelty_ties_and_heldout_family_residuals() -> None:
 
 
 def test_p2_a6_board_gate_poststrat_bootstrap_and_full_precision_gates() -> None:
-    """P2-A6: Reapply fixed board cell weights on EVERY bootstrap draw (zero pool/CE mixture drift)
-    and use full-precision floats for kill-gate comparisons."""
     from scripts.v12_commonkey.fit_eval_v12_commonkey import _check_kill_gates
 
     rows, meta = [], []

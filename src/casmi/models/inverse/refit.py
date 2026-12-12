@@ -1,10 +1,3 @@
-"""From measured mass and loss channels to a searchable structure embedding.
-
-The public score is the dot product of two independently encoded vectors.
-Only fitting uses molecular formulas. Neither encoder receives IDs, roles,
-the other encoder's inputs or any other entries in the candidate bank.
-"""
-
 from __future__ import annotations
 
 import torch
@@ -18,7 +11,6 @@ HIDDEN = 256
 
 
 def unpack(packed: Tensor, shifts: Tensor) -> Tensor:
-    """The physical pack stores each group of eight bits most significant first."""
     return ((packed[..., None] >> shifts) & 1).flatten(-2)
 
 
@@ -38,14 +30,6 @@ class Residual(nn.Module):
 
 
 class Inverse(nn.Module):
-    """Predict fingerprint log odds relative to the fitting prior.
-
-    Observations are padded sparse vectors. Indices in each row are unique
-    apart from the trailing zero-weight padding at index `width`. The two
-    kernels evaluate the same linear input map. Dense scatter writes padding
-    to an unused aligned column so it cannot overwrite the real zero bin.
-    """
-
     def __init__(self, arm: str, *, width: int = WIDTH, bits: int = BITS, hidden: int = HIDDEN):
         super().__init__()
         if arm not in ARMS:
@@ -94,17 +78,11 @@ class Inverse(nn.Module):
         return code
 
     def forward(self, indices: Tensor, weights: Tensor, bits: Tensor) -> Tensor:
-        """All query × candidate scores. Neither axis has to match the other."""
         query, _ = self.spectrum(indices, weights)
         return query @ self.candidate(bits).T
 
 
 def ranking_loss(scores: Tensor, composition: Tensor, live: Tensor) -> tuple[Tensor, Tensor]:
-    """Return per-owner retrieval losses, excluding padded rows from both directions.
-
-    Every live diagonal entry is a distinct key. For singletons the conditional
-    log likelihood is exactly zero. A tail pad repeats the first real owner.
-    """
     positive = scores.diagonal()
     all_rows = scores.masked_fill(~live[None], -torch.inf).logsumexp(1)
     all_cols = scores.masked_fill(~live[:, None], -torch.inf).logsumexp(0)
@@ -123,7 +101,6 @@ def objective(
     *,
     kernel: str,
 ) -> Tensor:
-    """Total losses per batch. Normalize once by mean batch size in the trainer."""
     query, logits = model.spectrum(indices, weights, kernel=kernel)
     per_owner = F.binary_cross_entropy_with_logits(logits, bits.float(), reduction="none").mean(1)
     bce = (per_owner * live).sum()

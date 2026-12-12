@@ -1,5 +1,3 @@
-"""Fit W1 peak readout heads against explicit held-out donor folds."""
-
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -25,8 +23,6 @@ W1_READOUT_FIT = ReadoutFit()
 
 
 class ListwiseReadout(Readout):
-    """The archived W1 head trained on a ragged batch of whole queries."""
-
     def __init__(self, hidden: int):
         super().__init__(hidden)
         torch.nn.init.zeros_(self.h[-1].weight)

@@ -1,9 +1,3 @@
-"""Label-free projection audit on the public placeholder inputs of the 39303 path.
-
-No scores, outcomes, challenge choices, roles or private observations. The
-single-occurrence perturbations are in-memory counterfactuals, never outputs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -274,7 +268,6 @@ def relations(scans, off, pmz, mz, ad, ions, flags, present):
 
 @nb.njit(cache=True)
 def perturb(scans, off, pmz, mz, flags, partner):
-    """One deterministic counterfactual per owner, no peak reordering."""
     result = mz.copy()
     changed = np.full(len(scans) - 1, -1, np.int64)
     for q in range(len(changed)):

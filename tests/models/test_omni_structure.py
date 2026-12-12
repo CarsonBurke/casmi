@@ -1,8 +1,3 @@
-"""`casmi.omni.structure` and `casmi.omni.lattice`: the lattice enumeration against a brute-force reference (every
-subformula of the molecule's formula, every peak, every column), no lattice row a fragment row's reach, and S's
-heads (`RowHead`, `LatticeHead`) on toy packed batches: the table layout, inert padding, rows valued by (c, u, a)
-alone, static shapes (eager, and CUDA-graph replay on the GPU)."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -39,8 +34,6 @@ SAMPLE = {f.name: f.default for f in dataclasses.fields(OmniShape)}["lattice_sam
 
 
 def device_plain(u, mu, mz, spectra, s) -> tuple[bool, bool]:
-    """u's shift-0, loss-0 items under the device's matching (`gpumatch.item_table` and `_windows`' window test, on
-    the CPU; u's mass mu as the host ships it): whether one is valid, and whether one finds a peak of spectrum s."""
     t = lambda x, dt: torch.tensor([x], dtype=dt)  # noqa: E731
     m, valid = item_table(t(mu, torch.float64), t(u[I_H], torch.int64), t(u[I_O], torch.int64),
                           t(int(spectra.charge[s]), torch.int64), t(float(spectra.carrier_mass[s]), torch.float64),
@@ -54,7 +47,6 @@ def device_plain(u, mu, mz, spectra, s) -> tuple[bool, bool]:
 
 
 def reach_of(frags: np.ndarray) -> set:
-    """Every u >= 0 a fragment row's items reach (H shifts, water losses)."""
     reach = set()
     for f in frags:
         for sh in H_SHIFTS:
@@ -68,11 +60,6 @@ def reach_of(frags: np.ndarray) -> set:
 
 
 def brute_force(store, spectra, i_mol, i_spec):
-    """Per instance by the definitions (`casmi.omni.lattice`'s docstring), over every u <= M: its selected rows
-    (unreached by any fragment row's item, with a peak the device's matching finds), as (mass, lattice index, u) in
-    (mass, lattice index) order; and its unselected lattice (unreached, unselected, with a valid plain item) as
-    {lattice index: (mass, u)}, with its valid lattice's size. The lattice index is the mixed radix over M's non-H
-    elements present (element order, the first slowest), then H."""
     out = []
     for m, s in zip(i_mol, i_spec, strict=True):
         frags = np.asarray(store.formulas[store.formula_off[m] : store.formula_off[m + 1]], np.int64)
@@ -105,19 +92,16 @@ def brute_force(store, spectra, i_mol, i_spec):
 
 
 def lattice_fields(k: int, cap: int, fill=0) -> dict[str, np.ndarray]:
-    """A batch's lattice fields for k instance slots and cap rows (all `fill`: the buffer's bytes)."""
     return {"i_lattice": np.full(k, fill, np.int32), "i_lattice_rest": np.full(k, fill, np.int32),
             "i_lattice_unseen": np.full(k, fill, np.int32), "lattice": np.full((cap, E), fill, np.int16),
             "lattice_mass": np.full(cap, np.nan if fill else 0.0)}
 
 
 def formula_store(formulas: np.ndarray, formula_off: np.ndarray) -> SimpleNamespace:
-    """What `Lattice` reads of a molecule store: its formula offsets and its formulas column as held."""
     return SimpleNamespace(formulas=formulas, formula_off=formula_off, formula_counts=lambda: formulas)
 
 
 def fill(lat: Lattice, i_mol, i_spec, seeds=None, cap: int | None = None, fill_byte=0):
-    """`lat`'s fill of fresh fields (room for every row, or cap): (total, fields)."""
     seeds = pair_seeds(np.asarray(i_mol, np.int64), np.asarray(i_spec, np.int64)) if seeds is None else seeds
     v = lattice_fields(len(i_mol), int(lat.counts(i_mol, i_spec).sum()) if cap is None else cap, fill_byte)
     return lat(i_mol, i_spec, seeds, v), v
@@ -136,9 +120,6 @@ def ion(u, charge, delta):
 
 
 def synthetic(seed: int):
-    """A store of a few molecules (formulas: random fragment subformulas, mass order, the molecule's own last) and
-    spectra of both polarities and carriers (none, Na-like, a carrier taking two H), whose peaks sit on random
-    subformulas' ions, some just inside or outside the window, plus noise."""
     rng = np.random.default_rng(seed)
     tops = [formula(C=9, H=11, N=1, O=3), formula(C=12, H=16, O=5, S=1), formula(C=7, H=6, Cl=1, N=2, O=1),
             formula(C=10, H=14, N=2, O=2, P=1), formula(C=9, H=11, N=1, O=3)]
@@ -188,11 +169,6 @@ def lattice_index_of(u, M) -> int:
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_lattice_rows_equal_the_brute_force_reference(seed):
-    """Every instance's selected rows (compositions, masses, order) and unselected count exactly; its sampled rows
-    min(sample, unseen) distinct members of its unselected lattice (all of it when they fit), in (mass, index)
-    order with their exact masses: for a sample that is all, most or a sliver of it (the scan, the rejection draw;
-    `test_lattice_draws_are_uniform_and_seeded` has the Fisher-Yates one); instances of one formula and of one spectrum repeated (the shared annotation and reach
-    paths), in an order that is neither, some precursors cutting the lattice (the per-combination intervals)."""
     store, spectra, n_mol = synthetic(seed)
     rng = np.random.default_rng(seed)
     i_mol = rng.integers(0, n_mol, 40)
@@ -229,9 +205,6 @@ def test_lattice_rows_equal_the_brute_force_reference(seed):
 
 
 def test_lattice_draws_are_uniform_and_seeded():
-    """The sampled rows are a uniform draw without replacement (each unselected subformula drawn with probability
-    rest / unseen, over many seeds), for a lattice mostly unselected (the rejection draw) and one mostly reached
-    (the scan's Fisher-Yates draw); one seed, one draw; `pair_seeds` deterministic."""
     M = formula(C=3, H=6, O=2)
     rng = np.random.default_rng(0)
     lat_all = [formula(C=c, H=h, O=o) for c in range(4) for h in range(7) for o in range(3)]
@@ -284,8 +257,6 @@ def test_no_lattice_row_is_a_fragment_rows_reach():
 
 
 def test_lattice_reads_a_compact_stores_narrow_formulas_as_the_full_ones():
-    """A compact store holds its formulas as uint8 (`casmi.fragpart`): the lattice of the same values is the same,
-    every field byte for byte."""
     store, spectra, _ = synthetic(2)
     assert store.formulas.max() <= 255
     narrow = formula_store(store.formulas.astype(np.uint8), store.formula_off)
@@ -308,8 +279,6 @@ def test_lattice_capacity_overflow_raises():
 
 
 def test_lattice_reused_across_calls_equals_fresh():
-    """`Lattice` keeps its reach and instance tables across calls: a reused one (its tables grown, its generations
-    wrapped) gives every batch what a fresh one gives."""
     store, spectra, _ = synthetic(1)
     batches = [(np.array([0, 1]), np.array([0, 2])), (np.array([4, 2, 3, 0]), np.array([1, 3, 0, 4])),
                (np.array([3, 3, 1]), np.array([2, 5, 1]))]
@@ -325,8 +294,6 @@ def test_lattice_reused_across_calls_equals_fresh():
 
 
 def test_lattice_fills_the_whole_region_over_a_dirty_buffer():
-    """The collator's buffer is uninitialised: `Lattice` writes every count (0 past the instances) and every row and
-    mass (0 past the total), so a buffer of garbage reads the same as a fresh one."""
     store, spectra, _ = synthetic(0)
     i_mol, i_spec = np.array([0, 1, 2]), np.array([0, 2, 1])
     lat = Lattice(store, spectra, SAMPLE)
@@ -341,8 +308,6 @@ def test_lattice_fills_the_whole_region_over_a_dirty_buffer():
 
 
 def lattice_batch(store, ps, i_mol, i_spec, lattice: int | None = None):
-    """A toy `OmniShape` batch with lattice rows (`Lattice` into the collator's buffer, read seeds): its shape and
-    torch views."""
     rs = holding_shape(store, ps, i_mol, i_spec)
     lat = Lattice(store, ps, SAMPLE)
     total = int(lat.counts(i_mol, i_spec).sum())
@@ -360,7 +325,6 @@ def run(s: Structure, shape, buf):
 
 
 def with_peaks_of(ps: PackedSpectra, dst: int, src: int) -> PackedSpectra:
-    """`ps` with spectrum dst's peaks replaced by spectrum src's (dst keeps its own acquisition: CE, library, ...)."""
     lens = np.diff(ps.off)
     lens[dst] = lens[src]
     parts = [(src if i == dst else i) for i in range(len(lens))]
@@ -380,9 +344,6 @@ def structure(n_adducts: int, seed: int = 0) -> Structure:
 
 
 def test_structure_table_layout_and_rows_valued_by_c_u_a(toy):  # noqa: F811
-    """formulas | lattice rows, finite; a lattice row fills its instance's class block only, padding rows
-    are 0; a lattice row's numbers depend on (c, u, a) alone (the same molecule's u in two instances, the same
-    values); every head reaches the trunk's gradient."""
     store, ps, _, n_adducts = toy
     s = structure(n_adducts)
     ps = with_peaks_of(ps, 3, 0)
@@ -425,8 +386,6 @@ def test_structure_table_layout_and_rows_valued_by_c_u_a(toy):  # noqa: F811
 
 
 def test_lattice_padding_bytes_reach_nothing(toy):  # noqa: F811
-    """Whatever a padding lattice row holds (NaN mass, negative counts), S's outputs and every gradient are those of a
-    zeroed padding: a product with the valid mask would keep the NaN."""
     store, ps, _, n_adducts = toy
     i_mol, i_spec = np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8])
     shape, buf, total = lattice_batch(store, ps, i_mol, i_spec)
@@ -452,8 +411,6 @@ def test_lattice_padding_bytes_reach_nothing(toy):  # noqa: F811
 
 
 def test_structure_shapes_are_static_and_padding_inert(toy):  # noqa: F811
-    """Two different batches of one shape: the same output shapes; a batch's real rows do not depend on how much
-    padding the shape has (a larger lattice capacity, the same rows)."""
     store, ps, _, n_adducts = toy
     s = structure(n_adducts).eval()
     a = (np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8]))
@@ -478,7 +435,6 @@ def test_structure_shapes_are_static_and_padding_inert(toy):  # noqa: F811
 
 
 def test_fresh_heads_start_uniform():
-    """Zero output projections: every kinetic number of a fresh S is 0 (every item uniform)."""
     s = Structure(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=3), kinetics=True,
                   lattice=True, row_state=True, d_row=24, d_psi=8, adducts=adduct_tables(TOY_ADDUCTS))
     outs = s.output_layers
@@ -487,8 +443,6 @@ def test_fresh_heads_start_uniform():
 
 @pytest.mark.gpu
 def test_structure_replays_in_a_cuda_graph(toy):  # noqa: F811
-    """S with lattice rows, captured once in a CUDA graph and replayed on a second batch of the same shape: the
-    replay equals eager on that batch (static shapes, no host sync in the forward)."""
     store, ps, _, n_adducts = toy
     s = structure(n_adducts).cuda().eval()
     a = (np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8]))

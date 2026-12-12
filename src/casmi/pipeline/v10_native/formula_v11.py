@@ -1,26 +1,3 @@
-"""`v11` Batched `FormulaHead ±20ppm` In-Slate Scoring + Live Stage-A DB Window Rescue.
-
-Strictly zero-leak, zero-`pc_sids`, 0.0 ULP 2-shard-invariant parent-side preprocessing:
-  1. Scores every readable query strictly blind with `analog_v5_24k` `FormulaHead`
-     (`package-v7/engines/writer_v5/best_bf16.pt` + `2.93M package-v7/formula/index`,
-     `±20 ppm`, `batch_size=32`, `cand_chunk=256`, `< 1.8 GiB` FP16 VRAM, `~2.6s / 400q`).
-  2. Live `±20ppm` Stage-A DB Window Rescue (`top_k=3, min_prob=0.05`):
-     - Identifies `(qid, formula)` targets from `FormulaHead` that are absent from Stage-A's
-       `±10ppm` DB member pool.
-     - Fetches ONLY matching DB structures from `db_structures_path` (gracefully skipped when
-       absent; zero `pc_sids` columns ever read), optionally scores them with Stage-A's
-       `inverse.pt` (`inv_v3_frag`), and appends up to `max_rescue_per_query` distinct
-       `metric_key` DB members per rescued query while keeping every query `<= max_total_k`
-       (`112` -> stays within `<= 2` E2E-TTA anchored chunks) and leaving untouched queries
-       0.0 ULP bit-identical.
-     - Rescued `>10ppm` rows keep `q = null`, `pmi = null`, `f0 = null`, `s2 = null` so
-       `allocate_v10_native_slots` automatically applies conservative `z_q_null = -1.5`
-       (false-positive guard) while granting their full `FormulaHead ±20ppm` `fh_gap` and
-       live `v11` physics consensus.
-  3. Attaches `(fh_logp, fh_prob, fh_rank)` onto the entire slate by `(qid, formula)` for
-     orthogonal `w_f0=0.45, w_fh=0.35, w_fh_hm=0.20` fusion.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -45,8 +22,6 @@ from casmi.v8_unify.replay import resolve_metric_keys
 
 @dataclass(frozen=True)
 class FormulaHeadV11Config:
-    """Configuration for `v11` batched `FormulaHead ±20ppm` scoring & live DB window rescue."""
-
     enabled: bool = False
     tol_ppm: float = 20.0
     tol_min_da: float = 0.005
@@ -81,7 +56,6 @@ def _calc_formula_chunk(smiles_list: list[str]) -> list[str]:
 
 
 def _fill_missing_formulas_by_smiles(slate: pl.DataFrame, *, workers: int = 1) -> pl.DataFrame:
-    """Populate null/empty `formula` entries on `slate` via RDKit once per unique SMILES."""
     if slate.is_empty():
         if "formula" in slate.columns:
             return slate.with_columns(pl.col("formula").cast(pl.String))
@@ -130,7 +104,6 @@ def _select_balanced_rescue_rows(
     max_rescue_per_query: int,
     max_total_k: int,
 ) -> pl.DataFrame:
-    """Interleave rescued DB rows across rescued formulas per query up to per-query budget."""
     if resc_df.is_empty():
         return resc_df
     ranked = (
@@ -180,8 +153,6 @@ def _upgrade_colliding_tilde_keys(
     qid_dt: pl.DataType | None = None,
     workers: int = 4,
 ) -> pl.DataFrame:
-    """Upgrade any certified-singleton `~` surrogate `metric_key` in `work_slate` that shares a
-    `(qid, skeleton)` with `resc_buf` to its exact 14-char `metric_key` before anti-join."""
     if "metric_key" not in work_slate.columns or resc_buf.is_empty():
         return work_slate
     qdt = qid_dt if qid_dt is not None else work_slate.schema["qid"]
@@ -231,11 +202,6 @@ def build_rescued_slate_from_fh(
     cfg: FormulaHeadV11Config = DEFAULT_FORMULA_HEAD_V11_CONFIG,
     force_fp16: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, str], dict]:
-    """Attach `fh_df` onto `pre_slate` and optionally append `±20ppm` DB window rescues.
-
-    Purely per-query and deterministic: splitting queries into 2 shards produces bit-exact
-    0.0 ULP identical rows and scores. Never reads `pc_sids`.
-    """
     assert_no_forbidden_features(pre_slate.columns, context="v11-fh-rescue-slate")
     km = dict(key_map or {})
     work_slate = _fill_missing_formulas_by_smiles(pre_slate)
@@ -508,13 +474,6 @@ def _select_fh_query_rows(
     *,
     include_no_slate_queries: bool = False,
 ) -> pl.DataFrame:
-    """Select the `(qid, spectra)` rows for `FormulaHead ±20ppm` prediction.
-
-    When `include_no_slate_queries=False` (legacy default without SpecGen), predicts only for
-    queries present in `pre_slate`. When `include_no_slate_queries=True` (SpecGen v4 enabled),
-    predicts for ALL readable queries in `pack_queries` (including readable queries with zero
-    Stage-A candidates) so `plan_blind_formula_targets` can plan blind formulas for empty-DB queries.
-    """
     if pack_queries.is_empty():
         return pl.DataFrame(schema={"qid": pl.Int64, "spectra": pl.List(pl.Int64)})
     pq = pack_queries.select(pl.col("qid").cast(pl.Int64), "spectra").unique("qid", keep="first")
@@ -549,7 +508,6 @@ def run_v11_formula_head_and_rescue(
     force_fp16: bool = True,
     include_no_slate_queries: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
-    """Run batched `FormulaHead ±20ppm` blind scoring + live Stage-A DB rescue ONCE in parent."""
     import casmi.device as precision
     from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
     from casmi.aligned.serve import query_rows

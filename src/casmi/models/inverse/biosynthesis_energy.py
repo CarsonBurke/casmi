@@ -1,5 +1,3 @@
-"""An extensive energy over interacting atom environments with no row or source features."""
-
 from __future__ import annotations
 
 import torch
@@ -8,7 +6,6 @@ from torch.nn import functional as F
 
 
 def drawing(sites):
-    """Expand compact sites once. Encode adjacent bond-order counts and a weighted neighborhood."""
     atom = sites[..., :4].long()
     tags = sites[..., 4:].long()
     z, h, state, ring = atom.unbind(-1)

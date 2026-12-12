@@ -1,17 +1,13 @@
-"""Per-site score functions for measured ions under a frozen emitter."""
-
 import torch
 
 from casmi.inverse.poly_emitter import bins
 
 
 def tangent(x, dx, axis=-1):
-    """Softmax pullback. Also works when a category with zero adjoint is implicit."""
     return x * (dx - (x * dx).sum(axis, keepdim=True))
 
 
 def sites(tree, paths, exchange, dq, dp, de):
-    """Native atom order. Orient every transfer toward the atom receiving the message."""
     q = paths.charge
     p = paths.edge
     dq = tangent(q, dq, 1)
@@ -34,7 +30,6 @@ def sites(tree, paths, exchange, dq, dp, de):
 
 
 def evidence(net, graph, obs, tree):
-    """Differentiate only the small set of local probabilities, never model parameters."""
     paths, rates = net.parameters_for(graph, obs, tree)
     with torch.enable_grad(), torch.autocast("cuda", enabled=False):
         variables = (*paths[:4], rates)

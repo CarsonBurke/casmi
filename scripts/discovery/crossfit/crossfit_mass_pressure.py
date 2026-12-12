@@ -1,5 +1,3 @@
-"""Separate full native log loss into exposure-group placement and within-group ordering."""
-
 from __future__ import annotations
 
 import argparse
@@ -17,7 +15,6 @@ METRICS = ("nll", "group", "within", "slope", *CATEGORIES)
 
 
 def partition(native, target, table, bank):
-    """Map complete physical intervals. Measured outranks leaders, prefix, uniform and other."""
     mark = np.zeros(len(native.bits), np.uint8)
     mark[table.slots[table.maps[:, :-1]]] = 1
     prefix = table.prefix[table.population[table.groups] > 32]
@@ -93,7 +90,7 @@ def run(pin, fit):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     args = parser.parse_args()

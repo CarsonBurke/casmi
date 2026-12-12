@@ -1,5 +1,3 @@
-"""Conditional discrimination of locked V34 predictions against global Forward evidence."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,6 @@ ROOT = judge.ROOT
 
 
 def quartile(channel, signal):
-    """Rank boundaries on all candidate comparisons. Never use judged outcomes."""
     bins = np.empty(len(signal), np.int64)
     for value in np.unique(channel):
         selected = channel == value
@@ -30,7 +27,6 @@ def quartile(channel, signal):
 
 
 def compare(scores, positive, negative, groups, cell, bootstrap):
-    """AUC among comparisons in the same stratum from different owner families."""
     i, j = np.nonzero(
         positive[:, None]
         & negative[None, :]

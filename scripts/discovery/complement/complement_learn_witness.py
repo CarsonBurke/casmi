@@ -1,5 +1,3 @@
-"""Extract positive decomposition labels from compact fit owners alone."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

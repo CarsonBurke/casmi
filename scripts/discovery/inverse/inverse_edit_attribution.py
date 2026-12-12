@@ -1,5 +1,3 @@
-"""Attribute gains to measured donor availability without altering held predictions."""
-
 import numpy as np
 
 from casmi import usage

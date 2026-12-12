@@ -1,5 +1,3 @@
-"""Issue one unmodified 15-way comparison on each frozen competition."""
-
 import sys
 
 import numpy as np

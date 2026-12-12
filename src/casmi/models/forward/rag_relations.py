@@ -1,20 +1,3 @@
-"""How a candidate relates to its assigned reference, and how much of its query spectrum each reference
-channel of `casmi.forward.rag` can reach.
-
-`RefCollator` transfers reference peaks on two channels: at the target fragment's own formula u ("same")
-and at u - delta, delta the whole molecules' formula difference ("shifted"). That is exact for a single
-modification site: a fragment either holds it or not. It misses fragments that hold some but not all of
-several sites, and for same-formula pairs (delta = 0, e.g. regioisomers, where the moved group's old and
-new sites are two sites) the shifted channel is empty, so a fragment holding one site never meets its
-reference counterpart. A per-fragment ("local") shift reaches those: with the two molecules aligned atom by
-atom (`atom_mapping`), a fragment's counterpart is the image of its mapped atoms plus some of the
-reference's unmapped atoms.
-
-`relation` classifies a (candidate, reference) pair into the strata the report breaks results out by;
-`coverage` measures, on the query's own peaks, the intensity each channel reaches (same, shifted, then
-local), so the local channel's headroom is known before a model is built around it.
-"""
-
 from __future__ import annotations
 
 import itertools
@@ -35,8 +18,6 @@ RELATIONS = ("no reference", "same formula, fully mapped", "same formula", "one-
 
 
 def site_components(store: MolStore, i: int, atoms: np.ndarray) -> list[np.ndarray]:
-    """Site groups (atom index arrays) of the flagged atoms of molecule i: flagged atoms at most two bonds
-    apart share a site (one edit can change both neighbours of an unchanged atom)."""
     bonds = np.asarray(store.bond_arrays(i)[0], np.int64)
     n = len(atoms)
     adj = np.eye(n, dtype=np.int64)
@@ -67,11 +48,6 @@ def _neighbours(store: MolStore, i: int) -> list[list[tuple[int, int]]]:
 
 def atom_mapping(store: MolStore, i: int, ref_store: MolStore, m: int, target_hash: np.ndarray,
                  ref_hash: np.ndarray) -> np.ndarray:
-    """(n_target,) reference atom of each target atom, -1 unmapped: a greedy structural alignment. Atoms whose
-    environment (radius 2 or wider) is unique in each molecule seed it; it then grows one pair at a time along
-    bonds, always taking the pair (unmapped target neighbour of a mapped atom, unmapped reference neighbour
-    of its image, same element and bond type) whose environments agree to the widest radius, then with the
-    most bonds to already mapped pairs. Mapped atoms may differ in hydrogens (a substitution's site)."""
     t_el, r_el = np.asarray(store.atoms(i))[:, 0], np.asarray(ref_store.atoms(m))[:, 0]
     t_nb, r_nb = _neighbours(store, i), _neighbours(ref_store, m)
     fwd = np.full(len(t_el), -1, np.int64)
@@ -109,7 +85,6 @@ def atom_mapping(store: MolStore, i: int, ref_store: MolStore, m: int, target_ha
 
 
 def atom_formulas(store: MolStore, i: int) -> np.ndarray:
-    """(n_atoms, n_elements) int64: each heavy atom and its hydrogens."""
     feat = np.asarray(store.atoms(i))
     out = np.zeros((len(feat), len(ELEMENTS)), np.int64)
     out[np.arange(len(feat)), feat[:, 0].astype(np.int64)] = 1
@@ -119,10 +94,6 @@ def atom_formulas(store: MolStore, i: int) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Sites:
-    """A (target, reference) pair aligned atom by atom (`atom_mapping`): the formula difference, each target
-    atom's formula minus its reference atom's (its whole formula when unmapped), the changed-atom site groups
-    on both sides, and the reference's unmapped-atom groups a target fragment's counterpart may hold."""
-
     delta: np.ndarray
     atom_delta: np.ndarray
     target_sites: list[np.ndarray]
@@ -154,8 +125,6 @@ def sites(store: MolStore, i: int, ctx: ReferenceContext, m: int) -> Sites:
 
 
 def _site_unions(ref_store: MolStore, m: int, components: list[np.ndarray]) -> np.ndarray:
-    """(S, n_elements) formulas of unions of reference atom groups: every subset when there are at most
-    `MAX_SUBSET_SITES`, else none, each single one and all."""
     af = atom_formulas(ref_store, m)
     comp = [af[c].sum(0) for c in components]
     if len(comp) <= MAX_SUBSET_SITES:
@@ -166,9 +135,6 @@ def _site_unions(ref_store: MolStore, m: int, components: list[np.ndarray]) -> n
 
 
 def local_shift_keys(store: MolStore, i: int, ctx: ReferenceContext, m: int, s: Sites) -> tuple[np.ndarray, np.ndarray]:
-    """Per target fragment, the formula keys its reference counterpart may have: the image of its mapped atoms
-    (its formula minus its atoms' `atom_delta`) plus any union of the reference's unmapped groups. Returns
-    (formula row per fragment, (F, S) uint64 keys)."""
     lo, hi, _, _, frag_formula = store.fragments(i)
     lo, hi = np.asarray(lo, np.uint64), np.asarray(hi, np.uint64)
     bits = np.arange(len(s.atom_delta))
@@ -186,10 +152,6 @@ CHANNELS = ("same", "shifted", "local", "none")
 
 
 class Coverage:
-    """Per process: annotates a query spectrum against a candidate's formula table (the trainer's matching)
-    and attributes each matched peak's weight to the first reference channel that reaches one of its
-    formulas."""
-
     def __init__(self, spectra: SpectrumStore, max_peaks: int, power: float):
         self.spectra = spectra
         shape = BatchShape(*([1] * len(BatchShape.__dataclass_fields__)))
@@ -198,8 +160,6 @@ class Coverage:
 
     def __call__(self, store: MolStore, i: int, ctx: ReferenceContext, a: Assignment, specs: list[int],
                  s: Sites) -> dict[str, float]:
-        """Mean over the query spectra of the share of matched peak weight per channel, and the matched share
-        of all peak weight; channels use the reference spectra `a` assigns each query spectrum."""
         fv, fm = store.formula_table(i)
         fm = np.asarray(fm, np.float64)
         order = np.argsort(fm, kind="stable")

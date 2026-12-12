@@ -1,5 +1,3 @@
-"""Trace Writer retrieval and extra simulator exposure on the development roster."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ DONORS = "4d496d35d3f03cdde701e2767979c755e77005cea34ed725c6e3e48b8db6271f"
 
 
 def trace_teacher(inputs, queries, teacher_keep):
-    """Link the six newly identified simulator exposures to physical queries."""
     from casmi.retrieval.reflib_v2 import Reflib, is_query_copy_mask, prepare
     from casmi.v32.input import load_test_bags
     from casmi.v32.retrieval import bag_to_reflib_scans

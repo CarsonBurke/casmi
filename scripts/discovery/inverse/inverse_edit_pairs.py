@@ -1,5 +1,3 @@
-"""Which exact legal edit contrasts occur between measured FIT structures?"""
-
 from itertools import combinations
 
 import numpy as np

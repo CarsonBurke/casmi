@@ -1,5 +1,3 @@
-"""Authenticated initialization of only the shared AtomIon graph trunk."""
-
 from hashlib import sha256
 from io import BytesIO
 
@@ -11,7 +9,6 @@ from scripts.discovery.rotation_grade_issue import read_receipt
 
 
 def weights(pin):
-    """Read the predeclared minimum held switch-NLL checkpoint as immutable bytes."""
     root = train.ROOT
     receipt = read_receipt(root / "fit.json", pin)
     require(
@@ -31,7 +28,6 @@ def weights(pin):
 
 
 def install(net, state):
-    """Preserve all parameter objects, optimizer references and existing spectrum heads."""
     target = net.state_dict()
     keys = {k for k in target if k.partition(".")[0] in train.model.TRUNK}
     require(
@@ -51,5 +47,4 @@ def install(net, state):
 
 
 def apply(net, pin):
-    """Initialize once before supervised optimization. No auxiliary heads are installed."""
     return install(net, weights(pin))

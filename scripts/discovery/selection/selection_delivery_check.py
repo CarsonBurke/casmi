@@ -1,5 +1,3 @@
-"""Verify the released competition-only adapter on the actual search inventory."""
-
 import json
 from time import perf_counter
 

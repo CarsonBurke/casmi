@@ -1,5 +1,3 @@
-"""No model, corpus, or candidate names. Exact reconstruction of native v8 ragged output."""
-
 import numpy as np
 import polars as pl
 import pytest

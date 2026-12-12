@@ -1,5 +1,3 @@
-"""Exercise local issuance with real chemistry and synthetic LiveReader results."""
-
 import csv
 
 import numpy as np

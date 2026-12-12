@@ -1,5 +1,3 @@
-"""Stage the released forward loader's exact CPU batches before a GPU lease."""
-
 from __future__ import annotations
 
 import json

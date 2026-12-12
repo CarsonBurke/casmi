@@ -1,5 +1,3 @@
-"""All catalogue representatives of the fixed FIT compositions. Answers open separately."""
-
 from __future__ import annotations
 
 import io
@@ -27,8 +25,6 @@ WIDTH = stream.WIDTH
 
 
 class Packed:
-    """Logical FIT order over two monotone backing files, compatible with stream.PackedReader."""
-
     ndim = 2
     dtype = np.dtype(np.uint8)
 
@@ -113,7 +109,6 @@ class Bank:
 
 
 def sids(bank, slots):
-    """Absolute FIT slots to physical isomer-store rows. Preserve -1 for padding or missing."""
     x = np.asarray(slots)
     require(x.dtype.kind in "iu" and np.all((x >= -1) & (x < bank.off[-1])), "invalid physical address")
     x = x.astype(np.int64, copy=False)
@@ -139,7 +134,6 @@ def _extra(path, proof):
 
 
 def open_bank(pin=RECEIPT_SHA):
-    """Verify the declaration, logical rows and both physical files. Never open witness data."""
     require(
         pin == RECEIPT_SHA and ROOT.resolve() == Path.cwd() / ROOT and not ROOT.is_symlink(),
         "unknown composition release",
@@ -179,7 +173,6 @@ def open_bank(pin=RECEIPT_SHA):
 
 
 def answers(bank):
-    """Post-issue only. Absolute FIT slots or -1 when the native representative is absent."""
     require(type(bank) is Bank and bank.sha256 == RECEIPT_SHA, "other bank")
     signed, _ = open_bank()
     for k in ("owners", "group", "formula", "off", "rep_start"):

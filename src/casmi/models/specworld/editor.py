@@ -1,5 +1,3 @@
-"""One-shot supervised generation over exact-formula molecular graph actions."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,8 +31,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class EditorActions:
-    """Padded exact-formula action menus in the native seed atom order."""
-
     rows: tuple[tuple[EditorAction, ...], ...]
     seed_index: torch.Tensor
     atom_index: torch.Tensor
@@ -54,7 +50,6 @@ class EditorActions:
 def pack_actions(
     rows: Sequence[Sequence[EditorAction]], seed_formulas: torch.Tensor, *, device: torch.device | str | None = None,
 ) -> EditorActions:
-    """Pack reusable action metadata without recomputing graph edits on model calls."""
     from casmi.specworld.editor_graph import ACTION_DIM, product_formula
 
     if seed_formulas.ndim != 3 or seed_formulas.shape[0] != len(rows) or seed_formulas.shape[-1] != len(ELEMENTS):
@@ -94,8 +89,6 @@ def pack_actions(
 
 @dataclass(frozen=True)
 class EditorRollout:
-    """Raw categorical draws, including repeated keys, in sampler order."""
-
     indices: torch.Tensor
     log_probs: torch.Tensor
     valid: torch.Tensor
@@ -107,7 +100,6 @@ class EditorRollout:
 def supervised_edit_loss(
     logits: torch.Tensor, actions: EditorActions, truth_keys: Sequence[str],
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Negative log likelihood of the truth, marginalized over all legal edit paths."""
     if logits.shape != actions.valid.shape or len(truth_keys) != len(actions.rows):
         raise ValueError("logits, action rows, and truth keys must have matching axes")
     matching = torch.zeros(logits.shape, dtype=torch.bool)
@@ -137,13 +129,6 @@ class _ConditionalGraftBlock(nn.Module):
 
 
 class SpecWorldGenerator(nn.Module):
-    """Deep conditional distribution over complete valence-checked structures.
-
-    Native graph actions assemble each product before neural decoding. The
-    network conditions all legal paths in parallel, then samples distinct
-    metric keys in one pass. Coverage is limited to the supplied graph menu.
-    """
-
     def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, layers: int = 4):
         super().__init__()
         from casmi.specworld.editor_graph import ACTION_DIM
@@ -170,7 +155,6 @@ class SpecWorldGenerator(nn.Module):
         self, spec: SpecAnalogState, seed: MolState, physics: PhysicsOut, *,
         seed_analog_index: torch.Tensor | None = None, analog_atom_index: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Bind atom-level shift evidence only through supplied ownership and atom maps."""
         b, k, a, _ = seed.h_atom.shape
         shift = torch.zeros_like(physics.atom_error)
         if analog_atom_index is not None and seed_analog_index is None:
@@ -196,7 +180,6 @@ class SpecWorldGenerator(nn.Module):
         return score.masked_fill(~(seed.atom_mask & seed.cand_valid[:, :, None]), -torch.inf)
 
     def residual_context(self, spec: SpecAnalogState, seed: MolState, physics: PhysicsOut) -> torch.Tensor:
-        """Summarize unexplained query peaks separately for every proposed seed."""
         residual = physics.peak_residual.float().masked_fill(~spec.peak_valid[:, None, :], 0)
         h_peak = spec.h_peak.to(self.peak_key.weight.dtype).masked_fill(~spec.peak_valid[..., None], 0)
         ev = spec.peak_shift_ev.masked_fill(~spec.peak_valid[..., None], 0)
@@ -218,7 +201,6 @@ class SpecWorldGenerator(nn.Module):
         actions: EditorActions, seed_analog_index: torch.Tensor | None = None,
         analog_atom_index: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Unnormalized joint log probabilities over eligible site–substituent paths."""
         spec.validate(self.cfg)
         seed.validate(self.cfg)
         b, k, a, _ = seed.h_atom.shape
@@ -279,7 +261,6 @@ class SpecWorldGenerator(nn.Module):
     def sample_from_logits(
         self, logits: torch.Tensor, actions: EditorActions, draws: int, *, generator: torch.Generator | None = None,
     ) -> EditorRollout:
-        """Draw IID from one conditional slate for matched raw-draw evaluation."""
         if draws < 1 or logits.shape != actions.valid.shape:
             raise ValueError("positive draw budget and aligned action logits required")
         supported = logits.isfinite().any(-1, keepdim=True)
@@ -315,11 +296,6 @@ class SpecWorldGenerator(nn.Module):
         self, logits: torch.Tensor, actions: EditorActions, *,
         incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
     ) -> EditProposal:
-        """Sample novel keys in one grouped Gumbel race.
-
-        Returned log probabilities describe the representative latent actions
-        under the novelty-filtered categorical policy before sampling.
-        """
         b, width = logits.shape
         if logits.shape != actions.valid.shape:
             raise ValueError("proposal logits must align with the action menu")
@@ -353,8 +329,6 @@ class SpecWorldGenerator(nn.Module):
 
 @dataclass(frozen=True)
 class GeneratorInputs:
-    """Native seed graphs, formula menu and novelty exclusions for a single proposal pass."""
-
     seed_batch: MolBatch
     seed_chemistry: PhysicsChemistry
     target_formulas: Sequence[Sequence[str]]
@@ -379,11 +353,6 @@ def score_proposals(
     db: MolBatch, db_state: MolState, chemistry: PhysicsChemistry, *,
     mol_trunk: MolTrunk, physics: HybridFragPhysics, judge: ComplexJudge,
 ) -> JointEditRead:
-    """Read proposed structures and DB rivals as one shared-physics, shared-judge bag.
-
-    DB atom states come from the existing MolTrunk pass. Only the new graphs
-    enter the trunk here. Formula IDs on both inputs address the same menu.
-    """
     from casmi.specworld.data import merge_mol_batches, move_dataclass
     from casmi.specworld.editor_graph import pack_proposal
 

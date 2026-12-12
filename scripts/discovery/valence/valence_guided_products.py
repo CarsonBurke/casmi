@@ -1,5 +1,3 @@
-"""Realize all nominated operators once and merge independent canonical witnesses."""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,7 +121,6 @@ def products(rows, grid):
 
 
 def links(x, rows, owners, inventory):
-    """Collapse shared sites once per query while retaining the provenance of every vote."""
     keys, req = engine.law._incidence(rows["ptr"], rows["eq"], x["ptr"], x["slots"])
     index = np.argsort(keys, kind="stable")
     distinct, first = np.unique(keys[index], return_index=True)

@@ -1,5 +1,3 @@
-"""Use recurrent, missing and calibrated ion evidence in full FIT competitions."""
-
 from __future__ import annotations
 
 import sys

@@ -1,5 +1,3 @@
-"""CPU diagnostic run inside a staged response reader package, after inventory verification."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,6 @@ def require(condition, why):
 
 
 def forward_check(checkpoint, config):
-    """Check the precise FoldA used in the physical projection before loading its weights."""
     exclusion = config["oof_exclusion"]
     require(json.loads(json.dumps(checkpoint["config"])) == config, "Forward config differs from checkpoint")
     require(checkpoint["step"] == config["fixed_steps"] > 0 and not config.get("init_ckpt"), "Forward step")
@@ -64,7 +61,6 @@ ARMS = {
 
 
 def projected():
-    """A fixed acquisition with shared, exclusive and absent evidence plus a shorter scan."""
     off = np.array([0, 3, 4], dtype=np.int64)
     g = np.array([[[-1, -2, 0, 0], [-3, -4, 0, 0]], [[-6, -5, 0, 0], [-5, -4, 0, 0]]], dtype=np.float32)
     obs = np.zeros((4, 2, 16), dtype=np.float32)

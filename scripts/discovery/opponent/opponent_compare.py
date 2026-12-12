@@ -1,5 +1,3 @@
-"""Five-panel grade and matched comparison of sealed opponent interventions."""
-
 import sys
 
 import numpy as np

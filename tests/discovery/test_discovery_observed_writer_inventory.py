@@ -1,5 +1,3 @@
-"""Synthetic collisions must never create catalogue support or hide a real contact."""
-
 from types import SimpleNamespace
 
 import numpy as np

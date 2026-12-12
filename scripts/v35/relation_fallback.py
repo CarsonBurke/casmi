@@ -1,5 +1,3 @@
-"""Identify the effect of partial exchanges from a signed aggregate only."""
-
 import hashlib
 import json
 from pathlib import Path
@@ -21,7 +19,6 @@ def check(ok, message):
 
 
 def weighted_bounds(total, weights, upper, lower=(0.0, 0.0)):
-    """Allocate an observed RR sum to two classes with bounded contributions."""
     lo = max(lower[0], total - upper[1])
     hi = min(upper[0], total - lower[1])
     check(lo <= hi + TOL, "infeasible class totals")
@@ -56,7 +53,6 @@ def _row(paired, scope, treatment, control):
 
 
 def strict_split(paired, treatment, control="direct"):
-    """Strict actions outside complete and partial owners have identically zero effect."""
     row = _row(paired, "strict", treatment, control)
     counts = paired["counts"]
     n = [counts[k]["n"] for k in CLASSES]
@@ -87,7 +83,6 @@ def strict_split(paired, treatment, control="direct"):
 
 
 def fallback(paired, treatment):
-    """The two fixed orders and the eligible-slot order use the same Direct roster."""
     counts = paired["counts"]
     n = [counts[k]["n"] for k in CLASSES]
     weights = [0.85 / n[0], 0.15 / n[1]]

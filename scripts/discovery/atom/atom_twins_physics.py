@@ -1,5 +1,3 @@
-"""Gather unchanged K1/K2/K3, derive cut coordinates on new twins, relabel both identically."""
-
 from types import SimpleNamespace
 
 import numpy as np

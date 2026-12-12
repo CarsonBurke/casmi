@@ -1,5 +1,3 @@
-"""Exact top-k product search without enumerating equal-mass terminal isomer combinations."""
-
 from __future__ import annotations
 
 import heapq
@@ -83,8 +81,6 @@ def composed(g, link, m):
 
 
 class Groups:
-    """Shared mass, valence role and first element imply identical joining and cleavage terms."""
-
     def __init__(self, mass, code):
         values, locations = np.unique(mass, return_inverse=True)
         packed, groups = np.unique(locations * 64 + code, return_inverse=True)
@@ -146,7 +142,6 @@ class Ends:
 
 @njit(cache=True)
 def ranges(front, right, centres):
-    """Disjoint ranges by left composite mass. Each right is matched to all measured precursor windows."""
     out = np.empty((len(right) * len(centres), 3), np.int64)
     n, total = 0, 0
     for j, mass in enumerate(right):
@@ -165,7 +160,6 @@ def ranges(front, right, centres):
 
 @njit(cache=True, inline="always")
 def signal(x, y, bins, m):
-    """Exact sparse window maximum, accelerated by a per-query coarse index."""
     if m < 15:
         return 0.0
     tol = max(0.005, m * 20e-6)
@@ -223,7 +217,6 @@ def bridge(
     mg,
     gg,
 ):
-    """All isomers in a class share this exact route contribution."""
     bins = (
         np.searchsorted(x, np.arange(int(x[-1]) + 1, dtype=np.float64)) if len(x) else np.empty(0, np.int64)
     )
@@ -271,7 +264,6 @@ def upper_prefix(values, size=128):
 
 
 def ordered_triples(triples, energy, gen, measured):
-    """Merge sorted outer sums. Each pair occurs once. Heap work scales with the output prefix."""
     order = upper_prefix(energy)
     heap = []
     next_group = 0

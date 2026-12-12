@@ -1,5 +1,3 @@
-"""Train a fresh full ForwardModel on the audited positive PathIon epoch."""
-
 from __future__ import annotations
 
 import argparse
@@ -33,8 +31,6 @@ PACKED_SPECTRA = Path("data/e2s/kgroups/spectra")
 
 
 class AugmentedForward(RaggedModel):
-    """Full graph and ion head with sparse matching and optional isotope support."""
-
     def __init__(self, model, shape, hits=4, *, isotope=None):
         super().__init__(model, shape, hits)
         self.matcher = isotope if isotope is not None else match_likelihood
@@ -108,7 +104,6 @@ def fit_config(adducts):
 
 
 def order_for(epoch, epoch_id, *, offset=0, prime_shapes=False):
-    """Compile both occupied shapes before either starts sharing the capture pool."""
     steps = len(epoch.step_scan_count)
     order = np.random.default_rng(SEED + offset + epoch_id).permutation(steps)
     if epoch_id and not prime_shapes:
@@ -121,7 +116,6 @@ def order_for(epoch, epoch_id, *, offset=0, prime_shapes=False):
 
 
 def ce_drop_mask(scan_ids, epoch_id):
-    """Fixed 35% CE dropout keyed by physical scan and pass, independent of tiles."""
     bits = np.asarray(scan_ids, dtype=np.uint64) + np.uint64((epoch_id + 1) * 0x9E3779B97F4A7C15 % (1 << 64))
     bits = (bits ^ (bits >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     bits = (bits ^ (bits >> 27)) * np.uint64(0x94D049BB133111EB)
@@ -129,7 +123,6 @@ def ce_drop_mask(scan_ids, epoch_id):
 
 
 def replay(epoch, sidecar, order, workers, *, scan_weights=None, epoch_id=0):
-    """Decompress the existing signed batch once and attach only its acquisition sidecar."""
     nphys = np.r_[0, np.cumsum(epoch.step_scan_count)]
     tape = epoch.steps
 
@@ -253,7 +246,6 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
 
 def run_resident(epoch, sidecar, out, workers, profile, config, schedule, *, saved=None, scan_weights=None,
                  freeze=()):
-    """Execute the declared physical schedule with an optional shared acquisition replay."""
     cfg = ForwardConfig(**config["model"])
     max_updates = config["fixed_steps"]
     epochs, per_epoch, scans = config["epochs"], config["steps_per_epoch"], config["fit_scans"]
@@ -390,7 +382,7 @@ def run_resident(epoch, sidecar, out, workers, profile, config, schedule, *, sav
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--audit", type=Path, required=True)
     p.add_argument("--epoch", type=Path, required=True)
     p.add_argument("--features", type=Path, required=True)

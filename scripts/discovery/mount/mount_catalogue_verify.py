@@ -1,5 +1,3 @@
-"""Replay the frozen offline preparation scripts against three local, immutable originals."""
-
 from __future__ import annotations
 
 import argparse
@@ -123,7 +121,7 @@ def verify(role, scope):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("role", choices=("presence", "physical"))
     args = p.parse_args()
     with usage.Scope() as scope:

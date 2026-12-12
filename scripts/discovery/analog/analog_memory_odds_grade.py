@@ -1,5 +1,3 @@
-"""Assess the frozen independent-parent laws against 39503's published prices."""
-
 from __future__ import annotations
 
 import json

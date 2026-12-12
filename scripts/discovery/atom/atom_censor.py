@@ -1,5 +1,3 @@
-"""Randomize access to trace-ion fragment support during K3 training."""
-
 import sys
 
 import torch

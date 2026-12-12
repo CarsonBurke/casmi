@@ -1,39 +1,3 @@
-"""GNPS's public spectral libraries (GNPS2 per-library MGF exports), read into the competition training file's columns,
-with each record's admissibility.
-
-Inputs (data/raw/gnps2/<LIBRARY>/): `<LIBRARY>.mgf` from https://external.gnps2.org/gnpslibrary/<LIBRARY>.mgf and
-`SOURCE.json` (URL, download time, size, sha256). The aggregations (ALL_GNPS, ALL_GNPS_NO_PROPOGATED) repeat the
-per-library files and are not read.
-
-Licence. "All GNPS Reference spectra contributed directly to GNPS by default will have the CC0 license. Third party
-libraries imported may not conform to the CC BY license and should be verified by users" (GNPS documentation, batch
-upload). GNPS lists each library with a type: GNPS (contributed directly), GNPS-PROPOGATED ("annotated spectra
-propagated computationally from reference MS/MS spectra"), IMPORT (third-party releases) and AGGREGATION.
-
-A library is read only when `LIBRARIES` admits it (anything unlisted or unclear stays out):
-  * contributed directly, measured by its depositors on reference material: admitted, CC0;
-  * GNPS-NIST14-MATCHES: the depositors' own spectra labelled by a match to NIST14, explicitly allowed;
-  * labels assigned computationally to public data (propagation, MassQL, suspect lists, Dereplicator, IIMN):
-    refused, the label is a model's inference, not a reference;
-  * the multiplexed-synthesis libraries (MULTIPLEX-SYNTHESIS-*, Patan et al. 2025, bioRxiv 10.1101/2025.11.18.689170):
-    measured by the depositors (Q-Exactive, positive mode, stepped NCE 25/40/60) on unpurified reaction mixtures, and
-    labelled by matching precursor m/z to the in-silico products of each reaction (GNPS files these libraries as
-    GNPS-PROPOGATED: the label is computed, the spectrum is a measurement of the reaction). One measurement is filed under
-    each product of its mass (`isomers`, the name's "known isomers: N", counts the other candidates), so a label is
-    one of several regio- or constitutional isomers. The ALL partitions are admitted, with the candidate count kept so a
-    build can choose; the FILTERED partitions repeat a subset of them under new accessions and are refused;
-  * vendor libraries (SCIEX's, SUMNER/MetaboBASE) and imports whose licence or provenance is not verified: refused;
-    imports of releases this project reads itself (MassBank, MoNA, HMDB) are refused as duplicates.
-A record of an admitted library is admissible when (`REFUSALS`, in order) nothing in its text names NIST
-(`casmi.data.hmdb.NIST_ORIGIN`; GNPS-NIST14-MATCHES is exempt), its quality is gold, silver or bronze
-(`LIBRARYQUALITY` 1-3; 4 marks propagated candidates), it is MS2, it has a structure (SMILES, else InChI) and a
-precursor m/z and its name ends in a parsable ion type.
-
-The adduct is the name's last token (GNPS's MGF has no adduct field), in the corpus's spelling
-(`massbank.canonical_adducts`). Records of one library share a conditioning row (`casmi.spectra.LIB_ALIASES`):
-`gnps_ext` and `gnps-multiplex_ext` take the corpus's `gnps` row, whose records these extend.
-"""
-
 from __future__ import annotations
 
 import json
@@ -109,8 +73,6 @@ _ISOMERS = re.compile(r"known isomers: (\d+); isobaric peaks(?: in run)?: (\d+)\
 
 
 def read_library(path: Path) -> pl.DataFrame:
-    """One MGF's records in file order as raw columns: `_FIELDS` (strings as given, missing values null) and the
-    peaks (`mz`, `intensity`: lists in file order). Vectorised over the file's lines: no Python object per peak."""
     lines = pl.read_csv(path, has_header=False, separator="\x1f", quote_char=None, new_columns=["line"],
                         schema={"line": pl.String}, truncate_ragged_lines=True).lazy()
     line = pl.col("line").str.strip_chars()
@@ -147,12 +109,10 @@ def read_library(path: Path) -> pl.DataFrame:
 
 
 def library_files(raw: Path = RAW) -> list[Path]:
-    """Every downloaded library's MGF (one directory per library with its receipt)."""
     return sorted(d / f"{d.name}.mgf" for d in raw.iterdir() if (d / "SOURCE.json").exists())
 
 
 def receipts(raw: Path = RAW) -> dict[str, dict]:
-    """Each downloaded library's SOURCE.json (URL, time, size, sha256)."""
     return {d.name: json.loads((d / "SOURCE.json").read_text()) for d in sorted(raw.iterdir())
             if (d / "SOURCE.json").exists()}
 
@@ -166,8 +126,6 @@ def _smiles_of_inchi(inchis: list[str]) -> list[tuple[str | None]]:
 
 
 def _read(path: Path, adduct_spellings: list[str]) -> pl.DataFrame:
-    """One library's records with every refusal that needs no structure identity, base-normalised intensities, and
-    peaks only for the records still admissible (the peaks dominate memory: ~90M in the admitted libraries)."""
     library = path.parent.name
     decision = LIBRARIES.get(library, "unreviewed")
     frame = read_library(path).with_columns(library=pl.lit(library), library_decision=pl.lit(decision))
@@ -213,10 +171,6 @@ def _read(path: Path, adduct_spellings: list[str]) -> pl.DataFrame:
 
 
 def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = (), workers: int = 8) -> pl.DataFrame:
-    """Every record of the libraries `paths` (default: every download), library after library in name order, as
-    competition-file rows with admissibility (module docstring). Records refused before identities are needed keep
-    no peaks (they stay for the counts); the few refused after (an unreadable InChI) keep theirs. Structure identities (InChIKey first block, the SMILES of
-    InChI-only records) come from the cross-run caches, computed in `workers` processes where missing."""
     from casmi.generate import pipeline
 
     frames = [_read(path, adduct_spellings) for path in sorted(paths if paths is not None else library_files())]
@@ -261,7 +215,6 @@ def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = 
 
 
 def admissibility(records: pl.DataFrame) -> dict:
-    """Counts of what `read_release` admits and why it refuses the rest, overall and by library."""
     refused = records.filter(~pl.col("admissible"))
     by_library = (records.group_by("library", "library_decision")
                   .agg(pl.len().alias("records"), pl.col("admissible").sum().alias("admissible"))

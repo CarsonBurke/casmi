@@ -1,5 +1,3 @@
-"""Authenticate raw FIT + B4 placement, schedule on physical owners only."""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -64,7 +62,6 @@ class Prepared:
 
 
 def routes(v, b):
-    """Append one real carrier row per selected B4 owner to the raw FIT router."""
     first, n, back = fit_routes_table.addresses(v)
     starts = np.r_[first, len(v.index) + np.arange(len(b), dtype=np.int32)]
     length = np.r_[n, np.ones(len(b), np.int32)]

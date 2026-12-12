@@ -1,7 +1,3 @@
-"""`casmi.omni.panelread`: the panel's rows joined to every score on (qid, ik14) and cut to rows with a metric key;
-per-query RR over the list as issued; per-query z-scores; the one-weight fusion recovers a known weight and is
-cross-fitted (no fold reads at its own weight); the paired read."""
-
 from __future__ import annotations
 
 import zlib
@@ -14,7 +10,6 @@ from casmi.omni import panelread as pr
 
 
 def _panel(root):
-    """Two queries; input row 0 is molecule b (answers' qid 1), row 1 is molecule a."""
     (root / "input").mkdir(parents=True)
     pl.DataFrame({"molecule_id": ["b", "a"], "spectra": [[0], [1]]}).write_parquet(root / "input/queries.parquet")
     pl.DataFrame({"qid": [0, 1], "molecule_id": ["a", "b"], "key": ["KA", "KB"], "formula": ["FA", "FB"]}
@@ -68,8 +63,6 @@ def test_zscore_is_per_query_and_keeps_nan():
 
 
 def test_fuse_recovers_the_generating_weight_and_cross_fits():
-    """Truth's logits are z(a) + 2 z(b) under the conditional logit: each fold's weight is near 2; a fold's rows
-    are read at the other folds' weight (a weight differs per fold)."""
     rng = np.random.default_rng(0)
     n, rows = 3000, 8
     a, b = rng.normal(size=n * rows), rng.normal(size=n * rows)
@@ -96,8 +89,6 @@ def test_paired_reads_only_queries_both_read():
 
 
 def test_fit_weight_leaves_out_queries_whose_truth_is_unscored():
-    """A query whose true row one score leaves unscored carries no label: kept, it would only pull w toward a flat
-    fusion. Blanking zb's truth in 30% of queries leaves the fit at the generating 2."""
     rng = np.random.default_rng(1)
     n, rows = 3000, 8
     za, zb = rng.normal(size=(n, rows)), rng.normal(size=(n, rows))
@@ -120,7 +111,6 @@ def test_reads_using_an_incumbent_are_leaky():
 
 
 def _roster(n_formula, scores, hard=None):
-    """One query's served-roster rows: the truth first (score 0), then its sampled rivals."""
     n = len(scores) + 1
     t = pl.DataFrame({"qid": [0] * n, "is_true": [True] + [False] * (n - 1), "n_formula": [n_formula] * n,
                       "key": [f"K{i}" for i in range(n)]})

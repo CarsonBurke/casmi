@@ -1,5 +1,3 @@
-"""Pass-1 slot, order and failure contracts on synthetic inputs."""
-
 from types import SimpleNamespace
 
 import numpy as np

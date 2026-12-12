@@ -1,5 +1,3 @@
-"""Read query-matched reference support over all physical candidates in a sealed menu."""
-
 from __future__ import annotations
 
 import argparse
@@ -87,7 +85,6 @@ def header(role):
 
 
 def read_release(root, spec, pin, *, controls=False):
-    """Check contents before returning read-only model inputs or independent controls."""
     require(
         root.resolve() == Path.cwd() / root
         and {p.name for p in root.iterdir()} == {"values", "owners", "controls", "receipt.json"}
@@ -113,7 +110,6 @@ def read_release(root, spec, pin, *, controls=False):
 
 
 def load(role, *, controls=False):
-    """Fixed-role drawing support. Counterfactuals are never among the model channels."""
     from scripts.discovery import analog_memory_release
 
     spec = header(role)
@@ -169,7 +165,6 @@ def windows(bank):
 
 
 def displace(routes):
-    """Cycle the *donor graph* within the same authorized partition, with no spectral rematch."""
     moved = np.full(len(routes), -1, np.int32)
     for r in (0, 1):
         ids = np.flatnonzero(routes == r)
@@ -280,7 +275,7 @@ def run(profile, scope):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("profile", "issue"))
     args = parser.parse_args()
     with usage.Scope() as scope:

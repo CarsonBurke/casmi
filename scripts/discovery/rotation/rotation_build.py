@@ -1,5 +1,3 @@
-"""Issue the additional fitting alternatives once in physical row order."""
-
 import hashlib
 import mmap
 import os
@@ -21,8 +19,8 @@ def signed_sources():
     hashes = {Path(m.__file__).name: catalogue.sha(Path(m.__file__)) for m in (fixed, old, plan, catalogue)}
     require(
         hashes["isomer_support_issue.py"]
-        == "953bb158412033572eff51d9721677d7e813da97b32ee5e2862e41f84d8fe42a"
-        and hashes["isomer_support.py"] == "11d9e5054c5e2f41164ad501dde86977f9e3d942895ec384d7f5927749ebd2d4"
+        == "f57fb20b72899d67554cbba060155e80cb7bc650027fe6dd538c7d1f79fcd270"
+        and hashes["isomer_support.py"] == "aace8dd9abda88ab5d2bbe31a7b81995ec3d878b76ec504082c10bcd976807ee"
         and hashes["refit_catalogue_build.py"] == old.SOURCES["refit_catalogue_build.py"],
         "changed source contract",
     )

@@ -1,5 +1,3 @@
-"""Compare already-frozen single-scan predictions on the local component split."""
-
 from __future__ import annotations
 
 import argparse
@@ -108,6 +106,6 @@ def run(sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--receipt", required=True)
     run(parser.parse_args().receipt)

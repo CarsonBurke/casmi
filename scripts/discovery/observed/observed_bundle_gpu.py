@@ -1,5 +1,3 @@
-"""Instrument complete deployment without exposing a comparison until the CSV has closed."""
-
 import functools
 import hashlib
 import io

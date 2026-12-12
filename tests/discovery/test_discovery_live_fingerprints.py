@@ -1,5 +1,3 @@
-"""Private scratch, invented retrieval tables and generated SMILES only."""
-
 from functools import lru_cache
 from types import SimpleNamespace
 

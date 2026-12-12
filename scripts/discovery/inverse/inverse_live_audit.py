@@ -1,5 +1,3 @@
-"""Exposure census for 38057 on the previously used Direct menus. Never imported by inference."""
-
 import numpy as np
 import polars as pl
 

@@ -1,5 +1,3 @@
-"""Exposed-set conditioning on the actual pre-issued parent edits. No inference API."""
-
 from __future__ import annotations
 
 import json
@@ -55,7 +53,6 @@ CONTRASTS = (
 
 
 def attribution(scores):
-    """Permutation average of marginal changes across every subset, one row per owner."""
     count = len(FACTORS)
     require(scores.shape[1] == 2**count, "incomplete lattice")
     effect = np.zeros((len(scores), count))
@@ -70,7 +67,6 @@ def attribution(scores):
 
 
 def ingredients(assignment, request, parent, rank, expected):
-    """Distinct parents, repeat source taps, and inverse harmonic sibling count."""
     n = len(expected)
     require(assignment.min() >= 0 and assignment.max() < n and parent.min() >= 0, "bad parent addresses")
     paths = np.bincount(assignment, minlength=n)
@@ -93,7 +89,6 @@ def ingredients(assignment, request, parent, rank, expected):
 
 
 def credit(signal, target):
-    """Conditional drawing competition. Gradient around the frozen Structure likelihood."""
     prices = signal[:, NAMES.index("structure")]
     weight = np.exp(prices - prices.max())
     mean = weight @ signal / weight.sum()
@@ -192,7 +187,6 @@ def fixed_parent(prefix, evidence, family, cohort, fresh):
 
 
 def drawing_rr(score, truth):
-    """Best positive drawing, before alias removal. Do not treat as exported credit."""
     high = score[truth].max(axis=0)
     above, tied = metric.place(score[~truth], high)
     return metric.expected_rr(above.sum(0), tied.sum(0))

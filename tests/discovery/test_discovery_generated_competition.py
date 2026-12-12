@@ -1,5 +1,3 @@
-"""Compact competitions have no implicit identity or answered-only filtering."""
-
 import numpy as np
 import pytest
 

@@ -1,5 +1,3 @@
-"""Grade sealed shared-edit K2 corrections on existing exposed competitions."""
-
 from types import SimpleNamespace
 
 import numpy as np

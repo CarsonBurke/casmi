@@ -1,5 +1,3 @@
-"""Fixed source likelihood from independently convergent edit paths."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -11,14 +9,12 @@ LAWS = ("poisson", "geometric", "naive", "uncorrected", "remote")
 
 
 def poisson(t, mu):
-    """Integrated relative Poisson likelihood for an additive Exp(1) rate."""
     if np.any(mu <= 0) or np.any(t < 0):
         raise ValueError("nonpositive rate or negative count")
     return 2 * mu + gammaln(t + 1) + np.log(gammaincc(t + 1, 2 * mu)) - (t + 1) * np.log(2.0) - t * np.log(mu)
 
 
 def geometric(t, mu):
-    """Integrate a uniform continuation probability from q to one."""
     if np.any(mu <= 0) or np.any(t < 0):
         raise ValueError("nonpositive mean or negative count")
     log_q = -np.log1p(1 / mu)
@@ -49,7 +45,6 @@ def evidence(values):
 
 
 def centered(rates, db, active, groups):
-    """Shift a proposal relative to the exact source-conditioned formula partition."""
     if (
         rates.shape[1:] != groups.shape
         or len(db) != len(groups)

@@ -1,5 +1,3 @@
-"""Freeze all nuisance channels while changing individual precision terms."""
-
 import numpy as np
 import torch
 

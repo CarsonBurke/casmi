@@ -1,5 +1,3 @@
-"""Judge induced whole-source absence and genuinely unindexed compositions separately."""
-
 from __future__ import annotations
 
 import json
@@ -109,7 +107,6 @@ def exposed(role, labels, grid):
 
 
 def positions(raw, offsets, formula, wanted):
-    """Only exact target equality, irrespective of hash or physical parent identity."""
     where = np.full(len(wanted), -1, np.int64)
     for region in issue.windows(offsets):
         begin = offsets[region.start]
@@ -123,7 +120,6 @@ def positions(raw, offsets, formula, wanted):
 
 
 def viable(v, x, vocab):
-    """Exact raw count-vector feasibility under the same declared and alternate centers."""
     valid = (v[:, 0] > 0) & (v >= 0).all(1)
     mass = v.astype(float) @ chem.ELEMENT_MASSES
     root = np.zeros(len(v), bool)
@@ -141,7 +137,6 @@ def viable(v, x, vocab):
 
 
 def outcomes(raw, table, positions, scope):
-    """Recover absolute scores and normalized probabilities only for represented targets."""
     n = len(positions)
     supported = positions >= 0
     number = table["counts"][positions.clip(min=0), scope]
@@ -164,7 +159,6 @@ def outcomes(raw, table, positions, scope):
 
 
 def legal_parents(target, raw, slots, omitted):
-    """Only the answer ledger knows which legal parent equations also reach a true graph."""
     owner, shift = target.contacts
     shift = shift.astype(np.int64)
     masks = raw["masks"][slots[owner].clip(min=0), shift // 64]

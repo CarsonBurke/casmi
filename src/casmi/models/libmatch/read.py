@@ -1,21 +1,3 @@
-"""Read reference-reader scores on identical rows against the incumbents and the controls.
-
-Scorers per evaluation list (candidate rows plus the null row, ci = -1): presence (1 / 0), count (references),
-rule (the three hand rules), pair max (fine entropy max over the drawn pairs), gbm (`casmi.libmatch.control`) and
-reader (`casmi.libmatch.train`). A key without references takes the list's null score.
-
-Bench v3 dev (roster all, `casmi.bench.__main__.query_rr`): listed rows get the score of their key or the null
-score; standalone scores have no tie-break. Fused: stage 2 + w x (score - null score) on referenced rows, w chosen
-on one half of the queries (stratified by stratum) and applied to the other, both ways. Incumbent RR per query comes
-from `diag_c1.py` (`rr_all.parquet`: lib_sim_max, stage 1/2, release on the same rows).
-
-Series panels: the catalogue's same-formula keys (`metric_identities`) are the roster; unreferenced keys tie at the
-null score; RR is `casmi.metric.expected_rr`. C1 is read on lists with >= 2 referenced keys and on all; C2 by the
-share of queries whose null is above every referenced rival.
-
-    python -m casmi.libmatch.read --reader data/libmatch/reader/v1 --out data/libmatch/reader/v1/read
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +18,6 @@ MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
 
 
 def scores(name: str, reader: Path | None) -> pl.DataFrame:
-    """(li, ci, truth, <scorer>...) with the null row at ci = -1."""
     c = pl.read_parquet(CONTROL / f"{name}.parquet").with_columns(
         presence=(1 - pl.col("is_null")).cast(pl.Float64), count=pl.col("count").fill_null(0.0),
         rule=pl.col("rule").fill_null(0.0), ef_max=pl.col("ef_max").fill_null(0.0))
@@ -53,8 +34,6 @@ def scorer_names(frame: pl.DataFrame) -> list[str]:
 
 
 def with_ref_only(frame: pl.DataFrame) -> pl.DataFrame:
-    """`<scorer>_ref`: the learned scorers with the null placed below every referenced candidate of the list (the
-    C1 ranking read, free of the null bias)."""
     out = frame
     for n in ("gbm", "reader"):
         if n in frame.columns:
@@ -159,7 +138,6 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
 
 
 def series_read(name: str, reader: Path | None) -> pl.DataFrame:
-    """Per query: per scorer the truth's expected RR within the catalogue roster, and whether the null tops a C2 list."""
     panel = name.split("_")[0]
     lists = Lists.load(LISTS / name)
     sc = scores(name, reader)

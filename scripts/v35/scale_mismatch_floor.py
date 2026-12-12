@@ -1,5 +1,3 @@
-"""Remove explicit censored absence on the signed global projections only."""
-
 import json
 from pathlib import Path
 

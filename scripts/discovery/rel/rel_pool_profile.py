@@ -1,5 +1,3 @@
-"""Check the fused shared-site pooling VJP and profile paired CUDA graph replays."""
-
 from __future__ import annotations
 
 import json
@@ -13,7 +11,6 @@ from scripts.discovery.refit_model import configure
 
 
 def fixture(b: int, k: int, s: int, dtype, scale=1.0):
-    """Match the reader dimensions. Repeat coarse codes much more frequently than fine ones."""
     table = torch.randn(b, 16384, 16, dtype=dtype, device="cuda").mul_(scale).requires_grad_()
     codes = torch.empty(b, k, s, 4, device="cuda", dtype=torch.int16)
     for column, limits in enumerate(((1, 64), (1024, 1536), (4096, 8192), (8192, 16384))):

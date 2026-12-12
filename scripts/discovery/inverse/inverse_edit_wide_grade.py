@@ -1,5 +1,3 @@
-"""Apply frozen held calibration to the wider signed prefix, then open exact contacts."""
-
 import argparse
 
 import numpy as np

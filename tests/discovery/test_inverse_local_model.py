@@ -1,5 +1,3 @@
-"""The interaction path can split collisions without changing catalogue scoring."""
-
 import pytest
 import torch
 from torch import nn

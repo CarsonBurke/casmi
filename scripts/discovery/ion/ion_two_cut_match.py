@@ -1,5 +1,3 @@
-"""Sparse, charge-aware peak assignment on two-boundary coordinates."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,13 +14,6 @@ MAX_KEYS = single.PEAKS * 2 * (2 * TRANSFER + 1)
 
 @njit(cache=True)
 def _index(peaks, table, heads, links, metadata, keys):
-    """Use one mass index per query for every offer and both witnesses.
-
-    A product may be compatible through either the direct or complement
-    witness. Prefer direct when both pass. Pure-H adducts may express
-    exactly the same composition through the proton carrier at a different
-    h. Suppress only if the alternative lies in this pair's valence budget.
-    """
     heads.fill(-1)
     count = aliases = 0
     for p, peak in enumerate(peaks):

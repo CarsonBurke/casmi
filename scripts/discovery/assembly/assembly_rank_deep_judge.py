@@ -1,5 +1,3 @@
-"""Grade the signed distal supplement. All original occupants pay the same price as before."""
-
 import json
 from pathlib import Path
 

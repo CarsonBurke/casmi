@@ -1,11 +1,3 @@
-"""Formula-conserving constrained bond-frontier state for whole-graph molecular decoding.
-
-Maintains exact heavy-atom inventory, certified zero-radical RDKit valences, formal charge
-conservation, hydrogen reachability (min_H <= H_rem <= max_H and non-stranding), and
-Union-Find connectedness at every bond-addition step. Supports both empty-start de-novo
-assembly and partial-graph completion from a preserved donor subgraph.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -35,7 +27,6 @@ _RADICAL_STATES = frozenset({(11, 2), (19, 2)})
 
 
 def _build_certified_valence_table() -> tuple[dict[tuple[int, int], tuple[int, ...]], np.ndarray, np.ndarray]:
-    """Build exact RDKit-certified zero-radical isoelectronic valence lookup for all ELEMENTS."""
     table: dict[tuple[int, int], tuple[int, ...]] = {}
     for z in sorted(_HEAVY_ATOMIC):
         for q in range(-2, 3):
@@ -63,7 +54,6 @@ CERTIFIED_VALENCE_DICT, CERTIFIED_VALENCE_TABLE, ORGANIC_MAX_VALENCE_TABLE = _bu
 
 @lru_cache(maxsize=32768)
 def formula_to_heavy_inventory(formula: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Return `(heavy_atomic_numbers_sorted, formula_vector_16)` for a molecular formula string."""
     counts = parse_formula(formula)
     if not counts or set(counts).difference(ELEMENTS):
         return (), (0,) * len(ELEMENTS)
@@ -78,7 +68,6 @@ def formula_to_heavy_inventory(formula: str) -> tuple[tuple[int, ...], tuple[int
 
 
 def formula_vector_to_heavy_inventory(formula_vec: np.ndarray | tuple[int, ...]) -> tuple[int, ...]:
-    """Return sorted heavy atomic numbers from a length-16 `ELEMENTS` count vector."""
     return tuple(
         z
         for z, cnt in sorted(zip(_ATOMIC, formula_vec, strict=True))
@@ -93,10 +82,6 @@ def kekulize_drawn_bonds(
     hydrogens: np.ndarray,
     bonds_mat: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Convert a bond matrix with optional code 4 (aromatic) into `(kekule_0123, is_aromatic_bool)`.
-
-    If no bond has code 4, returns `(bonds_mat.astype(np.int8), zeros_bool)` without invoking RDKit.
-    """
     bonds_i8 = np.asarray(bonds_mat, dtype=np.int8)
     arom_mask = bonds_i8 == 4
     if not np.any(arom_mask):
@@ -138,7 +123,6 @@ def _uf_find(roots: np.ndarray, x: int) -> int:
 
 @njit(cache=True, nogil=True)
 def _top3_rem(rem: np.ndarray) -> tuple[int, int, int, int, int, int]:
-    """Return `(m1, i1, m2, i2, m3, i3)` of the 3 largest values in `rem` in O(N)."""
     m1 = -1
     i1 = -1
     m2 = -1
@@ -171,7 +155,6 @@ def _new_max_after_move(
     i2: int,
     m3: int,
 ) -> int:
-    """Exact `max_k rem'[k]` after subtracting `delta` from `rem[u]` and `rem[v]`, in O(1)."""
     ru_new = int(rem[u]) - delta
     rv_new = int(rem[v]) - delta
     if u != i1 and v != i1:
@@ -193,7 +176,6 @@ def _init_components(
     bonds: np.ndarray,
     rem: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Compute Union-Find `roots`, `comp_rem`, and `n_comp` from `(bonds, rem)`."""
     n = len(rem)
     roots = np.arange(n, dtype=np.int32)
     comp_rem = rem.astype(np.int16).copy()
@@ -222,7 +204,6 @@ def _compute_legal_mask(
     h_target: int,
     forbidden_pairs: np.ndarray,
 ) -> np.ndarray:
-    """Return exact `(n, n, 4)` bool mask where `mask[u, v, delta]` (`delta in 1..3`) is legal."""
     n = len(rem)
     legal = np.zeros((n, n, 4), dtype=np.bool_)
     if e_rem <= 0:
@@ -267,7 +248,6 @@ def _compute_legal_mask(
 
 @njit(cache=True, nogil=True)
 def _is_connected_after_swap(bonds: np.ndarray, a: int, b: int, u: int, v: int) -> bool:
-    """Check in O(N^2) if decrementing `(a,b)` and incrementing `(u,a),(v,b)` keeps graph connected."""
     n = len(bonds)
     roots = np.arange(n, dtype=np.int32)
     comps = n
@@ -301,12 +281,6 @@ def _frontier_reroute(
     h_target: int,
     forbidden_pairs: np.ndarray,
 ) -> tuple[bool, int]:
-    """Algebraic 1-unit reroute when direct additions exhaust (e.g., remaining valence on triple-bonded pair).
-
-    Finds open endpoints `(u, v)` and existing bond `(a, b)` such that decrementing `(a, b)` by 1
-    and incrementing `(u, a)` and `(v, b)` by 1 consumes 1 unit of `e_rem` while preserving
-    exact formula, valence bounds, and connectedness.
-    """
     n = len(rem)
     u = -1
     v = -1
@@ -373,7 +347,6 @@ def _obs_min_val_ge_deg(
     deg: int,
     val_table: np.ndarray,
 ) -> int:
-    """Smallest certified valence >= `deg` for `(z, q_signed)` strictly from observed state."""
     if z <= 0 or z >= val_table.shape[0]:
         return deg
     qi = q_signed + 2
@@ -403,13 +376,6 @@ def compute_observed_partial_features(
     mass_by_z: np.ndarray,
     h_mass: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Compute 100% target-leak-free observed features from the partial graph ONLY.
-
-    Depends STRICTLY on `(atoms_z, bonds, donor_mask, donor_charges, h_target)`:
-    ZERO target valence, ZERO target charge, ZERO target bond information.
-
-    Returns `(obs_rem, max_rem, comp_mass, progress, obs_charges_encoded, n_comp)`.
-    """
     n = len(atoms_z)
     obs_rem = np.zeros(n, dtype=np.int16)
     max_rem = np.zeros(n, dtype=np.int16)
@@ -519,7 +485,6 @@ def compute_observed_partial_features_batch(
     mass_by_z: np.ndarray,
     h_mass: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Batch version of `compute_observed_partial_features` (identical train/serve features!)."""
     b, n_max = atoms_z.shape
     obs_rem_b = np.full((b, n_max), 7, dtype=np.int64)
     max_rem_b = np.full((b, n_max), 7, dtype=np.int64)
@@ -590,7 +555,6 @@ def _try_adjust_hypervalent_single(
     temperature: float,
     rng_seed: int,
 ) -> tuple[int, int]:
-    """Dynamically expand/contract hypervalent `S(2<->4<->6)` and `P(3<->5)` while preserving ALL invariants."""
     n = len(atoms_z)
     changed = 0
     state_rng = np.uint64(rng_seed) * np.uint64(6364136223846793005) + np.uint64(1442695040888963407)
@@ -692,7 +656,6 @@ def adjust_hypervalent_batch(
     base_seed: int = 0,
     draw_seeds: np.ndarray | None = None,
 ) -> None:
-    """Batch dynamic hypervalent `S(2<->4<->6)` / `P(3<->5)` adjustment."""
     b = len(n_atoms)
     for idx in prange(b):
         n = int(n_atoms[idx])
@@ -721,7 +684,6 @@ def adjust_hypervalent_batch(
 
 @njit(cache=True, nogil=True)
 def _is_non_bridge_decrement(bonds: np.ndarray, u: int, v: int, delta: int) -> bool:
-    """True iff `(u, v)` stays connected after subtracting `delta` bond units from `(u, v)`."""
     if int(bonds[u, v]) - delta > 0:
         return True
     n = len(bonds)
@@ -752,7 +714,6 @@ def _is_non_bridge_decrement(bonds: np.ndarray, u: int, v: int, delta: int) -> b
 
 @njit(cache=True, nogil=True)
 def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
-    """True iff `(u, v)` stays connected after decrementing single bond `(u, v)` by 1."""
     return _is_non_bridge_decrement(bonds, u, v, 1)
 
 
@@ -771,7 +732,6 @@ def try_reversible_edits_batch(
     scores: np.ndarray,
     rev_threshold: float = 2.5,
 ) -> None:
-    """Optionally undo up to 1 strongly-disfavored non-bridge bond unit per graph (preserves 100% invariants)."""
     b = len(n_atoms)
     for idx in prange(b):
         n = int(n_atoms[idx])
@@ -833,15 +793,6 @@ def try_core_rewrite_batch(
     base_seed: int = 0,
     draw_seeds: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Unlocked invariant-preserving core-rewrite kernel (GC v4): breaks up to `max_breaks[idx]`
-    disfavored bond units/bonds (including donor single bonds, ring openings, and bridge/linker/
-    substituent detaches!) while mathematically guaranteeing 100.00% preservation of all
-    `BondFrontierState` invariants (exact formula, zero-radical valence, H-reachability,
-    non-stranding, connectivity budget `e_rem >= n_comp - 1`, open-component valence, and pair
-    capacity).
-
-    Returns `(B,)` int32 array of bond-break events executed per graph.
-    """
     b = len(n_atoms)
     n_broken_out = np.zeros(b, dtype=np.int32)
     for idx in prange(b):
@@ -962,7 +913,6 @@ def try_core_rewrite_batch(
 
 @njit(cache=True, nogil=True)
 def _softmax_prob_4(s0: float, s1: float, s2: float, s3: float, target: int) -> float:
-    """Numerically exact 4-class softmax probability for class `target in 0..3`."""
     mx = s0
     if s1 > mx:
         mx = s1
@@ -1007,15 +957,6 @@ def _advance_frontier_single(
     top_k: int = 8,
     rng_seed: int = 0,
 ) -> tuple[int, int, int, float, int]:
-    """Commit up to `k_steps` bond-order units into `(bonds, rem, roots, comp_rem)` in-place.
-
-    Uses exact symmetry-equivalent legal-action probability aggregation over isolated identical-element
-    slots so Top-K holds chemically distinct moves (never flooded by duplicate isolated carbons!),
-    materializes on the highest-scoring member of the chosen equivalence class (preserving `slot_emb`
-    consistency), and returns taken-frontier log-prob stats.
-
-    Returns `(new_n_comp, new_e_rem, units_added, taken_logp_sum, taken_steps)`.
-    """
     n = len(rem)
     added = 0
     taken_logp_sum = 0.0
@@ -1420,7 +1361,6 @@ def advance_frontier_batch(
     base_seed: int = 0,
     draw_seeds: np.ndarray | None = None,
 ) -> None:
-    """Advance a batch of `B` frontier states in-place via symmetry-aggregated Numba Top-K loop."""
     b = len(n_atoms)
     for idx in prange(b):
         n = int(n_atoms[idx])
@@ -1463,7 +1403,6 @@ def compute_component_masses_batch(
     mass_by_z: np.ndarray,
     h_mass: float,
 ) -> np.ndarray:
-    """Compute `(B, N_max)` exact monoisotopic mass of each atom's current connected component."""
     b, n_max = atoms_z.shape
     out = np.zeros((b, n_max), dtype=np.float32)
     for idx in range(b):
@@ -1490,17 +1429,6 @@ def _solve_feasible_charges_and_valences(
     charge_logits: np.ndarray | None,
     valence_logits: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """Project predicted `(charge_logits, valence_logits)` onto the exact feasible manifold.
-
-    Guarantees:
-      1. `sum(charges) == q_target`, preserving `donor_charges` on `donor_mask` when feasible,
-      2. `valences[i] in CERTIFIED_VALENCE_DICT[(atoms[i], charges[i])]`,
-      3. `valences[i] >= max(donor_deg[i], int(n > 1))`,
-      4. `(sum(valences) - h_target) % 2 == 0` and `e_rem_0 = (sum(V) - h_target)//2 - B_0 >= C_0 - 1`,
-      5. If `C_0 > 1`, every existing component has `comp_rem >= 1`,
-      6. Non-stranding: `max_i (V_i - donor_deg[i]) <= h_target + e_rem_0`,
-      7. Pair capacity: `sum_{i<j} min(3 - b_0[i, j], rem_0[i], rem_0[j]) >= e_rem_0`.
-    """
     n = len(atoms)
     if n == 0 or h_target < 0:
         return None
@@ -1733,17 +1661,6 @@ def _solve_feasible_charges_and_valences(
 
 @dataclass
 class BondFrontierState:
-    """Constrained bond-frontier state guaranteeing 100% exact-formula connected graphs.
-
-    Invariants maintained at every step:
-      - Exact heavy-atom inventory `atoms` matching `formula` (all non-H elements),
-      - Certified zero-radical `(charges[i], valences[i])` with `sum(charges) == q_target`,
-      - `rem[i] = valences[i] - sum_j bonds[i, j] >= 0`,
-      - `sum(rem) == h_target + 2 * e_rem` (`H_rem` reachability: `h_target <= sum(rem)`),
-      - `max_i rem[i] <= h_target + e_rem` (non-stranding),
-      - `e_rem >= n_components - 1` and `comp_rem[r] >= 1` for every component when `n_components > 1`.
-    """
-
     atoms: np.ndarray
     formula: tuple[int, ...]
     h_target: int
@@ -1769,7 +1686,6 @@ class BondFrontierState:
 
     @property
     def h_bounds(self) -> tuple[int, int]:
-        """Exact reachable `(min_H, max_H)` from the current state (always contains `h_target`)."""
         return self.h_target, self.h_current
 
     @property
@@ -1789,7 +1705,6 @@ class BondFrontierState:
         donor_charges: np.ndarray | None = None,
         lock_donor_nonbonds: bool = False,
     ) -> BondFrontierState:
-        """Instantiate an exact-formula frontier state (empty-start or partial-donor-seeded)."""
         if isinstance(formula, str):
             full_atoms, f_vec = formula_to_heavy_inventory(formula)
         else:
@@ -1893,7 +1808,6 @@ class BondFrontierState:
         *,
         q_target: int = 0,
     ) -> bool:
-        """Fast feasibility check whether `donor` can be completed to exact `formula`."""
         try:
             cls.from_formula(
                 formula,
@@ -1907,7 +1821,6 @@ class BondFrontierState:
             return False
 
     def legal_mask(self) -> np.ndarray:
-        """Return `(n, n, 4)` bool mask of legal `(u, v, delta)` bond-order additions (`delta in 1..3`)."""
         return _compute_legal_mask(
             self.bonds,
             self.rem,
@@ -1920,7 +1833,6 @@ class BondFrontierState:
         )
 
     def step(self, u: int, v: int, delta: int) -> None:
-        """Apply one legal bond-order addition `(u, v, delta)` and verify all invariants."""
         if not (0 <= u < self.n_atoms and 0 <= v < self.n_atoms and u != v and 1 <= delta <= 3):
             raise ValueError(f"Invalid bond step ({u}, {v}, {delta})")
         mask = self.legal_mask()
@@ -1942,9 +1854,6 @@ class BondFrontierState:
         self.e_rem -= delta
 
     def break_bond(self, u: int, v: int, delta: int = 1, *, allow_bridge: bool = True) -> None:
-        """Break `delta` bond-order units (`1..bonds[u, v]`) on `(u, v)` (ring OR bridge, donor OR non-donor),
-        mathematically preserving ALL exact-formula, valence, H-reachability, connectivity, and capacity invariants.
-        """
         if not (0 <= u < self.n_atoms and 0 <= v < self.n_atoms and u != v):
             raise ValueError(f"Invalid atom indices ({u}, {v})")
         old = int(self.bonds[u, v])
@@ -1975,7 +1884,6 @@ class BondFrontierState:
             self.comp_rem[ru] += 2 * delta
 
     def try_adjust_hypervalent(self, atom_idx: int, delta_v: int) -> bool:
-        """Dynamically expand (+2) or contract (-2) hypervalent `S(2<->4<->6)` / `P(3<->5)` preserving ALL invariants."""
         if not (0 <= atom_idx < self.n_atoms) or delta_v not in (2, -2):
             return False
         z = int(self.atoms[atom_idx])
@@ -2029,7 +1937,6 @@ class BondFrontierState:
         attach_weight: float = 0.15,
         prefer_frontier: bool = True,
     ) -> int:
-        """Commit up to `k_steps` bond-order units using compiled frontier stepper."""
         n = self.n_atoms
         sc = np.ascontiguousarray(bond_scores, dtype=np.float32)
         if sc.shape != (n, n, 4):
@@ -2068,7 +1975,6 @@ class BondFrontierState:
         attach_weight: float = 0.15,
         prefer_frontier: bool = True,
     ) -> int:
-        """Commit all remaining `e_rem` bond-order units to reach a complete connected graph."""
         if self.e_rem <= 0:
             return 0
         return self.advance_k(
@@ -2080,7 +1986,6 @@ class BondFrontierState:
         )
 
     def component_masses(self) -> np.ndarray:
-        """Return `(n,)` exact monoisotopic mass of each atom's current connected component."""
         n = self.n_atoms
         comp_m = np.zeros(n, dtype=np.float32)
         for i in range(n):
@@ -2092,7 +1997,6 @@ class BondFrontierState:
         return out
 
     def to_rdkit_mol(self) -> Chem.Mol | None:
-        """Render the completed frontier state into a sanitized zero-radical RDKit Mol."""
         if not self.is_complete:
             return None
         rw = Chem.RWMol()
@@ -2116,7 +2020,6 @@ class BondFrontierState:
         return mol
 
     def render(self, *, compute_metric_key: bool = True) -> tuple[str, str, str]:
-        """Certify exact formula, connectedness, and sanitization -> `(smiles, ik14, metric_key)`."""
         mol = self.to_rdkit_mol()
         if mol is None:
             return "", "", ""

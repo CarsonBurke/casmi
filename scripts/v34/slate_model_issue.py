@@ -1,5 +1,3 @@
-"""Issue the source-neutral, frozen physical comparison over all Direct slots."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ CALIBRATION = Path("data/tmp/v34_issue_physical_20261211/conditional.json")
 
 
 def axes():
-    """Authenticate only the grid and aggregation indices. No acquisition or candidate metadata."""
     root = slate_inputs.ROOT
     meta = receipt(root, PROJECTION)
     require(
@@ -116,6 +113,6 @@ def issue(physics_sha):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--physics-sha", required=True, help="Authenticated full-grid receipt SHA-256")
     issue(parser.parse_args().physics_sha)

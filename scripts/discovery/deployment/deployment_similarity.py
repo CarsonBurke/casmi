@@ -1,5 +1,3 @@
-"""Conservative full and stripped entropy-coincidence pressure, aggregate only."""
-
 from __future__ import annotations
 
 import json

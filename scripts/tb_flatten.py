@@ -1,17 +1,3 @@
-"""Rewrite existing runs' tb/ dirs with `casmi.tb.flat_tag`'s tags, so they match what the trainers write now.
-
-    PYTHONPATH=src python scripts/tb_flatten.py stage runs [--skip RUN ...]   # each tb/ -> a verified sibling tb.new/
-    PYTHONPATH=src python scripts/tb_flatten.py swap runs                      # tb/ -> tb.orig/, tb.new/ -> tb/
-    PYTHONPATH=src python scripts/tb_flatten.py clean runs                     # delete the tb.orig/ dirs
-
-A run with JSONL logs and a ktrain or omni board is rebuilt from them (`casmi.e2s.ktrain.Board`, `OmniBoard` for an
-omni run, which reads its config's `ladder`); any other tb/ has its event files rewritten (`casmi.tb.rewrite`). Either
-way tb.new/ is verified against tb/ before it can be swapped in: every new series is exactly one old series renamed
-by `flat_tag`, point for point (steps and values, and wall times when rewritten), and every old series is either in it
-or dropped, each drop listed. `stage` prints one JSON line per run and writes tb.new/VERIFIED only when it passes;
-`swap` moves only verified dirs. Skip runs still being written: a live run's tb/ changes under the rewrite.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,7 +14,6 @@ NEW, VERIFIED = "tb.new", "VERIFIED"
 
 
 def tb_dirs(root: Path) -> list[Path]:
-    """Every tb/ under `root`, following symlinks (`find -L`), each once."""
     found, seen = [], set()
     for d, subdirs, _ in os.walk(root, followlinks=True):
         if Path(d).name == "tb" and (real := os.path.realpath(d)) not in seen:
@@ -39,7 +24,6 @@ def tb_dirs(root: Path) -> list[Path]:
 
 
 def series(tb: Path) -> tuple[dict[str, list[tuple[int, float, bytes]]], int]:
-    """Each tag's points as (step, wall time, value bytes) in file order, and the count of non-summary events."""
     from tensorboard.backend.event_processing.event_file_loader import EventFileLoader
 
     out, other = defaultdict(list), 0
@@ -53,8 +37,6 @@ def series(tb: Path) -> tuple[dict[str, list[tuple[int, float, bytes]]], int]:
 
 
 def fingerprint(tb: Path) -> list:
-    """What `stage` read: tb/'s files and the run's JSONL logs, by name, size and mtime. `swap` refuses a run whose
-    fingerprint has changed since (it was written to)."""
     paths = [*sorted(tb.iterdir()), *(tb.parent / name for name in ("log.jsonl", "reads.jsonl"))]
     return [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in paths if p.exists()]
 
@@ -129,7 +111,7 @@ def _stage(tb: Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("stage", "swap", "clean"))
     ap.add_argument("root", type=Path)
     ap.add_argument("--skip", type=Path, nargs="*", default=[], help="run dirs to leave alone (still being written)")

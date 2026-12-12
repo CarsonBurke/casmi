@@ -1,5 +1,3 @@
-"""Independent checks for eligibility closure, deterministic splits and synthetic power."""
-
 import itertools
 from math import comb, sqrt
 

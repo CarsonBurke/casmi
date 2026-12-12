@@ -1,16 +1,3 @@
-"""Decode omitted recurrent observations into the existing directed path state.
-
-A family is one candidate and measured component, a bucket is that family
-at a particular mass window. Both are dense within this batch. The phase
-field is a treatment address and must stay out of the predictor. Feature
-channels 0:16 are the signed cluster context. Channels 28:32 expose counts
-conditional on the current branch and window, of which 30:32 use the menu.
-
-The links refer to concatenated [all K1, all ring] directed slots, including
-the K1 static padding. The first is valid for each live event. The second
-is valid exactly when second is true. Padding addresses and values are zero.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -255,8 +242,6 @@ def _pad(
 
 
 class Store:
-    """Additional static device columns. All reads share the immutable path schedule."""
-
     def __init__(
         self, cut, ring, capacity, limits, *, off, span, events, local, base, context, starts, support
     ):

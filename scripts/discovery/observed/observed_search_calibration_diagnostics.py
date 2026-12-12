@@ -1,5 +1,3 @@
-"""Post-release formula contacts, physical calibration error, and rival chemistry."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -46,7 +44,6 @@ def masks(role, labels, x, grid, panel):
 
 
 def diagnostics(x, batch, grid, known, diag, selectors):
-    """Keep all physically admissible declarations. Never filter by observed error."""
     owner = np.repeat(np.arange(len(known)), x.observed)
     pmz = diag[:, 8]
     require(np.array_equal(pmz, batch.precursor_mz), "different physical scans")

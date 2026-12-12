@@ -1,5 +1,3 @@
-"""Unsigned assignment-density and storage profile on signed TRAIN FIT inputs."""
-
 import json
 from time import perf_counter
 

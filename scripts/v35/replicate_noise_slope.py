@@ -1,5 +1,3 @@
-"""Integrate persistent error along the candidate contrast over observed settings."""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +22,6 @@ def sums(values, bounds):
 
 
 def estimate(d, truth_z, bounds):
-    """Profile the mean slope and error scale exactly at each variance ratio."""
     require(
         d.shape == truth_z.shape
         and d.ndim == 1
@@ -85,7 +82,6 @@ def estimate(d, truth_z, bounds):
 
 
 def predict(model, d, z, bounds=None):
-    """Return signed likelihood ratio and equal-odds shape resolution."""
     require(
         np.isfinite([model["beta"], model["sigma2"], model["tau2"]]).all()
         and model["beta"] > 0
@@ -117,7 +113,6 @@ def predict(model, d, z, bounds=None):
 
 
 def physical(obs, g, off, params, baseline=True):
-    """Extract D and z once. Recover the original frozen response when needed."""
     live = noise.observed(obs)
     residual, phi = noise.moments(obs[live])
     index = np.repeat(np.arange(len(g)), np.diff(off))[live]

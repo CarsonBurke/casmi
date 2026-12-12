@@ -1,5 +1,3 @@
-"""Exact loss, derivative, padding and proposal checks for conditional catalogue fits."""
-
 from types import SimpleNamespace
 
 import numpy as np

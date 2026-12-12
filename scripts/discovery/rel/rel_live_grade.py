@@ -1,5 +1,3 @@
-"""Open historical answers only after authenticating scores and fixing all output orders."""
-
 from __future__ import annotations
 
 import argparse
@@ -64,7 +62,6 @@ def release(pin, fit, observations):
 
 
 def posterior(owner, hit, logits, miss):
-    """One complete categorical decision, including the event of no offered answer."""
     n = len(miss)
     require(
         owner.shape == logits.shape == hit.shape
@@ -145,7 +142,6 @@ def errors(owner, hit, native, scores, rr):
 
 
 def unseen(history):
-    """Report all missing categorical rows without changing any observations or selecting a model."""
     vocab = json.loads(checked(rel_live_vocabulary.PATH, VOCAB).read_bytes())
     require(
         vocab["issuer"] == common_e.sha(rel_live_vocabulary.__file__)
@@ -180,7 +176,6 @@ def run(pin, fit, observations):
 
 
 def evaluate(history, new, miss):
-    """Grade complete, authenticated physical-order observations on their original support."""
     require(
         "joint" in new
         and CONTROL not in new
@@ -303,7 +298,7 @@ def main(pin, fit, observations):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
     parser.add_argument("--issue", required=True)
     parser.add_argument("--observations", required=True)

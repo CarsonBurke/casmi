@@ -1,5 +1,3 @@
-"""Score the locked deep-search outputs. Only this side of the boundary reads answers."""
-
 from __future__ import annotations
 
 import json

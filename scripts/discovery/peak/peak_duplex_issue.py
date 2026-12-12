@@ -1,5 +1,3 @@
-"""Two learned conditional readers share a single replay of 40469 on Duplex candidates."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

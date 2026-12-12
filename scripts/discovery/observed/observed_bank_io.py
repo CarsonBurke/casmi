@@ -1,5 +1,3 @@
-"""Ordered, bounded block prefetch from a local or mounted physical catalogue."""
-
 from __future__ import annotations
 
 import os
@@ -18,7 +16,6 @@ def _read(fd, index, block):
 
 
 def _sequential(file, index, needed):
-    """Single increasing read for a high-latency mount. Never random-read individual rows."""
     for i in needed:
         a, b = index.off[i : i + 2]
         gap = a - file.tell()
@@ -30,7 +27,6 @@ def _sequential(file, index, needed):
 
 
 def blocks(bits, lo, hi, *, workers):
-    """Yield each intersected physical block once with its interval in the selected roster."""
     table = bits.index
     require(0 <= lo < hi <= len(bits) and workers >= 1, "invalid selected window")
     ordinal = bits.row[lo:hi]
@@ -61,7 +57,6 @@ def blocks(bits, lo, hi, *, workers):
 
 
 def transfer(bits, window, dest, lo, hi):
-    """Copy contiguous portions directly. Gather only across an actual hole."""
     block, a, b, x = window
     require(a <= lo < hi <= b and dest.shape == (hi - lo, WIDTH) and dest.dtype == np.uint8, "bad transfer")
     row = bits.row[lo:hi]
@@ -74,7 +69,6 @@ def transfer(bits, window, dest, lo, hi):
 
 
 def read(bits, plan, buffers, *, workers):
-    """Reconcile independently tiled selected rows and physical records."""
     require(len(plan) > 0, "empty range plan")
     expected = plan[0][0]
     current = None
@@ -98,8 +92,6 @@ def read(bits, plan, buffers, *, workers):
 
 
 class Stream:
-    """Device adapter. Decode workers receive bytes and NumPy arrays only."""
-
     def __init__(self, bank, layout):
         import torch
 

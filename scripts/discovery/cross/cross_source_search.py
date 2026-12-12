@@ -1,5 +1,3 @@
-"""Source-free two- and three-part structural proposal for one physical acquisition arm."""
-
 from __future__ import annotations
 
 import hashlib
@@ -45,7 +43,6 @@ def checked_tables(folder):
 
 
 def ion_axis(scans):
-    """Neutralized fragment ions and neutral losses share a lookup. Exclude the precursor."""
     masses, energy = [], []
     for precursor, sign, mz, y in observations(scans):
         if not len(y):
@@ -75,7 +72,6 @@ def lookup(x, y, mass):
 
 @njit(cache=True)
 def internal_evidence(grid, x, y, weight, loc, offsets):
-    """Three strongest independent distal fragment hypotheses, with diminishing weights."""
     match = np.zeros(len(grid))
     for i in range(len(grid)):
         match[i] = lookup(x, y, grid[i])
@@ -96,7 +92,6 @@ def internal_evidence(grid, x, y, weight, loc, offsets):
 
 @njit(cache=True)
 def mass_matches(front, order, right, centres):
-    """A front is acid plus optional linker. Integer IDs fix ties independently of input scan order."""
     n = len(right)
     lohi = np.empty((len(centres), n, 2), np.int64)
     size = 0
@@ -119,7 +114,6 @@ def mass_matches(front, order, right, centres):
 
 @njit(cache=True)
 def endpoint(x, y, mass, is_acid):
-    """Neutral forms on cleavage are an anhydrous acid and a free nucleophile."""
     observed = lookup(x, y, mass)
     water_loss = lookup(x, y, mass - WATER)
     if is_acid:
@@ -164,8 +158,6 @@ def positions(sites, prefix):
 
 
 class Policy:
-    """One fixed rule for every query and every intervention. Only physical spectra enter."""
-
     def __init__(self, tables, sites):
         a, b, linker = tables
         self.acid = a["mass"].to_numpy()

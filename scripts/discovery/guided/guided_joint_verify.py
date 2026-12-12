@@ -1,5 +1,3 @@
-"""Replay all public and generated physical joins independently of the release builder."""
-
 import numpy as np
 
 from casmi import usage

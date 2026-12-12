@@ -1,5 +1,3 @@
-"""Fit the stock monoisotopic Forward-v4.0 on a signed V4 physical complement."""
-
 from __future__ import annotations
 
 import argparse
@@ -99,7 +97,6 @@ def fit(data: Path, prepared: Path, out: Path, workers: int, *, profile: bool = 
 
 
 def checked_fold_endpoint(run_dir: Path, proof: Path, data: Path = Path("data")) -> tuple[dict, dict]:
-    """Load a complete native endpoint and verify its exact fit ancestry."""
     run_dir, proof = (check_unsealed(path) for path in (run_dir, proof))
     plan, epoch, sidecar = _open_fold(data, proof)
 
@@ -142,7 +139,7 @@ def checked_fold_endpoint(run_dir: Path, proof: Path, data: Path = Path("data"))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     preflight = commands.add_parser("preflight")
     train = commands.add_parser("fit")

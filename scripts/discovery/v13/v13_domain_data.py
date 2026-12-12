@@ -1,5 +1,3 @@
-"""Project the four original pre-guided Stage A columns on the exposed tims roster."""
-
 import hashlib
 import json
 from pathlib import Path

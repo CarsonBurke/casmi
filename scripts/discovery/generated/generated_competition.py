@@ -1,5 +1,3 @@
-"""Training and inference kernels for a source-separated generated competition."""
-
 import numpy as np
 
 from scripts.discovery.assembly_rank_evidence import N_FEATURES, features
@@ -10,11 +8,6 @@ MODELS = ("measured", "generated", "expanded", "geometry")
 
 
 def training_choices(target, truth_key, features, keys):
-    """One target, one row per negative key, stable supplied order independent of probability.
-
-    A None is reserved for a proven noncolliding structure from the grouped
-    skeleton lookup. A bare missing canonical key must never enter as a rival.
-    """
     target, features = np.asarray(target, float), np.asarray(features, float)
     if (
         target.ndim != 1
@@ -38,7 +31,6 @@ def training_choices(target, truth_key, features, keys):
 
 
 def validate_graphs(graphs):
-    """One certificate must give identical path words modulo traversal order."""
     known = {}
     for code, words in graphs.values():
         n = int.from_bytes(code[:4], "little")
@@ -52,7 +44,6 @@ def validate_graphs(graphs):
 
 
 def menu(rows, graphs):
-    """One reciprocal ballot per search. Preserve null positions and repeated vote costs."""
     if len(rows) != len(ROLES) or any(len(row) != 25 for row in rows):
         raise ValueError("unpriced rank position")
     zero = {s: 0.0 for row in rows for s in row if s}
@@ -61,7 +52,6 @@ def menu(rows, graphs):
 
 
 def design(names, graphs, observation):
-    """Identical feature path for every measured and generated graph."""
     x = np.empty((len(names), N_FEATURES))
     for i, name in enumerate(names):
         x[i] = features(np.frombuffer(graphs[name][1], np.int64), observation)

@@ -1,5 +1,3 @@
-"""The layer layout (`casmi.lab.layout`) and the former names that keep moved modules importable (`casmi._moved`)."""
-
 import importlib
 import os
 import pickle
@@ -144,9 +142,6 @@ def test_test_area_follows_what_a_test_imports():
 
 
 def test_the_tree_is_in_its_layout():
-    """Nothing misplaced, no import above its layer beyond the recorded ones (`layout_allowed.json`), none of those
-    since fixed, no discovery import of another group's script by its own group's path, and every MOVED target
-    present. A new module goes in its layer (`LAYERS`), a new discovery script in its group."""
     assert layout.check() == []
 
 

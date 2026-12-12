@@ -1,22 +1,3 @@
-"""MassBank's public release, read into the competition training file's columns, with each record's admissibility.
-
-Inputs (data/raw/massbank/, from the GitHub release of MassBank/MassBank-data, e.g. tag 2026.03):
-  MassBank_NISTformat.msp  every record's peaks and metadata ("NIST format" names the MSP layout, not its origin)
-  MassBank.json            the Bioschemas catalog: each record's license and citation
-
-A record is admissible when its license is one of `OPEN_LICENSES` and nothing names NIST as its origin
-(`NIST_ORIGIN`, in its accession, name or citation): NIST and NIST-derived spectra are never used, nor records
-without a license that grants use. Contributions by instrument vendors (Waters, Agilent, JEOL, GL Sciences) are
-their own measurements deposited under the open licenses, not closed vendor libraries; their contributor stays
-visible (`contributor`).
-
-Columns follow `data/raw/competition/train.parquet` (`casmi.data.corpus`): the record's own SMILES as
-`normalized_smiles`, its InChIKey first block (from the SMILES) as `inchikey14`, a lowercase `ionization_mode`, the
-adduct in the competition's spelling where the two denote the same ion (`canonical_adducts`), collision energies in
-eV with their original unit (`collision_energy`), peaks normalised to the base peak. Plus `accession`,
-`contributor`, `license`, `spectrum_type` and `admissible`.
-"""
-
 from __future__ import annotations
 
 import json
@@ -86,9 +67,6 @@ def _float(text: str | None) -> float | None:
 
 
 def collision_energy(text: str | None, precursor_mz: float | None, domain: str) -> tuple[list[float] | None, str]:
-    """(energies in eV, original unit: eV, NCE, V or unknown) of a MassBank collision-energy field. Normalized
-    energies (%, "nominal", NCE) convert with `NCE_REFERENCE_MZ`; a bare number is NCE on Orbitrap-family
-    instruments, which report it, and eV otherwise."""
     values = [float(v) for v in _NUMBER.findall(text or "")]
     lowered = (text or "").lower()
     if not values or "kv" in lowered:
@@ -120,7 +98,6 @@ def _identity(smiles: str | None) -> str | None:
 
 
 def licenses(catalog: Path = CATALOG) -> pl.DataFrame:
-    """(accession, license, citation) of every record in the release's Bioschemas catalog."""
     entries = json.loads(catalog.read_text())
     return pl.DataFrame([(e["identifier"], e.get("license"), e.get("citation")) for e in entries
                          if e.get("@type") == "Dataset"],
@@ -128,8 +105,6 @@ def licenses(catalog: Path = CATALOG) -> pl.DataFrame:
 
 
 def canonical_adducts(names: list[str], spellings: list[str]) -> dict[str, str]:
-    """Each parsable name -> the first of `spellings` (e.g. the corpus's, most frequent first) denoting the same
-    ion: molecule count, neutral delta and charge ([M+HCOO]- -> [M+CH2O2-H]-); itself when none does."""
     by_ion: dict[tuple, str] = {}
     for spelling in spellings:
         ion = parse_adduct(spelling)
@@ -144,7 +119,6 @@ def canonical_adducts(names: list[str], spellings: list[str]) -> dict[str, str]:
 
 
 def read_release(msp: Path = MSP, catalog: Path = CATALOG, adduct_spellings: list[str] = ()) -> pl.DataFrame:
-    """Every record of the release, in its order, as competition-file rows with admissibility (module docstring)."""
     rows = []
     for meta, peak_lines in _records(msp):
         mz, intensity = _peaks(peak_lines)
@@ -187,7 +161,6 @@ def read_release(msp: Path = MSP, catalog: Path = CATALOG, adduct_spellings: lis
 
 
 def admissibility(records: pl.DataFrame) -> dict:
-    """Counts of what `read_release` admits and why it refuses the rest, by contributor and license."""
     refused = records.filter(~pl.col("admissible"))
     return {
         "records": records.height,
@@ -200,7 +173,6 @@ def admissibility(records: pl.DataFrame) -> dict:
 
 
 def ion_mode_consistent(records: pl.DataFrame) -> pl.Series:
-    """Whether each record's ion mode is that of its adduct's charge (records without either pass)."""
     sign = {a: int(np.sign(parse_adduct(a).charge)) for a in records["adduct"].drop_nulls().unique().to_list()}
     charge = records["adduct"].replace_strict(sign, default=None, return_dtype=pl.Int64)
     mode = records["ionization_mode"].replace_strict({"positive": 1, "negative": -1}, default=None,

@@ -1,5 +1,3 @@
-"""Unit tests for E2E v11 physics-native Omni-v6 + IsoFormer upgrades."""
-
 from __future__ import annotations
 
 import math
@@ -19,7 +17,6 @@ ADDUCTS = ("[M+H]+", "[M+Na]+", "[M-H]-")
 
 
 def test_domain_blind_r_and_zero_library_leakage():
-    """Verify zero library_id and zero domain_id leakage into r(x), Q.gate, Q.q_p, and Q.dr."""
     mcfg = ForwardConfig(d_model=64, n_layers=1, n_heads=4, d_pair=32, n_adducts=len(ADDUCTS),
                          noise_gate="peak", frag_layers=1, frag_heads=2, frag_cascade=True, library=True)
     ocfg = OmniConfig(
@@ -54,7 +51,6 @@ def test_domain_blind_r_and_zero_library_leakage():
 
 
 def test_ce_nan_3pt_quadrature_and_stepped_weights():
-    """Verify monotonic 3-pt CE=NaN quadrature and permutation-invariant learned stepped-CE weights."""
     acq = Acquisition(ADDUCTS, no_ce_quadrature=True, learned_stepped_weights=True, domain_blind_r=True)
     assert acq.u1_unknown is None and acq.u2_unknown is None
     assert acq.ce_quad_raw is not None and acq.quad_pi_logits is not None and acq.step_pi_w is not None
@@ -93,7 +89,6 @@ def test_ce_nan_3pt_quadrature_and_stepped_weights():
 
 
 def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
-    """Verify stabilized s3_r_iso_perm_loss keeps gradients bounded as p_sd -> 0 and suppresses truth bias."""
     torch.manual_seed(0)
     B, K = 4, 16
     r_right = torch.randn(B, K)
@@ -136,7 +131,6 @@ def test_s3_r_iso_perm_loss_bounded_grads_when_p_sd_vanishes():
 
 
 def test_dead_scan_safe_smin_is_perm_invariant_and_blocks_ringing_scan():
-    """Verify dead-scan veto masks ringing scans (<10% explained), falls back safely, and is K-perm-invariant."""
     B, K, P, S_bag, D = 2, 5, 6, 3, 8
     scan_idx = torch.tensor([[0, 0, 1, 1, 2, 2], [0, 0, 1, 1, 2, 2]])
     w_bag = torch.full((B, P), 0.5)
@@ -171,7 +165,6 @@ def test_dead_scan_safe_smin_is_perm_invariant_and_blocks_ringing_scan():
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_soft_grass_and_fp16_bf16_parity(dtype):
-    """Verify soft grass reweighting attenuates <1% grass and stays finite in FP16/BF16."""
     w = torch.tensor([[0.9, 0.09, 0.018, 0.0]], dtype=dtype)
     scan_idx = torch.tensor([[0, 0, 0, 0]])
     valid = torch.tensor([[True, True, True, False]])
@@ -186,7 +179,6 @@ def test_soft_grass_and_fp16_bf16_parity(dtype):
 
 
 def test_e2e_v11_config_has_zero_pc_sids():
-    """Verify IsoFormerConfig defaults and E2E v11 config fields contain zero pc_sids."""
     cfg = IsoFormerConfig(dead_scan_safe_smin=True, grass_tau=0.0005)
     assert cfg.dead_scan_safe_smin is True
     assert cfg.grass_tau == 0.0005

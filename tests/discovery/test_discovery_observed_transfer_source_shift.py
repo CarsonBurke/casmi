@@ -1,5 +1,3 @@
-"""Source shift checks without any external data."""
-
 from types import SimpleNamespace
 
 import numpy as np

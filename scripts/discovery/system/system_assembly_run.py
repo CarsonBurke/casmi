@@ -1,5 +1,3 @@
-"""Project one compact mask at a time and sign the unkeyed ranking before any MetricKeys lookup."""
-
 import hashlib
 import os
 import subprocess
@@ -105,7 +103,6 @@ def first_ranks(rows, codes):
 
 
 def resolve(owner, rows, components, reply, codes, pure):
-    """Preserve each graph's earliest source vote irrespective of its winning spelling."""
     require(
         joint(components[0], components[1]) == [s for s in rows[0] if s]
         and joint(components[2], components[1]) == [s for s in rows[1] if s],

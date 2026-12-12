@@ -1,5 +1,3 @@
-"""Veto acquisition contacts for independent suffix families. Custodian only."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Guard a separate transfer experiment against rare excluded raw inputs and alternate Murcko cores."""
-
 from __future__ import annotations
 
 import hashlib

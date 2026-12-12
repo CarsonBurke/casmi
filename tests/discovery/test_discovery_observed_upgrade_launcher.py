@@ -1,5 +1,3 @@
-"""Split mounts must select a single authenticated set, including on older Kaggle paths."""
-
 import hashlib
 import json
 

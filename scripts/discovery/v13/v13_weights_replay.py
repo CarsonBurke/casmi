@@ -1,5 +1,3 @@
-"""Recover v13 Arm1 and Arm2 arrays from pinned W1 inputs, keeping labels outside the model."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -187,7 +185,6 @@ def offers(ids):
 
 
 def explain_level(mod, m, sf, arm1, h1):
-    """Resolve every contribution to the pre-clip hypothesis level, before projecting onto logits."""
     frame = slotfill.features(mod.select(*slotfill.RAW, "s2", "__p_phys_q").with_row_index("idx"))
     h = frame.filter("hyp")
     x = slotfill.design(h, sf.names)

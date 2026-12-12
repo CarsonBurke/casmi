@@ -1,5 +1,3 @@
-"""The same scan and candidate can occur on either side of several different duels."""
-
 import numpy as np
 import pytest
 

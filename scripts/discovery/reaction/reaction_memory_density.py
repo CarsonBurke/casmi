@@ -1,5 +1,3 @@
-"""Issue strict conditional log-amplitude contrasts at shared directed K1 partitions."""
-
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -138,7 +136,6 @@ def moments(z, levels):
 
 
 def law(theta, lo):
-    """Return quadratic coefficients of the normalized log density."""
     mean = theta[:, 0]
     sigma = np.sqrt(np.maximum(0.35**2, theta[:, 1] - mean**2))
     norm = ndtr((END - mean) / sigma) - ndtr((lo - mean) / sigma)

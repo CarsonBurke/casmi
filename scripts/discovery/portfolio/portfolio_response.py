@@ -1,5 +1,3 @@
-"""Retrospective owner-response compatibility, without producing candidate scores."""
-
 import argparse
 import hashlib
 import json
@@ -92,7 +90,6 @@ def inputs():
 
 
 def projection(w, x, y):
-    """Find the information projection onto exactly matching expectations."""
     z = x - y
 
     def fg(beta):
@@ -117,7 +114,6 @@ def projection(w, x, y):
 
 
 def bounds(a, x, y, h, radius=0.05):
-    """Move at most radius probability, preserving each release moment."""
     n = len(a)
     eq = sp.hstack([sp.csr_matrix(np.vstack((np.ones(n), x.T))), sp.csr_matrix((len(y) + 1, n))])
     ub = sp.vstack([sp.hstack([sp.eye(n), -sp.eye(n)]), sp.csr_matrix(np.r_[np.zeros(n), np.ones(n)])])

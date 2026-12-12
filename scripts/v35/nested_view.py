@@ -1,17 +1,9 @@
-"""Compact the visible prefix of each independently shuffled V35 slate."""
-
 from __future__ import annotations
 
 import numpy as np
 
 
 def half(data: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Return a private half-width physical grid and a mask in full slot order.
-
-    Group boundaries alone determine visibility. A supplied target stays local
-    and becomes -1 if hidden. Held grids remain target-free. Apply this before
-    normalization so even the shared ion weights depend only on visible slots.
-    """
     fields = {"start", "ion_off", "global", "obs"}
     if data.keys() not in (fields, fields | {"target"}):
         raise ValueError("expected anonymous V35 fields and optional target")

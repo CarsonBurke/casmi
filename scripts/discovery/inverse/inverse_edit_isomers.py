@@ -1,5 +1,3 @@
-"""Separate productive edit selection and within-edit donor isomer selection."""
-
 import argparse
 
 import numpy as np
@@ -15,7 +13,6 @@ METRICS = ("formula", "shift", "donor", "fixed_shift_nll", "fixed_shift_rr")
 
 
 def groups(owner, target, shift, positive):
-    """Return rows of each productive event with physical address order as its tie break."""
     order = np.lexsort((shift, target, owner))
     cuts = np.r_[
         True, (np.diff(owner[order]) != 0) | (np.diff(target[order]) != 0) | (np.diff(shift[order]) != 0)

@@ -1,5 +1,3 @@
-"""Evaluate frozen owner-specific lists in full. No exposure to protected queries."""
-
 import json
 
 import numpy as np

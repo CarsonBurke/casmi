@@ -1,5 +1,3 @@
-"""Guard per-endpoint source exclusion, graph equivalence, fixed slots and independent judgments."""
-
 import numpy as np
 import polars as pl
 import pytest

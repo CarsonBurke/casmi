@@ -1,5 +1,3 @@
-"""Fit conditional calibration on local folds 1–4 and freeze before any held read."""
-
 from __future__ import annotations
 
 import hashlib
@@ -84,7 +82,6 @@ def read():
 
 
 def extract(obs, g, off, scans, block=2048):
-    """Select only the requested observations before reducing peak features."""
     require(
         len(scans) > 0 and scans.min() >= 0 and scans.max() < len(g) and block > 0,
         "empty or invalid selection",
@@ -110,7 +107,6 @@ def extract(obs, g, off, scans, block=2048):
 
 
 def incidence(counts, mask):
-    """Apply the known orientation only after scoring. Average per-direction votes on exposed scans."""
     idx = np.repeat(mask, 2)
     selected = counts["selected"][idx]
     report = {

@@ -1,5 +1,3 @@
-"""Anonymous, answer-side contact census. No ranking, model or target assignment."""
-
 from __future__ import annotations
 
 import json
@@ -88,7 +86,6 @@ def donor_counts(
     mz,
     it,
 ):
-    """Close all matching recording edges under one assigned owner before choosing alternate references."""
     counts = np.zeros((len(bounds), 5), np.int64)
     for i in range(len(bounds)):
         lo, hi = bounds[i]

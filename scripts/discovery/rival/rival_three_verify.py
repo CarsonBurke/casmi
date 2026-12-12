@@ -1,5 +1,3 @@
-"""Recover all four source columns from staged GPU memory and authenticate every blind view."""
-
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter

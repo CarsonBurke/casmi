@@ -1,9 +1,3 @@
-"""Count eligible answers before any learned selection on registered raw v33 controls.
-
-The two catalogues of eligible intervals are fixed before the answer roster
-is opened. Outputs are aggregate counts. No checkpoint or score is computed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +27,6 @@ Spans = tuple[tuple[int, int], ...]
 
 
 def merge(intervals) -> Spans:
-    """Union in original DB row coordinates, preserving holes left by exclusions."""
     spans = []
     for start, stop in sorted(intervals):
         if start >= stop:
@@ -54,7 +47,6 @@ def contains_any(spans: Spans, rows) -> bool:
 
 
 def db_spans(store, banned: np.ndarray, hyp: PrecursorHypothesis, ppm: float = 20.0) -> Spans:
-    """The declared and alternate retrieval filters with zero pinned offset."""
     nm = hyp.neutral_mass
     radius = max(0.004, nm * ppm * 1e-6)
     lo = int(store.group_mass.searchsorted(nm - radius))
@@ -105,7 +97,6 @@ class Pair:
 
 
 def carrier_windows(scans, store, banned, declared: PrecursorHypothesis) -> tuple[Spans, Spans]:
-    """Physical diagnostic only. The observed carrier and alternate assignments stay separate."""
     from casmi.chem import TEST_ADDUCTS, parse_adduct
 
     own, other = [], []
@@ -227,13 +218,11 @@ def db_union(arm) -> Spans:
 
 
 def skeleton_candidates(skel, spans: Spans, wanted: int) -> list[int]:
-    """Prefilter on the heavy-atom skeleton across *all* eligible formulae."""
     require(wanted != 0, "unresolved truth skeleton")
     return [lo + i for lo, hi in spans for i in np.flatnonzero(skel[lo:hi] == wanted).tolist()]
 
 
 def count_pair(pair: Pair, rows: set[int], drawings: set[str]) -> dict[str, int]:
-    """rows and drawings contain only exact key matches to this answer."""
     unions = [db_union(arm) for arm in (pair.old, pair.ion)]
     both = size(merge(unions[0] + unions[1]))
     out = dict(
@@ -288,7 +277,6 @@ def count_pair(pair: Pair, rows: set[int], drawings: set[str]) -> dict[str, int]
 
 
 def residual(store, pairs, banned, wanted, panel, fields):
-    """Separate out-of-window members from those absent from the visible isomer index."""
     from scripts.v33.masked_policy import skeleton_candidates as index_candidates
 
     missing_declared = (~panel["masked_c3"] & (fields["old_declared"] == 0)).to_numpy()

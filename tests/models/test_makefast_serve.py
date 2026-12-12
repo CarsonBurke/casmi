@@ -1,5 +1,3 @@
-"""Exact numerical parity and regression tests for `make-fast-serve` optimizations."""
-
 from __future__ import annotations
 
 import copy
@@ -82,7 +80,6 @@ def _tiny_specuni_cfg(*, use_mol_graphormer: bool = False, use_real_frag_atoms: 
 
 @pytest.fixture(scope="module")
 def tiny_packed_panel(tmp_path_factory: pytest.TempPathFactory):
-    """Build a small real PackedStore + PackedSpectra from 6 simple molecules on CPU (shared once)."""
     from casmi.e2s.kgroups import records
     from casmi.molstore import MolStore, mol_cache
 
@@ -343,7 +340,6 @@ def test_head1_chunked_aligned_matches_unchunked_and_precomputed_match(
 
 
 def test_c1_peakformer_prefilter_exact_parity() -> None:
-    """Verify pre-filtering top-m_max and skipping zero-match candidates is 0.0 ULP identical."""
     torch.manual_seed(3)
     from types import SimpleNamespace
 
@@ -403,7 +399,6 @@ def test_c1_peakformer_prefilter_exact_parity() -> None:
 
 
 def test_panel_cache_digest_invalidation_on_payload_and_metadata(tiny_packed_panel, tmp_path: Path) -> None:
-    """Content digest invalidates on packed payload bytes, spectra domain/adduct metadata, and sidecar fields."""
     import shutil
 
     packed_src, spec_src, qdf, cdf = tiny_packed_panel

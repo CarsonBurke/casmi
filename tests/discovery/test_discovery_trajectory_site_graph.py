@@ -1,5 +1,3 @@
-"""Stereofree local chemistry and intact-ring distance at physical boundaries."""
-
 import numpy as np
 import pytest
 import torch

@@ -1,5 +1,3 @@
-"""Newton fit conditional on the measured 40783 best competition in each composition."""
-
 import numpy as np
 import torch
 

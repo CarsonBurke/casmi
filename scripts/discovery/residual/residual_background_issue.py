@@ -1,5 +1,3 @@
-"""Issue a blind physical reader and its two frozen density interventions."""
-
 from __future__ import annotations
 
 import sys
@@ -61,8 +59,6 @@ def reference():
 
 
 class _NoMass(TRAIN.make):
-    """Keep fitted coarse chemistry but replace every fine mass ratio by one."""
-
     def ratios(self, one, two, peaks, width, neighbors=None):
         return peaks.new_ones(len(one.hit)), peaks.new_ones(len(two.hit))
 

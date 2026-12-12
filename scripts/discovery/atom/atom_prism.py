@@ -1,5 +1,3 @@
-"""Learn a candidate-independent product/loss emission law from FIT measurements."""
-
 import json
 import math
 from time import perf_counter

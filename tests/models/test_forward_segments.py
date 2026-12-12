@@ -1,4 +1,3 @@
-"""Opt-in pair LSE contracts; tiny CPU math/collation and META loading, no neural forwards."""
 import subprocess
 import sys
 from dataclasses import asdict, fields
@@ -218,7 +217,6 @@ def test_experimental_route_rejects_non_native_bf16_before_checkpoint(monkeypatc
 
 
 class TinyAdmissionHook:
-    """Compiler composition fixture: scalar math only, no CASMI neural forward."""
     def __init__(self):
         self.training = False
         self.allowed = True

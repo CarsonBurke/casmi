@@ -1,5 +1,3 @@
-"""Score the five frozen NeuralMS outer panels using graph and scan ordinals."""
-
 from __future__ import annotations
 
 import argparse
@@ -76,7 +74,6 @@ class Panel:
 
 
 def open_panel(data: Path, name: str, inputs: Inputs) -> Panel:
-    """Open only graph arrays and the frozen physical row/scan ledgers."""
     if name not in PANELS:
         raise ValueError(f"unregistered NeuralMS panel: {name}")
     archive = data / FORWARD
@@ -297,7 +294,6 @@ class PanelScorer:
         self.scans_per_batch = scans_per_batch
 
     def scan_tensors(self, panel):
-        """Collate each distinct scan once by peak extent and keep it on the device."""
         ids, inverse = np.unique(panel.scan, return_inverse=True)
         widths = panel.spectra.peak_off[ids + 1] - panel.spectra.peak_off[ids]
         bucket = np.searchsorted((16, 32, 64, 128, 256, 512), widths)
@@ -317,7 +313,6 @@ class PanelScorer:
         return tensors, bucket[inverse], scan_at[inverse], condition_at[inverse], acquisition
 
     def plan(self, graph_at, condition, buckets, scan_at, nconditions, ngraphs):
-        """Order each graph tile by peak width and repack all device indirections once."""
         block = graph_at // self.graphs_per_batch
         order = np.lexsort((graph_at, buckets, block))
         nblocks = (ngraphs + self.graphs_per_batch - 1) // self.graphs_per_batch
@@ -426,7 +421,7 @@ class PanelScorer:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--graphs-per-batch", type=int, default=128)

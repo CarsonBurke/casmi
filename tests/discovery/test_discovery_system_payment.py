@@ -1,5 +1,3 @@
-"""Synthetic cross-checks from frozen drawing positions to unique system slots."""
-
 from string import ascii_uppercase
 
 import numpy as np

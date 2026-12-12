@@ -1,5 +1,3 @@
-"""Paired family and held-library assessment of conditional source supervision."""
-
 import json
 from pathlib import Path
 

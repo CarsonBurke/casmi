@@ -1,18 +1,3 @@
-"""The edge count's throughput on real kgroups instances, under the kinetics emission's isotope rows; run through mlq
-only (GPU). Instances are a contiguous run of rung 2's counted keys (`OConfig.edges_dir`/kgroups.npz, counted by the
-previous eager window-gather count at 32 hits), so every count is checked against that file exactly.
-
-Per pair budget (`count_pairs`):
-  gpu        `gpumatch.EdgeCount` (compiled, one CUDA graph a batch) on pre-collated pinned buffers: device rate,
-             and the compiled body's kernels (one uncaptured call, torch.profiler)
-  loader     the DataLoader alone (collation, `--workers`): host rate
-  pass       `ktrain.count_pass` end to end, with peak device memory
-and `eager_gather` at 500k pairs or under: the previous count's form (expand eagerly, gather 32 candidates per window), as
-the baseline. Rates in instances/s.
-
-  python tests/benchmark_omni_count.py --out data/tmp/omni_count_20261115/bench.json
-"""
-
 from __future__ import annotations
 
 import argparse

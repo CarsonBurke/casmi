@@ -1,5 +1,3 @@
-"""Fit matched single Structure networks on the same physical roles and independent uniform draws."""
-
 from __future__ import annotations
 
 import argparse
@@ -188,7 +186,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("plan", "profile", "fit", "worker"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

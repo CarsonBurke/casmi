@@ -1,5 +1,3 @@
-"""Synthetic fixed-menu evidence, signed origin alignment and movement accounting."""
-
 import numpy as np
 import polars as pl
 import pytest

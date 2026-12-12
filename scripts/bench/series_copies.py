@@ -1,5 +1,3 @@
-"""Find processed copies of frozen panel owner spectra in the served reference."""
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +43,6 @@ class Reference:
 
 @njit(cache=True)
 def _contained_cosine(a, b, mz, intensity, offsets):
-    """Use the smaller-list containment and whole-list norms of the C1 audit."""
     if offsets[a + 1] - offsets[a] > offsets[b + 1] - offsets[b]:
         a, b = b, a
     alo, ahi = offsets[a], offsets[a + 1]
@@ -93,7 +90,6 @@ def _scan(query, ref, lo, hi, out_off, mz, intensity, peak_off):
 
 
 def _windows(query, ref, pmz, mz, intensity, peak_off, count_only):
-    """Compare precursor-indexed rows from one polarity, bounded by one output block."""
     ref = ref[np.argsort(pmz[ref], kind="stable")]
     ref_pmz = pmz[ref]
     lo = np.searchsorted(ref_pmz, pmz[query] - PREC, side="left")
@@ -123,7 +119,6 @@ def _windows(query, ref, pmz, mz, intensity, peak_off, count_only):
 def audit(
     store: Reference, queries: np.ndarray, kept: np.ndarray, *, count_only: bool = False
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Score same-polarity pairs in precursor windows without storing pair indices."""
     pmz = np.asarray(store.precursor_mz, np.float64)
     mode = store.meta["mode"].cast(pl.Categorical).to_physical().to_numpy()
     valid = (
@@ -267,7 +262,7 @@ def build(data: Path, split: Path, guard: Path, out: Path | None, *, joint: bool
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for arg in ("data", "split"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)

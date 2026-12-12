@@ -1,5 +1,3 @@
-"""Achievability diagnostic. Return aggregate numbers, never a price or model."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -9,7 +7,6 @@ from scripts.discovery.rank_capacity import require
 
 
 def _interval(s, d, truth, other, sign):
-    """Open interval in t where sign * rival advantage is strictly above tolerance."""
     advantage = (s[other] - s[truth]) * sign
     slope = (d[other] - d[truth]) * sign
     lo = np.full(len(truth), -np.inf)
@@ -25,11 +22,6 @@ def _interval(s, d, truth, other, sign):
 
 
 def line(s, d, a, b, owner, weights, lo, hi):
-    """Sweep one price direction, including entries into and exits from ties.
-
-    Only the interior of score cells is proposed. A direct evaluation under
-    the external tie metric is required before accepting any improvement.
-    """
     n = len(weights)
     q = owner[a]
     better = np.zeros(n, int)
@@ -78,7 +70,6 @@ def line(s, d, a, b, owner, weights, lo, hi):
 
 
 def seek(panel, d, seed):
-    """Evaluate one global in-sample linear score, with native monotonicity restrictions."""
     x = d.x
     owner = panel["owner"]
     active = panel["active"][owner]

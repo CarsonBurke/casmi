@@ -1,5 +1,3 @@
-"""Seal independent Exchange predictions for all literal H1/NP500 competitors."""
-
 import numpy as np
 import torch
 

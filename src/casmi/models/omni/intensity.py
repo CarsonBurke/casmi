@@ -1,10 +1,3 @@
-"""A conditional relative-intensity model on Omni's existing fragment matches.
-
-The mark predictor reads structure states, adduct, collision energies and precursor m/z.
-Measured intensities enter the compositional scoring rule only. Support and item assignment
-come from the existing mass windows. Neither Q nor the kinetic emitter's heights enter it.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -30,20 +23,6 @@ class IntensityOut(NamedTuple):
 
 def relative_intensity(log_height: torch.Tensor, reached: torch.Tensor, peak_spec: torch.Tensor,
                        spec_valid: torch.Tensor, weight: torch.Tensor) -> IntensityOut:
-    """Score predicted heights against observed intensities on the native instance-peak layout.
-
-    With N observed peaks and k reached, allocate mass k/N to the reached set. Within it, spread 5% uniformly
-    and 95% by the softmax of the log heights. Each unreached peak keeps the candidate-independent probability
-    1/N. This is a distribution over all observed peaks. k < 2 predicts the uniform baseline exactly and
-    supplies no training loss. Equal heights have score zero for any support pattern. Missing a peak cannot
-    transfer probability to another peak outside this baseline allocation.
-
-    Score is the gain in log score over uniform, averaged using the original relative ion intensity within
-    each scan. In the native pack the weights are normalized sqrt(intensity), so squaring and renormalizing
-    over all its peaks recovers the raw relative intensity. nll is the corresponding compositional cross
-    entropy on the eligible scans. Both are static (S,) tensors. Point probabilities and gradient-bearing
-    reductions accumulate in fp32. The native `peak_spec` is sorted and sends padding to the dummy instance.
-    """
     peak_spec = peak_spec.long()
     scans = spec_valid.numel()
     live = spec_valid[peak_spec]
@@ -69,17 +48,6 @@ def relative_intensity(log_height: torch.Tensor, reached: torch.Tensor, peak_spe
 
 
 class IntensityHead(nn.Module):
-    """Predict one scalar mark per existing edge with a small row/acquisition factorization.
-
-    A four-coefficient fragment projection interacts with the ion embedding and the scan's mean and span
-    of finite collision energies, whether CE is known, and the precursor m/z. A separate log-height offset
-    conditions the existing ion form (adduct, isotopic order, item column). The model ignores instrument
-    library and domain. Structure states are detached. The learned quantities are predicted once per row
-    and per distinct acquisition. Edges use a width-four inner product and a scalar lookup, with no edge
-    network, expanded spectra, or rematching. Ambiguous alternative edges at one peak are pooled by log
-    mean exp so multiplicity alone cannot raise a predicted mark.
-    """
-
     def __init__(self, d_row: int, n_adducts: int, hidden: int = 32):
         super().__init__()
         self.row = nn.Sequential(nn.Linear(d_row, hidden), nn.GELU(), nn.Linear(hidden, CONDITION_RANK, bias=False))
@@ -104,11 +72,6 @@ class IntensityHead(nn.Module):
         return torch.cat([torch.ones_like(factors[:, :1]), factors], 1)
 
     def forward(self, row_state: torch.Tensor, table: EdgeTable, batch: dict[str, torch.Tensor]) -> IntensityOut:
-        """Run on native tensors from `expand` and its `EdgeTable`; gather losses with the caller's truth mask.
-
-        The only readout of measured intensity happens in `relative_intensity`. All candidate/scan indices must
-        follow the native dummy conventions. The live part of `table` has sorted `peak` and valid row and ion IDs.
-        """
         peak_spec = batch["peak_spec"].long()
         inst_spec = batch["inst_spec"].long()
         spec_valid = batch["spec_valid"]

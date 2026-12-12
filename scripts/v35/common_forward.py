@@ -1,5 +1,3 @@
-"""Signed native v8 Forward evidence in the fixed Direct scan and offer axes."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,7 @@ RAW_SHA = "5dc3249ff6d79ea3a84676e20cbc040b19e3ec06a0ed3c131ca6382b32d55d92"
 CHECKPOINT = Path("runs/forward_v8/v8_heavy3cut_clean/ema_best.pt")
 CKPT_SHA = "81ee7dda4f43fa6463ef3e4e8e7c22dd7bdeba3f9f83b7063e6808bc1b7da715"
 CONFIG_SHA = "ce633a5d90433d3307957547da60bc1869b6fc1995de569bf24f8737bcd7c170"
-SCORER_SHA = "9ac2070a195563f37cb4f5cc0ba140a0cce4e4d056b69feda3d3fcf4632bf6ad"
+SCORER_SHA = "abdd39cb84c177e8b7d94ccefd00037b8c5d76a273cdf91433cb596056fe583f"
 SCHEMA = "casmi.v35.common-forward.v1"
 PEAKS = 256
 OBS = ("peak_matched", "peak_explained", "peak_llr", "peak_ll", "peak_w_safe")
@@ -48,7 +46,6 @@ def require(ok, message):
 
 
 def ordered_starts(off, order):
-    """Gather whole packed segments in the new order, leaving each segment unchanged."""
     length = np.diff(off)[order]
     out = np.r_[0, length.cumsum()]
     index = np.arange(out[-1]) + np.repeat(off[order] - out[:-1], length)
@@ -56,7 +53,6 @@ def ordered_starts(off, order):
 
 
 def source_order(sp, mapped):
-    """Invert the query-major order of the native scorer, including its ragged arrays."""
     require(np.array_equal(np.sort(mapped), np.arange(len(sp.kept))), "not a scan permutation")
     require(sp.kept.all() and sp.feat is None, "unexpected native scan filtering")
     order = np.argsort(mapped)
@@ -66,7 +62,6 @@ def source_order(sp, mapped):
 
 
 def check(d, sp):
-    """Require a bijection between instance keys and observed slots on this projection."""
     n = len(d["rows"])
     m = len(d["owner"])
     shape = dict(obs=(int(d["off"][-1]), len(OBS)), off=(n + 1,), slots=(m, len(AGG)), cand=(m, len(CAND)))
@@ -84,7 +79,6 @@ def check(d, sp):
 
 
 def align(d, mapped, total, stats, is_mh):
-    """Invert graph sorting and scan grouping without aggregating or reweighting peaks."""
     pp = stats["per_peak"]
     sp = source_order(pp["packed_sp"], mapped)
     cand, sid = pp["inst_cand"], mapped[pp["inst_spec"]]
@@ -121,7 +115,6 @@ def align(d, mapped, total, stats, is_mh):
 
 
 def per_peak(d, sp):
-    """Recreate the native reader mapping in Direct axis order."""
     ids = d["scan_ids"]
     inst = d["slot_instance"]
     first = d["slot_off"][:-1]
@@ -145,7 +138,6 @@ def per_peak(d, sp):
 
 
 def load(receipt_sha, root=ROOT):
-    """Return the signed evidence plus the original projection and native p256 spectra."""
     from casmi.e2s.kpack import PackedSpectra
 
     meta = json.loads(checked(root / "receipt.json", receipt_sha).read_bytes())

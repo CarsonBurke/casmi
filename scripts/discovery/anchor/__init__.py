@@ -1,5 +1,3 @@
-"""Judge discovery insertion and historical controls on identical development rosters."""
-
 from __future__ import annotations
 
 import json

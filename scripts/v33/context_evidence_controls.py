@@ -1,5 +1,3 @@
-"""Matched-capacity controls on the same physical and conditional readouts."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -44,7 +42,6 @@ EDGES = (
 
 
 def _shift(scores, data, logit):
-    """Replace source probabilities but preserve the conditional softmax of each source."""
     mixed = _masks(data).any(-1).all(1)
     old = _source_gap(scores, data)
     offset = torch.where(mixed, logit - old, 0.0)
@@ -94,7 +91,6 @@ class Controls:
 
 
 def _sharpness(logits, data, target):
-    """Fit positive inverse temperatures on supported training choices within each source."""
     valid = target < logits.shape[1]
     idx = torch.where(valid)[0]
     generated = data.gen[idx, target[idx]]

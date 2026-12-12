@@ -1,5 +1,3 @@
-"""A tied, directional chemistry update before observing any spectral marks."""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -42,7 +40,6 @@ def _reduce(X, A, OUT, N, DEGREE: tl.constexpr, TRANSPOSE: tl.constexpr, D: tl.c
 
 
 def reduce_reference(x, incoming):
-    """Reference for the star sum. Degree normalization is shared across a star."""
     live = incoming >= 0
     total = (x[incoming.clamp_min(0).long()] * live.unsqueeze(-1)).sum(0)
     norm = live.sum(0).clamp_min(1).to(total.dtype).rsqrt()
@@ -111,8 +108,6 @@ class Propagation(nn.Module):
 
 
 class Reader(yield_reader.Reader):
-    """Update the original opportunity and ion likelihood on both endpoint types."""
-
     primary = path_primary.Reader.primary
 
     def __init__(self, arm):

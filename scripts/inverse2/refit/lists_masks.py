@@ -1,52 +1,3 @@
-"""Negative masks for every table the list objective draws from, with bench's protected keys and scaffold veto.
-
-main's casmi.inverse.train trains `objective="lists"` on mined (data/decoys/mined.parquet) and generated
-(data/decoys/generated_far.parquet) rivals and needs a negative-identity manifest with those two sources
-(EXCLUSION_NAMES; provenance.negative_exclusion_masks checks rows, table and mask digests, and applies only
-`corrected_exclusion_mask`). Bench's preparation covers decoys, foreign and hard only, and vets non-decoy rows of
-selection owners alone (`mol_id IN selection_owners` in refit_inverse.negative_masks). In bench's guarded preparation
-that is 11,842 of 4,315,215 foreign rows and 23,607 of 8,546,490 hard rows: every other foreign or hard row (those of
-training owners) carries only the split-level mask of the base audit, with no protected-key, Zenodo-formula or
-held-scaffold veto. Harmless while the recipe samples no foreign or hard rows (v3_frag: foreign=hard=0), but a run
-that enables either source on that manifest would train on unvetted rows. List training draws every training owner's
-generated, mined and hard rows and the anchor formula's decoy rows (casmi.inverse.lists), so bench's scoped masks leak
-protected compounds into the lists (19 reachable decoy and hard rows under the S1 arm's masks; red-team,
-data/tmp/inverse2_20261121/redteam-masks). This runs `negative_masks` over all five tables with no owner or formula
-scope: every row whose literal drawing has a protected metric key, carries a Zenodo confirmation formula, or has a
-held specific scaffold is vetoed, on top of the split-level masks of data/tmp/inv_sameformula_20261108/exclusions
-(whose decoys/foreign/hard entries and corrected splits are bench's base audit's exactly; checked here).
-
-The vetoes do not depend on the split (no owner scope), so one pass serves every arm. The five tables' masks go to
-<out>/masks; each `--arm NAME=PREPARED=DEST` writes DEST/negative-identity.json: the arm's own manifest, with each of
-decoys/foreign/hard masked by the union of the arm's mask and the unscoped one, and mined/generated added. Every
-split and mask it names is written beside it, so the manifest stays valid if its source directories go.
-
-Key equality goes through main's skeleton-gated gate (`casmi.chem.keys_sharing`, cpufast 15a91eb6), in three runs:
-in negative_masks, a row is a key candidate when its formula's heavy composition is a protected one
-(`key_candidate`), each distinct candidate drawing is looked up in the legacy literal cache (`checked`), and what is
-`missing` there (~465k drawings for mined and generated alone) would be keyed in-process (~10k CPU-s).
-1. `--emit DIR` (bench's sealed tool source) stops at that point and writes DIR/missing.parquet (the drawings, in
-   negative_masks' order, with their table formula) and DIR/targets.parquet (each protected key, with every SMILES
-   the corpus or the library holds for it, and its formulas).
-2. `list_keys.py DIR` (main's source) answers key equality for the missing drawings with keys_sharing against the
-   targets' SMILES. A drawing whose skeleton no target shares can hold no protected key, and gets a null key. A
-   protected key with no SMILES anywhere falls back to full keying of the drawings of its heavy composition. A sample
-   of the gated-out drawings is fully keyed as a check, and none may hold a protected key. It writes DIR/keys.parquet.
-3. `--keys DIR` (bench's sealed tool source) reruns with those keys in place of in-process keying, after checking
-   that the missing drawings are exactly the emitted ones. The gated keys never enter the shared literal cache: a
-   null there would mean "RDKit gives none".
-The scaffold and confirmation-formula vetoes and the mask and manifest writing are bench's, unchanged.
-`--population` picks the protected keys: bench's guarded population, or novel-z's superset
-(prepare_arm.novel_z_population, the S1 splits).
-
-`--extend BUILT --arm ...` writes more arms from a finished build (BUILT, an `--out` of `--keys`) without rerunning the
-veto: its masks are checked against BUILT's manifest and unioned into each arm as above. The vetoes have no owner
-scope, so they hold for any arm whose protected population is BUILT's or a subset of it (bench's guarded population
-is a subset of novel-z's by construction, `prepare_arm.novel_z_population`); `--population` must be BUILT's.
-
-Run with PYTHONPATH=<paths.TOOL_SRC>:<this worktree>.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -74,11 +25,10 @@ DUCKDB_MEMORY = "4GB"
 
 
 class Emitted(Exception):
-    """negative_masks stopped once its missing drawings were written (`--emit`)."""
+    ...
 
 
 def emit_targets(data: Path, keys: pl.Series, out: Path) -> dict:
-    """Each protected key with every SMILES and formula the corpus (by stored or audited key) or the library holds."""
     archived = pl.read_parquet(base.bound(data / base.AUDIT / "corrected_corpus_metric_keys.parquet",
                                           base.CORPUS_KEYS_SHA), columns=["smiles", "key", "metric_key", "formula"])
     library = pl.read_parquet(data / "library/structures.parquet", columns=["key", "smiles", "formula"])
@@ -98,14 +48,12 @@ def emit_targets(data: Path, keys: pl.Series, out: Path) -> dict:
 
 
 def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, tables: dict, record: dict) -> None:
-    """Replace negative_masks' in-process keying of the drawings missing from the literal cache (`cached_values`)."""
     import casmi.cache
     from casmi.eval.candidates import _keys
 
     original = casmi.cache.cached_values
 
     def keying_only(replacement):
-        """negative_masks' metric keying alone: the scaffold veto's structure fields keep the shared cache."""
         def cached_values(cache, values, fn, schema, workers):
             return replacement(cache, values, fn, schema, workers) if fn is _keys else \
                 original(cache, values, fn, schema, workers)
@@ -131,7 +79,6 @@ def gate_keys(phase: str, directory: Path, data: Path, keys: pl.Series, tables: 
 
 
 def roomier_db() -> None:
-    """Give negative_masks' DuckDB connection DUCKDB_MEMORY in place of key_fill's limit."""
     from scripts.inverse2.refit import key_fill
 
     original = key_fill._db
@@ -145,7 +92,6 @@ def roomier_db() -> None:
 
 
 def legacy_sources() -> dict:
-    """The split-level masks of all five tables, after checking that their audit extends bench's base audit."""
     audit = base.read_json(base.bound(LEGACY, LEGACY_SHA))
     baseline_path = DATA / base.AUDIT / "negative_identity_audit.json"
     baseline = base.read_json(base.bound(baseline_path, base.BASE_SHA))
@@ -166,13 +112,10 @@ def legacy_sources() -> dict:
 
 
 def tables(legacy: dict) -> dict:
-    """Each source's table path, relative to the repository root."""
     return {name: entry["table"]["path"] for name, entry in legacy["sources"].items()}
 
 
 def write_arm(name: str, prepared: Path, stage: Path, published: Path, masks: Path, lists: dict, record: dict) -> dict:
-    """The arm's negative-identity manifest with the unscoped vetoes (`lists`, whose masks are staged in `masks`), written
-    to `stage` with every file it names, for publication at `published`."""
     binding = base.check_prepared(prepared)
     manifest = base.read_json(prepared / "negative-identity.json")
     (stage / "splits").mkdir(parents=True)
@@ -206,7 +149,7 @@ def write_arm(name: str, prepared: Path, stage: Path, published: Path, masks: Pa
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     p.add_argument("--population", choices=tuple(POPULATIONS), required=True)
     phase = p.add_mutually_exclusive_group(required=True)
     phase.add_argument("--emit", type=Path, metavar="DIR", help="write the missing drawings and targets, then stop")
@@ -273,7 +216,6 @@ def main() -> None:
 
 
 def extend(a) -> None:
-    """Write `a.arm`'s manifests from the masks of the finished build `a.extend` (module docstring)."""
     built = a.extend.resolve()
     record = base.read_json(built / "manifest.json")
     if record["population"] != a.population:
@@ -308,7 +250,6 @@ def extend(a) -> None:
 
 
 def emit(a) -> None:
-    """Run negative_masks up to its in-process keying, writing what it would key (`gate_keys`)."""
     from scripts.inverse2.refit.refit_rank_data import CandidateGuard
 
     directory = a.emit.resolve()

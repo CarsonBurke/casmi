@@ -1,5 +1,3 @@
-"""Synthetic equivalence between the live graph order and an independent scan ledger."""
-
 from types import SimpleNamespace
 
 import numpy as np

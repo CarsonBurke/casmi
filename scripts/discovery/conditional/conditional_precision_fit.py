@@ -1,5 +1,3 @@
-"""Fit cross-formula measurement precision end to end on the signed route competitions."""
-
 from __future__ import annotations
 
 import sys

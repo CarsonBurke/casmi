@@ -1,5 +1,3 @@
-"""FIT detector with directed exchange of H across a severed bond."""
-
 from casmi.inverse import poly_hydrogen, poly_transfer
 from scripts.discovery import atom_poly as poly
 from scripts.discovery.refit_model_data import digest, require

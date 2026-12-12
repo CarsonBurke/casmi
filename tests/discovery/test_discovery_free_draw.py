@@ -1,5 +1,3 @@
-"""Synthetic paired-stream checks through the unmodified V5 panel decoder."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace

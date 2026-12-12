@@ -1,7 +1,3 @@
-"""scripts/host/gpuscope: a GPU job's scope must land in mlq-jobs.slice with its caps, or the shared GPU-job memory
-cap silently holds nothing (a host drop-in on run-*.scope moved every bare `systemd-run --scope` to agents.slice).
-And the command must keep gpuscope's pid, which holds its admission entry: a pid that died at the exec would free
-the job's share while it runs."""
 import os
 import shutil
 import subprocess
@@ -48,8 +44,6 @@ def load():
 
 
 def test_a_bad_flag_prints_the_usage_not_a_traceback():
-    """argparse %-formats a usage, and the docstring holds a "%": as the usage it turned every argument error into
-    "TypeError: %o requires an integer"."""
     out = subprocess.run([str(GPUSCOPE), "--mem", "2G", "--vram", "0", "--bogus", "--", "true"], capture_output=True, text=True)
     assert out.returncode == 2 and "Traceback" not in out.stderr
     assert out.stderr.startswith("usage: gpuscope --mem SIZE --vram GIB") and "unrecognized arguments: --bogus" in out.stderr
@@ -58,8 +52,6 @@ def test_a_bad_flag_prints_the_usage_not_a_traceback():
 
 
 def test_memory_high_leaves_headroom_at_the_declared_peak():
-    """Under the 1.25x declaration rule a job running at its measured anon peak must sit below MemoryHigh, or it is
-    throttled rather than killed and slows silently (22885)."""
     mod = load()
     for peak_mib in (2400, 8000, 20000):
         high = int(mod.memory_high(f"{int(peak_mib * 1.25)}M")[:-1])
@@ -67,8 +59,6 @@ def test_memory_high_leaves_headroom_at_the_declared_peak():
 
 
 def test_declarations_may_come_from_the_environment_and_do_not_reach_the_command(monkeypatch):
-    """snap_submit passes them so, to keep them out of mlq's history key (the job's argv). A flag still wins, and the
-    command does not inherit them: a gpuscope it runs declares its own."""
     mod = load()
     seen = {}
 

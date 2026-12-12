@@ -1,5 +1,3 @@
-"""Post-hoc FoldA controls on the already graded V34 response roster."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ CONTRASTS = [(a, b) for a in ("full", "physics") for b in RAW] + [("no_edit", "p
 
 
 def raw_margins(global_values, held):
-    """Order s then t with the same X-minus-Y orientation on both scans."""
     require(
         held.ndim == 1
         and held.dtype == bool
@@ -88,7 +85,6 @@ def load():
 
 
 def compare(tape, groups, masks, primary, draws=judge.DRAWS):
-    """Resample signed pairwise differences directly in each original stratum."""
     scores = {k: judge.measures(tape[k]) for k in dict.fromkeys(k for ab in CONTRASTS for k in ab)}
     keys = tuple(scores["full"])
     values = {k: np.column_stack(list(v.values())) for k, v in scores.items()}

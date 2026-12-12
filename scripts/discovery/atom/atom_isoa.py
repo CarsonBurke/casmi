@@ -1,5 +1,3 @@
-"""Family partition a of the directed-transfer detector."""
-
 from scripts.discovery import poly_folds
 
 NAME = "isoa"

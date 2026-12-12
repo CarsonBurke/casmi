@@ -1,5 +1,3 @@
-"""Render a single v13 evidence module with the actual signed Duplex front end."""
-
 import inspect
 
 from scripts.discovery import (

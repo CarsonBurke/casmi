@@ -1,5 +1,3 @@
-"""Explain direct K1 transfer on matched retained owners, without issuing scores."""
-
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 

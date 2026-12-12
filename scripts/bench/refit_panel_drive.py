@@ -1,5 +1,3 @@
-"""Drive one guard-clean held-panel tranche through the staged W1 replay."""
-
 from __future__ import annotations
 
 import argparse
@@ -158,7 +156,7 @@ def forward(a, work: Path) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("--arm", required=True, choices=("enveda-series", "np-series"))
     p.add_argument("--start", required=True, type=int)
     p.add_argument("--stop", required=True, type=int)

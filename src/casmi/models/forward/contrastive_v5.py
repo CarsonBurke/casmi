@@ -1,21 +1,3 @@
-"""Forward-v5-Contrastive: Head-1-only peak-level contrastive forward model with shift-invariant SwapGuard.
-
-Warm-starts directly from `runs/forward/v5-physics-v3/ema_fixed.pt`, attaches a zero-init
-`LatentCEEstimator` for unknown-CE scans (`CE=NaN`), and trains Head 1 directly on V4-clean
-`lists-s3-strict` same-formula bags (`K=24`) with:
-  1. Same-formula listwise contrastive `bilateral_ll` loss (`L_list_fwd`) with full gradient
-     reaching the molecule GNN (`forward_v5.mol`) + fragment cascade (`forward_v5.frag_set`) + kinetics.
-  2. Peak-level contrastive margin loss (`L_peak_contrast`) on differentiable `peak_signal`
-     over diagnostic peaks separating truth from its hardest same-formula rival.
-  3. Shift-invariant SwapGuard regularization (`L_fwd_perm`) directly on `bilateral_ll`
-     (`perm <= 0.095`, `median_rho <= 0.14` on `NP500-k64`) preventing corpus/catalog shortcuts.
-  4. Live generative truth-scan bilateral NLL (`L_bilat_gen`) + gentle L2-SP anchor (`L_l2sp`).
-  5. Auxiliary `LatentCEEstimator` Huber supervision (`ce_drop_prob=0.25, ce_aux_weight=0.15`).
-
-Strictly compliant: ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO `domain_id` in
-chemistry, strict V4 zero-exposure, NEVER touches sealed H2.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -80,8 +62,6 @@ from casmi.specuni.train import (
 
 @dataclass
 class ForwardContrastiveConfig:
-    """Configuration for `ForwardContrastiveV5` (Head-1-only ForwardPhysicsV5 + LatentCEEstimator)."""
-
     v5: dict = field(default_factory=dict)
     adducts: list[str] = field(default_factory=list)
     use_latent_ce: bool = True
@@ -145,8 +125,6 @@ class ForwardContrastiveLossOut(NamedTuple):
 
 
 class ForwardContrastiveV5(nn.Module):
-    """Lightweight Head-1-only wrapper: `ForwardPhysicsV5` (~7.87M) + optional `LatentCEEstimator` (~5k)."""
-
     def __init__(self, cfg: ForwardContrastiveConfig):
         super().__init__()
         self.cfg = cfg
@@ -180,7 +158,6 @@ class ForwardContrastiveV5(nn.Module):
         hits: int = 4,
         pair_chunk: int = 400_000,
     ) -> ForwardContrastiveOut:
-        """Single-pass Head-1-only forward over `B_tot = B_r + B_p` bags (zero Head 2/3/4, zero WL, zero sync)."""
         fwd = self.forward_v5
         dev = raw["n"].device
         batch, physical = expand(raw, shape)
@@ -502,7 +479,6 @@ def same_formula_listwise_loss(
     bag_has_truth: torch.Tensor,
     active: torch.Tensor,
 ) -> torch.Tensor:
-    """Same-formula listwise NLL over present bags (falls back to all valid candidates if <2 share truth's formula)."""
     B_r, C = score.shape
     tgt = truth_idx.clamp(0, C - 1)
     t_fid = cand_formula_id.gather(1, tgt[:, None])
@@ -526,12 +502,6 @@ def peak_level_contrastive_loss(
     margin: float = 1.5,
     diff_thresh: float = 0.05,
 ) -> torch.Tensor:
-    """Intensity-weighted smooth-hinge peak-level contrastive margin loss vs hardest same-formula rival.
-
-    For every observed peak `p` where truth `t` and hardest same-formula rival `r*` differ in
-    differentiable `peak_gain = softplus(peak_signal + log_range - noise.detach())` (`|g_t - g_r| > diff_thresh`),
-    pushes `g_t(p) - g_r(p) >= margin` with grass-safe weights normalized over each scan's diagnostic peaks.
-    """
     B_r, C = out.ll_fwd.shape
     dev = out.ll_fwd.device
     tgt = truth_idx.clamp(0, C - 1)
@@ -594,7 +564,6 @@ def fwd_swapguard_loss(
     truth_contrast_weight: float = 1.0,
     cov_weight: float = 0.5,
 ) -> torch.Tensor:
-    """Shift-invariant SwapGuard anti-prior loss directly on `bilateral_ll` (no zero-mean offset penalty!)."""
     if ll_perm is None:
         return ll_right.new_zeros((), dtype=torch.float32)
     B_p, C = ll_perm.shape
@@ -657,7 +626,6 @@ def compute_fwd_contrastive_loss(
     l2sp_weight: float = 0.02,
     ce_aux_weight: float = 0.15,
 ) -> ForwardContrastiveLossOut:
-    """Complete Forward-v5-Contrastive training objective."""
     l_list = same_formula_listwise_loss(
         out.ll_fwd, truth_idx, cand_valid, cand_formula_id, bag_has_truth, active
     )
@@ -737,7 +705,6 @@ def build_fwd_contrastive_param_groups(
     obs_lr_scale: float = 0.1,
     weight_decay: float = 0.02,
 ) -> list[dict]:
-    """Param groups: LatentCE at 1.0x, GNN+Cascade+Kinetics at 0.5x, low-DOF Obs at 0.1x."""
     ce_d, ce_nd = [], []
     ch_d, ch_nd = [], []
     ob_d, ob_nd = [], []
@@ -804,7 +771,6 @@ def score_head1_panel(
     batch_queries: int = 8,
     s_max: int = 12,
 ) -> pl.DataFrame:
-    """Fast Head-1-only FP16 panel scorer returning per-candidate `ll_fwd`."""
     from concurrent.futures import ThreadPoolExecutor
 
     store = PackedStore(packed_dir)
@@ -898,7 +864,6 @@ def eval_head1_all_panels(
     tag: str = "contrastive",
     batch_queries: int = 8,
 ) -> tuple[dict, dict[str, pl.DataFrame]]:
-    """Evaluate standalone Head-1 model on SwapGuard NP500-k64, NP500-k128, H1-k128, and W1 (strict & disj)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     res: dict = {"tag": tag}
@@ -1037,7 +1002,6 @@ def eval_head1_all_panels(
 
 
 def compute_paired_cis(new_dfs: dict[str, pl.DataFrame], ref_dfs: dict[str, pl.DataFrame]) -> dict:
-    """Paired 5,000-draw family-cluster bootstrap CIs of `new` vs `ref` across all panels."""
     cis: dict = {}
     for key, q_col in (("sg_right", "qid"), ("np500_k128", "bag_id"), ("h1_k128", "bag_id")):
         a = mrr25_per_query(new_dfs[key], q_col, "is_true", "ll_fwd").rename({"mrr25": "m_new"})
@@ -1058,7 +1022,6 @@ def compute_paired_cis(new_dfs: dict[str, pl.DataFrame], ref_dfs: dict[str, pl.D
 
 
 def run_train_and_eval(args: argparse.Namespace) -> None:
-    """Single combined GPU job: 8k steps Head-1-only contrastive training + 5-panel eval vs v5-physics-v3."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)

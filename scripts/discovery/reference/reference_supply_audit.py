@@ -1,5 +1,3 @@
-"""Resolve the old COCONUT primary cohort through a public-identifier-only join."""
-
 import hashlib
 import io
 import json

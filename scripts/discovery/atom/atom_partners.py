@@ -1,5 +1,3 @@
-"""Hold the full race recipe fixed, initializing only the chemical encoder."""
-
 from scripts.discovery import atom_race, masked_partners_release
 
 NAME = "partners"

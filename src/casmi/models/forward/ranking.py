@@ -1,8 +1,3 @@
-"""Frozen real-shortlist development ranking, independent of likelihood validation.
-
-Preparation is CPU work queued through mlq. Evaluation always uses the live CUDA
-model in BF16, compiled and captured; it never loads a separate checkpoint.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +33,6 @@ def resolve(path: str | Path) -> Path:
 
 
 def query_ranks(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray) -> pl.DataFrame:
-    """Per-query ranks including every frozen query, with explicit failure reasons."""
     if len(scores) != candidates.height:
         raise ValueError("score/candidate length mismatch")
     grouped: dict[int, list[tuple[str | None, float]]] = {}
@@ -66,12 +60,6 @@ def query_ranks(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndar
 
 def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray,
                     cells: tuple[str, ...] = CELLS) -> dict[str, float]:
-    """Equal-cell all-query metrics over `cells`. Same-formula candidates come from actual W1.
-
-    Missing/unusable truths contribute zero, ties use frozen order, and metric-key
-    duplicates collapse after sorting. No truth insertion. Nonfinite predictions
-    are excluded and tracked explicitly.
-    """
     ranks = query_ranks(queries, candidates, scores)
     out: dict[str, float] = {}
     for cell in cells:
@@ -90,13 +78,6 @@ def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.
 
 
 class RankingEvaluator:
-    """Reusable graph and prepared disk batches with bounded host memory.
-
-    Parameter storage must stay stable across evaluations, including EMA swaps.
-    Trainer owns EMA copying; this evaluator changes neither weights nor gradients.
-    Preparation includes exact collated buffers, avoiding worker startup each eval.
-    """
-
     def __init__(self, manifest_path: Path, train_cfg, spectra=None, device=None):
         self.manifest_path = resolve(manifest_path)
         self.manifest = json.loads(self.manifest_path.read_text())
@@ -179,7 +160,6 @@ class RankingEvaluator:
 
 
 def main() -> None:
-    """Score a frozen development protocol and export evidence (GPU job via mlq)."""
     import argparse
 
     from casmi.cuda_graph import use_expandable_segments

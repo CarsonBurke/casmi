@@ -1,5 +1,3 @@
-"""Select live Stage 3 reference slots from the incumbent hybrid-entropy search."""
-
 from __future__ import annotations
 
 import json
@@ -37,13 +35,6 @@ def expand_exclusions_via_structures(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[set[str], dict[int, set[str]], set[int], dict[int, set[int]]]:
-    """Expand raw global and per-query exclusion keys through reference owners' canonical keys & `train_ik14s`.
-
-    If ANY key belonging to a reference owner (canonical `metric_key`/`key`, `ik14`, or any entry
-    in `train_ik14s`) intersects the global or per-query exclusion set, that owner's canonical key
-    AND `mol_id` are added to the expanded exclusion masks so raw tautomer keys (e.g. an enol
-    `ik14` listed in `train_ik14s`) NEVER leak past canonical keto `metric_key` matching.
-    """
     raw_g_keys: frozenset[str] = frozenset(
         str(k).strip()[:14] for k in (exclude_keys or ()) if k and str(k).strip()
     )
@@ -167,7 +158,6 @@ def _live_queries(rows: pl.DataFrame, query_store: SpectrumStore) -> pl.DataFram
 
 
 def _same_ion(donors: pl.DataFrame, query_store: SpectrumStore, library: SpectrumStore) -> np.ndarray:
-    """Authorize the exact-key feature only for a same-ion acquisition from another collection."""
     eligible = np.zeros(donors.height, dtype=bool)
     qnames = np.asarray(query_store.adducts.names)
     rnames = np.asarray(library.adducts.names)
@@ -203,11 +193,6 @@ def live_donors(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
-
-    The entire hidden store participates in the veto, including queries without
-    nominees. The hybrid search and the veto see no candidate drawings or labels.
-    """
     from casmi.omni.serve import readable_queries
 
     live_donor_width({"live_donor_width": donor_width, "requires_library": True})
@@ -345,7 +330,6 @@ def live_donors(
 
 
 def hybrid_binding(query: Path, reference: Path, hits: Path, queries: Path) -> dict:
-    """Identify the two mounted physical generations and the exact search outputs."""
     return {
         "format": LIVE_LIBRARY_FORMAT,
         "query": {name: file_identity(query / name) for name in STORE_FILES},
@@ -386,7 +370,6 @@ def build_live_library(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[dict, dict]:
-    """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
 
     physical = reference_root / "spectra_store"

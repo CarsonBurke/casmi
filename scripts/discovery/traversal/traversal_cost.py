@@ -1,5 +1,3 @@
-"""Label-free causal-prefix and cross-projection costs on the signed V5 inputs."""
-
 from __future__ import annotations
 
 import io
@@ -87,7 +85,6 @@ def prefix_cost(tokens, groups, formula, present):
 
 
 def paired_plan(arrays, length, different, *, group_batch=128, slot_batch=64):
-    """Each covered slot contributes its first spelling and at most one different spelling."""
     for group, blocks in uniform._paired_rows(
         arrays, length, length > 0, group_batch=group_batch, pair_batch=slot_batch
     ):
@@ -100,7 +97,6 @@ def paired_plan(arrays, length, different, *, group_batch=128, slot_batch=64):
 
 
 def projections(plan):
-    """Count K/V linear transforms and dense decoder linears in full V5 geometry."""
     rows = active = prior = original = cached = dense = 0
     layers, dim, heads = CONFIG.dec_layers, CONFIG.d, CONFIG.heads
     assert (layers, dim, heads, CONFIG.memory, CONFIG.context) == (8, 512, 8, 192, 4)
@@ -129,7 +125,6 @@ def projections(plan):
 
 
 def probe(arrays, table, length, different):
-    """A deterministic middle-size group on CPU with the real owner and attention axes."""
     subset = list(paired_plan(arrays, length, different, group_batch=32))
     _, group, blocks = sorted(subset, key=lambda x: sum(len(b[0]) for b in x[2]))[len(subset) // 2]
     cfg = replace(CONFIG, d=64, heads=4, enc_layers=1, dec_layers=2, d_alt=16, context_layers=1)

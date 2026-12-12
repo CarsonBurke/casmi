@@ -1,5 +1,3 @@
-"""Exposure-stratified paired decisions on already issued TRAIN grades."""
-
 import argparse
 
 import numpy as np
@@ -39,7 +37,6 @@ def exposures(original, projected):
 
 
 def contrasts(family, flags, delta, draws=4096):
-    """Simultaneous family-resampled bands including group differences."""
     _, codes = np.unique(family, return_inverse=True)
     require(
         delta.shape == codes.shape

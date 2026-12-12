@@ -1,5 +1,3 @@
-"""Independent-source opportunity and copy exclusions on real FIT measurements."""
-
 from __future__ import annotations
 
 import argparse
@@ -137,7 +135,7 @@ def judge(pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("kind", choices=("profile", "issue", "judge"))
     parser.add_argument("--pin")
     args = parser.parse_args()

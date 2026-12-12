@@ -1,5 +1,3 @@
-"""Audit award and objective on the exact held Structure score tape. No new fitting."""
-
 import mmap
 
 import numpy as np
@@ -67,7 +65,6 @@ def trajectory(bank):
 
 
 def roles(bank, receiver, answers):
-    """Translate local fitting addresses to signed physical receiver representatives."""
     forbidden = rotation_build.exclusions(bank)
     order, extra = rotation_plan.sample(bank, forbidden)
     support = rotation_support.load(bank)
@@ -113,7 +110,6 @@ def roles(bank, receiver, answers):
 
 @njit(cache=True)
 def census(tape, scores, starts, answers, marks):
-    """Aggregate one score row at a time, charging each non-target probability once."""
     n = len(answers)
     count = np.zeros((n, 4, 3), np.int64)
     mass = np.zeros((n, 4))
@@ -142,7 +138,6 @@ def census(tape, scores, starts, answers, marks):
 
 
 def gradients(i, j, error, n):
-    """Exact off-diagonal score derivatives of summed paired_loss for undirected edges."""
     fwd, rev = error
     z = np.exp(np.maximum(fwd, rev))
     denom = 1.0 + np.bincount(i, z, minlength=n) + np.bincount(j, z, minlength=n)

@@ -1,5 +1,3 @@
-"""Constitutional grammar and masked replay tests on tiny examples."""
-
 import numpy as np
 import pytest
 from rdkit import Chem

@@ -1,5 +1,3 @@
-"""Staged C3 edit search. Alternate CPU propose/prepare and GPU inverse scoring, then evaluate the frozen union."""
-
 from __future__ import annotations
 
 import argparse
@@ -144,7 +142,6 @@ def _top_parents(previous: pl.DataFrame, score: pl.DataFrame, width: int, guard:
 
 
 def _parent_keys(batch: pl.DataFrame) -> pl.DataFrame:
-    """Certify shortlisted parents against the same full held identity guard as the initial seeds."""
     resolved = batch["ik14"].to_numpy().copy()
     unknown = np.char.startswith(resolved.astype(str), "@")
     if unknown.any():
@@ -157,7 +154,6 @@ def bag_index(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 def _certify(rows: pl.DataFrame, seen: pl.DataFrame, guided: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """Prove required metric identity comparisons; keep immutable drawing IDs for isolated rows."""
     ledger = pl.concat([seen.select("panel", "qid", "smiles").with_columns(new=pl.lit(False)),
                         rows.with_columns(new=pl.lit(True))], how="diagonal")
     groups = bag_index(ledger)
@@ -349,7 +345,7 @@ def score(a) -> None:
 
 
 def main() -> None:
-    root = argparse.ArgumentParser(description=__doc__)
+    root = argparse.ArgumentParser()
     sub = root.add_subparsers(required=True)
     gen = sub.add_parser("propose")
     gen.set_defaults(run=propose)

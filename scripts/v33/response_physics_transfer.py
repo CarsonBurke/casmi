@@ -1,5 +1,3 @@
-"""Run the frozen physical arm on the development Direct adapter, without its judge."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,6 @@ class Plan:
     slots: np.ndarray
 
     def obs_slots(self, off, packed):
-        """For each original vote and column, preserve the local measured-peak ordinal."""
         lengths = np.diff(off)
         require((np.diff(packed)[self.slots // 2] == lengths[:, None]).all(), "wrong scan length")
         owner = np.repeat(np.arange(len(lengths)), lengths)
@@ -40,7 +37,6 @@ class Plan:
 
 
 def plan(ids, rows):
-    """Pack a graph once per scan, padding odd widths to the scorer's two columns."""
     require(ids.ndim == 1 and rows.shape == (len(ids), 2) and len(ids) > 0, "bad vote roster")
     keys = np.stack((np.repeat(ids, 2), rows.ravel()), axis=1)
     unique, inverse = np.unique(keys, axis=0, return_inverse=True)

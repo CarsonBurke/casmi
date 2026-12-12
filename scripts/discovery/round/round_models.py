@@ -1,5 +1,3 @@
-"""Treatments of the standalone inverse. No query roles or labels in the scorer."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -42,7 +40,6 @@ def same_scans(spectra, original, pin):
 
 
 def receiver(arm, inputs):
-    """Replace only observations. Candidate and answer fields may be empty."""
     require(arm in ("catalogue", *ARMS), "unknown receiver")
     if arm not in SMOOTH:
         return inputs
@@ -51,7 +48,6 @@ def receiver(arm, inputs):
 
 
 def channel_masks(device):
-    """Whole coordinate systems, including nominal copies and isotope evidence."""
     width = refit_spectra_features.WIDTH
     masks = np.ones((6, width + 1), dtype=bool)
     for i, (start, end) in enumerate(

@@ -1,5 +1,3 @@
-"""Does the inherited score equal a fresh direct enumeration of the actual product?"""
-
 from __future__ import annotations
 
 import json

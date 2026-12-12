@@ -1,5 +1,3 @@
-"""K2 incidence on 39116's exact, sealed generated positions."""
-
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 

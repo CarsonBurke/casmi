@@ -1,5 +1,3 @@
-"""Unlisted composition-changing parent supplement, with the same exact placement issuer."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

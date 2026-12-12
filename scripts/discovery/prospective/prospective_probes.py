@@ -1,5 +1,3 @@
-"""Candidate-local signed support contrasts on a fixed observed menu."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -27,7 +25,6 @@ ARMS = (
 
 
 def price(first, second):
-    """Normalize by discordant opportunities before reading their aggregate orientation."""
     a = first != 0
     b = second != 0
     opportunities = (a != b).sum(axis=1)
@@ -46,7 +43,6 @@ def estimate(menu, ids, marks, *, fixed=None):
 
 
 def within(groups, scores, adjustment):
-    """Keep the original probability of each formula, changing only the conditional odds."""
     _, label = np.unique(groups, return_inverse=True)
     n = label.max() + 1
 
@@ -59,12 +55,10 @@ def within(groups, scores, adjustment):
 
 
 def components(active):
-    """Components already require the same orientated path on two distinct observations."""
     return np.stack([((active.T >> bit) & 1).astype(np.uint8) for bit in precision.SHIFTS[1]])
 
 
 def contrasts(groups, scores, prefix, ids, fine, balanced, repeat, location, active, anchored):
-    """Compute every registered intervention. All inputs are active candidates and eligible marks."""
     menu = selector.Slate(groups, prefix, selector.probability(scores))
     direct, joint = fine
     positive, negative = joint[1:]

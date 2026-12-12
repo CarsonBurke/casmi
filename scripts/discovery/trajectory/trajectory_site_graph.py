@@ -1,9 +1,3 @@
-"""Diagnostic stereofree chemistry codes for oriented physical edges.
-
-Only the equality census consumes these signatures. A trainable likelihood
-would use individual chemistry channels rather than these integer codes.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -45,7 +39,6 @@ def _add(counts, x, order, second, planar):
 
 @njit(cache=True)
 def shell(sites, u, v, out):
-    """Unsigned legacy counts before x/(1+x), with zero at a contracted edge."""
     out.fill(0)
     if u == v:
         return
@@ -76,7 +69,6 @@ def old(sites, u, v, bond, tmp):
 
 @njit(cache=True)
 def native(atoms, bonds, feat):
-    """Represent each bond in both directions and retain its reverse address."""
     n = len(atoms)
     head = np.full(n, -1, np.int32)
     links = np.empty((2 * len(bonds), 4), np.int32)
@@ -94,7 +86,6 @@ def native(atoms, bonds, feat):
 
 @njit(cache=True)
 def refine(atoms, head, links):
-    """Directed nonbacktracking refinement. A sum preserves branch permutations."""
     states = np.empty((7, len(links)), np.uint64)
     incoming = np.empty(len(atoms), np.uint64)
     root = np.zeros(len(atoms), np.uint64)
@@ -128,11 +119,6 @@ def locate(head, links, u, v, order):
 
 @njit(cache=True)
 def nearest(out, atoms, head, links, edge, queue, dist):
-    """Reachable functional groups after cutting one bond, distance capped at six.
-
-    Last four distances require a conjugated path. A ring can return to its
-    other endpoint via the intact arc, but a broken bridge cannot.
-    """
     out.fill(7)
     start, end = links[edge, :2]
     for mode in range(2):
@@ -181,7 +167,6 @@ def nearest(out, atoms, head, links, edge, queue, dist):
 
 @njit(cache=True)
 def separation(head, links, start, end, queue, dist):
-    """Distance between retained endpoints without using either cut."""
     source = links[start, 0]
     target = links[end, 0]
     if source == target:
@@ -208,7 +193,6 @@ def separation(head, links, start, end, queue, dist):
 
 @njit(cache=True)
 def describe(sites, atoms, head, links, cuts, states):
-    """Keep endpoints aligned to the physical record, independent of native order."""
     out = np.empty((len(cuts), 2, 6), np.uint64)
     pos = np.empty(len(cuts), np.int32)
     tmp = np.empty(32, np.uint8)

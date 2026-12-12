@@ -1,11 +1,3 @@
-"""Authenticated count projections for both raw support policies per role.
-
-Only inventory coordinates enter this calculation. A prior count column is
-reused on a catalogue SID only after comparing every input row of the
-retained-composition algorithm at that SID. The result contains no marker
-of whether the physical drawing occurred on any earlier menu.
-"""
-
 from __future__ import annotations
 
 import json

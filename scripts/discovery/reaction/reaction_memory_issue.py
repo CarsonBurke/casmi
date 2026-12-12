@@ -1,5 +1,3 @@
-"""Frozen empirical reaction likelihood against independently issued top-15 opponents."""
-
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -27,7 +25,6 @@ local = literal.data
 
 
 def key(mode, hashes):
-    """Salt the environmental fingerprint with a deterministic exposure code."""
     return hashes ^ ((mode.astype(np.uint64) + np.uint64(1)) * np.uint64(0x9E3779B97F4A7C15))
 
 

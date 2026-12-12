@@ -1,5 +1,3 @@
-"""Compare FIT movement normalization at frozen historical acquisition selection."""
-
 import sys
 
 import numpy as np

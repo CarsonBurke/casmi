@@ -1,5 +1,3 @@
-"""Held Stage A sensitivity on literal common positions of the scalar inventory."""
-
 import argparse
 import json
 from time import perf_counter
@@ -229,7 +227,7 @@ def grade(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin")
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

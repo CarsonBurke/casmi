@@ -1,5 +1,3 @@
-"""`casmi.generate.products`: the budget-ordered exchange generator."""
-
 import pickle
 from dataclasses import replace
 

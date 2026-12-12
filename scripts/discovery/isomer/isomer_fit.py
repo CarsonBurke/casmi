@@ -1,9 +1,3 @@
-"""Fit two catalogue-aware spectrum rankers on the fixed 37936 complement.
-
-Declare the producer, profile its real steps, and train with both immutable
-pins. No receiver, metric, or model-selection interface is exposed here.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,12 +85,6 @@ def check_support(inputs, bank):
 
 
 def alternative_schedule(groups, rows, live, off):
-    """Share each distinct measured group's projection, even across multiple chunks.
-
-    Each slot in the resulting array is one physical address in the packed
-    negative table. The final address len(bank) denotes a padding row that is
-    never eligible as a competitor. The same schedule serves both model arms.
-    """
     ordered = groups[rows]
     active = np.where(live[None], ordered, -1)
     active.sort(axis=-1)
@@ -137,11 +125,6 @@ def alternative_schedule(groups, rows, live, off):
 
 
 def widths(lengths, *, graphs=4, align=128):
-    """Minimize the number of padded matrix rows for at most four CUDA graphs.
-
-    The schedule is known prior to fitting. Solve the small ordered partition
-    problem exactly, preserving every draw and every query in its original step.
-    """
     rounded = np.maximum(1, (lengths + align - 1) // align) * align
     values, counts = np.unique(rounded, return_counts=True)
     n = len(values)
@@ -216,7 +199,6 @@ class Training:
 
 
 def profile_projection(table):
-    """Use actual packed addresses and masks, and compare every bit."""
     ids = table.neg[0, :PROFILE]
     x = project(table.bits, ids[0])
 
@@ -240,7 +222,6 @@ def profile_projection(table):
 
 @torch.no_grad()
 def profile_matrix(table):
-    """Interleave the GEMMs on a real batch at the mixed precision boundary."""
     from casmi.inverse import isomer
 
     torch.manual_seed(37883)
@@ -438,7 +419,7 @@ def fit(plan, root, pin, sources):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("profile", "plan", "fit"))
     parser.add_argument("--pin")
     parser.add_argument("--sources")

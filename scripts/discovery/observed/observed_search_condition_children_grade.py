@@ -1,5 +1,3 @@
-"""FIT-only outcome join for fixed raw parent, precursor and graph orders."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ ORDERS = tuple("formula_" + s for s in trial.GEOMETRY) + tuple(
 
 
 def first(slots, correct, truth=None):
-    """First contact in signed order, with -1 as padding and zero denoting missed."""
     require((slots >= -1).all() and (slots < len(correct)).all(), "invalid choice address")
     values = correct[slots.clip(min=0)]
     if truth is not None:
@@ -36,7 +33,6 @@ def first(slots, correct, truth=None):
 
 
 def physical(t, truth, n, block=65536):
-    """The same legal list can be shared by several receivers or questions."""
     reached = np.zeros(n, bool)
     for a in range(0, len(t.row), block):
         segment = slice(a, a + block)
@@ -50,7 +46,6 @@ def physical(t, truth, n, block=65536):
 
 
 def observed(x, h):
-    """Verify exhaustive disjoint issuance before touching FIT contacts."""
     stages = []
     active = np.zeros(len(h["owner"]), bool)
     for stage, pin in PINS.items():

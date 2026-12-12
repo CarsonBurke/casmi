@@ -1,5 +1,3 @@
-"""Fit-only four-slot parent tapes for the aligned molecule writer."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +24,6 @@ ANALOG_ARRAYS = ("adduct_carrier", "clean_lib", "cc_off", "cc_mz", "cc_w", "trai
 
 
 def require_array_identities(root: Path, proof: dict, names: tuple[str, ...]) -> None:
-    """Match the producer's physical-file witness before reading the mmap arrays."""
     for name in names:
         path = (root / f"{name}.npy").resolve(strict=True)
         s = path.stat()
@@ -38,8 +35,6 @@ def require_array_identities(root: Path, proof: dict, names: tuple[str, ...]) ->
 
 @dataclass(frozen=True)
 class ParentFit:
-    """The recipe pins an independently admitted fit tape and one of its arms."""
-
     path: Path
     sha256: str
     arm: str
@@ -49,7 +44,6 @@ class ParentFit:
             raise ValueError("parent context requires a measured, db or mixed arm and a pinned fit receipt")
 
     def verify(self, pack: WriterPack, analog_store: Path) -> dict:
-        """Verify the fit and carrier embargo before opening any parent arrays."""
         meta_path = self.path / "meta.json"
         if receipt.file_digest(meta_path)["sha256"] != self.sha256:
             raise ValueError("parent fit receipt does not match the recipe SHA-256")
@@ -154,13 +148,11 @@ class ParentArrays(NamedTuple):
                    np.r_[0, np.cumsum(counts[fit])], query_scan_rows[fit[owners]])
 
     def draw(self, mol: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-        """Use a common position shuffle and uniformly sampled count in every arm."""
         order = rng.permutation(SLOTS)
         keep = rng.permutation(SLOTS) < rng.integers(SLOTS + 1)
         return np.where(keep, self.slots[mol, order], -1), np.where(keep, self.kind[mol, order], 0)
 
     def fill_database(self, v: dict[str, np.ndarray], i: int, indices: np.ndarray, kind: np.ndarray) -> None:
-        """Supply the database drawing and formula through context only."""
         for j in np.flatnonzero(kind == DATABASE):
             row = int(indices[j])
             a, b = self.db_off[row:row + 2]

@@ -1,5 +1,3 @@
-"""FIT-only labels. Verify candidate parent and child by exact native graph round trips."""
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -232,7 +230,7 @@ def issue(profile, root):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile")
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)

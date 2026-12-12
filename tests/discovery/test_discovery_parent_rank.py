@@ -1,5 +1,3 @@
-"""Eligibility, exact baseline and objective controls for measured parent ranking."""
-
 import numpy as np
 import polars as pl
 from rdkit import Chem

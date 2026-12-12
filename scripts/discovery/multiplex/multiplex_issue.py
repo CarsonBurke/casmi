@@ -1,5 +1,3 @@
-"""Bind every complete candidate set to one native acquisition exactly once."""
-
 from __future__ import annotations
 
 import json

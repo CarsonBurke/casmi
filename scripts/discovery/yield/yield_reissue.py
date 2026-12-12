@@ -1,5 +1,3 @@
-"""Measure ranking changes caused by a repeated issue of the same model state."""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +20,6 @@ PINS = {
 
 
 def positions(a, b, target, lexical=None):
-    """Track all ordering changes, the paid prefix and all target-pair reversals."""
     valid = np.isfinite(a)
     n, width = a.shape
     require(
@@ -120,7 +117,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

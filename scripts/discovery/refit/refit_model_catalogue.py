@@ -1,9 +1,3 @@
-"""Issue frozen inverse scores on full true-formula catalogue sets for TRAIN fold 0.
-
-Query features are measured spectrum channels only. The catalogue is ordered by
-physical formula and representative. The separate answer ledger is never opened.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -29,12 +23,10 @@ ROOT = Path("data/tmp/discovery_refit_model_catalogue_20261211")
 TILE = 8192
 WIDTH = 1152
 COMPARISONS = 88171434
-CONSUMER = "f96816eac965443b37078b539a6173e562078739d560380d90e7ae9102eced90"
+CONSUMER = "c8b966a8a9d6d412c3f98f4e8acd8cd823d75e8d94a1a1a79b8ac294fb648a25"
 
 
 class Layout:
-    """For each ordered query, preserve the exact catalogue slot range."""
-
     def __init__(self, group, off):
         data.require(
             off.dtype == group.dtype == np.int64
@@ -53,7 +45,6 @@ class Layout:
         self.scores = np.r_[0, (self.ends - self.starts).cumsum()]
 
     def tiles(self, start, stop, *, block=TILE, queries=64):
-        """Coalesce small formulas and split large ones without repeating a candidate."""
         data.require(0 <= start < stop <= self.off[-1] and block > 0 and queries > 0, "invalid window")
         cursor = start
         while cursor < stop:
@@ -66,7 +57,6 @@ class Layout:
             cursor = end
 
     def store(self, scores, block, lo, hi, span):
-        """Move only in-formula scores from the small dense rectangle to the ragged output."""
         for j, owner in enumerate(self.order[span]):
             start = self.starts[owner]
             a, b = max(lo, start), min(hi, self.ends[owner])
@@ -117,7 +107,6 @@ def binding(bank, layout):
 
 
 def queries(models, table, order):
-    """Align spectra to the formula order. Pad the control's missing learned tower with zero."""
     device = table.indices.device
     width = models["joint"].log_odds.out_features + models["joint"].query.out_features
     out = torch.zeros((len(order), len(refit.ARMS), width), device=device)
@@ -137,18 +126,11 @@ def compare(q, model, packed, shifts):
 
 
 def release_pages(array):
-    """Release this process's read-only mappings. Keep the page cache available to other readers."""
     if isinstance(array, np.memmap) and array.mode == "r":
         array._mmap.madvise(mmap.MADV_DONTNEED)
 
 
 class PackedReader:
-    """Read contiguous ranges from the signed file into caller-owned bounded buffers.
-
-    Unmapping leaves pages charged to the reading job. Retire completed file
-    ranges as well so a cold stream does not continually fault at MemoryHigh.
-    """
-
     def __init__(self, bits):
         self.bits = bits
         self.file = None
@@ -188,7 +170,6 @@ class PackedReader:
 
 
 def profile_io(bank, layout):
-    """Measure cold file transport through the identical two-buffer schedule."""
     buf = np.empty((2, TILE, WIDTH), dtype=np.uint8)
     with PackedReader(bank.bits) as reader:
         n = 192 * TILE
@@ -201,8 +182,6 @@ def profile_io(bank, layout):
 
 
 class Stream:
-    """Two pinned buffers allow the next read to overlap current device work."""
-
     def __init__(self, bank, layout):
         self.bits = bank.bits
         self.layout = layout
@@ -291,7 +270,7 @@ def publish(scores, report):
 
 
 def main():
-    args = argparse.ArgumentParser(description=__doc__)
+    args = argparse.ArgumentParser()
     args.add_argument("command", choices=("profile", "io", "issue"))
     args.add_argument("--catalogue", required=True)
     option = args.parse_args()

@@ -1,5 +1,3 @@
-"""Likelihood corrections to Direct pair margins, with independent inner offsets."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -25,7 +23,6 @@ class Rivals:
 
 
 def build(menu, tape):
-    """Only N and F. Pair differences match the generated subset of 37842."""
     owner, start = menu.owner, menu.start
     n = len(owner)
     length = np.asarray(tape["length"])
@@ -69,7 +66,6 @@ def build(menu, tape):
 
 
 def objective(beta, x, offset, first, index):
-    """Negative log subprobability of truth against all rivals, plus unit precision."""
     z = -(offset + x @ beta)
     peak = np.maximum(np.maximum.reduceat(z, first), 0.0)
     u = np.exp(z - peak[index])
@@ -78,7 +74,6 @@ def objective(beta, x, offset, first, index):
 
 
 def estimate(rivals, offsets, labels, eligible, arms):
-    """One contest per represented training target. A missing measurement has zero gradient."""
     from scipy.optimize import minimize
 
     rows = rivals.owner[rivals.left]
@@ -114,7 +109,6 @@ def estimate(rivals, offsets, labels, eligible, arms):
 
 
 def predict(rivals, direct, corrections):
-    """No labels. All evidence acts through the denominator for that specific candidate."""
     left, right, n = rivals.left, rivals.right, len(direct)
     require(
         direct.shape == rivals.owner.shape
@@ -130,7 +124,6 @@ def predict(rivals, direct, corrections):
 
 
 def inner_offsets(menu, truth, family, inner, train, cache):
-    """Fit on strict subsets of the already purged outer training population."""
     offsets = np.full(len(truth), np.nan)
     counts = np.diff(np.r_[menu.start, len(truth)])
     details = {}
@@ -156,7 +149,6 @@ def inner_offsets(menu, truth, family, inner, train, cache):
 
 
 def crossfit(menu, rivals, generated, direct, truth, family, inner, axis, active, frozen=None):
-    """Only the exact outer Direct score is used on receivers. No outer price enters a fit."""
     require(
         family.shape == inner.shape == axis.shape == active.shape == menu.start.shape
         and active.dtype == bool

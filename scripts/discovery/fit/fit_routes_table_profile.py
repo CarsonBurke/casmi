@@ -1,5 +1,3 @@
-"""Profile full raw TRAIN loading and one no-label CUDA-graph epoch."""
-
 from __future__ import annotations
 
 import argparse
@@ -93,7 +91,7 @@ def run(pin):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True)
     args = parser.parse_args()
     path_throughput.run(lambda: run(args.pin))

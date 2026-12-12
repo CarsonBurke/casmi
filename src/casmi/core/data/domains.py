@@ -1,5 +1,3 @@
-"""Instrument domains: free-text instrument strings mapped to fragmentation/analyser families."""
-
 from __future__ import annotations
 
 import re

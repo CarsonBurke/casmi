@@ -1,5 +1,3 @@
-"""The activation timing harness keeps its instrumentation out of the timed path."""
-
 from copy import deepcopy
 from dataclasses import replace
 

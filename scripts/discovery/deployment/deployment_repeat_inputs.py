@@ -1,5 +1,3 @@
-"""Read only the two exposed development populations, independently of any grader."""
-
 from __future__ import annotations
 
 import io
@@ -40,7 +38,6 @@ OFFSETS = ("joint", "transfer", "chemical", "physical")
 
 
 def menu(role):
-    """Unlike the general loader, do not open unrelated role payloads."""
     require(role in ROLES and gate.ROOT.resolve() == gate.ROOT.absolute(), "invalid development role")
     signed = resolve.products.PRODUCTS
     doc = json.loads(rel_issue._read(gate.ROOT / "receipt.json", signed, 1 << 20))
@@ -72,7 +69,6 @@ def menu(role):
 
 
 def virtual(role, orders, owner):
-    """Restore the three disjoint physical projections onto these authorized orders only."""
     require(role in ROLES and tuple(orders) == POLICIES, "wrong population")
     previous = resolve.initial.load(role)
     old = previous.source
@@ -105,7 +101,6 @@ def virtual(role, orders, owner):
 
 
 def precursor(menu, routes, correction=None):
-    """One physical branch log probability per retained drawing, no learned structural correction."""
     g = path_gradient.geometry(menu.groups)
     pos = path_contamination.coordinates(g, routes)
     logp = np.log(routes.probability[pos]) - np.log(routes.visible[pos])
@@ -120,11 +115,6 @@ def precursor(menu, routes, correction=None):
 
 
 def offsets(models, role, orders, raw):
-    """Reprice the joint-selected orders with the frozen transfer residual.
-
-    The joint price is rederived for a parity check but the original published
-    score remains the anchor. A transfer result is conditional on this gate.
-    """
     require(role in ROLES and tuple(orders) == POLICIES, "unauthorized scoring axis")
     panel = search.obs.load(role, search.chemistry.PINS[role])
     require(

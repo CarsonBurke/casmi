@@ -1,5 +1,3 @@
-"""Cold CPU profile and independent comparison for a privately staged candidate release."""
-
 import io
 import json
 import os

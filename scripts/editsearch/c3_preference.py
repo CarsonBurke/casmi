@@ -1,5 +1,3 @@
-"""Train the aligned writer on a signed offline verifier cohort."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,7 @@ DECODER_PREFIXES = ("token.", "position.", "remaining.", "decoder.", "decoder_no
 
 
 def arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--pack", type=Path, required=True, help="certified fit pack directory")
     parser.add_argument("--release", type=Path, required=True, help="frozen writer release receipt")
     parser.add_argument("--out", type=Path, required=True)

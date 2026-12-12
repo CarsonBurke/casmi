@@ -1,5 +1,3 @@
-"""Read only the selected packed bits into a bounded ring while preserving tile authentication."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,7 +19,6 @@ BANK = "3488e92eb92c22a6c37bb7566e3afcc3daa6c8d87a3ee84e6952db461bc03b41"
 
 @njit(nogil=True, cache=True)
 def _expand(raw, rows, select, dest):
-    """Zero terminates each row. A two-byte positive gap never contains an embedded zero."""
     n = len(select)
     j = 0
     k = 0
@@ -97,7 +94,6 @@ def source():
 
 
 def upload(logical):
-    """Only the reader owns the host buffers. The producer reuses a slot after its last DMA."""
     import torch
 
     begin = perf_counter()

@@ -1,5 +1,3 @@
-"""Physical query binding and label-free exact-formula reduction for Hop-2."""
-
 from types import SimpleNamespace
 
 import numpy as np

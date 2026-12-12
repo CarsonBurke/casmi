@@ -1,5 +1,3 @@
-"""Tiny CPU evidence and v32 priors on invented data only."""
-
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Protect training-role boundaries, local ordinal order and pre-existing channels."""
-
 import numpy as np
 import polars as pl
 import pytest

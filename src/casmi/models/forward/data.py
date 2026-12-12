@@ -1,19 +1,3 @@
-"""Batches for the fragment-grounded forward model.
-
-For a molecule M and a spectrum S measured under conditions c, the model defines a distribution
-over ion "items": (fragment formula u, hydrogen shift h, water losses l, charge carrier k), plus a
-noise component. An item's m/z is
-
-    m(u, h, l, k) = mass(u) + h * m_H - l * m_H2O + carrier_k - charge * m_e
-
-where carrier 0 is (de)protonation and carrier 1 the adduct's own ion (Na+, NH4+, Cl-, HCOO-, ...).
-The collate step builds, per spectrum, the item table of its molecule, matches every peak against
-item m/z values within a tolerance window, and emits the sparse (peak, item) pairs the likelihood
-needs. Everything molecule-side is shared across the spectra of one molecule.
-
-Every batch is padded to one static `BatchShape`, so the whole train step runs as a single CUDA graph.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -103,7 +87,6 @@ assert len(set(_LANE64_TUPLES)) == ITEMS_V10, "Duplicate (carrier, dC, dH_loss, 
 
 
 def items_for_mode(items_mode: str) -> int:
-    """Return item lane count (42 for 'v8_42', 64 for 'v10_64')."""
     if items_mode == "v8_42":
         return ITEMS_V8
     if items_mode == "v10_64":
@@ -122,7 +105,6 @@ N_PEAK_FEATURES = len(PEAK_FEATURES)
 
 @njit(cache=True)
 def item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier_h, max_water):
-    """Ion m/z and validity for every (formula, h, loss, carrier) item; shape (U, ITEMS)."""
     U = len(formula_mass)
     mz = np.zeros((U, N_H * N_LOSS * N_CARRIER), np.float64)
     valid = np.zeros((U, N_H * N_LOSS * N_CARRIER), np.bool_)
@@ -156,11 +138,6 @@ def item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier
 
 def peak_features(mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, tol_ppm: float = MATCH_PPM,
                   tol_abs: float = MATCH_ABS) -> np.ndarray:
-    """(peaks, N_PEAK_FEATURES) float32 description of each peak within its own spectrum (`PEAK_FEATURES`):
-    position relative to the precursor, intensity and intensity rank, peak count, 13C isotope relations
-    with the spectrum's other peaks, and the fractional mass of the peak and of its neutral loss (mass
-    defects: chemically implausible ones mark noise). Computed in float64, compiled: it runs per collated
-    spectrum."""
     return _peak_features(np.asarray(mz, np.float64), np.asarray(intensity, np.float64), float(precursor_mz),
                           float(tol_ppm), float(tol_abs))
 
@@ -210,13 +187,6 @@ def _peak_features(mz, it, precursor_mz, tol_ppm, tol_abs):
 
 @njit(cache=True)
 def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
-    """All (peak, flat item) pairs with |peak - item| within max(tol_ppm, tol_abs), per peak in ascending
-    item m/z.
-
-    An item's m/z is its formula's neutral mass `base` plus a constant per item column, so `order` (the
-    argsort of `base`, shared by every spectrum of the molecule) sorts every column: each peak is a
-    binary search per column, with no per-spectrum sort of the U x ITEMS table.
-    """
     U, J = item_mz.shape
     sb = base[order]
     off = np.full(J, np.nan)
@@ -272,7 +242,6 @@ MAX_SPD = 16
 
 @njit(cache=True)
 def shortest_paths(n, bonds, out):
-    """Hop distances between heavy atoms (BFS from every atom), capped at MAX_SPD + 1 = unreachable."""
     adj_off = np.zeros(n + 1, np.int64)
     for e in range(len(bonds)):
         adj_off[bonds[e, 0] + 1] += 1
@@ -309,8 +278,6 @@ def shortest_paths(n, bonds, out):
 
 @dataclass
 class MoleculeSource:
-    """Where a molecule's graph and fragments live (the training corpus store or a candidate store)."""
-
     store: MolStore
     index: int
 
@@ -339,7 +306,6 @@ def item_table_v10(
     nl_do,
     nl_mass_delta,
 ):
-    """Ion m/z and validity for the 64-lane v10_64 basis; shape (U, 64)."""
     U = len(formula_mass)
     mz = np.zeros((U, ITEMS_V10), np.float64)
     valid = np.zeros((U, ITEMS_V10), np.bool_)
@@ -391,20 +357,11 @@ COSTS = ("mols", "tokens", "frags", "bonds", "formulas", "spectra", "item_rows",
 
 
 class BatchOverflow(Exception):
-    """The items do not fit the static batch shape (the caller splits them)."""
+    ...
 
 
 @dataclass(frozen=True)
 class BatchShape:
-    """Static dimensions every collated batch is padded to, so the train step is one CUDA graph.
-
-    Molecules are packed into token rows of `row_len` (a global token followed by the molecule's atoms;
-    attention is block-diagonal within a row). Fragments are laid out row by row in chunks of
-    `chunk_len` slots, each chunk within one token row, so fragment pooling is a batched matmul against
-    the chunk's row. The last spectrum, item row and peak are an inert dummy that every padded pair,
-    row, peak and edge points to: padding stays finite and gets exactly zero gradient.
-    """
-
     rows: int
     row_len: int
     mols: int
@@ -471,30 +428,18 @@ class BatchShape:
         } | ({"peak_feat": (f32, (self.peaks, self.peak_feats))} if self.peak_feats else {})
 
     def layout(self) -> tuple[Layout, int]:
-        """The fields in one flat buffer (casmi.batchbuf)."""
         return layout(self.fields())
 
     def views(self, buf):
-        """Named views into a flat uint8 buffer (numpy array or torch tensor)."""
         return views(buf, self.layout()[0])
 
     def limits(self) -> np.ndarray:
-        """Largest real totals per COSTS dimension that are guaranteed to fit (tokens and fragment slots
-        up to the row and chunk packing, which `Collator` checks)."""
         return np.array([self.mols, (self.rows - 1) * self.row_len, (self.chunks - self.rows) * self.chunk_len,
                          self.bonds, self.formulas, self.spectra - 1, self.item_rows - 1, self.pairs - 1, self.peaks - 1])
 
     @classmethod
     def fit(cls, costs: np.ndarray, pair_budget: int, quantile: float, row_len: int, chunk_len: int,
             edges_per_peak: float) -> BatchShape:
-        """Shape for batches of `pair_budget` pairs drawn from items with these costs (n, len(COSTS)).
-
-        Shuffled items are packed by pairs alone; every other dimension is capped at its `quantile` over
-        those batches (and at least the largest single item), so pairs nearly always bind and the other
-        dimensions waste little padding. Edges (peak-item matches) are only known after matching; their
-        cap is `edges_per_peak` per peak (and at least 32 per peak of the largest item, so a single item
-        fits however small the set), and the rare batch beyond it is split.
-        """
         unlimited = np.full(len(COSTS), np.iinfo(np.int64).max)
         unlimited[COSTS.index("pairs")] = pair_budget
         rng = np.random.default_rng(0)
@@ -515,12 +460,6 @@ class BatchShape:
 
 
 class SegmentBatchShape(BatchShape):
-    """Opt-in appended inference metadata; base fields/serialization/layout are unchanged.
-
-    Dense R-length segments include every pair, finite padding and zero-length groups.
-    This layout has not established neural GPU parity or the compact primitive's speed.
-    """
-
     def fields(self):
         return super().fields() | {
             "pair_segment_order": (np.int64, (self.pairs,)),
@@ -530,8 +469,6 @@ class SegmentBatchShape(BatchShape):
 
 @njit(cache=True)
 def pack_greedy(costs, limits):
-    """End index of each batch when items are taken in order and a batch closes as soon as the next item
-    would exceed a limit (that item opens the next batch)."""
     n, D = costs.shape
     ends = np.empty(n, np.int64)
     k = 0
@@ -553,7 +490,6 @@ def pack_greedy(costs, limits):
 
 
 def item_costs(store: MolStore, n_peaks: np.ndarray, items: list[tuple[int, list[int]]], max_peaks: int) -> np.ndarray:
-    """(n, len(COSTS)) batch costs of (molecule, spectra) items; `n_peaks` is every spectrum's peak count."""
     mols = np.array([m for m, _ in items])
     n_spec = np.array([len(s) for _, s in items])
     peaks = np.array([int(np.minimum(n_peaks[s], max_peaks).sum()) for _, s in items])
@@ -566,7 +502,6 @@ def item_costs(store: MolStore, n_peaks: np.ndarray, items: list[tuple[int, list
 
 
 def pack_rows(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarray, np.ndarray]:
-    """First-fit-decreasing of token blocks into rows: (row, offset) per block."""
     free = np.full(rows, row_len)
     row = np.empty(len(sizes), np.int64)
     off = np.empty(len(sizes), np.int64)
@@ -581,9 +516,6 @@ def pack_rows(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarray, n
 
 @dataclass(frozen=True)
 class Placement:
-    """Where `Collator` put a batch's items: each molecule's first fragment slot and first spectrum, each
-    spectrum's first item row, and the real spectrum and row counts."""
-
     frag_slot: np.ndarray
     spec_start: np.ndarray
     row_start: np.ndarray
@@ -608,11 +540,6 @@ class _PreparedScan:
 
 
 class Collator:
-    """Turns a list of (molecule source, spectrum ids) into one flat buffer of `shape` (see BatchShape):
-    {"buf": uint8 tensor, "n_spectra": real spectra, in item order}. Raises BatchOverflow if the items
-    do not fit. Without `pair_codes` (models that never read them, e.g. `casmi.forward.local`), `pair_code`
-    is left zero and no shortest paths are computed."""
-
     def __init__(self, spectra: SpectrumStore, shape: BatchShape, max_peaks: int = 128, intensity_power: float = 0.5,
                  tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS, pair_codes: bool = True):
         self.spectra = spectra
@@ -639,7 +566,6 @@ class Collator:
         return np.asarray(mz, np.float64), np.asarray(it, np.float32)
 
     def cache_scans(self, spectra: Iterable[int]) -> None:
-        """Preprocess each scan once for a bounded serving roster."""
         self._scans = {s: self._prepare_scan(s) for s in dict.fromkeys(spectra)}
 
     def _scan_ion(self, s: int) -> tuple[int, int, float, int, float]:
@@ -669,7 +595,6 @@ class Collator:
 
     def match(self, s: int, formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
               order: np.ndarray) -> tuple[np.ndarray, ...]:
-        """Match a spectrum against the molecule's formula table."""
         _, charge, carrier_mass, carrier_h, p_mz = self._scan_ion(s)
         mz, it = self.peaks(s)
         ivalid, pk, item, d = self._match_peaks(mz, charge, carrier_mass, carrier_h, p_mz,
@@ -678,8 +603,7 @@ class Collator:
 
     def extend(self, v: dict[str, np.ndarray], batch: list[tuple[MoleculeSource, list[int]]],
                placement: Placement) -> None:
-        """Fill a subclass's own fields of a collated batch (before padding); raise BatchOverflow if they do
-        not fit. The base collator has none."""
+        ...
 
     def __call__(self, batch: list[tuple[MoleculeSource, list[int]]]) -> dict:
         shape = self.shape

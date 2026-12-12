@@ -1,39 +1,3 @@
-"""How often natural products differ by a generated candidate's edit at its site: a prior on the edit itself.
-
-Generation (`casmi.generate.pipeline`, `casmi.generate.guided`) applies edits at every valid seed site.
-Stage 2 reads seed popularity, similarity to the query's best candidates and route counts, but not which
-transformation made a product. Here a transformation's database-frequency surrogate is estimated from
-recorded natural-product variation:
-
-    precision(edit, site) = P(product is recorded in COCONUT/LOTUS | a recorded seed, the edit, the site)
-
-Membership reflects database coverage as well as chemistry. Absence from these databases does not
-establish biological implausibility, and the estimate is not a probability of biosynthesis. Counts run
-over a random sample of COCONUT/LOTUS seeds (`build`): every product of every edit (`EDITS`) at every site
-of each seed is enumerated, and it is counted as recorded when it is itself a COCONUT/LOTUS structure (compared as
-canonical SMILES without stereochemistry). A site is described by the environments (`atom_environments`:
-Weisfeiler-Lehman hashes of radius 1 and 2) of the seed atoms the edit changes:
-  - attach: the host atom; detach: the atom the group leaves;
-  - redox: both atoms of the bond;
-  - move: the atom the group leaves (in the seed) and its new host (in the seed without the group).
-Sites are found without re-implementing the edits: the seed's atoms carry atom-map numbers through
-`casmi.generate.edits` and the product is compared with the seed (`site_products`). Precisions are shrunk
-from the radius-2 site to the radius-1 site to the edit (`PRIOR_WEIGHT` pseudo-products each).
-
-Leave-out. Built for the eval (`--exclude`), every eval truth is left out of the corpus as seed and as
-product, so an eval C3 truth is scored as a novel test compound is. A candidate's own route is left out of
-its cells when it was counted (its seed sampled, the candidate a corpus member), so a known structure is not
-helped by its own record.
-
-Scores per candidate (`EDIT_SCORES`), for each provenance the pool keeps: the NP-seeded route
-(`casmi.eval.pool.generated_structures`, suffix `_np`) and the guided route (`_g`); null without one:
-  - `edit_prec`: log precision of the edit;
-  - `site_prec`: log precision of the edit at the site (shrunk).
-
-    python -m casmi.generate.editprior build --exclude data/splits/queries.parquet --out data/models/editprior
-    python -m casmi.generate.editprior score --prior data/models/editprior --candidates routes.parquet --out scores.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -66,9 +30,6 @@ def _hash(values: list[int] | tuple[int, ...]) -> int:
 
 
 def atom_environments(mol: Chem.Mol, radius: int = max(RADII)) -> np.ndarray:
-    """(radius + 1, atoms) int64: each heavy atom's Weisfeiler-Lehman hash at radius 0..`radius`, from its
-    element, aromaticity, hydrogens, degree, ring membership and charge, and its bonds' orders. Atom-map
-    numbers and stereochemistry are not read."""
     n = mol.GetNumAtoms()
     env = np.zeros((radius + 1, n), np.int64)
     for a in mol.GetAtoms():
@@ -84,7 +45,6 @@ def atom_environments(mol: Chem.Mol, radius: int = max(RADII)) -> np.ndarray:
 
 
 def _mapped(mol: Chem.Mol) -> Chem.Mol:
-    """A copy of `mol` whose atom i carries atom-map number i + 1."""
     out = Chem.Mol(mol)
     for a in out.GetAtoms():
         a.SetAtomMapNum(a.GetIdx() + 1)
@@ -92,7 +52,6 @@ def _mapped(mol: Chem.Mol) -> Chem.Mol:
 
 
 def _unmapped(smiles: str) -> tuple[str, Chem.Mol] | None:
-    """(canonical SMILES without atom maps, the parsed mapped molecule) of a product of a mapped seed."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -103,8 +62,6 @@ def _unmapped(smiles: str) -> tuple[str, Chem.Mol] | None:
 
 
 def _changed_atoms(seed: Chem.Mol, product: Chem.Mol) -> tuple[list[int], list[int], list[int]]:
-    """Seed atom indices (from the atom maps of `product`, made from `_mapped(seed)`) that lost a neighbour,
-    that gained a new (unmapped) atom, and that are on a bond whose order changed."""
     present = {a.GetAtomMapNum() - 1: a for a in product.GetAtoms() if a.GetAtomMapNum()}
     lost = sorted(i for i in present if any(nb.GetIdx() not in present for nb in seed.GetAtomWithIdx(i).GetNeighbors()))
     gained = sorted(i for i, a in present.items() if any(not nb.GetAtomMapNum() for nb in a.GetNeighbors()))
@@ -122,7 +79,6 @@ def _changed_atoms(seed: Chem.Mol, product: Chem.Mol) -> tuple[list[int], list[i
 
 def _site_envs(edit: Edit, seed_env: np.ndarray, lost: list[int], gained: list[int], changed: list[int],
                stripped_env: np.ndarray | None, to_host: int | None) -> list[tuple[int, ...]] | None:
-    """Per radius, the environments of the edit's site (see the module docstring); None if not identified."""
     if edit.kind == "attach" and len(gained) == 1:
         return [(seed_env[r, gained[0]],) for r in RADII]
     if edit.kind == "detach" and len(lost) == 1:
@@ -135,9 +91,6 @@ def _site_envs(edit: Edit, seed_env: np.ndarray, lost: list[int], gained: list[i
 
 
 def site_products(seed_smiles: str, edit: Edit) -> dict[str, tuple[int, ...]]:
-    """The products of `edit` on the seed (canonical SMILES, as `casmi.generate.edits.apply_edit` gives them),
-    each with its site keys, one per radius in `RADII` (`site_key`). A product made at several sites keeps the
-    smallest keys; one whose site is not identified is left out."""
     seed = Chem.MolFromSmiles(flat_smiles(seed_smiles) or "")
     if seed is None or not seed.GetNumAtoms():
         return {}
@@ -182,12 +135,10 @@ def site_products(seed_smiles: str, edit: Edit) -> dict[str, tuple[int, ...]]:
 
 
 def site_key(edit: Edit, radius: int, envs: tuple[int, ...]) -> int:
-    """The cell of an edit at a site described by `envs` at `radius`."""
     return _hash([EDIT_INDEX[edit.name], radius, *envs])
 
 
 def flat_smiles(smiles: str | None) -> str | None:
-    """Canonical SMILES without stereochemistry: the identity products and corpus structures are compared by."""
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if mol is None:
         return None
@@ -202,8 +153,6 @@ def _flat_chunk(smiles: list[str | None]) -> list[str | None]:
 
 
 def _route_chunk(tasks: list[tuple[str, str]]) -> list[tuple[str, int, str, int, int]]:
-    """(seed SMILES, edit index, product flat SMILES, key at radius 1, at radius 2) of every product of each
-    (seed SMILES, edit name) task."""
     RDLogger.DisableLog("rdApp.*")
     rows = []
     for seed, name in tasks:
@@ -217,7 +166,6 @@ def _route_chunk(tasks: list[tuple[str, str]]) -> list[tuple[str, int, str, int,
 
 
 def _iter_chunks(fn, items: list, workers: int, chunk: int, initializer=None, initargs=()):
-    """Bounded work and result buffering, including when one chemical task is unusually expensive."""
     parts = (items[i:i + chunk] for i in range(0, len(items), chunk))
     if workers <= 1:
         if initializer is not None:
@@ -241,7 +189,6 @@ def _map_chunks(fn, items: list, workers: int, chunk: int) -> list:
 
 
 def route_sites(tasks: pl.DataFrame, workers: int = 1, chunk: int = 64) -> pl.DataFrame:
-    """(seed_smiles, edit, product, key1, key2) of every product of the tasks (seed_smiles, edit_name)."""
     rows = _map_chunks(_route_chunk, list(tasks.select("seed_smiles", "edit_name").unique().iter_rows()), workers, chunk)
     return pl.DataFrame(rows, schema={"seed_smiles": pl.String, "edit": pl.Int32, "product": pl.String,
                                       "key1": pl.Int64, "key2": pl.Int64}, orient="row")
@@ -249,9 +196,6 @@ def route_sites(tasks: pl.DataFrame, workers: int = 1, chunk: int = 64) -> pl.Da
 
 @dataclass
 class EditPrior:
-    """Products and real products per cell (`level` 0: the edit, keyed by its index; 1, 2: the radius-1 and
-    radius-2 site), and the counted real routes and sampled seeds (flat SMILES), for leaving a route out."""
-
     cells: pl.DataFrame
     real_routes: pl.DataFrame
     seeds: pl.DataFrame
@@ -295,11 +239,6 @@ def _count_chunk(seeds: list[str]):
 
 
 def count_edits(seeds: list[str], members: list[str], workers: int = 1) -> EditPrior:
-    """Stream sufficient statistics over all edits; never retain the enormous generated route table.
-
-    Count once per stereo-free (seed, edit, product). The same canonical seed representation is used
-    for route scoring, so self-contribution subtraction removes precisely the counted route.
-    """
     seed_flat = sorted(set(_map_chunks(_flat_chunk, seeds, workers, 4096)) - {None})
     members = sorted(set(members) - {None})
     cells, real = Counter(), []
@@ -322,7 +261,6 @@ def count_edits(seeds: list[str], members: list[str], workers: int = 1) -> EditP
 
 
 def _requested_chunk(tasks: list[tuple[str, str, list[str]]]):
-    """Regenerate a task once, returning only requested products rather than all of its rivals."""
     RDLogger.DisableLog("rdApp.*")
     rows = []
     for seed, name, requested in tasks:
@@ -337,8 +275,6 @@ def _requested_chunk(tasks: list[tuple[str, str, list[str]]]):
 
 
 def edit_scores(routes: pl.DataFrame, prior: EditPrior, workers: int = 1) -> pl.DataFrame:
-    """`edit_prec` and `site_prec` of each route (seed_smiles, edit_name, smiles: the product), in its order;
-    null where the route does not regenerate the product."""
     routes = routes.with_row_index("_row")
     flat = pl.DataFrame({"smiles": (s := routes["smiles"].drop_nulls().unique()).to_list()}, schema={"smiles": pl.String}).with_columns(
         product=pl.Series(_map_chunks(_flat_chunk, s.to_list(), workers, 4096), dtype=pl.String))
@@ -380,11 +316,6 @@ def edit_scores(routes: pl.DataFrame, prior: EditPrior, workers: int = 1) -> pl.
 
 def pool_routes(pool: pl.DataFrame, generated: pl.DataFrame | None, guided: pl.DataFrame | None,
                 seed_smiles: pl.DataFrame) -> dict[str, pl.DataFrame]:
-    """Per route (`ROUTES`), (qid, ik14, seed_smiles, edit_name, smiles) of the candidates `pool` (qid, ik14)
-    by the provenance the pool keeps: the NP-seeded route from the best-studied seed (as
-    `casmi.eval.pool.generated_structures` picks it, from `casmi.generate.pipeline.generate`'s table) and the
-    guided route (`casmi.generate.guided`'s table, one row per product). `seed_smiles` is (seed_ik14,
-    seed_smiles)."""
     keys = pool.select("qid", "ik14")
     out = {}
     if generated is not None:
@@ -406,7 +337,6 @@ def pool_routes(pool: pl.DataFrame, generated: pl.DataFrame | None, guided: pl.D
 
 
 def pool_scores(pool: pl.DataFrame, routes: dict[str, pl.DataFrame], prior: EditPrior, workers: int = 1) -> pl.DataFrame:
-    """(qid, ik14, `EDIT_SCORES`) of the candidates `pool` (qid, ik14), in its order (`pool_routes`)."""
     out = pool.select("qid", "ik14")
     for name in ROUTES:
         cols = [f"edit_prec_{name}", f"site_prec_{name}"]
@@ -422,11 +352,6 @@ def pool_scores(pool: pl.DataFrame, routes: dict[str, pl.DataFrame], prior: Edit
 
 
 def _identity_composition_chunk(smiles: list[str]) -> list[str | None]:
-    """Heavy-element composition: invariant to tautomerism, protonation, isotopes and metal disconnection.
-
-    An exact heavy graph is too restrictive: InChI disconnects metal bonds, so a covalent salt and
-    the disconnected ions can share a metric key despite different heavy-atom connectivity.
-    """
     RDLogger.DisableLog("rdApp.*")
     out = []
     for smi in smiles:
@@ -440,7 +365,6 @@ def _identity_composition_chunk(smiles: list[str]) -> list[str | None]:
 
 
 def corpus(structures: Path, exclude: set[str], queries: Path | None = None, workers: int = 1) -> pl.DataFrame:
-    """(ik14, smiles) of the COCONUT/LOTUS structures, without the InChIKey first blocks `exclude`."""
     member = pl.col("in_coconut").fill_null(False) | pl.col("in_lotus").fill_null(False)
     nat = (pl.scan_parquet(structures).filter(member).select("ik14", "smiles", "formula")
             .filter(~pl.col("ik14").is_in(pl.Series(sorted(exclude), dtype=pl.String).implode()))
@@ -465,7 +389,6 @@ def corpus(structures: Path, exclude: set[str], queries: Path | None = None, wor
 
 
 def eval_truth_keys(queries: Path, structures: Path) -> set[str]:
-    """Every standard InChIKey first block of the eval truths: their records' and their SMILES'."""
     q = pl.read_parquet(queries, columns=["key", "smiles"])
     records = pl.read_parquet(structures, columns=["key", "train_ik14s"]).join(q.select("key"), on="key", how="semi")
     keys = set(records.explode("train_ik14s")["train_ik14s"].drop_nulls().to_list())

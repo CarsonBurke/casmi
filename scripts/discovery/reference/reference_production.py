@@ -1,5 +1,3 @@
-"""Production-only measured inventory. No local grade, role-specific data or query metadata."""
-
 import json
 from pathlib import Path
 

@@ -1,10 +1,3 @@
-"""Bounded unseeded trajectory search on integer C/N/O drawings.
-
-Elements are zero-based 0,1,2 for C,N,O. The primary state is the list of
-bond *units*. A double bond has two entries. Every local move conserves the
-total, so respecting endpoint capacities preserves the hydrogen inventory.
-"""
-
 from __future__ import annotations
 
 from itertools import combinations_with_replacement
@@ -27,11 +20,6 @@ MAX_N = 22
 
 @njit(cache=True)
 def _ring(i, neigh, count, mask):
-    """Shortest simple cycle through i up to length six, or zero.
-
-    A cycle through the center is a path between two neighbors after dropping
-    the center. The shortest paths of lengths 1,2,3,4 suffice.
-    """
     best = 7
     keep = ~(1 << i)
     for p in range(count[i]):
@@ -61,7 +49,6 @@ def _ring(i, neigh, count, mask):
 
 @njit(cache=True)
 def _codes(z, g, out):
-    """Emit at most 10*n factor indices. Negative length means invalid."""
     n = len(z)
     neigh = np.empty((n, 4), np.int32)
     count = np.zeros(n, np.int32)
@@ -165,7 +152,6 @@ def _tree(z, bonds):
 
 @njit(cache=True)
 def _walk(z, g, weights, steps, snapshots, learn):
-    """In training retain geometric perturbation distances. In search retain a best state."""
     n = len(z)
     start, end = np.empty(2 * n, np.int32), np.empty(2 * n, np.int32)
     m = 0
@@ -277,7 +263,6 @@ def _draw(z, bonds, weights, trajectories, steps, seed):
 
 
 def draw(formula, weights, *, trajectories, steps, seed):
-    """Return element types, paired starts and optima, accept count and init attempts."""
     if len(formula) != 4 or any(type(x) is not int or x < 0 for x in formula):
         raise ValueError("expected four C,H,N,O counts")
     c, h, n, o = formula

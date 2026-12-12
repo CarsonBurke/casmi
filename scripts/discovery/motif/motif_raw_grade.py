@@ -1,5 +1,3 @@
-"""Report all raw acquisition outcomes after both score tapes and prefixes are frozen."""
-
 from __future__ import annotations
 
 import argparse
@@ -125,7 +123,7 @@ def individual(target, arms):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     for name in ("issue", "fit", "order"):
         parser.add_argument("--" + name, required=True)
     opts = parser.parse_args()

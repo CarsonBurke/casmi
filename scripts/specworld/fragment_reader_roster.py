@@ -1,5 +1,3 @@
-"""Open ranker-union's sealed SpecReader roster for Arm A without building proposals."""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +26,6 @@ class FoldRoster:
 
 
 def check_offsets(owners, negatives):
-    """Verify that each signed owner range addresses exactly its deduplicated slate."""
     counts = owners["negative_count"].to_numpy().astype(np.int64)
     offsets = np.r_[0, counts.cumsum()]
     actual = owners["negative_offset"].to_numpy()
@@ -45,7 +42,6 @@ def check_offsets(owners, negatives):
 
 
 def open_fold(data: Path, folder: Path, fold: int, *, development: bool = False) -> FoldRoster:
-    """Check the published producer receipts, every physical owner and the forbidden exact keys."""
     if fold not in range(4) or (development and fold != 0):
         raise ValueError("development input is restricted to V4 fold 0")
     stamp = check_unsealed(folder / "manifest.json")
@@ -111,7 +107,6 @@ NEAR_FIRST_FORMAT_KEYS = ("folds", "outputs", "native")
 
 
 def near_first_validation(data: Path, stage: Path = NEAR_FIRST) -> pl.DataFrame:
-    """Arm B's validation family anchors, closed under the signed family/copy components (Arm C's 6,154)."""
     info = json.loads(check_unsealed(data / stage / "manifest.json").read_text())
     anchors = pl.read_parquet(require_digest(check_unsealed(data / stage / "validation-owners.parquet"),
                                              info["outputs"]["validation-owners.parquet"]), columns=["qid"])
@@ -127,10 +122,6 @@ def near_first_validation(data: Path, stage: Path = NEAR_FIRST) -> pl.DataFrame:
 
 def open_near_first(data: Path, fold: int, depth: int, validation_depth: int,
                     stage: Path = NEAR_FIRST) -> tuple[pl.DataFrame, dict]:
-    """Arm B's near-first same-formula rivals as imported by Arm C, nearest `depth` per owner.
-
-    Validation owners keep `validation_depth` so the bank also holds the nearest-63 proxy cell. `position` is the
-    row in the sealed stage file and `rank` the near-first order (WL radius-2 Jaccard to the truth, descending)."""
     stamp = check_unsealed(data / stage / "manifest.json")
     info = json.loads(stamp.read_text())
     name = f"fold-{fold}.parquet"
@@ -148,7 +139,7 @@ def open_near_first(data: Path, fold: int, depth: int, validation_depth: int,
 def main() -> None:
     import argparse
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--fold", type=int, choices=range(4), required=True)

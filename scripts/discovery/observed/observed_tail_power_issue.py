@@ -1,5 +1,3 @@
-"""Measure full-scan physical evidence without access to answers or scored decisions."""
-
 from __future__ import annotations
 
 import argparse
@@ -56,7 +54,6 @@ def proof():
 
 
 def control(v, two, split):
-    """Empty increment or an exact 48+48 partition with unchanged scan counts."""
     n, k = v.index.shape
     count = n if split else 0
     origin = np.arange(count, dtype=np.int32)
@@ -292,7 +289,7 @@ def load(pin, role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--profile", action="store_true")
     with usage.Scope() as scope:
         issue(parser.parse_args().profile, scope)

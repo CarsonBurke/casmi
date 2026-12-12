@@ -1,5 +1,3 @@
-"""Immutable, role-local gather of site tensors for the issued physical menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -55,7 +53,6 @@ def _header(role):
 
 
 def _partition(sid):
-    """Give padding a row even on menus with no padding. Verify every inversion."""
     require(sid.dtype == np.int32 and sid.ndim == 2 and np.all(sid >= -1), "invalid structure addresses")
     unique, back = np.unique(sid, return_inverse=True)
     index = back.reshape(sid.shape).astype("<i4")
@@ -171,7 +168,6 @@ def _load(root, pin, header):
 
 
 def load(role):
-    """Open a verified immutable role projection. Neither role imports the other's menus."""
     from scripts.discovery import rel_sites_release
 
     header = _header(role)
@@ -180,7 +176,7 @@ def load(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=rel_issue.POPULATION)
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()

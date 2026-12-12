@@ -1,5 +1,3 @@
-"""Issue reference-free power allocation controls on the complete fitted and held menus."""
-
 from __future__ import annotations
 
 import argparse
@@ -119,7 +117,7 @@ def load(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("fit", "receiver"))
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()

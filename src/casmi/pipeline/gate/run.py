@@ -1,19 +1,3 @@
-"""Cross-fit the write gate by truth-formula fold and read it on the bench against the archived .510 order.
-
-    python -m casmi.gate.run /abs/data/bench/v3 --out /abs/data/tmp/gate_20261120
-
-Variants differ only in the query evidence the channel offsets read (`casmi.gate.data.GROUPS`):
-  const    no query evidence: one global split of mass between catalogue, writes and neither
-  full     every group
-  nomem    every group but catalogue membership, popularity and retrieval provenance
-  member   membership alone (how far the shortcut goes by itself)
-Each is cross-fitted over truth-formula folds; `*_lopo` instead leaves a whole panel out (a different lab and
-selection, the closest offline stand-in for a fresh test lab). L2 comes from inner formula folds on each split's
-training queries. Outputs per variant:
-held-out log P for every bench row (NaN outside the release's ordered rows), the gate per query, coefficients,
-and paired query-bootstrap reads per panel and class.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +38,6 @@ PREVALENCE = (0.02, 0.05, 0.10, 0.20, 0.30, 0.50)
 
 
 def lists_for(items: Items, columns: tuple[str, ...], train: np.ndarray) -> model.Lists:
-    """Standardised evidence; centring and scale from the training queries (and their write items) only."""
     h = items.h.select(columns).to_numpy() if columns else np.zeros((len(items.h), 0))
     mu, sd = h[train].mean(0), h[train].std(0)
     h = (h - mu) / np.where(sd > 0, sd, 1.0)
@@ -66,7 +49,6 @@ def lists_for(items: Items, columns: tuple[str, ...], train: np.ndarray) -> mode
 
 
 def choose_l2(lists: model.Lists, folds: np.ndarray, train: np.ndarray) -> tuple[float, dict]:
-    """The L2 strength with the best inner held-out NLL, the inner folds being `folds` restricted to `train`."""
     inner = {}
     for l2 in L2_GRID:
         nll = []
@@ -86,7 +68,6 @@ def formula_splits(items: Items) -> list[Split]:
 
 
 def panel_splits(items: Items) -> list[Split]:
-    """Leave one panel (lab and selection) out; training also drops every query sharing a truth formula with it."""
     panel = items.queries["panel"].to_numpy()
     formula = items.queries["truth_formula"].to_numpy()
     out = []
@@ -100,8 +81,6 @@ SPLITS = {"formula": formula_splits, "panel": panel_splits}
 
 
 def heldout(items: Items, columns: tuple[str, ...], splits: str) -> dict:
-    """Held-out log P of every item: each split fits on its training queries (L2 by inner formula folds there) and
-    predicts its held-out ones, which partition the queries."""
     folds = items.queries["fold"].to_numpy()
     n = len(folds)
     lp_cat, lp_w, lp_null = np.full(len(items.cat_q), np.nan), np.full(len(items.w_q), np.nan), np.full(n, np.nan)
@@ -150,8 +129,6 @@ def row_scores(items: Items, total: int, lp_cat: np.ndarray, lp_w: np.ndarray) -
 
 
 class Reader:
-    """Per-query RR@25 for packed row scores, through the bench's read cache (roster `all`)."""
-
     def __init__(self, bench: Bench):
         self.mask = bench.row_mask("all")
         self.projection = [np.load(bench.read_cache / f"all_{name}.npy", mmap_mode="r")
@@ -165,7 +142,6 @@ class Reader:
 
 
 def paired(a: np.ndarray, b: np.ndarray, cells: pl.DataFrame, weights: np.ndarray | None = None) -> list[dict]:
-    """Mean of a - b per panel and class with a stratified paired query bootstrap (the bench's own when unweighted)."""
     out = []
     groups = [("all", None, np.ones(len(a), bool))]
     for panel in ("pub", "np", "e180"):
@@ -204,7 +180,7 @@ def weighted_interval(d: np.ndarray, w: np.ndarray, strata: np.ndarray) -> tuple
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("pack", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--tasks", nargs="+", help="variant:formula|panel subset of TASKS (default: all)")
@@ -268,8 +244,6 @@ def main() -> None:
 
 
 def oracle_and_permutation(items, reader, total, absent, cells, fitted, rr, report) -> None:
-    """A per-query oracle over one scalar shift of the write channel on the full model's held-out scores, and the
-    full model's reliance on its membership columns."""
     full = fitted["full"]
     grid = np.concatenate([np.linspace(-15, 15, 31), [-np.inf]])
     oracle = np.full(len(cells), -1.0)
@@ -303,9 +277,6 @@ def calibration(p: np.ndarray, label: np.ndarray, cells: pl.DataFrame) -> list[d
 
 
 def prevalence_reads(items, reader, total, fitted, rr, absent, cells) -> list[dict]:
-    """Dev queries reweighted to a target share of absent-from-catalogue truths, as trained and with the gate's odds
-    corrected to that share (a known-prior label-shift correction from each split's own training share). The
-    reweighting keeps dev's panel mix within each label, so it moves prevalence, not the evidence's distribution."""
     base = absent.mean()
     out = []
     for target in PREVALENCE:
@@ -328,8 +299,6 @@ def prevalence_reads(items, reader, total, fitted, rr, absent, cells) -> list[di
 
 
 def permutation_read(items, reader, total, absent, cells, fits) -> dict:
-    """Refit nothing: shuffle the membership columns across held-out queries within each fold and re-read the
-    full model's fold fits, to see how much of its held-out fit and RR rests on them."""
     rng = np.random.default_rng(0)
     folds = cells["fold"].to_numpy()
     columns = VARIANTS["full"]

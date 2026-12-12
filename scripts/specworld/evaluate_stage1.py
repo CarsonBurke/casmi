@@ -1,5 +1,3 @@
-"""Frozen SpecWorld Stage 1 full-formula and acquisition-permutation readouts."""
-
 from __future__ import annotations
 
 import argparse
@@ -173,7 +171,6 @@ def load_roster(inputs, analog_panels=None):
 
 
 def checkpoint_trunks(payload):
-    """Restore only the shared encoders, independently of the checkpoint's downstream heads."""
     fmt = payload.get("format")
     if fmt not in {FORMAT, JOINT_FORMAT}:
         raise ValueError(f"unsupported SpecWorld retrieval checkpoint format: {fmt!r}")
@@ -319,7 +316,6 @@ def rank_slice(scores, ident, num_ids, truth):
 
 
 def freeze_truth_rows(catalogue, requests):
-    """Resolve the small truth-equivalence projection before scoring any slice."""
     bags = [b for group in requests.values() for b in group]
     skeleton = skeletons([b["truth_smiles"] for b in bags], workers=2)
     for bag, skel in zip(bags, skeleton, strict=True):
@@ -402,7 +398,6 @@ def result_row(bag, count, better, tied, rr, control=None):
 
 
 def fixed_scores(model, panel, *acquisitions):
-    """Reuse graph slots when the same physical drawings are read under a different acquisition."""
     views = [
         (lane.name, lane.spectra, dict(lane.bags.select("bag_id", "spectra").iter_rows()))
         for lane in (panel, *acquisitions)
@@ -551,7 +546,7 @@ def evaluate(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--check-inputs", action="store_true", required=True)
     parser.parse_args()
     preflight()

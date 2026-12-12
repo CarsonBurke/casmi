@@ -1,5 +1,3 @@
-"""C3 novel-structure proposal modules."""
-
 from casmi.c3.analog_delta_m import (
     BIOSYNTHETIC_OPS,
     BIOSYNTHETIC_OP_NAMES,

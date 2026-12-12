@@ -1,5 +1,3 @@
-"""Buffer contracts common to direct, prefetched and subset scoring."""
-
 import numpy as np
 import pytest
 import torch

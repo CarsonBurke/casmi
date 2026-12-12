@@ -1,14 +1,3 @@
-"""Library coverage of a structure's chemical neighbourhood: Morgan Tanimoto to its nearest training-library
-structure other than itself (by metric key).
-
-Analog evidence (`casmi.analogs`), and the inverse model's knowledge of a compound family, are only as good
-as the library's coverage of the truth's neighbourhood. Eval C2/C3 truths are structures that have public
-spectra (withheld for the eval), and such structures come in deposited series whose other members stay in
-the library: median coverage 0.80 (`np`) and 0.74 (`pub`). A test C2 structure has no public spectra by
-definition; COCONUT/LOTUS structures without spectra have median coverage 0.52 (`casmi.studies.c2_reference`).
-`casmi.eval.report` reweights eval queries by it.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -32,7 +21,6 @@ def _popcount(x: np.uint64) -> int:
 
 @njit(parallel=True, cache=True)
 def _nearest(q: np.ndarray, lib: np.ndarray, q_key: np.ndarray, lib_key: np.ndarray) -> np.ndarray:
-    """Per query row, the best Tanimoto to a library row with a different key."""
     lib_bits = np.zeros(len(lib), np.int64)
     for j in prange(len(lib)):
         for w in range(lib.shape[1]):
@@ -57,8 +45,6 @@ def _nearest(q: np.ndarray, lib: np.ndarray, q_key: np.ndarray, lib_key: np.ndar
 
 
 def library_coverage(smiles: list[str], keys: list[str | None], workers: int = 16) -> np.ndarray:
-    """Tanimoto of each structure to its nearest training-library structure with a different metric key
-    (`keys`; None for structures that cannot be in the library, which then compare against all)."""
     structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles"])
     codes = {k: i for i, k in enumerate(structures["key"].unique().sort().to_list())}
     lib_key = structures["key"].replace_strict(codes, return_dtype=pl.Int64).to_numpy()

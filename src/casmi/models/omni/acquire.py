@@ -1,40 +1,3 @@
-"""Acquisition augmentation: each training spectrum read, per step, as another acquisition might have recorded it.
-
-What an acquisition does to a spectrum, in its order: intensities scatter (shot noise, ion statistics), a peak is
-detected with a probability rising with its intensity (soft near a threshold t, hard as the width goes to 0, which
-is a detection floor), and an export keeps at most its k strongest. A variant applies all three to the pack's peaks
-(its strongest 128, in m/z order), then normalises the weights again (intensity ** PEAK_POWER, summing to 1).
-
-Detection is already explicit in the model (kinetics emission): its floor is the weakest kept peak's weight plus a
-learned shift per (domain, cut) (`forward.kinetics`, `_row_logits`), and a predicted ion below it is censored, not
-charged as absent (`_detected`). A variant raises that floor with its peaks, so the model reads the acquisition it
-is given; augmentation teaches the rest of the network (the peak gate, Q) the pairs a single acquisition cannot:
-the same structure under another detection process.
-
-Prior (`Prior`). Per spectrum and step: a threshold t, a width (decades, 0 a hard floor), a cap k and an intensity
-scatter s. A variant's floor is the larger of the spectrum's own and t, and its count the smaller of its own and k,
-so t and k are drawn to match: the variants' weakest peaks and peak counts are distributed as a target set records
-its own (`Prior.matched`, from the target's quantiles: hidden-test or rehearsal statistics) where a removal can get
-there, and as recorded where it cannot (a denser, lower-floor target than training: no floor or cap at all). A target
-that is training itself draws neither. With probability `broad` they are drawn log-uniformly over wide ranges
-instead (coverage of acquisitions neither set shows). The share of spectra read as recorded follows from the prior
-against each spectrum (kgroups at broad .25, any of training, W1 or Enveda-S1 as target: .73-.75 keep their peak
-set, mean peaks 67 -> 54.5; data/tmp/omniscale_20261120/acq_emergent.log).
-
-Raw counts. The cut flag (raw > kept peaks) and Q's raw count follow the variant. A spectrum the pack cut has source
-peaks past its 128, all weaker than its kept ones: its count curve (`build`: per spectrum, the source store's peaks
-at or above each of `GRID`'s relative intensities, `DegradedSpectra`'s float32 compare) gives how many of them the
-variant's detection keeps (in expectation, rounded at random). A cap that bites is the whole recording (exact,
-not cut: `DegradedSpectra`'s rule); a store holding a spectrum at its 512-peak limit whose variant loses none of its
-peaks stays 513.
-
-Every candidate of a list reads the same variant of a spectrum (the draw is a function of seed, step and spectrum),
-and a variant only removes peaks, so the base plan's capacities bound every batch. Not drawn: added noise peaks and
-m/z scatter, which add or move peaks and so edges the plan never counted.
-
-  python -m casmi.omni.acquire --spectra data/e2s/kgroups/spectra --out data/e2s/acq/kgroups     (CPU, chunked)
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,8 +17,6 @@ CHUNK = 1 << 15
 
 
 def _segments(off: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Entries of spectra `ids` (each non-empty) in a CSR column with offsets `off`: their indices, each spectrum's
-    start within them and its length."""
     a, n = off[ids], off[ids + 1] - off[ids]
     assert (n > 0).all(), "a kept spectrum without peaks"
     start = np.r_[0, np.cumsum(n)[:-1]]
@@ -63,8 +24,6 @@ def _segments(off: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray,
 
 
 def build(spectra: Path, out: Path, store: Path | None = None, chunk: int = CHUNK, log=print) -> dict:
-    """The count curves of the pack at `spectra` (kept spectra; zeros elsewhere), from the `SpectrumStore` at `store`
-    (default the corpus's; rows aligned), into `out` (curve.npy, acquire.json), which must not exist."""
     from casmi.e2s.kpack import PackedSpectra
     from casmi.spectra import CORPUS
 
@@ -102,8 +61,6 @@ NO_FLOOR, NO_CAP = 1e-300, 1 << 30
 
 
 def _cdf(q: dict, x: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    """The CDF at `x` of a distribution given by quantiles `q` (probability -> value), piecewise linear between
-    them and out to probability 0 at `lo` and 1 at `hi`."""
     p = np.array(sorted(float(k) for k in q))
     v = np.array([float(q[k]) for k in sorted(q, key=float)])
     return np.interp(x, np.r_[lo, v, hi], np.r_[0.0, p, 1.0])
@@ -115,11 +72,6 @@ def _quantiles(x: np.ndarray, q: dict) -> dict:
 
 @dataclass(frozen=True, eq=False)
 class Prior:
-    """The acquisition prior (module docstring). The matched part: a drawn floor y with CDF `floor_cdf` on
-    `FLOOR_X` (mass below its first point: no floor), a cap with survival `cap_sf` (P(cap >= k) for k = 1, 2, ...;
-    past its end: no cap). The default matches training to itself: no floor, no cap. `broad`: the share drawn
-    log-uniformly over `floor_range` and `cap_range` instead."""
-
     floor_cdf: np.ndarray = field(default_factory=lambda: np.ones(len(FLOOR_X)))
     cap_sf: np.ndarray = field(default_factory=lambda: np.ones(1))
     broad: float = 0.25
@@ -141,14 +93,6 @@ class Prior:
     @classmethod
     def matched(cls, target: dict, curve: np.ndarray, kept: np.ndarray, train: dict | None = None,
                 sample: int | None = None, **kw) -> Prior:
-        """The prior whose matched part reads training spectra as the target set records its own: `target`'s
-        quantiles of log10 (weakest peak / base peak) ("log10_rmin") and of peak counts ("peaks"), `acq_stats.py`'s
-        per-set record. A variant's floor is the larger of a spectrum's own and the drawn y, so the CDF of y is the
-        target's over training's (`train`, default `TRAIN_FLOOR`; the CDF of a maximum of independent draws is the
-        product), made a CDF from the right (where the target's floors are lower than training's no floor can
-        reach them: the variant stays as recorded). The cap likewise: its survival is the target's peak counts'
-        over training's after the drawn floors (simulated through the count curves `curve` of the `kept` spectra; both read through their quantiles at the target's probabilities, so a target that is
-        training draws no cap; `sample` of them, default all), made a survival function from the left."""
         train = TRAIN_FLOOR if train is None else train
         lo = min(min(target["log10_rmin"].values()), min(train.values())) - 1.0
         f_trn = _cdf(train, FLOOR_X, lo, 0.0)
@@ -170,8 +114,6 @@ class Prior:
         return cls(floor_cdf=floor_cdf, cap_sf=cap_sf, **kw)
 
     def summary(self) -> dict:
-        """The matched part in brief: its no-floor and no-cap shares and the quantiles of the floors and caps it
-        does draw."""
         u = np.linspace(0.0005, 0.9995, 1999)
         y, c = _floors(self.floor_cdf, u), _caps(self.cap_sf, u)
         y, c = np.log10(y[y > NO_FLOOR]), c[c < NO_CAP]
@@ -182,8 +124,6 @@ class Prior:
                 "scatter_max": self.scatter_max}
 
     def draw(self, spec: np.ndarray, step: int) -> dict[str, np.ndarray]:
-        """Each spectrum's variant at step `step`: threshold t (relative), width (decades), cap k, scatter s, and
-        the key its per-peak draws hash from."""
         spec = np.asarray(spec, np.int64)
         key = _key(self.seed, step, spec)
         u = [_uniform(key, j) for j in range(6)]
@@ -196,21 +136,16 @@ class Prior:
 
 
 def _floors(cdf: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Inverse-CDF floors (relative intensities) of uniforms `u`; `NO_FLOOR` below the CDF's first point."""
     i = np.searchsorted(cdf, u, side="left")
     return np.where(u < cdf[0], NO_FLOOR, 10.0 ** FLOOR_X[np.minimum(i, len(FLOOR_X) - 1)])
 
 
 def _caps(sf: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Caps of uniforms `u` from a survival function over k = 1, 2, ...: the largest k with P(cap >= k) >= u;
-    `NO_CAP` past its end."""
     n = np.searchsorted(-sf, -u, side="right")
     return np.where(n >= len(sf), NO_CAP, n).astype(np.int64)
 
 
 def _count_above(curve: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Per spectrum (its count curve) its source peaks at or above relative intensity `y`, interpolated in log
-    intensity between the grid's points (the whole curve's first point below it)."""
     g = np.clip((np.log10(y) - np.log10(GRID[0])) / (np.log10(GRID[1]) - np.log10(GRID[0])), 0, len(GRID) - 1)
     a = np.floor(g).astype(np.int64)
     b = np.minimum(a + 1, len(GRID) - 1)
@@ -219,7 +154,6 @@ def _count_above(curve: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 def _mix(x: np.ndarray) -> np.ndarray:
-    """splitmix64's finaliser, elementwise on uint64."""
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
     return x ^ (x >> np.uint64(31))
@@ -232,14 +166,12 @@ def _key(seed: int, step: int, spec: np.ndarray) -> np.ndarray:
 
 
 def _uniform(key: np.ndarray, j: int) -> np.ndarray:
-    """The j-th uniform in [0, 1) of each key."""
     with np.errstate(over="ignore"):
         return (_mix(key + np.uint64(j + 1) * np.uint64(0xD1B54A32D192ED03)) >> np.uint64(11)).astype(np.float64) * 2.0**-53
 
 
 @njit(cache=True, nogil=True, inline="always")
 def _u(key, j):
-    """`_uniform`'s draw for one key (uint64 arithmetic wraps)."""
     x = key + np.uint64(j + 1) * np.uint64(0xD1B54A32D192ED03)
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
@@ -249,8 +181,6 @@ def _u(key, j):
 
 @njit(cache=True, nogil=True, inline="always")
 def _detect(x, lt, width):
-    """The probability a peak at log10 relative intensity `x` is detected at threshold `lt` (log10) and `width`
-    (decades; 0 a hard floor)."""
     if width == 0:
         return 1.0 if x >= lt else 0.0
     return 1.0 / (1.0 + math.exp(-(x - lt) / width))
@@ -258,11 +188,6 @@ def _detect(x, lt, width):
 
 @njit(cache=True, nogil=True)
 def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, power, max_peaks):
-    """Each of the first `ns` slots' variant, in place: the slots' peaks (concatenated in slot order, `s_peaks`
-    each) compacted to the kept ones with their weights normalised again (a slot that keeps all its peaks unscattered
-    keeps its weights as they are), `s_peaks` and the raw counts `raw` (None: none shipped) rewritten; entries past
-    the new total zeroed. Draws by index (`_u`): 0-5 the spectrum's own (`Prior.draw`), 16 + 2j and 17 + 2j peak j's
-    scatter normal, 1000 + j its detection, 999 the tail's rounding."""
     inv = 1.0 / power
     lg = np.log10(grid)
     src, dst = 0, 0
@@ -347,17 +272,11 @@ def _apply(p_mz, p_w, s_peaks, raw, ns, curve, grid, t, width, k, scatter, key, 
 
 @dataclass(frozen=True)
 class Acquire:
-    """The augmentation a training collator applies (`omni.data.OmniCollator`): the prior and the count curves of
-    the pack it reads."""
-
     prior: Prior
     curve: np.ndarray
 
     @classmethod
     def load(cls, curves: Path, source: Path, target: str | None = None, **kw) -> Acquire:
-        """The count curves at `curves`, asserted built from the spectra pack at `source`, and the prior matched to
-        the target set `target` (FILE[:SET]: a JSON of its quantiles, or of such records by set, `Prior.matched`;
-        None: training's own) with `kw`."""
         from casmi.e2s.kpack import PackedSpectra
 
         info = json.loads((curves / "acquire.json").read_text())
@@ -372,7 +291,6 @@ class Acquire:
         return cls(Prior.matched(record[key] if key else record, curve, kept, **kw), curve)
 
     def __call__(self, v: dict, slot_spec: np.ndarray, step: int, has_raw: bool) -> None:
-        """Step `step`'s variants of a collated buffer's spectrum slots (`write_slots`' layout), in place."""
         from casmi.data.corpus import MAX_PEAKS
 
         if step < 0:

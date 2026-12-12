@@ -1,5 +1,3 @@
-"""Enforce physical contributor deletion and bind all paired outputs before grading."""
-
 from __future__ import annotations
 
 import json
@@ -81,7 +79,6 @@ def worker(folder):
 
 
 def model_index(masks, keep):
-    """No fallback to control weights. The eligibility set must match exactly."""
     hits = np.flatnonzero((masks[:-1] == keep).all(axis=1))
     require(len(hits) > 0, "no model for eligibility")
     return int(hits[0])

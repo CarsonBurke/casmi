@@ -1,5 +1,3 @@
-"""Small synthetic tests for training-support and held-roster invariants."""
-
 from types import SimpleNamespace
 
 import numpy as np

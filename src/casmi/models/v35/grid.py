@@ -1,5 +1,3 @@
-"""Reorder one complete V34 Forward block for V35 and restore every slot vote."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -24,7 +22,6 @@ def _array(value, shape):
 
 
 def _ions(obs, source, target):
-    """Gather consecutive runs directly, with one index per peak and no padded axis."""
     if not len(obs):
         return obs
     lengths = np.diff(target)
@@ -38,11 +35,6 @@ def _ions(obs, source, target):
 
 
 def project(block: Block, grid, stride: int):
-    """Give the model unique scan-major rows and a map from every requested vote.
-
-    Acquisitions can have sparse IDs. The start vector implicitly numbers them
-    densely, retaining ascending graph order within each acquisition.
-    """
     position = restore(grid, block.ids, block.rows, stride)
     n = len(grid.scan_ids)
     off = grid.off
@@ -80,7 +72,6 @@ def project(block: Block, grid, stride: int):
 
 
 def means(scores, off, order):
-    """Mean in caller acquisition order, with NaN only for slots with no scans."""
     if (
         scores.keys() != set(ARMS)
         or off.dtype != np.int64

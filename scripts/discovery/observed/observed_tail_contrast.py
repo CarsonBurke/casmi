@@ -1,10 +1,3 @@
-"""Candidate-specific support in unanchored recurrent components.
-
-Bits of passband() are fixed across candidate and shift. Direct and loss
-residuals use the measured-minus-predicted sign. Their sum is conserved
-by both symmetric displacement controls. No scores or labels are required.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -36,7 +29,6 @@ def _ticks(hit, first):
 
 @njit(cache=True, inline="always")
 def passband(hit, m, pmz, product_correction=0.0, parent_correction=0.0):
-    """Return uint16 response bits on one K1/K2 byte row, using corrections in Da."""
     direct = _ticks(hit, 4)
     loss = _ticks(hit, 6)
     dx = 5e-6 * m

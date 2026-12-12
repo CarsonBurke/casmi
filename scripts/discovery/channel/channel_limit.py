@@ -1,5 +1,3 @@
-"""Retrospective source-price limits with fixed within-route order and full owner coverage."""
-
 from __future__ import annotations
 
 import json
@@ -13,12 +11,6 @@ from scripts.discovery.loss_atlas import TARGET, load
 
 
 def frontier(start, truth, gen, scores, weights):
-    """Evaluate every open interval between distinct price events in O(rows log rows).
-
-    Fix the tie window around the original truth score. Entering a tie and
-    leaving it are two separate events, even in multiway ties. Compute each
-    owner's rank changes locally and then merge simultaneous price events.
-    """
     entries = []
     initial = np.zeros(len(start))
     oracle = np.zeros(len(start))

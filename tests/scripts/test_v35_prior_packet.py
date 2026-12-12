@@ -1,5 +1,3 @@
-"""Synthetic contract and differential tests for the live prior controls."""
-
 import hashlib
 import json
 

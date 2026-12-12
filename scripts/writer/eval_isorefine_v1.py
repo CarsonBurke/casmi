@@ -1,26 +1,3 @@
-"""Stage 3: Decisive Strictly-Blind Evaluation & Kill-Gate Benchmark for `IsoRefine v1`.
-
-Evaluates head-to-head at matched `<= 16` and `<= 32` unique `metric_key` proposals/query (strictly
-excluding input seed keys!) across all 4 Track H panels:
-  1. Exact 28 one-edit `z_np` witnesses (where raw `Atom-pLDDT` 2-switch & `error-map-v1` got `0/28`),
-  2. All `204` clean `z_np` queries (total hits, heavy `>= 500 Da` hits, NEW hits beyond `SpecGen v4`),
-  3. `W1 C3/np` (`97q` total AND the exact `83` 1-edit subset where `Atom-pLDDT` 2-switch got `10/17/24` @16/32/64),
-  4. `enveda-np-examples` (`250q`, masked-truth: truth key removed from DB candidates before seeding!).
-
-Strictly blind protocol:
-  - Uses ONLY the blind formula of the Top-1 remaining DB candidate (ZERO oracle formula leakage!).
-  - Seeds from Top-4 `SpecUni v29`-ranked remaining same-formula DB candidates + `Atom-pLDDT` wrong-atom map.
-  - Compares:
-      * `SpecGen v4` (`runs/specgen/v4_analog_maxrl/best.pt`, matched 64 draws + SpecEmbed-ANN v2 donors),
-      * `IsoRefine-v1-RealOnly` (matched real-only ablation),
-      * `IsoRefine-v1-DistillOnly` (Phase 2a simulated-only diagnostic on real spectra),
-      * `IsoRefine-v1-Distill+Real` (with `Atom-pLDDT` error maps, without error maps, and shuffled-spectrum control!).
-  - Runs T4 FP16 safety check (16 queries, 0 NaNs, VRAM, exact `2xT4` `400q` wall projection).
-
-Clean CPU/GPU split (`--stage prep` under `cpujob`; `--stage gpu` under `mlq` + `gpuscope`).
-ZERO NIST, ZERO `pc_sids`, NEVER touches sealed `H2`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -161,7 +138,6 @@ def _check_1edit_witness(seeds_smiles: list[str], truth_smiles: str, truth_key: 
 
 
 def run_prep(out_dir: Path) -> dict[str, Any]:
-    """CPU-only prep stage (runs under `cpujob`): gathers strictly blind DB seeds & packs `mol_cache` stores."""
     t0 = time.monotonic()
     prep_dir = out_dir / "prep"
     prep_dir.mkdir(parents=True, exist_ok=True)
@@ -337,7 +313,6 @@ def _dedup_and_rank_panel_draws(
     exclude_mks_per_q: list[set[str]],
     max_k: int = 32,
 ) -> list[list[tuple[str, str, float]]]:
-    """Fast panel-batched canonical-SMILES pre-dedup -> cached `resolve_metric_keys` (100x faster than per-draw RDKit)."""
     n = cat_ids.shape[0]
     pre_lists: list[list[tuple[str, float]]] = []
     need_mk: set[str] = set()
@@ -410,7 +385,6 @@ def _decode_isorefine_panel(
     amp_dtype: torch.dtype = torch.bfloat16,
     seed: int = 20261203,
 ) -> tuple[list[list[tuple[str, str, float]]], dict[str, Any]]:
-    """Run `GuidedDecodeWorkspace` (`FormulaConstrainedGrammar` v2) across all queries in `records`."""
     vocab = pack.vocab
     n = len(records)
     L = model.config.max_len
@@ -567,7 +541,6 @@ def _decode_specgen_v4_panel_matched(
     q_batch: int = 4,
     seed: int = 20261203,
 ) -> tuple[list[list[tuple[str, str, float]]], dict[str, Any]]:
-    """Decode baseline `SpecGen v4` at the EXACT same `64`-draw budget & blind formulas for apples-to-apples H2H."""
     vocab = pack.vocab
     n = len(records)
     L = model_v4.config.max_len
@@ -710,7 +683,6 @@ def _score_hits(
     *,
     mask_fn=None,
 ) -> dict[str, Any]:
-    """Compute exact `metric_key == truth_key` Hits@8/@16/@32 and per-query hit qid sets."""
     sub_idx = [i for i, r in enumerate(records) if mask_fn is None or mask_fn(r)]
     n = len(sub_idx)
     hits_k: dict[int, set[int]] = {8: set(), 16: set(), 32: set()}
@@ -748,7 +720,6 @@ def run_gpu(
     resume: bool = False,
     tag_prefix: str = "",
 ) -> dict[str, Any]:
-    """GPU-only evaluation stage (runs under `mlq` + `gpuscope`)."""
     t0 = time.monotonic()
     prep_dir = out_dir / "prep"
     znp_records = json.loads((prep_dir / "znp_records.json").read_text())

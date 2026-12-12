@@ -1,5 +1,3 @@
-"""Price the signed graph release once per owner at the 40125 Structure checkpoint."""
-
 import argparse
 
 import numpy as np

@@ -1,24 +1,3 @@
-"""Two development reads of the writer compared query by query: what an A/B of training recipes is judged on.
-
-    python -m casmi.aligned.paired A B [--step N] [--bootstrap 2000]
-
-A and B are runs of `casmi.aligned.wtrain` (their reads/<step>.npz, `wtrain.per_query_reads`; the latest step both
-read unless --step) or such files. Every number is A minus B over the queries both read, by part: e180, other and
-sel (the mean of the two parts' means, as the selection read weighs them):
-
-  <score>_rr, <score>_top1   S1 ranking read (`casmi.aligned.score.S1Read`): RR@25 and P(rank 1) of each truth among
-                             the database structures of its formula; own (the writer's score), pmi, prior
-  nll, nll_formula           nats per structure with spectra and with the formula alone (lower is better)
-  evidence                   nll_formula - nll: what the spectra remove
-
-Each line: A, B, the paired difference, its SE and z (the JSON's verdict is A's: for the nll reads lower is better), and the minimum detectable effect at that SE (two-sided .05,
-power .8: 2.80 SE). The SE treats queries as independent (S1's 882 queries are 882 distinct molecules). Each query's
-difference holds that query's share of the training noise, so the SE holds it too; it does not hold a shift that
-training gives every query alike. The protocol bounds that from arms that differ in nothing (`docs/validation.md`,
-"Writer A/Bs"). With --bootstrap the SE is also
-estimated by resampling queries within each part, a check on the formula.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -34,7 +13,6 @@ RANKED = ("own", "pmi", "prior", "board", "seq")
 
 
 def load(path: Path, step: int | None) -> tuple[dict[str, np.ndarray], int | None]:
-    """A read's arrays, from a file or from a run's reads at `step` (default: its latest)."""
     if path.is_file():
         return dict(np.load(path)), None
     steps = sorted(int(p.stem) for p in (path / "reads").glob("*.npz"))
@@ -45,8 +23,6 @@ def load(path: Path, step: int | None) -> tuple[dict[str, np.ndarray], int | Non
 
 
 def common_step(a: Path, b: Path) -> int | None:
-    """The latest step both runs read (None: either is a file). Both runs must have finished: a run culled or paused
-    early would otherwise be compared at an earlier step than its schedule's end without a word (--step to choose)."""
     if a.is_file() or b.is_file():
         return None
     for run in (a, b):
@@ -61,9 +37,6 @@ def common_step(a: Path, b: Path) -> int | None:
 
 
 def aligned(a: dict, b: dict, key: str) -> tuple[np.ndarray, np.ndarray]:
-    """Positions in a and in b of the queries (by the id array `key`) both read. One read may hold queries the
-    other does not: a run under a hold-out (`casmi.aligned.holdout`) reads none of its molecules, so its arm's
-    queries are the other's less those. Every other difference refuses."""
     a_in, b_in = np.isin(a[key], b[key]), np.isin(b[key], a[key])
     if not (a_in.all() or b_in.all()):
         raise ValueError(f"the two reads hold different queries ({key}): neither's are among the other's")
@@ -73,7 +46,6 @@ def aligned(a: dict, b: dict, key: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def bootstrap_se(d: np.ndarray, e180: np.ndarray, draws: int, seed: int = 0) -> dict[str, float]:
-    """SEs of the e180, other and sel means of `d` (NaN: not read) by resampling queries within each part."""
     rng = np.random.default_rng(seed)
     parts = {"e180": d[e180 & np.isfinite(d)], "other": d[~e180 & np.isfinite(d)]}
     means = {k: x[rng.integers(len(x), size=(draws, len(x)))].mean(1) for k, x in parts.items()}
@@ -85,7 +57,6 @@ LOWER_IS_BETTER = ("nll", "nll_formula")
 
 
 def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0, lower_is_better: bool = False) -> dict[str, dict]:
-    """A minus B of one per-query read, by part; the verdict ("gain", "loss", "unresolved" under 2 SE) is A's."""
     d = x - y
     both = np.isfinite(d)
     out = {}
@@ -105,7 +76,6 @@ def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0, lowe
 
 
 def paired(a: dict, b: dict, draws: int = 0) -> dict[str, dict[str, dict]]:
-    """Every read the two hold in common, A minus B by part."""
     ia, ib = aligned(a, b, "qid")
     da, db = aligned(a, b, "dev_qid")
     out = {"queries": {"a": len(a["qid"]), "b": len(b["qid"]), "both": len(ia)}}
@@ -136,7 +106,7 @@ def table(result: dict[str, dict[str, dict]]) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("a", type=Path)
     ap.add_argument("b", type=Path)
     ap.add_argument("--step", type=int, help="the step both runs read (default: the latest common one)")

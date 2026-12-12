@@ -1,5 +1,3 @@
-"""External judge and registered runner for the expanded V5 candidate policy."""
-
 from __future__ import annotations
 
 import json

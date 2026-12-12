@@ -1,5 +1,3 @@
-"""Lightweight chemistry pool launcher, avoiding repeated imports in workers."""
-
 if __name__ == "__main__":
     import sys
 

@@ -1,5 +1,3 @@
-"""Attribute issued acquisition differences to represented conditions and inspect the frozen selector."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ INTERACTIONS = (
 
 
 def conditions(x):
-    """One row per represented scan, ignoring padded marks and preserving missing energies."""
     active = x[:, :, 2] > 0
     n, width = active.shape
     require(active.any(1).all() and x.shape[2] == 16 and np.isfinite(x).all(), "invalid observed peaks")
@@ -131,7 +128,6 @@ def read_selector(fit):
 
 @torch.inference_mode()
 def sensitivity(x, scans, selector, block=256):
-    """FP32 replay at the signed BF16 input. No candidate or ground truth enters this calculation."""
     features = torch.empty((len(scans.owner), 48))
     for begin in range(0, len(x), block):
         section = slice(begin, begin + block)
@@ -173,7 +169,6 @@ def sensitivity(x, scans, selector, block=256):
 
 
 def interactions(family, groups, delta, draws, minimum=20):
-    """Bootstrap differences of owner means, recomputing both denominators on each shared draw."""
     _, g = np.unique(family, return_inverse=True)
     k = g.max() + 1
     eligible, stats = [], []
@@ -274,7 +269,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=grade.ROLE)
     args = parser.parse_args()
     with usage.Scope() as scope, threadpool_limits(limits=1):

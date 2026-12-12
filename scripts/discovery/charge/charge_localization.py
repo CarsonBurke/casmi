@@ -1,5 +1,3 @@
-"""Independent inventory equality and normalized charge probes on fixed rivals."""
-
 from __future__ import annotations
 
 import argparse
@@ -31,7 +29,6 @@ def segments(starts, count):
 
 
 def assignments(who, labels, n, *, distinct=False):
-    """Exact equality of two multisets per owner, independent of serialization order."""
     key = np.ascontiguousarray(labels)
     item = key.view(np.dtype((np.void, key.dtype.itemsize * key.shape[1]))).ravel()
     code = np.unique(item, return_inverse=True)[1]
@@ -50,7 +47,6 @@ def assignments(who, labels, n, *, distinct=False):
 
 
 def atoms(code, src):
-    """Return exact elemental rows and several fixed structural site preferences."""
     _, first = np.unique(src, return_index=True)
     n = len(first)
     require(src.max() + 1 == n and src.min() == 0, "incomplete molecular sites")
@@ -104,7 +100,6 @@ def inventory(rows):
 
 
 def geometry(index, whole, words, records):
-    """Check native atom count, orientation, tree depth, root and every parent link."""
     first, m = index[:, :2].T
     n = whole[:, 5].astype(np.int32)
     require((n >= 2).all() and (n <= m + 1).all() and not whole[:, 0].any(), "invalid parent")
@@ -385,7 +380,7 @@ def run(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=tuple(EQUAL))
     role = parser.parse_args().role
     with usage.Scope() as scope:

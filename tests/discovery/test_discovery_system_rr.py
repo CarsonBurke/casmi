@@ -1,5 +1,3 @@
-"""Exact RR@25 accounting on synthetic, already canonicalized, ordered lists."""
-
 from collections import Counter
 from fractions import Fraction
 from itertools import combinations_with_replacement
@@ -26,7 +24,6 @@ def _rr(key, row):
 
 
 def _oracle(cases):
-    """Split each key's unit mass among its views, classifying transitions before averaging."""
     counts = Counter(key for key, _, _ in cases)
     totals = dict.fromkeys(("before", "after", "entered", "shared", "displaced", "best", "union"), Fraction())
     for key, old, new in cases:

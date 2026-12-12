@@ -1,22 +1,3 @@
-"""Metric keys of the list tables' missing drawings, answered by main's skeleton-gated key gate (lists_masks.py run 2).
-
-Reads DIR/missing.parquet (smiles, their table formulas) and DIR/targets.parquet (protected keys, their SMILES and
-formulas), both written by `lists_masks.py --emit DIR`. It writes DIR/keys.parquet (smiles, key) in missing's order:
-- A drawing that could share a key with a target, by `casmi.chem.keys_sharing` against every target SMILES, gets
-  its metric key.
-- A drawing whose heavy composition is that of a protected key with no SMILES anywhere is fully keyed
-  (`metric_keys`), since the skeleton gate cannot see that key.
-- A protected key with neither SMILES nor formula is invisible to this run and to negative_masks' composition
-  prefilter alike: no drawing reaches either for it. keys.json names every such key; main's stored-key filter
-  (MoleculeData drops rows whose stored key is a held owner's) is then the only guard.
-- Every other drawing gets a null key: its key equals no target's.
-Check: a seeded sample of the gated-out drawings is fully keyed, and none may hold a protected key.
-
-    list_keys.py DIR [--workers N] [--check N]
-
-Run with main's source (the repository's src) importable.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +13,7 @@ from casmi.inverse.exclusions import heavy_composition
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser()
     p.add_argument("dir", type=Path)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--check", type=int, default=2000)

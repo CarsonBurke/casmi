@@ -1,5 +1,3 @@
-"""Apply frozen complete-choice models to unlabelled whole slates and separate nominations."""
-
 from __future__ import annotations
 
 import argparse
@@ -56,7 +54,6 @@ def whole(model):
 
 
 def nominees(model, off, obs, g):
-    """Read the signed [ion,2,16] tape as independent two-candidate slates."""
     require(
         g.shape == (len(off) - 1, 2, 4)
         and obs.shape == (off[-1], 2, 16)
@@ -121,6 +118,6 @@ def issue(role):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("slate", "transfer"))
     issue(parser.parse_args().role)

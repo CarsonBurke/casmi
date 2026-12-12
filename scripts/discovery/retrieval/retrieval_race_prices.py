@@ -1,5 +1,3 @@
-"""Release regenerated physical prefixes plus the same signed writers, with collisions recomputed."""
-
 import argparse
 import json
 from types import SimpleNamespace
@@ -172,7 +170,7 @@ def load(role, arm, pin):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser()
     p.add_argument("pin")
     with usage.Scope() as scope:
         io.publish(ROOT / "prices.json", scope, **run(p.parse_args().pin))

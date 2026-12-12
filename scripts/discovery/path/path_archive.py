@@ -1,12 +1,3 @@
-"""One authenticated read of each physical K1/K2 input, with parallel SHA.
-
-No decisions or training labels. Only the signed fit or receiver role may be
-requested. Large columns may additionally be staged as *opaque bytes* while
-hashing. The staged storage stays private until all column hashes, bindings,
-read-only file identities, positional checks and incidence checks succeed.
-No digest cache. This is a local training loader, not a serving dependency.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -203,7 +194,6 @@ def _verify_csr(one, two):
 
 
 def load(role, *, stage=None, stats=None):
-    """Return validated read-only arrays. No column or staging handle escapes on failure."""
     start = perf_counter()
     proof, columns, site_doc, two_doc = manifest(role)
     jobs = [(c.size, c.key, partial(c.read, stage)) for c in columns]

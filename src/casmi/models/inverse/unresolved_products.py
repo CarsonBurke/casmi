@@ -1,10 +1,3 @@
-"""Marginalize unresolved product ions before accumulating molecular evidence.
-
-An Evidence row is initially one virtual carrier. Restore all offered
-structures to the real acquisition before sharing any product response.
-Only the observation axis may index the uncertainty estimate.
-"""
-
 from __future__ import annotations
 
 import math
@@ -23,7 +16,6 @@ class Evidence(NamedTuple):
     increments: Tensor
 
     def restore(self, address: Tensor, valid: Tensor) -> Evidence:
-        """Gather by flattened virtual position. Invalid addresses map to zero."""
         if valid.shape != address.shape or self.nominal.shape != self.increments.shape[:2]:
             raise ValueError("wrong restoration geometry")
         source = address.masked_fill(~valid, 0).flatten()
@@ -34,7 +26,6 @@ class Evidence(NamedTuple):
 
 
 def signal(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, gain: Tensor) -> Evidence:
-    """Keep the exact summation order of the original scalar likelihood."""
     if area.ndim != 2 or weight.ndim != 2 or area.shape != gain.shape or scans.shape != area.shape[:1]:
         raise ValueError("wrong virtual axes")
     ions = mass.reshape(*area.shape, weight.size(1)).log1p()
@@ -47,11 +38,6 @@ def signal(mass: Tensor, area: Tensor, weight: Tensor, scans: Tensor, gain: Tens
 
 
 def average(groups: Tensor, intensity: Tensor, policy: str, mass: Tensor | None = None) -> Tensor:
-    """Uniform distribution over actual alternatives, or explicit nonnegative masses.
-
-    A group without any averaging mass retains its own response. Real padding
-    takes no mass and cannot change the relative response of live hypotheses.
-    """
     if groups.shape != intensity.shape[:2] or groups.ndim != 2 or intensity.ndim != 3:
         raise ValueError("expected (acquisition, drawing, product)")
     live = groups >= 0
@@ -81,13 +67,6 @@ def marginalize(
     *,
     mass: Tensor | None = None,
 ) -> Tensor:
-    """Integrate one unassigned alternative per ion. Return physical log scores.
-
-    For every peak V the desired change is log(1-e + e * mean(exp(V))/exp(V)).
-    The original score stores its neutral-transition term and the original
-    reduction order. All rows share the same peak uncertainty within an
-    acquisition. The mixture changes only the contribution of its own peak.
-    """
     nominal, v = evidence
     if nominal.shape != groups.shape or unresolved.shape != (len(groups), v.size(-1)):
         raise ValueError("one rate per acquisition and product")
@@ -99,8 +78,6 @@ def marginalize(
 
 
 class Reader(conditional_innovation.Reader):
-    """A scalar-corrected chemical reader with one peak-resolution probability."""
-
     def __init__(self, arm):
         if arm not in ARMS:
             raise ValueError("unknown unresolved product experiment")

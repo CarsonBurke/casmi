@@ -1,5 +1,3 @@
-"""Isolated 25-slot adapter for the original generated chemistry scorer."""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +21,6 @@ SCHEMA = {"molecule_id": pl.String, "smiles": pl.List(pl.String)}
 
 
 def ballots(raw, policy):
-    """Return the funded prefix, keeping equal spellings and all unpaid positions explicit."""
     require(tuple(raw.columns) == search.FIELDS, "unapproved physical field")
     roster = raw["molecule_id"].unique(maintain_order=True)
     require(len(roster) and not roster.null_count(), "missing owner")

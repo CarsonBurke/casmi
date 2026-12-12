@@ -1,5 +1,3 @@
-"""Arm A holdout allocation and fail-closed input contracts on simulated metadata."""
-
 from dataclasses import replace
 from pathlib import Path
 

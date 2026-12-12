@@ -1,5 +1,3 @@
-"""Authenticated measurement-only surfaces for sparse recurrent paths."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -24,7 +22,6 @@ PATHS = "971f9dc664767c0bea35b77e91b8ba53fbfe617e365905ff03b6b1096c67368f"
 
 
 def fit():
-    """Open the existing geometries and scan addresses. Never load targets or prices."""
     doc, columns = fit_routes_two.manifest(PATHS)
     first, spec = fit_routes_bridge._manifest(doc["binding"]["bridge"])
     fields = ("physical", "owner", "position", "index", "channel", "whole", "cut_off", "cuts", "mask")
@@ -76,7 +73,6 @@ def merge(batches):
 
 
 def local(source, selected, b):
-    """Bind a detached contiguous or sparse FIT slice to the original virtual positions."""
     scans = b.owner_offsets.astype(np.int32, copy=False)
     peaks = b.peak_off.astype(np.int32, copy=False)
     lengths = np.diff(scans)

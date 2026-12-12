@@ -1,16 +1,3 @@
-"""Package the frozen CPU scoring bridge with a complete local CSV handoff.
-
-From the source tree, run
-    python -m scripts.v35.live_bundle stage RAW_PACKAGE V35_FIT NEW_DIRECTORY
-
-Retain manifest_sha256 outside the package. In a fresh python -I -B process
-use a trusted copy of this launcher, for example via runpy.run_path. Call
-load(directory, manifest_sha256, cache=external_cache) before importing any
-casmi or scripts modules. See Runtime.submit for the supplied dependencies.
-The package contains only the writer's data types. Model providers, their
-authentication, search, observations and the required roster are external.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,15 +15,15 @@ MANIFEST = "manifest.json"
 PARENT = "v35_manifest.json"
 PARENT_SHA = "a1a635c6500ca0fab78974f318c8f34a95efb78a977e084655e611f9d0a2cae0"
 WRITER = "casmi/v33/live_writer.py"
-WRITER_SHA = "6b91ce20bd3b141ddf559bf8f4dea3d7ebb7d54235ed51b74a908831bdcf6aad"
+WRITER_SHA = "8b34b98512e424211fbacc8290b36f857adc71cf022379ff763d63f4da3ba910"
 SUPPLEMENT = {
-    "scripts/discovery/direct_issue.py": "232e41e19e87a0a415cba7ba26e4ef569e02e5e70ba0c9bcf3a7af1dda781e0e",
-    "scripts/discovery/live_inverse.py": "1ab7a900f7223dc2653a5eec0027c00f3c6c7a4abfef82142bcae37b18c0703d",
-    "scripts/v35/live_roster.py": "590c2f6265361c6de6b85c19e7992b134e6a4c34cfce41762ad4ef732b544ac3",
-    "scripts/v35/live_store.py": "a4d9b05c3c56aa107c3cc43474c9c7992f51210cb649a79e88c66c20c9959bee",
-    "scripts/v35/live_wide.py": "3c6bc66ac16497fcb4645c0ba4d882a0e31a46d20f55ffa21c261dc89375dc19",
-    "scripts/v35/live_wide_roster.py": "19ccab4eaf403b74448f1a716fbaa554cd1259a28170a006255dabf4735ba34b",
-    "scripts/v35/wide_plan.py": "e04e179f9b7cce8e8af9f3678c96ababe07e94850b705d3e0eab7229c8189e1f",
+    "scripts/discovery/direct_issue.py": "f438cfd2e585a9710996e6949d0d0c3ebc3065f8e8a3326c5dffb63791930a81",
+    "scripts/discovery/live_inverse.py": "10bf183454a61e9d02351dea07754c1a5fc8fe189d7aabfc61d0af29bfd03cab",
+    "scripts/v35/live_roster.py": "254c8e686e77776e2eda12922a872bfb17557ca03a4d8974baa8ae590f2328f0",
+    "scripts/v35/live_store.py": "280636049d41d0dff3d4b66d152c4fc60a83f0542c03bcec9e7af5c0023b9d95",
+    "scripts/v35/live_wide.py": "3b7cf1f9df9d4a5a21dd812901b5a062adb6d531a5982098bea7fe0a1d6495d7",
+    "scripts/v35/live_wide_roster.py": "584f24b679ff6ae621677df9453d537d725d62932c429c79bc2e50dc3af0b9df",
+    "scripts/v35/wide_plan.py": "4bfcf0ce8bad6df4088946feadb1493a16dc4cad9108d3cedf98296fe8b866e7",
 }
 
 
@@ -52,7 +39,6 @@ def _digest(path):
 
 
 def _writer_types(path):
-    """Copy only the two field sets and Proposal from the pinned producer."""
     _check(_digest(path) == WRITER_SHA, "changed writer interface source")
     source = path.read_text(encoding="utf-8")
     lines = source.splitlines(keepends=True)
@@ -96,7 +82,6 @@ def _encoded(manifest):
 
 
 def verify(directory, identity):
-    """Verify both signed inventories and every file before importing model code."""
     root = Path(directory)
     _check(root.is_dir() and not root.is_symlink(), "missing or linked bundle")
     _check(_digest(root / MANIFEST) == identity, "changed bundle manifest")
@@ -123,7 +108,6 @@ def _destination(directory, *parents):
 
 
 def extend(bridge_directory, directory, *, source=None):
-    """Extend a retained 37599 bridge without modifying its files."""
     from casmi.disk import clone
     from casmi.lab.layout import source_path
 
@@ -158,7 +142,6 @@ def extend(bridge_directory, directory, *, source=None):
 
 
 def stage(v34_package, fit_dir, directory, *, source=None):
-    """Rebuild the parent from its signed inputs, then publish the extension."""
     from scripts.v35 import live_stage
 
     output = _destination(directory, v34_package, fit_dir)
@@ -176,8 +159,6 @@ def _local(root):
 
 
 class Runtime:
-    """A loaded physical and neural reader with a private literal store per CSV."""
-
     def __init__(self, root, cache, reader, store):
         self.root, self.cache = root, cache
         self.reader, self._store = reader, store
@@ -195,13 +176,6 @@ class Runtime:
         fallback_ids=(),
         challenger="full",
     ):
-        """Score the complete candidate lists and return a local Submission.
-
-        Supply authenticated LiveInverse, writer.stream, full primary search
-        callback and DirectIssuer dependencies. Construct them after load.
-        Supply the exact set of missing, short and unsupported owners as
-        fallback_ids. No ranking or truncation occurs before the reader.
-        """
         output = Path(path)
         _check(not output.resolve().is_relative_to(self.root), "CSV must be outside the bundle")
         _local(self.root)
@@ -220,7 +194,6 @@ class Runtime:
 
 
 def load(directory, identity, *, cache, wide=False):
-    """Initialize one isolated CPU runtime with an external scratch directory."""
     manifest = verify(directory, identity)
     root, cache = Path(directory).resolve(), Path(cache).resolve()
     _check(type(wide) is bool, "expected boolean wide option")
@@ -253,7 +226,7 @@ def load(directory, identity, *, cache, wide=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     builder = commands.add_parser("stage")
     builder.add_argument("v34_package")

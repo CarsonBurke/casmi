@@ -1,5 +1,3 @@
-"""Reproduce only the missing connector proposals on the complete paired intensity permutation."""
-
 import json
 import tempfile
 from pathlib import Path

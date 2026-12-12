@@ -1,5 +1,3 @@
-"""CPU-only checks of the matched fit and the signed all-arm checkpoint boundary."""
-
 import json
 from types import SimpleNamespace
 

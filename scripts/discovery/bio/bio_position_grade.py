@@ -1,5 +1,3 @@
-"""Fixed positional contests on the previously graded v13 prefix pairs."""
-
 import argparse
 import json
 
@@ -169,7 +167,7 @@ def grade(panel):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("panel", choices=judge.PINS)
     args = parser.parse_args()
     with usage.Scope() as scope, judge.threadpool_limits(limits=1):

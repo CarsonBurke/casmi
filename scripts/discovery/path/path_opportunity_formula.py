@@ -1,5 +1,3 @@
-"""Lock every product-policy formula correction before attaching outcomes."""
-
 import json
 
 from casmi import usage

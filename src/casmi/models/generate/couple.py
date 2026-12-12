@@ -1,26 +1,3 @@
-"""Part-keyed coupling candidates: two known parts joined by one amide, ester or glycosidic (acetal) bond.
-
-Enveda-180 behaves like a combinatorial library: most of its molecules out of every structure database are one
-hydrolysable coupling of two parts that other enveda-180 molecules also carry (ABLATIONS 2026-11-09, "part-coupling
-reachability"). The edit generators (`casmi.generate.pipeline`, `casmi.generate.guided`) cannot reach them, since
-their seeds are whole database structures one small edit away from the query. This generator instead:
-
-1. **Index** (`PartsIndex.build`, once, cached): every amide, ester and acetal bond of each source molecule
-   (enveda-180 training structures, COCONUT/LOTUS structures) that is not in a ring is hydrolysed into two parts.
-   Each part is typed by its reaction role at the cut (`acid` C(=O)OH, `amine` N-H, `alcohol` O-H on carbon,
-   `glycosyl` hemiacetal carbon) and its reactive site (the atom's symmetry class in the part). Part-roles
-   (`rp`: part x role) and sites (`unit`: part x role x site) keep their contributing source molecules, so a
-   query's own truth can be withheld exactly (`Withheld`). A part-role's other sites of the same reactivity
-   (`ROLE_SITES`) become unattested units: a part with several reactive groups is coupled at each.
-2. **Join** (`query_pairs`, per query): for each target formula T (the pipeline's top stage-1 formulas), every
-   pair of compatible part-roles (`COUPLINGS`) with formula(A) + formula(B) - H2O = T, at least one of which has
-   an ion or a neutral loss among the query's peaks (`peak_evidence`). Formulas are packed into int64 keys, so a
-   target's join is a sorted-array lookup.
-3. **Recouple** (`couple`): join the two parts at their sites to a SMILES; deduplicated per query by ik14.
-
-    python -m casmi.generate.couple index --out data/tmp/parts_20261109/index
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -55,9 +32,6 @@ H2O = formula_vector({"H": 2, "O": 1})
 
 @dataclass(frozen=True)
 class Disconnection:
-    """A hydrolysable bond: `smarts` atom `e` (the electrophile carbon, which gets the OH) bonded to atom `n`
-    (the heteroatom, which gets the H); the parts take roles `e_role` and `n_role`."""
-
     name: str
     smarts: str
     e: int
@@ -95,8 +69,6 @@ def _pattern(smarts: str) -> Chem.Mol:
 
 
 def _canonical(frag: Chem.Mol, site: int) -> tuple[str, int]:
-    """Canonical SMILES of `frag` and its atom `site`'s symmetry class there (`CanonicalRankAtoms` without tie
-    breaking, on the molecule parsed back from that SMILES, so the class is a property of the SMILES alone)."""
     smiles = Chem.MolToSmiles(frag)
     order = list(frag.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"])
     back = Chem.MolFromSmiles(smiles)
@@ -105,7 +77,6 @@ def _canonical(frag: Chem.Mol, site: int) -> tuple[str, int]:
 
 
 def _clean(smiles: str) -> Chem.Mol | None:
-    """The largest fragment of `smiles`, without stereochemistry."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
@@ -116,8 +87,6 @@ def _clean(smiles: str) -> Chem.Mol | None:
 
 
 def hydrolyse(smiles: str) -> list[tuple[str, str, int, str, int]]:
-    """Every acyclic amide, ester and acetal hydrolysis of `smiles` (largest fragment, stereo removed):
-    (kind, electrophile part, its site class, nucleophile part, its site class), sorted and unique."""
     mol = _clean(smiles)
     if mol is None:
         return []
@@ -157,7 +126,6 @@ def hydrolyse(smiles: str) -> list[tuple[str, str, int, str, int]]:
 
 
 def role_sites(smiles: str, role: str) -> list[int]:
-    """The symmetry classes of `smiles`' atoms that can take `role` (`ROLE_SITES`), sorted."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return []
@@ -171,8 +139,6 @@ def _site_atom(mol: Chem.Mol, site: int) -> int | None:
 
 
 def couple(e_smiles: str, e_site: int, n_smiles: str, n_site: int) -> str | None:
-    """The product of the electrophile part (acid or glycosyl, site: the carbon bearing the leaving OH) and the
-    nucleophile part (amine or alcohol, site: the N or O that loses an H), or None if the sites cannot react."""
     e, n = Chem.MolFromSmiles(e_smiles), Chem.MolFromSmiles(n_smiles)
     if e is None or n is None:
         return None
@@ -239,7 +205,6 @@ def _part_identity_chunk(smiles: list[str]) -> list[tuple]:
 
 
 def hydrolyses(smiles: list[str], workers: int) -> pl.DataFrame:
-    """(smiles, kind, e_smiles, e_site, n_smiles, n_site), one row per cut of each of `smiles`, cached."""
     schema = {"kind": pl.List(pl.String), "e_smiles": pl.List(pl.String), "e_site": pl.List(pl.Int32),
               "n_smiles": pl.List(pl.String), "n_site": pl.List(pl.Int32)}
     t = cached_values(HYDROLYSIS_CACHE, smiles, _hydrolyse_chunk, schema, workers, chunk=256)
@@ -247,8 +212,6 @@ def hydrolyses(smiles: list[str], workers: int) -> pl.DataFrame:
 
 
 def coupled_smiles(tasks: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """`tasks` (e_smiles, e_site, n_smiles, n_site) with their product `smiles` (null where the sites cannot
-    react), cached."""
     t = tasks.with_columns(task=pl.concat_str("e_smiles", pl.col("e_site").cast(pl.String), "n_smiles",
                                               pl.col("n_site").cast(pl.String), separator="\t"))
     done = cached_values(COUPLE_CACHE, t["task"].unique().to_list(), _couple_chunk, {"smiles": pl.String}, workers,
@@ -257,7 +220,6 @@ def coupled_smiles(tasks: pl.DataFrame, workers: int) -> pl.DataFrame:
 
 
 def formula_vectors(formulas: list[str]) -> np.ndarray:
-    """(n, len(ELEMENTS)) int16 element counts; a row of -1 where a formula has a charge or an unknown element."""
     out = np.full((len(formulas), len(ELEMENTS)), -1, np.int16)
     for i, f in enumerate(formulas):
         if f is None or f[-1] in "+-":
@@ -271,8 +233,6 @@ def formula_vectors(formulas: list[str]) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Packing:
-    """Mixed-radix int64 keys of formula vectors whose counts are below `radix` per element."""
-
     radix: np.ndarray
 
     @classmethod
@@ -282,14 +242,12 @@ class Packing:
         return cls(radix)
 
     def pack(self, vecs: np.ndarray) -> np.ndarray:
-        """Keys of `vecs` ((n, E) ints); -1 where a count is negative or reaches the radix (no part has it)."""
         ok = ((vecs >= 0) & (vecs < self.radix)).all(1)
         mult = np.concatenate([[1], np.cumprod(self.radix[:-1])]).astype(np.int64)
         return np.where(ok, (vecs.astype(np.int64) * mult).sum(1), -1)
 
 
 def _csr(owner: np.ndarray, value: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """CSR (offsets, values) of `value` grouped by `owner` in [0, n)."""
     order = np.argsort(owner, kind="stable")
     off = np.zeros(n + 1, np.int64)
     np.cumsum(np.bincount(owner, minlength=n), out=off[1:])
@@ -298,14 +256,6 @@ def _csr(owner: np.ndarray, value: np.ndarray, n: int) -> tuple[np.ndarray, np.n
 
 @dataclass
 class PartsIndex:
-    """Parts, part-roles and sites with their contributing source molecules.
-
-    sources  src, smiles, key (metric key where known), formula, origin
-    parts    part, smiles, formula, mono                      (+ `part_vec`, `part_key`)
-    rps      rp, part, role, n_src, n_e180, n_np              (contributors: `rp_off`, `rp_src`)
-    units    unit, rp, part, role, site, attested, n_src      (contributors: `unit_off`, `unit_src`)
-    """
-
     sources: pl.DataFrame
     parts: pl.DataFrame
     rps: pl.DataFrame
@@ -333,7 +283,6 @@ class PartsIndex:
 
     @classmethod
     def build(cls, sources: pl.DataFrame, workers: int) -> PartsIndex:
-        """Index of `sources` (smiles, key, formula, origin), deduplicated by SMILES."""
         sources = (sources.unique(["smiles", "origin"], keep="first", maintain_order=True)
                    .with_row_index("src").with_columns(pl.col("src").cast(pl.Int64)))
         cuts = hydrolyses(sources["smiles"].to_list(), workers).join(sources.select("smiles", "src"), on="smiles")
@@ -391,8 +340,6 @@ class PartsIndex:
 
 
 def index_sources(e180_exclude: np.ndarray | None = None) -> pl.DataFrame:
-    """Source molecules (smiles, key, formula, origin): enveda-180 training structures (corpus, metric key known)
-    and COCONUT/LOTUS structures (database; their metric keys are computed where a withholding needs them)."""
     e180 = (pl.scan_parquet(CORPUS_STRUCTURES)
             .filter(pl.col("libs").cast(pl.List(pl.String)).list.contains("enveda-180"))
             .select("mol_id", "smiles", "key", "formula").collect())
@@ -406,10 +353,6 @@ def index_sources(e180_exclude: np.ndarray | None = None) -> pl.DataFrame:
 
 @dataclass(frozen=True)
 class Withheld:
-    """What one eval query's simulation removes from the index: the sources that are records of its truth (by
-    metric key; enveda-180 ones for C2/C3, database ones for C3) and, for C3, the database sources that contain the
-    truth (its derivatives, which a novel compound does not have: `casmi.generate.pipeline.c3_seed_exclusions`)."""
-
     key: str
     smiles: str
     formula: str
@@ -417,8 +360,6 @@ class Withheld:
 
 
 def record_candidates(index: PartsIndex, w: Withheld) -> np.ndarray:
-    """The src ids that may be records of `w`'s truth under the eval's class rule: same formula, enveda-180 ones
-    for C2/C3, database ones for C3. Which of them are depends on their metric keys (`withheld_sources`)."""
     vec, origin = index.arrays["src_vec"], index.arrays["src_origin"]
     truth = formula_vectors([w.formula])[0]
     if (truth < 0).any() or w.cls not in ("C2", "C3"):
@@ -428,11 +369,6 @@ def record_candidates(index: PartsIndex, w: Withheld) -> np.ndarray:
 
 
 def withheld_sources(index: PartsIndex, w: Withheld, keys: dict[str, str | None]) -> np.ndarray:
-    """The src ids `w` removes: its truth's records (`record_candidates` whose metric key, stored or from `keys`
-    by SMILES, is the truth's) and, for C3, the database sources that contain the truth among those contributing
-    one of its own parts (a novel compound has no derivatives: `casmi.generate.pipeline.c3_seed_exclusions`). A
-    derivative contributing none of the truth's parts cannot help rebuild it; leaving it costs decoys a little
-    support at most."""
     smiles, stored = index.sources["smiles"], index.sources["key"]
     cand = record_candidates(index, w)
     rec = [s for s in cand if (stored[int(s)] if stored[int(s)] is not None else keys.get(smiles[int(s)])) == w.key]
@@ -455,9 +391,6 @@ def withheld_sources(index: PartsIndex, w: Withheld, keys: dict[str, str | None]
 
 @dataclass(frozen=True)
 class QuerySpectra:
-    """A query's spectra: per spectrum sorted peak m/z, relative intensities, precursor m/z, charge sign and
-    m/z tolerance."""
-
     mz: list[np.ndarray]
     rel: list[np.ndarray]
     precursor: np.ndarray
@@ -467,10 +400,6 @@ class QuerySpectra:
 
 
 def peak_evidence(masses: np.ndarray, spectra: QuerySpectra) -> tuple[np.ndarray, np.ndarray]:
-    """Per part mass: how many of its four diagnostic m/z values are observed in some spectrum (its ion [P+-H],
-    its dehydrated ion [P-H2O+-H] (an acylium for an acid), and the precursor minus P or minus P-H2O, which
-    for [M+H]+ are the partner's ions) and the largest relative intensity among them. A diagnostic must be a
-    fragment: between 40 and the precursor m/z less 1.5."""
     n = np.zeros(len(masses), np.int8)
     best = np.zeros(len(masses), np.float32)
     seen = np.zeros((len(masses), 4), bool)
@@ -497,7 +426,6 @@ PAIR_SCHEMA = {"target": pl.Int8, "e_unit": pl.Int64, "n_unit": pl.Int64, "e_pea
 
 
 def _expand(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(left index, right position) of every pair with right positions in [lo, hi) per left row."""
     cnt = hi - lo
     left = np.repeat(np.arange(len(lo)), cnt)
     start = np.repeat(lo - np.concatenate([[0], np.cumsum(cnt)[:-1]]), cnt)
@@ -506,9 +434,6 @@ def _expand(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass
 class Joiner:
-    """The index's arrays, laid out for per-query joins: built once per process and read-only after, so one
-    instance serves concurrent queries from threads."""
-
     index: PartsIndex
 
     def __post_init__(self) -> None:
@@ -546,7 +471,6 @@ class Joiner:
         return rp, unit
 
     def counts(self, withheld: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
-        """Contributors per part-role and per site once the sources `withheld` are removed."""
         if withheld is None or not len(withheld):
             return self.rp_n, self.unit_n
         rp_w, unit_w = self._withheld_counts(withheld)
@@ -556,17 +480,10 @@ class Joiner:
         return rp_n, unit_n
 
     def available(self, rp_n: np.ndarray, unit_n: np.ndarray) -> np.ndarray:
-        """Per site, whether a pair may use it given these (withheld-corrected) contributor counts: its part-role
-        has a contributor and the site is attested by one or is a site its role enumerates (`ROLE_SITES`); a site
-        only withheld sources attested, which the role does not enumerate (an imide or urea N, say), is not."""
         return (rp_n[self.unit_rp] > 0) & ((unit_n > 0) | self.unit_enumerated)
 
     def query_pairs(self, targets: np.ndarray, spectra: QuerySpectra, withheld: np.ndarray | None = None,
                     require_peak: bool = True) -> pl.DataFrame:
-        """Every compatible pair of available part-role sites coupling to one of `targets` ((k, E) formula
-        vectors, best first), with peak evidence and (withheld-corrected) support (`PAIR_SCHEMA`). A part-role
-        is available when some source not `withheld` contributes it; a site is attested when one contributes it
-        there. With `require_peak`, at least one part's diagnostics must be observed."""
         rp_n, unit_n = self.counts(withheld)
         available = self.available(rp_n, unit_n)
         out = []
@@ -605,8 +522,6 @@ class Joiner:
 
 
 def products(index: PartsIndex, pairs: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """`pairs` (qid, e_unit, n_unit, ...) with each product's SMILES (`couple`), identity (ik14, formula, mono)
-    and its kind; rows whose sites cannot react are dropped."""
     from casmi.generate import pipeline
 
     u = index.units.join(index.parts.select("part", "smiles"), on="part").select("unit", "smiles", "site", "role")
@@ -624,8 +539,6 @@ def products(index: PartsIndex, pairs: pl.DataFrame, workers: int) -> pl.DataFra
 
 
 def per_structure(rows: pl.DataFrame) -> pl.DataFrame:
-    """One row per (qid, ik14) of `products` output: the best route's SMILES and provenance (most peak evidence,
-    then best-supported weaker part, attested sites), with the number of routes."""
     return (rows.with_columns(
         min_support=pl.min_horizontal("e_support", "n_support"), max_support=pl.max_horizontal("e_support", "n_support"),
         peaks=(pl.col("e_peaks") + pl.col("n_peaks")).cast(pl.Int8),

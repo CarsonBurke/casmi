@@ -1,7 +1,3 @@
-"""`casmi.omni.train`: the ladder's flag sets, the control's optimiser sets and step against rung 1's (`KNet.optimizers`,
-`KStep`), and end to end on the toy stores: the control arms reproduce rung 1's mle and full runs read for read, and
-the matching arm (group units, donor matching) runs, is killed, and resumes bitwise."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -39,7 +35,6 @@ def test_ladder_is_cumulative_and_explicit_flags_win():
 
 
 def test_a_length_is_given_in_steps_or_unit_epochs_never_both():
-    """Each of `EPOCH_TWINS` is one length: given, a flag replaces its twin's preset; both given is an error."""
     _, cfg, _ = parse(["train", "--ladder", "omni", "--steps", "500", "--read-every", "100"])
     assert (cfg.steps, cfg.unit_epochs, cfg.read_every, cfg.read_epochs) == (500, 0.0, 100, 0.0)
     assert cfg.cull_epochs == 0.25
@@ -66,16 +61,11 @@ def test_matching_weight_reports_the_guards_zero():
 
 
 def _trace(rr, nll):
-    """A `cull_trace` of four queries (two e180), each with one guard spectrum."""
     return {"rr": np.asarray(rr, float), "nll": np.asarray(nll, float), "e180": np.array([1, 1, 0, 0], bool),
             "nll_q": np.arange(4)}
 
 
 def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
-    """Each autocull line (`train.cull`) fires on its second consecutive read from `cull_after` on, and not at all
-    with the cull off; the sel-below and NLL lines hold while the read moves back by over `cull_trend_se` SE of its
-    paired difference from the read before; the gain line pairs sel with two reads before, and fires when the gain is
-    under `cull_gain` by over `cull_trend_se` SE."""
     from casmi.omni.train import CULL_STATE, cull
 
     def summ(vs=(0.0, 0.01), excess=0.0, own=0.02, swap=0.0):
@@ -138,8 +128,6 @@ def test_bench_steady_is_weighted_by_wall_time():
 
 
 def test_profile_attributes_each_parts_forward_and_backward():
-    """`attribute` under `part_scopes` (CPU time: the CPU profiler): the forward and the backward of each part land
-    on that part, the optimiser on its scope, and a part's ops once each."""
     from torch import nn
     from torch.autograd import DeviceType
     from torch.autograd.profiler_util import FunctionEvent
@@ -204,9 +192,6 @@ print(json.dumps({"caches": compile_record()["caches"], "right": right}))
 
 
 def test_compile_cache_holds_custom_autograd_functions_and_misses_on_their_edit(tmp_path):
-    """A graph with an `autograd.Function` (`_Bypasses.installed`) is cached: a second process hits; one whose
-    function's backward differs, and one whose forward differs, each misses and computes its own output and
-    gradient; the first's entry hits again (CPU, inductor's C++ backend, a fresh cache directory)."""
     import os
     import subprocess
     import sys
@@ -241,10 +226,6 @@ def test_config_refuses_what_is_not_built():
 
 
 def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
-    """Under the kinetics emission the mle arm reads rung 2's count as it is (training and reads, its window cap); a
-    full arm's training counts are `prepare`'s (rung 2's lacks the lists); the pair emission keeps rung 1's. Per-query
-    reads take ksel's from `prepare_read_edges` (plus the full reads' window rows under donor spectra), beside the
-    count it tops up; their widest window widens the cap as the training instances' does."""
     from casmi.omni.train import EDGES, EDGES_KINETICS, OmniReader
 
     d = tmp_path / "kin"
@@ -276,8 +257,6 @@ def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
 
 
 def test_control_trains_knets_two_sides_in_the_right_steps(toy):  # noqa: F811
-    """Every switch off, a combined step trains "core" and "prior" (`KStep`'s two sides) and an NLL-only step "core"
-    alone; with R on, the combined step adds R's sets and the NLL-only step still trains "core" alone."""
     from casmi.forward.train import TrainConfig
     from casmi.omni.contracts import OmniShape
     from casmi.omni.model import OmniConfig, OmniModel
@@ -305,9 +284,6 @@ def test_control_trains_knets_two_sides_in_the_right_steps(toy):  # noqa: F811
 
 
 def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path, kin_checkpoint):
-    """`load_kinetics`: S's encoder and rows and E (with Q off, its own gate too) hold the checkpoint's weights; with
-    Q on the checkpoint's gate is dropped and Q, R keep the draws a fresh model of the seed has; the library's weights
-    are dropped in both. A stray key, a part's missing key, another trunk or other adducts refuse."""
     from casmi.forward.model import ForwardConfig
     from casmi.omni.model import OmniConfig, OmniModel
     from casmi.omni.train import load_kinetics
@@ -352,7 +328,6 @@ def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path,
 
 
 def _kin_run(kin_checkpoint, tmp_path, cfg, adducts, step, steps=10, epoch=3):
-    """`kin_checkpoint` at `step` in a rung 2 run directory: its config.json (steps, train fields) and plan.json."""
     run = tmp_path / "kin"
     run.mkdir(exist_ok=True)
     train = {"lr": 4e-4, "muon_lr": 5e-3, "weight_decay": 0.05, "muon_wd": 0.05, "optimizer": "normuon",
@@ -367,11 +342,6 @@ def _kin_run(kin_checkpoint, tmp_path, cfg, adducts, step, steps=10, epoch=3):
 
 
 def test_warm_start_groups_and_schedule(tmp_path, kin_checkpoint):
-    """The warm start's optimisers (`warm_optimizers`): every parameter `load_kinetics` fills sits in a group marked
-    warm and based at the checkpoint's last rates (`kinetics_lr`: NorMuon's matrices at its muon_lr, the rest at its
-    lr), every other (Q, R) in an unmarked group at the run's; `set_lrs` then gives the loaded groups
-    `warm_lr_scale` (from the checkpoint's rate, up to the multiple over the warm-up, cosine back to it at the end)
-    and the fresh ones the run's schedule, at steps 0, 100, 700 and the last."""
     import math
 
     from casmi.forward.model import ForwardConfig
@@ -470,8 +440,6 @@ def test_warm_lr_needs_init():
 
 
 def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
-    """rung 2's kin checkpoint (`LADDER["omni"]`'s `init`) loads into the whole model's network as the run
-    builds it: every S and E key, nothing dropped but the library's and the gate Q replaces."""
     from casmi.e2s import ktrain
     from casmi.forward.score import load_model
     from casmi.omni.model import OmniModel
@@ -491,7 +459,6 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
 
 
 def _eager(loss: torch.nn.Module):
-    """A static loss as `compile_static` serves it (host admission before its tensor body, every call), uncompiled."""
     from casmi.cuda_graph import _GuardedStaticForward, _static_forward_parts
 
     parts = _static_forward_parts(loss)
@@ -500,11 +467,6 @@ def _eager(loss: torch.nn.Module):
 
 @pytest.mark.gpu
 def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
-    """`OmniStep` with every switch off against `KStep`, from the same weights, with the real optimisers (NorMuon,
-    AdamW, the prior's AdamW) and averages: captured steps on a combined batch, then on an NLL-only batch (the prior
-    and its average frozen), deterministic kernels. The weights, the averages and the totals agree bitwise. The losses
-    run eager under capture (`_eager`): the pairing is the steps' logic. The trainer's compiled loss is
-    `test_omni_model_with_readout_on_the_gpu`'s; four compiles here cost most of this test's 44 s warm."""
     import torch._inductor.config
 
     from casmi.cuda_graph import StaticBatch
@@ -588,12 +550,6 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
 @pytest.mark.slow(reason="7 training runs (2 rung 1, 5 omni), ~90 s warm / ~190 s cold: the run-level control pairing "
                   "and bitwise resume; the step-level pairing is test_control_step_is_kstep's, by default")
 def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # noqa: F811
-    """On the toy stores (`test_e2s_ktrain`'s end-to-end setup): rung 1's prepare, mle and full runs, without the
-    library embedding (no omni arm has it: `ForwardConfig.library`); then omni's control-mle and control runs, which
-    must read exactly what those rung 1 runs read at every read step (the same plan, batches, network, steps and
-    reads); then omni's prepare (the group units' edges) and the matching arm (`TOY_MATCH`: group
-    units in one stream, donor matching, pair emission), uninterrupted and killed at its read of step 20 then resumed, which must agree
-    bitwise read for read. Deterministic kernels, as rung 1's test."""
     import torch._inductor.config
 
     from casmi.e2s import ktrain
@@ -674,7 +630,6 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
 
 
 def _toy_base(kdirs):  # noqa: F811
-    """The toy runs' shared flags, and rung 1's prepare and mle run (`test_control_and_matching_end_to_end`'s)."""
     from casmi.e2s import ktrain
 
     root, groups, sel, fwd = kdirs
@@ -689,12 +644,6 @@ def _toy_base(kdirs):  # noqa: F811
 
 @pytest.mark.gpu
 def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic, monkeypatch):  # noqa: F811
-    """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
-    instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
-    (other batches, other reduction orders). Its full S1 read also scores the window rows under donor spectra (the
-    instance reads leave them NaN), which no swap rival set holds. The per-query reads are compiled as training
-    compiles them (`compile_static`: the default run's compiled read, bf16 and fp32) and the instance reads run eager
-    under capture (`_eager`), on one read shape (two compiles, not six)."""
     from casmi.omni import train as otrain
 
     def eager_reads(self, net, shape):
@@ -742,9 +691,6 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
 
 
 def _whole(kdirs, monkeypatch) -> tuple[Path, OConfig]:  # noqa: F811
-    """The whole model (`LADDER["omni"]`, sized in steps) on the toy stores under the pair emission, so without R (the
-    toy has no kinetics edges, and R reads the kinetics emission's edge table), fresh (no rung 2 network to start
-    from) against the toy's base read; its edges prepared. Deterministic kernels."""
     import torch._inductor.config
 
     from casmi.omni import train as otrain
@@ -765,10 +711,6 @@ def _whole(kdirs, monkeypatch) -> tuple[Path, OConfig]:  # noqa: F811
 
 
 def _culled(root: Path, cfg: OConfig, name: str) -> None:
-    """`cfg` with the autocull on from the start and a gain no read can make, over three cull reads: culled by the
-    third at the latest (the gain line; the swap line, which the toy may cross, at the second), with its reason and a
-    full read where it stops. Without `kg_reads` that read is S1's alone: no S2, memo or probe, and no scalar prior to
-    fit on it (`fit_prior_run`)."""
     from casmi.omni import train as otrain
 
     otrain.train(dataclasses.replace(cfg, run_dir=str(root / name), cull_after=0, cull_gain=1e9, cull_se=1e9,
@@ -791,11 +733,6 @@ def _culled(root: Path, cfg: OConfig, name: str) -> None:
 
 @pytest.mark.gpu
 def test_a_whole_model_run_reads_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
-    """The default sibling of `test_the_whole_model_reads_fast_then_full_and_culls` (slow): one whole-model run, its
-    steps and reads captured but eager (`_eager`), that trains, reads fast against the base read, culls, reads full
-    where it stops, S1 alone without `kg_reads` (`_culled`). The trainer's compiled loss is
-    `test_omni_model_with_readout_on_the_gpu`'s (the kinetics emission with Q and R, the recipe that trains); the
-    compiled run is the slow sibling's."""
     from casmi.omni import train as otrain
 
     monkeypatch.setattr(otrain, "compile_static", lambda m, mode="default": _eager(m))
@@ -807,11 +744,6 @@ def test_a_whole_model_run_reads_and_culls(kdirs, deterministic, monkeypatch):  
 @pytest.mark.slow(reason="a 41-step whole-model run and the bench, ~45 s warm / ~140 s cold: every read, the "
                   "throughput and prior fields; the cull is test_a_whole_model_run_reads_and_culls', by default")
 def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
-    """The whole model (`LADDER["omni"]`, sized in steps) on the toy stores, under the pair emission and so without R (the toy
-    has no kinetics edges, and R reads the kinetics emission's edge table): per-query reads against the base read,
-    fast S1-subset reads at every read step and the full read at the last, the throughput logged, the scalar prior
-    fitted on the last read after the run (`fit_prior_run`); and the bench on the same plan (step timing, profile by
-    part, reads by stage). The cull is `test_a_whole_model_run_reads_and_culls`'."""
     from casmi.omni import train as otrain
 
     root, whole = _whole(kdirs, monkeypatch)
@@ -859,8 +791,6 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
 
 
 def test_reads_before_the_last_are_the_culls_alone():
-    """With fast reads a run reads `cull_reads` times at `read_every`'s spacing only with the cull on, then at its
-    end; without the cull, at its end alone. Without fast reads, rung 1's schedule."""
     from casmi.e2s.ktrain import KConfig
 
     cfg = OConfig(**LADDER["omni"] | {"cull_epochs": 0.0, "read_epochs": 0.0, "unit_epochs": 0.0, "steps": 1000,
@@ -888,7 +818,6 @@ def test_reads_before_the_last_are_the_culls_alone():
 
 
 def test_the_offline_prior_fit_refuses_a_run_not_done_or_culled(tmp_path):
-    """`fit_prior_run` fits a run's end, as the in-train fit did: a paused, crashed or unfinished run is refused."""
     from casmi.omni import train as otrain
 
     for status in ("paused", "crashed", None):
@@ -901,9 +830,6 @@ def test_the_offline_prior_fit_refuses_a_run_not_done_or_culled(tmp_path):
 
 
 def test_the_fp32_read_and_the_prior_fit_are_opt_in():
-    """omni's full reads add the fp32 agreement only with `fp32_reads` (rung 1's keep it), no ladder preset turns it
-    on, nor `kg_reads` (S2, memo, probes), and the scalar prior is fitted after a run by its own CPU stage
-    (`fit-prior`), never inside `train`."""
     from casmi.e2s.ktrain import KConfig
 
     assert KConfig().fp32_reads and not OConfig().fp32_reads and not OConfig().kg_reads
@@ -914,8 +840,6 @@ def test_the_fp32_read_and_the_prior_fit_are_opt_in():
 
 @pytest.mark.gpu
 def test_without_fp32_reads_no_fp32_graph_or_pass_is_planned(kdirs):  # noqa: F811
-    """Off, neither reader plans an fp32 graph or warmup batch; their read shapes, layout and read sets are the same
-    either way (the fp32 set "s1_own" is still fitted under them), so switching it compiles no other bf16 graph."""
     from casmi.omni import train as otrain
 
     root, base = _toy_base(kdirs)
@@ -938,11 +862,6 @@ def test_without_fp32_reads_no_fp32_graph_or_pass_is_planned(kdirs):  # noqa: F8
 
 
 def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
-    """The emission arm's port check reads against rung 2's kinetics run (`runs/e2s/ktrain/kin`): its model config
-    must be kin's field for field (the head and its adducts are `OmniConfig`'s emission and adducts here) but the
-    library embedding, which no arm has, and the emission's own gate (Q off) kin's module for module but its library
-    rows, from the same fwd-v2 checkpoint. A gate sized otherwise
-    (fwd-v2's noise_dim, the trunk's ffn_mult) would fail the port before it ran."""
     from casmi.e2s import ktrain
     from casmi.forward.score import load_model
     from casmi.omni.model import OmniModel
@@ -975,9 +894,6 @@ RECORDED = {"omni-full2": None,
 
 @pytest.mark.parametrize("run", sorted(RECORDED))
 def test_cull_on_the_recorded_ladder_runs(run):
-    """The autocull (`train.cull`) replayed on recorded runs' controlled fast reads (their reads/<step>.npz and
-    reads.jsonl records): its verdict at 2400, the step each run stopped at under the cull without trends; and
-    `cull_trail` rebuilds the trail the replay kept."""
     from casmi.e2s.kread import s1_subset
     from casmi.omni.evaluate import run_config
     from casmi.omni.train import CULL_STATE, RUNS, cull, cull_trace, cull_trail
@@ -1003,9 +919,6 @@ def test_cull_on_the_recorded_ladder_runs(run):
 
 
 def test_per_step_norms_ring_file_and_summary(tmp_path):
-    """`Totals.record` keeps a window's step rows in order (the last `cap` of a longer one); the norms file round
-    trips and a resume truncates it at its step; `norm_summary` finds a step over 5x its window's median, its top
-    steps, and skips what a step did not train (NaN); `grad_group` puts each numbered block on its own."""
     from types import SimpleNamespace
 
     from torch import nn
@@ -1067,11 +980,6 @@ def test_per_step_norms_ring_file_and_summary(tmp_path):
 
 
 def test_cap_stats_and_their_log_record():
-    """`cap_stats` counts the valid entries near (|x| > CAP_NEAR cap) and over the cap, with their |x| sums, and
-    takes their signed extremes; `merge_cap` joins two (`cap_empty` its identity); a log window's `Totals` sum the
-    counts and reduce the extremes, and its record (`cap_record`) turns them into shares, means and the extremes,
-    leaving out what has no entries (the item logits' all-entry |max| stands in only there); every record key has
-    its TensorBoard tag."""
     from casmi.forward.model import CAP_STATS, cap_empty, cap_stats, merge_cap
     from casmi.omni.train import CAP_TOTALS, TOTALS, TRAIN_TAGS, Totals, cap_record
 
@@ -1109,8 +1017,6 @@ def test_cap_stats_and_their_log_record():
 
 
 def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
-    """`OmniBoard` writes a tag of `DESCRIPTIONS` with its description (rebuilt from log.jsonl), every other as a
-    plain scalar."""
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
     from casmi.omni.train import OmniBoard
@@ -1128,10 +1034,6 @@ def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
 
 
 def test_wsd_schedules():
-    """`--schedule wsd`: the run's rate (`run_schedule` through `lr_at`) and the warm start's (`warm_lr_scale`) both
-    hold their peaks after the warm-up until the last `decay_share` of the steps, then fall by 1 - sqrt of the
-    decay's elapsed share to their floors (the run's `min_lr_frac`, the checkpoint's own rate); the cosine is the
-    default and unchanged."""
     import math
     from types import SimpleNamespace
 
@@ -1159,8 +1061,6 @@ def test_wsd_schedules():
 
 @pytest.mark.gpu
 def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, monkeypatch, tmp_path):  # noqa: F811
-    """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
-    spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""
     import json
     from types import SimpleNamespace
 

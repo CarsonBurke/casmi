@@ -1,11 +1,3 @@
-"""Evaluate the npneg continuations on the frozen np500 DB and W1 dev pools.
-
-CPU: map OUT, pack OUT, pack-pairs OUT CHECKPOINT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
-The molecule pack copies records in cache-row order. The optional pair pack stages sparse matching evidence
-for checkpoints with the same fragment and peak recipe.
-The fit uses the archived lab e-m1-noprov recipe at its 300-round rung.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -83,7 +75,6 @@ def panel_rows(panel: str, roster: Path, columns: tuple[str, ...]) -> pl.DataFra
 
 
 def map_rows(out: Path) -> None:
-    """Locate the fixed panels' molecule records once, before GPU admission."""
     from casmi.compile_cache import grant
     from casmi.inverse import score as inverse
 
@@ -123,7 +114,6 @@ def mapped_rows(locator: Path, roster: Path, rows: int, fps, graphs, generation:
 
 
 def pack_molecules(out: Path, mapped: list[np.ndarray], fps, graphs, workers: int) -> None:
-    """The compact CSR records, in order of their original row IDs, with candidate-order row maps."""
     from casmi.e2s.graphtable import csr_window
     from casmi.inverse.score import TABLE_PIECE, MoleculeTable
 
@@ -151,7 +141,6 @@ def pack_manifest(root: Path, sources: dict[str, Path]) -> dict:
 
 
 def pack_rows(out: Path) -> None:
-    """Gather sparse cache pages into a checkpoint-independent, read-only scoring pack."""
     from casmi.cache import locked, release_random
     from casmi.compile_cache import grant
     from casmi.inverse import score as inverse
@@ -234,8 +223,6 @@ def pair_path(out: Path, panel: str, inputs: dict) -> Path:
 
 
 class PairTape:
-    """The native annotation plan and nonzero evidence, indexed by ring part."""
-
     def __init__(self, path: Path, inputs: dict):
         from casmi.inverse.score import JointBlocks
 
@@ -633,7 +620,7 @@ def report(out: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("map", "pack", "pack-pairs", "score", "fit", "report"):
         command = sub.add_parser(action)

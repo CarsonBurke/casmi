@@ -1,5 +1,3 @@
-"""Pair physical references with raw scans, then quarantine copies at bag scope."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -83,7 +81,6 @@ def acquisitions(role, projection):
 
 
 def windows(x, q, allowed, profile):
-    """Only measured same-polarity 10 ppm windows propose a token."""
     chosen = np.ones(len(q.starts) - 1, bool)
     if profile:
         chosen[:] = False
@@ -116,7 +113,6 @@ def processed(a, b, wa, wb, delta):
 
 @njit(cache=True)
 def _possible(mz, power, donor):
-    """Missing query mass above 2*(1-threshold) excludes an entropy mirror."""
     if not len(donor) or not len(mz):
         return False
     j, missing = 0, 0.0
@@ -148,7 +144,6 @@ def _mirror(q, j, r, d):
 
 @njit(cache=True, parallel=True)
 def _screen(owners, donor, starts, qpmz, rpmz, raw, clean, peaks, full, trimmed, r):
-    """All ions in the bag can veto a candidate, including unsupported carriers."""
     flags = np.zeros(len(donor), np.uint8)
     for i in prange(len(donor)):
         d = donor[i]
@@ -192,7 +187,6 @@ def _prepare(scans, peaks, pmz):
 
 
 def siblings(owner, key, src, flags):
-    """Never release another same-source scan of a key that copied the observation."""
     group = np.rec.fromarrays([owner, key, src], names="owner,key,source")
     return np.isin(group, group[flags != 0])
 

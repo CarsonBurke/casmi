@@ -1,5 +1,3 @@
-"""Publish a portable, globally masked density table with no per-structure fields."""
-
 from __future__ import annotations
 
 import json

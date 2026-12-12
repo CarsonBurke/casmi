@@ -1,5 +1,3 @@
-"""Arbitrary nonzero biases, independent fit mean, and true paired cancellation."""
-
 import numpy as np
 import torch
 from scipy.sparse import csr_matrix

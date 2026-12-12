@@ -1,5 +1,3 @@
-"""Compare sealed paid lists, with measured gains and displaced reciprocal credit."""
-
 import argparse
 
 import numpy as np

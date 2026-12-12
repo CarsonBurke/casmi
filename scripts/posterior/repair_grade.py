@@ -1,5 +1,3 @@
-"""Paired family replay of the two grouped-odds studies. Run under cpujob."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ INTERACTIONS = (
 
 
 def common_mask(panel, exposed):
-    """Exclude all views of exposed metric-equivalent owners on both sides."""
     require(set(exposed) <= set(panel["uid"]), "foreign exposure")
     keys = panel.filter(pl.col("uid").is_in(exposed))["truth_key"].unique()
     return ~panel["truth_key"].is_in(keys.implode()).to_numpy()

@@ -1,16 +1,3 @@
-"""Memory-mapped reader & sanity gate for the V4-clean `Forward-v5` COCONUT+LOTUS Flipped-Distillation Store.
-
-Layout under `data/cache/distill_coconut_lotus_fwd5_v4clean/`:
-  - `top_mz.npy`:   `(N, 6, 64)` float32 ion m/z (0.0 for absent peaks), channel order:
-                    `0: [M+H]+ 20 eV, 1: [M+H]+ 40 eV, 2: [M+H]+ 60 eV,`
-                    `3: [M-H]- 20 eV, 4: [M-H]- 40 eV, 5: [M-H]- 60 eV`
-  - `top_prob.npy`: `(N, 6, 64)` float16 Forward-v5 normalized peak probability (descending per spectrum)
-  - `meta.parquet`: `mol_idx, ik14, smiles, formula, mono, n_heavy, in_coconut, in_lotus, mol_cache_row, formula_group_id`
-                    sorted deterministically by `(formula, ik14)` so each formula forms a contiguous slice!
-  - `formula_off.npy`: `(n_formulas + 1,)` int64 CSR offsets into `0..N` per unique formula
-  - `manifest.json`: provenance, SHA-256 checksums, `v4_blocked_overlap == 0` assertion, and Stage 1 sanity gate.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -47,8 +34,6 @@ def file_sha256(path: Path) -> str:
 
 
 class DistillStore:
-    """Zero-copy memory-mapped reader for `data/cache/distill_coconut_lotus_fwd5_v4clean/`."""
-
     def __init__(self, path: Path = DEFAULT_DISTILL_DIR, *, load_meta: bool = True):
         self.path = Path(path)
         self.manifest = json.loads((self.path / "manifest.json").read_text())
@@ -75,7 +60,6 @@ class DistillStore:
         return self._meta
 
     def spectrum(self, mol_idx: int, channel: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return valid `(mz float32, prob float32)` peaks (`prob > 0`, `mz > 0`) for `(mol_idx, channel)`."""
         mz = np.asarray(self.top_mz[mol_idx, channel], dtype=np.float32)
         pr = np.asarray(self.top_prob[mol_idx, channel], dtype=np.float32)
         ok = (pr > 0.0) & (mz > 0.0)
@@ -89,7 +73,6 @@ def _spectrum_stats(
     *,
     prec_tol_da: float = 0.025,
 ) -> tuple[int, int, float, float]:
-    """Compute `(n_peaks_ge_1e3, n_peaks_ge_1e2, prec_survival_frac, base_peak_mz_ratio)`."""
     if len(mz) == 0 or len(inten) == 0:
         return 0, 0, 0.0, 0.0
     w = inten.astype(np.float64, copy=False)
@@ -114,10 +97,6 @@ def run_sanity_gate(
     n_sample: int = 500,
     seed: int = 20261203,
 ) -> dict[str, Any]:
-    """Stage 1 Sanity Gate: verify 0 NaNs/Infs across the entire store, 0 V4/SpecGen overlap,
-    and compare distilled COCONUT+LOTUS spectra against real `library_open_v2` `timsTOF` spectra
-    across `20 / 40 / 60 eV` (peak counts, base-peak m/z ratio, monotonic precursor survival).
-    """
     store_dir = Path(store_dir)
     top_mz = np.load(store_dir / "top_mz.npy", mmap_mode="r")
     top_prob = np.load(store_dir / "top_prob.npy", mmap_mode="r")

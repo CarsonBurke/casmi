@@ -1,5 +1,3 @@
-"""Counterfactual specificity and exact chemistry on small drawings."""
-
 import pytest
 from rdkit import Chem
 

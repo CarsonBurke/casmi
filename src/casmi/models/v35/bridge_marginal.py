@@ -1,16 +1,3 @@
-"""Learn from complete connected products with a latent single-bridge cut.
-
-The writer emits an unordered pair of unmarked, capped components. The join
-policy then chooses a cross-component pair of atoms. Different emissions are
-disjoint events, whereas cutting one drawing at symmetry-related bonds can
-describe *the same* emission. Group those before computing any probability.
-
-Compile once per synthetic batch. Supply only blind, normalized pair scores
-and conditional action scores. The reverse index, its size and its answer
-fields are supervision. Never normalize the writer over this positive index.
-The chemical domain and exact drawing equivalence are those of v35.bridge.
-"""
-
 from __future__ import annotations
 
 from collections import Counter
@@ -32,7 +19,6 @@ class Cut(NamedTuple):
 
 
 def _single_bridges(n, edges):
-    """Undirected low-link search with an explicit DFS stack."""
     adjacent = [[] for _ in range(n)]
     for i, (a, b, _) in enumerate(edges):
         adjacent[a].append((b, i))
@@ -83,7 +69,6 @@ def _reverse(atoms, edges):
 
 
 def all_cuts(elements, bonds) -> tuple[Cut, ...]:
-    """Distinct generative questions. A valid but irreducible product has none."""
     z = np.asarray(elements)
     if z.shape == (1,) and z.dtype.kind in "iu" and int(z[0]) in _VALENCE:
         rows = np.asarray(bonds)
@@ -95,8 +80,6 @@ def all_cuts(elements, bonds) -> tuple[Cut, ...]:
 
 @dataclass(frozen=True)
 class Batch:
-    """Reverse supervision. Scores follow cut order then question.pairs order."""
-
     size: int
     cuts: tuple[Cut, ...]
     owner: Tensor
@@ -106,7 +89,6 @@ class Batch:
 
 
 def pack(products) -> Batch:
-    """Compile a ragged sequence of (elements, bonds) connected answers on CPU."""
     return _packed([all_cuts(*p) for p in products])
 
 
@@ -144,7 +126,6 @@ def _check(x, n, *, allow_missing=False):
 
 
 def _segments(x, ids, size):
-    """Stable segment reductions, including the empty and all-impossible cases."""
     start = x.new_full((size,), -torch.inf)
     top = start.scatter_reduce_(0, ids, x.detach(), reduce="amax")
     base = top.masked_fill(torch.isneginf(top), 0)
@@ -170,14 +151,6 @@ def _combine(batch, pair_logp, action_logits, balanced):
 
 
 def open_logp(batch: Batch, pair_logp: Tensor, action_logits: Tensor, *, balanced=True) -> Tensor:
-    """Exact log P(product) under a globally normalized two-piece writer.
-
-    Supply one log probability per distinct cut. Sum reversed emission orders
-    and alternative serializations upstream, counting each possible generation
-    once. Missing pair support is -inf. Other products must be allowed to keep
-    mass. The bound below is necessary but cannot authenticate the denominator.
-    Endpoint logits cover *all* eligible joins for each supplied pair.
-    """
     _check(pair_logp, len(batch.cuts), allow_missing=True)
     if (
         _segments(pair_logp.detach(), batch.owner, batch.size)[0] > 8 * torch.finfo(pair_logp.dtype).eps
@@ -195,11 +168,6 @@ class Menu:
 
 
 def bind(batch: Batch, menus) -> Menu:
-    """Join independently issued menus to complete answers only after issuance.
-
-    Each query's menu is a sequence of distinct Bridge objects from bridge().
-    Never insert or sample a proposal using batch.cuts. Empty menus are valid.
-    """
     index = {
         (owner, cut.question): i
         for i, (owner, cut) in enumerate(zip(batch.owner.tolist(), batch.cuts, strict=True))
@@ -240,13 +208,6 @@ class Event(NamedTuple):
 def menu_loss(
     menu: Menu, pair_logits: Tensor, action_logits: Tensor, outside_logits: Tensor, *, balanced=True
 ) -> Event:
-    """Score every query against all issued pairs plus one outside event.
-
-    Only target-compatible pairs need endpoint scores in the numerator.
-    Wrong-pair conditional probabilities integrate to one. The action axis
-    follows menu.batch, restricted to offered compatible pairs. Unsupported products have
-    -inf exact log probability. Event loss then teaches only the outside event.
-    """
     batch = menu.batch
     _check(pair_logits, len(menu.owner))
     _check(outside_logits, batch.size)

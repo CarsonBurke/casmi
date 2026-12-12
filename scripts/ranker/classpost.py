@@ -1,22 +1,3 @@
-"""The class posterior: per query, out of fold, the probability that its truth is in no catalogue (class C3), from
-list aggregates over the rows stage 2 scores. In the lab's panel the class is novelty: every C3 truth is in no
-catalogue and (bar 1.5% of pub/C1) every C1/C2 truth is in one, so an oracle that knows the class demotes novel rivals in
-C1/C2 lists and catalogued rivals in C3 lists, +.050 boardw raw on x-m1:mk@300
-(docs/experiments/2026-11-23_ranker_iterations-after-xgb-parity.md).
-
-The aggregates split the list into novel rows (in_pubchem, in_coconut and in_lotus all 0) and catalogued rows: each
-spectral score's maximum in each group and their difference, the library match, the catalogued popularity maxima, the
-group sizes and the list's shape. No pool flag and no ranker score. A LightGBM binary classifier is trained on every
-trainable query of the arm's pools on its own family folds (`lab.arm_folds`), and each query is predicted by the fold
-model that did not train on it.
-
-Output (`--out`, a component table for `lab.py variant NAME --extra OUT --parent PARENT`): qid, ik14, `pc3` (the OOF
-logit, one value per query) and `pc3_nov` (+pc3 on a novel row, -pc3 on a catalogued one: one split separates the
-classes), with the classifier's OOF AUC per pool in OUT.json.
-
-    python scripts/ranker/classpost.py --arm x-m1:mk --out data/tmp/ranker_20261121/classpost/pc3.parquet
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -41,8 +22,6 @@ ROUNDS = 300
 
 
 def list_features(rows: pl.DataFrame) -> pl.DataFrame:
-    """One row per qid of `rows` (qid, `novel`, and the SPECTRAL, LIBRARY, PRIOR and LIST columns, NaN missing): the
-    aggregates the classifier reads, missing where a group is empty."""
     x = rows.with_columns(pl.col(c).fill_nan(None) for c in (*SPECTRAL, *LIBRARY, *PRIOR, *LIST))
     nov, cat = pl.col("novel"), ~pl.col("novel")
     aggs = [nov.sum().alias("n_novel"), cat.sum().alias("n_cat")]
@@ -57,7 +36,6 @@ def list_features(rows: pl.DataFrame) -> pl.DataFrame:
 
 def oof_logit(feats: np.ndarray, label: np.ndarray, folds: np.ndarray, train: np.ndarray,
               params: dict, rounds: int) -> np.ndarray:
-    """Per query, the raw score of the fold model trained on the `train` queries of every other fold."""
     import lightgbm as lgb
 
     out = np.full(len(label), np.nan)
@@ -69,7 +47,6 @@ def oof_logit(feats: np.ndarray, label: np.ndarray, folds: np.ndarray, train: np
 
 
 def auc(score: np.ndarray, label: np.ndarray) -> float:
-    """Rank AUC (ties averaged)."""
     from scipy.stats import rankdata
 
     r = rankdata(score)
@@ -79,7 +56,7 @@ def auc(score: np.ndarray, label: np.ndarray) -> float:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser()
     ap.add_argument("--arm", default="x-m1:mk", help="the arm whose folds, pools and feature matrix are used")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--threads", type=int, default=lab.THREADS)

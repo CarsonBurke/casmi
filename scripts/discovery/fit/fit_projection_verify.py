@@ -1,5 +1,3 @@
-"""Independent CPU consumer. Reject any attempt to open another data release."""
-
 from __future__ import annotations
 
 import os

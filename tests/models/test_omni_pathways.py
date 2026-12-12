@@ -1,5 +1,3 @@
-"""Check the pathway treatment and formula-first control on the matched geometry."""
-
 import pytest
 import torch
 

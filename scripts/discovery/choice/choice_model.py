@@ -1,5 +1,3 @@
-"""Listwise logit with key-specific chemical comparisons to search and writer rivals."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -50,7 +48,6 @@ def relative(x, scale):
 
 
 def direct(data, search, origin):
-    """Relative inverse evidence for every key, physical search terms only where available."""
     ret = relative(data[:, 0], 4.0)
     embedding = relative(data[:, 1], 0.10)
     bits = relative(data[:, 2], 55.0)
@@ -180,7 +177,6 @@ def menus(d, physical, observations):
 
 
 def crossfit(menu, truth, families, folds, active, arms=ARMS):
-    """Separate family exclusions for each receiving fold, including libraries."""
     keep = active[menu.owner]
     counts = np.diff(np.r_[menu.start, len(menu.owner)])
     issued = {name: np.full(keep.sum(), np.nan) for name in arms}

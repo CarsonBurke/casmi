@@ -1,5 +1,3 @@
-"""No catalogue data or fitted parameters. Ragged covariance and authenticated score ordering."""
-
 import hashlib
 import io
 from copy import deepcopy

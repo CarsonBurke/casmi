@@ -1,5 +1,3 @@
-"""Unit tests for Forward-v6 (`library_open_v2` epoch builder, exact edge counter, weighting & drop-in serving)."""
-
 from __future__ import annotations
 
 import sys
@@ -40,7 +38,6 @@ from scripts.forward_v6.train_v6 import build_v6_scan_weights  # noqa: E402
 
 
 def _make_tiny_spectra(tmp_path: Path) -> SpectrumStore:
-    """Create a tiny valid SpectrumStore on disk with [M+H]+, [M+Na]+, and [M-H]- scans."""
     out = tmp_path / "spectra_store"
     out.mkdir(parents=True)
     adducts = ["[M+H]+", "[M+Na]+", "[M-H]-"]
@@ -86,7 +83,6 @@ def _make_tiny_spectra(tmp_path: Path) -> SpectrumStore:
 
 
 def test_count_edges_exact_cpu_matches_gpumatch(tmp_path: Path) -> None:
-    """Numba exact CPU edge counter must match `casmi.e2s.gpumatch.match` bit-for-bit."""
     smis = ["CC(=O)Oc1ccccc1C(=O)O", "O=C(O)c1ccccc1O"]
     ms_dir = tmp_path / "molstore"
     build_store(smis, ms_dir, workers=1, chunk=2)
@@ -136,7 +132,6 @@ def test_count_edges_exact_cpu_matches_gpumatch(tmp_path: Path) -> None:
 
 
 def test_v6_scan_weights_and_dropin_checkpoint(tmp_path: Path) -> None:
-    """Balanced scan weights & 22.3M Forward-v6 checkpoint format pass all contracts."""
     meta = pl.DataFrame(
         {
             "scan_id": [10, 11, 12, 13],
@@ -191,7 +186,6 @@ def test_v6_scan_weights_and_dropin_checkpoint(tmp_path: Path) -> None:
 
 
 def test_filter_clean_libopen2_structures_enforces_h2_alias_closure() -> None:
-    """Opaque-H2 alias closure must drop both tautomer canonical metric_key aliases and train_ik14s aliases."""
     st = pl.DataFrame(
         {
             "mol_id": [0, 1, 2, 3],
@@ -219,7 +213,6 @@ def test_filter_clean_libopen2_structures_enforces_h2_alias_closure() -> None:
 
 
 def test_open_libopen2_epoch_fails_closed_without_h2_alias_closure_check(tmp_path: Path) -> None:
-    """`open_libopen2_epoch` must fail closed with RuntimeError if `h2_alias_closure_leak_check` is missing or non-zero."""
     import json
 
     import pytest

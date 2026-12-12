@@ -1,5 +1,3 @@
-"""Project alternate-only carrier hypotheses for verified FIT route cells."""
-
 from __future__ import annotations
 
 import argparse

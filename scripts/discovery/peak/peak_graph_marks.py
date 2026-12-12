@@ -1,5 +1,3 @@
-"""Extract unaggregated path intensities with a numerical scalar replay witness."""
-
 from __future__ import annotations
 
 import argparse
@@ -137,7 +135,7 @@ def held(net):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("fit", "held"))
     mode = parser.parse_args().mode
     ROOT.mkdir(parents=True, exist_ok=True)
