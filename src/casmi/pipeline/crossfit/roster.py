@@ -108,7 +108,7 @@ def load() -> pl.DataFrame:
 
 
 def judged(table: pl.DataFrame) -> pl.DataFrame:
-    return table.filter(~pl.col("store_dropped") & pl.col("mass_ok"))
+    return table.filter(~pl.col("store_dropped"))
 
 
 if __name__ == "__main__":

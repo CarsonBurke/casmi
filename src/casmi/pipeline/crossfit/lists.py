@@ -27,32 +27,21 @@ class Batch:
     formula: np.ndarray
     row_mass: np.ndarray
     valid: np.ndarray
-    hide: np.ndarray
     skel: np.ndarray
     rows: np.ndarray
     lo: np.ndarray
     hi: np.ndarray
     target: np.ndarray
     truth_fp: np.ndarray
+    truth_formula: np.ndarray
+    truth_prior: np.ndarray
+    truth_mass: np.ndarray
 
     def seen(self) -> np.ndarray:
         at = np.arange(len(self.rows))
         inside = ((at >= self.lo[:, :, None]) & (at < self.hi[:, :, None])).any(axis=1)
-        gone = (self.hide & self.bit[:, None]) | np.where(self.withheld[:, None], self.skel & self.bit[:, None], 0)
+        gone = np.where(self.withheld[:, None], self.skel & self.bit[:, None], 0)
         return inside & self.valid & (gone == 0)
-
-
-def _ranges(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
-    return np.concatenate([np.arange(a, b) for a, b in zip(lo, hi, strict=True)]) if len(lo) else np.zeros(0, np.int64)
-
-
-def _ext_skeletons(cat: catalogue.Catalogue) -> np.ndarray:
-    path = catalogue.DIR / "ext_skel.npy"
-    if not path.exists():
-        from casmi.structure.digests import skeletons
-
-        np.save(path, skeletons(cat.ext["smiles"].to_list(), 4, extend=False))
-    return np.load(path)
 
 
 def _merge(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -69,19 +58,51 @@ def _locate(x: np.ndarray, m_lo: np.ndarray, m_hi: np.ndarray, base: int) -> np.
     return offset[i] + (x - m_lo[i]) if len(m_lo) else np.full(len(x), base)
 
 
+def _ranges(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    return np.concatenate([np.arange(a, b) for a, b in zip(lo, hi, strict=True)]) if len(lo) else np.zeros(0, np.int64)
+
+
+def ext_skeletons(cat: catalogue.Catalogue) -> np.ndarray:
+    path = catalogue.DIR / "ext_skel.npy"
+    if not path.exists():
+        from casmi.structure.digests import skeletons
+
+        np.save(path, skeletons(cat.ext["smiles"].to_list(), 4, extend=False))
+    return np.load(path)
+
+
+def formula_vectors(formulas: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    from casmi.chem import formula_vector, parse_formula
+
+    out, ok = np.zeros((len(formulas), 16), np.int16), np.ones(len(formulas), bool)
+    known: dict[str, np.ndarray | None] = {}
+    for i, text in enumerate(formulas):
+        if text not in known:
+            try:
+                known[text] = formula_vector(parse_formula(text.split("+")[0].split("-")[0]))
+            except Exception:  # noqa: BLE001
+                known[text] = None
+        if known[text] is None:
+            ok[i] = False
+        else:
+            out[i] = known[text]
+    return out, ok
+
+
 class Lists:
-
-    def __init__(self, table: pl.DataFrame | None = None, library: np.ndarray | None = None):
-        from casmi.chem import formula_vector, parse_formula
-
+    def __init__(self, table: pl.DataFrame | None = None):
         self.cat = c = catalogue.Catalogue()
         self.table = t = roster.load() if table is None else table
         p = pack.load()
         self.row_of, self.neutral = np.asarray(p["row_of"]), np.asarray(p["neutral"])
-        assert t["bag"].to_numpy().tolist() == list(range(t.height)), "bag is the roster row"
-        self.judged_scans = [self.row_of[np.asarray(s)] for s in t["scans"].to_list()]
-        self.all_scans = [self.row_of[np.asarray(s)] for s in t["all_scans"].to_list()]
-        self.query_mass = t["query_mass"].to_numpy()
+        clean = ~np.asarray(p["shared"])
+        assert t["bag"].to_numpy().tolist() == list(range(t.height))
+
+        def rows_of(column: str) -> list[np.ndarray]:
+            return [r[clean[r]] for r in (self.row_of[np.asarray(s)] for s in t[column].to_list())]
+
+        self.judged_scans, self.all_scans = rows_of("scans"), rows_of("all_scans")
+        self.usable = np.array([len(s) > 0 for s in self.judged_scans]) & ~t["store_dropped"].to_numpy()
         self.true_mass = t["mass"].to_numpy()
         self.truth_row = t["truth_row"].to_numpy().copy()
         self.domain = np.array([DOMAINS.index(d) for d in t["domain"].to_list()])
@@ -90,91 +111,71 @@ class Lists:
         self.take = np.repeat(list(roster.TEST_SPECTRA_COUNTS), list(roster.TEST_SPECTRA_COUNTS.values()))
         rel = folds.relations()
         self.mol_fp = rel["bits"]
+        self.truth_formula, _ = formula_vectors(t["formula"].to_list())
+        self.atoms = c.manifest["prior"].index("atoms")
+        self.heavy = t["n_heavy"].to_numpy() / 32.0
         f = folds.load().sort("mol_id")
-        mol_fold, mol_buffer = f["fold"].to_numpy(), f["buffer"].to_numpy()
         has = rel["skeleton"] != 0
         self.skel_key, first = np.unique(rel["skeleton"][has], return_index=True)
-        self.skel_fold = mol_fold[has][first].astype(np.int64)
-        assert (self.skel_fold[np.searchsorted(self.skel_key, rel["skeleton"][has])] == mol_fold[has]).all(), "a skeleton crosses folds"
+        self.skel_fold = f["fold"].to_numpy()[has][first].astype(np.int64)
+        assert (self.skel_fold[np.searchsorted(self.skel_key, rel["skeleton"][has])] == f["fold"].to_numpy()[has]).all()
         self.store_skel = np.load(catalogue.STORE / "skel.npy", mmap_mode="r")
-        self.ext_skel = _ext_skeletons(c)
+        self.ext_skel = ext_skeletons(c)
         self.ext_skel_bit = self._skel_bit(self.ext_skel)
-        mols = t.filter(pl.col("truth_row") < 0).unique("mol_id").sort("mass", "mol_id")
-        ids = mols["mol_id"].to_numpy()
-        formula = np.zeros((len(ids), 16), np.int16)
-        ok = self.mol_fp[ids].any(axis=1) & (np.ones(len(ids), bool) if library is None else library[ids])
-        for i, text in enumerate(mols["formula"].to_list()):
-            try:
-                formula[i] = formula_vector(parse_formula(text.split("+")[0].split("-")[0]))
-            except Exception:  # noqa: BLE001
-                ok[i] = False
-        self.lib_mol, self.lib_mass, self.lib_formula, self.lib_ok = ids, mols["mass"].to_numpy(), formula, ok
-        self.lib_hide = ((1 << mol_fold[ids]) | mol_buffer[ids]).astype(np.uint8)
-        self.lib_prior = np.zeros((len(ids), c.prior.shape[1]), np.float16)
-        self.lib_prior[:, c.manifest["prior"].index("atoms")] = mols["n_heavy"].to_numpy() / 32.0
-        at = np.full(int(self.mol_id.max()) + 1, -1, np.int64)
-        at[ids] = c.n + c.x + np.arange(len(ids))
-        self.library_row = at[self.mol_id]
 
     def _skel_bit(self, skel: np.ndarray) -> np.ndarray:
         at = np.minimum(np.searchsorted(self.skel_key, skel), len(self.skel_key) - 1)
         return np.where(self.skel_key[at] == skel, 1 << self.skel_fold[at], 0).astype(np.uint8)
 
-    def view(self, bags: np.ndarray, rng: np.random.Generator | None, withheld: np.ndarray | None = None,
-             ppm_pool: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def view(self, bags: np.ndarray, rng: np.random.Generator | None, ppm_pool: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         scans = np.full((len(bags), MAX_SCANS), -1, np.int32)
         mass = np.empty(len(bags))
         for i, b in enumerate(bags.tolist()):
-            if rng is None:
-                rows = self.judged_scans[b]
-            else:
-                rows = self.all_scans[b]
-                if withheld is not None and withheld[i]:
-                    rows = np.setdiff1d(rows, self.judged_scans[b])
-                rows = rng.permutation(rows)[: self.take[rng.integers(len(self.take))]]
+            rows = self.judged_scans[b] if rng is None else rng.permutation(self.all_scans[b])[: self.take[rng.integers(len(self.take))]]
             scans[i, : len(rows)] = rows
             mass[i] = np.median(self.neutral[rows])
             if rng is not None and self.domain[b] != 0 and ppm_pool is not None:
                 mass[i] = self.true_mass[b] * (1 + ppm_pool[rng.integers(len(ppm_pool))] * 1e-6)
         return scans, mass
 
-    def batch(self, bags: np.ndarray, scans: np.ndarray, mass: np.ndarray, fit: bool, withheld: np.ndarray | None = None,
-              served: bool = False) -> Batch:
+    def batch(self, bags: np.ndarray, scans: np.ndarray, mass: np.ndarray, withheld: np.ndarray | None = None) -> Batch:
         order = np.argsort(mass, kind="stable")
         bags, scans, mass = bags[order], scans[order], mass[order]
         withheld = np.zeros(len(bags), bool) if withheld is None else withheld[order]
         c = self.cat
         s_lo, s_hi, e_lo, e_hi = c.window(mass, WINDOW_PPM)
-        l_lo = np.searchsorted(self.lib_mass, mass * (1 - WINDOW_PPM * 1e-6), "left")
-        l_hi = np.searchsorted(self.lib_mass, mass * (1 + WINDOW_PPM * 1e-6), "right")
-        merged = [_merge(s_lo, s_hi), _merge(e_lo, e_hi), _merge(l_lo, l_hi)]
-        store, ext, lib = (_ranges(a, b) for a, b in merged)
+        merged = [_merge(s_lo, s_hi), _merge(e_lo, e_hi)]
+        store, ext = (_ranges(a, b) for a, b in merged)
         spans = list(zip(*merged[0], strict=True))
         group = np.searchsorted(c.group_off, store, "right") - 1
-        fp = np.concatenate([*(np.asarray(c.fp[a:b]) for a, b in spans), c.ext_fp[ext], self.mol_fp[self.lib_mol[lib]]])
-        prior = np.concatenate([*(np.asarray(c.prior[a:b]) for a, b in spans), np.asarray(c.prior[c.n + ext]), self.lib_prior[lib]])
-        ident = np.concatenate([np.asarray(c.ident[a:b]) for a, b in spans]) if spans else np.zeros(0, np.uint32)
-        store_skel = np.concatenate([np.asarray(self.store_skel[a:b]) for a, b in spans]) if spans else np.zeros(0, np.uint64)
-        formula = np.concatenate([c.group_formula[group], c.ext_formula[ext], self.lib_formula[lib]])
-        row_mass = np.concatenate([c.group_mass[group], c.ext_mass[ext], self.lib_mass[lib]])
-        valid = np.concatenate([ident == store, c.ext_ok[ext], self.lib_ok[lib]])
-        skel = np.concatenate([self._skel_bit(store_skel), self.ext_skel_bit[ext], np.zeros(len(lib), np.uint8)])
-        hide = np.concatenate([np.zeros(len(store) + len(ext), np.uint8), self.lib_hide[lib]])
-        rows = np.concatenate([store, c.n + ext, c.n + c.x + lib])
-        base = np.cumsum([0, len(store), len(ext)])
-        lo = np.stack([_locate(x, *m, int(o)) for x, m, o in zip((s_lo, e_lo, l_lo), merged, base, strict=True)], axis=1)
-        hi = lo + np.stack([s_hi - s_lo, e_hi - e_lo, l_hi - l_lo], axis=1)
-        bit = np.zeros(len(bags), np.uint8) if served else (1 << self.fold[bags]).astype(np.uint8)
-        truth = np.where(self.truth_row[bags] >= 0, self.truth_row[bags], self.library_row[bags])
-        start = np.stack([s_lo, c.n + e_lo, c.n + c.x + l_lo], axis=1)
+
+        def read(array, dtype):
+            return np.concatenate([np.asarray(array[a:b]) for a, b in spans]) if spans else np.zeros((0, *array.shape[1:]), dtype)
+
+        fp = np.concatenate([read(c.fp, np.uint64), c.ext_fp[ext]])
+        prior = np.concatenate([read(c.prior, np.float16), np.asarray(c.prior[c.n + ext])])
+        formula = np.concatenate([c.group_formula[group], c.ext_formula[ext]])
+        row_mass = np.concatenate([c.group_mass[group], c.ext_mass[ext]])
+        valid = np.concatenate([read(c.ident, np.uint32) == store, c.ext_ok[ext]])
+        skel = np.concatenate([self._skel_bit(read(self.store_skel, np.uint64)), self.ext_skel_bit[ext]])
+        rows = np.concatenate([store, c.n + ext])
+        lo = np.stack([_locate(s_lo, *merged[0], 0), _locate(e_lo, *merged[1], len(store))], axis=1)
+        hi = lo + np.stack([s_hi - s_lo, e_hi - e_lo], axis=1)
+        bit = (1 << self.fold[bags]).astype(np.uint8)
+        truth = self.truth_row[bags]
+        start = np.stack([s_lo, c.n + e_lo], axis=1)
         inside = (truth[:, None] >= start) & (truth[:, None] < start + (hi - lo))
         target = np.where(inside.any(axis=1), (lo + truth[:, None] - start)[np.arange(len(bags)), inside.argmax(axis=1)], -1)
         at = np.maximum(target, 0)
-        gone = (hide[at] & bit) | np.where(withheld, skel[at] & bit, 0)
-        target = np.where((target >= 0) & valid[at] & (gone == 0), target, -1)
-        truth_fp = self.mol_fp[self.mol_id[bags]] if fit else np.zeros((len(bags), 32), np.uint64)
-        return Batch(bags, scans, mass, self.domain[bags], bit, withheld, fp, prior, formula, row_mass, valid, hide, skel,
-                     rows, lo, hi, target, truth_fp)
+        target = np.where((target >= 0) & valid[at] & ~(withheld & ((skel[at] & bit) != 0)), target, -1)
+        truth_prior = np.zeros((len(bags), prior.shape[1]), np.float16)
+        truth_prior[:, self.atoms] = self.heavy[bags]
+        listed = np.flatnonzero(truth >= 0)
+        if len(listed):
+            by_row = np.argsort(truth[listed])
+            truth_prior[listed[by_row]] = np.asarray(c.prior[truth[listed][by_row]])
+        return Batch(bags, scans, mass, self.domain[bags], bit, withheld, fp, prior, formula, row_mass, valid, skel, rows, lo, hi,
+                     target, self.mol_fp[self.mol_id[bags]], self.truth_formula[bags], truth_prior, self.true_mass[bags])
 
     def plan(self, bags: np.ndarray, mass: np.ndarray, max_bags: int, max_rows: int) -> list[np.ndarray]:
         order = np.argsort(mass, kind="stable")

@@ -10,7 +10,7 @@ from torch import nn
 
 from casmi.crossfit import lists
 
-PPM_KNOTS = 41
+PPM_DEGREE = 6
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,6 @@ class Config:
     candidate_width: int = 1024
     frequencies: int = 32
     adducts: int = 22
-    priors: int = 17
     dropout: float = 0.1
 
 
@@ -83,21 +82,22 @@ class Query(nn.Module):
         return F.normalize(self.out(h), dim=-1), self.null(h).squeeze(-1), self.bits(h)
 
 
+def unpack(bits: torch.Tensor) -> torch.Tensor:
+    shift = torch.arange(8, dtype=torch.uint8, device=bits.device)
+    return ((bits.view(torch.uint8).reshape(len(bits), 256, 1) >> shift) & 1).reshape(len(bits), 2048)
+
+
 class Candidate(nn.Module):
     def __init__(self, c: Config):
         super().__init__()
         w = c.candidate_width
         self.bits = nn.Linear(2048, w)
-        self.side = nn.Sequential(nn.Linear(c.priors + 16, 128), nn.GELU(), nn.Linear(128, w))
+        self.formula = nn.Sequential(nn.Linear(16, 128), nn.GELU(), nn.Linear(128, w))
         self.body = nn.Sequential(nn.GELU(), nn.Linear(w, w), nn.GELU(), nn.LayerNorm(w), nn.Linear(w, c.embed))
-        self.prior = nn.Sequential(nn.Linear(c.priors, 128), nn.GELU(), nn.Linear(128, 128), nn.GELU(), nn.Linear(128, 1))
-        self.register_buffer("shift", torch.arange(8, dtype=torch.uint8), persistent=False)
 
-    def forward(self, fp: torch.Tensor, prior: torch.Tensor, formula: torch.Tensor):
-        bits = ((fp.view(torch.uint8).reshape(len(fp), 256, 1) >> self.shift) & 1).reshape(len(fp), 2048)
-        side = torch.cat([prior, formula.float() / 16.0], dim=-1)
-        h = self.bits(bits.to(self.bits.weight.dtype)) + self.side(side)
-        return F.normalize(self.body(h), dim=-1), self.prior(prior).squeeze(-1)
+    def forward(self, fp: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
+        h = self.bits(unpack(fp).to(torch.bfloat16 if torch.is_autocast_enabled() else torch.float32)) + self.formula(formula.float() / 16.0)
+        return F.normalize(self.body(h).float(), dim=-1)
 
 
 class Scorer(nn.Module):
@@ -106,29 +106,44 @@ class Scorer(nn.Module):
         self.config = c = c or Config()
         self.query, self.candidate = Query(c), Candidate(c)
         self.scale = nn.Parameter(torch.tensor(math.log(30.0)))
-        self.ppm = nn.Parameter(torch.zeros(PPM_KNOTS))
+        self.ppm = nn.Parameter(torch.zeros(PPM_DEGREE))
 
     def mass_term(self, ppm: torch.Tensor) -> torch.Tensor:
-        x = (ppm.clamp(-lists.WINDOW_PPM, lists.WINDOW_PPM) / lists.WINDOW_PPM + 1) * (PPM_KNOTS - 1) / 2
-        left = x.floor().clamp(0, PPM_KNOTS - 2).long()
-        w = x - left
-        return self.ppm[left] * (1 - w) + self.ppm[left + 1] * w
+        x = ppm.clamp(-lists.WINDOW_PPM, lists.WINDOW_PPM) / lists.WINDOW_PPM
+        out = torch.zeros_like(x)
+        for a in self.ppm.flip(0):
+            out = (out + a) * x
+        return out
 
-    def forward(self, spectra: Spectra, batch: dict[str, torch.Tensor]):
+    def forward(self, spectra: Spectra, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         q, null, bits = self.query(spectra, batch["scans"], batch["mass"], batch["domain"])
-        c, prior = self.candidate(batch["fp"], batch["prior"], batch["formula"])
-        ppm = (batch["row_mass"][None, :] - batch["mass"][:, None]) / batch["mass"][:, None] * 1e6
-        logits = self.scale.exp() * (q.float() @ c.float().T) + prior.float()[None, :] + self.mass_term(ppm.float())
-        logits = logits.masked_fill(~batch["seen"], -torch.inf)
-        return torch.cat([logits, null.float()[:, None]], dim=1), bits.float()
+        c = self.candidate(torch.cat([batch["fp"], batch["truth_bits"]]), torch.cat([batch["formula"], batch["truth_formula"]]))
+        rows = len(batch["fp"])
+        with torch.autocast("cuda", enabled=False):
+            q, scale = q.float(), self.scale.exp().float()
+            mass = batch["mass"][:, None]
+            ppm = ((batch["row_mass"][None, :] - mass) / mass * 1e6).float()
+            sim = scale * (q @ c[:rows].T) + self.mass_term(ppm)
+            own = ((batch["truth_mass"] - batch["mass"]) / batch["mass"] * 1e6).float()
+            truth = scale * (q * c[rows:]).sum(-1) + self.mass_term(own)
+            return {"rows": sim.masked_fill(~batch["seen"], -torch.inf), "null": null.float(), "bits": bits.float(), "truth": truth}
 
     def describe(self) -> dict:
         return asdict(self.config)
 
 
-def loss_of(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    null = logits.shape[1] - 1
-    return F.cross_entropy(logits, torch.where(target >= 0, target, null))
+class Prior(nn.Module):
+    def __init__(self, priors: int):
+        super().__init__()
+        self.weight = nn.Parameter(torch.zeros(priors))
+
+    def forward(self, prior: torch.Tensor) -> torch.Tensor:
+        return prior.float() @ self.weight
+
+
+def loss_of(rows: torch.Tensor, null: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    logits = torch.cat([rows, null[:, None]], dim=1)
+    return F.cross_entropy(logits, torch.where(target >= 0, target, rows.shape[1]))
 
 
 def to_device(b: lists.Batch, device: torch.device) -> dict[str, torch.Tensor]:
@@ -138,20 +153,17 @@ def to_device(b: lists.Batch, device: torch.device) -> dict[str, torch.Tensor]:
 
     at = torch.arange(len(b.rows), device=device)
     lo, hi = t(b.lo), t(b.hi)
-    bit, hide, skel, withheld = t(b.bit), t(b.hide), t(b.skel), t(b.withheld)
+    bit, skel, withheld = t(b.bit), t(b.skel), t(b.withheld)
     inside = ((at >= lo[:, :, None]) & (at < hi[:, :, None])).any(dim=1)
-    gone = (hide[None, :] & bit[:, None]) | (skel[None, :] & bit[:, None] & withheld[:, None].to(torch.uint8).mul(255))
+    gone = withheld[:, None] & ((skel[None, :] & bit[:, None]) != 0)
     return {
         "scans": t(b.scans, torch.int64), "mass": t(b.mass), "domain": t(b.domain, torch.int64),
         "fp": t(b.fp.view(np.int64)), "prior": t(b.prior.astype(np.float32)), "formula": t(b.formula),
-        "row_mass": t(b.row_mass), "seen": inside & t(b.valid)[None, :] & (gone == 0),
-        "target": t(b.target, torch.int64), "truth_bits": t(b.truth_fp.view(np.int64)),
+        "row_mass": t(b.row_mass), "seen": inside & t(b.valid)[None, :] & ~gone,
+        "target": t(b.target, torch.int64), "truth_bits": t(b.truth_fp.view(np.int64)), "truth_formula": t(b.truth_formula),
+        "truth_prior": t(b.truth_prior.astype(np.float32)), "truth_mass": t(b.truth_mass),
     }
 
 
-def places(logits: torch.Tensor, target: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    rows = logits[:, :-1]
-    own = rows.gather(1, target.clamp_min(0)[:, None])
-    better = (rows > own).sum(1)
-    tied = (rows == own).sum(1) - 1
-    return better, tied.clamp_min(0)
+def places(rows: torch.Tensor, own: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return (rows > own[:, None]).sum(1), (rows == own[:, None]).sum(1)
