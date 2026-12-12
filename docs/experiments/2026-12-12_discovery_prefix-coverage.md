@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: prefix-coverage
-status: running
-result: unknown
+status: completed
+result: "38465/38479 TRAIN 1,470, supplied formula. Oracle interleaving adds .004481 RR at 2.47% missing, .024594 at .15. Two monotone head contrasts cap this at .001328 and .008769. Held families Δ−.000294 and +.002183 vs DB."
 topics: eval-protocol, inverse, writer, dev-panels, generation
 code: scripts/discovery/prefix_coverage.py, tests/test_discovery_prefix_coverage.py
 scratch: data/tmp/discovery_prefix_coverage_20261212/
@@ -43,3 +43,14 @@ Family-conditional gains fell below point forecasts by .00059 and .00282 respect
 A learned ternary partition can fail from sparse counts. Search for monotone upper found [the ion-margin challenge](2026-12-11_discovery_ion-residual.md). Reuse its exact monotone optimizer to bound every sequence that asks for weakly more fresh slots at each depth when both the raw gap and normalized head contrast favor them more. For each prefix depth k, let C(k,j) be coverage with j fresh requests among k. The gain over j=0 is the sum of C(k,h) − C(k,h−1) for h=1…j. For each of the 325 indicators 1[j≥h], maximize its weighted gain over all monotone upper sets, allowing the decisions even to disagree across h and k. This relaxes prefix feasibility, giving an upper bound on same-sample utility, never an assessed policy. First-place optimization is exact because it has a single indicator. Also evaluate each scalar alone. Include the forced overflow gain over strict DB at j=0. Bound the unrestricted optimal route from below by the all-DB-then-overflow path and above by the unrestricted per-owner oracle, with uniform within-list ties.
 
 Expect the two-axis upper set to win ≤10 missing first equivalents at observed prevalence and achieve relaxed ΔRR below .0024 at TRAIN and .014 at .15. Existing inputs only. Synthetic CPU checks and readback each via cpujob 1 CPU 3 GiB 30s, expected 2–6 CPU-s (.0017 CPU-h), .8 GiB RSS and .5 GiB anonymous vs 1.5s/.4 GiB imports, no GPU or persistent additional product.
+
+### 2026-12-12 · 38478 and 38479
+
+38478 passed an exhaustive tied-input check of the [monotone relaxation](../../scripts/discovery/prefix_bound.py) including an inconsistent two-prefix case. Peak .46 GiB anonymous. 38479 used 1.68 CPU-s, .819 GiB process RSS and .389 GiB sampled anonymous. Reproduce via `scripts/host/cpujob --name prefix-bound --mem 3G --threads 1 --time-limit 30s -- env CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 POLARS_MAX_THREADS=1 .venv/bin/python -m scripts.discovery.prefix_bound`. The unrestricted oracle retains identical RR gain. No policy is exported.
+
+| Largest increase over strict catalogue RR@25 | Monotone in raw gap | Monotone in concentration ratio | Monotone in both | Unrestricted oracle |
+|---|---:|---:|---:|---:|
+| 446/18,038 | ≤.000852 | ≤.000464 | ≤.001328 | .004481 |
+| .15 | ≤.006102 | ≤.004495 | ≤.008769 | .024594 |
+
+The joint bound at rank one is exact. At both priors the best possible net gain in first places equals the weighted contribution of 11 additional missing firsts. I predicted at most 10. The raw comparator alone gives six at the observed prior and 6.53 at .15. The concentration comparator alone gives zero and 2.06 respectively. Unrestricted answers to the merge decision are worth 40 new missing firsts and one additional indexed. A monotone two-margin rule leaves at least 70% of the unrestricted RR gain unavailable under the observed mix, 64% at .15. This statement concerns the finite hashed sample and the class of policies whose *requested* prefix counts only depend monotonically on these two numbers. It does not restrict richer per-key evidence, arbitrary list-dependent calibration or changes of within-route order.
