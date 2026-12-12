@@ -230,7 +230,7 @@ class FrozenGrid:
         off = 0
         grid = {}
         for k, shape in item.shapes.items():
-            if k == "frag_post":
+            if k in ("frag_post", "cleavage"):
                 continue
             n = shape.numel()
             grid[k] = flat[off : off + n].view(shape)
@@ -240,8 +240,16 @@ class FrozenGrid:
         n = item.moment_count
         if n:
             idx = flat[off : off + n].view(torch.int32).long()
-            post.view(-1, shape[-1]).index_copy_(0, idx, flat[off + n :].view(n, shape[-1]))
+            off += n
+            end = off + n * shape[-1]
+            post.view(-1, shape[-1]).index_copy_(0, idx, flat[off:end].view(n, shape[-1]))
+            off = end
         grid["frag_post"] = post
+        if "cleavage" in item.shapes:
+            sites = flat.new_zeros(item.shapes["cleavage"])
+            idx, values = flat[off:].chunk(2)
+            sites.view(-1).index_copy_(0, idx.view(torch.int32).long(), values)
+            grid["cleavage"] = sites
         self.hits += 1
         return grid, item.absent
 
@@ -257,7 +265,7 @@ class FrozenGrid:
         if any(x.requires_grad or x.dtype != torch.float32 for x in grid.values()):
             raise ValueError("Only detached FP32 Forward grids may be saved")
         shapes = {k: v.shape for k, v in grid.items()}
-        arrays = [x.reshape(-1) for k, x in grid.items() if k != "frag_post"]
+        arrays = [x.reshape(-1) for k, x in grid.items() if k not in ("frag_post", "cleavage")]
         post = grid["frag_post"]
         n = 0
         if post.shape[-1]:
@@ -265,6 +273,12 @@ class FrozenGrid:
             idx = rows.view(torch.int32).ne(0).any(1).nonzero().flatten()
             n = idx.numel()
             arrays.extend((idx.int().view(torch.float32), rows.index_select(0, idx).flatten()))
+        if "cleavage" in grid:
+            # Few local atom positions participate in each ion. Preserve the
+            # exact FP32 payload, including sign bits, at nonzero positions.
+            sites = grid["cleavage"].flatten()
+            idx = sites.view(torch.int32).ne(0).nonzero().flatten()
+            arrays.extend((idx.int().view(torch.float32), sites.index_select(0, idx)))
         packed = torch.cat(arrays).cpu().numpy()
         if self.file.write(packed) != packed.nbytes:
             raise OSError("Short write to frozen cache")

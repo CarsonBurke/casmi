@@ -114,6 +114,26 @@ def _strip_compiled_prefix(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Te
     return {k.removeprefix("_orig_mod."): v for k, v in sd.items()}
 
 
+def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str, Any]) -> None:
+    """Warm-start both matched arms at the exact plain checkpoint predictions."""
+    weights = checkpoint.get("ema_model_state_dict") or checkpoint.get("model_state_dict") or checkpoint
+    sd = _strip_compiled_prefix(weights)
+    cfg = checkpoint.get("joint_cfg")
+    branch = model.pairformer.cleavage
+    prefix = "pairformer.cleavage."
+    if (
+        branch is not None
+        and isinstance(cfg, Mapping)
+        and cfg.get("cleavage_mode", "off") == "off"
+        and not any(k.startswith(prefix) for k in sd)
+    ):
+        # Train a new residual from zero. Missing inherited parameters and
+        # incomplete trained branches must still fail the strict load.
+        torch.nn.init.zeros_(branch.update[-1].weight)
+        sd.update({prefix + k: v for k, v in branch.state_dict().items()})
+    model.load_state_dict(sd, strict=True)
+
+
 def _seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -904,6 +924,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         k_top_frac=float(args.k_top_frac),
         k_grad_truth_policy=str(args.k_grad_truth_policy),
         k_grad_estimator=str(args.k_grad_estimator),
+        cleavage_mode=str(args.cleavage_mode),
         frag_post_dim=int(args.frag_post_dim),
         identical_numerics=not bool(args.no_identical_numerics),
         freeze_forward=bool(args.freeze_forward),
@@ -1087,11 +1108,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--val-panel-excluded-in-ckpt", action="store_true", help="Require verified coverage of all val_bags ik14+skeletons in Forward ckpt exclude_eval_panels")
     p.add_argument("--allow-no-pretrain-truth-audit", action="store_true", help="ONLY for synthetic smoke tests: allow --val-bags without Forward pretrain truth ik14 list")
     p.add_argument("--out-dir", type=str, required=True, help="Output directory for checkpoints & JSON logs")
-    p.add_argument("--init-joint-ckpt", type=str, default=None, help="Optional joint checkpoint to resume/warm-start (loaded with strict=True)")
+    p.add_argument(
+        "--init-joint-ckpt", type=str, default=None,
+        help="Strict joint warm start. A new opt-in cleavage branch starts as an identity on plain checkpoints.",
+    )
 
     # Hybrid K_grad / K_nograd & joint interface ablation axes
     p.add_argument("--k-total", type=int, default=128)
     p.add_argument("--k-grad", type=int, default=32)
+    p.add_argument(
+        "--cleavage-mode", choices=("off", "aligned", "independent"), default="off",
+        help="Propagate evidence across candidate cleavage sites, or break cross-ion alignment in the matched null.",
+    )
     p.add_argument("--k-top-frac", type=float, default=0.5)
     p.add_argument("--k-grad-truth-policy", type=str, default="label_blind", choices=("label_blind",))
     p.add_argument(
@@ -1257,8 +1285,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
     if args.init_joint_ckpt:
         jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False)
-        sd = jck.get("ema_model_state_dict") or jck.get("model_state_dict") or jck
-        model.load_state_dict(_strip_compiled_prefix(sd), strict=True)
+        _load_joint_start(model, jck)
 
     train_shards = list_bag_shards(args.train_bags)
     val_shards = list_bag_shards([args.val_bags]) if args.val_bags else []

@@ -76,7 +76,7 @@ from casmi.forward.physics_v5 import (
 )
 from casmi.kernels.gather import gather
 from casmi.kernels.match_lik import _compact_op
-from casmi.molstore import COMPUTED, GROUPS, MolStore
+from casmi.molstore import COMPUTED, GROUPS, MAX_K, MolStore
 from casmi.optim import Muon, _muon_update, _normuon_update
 from casmi.v33.bilateral_packer import (
     ATTRIB_DIM,
@@ -103,6 +103,12 @@ from casmi.v33.bilateral_pairformer import (
     _read_metrics,
     compute_truth_occupancy_bce,
     partition_v33_parameters,
+)
+from casmi.v33.cleavage import (
+    CleavageExchange,
+    CleavageInput,
+    CleavageQueries,
+    oriented_cut_codes,
 )
 from casmi.v33.grad_budget import GradBudget
 from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
@@ -200,8 +206,11 @@ class JointForwardPairformerConfig:
     # Forward checkpoint's original activation rematerialization policy.
     grad_reuse_bytes: int = 0
     k_grad_estimator: str = "subset"
+    cleavage_mode: str = "off"
 
     def __post_init__(self) -> None:
+        if self.cleavage_mode not in ("off", "aligned", "independent"):
+            raise ValueError(f"Unknown cleavage_mode: {self.cleavage_mode!r}")
         if not 0.0 <= self.absent_min_p_pred <= 1.0:
             raise ValueError(f"absent_min_p_pred must be in [0, 1], got {self.absent_min_p_pred}")
         if self.absent_rank_mode not in ("max_minus_median", "std", "two_sided_median", "occupancy_range"):
@@ -1422,10 +1431,11 @@ def _compute_channel_conditioned_row_col_states(
     *,
     n_items: int,
     d_fp: int,
+    cleavage: CleavageQueries | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
     """Vectorized channel- & energy-conditioned posterior fragment states ``(u_h_proj, u_cuts, inv_idx)``.
 
-    Evaluates ONLY the unique matched/queried ``(row, col)`` pairs in ``ei_indices`` (NEVER all ``R * 64``!),
+    Evaluates only matched/queried ``(row, col)`` pairs in ``ei_indices`` (never all ``R * 64``),
     preserving exact conditional fragment responsibilities ``P(f | r, c, ce)`` with full autograd through
     both ``pair_chan_logit`` and ``h_slot_proj``.
     """
@@ -1435,7 +1445,13 @@ def _compute_channel_conditioned_row_col_states(
         empty_h = torch.zeros((0, d_fp), device=dev, dtype=torch.float32) if h_slot_proj is not None else None
         return empty_h, empty_cuts, torch.zeros(0, device=dev, dtype=torch.long)
 
-    unique_ei, inv_idx = torch.unique(ei_indices.long(), sorted=True, return_inverse=True)
+    if cleavage is None:
+        unique_ei, inv_idx = torch.unique(ei_indices.long(), sorted=True, return_inverse=True)
+    else:
+        # A single ion can match multiple queries with different edge weights.
+        # Keep each such occurrence to scatter straight from fragments to peaks.
+        unique_ei = ei_indices.long()
+        inv_idx = torch.arange(ei_indices.numel(), device=dev)
     n_u = int(unique_ei.shape[0])
     if n_u == 0:
         empty_cuts = torch.zeros(0, device=dev, dtype=torch.float32)
@@ -1461,11 +1477,16 @@ def _compute_channel_conditioned_row_col_states(
     w_exp, _, _ = _safe_scatter_softmax(logits_exp, u_idx, n_u)
 
     u_cuts = torch.zeros(n_u, device=dev, dtype=torch.float32).index_add_(0, u_idx, w_exp * fc_norm[p_idx]).clamp(0.0, 1.0)
+    if cleavage is None and h_slot_proj is None:
+        return None, u_cuts, inv_idx
+    fragment = pair_frag[p_idx]
+    if cleavage is not None:
+        cleavage.accumulate(u_idx, fragment, w_exp)
     if h_slot_proj is not None:
         # CSR segments are already contiguous. Fuse gather and weighted reduction
         # to avoid materializing d_pair channels for every expanded pair.
         u_h_proj = F.embedding_bag(
-            pair_frag[p_idx], h_slot_proj, u_exp_off, mode="sum", per_sample_weights=w_exp
+            fragment, h_slot_proj, u_exp_off, mode="sum", per_sample_weights=w_exp
         )
     else:
         u_h_proj = None
@@ -1492,9 +1513,12 @@ def _evaluate_absent_from_state(
     dev = lp.device
     A = int(absent_inst.shape[0])
     h_slot_proj = chan_state.get("h_slot_proj")
+    cuts = chan_state.get("cut_codes")
+    site_out = {} if cuts is None else {"absent_cleavage": lp.new_zeros((A, chan_state["cleavage_width"]))}
     d_out_fp = int(d_fp) if h_slot_proj is not None else 0
     if A == 0:
         return {
+            **site_out,
             "absent_p_pred": torch.zeros((0,), device=dev, dtype=torch.float32),
             "absent_peak_ll": torch.zeros((0,), device=dev, dtype=torch.float32),
             "absent_attrib_6": torch.zeros((0, ATTRIB_DIM), device=dev, dtype=torch.float32),
@@ -1513,6 +1537,7 @@ def _evaluate_absent_from_state(
         )
         if ea_q.numel() == 0:
             return {
+                **site_out,
                 "absent_p_pred": torch.zeros((A,), device=dev, dtype=torch.float32),
                 "absent_peak_ll": torch.zeros((A,), device=dev, dtype=torch.float32),
                 "absent_attrib_6": torch.zeros((A, ATTRIB_DIM), device=dev, dtype=torch.float32),
@@ -1545,6 +1570,7 @@ def _evaluate_absent_from_state(
             chan_state["fc_norm"],
             n_items=n_items,
             d_fp=d_fp,
+            cleavage=CleavageQueries(cuts, ea_q, q_abs, site_out["absent_cleavage"]) if cuts is not None else None,
         )
 
         a_ll_norm = torch.where(
@@ -1574,6 +1600,7 @@ def _evaluate_absent_from_state(
             absent_h_post = torch.zeros((A, 0), device=dev, dtype=torch.float32)
 
         return {
+            **site_out,
             "absent_p_pred": absent_p_pred,
             "absent_peak_ll": absent_peak_ll,
             "absent_attrib_6": absent_attrib_6,
@@ -1611,6 +1638,7 @@ def score_bag_candidates_differentiable(
     likelihood_only: bool = False,
     compact_ions: bool = False,
     grad_budget: GradBudget | None = None,
+    cleavage_width: int = 0,
 ) -> dict[str, torch.Tensor]:
     """Run ONE differentiable ``ForwardPhysicsV5`` pass returning all bilateral & ``h_post`` tensors.
 
@@ -1621,6 +1649,8 @@ def score_bag_candidates_differentiable(
     With likelihood_only, only ll_fwd is returned. This is sufficient for
     seed selection and the auxiliary truth NLL. With compact_ions, the m/z
     table becomes an IonIndex over packed, mass-sorted formula rows.
+    Positive cleavage_width enables cut posteriors. Each of four positional
+    axes must fit every candidate's atom and bond counts in this slate.
 
     Returns dict containing:
       - Per-instance ``(S,)``: ``ll_fwd``, ``ll_obs``, ``unmatched_mass``, ``smooth_log_m``, ``ce_aux_loss``
@@ -1633,8 +1663,10 @@ def score_bag_candidates_differentiable(
       - Optional ``(R, n_items)`` (when ``return_pred_ions=True``):
         ``row_ion_mz``, ``row_log_p_det``, ``row_item_valid``, ``row_spec``
     """
+    if cleavage_width < 0 or cleavage_width % 4:
+        raise ValueError("cleavage_width must be a nonnegative multiple of four")
     if likelihood_only and (
-        discovery_only or return_absent_state or return_pred_ions
+        discovery_only or return_absent_state or return_pred_ions or cleavage_width
         or absent_inst is not None or absent_mz is not None or frag_post_proj is not None
     ):
         raise ValueError("likelihood_only cannot return peak or fragment features")
@@ -1983,6 +2015,7 @@ def score_bag_candidates_differentiable(
                 row_spec=row_spec, z_s_safe=z_s_safe,
             )
 
+        obs_sites = None
         if need_channels:
             # Channel- & energy-conditioned pair log-weights (including row transmission so logsumexp over
             # pairs in row r at channel c recovers Forward's unnormalized pre-floor log_p_raw[r, c]!).
@@ -2006,6 +2039,10 @@ def score_bag_candidates_differentiable(
                 "h_slot_proj": h_slot_proj,
                 "fc_norm": fc_norm,
             }
+            if cleavage_width:
+                chan_state["cleavage_width"] = cleavage_width
+                chan_state["cut_codes"] = oriented_cut_codes(indexed)
+                obs_sites = torch.zeros((Q, cleavage_width), device=dev, dtype=torch.float32)
 
             # Per-lane physical indicators
             is_h2o_lane = (((j_ar < ITEMS_V8) & (((j_ar // 2) % 3) > 0)) | (j_ar == 60)).float()
@@ -2052,6 +2089,8 @@ def score_bag_candidates_differentiable(
                     fc_norm,
                     n_items=n_items,
                     d_fp=d_fp,
+                    cleavage=CleavageQueries(chan_state["cut_codes"], ep_r, q_edge, obs_sites)
+                    if obs_sites is not None else None,
                 )
 
             peak_signal_raw = log_u + F.logsigmoid(-t_f)
@@ -2141,6 +2180,8 @@ def score_bag_candidates_differentiable(
             "obs_attrib_6": obs_attrib_6,
             "obs_h_post": obs_h_post,
         }
+        if obs_sites is not None:
+            out["obs_cleavage"] = obs_sites
 
         # 6. Optional ion table for absent-peak discovery and/or differentiable absent-peak evaluation.
         need_ion_mz = bool(return_pred_ions or return_absent_state or (absent_inst is not None and absent_mz is not None))
@@ -2710,7 +2751,7 @@ def _select_bag_obs_peaks(
     }
 
 
-def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int) -> int:
+def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int, *, cleavage_width: int = 0) -> int:
     """Upper bound on packed no-grad tensor payload retained until whole-slate selection.
 
     The current chunk, model workspace, final grid and host metadata are separate.
@@ -2722,6 +2763,7 @@ def _deferred_score_bytes(shape: RaggedShape, n_items: int, moment_dim: int) -> 
         + shape.pairs * (4 * n_items + 12)  # conditional logits, fragment indices and cuts
         + shape.chunks * shape.chunk_len * 4 * moment_dim
         + shape.peaks * 4 * (6 + ATTRIB_DIM + moment_dim)
+        + (shape.chunks * shape.chunk_len * MAX_K * 4 + shape.peaks * cleavage_width * 4 if cleavage_width else 0)
         + shape.spectra * 64  # charge, carrier, per-spectrum likelihoods and normalizers
     )
 
@@ -2994,6 +3036,9 @@ class JointForwardPairformerV33(nn.Module):
                 raise ValueError("Outside supervision requires a prior-free physical representation")
             self.pairformer.outside_head = OutsideHead(pairformer_cfg.d_model, detach=jc.detach_outside)
 
+        if jc.cleavage_mode != "off":
+            self.pairformer.cleavage = CleavageExchange(pairformer_cfg.d_model)
+
         if jc.freeze_forward:
             self.set_freeze_forward(True)
         elif jc.freeze_gnn_embed:
@@ -3061,6 +3106,9 @@ class JointForwardPairformerV33(nn.Module):
                 grid[key].add_(reduced)
         if into is None:
             tails = {"attrib": (ATTRIB_DIM,), "frag_post": (d_fp,)}
+            if "obs_cleavage" in fwd_out:
+                sites = fwd_out["obs_cleavage"]
+                grid["cleavage"] = sites.new_zeros((B, C_max, P_max, sites.shape[-1]))
             for name in ("peak_ll", "peak_explained", "peak_llr", "peak_matched", "p_pred", "attrib", "frag_post"):
                 grid[name] = torch.zeros((B, C_max, P_max, *tails.get(name, ())), device=device, dtype=torch.float32)
         if not cand_map:
@@ -3071,6 +3119,8 @@ class JointForwardPairformerV33(nn.Module):
             for name in ("peak_ll", "peak_explained", "peak_llr", "peak_matched", "p_pred"):
                 grid[name].index_put_(observed, fwd_out["obs_" + name][src])
             grid["attrib"].index_put_(observed, fwd_out["obs_attrib_6"][src])
+            if "cleavage" in grid:
+                grid["cleavage"].index_put_(observed, fwd_out["obs_cleavage"][src])
             if d_fp:
                 grid["frag_post"].index_put_(observed, fwd_out["obs_h_post"][src])
 
@@ -3079,6 +3129,8 @@ class JointForwardPairformerV33(nn.Module):
                 grid[name].index_put_(abs_query_map, fwd_out["absent_peak_ll"])
             grid["p_pred"].index_put_(abs_query_map, fwd_out["absent_p_pred"])
             grid["attrib"].index_put_(abs_query_map, fwd_out["absent_attrib_6"])
+            if "cleavage" in grid:
+                grid["cleavage"].index_put_(abs_query_map, fwd_out["absent_cleavage"])
             if d_fp:
                 grid["frag_post"].index_put_(abs_query_map, fwd_out["absent_h_post"])
         return grid
@@ -3107,6 +3159,7 @@ class JointForwardPairformerV33(nn.Module):
         # Only parameter-free moments belong to Forward. The bridge is part of
         # the judge, so it learns from the whole slate in frozen and live arms.
         moment_dim = self.forward_model.cfg.d_pair + 1 if d_fp else 0
+        use_cleavage = jc.cleavage_mode != "off"
         from casmi.v33.async_pack import (
             materialize_host_batch_to_device,
             pack_subset_from_host_batch,
@@ -3189,8 +3242,27 @@ class JointForwardPairformerV33(nn.Module):
 
         replay = getattr(self, "frozen_grid", None) if self.training else None
         saved = replay.lookup(self, inputs, ms, spectra, dev) if replay is not None else None
+        cleavage_width = 0
+        independent_atoms = None
+        if use_cleavage and saved is None:
+            # One common local axis for all scans, chunks and the K_grad replay.
+            # Use the host metadata instead of synchronizing on a device max.
+            host = getattr(prepacked_all, "host_all", None)
+            if host is not None:
+                na, nb = host.na[host.inst_to_mol], host.nb
+            else:
+                na, nb, _, _ = get_mol_group_size_cache(ms).lookup(all_mc)
+            cleavage_width = 4 * int(max(1, na.max(initial=0), nb.max(initial=0)))
+            if jc.cleavage_mode == "independent":
+                counts = np.zeros((B, C_max), dtype=np.float32)
+                for i, scans in enumerate(cand_scan_inst_per_bag):
+                    counts[i, :len(scans)] = na[scans[:, 0]]
+                independent_atoms = torch.from_numpy(counts).to(dev)
+
         if saved is not None:
             grid, abs_infos = saved
+            if jc.cleavage_mode == "independent":
+                independent_atoms = grid["cleavage_atoms"]
             P_max = grid["peak_ll"].shape[-1]
             aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
         elif not run_fwd_with_grad:
@@ -3214,6 +3286,7 @@ class JointForwardPairformerV33(nn.Module):
                 return score_bag_candidates_differentiable(
                     self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
                     frag_post_proj=_fragment_slot_moments, frag_post_dim=moment_dim,
+                    cleavage_width=cleavage_width,
                     identical_numerics=mode1_ident, return_absent_state=use_absent and not discovery_only,
                     discovery_only=discovery_only, compact_ions=True,
                 )
@@ -3226,7 +3299,9 @@ class JointForwardPairformerV33(nn.Module):
                 if use_absent:
                     for lo, hi in chunks[:-1]:
                         chunk, matching, meta = _pack_chunk(lo, hi)
-                        cost = _deferred_score_bytes(meta["shape"], self.forward_model.n_items, moment_dim)
+                        cost = _deferred_score_bytes(
+                            meta["shape"], self.forward_model.n_items, moment_dim, cleavage_width=cleavage_width
+                        )
                         pred = _score_chunk(chunk, matching, meta, discovery_only=cost > free_bytes)
                         previous_ions.append(_sparse_discovery_ions(pred, lo, jc))
                         if cost <= free_bytes:
@@ -3271,6 +3346,8 @@ class JointForwardPairformerV33(nn.Module):
                     del full_out
                 assert grid is not None
             if replay is not None:
+                if independent_atoms is not None:
+                    grid["cleavage_atoms"] = independent_atoms
                 replay.insert(grid, abs_infos)
             aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
 
@@ -3286,6 +3363,7 @@ class JointForwardPairformerV33(nn.Module):
                 hits=jc.hits,
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
+                cleavage_width=cleavage_width,
                 identical_numerics=jc.identical_numerics,
                 return_absent_state=use_absent,
                 compact_ions=True,
@@ -3343,6 +3421,7 @@ class JointForwardPairformerV33(nn.Module):
                     hits=jc.hits,
                     frag_post_proj=_fragment_slot_moments,
                     frag_post_dim=moment_dim,
+                    cleavage_width=cleavage_width,
                     identical_numerics=jc.identical_numerics,
                     return_absent_state=use_absent,
                     compact_ions=True,
@@ -3435,6 +3514,7 @@ class JointForwardPairformerV33(nn.Module):
                 hits=jc.hits,
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
+                cleavage_width=cleavage_width,
                 identical_numerics=jc.identical_numerics,
                 absent_inst=g_a_inst,
                 absent_mz=g_a_mz,
@@ -3561,6 +3641,8 @@ class JointForwardPairformerV33(nn.Module):
             else:
                 cand_sketch = grid["frag_post"][..., : pc.sketch_dim]
 
+        cleavage = CleavageInput(grid["cleavage"], independent_atoms) if use_cleavage else None
+
         # 3. Run BilateralPairformerV33 with live differentiable Forward features + h_post(c, p)!
         pf_out = self.pairformer(
             peak_ll=grid["peak_ll"],
@@ -3573,6 +3655,7 @@ class JointForwardPairformerV33(nn.Module):
             same_formula=same_formula,
             attrib=grid["attrib"],
             frag_post=grid["frag_post"] if d_fp > 0 else None,
+            cleavage=cleavage,
             cand_sketch=cand_sketch,
             cand_phys_feat=cand_phys_feat,
             **static,
@@ -3616,6 +3699,8 @@ class JointForwardPairformerV33(nn.Module):
             result["p_pred"] = grid["p_pred"]
             result["attrib"] = grid["attrib"]
             result["frag_post"] = grid["frag_post"]
+            if use_cleavage:
+                result["cleavage"] = grid["cleavage"]
             result["peak_is_absent"] = static["peak_is_absent"]
             result["peak_valid"] = static["peak_valid"]
             result["pre_sub_max_abs_diff"] = torch.tensor(pre_sub_max_abs, device=dev, dtype=torch.float32)
@@ -3970,6 +4055,11 @@ def audit_k_grad_numerics_parity(
         "obs_p_pred", "obs_attrib_6", "obs_h_post", "absent_p_pred",
         "absent_attrib_6", "absent_h_post",
     )
+    cleavage_width = 0
+    if jc.cleavage_mode != "off":
+        na, nb, _, _ = get_mol_group_size_cache(ms).lookup(np.asarray(inst_mc))
+        cleavage_width = 4 * int(max(1, na.max(), nb.max()))
+        keys += ("obs_cleavage", "absent_cleavage")
     moment_dim = joint_model.forward_model.cfg.d_pair + 1 if jc.frag_post_dim else 0
 
     def _compare_chunk(start: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -3998,6 +4088,7 @@ def audit_k_grad_numerics_parity(
                     hits=jc.hits,
                     frag_post_proj=_fragment_slot_moments,
                     frag_post_dim=moment_dim,
+                    cleavage_width=cleavage_width,
                     identical_numerics=jc.identical_numerics,
                     absent_inst=a_inst,
                     absent_mz=a_mz,
@@ -4052,7 +4143,7 @@ def audit_k_grad_numerics_parity(
                 and pre_sub_rel <= pre_sub_rel_lim
                 and (True if use_bf16 else pre_sub_abs <= pre_sub_abs_lim)
             )
-            for hk in ("ll_fwd", "ll_obs", "peak_ll", "p_pred", "attrib", "frag_post"):
+            for hk in ("ll_fwd", "ll_obs", "peak_ll", "p_pred", "attrib", "frag_post", "cleavage"):
                 if hk in o_hyb and hk in o_srv and o_hyb[hk].numel() > 0:
                     hd = float((o_hyb[hk].detach().float() - o_srv[hk].detach().float()).abs().max().item())
                     hybrid_diff = max(hybrid_diff, hd) if math.isfinite(hd) else math.inf

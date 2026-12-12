@@ -47,6 +47,7 @@ from casmi.v33.bilateral_packer import (
     PEAK_STATIC_DIM,
     TMPL_PEAK_FEAT_DIM,
 )
+from casmi.v33.cleavage import CleavageExchange, CleavageInput
 from casmi.v33.source_odds import SourceOdds
 
 # Exact monoisotopic neutral-loss & isotope spacings (Da), including 0.0 for cross-scan alignment.
@@ -1329,6 +1330,7 @@ class BilateralPairformerV33(nn.Module):
     def __init__(self, cfg: BilateralPairformerConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg if cfg is not None else BilateralPairformerConfig()
+        self.cleavage: CleavageExchange | None = None
         c = self.cfg
 
         # Learned soft peak-detection head (purely physical, replaces hardcoded acquisition/noise cutoffs).
@@ -1504,6 +1506,7 @@ class BilateralPairformerV33(nn.Module):
         *,
         attrib: torch.Tensor | None = None,
         frag_post: torch.Tensor | None = None,
+        cleavage: CleavageInput | None = None,
         cand_sketch: torch.Tensor | None = None,
         peak_scan_id: torch.Tensor | None = None,
         peak_scan_pmz: torch.Tensor | None = None,
@@ -1612,6 +1615,11 @@ class BilateralPairformerV33(nn.Module):
         # 2. Strictly physical CE + Instrument + Adduct FiLM conditioning.
         gamma, beta = self.ce_inst_film(peak_ce_norm, peak_has_ce, peak_instrument, peak_adduct)
         h = h * (1.0 + gamma.to(h.dtype)) + beta.to(h.dtype)
+
+        if (self.cleavage is None) != (cleavage is None):
+            raise ValueError("Cleavage exchange and Forward site posterior must be enabled together")
+        if self.cleavage is not None:
+            h = self.cleavage(h, cleavage, cp_mask, is_abs, peak_explained, p_occ)
 
         # Ablation Arm B ONLY ("context_in_trunk"): inject sanitized ctx_feat into trunk.
         if self.ctx_trunk_proj is not None:
