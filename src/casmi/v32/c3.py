@@ -422,17 +422,23 @@ def _guided_apply_edit_mol(
     )
 
 
+# RDKit packs bit 0 into the low bit. Spec2FP expects it in the high bit of byte 0.
+_REVERSE_BITS = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
+
+
 def _pack_fp2048_mols_u8(mols: Sequence[Any]) -> np.ndarray:
-    """Compute Morgan-2 2048-bit big-endian packed ``(N, 256) uint8`` fingerprints directly from RDKit Mols."""
-    n = len(mols)
-    if n == 0:
-        return np.zeros((0, 256), dtype=np.uint8)
-    gen = _guided_rdkit_helpers()["morgan_gen"]
-    bits = np.zeros((n, 2048), dtype=np.uint8)
-    for i, mol in enumerate(mols):
-        if mol is not None:
-            bits[i] = gen.GetFingerprintAsNumPy(mol)
-    return np.ascontiguousarray(np.packbits(bits, axis=1, bitorder="big"), dtype=np.uint8)
+    """Pack each fingerprint directly into one row, keeping null rows all zero."""
+    from rdkit.DataStructs import BitVectToBinaryText
+
+    packed = np.zeros((len(mols), 256), dtype=np.uint8)
+    if len(mols):
+        gen = _guided_rdkit_helpers()["morgan_gen"]
+        output = memoryview(packed).cast("B")
+        for i, mol in enumerate(mols):
+            if mol is not None:
+                row = BitVectToBinaryText(gen.GetFingerprint(mol))
+                output[256 * i : 256 * (i + 1)] = row.translate(_REVERSE_BITS)
+    return packed
 
 
 def _is_standard_metric_key_fn(mk_fn: Any) -> bool:
