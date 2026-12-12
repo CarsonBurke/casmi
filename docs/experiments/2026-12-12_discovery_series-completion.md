@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: series-completion
-status: planned
-result: unknown
+status: completed
+result: "41928 declared precursor and frequent rooted substitutions alone RR@25 .51380 masked NP97, .06708 genuine unindexed89, zero masked Enveda141. Learned exchange .30844/.06461. One new of 19 masked v13 omissions."
 topics: generation, c3-absent-truth, writer, np-chemistry, dev-panels
 code: scripts/discovery/series_*.py
 scratch: data/tmp/discovery_series_20261212/
@@ -21,3 +21,26 @@ Forecast corpus .061 CPU-h, 1.9 GiB RSS, 1.35 GiB anonymous, 4 threads 4 GiB 176
 41912 produced 15,903,713 distinct incidence handles within 457,664 allowed rows, 254.92 CPU-s (0.071 CPU-h), 1.20 GiB RSS and .84 GiB anonymous. More edges than forecast at 34.7 per molecule with explicit substitution of implicit hydrogens included. 41913 found 66,342,208 potential directed witnesses. Stopped before materializing Python adjacency (.006 CPU-h estimated, 2.71 GiB anonymous and 3.39 GiB page-inclusive at stop). Instead intersect two sorted substituent neighbourhoods only as required, verifying the exact rooted certificates and three distinct physical identities. Same predictions for this reverse census. A rooted D is a distinct site, possibly on the same bare scaffold, and all accepted pieces must individually be neutral.
 
 41914 exceeded 69s limit (1.08 GiB anonymous, 4.75 GiB page inclusive). The first implementation merged the full H substitution lists and validated each available proof even after the owner-level flags were resolved. Use binary jumps across unequal lists, certify only a first witness per flag and release random-access graph pages every 32 owners. Forecast .013 CPU-h, 2.8 GiB RSS (1.2 GiB anonymous), 6 GiB 2 threads 93s incl cold graph pages. Same minimum.
+
+### 2026-12-12 reverse and blind prediction
+
+[41917](../../data/tmp/discovery_series_20261212/ceiling.json) 1ca29386c12840055e82e01935947bab1a82df0fdaa4fbd9105f471ebadd211c 9.84 scope CPU-s 12.69 process CPU-s 3.34 GiB RSS 1.11 anonymous. With a supported core, two supported pieces and a verified rectangle respectively, 94/93/91 of 97 NP, 37/13/5 of 141 Enveda and 19/14/13 of 89 genuinely unindexed. Multiatom exchange on both sides 71, 5 and 4, respectively. 13 prospective additional over 39020, ten formula absent, seven MassBank and six GNPS, zero of 22 Enveda. Those are ceilings on neutral pieces and exposed owners. Rare explicit H excluded from any credited proof. No identities or substitutions from this audit enter proposal.
+
+Blind test uses the full same corpus and all 2,283 measured axes. Fit substituent exchange weights from other observed cores, giving each core total mass one per source substituent distributed over its alternative groups. Contrast 24 favoured neighbours with 24 globally frequent alternative substituents. Exclude A–B already observed as an edge in this NP series graph only. Do not gate on exact DB membership or recovery. Enforce distinct source molecule witnesses. Prioritize cores admitting many independent variants and exchanges with repeated relative support. Use declared precursor measurements and exact masses, no catalogue formula gate. Compare blind issue, proposal RR at 25, coverage in first 25 and 128, cross-cut agreement and, if useful, measure the attainable extra over 41274. Predict 50/97, 3/141 and 5/89 exact drawing recoveries within 128, standalone proposal RR .19, .003 and .015. A gain of ≥.025 on NP over global frequency or ≥2 extra natural discoveries warrants carrying chemistry into independent pricing. Reject uncalibrated deployment if 128-way opportunity misses 39817 and no new prospective support.
+
+CPU costs for sparse learned transition fitting and blind search .05 CPU-h, 3.8 GiB RSS, 2.6 GiB anonymous, 4 threads 7 GiB cap 162s. Floor .012 CPU-h and 1.5 GiB for sorting verified incidence arrays twice, 66.3M joined paths and 15.9M bounded transition rows without a cartesian expansion of all substituents. Store only top bounded proposal handles, group duplicate paths before per-owner queues. Further exact materialization .04 CPU-h 3.1 GiB RSS 2.2 GiB anonymous 4 threads 6 GiB 143s, floor .008 CPU-h and .9 GiB for sparse requested graph reads and canonicalization. Separate grade .008 CPU-h 2.4 GiB RSS 1.4 GiB anonymous 2 threads 5 GiB 57s, floor .003 CPU-h and .8GiB for authenticated proof joins. No GPU.
+
+### 2026-12-12 blind proposal transfer
+
+41922 called batch as a function, stopped before nominations (.53 GiB anonymous). 41923 [issue](../../data/tmp/discovery_series_20261212/offers.json) measured 13,227,367 distinct rooted scaffolds and 122,801 substituents, retained 1,640,063 exchange transitions. The global prior ranks the top 24 substituents by marginal frequency and scores by frequency to .25 times square root of site degree, with a common Cauchy precursor factor at max(.65 mDa,2 ppm) within max(4 mDa,20 ppm). Learned exchanges normalize each donor outgoing mass over alternatives, discount destination frequency to −.25, source frequency to −.5, and sum evidence divided by square root of site degree. This bundles transition choice and relative pressure on donor competition. Reject product edges already observed on this exact rooted NP inventory. Select up to 256 distinct rooted pairs per owner across measurements. 303.86M global and 334.00M exchange trials led to 568880 and 570539 retained slots. 35.17 scope CPU-s 2.51 GiB RSS 1.28 anonymous.
+
+41924 [exact assemblies](../../data/tmp/discovery_series_20261212/products.json) 808382 distinct handles, 681958 unique exact drawings, all merged digest collisions checked against full certificates. 26.79 CPU-s, 2.29 GiB RSS 1.31 anonymous. 41928 [grade](../../data/tmp/discovery_series_20261212/grade.json) b2b62466c0678053ef983f859674264095693f75a3347d1cfb3f6043816202c5 44.39 CPU-s, RSS 2.68 GiB and 2.06 anonymous including shared spellings and metric-key extension over 1134 screened drawings. Rank by max score, sum or cut count with max tiebreak. Similar-looking independent rooted cuts need not be independent parent molecules. Exact drawing positions before metric aliases and any invalid completions are charged.
+
+| exposed owners | global / exchange retained | first by count | paid by count | RR max | RR sum | RR count |
+|---|---|---|---|---|---|---|
+| NP 97 | 79 / 69 | 46 / 23 | 64 / 53 | .30841 / .15467 | .47948 / .27765 | .51380 / .30844 |
+| Enveda 141 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| unindexed 89 | 10 / 10 | 5 / 4 | 10 / 10 | .07025 / .06966 | .07343 / .07016 | .06708 / .06461 |
+| no formula 40 | 9 / 9 | 5 / 4 | 9 / 9 | .15630 / .14667 | .16338 / .14778 | .14811 / .13750 |
+
+NP exchange minus global count −.20536 family SE .0459. On genuinely unindexed −.00247 SE .0062. One of 19 masked misses under v13 acquires a global offer inside K128, none of those newly paid. All ten global unindexed contacts were additional over 39020. This chemistry applies to repeated series with populated public analogues. Natural withholding and synthetic removals differ materially. Compare source placement and modern overlap in [series-prior](2026-12-12_discovery_series-prior.md).
