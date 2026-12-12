@@ -69,3 +69,19 @@ def test_tampered_aggregate_is_rejected_before_parsing(tmp_path, monkeypatch):
     (root / "report.json").write_text("different")
     with pytest.raises(ValueError, match="changed one"):
         supply.published()
+
+
+def test_intersection_bounds_include_same_masks_and_empty_distinct_intersections():
+    from scripts.discovery.system_supply_overlap import overlap
+
+    a = {0: dict(n=1, x=5), 1: dict(n=2, x=2)}
+    b = {0: dict(n=3, x=5), 2: dict(n=1, x=6)}
+    combined = overlap(a, b, {"x": 10})
+    # The matching pair contributes exactly five for three recipients. The
+    # two distinct large masks must share one, while small ones may be disjoint.
+    assert combined["identical"] == 3 / 12
+    assert combined["expected_intersection"]["x"] == [16 / 12, 36 / 12]
+    with pytest.raises(ValueError, match="different size"):
+        overlap(a, {0: dict(n=1, x=4)}, {"x": 10})
+    with pytest.raises(ValueError, match="cardinality"):
+        overlap(a, b, {"x": 5})
