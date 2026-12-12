@@ -76,12 +76,20 @@ def batch(index, shift, ao, atom, bo, bond, bond_feat):
     out = np.empty((16 * len(index), 2), np.uint64)
     counts = np.empty(len(index), np.int32)
     used = 0
-    volume = 0
+    volume = refused = 0
     for j, i in enumerate(index):
         attributes, edges, order = native(i, ao, atom, bo, bond, bond_feat)
         q = shift[j]
         codes, keys, moves = transducer.products(attributes, edges, order, RULE[OFF[q] : OFF[q + 1]])
         volume += len(keys)
+        if (keys == 0).any():
+            # Terminal symmetry can exceed the exact certificate leaf limit.
+            # An unknown product never becomes a collision or a support vote.
+            live = keys != 0
+            if np.any((codes[:, -1] > 0) != live):
+                raise ValueError("inconsistent refusal or missing digest")
+            refused += len(keys) - live.sum()
+            codes, keys, moves = codes[live], keys[live], moves[live]
         stop = used + len(keys)
         if stop > len(out):
             bigger = np.empty((max(stop, 2 * len(out)), 2), np.uint64)
@@ -90,7 +98,7 @@ def batch(index, shift, ao, atom, bo, bond, bond_feat):
         size = compress(codes, keys, moves, out[used:stop])
         counts[j] = size
         used += size
-    return counts, out[:used], volume
+    return counts, out[:used], volume, refused
 
 
 def process(index, shift, table):

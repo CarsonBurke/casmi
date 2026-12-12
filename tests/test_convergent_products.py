@@ -27,9 +27,10 @@ def test_single_expansion_per_orbit_and_consistent_handles():
     source = inputs((atoms, ends, state))
     index = np.zeros(len(parent.SHIFT), np.int64)
     shift = np.arange(len(index), dtype=np.int16)
-    n, rows, volume = c.batch(
+    n, rows, volume, refused = c.batch(
         index, shift, np.array([0, len(atoms)]), atoms, np.array([0, len(ends)]), ends, state
     )
+    assert refused == 0
     assert n.sum() == len(rows) < volume
     ptr = np.r_[0, n.cumsum()]
     for k, rules in enumerate(parent.RULES):

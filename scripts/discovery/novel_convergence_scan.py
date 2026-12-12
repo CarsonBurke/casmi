@@ -76,8 +76,8 @@ def tasks(sid, shift):
 
 def process(*args):
     t = perf_counter()
-    a, b, c = kernel.process(*args)
-    return a, b, c, perf_counter() - t
+    a, b, c, refused = kernel.process(*args)
+    return a, b, c, refused, perf_counter() - t
 
 
 def scan(path, rows, indices):
@@ -85,7 +85,7 @@ def scan(path, rows, indices):
     sizes = np.zeros(len(indices), np.int32)
     digest = hashlib.sha256()
     workers = grant()
-    position = actions = progress = 0
+    position = actions = progress = refused = 0
     start = perf_counter()
     first = process(*next(jobs))
     warm = perf_counter()
@@ -96,7 +96,8 @@ def scan(path, rows, indices):
             yield first
             yield from unified_graphs.bounded(pool, jobs, process, workers * 4)
 
-        for n, chunk, total, elapsed in groups():
+        for n, chunk, total, missed, elapsed in groups():
+            refused += missed
             sizes[position : position + len(n)] = n
             position += len(n)
             actions += total
@@ -119,6 +120,7 @@ def scan(path, rows, indices):
     return sizes, dict(
         equations=len(indices),
         actions=actions,
+        refused=refused,
         products=int(sizes.sum()),
         sha=digest.hexdigest(),
         distinct_work_s=summed,
@@ -181,7 +183,15 @@ def run(profile, tmp):
 
 def load(name, pin):
     doc = read_receipt(ROOT / (name + ".json"), pin)
-    require(doc["binding"] == binding() and doc["name"] == name, "changed screen")
+    contract = binding()
+    if name == "profile" and pin == "322a548c180e1cbe02e9b3c86c788522a68ab878b04a02addd5e9f1c06772d95":
+        # The first profile failed on any refused product. Its complete output
+        # has no such rows and is identical under the counted-exclusion rule.
+        contract.update(
+            operator="2af25eaa81a5911c13c618a6dadb64dfdad8fc99dc0ffe590f6027ce23631b58",
+            products="10fb0e441c3d0f0b00a03d0e9bff78aae0706f4aff93e5fbe2422aee91c620f0",
+        )
+    require(doc["binding"] == contract and doc["name"] == name, "changed screen")
     with np.load(checked(ROOT / (name + ".npz"), doc["index"]), allow_pickle=False) as f:
         work, sizes, selected = f["work"], f["sizes"], f["selected"]
     ptr = np.r_[0, sizes.cumsum()]
