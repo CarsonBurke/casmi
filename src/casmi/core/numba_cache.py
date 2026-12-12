@@ -7,7 +7,6 @@ import hashlib
 import importlib.abc
 import importlib.util
 import os
-import pickle
 import sys
 from pathlib import Path
 
@@ -106,7 +105,7 @@ def _cache_file(base):
             if not Path(self._cache_path).is_relative_to(ROOT / LAYOUT):
                 return super().save(key, data)
             stem = self._index_name.removesuffix(".nbi")
-            token = hashlib.sha256(pickle.dumps((self._source_stamp, key), protocol=4)).hexdigest()[:24]
+            token = hashlib.sha256(repr((self._version, self._source_stamp, key)).encode()).hexdigest()[:24]
             name = f"{stem}.{token}.nbc"
             self._save_data(name, data)
             with open(f"{self._index_path}.lock", "a") as lock:
