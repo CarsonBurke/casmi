@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+from torch._functorch import config as functorch_config
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -200,6 +201,9 @@ def _read(ref, observed, *, exact):
     )
 
 
+# AOTAutograd can otherwise donate saved tensors to the first CUDA
+# backward. Select this policy before any arm compiles or runs.
+@functorch_config.patch(donated_buffer=False)
 def profile(model, case, device):
     index = case[0]
     cpu = device.type == "cpu"

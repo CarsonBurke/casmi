@@ -50,9 +50,16 @@ def test_repeated_graph_and_independent_graph_compact_controls(toy_world, monkey
         batch_seed=110,
     )
     events = []
-    monkeypatch.setattr(audit.p, "_emit", lambda event, **fields: events.append((event, fields)))
+    previous = audit.functorch_config.donated_buffer
+
+    def record(event, **fields):
+        assert not audit.functorch_config.donated_buffer
+        events.append((event, fields))
+
+    monkeypatch.setattr(audit.p, "_emit", record)
     case = (2, spectra, bags, pack)
     assert audit.profile(model, case, torch.device("cpu"))
+    assert audit.functorch_config.donated_buffer == previous
     assert events[0][0] == "duplicate"
     replay = events[0][1]
     assert replay["max_abs"] == 0 and replay["cosine"]["all"] == pytest.approx(1.0)
