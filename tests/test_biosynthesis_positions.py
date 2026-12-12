@@ -121,3 +121,23 @@ def test_exchange_witness_includes_each_training_negative():
     close, bridge = pairs(idx, np.stack([a, out[0, 0]]), mask, np.array([0, 2]))
     np.testing.assert_array_equal(bridge, mask)
     assert not close[1].any()
+
+
+def test_placement_support_and_mass_oracle():
+    from scripts.discovery.biosynthesis_support import classes, transfer
+
+    a = graph([(0, 1), (1, 2), (2, 3), (3, 4), (2, 5), (5, 6)], (5,))
+    moved, _, _ = generate(a[None], np.array([30], np.int32), 3)
+    b = a.copy()
+    b[2, 1] += 1
+    idx = np.array([[0, 1, 2], [2, 1, 0], [1, 2, 0]])
+    slot = np.array([0, 0, 3])
+    same = np.array([[True] * 3, [True] * 3, [False] * 3])
+    mask = classes(np.stack([a, moved[0, 0], b]), idx, same, slot)
+    assert mask.tolist() == [[True, True, False], [True, False, False], [False] * 3]
+    z = np.array([[1.0, 2.0, 3.0]] * 3)
+    swap, merge = transfer(z, mask, slot)
+    np.testing.assert_array_equal(swap[0], [2, 1, 3])
+    np.testing.assert_allclose(np.exp(merge[0]), [np.exp(1) + np.exp(2), 0, np.exp(3)])
+    np.testing.assert_array_equal(swap[1:], z[1:])
+    np.testing.assert_array_equal(merge[1:], z[1:])
