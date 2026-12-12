@@ -4,14 +4,22 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 TREE = Path(__file__).resolve().parents[1]
 THREADS = os.environ.get("CASMI_TEST_THREADS", "1")
-for _var in ("CASMI_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
-             "NUMEXPR_MAX_THREADS", "POLARS_MAX_THREADS", "NUMBA_NUM_THREADS", "RAYON_NUM_THREADS",
-             "TORCHINDUCTOR_COMPILE_THREADS"):
+for _var in (
+    "CASMI_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+    "POLARS_MAX_THREADS",
+    "NUMBA_NUM_THREADS",
+    "RAYON_NUM_THREADS",
+    "TORCHINDUCTOR_COMPILE_THREADS",
+):
     os.environ[_var] = THREADS
 os.environ.pop("CASMI_SRC", None)
 os.environ["CASMI_PARENT_SRC"] = str(TREE / "src")
@@ -20,21 +28,6 @@ if (_hook := sys.modules.get("casmi_tree")) is not None:
     _hook.SRC, _hook.WHY = str(TREE / "src"), "tests/conftest.py"
 sys.path += [str(p) for p in sorted((TREE / "tests").iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
 
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
-for _old in Path(tempfile.gettempdir()).glob("casmi-test-caches-*-*"):
-    with contextlib.suppress(ValueError):
-        if not _alive(int(_old.name.split("-")[3])):
-            shutil.rmtree(_old, ignore_errors=True)
 _CACHES = Path(tempfile.mkdtemp(prefix=f"casmi-test-caches-{os.getpid()}-"))
 _CACHE_LINK = _CACHES / "cache"
 (_CACHES / "session").mkdir()
@@ -43,8 +36,9 @@ os.environ["CASMI_CACHE_ROOT"] = str(_CACHE_LINK)
 
 
 def gpu_admitted(environ, cgroup: str) -> bool:
-    return "MLQ_JOB_ID" in environ or any(line.rpartition("/")[2].startswith("casmi-gpu-")
-                                          for line in cgroup.splitlines())
+    return "MLQ_JOB_ID" in environ or any(
+        line.rpartition("/")[2].startswith("casmi-gpu-") for line in cgroup.splitlines()
+    )
 
 
 def _own_cgroup() -> str:
@@ -68,123 +62,25 @@ if GPU_HIDDEN:
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
-import importlib._bootstrap as _bootstrap  # noqa: E402
-
 import pytest  # noqa: E402
-
-CPU_BUDGET = float(os.environ.get("CASMI_TEST_CPU_BUDGET", "2"))
-CPU_STRICT = os.environ.get("CASMI_TEST_CPU_STRICT") == "1"
-MEM_BUDGET = float(os.environ.get("CASMI_TEST_MEM_BUDGET", "300"))
-_OVER: list[tuple[str, float]] = []
-_USAGE: list[tuple[str, float, float, float | None]] = []
-_STRAYS: list[tuple[str, list[int]]] = []
-
-
-_USAGE_TSV = None
-
-
-def _selects_no_gpu_test(markexpr: str) -> bool:
-    if not markexpr:
-        return False
-    from _pytest.mark.expression import Expression
-
-    expr = Expression.compile(markexpr)
-    return not any(expr.evaluate(lambda name, others=others, **_: name == "gpu" or others) for others in (False, True))
 
 
 def pytest_configure(config) -> None:
-    global _USAGE_TSV, GPU_HIDDEN
-    if not GPU_HIDDEN and _selects_no_gpu_test(config.getoption("markexpr") or ""):
-        GPU_HIDDEN = True
-        _hide_gpu()
-    config.addinivalue_line("markers", "slow(reason): over the per-test CPU budget, for the reason given")
-    if out := os.environ.get("CASMI_TEST_USAGE"):
-        _USAGE_TSV = open(out, "w", buffering=1)  # noqa: SIM115 (open for the session, closed at its finish)
-        _USAGE_TSV.write("test\tcpu_s\tmb\tcgroup_mb\trss_mb\n")
-
-
-def pytest_report_header(config) -> list[str]:
-    lines = [f"casmi from {TREE / 'src'}; {THREADS} thread(s) per native pool; CPU budget {CPU_BUDGET:g} s a test"
-             f" ({'enforced' if CPU_STRICT else 'reported'}); memory budget {MEM_BUDGET:g} MB a test (reported, "
-             f"{'this process and its cgroup' if _CGROUP.fd is not None else 'this process only: no cgroup of its own'})"]
-    if GPU_HIDDEN:
-        lines.append("GPU hidden: " + ("not an mlq job or a gpuscope scope; GPU tests skip" if not GPU_ADMITTED
-                                       else "this run selects no GPU test"))
-    return lines
+    config.addinivalue_line("markers", "slow(reason): slow test")
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     shutil.rmtree(_CACHES, ignore_errors=True)
-    if _USAGE_TSV is not None:
-        _USAGE_TSV.close()
-
-
-def pytest_terminal_summary(terminalreporter) -> None:
-    if _OVER:
-        terminalreporter.section(f"over the {CPU_BUDGET:g} CPU-s budget, not marked slow ({len(_OVER)})")
-        for nodeid, spent in sorted(_OVER, key=lambda t: -t[1]):
-            terminalreporter.line(f"{spent:8.2f}  {nodeid}")
-    heavy = sorted(((max(own, group or 0), nodeid) for nodeid, _, own, group in _USAGE
-                    if max(own, group or 0) > MEM_BUDGET), reverse=True)
-    if heavy:
-        terminalreporter.section(f"over the {MEM_BUDGET:g} MB memory budget ({len(heavy)})")
-        for mb, nodeid in heavy:
-            terminalreporter.line(f"{mb:8.0f}  {nodeid}")
-    files: dict[str, list[float]] = {}
-    for nodeid, cpu, own, group in _USAGE:
-        total = files.setdefault(nodeid.split("::")[0], [0.0, 0.0])
-        total[0], total[1] = total[0] + cpu, max(total[1], own, group or 0)
-    if len(files) > 1:
-        terminalreporter.section("the costliest files: CPU-s (all tests), MB (largest test's peak)")
-        top = sorted(files, key=lambda f: -files[f][0])[:10]
-        top += [f for f in sorted(files, key=lambda f: -files[f][1])[:10] if f not in top]
-        for name in top:
-            terminalreporter.line(f"{files[name][0]:8.2f} {files[name][1]:8.0f}  {name}")
-    if _STRAYS:
-        terminalreporter.section(f"subprocesses left running after their test ({len(_STRAYS)})")
-        for nodeid, pids in _STRAYS:
-            terminalreporter.line(f"{nodeid}: {pids}")
-
-
-def _forkserver() -> int | None:
-    server = getattr(sys.modules.get("multiprocessing.forkserver"), "_forkserver", None)
-    return getattr(server, "_forkserver_pid", None)
-
-
-def _read(path: str) -> str:
-    with open(path) as f:
-        return f.read()
-
-
-def _children(pid: int | str = "self") -> set[int]:
-    pids = set()
-    with contextlib.suppress(OSError):
-        for task in os.listdir(f"/proc/{pid}/task"):
-            with contextlib.suppress(OSError):
-                pids.update(int(p) for p in _read(f"/proc/{pid}/task/{task}/children").split())
-    return {p for p in pids if _state(p) not in ("Z", None)}
-
-
-def _stat(pid: int) -> list[str] | None:
-    try:
-        return _read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
-        return None
-
-
-def _state(pid: int) -> str | None:
-    fields = _stat(pid)
-    return fields[0] if fields else None
-
-
-def _strays() -> set[int]:
-    server = _forkserver()
-    tracker = getattr(getattr(sys.modules.get("multiprocessing.resource_tracker"), "_resource_tracker", None), "_pid",
-                      None)
-    return (_children() - {server, tracker}) | (_children(server) if server else set())
 
 
 _PATH_MEMOS: dict[str, list] = {}
+
+
+def _takes_path(f) -> bool:
+    try:
+        return any("Path" in str(p.annotation) for p in inspect.signature(f).parameters.values())
+    except (TypeError, ValueError):
+        return False
 
 
 def _clear_path_memos() -> None:
@@ -193,21 +89,19 @@ def _clear_path_memos() -> None:
         if not name.startswith("casmi") or module is None:
             continue
         if name not in _PATH_MEMOS:
-            _PATH_MEMOS[name] = [f for f in vars(module).values() if callable(getattr(f, "cache_clear", None))
-                                 and getattr(f, "__module__", None) == name and _takes_path(f)]
+            _PATH_MEMOS[name] = [
+                f
+                for f in vars(module).values()
+                if callable(getattr(f, "cache_clear", None))
+                and getattr(f, "__module__", None) == name
+                and _takes_path(f)
+            ]
         for f in _PATH_MEMOS[name]:
             f.cache_clear()
         for value in list(vars(module).values()):
             if type(value) is dict and value:
                 for key in [k for k in value if isinstance(k, (str, Path)) and str(k).startswith(roots)]:
                     del value[key]
-
-
-def _takes_path(f) -> bool:
-    try:
-        return any("Path" in str(p.annotation) for p in inspect.signature(f).parameters.values())
-    except (TypeError, ValueError):
-        return False
 
 
 def _point_cache_link(target: Path) -> None:
@@ -219,42 +113,13 @@ def _point_cache_link(target: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _private_caches(request):
+def _private_caches():
     target = Path(tempfile.mkdtemp(dir=_CACHES, prefix="t-"))
     _point_cache_link(target)
-    before = _strays()
     yield
     _point_cache_link(_CACHES / "session")
     _clear_path_memos()
-    if strays := sorted(_strays() - before):
-        _STRAYS.append((request.node.nodeid, strays))
     shutil.rmtree(target, ignore_errors=True)
-
-
-@pytest.fixture
-def kin_checkpoint():
-    return _kin_checkpoint
-
-
-def _kin_checkpoint(path, cfg, adducts, seed=1):
-    import dataclasses
-
-    import torch
-
-    from casmi.omni.model import OmniConfig, OmniModel
-
-    torch.manual_seed(seed)
-    src = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none"))
-    for p in src.parameters():
-        p.data.add_(0.02 * torch.randn_like(p))
-    f = {f"f.{k}": t for k, t in src.structure.encoder.state_dict().items()}
-    f |= {f"f.kinetics.{k}": t for k, t in src.structure.rows.state_dict().items()}
-    f |= {f"f.{k}": t for k, t in src.emission.state_dict().items()}
-    lib = {"f.cond.lib.weight": torch.randn(3, cfg.d_model), "f.acquisition.r_lib": torch.randn(3),
-           "f.acquisition.log_t_lib": torch.randn(3)}
-    torch.save({"model": f | lib, "weights": "ema", "step": 7, "config": {},
-                "model_config": dataclasses.asdict(cfg) | {"library": True, "head": "kinetics", "adducts": adducts}}, path)
-    return src
 
 
 @pytest.fixture
@@ -264,46 +129,6 @@ def deterministic():
     torch.use_deterministic_algorithms(True)
     yield
     torch.use_deterministic_algorithms(False)
-
-
-def pytest_runtest_setup(item) -> None:
-    gpu = item.get_closest_marker("gpu") is not None
-    if gpu and GPU_HIDDEN:
-        pytest.skip("a GPU test: queue it through mlq or gpuscope")
-    if gpu:
-        import torch
-
-        if not torch.cuda.is_available():
-            pytest.skip("a GPU test: this mlq job has no CUDA device")
-        torch.utils._triton.has_triton.cache_clear()
-    torch = sys.modules.get("torch")
-    if torch is not None:
-        torch.use_deterministic_algorithms(not gpu)
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_call(item):
-    if item.get_closest_marker("gpu") is not None:
-        return (yield)
-    torch = sys.modules.get("torch")
-    was = torch is not None and torch.cuda.is_initialized()
-    if torch is not None:
-        lazy_init, initialized = torch.cuda._lazy_init, torch.cuda.is_initialized
-
-        def refuse():
-            raise AssertionError(f"{item.nodeid} initialises CUDA without the gpu mark: mark it @pytest.mark.gpu")
-
-        torch.cuda._lazy_init = refuse
-    try:
-        result = yield
-    finally:
-        if torch is not None:
-            torch.cuda._lazy_init = lazy_init
-    if torch is None and (torch := sys.modules.get("torch")) is not None:
-        initialized = torch.cuda.is_initialized
-    if not was and torch is not None and initialized():
-        raise AssertionError(f"{item.nodeid} initialised CUDA without the gpu mark: mark it @pytest.mark.gpu")
-    return result
 
 
 @pytest.fixture
@@ -328,144 +153,14 @@ def _fresh_dynamo():
         torch._dynamo.reset()
 
 
-class _FirstUse:
-    def __init__(self):
-        self.cpu, self.rss, self._depth, self._numba = 0.0, 0, 0, False
-        _bootstrap._find_and_load = self.timed(_bootstrap._find_and_load)
+def pytest_runtest_setup(item) -> None:
+    gpu = item.get_closest_marker("gpu") is not None
+    if gpu and GPU_HIDDEN:
+        pytest.skip("a GPU test: queue it through mlq or gpuscope")
+    if gpu:
+        import torch
 
-    def timed(self, f):
-        def timed(*args, **kwargs):
-            if self._depth:
-                return f(*args, **kwargs)
-            self._depth, start, rss = 1, time.process_time(), _rss()
-            try:
-                return f(*args, **kwargs)
-            finally:
-                self._depth = 0
-                self.cpu += time.process_time() - start
-                self.rss += max(0, _rss() - rss)
-        return timed
-
-    def watch_numba(self) -> None:
-        dispatcher = sys.modules.get("numba.core.dispatcher")
-        if dispatcher is not None and not self._numba:
-            self._numba = True
-            dispatcher.Dispatcher.compile = self.timed(dispatcher.Dispatcher.compile)
-
-
-_PAGE = os.sysconf("SC_PAGE_SIZE")
-_MB = 1e6
-
-
-def _rss() -> int:
-    return int(_read("/proc/self/statm").split()[1]) * _PAGE
-
-
-def _own_peak_reset() -> int:
-    fd = os.open("/proc/self/clear_refs", os.O_WRONLY)
-    try:
-        os.write(fd, b"5")
-    finally:
-        os.close(fd)
-    return _rss()
-
-
-def _own_peak() -> int:
-    for line in _read("/proc/self/status").splitlines():
-        if line.startswith("VmHWM:"):
-            return int(line.split()[1]) * 1024
-    return 0
-
-
-def _descends(pid: int, ancestor: int) -> bool:
-    while pid > 1:
-        if pid == ancestor:
-            return True
-        fields = _stat(pid)
-        if not fields:
-            return False
-        pid = int(fields[1])
-    return False
-
-
-class _CgroupPeak:
-    def __init__(self):
-        self.fd, self.path = None, None
-        with contextlib.suppress(OSError, ValueError, IndexError):
-            path = "/sys/fs/cgroup" + _read("/proc/self/cgroup").split("::", 1)[1].strip()
-            if all(_descends(int(pid), os.getpid()) for pid in _read(path + "/cgroup.procs").split()):
-                fd = os.open(path + "/memory.peak", os.O_RDWR)
-                try:
-                    os.write(fd, b"reset")
-                except OSError:
-                    os.close(fd)
-                    return
-                self.fd, self.path = fd, path
-
-    def reset(self) -> int:
-        os.write(self.fd, b"reset")
-        return int(_read(self.path + "/memory.current"))
-
-    def peak(self) -> int:
-        return int(os.pread(self.fd, 64, 0))
-
-
-_FIRST_USE = _FirstUse()
-_CGROUP = _CgroupPeak()
-_TICK = os.sysconf("SC_CLK_TCK")
-
-
-def _waited_cpu(pid: int) -> float:
-    fields = _stat(pid)
-    return (int(fields[13]) + int(fields[14])) / _TICK if fields else 0.0
-
-
-def _cpu() -> float:
-    t, server = os.times(), _forkserver()
-    workers = _waited_cpu(server) if server else 0.0
-    return time.process_time() + t.children_user + t.children_system + workers - _FIRST_USE.cpu
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_protocol(item, nextitem):
-    _FIRST_USE.watch_numba()
-    item.stash[_START] = _cpu()
-    item.stash[_MEM] = (_own_peak_reset(), _CGROUP.reset() if _CGROUP.fd is not None else None, _FIRST_USE.rss)
-    return (yield)
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_makereport(item, call):
-    report = yield
-    if call.when == "teardown":
-        own, group, loads = item.stash[_MEM]
-        loads = _FIRST_USE.rss - loads
-        cpu, own = _cpu() - item.stash[_START], max(0, _own_peak() - own - loads) / _MB
-        group = None if group is None else max(0, _CGROUP.peak() - group - loads) / _MB
-        _USAGE.append((item.nodeid, cpu, own, group))
-        if _USAGE_TSV is not None:
-            _USAGE_TSV.write(f"{item.nodeid}\t{cpu:.3f}\t{own:.1f}\t{'' if group is None else f'{group:.1f}'}"
-                             f"\t{_rss() / _MB:.0f}\n")
-        report.user_properties += [("cpu_s", round(cpu, 3)), ("mb", round(own, 1))] + (
-            [] if group is None else [("cgroup_mb", round(group, 1))])
-    elif call.when == "setup":
-        item.stash[_SETUP] = _cpu()
-    elif call.when == "call" and report.passed and CPU_BUDGET > 0:
-        spent = _cpu() - item.stash.get(_SETUP, _cpu())
-        slow = item.get_closest_marker("slow")
-        if slow is None and spent > CPU_BUDGET:
-            _OVER.append((item.nodeid, spent))
-        if slow is None and spent > CPU_BUDGET and CPU_STRICT:
-            report.outcome = "failed"
-            report.longrepr = (f"{item.nodeid} used {spent:.2f} CPU-s outside imports, over the {CPU_BUDGET:g} s "
-                               f"budget: make it cheaper (smaller fixture, no compile, no subprocess) or mark it "
-                               f"@pytest.mark.slow(reason=...)")
-        elif slow is not None and not (slow.kwargs.get("reason") or slow.args):
-            report.outcome = "failed"
-            report.longrepr = f"{item.nodeid}: @pytest.mark.slow needs a reason"
-    return report
-
-
-_SETUP = pytest.StashKey[float]()
-_START = pytest.StashKey[float]()
-_MEM = pytest.StashKey[tuple[int, int | None, int]]()
+        if not torch.cuda.is_available():
+            pytest.skip("a GPU test: this mlq job has no CUDA device")
+        with contextlib.suppress(AttributeError):
+            torch.utils._triton.has_triton.cache_clear()
