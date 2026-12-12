@@ -1,0 +1,71 @@
+from types import SimpleNamespace
+
+import torch
+
+from scripts.discovery.directed_peak_inputs import directed, project
+
+
+def test_assignment_mean_uses_directed_links_and_separate_depths():
+    state = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [0.5, 1.0], [0.5, -1.0]]).repeat(1, 8)
+    one = SimpleNamespace(
+        candidate=torch.tensor([0, 0]),
+        edge=torch.tensor([0, 1, 0]),
+        hit=torch.tensor([[1, 0, 1], [1, 0, 0], [0, 0, 0]]),
+        hit_live=torch.tensor([1, 1, 0]),
+    )
+    two = SimpleNamespace(
+        candidate=torch.tensor([0, 0]),
+        hit=torch.tensor([[1], [0]]),
+        link=torch.tensor([[0, 3], [1, 2]]),
+        hit_live=torch.tensor([1, 0]),
+    )
+    z, bad = project(state, one, two, 1, 1, 2)
+    assert not bad and not z[0, 0, 0].any()
+    assert z[0, 0, 1, :, 0].tolist() == [18, 11]
+    assert z[0, 0, 1, 0, 1:3].tolist() == [-53, 64]
+    assert z[0, 0, 1, 1, 1:3].tolist() == [74, -64]
+    two.link = two.link.flip(1)
+    assert torch.equal(project(state, one, two, 1, 1, 2)[0], z)
+    assert directed(state)[0, 0] == 127
+
+
+def test_conservation_and_eligible_negatives():
+    from casmi.inverse.directed_peak import competing, normalized
+
+    group = torch.tensor([[3, 7, 3, -1, 7, 8]])
+    z = torch.tensor([[4.0, -2.0, 5.0, 0.0, 1.0, 3.0]], dtype=torch.double)
+    after = normalized(z, group, torch.tensor([[1.0, -1.0, 0.0, 9.0, -3.0, 5.0]]))
+    assert after[0, 3] == 0 and after[0, 5] == 3
+    for g in (3, 7, 8):
+        torch.testing.assert_close(z[group == g].logsumexp(0), after[group == g].logsumexp(0))
+    assert competing(group, torch.tensor([4])).tolist() == [[False, True, False, False, True, False]]
+
+
+def test_forecast_excludes_power_and_can_learn_oriented_evidence():
+    from casmi.inverse.directed_peak import Reader
+
+    r = Reader(width=64, depth=1)
+    ions = torch.rand(2, 5, 16)
+    ions[..., 1] += 10
+    ions[..., 5] = torch.tensor([0, 1, 1, 0, 2])
+    ions[..., 9] = 3
+    x = torch.randn(2, 4, 5, 2, 16)
+    n = torch.rand(2, 4, 5, 2)
+    marks = torch.rand(2, 4, 5)
+    assert not r(ions, x, n, marks)[0].any()
+    with torch.no_grad():
+        r.outputs.weight.normal_(std=0.2)
+    changed = ions.clone()
+    changed[..., 3:5] = torch.rand(2, 5, 2) * 0.001
+    torch.testing.assert_close(r.forecast(ions, x, n), r.forecast(changed, x, n))
+    out, aux = r(ions, x, n, marks)
+    assert not torch.allclose(aux, r(changed, x, n, marks)[1])
+    erase = r(ions, x, n, marks, mode="no_power")[0]
+    torch.testing.assert_close(erase, r(changed, x, n, marks, mode="no_power")[0])
+    p = torch.tensor([3, 1, 0, 2])
+    ix = torch.tensor([1, 3, 4, 2, 0])
+    other = r(ions[:, ix], x[:, p][:, :, ix], n[:, p][:, :, ix], marks[:, p][:, :, ix])
+    torch.testing.assert_close(out[:, p], other[0])
+    out.square().sum().backward()
+    assert all(torch.isfinite(v.grad).all() for v in r.parameters())
+    assert r.site.weight.grad.norm() > 0
