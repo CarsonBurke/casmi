@@ -63,8 +63,8 @@ class JointScore:
         self.head = writer.model.formula_head
         if self.head is None or writer.model.training or ELEMENTS[:2] != ("C", "H"):
             raise ValueError("expected a V5 FormulaHead in evaluation mode")
-        donors = live._donors(source, writer.bank)
-        ev, ctx, self.mass = writer._evidence(source, donors)
+        self.donors = live._donors(source, writer.bank)
+        ev, ctx, self.mass = writer._evidence(source, self.donors)
         self.evidence = ev | ctx
         self.measured = self.mass.item()
         self.extra_scored = 0
@@ -174,12 +174,12 @@ def _in_bank(bank, counts):
     )
 
 
-def score_stream(
-    writer: live.LiveWriter, rows, index: FormulaIndex, *, extra, score_batch=128, bounded=False
-):
-    """Yield (molecule_id, Menu) in raw acquisition order. No token sampling."""
+def plans(writer: live.LiveWriter, rows, index: FormulaIndex | None, *, extra, score_batch, bounded):
+    """Share the acquisition and donor search with an optional token sampler."""
     if type(extra) is not int or extra < 0 or type(score_batch) is not int or score_batch <= 0:
         raise ValueError("expected a nonnegative extra count and positive score batch")
+    if extra and not isinstance(index, FormulaIndex):
+        raise ValueError("a FormulaIndex is required for extra routes")
     if type(bounded) is not bool or (extra and index.max_count >= CAP):
         raise ValueError("invalid search mode or formula bounds outside the head vocabulary")
     dtype = inference_autocast_dtype(writer.device, fp32=writer.device.type == "cpu")
@@ -188,7 +188,9 @@ def score_stream(
             source = live._acquire(scans, writer.adducts, writer.vocab, writer.cfg.peaks)
             score = JointScore(writer, source)
             native = score.native()
-            if bounded and extra and len(native):
+            if not extra or not len(native):
+                routes = native
+            elif bounded:
                 routes = index.augment_bounded(
                     score.measured,
                     native,
@@ -201,8 +203,19 @@ def score_stream(
                 routes = index.augment(
                     score.measured, native, extra=extra, score=score, chunk_size=score_batch
                 )
-            present = _in_bank(writer.bank, routes)
+            present = np.ones(len(routes), dtype=bool)
+            if len(routes) > len(native):
+                present[len(native) :] = _in_bank(writer.bank, routes[len(native) :])
             routes.flags.writeable = present.flags.writeable = False
             menu = Menu(score.measured, routes, len(native), present, score.extra_scored)
+            donors = score.donors
             del score
+        yield uid, source, donors, menu
+
+
+def score_stream(
+    writer: live.LiveWriter, rows, index: FormulaIndex, *, extra, score_batch=128, bounded=False
+):
+    """Yield (molecule_id, Menu) in raw acquisition order. No token sampling."""
+    for uid, _, _, menu in plans(writer, rows, index, extra=extra, score_batch=score_batch, bounded=bounded):
         yield uid, menu
