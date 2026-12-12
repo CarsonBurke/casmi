@@ -104,7 +104,7 @@ def main():
     parser.add_argument("--fit", required=True)
     pin = parser.parse_args().fit
     require(
-        data.digest(tower.__file__) == "451a30bf0619723c1528c7fc204c84be9ccca4a4c0bd0f993aa5e4c09be789c6",
+        data.digest(tower.__file__) == "b913e0dff86ffb7b38a2f80f7ac2b56c97eddeec3a880e1d29c684fbf93657c2",
         "changed spectral model",
     )
     torch.set_num_threads(grant())

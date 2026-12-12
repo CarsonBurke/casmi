@@ -27,7 +27,7 @@ CODE = {
     near: "3c45ac4dbb6089ac85dcf50905d957fafd8b44cc7cb69ae259719c3bb2372c20",
     data: "f6a6da3277da4283e1abeac6ee5b65521b7f975ed449b89cea5d81b46366f7f9",
     frozen: "3f6c2fc3c84079b47e13f2fa67b2afe4a1629a706c1d2ee34315cd8ae41ca916",
-    metric: "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c",
+    metric: "5851dbe1d2c8feb650d43ed66c7fc96605ccebd165000fa653b4073f6239852a",
 }
 THRESHOLDS = (0.65, 0.80)
 

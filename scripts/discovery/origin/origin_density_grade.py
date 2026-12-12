@@ -30,7 +30,7 @@ TAPE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
 DENSITY_GRADE = "edd9c5683cae1cd5c57272232f2ca7f39c6dde5459cf59beca39b76b42b9156a"
 PINS_CODE = {
     origin_density: "19887fe7f38e1ce0f0e680fb12675e7a7cfa1e1f1e1ed5216c9e1bf1f6b684df",
-    density_grade: "7d787d0bdaf1f7c4fbba5f4d3900d6969d8040c1a16b876a6e1b1a697f622002",
+    density_grade: "ebf6c01f70ba1a65bd0c6b6197887396beeffa17f8701f1d7574a57a6d30aa2a",
     origin_tilt: "72bdbc8f43072d7ae8478e6bb72692c7657ad661ba3031a38f1bce99f3496544",
     system_grade: "98b2df2274445ff46a93f8112dc3b8cd4f313965911cf2a8c7cb38dede5e25c2",
     free_pricing: density_grade.POPULATION,

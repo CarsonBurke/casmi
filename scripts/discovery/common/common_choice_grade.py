@@ -44,11 +44,11 @@ V10 = "0c073975f09571d381103ade8ac6a9c41f97d79c9615b6b53659468ba7d80ab5"
 FORWARD = "879662f99ef89d5bc97ae2bd9610f17425f9c43c2f7aec994bd74a6dbc5c30ea"
 PINS = {
     common_e: "ecaaaf58b07b7bcc879b69da49bc770c6b34eb6850f9defed3ce6d2332fb0298",
-    reference: "eaa646f7da395ab6a4bbbdd7025a779ddbb80c48adf3de413243e4b21bde8f74",
-    source_mask_grade: "0656e198be036f946cce4921076530bcb3cefcc7938da0a5df34d4afc3958941",
+    reference: "0dd53bc9fe827562e0737c9d6f68fd7578a6c4180361feb07e6d0a0aa8210fa1",
+    source_mask_grade: "a7bf9299477980620f30231a8c8ece57533633332c9cafa7f919e49aaa39dc18",
     **reference.PINS,
     **source_mask_grade.PINS,
-    choice: "ad9ba3ad1b5d0c038a507f61099d5f24ea50b0dba6ca6ed87e266639155d8fcb",
+    choice: "c6d1ac12819d99eaade69d50860a94d6e6d6ab4c140f949b1112cc4378e2569e",
     choice.audit: "6ffe5a8bc0bd52b1f1b2534e971cc48a2594406fcbe54131d3a6436f39c670b3",
     choice.choice_inputs: "d7289c9c7cd7ed111a926960cf5a095e31b4a9898e9c177ee487b0d150d09d05",
     choice_model: "dcb6290626bff4c86af4445db133bda87164f6737228e078e09111172aad7f5b",
@@ -56,14 +56,14 @@ PINS = {
     uniform_spelling: "6af16ac6e570d68176cf4a84dd4e1938a6a3795ad77c0185ffa93d7510c3eb99",
     uniform_spelling.archive: "bddcdead2f93fd19bc0f67e74a8dd79c7949dbdcb515287ae605541888622fe2",
     density_inputs: "41fd888a6c8a3f63d44e9626f4c98083fac5194bfaea3e267779069ad6f1a760",
-    density_grade: "7d787d0bdaf1f7c4fbba5f4d3900d6969d8040c1a16b876a6e1b1a697f622002",
+    density_grade: "ebf6c01f70ba1a65bd0c6b6197887396beeffa17f8701f1d7574a57a6d30aa2a",
     system_policy: "68f4efe2ce327eb96da814a96f2b042a59a25472af31bbd7a946d6ff3659307b",
     system_reach: "6822b5b2b5d82dfad176dadc0bae6271d950d1bbc194614442542f4e63159961",
-    anchor: "21069b3fd8b3ea71c5c540fe06071eb96818198a109853f92a703c918aa00ab6",
+    anchor: "30cc31b8aa971d6425da12dd67448078382ab55cd077e119e31e9ec8b7c95427",
     inverse_mechanism: "ddb7c14f439746b42735512f6c7dfd234f30ffc26a63ad23e76bef16a7749d3d",
     free_pricing.domains: "2c01582ea8524a08fb2f5bb213735148670219848c66927825aa3fc4a6e6894e",
-    replay: "4fa957c8795848092ed6e4e16555a95608ec2e423743c18fcd72fbccab256b16",
-    metric: "da3c48d929eaad49a80911a8f4dd0047ce5badc835ba117cbff7195909e6ab2c",
+    replay: "9e908820a1376fc02331a231cf3e658f80ae11a5df2a85d4b2246ea8714f83a4",
+    metric: "5851dbe1d2c8feb650d43ed66c7fc96605ccebd165000fa653b4073f6239852a",
 }
 
 

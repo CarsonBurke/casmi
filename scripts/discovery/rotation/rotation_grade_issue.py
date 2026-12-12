@@ -25,7 +25,7 @@ from scripts.discovery.refit_model_data import require
 
 ROOT = Path("data/tmp/discovery_rotation_grade_20261211")
 ISSUE = ROOT / "issue"
-KERNEL = "fd8fd84a210d50c33ee2c1abe5b3355e1f4c823799c66c36b30773bc0ba4b22a"
+KERNEL = "c8ca47b32fbaa437cadc5f6b24ea8b3c437790d3193908b2b12674038d9bea61"
 ROUND = "509a509e3d9fc0d97db248a2d4faee249cb2399baaee77e1e33d345151aaf8e7"
 ROUND_FIT = "f2e57ab3a99f574c999d040202f4f24ec4ec59856cbc379d9ad6662c152a9109"
 open_bank = fixed.open_bank

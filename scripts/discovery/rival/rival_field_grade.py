@@ -39,9 +39,9 @@ GRADE = "65767b5454664d21f0e9242ee1b06a4b123c4ebec91d83ed0401db34f85cd739"
 PRIMARY = "libraries/field - libraries/direct"
 PINS = {
     free_pricing: density_grade.POPULATION,
-    canonical: "478475a7bda3931959ae16e90fb38cefe9f820d389f3837933d09ab486a72beb",
-    canonical_grade: "88ca0011e8f5c2dba6ce2e8d53e8649ec51a2a851b5ba04adb89df0be0e779ee",
-    uniform_grade: "0bc280564bfa3c741a7f8261927d293021656f67f954bdb24441feb02fdb3ad6",
+    canonical: "8cb1b251e3e780b9d47440b6b7fb784fe51c67550d3a953e6fe8c77e20963001",
+    canonical_grade: "db1e9de21245df07c12e49a00b89a7238fb5a95abeba673957934e271c445a6f",
+    uniform_grade: "c67ca410af579a1f152a80caeedae5905a6542bf5e5137e4985ef73577bfec2a",
     origin_density: "19887fe7f38e1ce0f0e680fb12675e7a7cfa1e1f1e1ed5216c9e1bf1f6b684df",
     origin_tilt: "72bdbc8f43072d7ae8478e6bb72692c7657ad661ba3031a38f1bce99f3496544",
     choice_attribution: "1afef7252cb5c73e5ac925e1ca35a7fd8283dd570313fcc7c4418fc705fa08ae",

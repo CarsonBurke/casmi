@@ -26,7 +26,7 @@ ARMS = ("aligned", "flipped")
 WIDTH = 69632
 SUPPORT = "051f5810cd5e4b4c9ac1ff97534977357de1b8cbe3e67307376103fc319a1fb1"
 KERNEL = "246e300812ead1694b98948c3d0fedcc8d69da8ba32656591d9a2beeedcf6d08"
-ENCODER = "fe9e4a0a355ea818c55c8d5efa8f2c74fdc794621964d86ac27218b9b3ac8ee6"
+ENCODER = "5874995a012429a473a8ca0fa2acaac13c5c3a7ac3a05ee8e0662770551bb24e"
 
 
 def load_models(payload, pin, device):

@@ -19,7 +19,7 @@ ARMS = ["unary", "pooled", "full", "context"]
 
 BRIDGE = {
     "casmi/v35/grid.py": "7bb24f208e658c836f393a6a7a9746cfc5b375e526830fa2bac177798da71633",
-    "casmi/v35/ranking.py": "3e873d677730720ff6a1c50a9e3570e1172d2437ed66b9274d7d5d8aef1f41a2",
+    "casmi/v35/ranking.py": "4366be2dbd033045edc390987ea8b27f9d8486305e53c990efe4330b43d64ec3",
     "scripts/v35/live_model.py": "319515d4f078fc42205dcbc9aecb42ceb9e8a456fc650051d2aa9b604324841b",
     "scripts/v35/live_reader.py": "2a4b4cc387f09acc8a5c4d18609e2806b303ea7844d5b20437ec788bd2e7b2d4",
     "scripts/v35/submit_contract.py": "6a9a5cd7807bc5517e528920c4fb05f7fba633485936c610a2662e56b143bbb1",

@@ -32,9 +32,9 @@ from scripts.discovery import (
 PIN = "ca167e72a6cd71b6d768377784df023a71e19a33be02e142debab4f47b22949a"
 GRADE = "65767b5454664d21f0e9242ee1b06a4b123c4ebec91d83ed0401db34f85cd739"
 PINS = {
-    canonical_grade: "88ca0011e8f5c2dba6ce2e8d53e8649ec51a2a851b5ba04adb89df0be0e779ee",
+    canonical_grade: "db1e9de21245df07c12e49a00b89a7238fb5a95abeba673957934e271c445a6f",
     choice_attribution: "1afef7252cb5c73e5ac925e1ca35a7fd8283dd570313fcc7c4418fc705fa08ae",
-    choice.base: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
+    choice.base: "934e108353935930d8aac7e149fb40829de7b411d8e0f3a3dfb7de300a0aff1e",
     grade: "98b2df2274445ff46a93f8112dc3b8cd4f313965911cf2a8c7cb38dede5e25c2",
     free_pricing: density_grade.POPULATION,
 }

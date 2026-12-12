@@ -17,7 +17,7 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_grade_20261211")
-JUDGE = "447746c3436336b12f769d9204643503c55381aa224c33f9274823a79889995e"
+JUDGE = "7dd3273cb44b013a87b1edb0a514600b1e66d47a9ed4124e4560c3e09f5e7315"
 ARMS = ("conditional", "one_product", "all_products", "reliability", "isomers")
 PAIRS = (
     *((arm, "conditional") for arm in ARMS[1:]),
@@ -104,7 +104,7 @@ def run(model, model_sha):
         metrics: objective.AUDIT,
         common_choice: objective.CONTROL,
         objective: JUDGE,
-        arbitrate: "6c523f512ef7c896483b196aa2c9227c071cb12d4cbe075014c23d8b597849c6",
+        arbitrate: "934e108353935930d8aac7e149fb40829de7b411d8e0f3a3dfb7de300a0aff1e",
     }
     for module, sha in pins.items():
         checked(Path(module.__file__), sha)

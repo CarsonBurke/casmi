@@ -30,11 +30,11 @@ DEST = DATA / "tmp/discovery_writer_grammar_20261211/support.json"
 SOURCE = {
     "scripts/discovery/issue/issue_blind.py": DECODER,
     "scripts/aligned/stage1_guided_decode.py": "cdc2830c3f41e9c224582efdcf6c42fdf693701d303f6fc0131cc7e3a8ed305e",
-    "src/casmi/models/denovo/tokens.py": "8bd0aab3906c45c46266481c7b6007b140d684c9fd26ee371dca37f12a199293",
+    "src/casmi/models/denovo/tokens.py": "654d5d103219373f308f94c64e6fb7935689244f3284cab3fbb40e5c67a2070e",
     "src/casmi/models/denovo/fast_decode.py": "5f439de8a1a535075a1e815e321e8a35b196838ce25455008836afb305c03c5e",
     "src/casmi/models/aligned/writer.py": "6a68ac845a8c5cde5dd4083b6e4a6a200798a45493073c92b6d51db0266fd45b",
-    "src/casmi/models/inverse/annotate.py": "ac8ded93e030b046b2f0b2876284633e527d55620b87c19aafbeaca3efcc4d04",
-    "src/casmi/core/chem.py": "e35b07900830614b3c4ea4ced120bc928d23af7799eb5f6fea83a1a5c4a417cc",
+    "src/casmi/models/inverse/annotate.py": "f49a94efc27ef86a250629eee494d898d1ed9a4425c46e3cc87b377848760fb4",
+    "src/casmi/core/chem.py": "6f11daba4227332c51de91d8dd44af2f3b7331667bfead1d91c4f96a58d2bcbf",
 }
 COLUMNS = [ELEMENT_INDEX[e] for e in HEAVY]
 SUFFIX = re.compile(r"([+-])(\d*)$")

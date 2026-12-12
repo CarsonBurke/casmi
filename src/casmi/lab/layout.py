@@ -690,7 +690,7 @@ def _pin(text: str, swap: dict[str, tuple[str, int, int]]) -> str:
 def repin(base: str, root: Path = ROOT) -> list[dict]:
     ledger = {e["path"]: e for e in json.loads(REPIN.read_text())} if REPIN.exists() else {}
     status = git("diff", "-M", "--name-status", "-z", base, cwd=root).split("\0")
-    former, i = {}, 0
+    former, added, deleted, i = {}, [], set(), 0
     while i < len(status) - 1:
         code = status[i]
         if code.startswith(("R", "C")):
@@ -699,7 +699,14 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
         else:
             if code == "M":
                 former[status[i + 1]] = status[i + 1]
+            elif code == "A":
+                added.append(status[i + 1])
+            elif code == "D":
+                deleted.add(status[i + 1])
             i += 2
+    for path in added:
+        if found := [f for f in _moved.former_paths(path) if f in deleted]:
+            former[path] = found[0]
     own = REPIN.relative_to(ROOT).as_posix()
     ledger.pop(own, None)
     old_of: dict[str, tuple[set[str], int]] = {}
@@ -711,7 +718,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
             continue
         seen = {_sha(was)} | ({ledger[new]["sha256"]} if new in ledger else set())
         old_of[new] = (seen, len(was))
-    texts = [p for p in tracked(root) if not frozen(p) and p not in PINNED and not (root / p).is_symlink()]
+    texts = [p for p in tracked(root) if not frozen(p) and p not in PINNED and p != own and not (root / p).is_symlink()]
     for _ in range(50):
         current = {p: _sha((root / p).read_bytes()) for p in old_of}
         swap = {d: p for p, (olds, _) in old_of.items() for d in olds if d != current[p]}

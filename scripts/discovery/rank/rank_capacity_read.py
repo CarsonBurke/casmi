@@ -19,7 +19,7 @@ from scripts.discovery.rank_capacity import require
 ROOT = Path("data/tmp/discovery_rank_capacity_20261211")
 PIN = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
 MODEL = "b24fb686a2369b4607962b5463114e57726018fd8de71bd35fa318ac31be3ada"
-JUDGE = "c4d6c17d3031b1c80ae1a59a1a1b751b0c690feb5bbccafa2dc45c32b2812d7c"
+JUDGE = "be075a299e0db5b64a66b5bff16f0a2553dcc6cae6ff9dc8499adfa098ff2cd2"
 METRICS = "0b3731475701d8f7a162515abe251a2c354c9f8cd2fd6f18438b2a02390229ed"
 ARM = "conditional"
 
