@@ -17,7 +17,7 @@ from scripts.discovery.prospective_frame import require, sha
 
 OUTPUT = cap.ROOT / "capacity.json"
 GUARD = Path("data/tmp/discovery_prospective_b4_guard_20261212")
-CONTROL = None  # A fixed independent release pin is mandatory.
+CONTROL = "697eb791f518c695c9c74f45829adccccd25c85b27f56ba09d16a6ee6e7e897b"
 RECORDS = "9f75b4b90b1af7f335684bb2f2a1a2df8e47ffb5737b4e78f844c2cadcd9d6f6"
 
 
@@ -43,7 +43,11 @@ def custody():
     require(type(CONTROL) is str and len(CONTROL) == 64, "no custody authority")
     proof = json.loads(cap.multiplex.file(root / "receipt.json", CONTROL).read_text())
     require(
-        all(proof["binding"][k] is False for k in ("allow_training", "allow_evaluation", "allow_promotion")),
+        proof["binding"]["upstream"] == RECORDS
+        and proof["binding"]["all_raw_untagged"]
+        and all(
+            proof["binding"][k] is False for k in ("allow_training", "allow_evaluation", "allow_promotion")
+        ),
         "guard is not a custody-only veto",
     )
     mask = np.load(cap.multiplex.file(root / "veto.npy", proof["veto"]), allow_pickle=False)

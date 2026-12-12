@@ -37,3 +37,10 @@ def test_layout_and_uri():
     for text in (stream[:-1], stream[:-2] + ["END IONS"], stream[:1] + ["PI=other"] + stream[1:]):
         with pytest.raises(ValueError):
             list(rows(text))
+
+
+def test_unassigned_scan_cannot_silently_become_an_owner():
+    row = observation()
+    del row["INCHIKEY"], row["SMILES"]
+    result = audit([row], set(), set())
+    assert result["all_keys"] == 0 and result["metadata"] == {"missing_identity": 1}

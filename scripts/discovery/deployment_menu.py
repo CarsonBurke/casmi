@@ -164,5 +164,5 @@ def load(pin):
     from scripts.discovery import deployment_menu_projection as projection
 
     doc = json.loads(rank.rel_issue._read(ROOT / "receipt.json", pin, 65536))
-    x = projection.load(doc["binding"]["observations"])
+    x = projection.load(doc["binding"]["observations"], scores=False)
     return open_ordered(pin, x), x.ions

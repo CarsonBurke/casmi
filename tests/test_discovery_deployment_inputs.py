@@ -82,3 +82,15 @@ def test_projected_bytes_cannot_read_other_roles(tmp_path, monkeypatch):
     wrong = pack.record(root, dict(manifest, policy=dict(source.ROLE, allow_evaluation=True)))
     with pytest.raises(ValueError):
         source._open(root, wrong)
+
+
+def test_original_contacts_expand_to_unmeasured_aliases():
+    import polars as pl
+
+    from scripts.discovery import deployment_eligible
+
+    frame = pl.DataFrame({"mol_id": [0, 1, 1, 3, 5, 6, 7]})
+    components = np.array([0, 1, 1, 1, 4, 5, 4, 7])
+    veto = np.isin(np.arange(8), [2, 4])
+    result = deployment_eligible.restrict(frame, components, veto)
+    assert result["mol_id"].to_list() == [0, 5, 7]

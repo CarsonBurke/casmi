@@ -11,12 +11,12 @@ import numpy as np
 from casmi import chem, usage
 from casmi.compile_cache import grant
 from scripts.discovery import deployment_census as census
-from scripts.discovery import deployment_issue as issue
 from scripts.discovery import deployment_recordings as recordings
 from scripts.discovery import multiplex_screen as bitmap
 from scripts.discovery.prospective_frame import require, sha
 
 OUT = census.cap.ROOT / "similarity.json"
+CAPACITY = "99fa32eefdb1e1da2a749d1104d2741607f0dc1a193cb6e5605341cfda9f4fb4"
 
 
 def interval(k, n):
@@ -68,7 +68,8 @@ def report(groups, owners, hits, sizes):
 
 def execute(scope):
     require(not OUT.exists(), "already measured")
-    receipt = issue.authority()
+    receipt = json.loads(census.cap.multiplex.file(census.OUTPUT, CAPACITY).read_text())
+    require(receipt["allow_training"] is False and receipt["role"] == "deployment_capacity", "wrong scope")
     selected, _, keys, vectors, _, counts, source = census.stage()
     require(receipt["binding"] == source and receipt["counts"] == counts, "changed composition eligibility")
     owners, pmz, mode, data = recordings.source()
@@ -79,7 +80,7 @@ def execute(scope):
     hits, work = bitmap.screen(rows, pmz, mode, keys[owners], data)
     summary = report(draws, keys[owners[rows]], hits, selected["n_peaks"].to_numpy()[selected_rows])
     doc = dict(
-        capacity=issue.CAPACITY,
+        capacity=CAPACITY,
         producer=sha(__file__),
         bitmap=sha(bitmap.__file__),
         test=recordings.guard.manifest(),

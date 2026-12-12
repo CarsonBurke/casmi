@@ -67,7 +67,7 @@ def assess(row):
     ion = chem.parse_adduct(row["ADDUCT"])
     if ion is None or ion.n_mol != 1 or abs(ion.charge) != 1:
         return "unsupported"
-    if not row["SMILES"] or not re.fullmatch("[A-Z]{14}-[A-Z]{10}-[A-Z]", row["INCHIKEY"]):
+    if not row.get("SMILES") or not re.fullmatch("[A-Z]{14}-[A-Z]{10}-[A-Z]", row.get("INCHIKEY", "")):
         return "missing_identity"
     if not re.fullmatch(r"([A-Z][a-z]?\d*)+", row["FORMULA"]):
         return "non_neutral"
@@ -90,8 +90,9 @@ def audit(records, known_keys, known_formulas):
         if accession in observations:
             raise ValueError("duplicate observation")
         observations.add(accession)
-        key = row["INCHIKEY"][:14]
-        all_ids.add(key)
+        key = row.get("INCHIKEY", "")[:14]
+        if key:
+            all_ids.add(key)
         status = assess(row)
         counts[status] += 1
         if status != "compatible":

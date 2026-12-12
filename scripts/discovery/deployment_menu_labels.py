@@ -181,32 +181,31 @@ def binding(pin, truth, owners):
 
 def publish(pin, expected, scope):
     doc = json.loads(rel_issue._read(menu.ROOT / "receipt.json", pin, 65536))
-    x = projection.load(doc["binding"]["observations"])
+    x = projection.load(doc["binding"]["observations"], scores=False)
     proposals = menu.open_ordered(pin, x)
     measured = json.loads(rel_issue._read(projection.ROOT / "receipt.json", x.sha256, 65536))["binding"][
         "measured"
     ]
     # Import the privileged join only after reading the authenticated selected set.
-    from scripts.discovery import deployment_release, deployment_targets
+    from scripts.discovery import deployment_inputs, deployment_targets
 
     truth = deployment_targets.load()
     require(
         truth.sha256 == expected
         and truth.measurements == measured
+        and truth.menu == pin
         and np.array_equal(truth.owners, proposals.owners),
         "changed deployment assignments",
     )
     proof = binding(pin, truth.sha256, proposals.owners)
-    approved = deployment_release.load()
+    source_receipt = json.loads(deployment_inputs.read(deployment_inputs.ROOT / "receipt.json", measured))
+    formula = truth.formula
     grid = source.observed_search.catalogue()
     require(
-        approved.sha256 == measured
-        and np.array_equal(approved.owners, proposals.owners)
-        and np.array_equal(source.lookup(approved.formula, grid), x.group),
+        data.sha(formula) == source_receipt["files"]["formula"]
+        and np.array_equal(source.lookup(formula, grid), x.group),
         "changed formula axis",
     )
-    formula = approved.formula
-    del approved
     for name, digest in rank.KEY_TABLES.items():
         require(
             rank.catalogue.sha(rank.catalogue.ISO / f"{name}.npy") == digest, "changed candidate key table"

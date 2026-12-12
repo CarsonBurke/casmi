@@ -6,15 +6,16 @@ import argparse
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import numpy as np
 
 from casmi import usage
+from scripts.discovery import deployment_inputs, rel_issue
 from scripts.discovery import deployment_menu as menu
 from scripts.discovery import deployment_menu_input as source
 from scripts.discovery import deployment_menu_score as score
 from scripts.discovery import refit_model_data as data
-from scripts.discovery import rel_issue
 from scripts.discovery.refit_model_data import require
 
 ROOT = source.ROOT / "observations"
@@ -34,6 +35,7 @@ def binding(pin):
         sources={
             module.__name__: data.digest(module.__file__)
             for module in (
+                deployment_inputs,
                 source,
                 source.branch,
                 source.observed_bank,
@@ -76,7 +78,7 @@ def publish(inputs, summary, pin, scope):
     return data.digest(ROOT / "receipt.json")
 
 
-def load(pin):
+def load(pin, *, scores=True):
     require(ROOT.resolve() == ROOT.absolute() and not ROOT.is_symlink(), "unexpected physical release")
     doc = json.loads(rel_issue._read(ROOT / "receipt.json", pin, 65536))
     require(
@@ -96,6 +98,8 @@ def load(pin):
     )
     arrays = {}
     for key, dtype in COLUMNS.items():
+        if not scores and key in {"indptr", "indices", "values"}:
+            continue
         size = sizes[key] * np.dtype(dtype).itemsize
         blob = rel_issue._read(ROOT / key, doc["files"][key], size)
         require(len(blob) == size, "truncated projection")
@@ -103,6 +107,12 @@ def load(pin):
     arrays["peaks"] = arrays["peaks"].reshape(
         n, source.rel_ions_encode.PEAKS, source.rel_ions_encode.FEATURES
     )
+    if not scores:
+        # A signed menu has already consumed all sparse values. No downstream
+        # model or custody reader needs another copy of the spectrum encoding.
+        peaks = arrays["peaks"]
+        ions = source.rel_ions_encode.Ions(arrays["owners"], peaks, peaks[:, :, 0] > 0, pin)
+        return SimpleNamespace(**arrays, ions=ions, sha256=pin)
     inputs = source.Measured(**arrays, sha256=pin)
     inputs.check()
     return inputs
