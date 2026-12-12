@@ -12,7 +12,6 @@ from scripts.discovery import precision_path_issue as trial
 from scripts.discovery import rel_live_inputs, residual_background_issue, yield_reissue
 from scripts.discovery.refit_model_data import require
 
-
 FIT = "bf04fb76261cb14033b614f9aec5d17cb5f31a7e8947d510525159f3db6334fb"
 ISSUES = {
     "receiver": "286425b0813d0b58d52fb19723243f35a5d2d7b9930488e9117353e52969f861",

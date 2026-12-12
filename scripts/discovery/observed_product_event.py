@@ -225,8 +225,10 @@ def load(run, fit, pin):
     return out, doc
 
 
-def prices(run, fit, pin):
+def prices(run, fit, pin, *, verify=None):
     effects, doc = load(run, fit, pin)
+    if verify is not None:
+        verify(run, effects, doc)
     order, source = event.products.menus()
     anchors, control = event.observed_physical_products_issue.load(event.PAIRED)
     out = {}
