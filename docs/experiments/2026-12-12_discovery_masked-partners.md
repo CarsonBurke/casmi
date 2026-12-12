@@ -72,3 +72,7 @@ An independent review traced traversal order, disconnected ports, held compositi
 | Bidirectional partner NCE | 5.8077 | 5.6364 | 5.5529 | 5.5085 |
 
 Selected pass four by the lowest switch logistic loss. Uniform in-batch NCE 7.4160. A margin within ±1e−5 receives half credit. The detached one-layer classifier ties on the equal-first-shell cases by construction. More distant chemistry is informative for this matched conditional in the catalogue. Parent context can still enter through adjacent conjugation and other uncut electronic fields. Root refinement excludes unresolved symmetries, and the mask generator does not establish that the alternate bond arrangement would survive chemical sanitization or reach a ranking menu. Spectrum transfer is a separate test. To use the initial state call [masked_partners_release.apply](../../scripts/discovery/masked_partners_release.py) on the live AtomIon with the full receipt pin before supervised training. The release contains no matching head.
+
+### 2026-12-12 · FIT topology audit
+
+[41382](2026-12-12_discovery_atom-bridge-store.md) independently computed lowlink bridge status from all 149,139,576 native FIT graph edges. Zero discrepancies with stored non-ring indicators. The single W1 exception is outside this pretraining dictionary.

@@ -31,3 +31,15 @@ Failure locus: objective. A consistent comparison conditional on a selected subs
 [Retrieval race](../experiments/2026-12-12_discovery_retrieval-race.md) uses the entire independent 39580 search, positive and negative catalogue embeddings on the same footing and positive support on every rival. Condition on the omitted arrival, retaining only enough events to choose K alternatives and obtain the observed threshold.
 
 Failure locus: pending
+
+### 2026-12-12: Shared support and independent competition laws
+
+[41391 and 41393](../experiments/2026-12-12_discovery_retrieval-race.md) conditional rank beats uncorrected by .00917 over 18,038 but trails uniform Free by .00467. Their three-way combination with adaptive gains .02541 native and .00370 under a fixed reader. [Production](../experiments/2026-12-12_discovery_retrieval-race-production.md) asks whether this diversity retrieves useful drawings in observed search.
+
+Failure locus: objective. Exact correction addresses sampling bias but does not recover gradient variance or support breadth lost to focus.
+
+### 2026-12-12: Equal-count diagnostic
+
+[41419](../experiments/2026-12-12_discovery_retrieval-race.md) estimates only +.00347 [−.00074,.00768] race mixture vs three old models. Five vs three old +.00977 [.00691,.01264]. Generic diversity remains a major competing explanation.
+
+Failure locus: comparison. A single model undercounts gains possible from other training diversity.

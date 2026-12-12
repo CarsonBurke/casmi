@@ -116,3 +116,15 @@ Failure locus: comparison. A changed training distribution, positive access and 
 [41385–87](../experiments/2026-12-12_discovery_atom-literal.md) standalone joint on listed hits improved by .101 W1, .098 H1 and .092 NP500 from strict to supply. At fixed source and formula positions .25 supply joint changed v13 RR by −.00404, +.00172, −.00369 on the exposed archives.
 
 Failure locus: comparison and decision rule. Additional training changed composition, menus and updates together. Even holding v13 source positions fixed, strict and supply scores provide no consistent gain over v13 at the declared slope. Generated rivals remain difficult to rank independently.
+
+### 2026-12-12: Align bridge products to the actual atom axis
+
+[41382/90/96](../experiments/2026-12-12_discovery_atom-bridge-store.md) read back 55,175,024 FIT and 103,458,614 combined production bridges with independently rounded side masses. A single W1 graph required three topological cycle overrides.
+
+Failure locus: none for geometry. [Endpoint attention](../experiments/2026-12-12_discovery_atom-endpoint.md) tests whether measured products can guide a local score.
+
+### 2026-12-12: Connected two-boundary products at atom sites
+
+[Two-boundary store](../experiments/2026-12-12_discovery_atom-two-store.md) derives retained and lost atom endpoints for arbitrary ion support. A DFS interval per bridge and an ordered prefix per cyclic series edge suffice. Identical class sizes share an expansion layout across candidate graphs.
+
+Failure locus: pending.

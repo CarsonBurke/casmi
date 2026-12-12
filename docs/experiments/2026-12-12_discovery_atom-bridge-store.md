@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-bridge-store
-status: running
-result: unknown
+status: completed
+result: 41382 and 41390. Native endpoints for 55,175,024 FIT bridges, 6,477,520 W1 and 103,458,614 combined production. 41396 GPU checks passed, max relative mass error 1.13e−7. One W1 graph had three cyclic edges lacking ring flags.
 topics: architecture, inverse, forward-model
 code: scripts/discovery/atom_bridge_build.py, scripts/discovery/atom_bridge_store.py
 scratch: data/tmp/discovery_atom_bridge_20261212/
@@ -38,3 +38,7 @@ Predict all 55,175,024 FIT cuts recoverable without adjusted endpoint numbering,
 41382 recovered 55,175,024 FIT, 1,702,779 history, 1,880,617 prospective and 6,477,520 W1 bridges, maximum 82/95/94/78. Exact native endpoint order. 11.96 CPU-s, 3.59 GiB RSS, 1.09 anonymous. All FIT, history and prospective graph topology agreed with the non-ring indicators. [41383](../../scripts/discovery/atom_bridge_flags.py) verified only W1 graph ID 56,005 (owner row 561, one position) differed on three cyclic edges 8–9, 14–15 and 15–33 lacking ring flags. Every atom and bond word of this graph equals the original cached row 110629069 (index part 000110613295.parquet dated November 29). Zero discrepancies from the 6,504 inverse fallback rows or the eight fresh fills. The GNN retains these edges and their single-bond indicators. This table excludes all three as nonbridges. These checks do not determine which labels or final predictions could be affected. Audit 4.11 CPU-s, 1.40 GiB RSS, .85 anonymous.
 
 Use [B4 coordinates](2026-12-12_discovery_deployment-menu.md) only for the production training suffix. Reconstitute original graph lookup from the old menu SID column and first 128 columns of the 41331 physical graph index. Ignore its last column. Authenticate physical mapping and labels-free source only. Any remaining new graphs use the native subtree fallback, without access to their proposal or truth status. Earlier budget applies.
+
+### 2026-12-12 · Final signed read
+
+[41390](../../data/tmp/discovery_atom_bridge_20261212/deployment/receipt.json) 4,092,291 additional drawings, 4,086,538 with old B4 inventories, 5,753 computed directly. 48,283,590 extra bridges (max 107) and no non-ring discrepancy against lowlinks. 10.95 CPU-s, 3.65 GiB RSS and 1.05 anonymous. 41395 two fixtures passed, .51 GiB anonymous. 41396 [exhaustive GPU readback](../../scripts/discovery/atom_bridge_verify.py) passed device shapes, every endpoint range, non-self bonds, all per-graph capacities and mass conservation. Maximum relative deviation 1.127e−7 for independently rounded FP32 components. 5.25 CPU-s, 1.56 GiB RSS, .88 anonymous and 1.51 GiB allocator reserve. A single 496 W sample during 41394 and 41396 cannot measure power of staging alone. FIT .2815s, combined production .4348s to stage in this process. [Loader and pins](../../scripts/discovery/atom_bridge_store.py), [FIT](../../data/tmp/discovery_atom_bridge_20261212/fit/receipt.json), [history](../../data/tmp/discovery_atom_bridge_20261212/history/receipt.json), [prospective](../../data/tmp/discovery_atom_bridge_20261212/prospective/receipt.json), [W1](../../data/tmp/discovery_atom_bridge_20261212/w1/receipt.json). 1,219,286,943 bytes including the production-only extension. Endpoint learning is assessed [separately](2026-12-12_discovery_atom-endpoint.md).

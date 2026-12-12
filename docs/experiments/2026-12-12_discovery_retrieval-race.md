@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-race
-status: running
-result: unknown
+status: completed
+result: "18,038 supplied owners including 446 misses. Corrected rank .60859 vs naive .59942 (+.00917 simultaneous [.00431,.01402]) vs Free .61326. Equal Free+rank+adaptive .63867 (+.02541 [.02127,.02954]), frozen joint .79355→.79725."
 topics: inverse, training-recipe, neural-ranker, eval-protocol
 code: scripts/discovery/retrieval_race_bank.py, scripts/discovery/retrieval_race.py
 scratch: data/tmp/discovery_retrieval_race_20261212/
@@ -56,3 +56,17 @@ Issuer and judge independent review found no blocking custody or index defect. A
 ### 2026-12-12: Secondary complementarity check before reading either grade
 
 Search energy mixture and inverse ensemble returned [Forward TTA](2026-11-29_forward-tta_v1.md) and [model](../model.md). Without training more copies, measure whether the different competition laws recover complementary information in paired raw energies. Average logits for Free plus rank, Free plus adaptive, both corrected arms, and all three. No calibration search or naive member. Use 41180 as the control, same native and 128-slot frozen joint reprice with the shared coefficient, simultaneous comparisons on all 18,038 and contact-cleared cohort. Predict +.012 best native on this diagnostic. A mixture cannot isolate a single training intervention. CPUjob 2 CPUs 5 GiB 55s ~.006 CPU-h, 3.2 GiB RSS and 1.7 anonymous vs primary grade plus one transient 353 MB destination, ~4 GB vector additions. Predeclare this before accessing the held predictions, no change to primary read.
+
+### 2026-12-12: Entire catalogue and fixed reader
+
+41388 [prices](../../data/tmp/discovery_retrieval_race_20261212/issue/scores.json) 31fc0c3cead8e0972fbff3211c4d5aeb65438f9fdfb7c42e2412585ae46d89c4. 20,785,817 distinct drawings and 88,171,434 comparisons per arm. 42.48s sweep including 8.49s input, 45.47 CPU-s, 3.41 GiB RSS, 1.22 anonymous, 7.41 device. MemoryHigh 2,904 events consistent with file-cache reclaim.
+41391 [grade](../../data/tmp/discovery_retrieval_race_20261212/grade.json) b12664d55a446199668d7ac157eb94158f0018f338f51e9a6eef756a01cf4fa8. 9.82 CPU-s 2.19 GiB RSS/1.63 anonymous. Free, naive, rank, adaptive .613257/.599419/.608586/.605418 vs .79355/.79113/.79242/.79237 fixed physical. Rank vs Free −.00467 [−.01024,+.00090], adaptive −.00784 [−.01333,−.00235]. Among 6,252 clear of sampled contacts (including missing), rank −.00255 native, +.00351 frozen joint. Correction improves the matched rank lottery but neither corrected proposal replaces Free alone.
+41393 [equal averages](../../data/tmp/discovery_retrieval_race_20261212/mix.json) 68cef0ce762156eab927445bd0cf3341853d3e2754aa0f1acee2e6b5d7a580f9. 10.83 CPU-s 2.66 GiB RSS/1.62 anonymous. Free with rank or adaptive .63341/.63407 and .79697/.79615 frozen. All three .638665 native, .51965 first, .94489 recall128. Frozen joint +.00370 simultaneous [.00132,.00608]. On sampled-clear +.02431/+.00634 and 2,866 outside FIT catalogue +.02394/+.00461. Evidence for complementary estimates, not a claim about regenerated menus or the public board.
+
+### 2026-12-12: Post hoc equal-size diversity control
+
+Search inverse ensemble includes [model](../model.md), older poor redundancy results. Distinguish rank/adaptive-specific benefit vs averaging three signed similar-power estimates without retraining. Compare 41393 against Free+Duplex+Tied, Free+Tied, Free+Duplex and all five using the same customers, reference, metrics and family correction. Tied and Duplex use the original alternative schedule and approximate a control for new objectives, not a matched random-law comparison. Predict three race estimates beat the three old estimates by .009 native and .001 frozen. CPUjob 5 GiB 2 CPUs 60s ~.008 CPU-h 3.5 GiB RSS/1.8 anon vs 41393 plus 353 MB read per extra member, one reusable scratch tape.
+
+### 2026-12-12: 41419 comparable model count
+
+[Diversity](../../data/tmp/discovery_retrieval_race_20261212/diversity.json) 248e051895fb3944c99c9da3b630502fa557f643c4807d9b49d319b650f1570a, 12.67 CPU-s, 3.41 GiB RSS/1.74 anonymous. Three old models .635192 vs three new .638665 (+.00347 simultaneous [−.00074,.00768]), joint .796841 vs .797250 (+.00041 [−.00210,.00292]). All five .644965 (+.00977 vs old three [.00691,.01264]) and joint .798394 (+.00155 [−.00031,.00342]). Clear of sampled contacts .55524/.55700/.56313, outside FIT inventory .61506/.61404/.62038. Generic diversity explains most of the original difference. No strong evidence three models must use different rival laws to see that gain.

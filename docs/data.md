@@ -6384,3 +6384,9 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_isolation_resolution_20261212/` | 10,054,126 | 41333 W1/H1/NP500/prospective public submenus, COCONUT October + LOTUS April | isolation_resolution → diagnostic grade |
 | `discovery_atom_supply_20261212/` | 66,126,596 | deployment training 136,622 owners | atom_supply → atom_lab supply |
 | `discovery_atom_menu_20261212/supply/` | 9,958,808 | full 709,093 positions | atom_lab → atom_menu_grade |
+| `discovery_atom_literal_20261212/` | 116 MiB | 325,981 graphs and 654 H1/NP500 measurements, strict/supply logits | atom_literal_inputs, issue → atom_literal_grade, atom_literal_w1 |
+| `discovery_duplex_check_20261212/` | 6,669 | pulled private Duplex v1 launcher and mount metadata | Kaggle kernels pull → discovery_parity |
+| `discovery_retrieval_race_20261212/` | 3,745,216,623 | 70,902 FIT full teacher-conditioned clocks, 3 × 88,171,434 scores | retrieval_race_bank, retrieval_race, issue → grade, mix, pressure |
+| `discovery_atom_bridge_20261212/` | 1,219,286,943 | 41207 FIT, products, W1 bridge endpoints and 41331 deployment-only suffix | atom_bridge_build, atom_bridge_deployment → atom_bridge_store |
+| `discovery_atom_endpoint_20261212/` | 66,128,780 | 61,952 FIT with bridge endpoint bias | atom_lab endpoint → atom_endpoint_issue |
+| `discovery_atom_menu_20261212/{endpoint,endpoint_controls}/` | 9,958,719 and 9,858,689 | 709,093 signed slots, intact, count, erase, swap | atom_endpoint_issue → atom_menu_grade and atom_endpoint_grade |
