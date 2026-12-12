@@ -49,16 +49,17 @@ def summarize(y, valid, score, families):
 
 
 @torch.inference_mode()
-def run(pin, scope):
+def run(pin, scope, arm="intervene"):
+    recipe = issue.recipe(arm)
     task.contest.base.refit_model.configure()
-    root = issue.directory(task)
+    root = issue.directory(recipe)
     receipt = read_receipt(root / "fit.json", pin)
     path = root / "model.pt"
     require(
-        digest(path) == receipt["model"] and receipt["binding"] == issue.atom_lab.binding(task, None),
+        digest(path) == receipt["model"] and receipt["binding"] == issue.atom_lab.binding(recipe, None),
         "unbound fit",
     )
-    fit = task.make(None)
+    fit = recipe.make(None)
     require(fit.axis == receipt["axis"], "changed axis")
     net = fit.net
     net.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
@@ -127,4 +128,4 @@ def run(pin, scope):
 
 if __name__ == "__main__":
     with usage.Scope() as scope:
-        run(sys.argv[1], scope)
+        run(sys.argv[1], scope, *sys.argv[2:])

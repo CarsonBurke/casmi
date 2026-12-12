@@ -31,3 +31,9 @@ Failure locus: comparison. Relative chemical expectations from the whole alterna
 [Atom cavity](../experiments/2026-12-12_discovery_atom-cavity.md) recomputes each ion's rival expectations from all other first-pass bids. The per-ion updates can now use distinct distributions over molecular alternatives.
 
 Failure locus: pending.
+
+### 2026-12-12: [Atom cavity](../experiments/2026-12-12_discovery_atom-cavity.md)
+
+41691/41708/10 K3 with ion-specific posteriors .85902 internal vs .86780. W1 −.00079, NP500 −.00595, prospective +.00492.
+
+Failure locus: implementation. This one extra pass over aggregate explanations moved few decisions. Competition itself and spectral specificity remain distinct questions.
