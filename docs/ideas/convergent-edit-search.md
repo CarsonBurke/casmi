@@ -169,3 +169,9 @@ Failure locus: pending. This proves deployment mechanics. The joint reader still
 [40971/95](../experiments/2026-12-12_discovery_duplex-donors.md) preserved the balanced parent roster but changed 72.40% of first unlisted proposals across 2,283 exposed owners before spelling. All seven proposal arrays reproduced the mounted implementation exactly on the separate 400 visible rows.
 
 Failure locus: pending. The reader comparison must determine whether the changed graph choices benefit identification.
+
+### 2026-12-12: Price parents and generated graphs with three retrieval models
+
+[41477/85 and 41501](../experiments/2026-12-12_discovery_race-donors.md) replaced 62.81% of Duplex first choices on 2,283 development rows. Matching literal graph certificates within rows, 52.80% of the fresh proposals were also in Duplex's 128 slots.
+
+Failure locus: pending. The paired downstream comparison against refreshing only prices is needed to identify gains from changed nominations.
