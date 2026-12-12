@@ -789,6 +789,49 @@ def _count_optimizer_steps(
     return steps
 
 
+def _clip_groups(model: JointForwardPairformerV33) -> list[list[torch.nn.Parameter]]:
+    """A shared clip scale lets even a detached head change the physical update."""
+    heads = [model.pairformer.stream_b]
+    outside = model.pairformer.outside_head
+    if outside is not None and outside.detach:
+        heads.append(outside)
+    separate = [[p for p in head.parameters() if p.requires_grad] for head in heads if head is not None]
+    excluded = {p for params in separate for p in params}
+    physical = [p for p in model.parameters() if p.requires_grad and p not in excluded]
+    return [physical, *separate]
+
+
+class _BagGradientWindow:
+    """Accumulate microbatch means in proportion to the bags they represent.
+
+    The scan budget and shard boundaries can shorten any microbatch. Divide by
+    the nominal size on backward, then correct once when the window closes,
+    before adding any exchange gradient with its own denominator.
+    """
+
+    def __init__(self, nominal_bags: int):
+        self.nominal_bags = nominal_bags
+        self.n_bags = self.micro_steps = 0
+        self.sums: dict[str, float] = {}
+
+    def backward(self, loss: torch.Tensor, metrics: Mapping[str, float], n_bags: int) -> None:
+        (loss / (self.nominal_bags / n_bags)).backward()
+        self.n_bags += n_bags
+        self.micro_steps += 1
+        for key, value in metrics.items():
+            self.sums[key] = self.sums.get(key, 0.0) + n_bags * value
+
+    def finish(self, model: torch.nn.Module) -> dict[str, float]:
+        if self.n_bags != self.nominal_bags:
+            grads = [p.grad for p in model.parameters() if p.requires_grad and p.grad is not None]
+            if grads:
+                torch._foreach_mul_(grads, self.nominal_bags / self.n_bags)
+        means = {key: value / self.n_bags for key, value in self.sums.items()}
+        self.n_bags = self.micro_steps = 0
+        self.sums.clear()
+        return means
+
+
 def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairformerConfig, JointForwardPairformerConfig]:
     prior_cols = tuple(int(t.strip()) for t in str(args.prior_clear_cols).split(",") if t.strip())
     pf_cfg = BilateralPairformerConfig(
@@ -1343,10 +1386,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         flush=True,
     )
 
-    # A shared clip scale would let catalogue gradients change the physical model.
-    ctx_params = set(model.pairformer.stream_b.parameters()) if model.pairformer.stream_b is not None else set()
-    other_params = [p for p in model.parameters() if p.requires_grad and p not in ctx_params]
-    ctx_params = list(model.pairformer.stream_b.parameters()) if ctx_params else []
+    clip_groups = _clip_groups(model)
     rng = random.Random(int(args.seed))
     gen = torch.Generator().manual_seed(int(args.seed))
     global_step = 0
@@ -1370,7 +1410,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         rng.shuffle(shard_order)
         ep_loss_sum = 0.0
         ep_outside_sum = 0.0
-        ep_micro_steps = 0
         ep_steps = 0
         ep_bags = 0
         exchange = None
@@ -1381,8 +1420,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                 "train_bags": exchange_pool.n_bags, "positives": exchange_pool.n_positives,
                 "eligible_scans": exchange_pool.n_known_ce, "pairs": len(exchange.pairs),
             }), flush=True)
-        micro_in_accum = 0
-        window: dict[str, float] = {}
+        window = _BagGradientWindow(bs * accum)
         opt_bundle.zero_grad(set_to_none=True)
 
         for shard_idx, shard_path in enumerate(shard_order):
@@ -1460,23 +1498,14 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                     if not math.isfinite(m["loss"]):
                         raise FloatingPointError(f"Nonfinite loss in {shard_path} at batch {bi}")
                     is_last_batch = (bi == n_batches - 1) and (shard_path == shard_order[-1])
-                    (loss / float(accum)).backward()
-                    micro_in_accum += 1
-                    ep_micro_steps += 1
+                    window.backward(loss, m, len(sub_bags))
                     ep_bags += len(sub_bags)
-                    ep_loss_sum += m["loss"]
+                    ep_loss_sum += m["loss"] * len(sub_bags)
                     if j_cfg.w_outside:
                         ep_outside_sum += m["l_outside"] * len(sub_bags)
-                    for key, value in m.items():
-                        window[key] = window.get(key, 0.0) + value
 
-                    if micro_in_accum >= accum or is_last_batch:
-                        if micro_in_accum < accum:
-                            # Rescale partial trailing accumulation window so effective LR is exact.
-                            rescale = float(accum) / float(micro_in_accum)
-                            for p in model.parameters():
-                                if p.requires_grad and p.grad is not None:
-                                    p.grad.mul_(rescale)
+                    if window.micro_steps >= accum or is_last_batch:
+                        m = window.finish(model)
                         if exchange is not None:
                             exchange.backward(
                                 model, ms, spectra,
@@ -1498,7 +1527,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                         opt_bundle.set_lr_scale(lr_scale)
                         norms = [
                             torch.nn.utils.clip_grad_norm_(params, float(args.grad_clip), error_if_nonfinite=True)
-                            for params in (other_params, ctx_params) if params and args.grad_clip > 0
+                            for params in clip_groups if params and args.grad_clip > 0
                         ]
                         opt_bundle.step()
                         if l2sp_anchor is not None and j_cfg.l2sp_mode == "decoupled" and j_cfg.w_l2sp > 0.0:
@@ -1513,10 +1542,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
 
                         global_step += 1
                         ep_steps += 1
-                        m = {key: value / micro_in_accum for key, value in window.items()}
-                        window.clear()
-                        micro_in_accum = 0
-
                         if int(args.log_every) > 0 and (global_step % int(args.log_every) == 0):
                             log_rec = {
                                 "event": "step",
@@ -1552,7 +1577,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             "epoch": epoch,
             "steps": global_step,
             "elapsed_s": round(time.monotonic() - t_start, 2),
-            "train_loss": round(ep_loss_sum / max(1, ep_micro_steps), 4),
+            "train_loss": round(ep_loss_sum / max(1, ep_bags), 4),
             "rss_mb": round(_peak_rss_mb(), 1),
         }
         if exchange is not None:
