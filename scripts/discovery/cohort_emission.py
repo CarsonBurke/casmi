@@ -1,6 +1,7 @@
 """Issue separated, normalized acquisition predictions before scoring prior changes."""
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -77,16 +78,33 @@ def axes(role):
     return menu, np.arange(len(menu.owners)), positions, anchor
 
 
+def isolated(raw, scans):
+    counts = raw.peak_off[scans + 1] - raw.peak_off[scans]
+    off = np.r_[np.int32(0), counts.cumsum(dtype=np.int32)]
+    peak = np.arange(off[-1], dtype=np.int32) + np.repeat(raw.peak_off[scans] - off[:-1], counts)
+    return replace(
+        raw,
+        owners=raw.scan[scans],
+        owner_offsets=np.arange(len(scans) + 1, dtype=np.int32),
+        peak_off=off,
+        mz=raw.mz[peak],
+        intensity=raw.intensity[peak],
+        sha256="",
+        **{k: getattr(raw, k)[scans] for k in ("scan", "pmz", "charge", "adduct", "ce")},
+    )
+
+
 def readings(raw, scans):
-    # Define each singleton acquisition as a separate quadrature unit.
     q = base.quadrature
-    offset = np.arange(len(raw.scan) + 1, dtype=np.int32)
-    points = q.addresses(offset, raw.peak_off, raw.mz, raw.intensity, raw.pmz, raw.charge, views=1)
+    x = isolated(raw, scans)
+    points = q.addresses(x.owner_offsets, x.peak_off, x.mz, x.intensity, x.pmz, x.charge, views=1)
     require(
-        np.array_equal(points[scans, 0, :, 1], np.broadcast_to(scans[:, None], (len(scans), q.POINTS))),
+        np.array_equal(
+            points[:, 0, :, 1], np.broadcast_to(np.arange(len(scans))[:, None], (len(scans), q.POINTS))
+        ),
         "crossed scan boundary",
     )
-    return q.select(raw.device(), torch.as_tensor(points[scans, 0], device="cuda"))
+    return q.select(x.device(), torch.as_tensor(points[:, 0], device="cuda"))
 
 
 def predict(role, emission, prior):
