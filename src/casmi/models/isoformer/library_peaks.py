@@ -3,11 +3,55 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numba import njit
 
 from casmi.analog_ctx.alignment import align_peaks
 from casmi.analogs import TOL_DA
 from casmi.isoformer.library import N_ALIGNMENTS, PEAK_FEATURES
-from casmi.studies.netseed import modified_cosine
+
+
+@njit(cache=True, nogil=True)
+def _matches(mz_a, mz_b, shift, tol, out_a, out_b, n):
+    lo = 0
+    for i in range(len(mz_a)):
+        t = np.float64(mz_a[i]) - shift
+        while lo < len(mz_b) and mz_b[lo] < t - tol:
+            lo += 1
+        j = lo
+        while j < len(mz_b) and mz_b[j] <= t + tol:
+            if n < len(out_a):
+                out_a[n] = i
+                out_b[n] = j
+            n += 1
+            j += 1
+    return n
+
+
+@njit(cache=True, nogil=True)
+def modified_cosine(mz_a, w_a, mz_b, w_b, shift, tol):
+    size = 2 * (len(mz_a) + len(mz_b)) + 1
+    while True:
+        ia = np.empty(size, np.int64)
+        ib = np.empty(size, np.int64)
+        n = _matches(mz_a, mz_b, 0.0, tol, ia, ib, 0)
+        if abs(shift) > tol:
+            n = _matches(mz_a, mz_b, shift, tol, ia, ib, n)
+        if n <= size:
+            break
+        size = n
+    prod = np.empty(n, np.float64)
+    for k in range(n):
+        prod[k] = np.float64(w_a[ia[k]]) * np.float64(w_b[ib[k]])
+    used_a = np.zeros(len(mz_a), np.bool_)
+    used_b = np.zeros(len(mz_b), np.bool_)
+    score, matched = 0.0, 0
+    for k in np.argsort(-prod, kind="mergesort"):
+        if not used_a[ia[k]] and not used_b[ib[k]]:
+            used_a[ia[k]] = True
+            used_b[ib[k]] = True
+            score += prod[k]
+            matched += 1
+    return score, matched
 
 
 @dataclass(frozen=True)
