@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.crossfit import component
+
+
+def world():
+    relations = {"morgan_a": np.array([0]), "morgan_b": np.array([1]), "alias_a": np.array([4]), "alias_b": np.array([5])}
+    table = pl.DataFrame({"mol_id": np.arange(8), "family": [0, 1, 2, 2, 3, 4, 5, 6]})
+    return relations, table
+
+
+def test_exposure_levels_follow_training_set_and_relations():
+    relations, table = world()
+    trained = np.array([1, 0, 1, 0, 0, 1, 0, 0], bool)
+    level = component.exposure(trained, relations, table)
+    assert level.tolist() == [0, 1, 0, 1, 1, 0, 2, 2]
+
+
+def test_unmarked_component_is_refused_on_touched_molecules():
+    relations, table = world()
+    trained = np.array([1, 0, 1, 0, 0, 1, 0, 0], bool)
+    level = component.exposure(trained, relations, table)
+    clean = component.Component("c", "ranking", trained)
+    assert component.column(clean, np.array([6, 7]), level) == "clean"
+    for molecules in (np.array([0, 6]), np.array([3, 7])):
+        with pytest.raises(component.Exposed):
+            component.column(clean, molecules, level)
+        assert component.column(component.Component("c", "ranking", trained, exposed=True), molecules, level) == "exposed"
+
+
+def test_role_metrics_separate_reach_from_rank():
+    s = component.Scores(np.arange(4), np.array([True, True, True, False]), np.array([0, 30, 1, 0]), np.array([0, 0, 1, 0]), np.array([10, 50, 5, 0]))
+    ranking = component.metrics("ranking", s)
+    assert ranking["rr"].tolist() == [1.0, 0.0, pytest.approx(0.5 * (1 / 2 + 1 / 3)), 0.0]
+    assert np.isnan(ranking["rr_given_listed"][3]) and ranking["top1"].tolist() == [1, 0, 0, 0]
+    assert ranking["ceiling"].tolist() == [1, 1, 1, 0]
+    assert component.metrics("end_to_end", s)["ceiling"].tolist() == [1, 0, 1, 0]
+    retrieval = component.metrics("retrieval", s)
+    assert retrieval["reach"].tolist() == [1, 1, 1, 0] and retrieval["reach_at_budget"].tolist() == [1, 0, 1, 0]
