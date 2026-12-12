@@ -31,3 +31,9 @@ Failure locus: none for these eight menus. Distributional transfer, on-device T4
 [41748 and 41750](../experiments/2026-12-12_discovery_v13-portable-guard.md) tied the reader to v13's schema-corrected input and bounded cubic output by exact census. The H1 live8 CSV stayed identical. Injected nonfinite prices, unsupported drawings and budget errors were isolated while retaining other queries.
 
 Failure locus: none in these fixtures. Measured byte limits apply to reaction products within each geometry block. Device behavior and score transfer remain separate questions.
+
+### 2026-12-12: Single assignment from original evidence and the source of each leader
+
+[41898 Compass](../experiments/2026-12-12_discovery_v13-compass.md) merged conditional weak ions and a .5 member preference in native score space before applying one stable permutation. Independent joining and sorting reproduced all H1 live8 scores. 77 of 120 leading positions changed, no winners.
+
+Failure locus: none for the eight-query implementation. [Exposed portfolio sensitivity](../experiments/2026-12-12_discovery_portfolio-treatment.md) still permits reversal under small changes to population weights.
