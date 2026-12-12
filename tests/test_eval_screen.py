@@ -156,3 +156,19 @@ def test_do_not_allow_stale_exposure_flags(tmp_path, monkeypatch):
     path.write_text('{"masks": {"candidate_only": []}}')
     with pytest.raises(ValueError, match="changed Arm A exposure"):
         screen.development_views(tmp_path)
+
+
+def test_score_receipt_binds_scoring_implementation_not_just_dispatcher():
+    from pathlib import Path
+
+    from scripts.v33.eval_joint_v33_panel import PanelInputs, bind_scoring_code
+
+    evaluator = Path(__file__).resolve().parents[1] / "scripts/v33/eval_joint_v33_panel.py"
+    assert file_digest(evaluator)["sha256"] == screen.PINS["evaluator"]
+    inputs = PanelInputs()
+    code = bind_scoring_code(inputs)
+    inputs.verify()
+    assert "v33/joint_forward_pairformer.py" in screen.scoring_code(code)
+    code.pop("v33/bilateral_packer.py")
+    with pytest.raises(ValueError, match="missing scoring code"):
+        screen.scoring_code(code)

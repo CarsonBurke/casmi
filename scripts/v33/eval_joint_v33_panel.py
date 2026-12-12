@@ -149,6 +149,16 @@ class PanelInputs:
                 raise ValueError(f"Panel input changed during evaluation: {path}")
 
 
+def bind_scoring_code(inputs: PanelInputs) -> dict:
+    """Pin both paths, including optional modules before they are imported lazily."""
+    root = _WT_ROOT / "src" / "casmi"
+    paths = {root / p for p in ("molstore.py", "e2s/kpack.py", "e2s/gpumatch.py")}
+    for package in ("v33", "forward"):
+        paths.update((root / package).rglob("*.py"))
+    # Record the code stack independently of which optional heads are active.
+    return {p.relative_to(root).as_posix(): inputs.bind(p) for p in sorted(paths)}
+
+
 def _publish_file(path: Path, emit: Callable[[Path], None]) -> dict[str, str]:
     """Hash the staged bytes, so a concurrent writer cannot rebind this run to a different file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1102,6 +1112,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     inputs = PanelInputs()
     bindings = {
         "evaluator": inputs.bind(Path(__file__)),
+        "scoring_code": bind_scoring_code(inputs),
         "checkpoint": inputs.bind(Path(args.ckpt)),
         "shards": [inputs.bind(p) for p in shard_paths],
     }

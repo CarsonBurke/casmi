@@ -23,7 +23,7 @@ PINS = {
     "packer_meta": "c5b855226412f9048bdb7cd560648c5f23ae39dff026898eb1dbc884fa67b55e",
     "issued_keys": "d0e66bc4848222c3cf2f223e33f5c4597ed65a9316f49940b39351830d3ec8ee",
     "panel_meta": "6195be3350d09e12755e8d7b317d111873b0a8e9a69a6e4825752beb9e5d228b",
-    "evaluator": "bb6beb82c77ae46da802b60e1ee3d90a5d41a4f25813225ab965f1a675f9b235",
+    "evaluator": "5899743ed4713c0b8bcc77ef2343dc987ef2817a562bb0db415fe18fb22ac545",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -83,6 +83,24 @@ def check_report(m: dict, report: dict) -> None:
     require(bias["n_compared_bags"] > 0 and abs(bias["mean_bag_bias_nats"]) <= 0.15, "training rival bias")
 
 
+def scoring_code(files: dict) -> dict[str, str]:
+    required = {
+        "v33/joint_forward_pairformer.py",
+        "v33/bilateral_pairformer.py",
+        "v33/bilateral_packer.py",
+        "v33/async_pack.py",
+        "forward/physics_v5.py",
+        "molstore.py",
+        "e2s/gpumatch.py",
+        "e2s/kpack.py",
+    }
+    require(files and required.issubset(files), "missing scoring code")
+    for name, entry in files.items():
+        require(Path(entry["path"]).as_posix().endswith("/casmi/" + name), "misbound scoring source")
+        _verify_file(entry)
+    return {name: item["sha256"] for name, item in files.items()}
+
+
 def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
     raw = path.read_bytes()
     m = json.loads(raw)
@@ -112,6 +130,7 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
         "checkpoint": m["checkpoint"]["sha256"],
         "receipt": hashlib.sha256(raw).hexdigest(),
         "versions": m["versions"],
+        "scoring_code": scoring_code(m.get("scoring_code")),
     }, rows
 
 
@@ -186,6 +205,9 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
         del rows
     require(bindings["trial"]["checkpoint"] != bindings["control"]["checkpoint"], "same checkpoint")
     require(bindings["trial"]["versions"] == bindings["control"]["versions"], "different evaluation stacks")
+    require(
+        bindings["trial"]["scoring_code"] == bindings["control"]["scoring_code"], "different scoring code"
+    )
     return panel, cells, rr, bindings
 
 

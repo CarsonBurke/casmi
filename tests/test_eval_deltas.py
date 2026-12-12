@@ -126,13 +126,19 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     rows = census.rename({"mk": "issued_key"}).with_columns(
         ll_total=0.0, ll_phys=0.0, cleared_ll_total=0.0, cleared_ll_phys=0.0
     )
-    stack = {"a": {"checkpoint": "one", "versions": 1}, "b": {"checkpoint": "two", "versions": 1}}
+    stack = {
+        "a": {"checkpoint": "one", "versions": 1, "scoring_code": "x"},
+        "b": {"checkpoint": "two", "versions": 1, "scoring_code": "x"},
+    }
     monkeypatch.setattr(screen, "read_release", lambda path: (stack[path.name], rows))
     a, b = Path("a"), Path("b")
     _, _, rr, _ = screen.read_pair(tmp_path, a, b)
     np.testing.assert_array_equal(rr["trial"], [1.0])
     with pytest.raises(ValueError, match="same checkpoint"):
         screen.read_pair(tmp_path, a, a)
+    stack["b"]["scoring_code"] = "changed"
+    with pytest.raises(ValueError, match="different scoring code"):
+        screen.read_pair(tmp_path, a, b)
     stack["b"]["versions"] = 2
     with pytest.raises(ValueError, match="different evaluation stacks"):
         screen.read_pair(tmp_path, a, b)
