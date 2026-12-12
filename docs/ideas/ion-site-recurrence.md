@@ -25,3 +25,15 @@ Failure locus: pending.
 [41445/62](../experiments/2026-12-12_discovery_atom-recurrence.md) .75182 internal, .58167 prospective vs .55732 for separately trained K1. Averaging feedback across sites costs .06088 prospective.
 
 Failure locus: comparison. The reader uses site information but the intervention leaves within-ion nonlinearities and between-ion updates entangled. W1 competition remains weak.
+
+### 2026-12-12: Opposite-half feedback with ring and chain assignments
+
+[Exchange](../experiments/2026-12-12_discovery_atom-exchange.md) tests the sensitivity to messages from other peaks with a matched within-half perturbation.
+
+Failure locus: pending.
+
+### 2026-12-12: Split return messages
+
+[41470/98](../experiments/2026-12-12_discovery_atom-exchange.md). Either interleaved half recovers the full .121 prospective response to recurrence to within .001 RR at the point estimates.
+
+Failure locus: comparison. Within-ion feedback is dispensable under this partition. Repeated measurements and the common peak encoder permit other explanations for the apparent redundancy.
