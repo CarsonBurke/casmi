@@ -112,3 +112,30 @@ def test_zero_profile_and_subset_projection():
         conditioned._events(v, inv, np.flip(v.index, 1))
     with pytest.raises(ValueError, match="wrong isotope"):
         conditioned.assign(replace(v, heavy=np.zeros_like(v.heavy)), inv)
+
+
+@pytest.mark.slow(reason="Compile the sparse pair audit and signed event stitch")
+def test_products_delta_restores_all_shared_witnesses_in_order():
+    from scripts.discovery import observed_two_channel_issue as issue
+
+    full, inv = _inputs(2)
+    index = np.array([[2, 1], [2, 1], [0, 0]], np.int32)
+    product = k1.condition(replace(full.source, index=index))
+    union, pos = issue._union([full, product])
+    np.testing.assert_array_equal(union.sid, full.sid)
+    np.testing.assert_array_equal(pos[0], pos[1])
+    keys = issue._join(full, product)
+    assert np.count_nonzero(keys >= 0) == 2
+    projection = np.where(keys.reshape(product.index.shape) >= 0, 0, product.index)
+    a = conditioned._events(full, inv, full.index)
+    b = conditioned._events(product, inv, projection)
+    built = issue._stitch(keys, a, b)
+    direct = conditioned.assign(product, inv)
+    for x, y in zip(built, (direct.off, direct.hits, direct.isotope), strict=True):
+        np.testing.assert_array_equal(x, y)
+    report = issue._report(product, built)
+    assert report["events"] == len(direct.hits) and report["live"] == 4
+    bad = replace(product, channel=product.channel.copy())
+    bad.channel[bad.owner == 0] ^= 1
+    with pytest.raises(ValueError, match="changed shared"):
+        issue._join(full, bad)

@@ -16,9 +16,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from scripts.discovery import (
-    ion_two_cut as k2,
-)
-from scripts.discovery import (
     ion_bridge,
     ion_two_cut_build,
     ion_two_cut_issue,
@@ -26,6 +23,9 @@ from scripts.discovery import (
     ion_two_cut_release,
     rel_issue,
     rel_issue_release,
+)
+from scripts.discovery import (
+    ion_two_cut as k2,
 )
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
@@ -83,8 +83,10 @@ def _coordinates(role, doc, n):
     root = k2.ROOT / role
     spec = ion_two_cut_issue.layout(n, 0, doc["stats"]["rows"], 0)
     return k2.Inventory(
-        *(_column(root / name, doc["files"][name], *spec[name])
-          for name in ("ring_off", "ring", "group", "exposure"))
+        *(
+            _column(root / name, doc["files"][name], *spec[name])
+            for name in ("ring_off", "ring", "group", "exposure")
+        )
     )
 
 
