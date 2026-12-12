@@ -1,6 +1,12 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
+import polars as pl
 import pytest
 
+from casmi.v8_unify.decision import Arm2CrossChannelInterleave
 from scripts.discovery.v13_weights import make_heads, release_features, shapley, summarize
 
 
@@ -78,49 +84,118 @@ def test_joint_family_resampling_preserves_correlated_queries():
     np.testing.assert_allclose(out["mixed"]["x"], [0.7, 0.7, 0.7])
 
 
-def test_deployed_flag_changes_absence_evidence_too_so_intervene_only_on_rank_columns():
-    import polars as pl
-
-    from casmi.v8_unify.decision import Arm2CrossChannelInterleave
-    from scripts.discovery.v13_weights import TERMS
-
-    # An original top hypothesis was displaced by another hypothesis. The top
-    # member has no absence read, while the second has a non-neutral value.
+@pytest.fixture
+def reranked():
+    # A and B led at release. C and D win Arm 1, with E ahead of B among
+    # covered members. Neither hypothesis's absence value should be read.
     slots = pl.DataFrame(
         {
-            "qid": [1] * 4,
-            "ik14": ["A", "B", "C", "D"],
-            "release": [-1.0, -2.0, -3.0, -4.0],
-            "member": [False, True, False, True],
-            "written": [False] * 4,
-            "f0": [0.0, 1.0, 2.0, 3.0],
-            "s": [9.0, 8.0, 7.0, 6.0],
-            "s2": [9.0, 8.0, 7.0, 6.0],
-            "e2e_p_absent": [None, None, None, 0.9],
+            "qid": [1] * 5,
+            "ik14": list("ABCDE"),
+            "release": [-1.0, -2.0, -4.0, -3.0, -5.0],
+            "member": [False, True, False, True, True],
+            "written": [False] * 5,
+            "f0": [0.0, 1.0, 2.0, 3.0, 4.0],
+            "s": [9.0, 8.0, 7.0, 6.0, 5.0],
+            "s2": [9.0, 8.0, 7.0, 6.0, 5.0],
+            "e2e_p_absent": [0.1, 0.2, 0.3, None, 0.9],
+            "specuni_p_absent": [0.8] * 5,
+            "__g_c2": [0.25] * 5,
         }
     )
+    return slots, np.array([-4, -5, -3, -1, -2]), np.array([1.0, np.nan, 2.0, np.nan, np.nan])
 
-    def read(post):
-        return Arm2CrossChannelInterleave._extract_channel_arrays(
-            slots,
-            np.array([-3.0, -2.0, -1.0, -4.0]),
-            np.array([1.0, np.nan, 2.0, np.nan]),
-            TERMS[1:],
-            use_post_slotfill_h1_rel=post,
+
+@pytest.fixture
+def v13_arm2():
+    path = Path(__file__).resolve().parents[1] / "configs/v13_v8contract_cleanlib_bundle.json"
+    return json.loads(path.read_text())["arm2_cross_channel"]
+
+
+@pytest.mark.parametrize("post", [False, True])
+@pytest.mark.parametrize("skip_missing", [False, True])
+def test_arm2_release_and_absence_controls_are_independent(reranked, v13_arm2, post, skip_missing):
+    base = Arm2CrossChannelInterleave.from_dict(v13_arm2)
+    arm = replace(base, use_post_slotfill_h1_rel=post, first_non_null_p_absent=skip_missing)
+    assert Arm2CrossChannelInterleave.from_dict(json.loads(json.dumps(arm.to_dict()))) == arm
+    ref = base.channel_arrays(*reranked)
+    got = arm.channel_arrays(*reranked)
+    for key in ("qid", "hyp", "rank_ch", "gap_ch"):
+        np.testing.assert_array_equal(got[key], ref[key])
+    expected = ref["X_pi"].copy()
+    np.testing.assert_allclose(expected[0, :2], [0.0, np.log(3 / 4)])
+    assert expected[0, 3] == 0.0
+    if post:
+        expected[:, :2] = release_features(np.array([-2.0]), np.array([-1.0]))
+    if skip_missing:
+        expected[:, 3] = 0.4
+    np.testing.assert_array_equal(got["X_pi"], expected)
+    # The gated variant of the release term used by v12 follows only rank.
+    assert got["q_abs"]["inc_g"].item() == 0.25 * expected[0, 1]
+
+    # A strictly ordered fixture lets us independently impose the read on
+    # the leaders themselves without changing any other inputs to the scores.
+    slots, scores, m = reranked
+    if post:
+        slots = slots.with_columns(release=pl.Series([-4.0, -3.0, -1.0, -2.0, -5.0]))
+    if skip_missing:
+        slots = slots.with_columns(pl.col("e2e_p_absent").fill_null(0.9))
+    want_score, want_pi = base.score(slots, scores, m)
+    score, pi = arm.score(*reranked)
+    np.testing.assert_array_equal(score, want_score)
+    assert pi.equals(want_pi)
+
+
+@pytest.mark.parametrize("post", [False, True])
+def test_old_bundles_resolve_the_coupled_flag_once(reranked, v13_arm2, post):
+    legacy = Arm2CrossChannelInterleave.from_dict({**v13_arm2, "use_post_slotfill_h1_rel": post})
+    for arm in (legacy, replace(legacy, use_post_slotfill_h1_rel=not post)):
+        assert arm.channel_arrays(*reranked)["X_pi"][0, 3] == (0.4 if post else 0.0)
+    # Fallback to SpecUni occurs on the leader before looking at other members.
+    fallback = replace(legacy, e2e_only_p_absent=False)
+    assert fallback.channel_arrays(*reranked)["X_pi"][0, 3] == 0.8 - 0.5
+
+
+def test_uncovered_members_and_hypothesis_only_queries_stay_neutral(reranked, v13_arm2):
+    slots, scores, m = reranked
+    slots = slots.with_columns(
+        qid=pl.Series([1, 1, 2, 1, 3]),
+        e2e_p_absent=pl.Series([0.1, np.nan, 0.3, None, 0.9]),
+    )
+    arm = replace(Arm2CrossChannelInterleave.from_dict(v13_arm2), first_non_null_p_absent=True)
+    got = arm.channel_arrays(slots, scores, m)
+    np.testing.assert_array_equal(got["X_pi"][:, 3], [0.0, 0.0, 0.0, 0.0, 0.4])
+
+
+def test_arm2_fit_preserves_the_selected_absence_policy(reranked):
+    slots, scores, m = reranked
+    owners = pl.DataFrame({"qid": [1], "cls": ["C3"]})
+    truth = slots["ik14"].to_numpy() == "C"
+
+    def fit(frame, **kwargs):
+        return Arm2CrossChannelInterleave.fit(
+            frame,
+            scores,
+            m,
+            truth,
+            owners,
+            pi_feature_names=("e2e_p_absent_c",),
             e2e_only_p_absent=True,
-        )["X_pi"][0]
+            **kwargs,
+        )
 
-    default, post = read(False), read(True)
-    original = release_features(np.array([-2.0]), np.array([-1.0]))[0]
-    np.testing.assert_allclose(default[:2], [0.0, np.log(2 / 3)])
-    np.testing.assert_allclose(post[:2], original)
-    assert default[3] == 0.0 and post[3] == pytest.approx(0.4)
-    np.testing.assert_allclose(default[[2, 4, 5]], post[[2, 4, 5]])
+    rank_only = fit(slots, use_post_slotfill_h1_rel=True)
+    assert rank_only == replace(
+        fit(slots.with_columns(pl.col("e2e_p_absent").fill_null(0.5))), use_post_slotfill_h1_rel=True
+    )
+    covered = fit(slots, first_non_null_p_absent=True)
+    assert covered.first_non_null_p_absent and covered.pi_weights[0] > 0.0
+    assert covered == replace(
+        fit(slots.with_columns(pl.col("e2e_p_absent").fill_null(0.9))), first_non_null_p_absent=True
+    )
 
 
 def test_deployed_arm1_reliability_reads_pmi_before_slotfill():
-    import polars as pl
-
     from casmi.v8_unify.decision import query_c2_reliability_features
 
     rows = pl.DataFrame({"qid": [0] * 2, "q": [-1.0, -3.0], "prior": [-6.0, -6.0], "s2": [0.9, 0.4]})

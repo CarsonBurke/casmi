@@ -26,6 +26,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import polars as pl
@@ -2826,6 +2827,15 @@ class Arm1WithinFormulaModel:
 # ==============================================================================
 
 
+class ChannelArrays(TypedDict):
+    qid: np.ndarray
+    hyp: np.ndarray
+    rank_ch: np.ndarray
+    gap_ch: np.ndarray
+    X_pi: np.ndarray
+    q_abs: pl.DataFrame
+
+
 @dataclass(frozen=True)
 class Arm2CrossChannelInterleave:
     """Calibrated cross-channel merger: ``(1 - pi(q)) * p^M_i`` vs ``pi(q) * p^H_j``.
@@ -2833,6 +2843,12 @@ class Arm2CrossChannelInterleave:
     Mathematically guarantees strict within-member and within-hypothesis order preservation
     (via monotonic cumulative gap envelope along ``rank_ch``) for ANY input scores.
     Reads ONLY zero-library, scale-invariant, genuine-absence-safe query features for ``pi(q)``.
+
+    ``use_post_slotfill_h1_rel`` chooses each channel's best release position instead
+    of the reranked leader's position. It affects inc_slot1_hyp, inc_rank_adv and inc_g.
+    Independently, ``first_non_null_p_absent`` allows a missing member leader's
+    absence read to fall through to the next covered member in Arm 1 order.
+    The optional SpecUni fallback is applied within each row before this choice.
     """
 
     tau_m: float
@@ -2855,13 +2871,18 @@ class Arm2CrossChannelInterleave:
     top_k_sd: int | None = None
     member_gap_col: str = "s"
     e2e_only_p_absent: bool = False
+    first_non_null_p_absent: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> Arm2CrossChannelInterleave:
-        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
+        values = {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
+        # Older bundles encoded both decisions in one flag. Resolve it once so
+        # changing the release policy on a loaded model keeps its absence read.
+        values.setdefault("first_non_null_p_absent", values.get("use_post_slotfill_h1_rel", False))
+        return cls(**values)
 
     @staticmethod
     def _monotone_envelope(df: pl.DataFrame, gap_col: str) -> np.ndarray:
@@ -2891,7 +2912,8 @@ class Arm2CrossChannelInterleave:
         top_k_sd: int | None = None,
         member_gap_col: str = "s",
         e2e_only_p_absent: bool = False,
-    ) -> dict[str, np.ndarray]:
+        first_non_null_p_absent: bool = False,
+    ) -> ChannelArrays:
         n = mod_slots.height
         a_col = anchor_col if (anchor_col in mod_slots.columns) else "s2"
         mg_col = member_gap_col if (member_gap_col in mod_slots.columns) else "s"
@@ -3031,7 +3053,7 @@ class Arm2CrossChannelInterleave:
             m_max_c1=pl.col("__c1_prob").max(),
             m1_e2e_abs=(
                 pl.col("e2e_p_absent").drop_nulls().first()
-                if use_post_slotfill_h1_rel
+                if first_non_null_p_absent
                 else pl.col("e2e_p_absent").first()
             ),
         )
@@ -3133,19 +3155,15 @@ class Arm2CrossChannelInterleave:
             "q_abs": q_abs,
         }
 
-    def score(
+    def channel_arrays(
         self,
         mod_slots: pl.DataFrame,
         arm1_scores: np.ndarray,
         hyp_m: np.ndarray,
-    ) -> tuple[np.ndarray, pl.DataFrame]:
+    ) -> ChannelArrays:
+        """Extract the same channel inputs for scoring and coefficient replays."""
         assert_no_forbidden_features(mod_slots.columns, context="arm2-score")
-        if mod_slots.is_empty():
-            return (
-                np.zeros(0, dtype=np.float64),
-                pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "pi": pl.Series([], dtype=pl.Float64)}),
-            )
-        arr = self._extract_channel_arrays(
+        return self._extract_channel_arrays(
             mod_slots,
             arm1_scores,
             hyp_m,
@@ -3155,7 +3173,22 @@ class Arm2CrossChannelInterleave:
             top_k_sd=self.top_k_sd,
             member_gap_col=self.member_gap_col,
             e2e_only_p_absent=self.e2e_only_p_absent,
+            first_non_null_p_absent=self.first_non_null_p_absent,
         )
+
+    def score(
+        self,
+        mod_slots: pl.DataFrame,
+        arm1_scores: np.ndarray,
+        hyp_m: np.ndarray,
+    ) -> tuple[np.ndarray, pl.DataFrame]:
+        if mod_slots.is_empty():
+            assert_no_forbidden_features(mod_slots.columns, context="arm2-score")
+            return (
+                np.zeros(0, dtype=np.float64),
+                pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "pi": pl.Series([], dtype=pl.Float64)}),
+            )
+        arr = self.channel_arrays(mod_slots, arm1_scores, hyp_m)
         qid = arr["qid"]
         hyp = arr["hyp"]
         log_r = np.log(np.maximum(arr["rank_ch"], 1.0))
@@ -3218,6 +3251,7 @@ class Arm2CrossChannelInterleave:
         top_k_sd: int | None = None,
         member_gap_col: str = "s",
         e2e_only_p_absent: bool = False,
+        first_non_null_p_absent: bool = False,
     ) -> Arm2CrossChannelInterleave:
         assert_no_forbidden_features(mod_slots.columns, context="arm2-fit")
         if pi_feature_names is not None:
@@ -3243,6 +3277,7 @@ class Arm2CrossChannelInterleave:
             top_k_sd=top_k_sd,
             member_gap_col=member_gap_col,
             e2e_only_p_absent=e2e_only_p_absent,
+            first_non_null_p_absent=first_non_null_p_absent,
         )
         qid = arr["qid"]
         hyp = arr["hyp"]
@@ -3409,6 +3444,7 @@ class Arm2CrossChannelInterleave:
             top_k_sd=top_k_sd,
             member_gap_col=member_gap_col,
             e2e_only_p_absent=e2e_only_p_absent,
+            first_non_null_p_absent=first_non_null_p_absent,
         )
 
 

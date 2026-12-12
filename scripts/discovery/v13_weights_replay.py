@@ -228,17 +228,7 @@ def replay(panel):
     stage, saved = offers(ids)
     mod, sc1, m, _ = arm1.apply_to_slots(stage, sf)
     del stage
-    arr = arm2._extract_channel_arrays(
-        mod,
-        sc1,
-        m,
-        arm2.pi_feature_names,
-        anchor_col=arm2.anchor_col,
-        use_post_slotfill_h1_rel=arm2.use_post_slotfill_h1_rel,
-        top_k_sd=arm2.top_k_sd,
-        member_gap_col=arm2.member_gap_col,
-        e2e_only_p_absent=arm2.e2e_only_p_absent,
-    )
+    arr = arm2.channel_arrays(mod, sc1, m)
     row = np.searchsorted(ids, arr["qid"])
     require(np.array_equal(ids[row], arr["qid"]), "foreign query")
     leaders = np.full((len(ids), 2), -1, dtype=np.int64)
