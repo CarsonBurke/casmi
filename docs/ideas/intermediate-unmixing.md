@@ -21,3 +21,9 @@ When two proposed structures yield the same primary masses, reconstruct their lo
 [Intermediate unmixing](../experiments/2026-12-12_discovery_intermediate-unmixing.md) measures active donor recurrence and head competition for complete connected fragments.
 
 Failure locus: pending
+
+### 2026-12-12: Matched donor scans
+
+[41725, 41734 and 41751](../experiments/2026-12-12_discovery_intermediate-unmixing.md) found transferable spectrum differences across unrelated candidate fragments, including after excluding chemical homologs. The nearest-energy strong minus weak anchor contrast discriminated at .54857 using residual lower peaks and .56340 using impossible higher daughters on 25,409 held-fold FIT contests.
+
+Failure locus: comparison and support. The strongest observed anchors select correlated precursor chemistry. Matching donor owners requires additional scans and changes the apparent lower-band advantage even on the active scan alone. Conditional averaging leaves simultaneous ion release and energy response unresolved. Strict bilateral evidence touches only one H1 and three NP500 exposed same-formula head losses in the leading 15.
