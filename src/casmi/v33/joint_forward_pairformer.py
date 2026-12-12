@@ -200,6 +200,7 @@ class JointForwardPairformerConfig:
     w_outside: float = 0.0
     detach_outside: bool = False
     a1_context: str | None = field(default=None, kw_only=True)
+    precursor_physics: str | None = field(default=None, kw_only=True)
     w_l2sp: float = 2.0
     l2sp_mode: str = "decoupled"  # "decoupled" (direct pull toward theta0 after opt.step) or "additive"
     l2sp_gnn_mult: float = 5.0
@@ -278,7 +279,10 @@ class JointForwardPairformerConfig:
             raise ValueError(f"max_scans_per_bag must be >= 1, got {self.max_scans_per_bag}")
         if self.l2sp_gnn_mult < 0.0:
             raise ValueError(f"l2sp_gnn_mult must be >= 0, got {self.l2sp_gnn_mult}")
+        from casmi.v33.precursor_policy import check_physics
+
         check_context(self.a1_context)
+        check_physics(self.precursor_physics)
         if not math.isfinite(self.w_outside) or self.w_outside < 0 or (self.detach_outside and not self.w_outside):
             raise ValueError("Invalid outside loss weight or disabled detached head")
         if self.eval_reuse_max_bytes < 0:

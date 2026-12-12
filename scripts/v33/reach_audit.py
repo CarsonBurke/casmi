@@ -41,6 +41,12 @@ class ReachAudit:
         self.mol_store = mol_store
         self.binding = table.get("training_cache")
         self.a1_context = table.get("a1_context")
+        self.precursor_physics = table.get("precursor_physics")
+        if "precursor_physics" in table:
+            from casmi.v33.precursor_policy import check_physics
+
+            require(self.binding and self.precursor_physics, "precursor physics requires the guarded training cache")
+            check_physics(self.precursor_physics, disabled=table.get("disable_alt_hyps", False))
         if self.a1_context is not None:
             from casmi.retrieval.a1_context import A1_CONTEXT
 
@@ -55,7 +61,8 @@ class ReachAudit:
             )
             observations.verify_fit(self.observations, selection=table.get("scan_selection"))
             require(
-                table.get("disable_alt_hyps", False) is self.observations["disable_alt_hyps"],
+                table.get("disable_alt_hyps", False) is self.observations["disable_alt_hyps"]
+                and self.precursor_physics == self.observations.get("precursor_physics"),
                 "fresh observation precursor recipe differs from manifest",
             )
             self.producer = observations.digest(self.observations)
@@ -132,6 +139,7 @@ class ReachAudit:
         )
         self.pending.remove(path.name)
         for bag, meta in zip(bags, metadata, strict=True):
+            require(meta.get("precursor_physics") == self.precursor_physics, "training precursor physics mismatch")
             require(meta.get("a1_context") == self.a1_context, "training A1 context does not match manifest")
             if self.observations is not None:
                 from casmi.v33.observations import support

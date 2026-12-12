@@ -120,6 +120,8 @@ def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str,
     weights = checkpoint.get("ema_model_state_dict") or checkpoint.get("model_state_dict") or checkpoint
     sd = _strip_compiled_prefix(weights)
     cfg = checkpoint.get("joint_cfg")
+    if (cfg or {}).get("precursor_physics") != model.joint_cfg.precursor_physics:
+        raise ValueError("Initializer precursor physics differs from training")
     if (cfg or {}).get("a1_context") != model.joint_cfg.a1_context:
         raise ValueError("Initializer A1 context differs from training")
     if model.joint_cfg.observations:
@@ -217,6 +219,7 @@ def load_joint_bags(
     shard_path: Path, *, exchange_pool: ExchangePool | None = None, reach_audit: Any = None,
     audit_training_input: bool = False, validation_input: bool = False,
     validation_a1_context: str | None = None,
+    validation_precursor_physics: str | None = None,
 ) -> list[JointBagSpec]:
     blob = torch.load(shard_path, map_location="cpu", weights_only=False)
     binding = blob.get("training_cache") if isinstance(blob, dict) else None
@@ -227,6 +230,13 @@ def load_joint_bags(
     items = blob["bags"] if isinstance(blob, dict) and "bags" in blob else blob
     bags = [_coerce_bag(item) for item in items]
     meta = blob.get("bag_meta") if isinstance(blob, dict) else None
+    if audit_training_input and reach_audit is None and any(m.get("precursor_physics") for m in (meta or [])):
+        raise ValueError("Precursor physics training requires an authenticated --reach-manifest")
+    if validation_input and (
+        (validation_precursor_physics and (not meta or len(meta) != len(bags)))
+        or any(m.get("precursor_physics") != validation_precursor_physics for m in (meta or []))
+    ):
+        raise ValueError("Validation precursor physics differs from training")
     if audit_training_input and reach_audit is None and any(m.get("a1_context") for m in (meta or [])):
         raise ValueError("Versioned A1 training requires an authenticated --reach-manifest")
     if validation_input and (
@@ -281,7 +291,10 @@ def _validation_inputs(
     spectra = load_packed_spectra(path) if distinct else train_spectra
     bags = [
         bag for p in val_shards
-        for bag in load_joint_bags(p, validation_input=True, validation_a1_context=getattr(args, "a1_context", None))
+        for bag in load_joint_bags(
+            p, validation_input=True, validation_a1_context=getattr(args, "a1_context", None),
+            validation_precursor_physics=getattr(args, "precursor_physics", None),
+        )
     ]
     if not bags:
         raise ValueError("No validation bags in the input shards")
@@ -927,6 +940,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         w_occ_bce=float(args.w_occ_bce),
         w_outside=float(args.w_outside),
         a1_context=getattr(args, "a1_context", None),
+        precursor_physics=getattr(args, "precursor_physics", None),
         detach_outside=bool(args.detach_outside),
         w_l2sp=float(args.w_l2sp),
         l2sp_mode=str(args.l2sp_mode),
@@ -1313,7 +1327,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     if args.reach_manifest:
-        profile = json.loads(args.reach_manifest.read_bytes()).get("a1_context")
+        manifest = json.loads(args.reach_manifest.read_bytes())
+        if "precursor_physics" in manifest:
+            args.precursor_physics = manifest["precursor_physics"]
+        profile = manifest.get("a1_context")
         if profile is not None:
             args.a1_context = profile
     training_args = json.loads(json.dumps(vars(args), default=str))
@@ -1418,6 +1435,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             jck.get("reach_manifest_sha256") if args.init_joint_ckpt else None,
             warm_start=bool(args.init_joint_ckpt),
         )
+    if j_cfg.precursor_physics != getattr(reach_audit, "precursor_physics", None):
+        raise ValueError("Precursor physics differs between model and training manifest")
     if j_cfg.a1_context != getattr(reach_audit, "a1_context", None):
         raise ValueError("A1 context differs between model and training manifest")
     reach_digest = reach_audit.digest if reach_audit is not None else None

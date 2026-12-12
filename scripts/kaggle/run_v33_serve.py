@@ -124,6 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--enable-guided", dest="enable_guided", action="store_true", default=True)
     p.add_argument("--disable-guided", dest="enable_guided", action="store_false")
     p.add_argument("--disable-alt-hyps", action="store_true")
+    p.add_argument("--precursor-physics", choices=("observed-ion-v1",))
 
     # Matched sigma_ppm & Stage-1/2 budgets
     p.add_argument("--ppm-tol", type=float, default=20.0)
@@ -418,6 +419,8 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             "writer_offers",
             "fresh_observations",
         }
+        if args.precursor_physics is None:
+            skip.add("precursor_physics")
         if args.scan_selection is None:
             skip.add("scan_selection")
         if args.isorefine_sampling is None:
@@ -597,6 +600,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         isorefine_max_candidates=args.isorefine_max_candidates,
         **({"isorefine_sampling": args.isorefine_sampling} if args.isorefine_sampling is not None else {}),
         enable_alt_hypotheses=(not args.disable_alt_hyps),
+        precursor_physics=args.precursor_physics,
         chunk_size=args.chunk_size,
         scan_selection=args.scan_selection,
         joint_batch_size=args.joint_batch_size,

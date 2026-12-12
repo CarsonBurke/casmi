@@ -27,7 +27,7 @@ DRAWS = 8192
 SEED = 814037
 RAW_KINDS = {
     "raw/" + name
-    for name in ("weights", "writer", "coverage-v1", "declared-only", "isorefine-acquisition-v1")
+    for name in ("weights", "writer", "coverage-v1", "declared-only", "observed-ion-v1", "isorefine-acquisition-v1")
 }
 PANEL_ARMS = ("ll_total", "ll_phys", "cleared_ll_total")
 PANEL_REFS = ("v13_oracle", "v13_raw_window", "v32")

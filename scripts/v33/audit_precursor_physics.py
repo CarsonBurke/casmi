@@ -58,11 +58,26 @@ def _paired(bags, store, curated):
     examples = {}
     alt_diffs = {False: [], True: []}
     digest = hashlib.sha256()
+    from casmi.v33.pass1 import pass1_seed_scores
+    from casmi.v33.serve_pipeline import build_cand_phys_extra_12_from_cands
+
     for bag in bags:
         iso = bag_iso_scans(bag)
         obs = measure_bag_precursor_isotopes(iso) if iso else None
         control = store.retrieve(bag, curated=curated, iso_obs=obs)
         arm = store.retrieve(bag, curated=curated, iso_obs=obs, precursor_hyp_cfg=corrected)
+        # A zero additive term isolates the applied physical correction. No model predictions.
+        for cfg, rows in ((None, control), (corrected, arm)):
+            slots = [{"cands": rows, "iso_obs": obs}]
+            (scores,) = pass1_seed_scores(
+                [bag], slots, [np.zeros(len(rows))], ppm_offset=0.0, sigma_ppm=2.0, precursor_hyp_cfg=cfg
+            )
+            lp_iso, lp_ppm = compute_bag_iso_ppm_scores(bag, rows, obs, precursor_hyp_cfg=cfg)
+            phys = build_cand_phys_extra_12_from_cands(rows, log_p_iso=lp_iso, log_p_ppm=lp_ppm)
+            np.testing.assert_array_equal(scores.seed_scores, lp_iso + lp_ppm)
+            np.testing.assert_array_equal(phys[:, 0], np.clip(lp_ppm.astype(np.float32), -20.0, 5.0))
+            np.testing.assert_array_equal(phys[:, 1], np.clip(lp_iso.astype(np.float32), -20.0, 5.0))
+            counts["physical_slots_checked"] += len(rows)
         digest.update(json.dumps(control, sort_keys=True).encode())
         for rows in (control, arm):
             assert len(rows) == len({c["_isomer_row"] for c in rows})

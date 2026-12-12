@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import zipfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,9 +108,11 @@ def _fake_top(mid: str) -> str:
 
 
 @pytest.mark.parametrize("scan_selection", [None, "coverage-v1"])
-@pytest.mark.parametrize("disable_alt_hyps", [False, True])
+@pytest.mark.parametrize(
+    "disable_alt_hyps,physics", [(False, None), (True, None), (False, "observed-ion-v1")]
+)
 def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(
-    tmp_path, monkeypatch, scan_selection, disable_alt_hyps
+    tmp_path, monkeypatch, scan_selection, disable_alt_hyps, physics
 ):
     mids = [f"m{i}" for i in range(69)]
     raw, output = tmp_path / "test.parquet", tmp_path / "submission.csv"
@@ -131,7 +133,7 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(
                 raw,
                 output,
                 tmp_path / "report.json",
-                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=physics,
             )
         )
     )
@@ -151,7 +153,7 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(
     monkeypatch.setattr(kernel, "subprocess", SimpleNamespace(run=fake_worker, STDOUT=subprocess.STDOUT))
     kernel._run_sharded_inference(
         runner_script=tmp_path / "runner.py",
-        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=physics,
         assets_dir=tmp_path,
         joint_ckpt_path=tmp_path / "joint_v33.pt",
         reflib_v2_path=tmp_path / "reflib_v2",
@@ -514,6 +516,7 @@ def test_accepts_inclusive_and_stricter_limits():
     [
         (None, False, "legacy"),
         ("coverage-v1", False, "best"),
+        (None, False, "ion"),
         ("coverage-v1", True, "last"),
         (None, False, "failed"),
     ],
@@ -527,10 +530,15 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
     ckpt = tmp_path / "trained.pt"
     saved = _trainer_checkpoint()
     final = saved["history"][-1]
+    physics = "observed-ion-v1" if format_name == "ion" else None
     metadata = {"step": saved["step"], "epoch": saved["epoch"]}
     if format_name != "legacy":
         metadata["training_args"] = saved["training_args"]
-    if format_name == "best":
+    if physics:
+        metadata["training_args"]["precursor_physics"] = physics
+        metadata["reach_manifest_sha256"] = "1" * 64
+        model.joint_cfg = replace(model.joint_cfg, precursor_physics=physics)
+    if format_name in ("best", "ion"):
         metadata.update({k: final[k] for k in ("val", "gates_passed", "failed_gates")})
     elif format_name in ("last", "failed"):
         metadata["history"] = saved["history"]
@@ -597,6 +605,8 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
         "heavy-stress-pq",
     ):
         argv.extend([f"--{name}", str(payload)])
+    if physics:
+        argv.extend(["--precursor-physics", physics])
     if disable_alt_hyps:
         argv.append("--disable-alt-hyps")
     if scan_selection is not None:
@@ -623,10 +633,11 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
         assets,
         gate._resolve_templates_store(assets, sketches),
         python_bin=sys.executable,
-        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=physics,
     )
     assert actual["passed"] is actual["verified_release"] is (not diagnostic)
     assert actual["ckpt_meta"]["step"] == 3350
+    assert actual["ckpt_meta"].get("precursor_physics") == physics
     if format_name != "legacy":
         assert actual["ckpt_meta"]["gates_passed"] is (not diagnostic)
 

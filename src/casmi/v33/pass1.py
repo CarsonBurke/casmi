@@ -12,6 +12,7 @@ import torch
 from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.physics_v5 import ForwardPhysicsV5
 from casmi.molstore import MolStore
+from casmi.retrieval.precursor_hypotheses import PrecursorHypConfig
 from casmi.v32.c3 import compute_bag_iso_ppm_scores
 from casmi.v32.input import CleanQueryBag
 from casmi.v33.inference import BisectOnOOM
@@ -177,6 +178,7 @@ def pass1_seed_scores(
     *,
     ppm_offset: float,
     sigma_ppm: float,
+    precursor_hyp_cfg: PrecursorHypConfig | None = None,
 ) -> list[Pass1Scores]:
     """Use the same isotope and precursor corrections for every proposal generator."""
     results = []
@@ -187,7 +189,8 @@ def pass1_seed_scores(
         seeds = None
         if cands and bag.neutral_mass is not None:
             lp_iso, lp_ppm = compute_bag_iso_ppm_scores(
-                bag, cands, asm["iso_obs"], ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+                bag, cands, asm["iso_obs"], ppm_offset=ppm_offset, sigma_ppm=sigma_ppm,
+                precursor_hyp_cfg=precursor_hyp_cfg,
             )
             seeds = ll + lp_iso + lp_ppm
         results.append(Pass1Scores(ll, seeds))

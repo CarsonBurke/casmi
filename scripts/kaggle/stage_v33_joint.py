@@ -306,6 +306,12 @@ def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, An
         else:
             raise ValueError("Provide --joint-ckpt or --init-from-forward-ckpt")
         _, _, meta = load_joint_v33_checkpoint(candidate, device="cpu", min_k_total=640)
+        from casmi.v33.precursor_policy import check_physics
+
+        physics = getattr(args, "precursor_physics", None)
+        check_physics(physics, disabled=getattr(args, "disable_alt_hyps", False))
+        if meta.get("precursor_physics") and meta["precursor_physics"] != physics:
+            raise ValueError("Staged precursor physics differs from the trained checkpoint")
         if meta.get("gates_passed") is False and not args.diagnostic_only:
             raise ValueError(
                 f"Joint validation gates failed at epoch {meta['epoch']} step {meta['step']}: "
@@ -327,6 +333,7 @@ def main() -> int:
         action="store_true",
         help="Stage reflib_v2_v10_sketches inside --stage-dir instead of a separate sketches dataset",
     )
+    ap.add_argument("--precursor-physics", choices=("observed-ion-v1",))
     ap.add_argument("--disable-alt-hyps", action="store_true", help="Stage declared precursor clusters only")
     ap.add_argument("--joint-ckpt", type=Path, default=None, help="Trained JointForwardPairformerV33 checkpoint (.pt)")
     ap.add_argument(
@@ -458,10 +465,12 @@ def main() -> int:
     manifest: dict[str, Any] = {
         # Older kernels must reject any new intervention they would silently ignore.
         "schema_version": (
+            "v33_joint_release.v5" if args.precursor_physics else
             "v33_joint_release.v4" if args.disable_alt_hyps else
             "v33_joint_release.v3" if args.scan_selection is not None else "v33_joint_release.v2"
         ) + (".diagnostic" if args.diagnostic_only else ""),
         **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
+        **({"precursor_physics": args.precursor_physics} if args.precursor_physics else {}),
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         "from_git_head": from_head,
         "casmi_src_files": source_files,

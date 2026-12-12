@@ -24,7 +24,7 @@ from casmi.eval.replay import require
 from casmi.oof_folds import OOF_SPLIT_MODE
 from casmi.retrieval.a1_context import A1_CONTEXT, check_context
 from casmi.usage import process
-from casmi.v33.precursor_policy import check_precursor_policy
+from casmi.v33.precursor_policy import check_physics, check_precursor_policy
 from scripts.v33.blind_split import FORWARD, SLATES, _sha
 from scripts.v33.confirm_pair import ROOT as SPLIT_ROOT
 from scripts.v33.dev_bias_aliases import _positive_sets
@@ -246,22 +246,26 @@ def _provenance(inputs: Path) -> dict:
     }
 
 
-def _inputs(root: Path, scan_selection: str | None, disable_alt_hyps: bool = False) -> Path:
+def _inputs(
+    root: Path, scan_selection: str | None, disable_alt_hyps: bool = False, precursor_physics: str | None = None,
+) -> Path:
     """Opt-in arms reference the original signed measurements and masks read-only."""
     require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
     require(type(disable_alt_hyps) is bool, "unknown training precursor policy")
-    return (ROOT if scan_selection is not None or disable_alt_hyps else root) / "inputs"
+    check_physics(precursor_physics, disabled=disable_alt_hyps)
+    return (ROOT if scan_selection is not None or disable_alt_hyps or precursor_physics else root) / "inputs"
 
 
-def _variant(scan_selection: str | None, disable_alt_hyps: bool) -> dict:
+def _variant(scan_selection: str | None, disable_alt_hyps: bool, precursor_physics: str | None = None) -> dict:
     from scripts.v33.augment_acquisitions_plan import GUARD
     from scripts.v33.coverage_training import signed_plan
     from scripts.v33.profile_training_export import PLAN, TOTAL
 
+    check_physics(precursor_physics, disabled=disable_alt_hyps)
     if scan_selection is not None:
         plan = signed_plan()
     else:
-        require(disable_alt_hyps, "empty training intervention")
+        require(disable_alt_hyps or precursor_physics is not None, "empty training intervention")
         path = ROOT / "plan.json"
         _check_hash(path, PLAN)
         plan = json.loads(path.read_bytes())
@@ -269,21 +273,28 @@ def _variant(scan_selection: str | None, disable_alt_hyps: bool) -> dict:
         plan.update(base_plan_sha256=PLAN, guard_sha256=GUARD)
     if disable_alt_hyps:
         plan["disable_alt_hyps"] = True
+    if precursor_physics:
+        plan["precursor_physics"] = precursor_physics
     return plan
 
 
 def _policies(plan: dict) -> dict:
-    return dict(scan_selection=plan.get("scan_selection"), disable_alt_hyps=plan.get("disable_alt_hyps", False))
+    return dict(
+        scan_selection=plan.get("scan_selection"), disable_alt_hyps=plan.get("disable_alt_hyps", False),
+        precursor_physics=plan.get("precursor_physics"),
+    )
 
 
-def prepare(root: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False) -> dict:
+def prepare(
+    root: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False, precursor_physics: str | None = None,
+) -> dict:
     from casmi.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
-    inputs = _inputs(root, scan_selection, disable_alt_hyps)
-    if scan_selection is not None or disable_alt_hyps:
+    inputs = _inputs(root, scan_selection, disable_alt_hyps, precursor_physics)
+    if scan_selection is not None or disable_alt_hyps or precursor_physics:
         require(not root.resolve().is_relative_to(ROOT.resolve()), "choose a separate coverage or precursor output root")
-        plan = _variant(scan_selection, disable_alt_hyps)
+        plan = _variant(scan_selection, disable_alt_hyps, precursor_physics)
         require(_provenance(inputs) == plan["provenance"], "changed baseline measurements or masks")
         root.mkdir(parents=True, exist_ok=False)
         _write(root / "plan.json", plan)
@@ -329,13 +340,14 @@ def prepare(root: Path, *, scan_selection: str | None = None, disable_alt_hyps: 
 
 def _cli(
     root: Path, spec: Path, *, output: Path | None = None, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False, a1_context: str | None = None, fresh_observations: bool = False,
+    disable_alt_hyps: bool = False, precursor_physics: str | None = None,
+    a1_context: str | None = None, fresh_observations: bool = False,
 ) -> list[str]:
     from casmi.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
     check_context(a1_context)
-    inputs = _inputs(root, scan_selection, disable_alt_hyps)
+    inputs = _inputs(root, scan_selection, disable_alt_hyps, precursor_physics)
     output = output or root
     cli = _v33_cli_args(
         DATASET,
@@ -346,6 +358,7 @@ def _cli(
         output / "report.json",
         scan_selection=scan_selection,
         disable_alt_hyps=disable_alt_hyps,
+        precursor_physics=precursor_physics,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(inputs / "seed.pt")
     cli[cli.index("--spec2fp-ckpt") + 1] = str(spec)
@@ -378,7 +391,7 @@ def _check_requested_context(receipt: dict, a1_context: str | None, fresh_observ
 def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
     plan = json.loads((root / "plan.json").read_text())
     inputs = _inputs(root, **_policies(plan))
-    if {"scan_selection", "base_plan_sha256", "disable_alt_hyps"} & plan.keys():
+    if {"scan_selection", "base_plan_sha256", "disable_alt_hyps", "precursor_physics"} & plan.keys():
         from scripts.v33.augment_acquisitions_plan import excluded
 
         require(
@@ -467,6 +480,7 @@ def verify(root: Path) -> dict:
         **counts,
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
+        **({"precursor_physics": args.precursor_physics} if args.precursor_physics else {}),
         n_questions=len(roster),
         n_reference_rows=len(hidden),
         allow_promotion=False,
@@ -558,7 +572,10 @@ def _check_training_output(receipt: dict, report: dict, plan: dict, spec: Path, 
         "training export uses a different policy",
     )
     ck = report["checkpoint_meta"]
-    check_precursor_policy(plan.get("disable_alt_hyps", False), policy, report)
+    check_precursor_policy(
+        plan.get("disable_alt_hyps", False), policy, report, precursor_physics=plan.get("precursor_physics")
+    )
+    require(receipt.get("precursor_physics") == plan.get("precursor_physics"), "different exported precursor physics")
     require(
         receipt.get("version") == 1
         and receipt.get("assembly_only") is True
@@ -685,13 +702,19 @@ def _pack(
     policy = receipt["provenance"].get("policy", {})
     selection = policy.get("scan_selection")
     disabled = policy.get("disable_alt_hyps", False)
-    if disabled:
-        plan = _variant(selection, disabled)
+    physics = policy.get("precursor_physics")
+    check_physics(physics, disabled=disabled)
+    if disabled or physics:
+        plan = _variant(selection, disabled, physics)
         require(
             shared and scan_libraries is not None and json.loads((root / "plan.json").read_bytes()) == plan,
-            "declared-only precursor training requires the signed plan and shared cache",
+            "precursor training requires the signed plan and shared cache",
         )
-        manifest.update(disable_alt_hyps=True, base_plan_sha256=plan["base_plan_sha256"])
+        manifest["base_plan_sha256"] = plan["base_plan_sha256"]
+        if physics:
+            manifest["precursor_physics"] = physics
+        if disabled:
+            manifest["disable_alt_hyps"] = True
     if "observations" in receipt:
         from casmi.v33.observations import verify_export
 
@@ -699,7 +722,7 @@ def _pack(
     if selection is not None:
         from scripts.v33.coverage_training import source_ordinals
 
-        plan = _variant(selection, disabled)
+        plan = _variant(selection, disabled, physics)
         require(
             shared
             and scan_libraries is not None
@@ -785,6 +808,8 @@ def _pack(
     reach = pl.DataFrame(list(rows.values()), infer_schema_length=None)
     if disabled:
         reach = reach.with_columns(disable_alt_hyps=pl.lit(True))
+    if physics:
+        reach = reach.with_columns(precursor_physics=pl.lit(physics))
     if selection is not None:
         from scripts.v33.coverage_training import check_ledger
 
@@ -806,6 +831,7 @@ def _pack(
         **({"a1_context": manifest["a1_context"]} if "a1_context" in manifest else {}),
         **({"observations": manifest["observations"]} if "observations" in manifest else {}),
         **({"disable_alt_hyps": True} if disabled else {}),
+        **({"precursor_physics": physics} if physics else {}),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
         "n_empty_support": len(empty),
@@ -829,7 +855,7 @@ def pack(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
-    arm = plan.get("scan_selection") or ("declared-only" if plan.get("disable_alt_hyps") else None)
+    arm = plan.get("scan_selection") or plan.get("precursor_physics") or ("declared-only" if plan.get("disable_alt_hyps") else None)
     return publish_pack(arm, root, split, source, spec, plan)
 
 
@@ -872,11 +898,12 @@ def main() -> None:
     p.add_argument(
         "--scan-selection", choices=("coverage-v1",), help="Record at prepare. Later stages use plan.json."
     )
+    p.add_argument("--precursor-physics", choices=("observed-ion-v1",))
     p.add_argument("--disable-alt-hyps", action="store_true", help="Prepare a declared-only raw training arm")
     p.add_argument("--a1-context", choices=[A1_CONTEXT])
     p.add_argument("--fresh-observations", action="store_true")
     args = p.parse_args()
-    if (args.scan_selection is not None or args.disable_alt_hyps) and args.stage != "prepare":
+    if (args.scan_selection is not None or args.disable_alt_hyps or args.precursor_physics) and args.stage != "prepare":
         p.error("Set scan and precursor selection only at prepare. Later stages must follow plan.json.")
     if (args.a1_context or args.fresh_observations) and args.stage != "export":
         p.error("Set context and fresh observation policies at export.")
@@ -884,7 +911,8 @@ def main() -> None:
         split = _split()
         result = _census(_source(split)[0], split)
     elif args.stage == "prepare":
-        result = prepare(args.root, scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps)
+        result = prepare(args.root, scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps,
+                         precursor_physics=args.precursor_physics)
     elif args.stage == "export":
         result = export(args.root, a1_context=args.a1_context, fresh_observations=args.fresh_observations)
     else:

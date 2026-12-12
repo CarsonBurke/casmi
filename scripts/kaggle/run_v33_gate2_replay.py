@@ -49,7 +49,7 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
 
 from casmi.chem import metric_key  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
-from casmi.v33.precursor_policy import check_precursor_policy  # noqa: E402
+from casmi.v33.precursor_policy import check_physics, check_precursor_policy  # noqa: E402
 from casmi.v33.rule4_trace import fingerprint, mask_digest  # noqa: E402
 
 DEFAULT_STAGE_ROOT = _DATA_ROOT / "data/tmp/v33_joint_stage_20261211"
@@ -133,12 +133,13 @@ def _verify_contracts_isolated(
     python_bin: str,
     scan_selection: str | None = None,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
 ) -> dict[str, Any]:
     from kaggle.v33_joint.casmi_v33_joint import verify_release
 
     frozen = verify_release(
         dataset_dir, templates_store, zip_extract_dir,
-        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
     )
     code = f"""
 import inspect, json, os, sys
@@ -225,6 +226,7 @@ def _v33_cli_args(
     max_queries: int | None = None,
     pin_ppm_cal: bool = True,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
     mol_store_dir: Path | None = None,
     scan_selection: str | None = None,
 ) -> list[str]:
@@ -260,6 +262,9 @@ def _v33_cli_args(
         args.extend(["--scan-selection", scan_selection])
     if pin_ppm_cal:
         args.append("--pin-ppm-cal")
+    check_physics(precursor_physics, disabled=disable_alt_hyps)
+    if precursor_physics:
+        args.extend(["--precursor-physics", precursor_physics])
     if disable_alt_hyps:
         args.append("--disable-alt-hyps")
     if max_queries is not None and int(max_queries) > 0:
@@ -283,6 +288,7 @@ def _run_e2e_raw_parquet(
     tag: str = "raw_e2e",
     scan_selection: str | None = None,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
 ) -> dict[str, Any]:
     e2e_dir = out_dir / tag
     e2e_dir.mkdir(parents=True, exist_ok=True)
@@ -307,7 +313,7 @@ def _run_e2e_raw_parquet(
         workers=2,
         amp_dtype=amp_dtype,
         max_queries=max_queries,
-        disable_alt_hyps=disable_alt_hyps,
+        disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
         scan_selection=scan_selection,
         pin_ppm_cal=True,
     )
@@ -316,7 +322,7 @@ def _run_e2e_raw_parquet(
         (attempt / dst.name).replace(dst)
 
     rep = json.loads(rep_json.read_text(encoding="utf-8"))
-    check_precursor_policy(disable_alt_hyps, None, rep)
+    check_precursor_policy(disable_alt_hyps, None, rep, precursor_physics=precursor_physics)
     if rep.get("scan_selection") != scan_selection:
         raise ValueError("Raw serving used a different scan policy")
     val = validate_submission_csv(sub_csv, expected_n_bags=expected_n, expected_ids=expected_ids)
@@ -724,6 +730,7 @@ def _run_rule4_parity_30q(
     issued_keys: Path | None = None,
     scan_selection: str | None = None,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
 ) -> dict[str, Any]:
     """Test independent assembly and scoring of unmasked queries, keeping the historical read separate."""
     eval_meta = json.loads((eval_slates_dir / "panel_meta.json").read_text())
@@ -740,7 +747,7 @@ def _run_rule4_parity_30q(
     def runner_args(tag: str) -> list[str]:
         return _v33_cli_args(
             dataset_dir, templates_store, data_root, raw_pq, p_dir / f"{tag}.csv", p_dir / f"{tag}.json",
-            workers=2, amp_dtype=amp_dtype_name, pin_ppm_cal=True, disable_alt_hyps=disable_alt_hyps,
+            workers=2, amp_dtype=amp_dtype_name, pin_ppm_cal=True, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
             scan_selection=scan_selection,
         ) + ["--reference-exclusions", str(mask_path), "--audit-stages"]
 
@@ -767,6 +774,8 @@ def _run_rule4_parity_30q(
 
     offline = score("offline", ["--export-dir", str(export)])
     receipt_bytes = (export / "receipt.json").read_bytes()
+    if offline.get("input_precursor_physics") != precursor_physics:
+        raise ValueError("Offline scorer used different precursor physics")
     if offline["receipt_sha256"] != hashlib.sha256(receipt_bytes).hexdigest():
         raise ValueError("Scored receipt differs from export")
     exported = json.loads(receipt_bytes)
@@ -784,7 +793,11 @@ def _run_rule4_parity_30q(
     raw_receipt = json.loads(raw_digest_path.read_text())
     semantic = _semantic_parity(chosen, exported, raw_receipt)
     for receipt, report in ((exported, assembly), (raw_receipt, serve_rep)):
-        check_precursor_policy(disable_alt_hyps, receipt["provenance"].get("policy", {}), report)
+        check_precursor_policy(
+            disable_alt_hyps, receipt["provenance"].get("policy", {}), report, precursor_physics=precursor_physics
+        )
+        if receipt.get("precursor_physics") != precursor_physics:
+            raise ValueError("Stage-6 receipt has a different precursor physics policy")
     if assembly.get("n_alt_pass1") != serve_rep.get("n_alt_pass1"):
         raise ValueError("Rule 4 alternative precursor counts differ before Pass-1")
     sub_csv = p_dir / "serve.csv"
@@ -852,6 +865,7 @@ def main() -> int:
     ap.add_argument("--skip-raw-e2e", action="store_true")
     ap.add_argument("--skip-stress", action="store_true")
     ap.add_argument("--skip-rule4", action="store_true")
+    ap.add_argument("--precursor-physics", choices=("observed-ion-v1",))
     ap.add_argument("--disable-alt-hyps", action="store_true", help="Must match the staged release")
     ap.add_argument("--scan-selection", choices=("coverage-v1",), help="Must match the staged release")
     args = ap.parse_args()
@@ -868,7 +882,7 @@ def main() -> int:
         print("[v33-Gate2] 1/4 Running isolated contract checks...", flush=True)
         c_rep = _verify_contracts_isolated(
             zip_extract_dir, args.dataset_dir, templates_store, python_bin=args.python_bin,
-            scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps,
+            scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps, precursor_physics=args.precursor_physics,
         )
         print("[v33-Gate2] Contracts:", json.dumps(c_rep), flush=True)
 
@@ -887,7 +901,7 @@ def main() -> int:
                 amp_dtype=args.amp_dtype,
                 max_queries=None,
                 tag="heavy_stress_10q",
-                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps,
+                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps, precursor_physics=args.precursor_physics,
             )
             print(
                 f"[v33-Gate2] Heavy stress: passed={stress_rep['passed']} fallbacks={stress_rep['runner_report'].get('n_fallbacks')} "
@@ -911,7 +925,7 @@ def main() -> int:
                 amp_dtype=args.amp_dtype,
                 max_queries=max_q,
                 tag="comp_test_e2e",
-                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps,
+                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps, precursor_physics=args.precursor_physics,
             )
             print(
                 f"[v33-Gate2] Raw test E2E: passed={raw_rep['passed']} fallbacks={raw_rep['runner_report'].get('n_fallbacks')} "
@@ -935,7 +949,7 @@ def main() -> int:
                 python_bin=args.python_bin,
                 amp_dtype_name=args.amp_dtype,
                 issued_keys=args.issued_keys,
-                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps,
+                scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps, precursor_physics=args.precursor_physics,
             )
             print(
                 f"[v33-Gate2] Rule-4 30q: same_slate_ov25={r4_rep['same_slate_scorer_parity']['mean_top25_overlap']} "
@@ -955,6 +969,7 @@ def main() -> int:
     summary = {
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
+        **({"precursor_physics": args.precursor_physics} if args.precursor_physics else {}),
         "trained_checkpoint": trained,
         "contracts": c_rep,
         "heavy_stress_10q": stress_rep,

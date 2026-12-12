@@ -108,7 +108,7 @@ from casmi.v33.joint_forward_pairformer import (
     JointForwardPairformerV33,
 )
 from casmi.v33.pass1 import Pass1Drawings, Pass1Scores, pass1_seed_scores, score_pass1_forward_v10
-from casmi.v33.precursor_policy import is_alternative
+from casmi.v33.precursor_policy import check_physics, is_alternative
 from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
 from casmi.v33.validation_gates import checkpoint_gate_failures
 
@@ -254,6 +254,12 @@ def load_joint_v33_checkpoint(
     from casmi.v33.observations import checkpoint as observation_checkpoint
 
     observed = observation_checkpoint(ck)
+    if (
+        (ck.get("training_args") or {}).get("precursor_physics") != j_cfg.precursor_physics
+        or (j_cfg.precursor_physics is not None and not ck.get("reach_manifest_sha256"))
+        or (observed and observed["binding"].get("precursor_physics") != j_cfg.precursor_physics)
+    ):
+        raise ValueError("Checkpoint precursor physics differs from training evidence")
 
     fwd_model = ForwardPhysicsV5(fwd_cfg)
     model = JointForwardPairformerV33(fwd_model, pf_cfg, j_cfg)
@@ -291,6 +297,8 @@ def load_joint_v33_checkpoint(
     }
     if observed:
         meta["observations"] = observed
+    if j_cfg.precursor_physics:
+        meta["precursor_physics"] = j_cfg.precursor_physics
     if j_cfg.matched_k_grad_replay:
         meta.update(matched_k_grad_replay=True, fast_eval_kernels=False)
     if j_cfg.ordered_grid_reductions:
@@ -1515,6 +1523,7 @@ class ServeSlateCapture:
         self.training_cache = training_cache
         self.binding: dict[str, str] | None = None
         self.a1_context: str | None = None
+        self.precursor_physics: str | None = None
         if training_cache is not None:
             if export_dir is None or "catalogue_exclusions_sha256" not in (provenance or {}):
                 raise ValueError("Shared training cache is restricted to masked assembly-only exports")
@@ -1565,6 +1574,8 @@ class ServeSlateCapture:
             m = _served_metadata(bag, cands, mk_fn)
             if self.a1_context:
                 m["a1_context"] = self.a1_context
+            if self.precursor_physics:
+                m["precursor_physics"] = self.precursor_physics
             if self.trace is not None:
                 self.trace.complete(bag, cands, m, spectra)
             if self.masked:
@@ -1624,6 +1635,8 @@ class ServeSlateCapture:
             receipt["training_cache"] = self.binding
         if self.a1_context:
             receipt["a1_context"] = self.a1_context
+        if self.precursor_physics:
+            receipt["precursor_physics"] = self.precursor_physics
         if self.export_dir is not None:
             if self.masked:
                 receipt["empty_scan_ids"] = self.empty_scan_ids
@@ -1702,6 +1715,7 @@ def run_v33_serving(
     isorefine_max_candidates: int = 32,
     isorefine_sampling: str | None = None,
     enable_alt_hypotheses: bool = True,
+    precursor_physics: str | None = None,
     dynamic_k: bool = True,
     dynamic_k_max: int = 384,
     max_peaks_pack: int = 128,
@@ -1755,6 +1769,14 @@ def run_v33_serving(
         and slate_capture.provenance.get("policy", {}).get("disable_alt_hyps", False) is not disable_alt_hyps
     ):
         raise ValueError("Alternative precursors differ from the registered replay policy")
+    check_physics(precursor_physics, disabled=disable_alt_hyps)
+    if jc.precursor_physics is not None and jc.precursor_physics != precursor_physics:
+        raise ValueError("Requested precursor physics differs from trained checkpoint")
+    if slate_capture is not None:
+        cfg = slate_capture.provenance.get("policy", {})
+        if cfg.get("precursor_physics") != precursor_physics:
+            raise ValueError("Precursor physics differs from the registered replay policy")
+        slate_capture.precursor_physics = precursor_physics
     n_alt_pass1 = 0
     iso_replay = None
     if slate_capture is not None and (
@@ -1768,7 +1790,7 @@ def run_v33_serving(
         ):
             raise ValueError("IsoRefine sampling requires a complete masked development replay")
         iso_replay = IsoRefineReplay(isorefine_sampling)
-    hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
+    hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses, precursor_physics=precursor_physics)
     if (
         slate_capture is not None
         and slate_capture.provenance.get("policy", {}).get("scan_selection") != scan_selection
@@ -1791,6 +1813,7 @@ def run_v33_serving(
         expected = observations.binding(
             slate_capture.provenance if slate_capture else {}, training=training_export,
             disable_alt_hyps=not enable_alt_hypotheses, scan_selection=scan_selection,
+            precursor_physics=precursor_physics,
         )
         if (
             observation_binding != expected or not pin_ppm_cal or spec2fp_scorer is None or reflib is None
@@ -1950,7 +1973,8 @@ def run_v33_serving(
             )
 
             drawings = Pass1Drawings.collect(
-                assembled_list, audit=slate_capture is not None, disable_alt_hyps=disable_alt_hyps
+                assembled_list, audit=slate_capture is not None or precursor_physics is not None,
+                disable_alt_hyps=disable_alt_hyps
             )
             n_alt_pass1 += drawings.n_alternative
             timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(drawings.nonempty())
@@ -1990,7 +2014,8 @@ def run_v33_serving(
                 n_oom_bisections += int(p1_stats["n_oom_bisections"])
 
                 pass1 = pass1_seed_scores(
-                    chunk_bags, assembled_list, forward_ll, ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+                    chunk_bags, assembled_list, forward_ll, ppm_offset=ppm_offset, sigma_ppm=sigma_ppm,
+                    precursor_hyp_cfg=hyp_cfg,
                 )
             else:
                 pass1 = [Pass1Scores() for _ in chunk_bags]
@@ -2255,7 +2280,8 @@ def run_v33_serving(
                     continue
 
                 lp_iso, lp_ppm = compute_bag_iso_ppm_scores(
-                    bag, valid_cands, asm.get("iso_obs"), ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+                    bag, valid_cands, asm.get("iso_obs"), ppm_offset=ppm_offset, sigma_ppm=sigma_ppm,
+                    precursor_hyp_cfg=hyp_cfg,
                 )
                 q_enc = asm.get("spec2fp_enc")
                 s2_prob: np.ndarray | None = None
@@ -2389,7 +2415,10 @@ def run_v33_serving(
                     errors.append(f"{bag.molecule_id}[fallback]: no_joint_score")
                     cands_fb = asm["cands"] if asm is not None else []
                     lp_iso_fb, lp_ppm_fb = (
-                        compute_bag_iso_ppm_scores(bag, cands_fb, asm.get("iso_obs"), ppm_offset=ppm_offset, sigma_ppm=sigma_ppm)
+                        compute_bag_iso_ppm_scores(
+                            bag, cands_fb, asm.get("iso_obs"), ppm_offset=ppm_offset, sigma_ppm=sigma_ppm,
+                            precursor_hyp_cfg=hyp_cfg,
+                        )
                         if (asm is not None and cands_fb)
                         else (None, None)
                     )
@@ -2425,7 +2454,8 @@ def run_v33_serving(
         **({"scan_selection": scan_selection} if scan_selection is not None else {}),
         **({"isorefine_sampling": iso_report} if iso_report is not None else {}),
         **({"disable_alt_hyps": True} if disable_alt_hyps else {}),
-        **({"n_alt_pass1": n_alt_pass1} if slate_capture is not None or disable_alt_hyps else {}),
+        **({"precursor_physics": precursor_physics} if precursor_physics else {}),
+        **({"n_alt_pass1": n_alt_pass1} if slate_capture is not None or disable_alt_hyps or precursor_physics else {}),
         "assembly_only": assembly_only,
         "n_fallbacks": int(n_fallbacks),
         "n_fp32_fallbacks": int(n_fp32_fallbacks),

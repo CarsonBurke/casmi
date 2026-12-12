@@ -29,7 +29,8 @@ def test_seed_scores_align_to_original_slots_and_require_neutral_mass(monkeypatc
     assemblies = [first, first, None]
     ll = [np.array([3.0, -2.0]), np.array([-100.0, -1.0]), np.empty(0)]
 
-    def physical(bag, cands, obs, *, ppm_offset, sigma_ppm):
+    def physical(bag, cands, obs, *, ppm_offset, sigma_ppm, precursor_hyp_cfg):
+        assert precursor_hyp_cfg is None
         assert bag is queries[0] and cands is first["cands"] and obs is first["iso_obs"]
         return np.array([ppm_offset, 0]), np.array([0, sigma_ppm])
 

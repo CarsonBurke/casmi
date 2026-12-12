@@ -397,7 +397,7 @@ def test_sealed_stage6_shared_store_label_and_training_readback(tmp_path, monkey
     # Supply the tiny declared-only training plan exercised by this fixture.
     plan = dict(disable_alt_hyps=True, base_plan_sha256=PLAN)
     train._write(tmp_path / "plan.json", plan)
-    monkeypatch.setattr(train, "_variant", lambda selection, disabled: plan)
+    monkeypatch.setattr(train, "_variant", lambda selection, disabled, physics: plan)
     summary = train._pack(tmp_path, split, panel, receipt, out, scan_libraries=libs)
     assert summary["observations"] == proof and summary["a1_context"] == A1_CONTEXT
     files = list_bag_shards([out / "train"])

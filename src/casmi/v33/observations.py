@@ -54,12 +54,15 @@ def check_assets(spec, library, *, training):
     _require(digest(hashes) == REFERENCE, "wrong reference library")
 
 
-def binding(provenance, *, training, disable_alt_hyps, scan_selection):
+def binding(provenance, *, training, disable_alt_hyps, scan_selection, precursor_physics=None):
     """Bind to the exact global inputs, or to label-free copy removal on raw inference."""
     _require(
         type(disable_alt_hyps) is bool and scan_selection in (None, "coverage-v1"),
         "unknown acquisition recipe",
     )
+    from casmi.v33.precursor_policy import check_physics
+
+    check_physics(precursor_physics, disabled=disable_alt_hyps)
     if training or "catalogue_exclusions_sha256" in provenance:
         fields = GLOBAL_FIELDS + (("checkpoint_sha256",) if training else ())
         inputs = digest({k: provenance.get(k) for k in fields})
@@ -72,6 +75,7 @@ def binding(provenance, *, training, disable_alt_hyps, scan_selection):
         spec2fp=TRAIN_SCORER if training else SERVE_SCORER,
         reference=REFERENCE,
         disable_alt_hyps=disable_alt_hyps,
+        **({"precursor_physics": precursor_physics} if precursor_physics else {}),
         scan_selection=scan_selection,
     )
 
@@ -83,10 +87,12 @@ def verify_export(receipt):
         prov,
         training=True,
         disable_alt_hyps=policy["disable_alt_hyps"],
+        precursor_physics=policy.get("precursor_physics"),
         scan_selection=policy.get("scan_selection"),
     )
     _require(
         receipt.get("observations") == expected
+        and receipt.get("precursor_physics") == expected.get("precursor_physics")
         and receipt.get("training_cache")
         and receipt["assembly_only"]
         and policy["pin_ppm_cal"]
@@ -112,6 +118,9 @@ def verify_fit(binding, *, selection):
         and type(binding.get("disable_alt_hyps")) is bool,
         "unverified training observations",
     )
+    from casmi.v33.precursor_policy import check_physics
+
+    check_physics(binding.get("precursor_physics"), disabled=binding["disable_alt_hyps"])
 
 
 def checkpoint(ck):
@@ -143,7 +152,8 @@ def verify_training_proof(evidence):
 
 def verify_recipe(proof, trained):
     _require(
-        all(
+        proof.get("precursor_physics") == trained["binding"].get("precursor_physics")
+        and all(
             proof[k] == trained["binding"][k]
             for k in ("profile", "reference", "disable_alt_hyps", "scan_selection")
         ),
@@ -187,6 +197,7 @@ def runtime(args, checkpoint_meta, capture):
         capture.provenance if capture is not None else {},
         training=training,
         disable_alt_hyps=args.disable_alt_hyps,
+        precursor_physics=getattr(args, "precursor_physics", None),
         scan_selection=args.scan_selection,
     )
     if trained:

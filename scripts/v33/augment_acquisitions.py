@@ -337,6 +337,19 @@ def verify_fit(path: Path, table: dict) -> dict:
         from scripts.v33.coverage_training import check_ledger
 
         check_ledger(table, reach)
+    if "precursor_physics" in table or "precursor_physics" in reach.columns:
+        from casmi.v33.precursor_policy import check_physics
+
+        physics = table.get("precursor_physics")
+        check_physics(physics, disabled=table.get("disable_alt_hyps", False))
+        require(
+            physics is not None
+            and table.get("base_plan_sha256") == PLAN
+            and "precursor_physics" in reach.columns
+            and reach["precursor_physics"].dtype == pl.String
+            and (reach["precursor_physics"] == physics).all(ignore_nulls=False),
+            "different precursor physics in training ledger",
+        )
     if "disable_alt_hyps" in table or "disable_alt_hyps" in reach.columns:
         require(
             table.get("disable_alt_hyps") is True

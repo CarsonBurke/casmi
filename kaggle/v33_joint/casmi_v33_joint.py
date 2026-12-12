@@ -220,6 +220,7 @@ def verify_release(
     assets_dir: Path, templates_store: Path, src_dir: Path, *, competition: bool = False,
     scan_selection: str | None = None,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
 ) -> bool:
     """Check the files actually used by this kernel. Also called by local Gate 2."""
     release = json.loads((assets_dir / MANIFEST_NAME).read_text())
@@ -233,10 +234,22 @@ def verify_release(
         if "casmi/v33/precursor_policy.py" not in release["casmi_src_files"]:
             raise ValueError("Staged manifest lacks the declared-only precursor contract")
         schema = "v33_joint_release.v4"
+    if release.get("precursor_physics") != precursor_physics or ("precursor_physics" in release) != (precursor_physics is not None):
+        raise ValueError("Precursor physics differs from the staged policy")
+    if precursor_physics is not None:
+        required_sources = {
+            "casmi/v33/precursor_policy.py", "casmi/v33/pass1.py", "casmi/v33/serve_pipeline.py",
+            "casmi/v32/c3.py", "casmi/v32/retrieval.py", "casmi/retrieval/precursor_hypotheses.py",
+        }
+        if disable_alt_hyps or precursor_physics != "observed-ion-v1" or not required_sources <= release["casmi_src_files"].keys():
+            raise ValueError("Unsupported precursor physics policy or source closure")
+        schema = "v33_joint_release.v5"
     diagnostic = release["schema_version"] == schema + ".diagnostic"
     if not diagnostic and release["schema_version"] != schema:
         raise ValueError("Restage v33 assets with the complete release manifest for the requested policies")
     ckpt = release["joint_ckpt_meta"]
+    if ckpt.get("precursor_physics") and ckpt["precursor_physics"] != precursor_physics:
+        raise ValueError("Checkpoint and staged precursor physics differ")
     if not diagnostic and (ckpt.get("gates_passed", True) is not True or ckpt.get("failed_gates", []) != []):
         raise ValueError("Joint validation gates failed for this release")
     if diagnostic and competition:
@@ -387,6 +400,7 @@ def _run_sharded_inference(
     strict_no_failsafe: bool = False,
     scan_selection: str | None = None,
     disable_alt_hyps: bool = False,
+    precursor_physics: str | None = None,
 ) -> None:
     import polars as pl
     import torch
@@ -414,6 +428,8 @@ def _run_sharded_inference(
         "--pass1-max-inst", "1024",
         "--workers", "2",
     ]
+    if precursor_physics:
+        base_args.extend(["--precursor-physics", precursor_physics])
     if disable_alt_hyps:
         base_args.append("--disable-alt-hyps")
     if scan_selection is not None:
@@ -517,9 +533,10 @@ def main() -> None:
     release = json.loads((assets_dir / MANIFEST_NAME).read_text())
     scan_selection = release.get("scan_selection")
     disable_alt_hyps = release.get("disable_alt_hyps", False)
+    precursor_physics = release.get("precursor_physics")
     verify_release(
         assets_dir, templates_store_path, src_dir, competition=not stub_mode,
-        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
     )
     site_dir = _install_offline_wheels(assets_dir / "wheels", TREE)
 
@@ -541,7 +558,7 @@ def main() -> None:
         stub_env = dict(env)
         stub_env["CASMI_RERUN_FAILSAFE"] = "0"
         _run_sharded_inference(
-            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
             runner_script=runner_script,
             assets_dir=assets_dir,
             joint_ckpt_path=joint_ckpt_path,
@@ -563,7 +580,7 @@ def main() -> None:
             shutil.copy2(stress_pq, stress_test_pq)
             stamp(f"COMMIT-STUB STRESS: running 10-bag heavy/adduct stress parquet ({stress_pq.name})")
             _run_sharded_inference(
-                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
                 runner_script=runner_script,
                 assets_dir=assets_dir,
                 joint_ckpt_path=joint_ckpt_path,
@@ -583,7 +600,7 @@ def main() -> None:
     else:
         stamp("FULL COMPETITION RERUN MODE: running full v33-joint serving")
         _run_sharded_inference(
-            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps, precursor_physics=precursor_physics,
             runner_script=runner_script,
             assets_dir=assets_dir,
             joint_ckpt_path=joint_ckpt_path,

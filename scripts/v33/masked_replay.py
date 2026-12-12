@@ -52,7 +52,7 @@ def validate(digest, report, ids, ckpt_sha, **options):
 
 def command(
     ckpt: Path, out: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False,
-    isorefine_sampling: str | None = None,
+    isorefine_sampling: str | None = None, precursor_physics: str | None = None,
 ) -> tuple[list[str], list[str]]:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
@@ -70,6 +70,7 @@ def command(
         out / "report.json",
         scan_selection=scan_selection,
         disable_alt_hyps=disable_alt_hyps,
+        precursor_physics=precursor_physics,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(ckpt)
     if isorefine_sampling is not None:
@@ -131,7 +132,7 @@ def verify() -> dict:
 
 def issue(
     ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False, isorefine_sampling: str | None = None,
+    disable_alt_hyps: bool = False, isorefine_sampling: str | None = None, precursor_physics: str | None = None,
 ) -> dict:
     from scripts.kaggle import run_v33_gate2_replay as gate
     from scripts.kaggle import run_v33_serve as runner
@@ -140,7 +141,7 @@ def issue(
     ckpt = ckpt.resolve(strict=True)
     cli, ids = command(
         ckpt, out, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
-        isorefine_sampling=isorefine_sampling,
+        isorefine_sampling=isorefine_sampling, precursor_physics=precursor_physics,
     )
     if writer:
         checked(WRITER / "receipt.json", WRITER_SHA)
@@ -152,6 +153,8 @@ def issue(
             receipt["scan_selection"] = scan_selection
         if disable_alt_hyps:
             receipt["disable_alt_hyps"] = True
+        if precursor_physics:
+            receipt["precursor_physics"] = precursor_physics
         if isorefine_sampling is not None:
             receipt["isorefine_sampling"] = isorefine_sampling
         out.mkdir(parents=True, exist_ok=False)
@@ -247,13 +250,13 @@ def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFram
 
 def verify_pair(
     c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False, precursor_treatment: bool = False,
-    isorefine_treatment: bool = False,
+    isorefine_treatment: bool = False, ion_treatment: bool = False,
 ) -> str:
     """Check exactly one intervention and return its registered ledger label."""
     same_weights = c["checkpoint"] == t["checkpoint"]
     if same_weights:
         require(c.get("training_proof") == t.get("training_proof"), "changed training proof")
-    if isorefine_treatment or precursor_treatment or scan_treatment:
+    if isorefine_treatment or precursor_treatment or scan_treatment or ion_treatment:
         policy, *inputs = c["policy"]
         if isorefine_treatment:
             label, name = "isorefine-acquisition-v1", "IsoRefine"
@@ -267,6 +270,15 @@ def verify_pair(
                 "IsoRefine intervention requires matched decoder inputs",
             )
             changed = dict(policy, isorefine_sampling=after)
+        elif ion_treatment:
+            label, name = "observed-ion-v1", "precursor physics"
+            require(
+                "precursor_physics" not in policy
+                and policy.get("disable_alt_hyps") is False
+                and all(type(run.get("n_alt_pass1")) is int and run["n_alt_pass1"] > 0 for run in (c, t)),
+                "precursor physics requires a legacy control and alternatives in both arms",
+            )
+            changed = dict(policy, precursor_physics=label)
         elif precursor_treatment:
             label, name = "declared-only", "precursor"
             require(
@@ -282,7 +294,7 @@ def verify_pair(
             require("scan_selection" not in policy, "scan intervention requires first-scans control")
             changed = dict(policy, scan_selection=label)
         require(
-            sum((writer_treatment, scan_treatment, precursor_treatment, isorefine_treatment)) == 1
+            sum((writer_treatment, scan_treatment, precursor_treatment, isorefine_treatment, ion_treatment)) == 1
             and same_weights and c["writer"] == t["writer"] and t["policy"] == (changed, *inputs),
             f"{name} intervention requires identical weights, writer, assets and all other policies",
         )
@@ -311,7 +323,7 @@ def verify_pair(
 
 def compare(
     control: Path, trial: Path, *, writer_treatment: bool = False, scan_treatment: bool = False,
-    precursor_treatment: bool = False, isorefine_treatment: bool = False,
+    precursor_treatment: bool = False, isorefine_treatment: bool = False, ion_treatment: bool = False,
 ) -> dict:
     data = Path("data")
     exact = population(data)
@@ -319,7 +331,7 @@ def compare(
     c, t = releases.values()
     intervention = verify_pair(
         c, t, writer_treatment, scan_treatment=scan_treatment, precursor_treatment=precursor_treatment,
-        isorefine_treatment=isorefine_treatment,
+        isorefine_treatment=isorefine_treatment, ion_treatment=ion_treatment,
     )
     panel, cells = roster(data)
     keep = cells["v13_C1C2"] | cells["c3"]
@@ -347,7 +359,7 @@ def compare(
         arm: {k: v[k] for k in ("receipt", "checkpoint", "padding", "empty_bags", "writer", "n_writer_added")}
         for arm, v in releases.items()
     }
-    if precursor_treatment:
+    if precursor_treatment or ion_treatment:
         for name, result in releases.items():
             results["runs"][name]["n_alt_pass1"] = result["n_alt_pass1"]
     if isorefine_treatment:
@@ -378,6 +390,7 @@ if __name__ == "__main__":
     run.add_argument("--writer", action="store_true", help="Add the frozen V5 raw offers")
     run.add_argument("--scan-selection", choices=("coverage-v1",))
     run.add_argument("--isorefine-sampling", choices=ISOREFINE_POLICIES)
+    run.add_argument("--precursor-physics", choices=("observed-ion-v1",))
     run.add_argument("--disable-alt-hyps", action="store_true", help="Use observed precursor clusters only")
     grade = subs.add_parser("compare")
     grade.add_argument("control", type=Path)
@@ -390,6 +403,9 @@ if __name__ == "__main__":
         "--scan-treatment", action="store_true", help="Compare first scans against coverage-v1"
     )
     treatment.add_argument(
+        "--ion-treatment", action="store_true", help="Compare legacy and observed-ion-v1 on identical weights"
+    )
+    treatment.add_argument(
         "--precursor-treatment", action="store_true", help="Compare all raw hypotheses against declared only"
     )
     treatment.add_argument(
@@ -399,7 +415,7 @@ if __name__ == "__main__":
     if args.action == "issue":
         result = issue(
             args.checkpoint, args.output, writer=args.writer, scan_selection=args.scan_selection,
-            disable_alt_hyps=args.disable_alt_hyps,
+            disable_alt_hyps=args.disable_alt_hyps, precursor_physics=args.precursor_physics,
             isorefine_sampling=args.isorefine_sampling,
         )
     elif args.action == "compare":
@@ -408,7 +424,7 @@ if __name__ == "__main__":
             args.trial,
             writer_treatment=args.writer_treatment,
             scan_treatment=args.scan_treatment,
-            precursor_treatment=args.precursor_treatment,
+            precursor_treatment=args.precursor_treatment, ion_treatment=args.ion_treatment,
             isorefine_treatment=args.isorefine_treatment,
         )
     else:

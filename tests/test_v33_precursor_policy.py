@@ -20,6 +20,7 @@ from casmi.chem import metric_key
 from casmi.molstore import mol_cache
 from casmi.retrieval.precursor_hypotheses import ELECTRON_MASS, PrecursorHypConfig
 from casmi.v32.retrieval import CuratedCatalogue
+from casmi.v33 import pass1
 from casmi.v33 import serve_pipeline as serve
 from casmi.v33.precursor_policy import check_precursor_policy
 from kaggle.v33_joint import casmi_v33_joint as kernel
@@ -48,8 +49,10 @@ def test_whole_database_only_scores_requested_mass_windows():
     assert scores.rows == [[6, 9]]
 
 
-@pytest.mark.parametrize("disabled", [True, False])
-def test_real_forward_and_pass2_receive_declared_clusters_before_generation(tmp_path, monkeypatch, disabled):
+@pytest.mark.parametrize("disabled,physics", [(True, None), (False, None), (False, "observed-ion-v1")])
+def test_real_forward_and_pass2_receive_declared_clusters_before_generation(
+    tmp_path, monkeypatch, disabled, physics
+):
     opts = _mixed_masked_inputs()
     bag = opts["bags"][-1]
     catalog = opts["curated"]
@@ -96,17 +99,37 @@ def test_real_forward_and_pass2_receive_declared_clusters_before_generation(tmp_
         return original(*args, **kwargs)
 
     monkeypatch.setattr(serve, "run_pass2_c3_for_bag", observe)
+    physics_calls = []
+    for module in (pass1, serve):
+        score = module.compute_bag_iso_ppm_scores
+
+        def measured(*args, _score=score, _module=module, **kwargs):
+            cfg = kwargs["precursor_hyp_cfg"]
+            assert cfg.precursor_physics == physics and cfg.enable_alt_hypotheses is not disabled
+            physics_calls.append((_module, cfg))
+            return _score(*args, **kwargs)
+
+        monkeypatch.setattr(module, "compute_bag_iso_ppm_scores", measured)
     provenance = {"policy": {"disable_alt_hyps": disabled}}
+    if physics:
+        provenance["policy"]["precursor_physics"] = physics
     export, raw = tmp_path / "export", tmp_path / "raw.json"
     for capture in (
         serve.ServeSlateCapture(export_dir=export, provenance=provenance),
         serve.ServeSlateCapture(digest_path=raw, provenance=provenance),
     ):
         report = serve.run_v33_serving(
-            **opts, output_csv=tmp_path / "out.csv", slate_capture=capture, enable_alt_hypotheses=not disabled
+            **opts,
+            output_csv=tmp_path / "out.csv",
+            slate_capture=capture,
+            enable_alt_hypotheses=not disabled,
+            precursor_physics=physics,
         )
-        check_precursor_policy(disabled, provenance["policy"], report)
+        check_precursor_policy(disabled, provenance["policy"], report, precursor_physics=physics)
         assert report["n_alt_pass1"] == int(not disabled)
+    assert [module for module, _ in physics_calls] == [pass1, serve, pass1, serve]
+    for idx in (0, 2):
+        assert physics_calls[idx][1] is physics_calls[idx + 1][1]
     assert len(seen) == 2 and seen[0] == seen[1]
     assert gate._semantic_parity(
         [(bag.molecule_id, "x")],
@@ -120,15 +143,19 @@ def test_real_forward_and_pass2_receive_declared_clusters_before_generation(tmp_
 
 
 @pytest.mark.parametrize("selection", [None, "coverage-v1"])
-def test_signed_training_export_reuses_measurements_and_preserves_quarantine(baseline, selection):  # noqa:F811
+@pytest.mark.parametrize("physics", [None, "observed-ion-v1"])
+def test_signed_training_export_reuses_measurements_and_preserves_quarantine(baseline, selection, physics):  # noqa:F811
     root, panel, opts, spec = baseline
-    plan = train.prepare(root, scan_selection=selection, disable_alt_hyps=True)
+    disabled = physics is None
+    field, expected = ("disable_alt_hyps", True) if disabled else ("precursor_physics", physics)
+    plan = train.prepare(root, scan_selection=selection, disable_alt_hyps=disabled, precursor_physics=physics)
     assert train._plan(root, train._split(), panel, spec) == plan
-    assert plan["base_plan_sha256"] == profile.PLAN and plan["disable_alt_hyps"] is True
+    assert plan["base_plan_sha256"] == profile.PLAN and plan[field] == expected
     assert not (root / "inputs").exists()
     opts_cli = build_parser().parse_args(train._cli(root, spec, **train._policies(plan)))
     assert opts_cli.test_parquet == train.ROOT / "inputs/test.parquet"
-    assert opts_cli.disable_alt_hyps and opts_cli.scan_selection == selection
+    assert opts_cli.disable_alt_hyps is disabled and opts_cli.scan_selection == selection
+    assert opts_cli.precursor_physics == physics
     _full_store(mol_cache().root, ["CCC"])
     policy = {
         k: getattr(opts_cli, k)
@@ -143,6 +170,8 @@ def test_signed_training_export_reuses_measurements_and_preserves_quarantine(bas
         )
     }
     policy["spec2fp_ckpt"] = str(spec)
+    if physics:
+        policy["precursor_physics"] = physics
     capture = serve.ServeSlateCapture(
         export_dir=root / "export",
         training_cache=CACHE.parent.resolve(),
@@ -151,25 +180,29 @@ def test_signed_training_export_reuses_measurements_and_preserves_quarantine(bas
     report = serve.run_v33_serving(
         **opts,
         output_csv=opts_cli.output_csv,
-        enable_alt_hypotheses=False,
+        enable_alt_hypotheses=not disabled,
+        precursor_physics=physics,
         scan_selection=selection,
         slate_capture=capture,
     )
     report["checkpoint_meta"] = dict(used_ema=True, step=0, max_scans_per_bag=4)
-    train._write(root / "report.json", dict(report, n_alt_pass1=1))
-    with pytest.raises(ValueError, match="Pass-1"):
+    changed = dict(report, n_alt_pass1=1)
+    if physics:
+        del changed["precursor_physics"]
+    train._write(root / "report.json", changed)
+    with pytest.raises(ValueError, match="Pass-1|precursor physics"):
         train.pack(root)
     assert not (root / "packed").exists()
     (root / "report.json").write_text(json.dumps(report))
     summary = train.pack(root)
-    assert summary["disable_alt_hyps"] and summary["n_train"] == 2
+    assert summary[field] == expected and summary["n_train"] == 2
     dest = root / "packed"
     manifest = dest / "reach_manifest.json"
     table = json.loads(manifest.read_bytes())
-    assert table["disable_alt_hyps"] and table["base_plan_sha256"] == profile.PLAN
-    assert pl.read_parquet(dest / "reach.parquet")["disable_alt_hyps"].all()
+    assert table[field] == expected and table["base_plan_sha256"] == profile.PLAN
+    assert (pl.read_parquet(dest / "reach.parquet")[field] == expected).all()
     assert set(acq.verify_fit(manifest, table)) == {"100", "102"}
-    del table["disable_alt_hyps"]
+    del table[field]
     with pytest.raises(ValueError, match="precursor"):
         acq.verify_fit(manifest, table)
     (root / "plan.json").write_text(json.dumps(dict(plan, disable_alt_hyps=1)))

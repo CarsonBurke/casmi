@@ -150,7 +150,7 @@ def test_overlapping_alt_windows_preserve_non_halogenated_db_candidate():
 
 
 def test_opt_in_must_be_explicit_in_replay_and_report():
-    new = {"precursor_physics": OBSERVED_ION_POLICY}
+    new = {"precursor_physics": OBSERVED_ION_POLICY, "n_alt_pass1": 1}
     check_precursor_policy(False, {}, {})
     check_precursor_policy(False, new, new, precursor_physics=OBSERVED_ION_POLICY)
     for policy, report, expected in [

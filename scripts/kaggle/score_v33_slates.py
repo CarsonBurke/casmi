@@ -56,6 +56,12 @@ def verify_export(root: Path, ckpt: Path, *, training_cache: dict[str, str] | No
         raise ValueError("Expected a stage-6 export")
     if receipt.get("training_cache") != training_cache:
         raise ValueError("Training cache binding differs or is ineligible for isolated replay")
+    from casmi.v33.precursor_policy import check_physics
+
+    policy = receipt["provenance"].get("policy", {})
+    check_physics(policy.get("precursor_physics"), disabled=policy.get("disable_alt_hyps", False))
+    if receipt.get("precursor_physics") != policy.get("precursor_physics"):
+        raise ValueError("Precursor physics differs from exported policy")
     if receipt["provenance"]["checkpoint_sha256"] != slate_file_sha256(ckpt):
         raise ValueError("Checkpoint differs from the Forward used to seed Pass-2")
     files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p != path}
@@ -73,6 +79,8 @@ def _check_shard(bags, metas, cache, spectra, receipt) -> None:
     drawings = pl.Series("smiles", [s for m in metas for s in m["smiles"]], dtype=pl.String)
     rows = dict(cache.found(drawings).iter_rows())
     for bag, m in zip(bags, metas, strict=True):
+        if m.get("precursor_physics") != receipt.get("precursor_physics"):
+            raise ValueError("Precursor physics differs between slate and receipt")
         if m.get("a1_context") != receipt.get("a1_context"):
             raise ValueError("A1 context differs between slate and receipt")
         if semantic_slate_digest(bag, m, spectra, rows) != receipt["digests"].get(m["query_id"]):
@@ -231,6 +239,10 @@ def main(argv=None) -> int:
     dev = torch.device(args.device)
     amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, dev)
     model, _, _ = load_joint_v33_checkpoint(args.joint_ckpt, device=dev, fast_eval_kernels=True)
+    # Historical diagnostics deliberately replay archived proposals. They have
+    # no producer receipt and are never substituted for the current policy.
+    if receipt and model.joint_cfg.precursor_physics and model.joint_cfg.precursor_physics != receipt.get("precursor_physics"):
+        raise ValueError("Precursor physics differs between scoring inputs and checkpoint")
     if model.joint_cfg.a1_context != (receipt or {}).get("a1_context"):
         raise ValueError("A1 context differs between scoring inputs and checkpoint")
     ms = Heavy3CutMolStore(cache)
@@ -251,6 +263,8 @@ def main(argv=None) -> int:
             keep = [j for j, m in enumerate(metas) if m["query_id"] in requested]
             bags = [replace(bags[j], target=-1, bag_formula="") for j in keep]
             metas = [dict(metas[j], is_true=np.zeros_like(metas[j]["is_true"])) for j in keep]
+            if any(m.get("precursor_physics") is not None for m in metas):
+                raise ValueError("Versioned precursor physics requires a signed slate export")
         if not bags:
             continue
         uids = [m["query_id"] for m in metas]
@@ -283,6 +297,8 @@ def main(argv=None) -> int:
         raise ValueError("Missing or reordered query")
     summary = {
         "roster": roster,
+        "input_precursor_physics": (receipt or {}).get("precursor_physics"),
+        "trained_precursor_physics": model.joint_cfg.precursor_physics,
         "empty_support": empty,
         "checks": checks,
         "receipt_sha256": slate_file_sha256(root / "receipt.json") if receipt is not None else None,

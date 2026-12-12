@@ -22,7 +22,7 @@ VERSION = 2
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 STAGING_CKPT = "658d4cbbe5ac932845608634eff4e5011409bde87aba82e2043d33f2b91b18b2"
 FILES = ("digests.json", "report.json", "submission.csv", "digests.support.parquet")
-OPTIONS = {"scan_selection", "disable_alt_hyps", "isorefine_sampling"}
+OPTIONS = {"scan_selection", "disable_alt_hyps", "isorefine_sampling", "precursor_physics"}
 # The runner already checks the signed catalogue against all identity arrays.
 # These inputs also bind measurements, lookup contents, weights and sketches.
 SINGLE = (
@@ -182,6 +182,7 @@ def conditions(digest, report, assets):
             prov,
             training=False,
             disable_alt_hyps=policy["disable_alt_hyps"],
+            precursor_physics=policy.get("precursor_physics"),
             scan_selection=policy.get("scan_selection"),
         )
         observations.verify_recipe(binding, trained)
@@ -257,6 +258,7 @@ class Registration:
         *,
         scan_selection: str | None = None,
         disable_alt_hyps: bool = False,
+        precursor_physics: str | None = None,
         isorefine_sampling: str | None = None,
         assets: dict | None = None,
     ):
@@ -278,7 +280,13 @@ class Registration:
             "changed or incomplete query roster",
         )
         cfg = p["policy"]
-        check_precursor_policy(disable_alt_hyps, cfg, report)
+        check_precursor_policy(disable_alt_hyps, cfg, report, precursor_physics=precursor_physics)
+        require(
+            digest.get("precursor_physics") == precursor_physics
+            and ("precursor_physics" in digest) == (precursor_physics is not None)
+            and report["checkpoint_meta"].get("precursor_physics", precursor_physics) == precursor_physics,
+            "different precursor physics in digest or trained checkpoint",
+        )
         check_sampling(isorefine_sampling, cfg, report, len(ids))
         require(
             scan_selection in (None, "coverage-v1")

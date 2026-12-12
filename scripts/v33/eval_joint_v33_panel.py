@@ -1338,6 +1338,9 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         verify_train_truths=args.train_truth_ik14_file,
     )
 
+    if any(meta.get("precursor_physics") != model.joint_cfg.precursor_physics for meta in metas):
+        raise ValueError("Panel precursor physics differs from checkpoint")
+
     t_inf0 = time.perf_counter()
     cleared_res: dict[str, Any] = {}
     df_full = run_joint_inference(
