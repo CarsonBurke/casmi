@@ -31,6 +31,8 @@ def _cols(drawings):
     cols, lengths = graph._columns(drawings)
     for k, v in lengths.items():
         cols[k] = np.r_[0, v.cumsum()]
+    for column in cols.values():
+        column.setflags(write=False)
     return cols
 
 

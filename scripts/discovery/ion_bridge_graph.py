@@ -337,7 +337,7 @@ def parts(sid, *, names=None, graph=None, stats=None):
             cached += int(np.count_nonzero(row >= 0))
             locate += perf_counter() - begin
 
-            def run(span):
+            def run(span, batch=batch, row=row):
                 return _part(batch[span], row[span], graph, frag, own)
 
             blocks = [slice(i, i + BLOCK) for i in range(0, len(batch), BLOCK)]
