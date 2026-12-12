@@ -52,3 +52,52 @@ def test_emission_roundtrips_graph_and_preserves_skeleton():
     ptr = np.array([0, len(code)])
     assert export.literals(code, ptr, [0, 0], 1) == ["CCCC", "CCCC"]
     assert export.skeletons(code, ptr).tolist() == [skeleton_digest("CCCC")]
+
+
+def test_evidence_and_competition_conserve_mass_with_no_contact():
+    from casmi.inverse import completion_raw_rank as rank
+
+    class Constant:
+        @staticmethod
+        def logits(x):
+            return 0.0
+
+    prior = rank.evidence(np.array([2.0, 2.0, 2.0]), np.array([1, 2]), np.array([0.3, 0.7]))
+    np.testing.assert_allclose(prior, [0.3, 0.7])
+    db = np.log(np.array([0.6, 0.4]))
+    mass = np.array([[0.2, 0.3, 2, 0.4, 0.4, 1], [0.1, 0.2, 2, 0.0, 0.0, 0], [0.0, 0.0, 0, 0.6, 0.6, 1]])
+    new, vol = rank.compete(
+        db,
+        prior[:1],
+        [np.array([1.0, 2.0])],
+        np.array([2.0, 3.0, 4.0]),
+        np.zeros(3),
+        mass,
+        np.array([False, True, False]),
+        np.array([0, 3]),
+        Constant(),
+        Constant(),
+    )
+    np.testing.assert_allclose(vol.sum(1), 1.0)
+    np.testing.assert_allclose(np.exp(new).sum(1) * vol[:, 0], vol[:, 1])
+    assert np.isneginf(new[:, 1]).all()
+    assert np.isneginf(new[:4, 2]).all()
+    assert np.isfinite(new[4:, 2]).all()
+    assert vol[1, 1] == pytest.approx(0.15 * 0.3 * 0.2)
+    assert vol[5, 1] == pytest.approx(0.15 * 0.3 * 0.5)
+    assert vol[7, 2] == pytest.approx(0.15 * (1 - 0.3 * 0.5))
+
+
+def test_alias_resolution_keeps_catalogue_and_refills_boundary_ties():
+    from casmi.inverse import completion_raw_prefix as law
+
+    score = np.array([2.0, 0.5, 0.25, 0.25])
+    assert law.prefix(np.array([1.0]), score, depth=4).tolist() == [1, 0, 2, 3, 4]
+    old, new = law.ambiguous(
+        np.array([7, 8]), np.array([9, 1]), np.array([2, 3, 4, 5]), np.array([1, 11, 11, 13])
+    )
+    assert old.tolist() == [8]
+    assert new.tolist() == [2, 3, 4]
+    spellings = {2: "C", 3: "O", 4: "O", 5: "", 6: "N"}
+    assert law.rejected([2, 3, 4, 5, 6], [b"c"], {2: b"c", 3: b"o", 4: b"o"}, spellings) == [2, 4, 5]
+    assert law.prefix(np.empty(0), np.array([-np.inf])).size == 0
