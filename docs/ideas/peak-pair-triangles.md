@@ -34,3 +34,9 @@ Failure locus: review
 [Cleavage reader](../experiments/2026-12-12_discovery_cleavage-reader.md) ties each peak pair to a common separating bond. A peak-to-bond assignment receives other peak evidence for its directed fragment and its complement. Integrate over the competing assignments with a clutter event. The intervention preserves masses and peak support while disrupting links.
 
 Failure locus: pending
+
+### 2026-12-12: Evidence from 38852 and 38853
+
+The [directed event reader](../experiments/2026-12-12_discovery_cleavage-reader.md) gained .00409 [.00218,.00600] paired over single on 18,038 supplied-composition searches, with .00285 among owners whose rivals cover exactly the same observed peaks. Of the 2,490 rescues over the nonphysical transfer offset, only 115 displaced equal-coverage rivals.
+
+Failure locus: inputs. Only one-bond separations were represented. Competing equal signatures and historical natural products motivate higher-order fragments and chemical context across multiple roots.

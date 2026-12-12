@@ -18,3 +18,9 @@ For a bounded process, start at the terminal states and work backwards. Share tw
 The [ICEBERG source audit](../reports/iceberg-mechanics-2026-12-11.md) gives a concrete collision between two fragments of a single parent. This extends [spectral graph contrast](spectral-graph-contrast.md) with a condition for eliminating redundant work while retaining the information needed for later discrimination.
 
 ## Attempts
+
+### 2026-12-12: exact path coordinates for two-boundary assignments
+
+[Directed K2 incidence](../experiments/2026-12-12_discovery_ion-two-cut.md) keeps a linear number of directed boundary states per structure. Every consecutive loss and ring split recovers its product inventory by addition and subtraction. The representation preserves its two incoming links, even on symmetric cuts that emit coincident ions.
+
+Failure locus: pending

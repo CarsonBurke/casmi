@@ -92,3 +92,22 @@ All three point forecasts were too optimistic. Both changed paid @25 by +.006486
 | Ions, nominal only | 100 | 13 | 88 | 246 | 42 | 228 |
 
 For the acquisition-matched 169 pairs, RMS of half the sum of correct-direction margins (response) .00445/.00442 for pooled/ions, vs .01832/.01975 for half the difference (shared preference). The raw ion response is much weaker than its offset on this close subset. Both-correct counts fell well below forecast. Neither these diagnostics nor the observational FIT peer counts establish a ceiling. 38863 used 4.07 CPU-s, 1.340 GiB RSS and .577 GiB sampled anonymous. 38869 used 9.17 CPU-s, 2.421 GiB RSS and 1.758 GiB sampled anonymous.
+
+### 2026-12-12 · Are 256 sketch dimensions limiting the direct comparison?
+
+Records search on random projection and collision yielded no identical attempt. After 38869, test the underlying transferable signal before concluding the pressure on the first layer was unhelpful. Restrict to its 169 matched same-formula pairs. For a fixed candidate pair let d denote their unit-fingerprint difference in 9,216 dimensions. In the direct comparison compute the held-out response to d by projecting each of the 70,902 normalized FIT fingerprints on d, then centering within its own composition and family fold, then applying the exact observed-input ridge sufficient statistics. Repeat with P Pᵀ d for the original 256-coordinate sketch P in the same arithmetic. This order avoids constructing a 65,536 × 9,216 matrix. The two responses compare the unnormalized predictor, so both strict wins and directional rates remain invariant to a positive scalar per spectrum. Assignment can differ from the normalized-vector read in 38869. Reproduce the original sketch decisions within two pairs to allow for BF16 summation and promotion before interpreting. Diagnostic only with all prices frozen, no offers, learned fit or grade modified.
+
+Forecast 256→full improves directional count by 4–10 of 169 and assignment by 8–15. Unit fixture through cpujob 2 CPUs 4G, 37s, .002 CPU-h vs .001 CPU-h for imports and ~1 GiB RSS. Full CPU read 4 CPUs 5G cap, 124s. Forecast 50–176 CPU-s (.049 CPU-h) and 2.7 GiB peak RSS, ~1.9 GiB anonymous. Minimum .91 GB for authenticated raw inputs, ~.45 GiB imports, ~220 GFLOP dense target projections, ~38M ×338 nonzero products, plus the measured moments for 6,652,999 raw tuples. Compute only active query support for each cell. Use CPU here to avoid holding a GPU during repeated input validation. No persistent arrays.
+
+### 2026-12-12 · 38906 exact 9,216-coordinate check
+
+[Direct full contractions](../../scripts/discovery/trajectory_tied_exact.py) used all 70,902 FIT targets, immutable donor fold and composition, 326 distinct receivers and 11,616 active ion coordinates. The 256-dimensional control reproduced all four old strict-double and directional counts exactly. Rank crossings below are before applying the spectrum-specific positive saturation factor. The factor cannot change either endpoint's sign. The two variants share all inputs, response geometry, normalization of individual fingerprint vectors and signs. No neural training, control mixing or new candidate prices.
+
+| Measurement | Representation | Assignment /169 | Both | Direction | RMS response | RMS offset |
+|---|---|---:|---:|---:|---:|---:|
+| Pooled | Sketch | 116 | 15 | 89.5 | .01137 | .04861 |
+| Pooled | Full bits | 116 | 16 | 90 | .00750 | .02561 |
+| Raw ions | Sketch | 111 | 18 | 92 | .01788 | .07999 |
+| Raw ions | Full bits | 111 | 16 | 91 | .01313 | .04284 |
+
+The forecast large gain from avoiding the sketch failed. Offsets shrank in full coordinates, but still dominate the response. This limits the case for a larger sketch with this estimator. The direct arithmetic does not test end-to-end training on raw moments as independent features. 38904 all 22 trajectory fixtures passed in 3.73s pytest with .50 GiB anonymous. 38906 67.97 CPU-s, 2.003 GiB RSS and 1.556 GiB sampled anonymous. Only active receiver coordinates needed a dense covariance, avoiding the full 65,536 × 9,216 product.

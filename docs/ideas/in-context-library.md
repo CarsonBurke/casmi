@@ -37,3 +37,27 @@ Failure locus: training-signal, implementation (feeding bag-i `pair` Tanimoto in
 [Measured-neighbor assay](../experiments/2026-12-12_discovery_analog-memory.md) uses the same query-selected donor set for every candidate and a single allocation across conserved and shifted ions. The goal is to distinguish which part of an analog can transfer to a proposed graph. Exact-key retrieval is evaluated separately on cross-source measurements.
 
 Failure locus: pending
+
+### 2026-12-12: Family-routed measured support
+
+[38841](../experiments/2026-12-12_discovery_analog-memory.md) on 18,038 supplied-composition TRAIN decisions including all misses, with 70,902 authenticated FIT donors. Drawing vote .441477 RR@25 versus displaced .034489. The primary two-channel count adjustment of Structure reached .610969 from .576972 (+.033997 simultaneous family [.029884,.038110]), and the side-inventory adjustment .616100. On raw inputs only the transport experiment can establish applicability. Exact labelled port transfer is strongest standalone after localization but conditional effects favor the weaker inventory constraint. Simple shared paired-peak power carries most of the effect.
+
+Failure locus: comparison, inputs. Family withholding makes every exact bit match a rival. Strong analog coincidence can unfairly penalize an exact reference in this role. The conditional effects may be explained chiefly by candidate-only measured bridge agreement. The weaker aggregate evidence of atom identity omits rearrangements, multicut products and the 96-peak truncation.
+
+### 2026-12-12: Distinguish candidate support from genuinely transferred evidence
+
+[Anchor controls](../experiments/2026-12-12_discovery_analog-anchors.md) separate candidate-side incidence from conditioning on a matched spectrum and its exact donor chemistry. [Raw exposure](../experiments/2026-12-12_discovery_analog-raw.md) checks role integrity in the presence of multiple candidate compositions, reprocessed observations and carrier ambiguity.
+
+Failure locus: pending
+
+### 2026-12-12: Train reference-supported fragment odds with the physical model
+
+[Context reader](../experiments/2026-12-12_discovery_context-reader.md) tests measured conserved regions of a known neighbor in competition with a directed cleavage likelihood, and with the surrounding rooted chemistry visible to each endpoint.
+
+Failure locus: pending
+
+### 2026-12-12: Coupled conditional reader results
+
+[38973](../experiments/2026-12-12_discovery_context-reader.md) monotone donor support trained alongside physical events adds .00513 [.00311,.00716] on supplied formula. The much larger .0391 inventory read on Structure does not carry over intact. Both factors can recognize the same measured cleavage.
+
+Failure locus: none for a conditional increment. Generalization to raw menus and library sources remains open.

@@ -43,3 +43,9 @@ Failure locus: objective. Conditional search coverage alone supplies little info
 [Source calibration](../experiments/2026-12-12_discovery_rel-source-calibration.md) learns the likelihood of a whole offered list under indexed and unindexed truth using equal class weights on each training complement. A conditional probability of retained mass is fit to absent owners only. The additional 1,024 indexed owners cannot contribute any labels or statistics during training.
 
 Failure locus: pending
+
+### 2026-12-12: Calibrated odds and conditional success
+
+[38801](../experiments/2026-12-12_discovery_rel-source-calibration.md) learned a whole-set likelihood ratio and conditional success probability excluding each test family and separately each acquisition library plus related families. At observed TRAIN prevalence, held-family ΔRR@25 vs catalogue +.000682 [+.000208,+.001157] and held-library +.000503 [−.000093,+.001099]. Against frozen odds at the same prevalence the differences remain unresolved. At illustrative .15, source calibration lowered event NLL by .0778 and .0417 and improved RR vs catalogue by .00861 and .00675.
+
+Failure locus: inputs. On held libraries the single partition contrast still discriminated source better than the multivariate decision. The assigned probability of absence was similar on reached vs unreached owners. Learn from more independent source competitions and test the within-source conditional energy jointly with search.

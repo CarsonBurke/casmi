@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-early
-status: running
-result: unknown
+status: completed
+result: "38969/70 pricing 301M before cutoff raises prospective .52844→.54868 (+.02024 simultaneous [.01253,.02796]), 1,072→1,226 retained. Historical mixture .31005→.34799. No gain on Enveda-180."
 topics: inverse, retrieval-recall, formula-adduct, eval-protocol, kaggle-serving
 code: scripts/discovery/observed_early*.py, tests/test_discovery_observed_early*.py
 scratch: data/tmp/discovery_observed_early_20261212/
@@ -18,3 +18,51 @@ Hold frozen the 38664 joint logit, additive across public attributes, native ene
 Grade all arms with the original raw judge after sealing history, prospective and visible test. No test answers. The studies share exposed development panels with earlier runs. Report expected RR@25, first and paid, pruned recovery and previously correct firsts spoiled, paired family-resampled intervals across the contrasts and comparison of cumulative support widths. Primary contrasts are full vs held late-128 joint for 1,438 prospective and weighted .85 member/.15 masked history. Predict prospective +.018 to +.055 RR and ≥90 additional retained answers, historical +.025 to +.085 and ≥80 added answers. Public evidence should drive most recovery. Full joint could lose against an early public shortlist if tail graphs give outlier density under the compressed rooted score. Historical C3 remains unreachable. No board calibration or training.
 
 First measure a representative physical block profile and verify graph-code and feature arithmetic on real and adversarial drawing orders. CPU test and profile under cpujob, respectively 2 CPUs 3 GiB 33s, 4 CPUs 4 GiB 63s, ~3–7 CPU-s (.002 CPU-h) and 8–27 CPU-s (.0075 CPU-h), 1.1/2.3 GiB process RSS and .55/1.1 GiB anonymous vs import floor ~2s/.45 GiB plus four 65,536-record inflight graph and code panels. Profile all 2,683 owners' additive tables on the shared GPU via mlq and gpuscope at priority 2, 2 CPUs 3 GiB host / 3 GiB device and 25s. Keep the authenticated basis for CPU integration, ~176 MB. Forecast ~5–10 GPU-s, .003 CPU-h, 2.4 GiB process RSS, 1.5 GiB anonymous, .75 GiB device allocated vs ~3s authentication, CUDA and imports, .18 GB weights, .13 GB FP32 table and .17 GB result. Real work ~0.47 TFLOPs in the BF16 × BF16 to FP32 products followed by the radius-specific contraction. Full multi-role pass initially estimated .10 CPU-h and <7 GiB anonymous with shared 8 CPU grant, vs at least 10 GB decoded graph input, >10 billion integer bond transitions and 1.2 GB of owner corrections. Refine after profile and coordinate full run. No GPU for outcome reads.
+
+### 2026-12-12 · Projection and full sweep
+
+38844 passed the three graph hashing, aggregation and packed field tests. 38845 issued basis 6404f877, 4.62 CPU-s, 1.83 GiB RSS, 1.23 GiB anonymous and .713 GiB reserved device. 38851 matched 15,454 sampled old logits within 6.36e-6 and checked the projected graph and public features against their original operators across twenty disjoint full physical tiles. 1,310,720 structures, 36,563,604 atoms, 99,075,825 distinct codes and 5,242,880 exposures took 2.15 s with four CPUs. Summed stage times 4.04 s decoding, 2.55 s folding and .72 s applying. End to end 10.54 CPU-s, 1.51 GiB RSS and .976 GiB anonymous.
+
+Test the sparse output addressing under the same 2 CPU / 3 GiB / 33s envelope. For the full three-role joint sweep, expect .11–.16 CPU-h on 8 CPUs and a 175s CPUjob cap (2.15 s × 80M/1.31M × 4/8, signed bank and historical checks, output receipts and 50% contention). Expect 6 GiB RSS and <5 GiB anonymous at 9 GiB cap. Arithmetic floor at the measured rate ~410 CPU-s, resident minimum ~3 GiB for .6 GB input addresses, 1.57 GB output scores, .18 GB tables, import and inflight graph tiles. Compressing each owner into its own 16,384 words reduces 32 floating point additions per code into one scalar gather. Bind and authenticate all raw inputs and the historical exclusions before recording the 1.57 GB scratch tape. Retain prices until the oracle rank audit is complete.
+
+38899 five addressing tests passed. 38902 sealed [sweep](../../data/tmp/discovery_observed_early_20261212/sweep/receipt.json) a1ec5030. Global historical exclusions 264 physical and 104 curated affected rows had zero visible intersection in history. 66,439,031 distinct drawings, 1,620,286,448 atoms, 4,835,237,406 distinct rooted codes and 300,983,481 owner appearances. 28.90 s for projection on eight granted CPUs. Worker wall sums 84.46 s decoding, 97.74 s folding and 27.38 s applying, below the extrapolation with warm compiled kernels and fewer atoms per active structure (24.4 vs 27.9). Whole run 209.69 CPU-s (.058 CPU-h), 3.66 GiB RSS, 3.28 GiB anonymous. Keep the signed input-only sweep for independent formula pricing studies.
+
+Test gate parity including exact ties, alias removal, independent correction arms and empty supports under the 2 CPU / 3 GiB / 33s test budget. Issue three populations together with 2 CPUs, 6 GiB cap and 86s. Estimate 33–59 CPU-s (.016 CPU-h), 3.5 GiB RSS and 2 GiB anonymous vs ~16 s input verification, four passes of 301M 8-byte prices for linear selection per arm, ~1 GiB sparse bank tables and .5 GiB imports. Compact tape about 50 MB. Compare old decisions over every supported slot and measure any order changes. Require agreement of exact addresses at base cutoff. All new arm scoring retains the same additive full logit.
+
+### 2026-12-12 · Order lock and independent grade
+
+38924 first caught a hand-computed fixture expectation (joint leader should be the public winner at .921 over the graph winner at −.079). 38925 all five passed. 38931 locked [orders](../../data/tmp/discovery_observed_early_20261212/orders/receipt.json) 0254d786, exactly the old 339,876 addresses at late gating, all joint logits within 7.39e−6 and zero changed leaders. One top-25 ordering changed among the prospective 1,438. No duplicate key removals in any physical gate. Full pricing moves 53/1,412 active prospective, 63/845 historical and just 2/400 visible leaders. Retains 32,289/35,300, 18,269/21,125 and 9,647/10,000 original top-25 entries respectively. 19.48 process CPU-s, 3.76 GiB RSS and 1.59 GiB sampled anonymous. First changes do not reveal their direction. Nearly identical public-only and full churn suggests small graph-specific gains from expanding support.
+
+Grade under the signed comparison. Evaluate exact physical prefix recall by counting every stronger price and preceding exact tie, then the best existing price of the matching formula, the best within-formula rank and the answer's price components relative to its strongest original retained rival. Multiple physical answers use the best gate-specific rank. No new candidate generation or model choice. Also bound the gain of recovering all late misses and separate recovered hits from displaced incumbent hits, with the acquisition-source strata. Run fixture tests under the same 33s allocation. For each of the two eligible roles 2 CPUs, 6 GiB and 68s including prior score and owner verification. Expected 20–40 CPU-s (.011 CPU-h), 4 GiB RSS and 2 GiB anonymous vs ~12 CPU-s for signed opening, answer inventory, 1.5 GB streamed scalar terms, a linear pass per gate over offered rows and .8 GiB minimum mapped storage. No read of outcomes on the visible population.
+
+### 2026-12-12 · What changed with early admission
+
+38959 exposed two incorrect test expectations, an exact tie with an earlier representative and harmonic-number rounding in the judge. 38964 all four corrected fixture checks passed. [38969 prospective](../../data/tmp/discovery_observed_early_20261212/prospective_grade.json) 1621171f and [38970 historical](../../data/tmp/discovery_observed_early_20261212/history_grade.json) 4ed7d990 reproduce every previous late RR exactly. No offered answer had multiple physical representatives. All counts below include unsupported rows and the two panels keep their historical definitions. Grade CPU-s / RSS / anonymous GiB were 14.97 / 2.81 / 1.41 and 15.98 / 2.87 / 1.22. The raw admissions are also used by the formula and cleavage studies. Retain the [basis](../../data/tmp/discovery_observed_early_20261212/tables/receipt.json), signed scalar prices, orders and grades, 1,792,742,864 bytes total.
+
+| Gate, common joint final | Prospective RR | First | Paid | retained | Historical mixed RR | retained |
+|---|---:|---:|---:|---:|---:|---:|
+| Late | .52844 | .44367 | .71905 | 1,072 | .31005 | 367 |
+| Early public | .54869 | .45202 | .78790 | 1,222 | .34801 | 516 |
+| Early graph and ions | .52831 | .44159 | .72392 | 1,082 | .30897 | 375 |
+| Full | .54868 | .45202 | .78790 | 1,226 | .34799 | 517 |
+
+Full vs late paired RR +.02024 simultaneous 95% [.01253,.02796] across the six contrasts and +.03794 [.02217,.05371] historically (85% members and 15% masked). The point forecasts cover both. Full vs public −.000014 [−.000037,+.000009] and −.000018 [−.000060,+.000024]. Both end with full scoring. Public evidence accounts for nearly all the benefit of earlier gating under this model. These gates also rescale native energy by the fitted coefficient. They do not isolate the later effect of including or removing graph and ion features.
+
+Prospective full adds 157 answers, drops three, rescues 14 firsts and spoils two. New entries add .02221 aggregate RR, changes to surviving entries cost .00197, dropped truths had zero credit. On 1,367 without recorded training or v13 contact .53062 → .54924. Historical full adds 150 answers, loses none, rescues 15 firsts and spoils zero. The 238 masked remain unreachable. Historical C1 .31382 → .41377 and C2 .36914 → .40903. Among 238 originally pruned prospective answers, full RR is .13422. Of these the 14 promoted to first have +5.35 public, −3.74 native, −.38 graph and +.06 formula mean logit differences against the strongest early incumbent's original retained rival. The 81 absent from both menus have −.37 public, −7.02 native, −.47 graph, −.12 formula. Selected comparisons do not estimate independent feature effects.
+
+| Prospective source | late → full | retained late → full | rescued firsts | full same-formula RR |
+|---|---:|---:|---:|---:|
+| Enveda-180 | .65076 → .64995 | 636 → 647 | 0 | .65757 |
+| Enveda NP examples | .50219 → .54498 | 23 → 37 | 0 | .63636 |
+| GNPS | .39212 → .41797 | 239 → 313 | 4 | .50197 |
+| MassBank | .42810 → .48712 | 174 → 229 | 10 | .54845 |
+
+The visible panel changed 2/400 leaders, so transplanting the .02024 gain to a board forecast would overstate the evidence. The mechanism favors severe tail censoring of high-prior structures. The physical ranks show exactly where the next change must help.
+
+| Prospective owner count | ≤25 | ≤128 | ≤256 | ≤512 | ≤1,024 | ≤4,096 | Any proposed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original evidence | 904 | 1,072 | 1,160 | 1,214 | 1,244 | 1,292 | 1,310 |
+| Early public | 1,126 | 1,222 | 1,247 | 1,271 | 1,287 | 1,296 | 1,310 |
+| Full | 1,133 | 1,226 | 1,250 | 1,274 | 1,286 | 1,299 | 1,310 |
+
+After the gate, assigning the true structure its formula's highest existing retained price raises the achievable .71550 to .79995. Allowing all physical rows lifts this oracle to .83471. The absolute support is 1,310/1,438 = .91099. Conversely, granting only perfect formula knowledge while holding the unrestricted candidate scores fixed gives .59096 vs .54868. Same-formula ordering has much more headroom than reweighting formula masses in this state. For the late-pruned 238 the unrestricted same-formula grade is .25384, but the perfect-ordering oracle at existing formula prices is .72801. Apply physical cleavage and donor evidence on both policies, with independent controls on original slots. Improved evidence may itself warrant a pre-128 application.

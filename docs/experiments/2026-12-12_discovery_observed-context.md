@@ -1,0 +1,20 @@
+---
+date: 2026-12-12
+line: discovery
+arm: observed-context
+status: running
+result: unknown
+topics: inverse, architecture, analogs, eval-protocol, dev-panels
+code: scripts/discovery/observed_context*.py, tests/test_discovery_observed_context*.py
+scratch: data/tmp/discovery_observed_context_20261212/
+---
+
+## 2026-12-12 · Do learned local rates and donor evidence resolve competitors after real precursor search?
+
+Records search for observed-cleavage, context-grade and analog-raw found [38917/22](2026-12-12_discovery_observed-cleavage.md), [38973/74](2026-12-12_discovery_context-grade.md), [raw reference transport](2026-12-12_discovery_analog-raw.md) and [38969/70](2026-12-12_discovery_observed-early.md). Paired physical likelihood improved 1,438 raw prospective RR@25 from .52844 to .61536 and the historical 85/15 mixture from .31005 to .36680 on joint offsets. The context fit improved +.00497 on supplied compositions with transfer-only energy but +.00081 on joint. Of 13,245 alias pairs with newfound measured context, 868 reversals were right and 881 wrong. History effects changed with public priors. This suggests that compensated rate learning may matter more than representational capacity, and that adding donor terms can improve confidence only for some exposure regimes.
+
+Lock the four fits of 38948, identity 65644f27, before inspecting the raw answers. Use the exact isotope-aware retained physical incidence of 38905 and branch-specific precursor channels. Restore every candidate-conditioned physical logit to its owner and position before adding the frozen monotone conservation term. Preserve exact zeroes in unfilled positions. Test root, donor, context, conditional, and the context reader with endpoint or donor effects separately disabled. Use both transfer-only and public joint offsets on the original menus. Compare matched paired event scores to every result. Also evaluate on the [full early joint](2026-12-12_discovery_observed-cleavage-early.md) menus, reusing old physical scores and evaluating only added incidences plus one shared control per eligible owner. The likelihood is candidate-local with no cross-choice dependence. Require deterministic replay of the original implementation under identical batch boundaries. Measure divergence from the small set of rebatched controls. Report it separately if any. Do not replace a shared score with its rebatched copy.
+
+Primary context plus joint vs paired plus joint on all 1,438 prospective, and mixed historical .85 member plus .15 masked (845 total), paired simultaneous family bootstrap contrasts. No owner deletion, no test grades, no submission, no reserve. Estimate .622 and .368 for context vs paired .61536/.36680. Root .614/.362, donor .622/.372, conditional .619/.366. On transfer-only expect context +.010/.012 over paired. On early joint predict .640 and .405, with donor evidence worth +.004/.006 vs context with donors erased. The new comparison exposes all original masked zeroes and the 26 prospective unsupported owners. No blind board estimate.
+
+Budget CPU fixtures via cpujob 2 CPUs 3 GiB 33s, ~4–9 CPU-s and 1.4 GiB process RSS vs ~2s imports and .5 GiB anonymous. Profile historical raw parity and complete candidate-local physical inference under priority 2 mlq and gpuscope. Estimate 8–16 GPU-s and 9–19 CPU-s (.005 CPU-h) vs 38905 7.25 CPU-s for three smaller readers and twice as many incidence variants. Minimum ~3s imports, 2s signed reads, .4s device. Two CPUs, 4 GiB host (expected 1.8–2.5 anonymous, 3.1 RSS), 5 GiB device (expect 1.7–2.5 GiB vs .91 measured prior and .7 GiB of temporary topology), 32s cap. Deterministic algorithms and :4096:8 CUBLAS. Charge the profile's historical scores directly to the final physical issue on a passed parity test. Subsequent CPU-only postprocessing and paired grade forecast ~7–14 and 13–22 CPU-s respectively, .006 CPU-h each, 4 GiB cap, 2 CPUs and 44s per task, 2.9 GiB process RSS and 1.3 anonymous vs ~1 GiB working set and 5s signed read floor.

@@ -160,3 +160,15 @@ Failure locus: inputs
 [Dense-spectrum replication](../experiments/2026-12-11_v33_peak-replication.md) improved expected RR .01756 on 752 retained-answer questions, simultaneous [−.00090,+.03545]. The 194 dense cases improved .05951 [.02074,.09779].
 
 Failure locus: comparison. The fixed trained checkpoint failed its validation controls. This isolates evidence lost at allocation time, without proving a complete serving gain.
+
+### 2026-12-12: Measured bond assignment interventions
+
+[Cleavage audit](../experiments/2026-12-12_discovery_cleavage-audit.md) holds the learned model fixed and compares support-only, charge assignment, exposure normalization and missing-event sensitivity on two full menus. The central unresolved case is distinguishing equally compatible peak signatures after accounting for the cost of each proposed explanation.
+
+Failure locus: pending
+
+### 2026-12-12: Directed rates and candidate opportunity
+
+[38954/55](../experiments/2026-12-12_discovery_cleavage-audit.md) measured .70374→.61495 exchanging endpoint fields on supplied inventory rivals, vs .62046 for simple peak coverage. Historical np250 chains often gain many extra chances to explain peaks with one bridge.
+
+Failure locus: inputs. A bridge-only channel omits many valid fragmentation paths through cycles and the fitted negative integral did little to balance these extra opportunities among the observed first-place losses. A compensator intervention is needed before attributing causality.

@@ -37,3 +37,9 @@ Failure locus: pending
 [38553](../experiments/2026-12-12_discovery_rel-completion.md) on reused TRAIN with supplied composition and identical whole-graph calls moved exact coverage from 260 to 279 of 446. Six additional structures lie outside the original two-donor grammar. Methyl boundary recovered the same six. The conditioned arm's extra correct offers added 1.08 summed RR but its changed competitors cost 13.84 on answers both arms reached. The main failure in this implementation was the unchanged single network's ordering under its own rewrites. Retaining an endpoint made more exact keys available. The comparison leaves the value of the actual endpoint context uncertain.
 
 Failure locus: objective
+
+### 2026-12-12: From raw measurements to actual emitted molecules
+
+[Raw completion](../experiments/2026-12-12_discovery_rel-raw-completion.md) gives the inverse only measured acquisitions and a single FIT fragment vocabulary. Compare direct bridge completion and edits of ordered raw seeds against the existing catalogue-only order on both historical global exclusions and the prospective corpus.
+
+Failure locus: pending
