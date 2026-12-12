@@ -18,8 +18,8 @@ Runs three mandatory checks before pushing to Kaggle:
        inputs independently with panel numerics, then replay the serving scorer on those inputs.
      - Run the staged zip from raw queries, with a fresh store and no exported candidates.
        Require identical semantic inputs and >=0.99 top-25 overlap in every stratum, both
-       same-slate and raw. Keep the historical same-slate check and separately report
-       raw overlap against the older v8-seeded archive. Excludes masked-catalogue C3.
+       same-slate and raw. Also require the original same-slate and raw thresholds
+       for comparisons on the v8-seeded archive. Excludes masked-catalogue C3.
 """
 
 from __future__ import annotations
@@ -665,19 +665,24 @@ def _run_rule4_parity_30q(
         passed=raw["passed"] and valid["passed"] and semantic["passed"] and complete and not serve_rep["assembly_only"],
     )
 
-    # Historical scoring is isolated even from the offline production scorer. Keep its original
-    # same-slate threshold. Its raw overlap diagnoses how much policy changed since Forward-v8.
+    # Agreement between two builds of the current policy cannot validate the
+    # historical panel. Keep the panel's two original thresholds independently.
     historical_args = ["--historical-bags", str(eval_bags_dir), "--historical-uids", *[u for u, _ in chosen]]
     if issued_keys is not None:
         historical_args += ["--historical-keys", str(issued_keys)]
     historical = score("historical", historical_args)
     legacy_same, legacy_raw = _ranking_parity(chosen, historical["checks"], served)
+    current_ok = same["passed"] and raw["passed"]
+    historical_ok = legacy_same["passed"] and legacy_raw["passed"]
     return {
         "n_queries": len(chosen), "run_dir": str(p_dir), "assembly_report": assembly,
         "semantic_input_parity": semantic, "same_slate_scorer_parity": same, "raw_e2e_parity": raw,
         "historical_same_slate_scorer_parity": legacy_same,
-        "historical_raw_diagnostic": legacy_raw,
-        "passed": same["passed"] and raw["passed"] and legacy_same["passed"],
+        "historical_raw_parity": legacy_raw,
+        "current_policy_passed": current_ok,
+        "historical_panel_passed": historical_ok,
+        "masked_c3_covered": False,
+        "passed": current_ok and historical_ok,
     }
 
 
@@ -779,7 +784,10 @@ def main() -> int:
                 f"[v33-Gate2] Rule-4 30q: same_slate_ov25={r4_rep['same_slate_scorer_parity']['mean_top25_overlap']} "
                 f"(max_diff={r4_rep['same_slate_scorer_parity']['max_abs_diff_ll_total']}), "
                 f"raw_e2e_ov25={r4_rep['raw_e2e_parity']['mean_top25_overlap']} "
-                f"by_group={json.dumps(r4_rep['raw_e2e_parity']['by_group'])}",
+                f"by_group={json.dumps(r4_rep['raw_e2e_parity']['by_group'])}, "
+                f"current_policy_passed={r4_rep['current_policy_passed']}, "
+                f"historical_raw_ov25={r4_rep['historical_raw_parity']['mean_top25_overlap']}, "
+                f"historical_panel_passed={r4_rep['historical_panel_passed']}",
                 flush=True,
             )
 
@@ -795,11 +803,12 @@ def main() -> int:
         "rule4_parity_30q": r4_rep,
         "requested_passed": requested_passed,
         "all_passed": trained and requested_passed and complete,
+        "allow_promotion": False,
     }
     out_json = args.out_dir / "gate2_summary.json"
     out_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"[v33-Gate2] Saved summary to {out_json} | all_passed={summary['all_passed']}", flush=True)
-    return 0 if requested_passed and (trained or not complete) else 1
+    return 0 if summary["all_passed"] else 1
 
 
 if __name__ == "__main__":

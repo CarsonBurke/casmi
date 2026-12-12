@@ -280,16 +280,17 @@ def test_masks_only_accept_exact_unlabelled_reference_rows(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "wrong_input,legacy_same,passes", [(False, True, True), (True, True, False), (False, False, False)]
+    "wrong_input,legacy_same,legacy_raw",
+    [(False, True, True), (True, True, True), (False, False, True), (False, True, False)],
 )
 def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
     tmp_path,
     monkeypatch,
     wrong_input,
     legacy_same,
-    passes,
+    legacy_raw,
 ):
-    """Perfect production ranks cannot compensate for a changed input or a bad old same-slate score."""
+    """Perfect production ranks cannot compensate for changed inputs or either archive failure."""
     chosen = [(f"{group}-{i}", group) for group in gate._REPLAY_GROUPS for i in range(10)]
     uids = [u for u, _ in chosen]
     (tmp_path / "panel_meta.json").write_text('{"truth_key_by_uid": "forbidden"}')
@@ -364,7 +365,7 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
         if not historical:
             assert "--historical-uids" not in command
             assert "--historical-keys" not in command
-        ref = [f"other{i}" for i in range(25)] if historical else top
+        ref = [f"other{i}" for i in range(25)] if historical and not legacy_raw else top
         checks = dict.fromkeys(
             uids,
             dict(
@@ -391,8 +392,37 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
         python_bin="unused",
     )
     assert order == ["assembly", "offline", "raw", "historical"]
-    assert result["passed"] is passes
+    assert result["passed"] is (not wrong_input and legacy_same and legacy_raw)
+    assert result["current_policy_passed"] is (not wrong_input)
+    assert result["historical_panel_passed"] is (legacy_same and legacy_raw)
+    assert result["masked_c3_covered"] is False
     assert result["semantic_input_parity"]["passed"] is (not wrong_input)
     assert result["historical_same_slate_scorer_parity"]["passed"] is legacy_same
-    assert result["historical_raw_diagnostic"]["mean_top25_overlap"] == 0
+    assert result["historical_raw_parity"]["mean_top25_overlap"] == float(legacy_raw)
     assert result["raw_e2e_parity"]["mean_top25_overlap"] == 1
+
+
+def test_partial_replay_cannot_report_success(tmp_path, monkeypatch):
+    with gate.zipfile.ZipFile(tmp_path / "casmi_src.zip", "w"):
+        pass
+    monkeypatch.setattr(gate, "_resolve_templates_store", lambda *_: tmp_path)
+    monkeypatch.setattr(
+        gate, "_verify_contracts_isolated", lambda *args, **kw: {"passed": True, "ckpt_meta": {"step": 5}}
+    )
+    monkeypatch.setattr(
+        gate.sys,
+        "argv",
+        [
+            "gate2",
+            "--dataset-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(tmp_path),
+            "--skip-rule4",
+            "--skip-stress",
+            "--skip-raw-e2e",
+        ],
+    )
+    assert gate.main() == 1
+    report = json.loads((tmp_path / "gate2_summary.json").read_text())
+    assert report["requested_passed"] and not report["all_passed"] and not report["allow_promotion"]
