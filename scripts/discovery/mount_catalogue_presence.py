@@ -127,7 +127,10 @@ def frames(bank, idx, root, shards, manifest, workers, *, sample=None):
     raw_index = io.signed(bank / "index.npz", receipt["index"])
     with np.load(BytesIO(raw_index), allow_pickle=False) as z:
         offsets, raw, proof = z["off"], z["raw"], z["sha"]
-    inverse = io.invert(io.inverse(root), io.PHYSICAL)
+    db_to_row = io.inverse(root)
+    last = np.maximum.reduceat(db_to_row, np.arange(0, io.DB, io.SHARD))
+    inverse = io.invert(db_to_row, io.PHYSICAL)
+    del db_to_row
     axis = io.compact(idx)
     source = root / "fp.npy"
     if sample is None:
@@ -157,7 +160,7 @@ def frames(bank, idx, root, shards, manifest, workers, *, sample=None):
             # A mass boundary occasionally retreats after first crossing it.
             # Both neighboring shards must stay readable through the crossing.
             for prior in list(active):
-                if prior < right - 1:
+                if last[prior] < rows[0]:
                     del active[prior]
             for n in range(left, right + 1):
                 if n not in active:

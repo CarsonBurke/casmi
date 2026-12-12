@@ -93,3 +93,27 @@ def test_tampered_sidecar_and_frame_rejected(monkeypatch, tmp_path):
     monkeypatch.setattr(g.mount_zstd, "compress", lambda source: source)
     with pytest.raises(ValueError, match="frame 1"):
         g._frame(1, [], 0, (), (), [], (6, 6, "bad"))
+
+
+def test_mass_backstep_keeps_each_shard_through_last_use(monkeypatch):
+    # Physical tiles can return to a previous shard inside a mass interval.
+    dest = np.array([0, 1, 4, 5, 2, 3, 6, 7], np.int32)
+    loaded = []
+
+    def load(path, count, mode):
+        loaded.append(path.name)
+        return path.name
+
+    def frame(i, rows, base, a, b, edits, proof):
+        assert a == b == str(i % 2)
+        assert base == int(a) * 4
+        np.testing.assert_array_equal(dest[rows], [2 * i, 2 * i + 1])
+        return i
+
+    for name, value in {"SHARD": 4, "TILE": 2, "DB": 8, "PHYSICAL": 8}.items():
+        monkeypatch.setattr(g, name, value)
+    monkeypatch.setattr(g, "_load", load)
+    monkeypatch.setattr(g, "_frame", frame)
+    edits = np.empty((0, 4), np.int32)
+    assert list(g._frames(["0", "1"], dest, edits, range(4), 1)) == [0, 1, 2, 3]
+    assert loaded == ["0", "1"]

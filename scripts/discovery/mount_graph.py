@@ -177,6 +177,7 @@ def _frames(shards, db_to_row, edits, blocks, workers, *, sample=None):
         raise ValueError("invalid inverse catalogue")
     rows = _invert(db_to_row, PHYSICAL)
     boundaries = np.searchsorted(edits[:, 0], np.arange(len(blocks) + 1) * TILE)
+    last_tile = np.maximum.reduceat(db_to_row, np.arange(0, DB, SHARD)) // TILE
     active = {}
     pending = deque()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -188,7 +189,7 @@ def _frames(shards, db_to_row, edits, blocks, workers, *, sample=None):
             # This generation is mass-ordered with short permutations across
             # the cuts. Read a shard once, retaining both sides of an overlap.
             for old in list(active):
-                if old < a:
+                if last_tile[old] < i:
                     del active[old]
             for j in range(a, b + 1):
                 if j not in active:
