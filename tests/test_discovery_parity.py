@@ -40,3 +40,24 @@ def test_forbid_padding_and_missing_rows(tmp_path):
         write(bad)
         with pytest.raises(ValueError):
             read_predictions(path, ["x"])
+
+
+def test_model_mount_preserves_identity_and_version():
+    source = "org/name/pytorch/variant/1"
+    local = dict(
+        is_private=True,
+        enable_gpu=True,
+        enable_internet=False,
+        docker_image="image@sha256:abc",
+        model_sources=[source],
+    )
+    check_metadata(local, local | dict(model_sources=["org/name/PyTorch/variant/1"]))
+    for changed in [
+        "Org/name/pytorch/variant/1",
+        "org/name/other/variant/1",
+        "org/name/pytorch/Variant/1",
+        "org/name/pytorch/variant/2",
+        "org/name/pytorch/variant",
+    ]:
+        with pytest.raises(ValueError):
+            check_metadata(local, local | dict(model_sources=[changed]))

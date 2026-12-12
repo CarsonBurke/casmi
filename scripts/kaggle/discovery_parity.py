@@ -19,6 +19,15 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def model_source(path):
+    # Kaggle serializes the PyTorch enum in title case when pulling a script.
+    parts = path.split("/")
+    require(len(parts) == 5 and all(parts), "unversioned model mount")
+    if parts[2] == "PyTorch":
+        parts[2] = "pytorch"
+    return tuple(parts)
+
+
 def check_metadata(local, hosted):
     require(local["is_private"] is True and local["enable_internet"] is False, "unsafe local settings")
     require(local["enable_gpu"] is True and "@sha256:" in local["docker_image"], "unbound accelerator")
@@ -26,7 +35,10 @@ def check_metadata(local, hosted):
         if key == "code_file":
             continue  # Pull renames the script to the kernel slug.
         actual = hosted[key]
-        if isinstance(expected, list):
+        if key == "model_sources":
+            require(isinstance(actual, list) and isinstance(expected, list), "invalid model mounts")
+            expected, actual = [sorted(map(model_source, rows)) for rows in (expected, actual)]
+        elif isinstance(expected, list):
             expected, actual = sorted(expected), sorted(actual)
         require(actual == expected and type(actual) is type(expected), f"changed hosted {key}")
 
