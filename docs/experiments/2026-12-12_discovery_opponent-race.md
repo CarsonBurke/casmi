@@ -1,0 +1,24 @@
+---
+date: 2026-12-12
+line: discovery
+arm: opponent-race
+status: running
+result: unknown
+topics: training-recipe, neural-ranker, inverse
+code: scripts/discovery/opponent_race.py
+scratch: data/tmp/discovery_opponent_20261212/
+---
+
+## 2026-12-12: opponent-race (discovery)
+
+### 2026-12-12 · Matched competition design
+
+Search balanced rival found none. [41306](2026-12-12_discovery_atom-race.md) establishes exact conditional sampling correction for exponential races. [42000](2026-12-12_discovery_opponent-transfer.md) shows matching on atom, bridge and exclusive spectral current reduces discrimination of FIT contests from v13 on previously exposed cases, without any outcome labels. Test if a new, FIT-only nomination system replicating this kind of ambiguity improves *judgment*. Use only the predeclared balanced pair functional. Never use any fitted domain classifiers or measurements from exposed data to train, score or nominate FIT opponents.
+
+Freeze a four-alternative queue around the leading 39785 candidate on each owner before any FIT positives are read. Exclude other formulas. Score each rival as mean of atom-environment Dice and 1 mDa quantized bridge-side Dice, minus the sum of currents accounted for on only one side and .04 ln(ordinal rank), breaks ties by 39785 order. Every rate starts at rank^−.85 across all formulas. Add 1.5 to the leading offer when the queue is nonempty, then +.95, +.75, +.55, +.35 to the selected rivals. Keep positive exposure for every original alternative. Control uses original rates. Empty queue is unchanged. Recompute both races each pass. No answers, exposure features, panel-trained parameters, or classifier outputs in the clock table. Reuse 41994 FIT-only projected positions, fill only the rest via its exact path.
+
+Run identical shared nested full/major observation readers, strict sampling over all scans, blank external prior, eight choices (positive plus seven) with exact conditional log offsets at all three choice heads, K2 and decoder supervision. 61,952 FIT retained internal training, fixed 24 passes and select minimum full view-0 NLL on untouched 4,008 DB128 validation. Use all 128 options without race offsets there. [Nested](2026-12-12_discovery_atom-nested.md) has 23-way observed prices and a different family of negatives. [Horizon](2026-12-12_discovery_atom-horizon.md) includes additional deployment-only owners, so it cannot establish the causal effect of nomination.
+
+Predict +.004 on internal full-slate RR, and +.002 W1/.003 H1/.002 NP500 conditional increments added at .25 relative to unmodified rates, less on raw products. Also report exposed blind increments and direct posterior updates. Use frozen dynamic axis and 15-way grading with all missing owners retained. No promotion, protected data or submission. Validation cannot distinguish absence from unpaid because it is restricted to retained. No held or exposed role used in a FIT minibatch.
+
+CPU full queue projection 5G 2 CPU 82s .012 CPU-h 3.7 GiB RSS/~1 GiB anon. Minimum hash ~2.5 GiB, prior matched sample ~4.5 CPU-s in scope with overhead, additional 62,167 owners at ~.25 ms each. Output 4 bytes per query plus binding. CPU fixtures 3G 2 CPUs 38s .003 CPU-h 1 GiB RSS/.7 GiB anon vs ~.6 GiB imports. Profile via lead after review, 5G 2 CPUs 19 GiB device 106s, 37 GPU-s .012 CPU-h 3.2 GiB RSS/~2.1 GiB anon vs ~7s staging, 96 steps × ~15ms median and cold captures on every width. Prior 41907 and nested jointly bound graph and observation footprints. Full budget after profile.
