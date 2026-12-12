@@ -37,16 +37,16 @@ def predict(net, menu, views, table):
 
 
 @torch.inference_mode()
-def run(pin, profile=False):
-    root = Path("data/tmp/discovery_atom_endpoint_20261212")
-    spec = atom_lab.binding(reader, None)
+def run(pin, recipe=reader):
+    root = Path(f"data/tmp/discovery_atom_{recipe.NAME}_20261212")
+    spec = atom_lab.binding(recipe, None)
     proof = dict(fit=pin, binding=spec, issuer=digest(__file__))
     fit = read_receipt(root / "fit.json", pin)
     path = root / "model.pt"
     require(fit["binding"] == spec and digest(path) == fit["model"], "wrong fit")
     base.refit_model.configure()
     with usage.Scope() as scope:
-        net = reader.model()
+        net = recipe.model()
         net.load_state_dict(torch.load(path, weights_only=True, map_location="cpu"))
         net.eval().requires_grad_(False).cuda()
         axes = dict(base.menus.products(), w1=base.menus.w1())
@@ -68,24 +68,29 @@ def run(pin, profile=False):
                     primary[role] = dict(zip(issue.ARMS, outputs[:3], strict=True))
                     intervention[role] = dict(atom=outputs[3], ion=outputs[4], joint=outputs[5])
                 del views
-        require(spec == atom_lab.binding(reader, None) and proof["issuer"] == digest(__file__), "drift")
-        if not profile:
-            main = issue.publish("endpoint", axes, primary, proof)
-            print("sealed", main)
-            print(
-                "controls",
-                issue.publish(
-                    "endpoint_controls",
-                    axes,
-                    intervention,
-                    dict(proof, main=main, arms=dict(atom="erased", ion="swapped", joint="count")),
-                ),
-            )
+        require(spec == atom_lab.binding(recipe, None) and proof["issuer"] == digest(__file__), "drift")
+        main = issue.publish(recipe.NAME, axes, primary, proof)
+        print("sealed", main)
+        print(
+            "controls",
+            issue.publish(
+                recipe.NAME + "_controls",
+                axes,
+                intervention,
+                dict(proof, main=main, arms=dict(atom="erased", ion="swapped", joint="count")),
+            ),
+        )
     print(scope.report(), usage.process(), torch.cuda.max_memory_reserved() / 2**30)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fit", required=True)
+    parser.add_argument("--production", action="store_true")
     args = parser.parse_args()
-    run(args.fit)
+    if args.production:
+        from scripts.discovery import atom_grounded
+
+        run(args.fit, atom_grounded)
+    else:
+        run(args.fit)

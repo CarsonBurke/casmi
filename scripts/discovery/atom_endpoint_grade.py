@@ -47,19 +47,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("main")
     parser.add_argument("controls")
+    parser.add_argument("--production", action="store_true")
     args = parser.parse_args()
+    run = "grounded" if args.production else "endpoint"
     with usage.Scope() as scope, threadpool_limits(limits=1):
-        arms = issue.load("endpoint", args.main)
-        tests = issue.load("endpoint_controls", args.controls)
-        primary = json.loads((issue.directory("endpoint") / "receipt.json").read_bytes())["proof"]
-        proof = json.loads((issue.directory("endpoint_controls") / "receipt.json").read_bytes())["proof"]
+        arms = issue.load(run, args.main)
+        tests = issue.load(run + "_controls", args.controls)
+        primary = json.loads((issue.directory(run) / "receipt.json").read_bytes())["proof"]
+        proof = json.loads((issue.directory(run + "_controls") / "receipt.json").read_bytes())["proof"]
         require(
             proof == dict(primary, main=args.main, arms=dict(atom="erased", ion="swapped", joint="count")),
             "different assignment or checkpoint",
         )
         result = {role: compare(arms[role], tests[role]) for role in arms}
     issue.inputs.archive.publish(
-        issue.directory("endpoint_controls") / "grade.json",
+        issue.directory(run + "_controls") / "grade.json",
         scope,
         pins=vars(args),
         reports=result,

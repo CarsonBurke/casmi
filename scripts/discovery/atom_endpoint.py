@@ -20,9 +20,8 @@ MODULES = (bridges, physics, atom_strict, *atom_strict.MODULES, ion_bridge_match
 
 class Inputs:
     def __init__(self, table, physical):
-        require(len(physical.offsets) == len(table.atom_off), "different bridge graph axis")
         self.table = table
-        self.physical = physical
+        self.physical = physical.check(table)
 
     def lengths(self, positions):
         return self.table.lengths(positions)
