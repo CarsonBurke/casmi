@@ -137,3 +137,26 @@ def test_route_training_active_and_missing_targets():
         assert torch.isfinite(metrics).all()
         metrics[0].backward()
         assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in net.parameters())
+
+
+@pytest.mark.slow(reason="compile raw event assignment for issuer control")
+def test_frozen_interventions_do_not_change_weights():
+    from scripts.discovery import event_grade
+    from scripts.discovery import residual_background_issue as issue
+
+    assert event_grade.declaration(issue)[1] == ("chemistry", "cross")
+    (args, _), _ = _batch(fixture(1))
+    neighbors = yield_reader.cache(args[1])
+    net = model.Reader("chemistry").eval()
+    before = net(*args, neighbors)
+    without, erased = issue.interventions(net)
+    assert net.chemistry and not without.chemistry
+    for control in (without, erased):
+        for key, value in net.state_dict().items():
+            assert torch.equal(value, control.state_dict()[key])
+    assert torch.equal(before, net(*args, neighbors))
+    a = without(*args, neighbors)
+    b = erased(*args, neighbors)
+    assert torch.isfinite(a).all() and torch.isfinite(b).all()
+    assert not torch.equal(a, b) and not torch.equal(b, before)
+    issue.interventions.cache_clear()
