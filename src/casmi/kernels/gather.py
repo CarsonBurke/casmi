@@ -137,6 +137,11 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: boo
     return out
 
 
+@segment_sum.register_fake
+def _segment_sum_fake(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool = False) -> torch.Tensor:
+    return grad.new_empty((rows, grad.shape[1]))
+
+
 @segment_sum.register_kernel("cpu")
 def _segment_sum_cpu(grad: torch.Tensor, idx: torch.Tensor, rows: int, presorted: bool = False) -> torch.Tensor:
     """The same sums on the CPU (sequential `index_add_`: deterministic there), in fp32; `presorted` is checked."""

@@ -28,17 +28,146 @@ from torch.library import triton_op, wrap_triton
 
 from casmi.chem import ELECTRON
 from casmi.e2s.gpumatch import match
-from casmi.forward.data import ITEMS, M_H, M_H2O, MATCH_ABS, MATCH_PPM
+from casmi.forward.data import (
+    ITEMS,
+    ITEMS_V8,
+    ITEMS_V10,
+    LANE64_DC,
+    LANE64_DH_LOSS,
+    LANE64_DN,
+    LANE64_DO,
+    LANE64_NL_MASS_DELTA,
+    M_H,
+    M_H2O,
+    MATCH_ABS,
+    MATCH_PPM,
+)
 from casmi.forward.likelihood import mixture_likelihood
 
 N_ITEMS = tl.constexpr(ITEMS)
-ITEM_TILE = tl.constexpr(tr.next_power_of_2(ITEMS))
+ITEM_TILE = tl.constexpr(64)
 HYDROGEN = tl.constexpr(M_H)
 WATER = tl.constexpr(M_H2O)
 ELECTRON_MASS = tl.constexpr(ELECTRON)
 TOL_PPM = tl.constexpr(MATCH_PPM)
 TOL_ABS = tl.constexpr(MATCH_ABS)
 TWO_PI = tl.constexpr(2.0 * math.pi)
+
+# Compile-time constants for v10_64 neutral-loss lanes 42..63 (derived directly from casmi.forward.data).
+_NL_M_42 = tl.constexpr(float(LANE64_NL_MASS_DELTA[42]))
+_NL_M_43 = tl.constexpr(float(LANE64_NL_MASS_DELTA[43]))
+_NL_M_44 = tl.constexpr(float(LANE64_NL_MASS_DELTA[44]))
+_NL_M_45 = tl.constexpr(float(LANE64_NL_MASS_DELTA[45]))
+_NL_M_46 = tl.constexpr(float(LANE64_NL_MASS_DELTA[46]))
+_NL_M_47 = tl.constexpr(float(LANE64_NL_MASS_DELTA[47]))
+_NL_M_48 = tl.constexpr(float(LANE64_NL_MASS_DELTA[48]))
+_NL_M_49 = tl.constexpr(float(LANE64_NL_MASS_DELTA[49]))
+_NL_M_50 = tl.constexpr(float(LANE64_NL_MASS_DELTA[50]))
+_NL_M_51 = tl.constexpr(float(LANE64_NL_MASS_DELTA[51]))
+_NL_M_52 = tl.constexpr(float(LANE64_NL_MASS_DELTA[52]))
+_NL_M_53 = tl.constexpr(float(LANE64_NL_MASS_DELTA[53]))
+_NL_M_54 = tl.constexpr(float(LANE64_NL_MASS_DELTA[54]))
+_NL_M_55 = tl.constexpr(float(LANE64_NL_MASS_DELTA[55]))
+_NL_M_56 = tl.constexpr(float(LANE64_NL_MASS_DELTA[56]))
+_NL_M_57 = tl.constexpr(float(LANE64_NL_MASS_DELTA[57]))
+_NL_M_58 = tl.constexpr(float(LANE64_NL_MASS_DELTA[58]))
+_NL_M_59 = tl.constexpr(float(LANE64_NL_MASS_DELTA[59]))
+_NL_M_60 = tl.constexpr(float(LANE64_NL_MASS_DELTA[60]))
+_NL_M_61 = tl.constexpr(float(LANE64_NL_MASS_DELTA[61]))
+_NL_M_62 = tl.constexpr(float(LANE64_NL_MASS_DELTA[62]))
+_NL_M_63 = tl.constexpr(float(LANE64_NL_MASS_DELTA[63]))
+
+_NL_DC_42 = tl.constexpr(int(LANE64_DC[42]))
+_NL_DC_43 = tl.constexpr(int(LANE64_DC[43]))
+_NL_DC_44 = tl.constexpr(int(LANE64_DC[44]))
+_NL_DC_45 = tl.constexpr(int(LANE64_DC[45]))
+_NL_DC_46 = tl.constexpr(int(LANE64_DC[46]))
+_NL_DC_47 = tl.constexpr(int(LANE64_DC[47]))
+_NL_DC_48 = tl.constexpr(int(LANE64_DC[48]))
+_NL_DC_49 = tl.constexpr(int(LANE64_DC[49]))
+_NL_DC_50 = tl.constexpr(int(LANE64_DC[50]))
+_NL_DC_51 = tl.constexpr(int(LANE64_DC[51]))
+_NL_DC_52 = tl.constexpr(int(LANE64_DC[52]))
+_NL_DC_53 = tl.constexpr(int(LANE64_DC[53]))
+_NL_DC_54 = tl.constexpr(int(LANE64_DC[54]))
+_NL_DC_55 = tl.constexpr(int(LANE64_DC[55]))
+_NL_DC_56 = tl.constexpr(int(LANE64_DC[56]))
+_NL_DC_57 = tl.constexpr(int(LANE64_DC[57]))
+_NL_DC_58 = tl.constexpr(int(LANE64_DC[58]))
+_NL_DC_59 = tl.constexpr(int(LANE64_DC[59]))
+_NL_DC_60 = tl.constexpr(int(LANE64_DC[60]))
+_NL_DC_61 = tl.constexpr(int(LANE64_DC[61]))
+_NL_DC_62 = tl.constexpr(int(LANE64_DC[62]))
+_NL_DC_63 = tl.constexpr(int(LANE64_DC[63]))
+
+_NL_DHL_42 = tl.constexpr(int(LANE64_DH_LOSS[42]))
+_NL_DHL_43 = tl.constexpr(int(LANE64_DH_LOSS[43]))
+_NL_DHL_44 = tl.constexpr(int(LANE64_DH_LOSS[44]))
+_NL_DHL_45 = tl.constexpr(int(LANE64_DH_LOSS[45]))
+_NL_DHL_46 = tl.constexpr(int(LANE64_DH_LOSS[46]))
+_NL_DHL_47 = tl.constexpr(int(LANE64_DH_LOSS[47]))
+_NL_DHL_48 = tl.constexpr(int(LANE64_DH_LOSS[48]))
+_NL_DHL_49 = tl.constexpr(int(LANE64_DH_LOSS[49]))
+_NL_DHL_50 = tl.constexpr(int(LANE64_DH_LOSS[50]))
+_NL_DHL_51 = tl.constexpr(int(LANE64_DH_LOSS[51]))
+_NL_DHL_52 = tl.constexpr(int(LANE64_DH_LOSS[52]))
+_NL_DHL_53 = tl.constexpr(int(LANE64_DH_LOSS[53]))
+_NL_DHL_54 = tl.constexpr(int(LANE64_DH_LOSS[54]))
+_NL_DHL_55 = tl.constexpr(int(LANE64_DH_LOSS[55]))
+_NL_DHL_56 = tl.constexpr(int(LANE64_DH_LOSS[56]))
+_NL_DHL_57 = tl.constexpr(int(LANE64_DH_LOSS[57]))
+_NL_DHL_58 = tl.constexpr(int(LANE64_DH_LOSS[58]))
+_NL_DHL_59 = tl.constexpr(int(LANE64_DH_LOSS[59]))
+_NL_DHL_60 = tl.constexpr(int(LANE64_DH_LOSS[60]))
+_NL_DHL_61 = tl.constexpr(int(LANE64_DH_LOSS[61]))
+_NL_DHL_62 = tl.constexpr(int(LANE64_DH_LOSS[62]))
+_NL_DHL_63 = tl.constexpr(int(LANE64_DH_LOSS[63]))
+
+_NL_DN_42 = tl.constexpr(int(LANE64_DN[42]))
+_NL_DN_43 = tl.constexpr(int(LANE64_DN[43]))
+_NL_DN_44 = tl.constexpr(int(LANE64_DN[44]))
+_NL_DN_45 = tl.constexpr(int(LANE64_DN[45]))
+_NL_DN_46 = tl.constexpr(int(LANE64_DN[46]))
+_NL_DN_47 = tl.constexpr(int(LANE64_DN[47]))
+_NL_DN_48 = tl.constexpr(int(LANE64_DN[48]))
+_NL_DN_49 = tl.constexpr(int(LANE64_DN[49]))
+_NL_DN_50 = tl.constexpr(int(LANE64_DN[50]))
+_NL_DN_51 = tl.constexpr(int(LANE64_DN[51]))
+_NL_DN_52 = tl.constexpr(int(LANE64_DN[52]))
+_NL_DN_53 = tl.constexpr(int(LANE64_DN[53]))
+_NL_DN_54 = tl.constexpr(int(LANE64_DN[54]))
+_NL_DN_55 = tl.constexpr(int(LANE64_DN[55]))
+_NL_DN_56 = tl.constexpr(int(LANE64_DN[56]))
+_NL_DN_57 = tl.constexpr(int(LANE64_DN[57]))
+_NL_DN_58 = tl.constexpr(int(LANE64_DN[58]))
+_NL_DN_59 = tl.constexpr(int(LANE64_DN[59]))
+_NL_DN_60 = tl.constexpr(int(LANE64_DN[60]))
+_NL_DN_61 = tl.constexpr(int(LANE64_DN[61]))
+_NL_DN_62 = tl.constexpr(int(LANE64_DN[62]))
+_NL_DN_63 = tl.constexpr(int(LANE64_DN[63]))
+
+_NL_DO_42 = tl.constexpr(int(LANE64_DO[42]))
+_NL_DO_43 = tl.constexpr(int(LANE64_DO[43]))
+_NL_DO_44 = tl.constexpr(int(LANE64_DO[44]))
+_NL_DO_45 = tl.constexpr(int(LANE64_DO[45]))
+_NL_DO_46 = tl.constexpr(int(LANE64_DO[46]))
+_NL_DO_47 = tl.constexpr(int(LANE64_DO[47]))
+_NL_DO_48 = tl.constexpr(int(LANE64_DO[48]))
+_NL_DO_49 = tl.constexpr(int(LANE64_DO[49]))
+_NL_DO_50 = tl.constexpr(int(LANE64_DO[50]))
+_NL_DO_51 = tl.constexpr(int(LANE64_DO[51]))
+_NL_DO_52 = tl.constexpr(int(LANE64_DO[52]))
+_NL_DO_53 = tl.constexpr(int(LANE64_DO[53]))
+_NL_DO_54 = tl.constexpr(int(LANE64_DO[54]))
+_NL_DO_55 = tl.constexpr(int(LANE64_DO[55]))
+_NL_DO_56 = tl.constexpr(int(LANE64_DO[56]))
+_NL_DO_57 = tl.constexpr(int(LANE64_DO[57]))
+_NL_DO_58 = tl.constexpr(int(LANE64_DO[58]))
+_NL_DO_59 = tl.constexpr(int(LANE64_DO[59]))
+_NL_DO_60 = tl.constexpr(int(LANE64_DO[60]))
+_NL_DO_61 = tl.constexpr(int(LANE64_DO[61]))
+_NL_DO_62 = tl.constexpr(int(LANE64_DO[62]))
+_NL_DO_63 = tl.constexpr(int(LANE64_DO[63]))
 
 
 @tr.jit
@@ -77,12 +206,81 @@ def _mass(mass, j, charge, carrier, carrier_h):
 
 
 @tr.jit
-def _valid(m, dh, h, o, j, carrier, pmz):
+def _valid(m, dh, h, o, j, carrier, pmz, N_ITEMS_C: tl.constexpr = 42):
     return (
-        (j < N_ITEMS)
+        (j < N_ITEMS_C)
         & (o >= j // 2 % 3)
         & ((j % 2 == 0) | (carrier == carrier))
         & (h + dh >= 0)
+        & (m > 1.0)
+        & (m <= pmz + tl.maximum(TOL_PPM * 1.0e-6 * pmz, tl.full((), TOL_ABS, tl.float64)))
+    )
+
+
+@tr.jit
+def _nl64_params(j: tl.constexpr):
+    if j == 42:
+        return _NL_M_42, _NL_DC_42, _NL_DHL_42, _NL_DN_42, _NL_DO_42
+    elif j == 43:
+        return _NL_M_43, _NL_DC_43, _NL_DHL_43, _NL_DN_43, _NL_DO_43
+    elif j == 44:
+        return _NL_M_44, _NL_DC_44, _NL_DHL_44, _NL_DN_44, _NL_DO_44
+    elif j == 45:
+        return _NL_M_45, _NL_DC_45, _NL_DHL_45, _NL_DN_45, _NL_DO_45
+    elif j == 46:
+        return _NL_M_46, _NL_DC_46, _NL_DHL_46, _NL_DN_46, _NL_DO_46
+    elif j == 47:
+        return _NL_M_47, _NL_DC_47, _NL_DHL_47, _NL_DN_47, _NL_DO_47
+    elif j == 48:
+        return _NL_M_48, _NL_DC_48, _NL_DHL_48, _NL_DN_48, _NL_DO_48
+    elif j == 49:
+        return _NL_M_49, _NL_DC_49, _NL_DHL_49, _NL_DN_49, _NL_DO_49
+    elif j == 50:
+        return _NL_M_50, _NL_DC_50, _NL_DHL_50, _NL_DN_50, _NL_DO_50
+    elif j == 51:
+        return _NL_M_51, _NL_DC_51, _NL_DHL_51, _NL_DN_51, _NL_DO_51
+    elif j == 52:
+        return _NL_M_52, _NL_DC_52, _NL_DHL_52, _NL_DN_52, _NL_DO_52
+    elif j == 53:
+        return _NL_M_53, _NL_DC_53, _NL_DHL_53, _NL_DN_53, _NL_DO_53
+    elif j == 54:
+        return _NL_M_54, _NL_DC_54, _NL_DHL_54, _NL_DN_54, _NL_DO_54
+    elif j == 55:
+        return _NL_M_55, _NL_DC_55, _NL_DHL_55, _NL_DN_55, _NL_DO_55
+    elif j == 56:
+        return _NL_M_56, _NL_DC_56, _NL_DHL_56, _NL_DN_56, _NL_DO_56
+    elif j == 57:
+        return _NL_M_57, _NL_DC_57, _NL_DHL_57, _NL_DN_57, _NL_DO_57
+    elif j == 58:
+        return _NL_M_58, _NL_DC_58, _NL_DHL_58, _NL_DN_58, _NL_DO_58
+    elif j == 59:
+        return _NL_M_59, _NL_DC_59, _NL_DHL_59, _NL_DN_59, _NL_DO_59
+    elif j == 60:
+        return _NL_M_60, _NL_DC_60, _NL_DHL_60, _NL_DN_60, _NL_DO_60
+    elif j == 61:
+        return _NL_M_61, _NL_DC_61, _NL_DHL_61, _NL_DN_61, _NL_DO_61
+    elif j == 62:
+        return _NL_M_62, _NL_DC_62, _NL_DHL_62, _NL_DN_62, _NL_DO_62
+    else:
+        return _NL_M_63, _NL_DC_63, _NL_DHL_63, _NL_DN_63, _NL_DO_63
+
+
+@tr.jit
+def _mass_nl64(mass, charge, nl_m: tl.constexpr):
+    charge_f = charge.to(tl.float64)
+    sign_f = tl.where(charge_f > 0, 1.0, tl.where(charge_f < 0, -1.0, 0.0)).to(tl.float64)
+    m = mass + nl_m + sign_f * HYDROGEN - charge_f * ELECTRON_MASS
+    sign_i = tl.where(charge > 0, 1, tl.where(charge < 0, -1, 0))
+    return m, sign_i
+
+
+@tr.jit
+def _valid_nl64(m, sign_i, carbon, h, nitrogen, o, pmz, dc: tl.constexpr, dhl: tl.constexpr, dn: tl.constexpr, do: tl.constexpr):
+    return (
+        (carbon >= dc)
+        & (nitrogen >= dn)
+        & (o >= do)
+        & (h + sign_i - dhl >= 0)
         & (m > 1.0)
         & (m <= pmz + tl.maximum(TOL_PPM * 1.0e-6 * pmz, tl.full((), TOL_ABS, tl.float64)))
     )
@@ -130,6 +328,7 @@ def compact_match(
     *,
     edges: int,
     hits: int = 4,
+    n_items: int = ITEMS,
 ):
     """Run only the model-independent exact fp64 matching step (`_compact_op` on CUDA, `gpumatch.match` on CPU).
 
@@ -140,9 +339,11 @@ def compact_match(
         raise ValueError("edge capacity must be nonnegative")
     if not 1 <= hits <= 32:
         raise ValueError("hits must be between 1 and 32")
+    if n_items not in (ITEMS_V8, ITEMS_V10):
+        raise ValueError(f"Unsupported n_items={n_items}; expected {ITEMS_V8} or {ITEMS_V10}")
     rm = batch["row_mass"]
     if rm.device.type == "cpu":
-        fields, info = match(batch, edges, hits)
+        fields, info = match(batch, edges, hits, n_items=n_items)
         fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
         return (fields, info)
     geom = (
@@ -169,12 +370,22 @@ def compact_match(
     if any(x.requires_grad for x in geom):
         raise ValueError("matching geometry must be constant")
     R, Q, S = rm.numel(), batch["peak_mz"].numel(), batch["spec_valid"].numel()
-    if R * ITEMS >= 2**31:
+    if R * n_items >= 2**31:
         raise ValueError("item capacity exceeds int32 indexing")
     if min(R, Q, S) < 1:
         raise ValueError("static capacities must include dummy padding")
     if any(x.shape != (n,) for x, n in zip(geom, (R, R, R, R, S, S, S, S, S, Q, Q), strict=True)):
         raise ValueError("geometry/metadata shapes disagree with row, peak or spectrum capacities")
+    row_c, row_n = (batch.get("row_c"), batch.get("row_n")) if n_items == ITEMS_V10 else (None, None)
+    if n_items == ITEMS_V10:
+        if row_c is None or row_n is None:
+            raise ValueError("compact_match with n_items=64 requires batch['row_c'] and batch['row_n']")
+        if any(
+            x.dtype not in (torch.int32, torch.int64) or x.shape != (R,) or not x.is_contiguous()
+            or x.requires_grad or x.device != rm.device
+            for x in (row_c, row_n)
+        ):
+            raise ValueError("row_c and row_n must be constant contiguous (item_rows,) int32/int64 CUDA tensors")
     shift, cols = batch.get("row_shift"), batch.get("row_cols")
     if (shift is None) != (cols is None):
         raise ValueError("isotope sub-rows need both row_shift and row_cols")
@@ -199,6 +410,9 @@ def compact_match(
         hits,
         shift,
         cols,
+        n_items,
+        row_c,
+        row_n,
     )
 
 
@@ -220,11 +434,13 @@ def _packed_match_fallback(
     batch: dict[str, torch.Tensor],
     edges: int,
     min_edges_bucket: int,
+    *,
+    n_items: int = ITEMS,
 ) -> tuple[tuple, int, int, int, int]:
     """Exact packed-window fallback (`gpumatch.match(..., window_capacity=...)`) when a window exceeds 32 hits."""
     from casmi.e2s.gpumatch import _search
 
-    _, _, lo, hi, _, _, peak_real = _search(batch, MATCH_PPM, MATCH_ABS)
+    _, _, lo, hi, _, _, peak_real = _search(batch, MATCH_PPM, MATCH_ABS, n_items=n_items)
     total_win = int(torch.where(peak_real[:, None], (hi - lo).T, 0).sum().item())
     cap = max(1, total_win)
     cur_edges = max(1, int(edges))
@@ -232,7 +448,7 @@ def _packed_match_fallback(
     e_ov = 0
     h_ov = 0
     for _ in range(3):
-        fields, info = match(batch, cur_edges, window_capacity=cap)
+        fields, info = match(batch, cur_edges, window_capacity=cap, n_items=n_items)
         n_e = int(info["edges"].item())
         e_ov = int(info["edge_overflow"].item())
         h_ov = int(info["hit_overflow"].item())
@@ -265,6 +481,7 @@ def compact_match_exact(
     hits: int = 8,
     max_hits: int = 32,
     min_edges_bucket: int = 16384,
+    n_items: int = ITEMS,
 ) -> tuple[tuple, int, int, dict[str, int]]:
     """Run `compact_match` and retry with power-of-2 grown `(edges, hits)` if any overflow occurs.
 
@@ -280,7 +497,7 @@ def compact_match_exact(
     hit_retries = 0
 
     for _ in range(6):
-        match_tup = compact_match(batch, edges=cur_edges, hits=cur_hits)
+        match_tup = compact_match(batch, edges=cur_edges, hits=cur_hits, n_items=n_items)
         if len(match_tup) == 2:
             info = match_tup[1]
             n_e = int(info["edges"].item())
@@ -295,7 +512,7 @@ def compact_match_exact(
         if not need_e and not need_h:
             if h_ov > 0:
                 match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(
-                    batch, cur_edges, min_edges_bucket
+                    batch, cur_edges, min_edges_bucket, n_items=n_items
                 )
                 n_e = int(match_tup[1]["edges"].item()) if len(match_tup) == 2 else int(match_tup[5][0].item())
                 hit_retries += 1
@@ -321,7 +538,9 @@ def compact_match_exact(
             edge_retries += 1
 
     if h_ov > 0:
-        match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(batch, cur_edges, min_edges_bucket)
+        match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(
+            batch, cur_edges, min_edges_bucket, n_items=n_items
+        )
         n_e = int(match_tup[1]["edges"].item()) if len(match_tup) == 2 else int(match_tup[5][0].item())
         hit_retries += 1
         edge_retries += extra_e
@@ -388,6 +607,9 @@ def match_likelihood(
     On the CPU (tests, toy runs) it is `gpumatch.match` then `mixture_likelihood`, the reference it fuses, with the
     edge measurements rounded to float32 where BatchShape rounds them.
     """
+    n_items = int(row_logits.shape[1]) if row_logits.ndim == 2 else ITEMS
+    if n_items not in (ITEMS_V8, ITEMS_V10):
+        raise ValueError(f"row_logits second dimension must be {ITEMS_V8} or {ITEMS_V10}, got {row_logits.shape}")
     if row_logits.device.type == "cpu":
         if precomputed_match is not None:
             if not (isinstance(precomputed_match, tuple) and len(precomputed_match) == 2):
@@ -396,7 +618,7 @@ def match_likelihood(
             if fields["item_valid"].shape != (batch["row_mass"].numel(),) or fields["e_peak"].shape != (edges,):
                 raise ValueError("precomputed_match shapes disagree with batch row_mass / edges")
         else:
-            fields, info = match(batch, edges, hits)
+            fields, info = match(batch, edges, hits, n_items=n_items)
             fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
         out = mixture_likelihood(
             batch | fields, row_logits, t, offset_ppm, log_sigma_ppm, log_sigma_abs, per_peak=per_peak,
@@ -450,7 +672,7 @@ def match_likelihood(
     if shift is not None and any(x.dtype != dt or x.shape != (R,) or not x.is_contiguous() or x.requires_grad
                                  or x.device != row_logits.device for x, dt in ((shift, torch.float64), (cols, torch.int8))):
         raise ValueError("row_shift and row_cols must be constant contiguous (item_rows,) float64 and int8 tensors")
-    if R * ITEMS >= 2**31:
+    if R * n_items >= 2**31:
         raise ValueError("item capacity exceeds int32 indexing")
     if min(R, Q, S) < 1:
         raise ValueError("static capacities must include dummy padding")
@@ -461,8 +683,18 @@ def match_likelihood(
         raise ValueError("integer metadata requires int32 or int64")
     if args[9].dtype != torch.bool:
         raise ValueError("spec_valid must be bool")
-    if row_logits.shape != (batch["row_mass"].numel(), ITEMS):
-        raise ValueError("row_logits must have shape (item_rows, ITEMS)")
+    if row_logits.shape != (batch["row_mass"].numel(), n_items):
+        raise ValueError("row_logits must have shape (item_rows, n_items)")
+    row_c, row_n = (batch.get("row_c"), batch.get("row_n")) if n_items == ITEMS_V10 else (None, None)
+    if n_items == ITEMS_V10 and precomputed_match is None:
+        if row_c is None or row_n is None:
+            raise ValueError("match_likelihood with n_items=64 requires batch['row_c'] and batch['row_n']")
+        if any(
+            x.dtype not in (torch.int32, torch.int64) or x.shape != (R,) or not x.is_contiguous()
+            or x.requires_grad or x.device != row_logits.device
+            for x in (row_c, row_n)
+        ):
+            raise ValueError("row_c and row_n must be constant contiguous (item_rows,) int32/int64 CUDA tensors")
     if t.shape != (batch["peak_mz"].numel() if per_peak else batch["spec_valid"].numel(),):
         raise ValueError("noise gate shape disagrees with per_peak")
     if log_extra is not None:
@@ -506,6 +738,9 @@ def match_likelihood(
             hits,
             shift,
             cols,
+            n_items,
+            row_c,
+            row_n,
         )
     out, _, signal, *_ = _edge_op(
         row_logits,
@@ -547,11 +782,12 @@ def match_likelihood(
 
 @tr.jit
 def _edge_normalizer(
-    L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr, HAS_EXTRA: tl.constexpr
+    L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr, HAS_EXTRA: tl.constexpr,
+    N_ITEMS_C: tl.constexpr,
 ):
     s = tl.program_id(0)
     if s == S - 1:
-        z = tl.load(L + (R - 1) * N_ITEMS)
+        z = tl.load(L + (R - 1) * N_ITEMS_C)
         tl.store(Z + s, tl.where(z == -float("inf"), 0.0, z))
     else:
         start, end = tl.load(RP + s), tl.load(RP + s + 1)
@@ -560,9 +796,9 @@ def _edge_normalizer(
         top, total = tl.full((), -float("inf"), tl.float32), tl.full((), 0.0, tl.float32)
         for off in range(start, end, B):
             rr = off + r
-            bits = tl.load(IV + rr, rr < end, other=0)
-            ok = ((bits >> j) & 1) != 0
-            x = tl.load(L + rr * N_ITEMS + j, (rr < end) & (j < N_ITEMS), other=-float("inf"))
+            bits = tl.load(IV + rr, rr < end, other=0).to(tl.uint64, bitcast=True)
+            ok = (((bits >> j.to(tl.uint64)) & 1) != 0) & (j < N_ITEMS_C)
+            x = tl.load(L + rr * N_ITEMS_C + j, (rr < end) & (j < N_ITEMS_C), other=-float("inf"))
             x = tl.where(ok, x, -float("inf"))
             mx = tl.maximum(top, tl.max(tl.max(x, 1), 0))
             safe = tl.where(mx == -float("inf"), 0.0, mx)
@@ -729,14 +965,15 @@ def _edge_peak_backward(
 
 @tr.jit
 def _edge_row_backward(
-    L, IV, RS, Z, SUM, KEYS, ORDER, PTR, DE, DL, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr
+    L, IV, RS, Z, SUM, KEYS, ORDER, PTR, DE, DL, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr,
+    N_ITEMS_C: tl.constexpr,
 ):
     r = tl.program_id(0) * B + tl.arange(0, B)[:, None]
     j = tl.arange(0, 64)[None, :]
     s = tl.load(RS + r, r < R, other=S - 1).to(tl.int32)
     real = (r < R) & (s < S - 1)
-    bits = tl.load(IV + r, r < R, other=0)
-    valid = real & (((bits >> j) & 1) != 0) & (j < N_ITEMS)
+    bits = tl.load(IV + r, r < R, other=0).to(tl.uint64, bitcast=True)
+    valid = real & (((bits >> j.to(tl.uint64)) & 1) != 0) & (j < N_ITEMS_C)
     start = tl.load(PTR + r, r < R, other=0)
     end = tl.load(PTR + r + 1, r < R, other=0)
     end = tl.where(real, end, start)  # the dummy row owns all padded edges
@@ -748,11 +985,11 @@ def _edge_row_backward(
         key = tl.load(KEYS + pos, mask, other=0)
         edge = tl.load(ORDER + pos, mask, other=0)
         de = tl.load(DE + edge, mask, other=0.0)
-        acc += tl.where(mask & (j == key % N_ITEMS), de, 0.0)
-    x = tl.load(L + r * N_ITEMS + j, (r < R) & (j < N_ITEMS), other=-float("inf"))
+        acc += tl.where(mask & (j == key % N_ITEMS_C), de, 0.0)
+    x = tl.load(L + r * N_ITEMS_C + j, (r < R) & (j < N_ITEMS_C), other=-float("inf"))
     z, a = tl.load(Z + s), tl.load(SUM + s * 4)
     dl = acc - tl.exp(x - z) * a
-    tl.store(DL + r * N_ITEMS + j, tl.where(valid, dl, 0.0), (r < R) & (j < N_ITEMS))
+    tl.store(DL + r * N_ITEMS_C + j, tl.where(valid, dl, 0.0), (r < R) & (j < N_ITEMS_C))
 
 
 @triton_op("casmi::edge_likelihood", mutates_args={})
@@ -789,7 +1026,8 @@ def _edge_op(
     torch.Tensor,
     torch.Tensor,
 ]:
-    R, Q, S, E = logits.shape[0], ps.numel(), sv.numel(), ep.numel()
+    R, n_items = logits.shape[0], logits.shape[1]
+    Q, S, E = ps.numel(), sv.numel(), ep.numel()
     rp = torch.empty(S + 1, device=logits.device, dtype=torch.int32)
     pp = torch.empty_like(rp)
     ptr = torch.empty(Q + 1, device=logits.device, dtype=torch.int32)
@@ -798,7 +1036,7 @@ def _edge_op(
     wrap_triton(_ranges)[(tr.cdiv(S + 1, 128),)](rs, ps, rp, pp, R, Q, S, 128)
     wrap_triton(_edge_ranges)[(tr.cdiv(Q + 1, 128),)](ep, ptr, E, Q, 128)
     wrap_triton(_edge_normalizer)[(S,)](
-        logits, iv, rp, logits if extra is None else extra, z, R, S, 16, extra is not None
+        logits, iv, rp, logits if extra is None else extra, z, R, S, 16, extra is not None, n_items
     )
     wrap_triton(_edge_peaks)[(Q,)](
         logits,
@@ -830,7 +1068,7 @@ def _edge_op(
     if transpose:
         # Stable ordering fixes each item's accumulation at ascending peak id.
         keys, order = torch.sort(ei, stable=True)
-        boundaries = torch.arange(R + 1, device=logits.device, dtype=torch.int32) * ITEMS
+        boundaries = torch.arange(R + 1, device=logits.device, dtype=torch.int32) * n_items
         rowptr = torch.searchsorted(keys, boundaries, out_int32=True)
     else:
         keys = torch.empty(0, device=logits.device, dtype=torch.int32)
@@ -925,7 +1163,7 @@ def _edge_backward_op(
     )
     wrap_triton(_sum_segments)[(S,)](part, pp, sums, 4, 4, 128)
     wrap_triton(_edge_row_backward)[(tr.cdiv(R, 16),)](
-        logits, iv, rs, z, sums, keys, order, rowptr, de, dl, R, S, 16
+        logits, iv, rs, z, sums, keys, order, rowptr, de, dl, R, S, 16, logits.shape[1]
     )
     abs_domain = la.ndim == 1
     wrap_triton(_parameter_backward)[(D * 4 if abs_domain else D * 3 + 1,)](
@@ -973,6 +1211,8 @@ def _match_keys_bits(
     M,
     H,
     OXYGEN,
+    CARBON,
+    NITROGEN,
     RS,
     CHARGE,
     CARRIER,
@@ -987,6 +1227,7 @@ def _match_keys_bits(
     S: tl.constexpr,
     B: tl.constexpr,
     HAS_SHIFT: tl.constexpr,
+    N_ITEMS_C: tl.constexpr,
 ):
     r = tl.program_id(0) * B + tl.arange(0, B)
     s = tl.load(RS + r, r < R, other=S - 1).to(tl.int32)
@@ -995,26 +1236,38 @@ def _match_keys_bits(
     if tl.sum(real.to(tl.int32), 0) > 0:
         mass = tl.load(M + r, real, other=0.0)
         h, o = tl.load(H + r, real, other=0), tl.load(OXYGEN + r, real, other=0)
+        if N_ITEMS_C > 42:
+            carbon = tl.load(CARBON + r, real, other=0)
+            nitrogen = tl.load(NITROGEN + r, real, other=0)
         c, ca, ch, pmz = tl.load(CHARGE + s), tl.load(CARRIER + s), tl.load(CH + s), tl.load(PMZ + s)
         if HAS_SHIFT:
             shift = tl.load(SHIFT + r, real, other=0.0)
             cols = tl.load(COLS + r, real, other=-1).to(tl.int32)
-        for j in tl.static_range(N_ITEMS):
+        for j in tl.static_range(N_ITEMS_C):
             item = tl.full((), j, tl.int32)
-            ion, dh = _mass(mass, item, c, ca, ch)
-            # An isotope sub-row is capped as its monoisotopic row (`gpumatch.item_table`'s cap_shift).
-            if HAS_SHIFT:
-                # `gpumatch.item_table`'s `cols`: the column field (cols & 3; 2 either) and the plain-items bit (4).
-                field = cols & 3
-                plain = ((cols & 4) == 0) | ((item // 6 == 3) & (item // 2 % 3 == 0))
-                valid = (_valid(ion - shift, dh, h, o, item, ca, pmz) & real
-                         & ((cols < 0) | (((field == 2) | (item % 2 == field)) & plain)))
+            if j < 42:
+                ion, dh = _mass(mass, item, c, ca, ch)
+                if HAS_SHIFT:
+                    field = cols & 3
+                    plain = ((cols & 4) == 0) | ((item // 6 == 3) & (item // 2 % 3 == 0))
+                    valid = (_valid(ion - shift, dh, h, o, item, ca, pmz, N_ITEMS_C) & real
+                             & ((cols < 0) | (((field == 2) | (item % 2 == field)) & plain)))
+                else:
+                    valid = _valid(ion, dh, h, o, item, ca, pmz, N_ITEMS_C) & real
             else:
-                valid = _valid(ion, dh, h, o, item, ca, pmz) & real
+                nl_m, dc_j, dhl_j, dn_j, do_j = _nl64_params(j)
+                ion, sign_i = _mass_nl64(mass, c, nl_m)
+                if HAS_SHIFT:
+                    field = cols & 3
+                    plain = (cols & 4) == 0
+                    valid = (_valid_nl64(ion - shift, sign_i, carbon, h, nitrogen, o, pmz, dc_j, dhl_j, dn_j, do_j)
+                             & real & ((cols < 0) | (((field == 2) | (field == 0)) & plain)))
+                else:
+                    valid = _valid_nl64(ion, sign_i, carbon, h, nitrogen, o, pmz, dc_j, dhl_j, dn_j, do_j) & real
             bits |= tl.where(valid, tl.full((), 1, tl.uint64) << j, 0)
             tl.store(KEY + j * R + r, ion, real)
     bits = tl.where(r == R - 1, 1, bits)
-    tl.store(IV + r, bits, r < R)
+    tl.store(IV + r, bits.to(tl.int64, bitcast=True), r < R)
 
 
 @tr.jit
@@ -1112,8 +1365,8 @@ def _match_column_window(
     inside = candidate & _window_compare(
         key, upper[:, None], stride[:, None], uc[:, None], ui[:, None], FAST, True
     )
-    valid = tl.load(IV + r, inside, other=0)
-    ok = inside & (((valid >> j) & 1) != 0) & (key >= raw_lower[:, None]) & (key <= raw_upper[:, None])
+    valid = tl.load(IV + r, inside, other=0).to(tl.uint64, bitcast=True)
+    ok = inside & (((valid >> j.to(tl.uint64)) & 1) != 0) & (key >= raw_lower[:, None]) & (key <= raw_upper[:, None])
     bits = tl.sum(tl.where(ok, tl.full((), 1, tl.uint32) << h[None, :], 0), 1)
     extra = tl.load(KEY + j * R + lo + HIT, nonempty & (lo + HIT < end), other=float("inf"))
     over = nonempty & (lo + HIT < end) & _window_compare(extra, upper, stride, uc, ui, FAST, True)
@@ -1211,10 +1464,10 @@ def _match_column_counts(
 
 
 @tr.jit
-def _match_column_reduce(LO, BITS, COUNT, Q: tl.constexpr, HIT: tl.constexpr, B: tl.constexpr):
+def _match_column_reduce(LO, BITS, COUNT, Q: tl.constexpr, HIT: tl.constexpr, B: tl.constexpr, N_ITEMS_C: tl.constexpr):
     p = tl.program_id(0) * B + tl.arange(0, B)[None, :]
     j = tl.arange(0, ITEM_TILE)[:, None]
-    mask = (p < Q) & (j < N_ITEMS)
+    mask = (p < Q) & (j < N_ITEMS_C)
     bits = tl.load(BITS + j * Q + p, mask, other=0).to(tl.uint32)
     if HIT < 32:
         over = bits >> HIT
@@ -1250,17 +1503,18 @@ def _match_column_emit(
     HIT: tl.constexpr,
     BH: tl.constexpr,
     BP: tl.constexpr,
+    N_ITEMS_C: tl.constexpr,
 ):
     p = tl.program_id(0) * BP + tl.arange(0, BP)
     n = tl.load(COUNT + p * 2, p < Q, other=0)
     if tl.sum(n, 0) > 0:
         j, h = tl.arange(0, ITEM_TILE), tl.arange(0, BH)
-        mask = (p[:, None] < Q) & (n[:, None] > 0) & (j[None, :] < N_ITEMS)
+        mask = (p[:, None] < Q) & (n[:, None] > 0) & (j[None, :] < N_ITEMS_C)
         bits = tl.load(BITS + j[None, :] * Q + p[:, None], mask, other=0).to(tl.uint32)
         payload = bits & tl.full((), (1 << HIT) - 1, tl.uint32)
         lo = tl.load(LO + j[None, :] * Q + p[:, None], mask & (payload != 0), other=0) & 0x7FFFFFFF
         ok = (
-            (j[None, :, None] < N_ITEMS)
+            (j[None, :, None] < N_ITEMS_C)
             & (h[None, None, :] < HIT)
             & (((bits[:, :, None] >> h[None, None, :]) & 1) != 0)
         )
@@ -1273,7 +1527,7 @@ def _match_column_emit(
         ion = tl.load(KEY + j[None, :, None] * R + r, keep, other=0.0)
         mz = tl.load(MZ + p, p < Q, other=0.0)[:, None, None]
         tl.store(EP + pos, p[:, None, None], keep)
-        tl.store(EI + pos, r * N_ITEMS + j[None, :, None], keep)
+        tl.store(EI + pos, r * N_ITEMS_C + j[None, :, None], keep)
         tl.store(DM + pos, (mz - ion).to(tl.float32), keep)
         tl.store(EMZ + pos, mz.to(tl.float32), keep)
 
@@ -1295,19 +1549,26 @@ def _compact_op(
     hits: int,
     shift: torch.Tensor | None = None,
     cols: torch.Tensor | None = None,
+    n_items: int = ITEMS,
+    c: torch.Tensor | None = None,
+    n: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    if n_items not in (ITEMS_V8, ITEMS_V10):
+        raise ValueError(f"Unsupported n_items={n_items}; expected {ITEMS_V8} or {ITEMS_V10}")
+    if n_items > ITEMS_V8 and (c is None or n is None):
+        raise ValueError("_compact_op with n_items=64 requires row_c (c) and row_n (n)")
     R, Q, S = mass.numel(), mz.numel(), sv.numel()
     dev = mass.device
-    key = torch.empty((ITEMS, R), device=dev, dtype=torch.float64)
+    key = torch.empty((n_items, R), device=dev, dtype=torch.float64)
     iv = torch.empty(R, device=dev, dtype=torch.int64)
     rp = torch.empty(S + 1, device=dev, dtype=torch.int32)
-    lo = torch.empty((ITEMS, Q), device=dev, dtype=torch.int32)
+    lo = torch.empty((n_items, Q), device=dev, dtype=torch.int32)
     bits = torch.empty_like(lo)
     windows = torch.empty((6, Q), device=dev, dtype=torch.float64)
     flags = torch.empty(Q, device=dev, dtype=torch.uint8)
     count = torch.empty((Q, 2), device=dev, dtype=torch.int32)
     ep = torch.full((edges,), Q - 1, device=dev, dtype=torch.int32)
-    ei = torch.full((edges,), (R - 1) * ITEMS, device=dev, dtype=torch.int32)
+    ei = torch.full((edges,), (R - 1) * n_items, device=dev, dtype=torch.int32)
     dm = torch.zeros(edges, device=dev, dtype=torch.float32)
     emz = torch.full((edges,), 100.0, device=dev, dtype=torch.float32)
     wrap_triton(_match_ranges)[(tr.cdiv(S + 1, 128),)](rs, rp, R, S, 128)
@@ -1315,6 +1576,8 @@ def _compact_op(
         mass,
         h,
         o,
+        h if c is None else c,
+        h if n is None else n,
         rs,
         charge,
         carrier,
@@ -1329,13 +1592,14 @@ def _compact_op(
         S,
         128,
         shift is not None,
+        n_items,
         num_warps=4,
         enable_fp_fusion=False,
     )
     wrap_triton(_match_peak_windows)[(tr.cdiv(Q, 256),)](
         ps, mz, sv, windows, flags, Q, S, 256, enable_fp_fusion=False
     )
-    wrap_triton(_match_column_counts)[(tr.cdiv(Q, 128), ITEMS)](
+    wrap_triton(_match_column_counts)[(tr.cdiv(Q, 128), n_items)](
         key,
         iv,
         rp,
@@ -1353,7 +1617,7 @@ def _compact_op(
         num_warps=4,
         enable_fp_fusion=False,
     )
-    wrap_triton(_match_column_reduce)[(tr.cdiv(Q, 32),)](lo, bits, count, Q, hits, 32, num_warps=4)
+    wrap_triton(_match_column_reduce)[(tr.cdiv(Q, 32),)](lo, bits, count, Q, hits, 32, n_items, num_warps=4)
     ends = torch.cumsum(count[:, 0], 0, dtype=torch.int64)
     wrap_triton(_match_column_emit)[(tr.cdiv(Q, 2),)](
         key,
@@ -1372,6 +1636,7 @@ def _compact_op(
         hits,
         tr.next_power_of_2(hits),
         2,
+        n_items,
         num_warps=2,
         enable_fp_fusion=False,
     )

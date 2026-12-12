@@ -22,7 +22,9 @@ import os
 
 import torch
 import torch.nn.functional as F
+import triton
 from torch import nn
+from torch.library import triton_op, wrap_triton
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 from torch.utils.checkpoint import checkpoint as rematerialize
 
@@ -33,7 +35,14 @@ from casmi.kernels.dag_run_attention import (
     query_tile_for_head_dim,
     triton_dag_run_attention,
 )
-from casmi.kernels.gather import gather, segment_pool
+from casmi.kernels.gather import (
+    _BLOCK as _GATHER_BLOCK,
+    _block_finish_kernel,
+    _block_sums_kernel,
+    gather,
+    injective_gather,
+    segment_pool,
+)
 from casmi.kernels.run_attention import fp16_run_attention, run_attention_plan
 from casmi.transformer import ReLU2
 
@@ -183,9 +192,178 @@ def _flex_hybrid_dag_attention(
     return flex_attention(q, k, v, block_mask=mask)
 
 
+def _flex_dag_2h_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    kv_num_blocks: torch.Tensor,
+    kv_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Dynamic-length zero-atomic BF16 flex_attention for 2-type exact 128-bit DAG heads (h&1==0 child, h&1==1 parent)."""
+    n = q.shape[2]
+
+    def mask_mod(b, h, qi, ki):
+        same = run[qi] == run[ki]
+        lq, hq, lk, hk = lo[qi], hi[qi], lo[ki], hi[ki]
+        is_child = ((lk & ~lq) == 0) & ((hk & ~hq) == 0)
+        is_parent = ((lq & ~lk) == 0) & ((hq & ~hk) == 0)
+        ok = torch.where((h & 1) == 1, is_parent, is_child) | (qi == ki)
+        return same & ok
+
+    mask = BlockMask(
+        seq_lengths=(n, n),
+        kv_num_blocks=kv_num_blocks,
+        kv_indices=kv_indices,
+        full_kv_num_blocks=None,
+        full_kv_indices=None,
+        q_num_blocks=kv_num_blocks,
+        q_indices=kv_indices,
+        full_q_num_blocks=None,
+        full_q_indices=None,
+        BLOCK_SIZE=(BLOCK, BLOCK),
+        mask_mod=mask_mod,
+    )
+    return flex_attention(q, k, v, block_mask=mask)
+
+
 _flex_fast = compiled(_flex_run_attention, variants=16, fullgraph=True, dynamic=True)
 _flex_dag = compiled(_flex_dag_mask_attention, variants=16, fullgraph=True, dynamic=True)
 _flex_hybrid_dag = compiled(_flex_hybrid_dag_attention, variants=16, fullgraph=True, dynamic=True)
+_flex_dag_2h = compiled(_flex_dag_2h_attention, variants=16, fullgraph=True, dynamic=True)
+
+
+@triton_op("casmi::segment_sum_plan", mutates_args={})
+def _segment_sum_plan(
+    grad: torch.Tensor,
+    keys: torch.Tensor,
+    perm: torch.Tensor,
+    offsets: torch.Tensor,
+    rows: int,
+) -> torch.Tensor:
+    """`segment_sum` reusing precomputed `(keys, perm, offsets)` so `torch.sort` + `searchsorted` run once."""
+    if grad.device.type != "cuda":
+        keep = (keys >= 0) & (keys < rows)
+        return (
+            torch.zeros(rows, grad.shape[1], device=grad.device, dtype=torch.float32)
+            .index_add_(0, keys[keep], grad.float().index_select(0, perm[keep]))
+            .to(grad.dtype)
+        )
+    grad = grad.contiguous()
+    nnz, F = keys.shape[0], grad.shape[1]
+    blocks = triton.cdiv(nnz, _GATHER_BLOCK)
+    out = torch.zeros(rows, F, device=grad.device, dtype=grad.dtype)
+    partial = torch.empty(blocks, 2, F, device=grad.device, dtype=torch.float32)
+    block_f = min(64, triton.next_power_of_2(F))
+    if blocks:
+        grid = (blocks, triton.cdiv(F, block_f))
+        wrap_triton(_block_sums_kernel)[grid](
+            grad,
+            perm,
+            keys,
+            offsets,
+            out,
+            partial,
+            nnz,
+            rows,
+            F,
+            grad.stride(0),
+            out.stride(0),
+            1,
+            BLOCK=_GATHER_BLOCK,
+            BLOCK_F=block_f,
+        )
+        wrap_triton(_block_finish_kernel)[grid](
+            keys,
+            offsets,
+            out,
+            partial,
+            rows,
+            F,
+            out.stride(0),
+            BLOCK=_GATHER_BLOCK,
+            BLOCK_F=block_f,
+            BLOCK_B=16,
+        )
+    return out
+
+
+@_segment_sum_plan.register_fake
+def _segment_sum_plan_fake(
+    grad: torch.Tensor,
+    keys: torch.Tensor,
+    perm: torch.Tensor,
+    offsets: torch.Tensor,
+    rows: int,
+) -> torch.Tensor:
+    return grad.new_empty((rows, grad.shape[1]))
+
+
+@_segment_sum_plan.register_kernel("cpu")
+def _segment_sum_plan_cpu(
+    grad: torch.Tensor,
+    keys: torch.Tensor,
+    perm: torch.Tensor,
+    offsets: torch.Tensor,
+    rows: int,
+) -> torch.Tensor:
+    keep = (keys >= 0) & (keys < rows)
+    return (
+        torch.zeros(rows, grad.shape[1], dtype=torch.float32)
+        .index_add_(0, keys[keep], grad.float().index_select(0, perm[keep]))
+        .to(grad.dtype)
+    )
+
+
+class _SegmentPoolPlan(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        idx: torch.Tensor,
+        keys: torch.Tensor,
+        perm: torch.Tensor,
+        offsets: torch.Tensor,
+        rows: int,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(idx)
+        ctx.rows = rows
+        return _segment_sum_plan(x, keys, perm, offsets, rows)
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        (idx,) = ctx.saved_tensors
+        inside = (idx >= 0) & (idx < ctx.rows)
+        return (
+            grad.index_select(0, idx.clamp(0, ctx.rows - 1)) * inside[:, None].to(grad.dtype),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+class _GatherPlan(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        idx: torch.Tensor,
+        keys: torch.Tensor,
+        perm: torch.Tensor,
+        offsets: torch.Tensor,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(keys, perm, offsets)
+        ctx.rows = x.shape[0]
+        return x.index_select(0, idx)
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        keys, perm, offsets = ctx.saved_tensors
+        return _segment_sum_plan(grad, keys, perm, offsets, ctx.rows), None, None, None, None
 
 # Positive signed int64 mixing constants (< 2**63) for deterministic 128-bit mask hashing.
 _C1 = 0x517CC1B727220A95
@@ -304,6 +482,7 @@ class CascadeContext:
         dag_kv_indices: torch.Tensor | None = None,
         ragged_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
         triton_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        formula_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ):
         self.run = run
         self.comp_idx = comp_idx
@@ -325,6 +504,7 @@ class CascadeContext:
         self.dag_kv_indices = dag_kv_indices
         self.ragged_plan = ragged_plan
         self.triton_plan = triton_plan
+        self.formula_plan = formula_plan
 
     @classmethod
     def build(
@@ -371,12 +551,18 @@ class CascadeContext:
             & (n_in[cand] > 0)
             & (cand != arange)
         )
-        comp_idx = torch.where(has_comp, cand, torch.zeros_like(cand))
+        # Enforce strict self-inverse involution so injective_gather backward needs zero sort.
+        has_comp = has_comp & has_comp[cand] & (cand[cand] == arange)
+        comp_idx = torch.where(has_comp, cand, arange)
 
         # 2. Exact isomer-formula group counts (competing structural subgraphs for the same formula).
+        # Precompute (keys, perm, offsets) once per batch so all cascade layers skip redundant torch.sort().
         formula = frag_formula.long()
-        form_cnt = segment_pool(valid_f[:, None], formula, n_formulas)[:, 0]
-        other_cnt = (gather(form_cnt[:, None], formula)[:, 0] - valid_f).clamp(min=0.0)
+        f_keys, f_perm = torch.sort(formula, stable=True)
+        f_offsets = torch.searchsorted(f_keys, torch.arange(n_formulas + 1, device=dev, dtype=f_keys.dtype))
+        formula_plan = (f_keys, f_perm, f_offsets)
+        form_cnt = _segment_sum_plan(valid_f[:, None], f_keys, f_perm, f_offsets, n_formulas)[:, 0]
+        other_cnt = (form_cnt.index_select(0, formula) - valid_f).clamp(min=0.0)
         has_iso = valid & (other_cnt > 0.5)
         iso_denom = other_cnt.clamp(min=1.0)
 
@@ -458,7 +644,7 @@ class CascadeContext:
         ragged_plan = None
         triton_plan = None
         if use_dag_mask:
-            mask = None
+            mask = run_block_mask(run, same_run) if (exact_dag == "hybrid" and can_flex) else None
             dag_nb, dag_idx = run_all_partial_blocks(run) if can_flex else (None, None)
             if not can_flex and _can_triton_run_attn(dev, head_dim):
                 assert head_dim is not None
@@ -500,6 +686,7 @@ class CascadeContext:
             dag_kv_indices=dag_idx,
             ragged_plan=ragged_plan,
             triton_plan=triton_plan,
+            formula_plan=formula_plan,
         )
 
 
@@ -815,12 +1002,18 @@ def _cpu_run_attention(
 
 def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
     """Concatenate (h, cleavage complement M \\ f, leave-one-out same-formula isomer mean, struct_feat)."""
-    h_comp = gather(h, ctx.comp_idx) * ctx.has_comp[:, None].to(act)
+    h_comp = injective_gather(h, ctx.comp_idx, None) * ctx.has_comp[:, None].to(act)
     with torch.autocast(dev, enabled=False):
         hf = h.float()
         hf_valid = torch.where(ctx.valid[:, None], hf, torch.zeros_like(hf))
-        form_sum = segment_pool(hf_valid, ctx.formula, ctx.n_formulas)
-        iso_mean = (gather(form_sum, ctx.formula) - hf_valid) / ctx.iso_denom[:, None]
+        if ctx.formula_plan is not None:
+            f_keys, f_perm, f_offsets = ctx.formula_plan
+            form_sum = _SegmentPoolPlan.apply(hf_valid, ctx.formula, f_keys, f_perm, f_offsets, ctx.n_formulas)
+            form_gathered = _GatherPlan.apply(form_sum, ctx.formula, f_keys, f_perm, f_offsets)
+        else:
+            form_sum = segment_pool(hf_valid, ctx.formula, ctx.n_formulas)
+            form_gathered = gather(form_sum, ctx.formula)
+        iso_mean = (form_gathered - hf_valid) / ctx.iso_denom[:, None]
         h_iso = torch.where(ctx.has_iso[:, None], iso_mean, torch.zeros_like(iso_mean)).to(act)
     return torch.cat((h, h_comp, h_iso, ctx.struct_feat.to(act)), dim=-1)
 
@@ -906,80 +1099,119 @@ class FragmentCascadeBlock(nn.Module):
         h2 = self.ln2(x).to(act)
         q, k, v = self.qkv(h2).view(N, 3, H, hd).permute(1, 2, 0, 3)[:, None].unbind(0)
         del h2
-        if self.exact_dag == "hybrid":
+        split_hybrid_flex = self.exact_dag == "hybrid" and _can_flex_cascade(x.device) and ctx.mask is not None
+        if split_hybrid_flex:
             assert ctx.geo_feat is not None
             geo = ctx.geo_feat.to(act)
             dq = self.geo_q(geo).view(N, H // 2, hd).transpose(0, 1)[None]
             dk = self.geo_k(geo).view(N, H // 2, hd).transpose(0, 1)[None]
-            # Inject continuous geo ONLY into global heads (h & 3 in {2, 3}); DAG heads (0, 1) stay pure!
-            if H == 4:
-                q = torch.cat((q[:, :2], q[:, 2:] + dq), dim=1)
-                k = torch.cat((k[:, :2], k[:, 2:] + dk), dim=1)
-            else:
-                q_g = q.view(1, H // 4, 4, N, hd)
-                k_g = k.view(1, H // 4, 4, N, hd)
-                dq_g = dq.view(1, H // 4, 2, N, hd)
-                dk_g = dk.view(1, H // 4, 2, N, hd)
-                q = torch.cat((q_g[:, :, :2], q_g[:, :, 2:] + dq_g), dim=2).reshape(1, H, N, hd)
-                k = torch.cat((k_g[:, :, :2], k_g[:, :, 2:] + dk_g), dim=2).reshape(1, H, N, hd)
-        elif not self.exact_dag:
-            assert ctx.geo_feat is not None
-            geo = ctx.geo_feat.to(act)
-            q = q + self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
-            k = k + self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
             del geo
-        if self.qk_norm:
-            q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
-        if not self.exact_dag and self.ssmax and ctx.log_n_ratio is not None:
-            with torch.autocast(dev, enabled=False):
-                s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
-                q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
-                q = (q.float() * q_scale).to(v.dtype)
-
-        if self.exact_dag is True or self.exact_dag == "hybrid":
-            is_hybrid = self.exact_dag == "hybrid"
-            if _can_flex_cascade(x.device):
-                fn = _flex_hybrid_dag if is_hybrid else _flex_dag
-                a = fn(q, k, v, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
-            elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
-                a = triton_dag_run_attention(
-                    q[0].transpose(0, 1),
-                    k[0].transpose(0, 1),
-                    v[0].transpose(0, 1),
-                    ctx.triton_plan,
-                    lo=ctx.lo,
-                    hi=ctx.hi,
-                    exact_dag=self.exact_dag,
-                ).transpose(0, 1)[None]
+            if H == 4:
+                q_dag, q_glob = q[:, :2].contiguous(), (q[:, 2:] + dq).contiguous()
+                k_dag, k_glob = k[:, :2].contiguous(), (k[:, 2:] + dk).contiguous()
+                v_dag, v_glob = v[:, :2].contiguous(), v[:, 2:].contiguous()
             else:
-                a = _packed_dag_sdpa(q, k, v, ctx, hybrid=is_hybrid)
+                g = H // 4
+                q_g = q.view(1, g, 4, N, hd)
+                k_g = k.view(1, g, 4, N, hd)
+                v_g = v.view(1, g, 4, N, hd)
+                q_dag = q_g[:, :, :2].reshape(1, H // 2, N, hd)
+                k_dag = k_g[:, :, :2].reshape(1, H // 2, N, hd)
+                v_dag = v_g[:, :, :2].reshape(1, H // 2, N, hd)
+                q_glob = (q_g[:, :, 2:] + dq.view(1, g, 2, N, hd)).reshape(1, H // 2, N, hd)
+                k_glob = (k_g[:, :, 2:] + dk.view(1, g, 2, N, hd)).reshape(1, H // 2, N, hd)
+                v_glob = v_g[:, :, 2:].reshape(1, H // 2, N, hd)
+            del q, k, v, dq, dk
+            if self.qk_norm:
+                q_dag, k_dag = F.rms_norm(q_dag, (hd,)).to(v_dag.dtype), F.rms_norm(k_dag, (hd,)).to(v_dag.dtype)
+                q_glob, k_glob = F.rms_norm(q_glob, (hd,)).to(v_glob.dtype), F.rms_norm(k_glob, (hd,)).to(v_glob.dtype)
+            m = ctx.mask
+            a_dag = _flex_dag_2h(q_dag, k_dag, v_dag, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
+            a_glob = _flex_fast(
+                q_glob, k_glob, v_glob, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
+            )
+            del q_dag, k_dag, v_dag, q_glob, k_glob, v_glob
+            if H == 4:
+                a = torch.cat((a_dag, a_glob), dim=1)
+            else:
+                g = H // 4
+                a = torch.cat((a_dag.view(1, g, 2, N, hd), a_glob.view(1, g, 2, N, hd)), dim=2).reshape(1, H, N, hd)
+            del a_dag, a_glob
         else:
-            if ctx.ragged_plan is not None:
-                a = fp16_run_attention(
-                    q[0].transpose(0, 1).to(v.dtype), k[0].transpose(0, 1).to(v.dtype), v[0].transpose(0, 1),
-                    ctx.valid, *ctx.ragged_plan,
-                ).transpose(0, 1)[None]
-            elif _can_flex_cascade(x.device):
-                m = ctx.mask
-                a = _flex_fast(
-                    q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
-                )
-            elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
-                a = triton_dag_run_attention(
-                    q[0].transpose(0, 1),
-                    k[0].transpose(0, 1),
-                    v[0].transpose(0, 1),
-                    ctx.triton_plan,
-                    exact_dag=False,
-                ).transpose(0, 1)[None]
+            if self.exact_dag == "hybrid":
+                assert ctx.geo_feat is not None
+                geo = ctx.geo_feat.to(act)
+                dq = self.geo_q(geo).view(N, H // 2, hd).transpose(0, 1)[None]
+                dk = self.geo_k(geo).view(N, H // 2, hd).transpose(0, 1)[None]
+                # Inject continuous geo ONLY into global heads (h & 3 in {2, 3}); DAG heads (0, 1) stay pure!
+                if H == 4:
+                    q = torch.cat((q[:, :2], q[:, 2:] + dq), dim=1)
+                    k = torch.cat((k[:, :2], k[:, 2:] + dk), dim=1)
+                else:
+                    q_g = q.view(1, H // 4, 4, N, hd)
+                    k_g = k.view(1, H // 4, 4, N, hd)
+                    dq_g = dq.view(1, H // 4, 2, N, hd)
+                    dk_g = dk.view(1, H // 4, 2, N, hd)
+                    q = torch.cat((q_g[:, :, :2], q_g[:, :, 2:] + dq_g), dim=2).reshape(1, H, N, hd)
+                    k = torch.cat((k_g[:, :, :2], k_g[:, :, 2:] + dk_g), dim=2).reshape(1, H, N, hd)
+            elif not self.exact_dag:
+                assert ctx.geo_feat is not None
+                geo = ctx.geo_feat.to(act)
+                q = q + self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
+                k = k + self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
+                del geo
+            if self.qk_norm:
+                q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
+            if not self.exact_dag and self.ssmax and ctx.log_n_ratio is not None:
+                with torch.autocast(dev, enabled=False):
+                    s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
+                    q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
+                    q = (q.float() * q_scale).to(v.dtype)
+
+            if self.exact_dag is True or self.exact_dag == "hybrid":
+                is_hybrid = self.exact_dag == "hybrid"
+                if _can_flex_cascade(x.device):
+                    fn = _flex_hybrid_dag if is_hybrid else _flex_dag
+                    a = fn(q, k, v, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
+                elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
+                    a = triton_dag_run_attention(
+                        q[0].transpose(0, 1),
+                        k[0].transpose(0, 1),
+                        v[0].transpose(0, 1),
+                        ctx.triton_plan,
+                        lo=ctx.lo,
+                        hi=ctx.hi,
+                        exact_dag=self.exact_dag,
+                    ).transpose(0, 1)[None]
+                else:
+                    a = _packed_dag_sdpa(q, k, v, ctx, hybrid=is_hybrid)
             else:
-                a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid, plan=ctx.sdpa_plan)
-        del q, k, v
+                if ctx.ragged_plan is not None:
+                    a = fp16_run_attention(
+                        q[0].transpose(0, 1).to(v.dtype), k[0].transpose(0, 1).to(v.dtype), v[0].transpose(0, 1),
+                        ctx.valid, *ctx.ragged_plan,
+                    ).transpose(0, 1)[None]
+                elif _can_flex_cascade(x.device):
+                    m = ctx.mask
+                    a = _flex_fast(
+                        q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
+                    )
+                elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
+                    a = triton_dag_run_attention(
+                        q[0].transpose(0, 1),
+                        k[0].transpose(0, 1),
+                        v[0].transpose(0, 1),
+                        ctx.triton_plan,
+                        exact_dag=False,
+                    ).transpose(0, 1)[None]
+                else:
+                    a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid, plan=ctx.sdpa_plan)
+            del q, k, v
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
         del a
 
         # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)
-        if N > 262144 and not torch.compiler.is_compiling():
+        if not torch.compiler.is_compiling() and N > 262144:
             if not torch.is_grad_enabled():
                 for xs in x.split(262144):
                     xs.add_(self.ffn(self.ln3(xs).to(act)).float())
