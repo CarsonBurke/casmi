@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi.cache import generation_of
 from casmi.eval.replay import Judge, paired, require, roster
 from casmi.eval.transfer import checked, intervention_backtest, prior_sensitivity
 from casmi.usage import process
@@ -23,7 +24,10 @@ PINS = {
     "packer_meta": "c5b855226412f9048bdb7cd560648c5f23ae39dff026898eb1dbc884fa67b55e",
     "issued_keys": "d0e66bc4848222c3cf2f223e33f5c4597ed65a9316f49940b39351830d3ec8ee",
     "panel_meta": "6195be3350d09e12755e8d7b317d111873b0a8e9a69a6e4825752beb9e5d228b",
-    "evaluator": "5899743ed4713c0b8bcc77ef2343dc987ef2817a562bb0db415fe18fb22ac545",
+    "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
+    "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
+    "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
+    "evaluator": "9de23e82a26b993692a5fddc332225d9343f21c56424e2531b8c111d396115d9",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -91,6 +95,9 @@ def scoring_code(files: dict) -> dict[str, str]:
         "v33/async_pack.py",
         "forward/physics_v5.py",
         "molstore.py",
+        "cache.py",
+        "heavy_overlay.py",
+        "metric.py",
         "e2s/gpumatch.py",
         "e2s/kpack.py",
     }
@@ -101,12 +108,51 @@ def scoring_code(files: dict) -> dict[str, str]:
     return {name: item["sha256"] for name, item in files.items()}
 
 
+def panel_protocol(m: dict, report: dict) -> dict:
+    """Check the feature row space and effective gate and scoring settings."""
+    required = {"v13_C1": 48, "v13_C2": 559, "v13_C3": 405, "c3": 238, "all_1012": N_BAGS}
+    require(required.items() <= report["cell_counts"].items(), "changed panel denominator")
+    store = m.get("molecule_store")
+    require(
+        store
+        and store["n_rows"] == N_ROWS
+        and store["generation"]
+        and generation_of(Path(store["root"])) == store["generation"],
+        "missing or changed molecule row generation",
+    )
+    mode = m.get("scoring_mode")
+    require(
+        mode
+        and mode == report["scoring_mode"]
+        and mode["device"]
+        and type(mode["bf16"]) is bool
+        and mode["batch_size"] > 0
+        and mode["swap_permutations"] > 0
+        and isinstance(mode["swap_seed"], int),
+        "missing or inconsistent scoring mode",
+    )
+    require(Path(report["oof_parquet"]).resolve() == Path(m["oof"]["path"]).resolve(), "wrong score tape")
+    exposure = m.get("declared_training_exposure")
+    require(
+        exposure
+        and exposure == report["declared_training_exposure"]
+        and exposure["n_missing_identity"] == 0
+        and 0 <= exposure["n_shared_queries"] <= N_BAGS,
+        "incomplete training exposure audit",
+    )
+    return {
+        "scoring_mode": mode,
+        "molecule_generation": store["generation"],
+        "declared_training_exposure": exposure,
+    }
+
+
 def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
     raw = path.read_bytes()
     m = json.loads(raw)
     for name, pin in PINS.items():
         _verify_file(m[name], pin)
-    for name in ("policy_slate", "heavy_overlay_recipe"):
+    for name in ("anchor", "policy_slate", "policy_selector", "heavy_overlay_recipe"):
         if name in m:
             _verify_file(m[name])
     for name, expected in GROUPS.items():
@@ -116,7 +162,13 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
         for item in group:
             _verify_file(item)
     _verify_file(m["checkpoint"])
-    check_report(m, json.loads(_verify_file(m["report"]).read_bytes()))
+    report = json.loads(_verify_file(m["report"]).read_bytes())
+    check_report(m, report)
+    protocol = panel_protocol(m, report)
+    policy = report["training_policy"]
+    require(
+        (policy is not None) == ("policy_slate" in m) == ("policy_selector" in m), "missing policy inputs"
+    )
     rows = (
         pl.read_parquet(
             _verify_file(m["oof"]),
@@ -131,6 +183,14 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
         "receipt": hashlib.sha256(raw).hexdigest(),
         "versions": m["versions"],
         "scoring_code": scoring_code(m.get("scoring_code")),
+        "policy": None
+        if policy is None
+        else {
+            "top_k": policy["top_k"],
+            "selector": m["policy_selector"]["sha256"],
+            "slate": m["policy_slate"]["sha256"],
+        },
+        **protocol,
     }, rows
 
 
@@ -208,6 +268,16 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
     require(
         bindings["trial"]["scoring_code"] == bindings["control"]["scoring_code"], "different scoring code"
     )
+    for key in ("scoring_mode", "molecule_generation"):
+        require(bindings["trial"][key] == bindings["control"][key], f"different {key}")
+    # The optional K-subset comparison does not contribute to any graded
+    # score. Keep it comparable when both runs requested it.
+    if all(b["policy"] is not None for b in bindings.values()):
+        require(bindings["control"]["policy"] == bindings["trial"]["policy"], "different training policy")
+    same = (
+        bindings["trial"]["declared_training_exposure"] == bindings["control"]["declared_training_exposure"]
+    )
+    bindings = {name: dict(b, same_declared_training_exposure=same) for name, b in bindings.items()}
     return panel, cells, rr, bindings
 
 
@@ -227,7 +297,8 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
     result["historical_stress_only"] = {n: stress(data, result["scores"], n) for n in bindings}
     result["backtest"] = intervention_backtest(data)
     result["scope"] = (
-        "Adaptive fixed-slate development. v13 raw-window is an emulation. No serving or confirmation evidence."
+        "Adaptive fixed-slate development. v13 raw-window is an emulation. No serving or confirmation evidence. "
+        "Arm A masks are historical. Declared training overlap in bindings covers checkpoint identities only."
     )
     result["allow_promotion"] = False
     result["usage"] = process()

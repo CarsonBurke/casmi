@@ -127,8 +127,16 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
         ll_total=0.0, ll_phys=0.0, cleared_ll_total=0.0, cleared_ll_phys=0.0
     )
     stack = {
-        "a": {"checkpoint": "one", "versions": 1, "scoring_code": "x"},
-        "b": {"checkpoint": "two", "versions": 1, "scoring_code": "x"},
+        key: dict(
+            checkpoint=key,
+            versions=1,
+            scoring_code="x",
+            molecule_generation="origin",
+            scoring_mode={"bf16": False},
+            policy={"top_k": 4},
+            declared_training_exposure={"n_shared_queries": 0},
+        )
+        for key in ("a", "b")
     }
     monkeypatch.setattr(screen, "read_release", lambda path: (stack[path.name], rows))
     a, b = Path("a"), Path("b")
@@ -136,6 +144,19 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     np.testing.assert_array_equal(rr["trial"], [1.0])
     with pytest.raises(ValueError, match="same checkpoint"):
         screen.read_pair(tmp_path, a, a)
+    for key, value, error in (
+        ("molecule_generation", "rebuilt", "generation"),
+        ("scoring_mode", {"bf16": True}, "scoring_mode"),
+        ("policy", {"top_k": 8}, "training policy"),
+    ):
+        stack["b"][key] = value
+        with pytest.raises(ValueError, match=error):
+            screen.read_pair(tmp_path, a, b)
+        stack["b"][key] = stack["a"][key]
+    stack["b"]["declared_training_exposure"] = {"n_shared_queries": 1}
+    _, _, unchanged, bindings = screen.read_pair(tmp_path, a, b)
+    assert not bindings["trial"]["same_declared_training_exposure"]
+    np.testing.assert_array_equal(rr["trial"], unchanged["trial"])
     stack["b"]["scoring_code"] = "changed"
     with pytest.raises(ValueError, match="different scoring code"):
         screen.read_pair(tmp_path, a, b)

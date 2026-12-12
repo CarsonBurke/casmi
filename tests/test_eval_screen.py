@@ -172,3 +172,93 @@ def test_score_receipt_binds_scoring_implementation_not_just_dispatcher():
     code.pop("v33/bilateral_packer.py")
     with pytest.raises(ValueError, match="missing scoring code"):
         screen.scoring_code(code)
+
+
+def test_foreign_import_cannot_claim_local_checkout(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from scripts.v33.eval_joint_v33_panel import PanelInputs, bind_scoring_code
+
+    monkeypatch.setitem(sys.modules, "casmi.any_module", SimpleNamespace(__file__=str(tmp_path / "x.py")))
+    with pytest.raises(ValueError, match="Foreign scoring module"):
+        bind_scoring_code(PanelInputs())
+
+
+def test_packed_drawing_ids_require_actual_feature_rows(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.v33.eval_joint_v33_panel import PanelInputs, bind_molecule_rows
+
+    root = tmp_path / "cache"
+    (root / "index").mkdir(parents=True)
+    part = root / "index/000000000000.parquet"
+    pl.DataFrame(dict(smiles=["AA", "BC"], row=[0, 1])).write_parquet(part)
+    store = SimpleNamespace(root=root, status=[0, 1])
+    inputs = PanelInputs()
+    bags = [SimpleNamespace(cand_mc_rows=np.array([1, 0, 1]))]
+    metas = [dict(smiles=["BC", "AA", "BC"])]
+    binding = bind_molecule_rows(inputs, store, bags, metas)
+    assert binding["n_rows"] == 3
+    for rows in ([1, 1, 0], [0, 1, 0], [1, 0, 2], [1, 0, -1]):
+        bags[0].cand_mc_rows = np.array(rows)
+        with pytest.raises(ValueError, match="molecule rows"):
+            bind_molecule_rows(inputs, store, bags, metas)
+
+    monkeypatch.setattr(screen, "N_ROWS", 3)
+    m = dict(
+        molecule_store=binding,
+        oof={"path": "scores.parquet"},
+        scoring_mode=dict(device="cpu", bf16=False, batch_size=1, swap_permutations=3, swap_seed=17),
+        declared_training_exposure=dict(n_missing_identity=0, n_shared_queries=1, shared_queries_sha256="x"),
+    )
+    report = dict(
+        scoring_mode=m["scoring_mode"],
+        declared_training_exposure=m["declared_training_exposure"],
+        oof_parquet="scores.parquet",
+        cell_counts={"v13_C1": 48, "v13_C2": 559, "v13_C3": 405, "c3": 238, "all_1012": 1012},
+    )
+    assert screen.panel_protocol(m, report)["molecule_generation"] == binding["generation"]
+    with pytest.raises(ValueError, match="denominator"):
+        screen.panel_protocol(m, dict(report, cell_counts=dict(report["cell_counts"], c3=237)))
+    with pytest.raises(ValueError, match="score tape"):
+        screen.panel_protocol(m, dict(report, oof_parquet="wrong.parquet"))
+    with pytest.raises(ValueError, match="scoring mode"):
+        screen.panel_protocol(m, dict(report, scoring_mode=dict(m["scoring_mode"], swap_seed=1)))
+    with pytest.raises(ValueError, match="generation"):
+        screen.panel_protocol(dict(m, molecule_store=None), report)
+    # Appending rows preserves the earlier identities. A rebuild must fail.
+    pl.DataFrame(dict(smiles=["CC"], row=[2])).write_parquet(root / "index/000000000002.parquet")
+    inputs.verify()
+    screen.panel_protocol(m, report)
+    part.write_bytes(b"different generation")
+    with pytest.raises(ValueError, match="input changed"):
+        inputs.bind(part)
+    with pytest.raises(ValueError, match="generation"):
+        screen.panel_protocol(m, report)
+
+
+def test_exposure_pools_views_misses_and_only_positive_drawings():
+    from types import SimpleNamespace
+
+    from scripts.v33.eval_joint_v33_panel import declared_training_exposure
+
+    panel = {"truth_key_by_uid": {"x": "CANON", "y": "CANON", "z": "OTHER", "u": "NEW"}}
+    metas = [{"query_id": k} for k in "xyzu"]
+    metas[2]["truth_ik14"] = "rawMiss"
+    bags = [SimpleNamespace(target=-1) for _ in metas]
+    bags[0] = SimpleNamespace(target=0, cand_ik14=["alternate"])
+    frame = pl.DataFrame(
+        dict(
+            qid=list("xyzu"),
+            metric_key=["old", "else", "zz", "old"],
+            issued_key=["CANON", "else", "zz", "old"],
+            is_true=[1, 0, 0, 0],
+        )
+    )
+    result = declared_training_exposure(frame, panel, bags, metas, {"OLD", "RAWMISS"})
+    assert result["n_shared_queries"] == 3 and result["n_missing_identity"] == 0
+    assert declared_training_exposure(frame, panel, bags, metas, {"ALTERNATE"})["n_shared_queries"] == 2
+    changed = declared_training_exposure(frame, panel, bags, metas, {"CANON", "NEW"})
+    assert changed["n_shared_queries"] == 3
+    assert changed["shared_queries_sha256"] != result["shared_queries_sha256"]

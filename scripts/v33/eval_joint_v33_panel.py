@@ -24,6 +24,7 @@ runs ``eval()`` + ``torch.no_grad()`` over converted ``JointBagSpec`` shards on 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -48,6 +49,7 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
         sys.path.insert(0, _p)
 
 from casmi import receipt  # noqa: E402
+from casmi.cache import KeyedStore  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
 from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
 from casmi.metric import grouped_rr, place  # noqa: E402
@@ -137,10 +139,15 @@ class PanelInputs:
     def __init__(self) -> None:
         self.identities: dict[Path, list[int]] = {}
 
+    def watch(self, path: Path) -> None:
+        identity = receipt.raw_file_identity(path)
+        if self.identities.setdefault(path, identity) != identity:
+            raise ValueError(f"Panel input changed during evaluation: {path}")
+
     def bind(self, path: Path | None) -> dict[str, str] | None:
         if path is None:
             return None
-        self.identities[path] = receipt.raw_file_identity(path)
+        self.watch(path)
         return {"path": str(path.resolve()), "sha256": receipt.file_digest(path)["sha256"]}
 
     def verify(self) -> None:
@@ -152,11 +159,48 @@ class PanelInputs:
 def bind_scoring_code(inputs: PanelInputs) -> dict:
     """Pin both paths, including optional modules before they are imported lazily."""
     root = _WT_ROOT / "src" / "casmi"
-    paths = {root / p for p in ("molstore.py", "e2s/kpack.py", "e2s/gpumatch.py")}
+    paths = {root / p for p in (
+        "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py"
+    )}
     for package in ("v33", "forward"):
         paths.update((root / package).rglob("*.py"))
+    # An explicit CASMI_SRC/PYTHONPATH or an already-imported package can
+    # otherwise run a second checkout while the receipt hashes this one.
+    for name, module in tuple(sys.modules.items()):
+        if (name == "casmi" or name.startswith("casmi.")) and getattr(module, "__file__", None):
+            path = Path(module.__file__).resolve()
+            if not path.is_relative_to(root):
+                raise ValueError(f"Foreign scoring module {name}: {path}")
+            paths.add(path)
     # Record the code stack independently of which optional heads are active.
     return {p.relative_to(root).as_posix(): inputs.bind(p) for p in sorted(paths)}
+
+
+def bind_molecule_rows(
+    inputs: PanelInputs, store: MolStore, bags: Sequence[JointBagSpec], metas: Sequence[Mapping[str, Any]]
+) -> dict | None:
+    """Check positional feature IDs against the exact drawing, before inference.
+
+    A static array bundle has no SMILES index. It supports local diagnostics
+    but cannot establish the row provenance required by the paired screen.
+    """
+    rows = np.concatenate([b.cand_mc_rows for b in bags])
+    if rows.min() < 0 or rows.max() >= len(store.status):
+        raise ValueError("Panel refers to unavailable molecule rows")
+    if store.root is None:
+        return None
+    index = KeyedStore(store.root)
+    # Appends preserve all earlier row IDs. Watch the immutable generation
+    # marker rather than the changing size of the entire shared cache.
+    parts = index.index_parts()
+    if not parts:
+        raise ValueError("Missing panel molecule index")
+    inputs.watch(parts[0])
+    packed = pl.DataFrame({"smiles": [s for m in metas for s in m["smiles"]], "row": rows})
+    known = index.found(packed["smiles"])
+    if packed.join(known, on=["smiles", "row"], how="semi").height != packed.height:
+        raise ValueError("Panel molecule rows do not match the stored drawings")
+    return {"root": str(store.root.resolve()), "generation": index.generation(), "n_rows": packed.height}
 
 
 def _publish_file(path: Path, emit: Callable[[Path], None]) -> dict[str, str]:
@@ -318,6 +362,8 @@ def validate_panel_bags(
         if not qid or qid in seen:
             raise ValueError(f"Missing or duplicate query {qid!r}")
         seen.add(qid)
+        if "owner_id" in m and str(m["owner_id"]) != str(bag.owner_id):
+            raise ValueError(f"{qid}: acquisition owner does not match metadata")
         n = len(bag.cand_mc_rows)
         if n == 0 or (k_cap is not None and n > k_cap):
             raise ValueError(f"{qid}: {n} candidates cannot be scored under k_total={k_cap} without truncation")
@@ -480,7 +526,7 @@ def load_joint_checkpoint(
     model = model.to(device).eval()
 
     ck_meta = {
-        "ckpt_path": str(ckpt_path),
+        "ckpt_path": str(ckpt_path.resolve()),
         "used_ema": used_ema,
         "epoch": ck.get("epoch"),
         "step": ck.get("step"),
@@ -546,6 +592,8 @@ def scored_rows(metas: Sequence[Mapping[str, Any]], scores: Mapping[str, np.ndar
         if scores[k].shape != valid.shape:
             raise ValueError(f"Score array {k} misaligned with candidate mask")
         data[k] = scores[k][valid].astype(np.float32, copy=False)
+        if not np.isfinite(data[k]).all():
+            raise ValueError(f"Nonfinite panel score in {k} for a valid candidate")
     return pl.DataFrame(data)
 
 
@@ -638,8 +686,10 @@ def build_panel_cells(
     parsed_mids = [_mol_id_from_uid(u) for u in uids]
     if queries_path.is_file() and v13_path.is_file() and all(m is not None for m in parsed_mids):
         q_tbl = pl.read_parquet(queries_path, columns=["mol_id", "cls"]).with_row_index("qid")
+        rep = pl.read_parquet(v13_path, columns=["qid", "cls"]).unique()
+        if q_tbl["mol_id"].n_unique() != q_tbl.height or rep["qid"].n_unique() != rep.height:
+            raise ValueError("Ambiguous query or v13 class assignment")
         qid_of = dict(zip(q_tbl["mol_id"].to_list(), q_tbl["qid"].to_list(), strict=True))
-        rep = pl.read_parquet(v13_path, columns=["qid", "cls"])
         by_qid = {int(r["qid"]): str(r["cls"]) for r in rep.iter_rows(named=True)}
         for u, mid in zip(uids, parsed_mids, strict=True):
             assert mid is not None
@@ -650,7 +700,9 @@ def build_panel_cells(
                 v13_c2.append(u)
             elif cls_u == "C3":
                 v13_c3.append(u)
-    if not (v13_c1 or v13_c2 or v13_c3):
+            else:
+                raise ValueError(f"Missing or invalid v13 class for {u!r}")
+    else:
         # Fallback for synthetic / custom panels without v13 replay file.
         c3_set = set(c3_238)
         is_c1_meta = panel_meta.get("uid_is_c1", {})
@@ -997,12 +1049,38 @@ def compute_per_route_c3_truth_mrr(
     }
 
 
+def declared_training_exposure(
+    frame: pl.DataFrame, panel_meta: Mapping[str, Any], bags: Sequence[JointBagSpec],
+    metas: Sequence[Mapping[str, Any]], train_keys: set[str],
+) -> dict:
+    """Audit declared positive overlap after scoring, pooling aliases across views and misses."""
+    canonical = panel_meta.get("truth_key_by_uid", {})
+    raw = panel_meta.get("truth_ik14_by_uid", {})
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for bag, meta in zip(bags, metas, strict=True):
+        q = meta["query_id"]
+        aliases[q].update(k for k in (canonical.get(q), raw.get(q), meta.get("truth_ik14")) if k)
+        if bag.target >= 0 and bag.cand_ik14 is not None:
+            aliases[q].add(bag.cand_ik14[bag.target])
+    for q, issued, key in frame.filter(pl.col("is_true") == 1).select("qid", "issued_key", "metric_key").iter_rows():
+        aliases[q].update((issued, key))
+    trained = {k[:14] for k in train_keys}
+    hit = {q for q, keys in aliases.items() if any(str(k).strip().upper()[:14] in trained for k in keys)}
+    shared = {canonical[q] for q in hit if canonical.get(q)}
+    hit.update(q for q in aliases if canonical.get(q) in shared)
+    return {
+        "n_shared_queries": len(hit),
+        "n_missing_identity": sum(not keys for keys in aliases.values()),
+        "shared_queries_sha256": hashlib.sha256(json.dumps(sorted(hit)).encode()).hexdigest(),
+    }
+
+
 def _load_anchor_scores(
     anchor_path: Path,
     df_eval: pl.DataFrame,
     anchor_score_col: str | None = None,
 ) -> tuple[pl.DataFrame, str]:
-    """Left-join an anchor OOF parquet onto `df_eval` on `(qid, metric_key)`."""
+    """Require the same candidate census before quoting an anchor delta."""
     adf = pl.read_parquet(anchor_path)
     q_col = next((c for c in ("qid", "query_id", "uid") if c in adf.columns), None)
     if q_col is None or "metric_key" not in adf.columns:
@@ -1015,17 +1093,21 @@ def _load_anchor_scores(
         s_col = next((c for c in ("score", "ll_total", "ll_phys", "ll_fwd", "ll_fwd_sum") if c in adf.columns), None)
         if s_col is None:
             raise ValueError(f"Could not infer score column from {anchor_path}; pass --anchor-score-col")
+    drawings = [k for k in ("smiles", "issued_key") if k in adf.columns]
     sub = (
         adf.select(
             pl.col(q_col).cast(pl.String).alias("qid"),
             pl.col("metric_key").cast(pl.String).alias("metric_key"),
+            *drawings,
             pl.col(s_col).cast(pl.Float64).alias("anchor_score"),
         )
     )
-    by = ["qid", "metric_key"]
-    if sub.join(df_eval.select(by), on=by, how="anti").height:
-        raise ValueError("Anchor has keys outside this panel. Evaluate separate slates on the common roster")
-    joined = df_eval.join(sub, on=by, how="left", validate="1:1", maintain_order="left")
+    by = ["qid", "metric_key", *drawings]
+    joined = df_eval.join(sub, on=by, how="inner", validate="1:1", maintain_order="left")
+    if joined.height != sub.height or joined.height != df_eval.height:
+        raise ValueError("Anchor and panel require identical candidates. Evaluate separate slates on the common roster")
+    if joined["anchor_score"].null_count() or not joined["anchor_score"].is_finite().all():
+        raise ValueError("Missing or nonfinite anchor scores")
     return joined, f"anchor:{anchor_path.stem}:{s_col}"
 
 
@@ -1178,6 +1260,11 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         if slate_path.is_dir():
             slate_path = slate_path / "assembled_candidates.parquet"
         bindings["policy_slate"] = inputs.bind(slate_path)
+        selector = _WT_ROOT / "scripts/v33/build_joint_bags_from_slates.py"
+        functions = (select_topk_candidates, _bag_shuffle_seed)
+        if any(Path(f.__code__.co_filename).resolve() != selector for f in functions):
+            raise ValueError("Foreign training-policy selector")
+        bindings["policy_selector"] = inputs.bind(selector)
         policy_bags, policy_metas = training_policy_bags(bags, metas, slate_path, int(args.compare_train_top_k))
 
     key_map = args.issued_keys
@@ -1200,6 +1287,15 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("Specify --out-dir or at least one of --out-parquet / --out-json")
 
     ms, persistent = _panel_store(args.mol_store, conv_meta.get("mol_cache_root"), args.persistent_heavy_overlay)
+    bindings["molecule_store"] = bind_molecule_rows(inputs, ms, bags, metas)
+    bindings["scoring_mode"] = {
+        "device": device.type,
+        "bf16": use_bf16,
+        "batch_size": int(args.batch_size),
+        "swap_seed": int(args.seed) + 101,
+        "swap_permutations": int(args.swap_n_perms),
+        "persistent_heavy_overlay": persistent,
+    }
     if persistent:
         bindings["heavy_overlay_recipe"] = inputs.bind(ms.root / "heavy_3cut_v1" / "recipe.json")
     spectra = load_packed_spectra(spectra_path)
@@ -1230,8 +1326,12 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     inf_s = time.perf_counter() - t_inf0
 
     df_full = bind_issued_keys(df_full, key_rows, truth_keys)
+    bindings["declared_training_exposure"] = declared_training_exposure(df_full, panel_meta, bags, metas, train_ik14s)
 
     # Build panel cells & family map.
+    for name in ("panel_v1", "queries_parquet", "v13_replay"):
+        source = Path(getattr(args, name))
+        bindings[name] = inputs.bind(source if source.is_file() else None)
     cells = build_panel_cells(
         df_full,
         panel_meta,
@@ -1302,6 +1402,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     anchor_label = "ll_fwd"
     anchor_col = "ll_fwd"
     if args.anchor_parquet is not None:
+        bindings["anchor"] = inputs.bind(Path(args.anchor_parquet))
         df_eval, anchor_label = _load_anchor_scores(Path(args.anchor_parquet), df_eval, args.anchor_score_col)
         anchor_col = "anchor_score"
 
@@ -1622,13 +1723,15 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
 
     report: dict[str, Any] = {
         "checkpoint": ck_meta,
+        "declared_training_exposure": bindings["declared_training_exposure"],
+        "scoring_mode": bindings["scoring_mode"],
         "bags_path": str(bags_root),
         "spectra_path": str(spectra_path),
         "panel_meta_path": str(panel_meta_path) if panel_meta_path is not None else None,
         "anchor": anchor_label,
         "issued_keys": str(key_map) if key_map is not None else "source metric_key",
         "training_policy": policy_report,
-        "oof_parquet": str(out_parquet) if out_parquet is not None else None,
+        "oof_parquet": str(out_parquet.resolve()) if out_parquet is not None else None,
         "diagnostic_only": True,
         "n_bags": len(bags),
         "n_rows": int(df_full.height),

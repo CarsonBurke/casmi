@@ -539,6 +539,10 @@ def test_fail_closed_template_exclusions(toy_env, tmp_path):
 
 def test_end_to_end_convert_train_2steps_and_panel_eval(toy_env, tmp_path, monkeypatch):
     """End-to-end: convert synthetic eval_1012_v13cond -> train 2 steps -> eval panel + OOF parquet + gates."""
+    # The optional historical diagnostics must never fall through to the
+    # developer's real tapes when the synthetic fixture runs in a worktree.
+    monkeypatch.setattr(panel_eval, "DEFAULT_REACH_ORDER", tmp_path / "missing.parquet")
+    monkeypatch.setattr(panel_eval, "DEFAULT_V32_ROWS", tmp_path / "missing_v32.parquet")
     panel_in = tmp_path / "eval_panel_in"
     panel_in.mkdir(parents=True)
 
@@ -725,6 +729,7 @@ def test_end_to_end_convert_train_2steps_and_panel_eval(toy_env, tmp_path, monke
             "--queries-parquet", str(tmp_path / "nonexistent_queries.parquet"),
             "--v13-replay", str(tmp_path / "nonexistent_v13.parquet"),
             "--anchor-parquet", str(anchor_p),
+            "--compare-train-top-k", "3",
             "--train-truth-ik14-file", str(bags_dir / "train_truth_ik14.txt"),
             "--out-dir", str(eval_out),
             "--batch-size", "4",
@@ -741,6 +746,15 @@ def test_end_to_end_convert_train_2steps_and_panel_eval(toy_env, tmp_path, monke
     json_p = eval_out / "panel_eval.json"
     assert oof_p.is_file()
     assert json_p.is_file()
+    receipt = json.loads(oof_p.with_suffix(".receipt.json").read_text())
+    assert receipt["molecule_store"]["n_rows"] == 40
+    assert receipt["molecule_store"]["generation"] == mol_cache(toy_env["cache_root"]).generation()
+    assert receipt["scoring_mode"]["device"] == "cpu" and not receipt["scoring_mode"]["bf16"]
+    assert receipt["scoring_mode"]["swap_permutations"] == 1
+    assert receipt["declared_training_exposure"]["n_shared_queries"] == 8
+    assert receipt["anchor"]["path"] == str(anchor_p)
+    assert receipt["policy_selector"]["path"] == str(Path(converter.__file__).resolve())
+    assert report["training_policy"]["n_policy_rows"] == 24
 
     oof_df = pl.read_parquet(oof_p)
     assert tuple(oof_df.columns) == panel_eval.OOF_PARQUET_COLUMNS

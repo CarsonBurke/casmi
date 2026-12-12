@@ -255,3 +255,55 @@ def test_publication_rejects_output_collision(tmp_path):
     with pytest.raises(ValueError, match="overlap"):
         panel.publish_diagnostics(rows, report, pq, tmp_path / "ema.pt", inputs, bindings)
     assert (tmp_path / "ema.pt").read_text() == "ema.pt"
+
+
+def test_anchor_may_reorder_but_cannot_drop_or_replace_candidates(tmp_path):
+    frame = pl.DataFrame(
+        {"qid": ["q", "q", "r"], "metric_key": ["a", "b", "a"], "smiles": ["A", "B", "A"]}
+    )
+    anchor = frame.with_columns(score=pl.Series([3., 1., 2.]))
+    path = tmp_path / "anchor.parquet"
+    anchor.reverse().write_parquet(path)
+    joined, _ = panel._load_anchor_scores(path, frame)
+    assert joined["anchor_score"].to_list() == [3., 1., 2.]
+    for bad in (
+        anchor.slice(1),
+        anchor.head(2),
+        anchor.with_columns(smiles=pl.lit("B")),
+        anchor.with_columns(score=pl.Series([None, 1., 2.])),
+        anchor.with_columns(score=pl.Series([np.nan, 1., 2.])),
+    ):
+        bad.write_parquet(path)
+        with pytest.raises(ValueError, match="[Aa]nchor"):
+            panel._load_anchor_scores(path, frame)
+
+
+def test_same_width_wrong_acquisition_and_nonfinite_rival():
+    bag, meta, _ = _query()
+    with pytest.raises(ValueError, match="owner"):
+        panel.validate_panel_bags([replace(bag, owner_id="other")], [{**meta, "owner_id": "query"}])
+    names = ("ll_phys", "delta_ctx", "ll_total", "ll_fwd", "cleared_ll_phys", "cleared_ll_total")
+    scores = {k: np.zeros((1,8)) for k in names}
+    scores["cand_valid"] = np.ones((1,8), bool)
+    scores["ll_total"][0, 4] = -np.inf
+    with pytest.raises(ValueError, match="Nonfinite panel score"):
+        panel.scored_rows([meta], scores)
+
+
+def test_partial_or_conflicting_replay_cannot_shrink_class_denominator(tmp_path):
+    frame = pl.DataFrame(
+        {"qid": ["q:1", "q:2"], "is_true": [1, 0], "formula": ["C", "N"]}
+    )
+    query = tmp_path / "queries.parquet"
+    replay = tmp_path / "replay.parquet"
+    pl.DataFrame(dict(mol_id=[1, 2], cls=["C1", "C3"])).write_parquet(query)
+    paths = dict(panel_v1_path=tmp_path / "empty", queries_path=query, v13_path=replay)
+    complete = pl.DataFrame(dict(qid=[0, 1], cls=["C1", "C3"]))
+    complete.write_parquet(replay)
+    assert panel.build_panel_cells(frame, {}, **paths)["v13_C3"] == ["q:2"]
+    complete.head(1).write_parquet(replay)
+    with pytest.raises(ValueError, match="invalid v13 class"):
+        panel.build_panel_cells(frame, {}, **paths)
+    pl.concat([complete, complete.tail(1).with_columns(cls=pl.lit("C2"))]).write_parquet(replay)
+    with pytest.raises(ValueError, match="Ambiguous"):
+        panel.build_panel_cells(frame, {}, **paths)
