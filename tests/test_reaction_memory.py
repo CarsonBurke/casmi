@@ -60,3 +60,30 @@ def test_direction_is_a_conditional_ratio():
     np.testing.assert_allclose(x["direction"], np.log([1, 2, 0.5, 1]))
     np.testing.assert_allclose(x["collapsed"] + x["direction"], x["raw"])
     np.testing.assert_allclose(x["centered"] @ q[0], 0, atol=1.0e-14)
+
+
+def test_reaction_posterior_margin():
+    from scripts.discovery import reaction_memory_issue as issue
+
+    p = np.array([[0.1, 0.6, 0.2, 0.1], [0.1, 0.2, 0.6, 0.1]])
+    model = np.log(np.repeat(p[:, None, :], 2, axis=1))
+    u = np.ones(2, np.uint8)
+    score, pairs, diff = issue.contest_values.py_func(
+        np.array([0, 2]),
+        np.arange(2),
+        np.array([[100, 200], [100, 200]], np.float32),
+        u,
+        u,
+        u,
+        np.full_like(model, 0.25),
+        model,
+        model,
+        np.array([[0.75, 0.25, 0]]),
+        np.array([[0.5, 0.5, 0]]),
+    )
+    assert pairs == 1 and diff == 0
+    expected = np.array([0.25, -0.75, 0]) * np.log(3)
+    np.testing.assert_allclose(score[2, 0], expected)
+    np.testing.assert_allclose(score[5, 0], expected)
+    np.testing.assert_allclose(score[7, 0], -expected)
+    np.testing.assert_allclose(score[8, 0], 0, atol=1e-14)
