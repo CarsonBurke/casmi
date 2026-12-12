@@ -72,3 +72,7 @@ There is a sharper simultaneous constraint. To reach second from rank r, the cha
 ## What I would transfer
 
 Keep the breadth of retrieval. Send the attachment site and the peak correspondence into the same computation before reducing either. Keep the same candidate and chemical explanation across acquisitions. Compare one close alternative explicitly, preserve the full choice loss, and let a missing-answer path propose a new graph. A system that can afford to detect a decisive measurement should also permit that measurement to change first place. [Ranker design and falsifying tests](rank-bottleneck-2026-12-11.md#what-the-ranker-should-retain)
+
+### Source identity for the helper scripts
+
+SHA-256 prefixes of the text reviewed are `dc0d5d1e1405` (ice_runner.py), `5c4f74313ac5` (gl_runner.py), `ea390f5f2970` (gl_fuse.py), `fde22eff4a45` (neon_5neural_fusion.py) and `bd2067b94df8` (neon5_molgraph_fusion.py). Inspection was static. No public notebook, runner, prediction file or network weight was executed or imported into the solution.
