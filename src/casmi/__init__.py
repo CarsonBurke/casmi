@@ -5,7 +5,12 @@ import sys
 import warnings
 from pathlib import Path
 
-from casmi import compile_cache, numba_cache
+from casmi import _moved
+
+_moved.install()  # before any import of a module by its former name (`casmi._moved`), this file's own included
+
+# By former name: it imports before and after `casmi.lab.layout move`, which runs on a tree not yet moved.
+from casmi import compile_cache, numba_cache  # noqa: E402
 
 
 def _check_tree() -> None:

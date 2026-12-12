@@ -103,7 +103,10 @@ def frame_digest(frame: pl.DataFrame) -> str:
 
 def source_digests() -> dict[str, str]:
     """sha256 of the file of every loaded `casmi` module, by module name, and of the running script (`__main__`,
-    keyed by its module name under `-m`, else its file name), which `sys.modules` lists only as `__main__`."""
+    keyed by its module name under `-m`, else its file name), which `sys.modules` lists only as `__main__`. A module
+    is keyed by its current name: `sys.modules` lists a moved one under its former name too (`casmi._moved`)."""
+    from casmi import _moved
+
     out = {}
     for name, module in sorted(sys.modules.items()):
         path = getattr(module, "__file__", None)
@@ -111,7 +114,9 @@ def source_digests() -> dict[str, str]:
             continue
         if name == "__main__":
             spec = getattr(module, "__spec__", None)
-            name = spec.name if spec is not None else Path(path).name
+            name = _moved.canonical(spec.name) if spec is not None else Path(path).name
+        elif getattr(module, "__name__", name) != name:
+            continue  # a former name of a module listed under its own
         if name == "casmi" or name.startswith("casmi.") or module is sys.modules.get("__main__"):
             out[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     return out
@@ -135,7 +140,12 @@ def receipt(inputs: Mapping[str, Path | Iterable[Path]], config: Mapping[str, An
 
 
 def differences(stored: Mapping[str, Any], current: Mapping[str, Any], prefix: str = "") -> list[str]:
-    """Dotted keys at which two receipts differ."""
+    """Dotted keys at which two receipts differ. A module is compared by its current name, so a receipt written
+    before a module moved (`casmi._moved`) still matches its unchanged bytes."""
+    from casmi import _moved
+
+    stored = {_moved.canonical(k) if isinstance(k, str) else k: v for k, v in stored.items()}
+    current = {_moved.canonical(k) if isinstance(k, str) else k: v for k, v in current.items()}
     out = []
     for key in sorted(set(stored) | set(current)):
         a, b = stored.get(key), current.get(key)

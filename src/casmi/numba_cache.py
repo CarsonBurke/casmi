@@ -43,8 +43,11 @@ ROOT = Path(os.environ.get("CASMI_NUMBA_CACHE") or Path.home() / ".cache/casmi/n
 
 
 def _module_file(name: str) -> Path | None:
-    """The source file of the casmi module `name` in this tree, without importing it."""
-    parts = name.split(".")
+    """The source file of the casmi module `name` in this tree, without importing it. A former name
+    (`casmi._moved`) is that module's: an import by it reaches the same file."""
+    from casmi import _moved
+
+    parts = _moved.canonical(name).split(".")
     if parts[0] != "casmi":
         return None
     base = SRC.joinpath(*parts)
