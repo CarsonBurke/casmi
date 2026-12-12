@@ -33,3 +33,9 @@ Failure locus: pending
 [41835](../experiments/2026-12-12_discovery_neighbor-edits.md) matched K2 error transfer .2783 vs .3545 raw vote on 93 W1 retained with an analogous mistake. 166 prospective .3288 vs .5141. Any candidate pair can be the repeated error.
 
 Failure locus: alignment and evidence. The matched edit often involves the wrong pair and suppresses useful absolute support. Calibrate full graded similarity and assess the direction of transfer to distant families.
+
+### 2026-12-12: Conditional odds by similarity and competition
+
+[Direct calibration](../experiments/2026-12-12_discovery_neighbor-calibration.md) separates the information in retrieving a set of neighbors from their actual assigned match quality. Fit both a weak and a strong fixed reader correction and assess the direction of transfer by structural distance.
+
+Failure locus: pending
