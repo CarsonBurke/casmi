@@ -48,15 +48,22 @@ def issue(pin):
     query = torch.as_tensor(q, device="cuda")
     archive = checked(pack.ROOT / "bits.u8", doc["files"]["bits.u8"])
     mapped = np.memmap(archive, mode="c", dtype="u1", shape=(doc["unique"], pack.WIDTH))
-    bits = torch.empty(mapped.shape, dtype=torch.uint8, device="cuda")
+    valid = np.diff(menu["ptr"]) > 0
+    ids = np.flatnonzero(valid)
+    require(len(ids) + doc["refused"] == len(mapped), "different canonical refusals")
+    bits = torch.empty((len(ids), pack.WIDTH), dtype=torch.uint8, device="cuda")
     for start in range(0, len(bits), 65536):
         sl = slice(start, start + 65536)
-        bits[sl].copy_(torch.from_numpy(mapped[sl]))
+        bits[sl].copy_(torch.from_numpy(mapped[ids[sl]]))
         mapped._mmap.madvise(mmap.MADV_DONTNEED)
     torch.cuda.synchronize()
     ready = perf_counter()
-    z = unified_writer.costs(model, query, bits, ptr, menu["back"]).cpu().numpy()
-    require(z.shape == selected["action"].shape and np.isfinite(z).all(), "unpriced actions")
+    used = valid[menu["back"]]
+    liveptr = np.r_[0, used.cumsum()][ptr]
+    slots = np.cumsum(valid, dtype=np.int32)[menu["back"][used]] - 1
+    z = np.full(len(used), -np.inf, np.float32)
+    z[used] = unified_writer.costs(model, query, bits, liveptr, slots).cpu().numpy()
+    require(z.shape == selected["action"].shape and np.array_equal(np.isfinite(z), used), "unpriced actions")
     end = perf_counter()
     with (ROOT / "costs.f32").open("xb") as f:
         f.write(z)
