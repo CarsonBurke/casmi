@@ -6,7 +6,7 @@ import pytest
 
 from casmi.crossfit import FOLDS, OUT, catalogue, folds, roster
 
-pytestmark = pytest.mark.skipif(not (OUT / "roster.parquet").exists(), reason="crossfit artefacts not built")
+pytestmark = [pytest.mark.slow("reads the 274k-molecule relations and the 90M-row store"), pytest.mark.skipif(not (OUT / "roster.parquet").exists(), reason="crossfit artefacts not built")]
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,8 @@ def test_fit_holds_no_relative_of_a_held_molecule(table, relations):
 
 
 def test_no_held_out_truth_key_in_fit(table):
-    fold, buffer, key = table["fold"].to_numpy(), table["buffer"].to_numpy(), table["key"].to_numpy()
+    fold, buffer = table["fold"].to_numpy(), table["buffer"].to_numpy()
+    key = table["key"].rank("dense").to_numpy()
     for k in range(FOLDS):
         fit = folds.fit_mask(fold, buffer, (k,))
         assert not np.isin(key[fold == k], key[fit]).any()
@@ -55,7 +56,7 @@ def test_absent_roster_disjoint_from_catalogue_under_metric_key():
     cat = catalogue.Catalogue()
     assert not absent["key"].is_in(cat.ext["metric_key"].implode()).any()
     assert (cat.ext_row_of(absent["key"].to_list()) < 0).all()
-    store = IsomerStore()
+    store = IsomerStore(unmasked=True)
     rng = np.random.default_rng(0)
     sample = absent.sample(100, seed=0)
     for key, mass in zip(sample["key"].to_list(), sample["mass"].to_list(), strict=True):
@@ -69,7 +70,7 @@ def test_present_truth_rows_carry_the_truth_key():
     from casmi.e2s.isomers import IsomerStore
 
     t = roster.load().filter(~pl.col("absent")).unique("mol_id").sample(300, seed=1)
-    cat, store = catalogue.Catalogue(), IsomerStore()
+    cat, store = catalogue.Catalogue(), IsomerStore(unmasked=True)
     rows = t["truth_row"].to_numpy()
     in_store = rows < cat.n
     keys = np.array(t["key"].to_list())
