@@ -61,3 +61,20 @@ def test_combined_minimum_requires_recurrent_formulas_and_families():
     idx = atlas.combine([(0, b)], donors, donors, np.array([1, 2, 3, 4, 1]))
     assert idx["support"].tolist() == [[4, 3, 3, 3, 3]]
     assert np.array_equal(idx["formula"][0], counts[0])
+
+
+def test_packed_donor_counts_match_uncompressed_counts():
+    from scripts.discovery import observed_search_calibration_index as index
+
+    a = np.array([atoms("CO2"), atoms("H2O"), atoms("CH2O")], np.uint8)
+    blocks = [
+        (0, atlas.Block(a, np.array([0, 0, 1, 1, 2, 3, 3]), np.array([0, 8, 0, 2, 0, 0, 4]), 7)),
+        (4, atlas.Block(a[::-1], np.array([0, 1, 2, 2, 3]), np.array([8, 8, 2, 8, 2]), 5)),
+    ]
+    identity = np.array([1, 2, 3, 7, 7, 2, 5, 8])
+    family = np.array([5, 6, 6, 7, 8, 9, 1, 2])
+    fold = np.array([1, 2, 2, 3, 3, 1, 4, 1])
+    exact = atlas.combine(blocks, identity, family, fold)
+    compressed = index.reduced(blocks, identity, family, fold)
+    for k in exact:
+        assert np.array_equal(exact[k], compressed[k])
