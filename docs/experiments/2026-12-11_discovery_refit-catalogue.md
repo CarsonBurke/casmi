@@ -78,3 +78,27 @@ The [first consumer](2026-12-11_discovery_refit-model-catalogue.md) finished the
 ### 2026-12-11 · Before retiring the temporary feature matrix
 
 After 38138 the lead released the last reader. Objective and isomer evaluation confirmed completion separately. A catalogue search identifies [37973](#2026-12-11--full-issuance) and the [subsequent matched comparison](2026-12-11_discovery_isomer-grade.md). The new 38138 run has no matching local record yet. Both physical reader checks and the queue show no consumer. Verify the exact signed support, the answer ledger and the entire matrix by sequential SHA-256, recheck filesystem identity, links, live readers and the four compact files, then unlink only this experiment's ephemeral `bits.u8` if every check passes. Any mismatch aborts retirement. Expect 23,945,261,184 bytes in the projection and 770,804 bytes in four retained artifacts. A single streamed 23.95 GB hash is the analytic minimum for a fresh content check. Estimated 12–28 CPU-s (.0078 CPU-h) at measured source hashing speed, .3 GiB peak RSS for authenticated imports and one reusable 4 MiB buffer, versus about 9 CPU-s and .13 GiB minimum on this host. One cpujob CPU, 2 GiB cap, 66s for read throughput variance. Zero GPU. No corpus rebuilds or upstream writes.
+
+### 2026-12-11 · Retirement complete
+
+38141 checked both receipts, the signed assignment and answer axes, 17,592 observed addresses in 18,038 entries, and streamed all 23,945,261,184 bytes. SHA-256 `baa0e657da7d049d72c8d7f47cac48f73efc02afdf79f50965ed84a343e70873` matched 37973. The process used 11.49 CPU-s with .246 GiB peak RSS and .109 GiB sampled anonymous. The queue had zero active leases and no catalogue requests. Both reader checks were empty immediately before deletion. Revalidated the signed device, inode, sizes, modification and change times, read-only mode, non-symlink regular file, single link and compact file hashes. Unlinked only `data/tmp/discovery_refit_catalogue_20261211/bits.u8`, then verified all four compact hashes again. Upstream stores and all consumer products remain unchanged.
+
+Retained 770,804 bytes in that directory. `layout.npz` is 618,602 bytes (order and support), `receipt.json` 7,299, `answers.i64le` 144,304 and `answers.json` 599. The layout SHA-256 is `2071847ed6d5b855c07acd818ee7ab7323e1887109a7ecbe648f36f7f124d1f1` and the address ledger SHA-256 is `fc1273e7fa0bafbd516f5d74de62826f7cfb75b884b9bca00fc8957fe37b3cfa`. The two original receipt hashes are recorded under full issuance. The full-bank loader now correctly refuses the retired release.
+
+To reproduce the grid and feature bytes with the exact [37973 builder](../../scripts/discovery/refit_catalogue_build.py) and the same approved TRAIN source generations, use an unused sibling directory. This is a reproduction command only. No rebuild was needed for retirement.
+
+```bash
+scripts/host/cpujob --mem 6G --threads 1 --name refit-catalogue-replay --time-limit 440s -- \
+  env CUDA_VISIBLE_DEVICES='' POLARS_MAX_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  .venv/bin/python -c '
+from pathlib import Path
+from casmi import usage
+from scripts.discovery import refit_catalogue_build as builder
+assert builder.sha(Path(builder.__file__)) == "c4258eb170d25ac2b26818de387e8c98a8cce500dd5c5e88576f5779ff0d61bd"
+builder.ROOT = Path("data/tmp/discovery_refit_catalogue_replay_20261211")
+with usage.Scope() as scope:
+    builder.publish()
+print(usage.process(), scope.report())'
+```
+
+Compare the emitted feature digest, assignment arrays and ledger digest with the original release. A fresh inode changes the signed receipt and its dependent pins. Consume it through an explicitly bound new release, keeping the historical receipts intact.
