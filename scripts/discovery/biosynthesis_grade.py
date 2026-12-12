@@ -159,7 +159,7 @@ def discriminate(m, slot, rows, values, sites, index):
         use = n > 0
         p = (
             {
-                k: float((((d > 0) + 0.5 * (d == 0)) * mask).sum(1)[use].__truediv__(n[use]).mean())
+                k: float(((((d > 0) + 0.5 * (d == 0)) * mask).sum(1)[use] / n[use]).mean())
                 for k, d in differences.items()
             }
             if use.any()

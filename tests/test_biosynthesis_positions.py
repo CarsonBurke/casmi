@@ -104,3 +104,20 @@ def test_conditional_slopes_recover_known_odds():
     with patch.object(issue.fit, "upload", torch.as_tensor):
         sol = issue.calibrate(z, y, x)
     np.testing.assert_allclose(sol["slopes"], [np.log(4)], atol=1e-6)
+
+
+def test_exchange_witness_includes_each_training_negative():
+    from scripts.discovery.biosynthesis_grade import exchanges, overlap, pairs, token
+
+    a = graph([(0, 1), (1, 2), (2, 3), (3, 4), (2, 5), (5, 6)], (5,))
+    out, count, _ = generate(a[None], np.array([30], np.int32), 3)
+    b = exchanges(a, 7)
+    assert count[0] >= 1
+    for row in out[0, : count[0]]:
+        assert signature(row, 7) in b
+    assert overlap(token(a), token(a)) == 1
+    idx = np.array([[0, 1], [1, 0]])
+    mask = np.array([[False, True], [False, False]])
+    close, bridge = pairs(idx, np.stack([a, out[0, 0]]), mask, np.array([0, 2]))
+    np.testing.assert_array_equal(bridge, mask)
+    assert not close[1].any()
