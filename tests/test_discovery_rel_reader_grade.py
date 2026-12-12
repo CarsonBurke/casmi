@@ -198,3 +198,19 @@ def test_removing_one_family_uses_all_its_owners():
     rank[3, -1, 0] = 1
     stats = judge.omit_family(group, rank)["joint"]
     assert stats == dict(low=-0.5, high=0.75, equal_family_mean=0)
+
+
+def test_fit_contact_oracle_distinguishes_censored_positives_and_misses():
+    from scripts.discovery import rel_reader_contact
+
+    z = np.array([[4, 2, 2], [3, 2, 1], [1, -np.inf, -np.inf]], np.float32)
+    target = np.array([1, 2, 3])
+    seen = np.array([[True, False, False], [False, False, False], [True, False, False]])
+    all_fit = seen.copy()
+    all_fit[1, :2] = True
+    counts, _, gain = rel_reader_contact.audit(z, target, seen, all_fit, np.ones(3, bool))
+    assert counts == dict(wrong=2, wrong_fit=1, lost_first=2, lost_first_fit=1)
+    np.testing.assert_allclose(gain, [[1 / 3, 0, 1 / 3], [0, 2 / 3, 2 / 3], [0, 0, 0]])
+    all_fit[0, 1] = True
+    with pytest.raises(ValueError, match="target"):
+        rel_reader_contact.audit(z, target, seen, all_fit, np.ones(3, bool))
