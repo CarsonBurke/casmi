@@ -14,7 +14,7 @@ Infer a distribution over lineages of charged fragments for each structure, cond
 
 ## Attempts
 
-### 2026-12-12 · [Measured bridge ancestry](../experiments/2026-12-12_discovery_fragment-lineage.md)
+### 2026-12-12: [Measured bridge ancestry](../experiments/2026-12-12_discovery_fragment-lineage.md)
 
 Measure how often the physical bridge assignments admit single-step edges that separate drawings with identical ion support. Test a learned conditional lineage factor with and without correspondence on exposed development menus.
 Failure locus: pending.
