@@ -34,7 +34,7 @@ from scripts.posterior import domains
 RESOLUTION = "21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a"
 OUT = Path("data/tmp/discovery_free_pricing_20261211/receipt.json")
 SOURCES = {
-    free_resolve: "e2995205477641b949d7eac2d18fd8e74fdce90ad6d709d6e250f88b73fd5ad6",
+    free_resolve: "2dff3b517dab87848617f43435ceb4052748dc65452d7d8caa49b1cd80c81c55",
     free_grade: "e080c9a72e8ecfb480f60eb2ae6eff06794fabcafea207698f3f884bef317051",
     c3_survival: "38ce75fb0f84c072fab4bf028c4154a520956fa30984761a7b52b6eb29a58e6e",
 }

@@ -19,7 +19,7 @@ from scripts.discovery import rank_objective_grade as objective
 
 ROOT = Path("data/tmp/discovery_rank_interaction_oracle_20261211")
 OLD = "3f87f92a4f910c348e08416008a3c356849d40b04c5747d4a1fe9e60f6ae84f8"
-JUDGE = "9d898d761144f73dba0d6fc7b5143233029c3f4010a47d65f613f944b6261a50"
+JUDGE = "9183a671f677ebf6fa74dbcfc4f62f23e0014610e2c09b7c3c57865054967830"
 MODEL = "3e0e3497e7a97775733434b40e16a23d91ffcb8c9cd193f74c4fce1745c2f64e"
 IONS = "05ca35da8e56dbdb11f1639d92b58d52182d04a9e4c3b4d4bdda529ddb9c896f"
 GROUPS = {

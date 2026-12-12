@@ -60,7 +60,7 @@ def _binding():
         hashes["scripts/discovery/density/density_inputs.py"]
         == "b74ed9a2e41893f9bfe5c572af08990375e28efed8f1b2a231166708792048f7"
         and hashes["scripts/discovery/density/density_evidence.py"]
-        == "645ab038440d25657cd8a8653530602b63960fa264cc274a8204f0a06e581e94",
+        == "69a023d6fab438e5e66b7a574a0f22657eb3275e371ada0cc30f52bf72fa6825",
         "different V5 adapters",
     )
     return dict(

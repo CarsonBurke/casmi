@@ -50,7 +50,7 @@ def _prepare():
         (swap.pair, "9f27863324c0868995b16f2e6b88cc100aa99b430a2099bed61742fd856f2023"),
         (panel, "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c"),
         (async_pack, "c28961963a3bece6b00efe5b2d8ecefb250306f8dfcbf9fb5dbb5f3fda8f2653"),
-        (molstore, "88409bcc6a9e4a066993441346cbd06f0fdd452490d527960b4576c43bb874e0"),
+        (molstore, "e986e22dd892817f65487b9e83a8883b91b48c7045da14708fba691dbae38cd7"),
         (physics_v5, "5084292e9bc330cdc3433d5620a8108d8d176de78670fb47d7e1ecad1dd8a610"),
     ):
         _check_hash(Path(module.__file__), digest)

@@ -26,7 +26,7 @@ from scripts.discovery import origin_density_parts as parts
 
 OUT = Path("data/tmp/discovery_generated_order_20261211/receipt.json")
 PARTS = "684b2be439a66338b09ff88b7223f5562f17b36f48150b8279a4746be020ab48"
-RUNNER = "649ee06d798f03e7ec199ff4245f16c87b1b3495c9fdfec00fedfdd1f82a8850"
+RUNNER = "9e64e29a1663a3aab80038d22443480329130de8627ce79ef13879b85b13566b"
 PAIRS = [
     ("slots", "direct"),
     ("slots", "generated"),

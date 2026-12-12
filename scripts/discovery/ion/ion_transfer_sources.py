@@ -20,7 +20,7 @@ REVISIONS = {
     (
         sibling("ion_transfer_score.py"),
         "17dd921cf60bfcfd68c3990efc427f8d45df7a865da9de2b9d338b40c69982c6",
-    ): "6266a6d97cb7ce9e24303700f71c05cfe9074bc3c023c321713e596d86d75980",
+    ): "497ec44986406355570ae01e0ca897d83705de2bdccb895a96ce14b4e3f287e9",
 }
 
 

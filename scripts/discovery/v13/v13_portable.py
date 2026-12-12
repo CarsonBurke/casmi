@@ -20,7 +20,7 @@ SERVE = "scripts/v8_release/serve_v8_on_v7fix.py"
 PINS = {
     **parent.PINS,
     "src/casmi/pipeline/v8_unify/replay.py": "a606fa5db06f75483d8b7bbc16696a31f2e32875bbcc71fb5393586c934622c6",
-    "src/casmi/pipeline/submit.py": "169546fe2f9340d9a9171d1f69e55f8765d6a034d1ceae8149b48b7fb86855cb",
+    "src/casmi/pipeline/submit.py": "e3a3e281ec234551d5a5baa333544998a69f8316a1627b44b3a214206908dfd4",
     "slot_fill.json": "89f1e23321ab52cb7f454b64804f45d6ee74008eed909866cdbdde671e41f7c7",
 }
 BRIDGE = Path(__file__).with_name("v13_portable_evidence.py")

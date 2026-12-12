@@ -39,7 +39,7 @@ class Shape:
 
 
 def verify():
-    _check_hash(Path(original.__file__), "a8688ec6020dd272d2aa387e0ddc7ee3c1d9e4e981a8e52fe2c7b2a077d96749")
+    _check_hash(Path(original.__file__), "4de549cf1e950531445165c8ee657b6bb2b290cfbc2530d39f11465ec28d452b")
     _check_hash(Path(grade.__file__), "33500599c24d98e4b2e2e51ea213b936fb9a6ab9721caa03c1f49fc197e46c23")
     original.verify_code()
     _check_hash(original.OUTPUT, PRIOR_SHA)

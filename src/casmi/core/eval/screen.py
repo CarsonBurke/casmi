@@ -29,7 +29,7 @@ PINS = {
     "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
     "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
     "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
-    "evaluator": "c636272594c3ac2fb999fd795b453714227a408755763fd2b3e76acf5a9a7a8c",
+    "evaluator": "aa4369fe6e4f45c411f582de4c01c70d460d9422debb6753cbaf5f6f27bb704a",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",

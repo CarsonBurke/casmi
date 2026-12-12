@@ -25,7 +25,7 @@ from scripts.discovery import system_grade as grade
 
 ROOT = Path("data/tmp/discovery_uniform_20261211")
 REFERENCE = "26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c"
-JUDGE = "4a2874c244320ae96a990e3c39dab90c97afd75053d7bb2659438c3917bf8b02"
+JUDGE = "3af2df41343a857e794f056f828f5c0d714bc61962d818b06828e86daf5a24bd"
 ROUTE = "4e55e4fc8afe87b471bc569355f27599a0687b1908d2bf089e5e51213c75adc8"
 SOURCES = ("prior", "free", "native")
 METHODS = (*SOURCES, "lift", "joint")

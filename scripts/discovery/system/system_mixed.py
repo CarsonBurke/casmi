@@ -30,7 +30,7 @@ ROOT = Path("data/tmp/discovery_system_mixed_20261211")
 ORIGINAL = "434528a90c19988514d5cd74ffbd823b43f5af309b5ffbd9109be225d47b41c6"
 # Original shared mass and ion kernels (primitive issuer fcffbb78) and
 # null-slot handling (assembly union 43246165) also affect this ballot.
-KERNELS = "9941d454c59c9d569b35f49ec35e5e4107c4ffd680e3c81e01a7685c62dd747d"
+KERNELS = "e1e420d45927893047556d708f4df7ac12fbf0de5c54197e6c04aa7b2502e922"
 PADDING = "bbb6e33a12d0921ab5c63e045c520618c14bcb6bd239ee855bb5334248a6e6f7"
 QUERIES = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 DONORS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"

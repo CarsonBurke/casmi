@@ -26,7 +26,7 @@ from scripts.discovery import common_choice_grade_metrics as metrics
 
 ROOT = Path("data/tmp/discovery_rank_objective_grade_20261211")
 PREVIOUS = "3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea"
-JUDGE = "28c13766be2a6bd92e451345855c83159cf552ecd9f8f4b2e5b9823c09209427"
+JUDGE = "9f44553eceb05b85546872e9bd06f5cbd2d566e8bfca40261664b0bc302540fd"
 AUDIT = "28c46fd775fe858db714f32a94021f07561aff5b47490db79d4ce585a30cb887"
 CONTROL = "bd115abab225d733c756a56da3f50f466d59fb2bf09f37a4ea98fd791fe76cfe"
 NEUTRAL = "d9d17c7d89505cf912487ce211badafde5405688871c698fc07dbf62194c6335"

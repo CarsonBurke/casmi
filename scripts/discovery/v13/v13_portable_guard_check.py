@@ -17,7 +17,7 @@ parent = runpy.run_path(str(PARENT))
 digest = parent["digest"]
 require = parent["require"]
 verify = parent["verify"]
-require(digest(PARENT) == "4e76c7802759eea12795119f3e1140f5615c7b8f1d52bf570a4f47b1a4dc428c", "parent")
+require(digest(PARENT) == "e49645f3014a573272ed5ef57f8b7cf694c05c0a59e36e0fb11ea3e2633d2e4a", "parent")
 
 
 def integration(work):

@@ -42,8 +42,8 @@ PRIMARY = "libraries/field - libraries/direct"
 PINS = {
     free_pricing: density_grade.POPULATION,
     canonical: "b647d1bc96c567974561a334405b1283d568bfcc758f239d6a0b9d613b5a908a",
-    canonical_grade: "4c70a44574bccc2ef1188e9206b108f05f332c10d4314d5f7cc47de50c178908",
-    uniform_grade: "e65bac6e54e55b854d3c108b558d97033cffe1de663ad37da49efe3942bb1f20",
+    canonical_grade: "9c777c6c8759ff3dfb60177b51030e28a5e517ee8efb33d5a87d272d5c08717e",
+    uniform_grade: "32313f3fda5fd4336ca20ad7d8d007f25c9b81e874e329fcb16da613fefe8c5e",
     origin_density: "e9c906d60f64b5ae72f82fdfb14bb944b64ba7a9a5eda2c7706e94c84a0b89b9",
     origin_tilt: "73fb602135a2d17ce925c433376ea75c5c75db06262c0a14b10bc8d80d0631a6",
     choice_attribution: "132cdc400a21f6256078d1df3ae3c50a93b7bc5d0c75e01b6debb66771441d4b",

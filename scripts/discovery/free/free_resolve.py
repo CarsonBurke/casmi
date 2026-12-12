@@ -36,7 +36,7 @@ DRAWS = (160, 64, 32)
 BUDGETS = {"": 16, "128": 8}
 SLAB = 32
 OWNERS = 845
-ISSUER = "88657f0419e5bad6be78ca6d73002e35fd5293f9528148344d87f44900147a65"
+ISSUER = "6ddab582d551bd22a9dcbaf88b56123e0dd838549914532720b6fa2cc33a40bc"
 ROUTE = np.repeat(np.arange(3), DRAWS).tolist()
 LOCAL = [j for n in DRAWS for j in range(n)]
 PREFIX = [2 * j < DRAWS[i] for j, i in zip(LOCAL, ROUTE, strict=True)]
@@ -58,9 +58,9 @@ ROUTES = {
 }
 PINS = {
     issue_blind: "fc480f39d36dd9aa88b1ccf998a1a9970b68ce3b994463fed7f09d8c2abcd978",
-    ref: "5b65df8b693b4c001a0145dda84b962c72104be8a35e0b258012a505d4082c04",
+    ref: "111f52db81d3d4dcb7d303f0bd91fc4a92e9df7395cc8ab9649b9e4fa4dd5b69",
     chem: "112470588092acdc2ceb14702c4d592e6ca6357ca6631c1e115a6a63962b7ba7",
-    cache: "6b92ae9b0ec07becf279b18c6e49ed77e7e160e7aa54e9e94b5a6d1508096fde",
+    cache: "2aefd4d083309456e0509d3916cdd96e1cc528a23ab881676a11f1f07413f878",
     tokens: "e680295b03f244d274803932326f22f36149253b00786c245c6dc35f94cfedb7",
 }
 

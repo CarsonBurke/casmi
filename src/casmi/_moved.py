@@ -46,6 +46,7 @@ MOVED: dict[str, str] = {
     "casmi.chem": "casmi.core.chem",
     "casmi.compile_cache": "casmi.core.compile_cache",
     "casmi.config": "casmi.core.config",
+    "casmi.crossfit": "casmi.pipeline.crossfit",
     "casmi.cuda_graph": "casmi.nn.cuda_graph",
     "casmi.data": "casmi.core.data",
     "casmi.denovo": "casmi.models.denovo",
