@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cluster-circuit
-status: planned
-result: unknown
+status: completed
+result: "42212 exact connectivity vs four trees .86606 vs .84887 on held 4008. 42265 W1 .34024 vs .31807 raw on 762 retained, incumbent .84790, NP500 −.00442."
 topics: architecture, forward-model, neural-ranker
 code: src/casmi/inverse/cluster_oracle.py
 ---
@@ -46,3 +46,7 @@ For each of 55,919 positions with scans integrate all actual acquisition log sco
 ### 2026-12-12 · 42207/42212 direct detector
 
 On 4008 held FIT validation queries paired top-15, canonical ties .866061 vs tree .848872 (+.01719 family SE .00368), natural 3531 .866767 vs .853693 (+.01307 SE .00386), forced 477 .860834 vs .813189 (+.04765 SE .01102). Stable tie read .866196 vs .849858. Control reads stored half precision tree values, treatment FP32. 42207 12.27 CPU-s scoped 2.94 GiB process RSS, 1.74 anon 1.88 device. 42212 7.39 process CPU-s 1.46 GiB RSS .57 anon. No evidence yet for deployment. With the frozen counterfactual issuance above, evaluate standalone ranking conditional on eligible answers in actual prefix, expect W1 +.005 over raw tree conditional and still below v13. Hold .25 tests.
+
+### 2026-12-12 · 42217 and 42265
+
+[Direct scores](../../data/tmp/discovery_atom_cluster_20261212/direct.json) over the retained original challenges, removing one unsupported question each except W1. Cycle vs tree raw RR@25 historical 513 .61305 vs .59933, W1 762 .34024 vs .31807 (Δ .02217 family SE .01034), prospective 1223 .75383 vs .75429, H1 121 .33318 vs .31993, NP500 473 .27102 vs .27544. Anchor on the same W1 prefix .84790. Cycle law with tree weights .30552, trees with cycle weights .29794. Disabling H transfer lowers W1 .34024 to .27677. 42217 2.0 GiB anon, 1.3 GiB device. 42265 27s .82 GiB anon. Strong fit on a raw detector does not make the independent ion product a sufficient decision rule.

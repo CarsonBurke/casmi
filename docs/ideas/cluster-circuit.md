@@ -25,3 +25,14 @@ Failure locus: inputs. Four challenge positions exceed width 3, one cubic core a
 [42102](../experiments/2026-12-12_discovery_cluster-held.md) all 60,120 held FIT validation positions fit width ≤3. Every ordered bond endpoint and message separator matched native replay.
 
 Failure locus: comparison. The 4,008 validation owners include 477 replacements of candidate 15 with the answer. This exposure isolates same-menu discrimination while requiring independent assessment of candidate reach.
+
+### 2026-12-12: End-to-end connectivity
+
+[42212 and 42265](../experiments/2026-12-12_discovery_cluster-circuit.md) +.01719 on 4008 held, +.02217 W1 raw prefix, −.00442 NP500.
+
+Failure locus: objective. Fitting the marginal observed ion law rewards explanation of peaks shared by all rivals. The model gives up .50766 RR to the incumbent on identical W1 prefixes.
+
+### 2026-12-12: TRAIN rivals as intact cyclic inputs
+
+[42327](../experiments/2026-12-12_discovery_cluster-train-order.md) all 929,280 TRAIN competitor graphs have certified width at most three. Every native bond and separator matched exact replay.
+Failure locus: inputs. Circuit construction can preserve every cycle on this training exposure. The forced answer replacement remains a potential shortcut if the reader sees nomination order or address information.
