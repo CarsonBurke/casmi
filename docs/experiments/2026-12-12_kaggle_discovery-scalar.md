@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: kaggle
 arm: discovery-scalar
-status: running
-result: unknown
+status: completed
+result: "59755626 COMPLETE .335 public vs .515 forecast [.418,.612], −.194 vs v13 .529. No generator or reference."
 topics: kaggle-serving, release, inverse, dev-panels
 code: scripts/discovery/observed_product_stage.py, scripts/discovery/conditional_innovation_fit.py
 scratch: data/tmp/discovery_observed_product_20261212/
@@ -30,3 +30,7 @@ Subjective forecast **.515 public** with approximate 80% range .418–.612. Incr
 ### 2026-12-12 · Hosted parity and submission
 
 Downloaded the exact [v1 program and hosted outputs](../../data/tmp/discovery_scalar_check_20261212/) from the completed Kaggle T4 run. Private offline image sha256 37c64f7dd9c54116ecd1bcc88817c5469b88387388fade02bfa8bf3fc647d461. Source and submission CSV match both SHA-256 pins above. The log 69051bad96d54f46850f02c6836e80872a8f707871001a130367056dd85d419a reports 28,115,968 physical rows, 556 profiles, zero fallback positions and 354.59s to the inference report. Verified 400 distinct IDs and 25 nonempty distinct strings each. Submitted v1 at 13:24 UTC, ID 59755626, original forecast unchanged. Three submissions remaining per CLI.
+
+### 2026-12-12 · Blind observation
+
+Kaggle submissions CLI at 13:59 UTC, ID 59755626 COMPLETE, **.335**. Public .180 below forecast. If the assumed .18 absent fraction were right, represented credit would be .409. If .628 conditional credit were right, absence would have to be .467. Neither is identified. The .194 deficit against v13 is similar to the .207 difference on exposed weighted history, where the v13 ranker had access to outcome labels. This observation does not identify a deployment failure or establish transfer of that panel. Keep the writer forecast as registered, pause additional entries to audit transfer and prioritize v13-relative changes.

@@ -19,3 +19,9 @@ Make every learned interleaving decision explainable from the probabilities it a
 [Weight replay](../experiments/2026-12-11_discovery_v13-weights.md) matched every archived v13 raw-window offer and all 845 grades. Arm2 adds .04994 mixed RR over equal channel mass. Leader release log-rank advantage and hypothesis level receive +.03115 and +.02273 in the exact allocation, with a negative release-by-level interaction on members and a positive one on masked. The default slot flag reads leader origin. A counterfactual reading just the previous source layout gains .01223 masked and loses .00555 on members.
 
 Failure locus: comparison. The stock post-slot toggle changes both release features and inverse missing-value handling. Changing only the two release columns isolates one decision. Attributing changes to these weights still leaves inherited writer, scorer and supervised proposal exposures unresolved.
+
+### 2026-12-12: Independent likelihood on every archived drawing
+
+[Duplex on v13](../experiments/2026-12-12_discovery_retrieval-v13.md) preserves the v13 score and asks whether a new structural likelihood reorders both channels beneficially.
+
+Failure locus: pending

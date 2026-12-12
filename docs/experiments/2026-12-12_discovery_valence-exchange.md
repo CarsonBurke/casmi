@@ -36,3 +36,7 @@ Code review before grades identified limits on the search. Use the [40730](2026-
 ### 2026-12-12 · Blind branch exchange reaches four genuine omissions
 
 [41012](../../data/tmp/discovery_valence_exchange_20261212/grade.json) d8b3fd94, 21.65 scope CPU-s and 1.71 GiB process RSS / 1.88 anonymous including workers. 185 skeleton-screened comparisons, 149 exact matches on 118 owners. Drawing-level exclusion left metric aliases, so credit only the increment on owners with no active 40890 answer. Genuine unindexed 25→29/89, two direct only and two incremental hub, all four among 49 with catalogue formulas and on 87 clear. Three on 22 tims (14→17). New unindexed at top 128 and top 25 among up to 512 interventions 3 and 0, including 2 and 0 tims. The incremental hub sublist alone had one at rank 12. There were four more indexed answers outside 40890, zero top 128 in the union. Across 1,438 the 174 unavailable included 61 with the right catalogue formula at the strongest active position. Of 32 unindexed misses with known formula, 20 selected it. All eight tims unindexed misses selected it. Zero new firsts. The signed projection measured conditional opportunity and did not charge displacement. Support reached the forecast while ranking fell short.
+
+### 2026-12-12 · After the shared physical read
+
+[41050](2026-12-12_discovery_valence-law.md) finished evaluating whole-graph chemistry and conditional product support. Remove the transient 797,287,680-byte projection after verifying its signature. The native graph and signed positions remain for both reads.

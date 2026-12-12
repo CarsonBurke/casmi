@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-occupancy
-status: running
-result: unknown
+status: completed
+result: 41039 supplied TRAIN RR@25 on 18,038 owners. Duplex .60215 vs event .56559, conditional absence .56177, centered amplitude .59792 (−.00422 [−.00918,.00073] simultaneous).
 topics: inverse, architecture, training-recipe, instrument-shift
 code: scripts/discovery/retrieval_occupancy.py
 scratch: data/tmp/discovery_retrieval_occupancy_20261212/
@@ -32,3 +32,16 @@ Review note: binary residuals scale by original row depth after subtracting each
 ### 2026-12-12 · 41007 training and 41018 profile
 
 [Fit](../../data/tmp/discovery_retrieval_occupancy_20261212/fit/fit.json) 225917e78211f5a631b73fd258acfbfaf90de2e43b847811a2f88deb07b101ca. 37.53/37.42/36.95s replay, 120.93s worker, 126.34 CPU-s controller scope and 4.09 GiB RSS/4.11 GiB anonymous. Full sample NLL .01132/.01027/.01448, training only. 41018 three windows .570/.578/.551s, 7.87 CPU-s 3.37 GiB RSS/1.26 anonymous, 7.44 GiB device reserved. Project 44.9s sweep plus 7s setup and 2s publication, 55–94 GPU-s plus contention ceiling per 40874, 2 CPUs 4 GiB host 9 GiB VRAM 117s.
+
+### 2026-12-12: 41026 signed catalogue and 41039 outcomes
+
+[Issued](../../data/tmp/discovery_retrieval_occupancy_20261212/issue/scores.json) 0fc09f91277de9e934f6a4bbfe6d62d757dd95e19e3f4334e7ef64ec52a12186. 76.49s sweep over 20,785,817 candidate representatives, 4.49s reads, 80.84 CPU-s, 3.41 GiB RSS and 1.30 GiB anonymous. [Grade](../../data/tmp/discovery_retrieval_occupancy_20261212/grade.json) 8745dcdf138185ca20a0ccdbc7e937e78e2fb5ba1167d1804d00bf91254acb99, 9.12 CPU-s, 1.60 GiB RSS and .92 GiB anonymous. Exact previous scores for both reference arms on all four slices. 95% paired family bands simultaneous over six contrasts per endpoint.
+
+| Treatment | Native RR@25 | First | Expected recall@128 | Frozen joint RR@25 | Native difference from Duplex | Joint difference |
+|---|---:|---:|---:|---:|---:|---:|
+| Duplex | .602147 | .483729 | .935691 | .790701 | — | — |
+| Event | .565595 | .445559 | .927209 | .784438 | −.03655 [−.04226,−.03085] | −.00626 [−.00961,−.00291] |
+| Absence | .561767 | .444035 | .923772 | .785492 | −.04038 [−.04607,−.03469] | −.00521 [−.00869,−.00173] |
+| Center | .597922 | .478933 | .935858 | .790985 | −.00422 [−.00918,.00073] | +.00028 [−.00278,.00334] |
+
+Binary subtraction vs event −.00383 [−.00911,.00146]. On the 5,003 rotation contacts native changes from Duplex −.03766, −.03736 and −.00312. On 13,035 complement −.03613 [−.04260,−.02965], −.04154 [−.04843,−.03465], −.00465 [−.01030,.00100]. No promotion. Positive retained magnitudes add signal beyond binary presence in this design even though binary training loss is lower. This does not isolate missing molecular evidence under a calibrated peak detection model. The means have no candidate conditioning, a common cell dominates and truncation excludes weaker ions.

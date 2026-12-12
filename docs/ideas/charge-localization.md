@@ -60,3 +60,9 @@ Failure locus: pending
 [40819–40847](../experiments/2026-12-12_discovery_charge-flux.md). Products RR gain vs 40469 scalar +.00623 historical and +.00391 prospective with both simultaneous intervals spanning zero. Removing product retention costs .02174 [.00141,.04207] prospective within-formula NLL. Restricting comparisons to identical direct and paired supports gave +.00620/+.00845 NLL vs scalar, and both tims subsets lost .0015–.0016 RR.
 
 Failure locus: unexplained. Learned occupancy changes local rates and transfer strongly in the erasures. It may improve interpretation of new spectral support more than localization at equal support. Four independent occupation profiles, conditioned on acquisition only at readout, do not establish whether the fine chemistry can transfer.
+
+### 2026-12-12: Counterfactual attachment contrast at matched product opportunities
+
+[Carrier contrast](../experiments/2026-12-12_discovery_carrier-contrast.md) trains a normalized charge population against the retained versus lost side and real isomers at fixed observed peak and exact K1/K2 route multiplicities.
+
+Failure locus: pending

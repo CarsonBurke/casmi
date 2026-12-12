@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: inverse-edit-transport
-status: running
-result: unknown
+status: completed
+result: "41023 exact identity within 2.48e−5 across 2,051,173 FIT offers. 41031 calibrated transport improves parent RR .23893→.25515 on 519 genuine contacts. Raw transport .22959, reversed .19810."
 topics: inverse, generation, training-recipe, c3-absent-truth
 code: scripts/discovery/inverse_edit_support.py, scripts/discovery/inverse_edit_issue.py
 scratch: data/tmp/discovery_inverse_edit_transport_20261212/
@@ -44,3 +44,9 @@ Additional CPUjob 4 CPUs 6 GiB 87s cap approved for .025 CPU-h (~90 CPU-s). Esti
 ### 2026-12-12 · Real projection profile
 
 41013 passed all three address, cross-window cache and parity fixtures in 5.57s at .55 GiB sampled anonymous. 41011 [profile](../../data/tmp/discovery_inverse_edit_transport_20261212/profile.json) 74,165 routed drawings in first 128 owners, worst absolute identity deviation 1.71661e−5 within registration. Initialization 3.132s, projection 1.477s, process 8.475 CPU-s/3.158 GiB RSS and 1.389 sampled anonymous, 5.225 GiB CUDA reserved. Full remaining windows at priority 2, one CPU 5 GiB host 10 GiB CUDA, 62s limit. Forecast 26–44 GPU-s and .008 CPU-h with a 4–5s protected-input verification and initialization floor, ~135 TFLOP dense model arithmetic including candidate and sparse-spectrum encodings plus 2+ TB gathered FP32 scores and ~4GB staged input. The measured path spends much more time moving repeated active spectrum rows than computing the tensor products. Expected 7.3–8.6 GiB CUDA with all packed rows (+1.76 GiB) and transient gathers, 4.3 GiB RSS/1.65 anonymous. Only learned rows used more than once across batches are cached. Do not project the prefix a second time.
+
+### 2026-12-12 · Full issue
+
+41023 [response](../../data/tmp/discovery_inverse_edit_transport_20261212/issue.json) d7c7f323a08dcfba8d03e8ac135da0657e263c8963621449973e21242fe3acfa. 1,753,827 route-drawing projections total. Worst absolute disagreement 2.47956e−5, then used original signed identity. Additional 10.80s incl 3.97s setup, 14.33 CPU-s, 3.856 GiB RSS/1.469 sampled anonymous. gpulog window means 147.2 W for profile alongside 41016 and 17.6 W at issue registration, 288.9 W during the following active interval (42.8% SM attributed to 41023). Profile 5.225 GiB reserved, full 12.145 GiB reserved. The full run exceeded the 10 GiB request (11.7 sampled and charged by mlq). Variable tensor extents across windows can grow the allocator pool; a rerun needs 14 GiB and fixed scratch extents. Observed host peak including active file pages 4.752 GiB and some reclaim under MemoryHigh. Projection-wide minimum correction to earlier estimate: 700,594 × 65,536 × 1,024 dense projection multiply-adds plus the 1,753,827 × 9,216 × 1,024 learned structure projections already imply 127 TFLOP before residual blocks. No further GPU work is needed for this menu.
+
+[Independent grade](2026-12-12_discovery_inverse-edit-grade.md) disconfirms raw movement as a replacement. Transport alone loses .00933 RR against identity; calibrated transport gains .01622. In contrast to the raw replacement, the correction retains direct observations and uses the movement as additional spectral evidence. The largest gain in likelihood is among donor isomers.

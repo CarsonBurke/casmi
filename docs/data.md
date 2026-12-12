@@ -6328,3 +6328,12 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_biosynthesis_support_20261212/` | 22,304 | Exposed 845 and 1,438 positional intervention bounds | biosynthesis_support → comparison of isomer supports |
 | `discovery_duplex_donors_20261212/` | 129.8 MiB | Fresh Duplex W on 845/1,438 and isolated 400 | duplex_donors* → duplex_regate_writer and observed_duplex_compare |
 | `discovery_directed_peak_competition_20261212/` | 9,912,643,129 | 70,902 FIT and 845 history / 1,438 prospective products, sparse six-hop assignments, 40977 model and grade | directed_peak_inputs → directed_peak_table / directed_peak_fit → directed_peak_issue / directed_peak_grade |
+| `discovery_duplex_regate_20261212/` | 444,459,996 | Duplex orders, calibrated effects and paired C+W grades on 845 and 1,438 raw queries | duplex_regate* → release decision |
+| `discovery_analog_geometry_kernel_20261212/` | 989 MB | 70,902 FIT and exposed 845 and 1,438 reference comparisons | analog_geometry_kernel, analog_geometry_fit → analog_geometry_grade |
+| `discovery_valence_disconnect_20261212/` | 7 kB | Valence disconnect counts | valence_disconnect → writer reach diagnostics |
+| `discovery_valence_exchange_20261212/` | 961 MB | Fragment exchange proposals and evidence | valence_exchange* → writer reach diagnostics |
+| `discovery_retrieval_occupancy_20261212/` | 3,516,916,584 | 70,902 FIT and 18,038 receiver prices | retrieval_occupancy → retrieval_occupancy_issue → retrieval_occupancy_grade |
+| `discovery_peak_multiplicity_20261212/` | 9,625,091 | FIT counts checkpoint, 845 history / 1,438 prospective pre-Duplex prices and grade | peak_multiplicity_fit → peak_multiplicity_issue → peak_multiplicity_grade |
+| `discovery_reference_mounted_20261212/` | 82.54 MB sidecar | 1,514,119 public measurements, 6,911 extras and 400 visible checks | reference_mounted_stage → reference_mounted_visible, reference_mounted_audit |
+| `discovery_ion_depth_20261212/` | 2,378,591,069 | Two 70,902 FIT inverse models, 2 × 88,171,434 receiver scores, 18,038 grades | ion_depth → ion_depth_issue → retrieval_occupancy_grade |
+| `discovery_peak_duplex_20261212/` | 50,662,830 excluding transient geometry | 41057 isomer corrections and 41063 grades on 845 + 1,438 Duplex joint DB/C/W after final aliases | peak_duplex_inputs → peak_duplex_issue → peak_duplex_grade |

@@ -19,3 +19,9 @@ The nominal width of an embedding is useful only to the extent that different di
 [38359](../experiments/2026-12-12_discovery_capacity.md) measured effective rank 50.93 → 52.24 for the linearized learned score after the learned comparison grew from 256 to 1,024 dimensions. Just 0.60% of squared singular-value mass of the larger product lay beyond mode 256. This does not identify the rank of the nonlinear score on the population. A training test should measure both the actual normalized-vector geometry and independent ranking accuracy. Record searches found no direct test of the frame potential in this inverse. [An earlier CSLS intervention](../experiments/2026-11-25_gemini_pretrain-qbag-v1.md) changed training scores and had a null direction absent at inference.
 
 Failure locus: review
+
+### 2026-12-12: Actual nonlinear geometry on the complete FIT population
+
+[Frame moments](../experiments/2026-12-12_discovery_retrieval-frame.md) measures both learned normalized towers and how their directions align through the actual comparison.
+
+Failure locus: pending

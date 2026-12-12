@@ -367,3 +367,15 @@ Failure locus: pending
 [41021/22](../experiments/2026-12-12_discovery_duplex-regate.md) recovered 30 historical firsts and lost zero, recovered ten prospective firsts and lost two relative to the new catalogue. Compared with balanced full writer and reader, RR@25 moved by +.00014 historical weighted and +.00792 prospective.
 
 Failure locus: comparison. Additional W above C contributes +.01932 on historical but +.00242 on prospective with a simultaneous interval crossing zero. Most prospective transfer over balanced was already present before adding the writers. The live writer uses structural analogs, with no in-context spectral conditioning.
+
+### 2026-12-12: Compact sidecar and scan-copy controls
+
+[41035 and 41051](../experiments/2026-12-12_discovery_reference-mounted.md) reproduced 40865 with an 82.54 MB package and mounted train. Recovered 35,212,154 peaks for 194,652 selected records. All 1,075 admitted known visible scan-copy links vetoed. The remaining 39 owners have no admitted copy link. Every raw .04 access above half occurred alongside a vetoed, separate nomination.
+
+Failure locus: comparison. The visible stand-ins are known copies. A physical-link audit can establish successful exclusion on these 1,075 links. It cannot validate sensitivity when an independent reference is genuinely available or justify using a different spectral neighbor.
+
+### 2026-12-12: v13's precursor-independent reference window
+
+[Reference-v13](../experiments/2026-12-12_discovery_reference-v13.md) measures the value and maximum attainable credit from references at another ion mass of the candidate. Require independent measurements for comparison and retain every exposed owner.
+
+Failure locus: pending

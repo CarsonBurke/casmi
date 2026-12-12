@@ -44,3 +44,21 @@ Failure locus: comparison. Fixed-weight erasures retain directional information 
 [Peak multiplicity](../experiments/2026-12-12_discovery_peak-multiplicity.md) asks whether a reader limited to measured peaks, assigned K1/K2 counts and frozen signals can retain transfer without extra chemistry.
 
 Failure locus: pending
+
+### 2026-12-12: Apply the same likelihood correction to generated keys
+
+[Peak Duplex](../experiments/2026-12-12_discovery_peak-duplex.md) uses post-alias active draws, testing whether same-formula discrimination persists under fresh Duplex retrieval and generation.
+
+Failure locus: pending
+
+### 2026-12-12: Independent counts replicate part of the historical gain
+
+[41028/44/45](../experiments/2026-12-12_discovery_peak-multiplicity.md) count-only vs directed −.00587 [−.01137,−.00038] historical and −.00090 [−.00508,+.00328] prospective. Remove directional assignment chemistry during learning as well as inference.
+
+Failure locus: inputs. The calibrated mark shared by both models loses variation at matched path counts. Separately chosen early stops also changed the amount of training.
+
+### 2026-12-12: Correction on the full alias-resolved menu
+
+[41057/63](../experiments/2026-12-12_discovery_peak-duplex.md) directed peak correction brought Duplex external .608591→.614089 historical and .778364→.779380 prospective. Count-only .611269 and .782050. None of the paired simultaneous bands excludes zero.
+
+Failure locus: unexplained. Candidate changes and the reranking prior both shift. The correction's modest effect on the refreshed catalogue alone indicates this cannot be attributed exclusively to generated keys.

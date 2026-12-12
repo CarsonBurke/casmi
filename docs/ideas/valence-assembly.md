@@ -49,3 +49,15 @@ Failure locus: inputs
 [40942](../experiments/2026-12-12_discovery_valence-disconnect.md) found 22/64 prospective misses compatible with a single central block and known branches. [Exchange](../experiments/2026-12-12_discovery_valence-exchange.md) lets each active structure contribute rooted sides after whole-molecule scoring. Include novel branches and multiport connectors from independent donors.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional opportunity after exchange
+
+[41012](../experiments/2026-12-12_discovery_valence-exchange.md) improved actual prospective unindexed reach from 25 to 29, 14 to 17 on tims. None ranked in the top 25 of the expanded set. [Neighborhood evidence](../experiments/2026-12-12_discovery_valence-law.md) compares whole-graph recurrence and carrier products on the same choices.
+
+Failure locus: inputs
+
+### 2026-12-12: Whole-graph recurrence meets measured ions
+
+[41050](../experiments/2026-12-12_discovery_valence-law.md) lifted 0 to 3 top-25 hits and 0 to 1 first among four novel genuine structures. No full competition tested. [Global transfer](../experiments/2026-12-12_discovery_valence-global.md) carries the structural signal to the two calibrated menus across all three sources at fixed support.
+
+Failure locus: comparison
