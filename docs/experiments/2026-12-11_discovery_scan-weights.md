@@ -47,3 +47,11 @@ A scalar that shrank in training still carries sizable signal. Most perturbation
 ## 2026-12-11 · Integration check budget
 
 38145 passed 422 affected tests before the weight reads, 21.37s and 1.45 GiB anonymous. Retest all affected files together with the new interventions. Allow 2 CPUs, 5 GiB, 80s in cpujob. Estimate 23–60 CPU-s (≤.017 CPU-h), 2.2 GiB RSS, no GPU, versus roughly 20 CPU-s and 1.45 GiB anonymous for prior tests, imports and fixtures. Check record, idea and reference consistency separately.
+
+## 2026-12-11 · First integration result
+
+38156 passed 434 affected tests in 54 files, 23.14 pytest seconds, 1.55 GiB anonymous and 1.56 GiB resident. The submission fanout and isolated energy-worker integration checks exceeded the per-test reporting threshold (.3 GiB) at 1,072 and 427 MB. Both were within the job allocation. Include the additional [scale and observation checks](2026-12-11_discovery_stem-scale.md) once under the same budget after integration.
+
+## 2026-12-11 · Final integration result
+
+38166 passed all 441 affected tests across 56 files in 22.44 pytest seconds with 1.48 GiB peak anonymous memory, 1.50 GiB resident and 1.94 GiB counting page cache. The input intervention changes distinct **encoded bins**, including relationships between a fragment bin and a neutral-loss bin arising from the same peak. The result cannot isolate co-occurrence of separate physical peaks.
