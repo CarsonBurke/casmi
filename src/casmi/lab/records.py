@@ -15,7 +15,8 @@ A record is `docs/experiments/<date>_<line>_<arm>.md`, written by its line, and 
 `status` and `result` are the only fields rewritten in place, and only by the record's owner; everything below the
 header is appended to, never edited (a correction is a new dated section citing its evidence). Optional fields:
 topics (comma-separated tags from `TOPICS`), brief, code, runs, scratch, receipts. `find TERM...` searches the records,
-the ideas (docs/ideas/, `casmi.ideas`) and the lead's notes; `check` checks the ideas too. The index
+the ideas (docs/ideas/, `casmi.ideas`) and the lead's notes, a module or file by its current and former names
+alike (`casmi._moved`); `check` checks the ideas too. The index
 (docs/experiments/README.md) is generated from the headers; a merge conflict in it is resolved by regenerating it.
 
     python -m casmi.records new maint cpufast-key-gate   # a record's skeleton, today's date
@@ -46,6 +47,8 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from casmi import _moved
 
 ROOT = Path(__file__).resolve().parents[3]  # every path below is relative to it, read when used
 DIR = "docs/experiments"
@@ -517,7 +520,8 @@ def find(terms: list[str], topic: str | None = None, limit: int = 15, context: i
     record's header (result, topics, title) counts most, then the number of matching lines, then recency. With
     `topic`, only records tagged with it, and no terms are needed."""
     root = root or ROOT
-    pats = [re.compile(t, re.I) for t in terms]
+    # A module or file named either way matches text naming it the other way: records cite the paths of their day.
+    pats = [re.compile("|".join([t, *map(re.escape, _moved.spellings(t))]), re.I) for t in terms]
     hits = []
     for n, (f, body) in records(root).items():
         if topic and topic not in topics_of(f):

@@ -55,6 +55,9 @@ os.environ["CASMI_PARENT_SRC"] = str(TREE / "src")
 os.environ["PYTHONPATH"] = os.pathsep.join([str(TREE / "src"), *filter(None, [os.environ.get("PYTHONPATH")])])
 if (_hook := sys.modules.get("casmi_tree")) is not None:
     _hook.SRC, _hook.WHY = str(TREE / "src"), "tests/conftest.py"
+# Test files sit in areas (tests/core, tests/models, ...: `casmi.lab.layout`) but share one module namespace, as when
+# they all sat in tests/: a test imports another's helpers by its bare name (`from test_e2s_kpack import ...`).
+sys.path += [str(p) for p in sorted((TREE / "tests").iterdir()) if p.is_dir() and not p.name.startswith(("_", "."))]
 
 
 def _alive(pid: int) -> bool:
