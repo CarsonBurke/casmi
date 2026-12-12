@@ -1,13 +1,12 @@
 """Explicit GPU fixtures, launched only inside an admitted GPU scope."""
 
-import os
-
 import pytest
 import torch
+import torch.utils._triton  # noqa: F401 -- shared GPU fixture clears its probe cache
 
 from casmi.inverse import poly_cuda, poly_oracle
 
-pytestmark = pytest.mark.skipif(os.getenv("CASMI_TEST_POLY_GPU") != "1", reason="requires admitted GPU")
+pytestmark = pytest.mark.gpu
 
 
 @pytest.mark.parametrize(("length", "nf"), [(1, 1), (6, 39), (24, 128), (32, 67), (96, 65), (128, 55)])
@@ -40,3 +39,36 @@ def test_complex_forest(length, nf):
     with torch.no_grad():
         only = poly_cuda.polynomial(*(x.cuda() for x in (phase, charge, keep, parent)))
         torch.testing.assert_close(only.cpu(), actual[0], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("length,nf", [(6, 3), (24, 128), (64, 2050), (128, 34)])
+def test_register_stack(length, nf):
+    from casmi.inverse import poly_stack
+
+    # Five simultaneous leaves, then a unary chain. Another tree has nested siblings.
+    parent = torch.full((3, length), -1, dtype=torch.int32)
+    parent[0, :5] = 5
+    parent[0, 5:-1] = torch.arange(6, length)
+    parent[1, :6] = torch.tensor([2, 2, 5, 4, 5, -1])
+    size = torch.tensor([length, 6, 1], dtype=torch.int32)
+    count = torch.stack([p[p >= 0].bincount(minlength=length) for p in parent]).int()
+    active = torch.arange(length)[None, :] < size[:, None]
+    phase = torch.polar(active[:, :, None].float().expand(-1, -1, nf), torch.randn(3, length, nf))
+    phase[:, 0, 0] = -1
+    charge = torch.randn(3, length).masked_fill(~active, -torch.inf).softmax(1)
+    keep = torch.rand_like(charge)
+    keep[:, 0] = 0.5
+    keep[:, 1] = 1
+    keep[:, 2] = 0
+    theta = [x.cuda().requires_grad_() for x in (phase, charge, keep)]
+    parent = parent.cuda()
+    grad = torch.randn(3, nf, dtype=torch.complex64, device="cuda")
+
+    def read(fn, *args):
+        y = fn(*theta, parent, *args)
+        return y, *torch.autograd.grad(y, theta, grad)
+
+    a = read(poly_cuda.polynomial)
+    b = read(poly_stack.polynomial, count.cuda(), size.cuda())
+    for x, y in zip(a, b, strict=True):
+        torch.testing.assert_close(x, y, atol=5e-4, rtol=1e-5)

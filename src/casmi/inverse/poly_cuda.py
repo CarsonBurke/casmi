@@ -26,7 +26,7 @@ def launch(name, shape, *buffers):
     grid = ((nf + lanes - 1) // lanes, b)
     args = tuple(np.uint64(0 if t is None else t.data_ptr()) for t in buffers)
     kernel = _module(buffers[0].device.index)[name]
-    stream = cp.cuda.ExternalStream(torch.cuda.current_stream().cuda_stream)
+    stream = cp.cuda.Stream.from_external(torch.cuda.current_stream())
     kernel(
         grid, (lanes,), (*args, np.int32(length), np.int32(nf)), shared_mem=16 * length * lanes, stream=stream
     )
