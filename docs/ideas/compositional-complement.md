@@ -29,3 +29,19 @@ Use every eligible donor both as a measured structure and as a source of supervi
 [Learned corrections](../experiments/2026-12-11_discovery_complement-learn.md) improved compact sampled fragment ranking on held fit ordinals from .249 to .691. On source-held development they moved standalone hits 39→33, RR −.00782 [−.01580,−.00093]. Two natural absences outside the entire mixed grammar appeared, one outside all previous grammars. New hits did not offset losses.
 
 Failure locus: comparison. The fit task evaluates one attachment element under exact formula conditioning with a compact partition of alternatives. The application competes against all measured classes and uses donor and isomer terms. A same-owner diagnostic isolates this mismatch.
+
+### 2026-12-11: Compare mass classes with exact products
+
+[Matched challenge replay](../experiments/2026-12-11_discovery_complement-learn.md) shows the gain survives on the original measured mass and atom targets even on the challenge. Median rank 89→21 and class RR .146→.197. Requiring the correct molecule to occur somewhere in a class reverses the sign, .229→.146. The typical issued 25-product list covers 15→8 classes.
+
+Failure locus: objective. Rewarding mass and attachment atom can give a training win without an attainable isomer. Repeated expansion across isomers of the same class consumes the remaining slots.
+
+## Revision 2026-12-11
+
+Give each competing precursor decomposition a total probability, then divide it between compatible isomers. Multiple ways to draw a low-information fragment should not each inherit the confidence of a whole cleavage hypothesis. Test this with paid canonical reciprocal rank under held compact controls before another challenge deployment.
+
+### 2026-12-11: Normalize probability within each cleavage class
+
+[Held compact controls](../experiments/2026-12-11_discovery_complement-allocation.md) have 55 canonically reachable products among 263 owners. The learned scanner finds 14 with its native order, 13 after normalization and 14 with at most one per class. The fixed untrained order finds 20. The predeclared guard failed. No large replay.
+
+Failure locus: objective. The class weight is a maximum over isomers. Interpreting that maximum as a calibrated probability and sharing it over all siblings downweights dense classes, with no observed gain on exact molecules. Only 55 owners are canonically reachable compared with 182 supporting a mass-and-element target. A future learner should use actual positive and negative completed drawings from the same source-restricted dictionary and evaluate canonical scores first.
