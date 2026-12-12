@@ -78,3 +78,13 @@ Failure locus: comparison. A matched activation-odds comparator should use the p
 [41753](../experiments/2026-12-12_discovery_reaction-intensity.md) measured conditional intensity minus active-side probability +.0411 paired formula SE .0084, using only N-bearing same-side changes. B4 internal training only.
 
 Failure locus: comparison. Stronger side-aware control explains most but leaves a consistent quantitative difference. Assay conditioning and selection remain.
+
+### 2026-12-12: Conditional amplitude density in real competitions
+
+[Strict reaction density](../experiments/2026-12-12_discovery_reaction-density.md) applies relative log-amplitude likelihood to matched positions using strict FIT donors alone. Examine competition against the incumbent's generated structures and the cumulative evidence after activation.
+
+Failure locus: pending
+
+[41764](../experiments/2026-12-12_discovery_reaction-density.md) strict matched amplitude +.00375 held, +.00230 prospective (7 firsts gained, 0 lost). W1 +.00079 and history −.00142, no simultaneous exposed interval excludes zero. Matched generated rival likelihood gain .0691 nats per site vs .0673 truth.
+
+Failure locus: competition and support. A single marginal ion strength is often reproduced by generated rivals. R2 support for measured true sites on H1 and NP500 is under 8%. A stronger test should use joint structure-conditioned responses at multiple sites and scans and address competing routes.

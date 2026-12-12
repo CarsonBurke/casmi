@@ -132,3 +132,28 @@ def test_quantitative_frequencies_exclude_receiving_folds():
     np.testing.assert_allclose(v[0], [0, 0, 0, 4])
     np.testing.assert_allclose(n[1], [0, 1, 0, 1])
     np.testing.assert_allclose(v[1], [0, 1, 0, 1])
+
+
+def test_amplitude_density_mass_and_posterior():
+    from scripts.discovery import reaction_memory_density as density
+
+    x = np.linspace(0, density.END, 1001)
+    theta = np.tile([1.0, 2.0], (len(x), 1))
+    z = np.exp(density.at(density.law(theta, np.zeros_like(x)), x))
+    np.testing.assert_allclose(np.trapezoid(z, x), 1, atol=1.0e-6)
+    c = np.zeros((2, 11))
+    c[0, [2, 3, 5]] = 2.0
+    one = np.array([1, 1], np.uint8)
+    v, n = density.contrast.py_func(
+        np.array([0, 2]),
+        np.array([0, 1]),
+        np.array([[100.0, 160.0]] * 2),
+        one,
+        one,
+        c,
+        np.array([[0.75, 0.25]]),
+        np.array([[0.5, 0.5]]),
+    )
+    assert n == 1
+    np.testing.assert_allclose(v[2, 0], [0.5, -1.5])
+    np.testing.assert_allclose(v[3, 0], [2.0, 0.0])
