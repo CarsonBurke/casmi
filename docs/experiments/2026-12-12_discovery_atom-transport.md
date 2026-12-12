@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-transport
-status: running
-result: unknown
+status: completed
+result: "41908/97/98/42001 held DB128 .79150 vs .80959, joint intact .62853, recovered .60723. E180 649 .92231 vs Council .92727 Δ−.00496 [−.01381,.00360]."
 topics: architecture, neural-ranker, inverse, generation
 code: src/casmi/inverse/ion_transport.py
 scratch: data/tmp/discovery_atom_transport_20261212/
@@ -39,3 +39,37 @@ Three tests passed in 4.03s, 6s queue runtime, .47 GB peak anonymous and 1.77 GB
 ### 2026-12-12 · Shared throughput
 
 41908 first seven passes 129–130s plus validation, then 159, 245, 235, 272s when sharing with 41933. Validation NLL still falling 1.6797→1.6636→1.6391. Allow 4310s elapsed if all 24 passes used, accounting for the shared slowdown for 41933 and subsequent short issuers beside the same device work. Keep all original selection rules.
+
+### 2026-12-12 · Issued measurements
+
+41908 stopped at 15, selected 11, 2572s. Held 41997 26.41 CPU-s 3.00 GiB RSS 6.48 device. The previous .77 intact target was missed. On 4008 matched targets, scoring the database alone .791504 vs 41502 .809593, paired −.01809 ±.00453 family SE. Restoring both generated sources on those same owners costs another .11206 ±.00397. This jointly changes the opposition and the messages computed by the network. Succeeding on deliberate withdrawals did not entail correct competition against generated offers with the database intact.
+
+Held conditional on this schedule. Count, retained and RR by graph, global, joint, pre-update, no relative phase, isolated and zero cut support.
+
+- control 514 470 0.07487 0.28176 0.63208 0.49016 0.62174 0.60741 0.25024
+- intact 4339 4015 0.06685 0.26106 0.62853 0.46764 0.60759 0.59652 0.23281
+- leading 3531 3531 0.07491 0.29321 0.68295 0.50077 0.66304 0.64910 0.26235
+- matched 4008 4008 0.07218 0.28203 0.67945 0.50560 0.65659 0.64477 0.25145
+- missing 331 7 0.00231 0.00716 0.01196 0.00797 0.01430 0.01221 0.00704
+- natural 136 7 0.00562 0.01742 0.02911 0.01940 0.03480 0.02973 0.01714
+- recovered 560 560 0.07087 0.29545 0.60723 0.45898 0.59146 0.59095 0.24532
+- sampled_unpaid 379 0 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000
+- scheduled 5792 5045 0.06357 0.24914 0.58566 0.43820 0.56753 0.55791 0.22033
+- unpaid 2971 0 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000
+- withdrawals 3531 560 0.01124 0.04686 0.09630 0.07279 0.09380 0.09372 0.03891
+
+42001 exposed E180 within-formula RR on 649 retained of 700. Standalone .87286 vs .91047 base and .88763 Council. At .25 .92231, +.01183 [.00344,.02044], simultaneous [−.00031,.02397]. Matched difference vs .92727 Council addition −.00496 [−.01381,.00360]. On all 700 .80927 standalone, .84414 base, .85511 at .25, .85971 Council at .25. Relative phase removal costs .02983 [.01708,.04265] standalone, yet pre-update .92453 when added at .25. Individual interventions could be off-distribution. No support for using the larger model in the incumbent.
+Complete .25 history .57524 vs .57383, prospective .76996 vs .76289, W1 .77822 vs .78051. W1 generated only .78080, member only .77768. Prefix 15 controls in order graph, global, joint, pre-update, no relative phase and isolated.
+
+**transport** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history +0.003491 [-0.002248, +0.008595] 9/10 | -0.00146 +0.00025 +0.00349 +0.00327 -0.00008 -0.00204
+- prospective +0.008126 [+0.003066, +0.013488] 14/30 | -0.00063 +0.00350 +0.00813 +0.00696 +0.00509 +0.00628
+- w1 -0.006183 [-0.012591, -0.000329] 11/9 | -0.00067 -0.00282 -0.00618 -0.00217 -0.00534 -0.00789
+- h1 -0.009751 [-0.025105, +0.004353] 2/1 | +0.00118 +0.00296 -0.00975 +0.00050 -0.00961 -0.01307
+- np500 -0.013474 [-0.022242, -0.005575] 12/1 | -0.00063 -0.00439 -0.01347 -0.00603 -0.01443 -0.01826
+
+fit 2559.15 CPU-s 2.84 GiB RSS 2.10 anon 14.19 device reserved.
+issue 35.64 CPU-s 2.94 GiB RSS 2.08 anon 2.49 device reserved.
+grade 14.06 CPU-s 2.54 GiB RSS 1.06 anon.
+
