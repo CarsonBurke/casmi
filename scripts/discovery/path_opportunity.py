@@ -16,9 +16,8 @@ import torch.nn.functional as F
 
 from casmi import usage
 from casmi.inverse import cleavage, ion_hazard, path_reader
-from scripts.discovery import event_issue
+from scripts.discovery import event_issue, observed_two_channel
 from scripts.discovery import observed_event_direct as direct
-from scripts.discovery import observed_two_channel
 from scripts.discovery import products_opportunity as k1
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
@@ -291,3 +290,159 @@ def readout(net, primary, peaks, env, secondary, frequency, offered):
         unit_alias=score(total / mult.clamp_min(1.0), integral),
     )
     return torch.stack([z[k] for k in COLUMNS])
+
+
+def corrections(net, table, ids, cap):
+    args = table.batch(ids, cap)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        x = readout(net, *args, table.frequency[ids], table.offered[ids])
+    return x, args[0][0].overflow | args[3].batch.overflow
+
+
+def project(role, run, net, menu, owner, ref):
+    start = perf_counter()
+    v = direct.resolve.load(role)["products"]
+    require(
+        np.array_equal(v.source.sid[v.source.index], menu.sid)
+        and data.sha(v.source.owners) == owner
+        and ref.shape == menu.sid.shape,
+        "wrong product order",
+    )
+    extra = observed_two_channel.load(role, "products", bridge=v)
+    table = run.TRAIN.Physical(v, extra, v.sites)
+    flags = k1.incidence(v)
+    # Secondary CSR events already refer to these same virtual assignments.
+    extra_rows = SimpleNamespace(
+        hit_off=extra.off, position=v.position, source=v.source, values=v.values, hits=extra.hits
+    )
+    flags |= k1.incidence(extra_rows)
+    upload = direct.event.rel_reader_data.upload
+    table.frequency = upload(flags.sum(1, dtype=np.int32)[v.owner])
+    table.offered = upload((menu.sid >= 0).sum(1, dtype=np.int32)[v.owner])
+    n = len(extra.hits)
+    del extra, extra_rows
+    trial = SimpleNamespace(TRAIN=run.TRAIN, ARMS=COLUMNS, corrections=corrections)
+    torch.cuda.synchronize()
+    t = perf_counter()
+    x = v.restore(event_issue.increments(trial, net, table))
+    q = dict(zip(COLUMNS, x, strict=True))
+    observed = upload(flags)
+    valid = upload(menu.sid >= 0)
+    reference = upload(ref)
+    require(torch.equal(q["covered"], observed.sum(2).float()), "unaccounted support")
+    change = (q["native"] - reference).abs()
+    measure = dict(maximum=float(change.max()), over=float((change > 5e-5).float().mean()))
+    require(measure["maximum"] < 0.01 and measure["over"] < 0.001, f"inconsistent signed control {measure}")
+    linear, saturated = k1.peer(reference, q["absence"], observed, valid)
+    y = (
+        torch.cat((x[: len(ARMS)] - q["native"][None], linear[None], saturated[None], x[len(ARMS) :]), 0)
+        .cpu()
+        .numpy()
+    )
+    direct.event.physical.validate(y, menu.sid >= 0)
+    stats = dict(
+        role=role,
+        owners=owner,
+        positions=data.sha(menu.sid),
+        groups=data.sha(menu.groups),
+        geometry=len(v.hits),
+        secondary=n,
+        virtual=len(v.index),
+        shape=list(y.shape),
+        sha256=data.sha(y),
+        setup=t - start,
+        elapsed=perf_counter() - t,
+        error=measure,
+        reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
+        usage=usage.process(),
+    )
+    return y, stats
+
+
+@torch.no_grad()
+def publish(scope):
+    start = perf_counter()
+    require(not ROOT.exists() and not ROOT.is_symlink(), "already issued")
+    proof = contract()
+    require(os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8", "wrong workspace")
+    event = direct.event
+    event.refit_model.configure()
+    torch.use_deterministic_algorithms(True)
+    run = event.trial(MODEL)
+    net = event.event_fit.models(run.TRAIN, FIT)["independent"]
+    prices, doc = direct.load(run, FIT, CONTROL)
+    menus, source = event.products.menus()
+    rows = {}
+    with TemporaryDirectory(dir=ROOT.parent) as temp:
+        d = Path(temp) / "issue"
+        d.mkdir()
+        for j, role in enumerate(event.ROLES):
+            owner = source["reports"][role]["owners"]
+            m = menus[role]["products"]
+            info = doc["reports"][role]
+            require(data.sha(m.sid) == info["rows"]["products"] and info["owners"] == owner, "unsigned order")
+            reference = prices[role]["products"][event.arms(run).index("independent")]
+            y, rows[role] = project(role, run, net, m, owner, reference)
+            y.tofile(d / role)
+            del y
+            print(role, rows[role], perf_counter() - start, flush=True)
+            if not j:
+                require(perf_counter() - start + 2 * rows[role]["elapsed"] < 25.0, "runtime above projection")
+        require(proof == contract() and torch.are_deterministic_algorithms_enabled(), "changed trial")
+        weights = {}
+        for layer in (
+            "rate",
+            "event",
+            "chemical",
+            "propensity",
+            "product",
+            "mark",
+            "ring_root",
+            "first_pair",
+            "secondary",
+        ):
+            x = getattr(net, layer)
+            weights[layer] = dict(
+                l2=x.weight.detach().float().norm(dim=0).tolist(),
+                bias=x.bias.detach().float().tolist() if x.bias is not None else None,
+            )
+        summary = dict(
+            binding=proof,
+            report=rows,
+            weights=weights,
+            scope=scope.report(),
+            usage=usage.process(),
+            elapsed=perf_counter() - start,
+            allocated=torch.cuda.max_memory_allocated() / 2**30,
+        )
+        (d / "issue.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        d.rename(ROOT)
+    print(
+        "Published", data.digest(ROOT / "issue.json"), summary["usage"], summary["scope"], summary["elapsed"]
+    )
+
+
+def read(pin):
+    path = ROOT / "issue.json"
+    require(ROOT.absolute() == ROOT.resolve() and data.digest(path) == pin, "wrong release")
+    doc = json.loads(path.read_bytes())
+    require(
+        doc["binding"] == contract() and tuple(doc["report"]) == direct.event.ROLES, "different responses"
+    )
+    out = {}
+    for role, info in doc["report"].items():
+        p = ROOT / role
+        require(
+            not p.is_symlink()
+            and p.stat().st_nlink == 1
+            and data.digest(p) == info["sha256"]
+            and p.stat().st_size == np.prod(info["shape"]) * 4,
+            "damaged release",
+        )
+        out[role] = np.memmap(p, mode="r", dtype="<f4", shape=tuple(info["shape"]))
+    return doc, out
+
+
+if __name__ == "__main__":
+    with usage.Scope() as scope:
+        publish(scope)
