@@ -29,3 +29,9 @@ Failure locus: inputs. The particular retrieval and atom reader logits lose much
 [Exchange on H1 and NP500](../experiments/2026-12-12_discovery_atom-literal-two.md) uses all native positions before limiting the contest to v13's top 15. Isolate the value of the feedback assignment when the choice set is fixed.
 
 Failure locus: pending.
+
+### 2026-12-12: Exchange at the top 15
+
+[41524](../experiments/2026-12-12_discovery_atom-literal-two.md) offers three challenger favorites plus incumbent leader. These capture 8 and 19 possible rescues versus 29 and 68 using equally wide incumbent prefixes on H1 and NP500.
+
+Failure locus: comparison. Against its own global ablation the complete reader gains .03320 RR on the fixed NP500 shortlist, yet the novel leaders it proposes recover fewer mistakes than the existing v13 ordering. Additional score information at fixed incumbent margin remains unresolved.
