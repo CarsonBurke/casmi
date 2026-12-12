@@ -38,3 +38,11 @@ Epoch 13 .867795 NLL .629302 vs [Events](2026-12-12_discovery_atom-events.md) .8
 | NP500 |−.01036 [−.01810,−.00365]|9/1|+.00329|+.00166|−.00169|
 
 The prospective update exceeds zero under the simultaneous interval, yet the other four all cross zero there. A control on the same model is not equivalent to separately fitting without K3. The transfer of the yield weighting and interpretation of the newly supported peaks remain unresolved. No direct deployment.
+
+### 2026-12-12 · Internal K3 evidence
+
+Search K3 sensitivity found no direct internal difference beyond 41583 for K2. Before adapting to positional isomers check same-model K3 contribution on 3,531 internal held. Expect −.02 when omitting high-order and −.01 with count-only, less than .003 when separating. Compare erasing all physical charge opportunities and counter-rotating only assignments by 47. Require exact intact metrics within 1e−4. Fit load and six view-zero validations forecast 19 GPU-s .006 CPU-h 3 GiB RSS vs 6s setup and 8.4s replay 2.2 anon, 5G 9 GiB device 2 CPUs 44s.
+
+### 2026-12-12 · 41642
+
+scripts.discovery.atom_triad_validate exactly recovers .867795 NLL .629302. Same model separate K3 .867465/.631728, count .852339/.695268, omit .859894/.688942, erase physical .714372/1.33284, rotate ion associations .806906/.923693. 23.21 process CPU-s 2.48 RSS. Learned high-order weights appear useful. Counts alone can actively mislead after replacing learned terms. The large loss after erasing all support persists in part when preserving every assignment but changing which probe sees it.
