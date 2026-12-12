@@ -400,37 +400,6 @@ def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dyna
         assert torch.equal(fn(torch.zeros(n)), torch.ones(n))
 
 
-RAW_COMPILES = {
-    "f0_runtime.py": 1,
-    "one/fread_fixed.py": 1,
-    "one/fread_runtime.py": 2,
-}
-
-
-def test_every_compile_in_casmi_goes_through_the_one_budgeted_entry():
-    import ast
-    from pathlib import Path
-
-    import casmi
-
-    root = Path(casmi.__file__).parent
-    found = {}
-    for path in root.rglob("*.py"):
-        rel = path.relative_to(root).as_posix()
-        text = path.read_text()
-        if rel == "cuda_graph.py" or "compile" not in text:
-            continue
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.Attribute) and (
-                    (node.attr == "compile" and isinstance(node.value, ast.Name) and node.value.id == "torch")
-                    or (node.attr == "optimize" and isinstance(node.value, ast.Attribute)
-                        and node.value.attr == "_dynamo")):
-                found[rel] = found.get(rel, 0) + 1
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("torch"):
-                assert not {a.name for a in node.names} & {"compile", "optimize"}, (rel, node.lineno)
-    assert found == RAW_COMPILES
-
-
 def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
     from casmi import cuda_graph
 

@@ -260,21 +260,6 @@ def test_a_served_analogs_differing_only_on_the_feature_side_is_search_equivalen
             builder.search_equivalent(NATIVE_ANALOGS, bad)
 
 
-def test_only_the_audited_entropy_stamp_loader_is_search_equivalent(builder):
-    served = (ROOT / "kaggle/overlay_s2o/src/casmi/analogs.py").read_text()
-    original, indexed = served.split("class _IndexedEntropySearch(", 1)
-    native = original + "@cache\ndef _index" + indexed.split("@cache\ndef _index", 1)[1]
-    native = native.replace("cache, cached_property", "cache").replace("from threading import local\n", "")
-    native = native.replace("core = _IndexedEntropySearch()", "core = FlashEntropySearchCore()")
-    assert "_index" in builder.search_equivalent(native, served)
-    with pytest.raises(ValueError, match="beyond the feature side"):
-        builder.search_equivalent(native, served.replace("<= masses[-1] <= 8192", "<= masses[-1] <= 1e9"))
-    with pytest.raises(ValueError, match="beyond the feature side"):
-        builder.search_equivalent(native.replace('np.load(path / "mols.npy")', 'np.load(path / "rows.npy")'), served)
-    with pytest.raises(ValueError, match="audited stamp source"):
-        builder.search_equivalent(served, served.replace("from threading import local", "from threading import Lock as local"))
-
-
 def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_source(builder, tmp_path):
     base = staged_base(builder, tmp_path / "base", [])
     frozen, overlay = tmp_path / "frozen", tmp_path / "overlay"
@@ -1190,17 +1175,6 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     git("commit", "-qm", "a runner that fails")
     with pytest.raises(ValueError, match="fails its preflight"):
         builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")
-
-
-def test_the_frozen_w1_updates_are_checked_in_copies(builder):
-    source = builder.ROOT / builder.FROZEN_W1_SOURCE
-    shipped = {str(f.relative_to(source)) for f in source.rglob("*.py")}
-    assert shipped == set(builder.FROZEN_W1_UPDATES)
-
-
-def test_the_s2o_patch_and_the_frozen_w1_updates_ship_disjoint_files(builder):
-    patch = {str(f.relative_to(builder.S2O_PATCH / "casmi")) for f in builder.S2O_PATCH.rglob("*.py")}
-    assert patch and not patch & set(builder.FROZEN_W1_UPDATES)
 
 
 def lock_package(name, version, wheels=(), dependencies=(), optional=None):

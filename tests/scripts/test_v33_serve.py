@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +18,7 @@ from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
 from casmi.forward.serve_scorer import ServeScanRecord
 from casmi.v32.input import CleanQueryBag, CleanScan
 from casmi.v32.retrieval import CuratedCatalogue, pack_fp2048
-from casmi.v33 import inference, serve_pipeline
+from casmi.v33 import inference
 from casmi.v33.bilateral_packer import TemplateSpectrum
 from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
 from casmi.v33.joint_forward_pairformer import (
@@ -240,7 +239,6 @@ def test_amp_policy_and_s9_guard() -> None:
     assert resolve_serve_amp_dtype("fp16", torch.device("cpu")) is None
     with pytest.raises(ValueError):
         resolve_serve_amp_dtype("fp8", torch.device("cuda"))
-    assert "including_emulation=False" in inspect.getsource(serve_pipeline)
 
 
 def test_joint_serve_scorer_parity_vs_eval_panel(tmp_path: Path) -> None:

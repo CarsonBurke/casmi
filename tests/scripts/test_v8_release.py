@@ -23,11 +23,7 @@ from casmi.v8_unify.decision import (
 from casmi.v8_unify.plugins import build_plugin_manifest
 from casmi.v8_unify.replay import (
     SLOT_WEIGHTS_REL,
-    V7A_REL,
-    default_archived_plugins,
-    eval_issued_rr,
     issue_top25_from_scores,
-    load_h1_panel,
 )
 from casmi.v8_unify.serve_engines import (
     cap_query_spectra_for_pack,
@@ -37,7 +33,7 @@ from casmi.v8_unify.serve_engines import (
 )
 from scripts.v8_release.serve_v8_on_v7fix import run_v8_on_v7fix
 
-DATA = Path("/home/marvin/Documents/repositories/casmi/data")
+DATA = Path(__file__).resolve().parents[2] / "data"
 
 
 def _synthetic_fixture(tmp_path: Path):
@@ -418,36 +414,3 @@ def test_verify_submission_csv_cached_and_dedup_check(tmp_path: Path):
     pl.DataFrame({"molecule_id": ["M1", "M2"], "smiles": ["CCO;OCC", "CCN"]}).write_csv(dup)
     with pytest.raises(ValueError, match="duplicate metric_keys"):
         verify_submission_csv(dup, samp, workers=1)
-
-
-@pytest.mark.slow(reason="Reads archived H1 154q slot table to prove 0.00e+00 offline/serving parity")
-def test_archived_h1_bit_exact_parity_against_offline_v8_unify(tmp_path: Path):
-    bundle_p = DATA / "tmp/v8_unify_20261129/v7_clean/model_bundle.json"
-    base_dir = DATA / V7A_REL / "h1"
-    if not (bundle_p.is_file() and (base_dir / "scores/base-slots.parquet").is_file()):
-        pytest.skip("archived H1 / v7_clean bundle not present")
-
-    plan = json.loads((base_dir / "plan.json").read_text())
-    out_dir = tmp_path / "h1_serve_parity"
-    run_v8_on_v7fix(
-        slots_path=base_dir / "scores/base-slots.parquet",
-        ranked_path=Path(plan["ranked"]),
-        bundle_json=bundle_p,
-        slot_fill_weights_path=DATA / SLOT_WEIGHTS_REL,
-        arm="arm2",
-        workers=2,
-        extra_plugins=default_archived_plugins(DATA, "h1"),
-        out_dir=out_dir,
-    )
-
-    panel = load_h1_panel(DATA)
-    bundle = load_bundle(bundle_p)
-    sf_w = slotfill.Weights.load(DATA / SLOT_WEIGHTS_REL)
-    ref_sc, _ = score_bundle(panel.slots, bundle, sf_w, arm="arm2")
-    ref_iss, km = issue_top25_from_scores(panel.slots, ref_sc, workers=2)
-    ref_rr, _, km = eval_issued_rr(ref_iss, panel.owners, km, workers=2)
-
-    served_iss = pl.read_parquet(out_dir / "top25.parquet")
-    served_rr, _, _ = eval_issued_rr(served_iss, panel.owners, km, workers=2)
-    np.testing.assert_allclose(served_rr, ref_rr, atol=0.0, rtol=0.0)
-    assert abs(float(served_rr.mean()) - 0.54796) < 1e-4

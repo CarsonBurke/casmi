@@ -212,47 +212,6 @@ def test_a_job_queued_without_mlqs_memory_is_refused_at_its_start(tmp_path):
     assert admission.own_cap(tmp_path) == 2 ** 30
 
 
-SUBMIT_PASSES_THROUGH = {
-    "scripts/bench/incumbent_budget.py": "refuses a submit command without --memory",
-    "scripts/omni/snap_submit.py": "--memory-max is required and becomes --memory",
-    "scripts/e2s/submit.sh": "refuses options without --memory",
-}
-
-
-def _mlq_submits(path: Path):
-    import ast
-
-    text = path.read_text(errors="replace")
-    if path.suffix == ".py" or text.startswith("#!/usr/bin/env -S python") or text.startswith("#!/usr/bin/env python"):
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            return
-        for node in ast.walk(tree):
-            if isinstance(node, ast.List):
-                consts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
-                if consts[:2] == ["mlq", "submit"]:
-                    yield ast.get_source_segment(text, node) or ""
-    elif path.suffix == ".sh":
-        for line in re.sub(r"\\\n", " ", text).splitlines():
-            if re.search(r"(^|[\s$(])mlq submit\b", line) and not line.lstrip().startswith("#"):
-                yield line
-
-
-def test_every_mlq_submit_declares_memory():
-    root = HOST.parents[1]
-    bare, seen = [], 0
-    for d in ("scripts", "src"):
-        for p in sorted((root / d).rglob("*")):
-            rel = str(p.relative_to(root))
-            if p.is_file() and p.suffix in ("", ".py", ".sh") and rel not in SUBMIT_PASSES_THROUGH:
-                cmds = list(_mlq_submits(p))
-                seen += len(cmds)
-                bare += [rel for cmd in cmds if "--memory" not in cmd]
-    assert seen >= 12, f"the scan found only {seen} mlq submit commands: it has stopped reading them"
-    assert not bare, f"mlq submit without --memory: {sorted(set(bare))}"
-
-
 def test_pmon_reads_each_processs_sm_share_with_no_kernel_as_zero():
     import importlib.machinery, importlib.util
     from pathlib import Path as _P

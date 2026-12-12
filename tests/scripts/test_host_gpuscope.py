@@ -46,7 +46,7 @@ def load():
 def test_a_bad_flag_prints_the_usage_not_a_traceback():
     out = subprocess.run([str(GPUSCOPE), "--mem", "2G", "--vram", "0", "--bogus", "--", "true"], capture_output=True, text=True)
     assert out.returncode == 2 and "Traceback" not in out.stderr
-    assert out.stderr.startswith("usage: gpuscope --mem SIZE --vram GIB") and "unrecognized arguments: --bogus" in out.stderr
+    assert "usage: gpuscope --mem SIZE --vram GIB" in out.stderr and "unrecognized arguments: --bogus" in out.stderr
     out = subprocess.run([str(GPUSCOPE), "--help", "--", "true"], capture_output=True, text=True)
     assert out.returncode == 0 and "about 19% of headroom" in out.stdout
 

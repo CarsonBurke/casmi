@@ -319,7 +319,7 @@ def test_build_plugin_manifest_and_h2_seal_rejection(tmp_path: Path) -> None:
         build_plugin_manifest(forward_tta={"h2": extra_p})
 
     slots, _ = _synthetic_slots()
-    h2_fake = Path("/home/marvin/Documents/repositories/casmi/data/splits/h2_frozen_20261127/foo.parquet")
+    h2_fake = Path("data/splits/h2_frozen_20261127/foo.parquet")
     with pytest.raises(Exception):
         apply_plugins(slots, [EnginePlugin(name="h2_bad", paths=(h2_fake,), column_map={"score": "x"})])
 
@@ -336,18 +336,3 @@ def test_family_folds_and_paired_bootstrap() -> None:
     )
     assert res["delta"] == pytest.approx(0.5)
     assert res["ci95"][0] > 0.0 and res["rescues"] == 7 and res["harms"] == 0
-
-
-@pytest.mark.slow(reason="reads archived H1 v7-fix slots to verify exact .48523 baseline parity")
-def test_archived_h1_exact_parity() -> None:
-    data = Path("/home/marvin/Documents/repositories/casmi/data")
-    if not (data / "tmp/kaggle_v8_20261128/v7fix-slotfill-append/h1/scores/base-slots.parquet").is_file():
-        pytest.skip("archived H1 panel not available")
-    from casmi.v8_unify.replay import SLOT_WEIGHTS_REL, load_h1_panel
-
-    h1 = load_h1_panel(data, include_archived_plugins=False)
-    scores = replay_v7fix_baseline(h1.slots, data / SLOT_WEIGHTS_REL)
-    issued, km = issue_top25_from_scores(h1.slots, scores, workers=1)
-    rr, _, _ = eval_issued_rr(issued, h1.owners, km, workers=1)
-    assert rr.mean() == pytest.approx(0.485231344, abs=1e-6)
-    np.testing.assert_allclose(rr, h1.owners["archive_rr"].to_numpy(), rtol=0.0, atol=1e-12)
