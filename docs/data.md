@@ -6379,3 +6379,8 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_source_selection_20261212/` | 113,628,250 | 1,333,060 listed IK14s for FIT leading 16, W1, H1, NP500 and 41019 | source_selection_data, fit, issue → grade |
 | `discovery_atom_{crop,partners}_20261212/` | 66,126,806 and 66,127,007 | 61,952 FIT owners with scan corruption or graph transfer | atom_lab → atom_menu_issue |
 | `discovery_atom_menu_20261212/{crop,partners}/` | 9,958,195 and 9,958,298 | 709,093 signed graph slots each | atom_lab → atom_menu_grade |
+| `discovery_atom_strict_20261212/` | 66,126,908 | 61,952 FIT, corrected cyclic exposure | atom_lab → atom_menu_issue |
+| `discovery_atom_menu_20261212/strict/` | 9,958,337 | 709,093 slots | atom_lab → atom_menu_grade |
+| `discovery_isolation_resolution_20261212/` | 10,054,126 | 41333 W1/H1/NP500/prospective public submenus, COCONUT October + LOTUS April | isolation_resolution → diagnostic grade |
+| `discovery_atom_supply_20261212/` | 66,126,596 | deployment training 136,622 owners | atom_supply → atom_lab supply |
+| `discovery_atom_menu_20261212/supply/` | 9,958,808 | full 709,093 positions | atom_lab → atom_menu_grade |

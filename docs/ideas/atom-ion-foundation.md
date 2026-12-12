@@ -75,6 +75,12 @@ Failure locus: pending.
 
 Failure locus: none for this conditional masking test. Spectral transfer remains unresolved. Assignment counts concentrate in a few compositions and the alternate pairing need not be an independently viable molecule.
 
+### 2026-12-12: Restore positive access on every approved supplemental acquisition
+
+[41331/35](../experiments/2026-12-12_discovery_atom-deployment.md) preserved 8,520,990 initial offers and appended 7,394 missing positive graphs only for training. This raises N-free owners with real opposing choices from 2,040 to 3,068. Every supplemental positive matches the declared neutral formula. The comparison still conditions on a supplied formula, unlike raw retrieval.
+
+Failure locus: pending. Chemical consistency of a label alone cannot verify the measured isomer.
+
 ### 2026-12-12: Transferred sites accelerate early learning
 
 [41334/46](../experiments/2026-12-12_discovery_atom-partners.md) internal e12 .58353 vs .51666 from scratch. Selected e16 .62990 vs .65065 and no improvement in historical or prospective raw ranking.
@@ -86,3 +92,27 @@ Failure locus: training-signal. The matched supervised loss provides no continui
 [Supply](../experiments/2026-12-12_discovery_atom-supply.md) learns chemical and ion representations even when an earlier search missed the labelled molecule.
 
 Failure locus: pending.
+
+### 2026-12-12: Partial scan presentations
+
+[41348](../experiments/2026-12-12_discovery_atom-crop.md) improves list NLL on all three exposures despite a small loss in internal RR. Historical raw .23954 vs .22536 with all scans. W1 member conditional still only .34309.
+
+Failure locus: inputs. Acquisition masking cannot reproduce the competing generated structures or add missing chemistry.
+
+### 2026-12-12: Exact side inventories at physical attachment sites
+
+[Atom bridge store](../experiments/2026-12-12_discovery_atom-bridge-store.md) associates every uncontracted bridge endpoint with the full uncharged mass of its own molecular component and records both directions. The ion reader can condition a local activation on whether a contiguous side could explain a given product.
+
+Failure locus: pending.
+
+### 2026-12-12: Reader with supplementary chemical coverage
+
+[41356](../experiments/2026-12-12_discovery_atom-supply.md) production diagnostic .33143 history and .57822 prospective. W1 among reached catalogue members .44406 versus .34309 in the smaller training run.
+
+Failure locus: comparison. A changed training distribution, positive access and more gradient steps all distinguish these fits. W1 still has unobserved generated rivals in this training setup.
+
+### 2026-12-12: Transfer to literal archived competitors
+
+[41385–87](../experiments/2026-12-12_discovery_atom-literal.md) standalone joint on listed hits improved by .101 W1, .098 H1 and .092 NP500 from strict to supply. At fixed source and formula positions .25 supply joint changed v13 RR by −.00404, +.00172, −.00369 on the exposed archives.
+
+Failure locus: comparison and decision rule. Additional training changed composition, menus and updates together. Even holding v13 source positions fixed, strict and supply scores provide no consistent gain over v13 at the declared slope. Generated rivals remain difficult to rank independently.
