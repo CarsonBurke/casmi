@@ -13,6 +13,7 @@ from casmi.eval.replay import require
 from scripts.v35 import retrieved_grade as judge
 from scripts.v35 import retrieved_reader as reader
 from scripts.v35 import retrieved_split as split
+from scripts.v35 import retrieved_support as support
 
 OUTPUT = Path("data/tmp/v35_retrieved_reader_20261211/report.json")
 RECEIPT = None
@@ -29,6 +30,7 @@ def _code():
             Path(__file__),
             Path(reader.__file__),
             Path(split.__file__),
+            Path(support.__file__),
             Path(judge.__file__),
             Path(__file__).with_name("retrieved_fit.py"),
         )
@@ -104,6 +106,9 @@ def measure(bundle, components, folds, train_masks):
         predictions=hashes,
         source=source,
         grade=result,
+        support_bounds=support.bounds(
+            start, target, arms, full_width=bundle["full_width"], full_present=bundle["full_present"]
+        ),
     )
 
 
