@@ -1,0 +1,23 @@
+---
+idea: source-conditioned-context
+title: Separate candidate-source confidence from comparisons among the candidates
+status: open
+since: 2026-12-11
+pitch: Learn a transferable probability that an acquisition calls for discovery separately from which structure its spectrum favors inside each source.
+---
+
+# Separate candidate-source confidence from comparisons among the candidates
+
+## Claim
+
+Treat the probability of discovery as a decision about the acquisition. Condition it on which peaks current candidates explain, which alternatives could plausibly be missing, and agreement from independent proposal routes. Calibrate that decision under realistic variations in catalogue and reference coverage. Within each source, learn conditional structure preferences from spectral evidence and the reliability of the proposal method. This separates genuine isomer resolution from a source preference amplified by a short candidate list. Replacing the prior on discovery should change which source receives mass while preserving preferences among otherwise identical rivals.
+
+Test the trained judge itself. On the same spectra and structures, exchange acquisition-dependent views, hold physical evidence fixed and perturb the evidence by source. A source shortcut may produce large gains in mixed lists while carrying no information about the correct structure among candidates from that source. Measuring those decisions separately identifies where to put new supervision.
+
+## Attempts
+
+### 2026-12-11: Fitted context at controlled physical margins
+
+[35964 weights and counterfactuals](../experiments/2026-12-11_v33_context-weights.md) separated mixed and within-source discrimination over the development candidate lists. With physical ties and priors cleared, generated-only ordering was .6849 AUROC on the 168 generated swap destinations. The catalogue advantage on mixed lists depended strongly on the generated flag together with relative seed similarity. If the physical leader was given .5 logits over all rivals in turn, the source flag alone allowed correct reversals on every opposing pair. Including routes under prior clearing reduced the fraction to .1213 across 1,353 mixed formula occurrences. On four real pairs the entire swapped AUROC gain came from different-source comparisons. This isolates a problem in the current residual head. Conditional normalization and an independent source decision remain untested by this read.
+
+Failure locus: objective
