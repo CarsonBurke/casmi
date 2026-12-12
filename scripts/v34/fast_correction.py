@@ -66,7 +66,7 @@ def _validate_scan(a, g, n, width):
             raise ValueError("Different measured weights on one acquisition")
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, error_model="numpy")
 def _project(g, x, valid, p, w, selected, scale, out):
     """Visit the lexicographic subsequence touching a requested endpoint, exactly once."""
     n = len(g)
@@ -82,10 +82,17 @@ def _project(g, x, valid, p, w, selected, scale, out):
         for rel in range(count):
             j = i + rel + 1 if selected[i] else wanted[first + rel]
             model._edge(i, j, g, x, valid, p, w, cos, edge)
-            for t in range(len(scale)):
-                v = max(-8.0, min(8.0, edge[t] / scale[t]))
-                out[i, t] += v
-                out[j, t] -= v
+            if not selected[i]:
+                for t in range(len(scale)):
+                    out[j, t] -= max(-8.0, min(8.0, edge[t] / scale[t]))
+            elif not selected[j]:
+                for t in range(len(scale)):
+                    out[i, t] += max(-8.0, min(8.0, edge[t] / scale[t]))
+            else:
+                for t in range(len(scale)):
+                    v = max(-8.0, min(8.0, edge[t] / scale[t]))
+                    out[i, t] += v
+                    out[j, t] -= v
     for i in wanted:
         out[i] /= n
 
@@ -132,13 +139,16 @@ def _basis(issuer, order, bounds, off, obs, g, nodes):
     while first < len(bounds) - 1:
         lo = bounds[first]
         # Bound peak and node scratch, always keeping a scan together.
-        stop = min(lo + 4096, offsets.searchsorted(offsets[lo] + 65_536, side="right") - 1)
+        stop = min(lo + 4096, offsets.searchsorted(offsets[lo] + 16_384, side="right") - 1)
         last = max(first + 1, bounds.searchsorted(stop, side="right") - 1)
         hi = bounds[last]
         take = order[lo:hi]
         at = offsets[lo : hi + 1] - offsets[lo]
-        index = np.arange(at[-1]) + np.repeat(off[take] - at[:-1], lengths[lo:hi])
-        a = obs[index].astype(float)
+        if (np.diff(take) == 1).all():
+            a = np.asarray(obs[off[take[0]] : off[take[-1] + 1]], dtype=float)
+        else:
+            index = np.arange(at[-1]) + np.repeat(off[take] - at[:-1], lengths[lo:hi])
+            a = obs[index].astype(float)
         if not np.isfinite(a).all():
             raise ValueError("Nonfinite physical observations")
         if nodes[take].any():
@@ -186,8 +196,12 @@ def score(issuer, ids, rows, off, obs, global_scores, slot_off, slot_instance, n
     m = np.diff(np.r_[0, nodes[order].cumsum()][bounds])
     result = {"raw": full}
     if nodes.any():
-        z = _basis(issuer, order, bounds, off, obs, g, nodes)
-        potential = model.readout(issuer, raw, z)
+        if ((n - m) < 2).all():
+            # No pair can be skipped when each scan omits at most one row.
+            potential = model.potentials(issuer, ids, rows, off, obs, global_scores)
+        else:
+            z = _basis(issuer, order, bounds, off, obs, g, nodes)
+            potential = model.readout(issuer, raw, z)
         for name in ("conditional", "shared"):
             values = model.aggregate(potential[name], slot_off, slot_instance)
             values[~mask] = np.nan

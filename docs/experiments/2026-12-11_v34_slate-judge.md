@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v34
 arm: slate-judge
-status: running
-result: "845 development owners, Direct .787209. Corrected strict pool Δ−.014456 [−.025268,−.005589]. V35 strict full vs raw Δ+.015045 [.003136,.028297], 1,080-contrast interval [−.011303,+.041392]. All-slot full .409979 vs unary .410234."
+status: completed
+result: "845 development owners, Direct .787209. Strict pool Δ−.014456. V35 full vs raw +.015045 [.003136,.028297]. Stable vs uniform +.003994 [.000334,.008230], 1,256-contrast interval [−.004404,+.012392]. All-slot stable .422194."
 topics: eval-protocol, metric-key, shortlist, forward-model, shortcut-leakage
 code: scripts/v34/slate_judge.py
 scratch: data/tmp/v34_slate_judge_20261211/
@@ -118,3 +118,23 @@ Corrected selection minus corrected pair +.040822 [.027006,.055013], simultaneou
 The record search found [V34 nomination](2026-12-11_v34_nomination.md) and [its held comparison](2026-12-11_v34_nomination-hold.md), plus [V35 held](2026-12-11_v35_hold.md). No earlier hard-nominees record. Test five registered linear heads fit on the same uniform grid 01677907 using measured-domain observations. Primary strict hard_stable minus hard_uniform. Expect modest movement within ±.01 given the saturated held comparisons. Repeat on all slots and with formula preserved. Compare gap, placebo and censored against uniform, stable against placebo, uniform against corrected complete and neural full. Include the prior Direct, raw and conditional controls and all cumulative prespecified contrasts. No cross-arm selection or change to the population.
 
 Use cpujob 2 CPUs, 3G, 81s and zero GPU. Minimum one signed verification, placement and batched block products ~7–10 CPU-s, .65 GiB RSS. Expect 18–43 CPU-s (.012 CPU-h), .8–1.4 GiB peak based on 37249. Same test cap 2G, 2 CPUs, 35s. Imports ~1 CPU-s, .3 GiB. Estimate 1–6 CPU-s (.0017 CPU-h), .7 GiB peak.
+
+### 2026-12-11 · Hard-choice issue lock
+
+37288 passed twelve fixtures. Pin the [five-arm issue](../../data/tmp/v35_hard_nominees_20261211/slate/receipt.json) 1c34d14b, fit 4f2d8856. The [registered treatment](2026-12-11_v35_hard-nominees.md) uses the full choice feature family and uniform projection. Its uniform arm refits the older nomination loss, with a new physical grid and a change to the measured weight reductions. The older corrected complete control therefore tests agreement across those fit procedures. Repeat the fixture tests after registering the immutable menu.
+
+### 2026-12-11 · Hard-choice result
+
+37338 passed all twelve fixtures. 37341 [hard.json](../../data/tmp/v34_slate_judge_20261211/hard.json) 735d5a45 used 24.45 CPU-s, .915 GiB peak RSS, .697 GiB sampled anonymous and zero GPU. Every earlier pointwise contrast, interval and paired standard error reproduced exactly. For 1,256 exact comparisons the centered maximum critical value is 4.170. The signed aggregate reports occupy 65,506,337 bytes across the five menus.
+
+Strict stable .588827 vs uniform .584833, primary Δ+.003994 [.000334,.008230], simultaneous [−.004404,+.012392]. There were 64 gains totaling .007583, 46 losses totaling .003589 and seven rank-one rescues against one loss. Same-formula +.004721 [.000813,.009259]. On 247 fully eligible owners +.009882 [.000353,.020652], 132 partial +.008750 [−.006463,+.024836]. Members +.003696 [−.000331,+.008455], masked +.005683 [−.002281,+.014899]. Strict timsTOF 156 owners +.021780 [.005178,.039733]. Masked NP 97 owners +.013943 [.001417,.032482], masked Enveda-180 141 owners 0 [−.010490,+.010580]. All subgroup intervals are pointwise.
+
+Against strict uniform, gap +.003310 [−.001047,+.008187], placebo −.003644 [−.011546,+.004249], censored +.002761 [−.001752,+.007688]. Stable vs placebo +.007638 [−.000849,+.016511]. Against strict Direct, stable −.198382 [−.250966,−.150334]. Most positive movement relative to uniform came from a same-formula cross-channel cost change of .188669 → .185151, with within-channel cost .134525 → .133275. Other-formula costs increased in aggregate. These are loss allocations over competing groups of keys.
+
+Across all slots, uniform .415943, gap .420394, stable .422194, placebo .405625 and censored .418670. Stable vs uniform +.006251 [−.001035,+.012879], placebo +.016569 [.004076,.027542], conditional +.001430 [−.008613,+.010900], raw +.037080 [.020501,.052884], simultaneous vs raw [.002797,.071362]. The refitted uniform model changed only three owner outcomes vs the earlier complete head, Δ+.000200 [0,+.000673]. Uniform vs full neural +.005964 [−.002735,+.014591]. These data leave a modest benefit from ambiguity weighting plausible. They provide little separation from the existing conditional arm, and the standalone physical score leaves substantial cross-source ordering losses. No authorization for promotion.
+
+All neural estimates refer to the pinned b4e813c1 scores. The [independent replay](2026-12-11_v35_lineage.md) 37303 observed CPU versus CUDA differences in exact weak order on five owners for each arm, with changed adjacent gaps no larger than 7.38e−8. The signed issue remains fixed. Agreement across devices is a separate check.
+
+### 2026-12-11 · Numerical sensitivity
+
+[37413](2026-12-11_v35_lineage.md) covered all seven owners with any neural score margin at most 2e−6. Given the full ordinary CPU replay maximum absolute score error below 1e−6 and five changed owners per arm, conservative mixed RR25 movement is below .000514 strict and .001728 strict same-formula, below .003288 on all slots and .004529 all slots same-formula. The primary strict full minus fixed raw point estimate remains positive throughout that envelope. This calculation does not establish stability of the confidence limits. Ordinary CPU changed no winner or top-25 set for the full model. Reproducing the observed CUDA arithmetic restored the unary, pooled and full orders on these seven owners. Corrected replay elsewhere remains untested. The context model retained tiny tie differences with no strict impact. The separate linear hard-choice comparison uses CPU arithmetic and no neural control in its primary contrast.

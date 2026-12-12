@@ -69,9 +69,7 @@ def run():
     d, _ = slate_inputs.load(projection)
     with np.load(checked(choice.choice_observations.TARGET, choice.OBSERVED), allow_pickle=False) as source:
         require(source["slots"].item() == packet["slots"], "different candidate keys")
-        _, left, right = slate_drawings.neighborhoods(
-            d["owner"], d["formula_id"], d["formula_id"], source, {}
-        )
+        left, right = slate_drawings.collision_pairs(d["owner"], d["formula_id"], source)
     require(len(left) == 12403, "wrong collision census")
     phys = slate_physics.load(PHYSICS, projection)
     return dict(

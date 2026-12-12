@@ -52,6 +52,10 @@ FROZEN = {
         ROOT.parent / "v35_slate_20261211",
         "b4e813c1627ce01a9b71286c8d6d6de9ebab659226d4aeded6220c419683e9b1",
     ),
+    "hard_domains": (
+        ROOT.parent / "v35_hard_nominees_20261211/slate",
+        "1c34d14b0854c3f37f302522905ba96bd6ad9a418fb4df578048b8af74b20d09",
+    ),
     "unary": (
         ROOT.parent / "v34_slate_unary_20261211",
         "4abe4ceeb9df7ed6c759e7d6162e4afa3fcc87c43c36b0278a26f888a248f825",
@@ -76,11 +80,13 @@ DOMAINS = (
     "unary_domains",
     "balance_domains",
 )
+V35 = (*DOMAINS, "nomination_domains", "v35_domains")
 MENUS = {
     "physical": PHYSICAL,
     "combined": MENU,
     "domains": DOMAINS,
-    "v35": (*DOMAINS, "nomination_domains", "v35_domains"),
+    "v35": V35,
+    "hard": (*V35, "hard_domains"),
 }
 
 
@@ -190,6 +196,18 @@ def _model(d, model, raw, *, corrected):
         )
 
 
+def _all_scans(meta, physics):
+    require(
+        meta["model"] == FROZEN["model_domains"][1]
+        and meta["physics"] == physics
+        and meta["forward"] == FORWARD
+        and (meta["scans"], meta["instances"], meta["peaks"]) == (2053, 84107, 3245385)
+        and meta["scored"] == 34615
+        and meta["empty"] == 0,
+        "unregistered all-scan projection",
+    )
+
+
 def _neural(directory, meta, physics):
     """Check the registered uniform-grid fit and its all-acquisition V35 issue."""
     fit = json.loads(authenticated(directory / "receipt.json", meta["fit"]))
@@ -218,15 +236,24 @@ def _neural(directory, meta, physics):
         and grid["parent"] == "6e4de7cba2cfd365bbbc0dfbda08fd6e07ce2ef02b926698a80c49b74dc4b28c",
         "changed neural fit grid",
     )
+    _all_scans(meta, physics)
+
+
+def _hard(path, meta, physics):
+    """All five linear controls are embedded in a single immutable fit."""
+    fit = json.loads(authenticated(path, meta["fit"]))
     require(
-        meta["model"] == FROZEN["model_domains"][1]
-        and meta["physics"] == physics
-        and meta["forward"] == FORWARD
-        and (meta["scans"], meta["instances"], meta["peaks"]) == (2053, 84107, 3245385)
-        and meta["scored"] == 34615
-        and meta["empty"] == 0,
-        "unregistered neural projection",
+        fit["schema"] == "casmi.v35.hard-nominees.v1"
+        and fit["fit_role"] == meta["fit_role"] == "fit"
+        and fit["allow_promotion"] is False
+        and fit["grid_sha"] == meta["grid_sha"] == NEURAL_GRID
+        and fit["model"] == meta["model"]
+        and fit["arms"] == ["uniform", "gap", "stable", "placebo", "censored"]
+        and meta["arms"] == ["hard_" + k for k in fit["arms"]]
+        and meta["weights"] == meta["fit"],
+        "unregistered hard-choice fit",
     )
+    _all_scans(meta, physics)
 
 
 def read_all(tapes, slots, d):
@@ -249,6 +276,8 @@ def read_all(tapes, slots, d):
             _model(d, meta, vectors[name + "/raw"], corrected=role != name)
         elif role == "v35":
             _neural(ROOT.parent / "v35_choices_20261211", meta, receipts[model]["physics"])
+        elif role == "hard":
+            _hard(FROZEN[name][0].parent / "fit.json", meta, receipts[model]["physics"])
         elif role == "unary":
             checked(FROZEN["unary"][0] / "model.json", meta["frozen"])
             require(meta["physics"] == receipts[model]["physics"], "wrong unary observation policy")

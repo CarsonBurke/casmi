@@ -154,6 +154,46 @@ def account(c, scored, baseline, control):
     return rr, report
 
 
+def _contrast_stats(estimates, left, right, *, joint):
+    """Bound memory by reducing a block of contrasts into one maximum per family draw."""
+    delta = np.empty(len(left))
+    ci = np.empty((2, len(left)))
+    se = np.empty(len(left)) if joint else None
+    extreme = np.zeros(len(estimates) - 1) if joint else None
+    # At 8192 draws a block is 2 MiB. The growing menu need not allocate a
+    # draws-by-contrasts matrix or retain every difference for the joint interval.
+    for start in range(0, len(left), 32):
+        sl = slice(start, start + 32)
+        diff = estimates[:, left[sl]] - estimates[:, right[sl]]
+        delta[sl] = diff[0]
+        error = diff[1:]
+        ci[:, sl] = np.quantile(error.T, [0.025, 0.975], axis=1, overwrite_input=not joint)
+        if joint:
+            # Preserve bootstrap draw order across blocks for the centered
+            # maximum standardized error statistic. Constant comparisons add zero.
+            error -= diff[0]
+            scale = error.std(axis=0, ddof=1)
+            scale[scale < 1e-14] = 0
+            se[sl] = scale
+            error[:, scale == 0] = 0
+            np.divide(error, scale, where=scale > 0, out=error)
+            np.abs(error, out=error)
+            np.maximum(extreme, np.max(error, axis=1), out=extreme)
+    critical = float(np.quantile(extreme, 0.95)) if joint else None
+    return delta, ci, se, critical
+
+
+def _cell_estimates(key, mask, groups, values, counts):
+    """Combine equal policy columns within this cell, using the original shared family draws."""
+    representatives = {}
+    columns = np.array([representatives.setdefault(row.tobytes(), j) for j, row in enumerate(values[mask].T)])
+    unique, back = np.unique(columns, return_inverse=True)
+    block = selection._group_sums(groups, {key: mask}, values[:, unique])[key]
+    present = block[:, -1] > 0
+    sums = np.vstack((block.sum(0), counts[:, present] @ block[present]))
+    return selection._mean(sums), back
+
+
 def intervals(family, cells, scores, pairs, *, draws=8192):
     """Paired block bootstrap. Keep only class means for the joint exact-mix interval."""
     values = np.column_stack(list(scores.values()))
@@ -177,14 +217,16 @@ def intervals(family, cells, scores, pairs, *, draws=8192):
         a, b = column[left], column[right]
         code = np.where(a == b, 0, a * len(column) + b)
         _, keep, back = np.unique(code, return_index=True, return_inverse=True)
-        dx = estimates[:, a[keep]] - estimates[:, b[keep]]
-        # Only the exact mixture needs draw order for the joint statistic.
-        ci = np.quantile(dx[1:].T, [0.025, 0.975], axis=1, overwrite_input=key != "exact")
-        for i, name in enumerate(labels):
-            j = back[i]
-            contrasts[name][key] = dict(delta=float(dx[0, j]), ci95=ci[:, j].tolist())
-        if key == "exact":
-            return dx[:, back]
+        delta, ci, se, critical = _contrast_stats(estimates, a[keep], b[keep], joint=key == "exact")
+        for name, j in zip(labels, back, strict=True):
+            row = dict(delta=float(delta[j]), ci95=ci[:, j].tolist())
+            if critical is not None:
+                half = critical * se[j]
+                row.update(
+                    paired_se=float(se[j]), simultaneous95=[float(delta[j] - half), float(delta[j] + half)]
+                )
+            contrasts[name][key] = row
+        return critical
 
     seen = {}
     for key, mask in cells.items():
@@ -200,36 +242,13 @@ def intervals(family, cells, scores, pairs, *, draws=8192):
             for row in contrasts.values():
                 row[key] = row[prior]
             continue
-        # No contribution from an absent family. Narrow products on small
-        # slices save both memory and arithmetic without resampling the cell.
-        representatives = {}
-        columns = np.array(
-            [representatives.setdefault(row.tobytes(), j) for j, row in enumerate(values[mask].T)]
-        )
-        unique, back = np.unique(columns, return_inverse=True)
-        block = selection._group_sums(groups, {key: mask}, values[:, unique])[key]
-        present = block[:, -1] > 0
-        sums = np.vstack((block.sum(0), counts[:, present] @ block[present]))
-        estimates = selection._mean(sums)
+        estimates, back = _cell_estimates(key, mask, groups, values, counts)
         evaluate(key, estimates, back)
         if key in ("v13_C1C2", "c3"):
             saved[key] = estimates[:, back]
-    dx = evaluate("exact", 0.85 * saved["v13_C1C2"] + 0.15 * saved["c3"], np.arange(len(names)))
-    # The slate menu exceeds the tail resolution of Bonferroni percentiles.
-    # Use the centered maximum standardized error from the original Direct comparison.
-    error = dx[1:]
-    error -= dx[0]
-    se = error.std(axis=0, ddof=1)
-    se[se < 1e-14] = 0
-    error[:, se == 0] = 0
-    np.divide(error, se, where=se > 0, out=error)
-    np.abs(error, out=error)
-    critical = float(np.quantile(np.max(error, axis=1), 0.95))
-    for i, label in enumerate(labels):
-        half = critical * se[i]
-        contrasts[label]["exact"].update(
-            paired_se=float(se[i]), simultaneous95=[float(dx[0, i] - half), float(dx[0, i] + half)]
-        )
+        del estimates
+    del counts
+    critical = evaluate("exact", 0.85 * saved["v13_C1C2"] + 0.15 * saved["c3"], np.arange(len(names)))
     return dict(draws=draws, n_families=n, critical=critical, counts=axes, scores=point, contrasts=contrasts)
 
 
@@ -262,6 +281,14 @@ def comparisons(name, names):
     if name == "v35_domains/full":
         yield "v35_domains/unary"
         yield "nomination_domains/nomd_complete"
+    if tape == "hard_domains":
+        if arm == "hard_uniform":
+            yield "nomination_domains/nomd_complete"
+            yield "v35_domains/full"
+        else:
+            yield "hard_domains/hard_uniform"
+        if arm == "hard_stable":
+            yield "hard_domains/hard_placebo"
 
 
 def judge(c, d, masks, predictions, prior):

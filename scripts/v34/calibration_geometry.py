@@ -60,15 +60,19 @@ def _layout(ids, rows, off, obs, g):
     return np.r_[0, np.flatnonzero(~same) + 1, n] if n else np.zeros(1, np.int64)
 
 
-def _edges(boundaries):
-    widths = np.diff(boundaries)
-    if not len(widths):
-        return np.empty(0, np.int64), np.empty(0, np.int64)
-    # Order is by scan, then the upper triangle in row-major order.
-    width = np.repeat(widths, widths)
-    gap = width - 1 - (np.arange(len(width)) - np.repeat(boundaries[:-1], widths))
-    left = np.repeat(np.arange(len(width)), gap)
-    right = left + 1 + np.arange(len(left)) - np.repeat(gap.cumsum() - gap, gap)
+def _edges(boundaries, positions=None):
+    """Upper triangles in group order, then row-major order within each group."""
+    stop = np.repeat(boundaries[1:], np.diff(boundaries))
+    rows = np.arange(len(stop))
+    gap = stop - rows - 1
+    # Column indexes end at stop[i] exactly when the pair cursor reaches cumsum(gap)[i].
+    cursor = gap.cumsum()
+    if positions is not None:
+        left = np.searchsorted(cursor, positions, side="right")
+        return left, stop[left] + positions - cursor[left]
+    left = np.repeat(rows, gap)
+    right = np.repeat(stop - cursor, gap)
+    right += np.arange(len(left))
     return left, right
 
 
@@ -122,12 +126,10 @@ class EdgeCache:
         if keep.dtype != bool or keep.shape != (b[-1],):
             raise ValueError("invalid selection")
         valid = keep[left] & keep[right]
-        shift = np.cumsum(keep) - 1
-        new = np.r_[0, np.cumsum(keep)][b]
-        return {
-            k: recover(shift[left[valid]], shift[right[valid]], v[valid], new)
-            for k, v in self.margins.items()
-        }
+        prefix = np.r_[0, np.cumsum(keep)]
+        new = prefix[b]
+        a, c = prefix[left[valid]], prefix[right[valid]]
+        return {k: recover(a, c, v[valid], new) for k, v in self.margins.items()}
 
 
 def reference(issuer, ids, rows, off, obs, global_scores):

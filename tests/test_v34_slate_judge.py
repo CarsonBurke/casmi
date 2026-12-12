@@ -258,6 +258,18 @@ def test_domain_control_contrasts_do_not_mix_instrument_assignments():
             "v35_domains/unary",
             "nomination_domains/nomd_complete",
         ],
+        "hard_domains/hard_stable": [
+            "model_domains/raw",
+            "model_domains/conditional",
+            "hard_domains/hard_uniform",
+            "hard_domains/hard_placebo",
+        ],
+        "hard_domains/hard_uniform": [
+            "model_domains/raw",
+            "model_domains/conditional",
+            "nomination_domains/nomd_complete",
+            "v35_domains/full",
+        ],
     }
     names = {k for group in cases.values() for k in group} | {"balance_domains/balance"}
     for k, v in cases.items():
@@ -314,7 +326,7 @@ def test_neural_controls_require_fit_role_provenance_and_exact_weights(tmp_path,
     monkeypatch.setattr(files, "NEURAL_GRID", fit["grid_sha"])
     files._neural(directory, issue, "corrected")
     for kw in (dict(fit_role="held"), dict(arms=["full"]), dict(scans=2052), dict(physics="original")):
-        with pytest.raises(ValueError, match="unregistered neural"):
+        with pytest.raises(ValueError, match="unregistered (neural|all-scan)"):
             files._neural(directory, issue | kw, "corrected")
     weights.write_bytes(b"refit")
     with pytest.raises(ValueError, match="protocol input changed"):
@@ -327,3 +339,28 @@ def test_neural_controls_require_fit_role_provenance_and_exact_weights(tmp_path,
     monkeypatch.setattr(files, "NEURAL_GRID", fit["grid_sha"])
     with pytest.raises(ValueError, match="changed neural fit grid"):
         files._neural(directory, issue, "corrected")
+
+
+def test_hard_choice_comparison_binds_all_placebos_to_same_fit(tmp_path):
+    path = tmp_path / "fit.json"
+    shared = dict(model=files.FROZEN["model_domains"][1], grid_sha=files.NEURAL_GRID, fit_role="fit")
+    arms = ["uniform", "gap", "stable", "placebo", "censored"]
+    fit = dict(**shared, schema="casmi.v35.hard-nominees.v1", arms=arms, allow_promotion=False)
+    path.write_text(json.dumps(fit))
+    issue = dict(
+        **shared,
+        arms=["hard_" + x for x in arms],
+        fit=files.slate_inputs.sha(path),
+        weights=files.slate_inputs.sha(path),
+        physics="corrected",
+        forward=files.FORWARD,
+        scans=2053,
+        instances=84107,
+        peaks=3245385,
+        scored=34615,
+        empty=0,
+    )
+    files._hard(path, issue, "corrected")
+    for kw in (dict(arms=issue["arms"][::-1]), dict(weights="other"), dict(grid_sha="held")):
+        with pytest.raises(ValueError, match="unregistered hard-choice"):
+            files._hard(path, issue | kw, "corrected")

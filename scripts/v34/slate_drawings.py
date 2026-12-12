@@ -22,7 +22,7 @@ from casmi.structure.graph import clipped, graph_cache
 from casmi.usage import Scope, process
 from scripts.discovery import choice, choice_inputs
 from scripts.discovery import choice_observations as inverse
-from scripts.v34 import slate_inputs
+from scripts.v34 import calibration_geometry, slate_inputs
 
 ROOT = Path("data/tmp")
 DB = Path("data/e2s/isomers")
@@ -351,7 +351,9 @@ def verify_grid(d, owner, mol_rows, formula_id, generated):
         (inst >= 0).all() and (inst < len(rows)).all() and len(scans) == len(rows), "out of range instance"
     )
     require(np.unique(inst).size == len(rows), "orphaned instance")
-    require(np.unique(np.column_stack((scans, rows)), axis=0).shape[0] == len(rows), "duplicate instance")
+    order = np.lexsort((rows, scans))
+    duplicate = (np.diff(scans[order]) == 0) & (np.diff(rows[order]) == 0)
+    require(not duplicate.any(), "duplicate instance")
     copies = np.repeat(np.arange(len(owner)), np.diff(off))
     require(np.array_equal(rows[inst], mol_rows[copies]), "instance bound to wrong graph")
     counts = np.bincount(scan_owner, minlength=len(d["start"]))
@@ -390,36 +392,58 @@ def formula_repair(raw, formulae):
     return out
 
 
-def neighborhoods(owner, old, fixed, obs, flags):
+def _pair_table(owner, obs):
     starts = np.r_[0, np.flatnonzero(np.diff(owner)) + 1, len(owner)]
-    pairs = [np.array(np.triu_indices(b - a, 1)) + a for a, b in zip(starts[:-1], starts[1:], strict=True)]
-    left, right = np.concatenate(pairs, axis=1)
+    width = np.diff(starts)
+    pairs = width @ (width - 1) // 2
     den = obs["union"].astype(np.int32)
     num = obs["intersection"].astype(np.int32)
     require(
-        len(den) == len(left) == len(num) and np.all((den > 0) & (num >= 0) & (num <= den)), "bad pair tables"
+        len(den) == pairs == len(num) and np.all((den > 0) & (num >= 0) & (num <= den)), "bad pair tables"
     )
+    return starts, num, den
+
+
+def collision_pairs(owner, formula, obs):
+    """Select only exact fingerprint ties within formula, in the archived Direct pair order."""
+    starts, num, den = _pair_table(owner, obs)
+    left, right = calibration_geometry._edges(starts, np.flatnonzero(num == den))
+    same = formula[left] == formula[right]
+    return left[same], right[same]
+
+
+def neighborhoods(owner, old, fixed, obs, flags):
+    starts, num, den = _pair_table(owner, obs)
+    left, right = calibration_geometry._edges(starts)
     before = old[left] == old[right]
     after = fixed[left] == fixed[right]
     require(not (before & ~after).any(), "repair split a known formula")
-    result = {}
-    for name, mask in {
-        "all": np.ones(len(left), bool),
-        "same": before,
-        "near50": before & (2 * num >= den),
-        "near70": before & (10 * num >= 7 * den),
-        "tied_bits": before & (num == den),
-        "added": after & ~before,
-        "added_near50": after & ~before & (2 * num >= den),
-    }.items():
-        ix = np.unique(np.r_[left[mask], right[mask]])
-        result[name] = {
-            "pairs": int(mask.sum()),
+
+    def tally(mask=None):
+        # A dense bit per slot avoids sorting two endpoint vectors per pair category.
+        touched = np.zeros(len(owner), bool)
+        select = slice(None) if mask is None else mask
+        touched[left[select]] = touched[right[select]] = True
+        ix = np.flatnonzero(touched)
+        return {
+            "pairs": len(left) if mask is None else int(mask.sum()),
             "owners": len(np.unique(owner[ix])),
             "slots": len(ix),
             **{k: int(f[ix].sum()) for k, f in flags.items()},
         }
+
+    added = after & ~before
+    near = 2 * num >= den
     tied = before & (num == den)
+    result = dict(
+        all=tally(),
+        same=tally(before),
+        near50=tally(before & near),
+        near70=tally(before & (10 * num >= 7 * den)),
+        tied_bits=tally(tied),
+        added=tally(added),
+        added_near50=tally(added & near),
+    )
     return result, left[tied], right[tied]
 
 
