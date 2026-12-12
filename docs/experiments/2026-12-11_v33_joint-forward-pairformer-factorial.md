@@ -152,3 +152,7 @@ Integration plan after joining production and diagnostic changes. Use the existi
 ### 2026-12-11 · Cross-line integration
 
 36603 at c9e018d8d passed all 1,165 targeted tests on 127 files in 133.14s, 1.67 GB peak anonymous. Repeat after the current development integration for all changed tests relative to 6995c9d07, including new unstaged test files. Roughly 260 files. The import and test floor includes the earlier ~110 CPU-s plus >100 new fixtures. Expect 165–300 CPU-s (.084 CPU-h), minimum ~1 GiB for loaded implementations, prediction 2.2–3.2 GiB. CPUjob 5G, 2 CPUs, 428s upper limit from the earlier run and doubling of files. Zero GPU. Incremental checks on late files or failures share this budget.
+
+### 2026-12-11 · Cumulative verification
+
+37256 passed 2,215 tests and exposed two integration errors across 261 files. The evaluator digest in the release verifier predates the new precursor physics mismatch rejection. The test double omitted the evaluator, publication and registry fields. Updated the digest after comparing the three-line change and checked mixed evaluators explicitly. 37405 passed all 24 affected tests. Repeat the same CPU protocol on the wider V34/V35, discovery and evaluator changes, about 320 files. Expected 195–340 CPU-s (.095 CPU-h), .06 CPU-h lower estimate including the added fixtures, peak RSS 2.7 GiB vs import and loaded test floor ~1.3 GiB. Same cpujob 5G, two CPUs, 428s, no GPU. Incremental test and style checks for newly added files in the same allocation.
