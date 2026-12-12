@@ -239,7 +239,7 @@ set. Library-coverage medians for the same pools were .797/.741/.645.
   Distance to measured training and direct key, copy and formula
   exposure describe different properties. The archived H1 material
   lacks a comparable nearest-training profile.
-  [Historical novelty definitions](../src/casmi/aligned/novelty.py)
+  [Historical novelty definitions](../src/casmi/models/aligned/novelty.py)
 - **Roster.** Historical e180 has fewer same-formula candidates in
   the shortlist than np/pub and a lower edited share. The H1 native
   receipt has 2.30M candidate rows before guided edits. Its archived
@@ -607,7 +607,7 @@ variant results. Report unweighted and obscurity-1 RR, occupied
 popularity/coverage cells, weight concentration and effective sample
 size. The historical obscurity reference is COCONUT/LOTUS, so report
 membership strata and reference-cell support explicitly when using it
-with other standards. [Weighting contract](../src/casmi/eval/report.py) ·
+with other standards. [Weighting contract](../src/casmi/core/eval/report.py) ·
 [Evaluation contract](validation.md)
 
 At paired SD .25–.30, the clustered unweighted design MDE is

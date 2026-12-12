@@ -1,6 +1,6 @@
 # The one model: design, plan to 100%, milestones
 
-Maintained design of the model the project is building (`src/casmi/one/`, branches `one`, `forward`, `decide`,
+Maintained design of the model the project is building (`src/casmi/models/one/`, branches `one`, `forward`, `decide`,
 `novel-read`). Lead's working copy with full reasoning: `data/tmp/aligned_20261116/agents/lead/TARGET.md`;
 independent design that converged on it: `agents/designer/DESIGN.md` (rev 2). Measurements go in ABLATIONS.md and
 `data/tmp/aligned_20261116/predictions.md`; this file states what is decided, why, and what would change it.

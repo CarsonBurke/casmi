@@ -179,7 +179,7 @@ def stage(root, directory):
             _reflink_copy(root / path, package / "assets" / name)
         _reflink_copy(root / "scripts/v33/issue_physical.py", package / "issue_physical.py")
         # The separately pinned backend and grid may come from a later revision.
-        grid = "src/casmi/v34/physical_grid.py"
+        grid = "src/casmi/models/v34/physical_grid.py"
         backend = "scripts/v33/physical_grid.py"
         _reflink_copy(root / grid, snap / grid)
         _reflink_copy(root / backend, package / backend)

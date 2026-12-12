@@ -249,7 +249,7 @@ def run(out, physics_sha, edit_sha):
         "arms": {},
         "epochs": EPOCHS,
         "batch": BATCH,
-        "code": {str(path): digest(path) for path in (Path(__file__), Path("src/casmi/v34/response.py"))},
+        "code": {str(path): digest(path) for path in (Path(__file__), Path("src/casmi/models/v34/response.py"))},
     }
     torch.cuda.synchronize()
     report["load_seconds"] = perf_counter() - start

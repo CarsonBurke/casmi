@@ -239,8 +239,8 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
         "guard": finish["guard"], "endpoint_admission": saved["config"]["endpoint_admission"], "code": {
             "score": receipt.file_digest(Path(__file__)),
             "ragged": receipt.file_digest(Path(__file__).with_name("train.py")),
-            "emission": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/model.py"),
-            "cascade": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/cascade.py"),
+            "emission": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/models/forward/model.py"),
+            "cascade": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/models/forward/cascade.py"),
         },
     }
     if model_factory is not ForwardModel:

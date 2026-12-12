@@ -93,7 +93,7 @@ def prefer_compact_morgan(sources: list[str], root: Path) -> list[str]:
         files = json.loads((overlay / RELEASE).read_text())["files"]
         db_bundle = overlay if (overlay / DB).is_file() else root / "assets"
         db = json.loads((db_bundle / RELEASE).read_text())["files"][DB.as_posix()]
-        paths = [Path("casmi-overlay.json"), Path("src/casmi/generate/morgan_rows.py"),
+        paths = [Path("casmi-overlay.json"), Path("src/casmi/models/generate/morgan_rows.py"),
                  *(COMPACT_MORGAN / name for name in COMPACT_FILES)]
         meta = json.loads((overlay / COMPACT_MORGAN / "meta.json").read_text())
         if (meta.get("format") != marker["format"] or meta.get("fingerprint") != "morgan2-2048 bits"

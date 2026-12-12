@@ -39,7 +39,7 @@ from scripts.v33.train_joint_v33 import (  # noqa: E402
 )
 
 BASE = "304594bcaa410f7116894577c8fb202d6ce5b48a"
-MODULE = "src/casmi/v33/joint_forward_pairformer.py"
+MODULE = "src/casmi/models/v33/joint_forward_pairformer.py"
 
 
 def _shared_root(tree: Path) -> Path:
@@ -88,8 +88,8 @@ def _hashes() -> dict[str, str]:
         _shard(False): "a98561123eaf2a95e84e9563084df6257ea8a1d19234b1c480f058ec28145268",
     }
     modules = (
-        ROOT / MODULE, ROOT / "src/casmi/v33/ion_index.py",
-        ROOT / "src/casmi/v33/instance_packing.py", Path(__file__).resolve(),
+        ROOT / MODULE, ROOT / "src/casmi/models/v33/ion_index.py",
+        ROOT / "src/casmi/models/v33/instance_packing.py", Path(__file__).resolve(),
     )
     hashes = {p: _sha256(p) for p in (*modules, *expected)}
     for path, digest in expected.items():

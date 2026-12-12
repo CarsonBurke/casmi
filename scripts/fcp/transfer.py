@@ -58,7 +58,7 @@ def freeze(out):
         (snapshot / name).symlink_to(ROOT / name, target_is_directory=True)
     scripts = out / 'executor'
     scripts.mkdir()
-    execution_sources = {'peak_export.py': ROOT / 'src/casmi/forward/transfer.py',
+    execution_sources = {'peak_export.py': ROOT / 'src/casmi/models/forward/transfer.py',
         'coordinator.py': ROOT / 'scripts/fcp/transfer.py', 'queue_api.py': ROOT / 'scripts/run_fragment_pooling.py',
         'transfer_readout.py': ROOT / 'scripts/fcp/transfer_readout.py',
         'transfer_rank.py': ROOT / 'scripts/fcp/transfer_rank.py', 'transfer_report.py': ROOT / 'scripts/fcp/transfer_report.py',

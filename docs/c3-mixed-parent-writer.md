@@ -55,7 +55,7 @@ copy component, and registered held series. A fitted parent retriever or negativ
 bag must have a logged owner-disjoint fold and the same outer embargo. Verify initializer, tokenizer, carrier
 bank, formula issuer and scorer lineage against the recipe. A failure in any prerequisite leaves the strict
 comparison unadmitted. Treat recoverable ancestor exposure in historical W1 as a separate diagnostic.
-[Writer release contract](../src/casmi/aligned/feedback_contract.py),
+[Writer release contract](../src/casmi/models/aligned/feedback_contract.py),
 [guarded source audit](experiments/2026-11-25_c3-iterate_verifier-preference.md).
 
 ## Conditioning and matched fit
@@ -69,7 +69,7 @@ and neutral-loss matches are separate channels. Require same-carrier singly char
 precursor agreement for exact-shift evidence. When the cue is unavailable, mask its channel and keep the graph.
 A DB slot carries the same graph/formula representation with masked measured evidence. Model inputs use
 formula, graph and physical evidence. Keep archive scores, catalogue source, query and library IDs, membership,
-popularity and release metadata only in the receipt. [Writer context fields](../src/casmi/aligned/writer.py),
+popularity and release metadata only in the receipt. [Writer context fields](../src/casmi/models/aligned/writer.py),
 [peak attribution audit](experiments/2026-11-24_analog-ctx_peak-attribution.md).
 
 Fit every arm on the same guarded measured targets. Start from a common admitted lossless spectrum-to-structure

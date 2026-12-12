@@ -322,7 +322,7 @@ def lineage(sha):
             "choice_plan",
         )
     ]
-    files.extend([Path("src/casmi/v35/nested.py"), Path("src/casmi/v35/choice.py")])
+    files.extend([Path("src/casmi/models/v35/nested.py"), Path("src/casmi/models/v35/choice.py")])
     require(fit["sources"] == {p.name: digest(p) for p in files}, "fit source changed")
     source = {
         ("scripts.v35." if p.parent == Path(__file__).parent else "casmi.v35.") + p.stem: digest(p)

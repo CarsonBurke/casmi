@@ -18,14 +18,14 @@ mechanisms are settled, what is closed and what is open. It replaces re-deriving
   `data/tmp/budget_20261121/BUDGET.md`. `AUDIT` means `data/tmp/shortcut_audit/REPORT.md`. `LOST25` means
   `data/tmp/lead_20261121/lost25/REPORT.md`.
 - **Search.** `.venv/bin/python -m casmi.records find TERM... [--topic TAG]` indexes this file (it matches
-  `docs/*.md` in `NOTES`, `src/casmi/records.py:65`). Headings use the record topic words (domain-token,
+  `docs/*.md` in `NOTES`, `src/casmi/lab/records.py:65`). Headings use the record topic words (domain-token,
   spectrum-density, catalogue-prior, popularity, shortcut-leakage, dev-panels, decision-layer-2q, ranker-gbdt,
   neural-ranker, generation, omni, np-chemistry, inverse, library-matching, formula, metric-key, c3-absent-truth,
   board-probes, kaggle-serving, compute-infra) so `find` and `grep` land on the right subsection.
 - **Vocabulary.** Metric: MRR@25 on the stereo-free, tautomer-canonical InChIKey first block (`metric_key`).
   Classes: **C1** truth has its own reference spectrum in our libraries; **C2** truth is in the catalogue without a
   reference; **C3** truth is absent from the catalogue. Eval C3 is a *simulated deletion* of the truth's catalogue
-  rows (`src/casmi/eval/candidates.py:236`). Populations: **np** (enveda-np-examples, 250 queries), **pub**
+  rows (`src/casmi/core/eval/candidates.py:236`). Populations: **np** (enveda-np-examples, 250 queries), **pub**
   (public libraries), **e180** (Enveda-180). `boardw` / `board14w` are the dev weightings that pick releases
   (x:2026-11-21_ranker_selection-among-guard-passers-on-boardw-amendment). `+2q` is late fusion of the c2 writer's
   likelihood q at weight 2. Releases: `.510` = W1 + c2 weight 2 + c2 writer inserts (58583159); `S2o-nbL` = v5
@@ -758,11 +758,11 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
   non-commercial datasets (NPAtlas, HMDB per the Oct 17 host clarification), competition data (M, AGENTS.md:45-46).
 - No allowed non-Enveda timsTOF data exists (R, HO/LEAD-STATE.md).
 - The host's spec for hidden spectra (timsTOF, 1-16 scans, neutral mass 157-1,159, base peak ≥ 1,000, peaks above
-  precursor + 2 Da removed) (R, A2/NOTEBOOKS.md). The C3 weight .39 (`CLASS_MIX`, `src/casmi/data/splits.py:55`) is a
+  precursor + 2 Da removed) (R, A2/NOTEBOOKS.md). The C3 weight .39 (`CLASS_MIX`, `src/casmi/core/data/splits.py:55`) is a
   notebook guess (R, A2/NOTEBOOKS.md).
 
 ### 5.2 Kaggle serving and runtime
-- T4 GPU, 9 h limit (R, docs/crosshead-design-2026-11-21.md:280). v5 bundle ran 2.84 h on T4 before crashing (R,
+- T4 GPU, 9 h limit (R, docs/history/crosshead-design-2026-11-21.md:280). v5 bundle ran 2.84 h on T4 before crashing (R,
   docs/golden-path.md, advisor_neon REPORT:57); v5 failed after ~10,600 s on torch 2.10 lacking
   `recompile_limit`; an import-closure pre-flight now exists (M, v5 failure record).
 - Frozen .510 replay: 462 wall-s, 890 CPU-s, 7.2 GiB anon for 40 queries (M,
@@ -776,7 +776,7 @@ transfer"). Owners and jobs are (R) from handoff files as of 2026-11-22.
 - The user handed all approvals, Kaggle submissions included, to the lead (R, HO/lead-notes).
 
 ### 5.3 Evaluation gotchas
-- Eval C3 is simulated deletion (src/casmi/eval/candidates.py:236): series neighbours remain (2.6).
+- Eval C3 is simulated deletion (src/casmi/core/eval/candidates.py:236): series neighbours remain (2.6).
 - np has ESS ~21; read np deltas with seed bags (2.6, 2.9).
 - CUDA LightGBM is nondeterministic and once ignored weights (2.9).
 - Fit-to-fit "noise" was a guard dropping 2,557 rows, not noise (M,

@@ -33,7 +33,7 @@ def reference():
     mods = {}
     with ExitStack() as imports:
         for name in ("ion_index", "bilateral_pairformer", "joint_forward_pairformer"):
-            filename = f"src/casmi/v33/{name}.py"
+            filename = f"src/casmi/models/v33/{name}.py"
             src = subprocess.check_output(["git", "show", f"{BASE}:{filename}"], cwd=ROOT)
             mod = ModuleType(f"baseline_v33_{name}")
             sys.modules[mod.__name__] = mod

@@ -2,7 +2,7 @@
 
 The e2e's stage-2 rows (`e2e_dump/casmi_e2e_dump.py`: the S2o overlay's shortlist, as the kernel built it, beside
 the scores its boosters returned) are rescored by the dev path. That is the code omni-full's `score_served` came
-from (`casmi.rank.predict` of main's tree: omni-full's src/casmi/rank.py is byte-identical to it) with the managed
+from (`casmi.rank.predict` of main's tree: omni-full's src/casmi/pipeline/rank.py is byte-identical to it) with the managed
 r300 boosters, in a child process on that tree alone. Pass:
   - the scores are bit-equal, with nulls in the same rows;
   - every query's ranks are identical (descending score, ties by ik14, as `top_answers` orders them);

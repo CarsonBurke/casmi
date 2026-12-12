@@ -224,7 +224,7 @@ def evaluate(data: Path, slate: Path, out: Path, timeout: int) -> None:
         pairs.write_parquet(work / "pairs.parquet")
         witnesses.write_parquet(work / "assemblies.parquet")
         done = receipt.receipt({"slates": seal, "c3_truths": c3,
-                                "distance": Path(__file__).resolve().parents[2] / "src/casmi/absent/neighbor_distance.py"}, report)
+                                "distance": Path(__file__).resolve().parents[2] / "src/casmi/models/absent/neighbor_distance.py"}, report)
         done["outputs"] = {path.name: receipt.file_digest(path) for path in work.glob("*.parquet")}
         receipt.write(work / "read.json", done)
     print(pl.DataFrame(report["top_k"]).filter(k=CAP).select(

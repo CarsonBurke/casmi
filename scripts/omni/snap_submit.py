@@ -222,7 +222,7 @@ def precheck(name: str, cmd: list[str], snap: Path, memory_max: str, mib: float,
     visible, under the project's CPU admission at the job's memory declaration (`mib` of it), capped at
     `CHECK_MEM_CAP` (an mlq job, through cpujob, so it waits for room as any job does). A failure refuses the submit
     with the check's output's tail; a pass prints its plan. A snapshot from before `--check` is not checked."""
-    if '"--check"' not in (snap / "src/casmi/omni/evaluate.py").read_text() or not (snap / "scripts/host/cpujob").exists():
+    if '"--check"' not in (snap / "src/casmi/models/omni/evaluate.py").read_text() or not (snap / "scripts/host/cpujob").exists():
         print(f"snap_submit: snapshot {snap.name} predates `score --check`; {name} is queued unchecked", file=sys.stderr)
         return
     mem = memory_max if mib <= CHECK_MEM_CAP else f"{CHECK_MEM_CAP}M"

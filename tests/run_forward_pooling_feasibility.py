@@ -16,11 +16,11 @@ from pathlib import Path
 def main():
     root = Path(__file__).resolve().parents[1]
     snapshot = root / "data/tmp/fcp/feasibility_snapshot"
-    for relative in ("src/casmi/forward/model.py", "src/casmi/forward/pooling.py"):
+    for relative in ("src/casmi/models/forward/model.py", "src/casmi/models/forward/pooling.py"):
         if hashlib.sha256((root / relative).read_bytes()).digest() != hashlib.sha256((snapshot / relative).read_bytes()).digest():
             raise RuntimeError(f"profile snapshot differs from tested source: {relative}")
     env = os.environ | {"PYTHONPATH": str(snapshot / "src")}
-    subprocess.run([sys.executable, "-m", "pytest", "tests/test_forward_pooling.py", "-q", "-s", "--tb=short"],
+    subprocess.run([sys.executable, "-m", "pytest", "tests/models/test_forward_pooling.py", "-q", "-s", "--tb=short"],
                    cwd=root, env=env, check=True)
     for arm in ("control", "query"):
         subprocess.run([sys.executable, "benchmark_forward_model.py", "--arm", arm, "--mode", "train",

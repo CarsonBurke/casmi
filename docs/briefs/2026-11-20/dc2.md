@@ -17,7 +17,7 @@ Design points you own, with reasons:
 - Units are formula groups with k >= 2 measured structures (23,919 training formulas qualify), so every list has
   measured negatives and "measured vs catalogue" carries no signal; add catalogue isomers too.
 - The structure offset must not be rewardable: donor-centre the candidate scores (score against this spectrum minus
-  its mean against the group's other spectra; see omni `src/casmi/omni/objective.py:17-21`) or prove your loss
+  its mean against the group's other spectra; see omni `src/casmi/models/omni/objective.py:17-21`) or prove your loss
   cancels it. Keep MLE in the loss. Same peak quota as served (118) so the comparison isolates the objective.
 - Exclude every internal-eval formula and the Enveda external panel's keys/formulas from training.
 - Reads: standalone q RR and the .510 order with the new q at weight 2 on identical bench rows, per panel (pub, np,

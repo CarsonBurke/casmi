@@ -1,1 +1,1 @@
-../../../../../src/casmi/inverse/fingerprint.py
+../../../../../src/casmi/models/inverse/fingerprint.py

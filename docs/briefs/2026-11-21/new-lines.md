@@ -109,7 +109,7 @@ Size, per the critique: +.04-.06 on np C2 if the failure rate falls from .34 to 
 An independent audit of ranking (scripts copied to .worktrees/ranker/data/tmp/audit_rank_20261121/) found the served
 order sound in structure but its training and selection weak. All on bench v3 dev, out of fold, with the shipped
 (unguarded) S2o-nbL + 2q:
-1. Query weights (src/casmi/eval/report.py:112-139, OBSCURITY=1.0) leave a Kish effective size of 241 of 1,313 trained
+1. Query weights (src/casmi/core/eval/report.py:112-139, OBSCURITY=1.0) leave a Kish effective size of 241 of 1,313 trained
    queries. Pub C2 carries .48 of the weight, its heaviest query 15.9x the mean, and np C1+C3 (106 queries) 26% of the
    loss. S2o-nbLh, trained at the board-mix class weights, lost −.015 on that same mix, which is a sign of variance, not
    target matching. Test: refit guarded S2o-nbL with tempered weights (w^α, α in {0, .5}, or a cap). Each refit is
@@ -117,7 +117,7 @@ order sound in structure but its training and selection weak. All on bench v3 de
 2. 600 rounds were never tuned. From 200 to 600 rounds board mix rises .7525 to .7800, mostly np C3 (+.08), while e180
    (never trained on, the one out-of-population cell) peaks at 200. Formula folds leave congener series on both sides
    of a fold. Choose rounds and leaves on a family-grouped or held-population read.
-3. The forward readout is trained on one held-out head but served as a five-head mean (src/casmi/forward/readout.py
+3. The forward readout is trained on one held-out head but served as a five-head mean (src/casmi/models/forward/readout.py
    L7, L192). Its family is 34% of the ranker's gain, so split thresholds see a compressed distribution at serving.
    This was already true of the .510 release. Test: score dev both ways (GPU, minutes) and re-score with the boosters.
 4. Lambdarank labels every drawing of the truth positive (53% of np C2 queries have several), but MRR counts the best

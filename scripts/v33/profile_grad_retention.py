@@ -51,11 +51,11 @@ def _hashes():
         Path(__file__).resolve(),
         Path(p.__file__),
         ROOT / p.MODULE,
-        ROOT / "src/casmi/v33/grad_budget.py",
-        ROOT / "src/casmi/v33/bilateral_pairformer.py",
-        ROOT / "src/casmi/v33/async_pack.py",
-        ROOT / "src/casmi/v33/instance_packing.py",
-        ROOT / "src/casmi/forward/physics_v5.py",
+        ROOT / "src/casmi/models/v33/grad_budget.py",
+        ROOT / "src/casmi/models/v33/bilateral_pairformer.py",
+        ROOT / "src/casmi/models/v33/async_pack.py",
+        ROOT / "src/casmi/models/v33/instance_packing.py",
+        ROOT / "src/casmi/models/forward/physics_v5.py",
     ]
     return {str(f.relative_to(p.SHARED)): h for f, h in inputs.items()} | {
         str(f.relative_to(ROOT)): p._sha256(f) for f in code

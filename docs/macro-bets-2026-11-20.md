@@ -159,7 +159,7 @@ its actual net-C3 gate (native net ≥ +.005), not by these availability numbers
 ## Retracted or closed (do not re-propose)
 
 - **Test-time prior or composition adaptation by EM.** My first draft proposed this. It was run on 2026-11-09
-  (`src/casmi/prior_shift.py`, ABLATIONS "test-time prior adaptation (label-shift EM) on Stage 2: do not serve").
+  (`src/casmi/pipeline/prior_shift.py`, ABLATIONS "test-time prior adaptation (label-shift EM) on Stage 2: do not serve").
   It failed: the hidden-vs-eval shift is conditional (instrument, list makeup), EM reads it as a prior change, and it
   estimated the null mass at about half the true absent rate. Synthetic-shift validation on eval subsets cannot
   catch this, because subsampling keeps p(spectrum, list | stratum) fixed.

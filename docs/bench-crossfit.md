@@ -76,7 +76,7 @@ The revised prepared shape has 6,727 updates and its fresh fit uses the
 final-query shortcut only during training. Held reads wait for replay
 qualification. The other model and read prices still need admission.
 [Blind census](../data/tmp/bench_20261120/series-work-v1.json) ·
-[GpuFast profiles](../data/tmp/gpufast_20261120/) ·
+[GpuFast profiles](../data/tmp/gpufast_20261120) ·
 [Native pilot phase costs](../data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/phase-costs.json) ·
 [Zenodo model audit](../data/tmp/bench_20261120/zenodo-audit/receipt.json)
 
@@ -214,7 +214,7 @@ estimates. The current single-query workspace rounds draws to its
 pilot per-bag rate. Expose the actual draw width, batch independent
 queries, and compact finished rows before buying a benchmark. The
 half fits plus resized decode price at about 71–133 leased GPU-min
-before synthesis, F, or CPU postprocessing. [Writer sampling source](../src/casmi/aligned/serve.py)
+before synthesis, F, or CPU postprocessing. [Writer sampling source](../src/casmi/models/aligned/serve.py)
 
 On paired recipient bags and the same formula hypotheses and draw
 budget, compare each fold writer with archived served c2. Report truth

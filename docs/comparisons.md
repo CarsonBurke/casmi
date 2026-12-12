@@ -4,7 +4,7 @@ Source review: 2026-10-09. No matched MetFrag or GLACIER benchmark is recorded.
 
 ## MetFrag
 
-"Learned MetFrag" names our [fragment-aware inverse cross scorer](../src/casmi/inverse/fragments.py).
+"Learned MetFrag" names our [fragment-aware inverse cross scorer](../src/casmi/models/inverse/fragments.py).
 It is learned compatibility over candidate-specific matches, not an implementation of MetFrag.
 
 | | Our v3_frag | MetFrag |

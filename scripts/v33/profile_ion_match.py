@@ -174,7 +174,7 @@ def main() -> None:
     if profile._sha256(shard) != SHARD_SHA:
         raise ValueError("Registered development shard changed")
     old = profile._original()
-    files = (ROOT / profile.MODULE, ROOT / "src/casmi/v33/ion_index.py", Path(__file__).resolve())
+    files = (ROOT / profile.MODULE, ROOT / "src/casmi/models/v33/ion_index.py", Path(__file__).resolve())
     profile._emit(
         "setup",
         baseline=profile.BASE,

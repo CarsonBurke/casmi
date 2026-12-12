@@ -49,7 +49,7 @@ for set in "${SETS[@]}"; do
       fi
       # A guided or stage-2 raise is caught inside w1 and the writer still answers from the last ranking.
       # A stage-1 raise ends w1, and the kernel answers from the prior's checkpoint with no writer pass;
-      # the writer on a prior-level ranking (prior mode) is tests/test_kaggle_writer.py's.
+      # the writer on a prior-level ranking (prior mode) is tests/kaggle/test_kaggle_writer.py's.
       case $fault in guided|stage2)
         grep "submission written" "$D/$set.log" | grep -q '"writer"' &&
           { grep "submission written" "$D/$set.log"; echo "stress $set: the writer fell back too"; exit 1; }

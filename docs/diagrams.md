@@ -5,7 +5,7 @@ Three graphs:
 2. The whole solution around it: data, stores, candidates, training, inference, submission.
 3. W1: the served baseline it has to beat.
 
-Snapshot 2026-11-16. Code: `.worktrees/omni`, branch `omni-one`, package `src/casmi/omni/`.
+Snapshot 2026-11-16. Code: `.worktrees/omni`, branch `omni-one`, package `src/casmi/models/omni/`.
 - What is computed: [target design](history/e2s-target-design-2026-11-15.md).
 - How it is built: [omni design](history/omni-model-2026-11-15.md).
 - Measurements: [ABLATIONS.md](../ABLATIONS.md), "One-model toy tests".
@@ -16,7 +16,7 @@ Labels C1-C5 refer to the omni design's binding constraints.
 ## 1. Omni network
 
 Every part sits behind a switch in `model.OmniConfig`. With every switch off, the network is rung 1, which is fwd-v2's
-network without the library embedding (`tests/test_omni.py` checks this).
+network without the library embedding (`tests/models/test_omni.py` checks this).
 
 ```mermaid
 flowchart TD

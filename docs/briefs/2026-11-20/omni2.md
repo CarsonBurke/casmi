@@ -4,7 +4,7 @@ Read `docs/briefs/2026-11-20/common.md` first (including its Correction section)
 `omni2` from `main`. Use the machine-learning skill.
 
 ## Why
-"omni" (`docs/history/omni-model-2026-11-15.md`, `src/casmi/omni/`) is this repo's closest thing to a single model:
+"omni" (`docs/history/omni-model-2026-11-15.md`, `src/casmi/models/omni/`) is this repo's closest thing to a single model:
 kinetics emission with detection floor and isotopes, a query trunk with per-spectrum nuisance, donor-centred
 two-way matching that cancels structure-only terms, a separate prior. Its matching gained +.05 on its own selection
 read, but on W1's shortlist it scored .292 against fwd_readout .308 (`docs/history/aligned-design-2026-11-16.md`),

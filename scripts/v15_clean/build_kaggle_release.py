@@ -112,7 +112,7 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     entry_files = [
         staging / "scripts/v15_clean/run_stage_a.py",
         staging / "scripts/v15_clean/run_v15_stage.py",
-        staging / "src/casmi/v15_clean/serve.py",
+        staging / "src/casmi/pipeline/v15_clean/serve.py",
     ]
     visited: set[Path] = set()
     queue: list[tuple[Path, str | None]] = [(p, None) for p in entry_files if p.is_file()]

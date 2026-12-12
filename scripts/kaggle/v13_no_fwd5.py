@@ -20,7 +20,7 @@ SLUG = "casmi-v13-dual-forward"
 FILE = "casmi_v13_dual_forward.py"
 PARENT = "af5a0c74773828415666f8e3783644f756a18c6d2a521dc63e419f906ac107de"
 META = "1ea88e7addaa1ffcd757c92b50ab19def463f662cab554a84298e9f9328dc83c"
-DECISION = "src/casmi/v8_unify/decision.py"
+DECISION = "src/casmi/pipeline/v8_unify/decision.py"
 PINS = {
     DECISION: "6450538ffe50d3b4aabebe842e2fad91d752d67dc86eb0e5c64575e8676c6d84",
     "model_bundle.json": "d1679ad58d1d2b970c0a7cd47a8636f53707d23de3bf1e33ef807ce1bc8b3d99",

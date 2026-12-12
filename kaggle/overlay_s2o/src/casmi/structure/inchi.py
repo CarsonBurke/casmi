@@ -1,1 +1,1 @@
-../../../../../src/casmi/structure/inchi.py
+../../../../../src/casmi/core/structure/inchi.py

@@ -120,7 +120,7 @@ So:
 
 **Done.** omni already models acquisition as a fixed-form observation term outside the chemistry network:
 - a detection floor anchored to the observed weakest kept peak, plus a learned shift per (domain, cut);
-- a censored detection term (`src/casmi/forward/kinetics.py:26,337,453,632-636`);
+- a censored detection term (`src/casmi/models/forward/kinetics.py:26,337,453,632-636`);
 - the domain kept off the trunk (`query.py:29-38`).
 
 **The hole in "low-capacity physical conditioning".** One bit is enough to identify a library:

@@ -1,1 +1,1 @@
-../../../../../src/casmi/structure/composition.py
+../../../../../src/casmi/core/structure/composition.py

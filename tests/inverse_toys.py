@@ -1,4 +1,4 @@
-"""Toy inputs the inverse model's test modules share (a test module imports no other: tests/test_suite_rules.py):
+"""Toy inputs the inverse model's test modules share (a test module imports no other: tests/core/test_suite_rules.py):
 the SMILES rows, spectra and a MoleculeData stand-in, and the fingerprint store of the SMILES."""
 
 from __future__ import annotations

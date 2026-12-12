@@ -109,7 +109,7 @@ def recipe(study: str = "factorial") -> dict:
         root = Path(__file__).resolve().parents[2]
         settings["source_sha256"] = {
             k: digest(root / k)
-            for k in ("scripts/posterior/train.py", "src/casmi/rival.py", "src/casmi/rival_v2.py")
+            for k in ("scripts/posterior/train.py", "src/casmi/models/rival.py", "src/casmi/models/rival_v2.py")
         }
     if study == "groups":
         root = Path(__file__).resolve().parents[2]
@@ -119,8 +119,8 @@ def recipe(study: str = "factorial") -> dict:
             for k in (
                 "scripts/posterior/train.py",
                 "scripts/posterior/prepare_groups.py",
-                "src/casmi/rival.py",
-                "src/casmi/rival_v3.py",
+                "src/casmi/models/rival.py",
+                "src/casmi/models/rival_v3.py",
             )
         }
     return settings

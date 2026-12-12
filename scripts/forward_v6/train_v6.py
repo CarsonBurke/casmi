@@ -11,7 +11,7 @@ Inherits every proven `Forward-v5-10xData-ZeroCE` physics upgrade (`frag_cascade
      `enveda-180_ext`, `massspecgym_ext`, `massbank_ext`) with NP/heavy/Orbitrap+QTOF/minor-adduct +
      inverse-scan-count balanced loss weighting so `enveda-180` synthetics do not drown out natural products.
   3. Emitting a 100% drop-in `casmi-forward-v5-physics-v1` checkpoint compatible with
-     `score_forward_v5_tta_live(..., with_latent_ce=True)` and `src/casmi/v10_native/serve.py`.
+     `score_forward_v5_tta_live(..., with_latent_ce=True)` and `src/casmi/pipeline/v10_native/serve.py`.
 """
 
 from __future__ import annotations

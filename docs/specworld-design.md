@@ -65,7 +65,7 @@ Because each component operates on a disconnected representation, improving one 
                                                 └──────────────────────────┘
 ```
 
-### Module 1 — Shared `MolTrunk` + `SpecAnalogTrunk` + Whole-Slice Retrieval (`src/casmi/specworld/trunk.py`, `retrieve.py`)
+### Module 1 — Shared `MolTrunk` + `SpecAnalogTrunk` + Whole-Slice Retrieval (`src/casmi/models/specworld/trunk.py`, `retrieve.py`)
 - **`MolTrunk(M)`** (spectrum-independent, computed once per unique structure):
   - Compact graph+bond transformer (`d=256`, 4 layers) over cached `molstore` graphs -> outputs atom states `H_atom (N_a, d)`, 2-cut fragment states `H_frag (N_f, d)`, and factorized retrieval slots `Psi(M) (K_slot=8, d_slot=64)` (`1 KB/mol` in `fp16`).
 - **`SpecAnalogTrunk(Q, {(M_l, S_l)})`**:
@@ -74,7 +74,7 @@ Because each component operates on a disconnected representation, improving one 
 - **Whole-Slice Retrieval:** Scores EVERY DB candidate in the formula slice (`N=1,000..25,000`) via one `N x K_slot x P` dot product (`Phi(Q) · Psi(M)`), trained with whole-slice contrastive CE + `S_perm` anti-prior -> selects `Top-K_DB` (`48`) with `>98%` recall.
 - **Reinforcement:** Every gradient from Modules 2, 3, and 4 sharpens `MolTrunk` and `SpecAnalogTrunk`, directly raising Stage-1 retrieval recall; conversely, better peak-shift alignment gives Module 2 analog-calibrated intensities and tells Module 4 *exactly which atoms on seed `M_l` changed*.
 
-### Module 2 — `HybridFragPhysics`: Exact 2-Cut/Isotope Cascade + Unexplained-TIC Residual (`src/casmi/specworld/physics.py`)
+### Module 2 — `HybridFragPhysics`: Exact 2-Cut/Isotope Cascade + Unexplained-TIC Residual (`src/casmi/models/specworld/physics.py`)
 - Reads `H_frag(M)`, `H_atom(M)` from `MolTrunk` and `H_peak(Q)` from `SpecAnalogTrunk`.
 - **Channel A (Exact Physical Cascade):** Predicts ion probabilities over exact 2-cut subformulas + isotope/adduct shifts (reusing exact mass/isotope math cleanly), producing per-peak matched likelihood AND **explicit signed peak residuals** (`unexplained observed TIC` and `missing predicted major peaks`).
 - **Channel B (Continuous Unexplained-TIC Channel):** Scores compatibility between `H_atom(M)` and the **unexplained peaks & neutral losses** via continuous `MassRoPE` + neutral-loss cross-attention (capturing rearrangements, 3-cut cascades, ring contractions, `[M+Na]+`, and H-transfers that 2-cut tables miss!).
@@ -82,14 +82,14 @@ Because each component operates on a disconnected representation, improving one 
 - **Joint Objective:** `L_gen (generative spectrum NLL) + L_contrast (same-formula isomer discrimination) + L_swap (wrong-spectrum anti-prior)`.
 - **Reinforcement:** Joint generative + contrastive training eliminates `Forward-v4`'s isomer blindness AND `DiffFrag-v1`'s unanchored drift; `peak_residual` focuses Module 3 on diagnostic unexplained peaks; `atom_error` tells Module 4 which atoms of seed `M_l` to edit!
 
-### Module 3 — `ComplexJudge`: Unified `{C_DB U C_Gen}` Comparative Complex + Antisymmetric Subgraph-Diff (`src/casmi/specworld/judge.py`)
+### Module 3 — `ComplexJudge`: Unified `{C_DB U C_Gen}` Comparative Complex + Antisymmetric Subgraph-Diff (`src/casmi/models/specworld/judge.py`)
 - Operates on ONE unified candidate bag `C_top = Top-K_DB (48) U C_Gen (16..32)` (`<= 80` rows).
 - **Stage 3A (Peak-Atom Complex + Same-Formula Peak Competition):** Atom tokens `H_atom(M_i)` cross-attend to `H_peak(Q)` and `H_analog_shift`, conditioned on Module 2's 2-cut hit mask + `peak_residual`, with same-formula peak competition (`hit_reach`, `smoking_gun_hit`, `smoking_gun_miss`, leave-one-out `yield_margin`, `unexplained_TIC_advantage`).
 - **Stage 3B (Top-16 Antisymmetric Pairwise Subgraph-Diff `IsoDiff`):** On the top-16 finalists (DB + DeNovo mixed!), computes explicit **atom/WL-neighborhood uniqueness masks** between candidate `i` and rival `j` (`unique_i_vs_j`, `unique_j_vs_i`), cross-attends those unique motifs to `H_peak` + `peak_residual`, and emits **strictly antisymmetric pairwise logits** `A(i, j, Q) = h(u_{i\j}, Q) - h(u_{j\i}, Q) = -A(j, i, Q)` -> `s_diff(i) = mean_j A(i, j, Q)`.
 - **Truth-Deletion Joint Softmax + AF3-Style Supervised Confidence Head + 3-Param Source Prior:** On `30%` of training steps, deletes the truth from `C_DB` so the truth exists only in `C_Gen` (or nowhere -> `absent` class). Trains ONE unified softmax over `C_DB U C_Gen U {absent}` PLUS an **AlphaFold-3 style supervised structural-fidelity head (`pred_tanimoto`)** regressed directly against true Morgan Tanimoto / exactness on EVERY DB candidate and EVERY sampled generation from Module 4 (stop-grad through sampling — dense supervision on near-misses with zero RL required!), guarded by exact `S_perm` antisymmetry loss (`table_perm <= 0.095`, `median_rho <= 0.10` by construction!). Adds only a strictly separated, OOF-calibrated 3-parameter source prior (`is_db`, `is_np_db`, `log1p(n_curated_dbs)`; **zero `pc_sids`**, **zero GBDT**).
 - **Reinforcement:** Eliminates the `57.6%` C3 router loss AND `56%` generative-decoy FP trap because DB and generated candidates compete directly peak-for-peak in one bag, while graded Tanimoto regression gives `ComplexJudge` dense signal on Module 4's near-misses!
 
-### Module 4 — `SpecWorldGenerator` in `src/casmi/specworld/generator.py`
+### Module 4 — `SpecWorldGenerator` in `src/casmi/models/specworld/generator.py`
 
 - The target formula defines the atom slots. The generator reads query and peak latents from `SpecAnalogTrunk`, including analog shift evidence when present. It can also read Module 2 peak residuals.
 - The first implementation is a supervised conditional graph VAE with six decoder blocks. One batched pass predicts the entire bond graph for each latent draw. Any atom pair can bond. Serving checks connectivity, valence and exact formula, then offers up to 24 distinct keys as generated rows in the joint bag.
@@ -116,7 +116,7 @@ Because each component operates on a disconnected representation, improving one 
 ## 4. Hard Verification Gates & Phased Replacement Plan
 
 - **Data & Seals:** Strictly signed V4 zero-exposure embargoed corpus; zero NIST; zero third-party pretrained weights; zero `pc_sids`; **`H2` (`data/splits/h2_frozen_20261127/`) strictly sealed** until `SpecWorld` is locked for final comparison.
-- **Shared Contract:** `src/casmi/specworld/contracts.py` defines exact immutable tensor contracts across all 4 modules so every worker develops, unit-tests, and profiles against one unified `SpecWorld` forward/backward graph.
+- **Shared Contract:** `src/casmi/models/specworld/contracts.py` defines exact immutable tensor contracts across all 4 modules so every worker develops, unit-tests, and profiles against one unified `SpecWorld` forward/backward graph.
 - **Phase 1 (Parallel Module Build & Fast Component Proof):** All 4 modules built and verified independently + through the shared `contracts.py` interface (`MolTrunk + SpecAnalogTrunk` whole-slice recall > legacy Stage-1; `HybridFragPhysics` beats `Forward-v4` on NP500/W1/H1 with `perm <= 0.095`; `ComplexJudge` beats `TreeCross-v8 + E2E` on joint DB+Gen bags with `perm <= 0.095`; `SpecWorld-Editor` beats `v5_24k` on residual-guided blind `@16/@48`).
 - **Phase 2 (Joint End-to-End `SpecWorld` Training):** Unified multi-task training with truth deletion + closed-loop self-play hard negatives on the signed V4 corpus.
 - **Phase 3 (Full Replacement Benchmark vs `active-v7`):** Head-to-head replacement evaluation on `W1 disjoint_1713` (full C2+C3), `NP500` (`right`, `heavy`, **`table_perm <= 0.095`**, **`median_rho <= 0.15`**), `H1-154`, and ONE locked zero-shot `H2` read before Kaggle submission.

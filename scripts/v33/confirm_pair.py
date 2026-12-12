@@ -345,8 +345,8 @@ def _preflight(plan: dict) -> tuple[dict, set[str]]:
             "verify_blind_split.py",
         )
     ]
-    sources.extend(sorted((TREE / "src/casmi/v33").glob("*.py")))
-    sources.append(TREE / "src/casmi/metric.py")
+    sources.extend(sorted((TREE / "src/casmi/models/v33").glob("*.py")))
+    sources.append(TREE / "src/casmi/core/metric.py")
     return {
         "plan": plan,
         "hashes": hashes,

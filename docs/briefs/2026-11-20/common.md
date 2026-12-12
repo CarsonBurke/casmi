@@ -39,7 +39,7 @@ is .510 (submission 58583159); the top of the board is about .54. The public boa
   The truth had the higher PubChem popularity in 80/108; COCONUT/LOTUS membership favoured the rival 30 times, the
   truth 3. Hypothesis, not established: the models do not read what distinguishes isomers in a fresh lab's spectra.
 - Internal eval is biased by how its truths were selected, not (as far as checked) by spectral leakage: C2/C3 query
-  molecules' spectra are withheld from training (`src/casmi/data/splits.py`, `train_excluded_mols.npy`). But the
+  molecules' spectra are withheld from training (`src/casmi/core/data/splits.py`, `train_excluded_mols.npy`). But the
   public pool contains only COCONUT/LOTUS members and 249/250 np truths are in COCONUT, so catalogue and NP features
   are a shortcut there. In the stage-1 attribution NP-likeness favoured the truth internally (-.97 SD) but the rival
   on H1 (+.24 SD); 0 of 8 displaced H1 truths had an NP-likeness value vs 16 of 17 internally
@@ -74,12 +74,12 @@ and NP-annotation selection (np C2 prior alone .854, pub .472), and ranking gain
 the hidden acquisition (timsTOF, eV, [M+H]+) with chemistry the models have not seen. A stratified H1 read by adduct,
 polarity and size is running (lead).
 
-Precedent to know before designing a new model: "omni" (`docs/history/omni-model-2026-11-15.md`, `src/casmi/omni/`)
+Precedent to know before designing a new model: "omni" (`docs/history/omni-model-2026-11-15.md`, `src/casmi/models/omni/`)
 already built a kinetics emission with a detection floor, per-spectrum nuisance, donor-centred two-way matching and a
 separate prior. Its matching gained +.05 sel but it scored .292 vs fwd_readout .308 on W1 rows
 (`docs/history/aligned-design-2026-11-16.md`); marked-Poisson emission variants on branch `omni-s` (b03dc03) lost
 .036-.061 sel. A column softmax added to a row CE does not remove a structure offset the row CE rewards; centre the
-row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formulas have >=2 measured structures
+row term on donors (omni `src/casmi/models/omni/objective.py`). 23,919 training formulas have >=2 measured structures
 (90.6% of training molecules), so formula-grouped units with k>=2 are plentiful.
 
 ## Measured facts worth carrying
@@ -509,7 +509,7 @@ equal CPU weight, so about 40 of ours left the desktop roughly 1/40 of the machi
 ## Release models train on all allowed data; the evaluation guards are for development only (lead, 2026-11-21)
 
 An independent audit of training data measured what the evaluation guards (series guard v2 plus the whole-source
-guard, src/casmi/data/held_panels.py:128-186) remove from training: 18.7% of all scans, but 51.4% of scans with
+guard, src/casmi/core/data/held_panels.py:128-186) remove from training: 18.7% of all scans, but 51.4% of scans with
 NP-likeness above 1 against 5.1% below -1, 39% of RIKEN and 34% of QTOF, and 32% of NP-like molecules. NP chemistry
 sits in dense series, so a Tanimoto .70 neighbourhood around 3,294 panel truths catches a third of it. The 250
 Enveda-NP molecules, the only NP timsTOF data, are evaluation-only. Consistent with lost data, the clean inverse refit

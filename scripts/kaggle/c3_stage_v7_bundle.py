@@ -278,7 +278,7 @@ def stage_v7(
         for f in sorted(stage2_bundle.iterdir()):
             if f.is_file():
                 sources[f"stage2_v5/{f.name}"] = f
-    closure = _transitive_local_scripts((*V7_KAGGLE_SCRIPTS, *V7_SCRIPT_DEPS, "src/casmi/stage2_v5/serve.py"))
+    closure = _transitive_local_scripts((*V7_KAGGLE_SCRIPTS, *V7_SCRIPT_DEPS, "src/casmi/pipeline/stage2_v5/serve.py"))
     for rel in closure:
         sources[rel] = ROOT / rel
     for py_path in sorted((ROOT / "src/casmi").rglob("*.py")):

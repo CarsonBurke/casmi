@@ -60,12 +60,12 @@ PINS = {
     "data/tmp/v32_full_run_20261211/run_p2_gpu_pack_lean.py": "a3ec5c5e6a43af485b3914990a4372a25ba9ae7c04a9c2d6098f1b192cffff0b",
     "data/tmp/v33_joint_stage_20261211/dataset/reflib_v2/build.json": "da7c7045a8e3c16e761dd71e4e40323cc93bfcd94784cda1bba276f9443a2d2f",
     "data/corpus/spectra_store/meta.parquet": "c3c4efe11b37fd783266cbc938a57c30d4c829d1bd8497a46c7d2c20e17f6790",
-    "src/casmi/retrieval/reflib_v2.py": "be7e1ca11b88069b8f9962f3a40d4944a1e7197593cc4a83bc1dd9e5b8d4f4fb",
-    "scripts/discovery/prepare_blind.py": "e1752dffe1a9747f74e60d99578c6e8d11146d49118e8e4e6482932c22fdbe44",
+    "src/casmi/models/retrieval/reflib_v2.py": "be7e1ca11b88069b8f9962f3a40d4944a1e7197593cc4a83bc1dd9e5b8d4f4fb",
+    "scripts/discovery/prepare/prepare_blind.py": "e1752dffe1a9747f74e60d99578c6e8d11146d49118e8e4e6482932c22fdbe44",
     "scripts/writer/train_isorefine_v1.py": "dc72a879bd5c103e80326b1769695f95ccbdddd4eae741c6907f0ee08d0f13cd",
-    "src/casmi/writer/isorefine.py": "7bd73529079fc0cedaeea5fafb725e0c29a6a71b4e8185c47d1b2360e8ea2ab9",
-    "src/casmi/c3gen/isorefine_serve.py": "71ca4b47467d132dcc0c7e48ea38031bdac2d80a59d76d56ed4c371301d258f3",
-    "src/casmi/writer/specgen.py": "70902dc3a33581bb6635d882223edf191b0e5080bafce5553abcc93670b0412b",
+    "src/casmi/models/writer/isorefine.py": "7bd73529079fc0cedaeea5fafb725e0c29a6a71b4e8185c47d1b2360e8ea2ab9",
+    "src/casmi/models/c3gen/isorefine_serve.py": "71ca4b47467d132dcc0c7e48ea38031bdac2d80a59d76d56ed4c371301d258f3",
+    "src/casmi/models/writer/specgen.py": "70902dc3a33581bb6635d882223edf191b0e5080bafce5553abcc93670b0412b",
 }
 
 

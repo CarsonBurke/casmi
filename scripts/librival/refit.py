@@ -36,7 +36,7 @@ def clean_guard():
     """Read the active guard with this worktree's source-aware loader."""
     # omni-full's rank implementation supplies the frozen OMNI and ANB features.
     # Its held_panels module predates the whole-source overlay.
-    path = WORKTREE / "src/casmi/data/held_panels.py"
+    path = WORKTREE / "src/casmi/core/data/held_panels.py"
     name = "casmi._librival_held_panels"
     spec = spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
