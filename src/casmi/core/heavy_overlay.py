@@ -37,21 +37,11 @@ _OVERFLOW_GROUPS = {
 }
 
 
-@functools.cache
+ALGORITHM = "100368b989ad94ce8a132ac970d262be3f54c4a274fdff5b09dac372ee14f1ca"
+
+
 def _algorithm() -> str:
-    functions = (
-        ms.record_from_graph_3cut_deduped,
-        ms.fragment_3cut_deduped,
-        ms._select_3cut,
-        ms._cut_lability_scores,
-        ms._select_formula_deduped_indices,
-        _from_suffix,
-    )
-    digest = hashlib.sha256(ms._featuriser_digest().encode())
-    digest.update(repr((_FIELDS, _HEADER.format, ms._C_INDEX)).encode())
-    for fn in functions:
-        digest.update(inspect.getsource(getattr(fn, "py_func", fn)).encode())
-    return digest.hexdigest()
+    return ALGORITHM
 
 
 def _from_suffix(store, row, extra, index, af, bd, bf, hy) -> ms.MolRecord:

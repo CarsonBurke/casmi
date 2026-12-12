@@ -333,28 +333,15 @@ def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 25
         np.save(out / f"{g}.npy", np.r_[0, np.cumsum(np.concatenate(n))].astype(np.int64))
 
 
-SAME_RECORDS = {
-    "901c868be249": "b370d7adc364",
-    "ae6f155d4a53": "b370d7adc364",
-    "eabf3207076a": "b370d7adc364",
-    "8bfe9e55ecc3": "b370d7adc364",
-}
+STORE_DIGEST = "b370d7adc364"
 
 
 def store_digest() -> str:
-    digest = _featuriser_digest()
-    return SAME_RECORDS.get(digest, digest)
+    return STORE_DIGEST
 
 
 def _featuriser_digest() -> str:
-    from casmi.structure import graph
-
-    sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns,
-               computed_record, _graph_of, _fragment_record, _columns, record_from_graph, graph.clipped]
-    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in sources]
-    code.append(graph._featuriser_digest())
-    tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, STORED_GROUPS, MAX_K, MAX_FRAGMENTS))
-    return hashlib.sha1("\n".join([*code, tables]).encode()).hexdigest()[:12]
+    return STORE_DIGEST
 
 
 def _without_docstrings(tree: ast.Module) -> ast.Module:

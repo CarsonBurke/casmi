@@ -158,14 +158,11 @@ RADICAL, ISOTOPE, OTHER_BOND, NO_GRAPH, DUPLICATE = 8, 16, 32, 64, 128
 TEXT = {ISOTOPE: rb"\[\d", OTHER_BOND: rb"->|<-|\$"}
 
 
-def _code_digest() -> str:
-    from casmi.generate.products import _smiles_digest, graph_arrays
-    from casmi.molstore import _without_docstrings
+CODE_DIGEST = "793d0874df4c"
 
-    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x))))
-            for x in (certify, inchi, row_digests, rdkit_digests, _refused_skeleton, _refused_identity, skeleton_of, skeleton_digest, elementgraph_hash,
-                      graph_arrays, _smiles_digest)]
-    return hashlib.sha1("\n".join([*code, repr(ELEMENTS)]).encode()).hexdigest()[:12]
+
+def _code_digest() -> str:
+    return CODE_DIGEST
 
 
 def _text_rows(heap: np.ndarray, off: np.ndarray, pattern: bytes) -> np.ndarray:

@@ -64,22 +64,15 @@ def _columns(graphs: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[d
              "bond_off": np.array([len(b) for _, b, _ in graphs], np.int64)})
 
 
-SAME_RECORDS = {
-    "93b392b73dce": "387346d8e26b",
-    "8ab37bf2f1e1": "387346d8e26b",
-}
+STORE_DIGEST = "387346d8e26b"
 
 
 def _featuriser_digest() -> str:
-    from casmi.structure import pickled
-
-    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in (drawn_graph, _columns, pickled)]
-    return hashlib.sha1("\n".join([*code, repr((ELEMENTS, _HYB, MAX_ATOMS, GROUPS))]).encode()).hexdigest()[:12]
+    return STORE_DIGEST
 
 
 def store_digest() -> str:
-    digest = _featuriser_digest()
-    return SAME_RECORDS.get(digest, digest)
+    return STORE_DIGEST
 
 
 class DrawnCache(CSRCache):
