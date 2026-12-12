@@ -99,6 +99,22 @@ def test_duplicate_swaps_are_not_independent():
     assert _binary_auroc_exact([1, 0, 0], [1, 1, -1]) == 0.75
 
 
+def test_swap_requires_a_same_formula_rival(toy_world):
+    model = _make_joint_model(len(toy_world["adducts"]))
+    bags = [take_bag_candidates(b, np.array([0, 4])) for b in toy_world["bags"][:2]]
+    # Swapping is possible and both targets survive, but the only rival in
+    # each slate has a different formula. No AUROC threshold can fix that.
+    rep = audit_joint_same_formula_swap(
+        model, bags, toy_world["ms"], toy_world["packed"], n_perms=1, max_auroc=1.0,
+    )
+    assert rep["n_matched_bags"] == rep["n_pairs"] == 2
+    assert rep["status"] == "vacuous" and not rep["passed"]
+    for head in ("ll_phys", "ll_total"):
+        assert rep[head]["status"] == "vacuous" and not rep[head]["passed"]
+        assert rep[head]["same_formula_n_pairs"] == 0
+        assert rep[head]["same_formula_auroc"] is None
+
+
 def test_swap_breaks_destination_c1_and_retrieval_link(toy_world):
     model = _make_joint_model(len(toy_world["adducts"]))
     rows = np.arange(6, dtype=np.float32)[:, None]

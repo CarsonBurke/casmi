@@ -4341,7 +4341,7 @@ def audit_joint_same_formula_swap(
     DIFFERENT validation bags sharing the same molecular formula (or strict ``<= 0.05 Da`` precursor
     mass fallback when formula strings are empty), re-runs the FULL JOINT model (Forward + Pairformer
     with ``ctx_feat``, ``cand_phys_extra``, and swapped templates), and computes bootstrap 95% CIs on
-    BOTH ``ll_phys`` (Stream A) AND ``ll_total`` (full model). Fails closed when vacuous (``n_pairs == 0``).
+    BOTH ``ll_phys`` (Stream A) AND ``ll_total`` (full model). Requires at least one same-formula rival.
     """
     was_train = joint_model.training
     joint_model.eval()
@@ -4485,27 +4485,28 @@ def audit_joint_same_formula_swap(
                 "passed": False,
                 "overall_auroc": 0.5,
                 "per_bag_auroc": 0.5,
-                "same_formula_auroc": 0.5,
+                "same_formula_auroc": None,
+                "same_formula_n_pairs": 0,
                 "ci95_lo": 0.5,
                 "ci95_hi": 0.5,
                 "n_pairs": 0,
             }
         ov = _binary_auroc_exact(np.concatenate(d["all_y"]), np.concatenate(d["all_sc"]))
         pb = float(np.mean(d["bag_aucs"]))
-        sf = float(np.mean(d["sf_bag_aucs"])) if d["sf_bag_aucs"] else pb
+        sf = float(np.mean(d["sf_bag_aucs"])) if d["sf_bag_aucs"] else None
         ci_lo, ci_hi = _swap_cluster_ci95(
             d["bag_aucs"], bag_clusters, n_bootstrap=n_bootstrap, seed=boot_seed
         )
         sf_ci = _swap_cluster_ci95(
             d["sf_bag_aucs"], sf_clusters, n_bootstrap=n_bootstrap, seed=boot_seed
         )
-        ok = (ov <= float(max_auroc)) and (pb <= float(max_auroc)) and (sf <= float(max_auroc))
+        ok = sf is not None and all(v <= float(max_auroc) for v in (ov, pb, sf))
         return {
-            "status": "ok" if ok else "failed",
+            "status": "vacuous" if sf is None else ("ok" if ok else "failed"),
             "passed": bool(ok),
             "overall_auroc": round(ov, 4),
             "per_bag_auroc": round(pb, 4),
-            "same_formula_auroc": round(sf, 4),
+            "same_formula_auroc": round(sf, 4) if sf is not None else None,
             "ci95_lo": ci_lo,
             "ci95_hi": ci_hi,
             "n_clusters": len(set(bag_clusters)),
@@ -4517,7 +4518,7 @@ def audit_joint_same_formula_swap(
     phys_rep = _summarize("ll_phys", seed + 101)
     tot_rep = _summarize("ll_total", seed + 101)
     n_pairs = phys_rep["n_pairs"]
-    is_vacuous = n_matched <= 0 or n_pairs == 0
+    is_vacuous = not sf_clusters
     passed = (not is_vacuous) and bool(phys_rep["passed"]) and bool(tot_rep["passed"])
     return {
         "status": "vacuous" if is_vacuous else ("ok" if passed else "failed"),
