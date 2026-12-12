@@ -23,6 +23,7 @@ import torch
 from casmi.eval.replay import require
 from casmi.oof_folds import OOF_SPLIT_MODE
 from casmi.usage import process
+from casmi.v33.precursor_policy import check_precursor_policy
 from scripts.v33.blind_split import FORWARD, SLATES, _sha
 from scripts.v33.confirm_pair import ROOT as SPLIT_ROOT
 from scripts.v33.dev_bias_aliases import _positive_sets
@@ -243,22 +244,44 @@ def _provenance(inputs: Path) -> dict:
     }
 
 
-def _inputs(root: Path, scan_selection: str | None) -> Path:
-    """The coverage arm references the signed inputs read-only."""
+def _inputs(root: Path, scan_selection: str | None, disable_alt_hyps: bool = False) -> Path:
+    """Opt-in arms reference the original signed measurements and masks read-only."""
     require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
-    return (root if scan_selection is None else ROOT) / "inputs"
+    require(type(disable_alt_hyps) is bool, "unknown training precursor policy")
+    return (ROOT if scan_selection is not None or disable_alt_hyps else root) / "inputs"
 
 
-def prepare(root: Path, *, scan_selection: str | None = None) -> dict:
+def _variant(scan_selection: str | None, disable_alt_hyps: bool) -> dict:
+    from scripts.v33.augment_acquisitions_plan import GUARD
+    from scripts.v33.coverage_training import signed_plan
+    from scripts.v33.profile_training_export import PLAN, TOTAL
+
+    if scan_selection is not None:
+        plan = signed_plan()
+    else:
+        require(disable_alt_hyps, "empty training intervention")
+        path = ROOT / "plan.json"
+        _check_hash(path, PLAN)
+        plan = json.loads(path.read_bytes())
+        require(plan["n_queries"] == TOTAL and plan["allow_promotion"] is False, "different training roster")
+        plan.update(base_plan_sha256=PLAN, guard_sha256=GUARD)
+    if disable_alt_hyps:
+        plan["disable_alt_hyps"] = True
+    return plan
+
+
+def _policies(plan: dict) -> dict:
+    return dict(scan_selection=plan.get("scan_selection"), disable_alt_hyps=plan.get("disable_alt_hyps", False))
+
+
+def prepare(root: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False) -> dict:
     from casmi.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
-    inputs = _inputs(root, scan_selection)
-    if scan_selection is not None:
-        from scripts.v33.coverage_training import signed_plan
-
-        require(not root.resolve().is_relative_to(ROOT.resolve()), "choose a separate coverage output root")
-        plan = signed_plan()
+    inputs = _inputs(root, scan_selection, disable_alt_hyps)
+    if scan_selection is not None or disable_alt_hyps:
+        require(not root.resolve().is_relative_to(ROOT.resolve()), "choose a separate coverage or precursor output root")
+        plan = _variant(scan_selection, disable_alt_hyps)
         require(_provenance(inputs) == plan["provenance"], "changed baseline measurements or masks")
         root.mkdir(parents=True, exist_ok=False)
         _write(root / "plan.json", plan)
@@ -303,12 +326,13 @@ def prepare(root: Path, *, scan_selection: str | None = None) -> dict:
 
 
 def _cli(
-    root: Path, spec: Path, *, output: Path | None = None, scan_selection: str | None = None
+    root: Path, spec: Path, *, output: Path | None = None, scan_selection: str | None = None,
+    disable_alt_hyps: bool = False,
 ) -> list[str]:
     from casmi.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
-    inputs = _inputs(root, scan_selection)
+    inputs = _inputs(root, scan_selection, disable_alt_hyps)
     output = output or root
     cli = _v33_cli_args(
         DATASET,
@@ -318,6 +342,7 @@ def _cli(
         output / "forbidden.csv",
         output / "report.json",
         scan_selection=scan_selection,
+        disable_alt_hyps=disable_alt_hyps,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(inputs / "seed.pt")
     cli[cli.index("--spec2fp-ckpt") + 1] = str(spec)
@@ -336,14 +361,13 @@ def _cli(
 
 def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
     plan = json.loads((root / "plan.json").read_text())
-    inputs = _inputs(root, plan.get("scan_selection"))
-    if "scan_selection" in plan or "base_plan_sha256" in plan:
+    inputs = _inputs(root, **_policies(plan))
+    if {"scan_selection", "base_plan_sha256", "disable_alt_hyps"} & plan.keys():
         from scripts.v33.augment_acquisitions_plan import excluded
-        from scripts.v33.coverage_training import signed_plan
 
         require(
-            plan == signed_plan() and not root.resolve().is_relative_to(ROOT.resolve()),
-            "coverage plan differs from the signed baseline",
+            plan == _variant(**_policies(plan)) and not root.resolve().is_relative_to(ROOT.resolve()),
+            "coverage or precursor plan differs from the signed baseline",
         )
         excluded(source)
     panel, raw = _observed(source)
@@ -378,7 +402,7 @@ def verify(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
-    args = runner.build_parser().parse_args(_cli(root, spec, scan_selection=plan.get("scan_selection")))
+    args = runner.build_parser().parse_args(_cli(root, spec, **_policies(plan)))
     runner._require_masked_assets(args)
     hashes = runner.catalogue_input_hashes(
         args.test_parquet,
@@ -426,6 +450,7 @@ def verify(root: Path) -> dict:
     return dict(
         **counts,
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
+        **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
         n_questions=len(roster),
         n_reference_rows=len(hidden),
         allow_promotion=False,
@@ -454,7 +479,7 @@ def export(root: Path) -> dict:
                 sys.executable,
                 Path.cwd() / "src",
                 Path("scripts/kaggle/run_v33_serve.py").resolve(),
-                _cli(root, spec, output=staging, scan_selection=plan.get("scan_selection")),
+                _cli(root, spec, output=staging, **_policies(plan)),
                 work,
             )
         finally:
@@ -463,6 +488,9 @@ def export(root: Path) -> dict:
         require((staging / "export/receipt.json").is_file(), "missing training export receipt")
         issued = json.loads((staging / "export/receipt.json").read_text())
         report = json.loads((staging / "report.json").read_text())
+        check_precursor_policy(
+            plan.get("disable_alt_hyps", False), issued["provenance"]["policy"], report
+        )
         require(
             issued.get("provenance", {}).get("policy", {}).get("scan_selection")
             == report.get("scan_selection")
@@ -478,10 +506,10 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
     from scripts.kaggle.run_v33_serve import build_parser
     from scripts.kaggle.score_v33_slates import verify_export
 
-    seed = _inputs(root, plan.get("scan_selection")) / "seed.pt"
+    seed = _inputs(root, **_policies(plan)) / "seed.pt"
     receipt = verify_export(root / "export", seed, training_cache=_binding())
     prov = receipt["provenance"]
-    expected = vars(build_parser().parse_args(_cli(root, spec, scan_selection=plan.get("scan_selection"))))
+    expected = vars(build_parser().parse_args(_cli(root, spec, **_policies(plan))))
     expected = {k: str(v) if isinstance(v, Path) else v for k, v in expected.items()}
     policy = prov["policy"]
     require(
@@ -498,6 +526,7 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
     )
     report = json.loads((root / "report.json").read_text())
     ck = report["checkpoint_meta"]
+    check_precursor_policy(plan.get("disable_alt_hyps", False), policy, report)
     require(
         report["assembly_only"]
         and report.get("scan_selection") == plan.get("scan_selection")
@@ -618,11 +647,20 @@ def _pack(
     train = destination / "train"
     train.mkdir()
     manifest = {"version": 1, "shards": {}, "truth_keys": {}}
-    selection = receipt["provenance"].get("policy", {}).get("scan_selection")
+    policy = receipt["provenance"].get("policy", {})
+    selection = policy.get("scan_selection")
+    disabled = policy.get("disable_alt_hyps", False)
+    if disabled:
+        plan = _variant(selection, disabled)
+        require(
+            shared and scan_libraries is not None and json.loads((root / "plan.json").read_bytes()) == plan,
+            "declared-only precursor training requires the signed plan and shared cache",
+        )
+        manifest.update(disable_alt_hyps=True, base_plan_sha256=plan["base_plan_sha256"])
     if selection is not None:
-        from scripts.v33.coverage_training import signed_plan, source_ordinals
+        from scripts.v33.coverage_training import source_ordinals
 
-        plan = signed_plan()
+        plan = _variant(selection, disabled)
         require(
             shared
             and scan_libraries is not None
@@ -705,6 +743,8 @@ def _pack(
     for row in rows.values():
         row["packed_pmz"] = spectra.precursor_mz[row["scan_ids"]].tolist()
     reach = pl.DataFrame(list(rows.values()), infer_schema_length=None)
+    if disabled:
+        reach = reach.with_columns(disable_alt_hyps=pl.lit(True))
     if selection is not None:
         from scripts.v33.coverage_training import check_ledger
 
@@ -719,6 +759,7 @@ def _pack(
         "n_confirmation_alias_overlaps": n_overlap,
         "receipt_sha256": _sha(export_dir / "receipt.json"),
         **({"scan_selection": selection} if selection is not None else {}),
+        **({"disable_alt_hyps": True} if disabled else {}),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
         "n_empty_support": len(empty),
@@ -742,10 +783,10 @@ def pack(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
-    if plan.get("scan_selection") is not None:
+    if plan.get("scan_selection") is not None or plan.get("disable_alt_hyps"):
         from scripts.v33.augment_acquisitions import _publish_pack
 
-        return _publish_pack(plan["scan_selection"], root, split, source, spec, plan)
+        return _publish_pack(plan.get("scan_selection", "declared-only"), root, split, source, spec, plan)
     receipt = _receipt(root, plan, spec)
     out = root / "packed"
     require(not out.exists(), "training output already exists")
@@ -772,14 +813,15 @@ def main() -> None:
     p.add_argument(
         "--scan-selection", choices=("coverage-v1",), help="Record at prepare. Later stages use plan.json."
     )
+    p.add_argument("--disable-alt-hyps", action="store_true", help="Prepare a declared-only raw training arm")
     args = p.parse_args()
-    if args.scan_selection is not None and args.stage != "prepare":
-        p.error("Set scan selection only at prepare. Later stages must follow plan.json.")
+    if (args.scan_selection is not None or args.disable_alt_hyps) and args.stage != "prepare":
+        p.error("Set scan and precursor selection only at prepare. Later stages must follow plan.json.")
     if args.stage == "census":
         split = _split()
         result = _census(_source(split)[0], split)
     elif args.stage == "prepare":
-        result = prepare(args.root, scan_selection=args.scan_selection)
+        result = prepare(args.root, scan_selection=args.scan_selection, disable_alt_hyps=args.disable_alt_hyps)
     else:
         result = {"verify": verify, "export": export, "pack": pack}[args.stage](args.root)
     print(json.dumps(dict(result, usage=process()), indent=2, allow_nan=False))

@@ -89,6 +89,15 @@ def test_refuse_copied_or_untrained_receipts(monkeypatch):
     with pytest.raises(ValueError, match="scan selection"):
         replay.validate(receipt, opt_report, ["a"], "trained")
     del policy["scan_selection"]
+    policy["disable_alt_hyps"] = True
+    off = dict(report, disable_alt_hyps=True, n_alt_pass1=0)
+    replay.validate(receipt, off, ["a"], "trained", disable_alt_hyps=True)
+    for changed in (dict(report), dict(off, n_alt_pass1=1), dict(off, disable_alt_hyps=1)):
+        with pytest.raises(ValueError, match="precursor"):
+            replay.validate(receipt, changed, ["a"], "trained", disable_alt_hyps=True)
+    with pytest.raises(ValueError, match="precursor"):
+        replay.validate(receipt, off, ["a"], "trained")
+    del policy["disable_alt_hyps"]
     for field, value in [("step", 0), ("used_ema", False), ("effective_k_total", 128)]:
         toy = copy.deepcopy(report)
         toy["checkpoint_meta"][field] = value

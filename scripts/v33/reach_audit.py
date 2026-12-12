@@ -41,6 +41,8 @@ class ReachAudit:
         self.binding = table.get("training_cache")
         if "scan_selection" in table or "ordinals_sha256" in table:
             require(self.binding is not None, "selected scans require the guarded training cache")
+        if "disable_alt_hyps" in table:
+            require(self.binding is not None, "selected precursors require the guarded training cache")
         self._manifest = manifest
         self._table = table
         self.fit = None

@@ -455,7 +455,10 @@ def test_failed_export_does_not_publish_partial_shards_and_reuses_cache(tmp_path
         remote.rows(pl.Series("smiles", ["CCCCC"]), workers=1)
         if len(generations) == 1:
             raise RuntimeError("test interruption")
-        train._write(opts.export_slates / "receipt.json", {"assembly_only": True})
+        train._write(
+            opts.export_slates / "receipt.json",
+            {"assembly_only": True, "provenance": {"policy": {"disable_alt_hyps": opts.disable_alt_hyps}}},
+        )
         train._write(opts.report_json, {"n_queries": 1})
 
     monkeypatch.setattr(gate, "_run_replay_runner", issue)

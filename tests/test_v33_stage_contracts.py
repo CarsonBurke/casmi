@@ -106,7 +106,10 @@ def _fake_top(mid: str) -> str:
 
 
 @pytest.mark.parametrize("scan_selection", [None, "coverage-v1"])
-def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, monkeypatch, scan_selection):
+@pytest.mark.parametrize("disable_alt_hyps", [False, True])
+def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(
+    tmp_path, monkeypatch, scan_selection, disable_alt_hyps
+):
     mids = [f"m{i}" for i in range(69)]
     raw, output = tmp_path / "test.parquet", tmp_path / "submission.csv"
     pl.DataFrame({"molecule_id": mids + mids, "scan": range(138)}).write_parquet(raw)
@@ -126,7 +129,7 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, mo
                 raw,
                 output,
                 tmp_path / "report.json",
-                scan_selection=scan_selection,
+                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
             )
         )
     )
@@ -146,7 +149,7 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, mo
     monkeypatch.setattr(kernel, "subprocess", SimpleNamespace(run=fake_worker, STDOUT=subprocess.STDOUT))
     kernel._run_sharded_inference(
         runner_script=tmp_path / "runner.py",
-        scan_selection=scan_selection,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
         assets_dir=tmp_path,
         joint_ckpt_path=tmp_path / "joint_v33.pt",
         reflib_v2_path=tmp_path / "reflib_v2",
@@ -389,9 +392,11 @@ def test_missing_requested_models_and_shifted_row_counts_are_fatal(tmp_path):
 
 
 @pytest.mark.slow(reason="Assemble a synthetic release from git and run isolated Gate-2 contracts")
-@pytest.mark.parametrize("scan_selection", [None, "coverage-v1"])
+@pytest.mark.parametrize(
+    "scan_selection,disable_alt_hyps", [(None, False), ("coverage-v1", False), ("coverage-v1", True)]
+)
 def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
-    tmp_path, monkeypatch, scan_selection
+    tmp_path, monkeypatch, scan_selection, disable_alt_hyps
 ):
     import numpy as np
 
@@ -454,6 +459,8 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
         "heavy-stress-pq",
     ):
         argv.extend([f"--{name}", str(payload)])
+    if disable_alt_hyps:
+        argv.append("--disable-alt-hyps")
     if scan_selection is not None:
         argv.extend(["--scan-selection", scan_selection])
     monkeypatch.setattr(stage.sys, "argv", argv)
@@ -464,7 +471,7 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
         assets,
         gate._resolve_templates_store(assets, sketches),
         python_bin=sys.executable,
-        scan_selection=scan_selection,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
     )
     assert actual["passed"] and actual["verified_release"] and actual["ckpt_meta"]["step"] == 5
 

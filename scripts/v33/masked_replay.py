@@ -22,6 +22,7 @@ from casmi.eval.replay import paired, require, roster
 from casmi.eval.screen import anchors
 from casmi.eval.transfer import checked
 from casmi.usage import process
+from casmi.v33.precursor_policy import check_precursor_policy
 from scripts.v33.masked_policy import DATASET, ROOT, alias_keys, opaque, population
 
 INPUTS = ROOT / "inputs"
@@ -42,7 +43,8 @@ def sha(path: Path) -> str:
 
 
 def validate(
-    digest: dict, report: dict, ids: list[str], ckpt_sha: str, *, scan_selection: str | None = None
+    digest: dict, report: dict, ids: list[str], ckpt_sha: str, *, scan_selection: str | None = None,
+    disable_alt_hyps: bool = False,
 ) -> None:
     p = digest["provenance"]
     require(p.get("writer_offers_sha256") in (None, WRITER_SHA), "unregistered writer")
@@ -56,6 +58,7 @@ def validate(
         "changed or incomplete query roster",
     )
     cfg = p["policy"]
+    check_precursor_policy(disable_alt_hyps, cfg, report)
     require(
         scan_selection in (None, "coverage-v1")
         and cfg.get("scan_selection") == report.get("scan_selection") == scan_selection,
@@ -85,7 +88,9 @@ def validate(
     )
 
 
-def command(ckpt: Path, out: Path, *, scan_selection: str | None = None) -> tuple[list[str], list[str]]:
+def command(
+    ckpt: Path, out: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False,
+) -> tuple[list[str], list[str]]:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
     raw = checked(INPUTS / "test.parquet", PINS["test_sha256"])
@@ -100,6 +105,7 @@ def command(ckpt: Path, out: Path, *, scan_selection: str | None = None) -> tupl
         out / "submission.csv",
         out / "report.json",
         scan_selection=scan_selection,
+        disable_alt_hyps=disable_alt_hyps,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(ckpt)
     cli.extend(
@@ -156,7 +162,10 @@ def verify() -> dict:
     )
 
 
-def issue(ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | None = None) -> dict:
+def issue(
+    ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | None = None,
+    disable_alt_hyps: bool = False,
+) -> dict:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
     ckpt = ckpt.resolve(strict=True)
@@ -165,7 +174,7 @@ def issue(ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | 
         ckpt_sha != "658d4cbbe5ac932845608634eff4e5011409bde87aba82e2043d33f2b91b18b2",
         "the staging fixture is untrained",
     )
-    cli, ids = command(ckpt, out, scan_selection=scan_selection)
+    cli, ids = command(ckpt, out, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps)
     if writer:
         checked(WRITER / "receipt.json", WRITER_SHA)
         cli.extend(["--writer-offers", str(WRITER)])
@@ -198,7 +207,7 @@ def issue(ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | 
     )
     digest = json.loads((out / "digests.json").read_bytes())
     report = json.loads((out / "report.json").read_bytes())
-    validate(digest, report, ids, ckpt_sha, scan_selection=scan_selection)
+    validate(digest, report, ids, ckpt_sha, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps)
     require(
         digest["provenance"].get("writer_offers_sha256") == (WRITER_SHA if writer else None),
         "unexpected writer assignment",
@@ -208,6 +217,8 @@ def issue(ckpt: Path, out: Path, *, writer: bool = False, scan_selection: str | 
     receipt = dict(version=1, files=files, stack=stack_sha, assets=assets, checkpoint=ckpt_sha)
     if scan_selection is not None:
         receipt["scan_selection"] = scan_selection
+    if disable_alt_hyps:
+        receipt["disable_alt_hyps"] = True
     with (out / "release.json").open("x") as f:
         json.dump(receipt, f, indent=2, allow_nan=False)
     return receipt
@@ -270,7 +281,10 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
     digest = json.loads(paths["digests.json"].read_bytes())
     report = json.loads(paths["report.json"].read_bytes())
     ids = panel["id"].to_list()
-    validate(digest, report, ids, receipt["checkpoint"], scan_selection=receipt.get("scan_selection"))
+    validate(
+        digest, report, ids, receipt["checkpoint"], scan_selection=receipt.get("scan_selection"),
+        disable_alt_hyps=receipt.get("disable_alt_hyps", False),
+    )
     require(
         digest["support_sha256"] == receipt["files"]["digests.support.parquet"], "changed proposal census"
     )
@@ -302,6 +316,7 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
         policy=(digest["provenance"]["policy"], receipt["stack"], receipt["assets"]),
         writer=digest["provenance"].get("writer_offers_sha256"),
         n_writer_added=report.get("n_writer_added", 0),
+        n_alt_pass1=report.get("n_alt_pass1"),
         support=support,
     )
     return result
@@ -325,7 +340,24 @@ def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFram
     )
 
 
-def verify_pair(c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False) -> None:
+def verify_pair(
+    c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False, precursor_treatment: bool = False,
+) -> None:
+    if precursor_treatment:
+        policy, stack, assets = c["policy"]
+        require(
+            not writer_treatment
+            and not scan_treatment
+            and policy.get("disable_alt_hyps") is False
+            and t["policy"][0].get("disable_alt_hyps") is True
+            and t["policy"] == (dict(policy, disable_alt_hyps=True), stack, assets)
+            and c["checkpoint"] == t["checkpoint"]
+            and c["writer"] == t["writer"]
+            and (c.get("n_alt_pass1") or 0) > 0
+            and t.get("n_alt_pass1") == 0,
+            "precursor intervention requires the same weights and assets, changing only raw alternatives",
+        )
+        return
     if scan_treatment:
         policy, stack, assets = c["policy"]
         require(
@@ -357,13 +389,14 @@ def verify_pair(c: dict, t: dict, writer_treatment: bool, *, scan_treatment: boo
 
 
 def compare(
-    control: Path, trial: Path, *, writer_treatment: bool = False, scan_treatment: bool = False
+    control: Path, trial: Path, *, writer_treatment: bool = False, scan_treatment: bool = False,
+    precursor_treatment: bool = False,
 ) -> dict:
     data = Path("data")
     exact = population(data)
     releases = {"control": read_release(control, exact), "trial": read_release(trial, exact)}
     c, t = releases.values()
-    verify_pair(c, t, writer_treatment, scan_treatment=scan_treatment)
+    verify_pair(c, t, writer_treatment, scan_treatment=scan_treatment, precursor_treatment=precursor_treatment)
     panel, cells = roster(data)
     keep = cells["v13_C1C2"] | cells["c3"]
     by_id = {k: i for i, k in enumerate(exact["id"])}
@@ -372,7 +405,10 @@ def compare(
     masks = {k: mask[keep] for k, mask in cells.items()}
     require(np.array_equal(masks["c3"], masks["v13_C3"]), "wrong class mapping")
     results = {
-        "intervention": "coverage-v1" if scan_treatment else "writer" if writer_treatment else "weights"
+        "intervention": (
+            "declared-only" if precursor_treatment else
+            "coverage-v1" if scan_treatment else "writer" if writer_treatment else "weights"
+        )
     }
     for key in ("rr", "reach"):
         scores = {arm: v[key][order] for arm, v in releases.items()}
@@ -392,6 +428,9 @@ def compare(
         arm: {k: v[k] for k in ("receipt", "checkpoint", "padding", "empty_bags", "writer", "n_writer_added")}
         for arm, v in releases.items()
     }
+    if precursor_treatment:
+        for name, result in releases.items():
+            results["runs"][name]["n_alt_pass1"] = result["n_alt_pass1"]
     results["cumulative"] = cumulative.record(
         data,
         panel["uid"].to_numpy()[keep].tolist(),
@@ -416,6 +455,7 @@ if __name__ == "__main__":
     run.add_argument("output", type=Path)
     run.add_argument("--writer", action="store_true", help="Add the frozen V5 raw offers")
     run.add_argument("--scan-selection", choices=("coverage-v1",))
+    run.add_argument("--disable-alt-hyps", action="store_true", help="Use observed precursor clusters only")
     grade = subs.add_parser("compare")
     grade.add_argument("control", type=Path)
     grade.add_argument("trial", type=Path)
@@ -426,15 +466,22 @@ if __name__ == "__main__":
     treatment.add_argument(
         "--scan-treatment", action="store_true", help="Compare first scans against coverage-v1"
     )
+    treatment.add_argument(
+        "--precursor-treatment", action="store_true", help="Compare all raw hypotheses against declared only"
+    )
     args = parser.parse_args()
     if args.action == "issue":
-        result = issue(args.checkpoint, args.output, writer=args.writer, scan_selection=args.scan_selection)
+        result = issue(
+            args.checkpoint, args.output, writer=args.writer, scan_selection=args.scan_selection,
+            disable_alt_hyps=args.disable_alt_hyps,
+        )
     elif args.action == "compare":
         result = compare(
             args.control,
             args.trial,
             writer_treatment=args.writer_treatment,
             scan_treatment=args.scan_treatment,
+            precursor_treatment=args.precursor_treatment,
         )
     else:
         result = verify()

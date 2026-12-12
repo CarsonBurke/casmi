@@ -362,6 +362,15 @@ def verify_fit(path: Path, table: dict) -> dict:
         from scripts.v33.coverage_training import check_ledger
 
         check_ledger(table, reach)
+    if "disable_alt_hyps" in table or "disable_alt_hyps" in reach.columns:
+        require(
+            table.get("disable_alt_hyps") is True
+            and table.get("base_plan_sha256") == PLAN
+            and "disable_alt_hyps" in reach.columns
+            and reach["disable_alt_hyps"].dtype == pl.Boolean
+            and reach["disable_alt_hyps"].all(ignore_nulls=False),
+            "different precursor policy in training ledger",
+        )
     inputs = train._split()["inputs_sha256"]
     train._check_hash(train.OWNERS, inputs[str(train.OWNERS)])
     owners = pl.scan_parquet(train.OWNERS).filter(pl.col("fold_id") == 1).select("mol_id", "key").collect()

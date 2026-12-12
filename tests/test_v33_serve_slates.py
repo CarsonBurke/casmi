@@ -279,6 +279,7 @@ def test_masks_only_accept_exact_unlabelled_reference_rows(tmp_path):
             _read_exclusions(path, ["q"], 3)
 
 
+@pytest.mark.parametrize("disable_alt_hyps", [False, True])
 @pytest.mark.parametrize(
     "wrong_input,legacy_same,legacy_raw",
     [(False, True, True), (True, True, True), (False, False, True), (False, True, False)],
@@ -289,6 +290,7 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
     wrong_input,
     legacy_same,
     legacy_raw,
+    disable_alt_hyps,
 ):
     """Perfect production ranks cannot compensate for changed inputs or either archive failure."""
     chosen = [(f"{group}-{i}", group) for group in gate._REPLAY_GROUPS for i in range(10)]
@@ -319,7 +321,8 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
         from scripts.kaggle.run_v33_serve import build_parser
 
         cli = build_parser().parse_args(args)
-        assert cli.audit_stages and cli.strict_no_failsafe and cli.pin_ppm_cal and not cli.disable_alt_hyps
+        assert cli.audit_stages and cli.strict_no_failsafe and cli.pin_ppm_cal
+        assert cli.disable_alt_hyps is disable_alt_hyps
         assert json.loads(cli.reference_exclusions.read_text()) == dict.fromkeys(uids, [])
         assembly = cli.export_slates is not None
         order.append("assembly" if assembly else "raw")
@@ -349,7 +352,7 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
                         model={} if assembly else dict.fromkeys(uids, model_trace),
                     ),
                     assembly_only=assembly,
-                    provenance={"test": "fixture"},
+                    provenance={"test": "fixture", "policy": {"disable_alt_hyps": disable_alt_hyps}},
                 )
             )
         )
@@ -358,6 +361,8 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
                 dict(
                     assembly_only=assembly,
                     output_csv=None if assembly else str(cli.output_csv),
+                    disable_alt_hyps=disable_alt_hyps,
+                    n_alt_pass1=0 if disable_alt_hyps else 20,
                     errors=[],
                     n_queries=len(uids),
                     n_fallbacks=0,
@@ -409,6 +414,7 @@ def test_rule4_orchestration_checks_inputs_and_keeps_historical_gate(
         tmp_path,
         tmp_path,
         python_bin="unused",
+        disable_alt_hyps=disable_alt_hyps,
     )
     assert order == ["assembly", "offline", "raw", "historical"]
     assert result["passed"] is (not wrong_input and legacy_same and legacy_raw)

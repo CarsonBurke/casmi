@@ -302,6 +302,7 @@ def main() -> int:
         action="store_true",
         help="Stage reflib_v2_v10_sketches inside --stage-dir instead of a separate sketches dataset",
     )
+    ap.add_argument("--disable-alt-hyps", action="store_true", help="Stage declared precursor clusters only")
     ap.add_argument("--joint-ckpt", type=Path, default=None, help="Trained JointForwardPairformerV33 checkpoint (.pt)")
     ap.add_argument(
         "--scan-selection", choices=("coverage-v1",), help="Bind the pre-cap scan policy for Gate 2 and Kaggle"
@@ -437,8 +438,12 @@ def main() -> int:
     with zipfile.ZipFile(zip_path) as bundle:
         source_files = {name: hashlib.sha256(bundle.read(name)).hexdigest() for name in bundle.namelist()}
     manifest: dict[str, Any] = {
-        # A v2-only kernel would silently ignore the selected acquisition policy.
-        "schema_version": "v33_joint_release.v2" if args.scan_selection is None else "v33_joint_release.v3",
+        # Older kernels must reject any new intervention they would silently ignore.
+        "schema_version": (
+            "v33_joint_release.v4" if args.disable_alt_hyps else
+            "v33_joint_release.v3" if args.scan_selection is not None else "v33_joint_release.v2"
+        ),
+        **({"disable_alt_hyps": True} if args.disable_alt_hyps else {}),
         **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         "from_git_head": from_head,
         "casmi_src_files": source_files,

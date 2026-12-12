@@ -219,6 +219,7 @@ def _check_directory(root: Path, hashes: dict[str, str]) -> None:
 def verify_release(
     assets_dir: Path, templates_store: Path, src_dir: Path, *, competition: bool = False,
     scan_selection: str | None = None,
+    disable_alt_hyps: bool = False,
 ) -> bool:
     """Check the files actually used by this kernel. Also called by local Gate 2."""
     release = json.loads((assets_dir / MANIFEST_NAME).read_text())
@@ -226,8 +227,14 @@ def verify_release(
             or (scan_selection is not None and "casmi/v33/scan_fusion.py" not in release["casmi_src_files"])):
         raise ValueError("Pre-cap scan selection differs from the staged policy or source closure")
     schema = "v33_joint_release.v2" if scan_selection is None else "v33_joint_release.v3"
+    if type(disable_alt_hyps) is not bool or release.get("disable_alt_hyps", False) is not disable_alt_hyps:
+        raise ValueError("Alternative precursors differ from the staged policy")
+    if disable_alt_hyps:
+        if "casmi/v33/precursor_policy.py" not in release["casmi_src_files"]:
+            raise ValueError("Staged manifest lacks the declared-only precursor contract")
+        schema = "v33_joint_release.v4"
     if release["schema_version"] != schema:
-        raise ValueError("Restage v33 assets with the complete release manifest for this scan policy")
+        raise ValueError("Restage v33 assets with the complete release manifest for the requested policies")
     _check_file(assets_dir / "run_v33_serve.py", release["run_v33_serve_sha256"])
     bundle = assets_dir / "casmi_src.zip"
     if bundle.is_file():
@@ -375,6 +382,7 @@ def _run_sharded_inference(
     single_gpu_only: bool = False,
     strict_no_failsafe: bool = False,
     scan_selection: str | None = None,
+    disable_alt_hyps: bool = False,
 ) -> None:
     import polars as pl
     import torch
@@ -402,6 +410,8 @@ def _run_sharded_inference(
         "--pass1-max-inst", "1024",
         "--workers", "2",
     ]
+    if disable_alt_hyps:
+        base_args.append("--disable-alt-hyps")
     if scan_selection is not None:
         base_args.extend(["--scan-selection", scan_selection])
     if templates_store_path is not None:
@@ -500,8 +510,13 @@ def main() -> None:
 
     stub_mode = _is_commit_stub()
     src_dir = _extract_casmi_src(assets_dir, TREE)
-    scan_selection = json.loads((assets_dir / MANIFEST_NAME).read_text()).get("scan_selection")
-    verify_release(assets_dir, templates_store_path, src_dir, competition=not stub_mode, scan_selection=scan_selection)
+    release = json.loads((assets_dir / MANIFEST_NAME).read_text())
+    scan_selection = release.get("scan_selection")
+    disable_alt_hyps = release.get("disable_alt_hyps", False)
+    verify_release(
+        assets_dir, templates_store_path, src_dir, competition=not stub_mode,
+        scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
+    )
     site_dir = _install_offline_wheels(assets_dir / "wheels", TREE)
 
     py_paths = [str(src_dir)]
@@ -522,7 +537,7 @@ def main() -> None:
         stub_env = dict(env)
         stub_env["CASMI_RERUN_FAILSAFE"] = "0"
         _run_sharded_inference(
-            scan_selection=scan_selection,
+            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
             runner_script=runner_script,
             assets_dir=assets_dir,
             joint_ckpt_path=joint_ckpt_path,
@@ -544,7 +559,7 @@ def main() -> None:
             shutil.copy2(stress_pq, stress_test_pq)
             stamp(f"COMMIT-STUB STRESS: running 10-bag heavy/adduct stress parquet ({stress_pq.name})")
             _run_sharded_inference(
-                scan_selection=scan_selection,
+                scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
                 runner_script=runner_script,
                 assets_dir=assets_dir,
                 joint_ckpt_path=joint_ckpt_path,
@@ -564,7 +579,7 @@ def main() -> None:
     else:
         stamp("FULL COMPETITION RERUN MODE: running full v33-joint serving")
         _run_sharded_inference(
-            scan_selection=scan_selection,
+            scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
             runner_script=runner_script,
             assets_dir=assets_dir,
             joint_ckpt_path=joint_ckpt_path,

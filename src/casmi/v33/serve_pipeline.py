@@ -108,6 +108,7 @@ from casmi.v33.joint_forward_pairformer import (
     pack_mol_scan_instances,
     score_bag_candidates_differentiable,
 )
+from casmi.v33.precursor_policy import is_alternative
 from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
 
 if TYPE_CHECKING:
@@ -1849,6 +1850,13 @@ def run_v33_serving(
         mk_fn = writer_offers.bind(bags, slate_capture, mk_fn)
     elif slate_capture is not None and "writer_offers_sha256" in slate_capture.provenance:
         raise ValueError("Declared writer release missing from masked replay")
+    disable_alt_hyps = not enable_alt_hypotheses
+    if type(enable_alt_hypotheses) is not bool or (
+        slate_capture is not None
+        and slate_capture.provenance.get("policy", {}).get("disable_alt_hyps", False) is not disable_alt_hyps
+    ):
+        raise ValueError("Alternative precursors differ from the registered replay policy")
+    n_alt_pass1 = 0
     hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
     if (
         slate_capture is not None
@@ -2002,6 +2010,10 @@ def run_v33_serving(
             for asm in assembled_list:
                 if asm is not None:
                     for c in asm["cands"]:
+                        if (slate_capture is not None or disable_alt_hyps) and is_alternative(c):
+                            if disable_alt_hyps:
+                                raise ValueError("Alternative precursor reached declared-only Pass-1")
+                            n_alt_pass1 += 1
                         s = str(c.get("smiles") or "").strip()
                         if s:
                             s1_smis.append(s)
@@ -2237,6 +2249,8 @@ def run_v33_serving(
                             b_sret = spec2fp_scorer.score_fp_u64(q_enc_p2, b_fp)
                             for km, jb in enumerate(miss_b):
                                 new_b[jb]["s_ret"] = float(b_sret[km])
+                    if disable_alt_hyps and any(map(is_alternative, new_b)):
+                        raise ValueError("Alternative precursor reached declared-only Pass-2")
                     asm["cands"].extend(new_b)
                     asm["n_c3"] = int(asm["n_c3"]) + len(new_b)
                     for cb in new_b:
@@ -2486,6 +2500,8 @@ def run_v33_serving(
     return {
         "n_queries": len(bags) if assembly_only else len(rows_out),
         **({"scan_selection": scan_selection} if scan_selection is not None else {}),
+        **({"disable_alt_hyps": True} if disable_alt_hyps else {}),
+        **({"n_alt_pass1": n_alt_pass1} if slate_capture is not None or disable_alt_hyps else {}),
         "assembly_only": assembly_only,
         "n_fallbacks": int(n_fallbacks),
         "n_fp32_fallbacks": int(n_fp32_fallbacks),
