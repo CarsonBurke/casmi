@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-orbit
-status: planned
-result: unknown
+status: completed
+result: "41654/59/65 synthetic held .67076 → .82246 but W1 −.02482, NP500 −.03513 and history −.01286 at .25."
 topics: inverse, neural-ranker, forward-model, training-recipe
 code: scripts/discovery/atom_orbit.py
 scratch: data/tmp/discovery_atom_orbit_20261212/
@@ -30,3 +30,33 @@ Mutual closure 48,641 train and 3,134 held. 41640 two metrics and no-self contro
 5 of 16 selected, 912f96512e04e33b0d79dc20bacbd25bf252b6f1d12a19102d835d3cf2dab9d2. Whole test .82246 joint .75852 graph .71033 foreign first .68730/.58551/.52138. 41655 conservative re-selection ambiguity covers 34 train and 3 held. Thus dropping all affected held owners shifts a [0,1] mean by at most 3/3134 = .0009573, and any paired difference by at most .001915. This bound does not address training contamination. Prior grade fixed. 
 
 Records same-formula swap, isomer-exchange and [41581](2026-12-12_discovery_atom-reciprocal.md) motivate a stricter falsifier. On held owners excluding all 3 flagged slates, group same true formula, charge, adduct and exact CE vector, select one common scan per owner via maximal distinct-owner overlap then code ordering, omit singletons after selection. Synchronously rotate matched scans. Randomize all slot positions blind by a different cyclic shift by owner, including padding. Use the same one-scan addressing as the training crop, all eight views. Report both readers on true and swapped scans, measured margin over strongest rival and paired RR delta with family or formula connected intervals. Graph-only must be invariant. Acquisition and other context can still differ. Predict >300 owners eligible and +.03 RR adapted, +.05 original over matched new spectra. Unit 3G 2 CPUs 31s .003 CPU-h ~1 GiB RSS vs .55 imports. GPU 5G 10 GiB device 2 CPUs 51s ~16 GPU-s .005 CPU-h 2.9 GiB RSS vs 5s loading, ~2 GiB anon. 
+
+### 2026-12-12 · Issued measurements
+
+104.34s fit. Graph alone .52948 → .75852. True minus foreign .13202 → .11214 on original unmatched swap.
+
+**orbit** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history -0.012856 [-0.022990, -0.002301] 26/13
+- prospective -0.000687 [-0.006789, +0.005384] 28/29
+- w1 -0.024820 [-0.036768, -0.015226] 34/8
+- h1 -0.005409 [-0.020501, +0.008179] 2/1
+- np500 -0.035125 [-0.050557, -0.021293] 26/3
+
+fit 101.22 CPU-s 2.69 GiB RSS 1.93 anon 4.89 device reserved.
+issue 11.80 CPU-s 2.78 GiB RSS 2.02 anon 2.25 device reserved.
+grade 10.25 CPU-s 2.49 GiB RSS 0.98 anon.
+
+
+### 2026-12-12 · 41679 / 41680 matched single-scan control
+
+[Matched assay](../../scripts/discovery/atom_orbit_matched.py), [tests](../../tests/test_atom_orbit_matched.py), [signed result](../../data/tmp/discovery_atom_orbit_20261212/matched.json) and [score tape](../../data/tmp/discovery_atom_orbit_20261212/matched.npz). Exclude all three ambiguity flags. Of 3,131 held menus, 1,132 match across 420 true formulas and 431 formula × charge × adduct × exact CE groups, with 779 distinct families. Two missing CE scans matched each other. 157 directed swaps stay inside a family. Per owner choose maximal distinct-owner overlap, then setting code and earliest scan, then remove singleton settings. Rotate complete scans cyclically in owner order within each group. Verify every addressed ion has the required scan, all eight views. Rotate all candidate slots including padding independently by owner and invert before tie-aware grading. No change in graph-only scores, bitwise. Report true minus swapped with pointwise 95% percentile intervals across 4,096 paired bootstrap draws of 196 connected components linking either family or formula.
+
+| Reader | Correct / swapped RR | Paired RR | Correct / swapped first | Correct / swapped strongest-rival margin |
+| --- | ---: | ---: | ---: | ---: |
+| 41589 graph | .53806 / .53806 | 0 | .26148 / .26148 | −.09966 / −.09966 |
+| 41589 joint | .68647 / .56800 | +.11847 [.09700,.13891] | .46820 / .31184 | 1.10951 / −.77665 |
+| 41654 graph | .75841 / .75841 | 0 | .57641 / .57641 | .61979 / .61979 |
+| 41654 joint | .81987 / .72246 | +.09741 [.08465,.12328] | .67756 / .52827 | 3.20803 / .64194 |
+
+Adaptation changes the correct-scan advantage by −.02106 RR [−.03827,+.01053] and −.00707 first [−.03499,+.04879]. The advantage in raw margin increases by .67993 [.49818,.84860], susceptible to logit rescaling. Removing the largest 521-owner component leaves +.11706 and +.10530 RR on 611 owners. Both readers respond to the correct acquisition. The large adaptation gain persists on swapped scans and graph-only inputs. This control does not demonstrate improved spectral ranking through adaptation. One-scan addressing retains finite-grid density from the original owner scan count. Acquisition factors beyond matching, including precursor error, can differ. Cyclic shifts preserve within-slate order, including the padding gap. Internal validation was used for checkpoint selection. 41679 three tests passed, .48 GiB anonymous. 41680 11.86 CPU-s, 2.44 GiB RSS, 1.66 anonymous, 3.43 reserved GPU.

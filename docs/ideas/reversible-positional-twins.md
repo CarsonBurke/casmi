@@ -27,3 +27,9 @@ Failure locus: pending.
 ### 2026-12-12: [41636, 41645 and 41655](../experiments/2026-12-12_discovery_atom-twins.md)
 
 Failure locus: comparison. All 212,164 positions in 51,775 menus reconstruct the same elemental choices under reordered vertices. A tie between eligible moves can still alter full descriptors or class multiplicity in 37 menus under some tie ordering. These slates support comparing a reader against a blinded graph-only prior, with a separate sensitivity to priority ties. No measured reader effect is claimed here.
+
+### 2026-12-12: [Atom orbit](../experiments/2026-12-12_discovery_atom-orbit.md)
+
+41654/59/65 synthetic held .67076 → .82246 but W1 −.02482, NP500 −.03513 and history −.01286 at .25.
+
+Failure locus: training-signal. Improvement on synthetic slates is compatible with learning their structural prior. Testing matched swaps.

@@ -25,3 +25,15 @@ Failure locus: pending.
 [Atom censor](../experiments/2026-12-12_discovery_atom-censor.md) randomizes availability of physical support for weak ions at training.
 
 Failure locus: pending.
+
+### 2026-12-12: [Atom trace](../experiments/2026-12-12_discovery_atom-trace.md)
+
+41662/67/68 conditional 1% at .25 across three readers adds .00312 to .00497 prospective, −.00039 to +.00038 W1, −.00063 to +.00148 NP500.
+
+Failure locus: comparison. Consistent prospective direction but no stable improvement on v13 W1 or NP500. No new sample across thresholds.
+
+### 2026-12-12: [Atom censor](../experiments/2026-12-12_discovery_atom-censor.md)
+
+41677/86/89 .85849 internal. Conditional .25 update +.00365 prospective, +.00087 W1, +.00007 NP500, +.00326 H1, +.00135 history.
+
+Failure locus: comparison. A second all-positive set of point estimates, weak resolution outside prospective and lower intact validation than 41589. No compelling benefit relative to frozen inference.

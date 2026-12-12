@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: reaction-memory
-status: running
-result: unknown
+status: completed
+result: "41672 strict family-fold FIT K1 log loss 1.2818→.9637. Counterpart top1 .60531 on 46,576 changed shared only vs .5328 side-flipped. Reciprocal assignment .80114 on 10,115 differing outcomes. Only 42 N-free O≥4."
 topics: library-matching, inverse, forward-model, training-recipe
 code: scripts/discovery/reaction_memory*.py
 scratch: data/tmp/discovery_reaction_memory_20261212/
@@ -26,3 +26,16 @@ Predict ≥30k owners with at least one usable site, ≥8k shared, ≥2k changed
 Price the frozen tape before expanding. Exposure stratum is 32 bins of adduct sign, ≥3 scans, ≥30 total peaks above 1%, total >350 Da, small side <28% precursor. Equal total weight for each owner-context cell, regularize categorical no-activation and orientation profiles with 12 counts. Priors across folds for every level down to exposure count. Compare R2 vs R0 and no-context under identical opportunity. Examine transport by mode, nitrogen-free ≥4 oxygen, native advantage and donor folds. Report normal pointwise family-clustered SE, avoid predictive intervals for this dependent repeated-donor design. For reciprocal assignment match the same ordered pair of side masses within .0002 Da, same fold, same formula group, same exposure stratum. Pair disjointly by native owner order within 1 mDa bins, keep distinct structures and contexts. Compare the sum of the assigned outcomes to exchanging the two spectra, ignoring identical outcomes separately. This cancels fixed structure popularity. Additional reliability requires joint support at half tolerance and 5% intensity or at least two 1% measurements. Evaluate both a conditional direction-only read on single-active events and a three-way collapsed read ignoring which side was active. Moderate shrinkage may weaken rare environments.
 
 Expected 2 threads 4 GiB 71s, .005 CPU-h, 2.4 GiB mapped/1.25 anonymous vs ~6s imports and counts, ~.7 GiB runtime, ~.2 GiB active event and count tables, .55 GiB native word store scanned for chemical composition only. No external roles. Synthetic fold subtraction tests one thread 2 GiB 26s .002 CPU-h and .65 GiB anonymous vs 41656 .0017 CPU-h. No GPU.
+
+### 2026-12-12 · Opportunity conditioning transfers within FIT
+
+41671 passed five fixtures including donor fold isolation. 6.40s/.58 GiB anonymous. 41672 [scores](../../data/tmp/discovery_reaction_memory_20261212/score.json) 236dcbf9, 6.87 CPU-s, 1.65 GiB RSS/.73 anonymous. Accuracy gives half credit for exact ties. Reciprocal cases are measured site observations with identical native split within .0002 Da and exposure stratum on two different isomers, same excluded fold. Individual molecules may contribute multiple sites. Changed means distinct full context. Different outcomes is a conditional diagnostic.
+
+| Environment | Observed site NLL (350,753) | True vs strongest native same-formula rival (46,576 changed) | Reciprocal, 10,115 with differing response |
+|---|---:|---:|---:|
+| Exposure | 1.28179 | .50000 | .50000 |
+| Endpoint | 1.06550 | .57418 | .71700 |
+| Radius one | .98272 | .60066 | .78225 |
+| Radius two | .96374 | .60531 | .80114 |
+
+Final accuracy .57917 on all 61,952 training owners including 16,402 ties. On the 46,576 changed, family-clustered SE .00231, 1,026 ties, directional reversal .5328, opportunity-centered .5797, collapsing light/heavy .5896, direction alone .5417, neither alone .5390, active alone .5836. .5914 on 29,072 where native price favored the rival. Four folds range .6014–.6092. R2 has ≥1 donor on 192,356 of 350,753 events and ≥8 on 59,323. On 8,336 owners with a shared changed event and both R2 cells ≥8, accuracy .5789. Of 20,065 different-context reciprocal comparisons .65181 overall, .80114 when outcomes differ (formula-clustered SE .00394), .88104 on 1,034 opposite single-side activations. Stronger-hit rule .60554 on changed and .81199 conditional reciprocal. Only 42 changed owners have no N and ≥4 O, .6071 vs .5833 reversal, insufficient for transport. This is a reaction correlation, not proof that a particular ion physically arose from one route. Competing K2/K3 origins remain possible. Proceed to genuinely unobserved 4,008 and issued contests.

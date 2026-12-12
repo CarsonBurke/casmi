@@ -19,3 +19,9 @@ A reader should be able to prefer an unseen but physically better explanation to
 [Masked rivals](../experiments/2026-12-12_discovery_rival-mask.md) starts from actual FIT nominees and deletion-independent scoring views.
 
 Failure locus: pending.
+
+### 2026-12-12: Teach reaction assignment on mixed offers
+
+[Atom intervene](../experiments/2026-12-12_discovery_atom-intervene.md) learns which proposal to choose after the incumbent or a distractor disappears. The same measurement can supervise both a listed and a generated winner.
+
+Failure locus: pending.

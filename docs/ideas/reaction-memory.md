@@ -20,3 +20,33 @@ An unmeasured molecule can have a well-measured reaction program. Every observed
 [First assay](../experiments/2026-12-12_discovery_reaction-memory.md) uses four whole-family exclusions, matched side masses, all four joint activation outcomes, and paired real offers.
 
 Failure locus: pending
+
+[41672](../experiments/2026-12-12_discovery_reaction-memory.md) passed the K1 mechanism check. Out-of-family direction plus activation gave .60531 versus .5328 with sides swapped at fixed masses, .80114 on 10,115 differing reciprocal events. Only 42 of 46,576 contests had N-free, ≥4 O targets.
+
+Failure locus: comparison. Contested matched partitions are not complete candidate menus, and the training domain provides few oxygen-rich molecules.
+
+### 2026-12-12: Price against all challengers on frozen menus
+
+[Transfer](../experiments/2026-12-12_discovery_reaction-transfer.md) moves the same measured reaction frequencies to internally held and exposed development competitions. Each contest can send a likelihood contrast only for a shared observation.
+
+Failure locus: pending
+
+[41692](../experiments/2026-12-12_discovery_reaction-transfer.md) FIT-held +.00770 joint, +.04494 independent, all exposed primary paired simultaneous intervals overlap zero. Direct retained independent .52666 held vs .21151 W1 and .20494 NP500 under .22122 chance.
+
+Failure locus: downstream transport. Offered structures, donor chemistry, measurement density or their interactions differ from the training controls. Isolate shared queries and retained answers.
+
+### 2026-12-12: Match spectra, answers and opponents separately
+
+[Shift](../experiments/2026-12-12_discovery_reaction-shift.md) distinguishes coverage, activated sites, donor support and alterations in the competition on the same molecules.
+
+Failure locus: pending
+
+[41704](../experiments/2026-12-12_discovery_reaction-shift.md) W1 changed the independent direct price of only five truths among 496 shared successes, while increasing rival evidence .260→.580. Direct RR fell .05303 (paired family SE .01203). Both generated and member competitors were hard. Oxygen-rich nitrogen-free R1 support .160 on W1 and .195 on NP500.
+
+Failure locus: comparison and training distribution. Demand offered hard opponents and oxygen-rich measured donors. Site predictive power on the answer alone survives weakly in these cells but does not establish utility against the actual wrong options.
+
+### 2026-12-12: Separate donor support from measurement shifts
+
+[Supplemental chemistry](../experiments/2026-12-12_discovery_reaction-supply.md) compares supplying site-specific versus opportunity frequencies on anonymous internal B4 training components, with acquisition overlap controls. Deployment-only.
+
+Failure locus: pending

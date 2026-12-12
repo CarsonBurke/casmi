@@ -48,3 +48,21 @@ Failure locus: comparison. Preserving measured assignment availability while alt
 [Atom weak](../experiments/2026-12-12_discovery_atom-weak.md) separates the physical contribution of lower abundance peaks to Triad from their presence in the encoded scan.
 
 Failure locus: pending.
+
+### 2026-12-12: [Atom coupling](../experiments/2026-12-12_discovery_atom-coupling.md)
+
+41634/44/46 assignment contrast .85706 internal, W1 −.00179 [−.00610,+.00151], NP500 −.00295, prospective −.00053.
+
+Failure locus: objective. Explicit cancellation transfers less well here than the accompanying uncancelled read on three panels. No evidence for the proposed improvement.
+
+### 2026-12-12: [Atom weak](../experiments/2026-12-12_discovery_atom-weak.md)
+
+41648/52 physical support below 1% conditional on stronger peaks, .25 adds .00442 prospective [+.00169,+.00741] and .00038 W1 [−.00173,+.00180].
+
+Failure locus: comparison. Small positive estimates with few changed firsts. Conditional evidence depends on dose and an intervention outside training.
+
+### 2026-12-12: Correction to 41646
+
+The fourth auxiliary column of [41646](../experiments/2026-12-12_discovery_atom-coupling.md) shows that the uncancelled path loses more than the residual on W1, H1 and NP500. The earlier explanation reversed their relative order.
+
+Failure locus: comparison. Both versions still lose to the anchor there.

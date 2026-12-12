@@ -25,3 +25,9 @@ Failure locus: pending.
 [41562](../experiments/2026-12-12_discovery_atom-council.md) relative evidence vs isolated +.11166 prospective alone, posterior vs uniform +.00159. At .25 vs incumbent +.01124 on prospective but −.00443 W1.
 
 Failure locus: comparison. Relative chemical expectations from the whole alternative set helped this model. The specific posterior over rivals contributed little to the final decisions. Alternate slates and priors sharply change the observed utility.
+
+### 2026-12-12: Recycle rivals separately for each peak
+
+[Atom cavity](../experiments/2026-12-12_discovery_atom-cavity.md) recomputes each ion's rival expectations from all other first-pass bids. The per-ion updates can now use distinct distributions over molecular alternatives.
+
+Failure locus: pending.
