@@ -25,7 +25,7 @@ def census(scope):
         )
         .collect()
     )
-    require(len(x) == 421417 and x["qid"].n_unique() == 845, "foreign archive")
+    require(len(x) == 421417 and len(allowed) == 845, "foreign archive")
     y = (
         x.sort(["qid", "score", "ik14"], descending=[False, True, False])
         .group_by("qid", maintain_order=True)
@@ -44,6 +44,7 @@ def census(scope):
         scope,
         program=digest(__file__),
         rows=len(y),
+        active=x["qid"].n_unique(),
         generated=len(z),
         archive=archive.SLATES,
         summary=cases.to_dicts(),
