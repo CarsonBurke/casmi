@@ -26,3 +26,11 @@ Failure locus: inputs. Matching inventories by overlap does not supply the same 
 ### 2026-12-12: Corrected clock draws for nominated rivals
 [42007–34](../experiments/2026-12-12_discovery_opponent-race.md) preferentially presented unresolved listed rivals, improving selected internal RR by .00852 ±.00370 family SE. On matched 3,911 owners, nominee pair accuracy moved +.00021 ±.00217, NLL worsened .01367. The conditional update trailed the rank-only control on all five exposed panels within paired uncertainty.
 Failure locus: training-signal. The eight-way objective can improve joint ranks without improving judgments against the chosen rivals. Selection around a wrong leader can spend capacity resolving unrelated alternatives. Target the evidence that separates competing reactions under matched shared support and check the learned odds directly.
+
+### 2026-12-12: Cross the same scalar with both nomination engines
+[Cross-scalar](../experiments/2026-12-12_discovery_cross-scalar.md) recomputes complete formula-normalized 40469 energies on eligible incumbent member nominations and checks the identical operator on its own 128 slots.
+Failure locus: comparison. Comparing two full pipelines mixes availability, upstream selection, calibration and what the reader can distinguish.
+
+### 2026-12-12: Scalar opponent coverage
+[42132](../experiments/2026-12-12_discovery_cross-scalar.md) reached 161,334 of 162,954 W1 listed member slots with a true frozen scalar prior and correction. All 108,096 original prices reproduced bitwise and 812 independent physical sentinels agreed within 9.54e−7.
+Failure locus: comparison. The literal axis still loses 1,620 listed positions and by design omits generated offers, so whole-mask and eligible-only comparisons answer different questions.
