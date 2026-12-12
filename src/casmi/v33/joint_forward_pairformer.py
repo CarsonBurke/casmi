@@ -31,7 +31,7 @@ import math
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -78,6 +78,7 @@ from casmi.kernels.gather import gather
 from casmi.kernels.match_lik import _compact_op
 from casmi.molstore import COMPUTED, GROUPS, MAX_K, MolStore
 from casmi.optim import Muon, _muon_update, _normuon_update
+from casmi.retrieval.a1_context import check_context
 from casmi.v33.bilateral_packer import (
     ATTRIB_DIM,
     DEFAULT_MAX_ABSENT_PEAKS,
@@ -194,6 +195,7 @@ class JointForwardPairformerConfig:
     w_occ_bce: float = 0.05
     w_outside: float = 0.0
     detach_outside: bool = False
+    a1_context: str | None = field(default=None, kw_only=True)
     w_l2sp: float = 2.0
     l2sp_mode: str = "decoupled"  # "decoupled" (direct pull toward theta0 after opt.step) or "additive"
     l2sp_gnn_mult: float = 5.0
@@ -242,6 +244,7 @@ class JointForwardPairformerConfig:
             raise ValueError(f"max_scans_per_bag must be >= 1, got {self.max_scans_per_bag}")
         if self.l2sp_gnn_mult < 0.0:
             raise ValueError(f"l2sp_gnn_mult must be >= 0, got {self.l2sp_gnn_mult}")
+        check_context(self.a1_context)
         if not math.isfinite(self.w_outside) or self.w_outside < 0 or (self.detach_outside and not self.w_outside):
             raise ValueError("Invalid outside loss weight or disabled detached head")
         if self.eval_reuse_max_bytes < 0:

@@ -73,6 +73,8 @@ def _check_shard(bags, metas, cache, spectra, receipt) -> None:
     drawings = pl.Series("smiles", [s for m in metas for s in m["smiles"]], dtype=pl.String)
     rows = dict(cache.found(drawings).iter_rows())
     for bag, m in zip(bags, metas, strict=True):
+        if m.get("a1_context") != receipt.get("a1_context"):
+            raise ValueError("A1 context differs between slate and receipt")
         if semantic_slate_digest(bag, m, spectra, rows) != receipt["digests"].get(m["query_id"]):
             raise ValueError(f"{m['query_id']}: semantic slate digest mismatch")
 
@@ -229,6 +231,8 @@ def main(argv=None) -> int:
     dev = torch.device(args.device)
     amp_dtype = resolve_serve_amp_dtype(args.amp_dtype, dev)
     model, _, _ = load_joint_v33_checkpoint(args.joint_ckpt, device=dev, fast_eval_kernels=True)
+    if model.joint_cfg.a1_context != (receipt or {}).get("a1_context"):
+        raise ValueError("A1 context differs between scoring inputs and checkpoint")
     ms = Heavy3CutMolStore(cache)
     spectra = PackedSpectra.load(root / "spectra")
     empty = _verified_empty_support(receipt, spectra) if receipt is not None else []

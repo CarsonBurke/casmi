@@ -24,6 +24,7 @@ if not __package__:
 
 from casmi.chem import parse_adduct
 from casmi.eval.replay import require
+from casmi.retrieval.a1_context import A1_CONTEXT, check_context
 from casmi.usage import process
 from scripts.v33 import training_slates as train
 from scripts.v33.blind_split import EPOCH, _forward_population
@@ -284,7 +285,7 @@ def verify():
     return dict(arms=stats, allow_promotion=False)
 
 
-def export(arm):
+def export(arm, *, a1_context=None, fresh_observations=False):
     from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
 
     require(arm in ("control", "augmented"), "use the original exporter for vanilla inputs")
@@ -294,18 +295,30 @@ def export(arm):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
         work = stage / "runner"
+        check_context(a1_context)
+        cli = train._cli(root, spec, output=stage)
+        if a1_context:
+            cli += ["--a1-context", a1_context]
+        if fresh_observations:
+            cli += ["--fresh-observations"]
         try:
             _run_replay_runner(
                 sys.executable,
                 tree / "src",
                 tree / "scripts/kaggle/run_v33_serve.py",
-                train._cli(root, spec, output=stage),
+                cli,
                 work,
             )
         finally:
             if (work / "runner.log").exists():
                 (work / "runner.log").rename(root / f"{stage.name}.log")
         require((stage / "export/receipt.json").exists(), "incomplete export")
+        receipt = json.loads((stage / "export/receipt.json").read_bytes())
+        require(
+            receipt.get("a1_context") == a1_context
+            and receipt.get("observations", {}).get("profile") == ("fresh-v1" if fresh_observations else None),
+            "exported context differs from requested training inputs",
+        )
         report = json.loads((stage / "report.json").read_bytes())
         require(
             report["n_queries"] == TOTAL and not report["errors"] and report["assembly_only"],
@@ -491,7 +504,10 @@ def main():
     subcommands = p.add_subparsers(dest="stage", required=True)
     for stage in ("census", "verify"):
         subcommands.add_parser(stage)
-    subcommands.add_parser("export").add_argument("--arm", choices=["augmented", "control"], required=True)
+    issue = subcommands.add_parser("export")
+    issue.add_argument("--arm", choices=["augmented", "control"], required=True)
+    issue.add_argument("--a1-context", choices=[A1_CONTEXT])
+    issue.add_argument("--fresh-observations", action="store_true")
     subcommands.add_parser("pack").add_argument(
         "--arm", choices=["augmented", "control", "vanilla"], required=True
     )

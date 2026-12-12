@@ -27,6 +27,7 @@ from casmi.physics.sirius_formula_dp import (
     SiriusDPConfig,
     score_candidate_formulas,
 )
+from casmi.retrieval import a1_context as a1
 from casmi.retrieval.precursor_hypotheses import (
     PrecursorHypConfig,
     generate_precursor_hypotheses,
@@ -1257,6 +1258,8 @@ class WholeDBRetriever:
         self.flags = flags
         self.fp_u64 = fp_u64
         self.a1_u8 = a1_u8
+        self.a1_context: str | None = None
+        self.np_likeness: np.ndarray | None = None
         self.key_rows = key_rows
         self.key_vals = key_vals
         self._deletion: _RowDeletion | None = None
@@ -1270,7 +1273,11 @@ class WholeDBRetriever:
         *,
         isomers_morgan2_dir: Path | None = None,
         a1_priors_path: Path | None = None,
+        a1_context: str | None = None,
     ) -> WholeDBRetriever | None:
+        a1.check_context(a1_context)
+        if a1_context and (isomers_index_dir is None or not isomers_index_dir.is_dir()):
+            raise ValueError("A1 context requires the complete isomer index")
         if isomers_index_dir is None or not isomers_index_dir.is_dir():
             return None
         req = (
@@ -1283,6 +1290,8 @@ class WholeDBRetriever:
             "flags.npy",
         )
         if not all((isomers_index_dir / f).is_file() for f in req):
+            if a1_context:
+                raise ValueError("A1 context requires the complete isomer index")
             return None
         fp_u64 = None
         if isomers_morgan2_dir is not None and (isomers_morgan2_dir / "fp.npy").is_file():
@@ -1295,7 +1304,7 @@ class WholeDBRetriever:
         if (isomers_index_dir / "key_rows.npy").is_file() and (isomers_index_dir / "key.npy").is_file():
             key_rows = np.load(isomers_index_dir / "key_rows.npy", mmap_mode="r")
             key_vals = np.load(isomers_index_dir / "key.npy", mmap_mode="r")
-        return cls(
+        result = cls(
             group_mass=np.load(isomers_index_dir / "group_mass.npy", mmap_mode="r"),
             group_off=np.load(isomers_index_dir / "group_off.npy", mmap_mode="r"),
             group_formula=np.load(isomers_index_dir / "group_formula.npy", mmap_mode="r"),
@@ -1308,6 +1317,10 @@ class WholeDBRetriever:
             key_rows=key_rows,
             key_vals=key_vals,
         )
+        if a1_context:
+            result.np_likeness = a1.load_np_likeness(isomers_index_dir, a1_priors_path)
+            result.a1_context = a1_context
+        return result
 
     def without_rows(self, rows: Sequence[int] | np.ndarray) -> WholeDBRetriever:
         """Remove original isomer rows before formula, candidate and donor selection.
@@ -1326,7 +1339,7 @@ class WholeDBRetriever:
         view = copy(self)
         deletion = _RowDeletion(removed)
         view._deletion = deletion
-        for name in ("flags", "ik14", "fp_u64", "a1_u8"):
+        for name in ("flags", "ik14", "fp_u64", "a1_u8", "np_likeness"):
             column = getattr(self, name)
             if column is not None:
                 if len(column) != len(self.ik14):
@@ -1778,7 +1791,7 @@ class WholeDBRetriever:
             org_cnt = 0.0
             in_coco = 0.0
             in_lot = 0.0
-            if self.a1_u8 is not None and r_abs < self.a1_u8.shape[0]:
+            if self.a1_context is None and self.a1_u8 is not None and r_abs < self.a1_u8.shape[0]:
                 u = self.a1_u8[r_abs]
                 pc_lit = float(self._u8_to_count[int(u[0])])
                 syn = float(self._u8_to_count[int(u[1])])
@@ -1811,4 +1824,6 @@ class WholeDBRetriever:
                 cand_dict["s_ret"] = float(s_ret_v)
             tag_declared_candidate(cand_dict, adduct=bag.adduct, neutral_mass=nm_raw)
             out.append(cand_dict)
+        if self.a1_context and out:
+            a1.populate(out, self)
         return out

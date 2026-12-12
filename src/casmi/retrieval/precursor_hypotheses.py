@@ -454,6 +454,7 @@ def retrieve_alt_hypothesis_rows(
 
     out: list[dict[str, Any]] = []
     seen_mk: set[str] = set()
+    versioned = getattr(wholedb, "a1_context", None) is not None
     for i_val in top_i.tolist():
         if len(out) >= k_cap:
             break
@@ -485,7 +486,7 @@ def retrieve_alt_hypothesis_rows(
         pc_lit = 0.0
         syn = 0.0
         n_cids = 0.0
-        if wholedb.a1_u8 is not None and r_abs < wholedb.a1_u8.shape[0]:
+        if not versioned and wholedb.a1_u8 is not None and r_abs < wholedb.a1_u8.shape[0]:
             u = wholedb.a1_u8[r_abs]
             pc_lit = float(wholedb._u8_to_count[int(u[0])])
             syn = float(wholedb._u8_to_count[int(u[1])])
@@ -520,6 +521,10 @@ def retrieve_alt_hypothesis_rows(
         if seen_rows is not None:
             seen_rows.add(r_abs)
 
+    if versioned and out:
+        from casmi.retrieval.a1_context import populate
+
+        populate(out, wholedb)
     return out
 
 

@@ -119,6 +119,8 @@ def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str,
     weights = checkpoint.get("ema_model_state_dict") or checkpoint.get("model_state_dict") or checkpoint
     sd = _strip_compiled_prefix(weights)
     cfg = checkpoint.get("joint_cfg")
+    if (cfg or {}).get("a1_context") != model.joint_cfg.a1_context:
+        raise ValueError("Initializer A1 context differs from training")
     branch = model.pairformer.cleavage
     prefix = "pairformer.cleavage."
     if (
@@ -208,6 +210,7 @@ def _coerce_bag(raw: Any) -> JointBagSpec:
 def load_joint_bags(
     shard_path: Path, *, exchange_pool: ExchangePool | None = None, reach_audit: Any = None,
     audit_training_input: bool = False, validation_input: bool = False,
+    validation_a1_context: str | None = None,
 ) -> list[JointBagSpec]:
     blob = torch.load(shard_path, map_location="cpu", weights_only=False)
     binding = blob.get("training_cache") if isinstance(blob, dict) else None
@@ -218,6 +221,13 @@ def load_joint_bags(
     items = blob["bags"] if isinstance(blob, dict) and "bags" in blob else blob
     bags = [_coerce_bag(item) for item in items]
     meta = blob.get("bag_meta") if isinstance(blob, dict) else None
+    if audit_training_input and reach_audit is None and any(m.get("a1_context") for m in (meta or [])):
+        raise ValueError("Versioned A1 training requires an authenticated --reach-manifest")
+    if validation_input and (
+        (validation_a1_context and (not meta or len(meta) != len(bags)))
+        or any(m.get("a1_context") != validation_a1_context for m in (meta or []))
+    ):
+        raise ValueError("Validation A1 context differs from training")
     if reach_audit is not None:
         reach_audit.observe(shard_path, bags, meta)
     if exchange_pool is not None:
@@ -263,7 +273,10 @@ def _validation_inputs(
     if args.reach_manifest and not distinct:
         raise ValueError("Export-local scan offsets require a separate --val-spectra-store with --val-bags")
     spectra = load_packed_spectra(path) if distinct else train_spectra
-    bags = [bag for p in val_shards for bag in load_joint_bags(p, validation_input=True)]
+    bags = [
+        bag for p in val_shards
+        for bag in load_joint_bags(p, validation_input=True, validation_a1_context=getattr(args, "a1_context", None))
+    ]
     if not bags:
         raise ValueError("No validation bags in the input shards")
     ids = np.concatenate([b.scan_ids for b in bags])
@@ -943,6 +956,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         w_aux_nll=float(args.w_aux_nll),
         w_occ_bce=float(args.w_occ_bce),
         w_outside=float(args.w_outside),
+        a1_context=getattr(args, "a1_context", None),
         detach_outside=bool(args.detach_outside),
         w_l2sp=float(args.w_l2sp),
         l2sp_mode=str(args.l2sp_mode),
@@ -1251,6 +1265,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.reach_manifest:
+        profile = json.loads(args.reach_manifest.read_bytes()).get("a1_context")
+        if profile is not None:
+            args.a1_context = profile
     training_args = json.loads(json.dumps(vars(args), default=str))
     _seed_everything(int(args.seed))
 
@@ -1327,6 +1345,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             jck.get("reach_manifest_sha256") if args.init_joint_ckpt else None,
             warm_start=bool(args.init_joint_ckpt),
         )
+    if j_cfg.a1_context != getattr(reach_audit, "a1_context", None):
+        raise ValueError("A1 context differs between model and training manifest")
     reach_digest = reach_audit.digest if reach_audit is not None else None
 
     def _iter_train_bags() -> Iterable[JointBagSpec]:

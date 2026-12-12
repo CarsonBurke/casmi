@@ -1009,6 +1009,9 @@ def _assemble_v33_stage1(
                     continue
                 mr["metric_key"] = mk_true
                 seen_mk.add(mk_true)
+                if getattr(retriever, "a1_context", None):
+                    # Unknown membership supplies no positive evidence.
+                    mr.setdefault("in_pubchem", 0.0)
                 cands.append(mr)
                 added_miss += 1
 
@@ -1061,6 +1064,8 @@ def _assemble_v33_stage1(
                 c_row["hyp_log_prior"] = float(h_obj.log_prior)
             else:
                 tag_declared_candidate(c_row, adduct=bag.adduct, neutral_mass=bag.neutral_mass or 0.0)
+            if getattr(retriever, "a1_context", None):
+                c_row["in_pubchem"] = 0.0
             cands.append(c_row)
 
         if cands:
@@ -1632,6 +1637,7 @@ class ServeSlateCapture:
         self.export_dir = export_dir
         self.training_cache = training_cache
         self.binding: dict[str, str] | None = None
+        self.a1_context: str | None = None
         if training_cache is not None:
             if export_dir is None or "catalogue_exclusions_sha256" not in (provenance or {}):
                 raise ValueError("Shared training cache is restricted to masked assembly-only exports")
@@ -1679,6 +1685,8 @@ class ServeSlateCapture:
             if len(cands) > k_cap or bag.owner_id in self.digests:
                 raise ValueError(f"{bag.owner_id}: truncated slate or duplicate query")
             m = _served_metadata(bag, cands, mk_fn)
+            if self.a1_context:
+                m["a1_context"] = self.a1_context
             if self.trace is not None:
                 self.trace.complete(bag, cands, m, spectra)
             if self.masked:
@@ -1734,6 +1742,8 @@ class ServeSlateCapture:
             if not self.binding:
                 raise ValueError("Missing training cache binding")
             receipt["training_cache"] = self.binding
+        if self.a1_context:
+            receipt["a1_context"] = self.a1_context
         if self.export_dir is not None:
             if self.masked:
                 receipt["empty_scan_ids"] = self.empty_scan_ids
@@ -1839,6 +1849,10 @@ def run_v33_serving(
 
     joint_model = joint_model.to(eff_device).eval()
     jc = joint_model.joint_cfg
+    if getattr(retriever, "a1_context", None) != jc.a1_context:
+        raise ValueError("A1 context differs between retriever and checkpoint")
+    if slate_capture is not None:
+        slate_capture.a1_context = jc.a1_context
     pc = joint_model.pairformer.cfg
     mk_fn = cached_metric_key_fn()
     n_writer_added = 0

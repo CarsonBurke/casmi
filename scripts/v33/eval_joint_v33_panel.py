@@ -557,6 +557,8 @@ def run_joint_inference(
     model.eval()
     dev = model._device()
     validate_panel_bags(bags, metas, k_cap=int(model.joint_cfg.k_total))
+    if any(meta.get("a1_context") != model.joint_cfg.a1_context for meta in metas):
+        raise ValueError("Panel A1 context differs from checkpoint")
     scores: dict[str, np.ndarray] = {}
     with torch.amp.autocast(dev.type, dtype=torch.bfloat16, enabled=use_bf16 and dev.type == "cuda"):
         metrics = evaluate_joint_v33_cleared_prior(

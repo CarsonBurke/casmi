@@ -532,6 +532,7 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
         and report.get("scan_selection") == plan.get("scan_selection")
         and report["output_csv"] is None
         and report["n_queries"] == plan["n_queries"] == len(receipt["roster"])
+        and ck.get("a1_context") == receipt.get("a1_context")
         and ck["used_ema"]
         and ck["step"] == 0
         and ck["max_scans_per_bag"] == 4
@@ -688,6 +689,11 @@ def _pack(
                 if name.startswith("spectra/")
             },
         )
+    if "a1_context" in receipt:
+        from casmi.retrieval.a1_context import A1_CONTEXT
+
+        require(shared and receipt["a1_context"] == A1_CONTEXT, "unsupported training A1 context")
+        manifest["a1_context"] = A1_CONTEXT
     ledger = _ledger(export_dir / "issued_keys.parquet")
 
     def stream():
@@ -759,6 +765,7 @@ def _pack(
         "n_confirmation_alias_overlaps": n_overlap,
         "receipt_sha256": _sha(export_dir / "receipt.json"),
         **({"scan_selection": selection} if selection is not None else {}),
+        **({"a1_context": manifest["a1_context"]} if "a1_context" in manifest else {}),
         **({"disable_alt_hyps": True} if disabled else {}),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),

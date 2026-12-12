@@ -39,6 +39,11 @@ class ReachAudit:
         self.max_scans = max_scans
         self.mol_store = mol_store
         self.binding = table.get("training_cache")
+        self.a1_context = table.get("a1_context")
+        if self.a1_context is not None:
+            from casmi.retrieval.a1_context import A1_CONTEXT
+
+            require(self.binding and self.a1_context == A1_CONTEXT, "unsupported training A1 context")
         if "scan_selection" in table or "ordinals_sha256" in table:
             require(self.binding is not None, "selected scans require the guarded training cache")
         if "disable_alt_hyps" in table:
@@ -111,6 +116,7 @@ class ReachAudit:
         )
         self.pending.remove(path.name)
         for bag, meta in zip(bags, metadata, strict=True):
+            require(meta.get("a1_context") == self.a1_context, "training A1 context does not match manifest")
             uid = bag.owner_id
             require(uid and uid in self.truths and uid not in self.seen, "unknown or repeated training owner")
             self.seen.add(uid)

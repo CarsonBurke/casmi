@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ import numpy as np
 import torch
 
 from casmi.c3.brics_synthon import BRICSSynthonIndex
+from casmi.retrieval.a1_context import A1_CONTEXT
 from casmi.retrieval.spec2fp_window import Spec2FPv4WindowScorer
 from casmi.v32.input import discover_input_file, load_test_bags
 from casmi.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDBRetriever
@@ -94,6 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--isomers-index-dir", type=Path, default=None)
     p.add_argument("--isomers-morgan2-dir", type=Path, default=None)
     p.add_argument("--a1-priors", type=Path, default=None)
+    p.add_argument(
+        "--a1-context", choices=[A1_CONTEXT],
+        help="Opt in for a step-zero training export. Serving inherits the checkpoint policy.",
+    )
     p.add_argument("--curated-prior", type=Path, default=None)
     p.add_argument("--curated-missing", type=Path, default=None)
     p.add_argument("--reflib-v2", type=Path, default=None, help="Path to reflib_v2/ directory or reflib_v2.npz")
@@ -335,6 +341,8 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         args.catalogue_exclusions is None or args.slate_digests is None or args.training_export_cache is not None
     ):
         raise ValueError("Writer offers require a full masked development replay")
+    if args.a1_context and args.training_export_cache is None:
+        raise ValueError("Explicit A1 context is restricted to step-zero training exports")
     if args.training_export_cache is not None and (
         args.export_slates is None or args.catalogue_exclusions is None
     ):
@@ -392,6 +400,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             "report_json",
             "input_dir",
             "test_parquet",
+            "a1_context",
             "joint_ckpt",
             "reference_exclusions",
             "catalogue_exclusions",
@@ -465,6 +474,11 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             raise ValueError("Shared training cache requires a step-zero OOF Forward wrapper")
         if not joint_model.pairformer.cfg.use_template_track or joint_model.joint_cfg.max_templates <= 0:
             raise ValueError("Catalogue replay requires a template-enabled checkpoint")
+    if args.a1_context:
+        joint_model.joint_cfg = replace(joint_model.joint_cfg, a1_context=args.a1_context)
+    a1_context = getattr(joint_model.joint_cfg, "a1_context", None)
+    if a1_context:
+        ckpt_meta["a1_context"] = a1_context
     logger.info("Loaded JointForwardPairformerV33: %s (amp=%s)", json.dumps(ckpt_meta), amp_dtype)
 
     spec2fp_scorer = (
@@ -485,6 +499,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         args.isomers_index_dir,
         isomers_morgan2_dir=args.isomers_morgan2_dir,
         a1_priors_path=args.a1_priors,
+        **({"a1_context": a1_context} if a1_context else {}),
     )
     _check_isomer_rows(args, retriever)
     if excluded is not None:
