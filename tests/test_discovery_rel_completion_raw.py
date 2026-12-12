@@ -101,3 +101,26 @@ def test_alias_resolution_keeps_catalogue_and_refills_boundary_ties():
     spellings = {2: "C", 3: "O", 4: "O", 5: "", 6: "N"}
     assert law.rejected([2, 3, 4, 5, 6], [b"c"], {2: b"c", 3: b"o", 4: b"o"}, spellings) == [2, 4, 5]
     assert law.prefix(np.empty(0), np.array([-np.inf])).size == 0
+
+
+def test_mixed_physical_control_is_preserved_at_fixed_residual():
+    from casmi.inverse import completion_hazard as law
+
+    db = np.log(np.array([0.25, 0.75]))
+    log_prior = np.log(np.array([0.2, 0.1, 0.01]))
+    correction = np.log(np.array([0.5, 9.0, 1.0]))
+    preserve, free = law.compete(db + 3.0, db, log_prior, correction, np.arange(3))
+    assert np.exp(preserve).sum() / np.exp(db + 3.0).sum() == pytest.approx(0.31)
+    assert np.exp(free).sum() == pytest.approx(1.01)
+    assert preserve.argmax() == free.argmax() == 1
+
+
+def test_metric_alias_is_removed_after_physical_reordering():
+    from casmi.inverse import completion_hazard as law
+
+    preserve, free = law.compete(
+        np.zeros(1), np.zeros(1), np.array([1.0, 0.0, 3.0]), np.array([0.0, 2.0, 0.0]), np.array([5, 5, -1])
+    )
+    assert np.isneginf(preserve[[0, 2]]).all()
+    assert preserve[1] == pytest.approx(1.0)
+    assert free[1] == pytest.approx(2.0)
