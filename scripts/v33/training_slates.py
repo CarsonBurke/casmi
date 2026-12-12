@@ -29,6 +29,7 @@ from scripts.v33.blind_split import FORWARD, SLATES, _sha
 from scripts.v33.confirm_pair import ROOT as SPLIT_ROOT
 from scripts.v33.dev_bias_aliases import _positive_sets
 from scripts.v33.masked_policy import DATASET, alias_keys, index_masks, opaque
+from scripts.v33.training_support import Quarantine, SupportWriter
 from scripts.v33.verify_blind_split import ARM_A_SHA256, _check_hash
 
 ROOT = Path("data/tmp/v33_training_slates_20261211")
@@ -477,8 +478,6 @@ def verify(root: Path) -> dict:
 
 
 def export(root: Path, *, a1_context: str | None = None, fresh_observations: bool = False) -> dict:
-    from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
-
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
@@ -488,6 +487,16 @@ def export(root: Path, *, a1_context: str | None = None, fresh_observations: boo
             "fresh observations require a quarantined pack path",
         )
     del source
+    return export_bound(root, spec, plan, a1_context=a1_context, fresh_observations=fresh_observations)
+
+
+def export_bound(
+    root: Path, spec: Path, plan: dict, *, a1_context: str | None, fresh_observations: bool
+) -> dict:
+    """Run one already-verified training plan through the same checkout and publication gate."""
+    from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
+
+    tree = Path(__file__).resolve().parents[2]
     # Incomplete attempts cannot publish shards. Any committed molecule rows
     # remain usable by the next attempt via the shared append-only cache.
     require(not (root / "export").exists(), "training export already exists")
@@ -497,8 +506,8 @@ def export(root: Path, *, a1_context: str | None = None, fresh_observations: boo
         try:
             _run_replay_runner(
                 sys.executable,
-                Path.cwd() / "src",
-                Path("scripts/kaggle/run_v33_serve.py").resolve(),
+                tree / "src",
+                tree / "scripts/kaggle/run_v33_serve.py",
                 _cli(
                     root, spec, output=staging, **_policies(plan),
                     a1_context=a1_context, fresh_observations=fresh_observations,
@@ -512,26 +521,26 @@ def export(root: Path, *, a1_context: str | None = None, fresh_observations: boo
         issued = json.loads((staging / "export/receipt.json").read_text())
         _check_requested_context(issued, a1_context, fresh_observations)
         report = json.loads((staging / "report.json").read_text())
-        check_precursor_policy(
-            plan.get("disable_alt_hyps", False), issued["provenance"]["policy"], report
-        )
-        require(
-            issued.get("provenance", {}).get("policy", {}).get("scan_selection")
-            == report.get("scan_selection")
-            == plan.get("scan_selection"),
-            "training export differs from the planned scan selection",
-        )
+        _check_training_output(issued, report, plan, spec, root)
         (staging / "report.json").replace(root / "report.json")
         (staging / "export").rename(root / "export")
-    return json.loads((root / "report.json").read_text())
+    return report
 
 
-def _receipt(root: Path, plan: dict, spec: Path) -> dict:
-    from scripts.kaggle.run_v33_serve import build_parser
+def _receipt(root: Path, plan: dict, spec: Path) -> tuple[dict, dict]:
     from scripts.kaggle.score_v33_slates import verify_export
 
     seed = _inputs(root, **_policies(plan)) / "seed.pt"
     receipt = verify_export(root / "export", seed, training_cache=_binding())
+    report = json.loads((root / "report.json").read_text())
+    _check_training_output(receipt, report, plan, spec, root)
+    return receipt, report
+
+
+def _check_training_output(receipt: dict, report: dict, plan: dict, spec: Path, root: Path) -> None:
+    """Check settings and roster before publication and again when reading a completed export."""
+    from scripts.kaggle.run_v33_serve import build_parser
+
     prov = receipt["provenance"]
     expected = vars(build_parser().parse_args(_cli(root, spec, **_policies(plan))))
     expected = {k: str(v) if isinstance(v, Path) else v for k, v in expected.items()}
@@ -539,7 +548,7 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
     require(
         {k: v for k, v in prov.items() if k != "policy"} == plan["provenance"]
         and policy.get("scan_selection") == plan.get("scan_selection")
-        and all(expected[k] == v for k, v in policy.items())
+        and all(k in expected and expected[k] == v for k, v in policy.items())
         and policy["spec2fp_ckpt"] == str(spec)
         and policy["strict_no_failsafe"]
         and policy["pin_ppm_cal"]
@@ -548,11 +557,13 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
         and policy["isorefine_max_candidates"] == 32,
         "training export uses a different policy",
     )
-    report = json.loads((root / "report.json").read_text())
     ck = report["checkpoint_meta"]
     check_precursor_policy(plan.get("disable_alt_hyps", False), policy, report)
     require(
-        report["assembly_only"]
+        receipt.get("version") == 1
+        and receipt.get("assembly_only") is True
+        and list(receipt.get("digests", {})) == receipt["roster"]
+        and report["assembly_only"] is True
         and report.get("scan_selection") == plan.get("scan_selection")
         and report["output_csv"] is None
         and report["n_queries"] == plan["n_queries"] == len(receipt["roster"])
@@ -563,7 +574,6 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
         and not any(report[k] for k in ("errors", "n_fallbacks", "n_fp32_fallbacks", "n_deadline_skips")),
         "incomplete or degraded training export",
     )
-    return receipt
 
 
 def _confirm_overlap(split: dict, train_keys) -> int:
@@ -636,6 +646,7 @@ def _pack(
     destination: Path,
     *,
     scan_libraries: dict[str, list[str]] | None = None,
+    quarantine: Quarantine | None = None,
 ) -> dict:
     from casmi.e2s.kpack import PackedSpectra
     from casmi.molstore import mol_cache
@@ -669,9 +680,8 @@ def _pack(
     }
     for uid, row in rows.items():
         row.update(scan_ids=receipt.get("empty_scan_ids", {}).get(uid, []), n_candidates=0, n_hits=0)
-    train = destination / "train"
-    train.mkdir()
-    manifest = {"version": 1, "shards": {}, "truth_keys": {}}
+    writer = SupportWriter(destination, shared, quarantine)
+    manifest = {"version": 1}
     policy = receipt["provenance"].get("policy", {})
     selection = policy.get("scan_selection")
     disabled = policy.get("disable_alt_hyps", False)
@@ -747,7 +757,6 @@ def _pack(
                         "changed scan order or selection in acquisition export",
                     )
                     meta[j]["scan_libraries"] = libs
-                manifest["truth_keys"][str(r["owner_id"])] = r["truth_key"]
                 r.update(
                     scan_ids=b.scan_ids.tolist(),
                     n_candidates=len(b.cand_mc_rows),
@@ -760,8 +769,7 @@ def _pack(
                 yield from b.cand_ik14
             # A multi-precursor union can exceed the nominal 608 + 32.
             validate_panel_bags(bags, meta)
-            torch.save({"bags": bags, "bag_meta": meta, "training_cache": shared}, train / path.name)
-            manifest["shards"][path.name] = _sha(train / path.name)
+            writer.write(path.name, bags, meta)
         require(next(ledger, None) is None and seen == ordered, "incomplete or repeated training slates")
 
     n_overlap = _confirm_overlap(split, stream())
@@ -781,7 +789,11 @@ def _pack(
         from scripts.v33.coverage_training import check_ledger
 
         check_ledger(manifest, reach)
-    reach.write_parquet(destination / "reach.parquet")
+    reach, fit_counts = writer.finish(reach, manifest)
+    ledger_path = destination / "reach.parquet"
+    reach.write_parquet(ledger_path)
+    if quarantine is not None:
+        manifest["ledger_sha256"] = _sha(ledger_path)
     _write(destination / "reach_manifest.json", manifest)
     return {
         "version": 1,
@@ -797,7 +809,7 @@ def _pack(
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
         "n_empty_support": len(empty),
-        "n_train": len(ordered),
+        **fit_counts,
         "n_hit": int((reach["n_hits"] > 0).sum()),
         "n_multiple_hits": int((reach["n_hits"] > 1).sum()),
         "n_miss": len(ordered) - int((reach["n_hits"] > 0).sum()),
@@ -817,24 +829,37 @@ def pack(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
-    if plan.get("scan_selection") is not None or plan.get("disable_alt_hyps"):
-        from scripts.v33.augment_acquisitions import _publish_pack
+    arm = plan.get("scan_selection") or ("declared-only" if plan.get("disable_alt_hyps") else None)
+    return publish_pack(arm, root, split, source, spec, plan)
 
-        return _publish_pack(plan.get("scan_selection", "declared-only"), root, split, source, spec, plan)
-    receipt = _receipt(root, plan, spec)
+
+def publish_pack(arm: str | None, root: Path, split: dict, source: pl.DataFrame, spec: Path, plan: dict) -> dict:
+    """Publish one training pack after full validation, including the owners excluded from fit."""
+    from scripts.v33.augment_acquisitions import _scan_libraries
+    from scripts.v33.augment_acquisitions_plan import GUARD, excluded
+
+    require(
+        plan.get("scan_selection") == (arm if arm == "coverage-v1" else None),
+        "unexpected training scan selection",
+    )
     out = root / "packed"
-    require(not out.exists(), "training output already exists")
+    require(not out.exists(), "existing training output")
+    receipt, report = _receipt(root, plan, spec)
+    shared = receipt.get("training_cache") is not None
+    quarantine = Quarantine(frozenset(excluded(source)), GUARD) if shared or arm is not None else None
+    libs = _scan_libraries(source, split) if shared else None
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp) / "packed"
         dest.mkdir()
-        counts = _pack(root, split, source, receipt, dest)
-        report = json.loads((root / "report.json").read_text())
+        counts = _pack(root, split, source, receipt, dest, scan_libraries=libs, quarantine=quarantine)
         require(
             counts["n_candidates"] == report["n_cands_total"]
             and counts["max_slate_size"] == report["max_slate_size"]
             and counts["n_empty_support"] == report["n_empty_support"],
             "inconsistent training census",
         )
+        if arm is not None:
+            counts["arm"] = arm
         _write(dest / "summary.json", counts)
         dest.rename(out)
     return counts

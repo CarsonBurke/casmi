@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -207,7 +208,8 @@ def test_changed_export_or_roster_leaves_no_training_shards(tmp_path, served, mo
     monkeypatch.setattr(train, "_split", lambda: split)
     monkeypatch.setattr(train, "_source", lambda _: (panel, None))
     monkeypatch.setattr(train, "_plan", lambda *_: {})
-    monkeypatch.setattr(train, "_receipt", lambda *_: receipt)
+    report = json.loads((tmp_path / "report.json").read_text())
+    monkeypatch.setattr(train, "_receipt", lambda *_: (receipt, report))
     receipt["roster"].reverse()
     with pytest.raises(ValueError, match="owner"):
         train.pack(tmp_path)
@@ -219,9 +221,9 @@ def test_changed_export_or_roster_leaves_no_training_shards(tmp_path, served, mo
     assert not (tmp_path / "packed").exists()
 
 
-def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path, monkeypatch):
+@pytest.fixture
+def signed_output(tmp_path, monkeypatch):
     from scripts.kaggle import run_v33_gate2_replay as gate
-    from scripts.kaggle import score_v33_slates as scorer
     from scripts.kaggle.run_v33_serve import build_parser
 
     monkeypatch.setattr(gate, "_resolve_templates_store", lambda *_: tmp_path / "templates")
@@ -242,10 +244,15 @@ def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path
     }
     policy["spec2fp_ckpt"] = str(spec)
     prov = {"checkpoint_sha256": "1", "catalogue_exclusions_sha256": "2"}
-    receipt = {"provenance": dict(prov, policy=policy), "roster": ["a", "b"]}
+    receipt = dict(
+        version=1,
+        assembly_only=True,
+        provenance=dict(prov, policy=policy),
+        roster=["a", "b"],
+        digests={"a": "a" * 64, "b": "b" * 64},
+    )
     plan = {"n_queries": 2, "provenance": prov}
     monkeypatch.setattr(train, "_binding", lambda: {"root": "test"})
-    monkeypatch.setattr(scorer, "verify_export", lambda *_a, **_kw: receipt)
     report = dict(
         assembly_only=True,
         output_csv=None,
@@ -256,9 +263,18 @@ def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path
         n_fp32_fallbacks=0,
         n_deadline_skips=0,
     )
+    return plan, spec, receipt, report
+
+
+def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path, monkeypatch, signed_output):
+    from scripts.kaggle import score_v33_slates as scorer
+
+    plan, spec, receipt, report = signed_output
+    policy = receipt["provenance"]["policy"]
+    monkeypatch.setattr(scorer, "verify_export", lambda *_a, **_kw: receipt)
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
-    assert train._receipt(tmp_path, plan, spec) == receipt
+    assert train._receipt(tmp_path, plan, spec) == (receipt, report)
     requested = dict(plan, scan_selection="coverage-v1")
     with pytest.raises(ValueError, match="different policy"):
         train._receipt(tmp_path, requested, spec)
@@ -266,7 +282,7 @@ def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path
     with pytest.raises(ValueError, match="degraded"):
         train._receipt(tmp_path, requested, spec)
     path.write_text(json.dumps(dict(report, scan_selection="coverage-v1")))
-    assert train._receipt(tmp_path, requested, spec) == receipt
+    assert train._receipt(tmp_path, requested, spec) == (receipt, dict(report, scan_selection="coverage-v1"))
     with pytest.raises(ValueError, match="different policy"):
         train._receipt(tmp_path, plan, spec)
     del policy["scan_selection"]
@@ -431,7 +447,7 @@ def test_shared_cache_preserves_semantics_and_pins_full_training_input(tmp_path,
         valid.check_file(paths[0])
 
 
-def test_failed_export_does_not_publish_partial_shards_and_reuses_cache(tmp_path, monkeypatch):
+def test_failed_export_does_not_publish_partial_shards_and_reuses_cache(tmp_path, monkeypatch, signed_output):
     from casmi.molstore import mol_cache
     from scripts.kaggle import run_v33_gate2_replay as gate
     from scripts.kaggle.run_v33_serve import build_parser
@@ -439,12 +455,15 @@ def test_failed_export_does_not_publish_partial_shards_and_reuses_cache(tmp_path
     cache = mol_cache()
     cache.rows(pl.Series("smiles", ["CCC"]), workers=1)
     monkeypatch.setattr(train, "_split", lambda: {})
-    monkeypatch.setattr(train, "_source", lambda _: (None, tmp_path / "spec.pt"))
-    monkeypatch.setattr(train, "_plan", lambda *_: {})
-    monkeypatch.setattr(gate, "_resolve_templates_store", lambda *_: tmp_path / "templates")
+    plan, spec, receipt, report = signed_output
+    monkeypatch.setattr(train, "_source", lambda _: (None, spec))
+    monkeypatch.setattr(train, "_plan", lambda *_: plan)
+    monkeypatch.chdir(tmp_path)
     generations = []
 
     def issue(_python, _src, _runner, cli, work):
+        tree = Path(train.__file__).resolve().parents[2]
+        assert _src == tree / "src" and _runner == tree / "scripts/kaggle/run_v33_serve.py"
         opts = build_parser().parse_args(cli)
         work.mkdir()
         (work / "runner.log").write_text("log")
@@ -455,17 +474,51 @@ def test_failed_export_does_not_publish_partial_shards_and_reuses_cache(tmp_path
         remote.rows(pl.Series("smiles", ["CCCCC"]), workers=1)
         if len(generations) == 1:
             raise RuntimeError("test interruption")
-        train._write(
-            opts.export_slates / "receipt.json",
-            {"assembly_only": True, "provenance": {"policy": {"disable_alt_hyps": opts.disable_alt_hyps}}},
-        )
-        train._write(opts.report_json, {"n_queries": 1})
+        train._write(opts.export_slates / "receipt.json", receipt)
+        train._write(opts.report_json, report)
 
     monkeypatch.setattr(gate, "_run_replay_runner", issue)
     with pytest.raises(RuntimeError, match="test interruption"):
         train.export(tmp_path)
     assert len(cache) == 2 and not (tmp_path / "export").exists()
-    assert train.export(tmp_path) == {"n_queries": 1}
+    assert train.export(tmp_path) == report
     assert generations == [cache.generation()] * 2 and len(cache) == 2
     with pytest.raises(ValueError, match="already exists"):
         train.export(tmp_path)
+
+
+@pytest.mark.parametrize("arm", ["vanilla", "control", "augmented"])
+@pytest.mark.parametrize("fault", ["policy", "fallback", "roster", "assembly"])
+def test_shared_launcher_rejects_before_publication(tmp_path, monkeypatch, signed_output, arm, fault):
+    from scripts.kaggle import run_v33_gate2_replay as gate
+    from scripts.kaggle.run_v33_serve import build_parser
+    from scripts.v33 import augment_acquisitions as acq
+
+    plan, spec, receipt, report = signed_output
+    if fault == "policy":
+        receipt["provenance"]["policy"]["spec2fp_ckpt"] = "all-data"
+    elif fault == "fallback":
+        report["n_fp32_fallbacks"] = 1
+    elif fault == "roster":
+        receipt["roster"].reverse()
+    elif fault == "assembly":
+        receipt["assembly_only"] = False
+
+    def issue(_python, _src, _runner, cli, _work):
+        opts = build_parser().parse_args(cli)
+        opts.export_slates.mkdir()
+        train._write(opts.export_slates / "receipt.json", receipt)
+        train._write(opts.report_json, report)
+
+    monkeypatch.setattr(gate, "_run_replay_runner", issue)
+    monkeypatch.setattr(train, "_split", lambda: {})
+    monkeypatch.setattr(train, "_source", lambda _: (None, spec))
+    monkeypatch.setattr(train, "_plan", lambda *_: plan)
+    monkeypatch.setattr(acq, "_bound", lambda _: (tmp_path, {}, None, spec, plan))
+    with pytest.raises(ValueError, match="different policy" if fault == "policy" else "degraded"):
+        if arm == "vanilla":
+            train.export(tmp_path)
+        else:
+            acq.export(arm)
+    assert not (tmp_path / "export").exists()
+    assert not (tmp_path / "report.json").exists()

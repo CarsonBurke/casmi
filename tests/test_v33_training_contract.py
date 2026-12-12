@@ -86,13 +86,14 @@ def test_quarantine_to_full_trainer_audit_and_initializer(tmp_path, served, monk
     dest = tmp_path / "fit"
     dest.mkdir()
     libs = {uid: ["base"] * len(sids) for uid, sids in panel.select("id", "scan_ids").iter_rows()}
-    train._pack(tmp_path, split, panel, receipt, dest, scan_libraries=libs)
+    guard = train.Quarantine(frozenset({"101"}), plan.GUARD)
+    train._pack(tmp_path, split, panel, receipt, dest, scan_libraries=libs, quarantine=guard)
     manifest = dest / "reach_manifest.json"
-    unguarded = json.loads(manifest.read_bytes())
+    table = json.loads(manifest.read_bytes())
+    unguarded = dict(table)
+    unguarded.pop("guard_sha256")
     with pytest.raises(ValueError, match="missing training quarantine"):
         acq.verify_fit(manifest, unguarded)
-    acq._restrict_fit(dest, {"101"})
-    table = json.loads(manifest.read_bytes())
     forward = tmp_path / "forward.pt"
     torch.save(
         dict(

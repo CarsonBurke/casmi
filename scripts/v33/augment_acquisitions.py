@@ -11,12 +11,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-import torch
 
 if not __package__:
     tree = Path(__file__).resolve().parents[2]
@@ -286,37 +284,10 @@ def verify():
 
 
 def export(arm, *, a1_context=None, fresh_observations=False):
-    from scripts.kaggle.run_v33_gate2_replay import _run_replay_runner
-
     require(arm in ("control", "augmented"), "use the original exporter for vanilla inputs")
-    root, _, _, spec, _ = _bound(arm)
-    require(not (root / "export").exists(), "existing export")
-    tree = Path(__file__).resolve().parents[2]
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        stage = Path(tmp)
-        work = stage / "runner"
-        cli = train._cli(root, spec, output=stage, a1_context=a1_context, fresh_observations=fresh_observations)
-        try:
-            _run_replay_runner(
-                sys.executable,
-                tree / "src",
-                tree / "scripts/kaggle/run_v33_serve.py",
-                cli,
-                work,
-            )
-        finally:
-            if (work / "runner.log").exists():
-                (work / "runner.log").rename(root / f"{stage.name}.log")
-        require((stage / "export/receipt.json").exists(), "incomplete export")
-        receipt = json.loads((stage / "export/receipt.json").read_bytes())
-        train._check_requested_context(receipt, a1_context, fresh_observations)
-        report = json.loads((stage / "report.json").read_bytes())
-        require(
-            report["n_queries"] == TOTAL and not report["errors"] and report["assembly_only"],
-            "invalid serving output",
-        )
-        (stage / "report.json").replace(root / "report.json")
-        (stage / "export").rename(root / "export")
+    root, split, source, spec, plan = _bound(arm)
+    del split, source
+    train.export_bound(root, spec, plan, a1_context=a1_context, fresh_observations=fresh_observations)
     return dict(n_queries=TOTAL, arm=arm, allow_promotion=False)
 
 
@@ -403,91 +374,8 @@ def verify_fit(path: Path, table: dict) -> dict:
     return rows
 
 
-def _restrict_fit(dest, blocked):
-    """Modify only unpublished training shards after the full serving receipt passed."""
-    ledger = dest / "reach.parquet"
-    reach = pl.read_parquet(ledger)
-    owners = set(str(i) for i in reach["owner_id"])
-    require(owners > blocked and len(owners) == len(reach), "incomplete quarantine ledger")
-    manifest = dest / "reach_manifest.json"
-    data = json.loads(manifest.read_bytes())
-    support = reach.filter(pl.col("n_candidates") > 0)
-    expected = {str(i): k for i, k in support.select("owner_id", "truth_key").iter_rows()}
-    require(data["truth_keys"] == expected, "incomplete training annotations")
-    eligible = set(expected) - blocked
-    require(eligible, "all training slates quarantined")
-    seen = set()
-    for name in list(data["shards"]):
-        path = dest / "train" / name
-        train._check_hash(path, data["shards"][name])
-        obj = torch.load(path, map_location="cpu", weights_only=False)
-        keep = []
-        for j, (bag, meta) in enumerate(zip(obj["bags"], obj["bag_meta"], strict=True)):
-            uid = bag.owner_id
-            require(uid in expected and uid not in seen and meta["owner_id"] == uid, "changed training owner")
-            seen.add(uid)
-            if uid in eligible:
-                keep.append(j)
-        if not keep:
-            path.unlink()
-            del data["shards"][name]
-        elif len(keep) < len(obj["bags"]):
-            for field in ("bags", "bag_meta"):
-                obj[field] = [obj[field][i] for i in keep]
-            torch.save(obj, path)
-            data["shards"][name] = train._sha(path)
-    require(seen == set(expected), "missing labelled training owner")
-    data["truth_keys"] = {k: v for k, v in expected.items() if k in eligible}
-    reach.with_columns(
-        pl.col("owner_id").cast(pl.String).is_in(blocked).alias("quarantined"),
-        pl.col("owner_id").cast(pl.String).is_in(eligible).alias("in_fit"),
-    ).write_parquet(ledger)
-    from scripts.v33.augment_acquisitions_plan import GUARD
-
-    data.update(guard_sha256=GUARD, ledger_sha256=train._sha(ledger))
-    manifest.write_text(json.dumps(data, indent=2))
-    fit = support.filter(pl.col("owner_id").cast(pl.String).is_in(eligible))
-    return dict(
-        n_quarantined=len(blocked),
-        n_quarantined_nonempty=len(expected) - len(eligible),
-        n_train=len(eligible),
-        n_train_hit=int((fit["n_hits"] > 0).sum()),
-        n_train_miss=int((fit["n_hits"] == 0).sum()),
-    )
-
-
 def pack(arm):
-    return _publish_pack(arm, *_bound(arm))
-
-
-def _publish_pack(arm, root, split, panel, spec, plan):
-    """Every admitted training arm passes the same library and quarantine checks."""
-    from scripts.v33.augment_acquisitions_plan import GUARD, excluded
-
-    require(
-        plan.get("scan_selection") == (arm if arm == "coverage-v1" else None),
-        "unexpected training scan selection",
-    )
-    out = root / "packed"
-    require(not out.exists(), "existing training output")
-    receipt = train._receipt(root, plan, spec)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        dest = Path(tmp) / "packed"
-        dest.mkdir()
-        libs = _scan_libraries(panel, split) if receipt.get("training_cache") is not None else None
-        info = train._pack(root, split, panel, receipt, dest, scan_libraries=libs)
-        report = json.loads((root / "report.json").read_text())
-        require(
-            info["n_candidates"] == report["n_cands_total"]
-            and info["max_slate_size"] == report["max_slate_size"]
-            and info["n_empty_support"] == report["n_empty_support"],
-            "inconsistent training census",
-        )
-        stats = _restrict_fit(dest, excluded(panel))
-        info.update(n_train_before_quarantine=info["n_train"], guard_sha256=GUARD, arm=arm, **stats)
-        train._write(dest / "summary.json", info)
-        dest.rename(out)
-    return info
+    return train.publish_pack(arm, *_bound(arm))
 
 
 def main():

@@ -14,6 +14,7 @@ from scripts.v33 import augment_acquisitions as acq
 from scripts.v33 import augment_acquisitions_materialize as material
 from scripts.v33 import augment_acquisitions_plan as plan
 from scripts.v33 import training_slates as train
+from scripts.v33 import training_support as support
 from scripts.v33.eval_joint_v33_panel import list_bag_shards, load_bags_and_meta
 from scripts.v33.reach_audit import ReachAudit
 
@@ -128,8 +129,11 @@ def test_post_issuance_quarantine_preserves_all_owner_accounting(tmp_path, serve
     panel, split, receipt, *_ = served
     out = tmp_path / "fit"
     out.mkdir()
-    train._pack(tmp_path, split, panel, receipt, out)
-    counts = acq._restrict_fit(out, blocked)
+    guard = support.Quarantine(frozenset(blocked), plan.GUARD)
+    counts = train._pack(tmp_path, split, panel, receipt, out, quarantine=guard)
+    assert counts["n_train_before_quarantine"] == 2
+    assert counts["n_quarantined_nonempty"] == int("100" in blocked)
+    assert counts["n_candidates"] == 7 and counts["n_hit"] == counts["n_miss"] == 1
     ledger = pl.read_parquet(out / "reach.parquet")
     assert len(ledger) == 4 and ledger["quarantined"].sum() == 2
     assert ledger["in_fit"].sum() == counts["n_train"] == (2 if "100" not in blocked else 1)
@@ -144,27 +148,49 @@ def test_post_issuance_quarantine_preserves_all_owner_accounting(tmp_path, serve
         assert audit.finish()["n_misses"] == 1
 
 
-def test_partial_shard_quarantine_rehashes_and_preserves_binding(tmp_path, served):
-    panel, split, receipt, *_ = served
-    out = tmp_path / "fit"
-    out.mkdir()
-    train._pack(tmp_path, split, panel, receipt, out)
-    paths = list_bag_shards([out / "train"])
-    bags, meta = load_bags_and_meta(paths)
+def test_mixed_shard_quarantine_preserves_binding_and_hash(tmp_path, served):
+    panel, _, _, raw_bags, raw_meta = served
+    labels = [
+        train._label(b, m, panel.filter(pl.col("id") == b.owner_id).row(0, named=True), set())
+        for b, m in zip(raw_bags, raw_meta, strict=True)
+    ]
     binding = {"algo": "synthetic"}
-    torch.save({"bags": bags, "bag_meta": meta, "training_cache": binding}, paths[0])
-    for p in paths[1:]:
-        p.unlink()
-    src = out / "reach_manifest.json"
-    old = json.loads(src.read_bytes())
-    old["shards"] = {paths[0].name: train._sha(paths[0])}
-    src.write_text(json.dumps(old))
-    acq._restrict_fit(out, {"102"})
-    kept = torch.load(paths[0], weights_only=False, map_location="cpu")
+    writer = support.SupportWriter(tmp_path, binding, support.Quarantine(frozenset({"102"}), plan.GUARD))
+    path = tmp_path / "train/bags_shard_0000.pt"
+    writer.write(path.name, [b for b, _ in labels], [m for _, m in labels])
+    ledger = panel.with_columns(pl.Series("n_candidates", [3, 0, 4, 0]), pl.Series("n_hits", [1, 0, 0, 0]))
+    manifest = {}
+    reach, counts = writer.finish(ledger, manifest)
+    kept = torch.load(path, weights_only=False, map_location="cpu")
     assert kept["training_cache"] == binding and [b.owner_id for b in kept["bags"]] == ["100"]
-    updated = json.loads(src.read_bytes())
-    assert updated["shards"] == {paths[0].name: train._sha(paths[0])} and updated["shards"] != old["shards"]
-    assert set(updated["truth_keys"]) == {"100"}
+    assert [m["owner_id"] for m in kept["bag_meta"]] == ["100"] and kept["bags"][0].target == 2
+    assert manifest["shards"] == {path.name: train._sha(path)} and set(manifest["truth_keys"]) == {"100"}
+    assert reach["in_fit"].to_list() == [True, False, False, False] and counts["n_train_hit"] == 1
+    # Even an excluded and discarded bag must agree with the full accounting roster.
+    ledger[2, "truth_key"] = "Y" * 14
+    with pytest.raises(ValueError, match="incomplete training annotations"):
+        writer.finish(ledger, {})
+
+
+@pytest.mark.parametrize("fault", ["blocked-row", "entire-fit"])
+def test_quarantine_rejects_bad_issued_rows_and_empty_fit(tmp_path, served, monkeypatch, fault):
+    panel, split, receipt, *_ = served
+    report = json.loads((tmp_path / "report.json").read_text())
+    monkeypatch.setattr(train, "_receipt", lambda *_: (receipt, report))
+    blocked = {"100", "102"}
+    reason = "all training slates quarantined"
+    if fault == "blocked-row":
+        blocked.remove("102")
+        # Corrupt only a slot on the excluded owner, leaving the eligible rows intact.
+        path = tmp_path / "export/issued_keys.parquet"
+        rows = pl.read_parquet(path)
+        rows[0, "mk"] = "Y" * 14
+        rows.write_parquet(path)
+        reason = "issued drawings misaligned"
+    monkeypatch.setattr(plan, "excluded", lambda _: blocked)
+    with pytest.raises(ValueError, match=reason):
+        train.publish_pack("vanilla", tmp_path, split, panel, None, {})
+    assert not (tmp_path / "packed").exists()
 
 
 def test_alias_guard_export_has_no_partial_or_policy_override(monkeypatch):
@@ -250,8 +276,34 @@ def test_full_pack_route_shares_eligibility(tmp_path, served, monkeypatch, arm):
     panel, split, receipt, *_ = served
     monkeypatch.setattr(acq, "_bound", lambda expected: (tmp_path, split, panel, None, {}))
     monkeypatch.setattr(plan, "excluded", lambda source: {"100", "101"})
-    monkeypatch.setattr(train, "_receipt", lambda *_: receipt)
+    report = json.loads((tmp_path / "report.json").read_text())
+    monkeypatch.setattr(train, "_receipt", lambda *_: (receipt, report))
+    save, load, sha = torch.save, torch.load, support._sha
+    written, hashed = {}, []
+
+    def save_once(obj, path, **kwargs):
+        if getattr(path, "parent", None) and path.parent.name == "train":
+            assert path.name not in written
+            written[path.name] = [b.owner_id for b in obj["bags"]]
+        return save(obj, path, **kwargs)
+
+    def no_output_reads(path, *args, **kwargs):
+        if getattr(path, "parent", None) and path.parent.name == "train":
+            pytest.fail("reopened a serialized output shard")
+        return load(path, *args, **kwargs)
+
+    def count_hashes(path):
+        hashed.append(path.name)
+        return sha(path)
+
+    monkeypatch.setattr(torch, "save", save_once)
+    monkeypatch.setattr(torch, "load", no_output_reads)
+    monkeypatch.setattr(support, "_sha", count_hashes)
     stats = acq.pack(arm)
+    assert list(written.values()) == [["102"]] and hashed == list(written)
+    manifest = json.loads((tmp_path / "packed/reach_manifest.json").read_text())
+    assert manifest["ledger_sha256"] == train._sha(tmp_path / "packed/reach.parquet")
+    assert list(manifest["shards"]) == list(written)
     assert stats["arm"] == arm and stats["n_train_before_quarantine"] == 2 and stats["n_train"] == 1
     assert stats["n_train_miss"] == 1 and stats["n_train_hit"] == 0
     assert pl.read_parquet(tmp_path / "packed/reach.parquet").height == 4
