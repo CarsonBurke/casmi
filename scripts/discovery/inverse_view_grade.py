@@ -15,7 +15,7 @@ from scripts.discovery import rel_issue
 from scripts.discovery.refit_model_data import digest, require, sha
 
 ROOT = Path("data/tmp/discovery_inverse_view_grade_20261212")
-PIN = None
+PIN = "8a2ef5774a71a9023595bc8997fc141206ab23897b78c38c0fe01fa2ce6ce3f1"
 REGATE = {
     "history": "069c35102800a3dc763c7dea2b0d28c1b6ad6fb8cb0dc5533e9c7c1428610072",
     "prospective": "b4843614b785deb978b21f099c2bb7d87c4ce1b95da7a368a84c4e06f648ca09",

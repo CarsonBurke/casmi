@@ -54,3 +54,33 @@ def test_signed_prices_recovered_exactly_on_identical_views():
         projection.deltas({"role": z}, result)
     with pytest.raises(ValueError, match="unused"):
         projection.plan(np.array([1, 2]), 3, np.array([0, 1]), 1)
+
+
+def test_price_issuer_checks_prior_slot_and_immutable_binding(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.discovery import inverse_view_issue as issue
+
+    root = tmp_path / "receipt.json"
+    pin = issue.support.save(dict(binding={"role": "zero"}), root)
+    with pytest.raises(ValueError, match="scope"):
+        issue._read(root, pin, {"role": "other"})
+    with pytest.raises(ValueError, match="untrusted"):
+        issue._read(root, "c" * 64, {"role": "zero"})
+    m = SimpleNamespace(
+        groups=np.array([[2, 2]]),
+        positions=np.array([[0, 3]]),
+        sid=np.array([[1, 5]]),
+        valid=np.ones((1, 2), bool),
+        scores=np.array([[0.2, 0.1]]),
+        native=np.array([[0.3, 0.8]]),
+    )
+    release = dict(slots=issue.support.control.support(m), queries=1, prices=2)
+    parts = dict(
+        anchors=np.array([1]), peaks=np.array([1]), tail_power=np.array([0.0]), delta=np.zeros((3, 2))
+    )
+    z = issue._role(m, m.scores, m.native, release, parts)
+    assert np.array_equal(z[1]["half"], z[1]["anchor"])
+    m.sid[0, 0] += 1
+    with pytest.raises(ValueError, match="positions"):
+        issue._role(m, m.scores, m.native, release, parts)
