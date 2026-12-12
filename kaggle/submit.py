@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -105,10 +106,8 @@ def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             proc.kill()
-        except OSError:
-            pass
 
 
 def _run_shard(
@@ -125,10 +124,8 @@ def _run_shard(
             raise RuntimeError(f"shard exited with code {rc}: {' '.join(cmd)}")
     except BaseException:
         _kill_group(proc)
-        try:
+        with contextlib.suppress(Exception):
             proc.wait(timeout=5)
-        except Exception:
-            pass
         raise
     finally:
         active.discard(proc)
