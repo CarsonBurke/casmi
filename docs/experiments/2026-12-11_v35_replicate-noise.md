@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v35
 arm: replicate-noise
-status: running
-result: unknown
+status: completed
+result: "233,308 local links, 91.95% persistent residual second moment. Near shape +.06513 [.03458,.09533] vs constant noise, combined single −.00192 [−.00935,.00394]. Corrected override costs .02163 RR25."
 topics: forward-model, training-recipe, eval-protocol, likelihood-q
 code: scripts/v35/replicate_noise.py
 scratch: data/tmp/v35_replicate_noise_20261211/
@@ -77,3 +77,24 @@ Single CPUjob for fit, freeze, local and corrected issue. 4G/two CPUs/63s. Floor
 ### 2026-12-11 · Solver guard before real slope fit
 
 37408 passed initial 11 fixtures. An independent review supplied a nonconvexity witness. At scales D=(10,10,1,1,1,1) grouped in pairs with signed errors (.1,−.1,1.1,.9,−.9,−1.1) relative to .55 D, zero variance ratio can be a suboptimal local minimum. Before fitting retain the zero boundary and refine derivative sign changes by Brent on a grid in log(1+ratio×largest G). Compute squared residuals from their orthogonal and parallel parts to avoid cancellation. This is a bounded numerical search without a universal guarantee against arbitrarily narrow local minima. Repeat own fixtures under the previous test budget, plus independently budgeted oracle checks. Confidence here is predictive sign accuracy given separation before observing z. After z the two-class posterior is a different quantity.
+
+### 2026-12-11 · Directional error law and corrected replay
+
+37423 passed 11 [fixtures](../../tests/test_v35_replicate_noise.py). 37421 independently verified nine [dense Gaussian and optimizer cases](../../tests/test_v35_correlated_oracle.py), including a zero response at large nonzero separation, the boundary witness and Cholesky likelihood. These runs used the [same code](../../scripts/v35/replicate_noise_slope.py) eb53f058. The bound arrays in the observed series are signed int64. The shape law is experimental. Use strictly increasing signed offsets for the issued reader, since unsigned differences can wrap when checking malformed arrays.
+
+37425, 5.03 CPU-s, 2.068 GiB RSS, .70 GB anonymous. [Fitted law](../../data/tmp/v35_replicate_noise_20261211/slope/frozen.json) 6e2e43c0. Independent β=.61357, σ²=2.07117. Shared slope β=.59292, σ²=.91887, τ²=.05034. [Local report](../../data/tmp/v35_replicate_noise_20261211/slope/report.json) 51b96377. The estimated slopes attenuate predicted candidate separation. They agree in direction with the empirical .576 near ratio. The Gaussian model leaves substantial residual overconfidence among close alternatives.
+
+| Local shape model | Near predicted single | Near single NLL | Near predicted series | Near series NLL | All series NLL |
+|---|---:|---:|---:|---:|---:|
+| Original | .90858 | .63532 | .95972 | 1.07082 | .43838 |
+| Independent attenuation | .79140 | .42696 | .87911 | .45655 | .16507 |
+| Shared slope | .83109 | .46751 | .90350 | .55829 | .15418 |
+| Observed accuracy | .77586 | | .79789 | | |
+
+As implied by the denominator, local shape-only signs are identical for every law. On 261 close pairs shared slope minus original −.16780 [−.24298,−.10638] single log loss and −.51253 [−.69559,−.35018] series. Shared minus independent +.04056 [+.01761,+.06664] single and +.10175 [+.06984,+.13714] series. Better all-pair fit did not identify the best conditional distribution on the near subset. Physical plus shape single .85536/.85728/.85536 in table order.
+
+37427 [external grade](../../data/tmp/v34_transfer_20261211/score_2b2b877ef63dd8bf85d72c0d4c46a917fef273931dc32189c451ea5188fe8538_physics.json) 6ae9ea4a of [corrected votes](../../data/tmp/v35_replicate_noise_20261211/slope/transfer.npz) 2b2b877e used 2.98 CPU-s, .912 GiB RSS and .47 GB anonymous. With no assumed common acquisition provenance in the external votes, the judge uses the historical mean of separately corrected single-scan scores. All three combined models again recovered 14 and damaged 32, Δ−.02163 across 845. Pure shape original and independent −.02542, shared correction −.02551. These sign decisions ignore much of the forecast calibration gain. The observations support a reduction in shape overconfidence on this development distribution. They do not support incurring additional incumbent reversals. No promotion.
+
+### 2026-12-11 · Post-issue bounds check
+
+The exact issued code remains at df01f4978, SHA eb53f058. Restrict grouped offsets to validated signed integer arrays and compare neighboring values directly to prevent overflow or unsigned wrap on malformed inputs. Exercise signed, unsigned and decreasing bounds through both prediction and estimation. Keep signed data products unchanged. Combined independent and local fixtures 3G/two CPUs/45s, floor imports ~1 CPU-s/.35 GiB, expected 3–8 CPU-s/.9 GiB. No analytical rerun or score selection.
