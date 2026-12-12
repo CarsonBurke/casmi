@@ -39,7 +39,9 @@ def build() -> pl.DataFrame:
     ext = cat.ext_row_of(corpus["key"].to_list())
     own = corpus["own"].to_numpy()
     truth_row = np.where(own >= 0, own, np.where(ext >= 0, cat.n + ext, -1))
-    db_keys = pl.scan_parquet(ROOT / "data/db/structures.parquet").select("ik14").filter(pl.col("ik14").is_in(corpus["key"].implode())).collect()["ik14"]
+    names = pl.concat_list("key", "train_ik14s").list.drop_nulls()
+    known = corpus.select(names.explode().unique())["key"]
+    db_keys = pl.scan_parquet(ROOT / "data/db/structures.parquet").select("ik14").filter(pl.col("ik14").is_in(known.implode())).collect()["ik14"]
     col = {name: i for i, name in enumerate(cat.manifest["prior"])}
     have = np.flatnonzero(truth_row >= 0)
     order = np.argsort(truth_row[have])
@@ -51,7 +53,7 @@ def build() -> pl.DataFrame:
     sub = pl.read_parquet(OUT / "inputs/gnps_sublib_audit.parquet").group_by("mol_id").agg(
         gnps_sub=pl.col("sub").unique().sort(),
         synth=pl.col("sub").str.replace(r"-ALL-PARTITION-\d+$", "").is_in(list(SYNTHESIS)).all())
-    corpus = corpus.with_columns(truth_row=pl.Series(truth_row), in_raw_db=pl.col("key").is_in(db_keys.implode()),
+    corpus = corpus.with_columns(truth_row=pl.Series(truth_row), in_raw_db=names.list.eval(pl.element().is_in(db_keys.implode())).list.any(),
                                  np_member=pl.Series(flags.any(axis=1)))
     corpus = corpus.join(audit, on="mol_id", how="left").join(sub, on="mol_id", how="left")
     meta = (
