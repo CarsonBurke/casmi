@@ -14,3 +14,7 @@ topics: training-recipe, neural-ranker
 Which pairs survive to compete for first place depends on the search and earlier models. Learn that distribution without the answer by comparing unordered graph pairs, overlapping atom environments, shared or distinguishing reactions and supported observations at matched acquisition quality. Find the closest missing kinds of opponents in the full training inventory and in chemically valid completions. Reproduce complete contests drawn from this population using independent training donors, and teach both generation and adjudication to resolve exactly these distinctions. Learn the search and the reader together so each is continually exposed to the other’s most convincing errors.
 
 ## Attempts
+
+### 2026-12-12: Unordered isomer selection
+[42000](../experiments/2026-12-12_discovery_opponent-transfer.md) found same-scan v13 leaders and challengers share greater bridge mass and atom environment support than the independent listed search. Choosing a closer rival with little ion current exclusive to either side reduced acquisition-matched FIT vs W1 pair AUC .789→.599.
+Failure locus: comparison. This fixed discriminator can be fooled even without improving judgment. Matching leaves other acquisition and source differences. [Opponent race](../experiments/2026-12-12_discovery_opponent-race.md) tests the ranking effect using independent FIT nominations.
