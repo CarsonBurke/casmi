@@ -26,3 +26,7 @@ Subjective forecast **.515 public** with approximate 80% range .418–.612. Incr
 ### 2026-12-12 · Hosted raw inference v1
 
 [Kaggle presence preparation](https://www.kaggle.com/code/marvintmb/casmi-discovery-presence) v1 finished with 18,186,593,327 bytes across three signed products, against all three expected sizes in presence.json. CPU 1,667.64s. Log 3e606f5d2af78d2dc6eea312cbcf2d5d5e48ae46363b3e983138e32f7d7c2fb4. Rechecked inference source and metadata pins above, private and internet-disabled, competition plus two preparation outputs and three private assets. Pushed [discovery-scalar v1](https://www.kaggle.com/code/marvintmb/casmi-discovery-scalar) at 12:20:38 UTC, T4. Forecast unchanged pending outputs. No use of known visible 400 as a population sample.
+
+### 2026-12-12 · Hosted parity and submission
+
+Downloaded the exact [v1 program and hosted outputs](../../data/tmp/discovery_scalar_check_20261212/) from the completed Kaggle T4 run. Private offline image sha256 37c64f7dd9c54116ecd1bcc88817c5469b88387388fade02bfa8bf3fc647d461. Source and submission CSV match both SHA-256 pins above. The log 69051bad96d54f46850f02c6836e80872a8f707871001a130367056dd85d419a reports 28,115,968 physical rows, 556 profiles, zero fallback positions and 354.59s to the inference report. Verified 400 distinct IDs and 25 nonempty distinct strings each. Submitted v1 at 13:24 UTC, ID 59755626, original forecast unchanged. Three submissions remaining per CLI.
