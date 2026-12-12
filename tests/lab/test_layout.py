@@ -176,33 +176,29 @@ def test_file_chains_inside_a_moved_package_are_kept():
     assert out == source
 
 
-def test_a_discovery_script_finds_its_siblings_in_their_groups():
-    source = (
-        "from pathlib import Path\n\n"
-        "OTHER = Path(__file__).with_name('free_draw.py')\n"
-        "BANK = Path(__file__).parent / 'observed_bank.py'\n"
-    )
-    out, todo = layout.fix_file_chains(source, "scripts/discovery/atom_x.py", "scripts/discovery/atom/atom_x.py")
-    assert "OTHER = sibling('free_draw.py')" in out
-    assert "BANK = sibling('observed_bank.py')" in out
-    assert layout.SIBLING in out
-    assert "from pathlib import Path" not in out  # `sibling` took its last use
-    assert todo == []
-
-
-def test_a_discovery_script_keeps_its_bytes_when_its_sibling_shares_its_group():
+def test_a_discovery_script_finds_a_sibling_in_another_group_by_path():
     source = (
         "from pathlib import Path\n\n"
         "COHORT = Path(__file__).with_name('atom_cohort.py')\n"
         "BANK = Path(__file__).parent / 'atom_bank.py'\n"
         "OTHER = Path(__file__).with_name('free_draw.py')\n"
+        "FAR = Path(__file__).resolve().parent / 'observed_bank.py'\n"
+        "WHOLE = Path(__file__).with_name('density.py')\n"
+        "PAYLOAD = Path(__file__).parent / 'atom_payload'\n"
+        "NAMED = Path(__file__).with_name(name)\n"
     )
     out, todo = layout.fix_file_chains(source, "scripts/discovery/atom_x.py", "scripts/discovery/atom/atom_x.py")
-    assert "COHORT = Path(__file__).with_name('atom_cohort.py')" in out
-    assert "BANK = Path(__file__).parent / 'atom_bank.py'" in out
-    assert "OTHER = sibling('free_draw.py')" in out
-    assert "from pathlib import Path" in out
-    assert todo == []
+    assert out == (
+        "from pathlib import Path\n\n"
+        "COHORT = Path(__file__).with_name('atom_cohort.py')\n"  # moved into its group too: bytes unchanged
+        "BANK = Path(__file__).parent / 'atom_bank.py'\n"
+        'OTHER = Path(__file__).parents[1].joinpath("free/free_draw.py")\n'
+        'FAR = Path(__file__).resolve().parent.parent / "observed/observed_bank.py"\n'
+        'WHOLE = Path(__file__).parents[1].joinpath("density/__init__.py")\n'  # a group's own script
+        "PAYLOAD = Path(__file__).parent / 'atom_payload'\n"  # no moved file: what it writes beside itself
+        "NAMED = Path(__file__).with_name(name)\n"
+    )
+    assert todo == ["scripts/discovery/atom/atom_x.py:9: a computed name beside a discovery script: check its group"]
 
 
 def test_drop_unused():
