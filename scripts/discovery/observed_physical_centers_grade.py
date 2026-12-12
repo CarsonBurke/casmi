@@ -21,7 +21,7 @@ from scripts.discovery.refit_model_data import require
 
 TRIAL = "physical_centers_issue"
 FIT = "718a9594a618c05fa3a1760dd8712f82ce8c6507c1fec29048285209bd56a1bc"
-PIN = "SIGNED_ISSUE_PENDING"
+PIN = "e23d78dadd543901f5260ee67429aee9a0e1bf8302e6c60a9d7ea7ea60f3690a"
 REFERENCE = {
     "history": "e1418b6abe407317a5a2b6e35b65e41b73ef4cd013775cd177174b4ffc5c8202",
     "prospective": "0b30ad8d17dad26bb383db3406bcbf16494758776b4a7b99e241a5c9038b8d22",
