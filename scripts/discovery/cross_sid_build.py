@@ -149,8 +149,28 @@ def project(result, off, rep, banned, raw):
     )
 
 
+def guided(rows):
+    """Validate native S1g order and database provenance without changing rows."""
+    qid = rows["qid"].to_numpy()
+    score = rows["score"].to_numpy()
+    slots = rows["slot"].to_numpy()
+    start = np.r_[True, qid[1:] != qid[:-1]]
+    support = rows.select(pl.any_horizontal("in_pubchem", "in_lotus", "in_coconut"))[:, 0]
+    require(
+        len(rows) > 0
+        and np.isfinite(score).all()
+        and np.all(qid[1:] >= qid[:-1])
+        and np.all(slots[start] == 0)
+        and np.all(slots < 500)
+        and np.all(start[1:] | ((slots[1:] == slots[:-1] + 1) & (score[1:] <= score[:-1])))
+        and rows["member"].equals(support)
+        and not rows["written"].any(),
+        "invalid guided slots",
+    )
+
+
 def offers(role, pin):
-    original = "history" if role == "w1" else role
+    original = "history" if role == "w1" else "prospective"
     owners = balanced.catalogue(original)[0].owners
     require(len(np.unique(owners)) == len(owners), "duplicate owner")
     if role == "w1":
@@ -158,15 +178,38 @@ def offers(role, pin):
         require(np.array_equal(ids, owners) and len(x) == 421417, "foreign W1 axis")
         pin = inputs.PACK
     else:
+        root = SOURCE.parent / ("masked" if role == "exclusion" else ".")
+        seal = json.loads(checked(root / "seal.json", pin).read_bytes())
         x = pl.read_parquet(
-            checked(SOURCE, pin),
-            columns=["molecule_id", "qid", "slot", "smiles", "ik14", "member", "written"],
+            checked(root / "slots.parquet", seal["slots"]),
+            columns=[
+                "molecule_id",
+                "qid",
+                "slot",
+                "smiles",
+                "ik14",
+                "member",
+                "written",
+                "in_pubchem",
+                "in_lotus",
+                "in_coconut",
+                "score",
+            ],
         )
+        guided(x)
         order = np.argsort(owners)
         query = x["molecule_id"].to_numpy()
         owner = order[np.searchsorted(owners[order], query)]
         slot = x["slot"].to_numpy()
         source_pin = "4efc02e9c5a28cb98d2451c04aabe29d4a1da9dc59b03bcb8b24c31125b30dd6"
+        require(
+            seal["source"] == source_pin
+            and seal["owners"] == 730
+            and seal["rows"] == len(x)
+            and seal["members"] == int(x["member"].sum())
+            and ("comparison" in seal) == (role == "exclusion"),
+            "wrong prospective seal",
+        )
         doc = json.loads(checked(SOURCE.parent / "source.json", source_pin).read_bytes())
         query_axis = pl.read_parquet(
             checked(SOURCE.parent / "query.parquet", doc["queries"]), columns=["qid", "molecule_id"]
@@ -181,8 +224,7 @@ def offers(role, pin):
         require(
             np.array_equal(owners[owner], query)
             and pairs.join(query_axis, on=["qid", "molecule_id"], how="anti").is_empty()
-            and len(pairs) == len(np.unique(owner))
-            and slot.max() < 500,
+            and len(pairs) == len(np.unique(owner)) == 730,
             "foreign E180 axis",
         )
         print("readable", len(query_axis), "present", len(pairs), "abstentions", 738 - len(pairs), flush=True)
@@ -208,17 +250,59 @@ def offers(role, pin):
     )
 
 
+def previous(pin, banned):
+    prior = io.load("prospective")
+    release = json.loads(checked(io.ROOT / "prospective.json", io.PINS["prospective"]).read_bytes())
+    masked = json.loads(checked(SOURCE.parent / "masked" / "seal.json", pin).read_bytes())
+    require(
+        masked["comparison"] == release["source"]
+        and release["banned"] == sha(banned)
+        and release["pins"] == PINS,
+        "wrong replay control",
+    )
+    seed = json.loads(checked(SOURCE.parent / "seal.json", release["source"]).read_bytes())
+    rows = pl.read_parquet(checked(SOURCE, seed["slots"]), columns=["qid", "slot", "smiles", "ik14"])
+    require(
+        np.array_equal(rows["qid"].to_numpy(), prior.qid)
+        and np.array_equal(rows["slot"].to_numpy(), prior.slot),
+        "prior slots changed",
+    )
+    return rows, prior
+
+
+def resolve(values, raw, off, rep, banned, prev):
+    if prev is None:
+        return project(scan(values, raw), off, rep, banned, raw), 0
+    rows, prior = prev
+    key = values.name
+    # The exact and raw-key joins are independently keyed. An arbitrary
+    # spelling can have a different raw key, and conversely.
+    unique = rows.select(key).with_row_index("row").unique(key, keep="first")
+    index = values.to_frame().join(unique, on=key, how="left", maintain_order="left", validate="m:1")["row"]
+    new = np.flatnonzero(index.is_null().to_numpy())
+    old = index.fill_null(0).to_numpy()
+    prefix = "alias_" if raw else ""
+    fields = ("sid", "group", "count") if raw else ("sid", "group", "count", "representative", "allowed")
+    out = {k: getattr(prior, prefix + k)[old] for k in fields}
+    if len(new):
+        updates = project(scan(values.gather(new), raw), off, rep, banned, raw)
+        for name in fields:
+            out[name][new] = updates[name]
+    return out, len(values) - len(new)
+
+
 def run(role, pin, scope):
     x, axis, pin, original = offers(role, pin)
     banned = search.exclusions(original)
     off, rep = map(catalog._read, ("group_off", "group_rep"))
     require(off[-1] == SIZE and len(off) == len(rep) + 1, "bad inventory")
     print(role, len(x), int(axis["member"].sum()), usage.process(), flush=True)
+    prior = previous(pin, banned) if role == "exclusion" else None
     with ThreadPoolExecutor(2) as pool:
-        literal = pool.submit(scan, x["smiles"], False)
-        raw = pool.submit(scan, x["ik14"], True)
-        d = project(literal.result(), off, rep, banned, False)
-        alias = project(raw.result(), off, rep, banned, True)
+        literal = pool.submit(resolve, x["smiles"], False, off, rep, banned, prior)
+        raw = pool.submit(resolve, x["ik14"], True, off, rep, banned, prior)
+        d, reused = literal.result()
+        alias, raw_reused = raw.result()
     masks = dict(
         missing=d["count"] == 0,
         ambiguous=d["count"] > 1,
@@ -258,6 +342,9 @@ def run(role, pin, scope):
         pins=PINS,
         groups={k: catalog.PINS[k] for k in ("group_off", "group_rep")},
         reports=reports,
+        reused=reused,
+        raw_reused=raw_reused,
+        prior=io.PINS["prospective"] if prior is not None else None,
         allow_evaluation=False,
         allow_promotion=False,
     )
