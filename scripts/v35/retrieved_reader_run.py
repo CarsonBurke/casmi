@@ -16,7 +16,7 @@ from scripts.v35 import retrieved_split as split
 from scripts.v35 import retrieved_support as support
 
 OUTPUT = Path("data/tmp/v35_retrieved_reader_20261211/report.json")
-RECEIPT = None
+RECEIPT = "8d54836bb6ee8ed8e1a46ae83ca2d35ae42d00d48f1c6b84eefaca769a18e6df"
 
 
 def _sha(x):

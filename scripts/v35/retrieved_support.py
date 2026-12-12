@@ -29,15 +29,20 @@ def bounds(start, target, arms, *, full_width, full_present):
     """
     start, y, raw, literal = map(np.asarray, (start, target, full_width, full_present))
     require(
-        start.ndim == 1 and start.dtype == np.int64 and len(start) >= 2 and start[0] == 0
+        start.ndim == 1
+        and start.dtype == np.int64
+        and len(start) >= 2
+        and start[0] == 0
         and (start[1:] >= start[:-1]).all(),
         "invalid slate offsets",
     )
     width = np.diff(start)
     require(
         y.shape == raw.shape == literal.shape == width.shape
-        and y.dtype == raw.dtype == np.int64 and literal.dtype == bool
-        and ((y >= -1) & (y < width)).all() and (raw >= width).all(),
+        and y.dtype == raw.dtype == np.int64
+        and literal.dtype == bool
+        and ((y >= -1) & (y < width)).all()
+        and (raw >= width).all(),
         "invalid support axes",
     )
     present = y >= 0
