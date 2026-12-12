@@ -31,3 +31,9 @@ Failure locus: inputs. Correct donor and operator were fixed by contact. Only 36
 [rel-branch](../experiments/2026-12-12_discovery_rel-branch.md) evaluates conditional product probabilities on every authorized donor alternative, with the correct contact unknown and no access to occupied positions during scoring. Compare exact support, fixed-list scoring and branch probabilities separately.
 
 Failure locus: pending
+
+### 2026-12-12: Full held-family competition
+
+[40704 and 40733](../experiments/2026-12-12_discovery_rel-branch.md) closed 19,830,619 legal alternatives, including 404,128 deterministic choices. At the calibrated threshold real nontrivial donor choices on 463 unlisted FIT owners improve from .76299 to .83689 conditional RR. Four sites per parent operation retain 506 of the 519 available answers. Across all 1,790 unlisted cases the generated-only RR of independently normalized parent and site probabilities is .06394. Even perfect placement on the supporting questions with other prices frozen yields .09055.
+
+Failure locus: objective. Placement training compares an edited molecule to its siblings. Among 451 wrong first choices, 390 winners have the same formula but no donor in common with any true operator. Compare physical evidence shared across donors before marginalizing sites, and preserve the absolute child cost even on deterministic lists.

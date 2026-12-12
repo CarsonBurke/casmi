@@ -48,3 +48,9 @@ Failure locus: pending
 [40710/13/14](../experiments/2026-12-12_discovery_charge-resolution.md). Among 389 clean pairs with identical inventory and route sets the site preference Jacobian splits all 389 at depth two, then even the frozen reader splits every pair at six updates. Its median maximum derivative per unit 16D projection was only .01505. The prior power gradient has mean pairwise cosine .00028.
 
 Failure locus: training-signal. A shared frozen direction on prior power alone is poorly supported. Test joint activation under learned concentrated charge.
+
+### 2026-12-12: Endpoints and retained product occupancy in the cooperative reader
+
+[Charge flux](../experiments/2026-12-12_discovery_charge-flux.md). Jointly fit four concentrated precursor distributions and test event-wise transfer, local concentration, retained versus lost charge, physical displacement and erasure.
+
+Failure locus: pending

@@ -145,3 +145,15 @@ Failure locus: objective
 [Absolute graph assignment](../experiments/2026-12-12_discovery_novel-absolute.md) treats each generated graph as the sole scoring event, with its own spectral compatibility and corroboration from routes that could produce it. Preserve informative singleton likelihoods and allow a chemically poor operation to lose all its mass.
 
 Failure locus: pending
+
+### 2026-12-12: Direct product compatibility recovered cross-source evidence
+
+[40722](../experiments/2026-12-12_discovery_novel-absolute.md) took genuine generated-only RR .22054→.27074, simultaneous +.010 to +.091. Agreement across parents is much more useful for simulated omissions. A full sibling discount helps deterministic positions but hurts on broader placements. Direct native and corroboration leave room for measured ion evidence and global competition.
+
+Failure locus: objective
+
+### 2026-12-12: A single graph probability for every legal position
+
+[Training the global graph posterior](../experiments/2026-12-12_discovery_novel-graph.md) compares the product of every legal edit with every rival. Use ion opportunities, topology and donor density in the same direct likelihood while withholding all appearances of each query family from its estimators.
+
+Failure locus: pending

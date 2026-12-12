@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-branch
-status: running
-result: unknown
+status: completed
+result: "40704 held FIT, 463 unlisted with real nontrivial support. Site RR .76299→.83689 [Δ.03321,.11460], top four retain 506/519. 390/451 wrong winners from distinct same-formula donors. 40733 replay shifts only triangle torsions, zero changed ranks."
 topics: writer, generation, c3-absent-truth, inverse, training-recipe
 code: scripts/discovery/rel_completion_branch*.py, src/casmi/inverse/completion_branch*.py
 scratch: data/tmp/discovery_rel_branch_20261212
@@ -109,3 +109,19 @@ The 40678 uniform-trained parent and paired placement mixture on 519 reached giv
 All 2,371 matched verified earlier questions have the same target position and physical list width. Absolute normalized log probability differences over all 17,478 choices average .000756 native and .000194 paired, maxima .5351 and .2927. This exceeds rounding. Check changed triangle projections and answer incidence explicitly before relying on the matching mechanism. The 40704 measurement is from the actual emitted posterior, independent of the earlier list's costs.
 
 A requested sibling source for the new joint parent and product law will expose existing raw topology, log1p inventory sizes and unweighted K1 and K2 observations in the exact 40678 owner and graph order. No learned placement weights in these features. One valid physical address per observed graph across 15,315,024 rows; only verified indexed slots may overlap. Include a contiguous float32 memmap to support bounded subreads. CPUjob 4 CPUs 5G 96s, expected .013–.022 CPU-h, peak RSS 3.0 GiB anonymous 1.55 vs .006 CPU-h and .95 GiB anonymous for 3.9 GB of physical stream verification, sparse 22 GB decode, 3.06 GB publication and hashes. Fixture tests 1 CPU 2G 40s, .003 CPU-h RSS .9 GiB vs .001 CPU-h .50 GiB imports. No GPU use.
+
+### 2026-12-12: 40720 and 40721 address-certified untrained observations
+
+40720 two fixtures passed, including a forced conflicting graph. [40721](../../data/tmp/discovery_rel_branch_20261212/ordered/receipt.json) 700e695eb5de882cf59af561a0444bc0748580f62337c67e133fdc50954c3aef. 15,315,024 owner-specific graphs in exact 40678 order. 15,040,432 fresh competing, 251,404 fresh deterministic and 23,188 earlier measured. Every graph has a single valid measurement address. 3,063,004,800 bytes FP32 with 24 topology counts, 2 log1p inventory sizes, 12 weighted single and 12 weighted double cut measurements. Native or applied placement logits are excluded. 34.33 CPU-s inclusive, 2.19 GiB RSS 1.357 anonymous. 3.584s route verification, 13.704s sparse collection and 1.416s final hash.
+
+Compare the 40704 old and new positive-roster observations directly. Predict over 95% of absolute native errors above .0001 on drawings with explicitly rejected three-membered ring projection compatibility. Compare the raw features, exact saved bits by block and shifts in normalized rank and firsts. Restrict bit reads to discrepant drawings, including matched recipients only where the earlier projection was refused. CPUjob 2 CPUs 5G 72s, .007 CPU-h expected, 2.9 GiB RSS and 1.65 GiB anonymous vs .003 CPU-h 1.1 GiB anonymous for graph incidence and sealed sparse controls. No fits.
+
+### 2026-12-12: Replay scope correction
+
+40729 cancelled during input verification at 6s with .80 GiB anonymous after a concurrent lint check caught a local variable shadowing the descriptor comparison function name. Renamed the function. No receipt published. Same data, measured call and resource estimate.
+
+### 2026-12-12: 40733 physical explanation for every replay difference
+
+[40733](../../data/tmp/discovery_rel_branch_20261212/likelihood/replay.json) ba2801d4286e606c2d73dde17a283af3e9245a05c247bb8c99b136d896c2ffd4 compares 17,054 choices in all 1,947 positive nontrivial controls. All 50 observed terms match exactly. All 39 absolute native differences above .0001 occur on the 197 actions explicitly refusing the earlier projection on a three-member ring. Looking at their saved bits directly, 36 of 175 distinct refused drawings change torsion bits. The other three fingerprint blocks are bit-identical. Maximum remaining native residual .00000871. Differing torsions affect normalization on two natural and 21 synthetic questions. They change zero firsts and zero RR values across all six comparisons. 14.85 CPU-s, 1.702 GiB RSS and 1.240 anonymous.
+
+Hold [the physical streams](../../data/tmp/discovery_rel_branch_20261212/features/) for the active direct global graph fit and [40608 query vectors](../../data/tmp/discovery_rel_branch_20261212/likelihood/profile/) for the independent family-held search. 9,389,587,439 bytes overall, including the 3.06 GB indexed 40721 model inputs. 40479 and 40491 candidate incidence remain in use by 40709 and direct graph training. All scores are conditional FIT diagnostics. They do not establish deployable identity equivalence, competition against the catalogue, or leaderboard gains.

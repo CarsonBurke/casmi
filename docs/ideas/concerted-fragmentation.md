@@ -19,3 +19,9 @@ Recover which groups of bonds tend to break together when the same molecule is m
 [Concerted fragmentation](../experiments/2026-12-12_discovery_concerted-fragmentation.md). Mark every primary and two-boundary route, observed or absent. Compare a state acting on the sites alone with one that also reallocates marked signal according to fragment chemistry, intensity, acquisition and mass agreement.
 
 Failure locus: pending
+
+### 2026-12-12: Matched state erasure
+
+[40736](../experiments/2026-12-12_discovery_concerted-fragmentation.md) conditional product allocations recovered about .018 AUC on physical evidence when typed support was equal. Adding the actual search priors reversed the sign. Prospective RR −.00258, history −.00057 vs scalar. Excess strength at fixed chemistry by log probability derivative, even at exact one-observation marginal parity.
+
+Failure locus: objective

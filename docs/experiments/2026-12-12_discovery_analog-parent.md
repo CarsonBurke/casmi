@@ -42,3 +42,19 @@ CPUjob 2 cores 3 GiB 55s forecast .004 CPU-h, RSS 1.8 GiB, .85 GiB anonymous vs 
 ### 2026-12-12 · 40705 projection
 
 [Projection](../../data/tmp/discovery_analog_parent_20261212/projection.json) SHA 554bb9630a4ce5745ba6a068f1671f2827781d1e4ef364990be1d262d68120a9. Ordered extraction consumed 64.06 CPU-s and 1.18 GiB RSS, .67 GiB anonymous. [Asset](../../data/tmp/discovery_analog_parent_20261212/parent/identity.json) SHA f7d53e11e6b0f052060686c60d5fa183de8e889a9bcec9bc40bec61281190791. 804,199,618 bytes plus manifest. Reconstitution proof under 2 CPUs, 2 GiB and 37s cap as above.
+
+### 2026-12-12 · 40711 parent bit parity
+
+[Proof](../../data/tmp/discovery_analog_parent_20261212/proof.json) SHA da8ef13c27cf03908dbbc1ad9970df05564877a656dd0a41a5a85da1a8b00887. Full 3,487,778 row bit digest exact vs 39190. 2.81s stream, 7.10 CPU-s, .53 GiB RSS and .37 anonymous. Additional chemistry projection will use the existing [joint binary descriptor](../../src/casmi/inverse/completion_branch_features.py).
+
+### 2026-12-12 · Necessary condition for path agreement
+
+[39655](2026-12-12_discovery_novel-convergence.md) spent 380.79 process CPU-s including 24,714,665 canonical actions in its final chunk. The original 1,672,143 equations have only 328,056 with any contributing paths. Use two rounds of order-independent atom and bond neighbourhood aggregation as a necessary equality condition. Keep all narrow singleton equations and all sites with a possible match on another equation of that owner. For each contributing parent compute all exact canonical products, necessary for the reciprocal sibling count. Recheck every shared canonical digest and full claim composition. Two different products sharing the proxy hash only cost more work. Equal graphs reaching different signatures would be a defect. Protect by synthetic fixtures and exact replay of signed path support. Keep the 39787 and 40001 contrasts on original parent and private prices, with only 40673 spectral exclusions. Reuse the original signed expected prices as an external comparator after computing paths. No grades or model use.
+
+Profile real raw exposure parent selection and chemistry before committing any balanced pricing. CPUjob 2 cores 4 GiB, 97s, expected .010–.018 CPU-h and 2.1 GiB RSS, 1.15 anonymous vs .004 CPU-h and .70 GiB for 3.05M precursor equations, 80.77M signed old prices and 1.67M selected equations. Graph profile using a systematic 1/32 owner sample across both original roles, 4 cores 5 GiB, 103s, .012–.021 CPU-h, 2.1 GiB RSS and 1.3 anonymous vs .004 CPU-h and .62 GiB imports, single sequential pass of native graph blocks, legal site gating, verification and projection. Keep reference counts independently on full support. Forecast 65% fewer certificate calls across all proposals than the original.
+
+### 2026-12-12 · 40737 precursor and nomination parity
+
+[Routes](../../data/tmp/discovery_analog_parent_20261212/routes.json) SHA 33f051b256543a40c4d8b4d77a21fa7f9f87cd189512f8cea1feeb258c8df185. 3,053,606 measured parent equations exactly equal under the two original masks. All 80,768,311 old parent incidence prices reused. All 1,769,986 wide requests and 54,387 public narrow requests match old releases. Process CPU 28.10s, 1.78 GiB RSS, .89 anonymous.
+
+40759 passed four fixtures. The fifth incorrectly expected removing ethanol to remove every oxygen displacement from ethane. Oxygen insertion preserves a dimethyl ether sibling. Require that exact product under the mask. 9.51s pytest, .61 GiB anonymous. Repeat same unit envelope.

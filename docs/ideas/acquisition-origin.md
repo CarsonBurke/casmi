@@ -38,3 +38,9 @@ Failure locus: pending
 [40055, 40096](../experiments/2026-12-12_discovery_acquisition-cross.md) improved held-family declared precursor likelihood and showed that most remaining structural rank improvement arose outside timsTOF. Counterfactual centering of the biased measurements turns the signed treatment harmful. A portable 22-channel operator is available to future proposals. Its calibration depends on the measurement regime.
 
 Failure locus: inputs
+
+### 2026-12-12: Shared carrier calibration
+
+[Carrier consensus](../experiments/2026-12-12_discovery_carrier-consensus.md) models whether a common source of precursor values explains all unique measured ions, accounting for correlated repeats, rare carriers and metadata precision before structural selection.
+
+Failure locus: pending

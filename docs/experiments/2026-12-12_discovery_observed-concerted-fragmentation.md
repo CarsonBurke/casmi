@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-concerted-fragmentation
-status: running
-result: unknown
+status: completed
+result: "40756/57 products history/prospective .544710/.755168 vs scalar .545285/.757743. Exact nonempty typed-support co-activation alone prefers answer .48784/.58025 and changes firsts 0−2/1−4."
 topics: inverse, architecture, training-recipe, dev-panels
 code: scripts/discovery/observed_concerted*.py, scripts/discovery/observed_scalar_policy.py, scripts/discovery/observed_event_direct.py
 scratch: data/tmp/discovery_observed_event_20261212/concerted_fragmentation_issue/
@@ -24,3 +24,7 @@ The state correction integrates a factor per measured peak, each with unit mean 
 Prediction history/prospective product-conditioned .548/.761, bonds .546/.759 vs scalar .545285/.757743. Expect +.002/+.003 from activation over own erasure, within-typed structural log probability +.008…+.025, physical pair preference +.006…+.018, isolated term preference .52… .56 on ≥2 covered peaks and smaller on ≤1. Priors may erase useful raw changes. If positive movement lives only between classes, revisit explanations based on strong background/area coupling. These are exposed development diagnostics.
 
 CPU fixtures two CPUs 3 GiB 34s, .003 CPU-h .75 GiB anonymous/1.3 RSS vs .001/.55 imports. Direct issuer after lead approval, priority 2 gpuscope two CPUs 4 GiB host 5 device 58s, :4096:8 workspace. Predict 18–29 GPU-s and .007 CPU-h 3.3 RSS/2.4 anonymous/3.8 device vs [40656](2026-12-12_discovery_observed-odds-allocation.md) five-arm four supports 16.98 CPU-s 3.17 RSS/2.19 anonymous/2.69 reserved. Price sealing two CPUs 4 GiB 39s .004 CPU-h 1.3 anonymous/2.3 RSS vs 40660 5.74 CPU-s .71 anonymous/1.17 RSS. Grades per role two CPUs 5 GiB 59s .008 CPU-h 1.8 anonymous/3.4 RSS vs 40661/62 14.58/13.62 CPU-s 1.27/1.41 anonymous and 40556/57 18.17/19.58 CPU-s 2.95/3 RSS. Existing assignments only, no molecule or peak rematching. Record scope peaks and code pins.
+
+### 2026-12-12 · Arithmetic checks before raw release
+
+40740 four fixtures passed, 4.81s test time and .58 GiB anonymous. Typed same-support controls include repeated pathways to one peak, peak 95, missing answers and mismatching old labels. Analytic endpoint derivatives match finite differences and the mechanism refuses a within-formula change from any other source. The erased path uses the original scalar implementation, with mathematically identical mean rates and different floating-point operation order. The model owner's 40732 measured ≤2.12e−5 before scan scaling for the new marginal kernel vs FP64. Report direct |d| quantiles over active offers and |d_answer−d_rival| quantiles on every subset. Count exact zero and ≤1e−5 against conservative ≤1e−4, with owner-balanced preference again at 1e−4. Predict <1% of matched two-or-more pair contrasts fall between these two tolerances. Repeat the CPU fixtures at the same budget with a tolerance regression check.
