@@ -12,8 +12,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENTS, ELEMENT_INDEX, ELEMENT_MASSES
-from casmi.inverse.completion import H, RING
+from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.inverse.completion import RING, H
 from casmi.structure.certify import certificate, csr_of, digest
 from casmi.structure.pickled import ELEMENT_OF
 
@@ -113,15 +113,16 @@ def _sites(labels, ends, order, rules):
         return moves
     for k in rules:
         op, old, new, b, dh = RULES[k]
-        if op == INSERT or op == OPEN or op == REDUCE or op == OXIDIZE:
+        if op in (INSERT, OPEN, REDUCE, OXIDIZE):
             for j, (u, v) in enumerate(ends):
                 if order[j] != b or not neutral[u] or not neutral[v]:
                     continue
                 if op == OPEN and not cycles[j]:
                     continue
-                if op == OXIDIZE or op == REDUCE:
-                    if aromatic[u] or aromatic[v] or (op == OXIDIZE and min(h[u], h[v]) == 0):
-                        continue
+                if op in (OXIDIZE, REDUCE) and (
+                    aromatic[u] or aromatic[v] or (op == OXIDIZE and min(h[u], h[v]) == 0)
+                ):
+                    continue
                 moves.append((k, u, v, j))
             continue
         for u in range(n):
@@ -173,7 +174,7 @@ def _edit(labels, ends, order, move):
     k, u, v, j = move
     op, old, new, b, dh = RULES[k]
     n, m = len(labels), len(ends)
-    adding, deleting = op == ADD or op == INSERT, op == DROP or op == CONTRACT
+    adding, deleting = op in (ADD, INSERT), op in (DROP, CONTRACT)
     atom = np.empty(n + adding - deleting, np.int64)
     size = m + adding - deleting + (op == CLOSE) - (op == OPEN)
     edges = np.empty((size, 2), np.int64)
@@ -229,7 +230,7 @@ def materialize(labels, ends, order, move):
     """Construct a product for fingerprint projection, updating ring membership exactly."""
     atom, edges, kinds = _edit(labels, ends, order, move)
     op = RULES[move[0], 0]
-    if op == OPEN or op == CLOSE or op == INSERT:
+    if op in (OPEN, CLOSE, INSERT):
         atom &= ~RING
         n = len(atom)
         cycle, connected = _cycles(n, edges, *csr_of(n, edges, np.arange(len(edges))))
