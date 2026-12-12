@@ -7,6 +7,7 @@ Direct scores or key mappings are discovered from the working directory.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Set
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -23,6 +24,41 @@ class Result(NamedTuple):
 
     scores: dict[str, np.ndarray]
     ranking: ranking.Ranking | None
+
+
+def _owner_ids(values, side):
+    """Use V34's Polars spelling on both axes, without merging distinct literals."""
+    import polars as pl
+
+    invalid = f"Invalid {side} owner vector"
+    if isinstance(values, (str, bytes, bytearray, memoryview, Mapping, Set, pl.DataFrame)):
+        raise ValueError(invalid)
+    if isinstance(values, np.ndarray):
+        if values.ndim != 1:
+            raise ValueError(invalid)
+        if values.dtype.kind == "O":
+            values = values.tolist()
+    try:
+        series = values if isinstance(values, pl.Series) else pl.Series(values=values, strict=True)
+        if series.dtype.is_nested() or series.dtype == pl.Object:
+            raise ValueError(invalid)
+        if (
+            not len(series)
+            or series.null_count()
+            or (series.dtype.is_float() and not series.is_finite().all())
+        ):
+            raise ValueError(f"Missing {side} owner")
+        names = series.cast(pl.String).str.strip_chars()
+    except (TypeError, OverflowError, pl.exceptions.PolarsError) as exc:
+        raise ValueError(invalid) from exc
+    unique = names.unique(maintain_order=True).to_list()
+    # Python strip in the downstream packer also removes some control
+    # characters that Polars keeps. A second trim could drop an owner.
+    if any(not name or name != name.strip() for name in unique):
+        raise ValueError(f"Missing or ambiguous {side} owner")
+    if len(unique) != series.n_unique():
+        raise ValueError(f"Ambiguous {side} owner aliases")
+    return names, unique
 
 
 def _layout(groups, owners, rows):
@@ -105,13 +141,16 @@ class LiveReader:
 
         Supply both canonical keys and aligned float64 Direct scores for rank
         exchange. Use ranking.order for emission, including exact Direct ties.
-        Each owner needs at least one slot. Short slates emit their full roster.
+        Each ranked owner needs at least one slot and distinct keys.
+        Each store row must carry the same key across the ranked call.
+        Repeated rows are valid for score-only callers. Short slates emit their full roster.
         Owners without scans keep their Direct order and have NaN reader means.
         """
         groups = tuple(scan_groups)
         out, blocks = serving.plan(store, spectra, groups, slot_owner, slot_rows)
         owners = np.asarray(slot_owner, dtype=np.int64)
-        start, slots = _layout(groups, owners, np.asarray(slot_rows, dtype=np.int64))
+        rows = np.asarray(slot_rows, dtype=np.int64)
+        start, slots = _layout(groups, owners, rows)
         if (keys is None) != (direct is None):
             raise ValueError("Supply canonical keys and Direct scores together")
         if challenger not in ARMS + serving.SCORES:
@@ -123,6 +162,10 @@ class LiveReader:
             if keys.shape != slots.shape or direct.shape != slots.shape:
                 raise ValueError("Expected one key and Direct score per slot")
             incumbent = ranking.validate(start, keys[slots], direct[slots], limit)
+            # A row names one drawing in this store even across owners.
+            order = np.argsort(rows, kind="stable")
+            if ((np.diff(rows[order]) == 0) & (keys[order[:-1]] != keys[order[1:]])).any():
+                raise ValueError("Conflicting canonical keys for one drawing row")
         out.update({arm: np.full(len(slots), np.nan) for arm in ARMS})
         for block in blocks:
             if len(block.ids):
@@ -135,19 +178,19 @@ class LiveReader:
     def score(self, observations, store, slot_ids, slot_rows, **options) -> Result:
         """Pack measured observations with the supplied RawReader's domain rules.
 
-        slot_ids are the molecule IDs aligned to slot_rows. Ranking owners follow
-        the packer's first-seen molecule order, even for interleaved rosters.
+        slot_ids are the molecule IDs aligned to slot_rows. Consistent outer
+        padding on either side is trimmed. Ambiguous spellings within one axis
+        fail. Ranking follows first-seen scan order even for interleaved rosters.
         """
-        import polars as pl
-
         required = {"molecule_id", "precursor_mz", "ms2_mzs", "ms2_normalized_intensities"}
         if not observations.height or not required.issubset(observations.columns):
             raise ValueError("Missing required acquisition columns or rows")
-        ids = observations["molecule_id"].cast(pl.String).str.strip_chars()
-        if ids.null_count() or (ids == "").any():
-            raise ValueError("Missing acquisition owner")
+        ids, expected = _owner_ids(observations["molecule_id"], "acquisition")
+        names, _ = _owner_ids(slot_ids, "candidate")
         spectra, groups, by_id = self.raw.pack(observations.with_columns(ids))
-        owner = [by_id.get(str(name).strip()) if name is not None else None for name in slot_ids]
-        if None in owner:
+        if len(groups) != len(expected) or by_id != {name: i for i, name in enumerate(expected)}:
+            raise ValueError("Packed acquisition owner order changed")
+        owner = names.replace_strict(by_id, default=-1).to_numpy()
+        if (owner < 0).any():
             raise ValueError("Candidate for unknown query")
         return self.score_packed(store, spectra, groups, owner, slot_rows, **options)

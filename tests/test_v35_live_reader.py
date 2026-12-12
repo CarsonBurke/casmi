@@ -11,6 +11,7 @@ import torch
 
 from casmi.v34 import serving
 from casmi.v34.physical_grid import PhysicalGrid
+from casmi.v35 import ranking
 from casmi.v35.choice import ARMS, PeakCompetition
 from scripts.v34 import raw_reader_check, slate_model
 from scripts.v34.raw_reader import RawReader
@@ -178,3 +179,18 @@ def test_invalid_roster_or_rank_contract_stops_before_forward(reader):
     with pytest.raises(ValueError, match="Missing candidate"):
         reader.score_packed(*args[:2], [[0], []], [0], [2])
     assert not reader.raw.calls
+
+
+def test_bound_incumbent_survives_caller_mutation_and_multiple_challengers():
+    start = np.array([0, 2, 3])
+    direct = np.array([7.0, 1.0, 4.0])
+    incumbent = ranking.validate(start, ["A", "B", "A"], direct)
+    start[1] = 1
+    direct[:] = np.nan
+    valid = np.ones(3, dtype=bool)
+    first = incumbent.apply(np.array([0.0, 1.0, 0.0]), valid)
+    second = incumbent.apply(np.zeros(3), valid)
+    np.testing.assert_array_equal(first.order, [1, 0, 2])
+    np.testing.assert_array_equal(first.scores, [1, 7, 4])
+    np.testing.assert_array_equal(second.order, [0, 1, 2])
+    np.testing.assert_array_equal(second.scores, [7, 1, 4])
