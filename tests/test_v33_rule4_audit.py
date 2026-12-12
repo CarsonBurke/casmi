@@ -13,7 +13,7 @@ from test_v33_serve_slates import _tiny_inputs
 
 from casmi.chem import metric_key
 from casmi.v33 import serve_pipeline as serve
-from casmi.v33.rule4_trace import fingerprint, trace_model
+from casmi.v33.rule4_trace import _template_digest, fingerprint, trace_model
 from scripts.kaggle import audit_v33_rule4 as archived
 from scripts.kaggle import run_v33_gate2_replay as gate
 from scripts.kaggle import score_v33_slates as scorer
@@ -197,6 +197,14 @@ def test_unmasked_rule4_first_difference_on_live_hooks_and_independent_export(tm
     del traces["model"]["q1"]["p_occ"]
     with pytest.raises(ValueError, match="incomplete"):
         compare()
+
+
+def test_template_trace_distinguishes_missing_empty_and_partial_axes():
+    cols = ("tmpl_valid", "tmpl_mz", "tmpl_pmz", "tmpl_dpmz")
+    assert _template_digest({}) == _template_digest(dict.fromkeys(cols))
+    assert _template_digest(dict.fromkeys(cols, torch.empty(0))) != _template_digest({})
+    with pytest.raises(ValueError, match="Incomplete template"):
+        _template_digest({"tmpl_valid": torch.ones(1)})
 
 
 def test_hook_never_survives_errors_or_silent_missing_forward():

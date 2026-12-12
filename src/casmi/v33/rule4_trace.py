@@ -97,6 +97,14 @@ def mask_digest(rows):
     return fingerprint(None if rows is None else np.asarray(rows, dtype=np.int64))
 
 
+def _template_digest(kw):
+    """The compact packer omits the entire template block when no references survive."""
+    axis = tuple(kw.get(k) for k in ("tmpl_valid", "tmpl_mz", "tmpl_pmz", "tmpl_dpmz"))
+    if any(t is None for t in axis) and not all(t is None for t in axis):
+        raise ValueError("Incomplete template axis in Rule 4 audit")
+    return fingerprint(*axis)
+
+
 class Rule4Trace:
     """Keep only small hashes. Snapshot base slots before any generator mutates them."""
 
@@ -178,7 +186,7 @@ def trace_model(model, bags, uids, output):
             raise ValueError(f"{uid}: Rule 4 requires a complete, unique single-bag forward")
         kind = valid.device.type
         cfg = model.joint_cfg
-        ctx, phys = kw["ctx_feat"], kw["cand_phys_feat"]
+        ctx, phys = kw.get("ctx_feat"), kw["cand_phys_feat"]
         # These columns must be zeroed by the joint model before the streams.
         if (ctx is not None and (ctx[..., 12:19].any() or ctx[..., 23:24].any())) or phys[..., 6:].any():
             raise ValueError(f"{uid}: unexpected nonzero masked features at Pairformer input")
@@ -193,7 +201,7 @@ def trace_model(model, bags, uids, output):
                 kw["peak_valid"], kw["peak_is_absent"], kw["peak_mz"], kw["peak_scan_id"]
             ),
             "peak_scan_pmz": fingerprint(kw["peak_scan_pmz"]),
-            "template_axis": fingerprint(kw["tmpl_valid"], kw["tmpl_mz"], kw["tmpl_pmz"], kw["tmpl_dpmz"]),
+            "template_axis": _template_digest(kw),
             "p_pred": fingerprint(kw["p_pred"]),
             "p_occ": fingerprint(result["p_occ"]),
             "ll_phys": fingerprint(result["ll_phys"]),
