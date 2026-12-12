@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v33
 arm: reciprocal-score
-status: planned
-result: unknown
+status: completed
+result: "35964 EMA, 35 matched development pairs. Physical assigns 31 correctly but solves both directions for 22 vs Forward 21. Removing templates and/or mass and isotope leaves 22. No gate change."
 topics: forward-model, shortcut-leakage, eval-protocol
 scratch: data/tmp/v33_reciprocal_score_20261211/
 ---
@@ -37,3 +37,25 @@ mlq submit --json --name casmi-v33-reciprocal-35964 --cwd "$PWD" --priority 2 \
 36544 verified the eight source files and passed all three CPU fixtures on 15e36b13b, 4s, .53 GB peak anonymous and .60 GB including page cache. One warning about an unrelated slow-test marker with conftest disabled. Verify metric-key grading after changing the lookup to handle aliased graph rows. Same fixture budget and pinned tree.
 
 36546 passed all four CPU fixtures on the pinned tree including aliased rows, 4s, .53 GB peak anonymous and .59 GB with page cache. No actual model scores in these fixtures. The launcher retains no owner-level predictions.
+
+### 2026-12-11 · Trained reciprocal discrimination
+
+[36550 report](../../data/tmp/v33_reciprocal_score_20261211/report.json), [reader](../../scripts/v33/reciprocal_score.py) at b4a855a63 with 15e36b13b model and the registered failed EMA. All checks passed for the diagnostic inputs. All prior training failures stand.
+
+| Readout | Original AUROC | Swapped AUROC | Correct assignment | Both correct | Both wrong | Same winner | Mean exchange | Mean absolute intercept |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Fixed literature | .71086 | .71086 | 0 | 0 | 0 | 17 | 0 | .791 |
+| Live Forward | .85372 | .64634 | 30 | 21 | 3 | 11 | 3.013 | 1.132 |
+| Physical | .87567 | .66243 | 31 | 22 | 2 | 11 | 7.897 | 3.211 |
+| Physical without templates | .87516 | .66163 | 32 | 22 | 2 | 11 | 7.869 | 3.192 |
+| Physical without mass and isotope | .87524 | .66267 | 31 | 22 | 2 | 11 | 7.913 | 3.217 |
+| Physical without either | .87498 | .66127 | 32 | 22 | 2 | 11 | 7.886 | 3.199 |
+| Cleared total | .89119 | .69710 | 31 | 22 | 2 | 11 | 6.944 | 2.752 |
+
+Counts out of 35. Literature has 18 additional tied pairs. All assignment contrasts for this fixed input are zero. No learned head tied the two answers on either individual acquisition. AUROC compares each answer against *all* common same-formula rivals. Assignment and reversal use the two known answers only. Swapped AUROC can exceed .5 even for a fixed prior and for a reader that usually chooses the right assignment. The 35 are selected for mutual answer support, 34 have both answers always in the catalogue, and matching did not control instrument and energy. This does not estimate the causes or size of the all-development .545 failure.
+
+The assignment and reversal forecasts held. Physical both-correct 22/35 (.629, paired bootstrap [.457,.771]) exceeded Forward by one ([−.104,+.143] in fractions). Original AUROC gain +.02195 [−.00834,+.05439]. Absolute logit scales differ across heads, so the larger mean exchange cannot quantify accuracy gain. Physical losses split into **nine** with positive assignment but the same winner, **two** with the same winner and nonpositive assignment, and **two** fully reversed. For those nine, a change in acquisition moved the answer difference in the right direction but by less than the absolute intercept. The model can learn the assignment while failing the single-spectrum decisions.
+
+The predicted loss from removing templates did not occur. In all three physical interventions the both-correct difference was zero [0,0] in the observed sample. This bootstrap cannot exclude changes outside the sample. Original AUROC gain from templates +.00051 [−.00146,+.00262], from mass and isotope +.00044 [−.00056,+.00186], from both +.00069 [−.00107,+.00270]. With catalogue priors cleared, holding proposal inputs at the destination during a swap changed swapped AUROC from .69710 to .69510. Mean route contribution to exchange was −.01026 of +6.94430. Routes changed on some common row in 31 pairs but on an answer in only one. This read cannot adjudicate generated-answer arbitration.
+
+Cost from casmi.usage was 28.88 CPU-s, 3.16 GiB peak RSS, 2.48 GiB anonymous, 3.80 GiB cgroup peak with file cache. PyTorch allocated 3.75 GiB and reserved 5.95 GiB. Packing and inference took 28.64s of a ~34s job. The 4G host declaration caused MemoryHigh reclaims despite a modest anonymous footprint. The optimistic 4 GPU-s arithmetic omitted the extra Pairformer interventions, 35 small batches and heavy-tail shapes. No second model pass needed to count these outcomes.

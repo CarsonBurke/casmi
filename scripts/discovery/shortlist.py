@@ -32,7 +32,7 @@ PHYSICAL = ["log_L_E", "log_p_ppm", "log_p_iso"]
 
 
 def subset_limits(logits):
-    """Maximum binary-bit sum and best soft Tanimoto over all nonempty fingerprints."""
+    """Upper bounds on bit sum and soft Tanimoto for nonempty fingerprints."""
     x = np.asarray(logits, float)
     require(x.ndim == 2 and np.isfinite(x).all(), "nonfinite bit logits")
     p = np.sort(expit(x.clip(-20, 20)), axis=1)[:, ::-1]

@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v33
 arm: matched-k-grad-numerics
-status: planned
-result: unknown
+status: completed
+result: 36525 on 35964 EMA, BF16 K32/128, two dev bags direct and one hybrid. Matched replay reduced raw max relative error from .149714 to zero and hybrid max absolute error from 1.90735e−6 to zero on the same mask. Both probe AUROCs .5.
 topics: forward-model, training-recipe, eval-protocol, checkpoints-ema, speed
 ---
 
@@ -33,3 +33,18 @@ Both cases also score the direct grad/no-grad comparison in blocks of at most 12
 [35954](../../data/tmp/v33_attribution_20261211/serve_latency.json) measured 139.3 ms per K128 development bag and 2.86 GiB peak allocated at batch four. Its larger gradient and latency job used 75.45 s wall, 73 CPU-s, 3.1 GiB anonymous and 3.24 GiB resident. The 25.9 GiB high water of 35964 includes optimization, training backward and long-tail owners. Here the floor for both modes is about 2 GPU-s for four direct bag equivalents plus gradient copies, two independent serve passes and two discovery/replay pairs. Allow 3–9 GPU-s active including short launches, 20–75 GPU-s allocated with compilation and verification. One pass over registered hashes, shards, runtime imports and two probes costs at least .003 CPU-h, forecast .007–.022 CPU-h. Runtime and live mappings require roughly 2 GiB, predict 3–4 GiB peak RSS with the 456 MiB checkpoint mapped read-only. One job, 5G host, 2 CPUs, 14 GiB VRAM including context and allocator reserve, priority 2, one attempt, 122s limit including cold-start allowance. The command uses controlled admission and gpuscope. Keep the normal and matched observations together.
 
 From the main repository root, `scripts/v33/submit_35964_numerics.sh --print` checks pins and prints the exact detached checkout and mlq command. The lead runs `scripts/v33/submit_35964_numerics.sh --submit` once. Save the [paired JSON](../../data/tmp/v33_matched_numerics_20261211/k_grad_numerics.json) and append job id, measured resources, both cases and limits here. The launcher has no confirmation dependency.
+
+## 2026-12-11 · Paired result on the final EMA
+
+[Job 36525](../../data/tmp/v33_matched_numerics_20261211/k_grad_numerics.json) exited 0. The two cases used the same epoch 5 checkpoint, split, probe seed 2112 and selected mask (SHA-256 `92c7c49358b590427a562df58343edf98ee8945b6a19eb8c8f38969b32338079`). All numerical predictions held.
+
+| BF16 K32/128 | Direct max abs, two bags | Raw max abs, first bag | Raw max relative, first bag | Hybrid max abs, first bag | Probe AUROC | Numerical gates |
+|---|---:|---:|---:|---:|---:|---|
+| Normal | 9.53674e−7 | .0971384 | .149714 | 1.90735e−6 | .5 | Failed |
+| Matched | 0 | 0 | 0 | 0 | .5 | Passed |
+
+Normal reproduced 35964's raw and hybrid maxima. The largest raw relative error occurred in `frag_post` before the learned projection (.0715656 absolute). `peak_explained` also exceeded .05 relative (.0520201). The largest absolute change occurred in `attrib` (.0268433 relative). After substitution, `ll_fwd` and `ll_obs` still differed from serving by 1.90735e−6. Matched replay gave zero difference in all 11 direct, 10 raw and 6 hybrid fields. The combined changes to packing and reduction order suffice to remove the observed drift on these rows. This pair cannot separate their contributions.
+
+The read covers forward values only. It leaves backward gradients, training effects, leakage outside this probe and ranking quality untested. The original swap and rival-bias failures still stand. No confirmation data were used and 35964 remains ineligible.
+
+`mlq show 36525` reported 28.18 s wall, 26.30 CPU-s (.00731 CPU-h), 2.73 GiB peak resident, 2.63 GiB anonymous, 4.75 GiB including cache and 4.2 GiB peak VRAM. The normal and matched cases took 15.44 and 2.48 s, with 2.51 and 2.47 GiB peak allocated, respectively (2.42 and 1.49 GiB above baseline). Both reserved 3.59 GiB. Active peaks were below forecast. Normal ran first and matched could reuse compiled kernels and the allocator pool, so the times do not establish a speedup.
