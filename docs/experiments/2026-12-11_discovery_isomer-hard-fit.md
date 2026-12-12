@@ -133,3 +133,12 @@ raw blocks before invoking the worker. Those mappings count toward
 its RSS and do not require the same anonymous footprint. The scope
 includes parent and worker, so adding their peak RSS would double-count
 shared pages and mix peaks from different times.
+
+### 2026-12-11 · Scope of the comparison
+
+“Unseen” above means held out as labelled fitting examples by family.
+The catalogue itself is available without labels. A receiver structure
+can occur among the alternatives for a different training owner with
+the same composition. No receiver keys or roles enter either draw.
+An evaluation in which every receiver is absent from the catalogue
+has a different target.
