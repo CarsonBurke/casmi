@@ -49,8 +49,8 @@ class ExchangePool:
 
     Match individual scans, never pool incompatible energies or carriers just
     because they belong to a multi-scan owner. Unrecorded collision energy
-    cannot establish a match. Packed library/domain ids are only as specific
-    as the source packer, which can collapse several libraries to one id.
+    cannot establish a match. Serving packs every library as zero, so use
+    post-export source provenance for acquisition training when supplied.
     """
 
     def __init__(self, spectra: PackedSpectra):
@@ -92,6 +92,9 @@ class ExchangePool:
         aliases.discard("")
         keys = frozenset(aliases)
         sp = self.spectra
+        libs = meta.get("scan_libraries")
+        if libs is not None and (len(libs) != len(bag.scan_ids) or not all(libs)):
+            raise ValueError("Exchange requires aligned scan libraries")
         for i, s in enumerate(bag.scan_ids):
             sid = int(s)
             if not 0 <= sid < len(sp.kept) or not sp.kept[sid]:
@@ -104,7 +107,8 @@ class ExchangePool:
             lib, aid, z = int(sp.lib_id[sid]), int(sp.adduct_id[sid]), int(sp.charge[sid])
             if min(domain, inst, lib, aid) < 0 or not z:
                 continue
-            cell = (formula, lib, domain, inst, aid, z, ce)
+            source = libs[i] if libs is not None else lib
+            cell = (formula, source, domain, inst, aid, z, ce)
             self.cells[cell].append(Measurement(bag.owner_id, keys, int(bag.cand_mc_rows[t]), sid, inst))
             self.n_known_ce += 1
 

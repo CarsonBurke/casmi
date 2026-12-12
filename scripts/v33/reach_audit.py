@@ -39,6 +39,9 @@ class ReachAudit:
         self.max_scans = max_scans
         self.mol_store = mol_store
         self.binding = table.get("training_cache")
+        self._manifest = manifest
+        self._table = table
+        self.fit = None
         if self.binding is not None:
             from scripts.v33.blind_split import _sha
 
@@ -69,6 +72,14 @@ class ReachAudit:
                     hashlib.file_digest(f, "sha256").hexdigest() == self.shards[p.name],
                     "changed training shard",
                 )
+
+    def verify_training_fit(self, init_digest: str | None = None, *, warm_start: bool = False):
+        """Apply the experiment-specific quarantine only to shared training exports."""
+        if self.binding is not None:
+            from scripts.v33.augment_acquisitions import verify_fit
+
+            self.fit = verify_fit(self._manifest, self._table)
+            require(not warm_start or init_digest == self.digest, "unverified training initializer lineage")
 
     def _check_store(self):
         if self.binding is not None:
@@ -109,6 +120,15 @@ class ReachAudit:
                 require(
                     bag.cand_mc_rows.min() >= 0 and bag.cand_mc_rows.max() < len(self.mol_store.status),
                     "training molecule rows no longer available",
+                )
+            if self.fit is not None:
+                row = self.fit[uid]
+                require(
+                    bag.fold_id == 1
+                    and bag.scan_ids.tolist() == row["scan_ids"]
+                    and len(keys) == row["n_candidates"]
+                    and len(meta.get("scan_libraries", ())) == len(bag.scan_ids),
+                    "training bag disagrees with the acquisition ledger",
                 )
             require(
                 meta["query_id"] == uid and list(meta["cand_ik14"]) == list(bag.cand_ik14),

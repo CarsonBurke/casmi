@@ -187,12 +187,14 @@ def _coerce_bag(raw: Any) -> JointBagSpec:
 
 def load_joint_bags(
     shard_path: Path, *, exchange_pool: ExchangePool | None = None, reach_audit: Any = None,
-    audit_training_input: bool = False,
+    audit_training_input: bool = False, validation_input: bool = False,
 ) -> list[JointBagSpec]:
     blob = torch.load(shard_path, map_location="cpu", weights_only=False)
-    if audit_training_input and isinstance(blob, dict) and blob.get("training_cache") is not None:
-        if reach_audit is None or reach_audit.binding != blob["training_cache"]:
-            raise ValueError("Shared full-slate training requires its matching --reach-manifest even at --w-outside=0")
+    binding = blob.get("training_cache") if isinstance(blob, dict) else None
+    if validation_input and binding is not None:
+        raise ValueError("Training-only shared export cannot be a validation input")
+    if audit_training_input and binding != getattr(reach_audit, "binding", None):
+        raise ValueError("Shared full-slate training requires its matching --reach-manifest even at --w-outside=0")
     items = blob["bags"] if isinstance(blob, dict) and "bags" in blob else blob
     bags = [_coerce_bag(item) for item in items]
     meta = blob.get("bag_meta") if isinstance(blob, dict) else None
@@ -216,6 +218,41 @@ def load_packed_spectra(path: str | Path) -> PackedSpectra:
     if hasattr(PackedSpectra, "load"):
         return PackedSpectra.load(p)
     raise ValueError(f"Unsupported PackedSpectra path: {p}")
+
+
+def _validation_inputs(
+    args: argparse.Namespace,
+    val_shards: Sequence[Path],
+    train_spectra: PackedSpectra,
+    blind_split_sha256: str | None,
+) -> tuple[list[JointBagSpec], PackedSpectra]:
+    """Resolve the measurement namespace before any validation or latency probe.
+
+    An export assigns compact, zero-based scan offsets from scratch. An offset
+    can exist in both stores while naming entirely different measurements.
+    Arm A is exceptional because its split binds a single shared store.
+    """
+    path = args.val_spectra_store
+    if not val_shards:
+        if path:
+            raise ValueError("--val-spectra-store requires --val-bags")
+        return [], train_spectra
+    distinct = bool(path and Path(path).resolve() != Path(args.spectra_store).resolve())
+    if blind_split_sha256 and distinct:
+        raise ValueError("Arm A validation must use the registered spectra store")
+    if args.reach_manifest and not distinct:
+        raise ValueError("Export-local scan offsets require a separate --val-spectra-store with --val-bags")
+    spectra = load_packed_spectra(path) if distinct else train_spectra
+    bags = [bag for p in val_shards for bag in load_joint_bags(p, validation_input=True)]
+    if not bags:
+        raise ValueError("No validation bags in the input shards")
+    ids = np.concatenate([b.scan_ids for b in bags])
+    if (
+        spectra.kept is None or any(not len(b.scan_ids) for b in bags)
+        or np.any(ids < 0) or np.any(ids >= len(spectra.kept)) or not spectra.kept[ids].all()
+    ):
+        raise ValueError("Validation scans missing from the validation spectra store")
+    return bags, spectra
 
 
 def load_forward_checkpoint(ckpt_path: str | Path, device: torch.device) -> ForwardPhysicsV5:
@@ -1038,6 +1075,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Share selected heavy three-cut records between host training runs under mol_cache()",
     )
     p.add_argument("--spectra-store", type=str, required=True, help="Path to PackedSpectra store (.pt or dir)")
+    p.add_argument(
+        "--val-spectra-store", help="PackedSpectra for --val-bags. Required with compact training exports.",
+    )
     p.add_argument("--train-bags", nargs="+", required=True, help="One or more train JointBagSpec .pt shards/dirs")
     p.add_argument("--val-bags", type=str, default=None, help="Optional owner-disjoint val JointBagSpec .pt shard/dir")
     p.add_argument("--train-truth-ik14-file", type=str, default=None, help="Newline-delimited Forward pretrain + train truth ik14 list (required with --val-bags unless checkpoint embeds them)")
@@ -1232,12 +1272,9 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         warm_start=bool(args.init_joint_ckpt),
         init_split_sha256=jck.get("blind_split_sha256") if args.init_joint_ckpt else None,
     )
-    val_bags: list[JointBagSpec] = []
-    if args.val_bags:
-        for vs in val_shards:
-            val_bags.extend(load_joint_bags(vs))
-        if val_bags:
-            prewarm_mol_group_sizes(ms, np.concatenate([b.cand_mc_rows for b in val_bags], axis=0))
+    val_bags, val_spectra = _validation_inputs(args, val_shards, spectra, blind_split_sha256)
+    if val_bags:
+        prewarm_mol_group_sizes(ms, np.concatenate([b.cand_mc_rows for b in val_bags], axis=0))
 
     # Keep only the training identities and work counts already seen by the
     # disjointness audit. Avoid a second full read of all bag shards.
@@ -1258,6 +1295,12 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         args.reach_manifest, train_shards, j_cfg.k_total, mol_store=ms, spectra_root=Path(args.spectra_store),
         forward_ckpt=Path(args.forward_ckpt), max_scans=j_cfg.max_scans_per_bag,
     ) if args.reach_manifest else None
+    if reach_audit is not None:
+        reach_audit.verify_training_fit(
+            jck.get("reach_manifest_sha256") if args.init_joint_ckpt else None,
+            warm_start=bool(args.init_joint_ckpt),
+        )
+    reach_digest = reach_audit.digest if reach_audit is not None else None
 
     def _iter_train_bags() -> Iterable[JointBagSpec]:
         for sp in train_shards:
@@ -1329,7 +1372,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             model,
             prof_bags,
             ms,
-            spectra,
+            val_spectra,
             warmup=int(args.profile_warmup),
             repeats=int(args.profile_repeats),
             use_bf16=use_bf16,
@@ -1597,7 +1640,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                 model,
                 val_bags,
                 ms,
-                spectra,
+                val_spectra,
                 train_truth_ik14s=train_truth_ik14s,
                 batch_size=int(args.val_batch_size),
                 swap_max_auroc=float(args.swap_max_auroc),
@@ -1625,6 +1668,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                         "training_args": training_args,
                         "train_truth_ik14s": sorted(train_truth_ik14s),
                         "blind_split_sha256": blind_split_sha256,
+                        "reach_manifest_sha256": reach_digest,
                         "epoch": epoch,
                         "step": global_step,
                         "joint_cfg": asdict(j_cfg),
@@ -1663,6 +1707,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         "training_args": training_args,
         "train_truth_ik14s": sorted(train_truth_ik14s),
         "blind_split_sha256": blind_split_sha256,
+        "reach_manifest_sha256": reach_digest,
         "epoch": len(history),
         "step": global_step,
         "joint_cfg": asdict(j_cfg),
@@ -1710,7 +1755,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             model,
             prof_bags,
             ms,
-            spectra,
+            val_spectra,
             warmup=int(args.profile_warmup),
             repeats=int(args.profile_repeats),
             use_bf16=use_bf16,

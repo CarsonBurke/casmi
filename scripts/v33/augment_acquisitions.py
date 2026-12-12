@@ -18,6 +18,10 @@ import numpy as np
 import polars as pl
 import torch
 
+if not __package__:
+    tree = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(tree), str(tree / "src")]
+
 from casmi.chem import parse_adduct
 from casmi.eval.replay import require
 from casmi.usage import process
@@ -312,6 +316,76 @@ def export(arm):
     return dict(n_queries=TOTAL, arm=arm, allow_promotion=False)
 
 
+def _scan_libraries(panel, split):
+    """Recover exact sources for exchange matching, without changing serving inputs."""
+    epoch = EPOCH / "scan_meta.parquet"
+    train._check_hash(epoch, split["inputs_sha256"][str(epoch)])
+    required = panel["scan_ids"].explode(empty_as_null=False)
+    ids = [i for i in required if i >= 0]
+    records = (
+        pl.scan_parquet(epoch)
+        .filter(pl.col("scan_id").is_in(ids))
+        .select("scan_id", "mol_id", "lib")
+        .collect()
+    )
+    lookup = {(sid, owner): lib for sid, owner, lib in records.iter_rows()}
+    external = [-1 - i for i in required if i < 0]
+    if external:
+        train._check_hash(EXTERNAL, split["inputs_sha256"][str(EXTERNAL.resolve())])
+        rows = (
+            pl.scan_parquet(EXTERNAL)
+            .filter(pl.col("high_res"))
+            .with_row_index("ext_id")
+            .filter(pl.col("ext_id").is_in(external))
+            .select("ext_id", "metric_key", "source")
+            .collect()
+        )
+        lookup.update({(-1 - i, key): name for i, key, name in rows.iter_rows()})
+    result = {}
+    for uid, owner, key, sids in panel.select("id", "owner_id", "truth_key", "scan_ids").iter_rows():
+        libs = [lookup.get((sid, owner if sid >= 0 else key)) for sid in sids]
+        require(libs and all(libs), "unresolved or misassigned scan library")
+        result[uid] = libs
+    return result
+
+
+def verify_fit(path: Path, table: dict) -> dict:
+    """Independently check that the fit is exactly the admissible nonempty support."""
+    from scripts.v33.augment_acquisitions_plan import GUARD, excluded
+
+    require(table.get("guard_sha256") == GUARD, "missing training quarantine, use augment_acquisitions pack")
+    ledger = path.parent / "reach.parquet"
+    train._check_hash(ledger, table["ledger_sha256"])
+    reach = pl.read_parquet(ledger)
+    blocked = excluded(reach)
+    inputs = train._split()["inputs_sha256"]
+    train._check_hash(train.OWNERS, inputs[str(train.OWNERS)])
+    owners = pl.scan_parquet(train.OWNERS).filter(pl.col("fold_id") == 1).select("mol_id", "key").collect()
+    expected = {str(i): key for i, key in owners.iter_rows()}
+    require(
+        len(expected) == len(owners) == len(reach) and table["forward_sha256"] == inputs[str(train.FORWARD)],
+        "different training roster or Forward lineage",
+    )
+    rows = {}
+    for row in reach.iter_rows(named=True):
+        uid = str(row["owner_id"])
+        fit = uid not in blocked and row["n_candidates"] > 0
+        require(
+            row["fold_id"] == 1
+            and expected.pop(uid, None) == row["truth_key"]
+            and row["quarantined"] == (uid in blocked)
+            and row["in_fit"] == fit,
+            "training ledger violates owner identities or quarantine",
+        )
+        if fit:
+            rows[uid] = row
+    require(
+        {uid: r["truth_key"] for uid, r in rows.items()} == table["truth_keys"],
+        "training support differs from the quarantined roster",
+    )
+    return rows
+
+
 def _restrict_fit(dest, blocked):
     """Modify only unpublished training shards after the full serving receipt passed."""
     ledger = dest / "reach.parquet"
@@ -347,11 +421,14 @@ def _restrict_fit(dest, blocked):
             data["shards"][name] = train._sha(path)
     require(seen == set(expected), "missing labelled training owner")
     data["truth_keys"] = {k: v for k, v in expected.items() if k in eligible}
-    manifest.write_text(json.dumps(data, indent=2))
     reach.with_columns(
         pl.col("owner_id").cast(pl.String).is_in(blocked).alias("quarantined"),
         pl.col("owner_id").cast(pl.String).is_in(eligible).alias("in_fit"),
     ).write_parquet(ledger)
+    from scripts.v33.augment_acquisitions_plan import GUARD
+
+    data.update(guard_sha256=GUARD, ledger_sha256=train._sha(ledger))
+    manifest.write_text(json.dumps(data, indent=2))
     fit = support.filter(pl.col("owner_id").cast(pl.String).is_in(eligible))
     return dict(
         n_quarantined=len(blocked),
@@ -372,7 +449,8 @@ def pack(arm):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp) / "packed"
         dest.mkdir()
-        info = train._pack(root, split, panel, receipt, dest)
+        libs = _scan_libraries(panel, split) if receipt.get("training_cache") is not None else None
+        info = train._pack(root, split, panel, receipt, dest, scan_libraries=libs)
         report = json.loads((root / "report.json").read_text())
         require(
             info["n_candidates"] == report["n_cands_total"]

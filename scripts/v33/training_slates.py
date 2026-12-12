@@ -536,6 +536,7 @@ def _label(bag, meta, row, blocked: set[str]):
         fold_id=1,
         truth_key=truth,
         truth_ik14=row["truth_ik14"],
+        truth_aliases=row["truth_aliases"],
         family_id=row["family_id"],
         regime=row["regime"],
         is_true=np.arange(len(issued)) == target,
@@ -549,7 +550,15 @@ def _ledger(path: Path):
         yield from batch.iter_rows()
 
 
-def _pack(root: Path, split: dict, source: pl.DataFrame, receipt: dict, destination: Path) -> dict:
+def _pack(
+    root: Path,
+    split: dict,
+    source: pl.DataFrame,
+    receipt: dict,
+    destination: Path,
+    *,
+    scan_libraries: dict[str, list[str]] | None = None,
+) -> dict:
     from casmi.e2s.kpack import PackedSpectra
     from casmi.molstore import mol_cache
     from scripts.kaggle.score_v33_slates import _check_shard, _verified_empty_support
@@ -577,6 +586,7 @@ def _pack(root: Path, split: dict, source: pl.DataFrame, receipt: dict, destinat
             "family_id",
             "regime",
             pl.col("scan_precursor_mz").alias("source_pmz"),
+            pl.concat_list("truth_aliases", "train_ik14s").list.unique().list.sort().alias("truth_aliases"),
         ).iter_rows(named=True)
     }
     for uid, row in rows.items():
@@ -609,6 +619,14 @@ def _pack(root: Path, split: dict, source: pl.DataFrame, receipt: dict, destinat
                 seen.append(uid)
                 r = rows[uid]
                 bags[j], meta[j] = _label(b, m, r, blocked)
+                if scan_libraries is not None:
+                    libs = scan_libraries[uid][:4]
+                    require(
+                        len(libs) == len(b.scan_ids)
+                        and np.array_equal(spectra.precursor_mz[b.scan_ids], r["source_pmz"][:4]),
+                        "changed scan order or selection in acquisition export",
+                    )
+                    meta[j]["scan_libraries"] = libs
                 manifest["truth_keys"][str(r["owner_id"])] = r["truth_key"]
                 r.update(
                     scan_ids=b.scan_ids.tolist(),
@@ -666,6 +684,11 @@ def _pack(root: Path, split: dict, source: pl.DataFrame, receipt: dict, destinat
 
 
 def pack(root: Path) -> dict:
+    if root.resolve() == ROOT.resolve():
+        # The original CLI must publish the same guarded fit as --arm vanilla.
+        from scripts.v33.augment_acquisitions import pack as pack_acquisitions
+
+        return pack_acquisitions("vanilla")
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
