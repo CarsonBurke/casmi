@@ -105,10 +105,10 @@ from casmi.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
-    fragment_chunks,
     pack_mol_scan_instances,
     score_bag_candidates_differentiable,
 )
+from casmi.v33.pass1_io import visit_pass1_chunks
 from casmi.v33.precursor_policy import is_alternative
 from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
 from casmi.v33.validation_gates import checkpoint_gate_failures
@@ -1207,6 +1207,7 @@ def score_pass1_forward_v10(
     max_inst_per_batch: int = 1024,
     max_frag_slots: int = 160_000,
     max_pairs: int = 320_000,
+    sparse_reads: bool = False,
     strict_no_failsafe: bool = False,
 ) -> tuple[list[np.ndarray], dict[str, int]]:
     """Score Stage-1 candidates with the checkpoint's live ``Forward-v10`` weights for C3 seeding.
@@ -1296,10 +1297,10 @@ def score_pass1_forward_v10(
         _run_slice(lo, mid)
         _run_slice(mid, hi)
 
-    for lo, hi in fragment_chunks(
-        ms, mc_all, max_slots=max_frag_slots, max_pairs=max_pairs, max_instances=max_inst_per_batch,
-    ):
-        _run_slice(lo, hi)
+    visit_pass1_chunks(
+        ms, mc_all, _run_slice, max_slots=max_frag_slots, max_pairs=max_pairs,
+        max_instances=max_inst_per_batch, sparse_reads=sparse_reads,
+    )
 
     return out_ll, stats
 
@@ -2139,6 +2140,7 @@ def run_v33_serving(
                     edge_mult=jc.edge_mult,
                     hits=jc.hits,
                     max_inst_per_batch=pass1_max_inst,
+                    sparse_reads=shared,
                     strict_no_failsafe=strict_no_failsafe,
                 )
                 timings["pass1_v10_wall_s"] += time.perf_counter() - t_p1
