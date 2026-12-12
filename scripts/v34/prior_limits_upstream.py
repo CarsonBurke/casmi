@@ -225,11 +225,21 @@ def issue_packets(data, meta, ids):
 
 
 def raw_inputs(data):
+    """Bind a caller's existing prior arrays to the fixed primary projection."""
+    return _raw_inputs(data, prior.receipt(METHOD))
+
+
+def load_search():
+    """Load prior and primary data once, retaining their matched metadata for the judge."""
+    meta, data = prior.load_with_receipt(METHOD)
+    return meta, data, *_raw_inputs(data, meta)
+
+
+def _raw_inputs(data, meta):
     """Authenticate the full primary projection and bind every retained search slot."""
     from scripts.posterior import prepare
 
     ids, census, keys, _, _ = archive.choice_inputs.inputs()
-    meta = json.loads(checked(prior.ROOT / "receipt.json", METHOD).read_bytes())
     uid = ids.gather(data["owner"])
     slots = pl.DataFrame({"uid": uid, "mk": keys[census.retain]})
     require(
@@ -391,8 +401,7 @@ def optimize(search, truth, weights, axes, initial, tolerance=5e-5, budget=1000,
 
 
 def analyze():
-    data = prior.load(METHOD)
-    search, controls, _ = raw_inputs(data)
+    meta, data, search, controls, _ = load_search()
     loaded = {}
     active = np.arange(len(data["start"]))
     for key, scores in controls.items():
@@ -410,8 +419,7 @@ def analyze():
 
     c = reference()
     require(
-        c.slots == json.loads(checked(prior.ROOT / "receipt.json", METHOD).read_bytes())["slots"]
-        and np.array_equal(c.owner, data["owner"]),
+        c.slots == meta["slots"] and np.array_equal(c.owner, data["owner"]),
         "changed judgement slots",
     )
     rr = {
@@ -419,7 +427,7 @@ def analyze():
         for k, scores in loaded.items()
     }
     np.testing.assert_array_equal(rr["baseline"][1], c.outcomes["direct"])
-    names, weights, _ = downstream.groups(c, json.loads((prior.ROOT / "receipt.json").read_bytes()))
+    names, weights, _ = downstream.groups(c, meta)
     summary = {}
     for p, packet in enumerate(PACKETS):
         observed = {k: v[p] for k, v in rr.items()}

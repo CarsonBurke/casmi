@@ -110,8 +110,8 @@ def validate(data, n=OWNERS, m=SLOTS):
         )
 
 
-def load_with_receipt(receipt_sha, root=ROOT):
-    """Return the same authenticated metadata used to verify the read-only arrays."""
+def receipt(receipt_sha, root=ROOT):
+    """Check the projection metadata even when the caller already has the arrays."""
     raw = (root / "receipt.json").read_bytes()
     require(sha(raw) == receipt_sha, "changed prior receipt")
     meta = json.loads(raw)
@@ -127,6 +127,12 @@ def load_with_receipt(receipt_sha, root=ROOT):
         and meta["allow_promotion"] is False,
         "wrong prior projection",
     )
+    return meta
+
+
+def load_with_receipt(receipt_sha, root=ROOT):
+    """Return the same authenticated metadata used to verify the read-only arrays."""
+    meta = receipt(receipt_sha, root)
     payload = (root / "prior.npz").read_bytes()
     require(sha(payload) == meta["predictions"], "changed prior observations")
     with np.load(io.BytesIO(payload), allow_pickle=False) as z:

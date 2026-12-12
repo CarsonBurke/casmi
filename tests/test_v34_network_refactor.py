@@ -112,6 +112,57 @@ def test_route_uses_metadata_from_the_authenticated_load(monkeypatch):
         route.project()
 
 
+def test_route_receipt_and_scores_remain_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(prior, "SLOTS", 2)
+    path = tmp_path / "route.npz"
+    np.savez(path, route=np.arange(2.0), balanced_route=-np.arange(2.0))
+    meta = dict(
+        schema=route.SCHEMA,
+        parent=route.PARENT,
+        allow_promotion=False,
+        predictions=prior.sha(path.read_bytes()),
+        slots="original",
+    )
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps(meta))
+    pin = prior.sha(receipt.read_bytes())
+    loaded, scores = route.load_with_receipt(pin, tmp_path)
+    assert loaded == meta
+    assert all(not values.flags.writeable for values in scores.values())
+    np.testing.assert_array_equal(scores["route"], route.load(pin, tmp_path)["route"])
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed route observations"):
+        route.load_with_receipt(pin, tmp_path)
+    receipt.write_text(json.dumps({**meta, "slots": "different"}))
+    with pytest.raises(ValueError, match="changed route receipt"):
+        route.load(pin, tmp_path)
+
+
+def test_prior_search_uses_one_read_for_projection_and_grouping(monkeypatch):
+    from scripts.v34 import prior_limits_upstream as upstream
+
+    meta, arrays = {"slots": "original"}, {"owner": np.arange(2)}
+    reads = []
+
+    def read(pin):
+        reads.append(pin)
+        return meta, arrays
+
+    def prepare(data, receipt):
+        assert data is arrays and receipt is meta
+        return "search", "controls", "parts"
+
+    monkeypatch.setattr(prior, "load_with_receipt", read)
+    monkeypatch.setattr(prior, "receipt", lambda pin: pytest.fail("unexpected second read"))
+    monkeypatch.setattr(upstream, "_raw_inputs", prepare)
+    stamps, data, *projection = upstream.load_search()
+    assert stamps is meta and data is arrays and reads == [upstream.METHOD]
+    assert projection == ["search", "controls", "parts"]
+    # The existing array-only caller still checks the projection's metadata.
+    monkeypatch.setattr(prior, "receipt", lambda pin: meta if pin == upstream.METHOD else None)
+    assert list(upstream.raw_inputs(arrays)) == projection
+
+
 def test_nominee_reader_authenticates_fixed_scan_and_judge_axes(tmp_path, monkeypatch):
     # A synthetic complete transfer shape, including a global-only observation.
     n, m = 9212, 3499

@@ -141,8 +141,8 @@ def project():
     )
 
 
-def load(receipt_sha, root=ROOT):
-    """Higher scores are preferred. Both outputs retain spectrally selected proposal provenance."""
+def load_with_receipt(receipt_sha, root=ROOT):
+    """Return the verified route metadata and its matched read-only score arrays."""
     raw = (root / "receipt.json").read_bytes()
     require(sha(raw) == receipt_sha, "changed route receipt")
     meta = json.loads(raw)
@@ -158,7 +158,12 @@ def load(receipt_sha, root=ROOT):
     for x in data.values():
         require(x.dtype == np.float64 and x.shape == (prior.SLOTS,) and np.isfinite(x).all(), "bad route")
         x.setflags(write=False)
-    return data
+    return meta, data
+
+
+def load(receipt_sha, root=ROOT):
+    """Higher scores are preferred. Both outputs retain spectrally selected proposal provenance."""
+    return load_with_receipt(receipt_sha, root)[1]
 
 
 def publish():

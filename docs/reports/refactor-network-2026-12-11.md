@@ -1,9 +1,32 @@
 # V34 training and slate review
 
-This review covers active V34 scripts outside the raw reader, physics, slate inputs, slate model and
-nomination grid families. The v33 effort stopped before edits. The nomination, slate-prior and
-slate-judge experiment records dated 2026-12-11 describe the fixed comparisons. This is engineering
-verification with synthetic inputs only. No outcome, protected panel or GPU is required.
+The [nomination](../experiments/2026-12-11_v34_nomination.md),
+[slate prior](../experiments/2026-12-11_v34_slate-prior.md),
+[prior limits](../experiments/2026-12-11_v34_prior-limits.md) and
+[slate judge](../experiments/2026-12-11_v34_slate-judge.md) records describe the fixed comparisons.
+Verification used synthetic inputs only. No protected data, outcome files or GPU were used.
+
+## Line coverage
+
+Reviewed each file from first line through EOF and checked content digests against the shared
+tree. This covers 83 files and 15,116 lines under `scripts/v34` at review close. The separate
+`raw_reader*`, `slate_physics*`, `slate_inputs*`, `slate_model*`, `nomination_grid*` and
+`fast_correction*` reviews are excluded. SHA-256 of the `sha256sum` output, with the included
+relative paths in C locale order, was `db4dcabc8f729982010ed8e35a0787a64d40f2b84549f13bcec2ccc7c9e4289f`.
+
+| Filename prefixes | Files | Lines | Changed files |
+| --- | ---: | ---: | ---: |
+| nomination | 17 | 3,273 | 3 |
+| slate | 25 | 4,751 | 7 |
+| prior | 5 | 1,379 | 4 |
+| calibration | 5 | 660 | 1 |
+| activations, choice, domain | 9 | 1,647 | 0 |
+| Other scripts, including tail fit | 22 | 3,406 | 1 |
+
+Historical replay verifies source hashes for the nomination scorer, issuer, holdout construction,
+balance fits and archived response chain. Those sources stayed intact. The independent contract
+audits and reference judge still implement their own verification. Reusing the production operation
+there would prevent them from detecting a shared error. No V33 sources changed in this review.
 
 ## Verification budget
 
@@ -44,8 +67,12 @@ component costs, with no claim about end-to-end speed or ranking quality.
   metadata read in the route builder. The route coefficient solve is also available before removal.
   Formula grouping sorts keys only, retains input order for log sums and reuses Direct mass across
   four arms. Both fold counts and all nine policies matched exactly, including missing coverage.
+* Prior limits, decomposition and channel analyses now carry the authenticated metadata through to
+  grouping. The upstream analysis previously opened the prior receipt four times, including one
+  unchecked read for group definitions. It now reads once. The existing V35 caller that supplies
+  arrays still checks its projection metadata. Published reports and their digests were untouched.
 * The drawing audit and calibration cache share ordered upper-triangle indexing. Exact ties address
-  only those pair locations. The census uses a bit per slot and the cache reindexes a retained edge
+  only those pair locations. The census uses a boolean per slot and the cache reindexes a retained edge
   once across all arms. Full counts, endpoints, projected scores and sparse tie order matched exactly.
 * Bootstrap differences are reduced in blocks of 32. Each draw keeps one maximum standardized error
   for the simultaneous interval. The complete output dictionaries agreed exactly across the large
@@ -56,3 +83,6 @@ Jobs 37299, 37354 and 37391 used 5.05, 1.56 and 6.48 CPU-s with process RSS peak
 0.69, 0.36 and 0.67 GiB. Job 37289 initially rejected a synthetic prior packet with invalid negative
 weights. Job 37299 used admissible positive weights. Tests 37277, 37352 and 37384 passed 40, 34
 and 26 checks respectively with overlapping files and anonymous peaks 0.54, 0.51 and 0.48 GB.
+Final CPU job 37447 passed 99 tests in 13 files, including the new regression cases and V35
+pooled terms, with a 0.60 GB anonymous peak. Ruff checks and formatting passed for all 16
+changed scripts and `tests/test_v34_network_refactor.py`.

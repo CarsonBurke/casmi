@@ -109,11 +109,9 @@ def refine(search, c, previous):
 
 
 def analyze():
-    data = prior.load(up.METHOD)
-    search, controls, parts = up.raw_inputs(data)
+    stamps, data, search, controls, parts = up.load_search()
     existing = json.loads(checked(up.OUTPUT, PREVIOUS).read_bytes())
     require(tuple(existing["packets"]) == up.PACKETS and existing["prior"] == up.METHOD, "wrong parent")
-    stamps = json.loads(checked(prior.ROOT / "receipt.json", up.METHOD).read_bytes())
     menu = corners(search, parts)
     active = np.arange(len(data["start"]))
     controls.update(catalogue_0=search.score - search.catalogue, ll_E_0=search.score - search.likelihood)

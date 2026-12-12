@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v34
 arm: slate-response
-status: running
-result: unknown
+status: completed
+result: "Measured-instrument strict pool .772753 vs Direct .787209 on 845, Δ−.014456 [−.025268,−.005589], seven top-one saves and 19 harms. Unrestricted physical calibration gains .03565 over raw."
 topics: neural-ranker, forward-model, shortlist, eval-protocol
 code: scripts/v34/slate_response.py
 scratch: data/tmp/v34_slate_20261211/combined/
@@ -24,3 +24,9 @@ CPUjob, 2 CPUs 3G 43s for fixtures and issuer each. Minimum 34,615 positions, on
 37007 passed eight fixtures. [37009](../../data/tmp/v34_slate_20261211/combined/receipt.json) consumed .515 CPU-s, .210 GiB peak RSS, 34,615 supported. The [historical instrument diagnostic](../../data/tmp/v34_slate_judge_20261211/combined.json) scored the primary −.01801 [−.02962,−.00860] vs Direct, simultaneous [−.03717,+.00115]. Seven top-one rescues and 23 spoiled. Physically unsupported claims are especially risky because the historical [zero-domain shim](2026-12-11_v33_response-domains.md) applied the target instrument to 738 other scans. The [independent contract](2026-12-11_v34_slate-contract.md) reproduced every order. Strict action eligibility still permits upstream influence from other candidates. Also report owners with all endpoints outside the measured exposure.
 
 Repeat all nine frozen arms and the same independent grading on the [repaired instrument export](2026-12-11_v34_slate-physics.md) in combined_domains. No changes to pooling. Expect movement among non-timsTOF owners and exact stability for all target-instrument scans, with the same negative sign on the mixture. CPUjob 2 threads 2G 21s, minimum one rank pass and import ~.45 CPU-s and .15 GiB, predict .5–2 CPU-s (.0006 CPU-h) and .25–.4 GiB RSS. No GPU.
+
+### 2026-12-11 · Measured instrument and attribution
+
+37064 issued 9234b78e using .495 CPU-s and .215 GiB RSS. [37110](2026-12-11_v34_slate-judge.md) gave 29 wins and 43 losses, gross +.00766 against .02211 damage, simultaneous 776-contrast [−.034542,+.005631]. Same-formula restriction −.014468. On 247 completely eligible owners −.04217 unweighted. The 607 members lose .018436 and 238 masked gain .0081. Among 496 timsTOF owners −.006436 [−.016613,+.002254]. On all slots without strict eligibility physical conditional improves .385115→.420765 against raw [+ .020249,+.050018], simultaneous [.005327,.065973]. This establishes a physical improvement but cannot justify overriding the incumbent.
+
+Strict pooling reduces same-formula within-source cost .08798→.08320 but increases opposing-source cost .04764→.06614. [37118 and 37166](2026-12-11_v34_slate-contract.md) reproduced both releases within 1.43e−14 and bounded the fixed-slate impact of partial-owner context by .003464. [37272](2026-12-11_v35_pooled-terms.md) traced 15 of the 19 lost first choices to catalogue answers displaced by generated alternatives. Conserving probability within each source restores 13 losses while preserving the seven rescues. The full-panel RR change remains −.002020. Keep the experiment as a negative deployment result.

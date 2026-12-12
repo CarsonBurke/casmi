@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 
 from casmi.eval.replay import paired, require
-from casmi.eval.transfer import checked
 from casmi.metric import grouped_rr
 from casmi.usage import Scope, process
 from scripts.v34 import prior_limits as base
@@ -75,8 +74,7 @@ def constant_law(search, parts):
 
 
 def analyze():
-    data = prior.load(base.PRIOR)
-    search, controls, parts = up.raw_inputs(data)
+    meta, data, search, controls, parts = up.load_search()
     active = np.arange(len(search.start) - 1)
     variable = replace(search, catalogue=parts["G"], likelihood=parts["H"])
     variable.validate()
@@ -96,7 +94,6 @@ def analyze():
     from scripts.v34.slate_judge_reference import reference
 
     c = reference()
-    meta = json.loads(checked(prior.ROOT / "receipt.json", base.PRIOR).read_bytes())
     require(c.slots == meta["slots"] and np.array_equal(c.owner, data["owner"]), "slot mismatch")
     groups, weights, _ = base.groups(c, meta)
     outcome = {

@@ -12,7 +12,6 @@ from pathlib import Path
 import numpy as np
 
 from casmi.eval.replay import paired, require
-from casmi.eval.transfer import checked
 from casmi.metric import grouped_rr
 from casmi.usage import Scope, process
 from scripts.v34 import prior_limits_solver as solver
@@ -108,10 +107,8 @@ def factors(d):
 
 def projection():
     require(clean.PARENT == PRIOR, "wrong control parent")
-    d = prior.load(PRIOR)
-    x = clean.load(ROUTE)
-    meta = json.loads(checked(prior.ROOT / "receipt.json", PRIOR).read_bytes())
-    child = json.loads(checked(clean.ROOT / "receipt.json", ROUTE).read_bytes())
+    meta, d = prior.load_with_receipt(PRIOR)
+    child, x = clean.load_with_receipt(ROUTE)
     require(
         child["slots"] == meta["slots"]
         and child["direction"] == "higher"
