@@ -58,3 +58,9 @@ Failure locus: inputs. Each traversal names one event in sequence space. Neither
 [37818 and 37820](../experiments/2026-12-11_discovery_canonical.md) matched 34,452 slots across three spellings. Canonical raised standalone member and masked RR by .197 and .393 relative to the common traversal. Whole-library combined RR added .00072 [−.00203,+.00357] over Direct on 839 owners. The decoder alone ranked 13 writer-only answers first. The fitted joint choice ranked zero of them first.
 
 Failure locus: objective. Large effects on likelihood rank can disappear after fitting a price over selected alternatives. Compare direct supervision against the actual competing isomers, while measuring displacement at fixed search support.
+
+### 2026-12-11: Decode a complete graph from an inventory
+
+[The open frontier](../experiments/2026-12-11_discovery_open-frontier.md) corrected a synthetic greedy failure even though every pair's most likely bond was right. A search over whole drawings kept charged and disconnected alternatives. Exact symmetry reduction recovered all 75 ten-carbon trees within 25,122 expansions. Under uniform trees, even an oracle degree histogram can identify at most 10 of 75. Counts of endpoint degrees out to distance two raise that ceiling to 73.
+
+Failure locus: inputs. The oracle counts still collide for some cyclic graphs. A learned source of the inventory, joint evidence and costs on asymmetric real instances remain unmeasured.

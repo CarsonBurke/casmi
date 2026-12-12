@@ -16,6 +16,8 @@ Keep three questions separate when using the results.
 
 None of these sources is an independent leaderboard proxy. The [40 historical comparisons](experiments/2026-12-11_board_forecast-challenge.md) have .02637 mean absolute error for a quarter of the development change. The [writer tests](experiments/2026-12-11_discovery_canonical-grade.md) cover 839 after six known contact-family removals. A held final fit on that reused set cannot establish a .01 leaderboard change. The [prospective design](experiments/2026-12-11_board_panel-feasibility.md) found no unused families on existing weights. Use the [refit audit](reports/prospective-refit-2026-12-11.md) to distinguish a possible split from evaluated evidence. The 992-owner reserve remains ungraded. For historical v13/v32 definition, importance weights, embargoes and earlier panels, see below.
 
+**Check the teacher behind each training feature.** A global out-of-fold teacher can exclude its own target while including the family the downstream ranker will be judged on. For receiver A and training feature B, exclude A and B from the teacher and all supervised ancestors. If selection uses a third fold, exclude that too. The [nested trainer](experiments/2026-12-11_board_panel-nested.md) rejected all 20 deliberately contaminated combinations in a five-fold fixture. For a fixed recipe without a selector, A→B and B→A can share a fit, reducing 25 fits to 15. Keep the training feature projection distinct in each direction. The [whole-library comparison](experiments/2026-12-11_discovery_rival-offset.md) remains useful alongside family folds. Removing the formula prior in that model produced −.00033 on ordinary folds and +.00794 on held libraries.
+
 ## Working comparison for v33
 
 **The fitted v13 replay is descriptive only.** The [decision ledger](experiments/2026-12-11_discovery_historical-exposure.md) binds all 845 targets to supervised fitting. 824 supplied slot positives, 21 supplied null labels. No untouched family remains. Both raw-window and original v13 scores retain answer-derived mass features on public-library examples. The public result belongs to a separate population. Use the [loss atlas](reports/loss-atlas-2026-12-11.html) to explain errors. Test proposed changes against a matched control with fresh held predictions.
@@ -255,7 +257,7 @@ contrast; resource work through mlq. Results enter the [record schema](history/R
 ## Historical validation protocol (moved from ABLATIONS.md, 2026-11-21)
 
 Historical settings/calibration; some are superseded. Bind comparisons to their exact artifacts.
-Current principles: [validation.md](docs/validation.md).
+See the [current evaluation contract](validation.md#evaluation-contract).
 
 ### The headline
 

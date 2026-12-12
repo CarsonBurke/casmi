@@ -1,6 +1,6 @@
 # Discovery, board analysis and v33 artifacts · 2026-12-11
 
-Supplement to the [data registry](../data.md#fixed-development-and-confirmation-inputs-2026-12-11). Sizes are the sum of regular-file lengths in bytes at 21:11 local time, excluding transient staging and symlinks. Each row counts only its stated scope. Counts come from Parquet footers, array headers, receipts and the linked experiment records. The final column names producer and consumer modules in execution order. The links identify the analysis that uses each terminal report.
+Supplement to the [data registry](../data.md#fixed-development-and-confirmation-inputs-2026-12-11). Sizes are the sum of regular-file lengths in bytes at each recorded run, excluding transient staging and symlinks. Each row counts only its stated scope. Counts come from Parquet footers, array headers, receipts and the linked experiment records. The final column names producer and consumer modules in execution order. The links identify the analysis that uses each terminal report.
 
 ## Discovery on the distant panel
 
@@ -68,18 +68,37 @@ The [input audit](../experiments/2026-12-11_discovery_writer-input.md) covers al
 | `data/tmp/discovery_free_writer_20261211/grade_21bffec33ea0d78295dc5bbba14d3dc0afca25ebac8cde42c10d812aeb150a5a.json` | 230,692 | Aggregate grade (`a6f6fa6d`) over 238 masked owners with native and free top 16 and an alternating list from the two top-eight prefixes. | [`free_grade`](../experiments/2026-12-11_discovery_free-grade.md) reads both signed releases and the historical proposal support. |
 | `data/tmp/discovery_draw_survival_20261211/` | 13,519 | `support.json` (`f9e52450`) follows 121,856 attempted sequences on the 238 masked owners across both arms. The full and nested draw budgets use the same trajectories. | [`draw_survival`](../experiments/2026-12-11_discovery_draw-survival.md) reads the paired draws, origins, formula menus and aggregate grade. |
 | `data/tmp/discovery_free_pricing_20261211/` | 549,232 | `receipt.json` (`e1f117d5`) stores fitted coefficients and aggregate comparisons of Direct, native, free and joint writer evidence on the same 34,615 slots for 845 owners. The 104 fits use the original candidate lists, with 839 owners after the primary family exclusions. | `free_pricing_features` → [`free_pricing`](../experiments/2026-12-11_discovery_free-pricing.md) reads the paired K16 offers and origins. |
-| `data/tmp/discovery_pricing_sensitivity_20261211/` | 87,562 | `report.json` (37760, `20942221`) gives break-even source and answer mixtures from the 839- and 845-owner library and family splits. | `pricing_sensitivity` → [`pricing_sensitivity_read`](../experiments/2026-12-11_discovery_pricing-sensitivity.md) uses the 37708 aggregate, 37722 counts and [slate controls](../experiments/2026-12-11_v34_slate-controls.md). |
+| `data/tmp/discovery_pricing_sensitivity_20261211/` | 117,500 | `explorer.html` (29,938 B, built by `pricing_sensitivity_render`) and `report.json` (37760, `20942221`) gives break-even source and answer mixtures from the 839- and 845-owner library and family splits. | `pricing_sensitivity` → [`pricing_sensitivity_read`](../experiments/2026-12-11_discovery_pricing-sensitivity.md) uses the 37708 aggregate, 37722 counts and [slate controls](../experiments/2026-12-11_v34_slate-controls.md). |
 
 ## Decoder scores on the fixed Direct candidates
 
 The [spelling projection](../experiments/2026-12-11_discovery_density-input.md) accepts 34,454 of 34,615 slots on 845 owners. The [evidence check](../experiments/2026-12-11_discovery_density-evidence.md) reproduces 13,488 donor nominations and changes only 11,217 responses in the repair. The [grading protocol](../experiments/2026-12-11_discovery_density-grade.md) specifies 839 owners for the primary comparison and the full 845 for diagnostics.
 
-The temporary preparation in `data/tmp/discovery_density_inputs_20261211/` is excluded from retained sizes. In 37736, `density_inputs` and `density_evidence` supplied [`density`](../experiments/2026-12-11_discovery_density.md) with projections from 37707 and 37714 for 2,898 owner and formula pairs. The 23 arrays (126,566,332 B) and `prep.json` (6,077 B, `f32c8ef0`) also support the [collision check](../experiments/2026-12-11_discovery_density-collisions.md) and the [matched traversal test](../experiments/2026-12-11_discovery_uniform.md).
+Retain the signed preparation in `data/tmp/discovery_density_inputs_20261211/` (126,572,409 bytes). The canonical, common traversal, reciprocal and rival analyses bind the original receipt, including its run metadata. A regenerated projection cannot substitute for that exact identity. In 37736, `density_inputs` and `density_evidence` supplied [`density`](../experiments/2026-12-11_discovery_density.md) with projections from 37707 and 37714 for 2,898 owner and formula pairs. The 23 arrays (126,566,332 B) and `prep.json` (6,077 B, `f32c8ef0`) also support the [collision check](../experiments/2026-12-11_discovery_density-collisions.md) and the [matched traversal test](../experiments/2026-12-11_discovery_uniform.md).
 
 | Path | Bytes | Retained data and scope | Producers and readers |
 |---|---:|---|---|
 | `data/tmp/discovery_density_20261211/scores.npz` and `data/tmp/discovery_density_20261211/receipt.json` | 841,484 | Issue 37744 (scores `c6f4ed08`, receipt `26ac702d`) preserves all 34,615 slots, including 161 unsupported. Four conditions score each encodable spelling given its candidate formula, adding the measured spectrum, analog context and repaired responses in turn. | [`density`](../experiments/2026-12-11_discovery_density.md) → `density_grade`. |
 | `data/tmp/discovery_density_20261211/grade_26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c.json` | 1,930,090 | Job 37753 (`edd9c568`) records the fitted coefficients and aggregate grades for 839 owners after family exclusions and the 845-owner comparison on the same signed slots. | [`density_grade`](../experiments/2026-12-11_discovery_density-grade.md) evaluates the four conditions against Direct. |
+
+## Matched traversals and competing explanations
+
+All rows refer to the 845-owner Direct roster, 34,615 retained slots and exposed development outcomes only. Primary family-excluded prices use 839 owners. Numerical inputs hold no grade. Fitted coefficients and outcomes reside in separate readouts. Modules are under `scripts/discovery/`. Each record identifies exact input hashes, splits, runtime and controls.
+
+| Path | Bytes | Contents | Producer and use |
+|---|---:|---|---|
+| `data/tmp/discovery_origin_density_20261211/` | 1,879,001 | Fitted receipt and frozen decomposition for two origin assignments and both splits. | [origin_density_grade and origin_density_parts](../experiments/2026-12-11_discovery_origin-density.md) → generated order |
+| `data/tmp/discovery_generated_order_20261211/` | 667,548 | Aggregate order, assignment checks and fixed-catalogue contrasts. | [generated_order_grade](../experiments/2026-12-11_discovery_generated-order.md) → rival order |
+| `data/tmp/discovery_uniform_spelling_20261211/` | 5,887,095 | Token, length and receipt for 34,452 eligible common traversals. | [uniform_spelling](../experiments/2026-12-11_discovery_uniform-spelling.md) → uniform, reciprocal and canonical scoring |
+| `data/tmp/discovery_uniform_20261211/` | 5,001,588 | 37801 signed pairs and 37804 grade. | [uniform](../experiments/2026-12-11_discovery_uniform.md) → uniform_grade, canonical_grade and prediction_check |
+| `data/tmp/discovery_reciprocal_20261211/` | 1,388,015 | 2,891 directed slot-peer rows, receipt and 37807 grade. | [reciprocal](../experiments/2026-12-11_discovery_reciprocal.md) → reciprocal_grade |
+| `data/tmp/discovery_canonical_spelling_20261211/` | 5,887,710 | Token, length and receipt for 34,453 eligible RDKit traversals. | [canonical_spelling](../experiments/2026-12-11_discovery_canonical-spelling.md) → canonical and traversal audit |
+| `data/tmp/discovery_canonical_20261211/` | 9,243,955 | Signed triple on 34,452 common slots, 37820 fits and grade. | [canonical](../experiments/2026-12-11_discovery_canonical.md) → canonical_grade, prediction_check and rival comparisons |
+| `data/tmp/discovery_rival_field_20261211/` | 1,242,191 | 37838 nested fits, five interventions and paired grades. | [rival_field_grade](../experiments/2026-12-11_discovery_rival-field.md) → rival pressure |
+| `data/tmp/discovery_rival_order_20261211/` | 1,078,377 | 37842 fixed generated positions, coefficients and uncertainty. | [rival_order_grade](../experiments/2026-12-11_discovery_rival-order.md) → rival offset |
+| `data/tmp/discovery_rival_ceiling_20261211/` | 490,082 | 37849 conditional opportunities and operator checks. | [rival_ceiling_read](../experiments/2026-12-11_discovery_rival-ceiling.md) → aggregate diagnosis |
+| `data/tmp/discovery_rival_offset_20261211/` | 820,333 | 37863 `receipt.json` (`e35b428e`), nested fits, controls and paired contrasts on 839 held-library owners. | [rival_order_offset_grade](../experiments/2026-12-11_discovery_rival-offset.md) → prior removal and training denominator comparison |
+| `data/tmp/discovery_source_mask_20261211/` | 274,969 | 37868 `receipt.json` (`2531a7ad`), five interventions, fitted coefficients and ten paired contrasts on 839 owners. | [source_mask_grade](../experiments/2026-12-11_discovery_source-mask.md) → training-only offer removal and rate correction |
 
 ## Historical rankings and board sensitivity
 
