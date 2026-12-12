@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-reader
-status: running
-result: unknown
+status: completed
+result: "39199–200 coupled supplied .73951 (+.03577 [.03165,.03989] vs paired), .77665 joint. 39213–14 raw products .71961 (+.02316 [.00905,.03727] vs environment) and history .47453. Independent .71807 and .48120."
 topics: architecture, inverse, training-recipe, dev-panels
 code: scripts/discovery/path_reader_fit.py
 scratch: data/tmp/discovery_path_reader_20261212/
@@ -22,3 +22,11 @@ CPU fixtures and planning .008 CPU-h, minimum .002 and .5 GiB framework, project
 ### 2026-12-12 · Real profile before fit
 
 39103 plan and 39110 unit checks precede 39112. Two 96-step profiles used 17.84 GiB device reserved, 14.83 allocated, 7.26 GiB host mapped, 1.52 anonymous, 26.8 CPU-s. Measured 20.72s verified load, second 48-step blocks 2.120 and 1.705s. Full 2,216 steps per arm implies 176.6s device at these speeds, 205–221s with verification and compilation. Bounded 292s including ~30% shared load variation. The four spaces have 94.0%, 89.0%, 96.4%, 98.0% useful work. Aggregate first two channels and measured events >99.9%. Launch paired fits on this layout, then profile the largest kernels. A single four-pass arm still costs almost 10 times the hazard model.
+
+### 2026-12-12 · Complete outcome
+
+39151 fit cfe23ba5, 227.7s worker, 230.4 CPU-s, 2.02 GiB anon. Last epoch TRAIN owner-order loss 1.0744 independent and 1.0689 coupled, first fraction .6505 and .6514. Warm uncontended 19.6–20.2s per pass, two simultaneous jobs inflated one pass to 41.1s. 39180 traced the main cost to backward indexing. 39183 on both roles reserved 5.50 GiB device and used 1.48 anonymous, 4.72 GiB mapped. Outputs cdc07389 and 013f019f, with no fit or deployment inputs remade.
+
+39199–39200 [supplied](2026-12-12_discovery_event-grade.md) coupled .739512 vs paired .703740 and smooth .713756. Independent .738461. Coupling gain +.001051 [−.000653,.002754]. Joint .776649 vs .775802. Removing ring opening cost .021345, losing chain channels .015763, both .035999 and reversing endpoints .008159. Historical transfer .266369, +.028755 [.008162,.049348] vs paired. NP C2 +.034981 transfer and +.023314 joint. Historical joint .530287 vs paired .510833 and independent .53514. NLL worsened 4.362→4.499 historical despite lower 1.314→1.134 supplied. 39205–08 transfer against smooth +.025756 [.022271,.029241] and +.020381 [.003757,.037006], same-coverage AUC .81097/.67056 vs .79360/.64396 paired. Only 22 rescues and 22 losses on newly separated full bridge aliases. Of 510 reciprocal matched pairs both correct .67843 overall and .2625 on 160 identical support and witness pairs. More channels chiefly distinguish rivals with different coverage or chemistry.
+
+[39185, 39213–14](2026-12-12_discovery_observed-path.md) two complete raw products scorers, independent .718066/.481198 vs coupled .719606/.474530 on 1,438/845. All 1,367 clear of v13 and training .72224 coupled. Coupled vs smooth .023162 [.009054,.037270], history +.011694 [−.01765,.04104]. Ring removal costs .02795, chain .01669, both .04237, reversing .01306. Historical NP250 .57773→.60062 and independent .62240. Heavy 550+ .53955→.47257 and .49735. Enveda NP 38 .59062→.64200 and .66092. Independent selected for private deployment test given similar upstream behavior, lower cost, and stronger NP ordering under distribution shift. Decision is exploratory, neither independent nor coupled has been tested on any sealed panel. Neither writes missing structures here.

@@ -97,3 +97,21 @@ Failure locus: inputs, comparison. Topological feasibility and whether the corre
 [Placement](../experiments/2026-12-12_discovery_analog-placement.md) holds donor and elemental change fixed, then tests whether a shift-resolved ion pair identifies where the change lies among all legal positions.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional edit evidence after family segregation
+
+[39244](../experiments/2026-12-12_discovery_analog-placement.md) found .76646 [+.19895,+.33396 over ties] pair accuracy on 34 competitive literal edits, versus .43245 forcing all assignments direct. Only 35/18,038 answers were generated under the transitive scaffold and skeleton exclusions.
+
+Failure locus: inputs, comparison. Genuine donor contact is rare under this split. Supplied formula and a witnessed parent are strong conditions. Eight comparisons among actual menu survivors are insufficient to claim a ranking gain.
+
+### 2026-12-12: Admitted measured keys with explicit ambiguity under the production physical law
+
+[39273](../experiments/2026-12-12_discovery_reference-null.md) scores every extra reference with the deployed product and environmental event terms. On the same 1,438 alternate observations, .696445 → .707428, simultaneous gain interval [.00286,.01910]. On the matched zero-support control, loss shrinks to .00071. Added same-source negatives reduce false accepts on historical 62 → 29, and reduce correct alternate accepts 65 → 51. Gains on 738 tims observations average only .00061 under a policy that leaves seven true independent references.
+
+Failure locus: negatives. The prevalence and similarity of nonidentical close isomers differ across candidate inventories. The conditional support law still assigns false access on masked C2. The availability of independent measurements and the chosen library policy remain confounded in these diagnostics.
+
+### 2026-12-12: Unmeasured parent by physical counterfactual
+
+[Counterfactual placement](../experiments/2026-12-12_discovery_analog-counterfactual.md) asks which unmeasured catalogue fragments would preserve their ion mass, and which would shift, if an edit occurred at a particular atom. State both orientations once per precursor equation and share actual peak assignments across every attachment.
+
+Failure locus: pending

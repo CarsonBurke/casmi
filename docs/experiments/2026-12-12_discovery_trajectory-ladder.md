@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-ladder
-status: running
-result: unknown
+status: completed
+result: "39253. All 18,038 supplied-inventory owners, native .576972 → direct .699206 → internal ladders .710082 (+.010876 simultaneous [.00835,.01340]). 16,850→17,347 retained in 128. Reversed .655824."
 topics: inverse, architecture, retrieval-recall, dev-panels, speed
 code: scripts/discovery/trajectory_ladder*.py, src/casmi/inverse/trajectory_ladder*.py
 scratch: data/tmp/discovery_trajectory_ladder_20261212/
@@ -58,3 +58,42 @@ CPU fixtures and authenticated plan under cpujob, 2 CPUs 3 GiB each, 34s. Expect
 [39158 FIT](../../data/tmp/discovery_trajectory_ladder_20261212/fit/fit.json) 8794252ff4c5ce46ad54566c1f24ea81a781ed2a5e30d3442a83c19d53bd6ec3. 2,216 updates both arms, 5,034 parameters direct and 9,260 with internal transitions. Final FIT NLL/top1 1.41974/.57485 and 1.35430/.59005. Reached owners only. The two arms shared a card with 39151 throughout according to gpulog. Warm passes 2.16/2.97s at 100% joint utilization versus 1.01/1.39s predicted solo. Worker 33.01s incl. 11.02s integrity and upload, 37.71 CPU-s in parent scope, 1.924 GiB anonymous. No receiver score read.
 
 Before GPU reservation precompute a label-independent cost schedule for 128-position blocks. Verify exact raw score coverage boundaries and compare static cut counts and hit counts against the independent archive. One pass over the ~.3GB addressing arrays, one balanced permutation and a <4MB release. CPUjob 2 CPUs, 4 GiB, 42s. Anticipate ~6–14 CPU-s (.0039 CPU-h), 1.7 GiB RSS, .75 GiB anonymous versus ~3s and .5 GiB signed imports plus <100MB permutation workspace. Fixture budget 2 CPUs 3 GiB 36s, 4–12 CPU-s (.0034 CPU-h), 1.0 GiB RSS vs 1.5s import and .5 GiB. GPU profile 2 CPUs, 4 GiB host / 11 GiB device via priority 2 mlq and gpuscope, ≤36s. Forecast ~13–22 GPU-s profile including exact CPU reconstruction and CUDA launch, 6.2 GiB RSS / 1.5 GiB anon / 7 GiB reserved. Floor ~4s startup and verified addresses plus 4.3GB upload and device arrays, ~.25s profile workload. Full run estimate 24–45 GPU-s at 5,382 balanced launches for three treatments, .015 CPU-h, minimum ~2.5s streaming 5TB plus ~5s auth, upload and 1GB of signed output. Revise after profile.
+
+### 2026-12-12 · Schedule verification and root word layout
+
+39172 5,382 exact schedule blocks, 99.84% cut and 99.73% hit occupancy. 4.86 CPU-s, .533 GiB anonymous, 1.222 GiB RSS. 39193 passed two fixture tests of multi-offer expansion. 39195 stopped before the first scoring kernel because PyTorch reinterpretation of the two contiguous four-byte roots requires flattening their two trailing dimensions into a single eight-byte word. Fix the device view, add a byte roundtrip fixture, retain exact independent first/last CPU comparison. No result or partial tape. Repeat under the same 36s reservation, one CPU matching observed peak, 4 GiB host / 11 GiB card.
+
+### 2026-12-12 · Compiled index and grade plan
+
+39221 passed three pack fixtures. 39223 exposed a Triton conflict between a constexpr loop over three coordinate words and the later variable indexing a runtime hit destination. Use distinct variables and verify offline AST compilation as part of the CPU tests under the same limits before repeating the real GPU profile. No output. Keep the 36s/4 GiB/11 GiB upper limit.
+
+Frozen outcome plan. Compare Structure, direct and ladder as well as reversal of the ladder direction, holding its support cardinalities and the direct evidence fixed. First/paid/RR use the previous fractional-tie judge, plus exact stable rank at depths 1/25/64/128/256. Compare early and late use of identical physical corrections. Fix the reference 38698 full 128 to compare each owner's fraction of same-coverage and different-coverage rivals it beats, averaged across owners with such rivals. Here coverage means the exact 96-bit observed *direct* peak mask. Publish all registered crossing costs and widths and family-resampled intervals, 4,096 draws. Predict positive gain among same-set owners, and reversal worse than aligned by ≥.002. Public counts and writer remain absent. CPUjob 2 CPUs 6 GiB 66s, .007–.012 CPU-h, 3.6 GiB mapped / 1.8 GiB anonymous expected versus .003 CPU-h reference cost and .9 GiB inputs, extra ≥1.06 GB + 1.76 GB prices to hash, reference parity and 38698 incidence. Synthetic fractional ties and late reach tests under current fixture bounds.
+
+### 2026-12-12 · 39239 issuance profile
+
+39236 four fixtures pass including offline Triton compilation. The compiler's first invocation touched 486 MB of file-backed pages over the test baseline, .55 GiB anonymous in scope. 39239 first and final scheduled device batches match the independent CPU expansion for every cut, endpoint, direct event, transfer summary, candidate address and output ordinal. 2.40s upload and signed prices, .894s independent checks, .841s capture and .564s per 248 warm replays. All three corrections cost ~13.1s for 5,382 launches, 6.35 GiB CUDA reserved before 1.06GB output formation. 7.57 process CPU-s, 4.62 GiB mapped RSS, 1.215 GiB anonymous. Expect full 23–36 GPU-s including imports, hashes and output, .010 CPU-h, 1.35 GiB anonymous, 7.5 GiB CUDA. Budget with the 39158 concurrent-card ratio 53s, priority 2 one CPU, 3 GiB host for anonymous and mapped input, 9 GiB device. No full trial before this check.
+
+### 2026-12-12 · 39243 frozen, 39248 comparator rejection
+
+[39243 tape](../../data/tmp/discovery_trajectory_ladder_20261212/issue/scores.json) 16b2f03c248eb10c0a1428acfb4053b1b811a1ae4ddbe7e2a33ff2a8a915b203. All 5,382 launches cost 12.802s vs 13.062 predicted, 2.59s input, 1.13s device/CPU verification, 7.13 GiB reserved CUDA. Process 19.53 CPU-s, 4.88 GiB RSS, 1.236 GiB anonymous. 39245 two tests passed but 39248 failed exact reproduction of the original late-menu credit before any aggregate was published. Its late comparator used exact floating-point equality while the frozen catalogue applies casmi.metric.place relative tolerance 1e−5. Apply the identical judge to late positions and pair comparisons, add a near-tie fixture. Retain the exact stable depth diagnostic under the original address policy. Same signed prices, original equality check, costs and outcome design.
+
+### 2026-12-12 · 39253 complete physical ranking
+
+39251 passed the relative-tie and boundary tests. [39253 signed grade](../../data/tmp/discovery_trajectory_ladder_20261212/grade/grade.json) bb580deee7583c13c9f472409cc7d4e02c91c1271baebd392f4bad82d08567b6 reproduces exact original Structure credits under both menus. 16.03 CPU-s, 1.71 GiB RSS, .85 GiB anonymous. The following TRAIN numbers condition on supplied inventory and 18,038 repeatedly exposed development targets. There are no public counts or writer proposals.
+
+| Read | Structure | Direct | Internal transitions | Direction reversed |
+|---|---:|---:|---:|---:|
+| Full catalogue RR@25 | .576972 | .699206 | .710082 | .655824 |
+| Expected first | .45620 | .58130 | .59524 | .53271 |
+| Stable top 25 | .86800 | .93492 | .93735 | .92139 |
+| Stable top 128 | 16,850 | 17,330 | 17,347 | 17,273 |
+| Held score on original 128 | .576972 | .695258 | .705155 | .654846 |
+| 2,931 unseen formulas | .53867 | .67985 | .68803 | .64955 |
+| 5,003 unlabelled negative contacts | .63768 | .75415 | .76177 | .71654 |
+| 12,589 indexed, no negative contact | .57329 | .70214 | .71470 | .65493 |
+| 10,649 owners with same direct peak masks, pair AUC | .77324 | .78723 | .79371 | .78057 |
+| 169 matched disjoint close pairs both ordered strictly | 57 | 59 | 59 | 57 |
+
+Aligned ladder minus direct RR +.010876 simultaneous family 95% [.00835,.01340], 1,952 improved/1,274 lost. Reversing directions of the internal transitions alone, preserving the count of matching observations and native assignments, costs .054258 [.04935,.05917]. That intervention can be out of distribution, so the retrained direct arm is the better estimate of incremental value. At fixed original 128 the increment remains +.009897 [.00746,.01234]. Across the 70,096 individual rival pairs with exact same direct peak masks, weighting owners equally, preference for the true structure rises .00648 [.00368,.00928]. Across different masks the increase is .00090 [.00044,.00137]. Internal support and its correspondence with local chemistry therefore predict order beyond direct coverage alone. The intervention leaves most close-pair reversals unresolved. It also changes parameter count. It can still count two correlated transitions with a shared originating product, and these statistics discard individual path identities.
+
+Early ladder vs the same frozen ladder correction on Structure's 128 rescues 329 paid cases worth .005716 and dilutes 245 cases costing .000789, net +.004927 [.00377,.00608]. Against initial Structure, 506 recovered and 9 displaced in depth 128, +.027553 [.02416,.03095]. This leaves 245 of 17,592 indexed answers pruned and 446 outside this catalogue. The incremental 17 retained over direct are uncertain [−.00016,+.00205] in rate units. More of the overall gain comes from learning physical concentrations on prior offers. Direct replication does not imply the same result after conditioning on an unfamiliar chemical population, uncertain parent or catalogue attributes. Raw application is a separate experiment.

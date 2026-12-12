@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: reference-null
-status: running
-result: unknown
+status: completed
+result: "39273 products.environment .696445→.707428 on 1,438 alternate (Δ+.01098 simultaneous [.00286,.01910]), 845 historical +.00161 [−.00889,.01319], FIT control −.00071."
 topics: library-matching, retrieval-recall, eval-protocol, shortcut-leakage, inverse
 code: scripts/discovery/reference_null_expand.py
 scratch: data/tmp/discovery_reference_null_20261212/
@@ -20,3 +20,41 @@ Compute physical event evidence for the exact union of the deployed product top 
 Predictions before results. Added union alone +.002 prospective, +.000 history. New null on full union +.011 [prior forecast] over product/environment on 1,438 alternate, including +.003 from extra positions, +.004 historical .85/.15. FIT-only prospective remains harmful, expect −.002 and fewer false accepts than 33. Expect <.003 on tims using alternate. Family-paired reciprocal rank at 25, primary simultaneous intervals over recorded contrasts. Repeat 1,367 contact-clear and source strata as descriptive diagnostics only.
 
 Cost from 39091 and 39117. Additional FIT scan pairing ~40–100 CPU-s (.028 CPU-h), with ~22 CPU-s physical scan and matched exposure floor. 2.7 GiB anonymous and 5 GiB RSS vs ~1.5 GiB plus mappings. Raw union input preparation forecast 18–42 CPU-s with signed source hashes and graph reads at least 11s, peak 2 GiB anonymous and 4 GiB RSS. Environmental projection expected 6–14 GPU-s and 10–18 CPU-s vs ~4s cold setup, .6s GPU, ~2 GiB RSS, 1.6 GiB host anonymous and 2 GiB device. Full issue and grade expected 20–35 CPU-s each vs ~12s authenticated reads, 1.8 GiB anonymous and 3.5 GiB RSS. CPU via cpujob, 2 CPUs, caps 6–9 GiB including file charge. Single priority-2 GPU lease via gpuscope after input profiling. Tests 5–9 CPU-s and 1 GiB RSS vs 4s imports.
+
+### 2026-12-12: FIT geometry
+
+39202 measured the 1/32 distributed profile at 389 owners and 224,059 measurement pairs. 6,615 copy and sibling contacts removed, 107,225 cross-source and 110,219 within-source remain. The paired reverse and all-source views have the same 31 independent exact owners at 4,479 and 11,637 competitor keys. 8.98 CPU-s, .79 GiB anonymous and 2.09 GiB RSS. Full projection ~7.2M pairs and 372k keys with same-source exposure, 75–115 CPU-s, 3.4 GiB anonymous and ~6 GiB RSS. Use 8 GiB 2 CPUs 142s cap for tiled matching and both coupled convex fits.
+
+### 2026-12-12: Fit closure and augmentation cost
+
+39210 [fitted](../../data/tmp/discovery_reference_null_20261212/fit/receipt.json) cc384748d87d287e4bdcbdbdaa6dfbdfd70654cfe933cc2e76770db9b9a6e699. 7,115,706 pairs after removing 713,366 query-acquisition nominators. 204,252 more measured contacts removed. 3,514,699 across sources and 3,396,755 within. Both laws see the same 1,080 true identities. Query-complement checks for cross-only and all-source respectively yield 1,060 and 1,053 first, posterior above .50 on 754 and 639 supported targets and 62/9,902 and 99/10,714 absences. These checks use different exposure policies, so the matched transfer comparison is needed. 117.89 CPU-s, 2.22 GiB anonymous and 4.51 GiB RSS.
+
+39226 [physical augmentation](../../data/tmp/discovery_reference_null_20261212/inputs/receipt.json) adb525d850161e43fc2b16308eccff84920e6eae6d20938ac091a9107078ca94 includes 26,687 historical and 33,352 unique prospective addresses. 55,344 newly admitted measurements and 1,879 repeated controls over 4,213 virtual rows with 459,629 events. 19.56 CPU-s, 1.30 GiB anonymous and 2.88 GiB RSS. 39117 used 1.6 GiB host and ~1 GiB device for five branches over all 128 per owner. One branch here, ~7 GPU-s near import and source verification floor of 5s. 3 GiB host, 2 GiB device, 1 CPU and 23s cap including cold launch. Check each shared anchor to .001 absolute against 39117 environment, whose worst shared difference under prior rebatching was 2.38e−6. Preserve the old value exactly.
+
+### 2026-12-12: Environment closure and contrasts
+
+39237 sealed the [environment prices](../../data/tmp/discovery_reference_null_20261212/events/receipt.json), SHA 9a801a74280a31d00a38062dd0493618861604bdb4dfcc197741c32b7a3a0522. All 1,879 controls within 1.91e−6, 1,869 exact. 4,695 existing prices retained. 5.86 process CPU-s, 2.22 GiB RSS, 1.56 GiB anonymous and .24 GiB torch reserved. The gpuscope lease was correctly set to 2 GiB. The outer mlq --vram 2 lacked its unit suffix and mlq reported 1 MiB declaration and charged 844 MiB measured. Use --vram 2G for mlq and --vram 2 for gpuscope separately.
+
+Check the previous 39138/39 aggregate only for numerical controls. On all 1,438 original product/environment .6964448516304594 and late transfer/environment .5230698018107748. History .46283601475949404 and .2671607265561457. Include the weaker late transfer menu with the same .04 law at fixed addresses to test sensitivity to the prior. No use of weights estimated from outcomes. All readout sensitivity terms use the same grouped physical measurements. Compared with the same-acquisition reverse fit, predict adding same-source negative exposures reduces the false-access cost on history by .003. For the conditional-prior sensitivity, weight admitted keys by normalized product/environment support among those keys, preserving the absent share. For the late gate hold the joint normalization fixed to the union. Admission is the only difference. The deployment control is the original product/environment order before the union.
+
+### 2026-12-12: Whole-issue freeze
+
+39262 [all eleven arms](../../data/tmp/discovery_reference_null_20261212/orders/receipt.json) 56b6c918869d4cff727895dc5a53145e5cac1382c476d779e48563c2d1681d5d. Conditional .04 predicted access above .50 in 41 history, seven FIT-only prospective and 61 alternate. Transfer calibration will require observed truth availability. Before opening evaluation compare each product law with the deployed baseline, all-source with both old fits, union alone, late and the physical prior, and the weaker transfer control with and without the all-source term. Add alternate vs FIT-only under all-source. Share simultaneous family correction over all prospective contrasts, including both exposure conditions. 12.11 CPU-s, 1.62 GiB RSS and 1.09 GiB anonymous. Grade 2 CPUs 7 GiB 66s guard from 39141.
+
+### 2026-12-12: Physical deployment result
+
+39273 [comparison](../../data/tmp/discovery_reference_null_20261212/comparison.json), 692dbf56c7ddecaefc8b0afbb6aab340e85e4c6126e2792eba182f128e7547ab. 23.21 process CPU-s, 3.09 GiB RSS and 1.75 GiB anonymous. 39278 passed twelve focused fixtures including the identity priors, same-acquisition split, silent movement guards, shared overlay reuse, exact transfer addresses and held late normalization.
+
+| Raw authorization | Original products + environment | Unpriced union | Old LR | Reverse cross-source | Reverse all-source | .01 / .15 | Late all-source |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| Alternate, 1,438 | .696445 | .697278 | .708457 | .709879 | .707428 | .705899 / .708571 | .705310 |
+| Historical, 845 weighted | .462836 | .462836 | .457528 | .459273 | .464450 | .464600 / .459836 | .464968 |
+| FIT control, same 1,438 | .696445 | .696442 | .690155 | .692833 | .695739 | .696315 / .693470 | .695887 |
+
+The all-source primary adds .010983 on alternate, paired family 95% [.006163,.016201], simultaneous over 29 comparisons [.002862,.019104]. The 1,367 train-and-v13-clear change is +.01157. Before 128 vs after adds .002118 [−.000476,.005197]. It rescues all eight exact supported keys lost to the old prefix. Six reach paid positions and four become first. Among all 92 with an admitted measured key, RR .69769 → .88616, first 56 → 76 and paid 83 → 90. Overall first 903 → 921, paid 1,208 → 1,215. The transfer counterpart .523070 → .535951, +.012881 simultaneous [.00449,.02128]. Matching can improve both prior-light and prior-heavy physical decisions. A conditional physical key prior gives .709301 alternate and .461613 history, with FIT control .693088.
+
+History adds .001614 [−.008890,.013195], simultaneous [−.013584,.016812]. C1 .58140 → .73642, C2 .54135 → .53010, C3 still zero. NP99 +.04223. Within 34 history supported, 11 helped and none hurt. Among 811 without an approved key, 36 harmed and none helped. The all-source law improves history by .00518 over otherwise matched cross-only, simultaneous [−.00199,.01235]. On the zero-support FIT control the same comparison gains .00291 [.00001,.00580], while alternate gives −.00245 [−.00710,.00220]. The revised fixed access prior costs .000705 overall on FIT control [−.001570,−.000141], simultaneous [−.001909,.000498]. All intervals use 8,192 family draws.
+
+The measured access posterior is conservative on the alternate and overconfident on the masked exposures. At .50 posterior, supported/false counts for old, reverse-cross and all-source are 74/13, 65/9, 51/10 on alternate, 23/68, 19/62, 12/29 historical, and 0/33, 0/22, 0/7 FIT control. The revised .04 law predicts 61.15 accesses for 97 actual alternate, 47.16 for 34 historical, 11.46 for zero FIT. It has no query-source input. GNPS gains .02517 and MassBank .01759. On 738 tims controls only seven have a measured identity and the mean shift is +.00061. The custody masks and reference opportunities sharply limit inferences to new populations.
+
+Implementation consumes only pre-authenticated reference exposures. The pure decision routine accepts energies, spectra-backed edge evidence and addresses, with no role input. No deployment library for hidden data or new held-owner outcomes was built. These are exposed product-policy comparisons.

@@ -1,0 +1,18 @@
+---
+date: 2026-12-12
+line: kaggle
+arm: discovery-path
+status: running
+result: unknown
+topics: kaggle-serving, release, inverse, dev-panels
+code: scripts/discovery/observed_physical_delivery.py
+scratch: data/tmp/discovery_observed_physical_20261212/environment/delivery/
+---
+
+## 2026-12-12 · First transfer test for the physical inverse
+
+Search on upload, private datasets, observed-path and board-transfer forecast found [the Kaggle catalogue](2026-11-23_maint_kaggle-offline-catalogue.md), [board calibration](2026-12-11_board_blind-replay.md) and [39213–14](2026-12-12_discovery_observed-path.md). Submit the new single model after exact visible parity and kernel inspection. The purpose is to establish actual out-of-population behavior on the intended acquisition mixture and runtime, ahead of replacing key parts. The visible file of 400 is a computation check. No dependence on its outcomes. The controlled reference remains .529 public v13. No reserve labels, precomputed query answers, or other model predictions in the serving archive.
+
+[39151 independent](2026-12-12_discovery_path-reader.md) optimizes order on FIT with measured fragment alternatives including both arcs of a ring. Use early public offsets and composition via products. Raw 1,438 .718066, clear-of-old-contacts sensitivity reported separately, history .481198 after masking, NP C2 .49356 on 381 and NP250 .62240 on 99. No generation, no exact-match library, strong shift concern because the 70,902 FIT chemistry is nitrogen rich. Expect this first entry to fall short of v13. Subjective forecast .443 public (approximate 80% range .350–.536). Assumes about .54 conditional order on the represented pool, .18 absent, giving .443. Mixtures .10 or .30 absent would give .486/.378. Using .04 sampling error and .053 historical transfer error as sensitivity scales gives ~.067 combined, before additional mixture uncertainty. The historical near-parent W1 slope does not identify this family. Register any revision before public outcome. An actual result is useful even if the new architecture trails.
+
+39230 sealed private common input with 22 members, 22,923,520,000 bytes, GNU tar count and local digest receipt 61b68815 confirmed. One private catalogue plus a small separately replaceable reader. One TLS stream and one read of the compressed payload expected .015–.065 CPU-h, minimum .004 CPU-h reading and encrypting, .3 GiB anonymous vs .1 client. Network rate uncertain, 22 MB/s central estimate with 6 MB/s lower tail, guard 4,150s including service response. No local GPU needed for the upload. Prior [visible run](2026-12-12_discovery_observed-physical.md) .0268 GPU-h locally, expect 110–150 GPU-s with both boundaries, device floor 2.3 GiB rising to 5. Host ~3 GiB vs 2 mapped and imports. Kaggle inference estimate 900–2,100 GPU-s for visible run at T4 through mounted store, minimum ~380s transfer at historical 60 MB/s and ~200s projection, distinct held execution once accepted.

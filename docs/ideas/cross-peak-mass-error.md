@@ -43,3 +43,9 @@ Failure locus: none (positive signal across all 3 panels; paired CIs cross zero;
 - However, on CHO-rich `W1 EnvNP` (`s_mad_cons = 0.5000`, `s_ll_cons = 0.4485 < 0.50`), pure CHO subformulas lack `1–15 ppm` near-isobars (`CH4` vs `O` = `36.4 mDa`) and unweighted `k<=3` graph-cut combs favor permissive branched decoys over fused NPs. On `W1` misses, `-delta_scan` flip (`0.577`) beat `+delta_scan` (`0.551`), and Top-8 reranking gave null/negative paired lifts on both `v11` (`W1 OOF -0.00030..-0.00096`) and `v12` (`W1 OOF -0.00075..+0.00000`, `EnvNP -0.00400..+0.00000`). Confirms `delta_scan` belongs inside learned peak-probability scorers (`SpecUni` `compute_mass_self_cal`), not unweighted post-hoc fragment combs.
 
 Failure locus: objective (unweighted `k<=3` graph-cut mass comb on CHO-rich spectra lacks `1–15 ppm` near-isobars and rewards permissive branched decoys).
+
+### 2026-12-12: Independent anchors for between-formula scoring
+
+[Charge calibration](../experiments/2026-12-12_discovery_charge-calibration.md) tests recurring products and exact losses as anchors before chemical ranking instead of recalibrating a frozen set of graph cuts.
+
+Failure locus: pending

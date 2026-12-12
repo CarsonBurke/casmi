@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: event-grade
-status: running
-result: "39092–93. Ion hazard .713756 on supplied formulas, Δ+.01002 [+.00711,+.01292]. Historical mixed .245987, Δ+.00837 [−.00535,+.02209]. Joint .755034 and .521623."
+status: completed
+result: "39199–39200. Coupled .739512 on 18,038 supplied formulas, Δ+.03577 [+.03165,+.03989] vs paired. Historical mixed .266369, Δ+.02875 [+.00816,+.04935]. Joint .776649 and .530287. Single-cut environment .713756 and .245987."
 topics: inverse, architecture, dev-panels, eval-protocol
 code: scripts/discovery/event_grade.py, tests/test_discovery_event_grade.py
 scratch: data/tmp/discovery_event_grade_20261212/
@@ -51,3 +51,25 @@ Same-coverage AUC .79844 vs .79360, Δ+.00485 [+.00128,+.00842] supplied and Δ+
 ### 2026-12-12 · Before the path reader
 
 Search for path-reader found the [trial record](2026-12-12_discovery_path-reader.md) and second-boundary extension of the integrated likelihood. Use the same pinned grader, controls and per-role budget as 39092–93, checking the ten comparisons declared by the trial. Primary coupled vs paired, forecasts .735 supplied and .770 with public, historical .265 and .545. Anticipated gain on shared coverage above .008 and on historical natural-product C2 above .035. Additional coverage and assignment attribution in [path-alias](2026-12-12_discovery_path-alias.md), using the same locked outcomes only.
+
+### 2026-12-12 · 39199 and 39200 path reader
+
+Fit cfe23ba5 and 39183 scores cdc07389 and 013f019f. Verified all physical, offset, missing-odds and pricing controls. Receipts in `data/tmp/discovery_event_grade_20261212/path_reader/{receiver,historical}/grade.json` SHA256 4ac9921764bff81972dc95bf62db1980b11d9883eeea32bfa9c08e9093997609 and 57ac13a3ab04a808ab338f9b72cea1726aafc4933365fc48c9b6fe66b267e5a7. CPU 12.07 and 11.51s, 2.90 and 2.45 GiB peak RSS, 1.15 and 1.14 GiB sampled anonymous. Intervals are simultaneous within the ten comparisons for the indicated endpoint.
+
+| Order | Supplied RR | Historical mixed | Supplied with public offset | Historical with public offset |
+|---|---:|---:|---:|---:|
+| Paired | .703740 | .237614 | .745698 | .510833 |
+| Independent | .738461 | .269942 | .775802 | .535140 |
+| Coupled | .739512 | .266369 | .776649 | .530287 |
+| Remove rings | .718167 | .245184 | — | — |
+| Remove chains | .723749 | .249143 | — | — |
+| Remove both | .703513 | .240093 | — | — |
+| Flip step orientations | .731352 | .256509 | — | — |
+
+Coupled beats paired +.035772 [+.031653,+.039890] supplied, +.028755 [+.008162,+.049348] historical. Joint +.030952 [+.026993,+.034910] and +.019454 [−.006766,+.045675]. Coupling vs independently learned channels +.001051 [−.000653,+.002754] and −.003573 [−.010176,+.003030]. At fixed parameters both channel removals cost more than predicted. Ring removal costs .02135 [.01784,.02485] and .02118 [.00579,.03658]. Chain removal costs .01576 [.01309,.01843] and .01723 [.00679,.02766]. Orientation perturbation costs less than predicted at .00816 [.00590,.01042] and .00986 [.00068,.01904]. Removal of both secondary channels nearly reproduces the earlier primary-only scores.
+
+On supplied RR, partial scan coverage +.06147 vs complete +.03498. Answers with more cuts than the median rival gain .04610 vs .03724 with fewer. That split reverses on historical at −.01734 with more vs +.07981 with fewer. NLL improves 1.314→1.134 on supplied and worsens 4.362→4.499 on historical. Joint 1.128→.976 and 3.477→3.541. Better ranks accompany additional risk of extreme errors on the historical population.
+
+Historical C2 natural products +.034981 on 381 menus, effectively matching the prediction. Joint +.02331. All C2 +.03071 and +.02003. C1 +.02360 and +.00627. Masked C3 +.02086 and +.02234. Public offsets continue to suppress masked candidates at .25377 vs .31758. On the 99 retained np250 menus +.02819 and +.04691. Historical independent joint .71322 on those 99. None of these are raw search or leaderboard estimates.
+
+Same-coverage pair AUC +.01737 [+.01254,+.02221] supplied and +.02660 [+.00572,+.04748] historical. Full one-cut aliases +.00682 [+.00034,+.01331] and +.00569 [−.01556,+.02695]. Of 1,202 supplied first-place rescues and 397 losses, 374/216 involved the same peak coverage and 103/86 full aliases. Historical 36/25 overall, 16/8 on shared coverage, 3/4 on full aliases. [39205–08](2026-12-12_discovery_path-alias.md) distinguish new peaks supporting the two candidates and the assignment of measured paired acquisitions.

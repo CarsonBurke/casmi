@@ -37,3 +37,15 @@ Failure locus: pending
 [39167](../experiments/2026-12-12_discovery_cleavage-peer-shift.md) measured +4.234 [3.468,5.000] expected rare truth peaks for twenty peers from raw products vs old menus across 509 common answers and 8,086 jointly supported peaks. Matching competitor similarity bins attenuated the gap by 59% overall and 92% on NP250. The excess support of high-cut NP rivals survived even on products.
 
 Failure locus: comparison. A rate or rarity calibration measured on a historical roster enriched in close rivals cannot be assumed to transport to the broader retrieval policy. Match the deployed search's chemistry when learning any statistic based on the competitors. Keep testing intrinsic rate calibration separately.
+
+### 2026-12-12: Uncertainty about an acquisition's active fragmentation
+
+[Observed products](../experiments/2026-12-12_discovery_products-opportunity.md) transfer the fixed chance estimates, profile the learned weights and integrate over uncertain reaction efficiency with both graph-conditioned and common foreground odds. The physical incidence and query are held fixed.
+
+Failure locus: pending
+
+### 2026-12-12: Secondary activity and competition
+
+[Path opportunity](../experiments/2026-12-12_discovery_path-opportunity.md) extends the fixed electronics of the likelihood to posterior uncertainty over primary vs secondary activity in the independent reader.
+
+Failure locus: pending

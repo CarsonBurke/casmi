@@ -26,3 +26,9 @@ Failure locus: pending
 [39114 and 39126](../experiments/2026-12-12_discovery_external-isomer-prior.md) issued 247 independent supplementary structures. Six of 38 raw development NP owners gain an unseen bin, none of 670 E180. The 23 supplementary observations with a same-composition peer change zero rare or unseen support thresholds on all cohorts.
 
 Failure locus: data. Admissible high-resolution paired labels outside the observed chemistry are too sparse for the projected compositional contrast. Other objectives including uncertain labels remain open.
+
+### 2026-12-12: Price the larger open population
+
+[Nitrogen coverage](../experiments/2026-12-12_discovery_nitrogen-coverage.md) isolates the public measurement, ambiguity and assignment losses and prices additional independently measured sources under a single identity rule.
+
+Failure locus: pending

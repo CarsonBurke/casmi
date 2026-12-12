@@ -15,3 +15,9 @@ A previously unseen heavy core can carry a familiar pendant group. An observed p
 Make this information available to every candidate before pruning. A bridge with identical opposing atom inventories, endpoint environments and bond order is interchangeable for predicting an isolated transition. Price each distinct bridge signature once per observation and gather those prices along the catalogue's structural incidences. The resulting sparse physical index should retain enough information to reproduce direct cut evidence exactly and let neutral-loss ladders recover unfamiliar structures on the basis of shared local chemistry.
 
 ## Attempts
+
+### 2026-12-12: Full physical exposure and supervised ledger
+
+[39253](../experiments/2026-12-12_discovery_trajectory-ladder.md) transferred exact oriented bridge incidence and same-scan neutral losses to 88,171,434 supplied-inventory positions. Direction-conditioned internal differences +.010876 RR [.00835,.01340] over a matched direct refit, +.00648 pair AUC over 70,096 identical-direct-mask pairs. Retrieval at 128 gains 497 net answers vs the original projection, 17 over the direct physical model. The close-pair strict double count remains 59 of 169 vs direct. Uncertain precursor, different chemical support and raw deployed gains remain open.
+
+Failure locus: none

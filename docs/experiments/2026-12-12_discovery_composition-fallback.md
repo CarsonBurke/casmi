@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: composition-fallback
-status: running
-result: unknown
+status: completed
+result: "39233 all 8 dimer answers offered, partition losses retained 2 and put 1 first. Intact losses retained 1 at rank 7. All 1,438 RR .559876→.560572, +.000695 on one query. Four charge-only answers absent from index."
 topics: formula-adduct, retrieval-recall, dev-panels
 code: scripts/discovery/observed_search_fallback*.py
 scratch: data/tmp/discovery_composition_fallback_20261212/
@@ -24,3 +24,25 @@ Stage one. Small carrier and loss fixtures, parity against ordinary inputs and a
 39177 passed six fixtures, including bitwise identity of both loss treatments on ordinary spectra with overloaded token budgets. [39181 inputs](../../data/tmp/discovery_composition_fallback_20261212/inputs/receipt.json) 4f666a12a954a0100863f8f6759e34bbd6e2824333994bb279a510e61873c39f used 4.56 CPU-s / 1.20 GiB RSS / .67 anonymous. 28 scans, 6,096 measured peaks, 16 sodium dimers, 4 protonated dimers, 4 deprotonated dimers, 3 double positive and one double negative. The 1,343 incident roots expose 274,254 distinct physical records on 10 owners, requiring 99,478,485 compressed fingerprint bytes from 59 blocks and 26 graph tiles. Sparse tokens 3,863 vs 4,121.
 
 Share a single fingerprint sweep across both physical interpretations, with one graph basis per measured owner. Use verified deployment checkpoints of 399 MB and 177 MB plus established live kernels. Theoretical Structure projection ~5.2 TFLOP for the shared 9,216 by 1,024 matrix before the candidate trunk, .05–.10 device seconds at dense FP32 peak and .1–.4s expected kernel, with measured GPU events and read wait. End-to-end one GPU lease 5–10s including cold imports and CUDA startup, floor 3.5s, 6–14 CPU-s (.004 CPU-h), estimate 2 GiB RSS / 1.3 anonymous versus .7 for fixed imports and small buffers, 1.7 GiB reserved device versus .55 for weights and .6–.9 peak intermediates. Declare 2 GiB host, 3 GiB device and 19s with two CPUs. CPU graph and pricing phase uses only the 26 requested tiles. Predict 4–11 CPU-s (.0031 CPU-h), 2.2 GiB RSS / 1.1 anonymous, baseline 3s and .55 imports, 2 CPUs / 4 GiB / 31s. Grade once after issuance against original fixed acquisition roster and original products prices. Predict 6–20 CPU-s (.0056 CPU-h), RSS 3.3 GiB / 1.4 anonymous against 39098 at 15s including larger anatomy tables. Cap 6 GiB and two CPUs, 43s. Recheck input fixtures plus compact and duplicate-axis alignment in one CPU test lease, 2–10 CPU-s / 1.1 RSS / .7 anonymous.
+
+### 2026-12-12 · Checkpoint lineage correction
+
+39198 passed seven fixtures, including empty owner remapping and alternative projections over the same physical rows. 39201 stopped before any learned projection. I compared the signed transfer receipt digest directly with the weight file. The receipt itself carries the weight digest. Verify both separately as in observed_bundle_stage. Reattempt at the same predicted cost and two CPUs for decoding, retain the 2 GiB host cap since loading the 177 MB transfer state and orbital code table starts after the previous abort.
+
+### 2026-12-12 · Signed structural decisions
+
+[39212 scores](../../data/tmp/discovery_composition_fallback_20261212/scores/receipt.json) d0c27f85, 8.99 CPU-s / 2.03 GiB RSS / 1.35 anonymous. Peak GPU 1.49 GiB and reserved 1.68. 6.43s after imports comprising .34s inputs, .62s restore, 4.74s query and basis including cold kernels, .712s sweep with .575s on reads. 34 candidate tiles, one device event 6.93ms. Aggregate cold startup dominated computation. [39222 orders](../../data/tmp/discovery_composition_fallback_20261212/orders/receipt.json) cbfe3fb719f7d004654c35d47aa98a73565f2ad21e2976ca2ad4d475374404b5, 7.32 CPU-s / 1.43 GiB RSS / .89 anonymous. Shared structural projection over 26 tiles, 6.71M atoms and 20.16M graph codes in .91 CPU-s. Partition changed 8 of 10 leaders and all 10 supported menus.
+
+39231 reached the grade but stopped on converting NumPy arrays of offered addresses to Booleans. Compare lengths to zero explicitly, since one-element arrays may also contain valid address zero. No decisions changed. Rerun as planned with 4 GiB now that observed anonymous peak is .81 GiB.
+
+### 2026-12-12 · One successful recovery
+
+[39233](../../data/tmp/discovery_composition_fallback_20261212/grade.json) c9853f32 used 6.88 CPU-s / 2.35 GiB RSS / .81 anonymous. The twelve unsupported acquisitions are clear of the registered FIT, TRAIN and historical v13 family contacts. Eight actual dimer answers reached the inventory on 274,085 exposures. The four double-charge-only answers were absent from the physical index, with 169 exposures on two other formulas' inventories. Five single-scan unsupported owners had one offered answer. Seven multi-scan owners had seven, and both paid results were among them.
+
+Intact losses retained one dimer answer at rank 7. Partition losses retained two and put one first. The gain came from a single owner. Difference among the twelve +.07143, no evidence of generalization from this sample. In the full 1,438-identity grade, preserving every monomer order, intact .559976 vs partition .560572 and old .559876. Gain of .000695 over the original, below forecast. Within the 1,367 TRAIN and v13 clear owners the gain is .000732 from the same outcome. Visible unlabelled and historical deployments unchanged by eligibility. Training a reader on genuine dimer fragmentation remains open. No claim about any other test acquisition population.
+
+Why did 6/8 offered dimer answers disappear? Dimer-only search found no existing raw structural attribution. As a post hoc development diagnostic use signed prices to count the correct root's location and within-root bottleneck before graph and public readout, both signed input treatments. Predict ≥4/8 beyond 128 at the correct root even before any cross-composition competition. Use one 4 GiB CPU job 2 CPUs 21s, 6–10 CPU-s (.0028 CPU-h), RSS 2.35 GiB / .85 anonymous against 39233's 6.88s/.81. No extra scoring or GPU, only aggregate quantities.
+
+### 2026-12-12 · Correct formula alone cannot rescue dimer ranking
+
+[39249](../../data/tmp/discovery_composition_fallback_20261212/audit.json) 65fb626b, 8.36 CPU-s / 2.27 GiB RSS / .71 anonymous. On eight dimer-only answers, mass with count led 6 times, products 7. Even within the correct formula the intact representation left the answer at median position 1,967.5, with only one in 128. Partition median 1,572.5, two in 128. Including formula priors and products but before the graph and literature terms, median rank 3,376.25 and 2,621.25, again one and two in 128. The major missing information at this decision is structural. These are counts using midranks over physical positions as a gate diagnostic. The released reciprocal ranks above remain tie-aware on distinct identities.

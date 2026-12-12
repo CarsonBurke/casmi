@@ -1,0 +1,22 @@
+---
+date: 2026-12-12
+line: discovery
+arm: path-opportunity
+status: running
+result: unknown
+topics: inverse, architecture, eval-protocol, dev-panels
+code: scripts/discovery/path_opportunity.py, scripts/discovery/path_opportunity_grade.py, tests/test_discovery_path_opportunity.py
+scratch: data/tmp/discovery_path_opportunity_20261212/
+---
+
+## 2026-12-12 · Competing paths and secondary fragmentation efficiency
+
+Search for 39213, path normalization, yield-reader, sequential hazard, continuation and competing risks found [39213/14](2026-12-12_discovery_observed-path.md), [39242 K1](2026-12-12_discovery_products-opportunity.md), [marginal yield training](2026-12-12_discovery_yield-reader.md) and [formula conservation](2026-12-12_discovery_observed-path-mass.md). No test of [competition among the subsequent breaks](../ideas/competing-breaks.md) found. This is a fixed physical intervention, distinct from learning acquisition-level yield. Use the same two exposed products-128 menus (845 historical and 1,438 prospective) only. Anchor against 39185 independent with compulsory coupled, K1 and original price controls. Test the explicit second-break process below and locate opportunity-induced costs. Keep every admission failure and masked C3. No leaderboard, prospective beyond these 1,438, visible test, reserved roles or refits.
+
+For each eligible group with bond rates r, define x_i = sum r_j except i. Compare the original pair rate r_i r_j with this rate times half the sum of h(x_i) and h(x_j). h(x) = (1−exp(−x))/x for a deterministic opportunity window and h(x) = 1/(1+x) under unit-rate stopping. Both converge to the original law for rare breaks. Apply the same multiplier to the candidate's actual marked foreground. Exact total for a chain is half sum r_i x_i h(x_i), for both ring arcs sum r_i x_i h(x_i) over the eligible ring class. This partial mechanism holds sites, learned rates, messages, marks and opportunities fixed while changing only marginal competition for the next break. It does not distinguish which side survives a first break.
+
+Integrate the K1 model's uncertain activity prior on all rates, secondary rates, single edge propensity (pair rates scale quadratically) and on independent K1/K2 activity. Diagnose the old integrated-rate correction with all observed K1+K2 peers, erasing each branch separately, isolating chain vs ring signal and denominator, discounting repeated ions with matched weight reduction and probing alias collapse. Attribute each candidate's exact log contribution among primary, chain and ring by averaging the marginal value over the six possible orders of addition. Compare a subset of transitions with old grouped formula totals preserved, and permutation-expected formula adjustment, specified by the signed observed_path_mass.adjust. Grade only after both roles and formula columns are authenticated.
+
+Forecast independent .718066/.481198 all prospective / historical 85/15. Primary competition gain +.001/+ .004 and heavy550 +.014. Random stopping reduces quadratic pressure more, but may oversuppress rich true fragments (+.000/+.003). Expect K1 common efficiency marginalization again below independent and secondary-only marginalization to gain .003 historical. Forecast at least half the heavy regression is within formula. Compare all probability changes to independent with simultaneous 95% family intervals on each population and within each formula policy. Causal assignment limited to this fixed network. In particular fitted rates have not been trained under either competition process.
+
+CPU fixtures 1 CPU 3G 27s .002 CPU-h, .65 GiB anonymous and 1.2 RSS vs imports ~3s and .45 GiB. One GPU lease via mlq gpuscope 1 CPU 5 GiB host, 5 GiB device 35s priority 2. Profile the historical role as first real pass, then finish both within the lease. 12–23 GPU-s and 13–22 CPU-s .0061 CPU-h, 3.8 GiB max RSS / 2.4 anonymous, 2.8 device vs 39185 four policies 14.35 CPU-s, 2.92 RSS / 2.07 anonymous and 1.65 reserved, lower bound ~7s input authentication, 2s cold geometry, .8 device. Rejection tolerance as 39242, .01 max deviation and fraction over 5e−5 below .001. Compute formula adjustments on CPU separately to avoid GPU idle cost. 2 CPUs, 3G 33s .003 CPU-h, 1.8 GiB RSS, .9 GiB anonymous vs 4s signed reads and .5 import GiB. CPU grades per role via 2 CPUs 5G 51s .008 CPU-h, 3.4 GiB RSS / 1.7 anonymous vs 39280 12.85 CPU-s and 1.43 GiB. Record scope and process.

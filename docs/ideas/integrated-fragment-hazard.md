@@ -34,3 +34,9 @@ Failure locus: pending
 [39138–39](../experiments/2026-12-12_discovery_observed-event.md) raised raw upstream development RR by .02000 [.00748,.03252] using learned movement of charge and smooth environment. The count switch alone gained .00659. Historical gains were less certain and the reader still overpenalizes some molecules with many possible breaks.
 
 Failure locus: none
+
+### 2026-12-12: Real peak competition between two-boundary products
+
+[39199 and 39213](../experiments/2026-12-12_discovery_path-reader.md) measured +.02576 supplied and +.02316 raw over the smooth one-boundary likelihood. Ring openings and consecutive losses both contribute. The learnable response to first-stage assignments gained +.00105 [−.00065,.00275] over independent rate fitting. Heavy molecules, historical NLL and exact primary aliases still expose errors.
+
+Failure locus: unexplained

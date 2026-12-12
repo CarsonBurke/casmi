@@ -44,3 +44,9 @@ Failure locus: none
 [Composition fallback](../experiments/2026-12-12_discovery_composition-fallback.md) tests physical charge-preserving loss and partition loss hypotheses under true dimer and multiple-charge parent masses on otherwise unreadable acquisitions.
 
 Failure locus: pending
+
+### 2026-12-12: Single-model structural recovery of unsupported owners
+
+[39233](../experiments/2026-12-12_discovery_composition-fallback.md) offered 8/8 dimer answers. Only 2/8 reached the first 128 after a charge partition changed the loss reference, and one reached first. Four double-charge-only structures were absent from the physical inventory. There are no dimer-only visible unlabelled queries in the 400. The unchanged model has no training exposure to the relation between a cluster and its dissociated products.
+
+Failure locus: inputs

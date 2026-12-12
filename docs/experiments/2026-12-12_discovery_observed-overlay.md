@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-overlay
-status: running
-result: unknown
+status: completed
+result: "39188/89. Exact endpoints at frozen weights scarcely move products RR@25. Prospective .696489 (+.000044 simultaneous [−.000073,.000160]), history 85/15 .462871 (+.000035 [−.00424,.00431])."
 topics: inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/observed_overlay_grade.py, scripts/discovery/observed_event.py
 scratch: data/tmp/discovery_observed_event_20261212/observed_overlay_table/
@@ -22,3 +22,11 @@ CPU fixture checks 2 CPUs 3 GiB 34s, .002 CPU-h and 1.5 GiB RSS vs .001 CPU-h an
 ### 2026-12-12 · Intervention authority
 
 39176 two grade fixtures passed (.54 GiB anonymous). 39170 native graph 28e5a234 verifies all affected atoms independently against the physical catalogue. 39168 passed on-device 66-atom parity. Use observed_overlay_table without changing the 39117 trajectory of batches. Extra device estimate .25 GiB.
+
+### 2026-12-12 · Different likelihoods, nearly identical ranks
+
+39184 [frozen scores](../../data/tmp/discovery_observed_event_20261212/observed_overlay_table/issue/receipt.json) e4ac315d835f34b6e4cfa3e576a2ed348f70503031e78c298648ec2a6faf49cd used 15.17 CPU-s, 2.86 GiB mapped RSS, 1.69 anonymous, .953 device reserved including .246 above 39117. 39188 [prospective](../../data/tmp/discovery_observed_event_20261212/observed_overlay_table/prospective_grade.json) and 39189 [historical](../../data/tmp/discovery_observed_event_20261212/observed_overlay_table/history_grade.json) took 14.41 and 16.20 CPU-s, at most 3.18 GiB mapped and 1.57 anonymous. Every old control reproduced. Twenty comparisons per panel with simultaneous paired family intervals.
+
+Products environment changed 3,831/3,860 affected prices on prospective and 15,303/15,350 on historical. Mean absolute correction over affected slots was .750 and .544 respectively. Every one of the 180,204 and 92,810 unaffected slots matched exactly. Only 23/1,438 prospective and 103/845 historical owners had a retained answer affected. On these, conditional log loss fell from 3.194 to 2.915 and 4.185 to 3.963. Prospective gained zero firsts and lost zero. History gained one and lost two.
+
+Products RR@25 moved .696445→.696489 and .462836→.462871. At fixed full support it moved .688526→.688092 and .458607→.458692. Frozen endpoint changes alone offer little decision value here. The log loss on affected answers warrants preserving native geometry in a new fit, with uncertainty over whether its calibration gain would transfer.

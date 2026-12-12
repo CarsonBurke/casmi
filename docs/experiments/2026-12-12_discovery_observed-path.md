@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-path
-status: running
-result: unknown
+status: completed
+result: "39213/14. Products coupled .719606 vs hazard .696445 on 1,438 (+.02316 simultaneous [.00905,.03727]), history 85/15 .474530 vs .462836 (+.01169 [−.01765,.04104]). Independent .718066 and .481198."
 topics: inverse, architecture, eval-protocol, dev-panels, formula-adduct
 code: scripts/discovery/observed_event_direct*.py, scripts/discovery/observed_event_grade.py, tests/test_discovery_observed_event_direct.py
 scratch: data/tmp/discovery_observed_event_20261212/path_reader_issue/
@@ -26,3 +26,20 @@ Before issuing, the prospective control has 903 firsts at .627955 of 1,438, so 3
 ### 2026-12-12 · Driver lock
 
 39161 two fixtures passed, including exact overlap addressing on complete positions and 34 registered comparisons. Disk projections for both policies draw from the signed common K2 geometry and the same resolved K1 axis. The raw issuer reuses the fitted path_reader_issue and event_issue.increments without edits.
+
+### 2026-12-12 · Second boundaries transfer to raw observations
+
+39185 [sealed paths](../../data/tmp/discovery_observed_event_20261212/path_reader_issue/issue/receipt.json) 76458cd3b7a090858c13b32008bd05947340dcd9f85ae7c8545f8400e661c515 from 39151 cfe23ba5. Supports shared 88,947 and 146,790 owner–structure pairs over independent rebatching. At most 3 and 6 outputs per arm differed on these, max 7.63e−6 and RMS ≤3.68e−8. The real four graphs used 2.89s cold plus 3.52s total warm. 14.35 CPU-s, 2.92 GiB RSS, 2.07 anonymous, .868 device allocated and 1.65 reserved. The pre-run estimate substantially overcounted live activations at inference. 39213 [prospective](../../data/tmp/discovery_observed_event_20261212/path_reader_issue/prospective_grade.json) and 39214 [historical](../../data/tmp/discovery_observed_event_20261212/path_reader_issue/history_grade.json) used 14.22 and 16.28 CPU-s, at most 2.98 GiB RSS and 1.39 anonymous. Reproduced each signed control before assessing scores.
+
+| Policy | Paired | Hazard | Independent | Coupled | No ring | No chain | No pairs | Reversed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prospective full | .66612 | .68853 | .71142 | .71446 | .68294 | .69557 | .66880 | .70117 |
+| Prospective products | .67644 | .69644 | .71807 | .71961 | .69166 | .70292 | .67724 | .70654 |
+| Historical full | .44140 | .45861 | .48355 | .47652 | .45181 | .45129 | .42050 | .46906 |
+| Historical products | .44929 | .46284 | .48120 | .47453 | .44955 | .44672 | .42513 | .46798 |
+
+Products coupled gained .02316 [.00905,.03727] against hazard prospective and .01169 [−.01765,.04104] historical. Intervals are simultaneous across 34 family contrasts on each panel. Against independent, +.00154 [−.00456,.00765] and −.00667 [−.01680,.00346]. Neither panel resolves posterior feedback. On prospective products, removing rings cost .02795 [.01480,.04110], chains .01669 [.00578,.02759], both .04237 [.02697,.05777] and reversing orientation .01306 [.00300,.02313]. The orientation effect supports site-specific evidence even when masses and counts stay fixed. Independent's competitive result argues for testing whether conditional assignment improves the model beyond the extra observations.
+
+On products prospective 1,233 retained of 1,438, hazard→coupled moved firsts 903→943, paid 1,208→1,214, retained log loss 1.084→.966. Within-formula RR rose .71001→.73125, accounting for .02124 of .02316 net. The 1,367 train and v13 clear moved .69951→.72224. Enveda-180 .80357→.81534, GNPS .61154→.65446, MassBank .57310→.59290. On 38 Enveda natural products .59062→.64200 coupled or .66092 independent. On 381 historical C2 natural products .46165→.48785 or .49356, on 99 np250 .57773→.60062 or .62240. These overlapping subgroups are descriptive. The exposed panels do not establish a leaderboard forecast.
+
+Historical products retained 519 of 845 and charged all 238 erased answers zero. Hazard→coupled net +10 firsts, but retained log loss 2.456→2.678. Historical heavy550_notwin n=79 regressed .53955→.47257 coupled or .49735 independent. There, independent kept within-formula RR .64056→.64109 while the oracle that moves the answer to its best existing formula score fell .75063→.69032. Likewise on historical C1 n=48, .58140→.53512 independent despite within-formula .62640→.63425. Investigate transfer of *absolute* evidence across formulas separately from the reader's improved ordering.
