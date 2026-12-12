@@ -945,6 +945,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         k_top_frac=float(args.k_top_frac),
         k_grad_truth_policy=str(args.k_grad_truth_policy),
         k_grad_estimator=str(args.k_grad_estimator),
+        matched_k_grad_replay=bool(args.matched_k_grad_replay),
         cleavage_mode=str(args.cleavage_mode),
         frag_post_dim=int(args.frag_post_dim),
         identical_numerics=not bool(args.no_identical_numerics),
@@ -973,6 +974,13 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
         temperature=float(args.temperature),
     )
     return pf_cfg, j_cfg
+
+
+def _numerics_probe(model, val_bags, ms, spectra, *, batch_size, max_auroc, seed, amp_bf16):
+    return audit_k_grad_numerics_parity(
+        model, val_bags[:max(1, min(4, batch_size))], ms, spectra,
+        max_auroc=max_auroc, seed=seed + 1, amp_bf16=amp_bf16,
+    )
 
 
 def run_joint_validation_gates(
@@ -1021,15 +1029,9 @@ def run_joint_validation_gates(
             batch_size=batch_size,
             score_override=val_scores["cleared_ll_phys"],
         )
-        probe_bags = val_bags[: min(len(val_bags), max(1, min(4, batch_size)))]
-        k_grad_res = audit_k_grad_numerics_parity(
-            m,
-            probe_bags,
-            ms,
-            spectra,
-            max_auroc=k_grad_max_auroc,
-            seed=seed + 1,
-            amp_bf16=amp_bf16,
+        k_grad_res = _numerics_probe(
+            m, val_bags, ms, spectra, batch_size=batch_size,
+            max_auroc=k_grad_max_auroc, seed=seed, amp_bf16=amp_bf16,
         )
         out = {
             "eval": eval_res,
@@ -1138,6 +1140,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Hybrid K_grad / K_nograd & joint interface ablation axes
     p.add_argument("--k-total", type=int, default=128)
     p.add_argument("--k-grad", type=int, default=32)
+    p.add_argument(
+        "--matched-k-grad-replay", action="store_true",
+        help="Forensic reference. Replay serving chunks with gradients before applying the sampled Jacobian mask.",
+    )
+    p.add_argument(
+        "--audit-k-grad-numerics-only", action="store_true",
+        help="Replay the validation numerics probe from --init-joint-ckpt and exit before optimizer construction.",
+    )
     p.add_argument(
         "--cleavage-mode", choices=("off", "aligned", "independent"), default="off",
         help="Propagate evidence across candidate cleavage sites, or break cross-ion alignment in the matched null.",
@@ -1290,6 +1300,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         )
     _seed_everything(int(args.seed))
 
+    if args.audit_k_grad_numerics_only and (not args.init_joint_ckpt or not args.val_bags):
+        parser.error("--audit-k-grad-numerics-only requires --init-joint-ckpt and --val-bags")
     device = torch.device(args.device)
     use_bf16 = (not args.no_bf16) and (device.type == "cuda")
     out_dir = Path(args.out_dir)
@@ -1309,18 +1321,25 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             ms = raw_mc if isinstance(raw_mc, MolStore) else Heavy3CutMolStore(raw_mc)
     spectra = load_packed_spectra(args.spectra_store)
     forward_model = load_forward_checkpoint(args.forward_ckpt, device)
-    pf_cfg, j_cfg = build_configs_from_args(args)
+    if args.init_joint_ckpt:
+        jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False)
+    if args.audit_k_grad_numerics_only:
+        pf_cfg = BilateralPairformerConfig(**jck["pairformer_cfg"])
+        j_cfg = JointForwardPairformerConfig(
+            **{**jck["joint_cfg"], "matched_k_grad_replay": bool(args.matched_k_grad_replay)}
+        )
+    else:
+        pf_cfg, j_cfg = build_configs_from_args(args)
     model = JointForwardPairformerV33(forward_model, pf_cfg, j_cfg).to(device)
 
     # Capture frozen pretrain anchor BEFORE any fine-tuning or joint checkpoint overwrite.
     l2sp_anchor = (
         ForwardL2SPAnchor(model.forward_model, gnn_mult=j_cfg.l2sp_gnn_mult, device=device)
-        if (not j_cfg.freeze_forward and j_cfg.w_l2sp > 0.0)
+        if (not args.audit_k_grad_numerics_only and not j_cfg.freeze_forward and j_cfg.w_l2sp > 0.0)
         else None
     )
 
     if args.init_joint_ckpt:
-        jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False)
         _load_joint_start(model, jck)
 
     train_shards = list_bag_shards(args.train_bags)
@@ -1419,6 +1438,19 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             "train_truth_ik14s metadata in --forward-ckpt) so audit_train_truth_rival_bias covers Forward "
             "pretrain memorisation! Pass --allow-no-pretrain-truth-audit ONLY for tiny synthetic smoke tests."
         )
+
+    if args.audit_k_grad_numerics_only:
+        saved_args = jck["training_args"]
+        epoch = int(jck["epoch"])
+        seed = int(saved_args["seed"]) + epoch * 17
+        probe = _numerics_probe(
+            model, val_bags, ms, val_spectra, batch_size=int(saved_args["val_batch_size"]),
+            max_auroc=float(args.k_grad_max_auroc), seed=seed, amp_bf16=not args.no_bf16,
+        )
+        report = dict(checkpoint_epoch=epoch, probe_seed=seed + 1, k_grad_probe_auc=probe)
+        print(json.dumps({"event": "k_grad_numerics_only", **report}), flush=True)
+        (out_dir / "k_grad_numerics.json").write_text(json.dumps(report, indent=2))
+        return report
 
     if int(args.audit_hybrid_grad_parity) > 0 and int(args.epochs) <= 0:
         grad_bags = load_joint_bags(train_shards[0])

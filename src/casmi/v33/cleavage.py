@@ -15,6 +15,7 @@ import torch
 from torch import nn
 
 from casmi.fragments import MAX_ATOMS
+from casmi.kernels.gather import segment_pool
 
 
 def oriented_cut_codes(indexed: Mapping[str, torch.Tensor]) -> torch.Tensor:
@@ -51,6 +52,7 @@ class CleavageQueries:
     peak: torch.Tensor          # edge -> requested peak
     edge_prob: torch.Tensor     # P(row, channel | peak)
     out: torch.Tensor           # zeroed peak x (4 * max local axis) destination
+    stable: bool = False
 
     def accumulate(self, edge: torch.Tensor, fragment: torch.Tensor, frag_prob: torch.Tensor) -> None:
         """Each fragment distributes its conditional mass uniformly over its cuts.
@@ -70,6 +72,10 @@ class CleavageQueries:
         lose = base + width + code % MAX_ATOMS
         bond = base + width * (2 + directed % 2) + directed // 2
         dest = self.out.view(-1)
+        if self.stable:
+            index = torch.cat((keep.flatten(), lose.flatten(), bond.flatten()))
+            dest.add_(segment_pool(mass.repeat(3)[:, None], index, dest.numel())[:, 0])
+            return
         dest.index_add_(0, keep.flatten(), mass)
         dest.index_add_(0, lose.flatten(), mass)
         dest.index_add_(0, bond.flatten(), mass)

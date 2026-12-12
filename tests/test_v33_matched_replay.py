@@ -1,0 +1,156 @@
+"""Numerical reference for replaying a sampled Jacobian on the original Forward shapes."""
+
+from dataclasses import asdict, replace
+
+import numpy as np
+import pytest
+import torch
+from test_joint_forward_pairformer_v33 import toy_world as toy_world
+from test_v33_cleavage import _joint
+
+from casmi.v33 import joint_forward_pairformer as joint
+from casmi.v33.async_pack import prepack_joint_batch_host
+from scripts.v33 import train_joint_v33 as trainer
+
+
+def _case(world, *, estimator="subset", chunks=False):
+    model = _joint(world, "aligned")
+    model.joint_cfg = replace(
+        model.joint_cfg, matched_k_grad_replay=True, k_grad_estimator=estimator,
+        eval_max_pairs=1 if chunks else 320_000,
+    )
+    return model, (world["bags"][:1], world["ms"], world["packed"])
+
+
+def test_matched_shapes_and_independent_drift_guard(toy_world, monkeypatch):
+    model, args = _case(toy_world)
+    score = joint.score_bag_candidates_differentiable
+    shapes = []
+    corrupt_grad = False
+
+    def controlled(fwd, batch, matching, **kwargs):
+        out = score(fwd, batch, matching, **kwargs)
+        if not kwargs.get("likelihood_only"):
+            shapes.append((id(batch), int(batch["spec_valid"].sum()), torch.is_grad_enabled()))
+            # Simulate a shape-sensitive kernel, then inject a genuine same-shape bug.
+            if shapes[-1][1] != shapes[0][1] or (corrupt_grad and torch.is_grad_enabled()):
+                out["obs_h_post"] = out["obs_h_post"] + 0.5
+        return out
+
+    monkeypatch.setattr(joint, "score_bag_candidates_differentiable", controlled)
+    cfg = model.joint_cfg
+    model.joint_cfg = replace(cfg, matched_k_grad_replay=False)
+    with pytest.raises(RuntimeError, match="frag_post"):
+        model(*args)
+    assert shapes[0][1] > shapes[1][1]
+    shapes.clear()
+    model.joint_cfg = cfg
+    out = model(*args, return_debug=True)
+    assert len(shapes) == 2 and shapes[0][:2] == shapes[1][:2]
+    assert not shapes[0][2] and shapes[1][2]
+    assert out["pre_sub_max_abs_diff"] == out["pre_sub_max_rel_diff"] == 0
+    corrupt_grad = True
+    with pytest.raises(RuntimeError, match="frag_post"):
+        model(*args)
+
+
+def test_checkpointed_bf16_chunk_replay_keeps_selected_and_absent_sites(toy_world):
+    model, args = _case(toy_world, chunks=True)
+    args = ([joint.take_bag_candidates(args[0][0], np.array([0, 1]))], *args[1:])
+    model.joint_cfg = replace(model.joint_cfg, k_grad=1)
+    cfg = model.joint_cfg
+    packed = prepack_joint_batch_host(*args, cfg, model.pairformer.cfg, training=True, batch_seed=1)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = model(*args, prepacked_all=packed, return_debug=True)
+        loss, _ = joint.joint_v33_loss(out)
+    assert out["peak_is_absent"].any() and out["is_in_k_grad"].sum() == cfg.k_grad
+    assert out["pre_sub_max_abs_diff"] == out["pre_sub_max_rel_diff"] == 0
+    assert "pre_sub_field_cleavage" in out
+    loss.backward()
+    for module in (model.forward_model, model.pairformer.cleavage):
+        gradients = [p.grad for p in module.parameters() if p.grad is not None]
+        assert sum(g.abs().sum() for g in gradients) > 0
+    model.eval()
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        served = model(*args, return_debug=True)
+    for field in ("ll_fwd", "peak_ll", "attrib", "frag_post", "p_pred", "cleavage", "ll_phys"):
+        torch.testing.assert_close(out[field], served[field], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("estimator", ["subset", "importance_cv"])
+def test_matched_jacobian_agrees_with_compact_paths_including_missed_truth(toy_world, estimator):
+    model, args = _case(toy_world, estimator=estimator)
+    cfg = replace(model.joint_cfg, k_top_frac=0.0, k_grad=2)
+
+    # Construct a guaranteed miss without making the selector depend on truth.
+    with torch.no_grad():
+        probe = model(*args)
+    selected = joint.select_k_grad_indices(
+        probe["ll_fwd"], probe["cand_valid"], k_grad=2, k_top_frac=0, generator=torch.Generator().manual_seed(3),
+    )
+    missed = int((~selected[0]).nonzero()[0, 0])
+    args = ([replace(args[0][0], target=missed)], *args[1:])
+
+    def run(matched):
+        model.zero_grad(set_to_none=True)
+        model.joint_cfg = replace(cfg, matched_k_grad_replay=matched)
+        out = model(*args, generator=torch.Generator().manual_seed(3))
+        loss, _ = joint.joint_v33_loss(out)
+        loss.backward()
+        return out, {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    ordinary, grad = run(False)
+    matched, actual = run(True)
+    assert not ordinary["is_in_k_grad"][0, missed]
+    assert torch.equal(ordinary["is_in_k_grad"], matched["is_in_k_grad"])
+    assert grad.keys() == actual.keys()
+    for key in ("ll_fwd", "ll_total", "aux_nll_truth"):
+        torch.testing.assert_close(ordinary[key], matched[key])
+    for name in grad:
+        torch.testing.assert_close(actual[name], grad[name], atol=2e-5, rtol=2e-4, msg=name)
+
+
+def test_audit_exposes_per_field_drift_with_unmodified_gates(toy_world):
+    model, args = _case(toy_world)
+    report = joint.audit_k_grad_numerics_parity(model, toy_world["bags"][:2], *args[1:], amp_bf16=True)
+    assert report["matched_k_grad_replay"] and report["passed"]
+    assert {"cleavage", "ll_fwd", "attrib", "frag_post"} <= report["pre_sub_per_key"].keys()
+    assert all(x == {"abs": 0, "rel": 0} for x in report["pre_sub_per_key"].values())
+    assert report["pre_sub_max_rel_limit"] == 0.05
+    assert report["hybrid_max_abs_diff"] == 0
+    with pytest.raises(ValueError, match="Matched"):
+        replace(model.joint_cfg, fast_eval_kernels=True)
+
+
+def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_world, tmp_path, monkeypatch):
+    m, _ = _case(toy_world)
+    bags = toy_world["bags"]
+    torch.save({
+        "config": asdict(m.forward_model.cfg), "weights": m.forward_model.state_dict(),
+        "oof_exclusion": {"split_mode": "skeleton_disjoint_v1", "excluded_folds": [2, 3],
+                          "n_skeleton_folds": 4, "ik14_overlap": 0, "skel_overlap": 0},
+    }, tmp_path / "forward.pt")
+    torch.save({
+        "training_args": {"seed": 2026, "val_batch_size": 2}, "epoch": 5,
+        "joint_cfg": asdict(replace(m.joint_cfg, matched_k_grad_replay=False)),
+        "pairformer_cfg": asdict(m.pairformer.cfg), "ema_model_state_dict": m.state_dict(),
+    }, tmp_path / "joint.pt")
+    torch.save(toy_world["packed"], tmp_path / "spectra.pt")
+    for name, fold, rows in (("train", 0, bags[::2]), ("dev", 2, bags[1::2])):
+        torch.save({"bags": [replace(b, fold_id=fold) for b in rows]}, tmp_path / f"{name}.pt")
+    (tmp_path / "truth").write_text("IK14_00\nIK14_02\nIK14_05\n")
+    np.save(tmp_path / "ik14.npy", np.array([f"IK14_{i:02d}" for i in range(10)], dtype="S14"))
+    np.save(tmp_path / "skel.npy", np.arange(100, 110, dtype=np.uint64))
+    monkeypatch.setattr(trainer, "build_joint_v33_optimizers", lambda *a, **k: pytest.fail("started training"))
+    report = trainer.main([
+        "--forward-ckpt", str(tmp_path / "forward.pt"), "--init-joint-ckpt", str(tmp_path / "joint.pt"),
+        "--mol-store", str(toy_world["store_dir"]), "--spectra-store", str(tmp_path / "spectra.pt"),
+        "--train-bags", str(tmp_path / "train.pt"), "--val-bags", str(tmp_path / "dev.pt"),
+        "--train-truth-ik14-file", str(tmp_path / "truth"), "--isomers-dir", str(tmp_path),
+        "--allow-in-sample-forward-train", "--out-dir", str(tmp_path), "--device", "cpu",
+        "--audit-k-grad-numerics-only", "--matched-k-grad-replay",
+    ])
+    assert report["probe_seed"] == 2112 and report["checkpoint_epoch"] == 5
+    result = report["k_grad_probe_auc"]
+    assert result["matched_k_grad_replay"] and result["passed"] and result["hybrid_per_key"]["cleavage"] == 0
+    assert (tmp_path / "k_grad_numerics.json").is_file() and not (tmp_path / "last.pt").exists()

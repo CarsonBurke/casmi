@@ -74,7 +74,7 @@ from casmi.forward.physics_v5 import (
     segment_lse_2d,
     spec_denoise_keep_mask,
 )
-from casmi.kernels.gather import gather
+from casmi.kernels.gather import gather, segment_pool
 from casmi.kernels.match_lik import _compact_op
 from casmi.molstore import COMPUTED, GROUPS, MAX_K, MolStore
 from casmi.optim import Muon, _muon_update, _normuon_update
@@ -218,8 +218,11 @@ class JointForwardPairformerConfig:
     k_grad_estimator: str = "subset"
     cleavage_mode: str = "off"
     observations: str | None = field(default=None, kw_only=True)
+    matched_k_grad_replay: bool = False
 
     def __post_init__(self) -> None:
+        if self.matched_k_grad_replay and (not self.identical_numerics or self.fast_eval_kernels):
+            raise ValueError("Matched K_grad replay requires identical numerics and the same serving kernels")
         if self.cleavage_mode not in ("off", "aligned", "independent"):
             raise ValueError(f"Unknown cleavage_mode: {self.cleavage_mode!r}")
         if self.observations is not None:
@@ -347,6 +350,7 @@ def _check_hybrid_grid(
     grad: Mapping[str, torch.Tensor],
     selected: np.ndarray,
     sampled_rows: SampledGrid | None = None,
+    report: dict[str, torch.Tensor] | None = None,
 ) -> tuple[float, float]:
     """Check sampled candidate rows without expanding masks over peaks or latent channels."""
     groups: dict[tuple[int, torch.dtype], list[str]] = {}
@@ -370,7 +374,10 @@ def _check_hybrid_grid(
 
         names.extend(fields)
         stats.append(_replacement_drift(compact(exact), compact(grad)))
-    return _check_replacement_drift(names, torch.cat(stats))
+    per_field = torch.cat(stats)
+    if report is not None:
+        report.update(zip(names, per_field.unbind(), strict=True))
+    return _check_replacement_drift(names, per_field)
 
 
 def bitwise_value_replace_checked(
@@ -480,11 +487,23 @@ def take_bag_candidates(bag: JointBagSpec, indices: np.ndarray) -> JointBagSpec:
     )
 
 
+def _sum_rows(
+    values: torch.Tensor, index: torch.Tensor, size: int, stable: bool, *, presorted: bool = False,
+) -> torch.Tensor:
+    """The matched reference cannot use unordered floating-point CUDA atomics."""
+    if stable:
+        matrix = values[:, None] if values.ndim == 1 else values
+        pooled = segment_pool(matrix, index, size, presorted=presorted)
+        return pooled[:, 0] if values.ndim == 1 else pooled
+    return values.new_zeros((size, *values.shape[1:])).index_add_(0, index, values)
+
+
 def _safe_scatter_lse(
     src: torch.Tensor,
     index: torch.Tensor,
     size: int,
     valid: torch.Tensor | None = None,
+    *, stable: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Differentiable 1D grouped log-sum-exp with strictly finite backward on empty/invalid entries."""
     dev = src.device
@@ -504,7 +523,7 @@ def _safe_scatter_lse(
     m_safe = torch.where(has, m, torch.zeros_like(m)).detach()
     diff = torch.where(v, s32 - m_safe[idx], torch.zeros_like(s32))
     exp_v = torch.where(v, torch.exp(diff.clamp(max=0.0)), torch.zeros_like(s32))
-    sum_exp = torch.zeros((size,), device=dev, dtype=torch.float32).index_add_(0, idx, exp_v)
+    sum_exp = _sum_rows(exp_v, idx, size, stable)
     has_out = has & (sum_exp > 0.0)
     out = torch.where(
         has_out,
@@ -519,9 +538,10 @@ def _safe_scatter_softmax(
     index: torch.Tensor,
     size: int,
     valid: torch.Tensor | None = None,
+    *, stable: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Differentiable grouped softmax returning ``(weights (E,), lse (size,), has_valid (size,))``."""
-    lse, has = _safe_scatter_lse(logits, index, size, valid=valid)
+    lse, has = _safe_scatter_lse(logits, index, size, valid=valid, stable=stable)
     if logits.numel() == 0:
         return torch.zeros_like(logits, dtype=torch.float32), lse, has
     s32 = logits.float()
@@ -530,7 +550,7 @@ def _safe_scatter_softmax(
     lse_safe = torch.where(has, lse, torch.zeros_like(lse))
     diff = torch.where(v, (s32 - lse_safe[idx]).clamp(min=-60.0, max=0.0), torch.zeros_like(s32))
     w = torch.where(v, torch.exp(diff), torch.zeros_like(s32))
-    w_sum = torch.zeros((size,), device=s32.device, dtype=torch.float32).index_add_(0, idx, w)
+    w_sum = _sum_rows(w, idx, size, stable)
     w_norm = torch.where(v, w / w_sum[idx].clamp(min=1e-12), torch.zeros_like(w))
     return w_norm, lse, has
 
@@ -1449,6 +1469,7 @@ def _compute_channel_conditioned_row_col_states(
     n_items: int,
     d_fp: int,
     cleavage: CleavageQueries | None = None,
+    stable: bool = False,
 ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
     """Vectorized channel- & energy-conditioned posterior fragment states ``(u_h_proj, u_cuts, inv_idx)``.
 
@@ -1491,9 +1512,9 @@ def _compute_channel_conditioned_row_col_states(
     c_idx = u_col[u_idx]
 
     logits_exp = pair_chan_logit[p_idx, c_idx]
-    w_exp, _, _ = _safe_scatter_softmax(logits_exp, u_idx, n_u)
+    w_exp, _, _ = _safe_scatter_softmax(logits_exp, u_idx, n_u, stable=stable)
 
-    u_cuts = torch.zeros(n_u, device=dev, dtype=torch.float32).index_add_(0, u_idx, w_exp * fc_norm[p_idx]).clamp(0.0, 1.0)
+    u_cuts = _sum_rows(w_exp * fc_norm[p_idx], u_idx, n_u, stable, presorted=True).clamp(0.0, 1.0)
     if cleavage is None and h_slot_proj is None:
         return None, u_cuts, inv_idx
     fragment = pair_frag[p_idx]
@@ -1530,6 +1551,7 @@ def _evaluate_absent_from_state(
     dev = lp.device
     A = int(absent_inst.shape[0])
     h_slot_proj = chan_state.get("h_slot_proj")
+    stable = chan_state.get("stable", False)
     cuts = chan_state.get("cut_codes")
     site_out = {} if cuts is None else {"absent_cleavage": lp.new_zeros((A, chan_state["cleavage_width"]))}
     d_out_fp = int(d_fp) if h_slot_proj is not None else 0
@@ -1567,7 +1589,7 @@ def _evaluate_absent_from_state(
 
         ea_spec = absent_inst[ea_q].long()
         lp_abs_edge = lp[ea_row, ea_col] - z_s_safe[ea_spec]
-        q_abs, log_p_abs, has_abs = _safe_scatter_softmax(lp_abs_edge, ea_q, A)
+        q_abs, log_p_abs, has_abs = _safe_scatter_softmax(lp_abs_edge, ea_q, A, stable=stable)
         absent_p_pred = torch.where(
             has_abs,
             torch.exp(torch.where(has_abs, log_p_abs, torch.zeros_like(log_p_abs)).clamp(min=-40.0, max=0.0)),
@@ -1587,7 +1609,8 @@ def _evaluate_absent_from_state(
             chan_state["fc_norm"],
             n_items=n_items,
             d_fp=d_fp,
-            cleavage=CleavageQueries(cuts, ea_q, q_abs, site_out["absent_cleavage"]) if cuts is not None else None,
+            stable=stable,
+            cleavage=CleavageQueries(cuts, ea_q, q_abs, site_out["absent_cleavage"], stable) if cuts is not None else None,
         )
 
         a_ll_norm = torch.where(
@@ -1600,18 +1623,17 @@ def _evaluate_absent_from_state(
             (-torch.where(has_abs, log_p_abs, torch.zeros_like(log_p_abs))).clamp(-10.0, 10.0),
             torch.zeros((A,), device=dev, dtype=torch.float32),
         )
-        a_h2o = torch.zeros(A, device=dev, dtype=torch.float32).index_add_(0, ea_q, q_abs * is_h2o_lane[ea_col]).clamp(0.0, 1.0)
-        a_nl64 = torch.zeros(A, device=dev, dtype=torch.float32).index_add_(0, ea_q, q_abs * is_nl64_lane[ea_col]).clamp(0.0, 1.0)
-        a_cuts = torch.zeros(A, device=dev, dtype=torch.float32).index_add_(0, ea_q, q_abs * u_cuts_abs[inv_abs]).clamp(0.0, 1.0)
+        a_h2o = _sum_rows(q_abs * is_h2o_lane[ea_col], ea_q, A, stable).clamp(0.0, 1.0)
+        a_nl64 = _sum_rows(q_abs * is_nl64_lane[ea_col], ea_q, A, stable).clamp(0.0, 1.0)
+        a_cuts = _sum_rows(q_abs * u_cuts_abs[inv_abs], ea_q, A, stable).clamp(0.0, 1.0)
         qa_safe = q_abs.clamp(min=1e-7)
         a_ent_e = torch.where(q_abs > 1e-7, -q_abs * torch.log(qa_safe), torch.zeros_like(q_abs))
-        a_ent = torch.zeros(A, device=dev, dtype=torch.float32).index_add_(0, ea_q, a_ent_e).clamp(min=0.0)
+        a_ent = _sum_rows(a_ent_e, ea_q, A, stable).clamp(min=0.0)
         absent_attrib_6 = torch.stack((a_ll_norm, a_int_resid, a_h2o, a_nl64, a_cuts, a_ent), dim=-1)
         absent_attrib_6 = torch.where(has_abs[:, None], absent_attrib_6, torch.zeros_like(absent_attrib_6))
 
         if u_h_abs is not None:
-            absent_h_post = torch.zeros((A, d_fp), device=dev, dtype=torch.float32)
-            absent_h_post.index_add_(0, ea_q, q_abs.unsqueeze(-1) * u_h_abs[inv_abs])
+            absent_h_post = _sum_rows(q_abs.unsqueeze(-1) * u_h_abs[inv_abs], ea_q, A, stable)
             absent_h_post = torch.where(has_abs[:, None], absent_h_post, torch.zeros_like(absent_h_post))
         else:
             absent_h_post = torch.zeros((A, 0), device=dev, dtype=torch.float32)
@@ -1656,6 +1678,7 @@ def score_bag_candidates_differentiable(
     compact_ions: bool = False,
     grad_budget: GradBudget | None = None,
     cleavage_width: int = 0,
+    stable: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Run ONE differentiable ``ForwardPhysicsV5`` pass returning all bilateral & ``h_post`` tensors.
 
@@ -2055,6 +2078,7 @@ def score_bag_candidates_differentiable(
                 "pair_frag": pair_frag,
                 "h_slot_proj": h_slot_proj,
                 "fc_norm": fc_norm,
+                "stable": stable,
             }
             if cleavage_width:
                 chan_state["cleavage_width"] = cleavage_width
@@ -2091,9 +2115,9 @@ def score_bag_candidates_differentiable(
             )
             log_a = log_p_edge + log_gauss
             if likelihood_only:
-                log_u, matched = _safe_scatter_lse(log_a, ep_r, Q)
+                log_u, matched = _safe_scatter_lse(log_a, ep_r, Q, stable=stable)
             else:
-                q_edge, log_u, matched = _safe_scatter_softmax(log_a, ep_r, Q)
+                q_edge, log_u, matched = _safe_scatter_softmax(log_a, ep_r, Q, stable=stable)
 
                 u_h_obs, u_cuts_obs, inv_obs = _compute_channel_conditioned_row_col_states(
                     ei_r,
@@ -2106,7 +2130,8 @@ def score_bag_candidates_differentiable(
                     fc_norm,
                     n_items=n_items,
                     d_fp=d_fp,
-                    cleavage=CleavageQueries(chan_state["cut_codes"], ep_r, q_edge, obs_sites)
+                    stable=stable,
+                    cleavage=CleavageQueries(chan_state["cut_codes"], ep_r, q_edge, obs_sites, stable)
                     if obs_sites is not None else None,
                 )
 
@@ -2118,7 +2143,7 @@ def score_bag_candidates_differentiable(
                 obs_peak_explained = torch.where(matched, torch.sigmoid(safe_sig - peak_noise), torch.zeros_like(peak_noise))
                 obs_peak_matched = matched.float()
 
-                log_p_pred_obs, has_pp = _safe_scatter_lse(log_p_edge, ep_r, Q)
+                log_p_pred_obs, has_pp = _safe_scatter_lse(log_p_edge, ep_r, Q, stable=stable)
                 has_pp_ok = matched & has_pp
                 obs_p_pred = torch.where(
                     has_pp_ok,
@@ -2137,12 +2162,12 @@ def score_bag_candidates_differentiable(
                     (torch.log(w_safe.float().clamp(min=1e-6)) - torch.where(has_pp_ok, log_p_pred_obs, torch.zeros_like(log_p_pred_obs))).clamp(-10.0, 10.0),
                     torch.zeros_like(peak_noise),
                 )
-                p_post_h2o = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_h2o_lane[e_col]).clamp(0.0, 1.0)
-                p_post_nl64 = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * is_nl64_lane[e_col]).clamp(0.0, 1.0)
-                p_post_cuts = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, q_edge * u_cuts_obs[inv_obs]).clamp(0.0, 1.0)
+                p_post_h2o = _sum_rows(q_edge * is_h2o_lane[e_col], ep_r, Q, stable).clamp(0.0, 1.0)
+                p_post_nl64 = _sum_rows(q_edge * is_nl64_lane[e_col], ep_r, Q, stable).clamp(0.0, 1.0)
+                p_post_cuts = _sum_rows(q_edge * u_cuts_obs[inv_obs], ep_r, Q, stable).clamp(0.0, 1.0)
                 q_safe = q_edge.clamp(min=1e-7)
                 ent_edge = torch.where(q_edge > 1e-7, -q_edge * torch.log(q_safe), torch.zeros_like(q_edge))
-                p_post_ent = torch.zeros(Q, device=dev, dtype=torch.float32).index_add_(0, ep_r, ent_edge).clamp(min=0.0)
+                p_post_ent = _sum_rows(ent_edge, ep_r, Q, stable).clamp(min=0.0)
 
                 obs_attrib_6 = torch.stack(
                     (p_ll_norm, p_int_resid, p_post_h2o, p_post_nl64, p_post_cuts, p_post_ent), dim=-1
@@ -2150,8 +2175,7 @@ def score_bag_candidates_differentiable(
                 obs_attrib_6 = torch.where(matched[:, None], obs_attrib_6, torch.zeros_like(obs_attrib_6))
 
                 if u_h_obs is not None:
-                    obs_h_post = torch.zeros((Q, d_fp), device=dev, dtype=torch.float32)
-                    obs_h_post.index_add_(0, ep_r, q_edge.unsqueeze(-1) * u_h_obs[inv_obs])
+                    obs_h_post = _sum_rows(q_edge.unsqueeze(-1) * u_h_obs[inv_obs], ep_r, Q, stable)
                     obs_h_post = torch.where(matched[:, None], obs_h_post, torch.zeros_like(obs_h_post))
                 else:
                     obs_h_post = torch.zeros((Q, 0), device=dev, dtype=torch.float32)
@@ -2164,7 +2188,7 @@ def score_bag_candidates_differentiable(
             obs_attrib_6 = torch.zeros((Q, ATTRIB_DIM), device=dev, dtype=torch.float32)
             obs_h_post = torch.zeros((Q, d_fp if h_slot_proj is not None else 0), device=dev, dtype=torch.float32)
 
-        spec_ll = torch.zeros(S, device=dev, dtype=torch.float32).index_add_(0, ps_long, w_safe.float() * obs_peak_ll)
+        spec_ll = _sum_rows(w_safe.float() * obs_peak_ll, ps_long, S, stable, presorted=presorted)
         spec_ll = torch.where(full["spec_valid"].bool(), spec_ll, torch.zeros_like(spec_ll))
 
         smooth_log_m, unmatched_mass = forward_model.censored_absence_score(
@@ -3042,6 +3066,8 @@ class JointForwardPairformerV33(nn.Module):
             self.register_buffer("_fresh_observations_v1", torch.ones(1))
         if jc.k_grad_estimator != "subset" and forward_model.cfg.dropout:
             raise ValueError("Importance sampling requires deterministic Forward scores (dropout=0)")
+        if jc.matched_k_grad_replay and forward_model.cfg.dropout:
+            raise ValueError("Matched K_grad replay requires deterministic Forward scores (dropout=0)")
 
         # Ensure BilateralPairformerV33 matches joint_cfg.frag_post_dim seamlessly!
         if pairformer_cfg.frag_post_dim != jc.frag_post_dim:
@@ -3123,12 +3149,13 @@ class JointForwardPairformerV33(nn.Module):
             coords[:, 0], coords[:, 1] * C_max + coords[:, 2], scan_counts[coords[:, 1]],
         ))).to(device, non_blocking=True).unbind()
         for key in ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m"):
-            reduced = torch.zeros(B * C_max, device=device, dtype=torch.float32)
             if cand_map:
                 values = fwd_out[key][inst_ids]
                 if key == "unmatched_mass":
                     values = values / scan_div.float()
-                reduced.index_add_(0, bc_flat, values)
+                reduced = _sum_rows(values, bc_flat, B * C_max, self.joint_cfg.matched_k_grad_replay)
+            else:
+                reduced = torch.zeros(B * C_max, device=device, dtype=torch.float32)
             reduced = reduced.view(B, C_max)
             if into is None:
                 grid[key] = reduced
@@ -3254,6 +3281,7 @@ class JointForwardPairformerV33(nn.Module):
             and eff_k_grad > 0
         )
         full_grad_mode = run_fwd_with_grad and (eff_k_grad >= max_valid_cands)
+        matched = run_fwd_with_grad and jc.matched_k_grad_replay
 
         use_absent = bool(pc.use_absent_peaks and jc.max_absent_peaks > 0)
         is_in_k_grad = torch.zeros((B, C_max), device=dev, dtype=torch.bool)
@@ -3261,6 +3289,7 @@ class JointForwardPairformerV33(nn.Module):
         truth_ll_control = None
         pre_sub_max_abs = 0.0
         pre_sub_max_rel = 0.0
+        drift_report = {} if return_debug else None
 
         observed_counts = np.asarray([oi["n_obs"] for oi in obs_infos], dtype=np.int64)
 
@@ -3270,7 +3299,7 @@ class JointForwardPairformerV33(nn.Module):
             return peak_edges(cand_map_sub, abs_infos_list, dev, observed_counts=observed_counts)
 
         grad_budget = None
-        if run_fwd_with_grad:
+        if run_fwd_with_grad and not matched:
             # One allowance covers the selected pass and any retained
             # auxiliary graph. The all-candidate no-grad pass spends none.
             if jc.grad_reuse_bytes:
@@ -3302,7 +3331,7 @@ class JointForwardPairformerV33(nn.Module):
                 independent_atoms = grid["cleavage_atoms"]
             P_max = grid["peak_ll"].shape[-1]
             aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
-        elif not run_fwd_with_grad:
+        elif not run_fwd_with_grad or matched:
             # Peak selection remains a whole-slate operation. Keep earlier
             # scores only within this call and the additional byte budget.
             # Replay overflow chunks with unchanged batch shapes and order.
@@ -3324,13 +3353,36 @@ class JointForwardPairformerV33(nn.Module):
                     self.forward_model, chunk, matching, edges=meta["edges_cap"], hits=jc.hits,
                     frag_post_proj=_fragment_slot_moments, frag_post_dim=moment_dim,
                     cleavage_width=cleavage_width,
+                    stable=jc.matched_k_grad_replay,
                     identical_numerics=mode1_ident, return_absent_state=use_absent and not discovery_only,
                     discovery_only=discovery_only, compact_ions=True,
                 )
 
+            def _write_chunk(full_out, meta, cand_map, queries, *, into=None):
+                a_inst, a_mz, a_qmap = queries
+                if a_qmap:
+                    full_out.update(
+                        _evaluate_absent_from_state(
+                            full_out["row_log_p_det"], full_out["row_item_valid"],
+                            full_out["row_ion_mz"], full_out["row_spec"], full_out["z_s_safe"],
+                            full_out["absent_chan_state"], full_out["log_range_f"],
+                            a_inst, a_mz, n_items=self.forward_model.n_items, d_fp=moment_dim,
+                            tol_da=jc.absent_tol_da, ppm_tol=jc.absent_ppm_tol,
+                        )
+                    )
+                return self._scatter_subset_to_grid(
+                    full_out, meta, cand_map, obs_infos, abs_infos, a_qmap,
+                    B=B, C_max=C_max, P_max=P_max, n_scans_per_bag=n_scans_per_bag, d_fp=moment_dim, device=dev,
+                    into=into,
+                )
+
+            def _replay_chunk(chunk, matching, meta, cand_map, queries):
+                return _write_chunk(_score_chunk(chunk, matching, meta), meta, cand_map, queries)
+
+            live_grid = None
             with torch.no_grad():
                 # A training-mode Forward may use dropout. Never elide an RNG draw.
-                free_bytes = 0 if self.forward_model.training else jc.eval_reuse_max_bytes
+                free_bytes = 0 if self.forward_model.training or matched else jc.eval_reuse_max_bytes
                 deferred = {}
                 previous_ions = []
                 if use_absent:
@@ -3353,7 +3405,8 @@ class JointForwardPairformerV33(nn.Module):
                     else:
                         chunk, matching, meta = _pack_chunk(lo, hi)
                         full_out = _score_chunk(chunk, matching, meta)
-                        del chunk, matching
+                        if not matched:
+                            del chunk, matching
                     if index == 0:
                         abs_infos = self._discover_all_bags_absent(
                             eff_bags, spectra, bag_scans, bag_cands, bag_fids, cand_scan_inst_per_bag,
@@ -3364,29 +3417,56 @@ class JointForwardPairformerV33(nn.Module):
                     cand_map = all_cand_map if len(chunks) == 1 else [
                         (inst - lo, bi, ci, si) for inst, bi, ci, si in all_cand_map[lo:hi]
                     ]
-                    a_inst, a_mz, a_qmap = _build_absent_queries_for_subset(cand_map, abs_infos)
-                    if a_qmap:
-                        full_out.update(
-                            _evaluate_absent_from_state(
-                                full_out["row_log_p_det"], full_out["row_item_valid"],
-                                full_out["row_ion_mz"], full_out["row_spec"], full_out["z_s_safe"],
-                                full_out["absent_chan_state"], full_out["log_range_f"],
-                                a_inst, a_mz, n_items=self.forward_model.n_items, d_fp=moment_dim,
-                                tol_da=jc.absent_tol_da, ppm_tol=jc.absent_ppm_tol,
-                            )
-                        )
-                    grid = self._scatter_subset_to_grid(
-                        full_out, meta, cand_map, obs_infos, abs_infos, a_qmap,
-                        B=B, C_max=C_max, P_max=P_max, n_scans_per_bag=n_scans_per_bag, d_fp=moment_dim, device=dev,
-                        into=grid,
-                    )
+                    queries = _build_absent_queries_for_subset(cand_map, abs_infos)
+                    grid = _write_chunk(full_out, meta, cand_map, queries, into=grid)
                     del full_out
+                    if matched:
+                        # Keep the reference independent. Replay the very same
+                        # packed shapes (including nonselected rows), then mask
+                        # the Jacobian. Checkpoint the whole chunk to avoid
+                        # retaining all slates' Forward activations at once.
+                        with torch.enable_grad(), torch.autocast(
+                            dev.type, enabled=torch.is_autocast_enabled(dev.type),
+                            dtype=torch.get_autocast_dtype(dev.type), cache_enabled=False,
+                        ):
+                            partial = rematerialize(
+                                _replay_chunk, chunk, matching, meta, cand_map, queries,
+                                use_reentrant=False, preserve_rng_state=False,
+                            )
+                            if live_grid is None:
+                                live_grid = partial
+                            else:
+                                live_grid = {k: live_grid[k] + v for k, v in partial.items()}
+                        del partial, chunk, matching
                 assert grid is not None
             if replay is not None:
                 if independent_atoms is not None:
                     grid["cleavage_atoms"] = independent_atoms
                 replay.insert(grid, abs_infos)
-            aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
+            if matched:
+                assert live_grid is not None
+                selected_cpu, weight_cpu = _sample_k_grad_rows(
+                    grid["ll_fwd"], cand_valid_cpu, k_grad=eff_k_grad, k_top_frac=jc.k_top_frac,
+                    generator=generator, importance=jc.k_grad_estimator != "subset",
+                )
+                is_in_k_grad = selected_cpu.to(dev, non_blocking=True)
+                pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(
+                    grid, live_grid, selected_cpu.numpy(), report=drift_report,
+                )
+                weight = is_in_k_grad if weight_cpu is None else weight_cpu.to(dev, non_blocking=True)
+                for name, sampled in live_grid.items():
+                    if sampled.requires_grad:
+                        scale = weight.view(B, C_max, *([1] * (sampled.ndim - 2)))
+                        grid[name] = _BitwiseValueReplace.apply(grid[name], sampled, scale)
+                # The full shape already contains every missed truth. Only
+                # supervised losses may use its unsampled derivatives.
+                aux_nll_truth = self._compute_truth_nll(live_grid["ll_fwd"], target_t, cand_valid)
+                if jc.k_grad_estimator == "importance_cv":
+                    truth = torch.arange(C_max, device=dev) == target_t[:, None]
+                    diff = (live_grid["ll_fwd"] - grid["ll_fwd"]) * self.pairformer.fwd_scale.detach()
+                    truth_ll_control = torch.where(truth & cand_valid, diff - diff.detach(), 0.0)
+            else:
+                aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
 
         elif full_grad_mode:
             # --- Mode 2: Full-Grad (EXACTLY ONE grad Forward pass over all K_total -> exact 0.0 serve parity!) ---
@@ -3578,7 +3658,9 @@ class JointForwardPairformerV33(nn.Module):
             # Validate every field before substituting any value. A single host
             # read covers the entire slate, including the fragment posterior.
             if subset is not None:
-                pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(grid_ng, grid_g, g_mask_cpu, subset)
+                pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(
+                    grid_ng, grid_g, g_mask_cpu, subset, report=drift_report,
+                )
                 grid = {name: subset.route(grid_ng[name], sampled) for name, sampled in grid_g.items()}
             else:
                 grid = {}
@@ -3742,6 +3824,8 @@ class JointForwardPairformerV33(nn.Module):
             result["peak_valid"] = static["peak_valid"]
             result["pre_sub_max_abs_diff"] = torch.tensor(pre_sub_max_abs, device=dev, dtype=torch.float32)
             result["pre_sub_max_rel_diff"] = torch.tensor(pre_sub_max_rel, device=dev, dtype=torch.float32)
+            for name, stats in drift_report.items():
+                result[f"pre_sub_field_{name}"] = stats
         return result
 
     @staticmethod
@@ -4127,6 +4211,7 @@ def audit_k_grad_numerics_parity(
                     frag_post_dim=moment_dim,
                     cleavage_width=cleavage_width,
                     identical_numerics=jc.identical_numerics,
+                    stable=jc.matched_k_grad_replay,
                     absent_inst=a_inst,
                     absent_mz=a_mz,
                     absent_tol_da=jc.absent_tol_da,
@@ -4155,6 +4240,8 @@ def audit_k_grad_numerics_parity(
         pre_sub_abs = 0.0
         pre_sub_rel = 0.0
         pre_sub_passed = True
+        pre_sub_fields = {}
+        hybrid_fields = {}
         pre_sub_abs_lim = 1e-2 if use_bf16 else (1e-4 if dev.type == "cuda" else 1e-5)
         pre_sub_rel_lim = 0.05 if use_bf16 else 1e-3
         if bags:
@@ -4173,6 +4260,10 @@ def audit_k_grad_numerics_parity(
                     o_srv = joint_model(probe_b, ms, spectra, return_debug=True)
             pre_sub_abs = float(o_hyb["pre_sub_max_abs_diff"].item()) if "pre_sub_max_abs_diff" in o_hyb else 0.0
             pre_sub_rel = float(o_hyb["pre_sub_max_rel_diff"].item()) if "pre_sub_max_rel_diff" in o_hyb else 0.0
+            fields = {k.removeprefix("pre_sub_field_"): v for k, v in o_hyb.items() if k.startswith("pre_sub_field_")}
+            if fields:
+                stats = torch.stack(list(fields.values())).tolist()
+                pre_sub_fields = {k: {"abs": a, "rel": r} for k, (a, r, _) in zip(fields, stats, strict=True)}
             # bitwise_value_replace_checked already fails closed if any element violates max(abs_lim, rel_lim * |x|).
             pre_sub_passed = bool(
                 math.isfinite(pre_sub_abs)
@@ -4180,10 +4271,14 @@ def audit_k_grad_numerics_parity(
                 and pre_sub_rel <= pre_sub_rel_lim
                 and (True if use_bf16 else pre_sub_abs <= pre_sub_abs_lim)
             )
-            for hk in ("ll_fwd", "ll_obs", "peak_ll", "p_pred", "attrib", "frag_post", "cleavage"):
-                if hk in o_hyb and hk in o_srv and o_hyb[hk].numel() > 0:
-                    hd = float((o_hyb[hk].detach().float() - o_srv[hk].detach().float()).abs().max().item())
-                    hybrid_diff = max(hybrid_diff, hd) if math.isfinite(hd) else math.inf
+            errors = {
+                k: (o_hyb[k].float() - o_srv[k].float()).abs().max()
+                for k in ("ll_fwd", "ll_obs", "peak_ll", "p_pred", "attrib", "frag_post", "cleavage")
+                if k in o_hyb and k in o_srv and o_hyb[k].numel()
+            }
+            if errors:
+                hybrid_fields = dict(zip(errors, torch.stack(list(errors.values())).tolist(), strict=True))
+                hybrid_diff = max(x if math.isfinite(x) else math.inf for x in hybrid_fields.values())
 
         X_probe = torch.cat([x for _, x in chunks], dim=1).flatten(0, 1).float().cpu().numpy()
         y_probe = np.concatenate((np.ones(n_inst, dtype=np.bool_), np.zeros(n_inst, dtype=np.bool_)), axis=0)
@@ -4202,11 +4297,14 @@ def audit_k_grad_numerics_parity(
         "passed": passed,
         "max_abs_diff": max_diff,
         "hybrid_max_abs_diff": hybrid_diff,
+        "hybrid_per_key": hybrid_fields,
         "pre_sub_max_abs_diff": pre_sub_abs,
         "pre_sub_max_rel_diff": pre_sub_rel,
         "pre_sub_max_abs_limit": pre_sub_abs_lim,
         "pre_sub_max_rel_limit": pre_sub_rel_lim,
         "pre_sub_passed": pre_sub_passed,
+        "pre_sub_per_key": pre_sub_fields,
+        "matched_k_grad_replay": jc.matched_k_grad_replay,
         "per_key_diff": per_key_diff,
         "probe_auroc": probe["cv_auroc"],
         "max_auroc_threshold": float(max_auroc),
