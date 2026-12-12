@@ -1,0 +1,72 @@
+# Forecasts, observations and decisions · 2026-12-11
+
+**I predict .508 public for Direct and .568 for the first complete redesign.** The public score to beat is still [v13's recorded .529](../release-audit-2026-12-11.md). No corresponding new public result exists. The extra digits let us score the predictions later. The historical [22-release replay](../experiments/2026-12-11_board_blind-replay.md) missed by .05286 RMS on held families. That test was on other predictors. It gives a sense of uncertainty, without validating the guesses here.
+
+## What will count
+
+| First eligible result | My point | My probability |
+|---|---:|---|
+| Direct, unchanged reader and proposal policies, raw-input serving parity | .508 public | 34% above .529 |
+| Joint reader and graph generator, fixed 845 development mix | .812 RR@25 | 65% above .800 |
+| Same redesign on the public board | .568 public | 72% above .529, 5% at least .650, 1% at least .700 |
+
+These are subjective forecasts. Compare the first complete implementation with the first row, without picking an unusually good checkpoint on this roster. If the implementation never qualifies, mark the public forecast unresolved. Record the actual result and absolute error even for a regression. Score each event as the square of the difference between its predicted probability and its outcome, one or zero. A submission depends on [release evidence](../release-audit-2026-12-11.md). An unresolved prediction is no reason to submit.
+
+The redesign has three jointly trained decisions.
+
+1. Compare candidate atoms, fragments, measured and missing ions across the whole retrieved set. Keep scan conditions and shared errors. Train the order on out-of-family search results including same-formula rivals. Give the model the native writer score as a control. An answer missing from search stays missing for grading and supervises the outside probability.
+2. Let the model write a graph from an empty start even when retrieval looks good. Keep more than one precursor explanation, permit missing atoms and ring closure, and supervise failed search branches on training cases. Also train seeded completion. Measure independent generation on real held searches without revealing the answer.
+3. Allocate positions across all distinct answers by their predicted chance to win after the new observations. Train with the candidates a wrong intervention displaces, including catalogue answers. Keep fixed-source-position reranking as a control. Use raw-to-final parity and a training-excluded evaluation for promotion.
+
+The [Protenix-inspired relation experiment](../experiments/2026-12-11_v35_relation.md) tested pair updates and recycling on compressed inputs. On strict transfer it lost .00448 relative to independent scoring. Repeating those layers alone would not implement this design. The [held-library spelling experiment](../experiments/2026-12-11_discovery_canonical-grade.md) supports keeping the writer evidence separate long enough to compare its preference against specific rivals.
+
+## Predicted gains on the known development population
+
+Each line starts with a different debit from the [845-owner ledger](../experiments/2026-12-11_board_loss-atlas.md). Measure gross rank improvements on retained keys, gross regressions separately, and new answer credit by the first stage that originally dropped the key. When several rival groups outrank a retained key, use the original ledger's fractional attribution. Hold that attribution fixed when splitting the recovered credit. No term here is a measured improvement.
+
+| Source of lost credit | Available | My predicted recovery | Credit |
+|---|---:|---|---:|
+| Same formula, same source | .08798 | 16% of rank loss | +.01408 |
+| Same formula, catalogue vs generated | .04764 | 20% of rank loss | +.00953 |
+| Other formula | .01604 | 12% of rank loss | +.00192 |
+| Offered but outside the shortlist | .03053 | Admit 45% at .20 mean RR | +.00275 |
+| Excluded by a filter | .00280 | Admit 50% at .30 | +.00042 |
+| No original structure offer | .02780 | Admit 20% at .28 | +.00156 |
+| Existing credit at risk | .78721 | Lose .7% | −.00551 |
+
+**Total .787209 + .025530 + .004724 − .005510 = .811953.** The two same-formula terms account for 78% of gross gains. That is the main bet. Of [141 cases that Direct lost to fitted v13](../solution-loss-map-2026-12-11.md), 125 already contained the answer in both lists. Among [71 shared masked NP answers](../experiments/2026-12-11_discovery_c3-survival.md), 42 of 43 non-winners lost to a catalogue rival of the same formula. Conversely, [free generation](../experiments/2026-12-11_discovery_free-grade.md) produced only one extra key beyond the old union across both new lists. The 20% recovery of never-offered answers needs a better generator.
+
+**Testable intermediate forecasts.** With the new reader and original 34,615 positions, I predict .80723 on 845 after regressions. On the same held-library 839 calculation used by [37820](../experiments/2026-12-11_discovery_canonical-grade.md), I predict that training directly on the competing choices gets **6 of 31 writer-only answers first** and **.650 masked RR**. The canonical writer alone got 13 first and its primary combined reader zero. On the original 238 masked cases I predict the independent graph route adds **three of the 13** formerly missing answers to the full union. These are judgments about specified interventions, separate from new data. Compare before seeing any test outcome. Two or fewer writer-only firsts would count against the decision objective. Recovering fewer than two of 13 would count against the graph proposal design. If combined net gains are below .010 on 845, the measured deficit to .812 must be explained with the table above before another forecast.
+
+## How I got the public numbers
+
+I averaged two anchors for Direct. The first discounts the [historical offline difference](../solution-loss-map-2026-12-11.md) to a quarter, giving .529 + .25 × (.787209 − .804810) = .5246. The second is the mean of the two [v31 releases](../experiments/2026-12-11_board_blind-replay.md), .491. Neither can account for selection and training contamination. I chose equal weights. Changing the historical v13 comparator to its raw-window emulation raises the Direct guess by .0030. Direct's hidden shortlist coverage is unknown. I predict .79. On this assumption, a .508 reader loses .282 to ordering and .210 to coverage.
+
+Transferring my fractional recoveries of 16.83% of ordering loss and 7.73% of missing-answer credit gives **.508 − .0036 + .0475 + .0162 ≈ .568**. At the same search performance, .650 needs **45.9%** of ordering loss recovered and .700 needs **63.6%**. The [earlier .588 calculation](../experiments/2026-12-11_discovery_optimum.md) assumed a .529 starting system and .105 credit per absent answer. That assumption changed after the new search and spelling controls. Neither hidden support nor transfer of these rates is identified. The [public rank study](../experiments/2026-12-11_board_target-premise.md) already rejects a simple change of class proportions as a full explanation.
+
+## Which predictions just failed?
+
+On the same exposed 839, hold out acquisition libraries at the last fit and exclude known contact families. N is full writer log probability. P is formula-only. All scores include misses. [Uniform registration](../experiments/2026-12-11_discovery_uniform.md) · [Canonical registration](../experiments/2026-12-11_discovery_canonical.md) · [Full error accounting](../experiments/2026-12-11_discovery_prediction-check.md).
+
+| Quantity | Common traversal prediction | Result | Training convention prediction | Result |
+|---|---:|---:|---:|---:|
+| Member N alone | .420 | .17264 | .373 | .36929 |
+| Masked N alone | .600 | .23713 | .533 | .62808 |
+| Masked NP P alone | .260 | .17428 | .302 | .37840 |
+| Joint held-library score | .784 | .78097 | .786 | .78190 |
+| Masked joint score | .622 | .61107 | .626 | .60306 |
+| Joint change from matched control | +.017 | +.01511 | +.005 | +.00022 |
+
+The controls were original and common traversal respectively, re-evaluated inside each matched batch. Mean absolute forecast error was .11863 and .03450. The corresponding unchanged baselines were .20791 and .13375. Each set got five of six directions right, with event Brier .11873 and .14230. These correlated observations do not establish calibration. **For the three combined scores in the second test, no change was much better than my predictions**, .00284 mean error against .01061. I overestimated how much likelihood gains would survive the final fit.
+
+Two other mistakes changed the direction of work.
+
+- I gave an 80% chance that freezing catalogue scores would avoid at least half the observed member damage. [97.8% remained](../experiments/2026-12-11_discovery_origin-density.md). Freezing actual positions [prevented every member rank change](../experiments/2026-12-11_discovery_generated-order.md) and improved masked RR by .00956 vs my .0127. Overall +.00143, simultaneous [−.00081,+.00368].
+- I expected 52 eligible same-formula answer pairs. The [actual 22](../experiments/2026-12-11_discovery_reciprocal-grade.md) came from 17 independent groups. The upper bound was 26. The writer assigned 21 correctly versus my 79% estimate, but got both individual choices right for 13. Removing candidate preference improved this to 15 and hurt ordering on nearby alternatives.
+
+Reproduce the arithmetic from pinned aggregates without a new grade.
+
+```sh
+.venv/bin/python -m scripts.discovery.model_forecast
+.venv/bin/python -m scripts.discovery.prediction_check
+```

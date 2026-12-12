@@ -27,3 +27,11 @@ Run aggregate script and synthetic fixtures under cpujob 2G one CPU 33s, minimum
 | .90 | .54270 | .59251 | .68121 | 30.5% | 44.0% |
 
 The final two columns use the middle admission and damage assumptions. None of the current development changes has earned those assumptions. [The 845-query experiment](2026-12-11_discovery_system-grade.md) in fact found no new hit. The [interactive member frontier](../reports/frontier-2026-12-11.html) uses a different partition, by catalogue membership. Do not equate absence from the catalogue with omission by the predictor.
+
+### 2026-12-11 · Point forecast before the new reader and graph refit
+
+The preceding table was a sensitivity analysis anchored to v13. Commit separately to a public forecast for the **first complete version** of Direct and one for the first joint model defined in the [scorecard](../reports/forecast-scorecard-2026-12-11.md). Direct .508, probability of exceeding v13 .34. Redesign .812 on the 845 development mix and .568 public, probabilities .72 above v13, .05 at or above .65 and .01 at or above .70. The public scores remain unobserved. No submission is justified by a forecast.
+
+I assign .79 support to the hidden Direct set. For the measured ranking costs, I predict .16 recovered within source at the same formula, .20 across source at the same formula, .12 on other formulas. Recover .45 of shortlist losses at .20 RR, .50 of filter losses at .30, .20 of never-offered losses at .28. Charge .007 of existing credit to regressions. The rates are judgmental. Grade the first conforming model, preserve all contradictions and report the result even if it is worse. The script reads the same small pinned aggregate as 37491, no further data. Estimate lower bound .03 CPU-s, .02 GiB and <1 CPU-s/.1 GiB. Tests use the incremental integration budget, zero GPU.
+
+The [calculator](../../scripts/discovery/model_forecast.py) gave .811953 on the known mix and .507800 and .567979 on the two hypothetical submissions. Gross ordering +.025530, new admissions +.004724 and existing damage −.005510 on the known mix. Public thresholds require 45.90% and 63.62% gross rank repair with the new baseline and lookup assumptions. Process .033 CPU-s and .021 GiB RSS.
