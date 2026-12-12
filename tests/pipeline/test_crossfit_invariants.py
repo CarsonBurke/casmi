@@ -76,3 +76,59 @@ def test_present_truth_rows_carry_the_truth_key():
     keys = np.array(t["key"].to_list())
     assert store.metric_keys(rows[in_store]).astype(str).tolist() == keys[in_store].tolist()
     assert cat.ext["metric_key"].to_numpy()[rows[~in_store] - cat.n].tolist() == keys[~in_store].tolist()
+
+
+@pytest.fixture(scope="module")
+def source():
+    from casmi.crossfit import lists
+
+    return lists.Lists()
+
+
+def test_lists_show_the_truth_only_when_catalogued_and_never_when_withheld(source):
+    t = source.table
+    rng = np.random.default_rng(0)
+    bags = np.sort(rng.choice(np.flatnonzero(source.usable & (t["domain"].to_numpy() == "timstof")), 600, replace=False))
+    scans, mass = source.view(bags, None)
+    for part in source.plan(bags, mass, 64, 200_000)[:6]:
+        plain = source.batch(bags[part], scans[part], mass[part])
+        held = source.batch(bags[part], scans[part], mass[part], np.ones(len(part), bool))
+        absent = source.truth_row[plain.bag] < 0
+        assert (plain.target[absent] < 0).all() and (held.target < 0).all()
+        listed = plain.target >= 0
+        assert (plain.rows[plain.target[listed]] == source.truth_row[plain.bag][listed]).all()
+        seen, hidden = plain.seen(), held.seen()
+        assert seen[np.flatnonzero(listed), plain.target[listed]].all()
+        assert not hidden[np.flatnonzero(listed), plain.target[listed]].any()
+        assert not (hidden & ~seen).any()
+        gone = seen & ~hidden
+        assert ((plain.skel[None, :] & plain.bit[:, None]) != 0)[gone].all()
+        assert (plain.fp == held.fp).all() and (plain.rows == held.rows).all()
+
+
+def test_fit_and_watch_bags_hold_no_held_fold_molecule(source, table):
+    import importlib.util
+
+    from casmi.crossfit import ROOT
+
+    spec = importlib.util.spec_from_file_location("train_scorer", ROOT / "scripts/crossfit/train_scorer.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fold, buffer = table["fold"].to_numpy(), table["buffer"].to_numpy()
+    for k in (0, 3):
+        train, watch = module.split(source, (k,))
+        used = np.r_[train, watch]
+        assert not np.intersect1d(train, watch).size
+        assert folds.fit_mask(fold, buffer, (k,))[source.mol_id[used]].all()
+        assert (source.fold[used] != k).all()
+        assert not np.isin(source.table["cluster"].to_numpy()[watch], source.table["cluster"].to_numpy()[train]).any()
+
+
+def test_cells_partition_the_roster(source):
+    t = roster.judged(source.table)
+    cells = roster.cell(t)
+    assert cells.null_count() == 0
+    parts = cells.str.split("|")
+    assert set(parts.list.get(0).unique()) == {"absent", "present"}
+    assert set(parts.list.get(1).unique()) == {"np", "other", "synth"}
+    assert not t.filter(pl.col("absent") & (pl.col("domain") == "timstof") & pl.col("np")).height

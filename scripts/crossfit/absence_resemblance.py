@@ -38,14 +38,14 @@ def measure(source: lists.Lists, bags: np.ndarray, mode: str, skeleton: np.ndarr
     n = source.cat.n
     size, nearest, mate = [], [], []
     for part in source.plan(bags, mass, MAX_BAGS, MAX_ROWS):
-        b = source.batch(bags[part], scans[part], mass[part], fit=True, withheld=np.full(len(part), mode == "withheld"))
+        b = source.batch(bags[part], scans[part], mass[part], np.full(len(part), mode == "withheld"))
         seen = b.seen()
         store = b.rows < n
         row_skel = np.zeros(len(b.rows), np.uint64)
         row_skel[store] = source.store_skel[b.rows[store]]
         ext = (b.rows >= n) & (b.rows < n + source.cat.x)
         row_skel[ext] = source.ext_skel[b.rows[ext] - n]
-        truth = np.where(source.truth_row[b.bag] >= 0, source.truth_row[b.bag], source.library_row[b.bag])
+        truth = source.truth_row[b.bag]
         for i in range(len(b.bag)):
             at = np.flatnonzero(seen[i] & (b.rows != truth[i]))
             size.append(len(at))
