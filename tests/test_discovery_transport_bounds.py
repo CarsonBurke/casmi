@@ -90,3 +90,66 @@ def test_cell_encoding_ignores_rank_and_mask_and_auc_excludes_relatives():
     assert len(np.unique(x, axis=0)) == 1
     stats = b.conditional_auc(x, f["masked"].to_numpy(), np.array([1, 1, 2]), np.array([0.4, 0.6, 0.6]))
     assert stats == {"pairs": 1, "masked": 1, "members": 1, "auc": 0.5}
+
+
+def test_repeated_family_weight_changes_both_means_and_target_mix():
+    from scripts.discovery.transport_bounds_precision import errors
+
+    x = np.array([[3], [3], [6], [3], [6], [6]])
+    y = np.array([[1.0], [0.0], [1.0], [0.0], [1.0], [0.0]])
+    src = np.arange(6) < 3
+    draws = np.array([[1.0, 1, 1, 1, 1, 1], [2, 1, 2, 4, 1, 2]])
+    answer = errors(x, src, ~src, y, draws)
+    np.testing.assert_allclose(answer[:, 0], [(0.5 + 2 - 1) / 3, (4 * (2 / 3) + 3 - 1) / 7])
+    with pytest.raises(ValueError, match="missing cell"):
+        errors(x, src & (x[:, 0] == 3), ~src, y, draws)
+    with pytest.raises(ValueError, match="invalid family draw"):
+        errors(x, src, ~src, y, draws * 0)
+
+
+def test_new_pair_preserves_ledger_and_reports_every_field(monkeypatch):
+    from scripts.discovery import transport_bounds_pair as cli
+
+    n = 845
+    ids = np.arange(n)
+    m = ids % 4 == 0
+    m[1:101:4] = True
+    assert m[:839].sum() == 235
+    selection = np.arange(n + 1) > 0
+    panel = pl.DataFrame({"uid": ids})
+    weights = pl.DataFrame(
+        dict(
+            family=ids,
+            eligible=ids < 490,
+            host=np.ones(n),
+            scans=3 + 3 * (ids % 3 == 0),
+            band=np.where((ids // 2) % 2, "at_most_348", "348_to_550"),
+            has_positive=np.ones(n, bool),
+            has_negative=np.zeros(n, bool),
+            multi_pmz=np.zeros(n, bool),
+        )
+    )
+    calls = []
+    scores = {}
+    for i, suffix in enumerate(cli.screen.ROW_NAMES.values()):
+        scores["control" + suffix] = np.full(n + 1, 0.25)
+        scores["trial" + suffix] = np.r_[0.0, np.full(n, 0.25 + i * 0.1)]
+
+    def recorded(data, a, b):
+        calls.append((data, a, b))
+        return panel, {}, scores, {"trial": {"cumulative": "tracked"}}
+
+    monkeypatch.setattr(cli.screen, "read_pair", recorded)
+    monkeypatch.setattr(cli.deltas, "exact_roster", lambda *_: (panel, {"c3": m, "v13_C1C2": ~m}, selection))
+    monkeypatch.setattr(cli.acquisition_replay, "frozen", lambda *_: weights)
+    monkeypatch.setattr(cli.purge, "exclusion", lambda *_: ids >= 839)
+    report = cli.analyze("data", "control", "trial")
+    assert calls == [("data", "control", "trial")]
+    assert report["bindings"]["trial"]["cumulative"] == "tracked" and not report["allow_promotion"]
+    for i, key in enumerate(cli.screen.ROW_NAMES):
+        assert report["host"]["joint"]["outcomes"][key] == pytest.approx(0.1 * i)
+        lo, hi = report["bounds"]["unrestricted"]["free"]["joint"][key]
+        np.testing.assert_allclose([lo, hi], [0.1 * i] * 2, atol=1e-9)
+    scores["control_clear"][2] = np.nan
+    with pytest.raises(ValueError, match="bad RR"):
+        cli.analyze("data", "control", "trial")
