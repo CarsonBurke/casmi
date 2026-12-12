@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: isomer-grade
-status: running
-result: unknown
+status: completed
+result: "TRAIN fold 0, true formula, all 18,038. RR@25 catalogue .52845 vs joint .50233, Δ+.02612 [.02164,.03062]. Contrast .51133. Nearest ≥.80 catalogue Δ+.01163 [−.01826,.03923] on 1,032."
 topics: inverse, retrieval-recall, eval-protocol, metric-key, shortcut-leakage
 code: scripts/discovery/isomer_grade*.py
 scratch: data/tmp/discovery_isomer_grade_20261211/
@@ -139,3 +139,57 @@ under its original 43s cap. Score receipt
 `e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb`,
 fit 562a17e0, 88,171,434 comparisons per arm, all finite. No answers
 or grades were supplied to the issuer. Proceed to the separate grade.
+
+### 2026-12-11 · Matched results
+
+[38066](../../data/tmp/discovery_isomer_grade_20261211/grade/grade.json),
+SHA256 d2df5e3798642d4b6be823bfaa7a940ef6b832fddf7d7bb71ad09a372196cd14.
+The 10,668 families contain 18,038 receiver owners. There are 17,592
+covered answers and 446 zeros. The 4,096 paired family bootstrap intervals
+condition on this catalogue and these fits.
+
+| Model | RR@25 | First | Recall@25 | Nearest win ≥.65 | Nearest win ≥.80 |
+|---|---:|---:|---:|---:|---:|
+| 37936 bits | .37385 | .26416 | .70656 | .62003 | .58430 |
+| 37936 joint | .50233 | .37770 | .83077 | .64864 | .57703 |
+| 38057 catalogue | .52845 | .40204 | .84671 | .64854 | .58866 |
+| 38057 contrast | .51133 | .38574 | .83546 | .64423 | .57025 |
+
+Primary contrast minus joint +.00899 [.00403,.01400], below the +.02367
+forecast. Catalogue minus joint +.02612 [.02164,.03062], 5,216 owners
+improved and 4,034 harmed. Contrast minus catalogue −.01713
+[−.02099,−.01332]. The new scoring form surrendered much of the
+catalogue training improvement.
+
+Close discrimination remains unresolved. Catalogue minus joint nearest
+win was −.00011 [−.01275,.01147] at ≥.65 (6,343 owners, 3,921 families)
+and +.01163 [−.01826,.03923] at ≥.80 (1,032 owners, 765 families).
+Contrast minus joint was −.00678 [−.03935,.02369] at ≥.80. Among those
+1,032, all-candidate RR@25 was .33264/.34541/.34510 for
+joint/catalogue/contrast. Keeping only close rivals gave
+.77378/.77674/.77054 and retaining only distant rivals gave
+.38214/.40261/.40252. My .588/.584 close-list prediction confused
+pair accuracy and reciprocal rank. Even with a single rival, a loss
+earns half credit on that restricted list. The prior .77378 was
+already available before the prediction. The expected advantage for
+contrast did not appear on either measure.
+
+On the 12,750 owners sharing their formula with another owner, the
+catalogue gain was +.02266 and the uniform within-formula permutation
+control improved +.00824. Excess over control increased +.01442,
+family sandwich [.01018,.01866]. Contrast's excess increased +.00043
+[−.00431,.00517]. The control tests correct spectrum assignment within
+formula, conditional on that subset. It cannot identify the source of
+any residual structure preferences or predict the public board.
+
+38064 took 28s in the scope, 23.28 process CPU-s, peak 2.464 GiB RSS,
+1.841 GiB anonymous and 3.001/3.410 GiB device allocated/reserved.
+The 22.51s scoring path included 6.95s summed reads and 2,540 tiles.
+The fixed grouping computed 234,695,464 rectangular positions per arm
+for 88,171,434 scored entries. Retaining this kernel kept the same
+accumulation order as the control. The two-row 705,371,472-byte tape has
+SHA256 a7429658d2ab455301cae29e2d96c290d65324fefd21a1133e84bd1bcf39ef89.
+38066 needed 3.275 process CPU-s, 1.469 GiB RSS, .424 GiB anonymous.
+The [paired mechanism assay](2026-12-11_discovery_isomer-mechanism.md)
+and subsequent matched controls read the published evidence. All outcomes
+are conditional TRAIN diagnostics with true formula provided.

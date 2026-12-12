@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: isomer-energy
-status: running
-result: unknown
+status: completed
+result: "38066. On 18,038 TRAIN owners with true formulas, catalogue alternatives lifted joint .50233 to .52845 [gain .02164,.03062]. Contrast .51133. No resolved nearest isomer improvement at similarity ≥.80."
 topics: inverse, training-recipe, neural-ranker, retrieval-recall
 code: src/casmi/inverse/isomer.py
 ---
@@ -19,3 +19,11 @@ Contrast changes how candidate evidence is represented. It ranks with separate l
 **Forecast before outcomes.** Joint baseline .50233. I predict catalogue .5310, contrast .5380, nearest ≥.80 pair accuracy .589 catalogue and .610 contrast, close-only RR difference +.009 for contrast versus joint. A gain on the overall catalogue read with no improvement against nearest rivals would point to broader selection gains. Use the matched lower-cost control to attribute observed changes. No leaderboard conversion. External judge and fit declare their own resources, exact bindings and paired inference.
 
 **Cost.** CPUjob 1 CPU 2G 31s, synthetic functional and gradient checks only. Estimate 1–6 CPU-s, .47 GiB RSS, minimum .8 CPU-s / .3 GiB for torch. No standalone GPU work here. Producer profiles train-only inputs under mlq and gpuscope. Initial allowance 195 GPU-s for two fits and a profile, judge 100 GPU-s, recorded separately.
+
+### 2026-12-11 · Representation, resource use and 38066 read
+
+[38043](2026-12-11_board_isomer-support.md) excluded 69,112 fitting identities exactly and issued 588,272 eligible catalogue rows over 18,957 composition groups. The draw covers 1.85% of the 31,766,682 eligible alternatives. There is one draw per group reused over all 24 epochs. Inclusion weighting estimates the mass of the eligible population for fixed scores independent of the draw. The model learns from those same observations. Neither the logarithm nor its gradient is unbiased. The method does not recover undiscovered local directions or all training positives left out under batch splitting.
+
+38042 passed six initial model tests. Profile 38049 measured ~.99 ms calculating derivatives of the entire candidate embedding against ~.043 ms on the learned block only. The actual feed-forward matrix multiplication stays intact. [Model](../../src/casmi/inverse/isomer.py) c4e0fed6 → 2c36e167. 38052 matched the dense gradient exactly on CPU in BF16 and FP32 in both treatments, ten tests passed, .35 GiB anon. Four scheduled negative widths reduced padded traffic from 26.2% to 6.6%. [38057](2026-12-11_discovery_isomer-fit.md) fit catalogue and contrast with their fixed 1,680 updates each in 28.25 seconds together including uploads. Fitted weights are disjoint from the receiver. Both treatments get the same schedule and prior. Channel normalization, learned weighting and residual factorization move jointly. A shared bit cancels algebraically in the explicit contrast score. A separately rounded BF16 score can still tie a near rival. Grading uses higher precision.
+
+[38066](2026-12-11_discovery_isomer-grade.md), true formula supplied, 88,171,434 observations in each treatment on 18,038 development TRAIN owners. Catalogue .528454 versus .5310 forecast. Contrast .511327 versus .5380. Joint .502333. Catalogue minus joint +.026121 [.02164,.03062] and contrast minus catalogue −.017126 [−.02099,−.01332] using paired family draws. First .40204 and recall@25 .84671 catalogue. Among 1,032 with similarity at least .80, nearest pair .58866 and .57025 vs predicted .589/.610, joint .57703. Catalogue minus joint +.01163 [−.01826,+.03923]. The gain is mostly removing distant alternatives. Incomplete close exposure and the heterogeneous drawing conventions matter. No basis to infer a leaderboard lift.

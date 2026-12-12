@@ -72,3 +72,15 @@ The submitted variant uses v13. Its within-formula combination and cross-channel
 The [first full-catalogue test](../experiments/2026-12-11_discovery_refit-model-catalogue.md) changed the conclusion from a small closed bank. On 18,038 family-excluded TRAIN queries given the true formula, median 2,948 candidates, a joint inverse reached .50233 versus .37385 for fingerprint-only. The closest alternatives expose the limitation. For 1,032 queries with a rival of similarity at least .80, nearest-rival victories were 57.70% vs 58.43%. Better removal of distant candidates explains the overall improvement there. These models had not been compared by the above 839-query audit.
 
 The [new energy model](../../src/casmi/inverse/isomer.py) begins with a spectrum and 9,216 structural features. Shared explicit bits cancel in the odds of two candidates, regardless of how many other bits they carry. The spectrum controls the weight of four fingerprint channels and eight learned structure channels. The [comparison design](../experiments/2026-12-11_discovery_isomer-energy.md) separates the effect of real negatives from this change in representation. Both models still need a supplied formula. Further work must restore uncertainty over formulas, preserve separate acquisitions, model fragment evidence for each structural difference and generate genuinely absent structures.
+
+### First matched test on real catalogue alternatives
+
+[38066](../experiments/2026-12-11_discovery_isomer-grade.md) holds the 18,038 queries, 446 misses and the 88,171,434 scoring pairs fixed. The two new models see 588,272 distinct sampled catalogue alternatives in training. The grading step uses all eligible catalogue candidates.
+
+| Training and representation | RR@25 | First | Recall@25 | Wins against closest rival at similarity ≥.80 |
+|---|---:|---:|---:|---:|
+| Original joint inverse | .50233 | .37770 | .83077 | .57703 |
+| Same representation with real catalogue alternatives | .52845 | .40204 | .84671 | .58866 |
+| Same alternatives with contrast representation | .51133 | .38574 | .83546 | .57025 |
+
+The simpler treatment gained .02612 [.02164,.03062]. Changing representation then cost .01713 [−.02099,−.01332] relative to that treatment. The closest-pair difference between the first two rows was +.01163 [−.01826,+.03923]. The model sees a fixed 1.85% of eligible non-fit structures in training. Correcting the sampled probability mass cannot reconstruct a discrimination it never saw. These results motivate testing which alternatives the learner actually sees. [History and why legacy weights cannot be reused](inverse-history-2026-12-11.md).

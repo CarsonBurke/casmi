@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: isomer-fit
-status: running
-result: unknown
+status: completed
+result: "38057. Two 1,680-step fit-only models in 28.25 s including upload. 38066 TRAIN catalogue RR@25 .52845 catalogue and .51133 contrast vs .50233 old joint on 18,038."
 topics: inverse, retrieval-recall, eval-protocol, training-recipe
 code: scripts/discovery/isomer_fit.py, tests/test_discovery_isomer_fit.py
 scratch: data/tmp/discovery_isomer_fit_20261211/
@@ -132,3 +132,48 @@ mlq submit --json --name discovery-isomer-profile-packed --cwd "$PWD" --priority
 scripts/host/cpujob --mem 3G --threads 2 --time-limit 32s --name discovery-isomer-fit-plan -- env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 POLARS_MAX_THREADS=2 .venv/bin/python -m scripts.discovery.isomer_fit plan
 mlq submit --json --name discovery-isomer-fit --cwd "$PWD" --priority 2 --memory 3G --cpus 1 --vram 12G --time-limit 46s --env XDG_RUNTIME_DIR=/run/user/$(id -u) --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus -- "$PWD/scripts/host/gpuscope" --mem 3G --vram 12 --time-limit 46s -- env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 POLARS_MAX_THREADS=1 "$PWD/.venv/bin/python" -u -m scripts.discovery.isomer_fit fit --pin 5096d9911fdda6fe5c348360dab384172b52c683cedad095ff0f94a8f46d8ee4 --sources 523a25606e2224985defb06e49b73a44c0cea66cb01a2d6e0e0cdcf6bc9495ad
 ```
+
+### 2026-12-11 · 38057 production package and 38066 paired test
+
+[Fit metadata](../../data/tmp/discovery_isomer_fit_20261211/fit/fit.json)
+SHA-256 562a17e0bb62d6205f2d82cabbc74d66d275b031cde732ae318f74182cf40b9b.
+[Both weights](../../data/tmp/discovery_isomer_fit_20261211/fit/weights.pt)
+4f5c38a4bfd522b706d83be69086e5f54b71732094404df8a7f35455a710a4c6.
+182,348,244 B complete package. The [producer](../../scripts/discovery/isomer_fit.py)
+uses panel_nested.Plan.fit and the exact fit-only physical schedule. The
+[model](../../src/casmi/inverse/isomer.py) trains with BF16 autocast at
+matrix contractions and FP32 loss reductions, like the earlier joint model.
+Nearby training logits may tie after the contraction. Issued scores use the
+separately declared numerical policy.
+
+Both arms completed 1,680 updates. Catalogue training sample loss
+4.79848 → .01078, contrast 4.82601 → .00862. Catalogue BCE ended at .05944,
+contrast .06014. Total elapsed including upload 28.25 s, 14.44 s and 11.42 s
+in optimizer loops. Scope 31.31 CPU-s, process 32.42 CPU-s. Anonymous peak
+1.88 GiB, charged memory 2.86 GiB and process RSS 3.22 GiB above the estimate.
+The source mappings contributed file-backed pages and mlq recorded 11,163
+memory.high reclaim events. Use the measured footprint to improve future
+streaming. Device peak allocated 2.90 GiB and reserved 9.55 GiB. gpulog
+sampled 213 W and 7.4 GiB max device on standalone samples, 414 W and 8.7
+GiB on samples shared with 38059. Those samples cannot isolate this job's
+average power. No evaluation outputs entered training.
+
+[38066](2026-12-11_discovery_isomer-grade.md) reported .528454 catalogue vs
+.502333 old joint on the labelled receiver formula, Δ+.02612 [.02164,.03062].
+Contrast .511327, Δ+.00899 [.00403,.01400]. My forecast underestimated
+catalogue by .01045 and overestimated contrast by .01267. A smaller sampled
+training loss for contrast did not indicate superior retrieval. Neither
+intervention resolved the closest (R2 ≥.80) pair comparison. Check whether
+the fitting sample ever contained those difficult competitors.
+
+### 2026-12-11 · Scope correction on the trusted input loader
+
+The preregistration overstated physical isolation of the receiver. The trusted
+[adapter](../../scripts/discovery/refit_model_data.py) invokes panel_targets.load(),
+which authenticates and materializes the complete approved TRAIN target package
+before selecting teacher rows. The structural and spectral collections similarly
+have full-TRAIN storage. A projected model input contains only the verified
+70,902 fitting owners. The full TRAIN package is accessible to trusted loading code.
+Fold 0 never enters the optimizer, fitting prior or feature statistics. The
+trainer performs no receiver scoring, grading or selection. The separate
+protected evaluation and reserve populations are outside these collections.
