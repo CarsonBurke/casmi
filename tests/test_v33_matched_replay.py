@@ -10,6 +10,7 @@ from test_v33_cleavage import _joint
 
 from casmi.v33 import joint_forward_pairformer as joint
 from casmi.v33.async_pack import prepack_joint_batch_host
+from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
 from scripts.v33 import train_joint_v33 as trainer
 
 
@@ -122,8 +123,37 @@ def test_audit_exposes_per_field_drift_with_unmodified_gates(toy_world):
         replace(model.joint_cfg, fast_eval_kernels=True)
 
 
-@pytest.mark.parametrize("paired", [False, True])
-def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_world, tmp_path, monkeypatch, paired):
+@pytest.mark.parametrize("matched", [False, True])
+def test_trainer_flag_round_trips_the_ema_serving_backend(toy_world, tmp_path, matched):
+    args = trainer.build_arg_parser().parse_args([
+        "--forward-ckpt", "f", "--spectra-store", "s", "--train-bags", "t", "--out-dir", "o",
+        "--k-total", "6", "--k-grad", "2", "--frag-post-dim", "16", "--cleavage-mode", "aligned",
+        "--max-scans-per-bag", "2", "--max-obs-peaks", "16", "--max-absent-peaks", "8",
+        *(["--matched-k-grad-replay"] if matched else []),
+    ])
+    _, cfg = trainer.build_configs_from_args(args)
+    assert cfg.matched_k_grad_replay is matched
+    model, batch = _case(toy_world)
+    model.joint_cfg = cfg
+    path = tmp_path / "ema.pt"
+    torch.save({
+        "adducts": toy_world["adducts"], "forward_cfg": asdict(model.forward_model.cfg),
+        "pairformer_cfg": asdict(model.pairformer.cfg), "joint_cfg": asdict(cfg),
+        "ema_model_state_dict": model.state_dict(),
+    }, path)
+    restored, _, meta = load_joint_v33_checkpoint(path, device="cpu")
+    assert meta["used_ema"] and restored.joint_cfg.matched_k_grad_replay is matched
+    assert restored.joint_cfg.fast_eval_kernels is (not matched)
+    if matched:
+        assert meta["fast_eval_kernels"] is False
+        with torch.no_grad():
+            expected, actual = model.eval()(*batch), restored(*batch)
+        for key in ("ll_fwd", "ll_phys", "ll_total"):
+            torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("paired,saved", [(False, False), (False, True), (True, False)])
+def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_world, tmp_path, monkeypatch, paired, saved):
     m, _ = _case(toy_world)
     bags = toy_world["bags"]
     torch.save({
@@ -133,7 +163,7 @@ def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_wo
     }, tmp_path / "forward.pt")
     torch.save({
         "training_args": {"seed": 2026, "val_batch_size": 2}, "epoch": 5,
-        "joint_cfg": asdict(replace(m.joint_cfg, matched_k_grad_replay=False)),
+        "joint_cfg": asdict(replace(m.joint_cfg, matched_k_grad_replay=saved)),
         "pairformer_cfg": asdict(m.pairformer.cfg), "ema_model_state_dict": m.state_dict(),
     }, tmp_path / "joint.pt")
     torch.save(toy_world["packed"], tmp_path / "spectra.pt")
@@ -149,7 +179,8 @@ def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_wo
         "--train-bags", str(tmp_path / "train.pt"), "--val-bags", str(tmp_path / "dev.pt"),
         "--train-truth-ik14-file", str(tmp_path / "truth"), "--isomers-dir", str(tmp_path),
         "--allow-in-sample-forward-train", "--out-dir", str(tmp_path), "--device", "cpu",
-        *(["--audit-k-grad-replay-pair"] if paired else ["--audit-k-grad-numerics-only", "--matched-k-grad-replay"]),
+        "--audit-k-grad-replay-pair" if paired else "--audit-k-grad-numerics-only",
+        *(["--matched-k-grad-replay"] if not saved and not paired else []),
     ])
     assert report["probe_seed"] == 2112 and report["checkpoint_epoch"] == 5
     if paired:

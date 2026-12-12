@@ -1150,7 +1150,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--k-grad", type=int, default=32)
     p.add_argument(
         "--matched-k-grad-replay", action="store_true",
-        help="Forensic reference. Replay serving chunks with gradients before applying the sampled Jacobian mask.",
+        help="Train with ordered reductions and serving-shaped Forward replay. K_grad selects the "
+             "ranking gradients. Each replay still scores every candidate in its serving chunk.",
     )
     p.add_argument(
         "--audit-k-grad-numerics-only", action="store_true",
@@ -1343,9 +1344,12 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False, mmap=args.audit_k_grad_numerics_only)
     if args.audit_k_grad_numerics_only:
         pf_cfg = BilateralPairformerConfig(**jck["pairformer_cfg"])
-        j_cfg = JointForwardPairformerConfig(
-            **{**jck["joint_cfg"], "matched_k_grad_replay": args.matched_k_grad_replay or args.audit_k_grad_replay_pair}
-        )
+        # Default to the saved numerical path. A paired diagnostic explicitly
+        # exercises both paths and must validate the stricter one up front.
+        saved_cfg = dict(jck["joint_cfg"])
+        if args.matched_k_grad_replay or args.audit_k_grad_replay_pair:
+            saved_cfg["matched_k_grad_replay"] = True
+        j_cfg = JointForwardPairformerConfig(**saved_cfg)
     else:
         pf_cfg, j_cfg = build_configs_from_args(args)
     model = JointForwardPairformerV33(forward_model, pf_cfg, j_cfg).to(device)
