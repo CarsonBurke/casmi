@@ -6436,3 +6436,9 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 - `data/tmp/discovery_atom_repriced_20261212/` 71,326,513 B, atom_lab repriced 72,152 conditional menus, held assay and 41755/57 exposure grade.
 - `data/tmp/discovery_atom_routing_20261212/` 64,746 B, atom_routing origin-restricted W1/H1/NP500 diagnostics comparing 41589, 41652, 41712 and 41740.
 - `data/tmp/discovery_reaction_memory_20261212/{density.npz,density.json,density_grade.json}` 19 MiB reaction_memory_density* 41758/60/64 six strict FIT/exposed axes. Separate {supplement,breadth,intensity,side}.json ~156 KiB aggregate isolated B4 training diagnostics only.
+
+- `data/tmp/discovery_inventory_inference_20261212/` 46,425,339 bytes. 41763 scripts.discovery.inventory_sources → 384,294 neutral open PubChem registration keys across 15 non-spectral alias sets. inventory_sim 41770, inventory_issue 41781 → inventory_grade 41783/85/86 and inventory_bound 41790–92. Includes development-only W1 censored, H1 and NP500 score tapes. No promotion.
+- `data/tmp/discovery_atom_mixedtriad_20261212/` 72,021,719 B, atom_lab mixedtriad K3 on mixed FIT menus, held assay and 41772/73 five exposed grades.
+- `data/tmp/discovery_atom_amplitude_20261212/` 24,733,025 B, atom_lab amplitude within-scan conditional pairs, 41776/78 five exposed grades, initializer for wager.
+- `data/tmp/discovery_atom_response_20261212/` 24,444,310 B, atom_lab response on augmented 136,622, atom_response_read 41782/84 deployment diagnostics on three menus only.
+- `data/tmp/discovery_atom_wager_20261212/` 24,733,916 B, atom_lab wager signed 23-way mixed FIT and 41794/95 exposed scores.
