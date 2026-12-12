@@ -2,7 +2,7 @@
 date: 2026-12-11
 line: discovery
 arm: refit-catalogue
-status: running
+status: completed
 result: "20,785,817 actual identity representatives support 88,171,434 comparisons. 17,592 of 18,038 TRAIN receivers have a verified metric witness, 446 miss, zero unresolved. No truth injection."
 topics: inverse, retrieval-recall, eval-protocol, metric-key, speed
 code: scripts/discovery/refit_catalogue.py, tests/test_discovery_refit_catalogue.py
@@ -70,3 +70,7 @@ The [cached RDKit reader](../../src/casmi/structure/pickled.py#L433) explains a 
 The synthetic graph `CC1CO1` exhibits the mechanism with RDKit 2026.03.3. Calling `casmi.inverse.fingerprint.fingerprint_mol` on the parsed fixture and on `Chem.RenumberAtoms(mol, list(range(mol.GetNumAtoms()))[::-1])` changes exactly indices 6395 (one to zero) and 6451 (zero to one) in the inverse count vector. Both lie in the final 1,024 torsion channels. The same check changes no counts for `C1CC1`, `CC1CCC1` and `CCO`. Thus the shared representation can depend on arbitrary atom numbering even without stereo or a different tautomer. The closure rule repeats the smallest-numbered ring atom at both ends, so permuting that choice can change its atom invariants. Its occurrence does not measure a score cost. A future comparison could mask the torsion family in both training and retrieval, or replace the closed-ring contribution by one canonicalized across the three choices. The current paired comparison preserves the existing feature law.
 
 Reader and cleanup convention. The sidecar proves the candidate grid independently of the answer ledger. The raw 23.95 GB matrix is a temporary expansion of existing stores. Reproducing the full experiment uses `python -m scripts.discovery.refit_catalogue_build publish` at a fresh root, verifies the content SHA above and issues fresh file-identity pins for that copy before use. Do not replace the existing ledger or reinterpret a digest from one inode as authenticating another.
+
+### 2026-12-11 · Additional consumers
+
+The [first consumer](2026-12-11_discovery_refit-model-catalogue.md) finished the matched comparison. Keep the identical signed temporary projection, order, witnesses and ledger in place for the requested comparison against the previous inverse and the associated isomer controls. No change to the original inputs. The [separate torsion correction](2026-12-11_discovery_refit-torsion.md) projects immutable v2 inputs in memory only.

@@ -240,3 +240,28 @@ Based on 38004 and 38015 expect 9–24 CPU-s (.0067 CPU-h), 1.4 GiB RSS.
 Floor 5 s and .8 GiB for transport, authenticated reads and paired ranks.
 No GPU. Require exact agreement with the original nearest hash and all
 matched full-list scores before interpreting any component.
+
+### 2026-12-11 · 38028 direct rival read
+
+38027 passed all 13 checks, including nearest ties and additive loss.
+38028 reproduced the complete nearest similarity digest and original full
+RR exactly at both thresholds. 9.80 CPU-s, 1.45 GiB RSS, .52 GiB peak
+anonymous. `near.json` SHA256
+`b909b1c51400c3f12f614224a0adbe58e6b899f7ced57289b1fc3a7143a971d8`.
+
+| Nearest Tanimoto | Rival count median / p90 | Nearest win joint / bits | Δ nearest [95%] | Δ near-only RR [95%] | Δ far-only RR |
+|---|---|---|---|---|---|
+| ≥.65, n=6,343 | 1 / 4 | .64864 / .62003 | +.02861 [.01531, .04191] | +.01885 [.01161, .02609] | +.10824 |
+| ≥.80, n=1,032 | 1 / 1 | .57703 / .58430 | −.00727 [−.04084, .02630] | −.00279 [−.01968, .01409] | +.07457 |
+
+The forecast pair delta +.03 at ≥.65 missed by −.00139. As expected,
+the change in complete RR is concentrated on distant alternatives. At ≥.65
+joint reduces loss by .09491 against the far set and .00552 against the
+near set. At ≥.80 its far improvement is .07182 and near loss increases by
+.00554 [−.00537, .01646]. This leaves the closest isomer discrimination
+unresolved even though the full retrieval comparison is favorable. The
+observed near differences describe this feature geometry and these fits,
+with the threshold chosen before full grade but the attribution after it.
+
+Keep `scores.f32` while the matched historical-method and close-isomer
+consumers are using it. Partial reports and orders total 3,637,362 bytes.
