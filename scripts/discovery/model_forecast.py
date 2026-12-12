@@ -52,6 +52,26 @@ def forecast(view):
     )
 
 
+def after_challenge(original, direct_development):
+    """37835 changed the gain assumption, leaving the original Direct anchor intact."""
+    from scipy.special import stdtr
+
+    slope = 0.25
+    scale = 0.05286
+    center = original["direct_public"] + slope * (original["development"] - direct_development)
+    # The t4 scale is a judgment informed by historical prediction errors.
+    return dict(
+        direct_public=original["direct_public"],
+        redesign_public=center,
+        public_per_development=slope,
+        subjective_t4_scale=scale,
+        redesign_probability_above={
+            f"{target:.3f}": float(stdtr(4, (center - target) / scale)) for target in (0.529, 0.650, 0.700)
+        },
+        allow_promotion=False,
+    )
+
+
 def main():
     from casmi.usage import process
 
@@ -61,8 +81,16 @@ def main():
     report = json.loads(raw)
     if report["allow_promotion"] is not False or report["views"]["exact"]["n"] != 845:
         raise ValueError("Different scope")
-    out = forecast(report["views"]["exact"])
-    print(json.dumps(dict(**out, usage=process()), indent=2, allow_nan=False))
+    exact = report["views"]["exact"]
+    original = forecast(exact)
+    revised = after_challenge(original, exact["scores"]["direct"])
+    print(
+        json.dumps(
+            dict(before_challenge=original, after_challenge=revised, usage=process()),
+            indent=2,
+            allow_nan=False,
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -30,3 +30,18 @@ def test_attribution_and_missed_answer_budget_are_disjoint():
     parts["unknown"] = parts.pop("same_formula_cross")
     with pytest.raises(ValueError, match="Unrecognized"):
         m.forecast(view)
+
+
+def test_revision_preserves_the_old_forecast_and_prices_only_the_increment():
+    original = dict(direct_public=0.5078, development=0.811953, redesign_public=0.567979)
+    revised = m.after_challenge(original, 0.787209)
+    assert original["redesign_public"] == 0.567979
+    assert revised["direct_public"] == original["direct_public"]
+    assert revised["redesign_public"] == pytest.approx(0.513986)
+    assert revised["redesign_probability_above"] == pytest.approx(
+        {"0.529": 0.395, "0.650": 0.031, "0.700": 0.012}, abs=0.0005
+    )
+    assert revised["allow_promotion"] is False
+    assert (
+        m.after_challenge(original, original["development"])["redesign_public"] == original["direct_public"]
+    )

@@ -18,7 +18,7 @@ The first prediction was .508 public for Direct and .568 for the first complete 
 | Joint reader and graph generator, fixed 845 development mix | .812 RR@25 | 65% above .800 |
 | Same redesign on the public board | .568 public | 72% above .529, 5% at least .650, 1% at least .700 |
 
-These are subjective forecasts. Compare the first complete implementation with the first row, without picking an unusually good checkpoint on this roster. If the implementation never qualifies, mark the public forecast unresolved. Record the actual result and absolute error even for a regression. Score each event as the square of the difference between its predicted probability and its outcome, one or zero. A submission depends on [release evidence](../release-audit-2026-12-11.md). An unresolved prediction is no reason to submit.
+These are subjective forecasts. Score each first qualifying implementation against its own forecast, without picking an unusually good checkpoint on this roster. If the implementation never qualifies, mark the public forecast unresolved. Record the actual result and absolute error even for a regression. Score each event as the square of the difference between its predicted probability and its outcome, one or zero. A submission depends on [release evidence](../release-audit-2026-12-11.md). An unresolved prediction is no reason to submit.
 
 The redesign has three jointly trained decisions.
 
@@ -42,11 +42,11 @@ Each line starts with a different debit from the [845-owner ledger](../experimen
 | No original structure offer | .02780 | Admit 20% at .28 | +.00156 |
 | Existing credit at risk | .78721 | Lose .7% | −.00551 |
 
-**Total .787209 + .025530 + .004724 − .005510 = .811953.** The two same-formula terms account for 78% of gross gains. That is the main bet. Of [141 cases that Direct lost to fitted v13](../solution-loss-map-2026-12-11.md), 125 already contained the answer in both lists. Among [71 shared masked NP answers](../experiments/2026-12-11_discovery_c3-survival.md), 42 of 43 non-winners lost to a catalogue rival of the same formula. Conversely, [free generation](../experiments/2026-12-11_discovery_free-grade.md) produced only one extra key beyond the old union across both new lists. The 20% recovery of never-offered answers needs a better generator.
+**Total .787209 + .025530 + .004724 − .005510 = .811953.** The two same-formula terms account for 78% of gross gains. That is the main bet. Of [141 cases that Direct lost to the fitted v13 measured-window replay](../solution-loss-map-2026-12-11.md), 125 already contained the answer in both lists. Among [71 shared masked NP answers](../experiments/2026-12-11_discovery_c3-survival.md), 42 of 43 non-winners lost to a catalogue rival of the same formula. In the [two fresh generation runs](../experiments/2026-12-11_discovery_free-grade.md), native generation supplied one new masked answer beyond the old 225-hit union. Generation without spectral analogs supplied none. The 20% recovery of never-offered answers needs a better generator.
 
 **Testable intermediate forecasts.** With the new reader and original 34,615 positions, I predict .80723 on 845 after regressions. On the same held-library 839 calculation used by [37820](../experiments/2026-12-11_discovery_canonical-grade.md), I predict that training directly on the competing choices gets **6 of 31 writer-only answers first** and **.650 masked RR**. The canonical writer alone got 13 first and its primary combined reader zero. On the original 238 masked cases I predict the independent graph route adds **three of the 13** formerly missing answers to the full union. These are judgments about specified interventions, separate from new data. Compare before seeing any test outcome. Two or fewer writer-only firsts would count against the decision objective. Recovering fewer than two of 13 would count against the graph proposal design. If combined net gains are below .010 on 845, the measured deficit to .812 must be explained with the table above before another forecast.
 
-## How I got the public numbers
+## How I got the original public numbers before the revision
 
 I averaged two anchors for Direct. The first discounts the [historical offline difference](../solution-loss-map-2026-12-11.md) to a quarter, giving .529 + .25 × (.787209 − .804810) = .5246. The second is the mean of the two [v31 releases](../experiments/2026-12-11_board_blind-replay.md), .491. Neither can account for selection and training contamination. I chose equal weights. Changing the historical v13 comparator to its raw-window emulation raises the Direct guess by .0030. Direct's hidden shortlist coverage is unknown. I predict .79. On this assumption, a .508 reader loses .282 to ordering and .210 to coverage.
 
@@ -70,9 +70,24 @@ The controls were original and common traversal respectively, re-evaluated insid
 Two other mistakes changed the direction of work.
 
 - I gave an 80% chance that freezing catalogue scores would avoid at least half the observed member damage. [97.8% remained](../experiments/2026-12-11_discovery_origin-density.md). Freezing actual positions [prevented every member rank change](../experiments/2026-12-11_discovery_generated-order.md) and improved masked RR by .00956 vs my .0127. Overall +.00143, simultaneous [−.00081,+.00368].
-- I expected 52 eligible same-formula answer pairs. The [actual 22](../experiments/2026-12-11_discovery_reciprocal-grade.md) came from 17 independent groups. The upper bound was 26. The writer assigned 21 correctly versus my 79% estimate, but got both individual choices right for 13. Removing candidate preference improved this to 15 and hurt ordering on nearby alternatives.
+- I expected 52 eligible same-formula answer pairs. The [actual 22](../experiments/2026-12-11_discovery_reciprocal-grade.md) came from 17 connected family components. The upper bound was 26. The writer assigned 21 correctly versus my 79% estimate, but got both individual choices right for 13. Removing candidate preference improved this to 15 and hurt ordering on nearby alternatives.
 
-Reproduce the arithmetic from pinned aggregates without a new grade.
+### Tests against competing answers
+
+These are my preregistered forecasts on **839 reused development owners**, with whole acquisition libraries held out during the final fit. The weighted score gives members .85 and masked cases .15. The first three compare against Direct .781177, masked .60521. The matched control for 37868 is Direct with canonical writer likelihood .785819, masked .61204. Each arrow goes from prediction to result. A first means ranking the exact answer first among all candidates.
+
+| Experiment | Weighted score or change | Masked score or change | Firsts among 31 answers supplied only by the writer |
+|---|---:|---:|---:|
+| [37838, compare same-formula candidates](../experiments/2026-12-11_discovery_rival-field.md) | .7850 → .78191 | .621 → .60691 | 2 → 0 |
+| [37842, learn generated ordering](../experiments/2026-12-11_discovery_rival-order.md) | +.00310 → −.00897 | .626 → .55844 | 3 → 2 |
+| [37863, fit corrections to Direct](../experiments/2026-12-11_discovery_rival-offset.md) | +.00100 → +.00050 | +.00667 → +.00332 | 1 → 0 |
+| [37868, hide shared search offers in training](../experiments/2026-12-11_discovery_source-mask.md) | .779 → .76949 | No point forecast → .62648 | 4 → 3 |
+
+The [answer-aware choice](../experiments/2026-12-11_discovery_rival-ceiling.md) between Direct and the writer offered +.02600 overall versus my +.034 prediction. I underestimated the corresponding opportunity among 94 masked NP cases, +.15781 versus +.065. The answer-aware choice cannot be served. Following the observable writer-only lead on 295 disagreements rescued 13 firsts but lost 195. Training with hidden offers lost 23 member firsts versus my prediction of eight, and gained one. Even setting all 31 writer-only answers to first after that intervention, with no further losses, would score at most .78321 against its .78582 control.
+
+**What changes next.** The [margin audit](../experiments/2026-12-11_discovery_rival-pressure.md) rules out a single writer-only first through changing shared attention weights over the same partners within each formula, holding pair features, fitted slopes, Direct starting scores and formula totals fixed. The intervening model closed a median 3.2% of the deficit. A uniform bonus to writer-only candidates would sacrifice at least 21 correct member heads before the first strict rescue. A decision that replaces the inherited source penalty needs evidence measured on both alternatives, including the molecules that search never nominated. The 6/31 forecast above applies to that full reader. Report member firsts lost alongside writer wins.
+
+Reproduce both versions of the public forecast and the traversal error calculations from the pinned aggregates without a new grade.
 
 ```sh
 .venv/bin/python -m scripts.discovery.model_forecast
