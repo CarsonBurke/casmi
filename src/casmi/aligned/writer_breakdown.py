@@ -21,8 +21,14 @@ def _queries(spectra, cfg, size):
     queries = []
     for q in spectra:
         ids = np.asarray(q[: cfg.spectra])
-        if (ids.ndim != 1 or not ids.size or ids.dtype.kind not in "iu"
-                or ids.min() < 0 or ids.max() >= size or len(np.unique(ids)) != len(ids)):
+        if (
+            ids.ndim != 1
+            or not ids.size
+            or ids.dtype.kind not in "iu"
+            or ids.min() < 0
+            or ids.max() >= size
+            or len(np.unique(ids)) != len(ids)
+        ):
             raise ValueError("Expected unique in-range measured scan rows")
         queries.append(ids.astype(np.int64, copy=True))
     if not queries:
@@ -40,9 +46,23 @@ def _uncapped(src, ids):
     mz = np.zeros((1, n), np.float32)
     sw = np.zeros((1, n, k), np.float32)
     copy_peaks_lossless(
-        0, ids, caps, floors, src.peak_off, src.p_mz, src.p_w, src.s_adduct, src.s_ce, src.s_pmz,
-        np.empty((1, k), np.int16), np.empty((1, k, src.s_ce.shape[1]), np.float32),
-        np.empty((1, k), np.float32), slots, mz, np.empty_like(mz), sw,
+        0,
+        ids,
+        caps,
+        floors,
+        src.peak_off,
+        src.p_mz,
+        src.p_w,
+        src.s_adduct,
+        src.s_ce,
+        src.s_pmz,
+        np.empty((1, k), np.int16),
+        np.empty((1, k, src.s_ce.shape[1]), np.float32),
+        np.empty((1, k), np.float32),
+        slots,
+        mz,
+        np.empty_like(mz),
+        sw,
     )
     count = int(np.count_nonzero(slots[0] != ABSENT))
     return slots[0, :count], mz[0, :count], sw[0, :count]

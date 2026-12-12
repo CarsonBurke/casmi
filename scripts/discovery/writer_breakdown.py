@@ -28,15 +28,17 @@ def compare(original, updated, ids, control, cutoff, prefix):
     check(not delta[original["p_slot"] == ABSENT].any(), "padding drift")
     for i, q in enumerate(ids):
         keep = original["p_slot"][i] != ABSENT
-        native = Peaks(original["p_slot"][i, keep], original["p_mz"][i, keep], old[i, keep, :len(q)])
+        native = Peaks(original["p_slot"][i, keep], original["p_mz"][i, keep], old[i, keep, : len(q)])
         n = int(sum(control.peak_off[j + 1] - control.peak_off[j] for j in q))
         pool = aligned(control, q, prefix, n)
-        expected = supplement(native, pool, control.s_adduct[q], cutoff[q], CONFIG.peaks)[:len(native)]
-        check(np.array_equal(sw[i, keep, :len(q)], expected), "audit mismatch")
-        check(not delta[i, :, len(q):].any(), "nonexistent scan")
+        expected = supplement(native, pool, control.s_adduct[q], cutoff[q], CONFIG.peaks)[: len(native)]
+        check(np.array_equal(sw[i, keep, : len(q)], expected), "audit mismatch")
+        check(not delta[i, :, len(q) :].any(), "nonexistent scan")
     return dict(
-        queries=int(delta.any((1, 2)).sum()), observations=int(delta.sum()),
-        tokens=int(delta.any(2).sum()), new_repeats=int(((old > 0).sum(2)[delta.any(2)] == 1).sum()),
+        queries=int(delta.any((1, 2)).sum()),
+        observations=int(delta.sum()),
+        tokens=int(delta.any(2).sum()),
+        new_repeats=int(((old > 0).sum(2)[delta.any(2)] == 1).sum()),
     )
 
 
