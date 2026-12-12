@@ -176,3 +176,7 @@ Repeat collection among changed test files at 6995c9d07 versus the working tree 
 ### 2026-12-11 · Integration through the first density study
 
 37747 passed 3,718 tests across 412 changed files, pytest 180.03s, peak anonymous 1.81 GB. Existing RMSNorm mixed-dtype warning, six staging memory advisories and one matched-replay fixture at 2.07 CPU-s. Test file list SHA-256 116865c2446da11e38cce5f0820c3ed901468eb0935a11b73b563de7a8457903. Check remaining file digests once after the independent graders close. Reuse the registered incremental budget.
+
+### 2026-12-11 · Incremental integration scope
+
+Between 37747 and canonical issue the 412 files became 439, with 27 additions and four checksums changed (panel pipeline, bundle emission, packed RNG, wide roster). Run those 31 together, plus the original two teacher-forcing fixtures and optimum arithmetic checks. Collection is from 6995c9d07 and all untracked test modules in this tree. Reuse the 37747 budget above. 14–42 CPU-s projected vs ~8s imports and small fixtures, peak RSS 1.55 GiB vs .8 GiB loaded, CPUjob 4G two CPUs 86s, no GPU.
