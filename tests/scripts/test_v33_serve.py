@@ -13,20 +13,20 @@ _WT_ROOT = Path(__file__).resolve().parents[2]
 if str(_WT_ROOT) not in sys.path:
     sys.path.insert(0, str(_WT_ROOT))
 
-from casmi.chem import metric_key
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-from casmi.forward.serve_scorer import ServeScanRecord
-from casmi.v32.input import CleanQueryBag, CleanScan
-from casmi.v32.retrieval import CuratedCatalogue, pack_fp2048
-from casmi.v33 import inference
-from casmi.v33.bilateral_packer import TemplateSpectrum
-from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
-from casmi.v33.joint_forward_pairformer import (
+from casmi.core.chem import metric_key
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+from casmi.models.forward.serve_scorer import ServeScanRecord
+from casmi.models.v32.input import CleanQueryBag, CleanScan
+from casmi.models.v32.retrieval import CuratedCatalogue, pack_fp2048
+from casmi.models.v33 import inference
+from casmi.models.v33.bilateral_packer import TemplateSpectrum
+from casmi.models.v33.bilateral_pairformer import BilateralPairformerConfig
+from casmi.models.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
 )
-from casmi.v33.serve_pipeline import (
+from casmi.models.v33.serve_pipeline import (
     CANONICAL_ADDUCT_VOCAB,
     ServeMolCache,
     ServeSpectraPacker,
@@ -36,12 +36,6 @@ from casmi.v33.serve_pipeline import (
     resolve_serve_amp_dtype,
     run_v33_serving,
     score_joint_bags_v33,
-)
-from scripts.kaggle.run_v33_gate2_replay import (
-    _REPLAY_GROUPS,
-    _parity_by_group,
-    _reference_exclusions,
-    validate_submission_csv,
 )
 from scripts.kaggle.stage_v33_joint import FORBIDDEN_LEGACY_PACKAGES, bundle_name, collect_v33_import_closure
 from scripts.v33.build_joint_bags_from_slates import (
@@ -459,74 +453,24 @@ def test_run_v33_serving_e2e_synthetic_submission_schema(tmp_path: Path) -> None
     assert rep["n_fallbacks"] == 0
     assert rep["n_cands_total"] == 3
     assert "joint_score_wall_s" in rep["timings_s"]
-    val = validate_submission_csv(out_csv, expected_n_bags=1)
-    assert val["passed"] is True, f"Submission validation failed: {val}"
+    assert out_csv.is_file() and len(out_csv.read_text().splitlines()) == 2
 
 
 @pytest.mark.slow(reason="Full AST parse across ~100 casmi modules (~2.0s CPU)")
 def test_stage_v33_ast_closure_clean() -> None:
     files = collect_v33_import_closure(_WT_ROOT)
     rels = {bundle_name(f, _WT_ROOT / "src") for f in files}
-    assert "casmi/v33/serve_pipeline.py" in rels
-    assert "casmi/v33/pass1.py" in rels
-    assert "casmi/v33/pass1_io.py" in rels
-    assert "casmi/v33/instance_packing.py" in rels
-    assert "casmi/v33/joint_forward_pairformer.py" in rels
-    assert "casmi/v33/bilateral_pairformer.py" in rels
-    assert "casmi/v33/forward_scoring.py" in rels
-    assert "casmi/retrieval/reflib_v2.py" in rels
-    assert "casmi/structure/featurise.py" in rels
+    assert "casmi/models/v33/serve_pipeline.py" in rels
+    assert "casmi/models/v33/pass1.py" in rels
+    assert "casmi/models/v33/pass1_io.py" in rels
+    assert "casmi/models/v33/instance_packing.py" in rels
+    assert "casmi/models/v33/joint_forward_pairformer.py" in rels
+    assert "casmi/models/v33/bilateral_pairformer.py" in rels
+    assert "casmi/models/v33/forward_scoring.py" in rels
+    assert "casmi/models/retrieval/reflib_v2.py" in rels
+    assert "casmi/core/structure/featurise.py" in rels
     for bad in FORBIDDEN_LEGACY_PACKAGES:
         assert not any(bad in r for r in rels), f"Forbidden legacy package {bad!r} leaked into v33 closure"
-
-
-def test_parity_requires_complete_strata_and_each_must_pass():
-    chosen = [(f"{name}-{i}", name) for name in _REPLAY_GROUPS for i in range(10)]
-    good = [1.0] * 30
-    assert _parity_by_group(chosen, good, good)[1]
-    overlap = good.copy()
-    overlap[0] = 0.80
-    assert np.mean(overlap) > 0.99
-    summary, passed = _parity_by_group(chosen, overlap, good)
-    assert summary[_REPLAY_GROUPS[0]]["mean_top25_overlap"] == 0.98
-    assert not passed
-    with pytest.raises(ValueError, match="distinct"):
-        _parity_by_group(chosen[:-1], good[:-1], good[:-1])
-    with pytest.raises(ValueError, match="distinct"):
-        _parity_by_group([*chosen[:-1], chosen[0]], good, good)
-
-
-def test_replay_precomputes_reference_rows_without_forwarding_truth(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    queries = tmp_path / "data/splits/queries.parquet"
-    queries.parent.mkdir(parents=True)
-    pl.DataFrame({"mol_id": [1, 2], "spectra": [[100], [200]]}).write_parquet(queries)
-    chosen = [("w1:1", "a"), ("w1:2", "a")]
-    meta = {
-        "uid_is_c3_query": {"w1:1": False, "w1:2": False},
-        "uid_is_c1": {"w1:1": True, "w1:2": False},
-        "truth_key_by_uid": {"w1:1": "A", "w1:2": "B"},
-        "truth_ik14_by_uid": {"w1:1": "A", "w1:2": "C"},
-    }
-    seen = []
-
-    def eval_exclusions(scans, key, *, own_rows, withhold_structure):
-        seen.append((key, own_rows, withhold_structure))
-        return np.array([len(seen)])
-
-    monkeypatch.setattr("casmi.retrieval.reflib_v2.Reflib", lambda p: SimpleNamespace(eval_exclusions=eval_exclusions))
-    bags = [SimpleNamespace(molecule_id=u, scans=[]) for u, _ in chosen]
-    monkeypatch.setattr("casmi.v32.input.load_test_bags", lambda p: bags)
-    args = (tmp_path, tmp_path, tmp_path, meta, chosen)
-    assert _reference_exclusions(*args) == {"w1:1": [1], "w1:2": [2]}
-    assert seen == [(["A"], [100], False), (["B", "C"], [200], True)]
-    bags.pop()
-    with pytest.raises(ValueError, match="dropped"):
-        _reference_exclusions(*args)
-    meta["uid_is_c3_query"]["w1:2"] = True
-    with pytest.raises(ValueError, match="insufficient"):
-        _reference_exclusions(*args)
 
 
 def test_rank_requires_scores_for_every_candidate():

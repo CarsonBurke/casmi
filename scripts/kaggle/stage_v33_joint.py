@@ -16,8 +16,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from casmi._moved import canonical, module_file, package_name
-
 _WT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/db").is_dir() else _WT_ROOT.parents[1]
 
@@ -34,12 +32,12 @@ FORBIDDEN_LEGACY_PACKAGES: tuple[str, ...] = (
 )
 
 EXTRA_CLOSURE_MODULES: tuple[str, ...] = (
-    "casmi.retrieval.reflib_v2",
-    "casmi.c3gen.isorefine_serve",
-    "casmi.structure.featurise",
-    "casmi.structure.graph",
-    "casmi.structure.pickled",
-    "casmi.graph_records",
+    "casmi.models.retrieval.reflib_v2",
+    "casmi.models.c3gen.isorefine_serve",
+    "casmi.core.structure.featurise",
+    "casmi.core.structure.graph",
+    "casmi.core.structure.pickled",
+    "casmi.core.graph_records",
 )
 
 
@@ -123,20 +121,22 @@ def _ast_imported_modules_split(
 
 
 def _module_to_file(src_root: Path, mod: str) -> Path | None:
-    return module_file(mod, src_root)
+    base = src_root.joinpath(*mod.split("."))
+    for path in (base / "__init__.py", base.with_suffix(".py")):
+        if path.is_file():
+            return path
+    return None
 
 
 def _is_forbidden_mod(mod: str, forbidden_packages: tuple[str, ...]) -> str | None:
-    mod = canonical(mod)
     for bad in forbidden_packages:
-        full = canonical(f"casmi.{bad}")
-        if mod in (bad, full) or mod.startswith(f"{full}."):
+        if mod == bad or mod.endswith(f".{bad}") or f".{bad}." in mod:
             return bad
     return None
 
 
 def bundle_name(fpath: Path, src_root: Path) -> str:
-    return "casmi/" + package_name(fpath.relative_to(src_root / "casmi").as_posix())
+    return fpath.relative_to(src_root).as_posix()
 
 
 def collect_v33_import_closure(
@@ -256,7 +256,7 @@ def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
         sys.path.insert(0, str(_WT_ROOT / "src"))
     import torch
 
-    from casmi.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
+    from casmi.models.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
 
     model, adducts, _ = build_joint_v33_from_forward_ckpt(forward_ckpt, device="cpu", min_k_total=640)
     sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
@@ -278,7 +278,7 @@ def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
 def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, Any]:
     if str(_WT_ROOT / "src") not in sys.path:
         sys.path.insert(0, str(_WT_ROOT / "src"))
-    from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
+    from casmi.models.v33.serve_pipeline import load_joint_v33_checkpoint
 
     with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
         candidate = Path(tmp) / dst.name
@@ -289,7 +289,7 @@ def _stage_joint_checkpoint(args: argparse.Namespace, dst: Path) -> dict[str, An
         else:
             raise ValueError("Provide --joint-ckpt or --init-from-forward-ckpt")
         _, _, meta = load_joint_v33_checkpoint(candidate, device="cpu", min_k_total=640)
-        from casmi.v33.precursor_policy import check_physics
+        from casmi.models.v33.precursor_policy import check_physics
 
         physics = getattr(args, "precursor_physics", None)
         check_physics(physics, disabled=getattr(args, "disable_alt_hyps", False))

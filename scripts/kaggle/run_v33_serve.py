@@ -14,14 +14,14 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.c3.brics_synthon import BRICSSynthonIndex
-from casmi.retrieval.a1_context import A1_CONTEXT
-from casmi.retrieval.spec2fp_window import Spec2FPv4WindowScorer
-from casmi.v32.input import discover_input_file, load_test_bags
-from casmi.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDBRetriever
-from casmi.v33.forward_scoring import ReflibV10SketchStore
-from casmi.v33.isorefine_policy import POLICIES as ISOREFINE_POLICIES
-from casmi.v33.serve_pipeline import (
+from casmi.models.c3.brics_synthon import BRICSSynthonIndex
+from casmi.models.retrieval.a1_context import A1_CONTEXT
+from casmi.models.retrieval.spec2fp_window import Spec2FPv4WindowScorer
+from casmi.models.v32.input import discover_input_file, load_test_bags
+from casmi.models.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDBRetriever
+from casmi.models.v33.forward_scoring import ReflibV10SketchStore
+from casmi.models.v33.isorefine_policy import POLICIES as ISOREFINE_POLICIES
+from casmi.models.v33.serve_pipeline import (
     DEFAULT_STAGE_DEADLINE_S,
     ServeSlateCapture,
     build_joint_v33_from_forward_ckpt,
@@ -145,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _load_reflib_v2(path: Path | None) -> Any:
     if path is None or not path.exists():
         return None
-    from casmi.retrieval.reflib_v2 import Reflib
+    from casmi.models.retrieval.reflib_v2 import Reflib
 
     return Reflib(path)
 
@@ -153,7 +153,7 @@ def _load_reflib_v2(path: Path | None) -> Any:
 def _load_isorefine_runner(ckpt: Path | None, trunk_ckpt: Path | None, *, device: str) -> Any:
     if ckpt is None or not ckpt.is_file():
         return None
-    from casmi.c3gen.isorefine_serve import IsoRefineServeRunner
+    from casmi.models.c3gen.isorefine_serve import IsoRefineServeRunner
 
     return IsoRefineServeRunner.load(ckpt, specuni_ckpt_path=trunk_ckpt, device=device)
 
@@ -412,7 +412,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             )
             excluded, digest = _read_catalogue_exclusions(args.catalogue_exclusions, hashes)
             if args.writer_offers is not None:
-                from casmi.v33.writer_union import RECEIPT_SHA256, WriterOffers
+                from casmi.models.v33.writer_union import RECEIPT_SHA256, WriterOffers
 
                 writer = WriterOffers.load(args.writer_offers, test_pq)
                 provenance["writer_offers_sha256"] = RECEIPT_SHA256
@@ -451,7 +451,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         )
     else:
         raise FileNotFoundError("Provide --joint-ckpt (or --init-from-forward-ckpt for verification)")
-    from casmi.v33.observations import runtime as observation_runtime
+    from casmi.models.v33.observations import runtime as observation_runtime
 
     observation_binding = observation_runtime(args, ckpt_meta, capture)
     if excluded is not None:
