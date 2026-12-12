@@ -14,6 +14,7 @@ from casmi.retrieval.spec2fp_window import Spec2FPv4RetOut, Spec2FPv4Retriever
 from scripts.discovery import refit_model_data as data
 from scripts.discovery import refit_model_history as h
 from scripts.discovery import refit_model_history_fit as fit
+from scripts.discovery import refit_model_history_grade as grade
 from scripts.discovery import refit_model_history_issue as issue
 
 
@@ -142,3 +143,18 @@ def test_frozen_reader_recovers_native_scores_in_catalogue_order(monkeypatch):
             bits = packed[:, : model.fp_bits // 8].expand(len(ids), -1, -1)
             expected = native(model, *model.spectrum(ids, w), bits)
         torch.testing.assert_close(merged[:, j], expected)
+
+
+def test_score_tape_requires_digest_width_and_finite_negative_scores(tmp_path):
+    path = tmp_path / "tape"
+    x = np.arange(12, dtype="<f4").reshape(3, 4)
+    x.tofile(path)
+    np.testing.assert_array_equal(grade.checked(path, x.shape, data.sha(x)), x)
+    with pytest.raises(ValueError, match="malformed"):
+        grade.checked(path, (2, 4), data.sha(x))
+    with pytest.raises(ValueError, match="invalid"):
+        grade.checked(path, x.shape, "bad")
+    x[2, 3] = np.nan
+    x.tofile(path)
+    with pytest.raises(ValueError, match="invalid"):
+        grade.checked(path, x.shape, data.sha(x))
