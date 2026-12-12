@@ -55,3 +55,15 @@ Failure locus: objective
 The [post-grade grammar audit](../experiments/2026-12-12_discovery_rel-raw-ceiling.md) compares which target substructures are represented in FIT against the archived no-writes route. The [physical competition](../experiments/2026-12-12_discovery_rel-raw-hazard.md) prices the generated top 128 and indexed top 128 under the identical conditional ion evidence.
 
 Failure locus: pending
+
+### 2026-12-12: Whole-catalogue start sites are necessary on the historical natural products
+
+[39087](../experiments/2026-12-12_discovery_rel-raw-ceiling.md) found only 17/97 NP targets in the two-FIT-side grammar, though 74 have one exact side. Among Enveda historical absences 121/141 have both. A reversible H exchange from one of 128 proposed products neighbours 78 NP targets. This can span the missing donor vocabulary on 58 cases beyond the original raw writer, under a post-grade exact graph bound.
+
+Failure locus: inputs
+
+### 2026-12-12: Shared measured evidence reaches many more written answers
+
+[39166](../experiments/2026-12-12_discovery_rel-raw-hazard.md) retained 94 of 103 generated historical and 17 of 18 prospective absent keys in the pre-physical menu. Measuring the same isotope-aware carrier evidence as catalogue entries gave 35 and 4 firsts among written structures, but only 5 and 1 in mixed competition under measured TRAIN odds. The latter added .00892 historical mixture, .00060 prospective within uncertainty. .15 odds lost .00609 prospective. The unindexed decision still loses firsts and is sensitive to source prevalence.
+
+Failure locus: objective

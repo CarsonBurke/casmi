@@ -19,3 +19,21 @@ A spectrum is evidence against a drawing that has many eligible fragmentation ro
 [Fixed likelihood exposures](../experiments/2026-12-12_discovery_cleavage-opportunity.md) examine whether a candidate's excess expected support predicted only from competitors and its opportunity count accounts for topology shifts in the frozen physical reader.
 
 Failure locus: pending
+
+### 2026-12-12: 39082/39085 paired answer
+
+[Saturated chance correction](../experiments/2026-12-12_discovery_cleavage-opportunity.md) using integrated rate improved historical conditional NLL 3.408→3.242. Mixed joint RR moved .51083→.51802 [−.00643,+.02081] and supplied RR +.00021 [−.00106,+.00147]. Saturating raw cuts moved +.00006 historical. More than half of the NP250 +.035 gain came from the previously identified nine top-one reversals. Three were restored and six remained below first. Severe macrocycle failure row 453 moved fifteenth to thirteenth.
+
+Failure locus: inputs. Treating a peer's ability to explain a peak as chance conflates true shared structural evidence with repertoire coverage, and rare hits favored rivals in historical menus but favored truth on supplied inventories. Conditioning on learned integrated rate improved calibration while penalty direction still reversed when the target had more possible cleavages than its rivals. An intrinsic process should learn what chemistry was left unrepresented, vary its allocation over acquisitions and infer a support baseline independent of which search policy supplied the alternatives.
+
+### 2026-12-12: Match the spectrum and target across peer inventories
+
+[Peer shift](../experiments/2026-12-12_discovery_cleavage-peer-shift.md) holds the true drawing's observed peak identities fixed across the old retained 41 and the products gate's 128. Exact finite-sample draws and matched Morgan distributions test whether background estimates can transfer if calibrated on search rivals.
+
+Failure locus: pending
+
+### 2026-12-12: Same acquisitions under changed searches
+
+[39167](../experiments/2026-12-12_discovery_cleavage-peer-shift.md) measured +4.234 [3.468,5.000] expected rare truth peaks for twenty peers from raw products vs old menus across 509 common answers and 8,086 jointly supported peaks. Matching competitor similarity bins attenuated the gap by 59% overall and 92% on NP250. The excess support of high-cut NP rivals survived even on products.
+
+Failure locus: comparison. A rate or rarity calibration measured on a historical roster enriched in close rivals cannot be assumed to transport to the broader retrieval policy. Match the deployed search's chemistry when learning any statistic based on the competitors. Keep testing intrinsic rate calibration separately.

@@ -32,3 +32,15 @@ Failure locus: none
 [Composition anatomy](../experiments/2026-12-12_discovery_composition-anatomy.md) measures atom sets, atom inventories, lattice size and physical measure errors on the frozen product decisions.
 
 Failure locus: pending
+
+### 2026-12-12: Physical opportunity explains much of density
+
+[39098–39102](../experiments/2026-12-12_discovery_composition-anatomy.md) found no wrong product lead with all truth atoms plus extras, and little evidence for excess lattice density beyond native opportunity. Excess heavy atom count and substitutions within .0014 Da were common. A stronger reading should account for a common calibration shift across products and carrier interpretations. The remaining within-formula ranking loss is much larger than disagreement between retained formulas.
+
+Failure locus: none
+
+### 2026-12-12: Carrier decomposition at the structural input
+
+[Composition fallback](../experiments/2026-12-12_discovery_composition-fallback.md) tests physical charge-preserving loss and partition loss hypotheses under true dimer and multiple-charge parent masses on otherwise unreadable acquisitions.
+
+Failure locus: pending

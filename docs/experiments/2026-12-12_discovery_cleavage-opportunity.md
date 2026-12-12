@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cleavage-opportunity
-status: running
-result: unknown
+status: completed
+result: "39082,39085 on 845 historical and 18,038 supplied owners. Rate saturation joint .51083→.51802, Δ+.00719 simultaneous family 95% [−.00643,+.02081], NP250 +.03503. Supplied transfer +.00021 [−.00106,+.00147]."
 topics: inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/cleavage_opportunity.py, scripts/discovery/cleavage_opportunity_grade.py, tests/test_discovery_cleavage_opportunity.py
 scratch: data/tmp/discovery_cleavage_opportunity_20261212/
@@ -30,3 +30,43 @@ Exact definitions. Exposures are compared to the mean of eligible peers, so the 
 ### 2026-12-12 · Fixed releases 39037
 
 Before attaching outcomes, froze twelve changes and thirteen count axes for all 18,038 receiver and 845 historical owners. SHA-256 pins respectively `d85e50b7d4c1ede00e162af1943ac75533e41154338251bed862356637524d64` and `28ed101a4245bef1783c28a6b32841fbdf99572cfa6cb0e42e456b1b4fd95c23`. Per-candidate parity holds on incumbents' bridge, assignment, covered and repeated counts. Measured 4.02/2.02s signing and input checks, 4.755/1.255s kernel including specialization. Scope 11.81 CPU-s, 1.07 GiB anonymous and 1.88 GiB peak RSS. For historical chemistry exposure, join the [observed anatomy](2026-12-12_discovery_observed-anatomy.md) 70,902 FIT reference comparison on signed owner identities, among the catalogue-visible offered subset where measured. Stratify Tanimoto <.4 and ≥.65, and spectral cosine <.4 and ≥.65. Report the supplied menu's existing peer exposure, absent-composition and repeated support groups separately.
+
+### 2026-12-12 · 39082 and 39085
+
+All [historical](../../data/tmp/discovery_cleavage_opportunity_20261212/grade/historical/report.json) (SHA-256 `7aa20a52b92807a934b9ec3671210643d80a713060f4761295d639c3a296b781`) and [supplied](../../data/tmp/discovery_cleavage_opportunity_20261212/grade/receiver/report.json) (`8d2efcccd08e39cc7b3247cbae6c82c0b5642b2abdb98ae7eab5da99e4e3026a`) original signed costs reproduced before comparing new scores. 8.76/7.42 CPU-s scope, 2.42/1.69 GiB max RSS and 1.06/.96 GiB sampled anonymous. 4G caps covered mapped files, especially the supplied 2.97 GiB cgroup memory peak. Historical bootstrap 8,192 draws, supplied 4,096. Intervals below are simultaneous family 95% for the 12 contrasts within each scope. Results are descriptive on repeatedly exposed inventories. No promotion.
+
+| Correction | Δ RR25 supplied transfer over .70374 | Δ RR25 historical 85/15 joint over .51083 |
+|---|---:|---:|
+| Linear cut count | −.00066 [−.00185,+.00053] | −.00062 [−.01285,+.01161] |
+| Subtract all positive evidence per cut | −.00428 [−.00608,−.00248] | −.00726 [−.02234,+.00782] |
+| Linear integrated rate | −.00016 [−.00169,+.00136] | +.00666 [−.00897,+.02229] |
+| Saturated cut count | −.00047 [−.00150,+.00057] | +.00006 [−.00875,+.00887] |
+| Saturated integrated rate | +.00021 [−.00106,+.00147] | +.00719 [−.00643,+.02081] |
+| Average assignment | +.00073 [−.00024,+.00170] | +.00108 [−.00474,+.00690] |
+
+The forecast for the primary saturated cut count (+.008 historical) was too optimistic. Reweighting by information, reliability and intensity delivered −.00031, +.00020 and −.00034 joint. Restricting the linear correction to within formula cost .00303. The rate variants landed closer to the forecast, both uncertain. Saturated integrated rate on the remaining offsets moved supplied joint +.00008 [−.00118,+.00133] from .74570, historical transfer −.00028 [−.00828,+.00772] from .23761. The rate variant's historical rank benefit depended on the joint offset.
+
+Unweighted diagnostics with that correction. Historical 845 firsts .33965→.34438 (19 gained, 15 lost), paid .86864→.88402. Retained-only NLL 3.408→3.242, AUC against rivals with the same coverage .80599→.80626 and with other coverage .86555→.87903. Supplied 18,038 firsts .59039→.58998, paid .92133→.92244, reached NLL 1.197→1.192, same coverage AUC .79360→.79373 and other .98966→.98992. Linear rate had lower historical NLL 3.211, higher supplied 1.196. Describing confidence matters because correcting a severe loss while leaving it outside the first positions gives no official credit.
+
+#### Exposure and concentration of the NP reversal
+
+In 99 historical NP250 cases saturated integrated rate improved RR .03503 (pointwise family [.01062,.06719], selected subgroup). Recovered 3/9 physical reversals and 2 other firsts with none lost. +.02015 came from those nine cases, +.01488 elsewhere. Rows 184, 187 and 214 recovered. Rivals in 184 and 187 explain 14 and 10 extra peaks, each extra peak is rare in this offered set. In 214, the true structure covers zero, the rival 18 including 12 rare and 12 sharp. These examples do not mean that a censored spectrum should favor a drawing that explains no events. Extreme case 453 remains thirteenth, 33 of the open-chain rival's 44 hits repeated across scans and 23 sharp. Number 287 stays third. The correction cannot recover a majority of those nine failures. Over all C2 NP owners 12 firsts gained and 9 lost (+.00775), C1 +.0607 on 48 owners, C3 −.00187 on 238, no-known-contact family +.0091 on 656.
+
+Matched rival diagnostics. Per retained owner average all eligible rivals, then average over owners. A wrong candidate can share real fragments with the truth, so its explained hits are an operational false-positive burden for structure ranking. A sharp hit lies within one reliability unit of direct or complementary mass and is not proof of chemical origin.
+
+| Rival minus truth (count) | owners | pairs | covered | rare | common | sharp | loose | rival outranks truth after joint physical evidence → corrected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Supplied all | 16,843 | 2,082,555 | −15.05 | −4.21 | −1.03 | −11.79 | −3.25 | .010→.010 |
+| Historical all | 792 | 31,650 | −2.70 | +.68 | −2.64 | −1.82 | −.88 | .151→.143 |
+| Supplied ≥5 extra bridges | 8,336 | 110,445 | −12.03 | −3.11 | −.69 | −10.27 | −1.76 | .002→.002 |
+| Historical ≥5 extra bridges | 390 | 2,593 | −1.43 | +3.50 | −4.40 | −1.58 | +.16 | .121→.092 |
+| Historical same formula ≥5 extra | 225 | 1,046 | +.70 | +3.44 | −2.48 | −.38 | +1.08 | .169→.134 |
+| NP250 same formula ≥5 extra | 28 | 193 | +4.98 | +4.35 | −.88 | +2.89 | +2.09 | .169→.054 |
+| NP250 other formula ≥5 extra | 46 | 220 | +2.96 | +5.11 | −3.42 | +.29 | +2.67 | .081→.054 |
+| NP250 ≥5 fewer | 29 | 156 | −8.94 | +.34 | −6.77 | −5.03 | −3.91 | .088→.126 |
+
+Same formula NP250 ≥5 also had +2.78 high-energy and +1.97 repeated hits. Error .054 before the physical addition. Among all historical high-cut rivals ~52% of hits were loose vs 45% for their targets. Even the sharp surplus for the NP250 same-formula slice means a ppm gate alone cannot fix this mechanism. Wrong mass assignment, shared true peaks and missing ring representation can each account for apparent false claims. The large change in rare-peak prevalence is a difference across offered inventories as well as populations. Width, post-selection and close relatives affect the meaning of rarity.
+
+Additional descriptive axes at saturated rate. On 586 historically observed catalogue truths with measured FIT proximity, Tanimoto <.4 gained .0211 on 261 vs −.0021 on 323 between .4 and .65. Only one measured ≥.65, so the near comparison is underpowered. Among those with a high-cut rival, far chemistry (149) had +1.92 total and +2.07 loose rival hits, middle (137) −4.47 and −1.08. Low FIT cosine gained .0127 on 365, high +.0052 on 28. Receiver unseen formula −.0013, rotation +.0010, neither −.0013. These are distinct reference definitions.
+
+Historical reached RR gains by target properties, descriptive only. At least 40 atoms +.0155 vs <30 +.0025. Fewer than one bridge per three atoms +.0266 vs at least two per three −.0135. Sparse (≤4) +.0101 vs dense (≥15) −.0078. Any rare hits −.0269 vs none +.0091. At least half loose +.0107 vs majority sharp +.0049. Repeated ≥half −.0006. Predominant high energy +.0046 vs low −.0071, all unknown +.0244. These overlapping outcome-dependent slices cannot decide which mask should drive learned normalization. They identify pressure to preserve a highly informative but rare series on one chemistry while charging a rival's chance exposure on another.

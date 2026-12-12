@@ -20,3 +20,9 @@ Use all independent measured structures to teach one spectrum encoder the differ
 [External isomer prior](../experiments/2026-12-12_discovery_external-isomer-prior.md) first identifies measured opportunities beyond the complete corpus in the registered open library. It measures whether the intervention can reach the rare observations and same-composition competitors, retaining every old evaluation exclusion.
 
 Failure locus: pending
+
+### 2026-12-12: External independent projection measured
+
+[39114 and 39126](../experiments/2026-12-12_discovery_external-isomer-prior.md) issued 247 independent supplementary structures. Six of 38 raw development NP owners gain an unseen bin, none of 670 E180. The 23 supplementary observations with a same-composition peer change zero rare or unseen support thresholds on all cohorts.
+
+Failure locus: data. Admissible high-resolution paired labels outside the observed chemistry are too sparse for the projected compositional contrast. Other objectives including uncertain labels remain open.

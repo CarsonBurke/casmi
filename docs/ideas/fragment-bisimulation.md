@@ -24,3 +24,9 @@ The [ICEBERG source audit](../reports/iceberg-mechanics-2026-12-11.md) gives a c
 [Directed K2 incidence](../experiments/2026-12-12_discovery_ion-two-cut.md) keeps a linear number of directed boundary states per structure. Every consecutive loss and ring split recovers its product inventory by addition and subtraction. The representation preserves its two incoming links, even on symmetric cuts that emit coincident ions.
 
 Failure locus: pending
+
+### 2026-12-12: exact incidence and serving replay
+
+[38993/39027/39038 and 39065](../experiments/2026-12-12_discovery_ion-two-cut.md) issued 891,569,028 two-boundary assignments and matched 3,873,922 assignments byte for byte on the portable graph path. On 388 receiver menus, among 210,826 within-menu pairs with identical K1 peak support, 19,588 still agreed after further conditioning on separate sequential-loss and ring-opening support. This verifies that path type distinguishes many competing structures. Comparing all candidate pairs this way does not establish whether the observed distinctions favor the correct candidate. The next measurement is conditional discrimination on answer pairs with identical first-order assignments.
+
+Failure locus: none

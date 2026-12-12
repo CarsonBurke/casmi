@@ -6100,3 +6100,35 @@ Paths below are under `data/tmp/`. For real inference all catalogue structures m
 | `discovery_analog_memory_20261212/` | 1,281,935,767 | 70,902 and 18,038 measured donor assignments, 12 whole and 9 local responses, controls and conditional ratio tests | analog_memory_issue, analog_memory, analog_memory_local → analog_memory_balance, context_fit |
 | `discovery_analog_raw_20261212/` | 32,601,346 | Raw menu and historical fixed-position measured analog evidence | analog_memory_raw, analog_memory_historical → context_issue, observed context |
 | `discovery_raw_references_alternate_20261212/` | 18,626,445 | Inference-only 1,438 exposed inputs joined to 267,067 measured pairs under the custodian's source and contact masks, 9,203 admitted owner-identity edges | raw_references_alternate → raw_references_tokens, raw_references_grade |
+| `discovery_reference_odds_20261212/` | 59,248,806 | 36 FIT-only conditional parameters, full physical reference updates on 845 historical, 400 visible and two views of 1,438 exposed owners, signed order receipts and exposed comparison | reference_odds_fit, reference_odds_issue → reference_odds_grade |
+| `discovery_analog_anchors_20261212/` | 273,691,164 | Donor anchor evidence on supplied compositions | analog_memory_anchors → analog_memory_anchor_grade |
+| `discovery_bridge_channel_20261212/` | 58,026,662 | K1 products conditioned on measured carriers, isotopes and assignments | observed_bridge_channel_issue → observed_bridge_channel_release |
+| `discovery_cleavage_opportunity_20261212/` | 176,480,602 | Exposure corrections at fixed chemistry | cleavage_opportunity → score sensitivity |
+| `discovery_cleavage_two_pack_20261212/` | 3,908 | Event packing and decoding profiles | cleavage_two_pack → K2 cost check |
+| `discovery_composition_anatomy_20261212/` | 395,789 | Aggregate history, prospective and visible inputs | observed_search_anatomy → upstream losses |
+| `discovery_composition_evidence_20261212/` | 683,942,059 | Physical composition updates before catalogue truncation | observed_search_chemistry, observed_search_issue, observed_search_fit → observed_search_rank, observed_search_assess, observed_search_parity |
+| `discovery_event_grade_20261212/` | 1,467,327 initial | 18,038 receiver and 845 historical release comparisons | event_grade → paired inference |
+| `discovery_external_prior_20261212/` | 3,140,915 | 247 admissible owners, 508 scans, 215 groups | external_prior_family, external_prior_copy, external_prior_attribution, external_prior_issue, external_prior_coverage → external_prior_release.load |
+| `discovery_ion_hazard_20261212/` | 88,560,954 | Four physical models on 70,902 FIT, scores on 18,038 and 845 | ion_hazard_fit → ion_hazard_issue, event_grade |
+| `discovery_ion_two_cut_20261212/` | 10,437,663,967 | 891,569,028 two-boundary assignments | ion_two_cut_catalogue, ion_two_cut_issue → ion_two_cut.load |
+| `discovery_motif_20261212/` | 350,137,336 initial | Complete FIT composition bit populations | motif_bank → motif_inputs, motif_fit |
+| `discovery_multiplex_transfer_20261212/` | 702,710 initial | Isolated source ambiguity study with separate veto | prospective_transfer_guard → multiplex_transfer |
+| `discovery_novel_witness_20261212/` | 7,365 | Aggregate reverse-edit support on 238 historical and 89 raw natural absences | novel_witness → proposal coverage audit |
+| `discovery_observed_anatomy_20261212/` | 114,998,384 | Per-stage losses on observed menus | observed_anatomy → search and calibration diagnostics |
+| `discovery_observed_context_20261212/` | 61,252,481 | 845 and 1,438 observed decisions | observed_context → calibrated site comparisons |
+| `discovery_observed_event_20261212/` | 18,160,488 initial | 845 and 1,438 raw acquisition prices on multiple menus | observed_event → observed_event_grade |
+| `discovery_observed_fast_20261212/` | 3,723 | Visible-400 numerical guard and cost report | observed_fast_run → observed_fast_verify |
+| `discovery_observed_physical_20261212/` | 22,982,642,177 staged | Portable single-model package, 400 visible inputs, independent predictions | observed_physical_stage → observed_physical_check, observed_physical_runtime |
+| `discovery_observed_physical_early_20261212/` | 231,546,192 | Matched 128 after early evidence on raw roles | observed_physical_early, observed_physical_products_issue → observed_physical_products_grade |
+| `discovery_observed_two_channel_20261212/` | 451,919,493 | K2 for both late and products menus on raw history and prospective | observed_two_channel_issue → observed_two_channel_verify, observed_two_channel.load |
+| `discovery_path_reader_20261212/` | 3,393,287 plan | Independent and posterior-conditioned K2 training and decisions | path_reader_fit → path_reader_issue, event_grade |
+| `discovery_prospective_capacity_20261212/` | 2,513,580 | Transitive contact and admission statistics | prospective_capacity → prospective_custody |
+| `discovery_prospective_transport_20261212/` | 412,272 design | Custodian-only 751 disjoint units in two sealed panels | prospective_seal → prospective_judge |
+| `discovery_prospective_{c1_cover,inference_cover}_20261212.npy` | 414,029 each | 413,901 library identities with policy-specific denial masks | prospective_c1_cover, prospective_policy_cover → allowed inference |
+| `discovery_prospective_{c1_scans,external_scans}_20261212.npy` | 2,579,841 each | Scan-level exclusions for measured and supplementary references | prospective_c1_scans, prospective_supplemental → reference guard |
+| `discovery_prospective_all_nonfit_cover_20261212.npy` | 274,322 | 274,194 owner roles in denial bitmap | prospective_transfer_guard → supplemental masks |
+| `discovery_raw_references_grade_20261212.json` | 167,180 | Exposed opportunity and precision read | raw_references_grade → reference terms |
+| `discovery_rel_raw_completion_20261212/` | 8,831,447,136 growing | Written graphs on real formula hypotheses before and after conditional pricing | rel_completion_raw_identity, rel_completion_raw_emit → rel_completion_raw_grade, rel_completion_raw_hazard_rank |
+| `discovery_trajectory_ladder_20261212/` | 5,433,840,143 initial | Sparse FIT and receiver marks for exhaustive reconstruction of trajectories | trajectory_ladder_fit_build, trajectory_ladder_receiver_build → trajectory_ladder_fit, trajectory_ladder_issue |
+
+The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11 MiB for 5,850 history and 10,468 prospective pairings via `analog_memory_sites.load`. The writer lazily persists canonical drawings keyed by certificate in `data/cache/rdkit-2026.03.3/completion_drawings_v1/` via `inverse.completion_raw_export.literals` (1,680,280 bytes initially). 38891 added 137,757 values to `murcko_scaffolds_stereo_free` via `external_prior_scaffolds.fill` (24,464,452 bytes total). 38901 added 60,213 `skeletons_certificate-v2` values (920,322,070 bytes total) for the same exclusion check.

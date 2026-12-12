@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: ion-two-cut
-status: running
-result: unknown
+status: completed
+result: "38993/39027/39038. 891,569,028 two-boundary assignments. Portable exact on 3,873,922 events. On 388 receiver menus, keeping K1, sequential K2 and ring K2 separately removes 90.71% of K1 support ties among all rival pairs. No grade."
 topics: inverse, architecture, speed
 code: scripts/discovery/ion_two_cut.py
 scratch: data/tmp/discovery_ion_two_cut_20261212/
@@ -57,3 +57,7 @@ Records find observed-bridge found [38812/14](2026-12-12_discovery_observed-brid
 * 39065 [portable validation](../../scripts/discovery/ion_two_cut_verify.py), 388 signed receiver menus including all three with a >64-atom drawing and the maximal event case. 47,703 drawings, 47,832 active positions. All 753,492 ring coordinate rows, all exposures, labels and indices, 3,873,922 event records byte exact via the deployment graph-only route. 3.58s computation, 10.09 CPU-s total, 1.75 GiB RSS, .83 GiB anonymous. No labels. Within-owner unordered pairs with identical 96-peak support: K1 210,826; K2 34,022; K1 OR K2 41,581. Distinguishing K1 and K2 leaves 25,848. Appending only consecutive-loss support to K1 leaves 41,670, only ring support 41,204. Appending both separately leaves 19,588 pairs, 90.71% fewer than K1. Number of positions with any equal-coverage rival goes from 34,682 to 15,259. Pair reductions include many irrelevant rivals and do not establish accuracy. The probability ranking test must condition on the competing choices and examine newly separated answer pairs.
 
 For the raw menu union reuse verified FIT/receiver drawing coordinates by source id only. The adapter reads signed menu id bytes and the four graph columns, with no event, owner, spectrum or outcome access. Only new drawings use the sparse cache path. Unit fixtures 2 CPUs 3 GiB 29s, .002 CPU-h and .7 GiB RSS forecast vs .001 CPU-h and .4 GiB imports. A sparse role-address probe 2 CPUs 3 GiB 44s, .003 CPU-h expected vs .001 CPU-h hashing 3.2 GB, peak 1.2 GiB mapped/.6 anonymous.
+
+### 2026-12-12 · Reuse across physical menus
+
+39106 [sparse geometry](../../scripts/discovery/ion_two_cut_reuse.py) projected 512 distinct physical ids from equally spaced samples of the two signed roles. 368 matched FIT and 144 more matched receiver, with 8,055 ring coordinates and 26,534 consecutive plus 35,596 ring products. 5.69s including source and payload SHA checks, 12.37 CPU-s for the whole probe including independent source construction, 1.36 GiB RSS / .83 GiB sampled anonymous. The two K1 geometry columns are authenticated too, which distinguishes zero from one first bridge where the consecutive count is zero in both cases. The lookup reads no owner, score, measurement, or event table. 39120 all 15 K2 tests pass, including interleaved overlapping roles, unrepresented id routing, changed payload and changed first-bridge counts. .48 GiB anonymous. This reuse path is a local build optimization. [Raw deployment](../../scripts/discovery/ion_two_cut_raw.py) remains independent of role membership. The complete incidence release takes 10,437,663,967 bytes. [Path alias](2026-12-12_discovery_path-alias.md) and [path reader](2026-12-12_discovery_path-reader.md) test the relationship to accuracy.

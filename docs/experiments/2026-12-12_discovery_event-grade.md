@@ -3,7 +3,7 @@ date: 2026-12-12
 line: discovery
 arm: event-grade
 status: running
-result: unknown
+result: "39092–93. Ion hazard .713756 on supplied formulas, Δ+.01002 [+.00711,+.01292]. Historical mixed .245987, Δ+.00837 [−.00535,+.02209]. Joint .755034 and .521623."
 topics: inverse, architecture, dev-panels, eval-protocol
 code: scripts/discovery/event_grade.py, tests/test_discovery_event_grade.py
 scratch: data/tmp/discovery_event_grade_20261212/
@@ -30,3 +30,24 @@ The issuer explicitly declares PRIMARY=("environment","paired"). Follow that ent
 The signed opportunity hashes are ca726c34 and 359d2925. Supplied formulas represent 105,827 of 106,004 scans, dropping coverage for seven owners. On 16,850 retained answers 14,743 support an assignment on every original scan. 2,060 support some and 47 have no support. 3,625 answers have more eligible cuts than their median rival, 7,074 equal and 6,144 fewer. Only 31 uncontracted connected answers have minimum ring size ≥8 anywhere and 27 are acyclic. Interpret those cells carefully. 13 incomplete answers and 138/2,249,921 incomplete positions.
 
 Historical 2,053 scans all represented. 663/792 reached support every scan and 44 no scan. 92/534/166 answer cuts above/equal/below median rival count. 18 large rings and 16 acyclic. 117 incomplete answers and 4,836/34,615 incomplete positions. Costs 7.44 and 11.08 CPU-s, peak 2.15 and 2.40 GiB RSS (.64 and .92 GiB sampled anonymous). 39079 passed 17 CPU fixtures in 3.75s, .51 GiB anonymous. Each grade is under `data/tmp/discovery_event_grade_20261212/<trial>/<role>/grade.json`. Physical identification, top-one turnover, conditional rank and AUC statistics follow the preceding comparisons with the issuer's registered pairs controlling each family of intervals.
+
+### 2026-12-12 · 39092 and 39093 ion hazard
+
+39078 fit ce88b2c3 and 39086 scores 5b1868a1 and 83f3c8ef. Matched all control and physical invariants. Receipts in `data/tmp/discovery_event_grade_20261212/ion_hazard/{receiver,historical}/grade.json` SHA256 e9b03df1ccfefe14e0a8718d3bdcad0f4dfde9e6336e3f52c0bb5412f9d34b10 and 8175b617e6bb7cbac0ddfd61329dd0ab98a8857c362f5855b8eb080178b269d2. CPU 13.27 and 12.25s, 2.90 and 2.43 GiB peak RSS and 1.14 and 1.08 GiB sampled anonymous. Thirteen registered contrasts.
+
+| Order | Supplied RR | Historical mixed | Supplied with public offset | Historical with public offset |
+|---|---:|---:|---:|---:|
+| Paired | .703740 | .237614 | .745698 | .510833 |
+| Count | .704038 | .236260 | .745824 | .515835 |
+| Reliability | .705541 | .238483 | .747205 | .518119 |
+| Environment | .713756 | .245987 | .755034 | .521623 |
+| Original exposure | .711617 | .244555 | .752824 | .515192 |
+| Erased environment | .687613 | .228222 | — | — |
+
+Environment beats paired on supplied +.010016 simultaneous 95% [+.007114,+.012918] and joint +.009336 [+.006511,+.012161]. Historical +.00837 [−.00535,+.02209] and joint +.01079 [−.00831,+.02989]. Removing the learned environment at fixed parameters costs .02614 [.02263,.02966] and .01777 [.00431,.03122]. Training only with reliability loses .00822 [.00554,.01089] on supplied. Replacing the count objective with original exposure costs .00214 [−.00004,+.00432]. Reliability over count +.00150 [.00026,.00275]. NLL 1.3139→1.2587 on supplied and 4.3615→4.3509 historical. Smooth atom context improves calibration over the codebook, despite measured RR gains falling short of the forecasts.
+
+Same-coverage AUC .79844 vs .79360, Δ+.00485 [+.00128,+.00842] supplied and Δ+.01282 [+.00213,+.02351] historical. Among exact bridge aliases +.00273 [−.00200,+.00747] and +.00318 [−.00604,+.01240]. Environment displaced a wrong leader for 565 receiver owners and cost 343 previous firsts, involving exact aliases 70 and 55 times. Historical 17 and 18, exact aliases four and one. Supplied partial scan support +.00219 reliability vs count, below the .005 prediction. More cuts than median +.01347 environment vs paired supplied vs −.01806 on historical. Historical joint −.02584 on more vs +.02534 on fewer. NP250 +.04423 on 99 menus, C1 +.04311, C2 +.00928, masked C3 +.00418. The all-owner historical interval still includes a loss. No selection or generalization estimate from these diagnostics.
+
+### 2026-12-12 · Before the path reader
+
+Search for path-reader found the [trial record](2026-12-12_discovery_path-reader.md) and second-boundary extension of the integrated likelihood. Use the same pinned grader, controls and per-role budget as 39092–93, checking the ten comparisons declared by the trial. Primary coupled vs paired, forecasts .735 supplied and .770 with public, historical .265 and .545. Anticipated gain on shared coverage above .008 and on historical natural-product C2 above .035. Additional coverage and assignment attribution in [path-alias](2026-12-12_discovery_path-alias.md), using the same locked outcomes only.

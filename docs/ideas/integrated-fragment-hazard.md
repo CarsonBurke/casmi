@@ -28,3 +28,9 @@ Failure locus: pending
 [Path reader](../experiments/2026-12-12_discovery_path-reader.md) integrates all available pairs of physical cuts while learning which first-cleavage assignments should affect the probability of an observed two-boundary product.
 
 Failure locus: pending
+
+### 2026-12-12: Single boundary conditional result
+
+[39138–39](../experiments/2026-12-12_discovery_observed-event.md) raised raw upstream development RR by .02000 [.00748,.03252] using learned movement of charge and smooth environment. The count switch alone gained .00659. Historical gains were less certain and the reader still overpenalizes some molecules with many possible breaks.
+
+Failure locus: none

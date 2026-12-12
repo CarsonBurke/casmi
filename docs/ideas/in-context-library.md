@@ -73,3 +73,27 @@ Failure locus: comparison, inputs. Correct edges can be outside the shortlist an
 [39074](../experiments/2026-12-12_discovery_analog-anchors.md) isolates a .006202 [.004121,.008284] supplied-formula 18,038 RR increment from adding localized donor support to reliable candidate support. Unconditional inventory .616100 and candidate power .616415 are tied. On the stronger .745698 posterior, localized support retains a positive conditional log-likelihood derivative.
 
 Failure locus: comparison, inputs. The conditional residual may reflect structural similarity and global match quality in addition to transferred atom identity. The assay cannot distinguish their contributions.
+
+### 2026-12-12: Transfer to generative decisions
+
+[Site transport](../experiments/2026-12-12_discovery_analog-sites.md) preserves orientation uncertainty on a shared correspondence. May the same evidence identify where to alter a measured donor, then verify the proposed grouping against signed candidate graphs?
+
+Failure locus: pending
+
+### 2026-12-12: Reference identity likelihood with an outside state
+
+[39141](../experiments/2026-12-12_discovery_reference-odds.md) puts a source-held physical measurement likelihood upstream of the admission cut. Exposed alternate raw RR rose .54868 → .57145, of which .00457 requires pre-cut access. Among 92 admitted independent exact measurements RR rose .571 → .942. Historical C1 rose .256 while C2 lost .017. With all exact identities denied, a same-query FIT control lost .00589.
+
+Failure locus: negatives. Similar independent spectra of different identities are common in the historical C2 population. Natural unmatched FIT and masked answers leave the outside state overconfident on that exposure. The conditioned result leaves hidden availability unresolved.
+
+### 2026-12-12: Indexed mass displacements from a measured donor
+
+[39169](../experiments/2026-12-12_discovery_analog-sites.md) used the top eight measured donors per query to supply a declared-channel, orientation-constrained formula change for 161/845 and 358/1,438 raw queries. Only one such opportunity was missing from the represented formula branches.
+
+Failure locus: inputs, comparison. Topological feasibility and whether the correct molecule is among these combinations remain unresolved. Eight matched spectra supply a small slice of all possible edit parents.
+
+### 2026-12-12: Destination of a measured displacement
+
+[Placement](../experiments/2026-12-12_discovery_analog-placement.md) holds donor and elemental change fixed, then tests whether a shift-resolved ion pair identifies where the change lies among all legal positions.
+
+Failure locus: pending

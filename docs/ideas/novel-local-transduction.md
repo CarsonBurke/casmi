@@ -19,3 +19,15 @@ A missing connectivity and a missing molecular formula can both have many nearby
 [Exposed-development witness audit](../experiments/2026-12-12_discovery_novel-witness.md) measures the coverage available from single local moves and the incremental support over 39020.
 
 Failure locus: pending
+
+### 2026-12-12: Reversible support result
+
+The [audit](../experiments/2026-12-12_discovery_novel-witness.md) found exact parents for 97/97 masked NP, 78/141 masked E180 and 23/89 naturally unindexed. Thirteen of fifteen newly supported natural misses have an unindexed formula. Parent availability has a large gap across sources.
+
+Failure locus: inputs
+
+### 2026-12-12: Shifted parent retrieval
+
+[Blind parent retrieval](../experiments/2026-12-12_discovery_novel-parent.md) uses measured mass with physical edit differences before any target formula lookup.
+
+Failure locus: pending

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: external-isomer-prior
-status: running
-result: unknown
+status: completed
+result: 247 independent owners on 508 scans recover .001555 rare and .003504 unseen input power on 38 development NP owners, zero on 670 E180. Only 23 peer owners and zero matched-composition recovery. No model score.
 topics: inverse, training-recipe, instrument-shift, shortcut-leakage
 code: scripts/discovery/external_prior.py
 scratch: data/tmp/discovery_external_prior_20261212/
@@ -58,3 +58,24 @@ Search for processed copy found [the cross-role witness study](2026-11-24_omni-n
 ### 2026-12-12 · Physical screening
 
 38996 passed three exact-copy controls (10 s wall, .58 GiB anonymous). [39000](../../data/tmp/discovery_external_prior_20261212/copy/receipt.json), SHA b8075d1e65ceb66ee84b2a4d67e18b20be583c6dfb07fb472f860bf02d73efe8, compared all 1,699 suffix scans from all eligible components to potential copies in the complete physical library. The first band of 49 positives cost 2.05 CPU-s on 3.39M comparisons. The full audit required 105.39M comparisons and 62.61 CPU-s, 4.50 GiB peak mapped RSS and .82 GiB anonymous. More than double the CPU estimate came from candidate density. At least one contact arose on 175 owners. Of 434 scan-level first hits 2 exact-only, 212 processed-only, 180 both, 38 full entropy and 2 fragment entropy. Custody output contains only a suffix veto bit. Strict surviving owners 425 on 882 scans, 375 groups. The FIT-contact diagnostic adds only 18 owners and 47 scans. A separate raw acquisition and prospective control veto is needed before any supplementary issue. [Attribution study](2026-12-12_discovery_source-conditional-measurements.md) examines eligibility losses without changing the approved cohort.
+
+### 2026-12-12 · Supplemental release and independent coverage read
+
+[39030](2026-12-12_discovery_prospective-capacity.md) adds an independent custody-only guard against 55,033 unrepresented raw acquisitions and any assigned control formula across a protected population. No further physical hits, 160 family exclusions by composition. 247 B4 owners in 215 whole families on 508 measured rows. Issue exactly this smaller population as one detached role for supplementary **training diagnostics only**. It can never stand in for the original FIT projection or enter a protected evaluation. Freeze physical scan order, neutral 16-element inventories, 9,216 cached structure bits, 96 native ion tuples and the 65,536-wide sparse observation map. No source role, prior, test condition or answer fields enter the model-facing arrays. Read rare and unseen power on the [already scored development projections](2026-12-12_discovery_observed-anatomy.md) only after sealing and only as a diagnostic of the feature support. Report same-composition peer and distinct family support. No scoring or tuning on these cells. Revised forecast <.001 NP rare power recovered and <25 same-formula observations with a peer. Measured precursor coverage can be higher than structural evidence.
+
+Issue on 2 CPUs, 5 GiB cap, 53s forecast .004 CPU-h and 2.5 GiB mapped / .9 GiB anonymous vs .0015 CPU-h and .4 GiB anonymous for rehash of 3.5 GB peaks, CSR row selection, Numba imports and single-pass encoding. Fixed tiny cohort, no extended path needed. Coverage on 1 CPU 4 GiB 34s, ~6 CPU-s, 1.2 GiB anonymous vs ~2 CPU-s and .6 GiB for signed FIT and one-pass counts. Small reader fixtures 1 CPU 3 GiB 26s, ~4 CPU-s and .6 GiB vs ~2 CPU-s .35 GiB imports. No GPU.
+
+### 2026-12-12 · 39114 and 39126 final scope
+
+39113 rejected wrong owner, scan and formula roles on fixtures. [39114](../../data/tmp/discovery_external_prior_20261212/supplement/receipt.json), SHA cd732e56a239745d73b9da68faa01a9770e2eead4478e93aaf353791c790e483, issued all 247 eligible structures and 508 measured physical scans in [external_prior_release](../../scripts/discovery/external_prior_release.py). 234 distinct formulas with 23 owners having a same-formula peer. 15 lack nitrogen, 6 of these have ≥4 oxygen. 11.49 CPU-s, 1.25 GiB peak RSS and .71 GiB anonymous.
+
+[39126](../../data/tmp/discovery_external_prior_20261212/coverage.json) used 5.30 CPU-s, 1.44 GiB RSS and .89 GiB sampled anonymous. Baselines reproduce separately on both signed development projections. Counts use the offered cases and no per-owner outputs. Recovery means the reduction in squared power on bins below ten owners or on unobserved bins.
+
+| Existing cohort | n | Rare power | Rare recovered | Unseen power | Unseen recovered | Owners whose unseen power decreases |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prospective NP | 38 | .089196 | .001555 | .027016 | .003504 | 6 |
+| Prospective E180 | 670 | .000734 | 0 | .00000006 | 0 | 0 |
+| Historical NP | 99 | .056157 | .002054 | .014759 | .001230 | 6 |
+| Historical E180 | 157 | .0000227 | .00000176 | 0 | 0 | 0 |
+
+Adding one count per distinct independent family instead of by owner gives .001533 and .002010 recovered rare power on prospective and historical NP. The matched composition subset gives exactly zero rare or unseen recovery in all four cohorts. The 23 peer owners touch .00091 of the .0892 prospective NP rare power and .00050 of the .0562 historical NP rare power without crossing the threshold. The initially predicted large expansion of measured competitor support fails at the trusted source and structural population stage. Do not use this receipt to alter FIT or the held panels. [Multiplex transfer](2026-12-12_discovery_multiplex-transfer.md) separately studies the underresolved source.

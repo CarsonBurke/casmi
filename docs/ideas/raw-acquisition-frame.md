@@ -31,3 +31,15 @@ Failure locus: comparison. No fresh blind acquisition IDs or independent hidden-
 [Control capacity](../experiments/2026-12-12_discovery_prospective-capacity.md) leaves 751 independent family-or-formula units after observed recordings and alternate physical drawings. In the first pilot 138 identities retain potential alternate-source reference support under broad acquisition controls, three through external-only references.
 
 Failure locus: comparison. The chemistry that remains outside prior exposures is predominantly GNPS and MassBank. A standalone assignment can test extrapolation there. The timsTOF spectra in the E180 complement do not identify the same natural-product population.
+
+### 2026-12-12: Two privately assigned stress cohorts
+
+[Assignment and power](../experiments/2026-12-12_discovery_prospective-transport.md) closes 376 and 375 family-or-formula components with 46 natural database absences apiece, using all raw acquisitions of each selected owner and source. A verified replay discloses counts and no scores. Both remain closed until separate registration.
+
+Failure locus: comparison. Novel chemistry and zero explicit timsTOF support prevent a hidden-score point prediction. Under a .43 paired SD assumption the study has .272 power for a .030 change.
+
+### 2026-12-12: Omitted acquisition controls for transfer-only diagnostics
+
+[Combined transfer veto](../experiments/2026-12-12_discovery_prospective-transfer-quarantine.md) screens 39,410 potential supplemental scans against 55,033 omitted raw source acquisitions, with no direct hits. Two additional owners were blocked by scaffold contact to alternate physical drawings. Active labels remain outside the protected evaluation.
+
+Failure locus: comparison. The transfer-only diagnostic permits some indirect analogue contact and cannot validate a system on protected cohorts.
