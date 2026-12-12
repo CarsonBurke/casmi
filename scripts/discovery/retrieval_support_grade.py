@@ -37,7 +37,7 @@ def weak(owners):
     return {"sparse": n <= 320, "weak": total**2 / power <= 32}
 
 
-def run(trial, pin, fit, *, include_standard=False):
+def run(trial, pin, fit, *, include_standard=False, additional=None):
     prior = read_receipt(reference.trainer.ROOT / "grade.json", retrieval_occupancy_grade.PREVIOUS)
     old, previous, original, baseline, scale = retrieval_occupancy_grade.freeze(
         reference, prior["issued"], prior["fit"], 1
@@ -51,6 +51,24 @@ def run(trial, pin, fit, *, include_standard=False):
         and np.array_equal(baseline[0], values[0]),
         "changed treatment or baseline",
     )
+    extra_names = ()
+    matrices = [old, tape]
+    if additional is not None:
+        source, previous_pin, previous_fit = additional
+        prices, proof, axis, physical, scale2 = retrieval_occupancy_grade.freeze(
+            source, previous_pin, previous_fit, 0
+        )
+        require(
+            proof["arms"] == ["free", "tied"]
+            and axis.sha256 == menu.sha256
+            and scale == scale2
+            and np.array_equal(baseline[0], physical[0]),
+            "changed ion decoder baseline",
+        )
+        matrices.insert(1, prices[:1])
+        extra_names = ("free",)
+        baseline = [*baseline, physical[1]]
+        binding = dict(binding, additional=dict(issue=previous_pin, fit=previous_fit, binding=proof))
     masks = weak(menu.owners)
     structure, _ = retrieval_subspaces_grade.control()
     c = catalogue_replay.prepare(lab.judge.CONTROL)
@@ -64,7 +82,7 @@ def run(trial, pin, fit, *, include_standard=False):
     )
     displaced = lab.frozen.rotate(c.keys, c.bank.group)
     counts = [structure]
-    for matrix in (old, tape):
+    for matrix in matrices:
         for row in matrix:
             counts.append(lab.ranks(c, row, displaced)[0][0])
             trial.kernel.stream.release_pages(matrix)
@@ -75,7 +93,7 @@ def run(trial, pin, fit, *, include_standard=False):
         [rel_reader_grade.positions(z, labels.target)[0] for z in baseline + values[1:]], axis=1
     )
     metrics.update({f"reader_{k}": reader[:, :, i] for i, k in enumerate(lab.judge.METRICS)})
-    arms = ("duplex", *trial.NAMES)
+    arms = ("duplex", *extra_names, *trial.NAMES)
     standard = paired.masks(c)
     cells = {}
     for k, use in standard.items():
