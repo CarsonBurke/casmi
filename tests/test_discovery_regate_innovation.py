@@ -58,3 +58,26 @@ def test_regate_innovation_overlay(monkeypatch):
     samples["effect"][0, 0] = 1.01
     with pytest.raises(ValueError, match="drift"):
         issue.check(samples, raw, 1)
+
+
+def test_restored_formula_mass_and_angular_half_compatibility():
+    from scripts.discovery import regate_innovation_prices as pricing
+
+    groups = np.array([[4, 4, 4, 3], [6, -1, 6, 7], [-1, -1, -1, -1]])
+    m = SimpleNamespace(
+        groups=groups,
+        valid=groups >= 0,
+        native=np.where(groups >= 0, np.arange(12, dtype=np.float32).reshape(3, 4), 0),
+        scores=np.where(groups >= 0, groups * 0.91, 0.0),
+    )
+    d = np.where(m.valid, m.native * (-0.28), 0.0).astype(np.float32)
+    frame = pricing.menu(m, np.where(m.valid, groups * 0.18, 0.0))
+    physical = {k: d for k in (*issue.MODELS, "like")}
+    calibration = {"angular": (0.0, 0.0, 0.0), "half": (0.5, 0.5, 0.0), "scalar": (0.7, 0.3, 0.0)}
+    out, proof = pricing.compare(frame, physical, calibration)
+    assert all(x["formula_error"] < 1e-10 for x in proof["checks"].values())
+    for label, mode in pricing.CONTROLS.items():
+        direct = pricing.reference.portable.price(groups, m.native, frame.scores, d, mode)
+        np.testing.assert_array_equal(out[label], direct)
+    assert np.array_equal(out["half"], out["angular_half"])
+    assert not np.array_equal(out["half"], out["angular_within"])
