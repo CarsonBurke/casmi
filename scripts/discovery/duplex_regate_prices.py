@@ -66,6 +66,7 @@ def controls(db, m, x, absolute, settings):
         changed=int(np.count_nonzero(diff)),
         max=float(diff.max(initial=0)),
         mean=float(diff.mean()),
+        outside_sentinel_tolerance=int((diff > 3.1e-5 + 1e-6 * np.abs(cached[valid])).sum()),
         over1e3=int((diff > 0.001).sum()),
     )
 

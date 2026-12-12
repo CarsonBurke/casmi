@@ -43,6 +43,8 @@ MASKS = (
 
 def benchmark(role, db):
     ref = io.ROOT.parent / "discovery_regate_innovation_20261212" / role / "report.json"
+    for field, expected in previous.rank.KEY_TABLES.items():
+        checked(previous.rank.catalogue.ISO / f"{field}.npy", expected)
     baseline = json.loads(checked(ref, previous.BASELINE[role]).read_bytes())
     y, _ = judge.prev.openings(role, db)
     family, keys, known, _, sk = previous.labels.receivers(role)
