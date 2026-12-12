@@ -1,0 +1,29 @@
+---
+date: 2026-12-11
+line: discovery
+arm: optimum
+status: completed
+result: "On the retained Direct roster .151665 is lost to order and .061126 to absent keys. At hypothetical .79 public support, .65 and .70 need 38.9% and 58.1% rank repair given the registered recovery assumptions."
+topics: eval-protocol, shortlist, architecture
+code: scripts/discovery/optimum.py
+---
+
+## 2026-12-11 · Necessary gains under separately identifiable rank and search budgets
+
+[Direct losses](2026-12-11_board_loss-atlas.md) and [historical public transfer](2026-12-11_board_blind-replay.md) do not identify the distribution of hidden failures. [Member and absence bounds](../reports/public-frontier-2026-12-11.md) do not distinguish a poor ordering from missing the right key. Use the exact complementary budgets for (i) fixing ranks on retained answers, (ii) admitting keys missing from the retained candidates and assigning them useful rank, (iii) costing any loss to existing credit. Compare to the alternative partition using the fixed top 25. An unlimited generator with a weak selector can have high reach and tiny marginal value.
+
+Hold public baseline .529 as an arithmetic example. Vary retained-answer probability .68/.79/.90, cost .005 of current credit, missing recoveries .30 at conditional RR .35 and calculate the required fraction of rank error to clear .65 or .70. Also report the same accounting under three explicit design hypotheses, fractions of rank error removed .04/.15/.35, fraction of missing answers added .10/.30/.50, mean RR on those added .15/.35/.50, all with that damage. These deliberately separate a narrow correction, a working selection-aware model and a much stronger model, with no implied fitted frequency. Predict central case below .61 at every tested support, and .70 fails even at high support under the strongest case. For Direct, use only the signed aggregate and do not infer the same coefficients transfer. Test identity, invalid partitions, unreachable goals, ties, conserved credit and joint changes. No new data, training or model selection.
+
+Run aggregate script and synthetic fixtures under cpujob 2G one CPU 33s, minimum one read of 445 kB, Python and test imports ~.4 CPU-s and .15 GiB. Expect 1–6 CPU-s (.0017 CPU-h), .45 GiB RSS, 0 GPU. No new data output.
+
+### 2026-12-11 · Calculation
+
+37491 ran python -m scripts.discovery.optimum using 7e93f646 as the loss ledger and passed seven fixtures. .034 process CPU-s, .021 GiB RSS, no GPU. The fixed 25 support is .931522 and all retained support .938874. Conflating them charges .007352 to proposal generation that is available by ranking alone. With a perfect selector the 34,615 retained positions have .151665 rank headroom, of which .135624 is same formula. Recoveries .04/.15/.35 of that headroom plus the stipulated additions and damage give .79026/.81244/.85164 as scenarios on the development population.
+
+| Assumed hidden support | Narrow | Selection | Stretch | Rank repair for .65 | For .70 |
+|---|---:|---:|---:|---:|---:|
+| .68 | .53720 | .58261 | .65921 | 59.6% | 92.7% |
+| .79 | .53995 | .58756 | .67021 | 38.9% | 58.1% |
+| .90 | .54270 | .59251 | .68121 | 30.5% | 44.0% |
+
+The final two columns use the middle admission and damage assumptions. None of the current development changes has earned those assumptions. [The 845-query experiment](2026-12-11_discovery_system-grade.md) in fact found no new hit. The [interactive member frontier](../reports/frontier-2026-12-11.html) uses a different partition, by catalogue membership. Do not equate absence from the catalogue with omission by the predictor.
