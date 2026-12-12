@@ -105,7 +105,7 @@ def prefix(stage, sid, stats):
     require((n <= 128).all() and (length > 0).all(), "invalid prefix shape")
     off = np.r_[0, length.cumsum(dtype=np.int64)]
     stats["cached_words"] = int(off[-1])
-    stats["issued_bytes"] = ion_bridge_source._staged(stage, first, off, n > 64, frag)
+    stats["issued_bytes"] = int(ion_bridge_source._staged(stage, first, off, n > 64, frag))
     return row, dict(
         frag_off=off, **{name: np.memmap(stage / name, np.uint64, "r") for name in ("frag_lo", "frag_hi")}
     )

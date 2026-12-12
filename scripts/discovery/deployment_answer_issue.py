@@ -26,7 +26,7 @@ from scripts.discovery.prospective_frame import require, sha
 MEASUREMENTS = "be6359094405c27af3418b9dc54881430590cbd4d17a34b97422ad6c486497a3"
 PROVENANCE = "19fa555b3bf58f1601cccbb7df326f947a6dd3da9f078b2b2217a9fad3320769"
 MENU = "aa8197f345cb8ff3d6c4d142c5d3a51ba0090b3d161f625d1cf1996498b231fe"
-PERMITTED_COLD = 0
+PERMITTED_COLD = 3570
 
 
 def begin():

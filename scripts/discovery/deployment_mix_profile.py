@@ -41,11 +41,23 @@ def audit(initial, table):
                 require(torch.equal(want, observed.cpu()), f"different physical {label}")
         np.testing.assert_array_equal(table.peaks[actual].cpu().numpy(), x.bridge.values[original])
         np.testing.assert_array_equal(table.targets[actual].cpu().numpy(), initial.targets[ids])
-        np.testing.assert_array_equal(table.prior[actual].cpu().numpy(), x.offsets.transfer[original])
-        np.testing.assert_array_equal(table.offsets.joint[ids], x.offsets.joint[original])
+        merged = slice(first, first + len(rows))
+        np.testing.assert_array_equal(table.prior[merged].cpu().numpy(), x.offsets.transfer[rows])
+        for name in ("transfer", "joint", "transfer_miss", "joint_miss"):
+            np.testing.assert_array_equal(
+                getattr(table.offsets, name)[merged], getattr(x.offsets, name)[rows]
+            )
         checks.append(dict(role=x.menu.role, n=len(ids), cuts=c, hits=h, rings=r, events=e))
         first += len(rows)
     require(first == len(table), "omitted training origin")
+    sig = {key: table.proof[key] for key in ("order", "valid", "cap", "rates")}
+    solo, active, _ = table.reschedule(fit_weight=0.0)
+    require(
+        (solo >= table.n_fit).all() and np.all(active.sum((1, 2)) == len(table) - table.n_fit),
+        "unexpected supplement-only exposure",
+    )
+    table.reschedule()
+    require(all(table.proof[key] == value for key, value in sig.items()), "changed interleaving")
     return checks
 
 
@@ -55,6 +67,20 @@ def run(path_pin, label_pin, device):
     initial = planning.prepare(path_pin, label_pin)
     prepared = perf_counter()
     print("Projection", json.dumps(initial.proof), prepared - start, flush=True)
+    s = initial.slots
+    print(
+        "Physical bytes",
+        json.dumps(
+            dict(
+                distinct=[int(len(d)) for d in s.draws],
+                first=int(s.cut_off[-1]),
+                second=int(s.ring_off[-1]),
+                marks=[int(s.h_off[-1]), int(s.e_off[-1])],
+                static_by_origin=[int(x.footprint()) for x in initial.inputs],
+            )
+        ),
+        flush=True,
+    )
     if not device:
         return
     table = mix.Table.from_prepared(initial)

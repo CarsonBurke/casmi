@@ -113,3 +113,34 @@ def test_distinct_owner_incidence_survives_identical_addresses_with_sparse_reind
     b.bridge.whole[1, 0] += 5
     with pytest.raises(ValueError, match="shared"):
         planning.layout(inputs, picks)
+
+
+def test_reschedule_supplement_then_restore_uniform_without_reloading():
+    table = mix.Table.__new__(mix.Table)
+    table.n_fit = 3
+    table.ordinals = np.array([0, 2, 4, 1, 3])
+    table._costs = np.arange(20).reshape(5, 4)
+    table.proof = dict(all=[5, 5])
+    order, valid, cap = table.reschedule(fit_weight=0.0, batch=3)
+    assert table.proof["counts"] == [0, 2]
+    assert cap == table.sentinel and np.all(order >= table.n_fit)
+    assert np.all(valid.sum((1, 2)) == 2)
+    table.reschedule(fit_weights=[1, 2, 3, 4, 5], batch=3)
+    assert table.proof["counts"] == [9, 2]
+    order, valid, cap = table.reschedule(batch=3)
+    assert table.proof["counts"] == [3, 2]
+    for epoch, active in zip(order, valid, strict=True):
+        np.testing.assert_array_equal(np.sort(epoch[active]), np.arange(5))
+    with pytest.raises(ValueError):
+        table.reschedule(fit_weight=0.0, supplement_weight=0.0)
+
+
+def test_transfer_rejects_out_of_range_or_repeated_rows_and_zero_capacity():
+    x = np.arange(6, dtype=np.int32)
+    transfer = mix.Transfer(device="cpu", size=32)
+    for rows in ([0, 6], [3, 3], [-1, 1], [4, 2]):
+        with pytest.raises(ValueError, match="axis"):
+            transfer.join([(x, None, np.array(rows))], [2])
+    tiny = mix.Transfer(device="cpu", size=2)
+    with pytest.raises(ValueError, match="staging"):
+        tiny.join([(x, None, np.array([1]))], [1])

@@ -72,8 +72,8 @@ def _one(rng, cost, split, rates, batch):
     require(sum(counts) > 0, "no scheduled owner")
     groups = (sum(counts) + batch - 1) // batch
     pad = groups * batch - sum(counts)
-    cheap = int(cost.sum(1).argmin())
     sample = np.r_[first, second]
+    cheap = int(sample[cost[sample].sum(1).argmin()])
     metric = cost / np.maximum(cost[sample].mean(0), 1.0)
     bands = []
     ends = []
@@ -128,7 +128,7 @@ def schedule(cost, split, rates, epochs=4, batch=128):
         and len(cost) > 0
         and (cost >= 0).all()
         and rates.ndim == 1
-        and (rates > 0).all()
+        and (rates >= 0).all()
         and np.isfinite(rates).all()
         and rates.sum() < 2**31
         and 0 <= split <= len(cost)

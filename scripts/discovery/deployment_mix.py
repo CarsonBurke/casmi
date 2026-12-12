@@ -38,13 +38,22 @@ class Transfer:
         count = int(sum(sizes))
         entry = int(np.prod(tail)) * first.itemsize
         dtype = torch.from_numpy(np.empty(0, first.dtype)).dtype
-        out = torch.empty((count, *tail), dtype=dtype, device=self.device)
         capacity = self.buffers.shape[1] // entry
+        require(capacity > 0, "entry exceeds staging buffer")
+        out = torch.empty((count, *tail), dtype=dtype, device=self.device)
         dest = 0
         for (source, offset, rows), expected in zip(batches, sizes, strict=True):
             require(
                 source.shape[1:] == tail and source.dtype == first.dtype and source.flags.c_contiguous,
                 "unaligned drawing column",
+            )
+            limit = len(source) if offset is None else len(offset) - 1
+            require(
+                rows.ndim == 1
+                and rows.dtype.kind in "iu"
+                and (not len(rows) or (rows[0] >= 0 and rows[-1] < limit and (rows[1:] > rows[:-1]).all()))
+                and (offset is None or (offset[0] == 0 and offset[-1] == len(source))),
+                "invalid physical transfer axis",
             )
             if offset is None:
                 bounds = None
@@ -218,6 +227,8 @@ class Table(path_reader_fit.Physical):
         self.n_fit = len(s.picks[0])
         self.ordinals = np.concatenate(s.picks)
         self.owners = np.concatenate([item.owners[a] for item, a in zip(x, s.picks, strict=True)])
+        self.composition = initial.composition
+        self._costs = s.costs
         self.cost = s.costs[:, :2] + s.costs[:, 2:]
         self.cap = self.plan.cap
         self.sentinel = self.plan.sentinel
@@ -235,6 +246,54 @@ class Table(path_reader_fit.Physical):
         self.prior = torch.tensor(self.offsets.transfer, device=self.sites.device)
         if self.proof["include_inactive"]:
             self.prior = path.training_prior(self.prior)
+
+    def reschedule(
+        self,
+        *,
+        epochs=4,
+        batch=128,
+        fit_weight=1.0,
+        supplement_weight=1.0,
+        fit_weights=None,
+        supplement_weights=None,
+    ):
+        """Reweight the loaded rows without another upload. Start with uniform
+        defaults if a later intervention may need previously skipped origins.
+        """
+        parts = []
+        for i, scale, w, sel in (
+            (0, fit_weight, fit_weights, slice(0, self.n_fit)),
+            (1, supplement_weight, supplement_weights, slice(self.n_fit, None)),
+        ):
+            n = self.proof["all"][i]
+            full = np.ones(n, np.float64) if w is None else np.asarray(w, np.float64)
+            require(
+                np.isfinite(scale)
+                and scale >= 0
+                and full.shape == (n,)
+                and np.isfinite(full).all()
+                and (full >= 0).all(),
+                "invalid resampling frequency",
+            )
+            positions = self.ordinals[sel]
+            require(len(positions) > 0 or not np.any(full * scale), "cannot restore an absent origin")
+            parts.append(full[positions] * scale)
+        rates = np.concatenate(parts)
+        plan = planning.mixing.schedule(self._costs, self.n_fit, rates, epochs, batch)
+        self.plan, self.cap, self.sentinel = plan, plan.cap, plan.sentinel
+        self.proof = dict(
+            self.proof,
+            rates=data.sha(rates),
+            epochs=epochs,
+            batch=batch,
+            counts=list(plan.counts),
+            steps=int(plan.valid.shape[1]),
+            order=data.sha(plan.order),
+            valid=data.sha(plan.valid),
+            useful=list(plan.useful),
+            cap=list(plan.cap),
+        )
+        return self.schedule()
 
     def schedule(self):
         return self.plan.order, self.plan.valid, self.sentinel

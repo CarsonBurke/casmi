@@ -77,10 +77,15 @@ def words(rows, permitted_cold):
     print("Catalogue witnesses", len(rows), "sparse", int(indexed.sum()), "cold", len(missing), flush=True)
     require(len(missing) <= permitted_cold, "unpriced metric lookups")
     start = process_time()
+    sample = missing[::32]
     if len(missing):
-        result[missing] = chem.metric_keys(names.gather(missing), workers=grant())
+        result[sample] = chem.metric_keys(names.gather(sample))
+        print("Cold profile", len(sample), process_time() - start, flush=True)
+        pending = np.delete(missing, np.s_[::32])
+        if len(pending):
+            result[pending] = chem.metric_keys(names.gather(pending), workers=grant())
     require((result != b"").all(), "could not certify a catalogue absence")
-    return result, dict(sparse=int(indexed.sum()), cold=len(missing), fills_cpu=process_time() - start)
+    return result, dict(sparse=int(indexed.sum()), cold=len(missing), fills_parent_cpu=process_time() - start)
 
 
 def resolve(keys, skeleton, formula, permitted_cold=0):

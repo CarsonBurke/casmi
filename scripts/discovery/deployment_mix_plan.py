@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
+from casmi.compile_cache import grant
 from scripts.discovery import (
     cleavage_base,
     cleavage_fit,
+    deployment_inputs,
+    deployment_release,
     ion_bridge,
     ion_bridge_issue,
     ion_bridge_release,
@@ -168,10 +173,29 @@ def layout(inputs, picks):
     return Layout(index, picks, draws, repeated, raw, ring, c, r, h, e, costs)
 
 
+def composition(left, right, picks):
+    """Read registered formulas without custody labels, including wholly unavailable menus."""
+    bank = left.menu.bits.bank
+    meta = json.loads(deployment_inputs.read(deployment_inputs.ROOT / "receipt.json", deployment_release.SHA))
+    n = meta["geometry"][0]
+    require(
+        meta["policy"] == path.source.POLICY
+        and np.array_equal(right.owners, deployment_inputs.OFFSET + np.arange(n, dtype=np.uint32)),
+        "missing approved formula provenance",
+    )
+    raw = deployment_inputs.read(deployment_inputs.ROOT / "formula", meta["files"]["formula"], n * 16 * 2)
+    formula = np.frombuffer(raw, "<i2").reshape(n, 16)
+    require((formula >= 0).all() and (bank.formula >= 0).all(), "negative formula count")
+    merged = np.vstack((bank.formula[bank.group[picks[0]]], formula[picks[1]])).astype(np.uint16)
+    merged.flags.writeable = False
+    return merged
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Prepared:
     inputs: tuple
     targets: np.ndarray
+    composition: np.ndarray
     slots: Layout
     plan: mixing.Plan
     proof: dict
@@ -190,8 +214,16 @@ def prepare(
     include_inactive=False,
 ):
     require(type(include_inactive) is bool, "invalid conditional policy")
-    left, y = fit()
-    right, z = supplement(path_pin, label_pin)
+    if grant() >= 2:
+        # Inputs are independent immutable releases. Hash both complete
+        # inventories concurrently before sharing any drawing address.
+        with ThreadPoolExecutor(max_workers=1) as background:
+            pending = background.submit(supplement, path_pin, label_pin)
+            left, y = fit()
+            right, z = pending.result()
+    else:
+        left, y = fit()
+        right, z = supplement(path_pin, label_pin)
     require(
         left.menu.role == "fit"
         and right.menu.role == path.source.ROLE
@@ -201,6 +233,7 @@ def prepare(
     a, wa = mixing.select(left.bridge.index, y, fit_weight, fit_weights, include_inactive)
     b, wb = mixing.select(right.bridge.index, z, supplement_weight, supplement_weights, include_inactive)
     targets = np.r_[y[a], z[b]]
+    formula = composition(left, right, (a, b))
     slots = layout((left, right), (a, b))
     rates = np.r_[wa, wb]
     plan = mixing.schedule(slots.costs, len(a), rates, epochs, batch)
@@ -220,6 +253,7 @@ def prepare(
         selected=[len(a), len(b)],
         unreached=[int((t == slots.index.shape[1]).sum()) for t in (y, z)],
         rows=data.sha(targets),
+        formula=data.sha(formula),
         rates=data.sha(rates),
         index=data.sha(slots.index),
         unique=len(slots.cut_off) - 2,
@@ -237,4 +271,4 @@ def prepare(
         adapter=data.digest(path.__file__),
         planner=data.digest(__file__),
     )
-    return Prepared((left, right), targets, slots, plan, proof)
+    return Prepared((left, right), targets, formula, slots, plan, proof)
