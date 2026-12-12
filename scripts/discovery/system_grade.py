@@ -17,7 +17,6 @@ import numpy as np
 import polars as pl
 
 from casmi.eval.replay import require
-from casmi.eval.transfer import checked
 from casmi.usage import Scope, process
 
 POLICY = Path("data/tmp/discovery_system_policy_20261211")
@@ -28,6 +27,11 @@ PRIOR = "e1b477c981dcf444223bc7ff10d2451b9b55b800482afeea90fa260fe2a614d6"
 OBSERVATIONS = "bff0a7d0724de333a5fec112258e70df6c05ee443d8d8be71a2d4627e147c51d"
 SLOTS = "1cf1dad892570a00198bd3e2438dae51bab089320c4846d6294d7433569f224c"
 OWNERS = "c5d032dfa86217f31fb9e7053628bb9932bdaa80b95baaefa83b2f5e0335f52e"
+ASSEMBLY_SOURCES = dict(
+    order_sha256="a3e26f59e7a3cf978eaf7d5e9309be54b4f668dc3b240e8fa14d3f60a30af051",
+    query="527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e",
+    masks="63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77",
+)
 N, DEPTH, DRAWS = 845, 25, 8192
 CONTROLS = ("direct", "direct_library")
 ARMS = (*CONTROLS, "assembly", "mixture", "mixture_library", "confirm", "new_only", "tail", "interleave")
@@ -36,6 +40,12 @@ V13 = "v13_raw_window"
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def verified_bytes(path, expected):
+    raw = path.read_bytes()
+    require(sha(raw) == expected, f"changed source {path}")
+    return raw
 
 
 def unique(pairs):
@@ -99,7 +109,8 @@ def order(start, keys, score):
         and keys.ndim == 1
         and len(start) > 0
         and start[0] == 0
-        and (np.diff(np.r_[start, len(keys)]) > 0).all()
+        and start[-1] < len(keys)
+        and (start[1:] > start[:-1]).all()
         and score.shape == keys.shape
         and np.isfinite(score).all(),
         "invalid incumbent slots",
@@ -125,7 +136,7 @@ def check_controls(uid, rankings):
     ids = pl.Series("uid", uid)
     keys, union, _, generated, slots = _proposals(ids)
     d = slate_prior.load(PRIOR)
-    with np.load(checked(observed.TARGET, OBSERVATIONS), allow_pickle=False) as signed:
+    with np.load(io.BytesIO(verified_bytes(observed.TARGET, OBSERVATIONS)), allow_pickle=False) as signed:
         require(slots == SLOTS == signed["slots"].item(), "changed retained slot order")
     keys = keys[union.retain]
     owner = union.owner[union.retain]
@@ -146,6 +157,7 @@ def assembly_positions(ids, tape):
     perm = np.argsort(ids)
     require(
         np.array_equal(tape["molecule_id"].to_numpy(), np.repeat(np.asarray(ids)[perm], DEPTH))
+        and tape["rank"].dtype.is_integer()
         and np.array_equal(tape["rank"].to_numpy(), np.tile(np.arange(1, DEPTH + 1), len(ids))),
         "different assembly owner or rank order",
     )
@@ -164,6 +176,20 @@ def assembly_positions(ids, tape):
 def assembly_ranking(ids, tape):
     """Return the compact first-appearance order in Direct UID order."""
     return assembly_positions(ids, tape)[0]
+
+
+def check_sources(meta, receipt):
+    """Bind the declared primary policy to the registered acquisition and donor projections."""
+    require(
+        meta.get("primary") == ["mixture", "direct"]
+        and meta.get("reserve") == 0.05
+        and meta.get("prior") == PRIOR
+        and receipt.get("allow_promotion") is False
+        and all(meta.get(k) == receipt.get(k) == v for k, v in ASSEMBLY_SOURCES.items())
+        and isinstance(meta.get("binding"), dict)
+        and meta["binding"] == receipt.get("outputs", {}).get("top25.parquet"),
+        "different policy or assembly inputs",
+    )
 
 
 def support_counts(start, keys, rankings, assembly):
@@ -187,17 +213,36 @@ def support_counts(start, keys, rankings, assembly):
     return results
 
 
+def verify_policy(meta, uid, d, keys, rankings, tape):
+    """Replay the signed issuer on independently reconstructed inputs before reading any answers."""
+    from scripts.discovery import system_policy
+
+    verified_bytes(Path(system_policy.__file__), meta.get("policy"))
+    verified_bytes(Path(__file__).with_name("system_incumbent.py"), meta.get("incumbent"))
+    require(
+        meta.get("numpy") == np.__version__ and meta["incumbent"] == system_policy.INCUMBENT,
+        "different policy runtime",
+    )
+    data = dict(uid=uid, mk=keys, start=d["start"], direct=d["direct"], direct_library=d["direct_library"])
+    projected = system_policy.project(data, tape)
+    require(tuple(projected) == tuple(rankings) == ARMS, "different policy menu")
+    for name in ARMS:
+        require(np.array_equal(projected[name], rankings[name]), f"different policy positions for {name}")
+
+
 def verify_assembly(meta, uid, d, keys, rankings):
     from scripts.v33.masked_policy import opaque
 
     receipt = json.loads(
-        checked(ASSEMBLY / "release.json", meta["assembly"]).read_bytes(), object_pairs_hook=unique
+        verified_bytes(ASSEMBLY / "release.json", meta["assembly"]), object_pairs_hook=unique
     )
+    check_sources(meta, receipt)
     output = receipt["outputs"]["top25.parquet"]
     raw = (ASSEMBLY / "top25.parquet").read_bytes()
     require(len(raw) == output["bytes"] and sha(raw) == output["sha256"], "changed assembly output")
-    tape = pl.read_parquet(io.BytesIO(raw), columns=["molecule_id", "rank", "mk"])
+    tape = pl.read_parquet(io.BytesIO(raw), columns=["molecule_id", "rank", "mk", "joint"])
     assembly, charged = assembly_positions([opaque(uid_i) for uid_i in uid], tape)
+    verify_policy(meta, uid, d, keys, rankings, tape)
     return dict(
         receipt=meta["assembly"],
         file=output["sha256"],

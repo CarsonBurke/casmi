@@ -112,3 +112,18 @@ def test_permuted_or_underfilled_ballots_rejected():
     for shifted in [frame.reverse(), frame.with_columns(pl.col("smiles").list.head(24))]:
         with pytest.raises(ValueError):
             graph.listing(shifted, ids)
+
+
+def test_independent_replay_rejects_spelling_tamper_and_tie_permutation():
+    from scripts.discovery.system_assembly_verify import ballots
+
+    rows, graphs, _ = example()
+    names, votes = worker.original.graph_votes(rows, graphs)
+    equal = np.zeros(len(names))
+    ballots(rows, names, equal, votes, graphs)
+    with pytest.raises(ValueError, match="spelling"):
+        ballots(rows, ["A" if name == "Alias" else name for name in names], equal, votes, graphs)
+    with pytest.raises(ValueError, match="reciprocal"):
+        ballots(rows, names, equal, votes + 1, graphs)
+    with pytest.raises(ValueError, match="tie order"):
+        ballots(rows, names[::-1], equal, votes[::-1], graphs)

@@ -65,6 +65,38 @@ def test_malformed_slots_are_rejected_without_any_compaction():
             grade.validate_rankings(broken, 2)
 
 
+def test_primary_and_assembly_sources_bind_both_signed_documents():
+    binding = {"bytes": 123, "sha256": "e" * 64}
+    record = dict(**grade.ASSEMBLY_SOURCES, allow_promotion=False, outputs={"top25.parquet": binding})
+    meta = dict(
+        **grade.ASSEMBLY_SOURCES,
+        primary=["mixture", "direct"],
+        reserve=0.05,
+        prior=grade.PRIOR,
+        binding=binding,
+    )
+    grade.check_sources(meta, record)
+    for k in grade.ASSEMBLY_SOURCES:
+        with pytest.raises(ValueError):
+            grade.check_sources({**meta, k: "changed"}, {**record, k: "changed"})
+    for delta in (dict(primary=["tail", "direct"]), dict(reserve=0.8), dict(binding={}), dict(prior="")):
+        with pytest.raises(ValueError):
+            grade.check_sources({**meta, **delta}, record)
+    with pytest.raises(ValueError):
+        grade.check_sources(meta, {**record, "allow_promotion": True})
+
+
+def test_authentication_returns_the_exact_bytes_instead_of_a_path(tmp_path):
+    path = tmp_path / "entry"
+    path.write_bytes(b"original")
+    digest = grade.sha(b"original")
+    snapshot = grade.verified_bytes(path, digest)
+    path.write_bytes(b"substitute")
+    assert snapshot == b"original"
+    with pytest.raises(ValueError, match="changed source"):
+        grade.verified_bytes(path, digest)
+
+
 def test_literal_order_ties_empty_owner_and_rank_25():
     ranks = grade.order(np.array([0, 3]), np.array([B, A, C, B]), np.array([3.0, 3.0, 0.0, 2.0]))
     assert ranks[0, :3].tolist() == [A, B, C] and ranks[1, 0] == B
@@ -75,6 +107,8 @@ def test_literal_order_ties_empty_owner_and_rank_25():
     np.testing.assert_array_equal(grade.paid(keys, np.array(["Y" * 14, A])), [0.04, 0])
     with pytest.raises(ValueError):
         grade.order(np.array([0]), np.array([A, A]), np.ones(2))
+    with pytest.raises(ValueError):
+        grade.order(np.array([0, 2**63 - 1, -2, 1]), np.array([A, B]), np.ones(2))
 
 
 def test_assembly_reorders_opaque_ids_before_certifying_each_owners_keys():
@@ -91,6 +125,8 @@ def test_assembly_reorders_opaque_ids_before_certifying_each_owners_keys():
     np.testing.assert_array_equal(grade.paid(charged, np.array([A, C])), [1, 0.25])
     with pytest.raises(ValueError, match="rank order"):
         grade.assembly_ranking(["zz", "aa"], df.reverse())
+    with pytest.raises(ValueError, match="rank order"):
+        grade.assembly_ranking(["zz", "aa"], df.with_columns(pl.col("rank").cast(float)))
     with pytest.raises(ValueError, match="roster"):
         grade.assembly_ranking(["aa", "aa"], df)
     original = np.full((2, 25), "", dtype="U14")

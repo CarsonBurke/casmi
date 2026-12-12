@@ -4,14 +4,84 @@ import numpy as np
 import polars as pl
 import pytest
 
-from scripts.discovery import system_assembly, system_donors, system_grade
+from casmi import receipt
+from scripts.discovery import system_assembly, system_donors, system_grade, system_queries
+from scripts.discovery.far_proposer_grammar import sha
 
 
-@pytest.mark.xfail(strict=True, reason="masks accepts per-target eligibility in place of one donor vector")
-def test_donor_mask_rejects_extra_axis():
+def donor_fixture(tmp_path, monkeypatch, cases, refs, old):
+    """Use only tiny, internally signed files. Keep every digest check in the actual loader."""
+    for key in ("SOURCE", "QUERY", "ROOT"):
+        folder = tmp_path / key
+        folder.mkdir()
+        monkeypatch.setattr(system_donors, key, folder)
+    query = system_donors.QUERY / system_queries.DOMAINS
+    query.parent.mkdir()
+    cases.write_parquet(query)
+    query_proof = system_donors.QUERY / "release.json"
+    receipt.write(query_proof, {"outputs": {system_queries.DOMAINS: receipt.file_digest(query)}})
+    monkeypatch.setattr(system_donors, "QUERY_SHA", sha(query_proof))
+    source = system_donors.SOURCE
+    refs.write_parquet(source / "domains.parquet")
+    np.savez(source / "roles.npz", roles=old)
+    receipt.write(
+        source / "roles.json",
+        {"labels": sha(source / "domains.parquet"), "masks": sha(source / "roles.npz")},
+    )
+    monkeypatch.setattr(system_donors, "DOMAINS", sha(source / "roles.json"))
+
+    def load(arrays):
+        path = system_donors.ROOT / "masks.npz"
+        np.savez(path, **arrays)
+        manifest = system_donors.ROOT / "release.json"
+        receipt.write(
+            manifest,
+            dict(
+                inputs=system_donors.inputs(),
+                allow_promotion=False,
+                audit={"withdrawn": 0},
+                outputs={path.name: receipt.file_digest(path)},
+            ),
+        )
+        monkeypatch.setattr(system_donors, "RELEASE_SHA", sha(manifest))
+        return system_donors.load()
+
+    return load
+
+
+def test_donor_custody_rejects_per_target_eligibility(tmp_path, monkeypatch):
+    """The frozen masks helper broadcasts a square array. Verify the release boundary independently."""
+    cases = pl.DataFrame({"molecule_id": ["q0", "q1"], "source": [["x"], ["y"]]})
+    refs = pl.DataFrame({"molecule_id": ["r0", "r1"], "source": [["a"], ["b"]]})
     old = np.array([[True, False], [False, True]])
-    with pytest.raises(ValueError):
-        system_donors.masks([["x"], ["y"]], [["a"], ["b"]], old, np.eye(2, dtype=bool))
+    load = donor_fixture(tmp_path, monkeypatch, cases, refs, old)
+    axes = dict(queries=np.array(["q0", "q1"]), owners=np.array(["r0", "r1"]))
+    # Both source sets are disjoint from both references. A global mask
+    # therefore permits both donors for both queries in this release.
+    original = system_donors.masks
+    valid = original(cases["source"], refs["source"], old, np.ones(2, bool))
+    np.testing.assert_array_equal(valid["matched"], np.ones((2, 2), bool))
+
+    def observed_masks(targets, references, prior, allowed):
+        assert allowed.shape == (len(references),) and allowed.dtype == bool
+        return original(targets, references, prior, allowed)
+
+    monkeypatch.setattr(system_donors, "masks", observed_masks)
+    admitted = load({**axes, **valid})
+    assert all(not a.flags.writeable for a in admitted.values())
+    np.testing.assert_array_equal(admitted["matched"], valid["matched"])
+    # A broadcast identity matrix instead implies two internally consistent
+    # deployments with apparent historical matches. Never expose either.
+    forged = dict(
+        **axes,
+        matched=np.eye(2, dtype=bool),
+        deployment=old[::-1],
+        group=np.array([1, 0]),
+        historical=np.array([1, 0]),
+    )
+    np.testing.assert_array_equal(forged["deployment"][forged["group"]], forged["matched"])
+    with pytest.raises(ValueError, match="wrong matched"):
+        load(forged)
 
 
 def test_donor_projection_intersects_global_mask_with_every_acquisition_source():
