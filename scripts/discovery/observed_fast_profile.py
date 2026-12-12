@@ -34,7 +34,7 @@ def profile():
     reader = issue.Retiring(observed_bank_io.Stream(bank, layout), bank.bits)
     shifts = torch.arange(7, -1, -1, device="cuda").byte()
     arrays = [
-        lambda bits, ids: issue._projection(q.index_select(0, ids), model, bits, shifts, False)[0],
+        lambda bits, ids: issue._projection(q.index_select(0, ids), model, bits, shifts, False)[:, 0],
         fast.Projector(model, q, lut),
         fast.Projector(model, q, lut, split=True),
     ]

@@ -91,3 +91,37 @@ def test_graph_composition_recovers_elements_and_aromatic_count():
     atom[2:4, 5] = 2
     out = assay.descriptors.py_func(np.array([1, 0]), np.array([0, 2, 5]), atom)
     np.testing.assert_array_equal(out, [[3, 1, 2, 1, 0, 1, 1], [2, 0, 0, 0, 1, 0, 1]])
+
+
+def test_exact_filter_volume_matches_uniform_subsample():
+    from scripts.discovery import observed_anatomy_report as report
+
+    width = np.array([3, 70, 30, 65])
+    higher = np.array([0, 26, 17, 9])
+    tied = np.array([1, 2, 3, 0])
+    keep = np.array([1, 70, 21, 22])
+    control = report.matched_rr(width, higher, tied, keep)
+    reference = [sample_rr(width, higher, tied, n - 1)[i] for i, n in enumerate(keep)]
+    np.testing.assert_allclose(control, reference)
+
+
+def test_exclusive_comparison_and_uniform_rival_selection():
+    from scripts.discovery import observed_anatomy_head as head
+
+    for width in (1, 2, 5, 9, 22):
+        for truth in range(width):
+            rivals = head.sample(width, truth)
+            assert len(rivals) == len(set(rivals)) == min(width - 1, 8)
+            assert truth not in rivals
+            assert np.all((rivals >= 0) & (rivals < width))
+    target = np.zeros((2, 9216), bool)
+    target[:, [0, 100, 8500]] = True
+    candidate = target.copy()
+    candidate[1, 0] = False
+    candidate[1, [1000, 1001]] = True
+    logits = np.ones_like(target, dtype=float)
+    logits[:, 0] = 1.5
+    prior = np.full(9216, -0.3)
+    values = head.margins(target, candidate, logits, prior)
+    assert values["normalized"][0] == 0 and not values["both"][0]
+    assert values["raw"][1] == -0.5 and values["balanced"][1] == 0.5 and values["prior"][1] == 0
