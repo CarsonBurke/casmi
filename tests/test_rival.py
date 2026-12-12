@@ -137,3 +137,22 @@ def test_changed_checkpoint_scores_and_prediction_slots_rejected(tmp_path):
         bind_slots(i[::-1], q, rep, q)
     with pytest.raises(ValueError, match="question order"):
         bind_slots(i, q[::-1], rep, q)
+
+
+def test_shift_arms_keep_identical_feature_slots_and_shared_training_data():
+    from scripts.posterior.protocol import SHIFT
+    from scripts.posterior.train import features
+
+    x = torch.full((2, 3, 16), 0.1)
+    model = RivalPosterior()
+    valid = torch.ones(2, 3, dtype=torch.bool)
+    generated = torch.zeros_like(valid)
+    for flags in SHIFT.values():
+        inputs = features({"x": x}, flags)["x"]
+        assert torch.equal(inputs[..., 2] == 0, torch.full_like(valid, flags[6]))
+        assert torch.equal(inputs[..., 3:5].eq(0).all(-1), torch.full_like(valid, flags[5]))
+        assert torch.equal(inputs[..., 5:], x[..., 5:])
+    assert (x == 0.1).all()
+    scores = model(x, generated, valid, True, False, True)[1]
+    bonus = model(x, generated, valid, True, False, True, True)[1]
+    assert (bonus > scores).all()

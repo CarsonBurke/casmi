@@ -13,7 +13,7 @@ import torch
 from casmi.eval.transfer import checked
 from casmi.rival import RivalPosterior, objective
 from casmi.usage import process
-from scripts.posterior.protocol import ARMS, BATCH, EPOCHS, recipe, seal, verify_inputs
+from scripts.posterior.protocol import BATCH, EPOCHS, STUDIES, recipe, seal, verify_inputs
 
 
 def load(path: Path, sha: str):
@@ -21,8 +21,20 @@ def load(path: Path, sha: str):
         return {k: torch.from_numpy(data[k]).to("cuda") for k in data.files}
 
 
+def features(data, flags):
+    """Apply only the registered auxiliary-channel ablations to a private copy."""
+    if len(flags) == 4:
+        return data
+    x = data["x"].clone()
+    if flags[5]:
+        x[..., 3:5] = 0
+    if flags[6]:
+        x[..., 2] = 0
+    return {**data, "x": x}
+
+
 def fit(model, net, train, flags, batches):
-    attend, include, reference, separate = flags
+    attend, include, reference, separate, residual = flags
     lr = torch.tensor(0.003, device="cuda")
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=True, capturable=True)
     idx = torch.empty(BATCH, dtype=torch.long, device="cuda")
@@ -40,6 +52,7 @@ def fit(model, net, train, flags, batches):
                 attend,
                 reference,
                 separate,
+                residual,
             )
             loss = objective(*result, train["target"].index_select(0, idx), include)
         loss.backward()
@@ -78,7 +91,7 @@ def fit(model, net, train, flags, batches):
     }
 
 
-def main(root: Path, out: Path):
+def main(root: Path, out: Path, study: str):
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("BF16 CUDA required")
     out.mkdir(parents=True, exist_ok=False)
@@ -103,7 +116,8 @@ def main(root: Path, out: Path):
     net = torch.compile(model, dynamic=False, fullgraph=True)
     info = {
         "receipt": receipt,
-        **recipe(),
+        **recipe(study),
+        "study": study,
         "torch": str(torch.__version__),
         "gpu": torch.cuda.get_device_name(),
         "arms": {},
@@ -112,11 +126,11 @@ def main(root: Path, out: Path):
         "steps": len(batches),
     }
     # Evaluate all frozen checkpoints after every arm has finished fitting.
-    for name, flags in ARMS.items():
+    for name, flags in STUDIES[study].items():
         model.load_state_dict(initial)
         model.train()
-        switches = torch.tensor(flags, device="cuda").unbind()
-        report = fit(model, net, train, switches, batches)
+        switches = torch.tensor((*flags[:4], len(flags) > 4 and flags[4]), device="cuda").unbind()
+        report = fit(model, net, features(train, flags), switches, batches)
         print(name, report, flush=True)
         info["arms"][name] = report
         torch.save(model.state_dict(), out / f"{name}.pt")
@@ -126,14 +140,19 @@ def main(root: Path, out: Path):
         "questions": test["questions"].cpu().numpy(),
     }
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-        for name, flags in ARMS.items():
+        for name, flags in STUDIES[study].items():
             model.load_state_dict(torch.load(out / f"{name}.pt", weights_only=True))
-            attend, _, reference, separate = torch.tensor(flags, device="cuda").unbind()
+            attend, _, reference, separate, residual = torch.tensor(
+                (*flags[:4], len(flags) > 4 and flags[4]), device="cuda"
+            ).unbind()
+            test_x = features(test, flags)["x"]
             for clear in (False, True):
-                x = test["x"].clone()
+                x = test_x.clone() if clear else test_x
                 if clear:
                     x[..., 8:] = 0
-                scores, spectral, outside = net(x, test["gen"], test["valid"], attend, reference, separate)
+                scores, spectral, outside = net(
+                    x, test["gen"], test["valid"], attend, reference, separate, residual
+                )
                 key = name + ("_clear" if clear else "")
                 outputs[key] = scores[test["valid"]].cpu().numpy()
                 if not clear:
@@ -151,6 +170,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("out", type=Path)
+    p.add_argument("--study", choices=tuple(STUDIES), default="factorial")
     args = p.parse_args()
     with torch.cuda.stream(torch.cuda.Stream()):
-        main(args.root, args.out)
+        main(args.root, args.out, args.study)

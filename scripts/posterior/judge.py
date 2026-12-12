@@ -8,10 +8,11 @@ import numpy as np
 import polars as pl
 
 from casmi.eval.replay import Judge, paired, require, roster
+from casmi.eval.screen import anchors, stress
 from casmi.eval.transfer import checked
 from casmi.usage import process
 from scripts.posterior.prepare import CANON, INPUTS, digest
-from scripts.posterior.protocol import ARMS, bind_slots, verify_inputs, verify_run
+from scripts.posterior.protocol import SHIFT, STUDIES, bind_slots, verify_inputs, verify_run
 
 CONTRASTS = [
     ("rivals", "local"),
@@ -34,9 +35,26 @@ CONTRASTS = [
 ]
 
 
+def shift_contrasts():
+    primary = "residual_no_mass"
+    edges = [
+        (a, b)
+        for a, x in SHIFT.items()
+        for b, y in SHIFT.items()
+        if sum(i != j for i, j in zip(x, y, strict=True)) == 1 and sum(x) > sum(y)
+    ]
+    return (
+        edges
+        + [(primary, ref) for ref in ("source_open", "v13_oracle", "v13_raw_window", "v32")]
+        + [(primary + "_clear", "source_open_clear")]
+    )
+
+
 def judge(data: Path, root: Path, run: Path):
     audit, receipt = verify_inputs(root)
     train = verify_run(run, receipt)
+    study = train.get("study", "factorial")
+    arms = STUDIES[study]
     panel, cells = roster(data)
     raw = (
         pl.read_parquet(
@@ -58,17 +76,22 @@ def judge(data: Path, root: Path, run: Path):
     base = 1 - audit["train_supported"] / audit["train"]
     absence = {}
     rr = {"archive": judge.rr(raw["score"].to_numpy())}
+    if study == "shift":
+        rr.update(anchors(data, panel))
+        require(np.allclose(rr["archive"], rr["v32"], rtol=0, atol=1e-7), "v32 readback mismatch")
     with np.load(run / "scores.npz", allow_pickle=False) as z:
         ix = bind_slots(z["slots"], z["questions"], ledger["representative"].to_numpy(), judge.starts)
         controls = {}
-        for arm, (_, outside, kernel, _) in ARMS.items():
+        for arm, flags in arms.items():
+            outside = flags[1]
+            encoder = (flags[2], *flags[4:])
             for suffix in ("", "_clear", "_evidence"):
                 name = arm + suffix
                 values = z[name]
                 require(values.shape == z["slots"].shape, "wrong compact score count")
                 rr[name] = judge.rr(values[ix])
                 if suffix == "_evidence":
-                    prior = controls.setdefault(kernel, values)
+                    prior = controls.setdefault(encoder, values)
                     require(np.array_equal(values, prior), f"context changed spectral gradients for {arm}")
             if outside:
                 p = z[arm + "_miss"]
@@ -81,10 +104,12 @@ def judge(data: Path, root: Path, run: Path):
         panel["family"].to_numpy(),
         cells,
         rr,
-        CONTRASTS,
+        CONTRASTS if study == "factorial" else shift_contrasts(),
         draws=16384,
-        interactions=(("rivals", "local", "rivals_clear", "local_clear"),),
+        interactions=(("rivals", "local", "rivals_clear", "local_clear"),) if study == "factorial" else (),
     )
+    report["study"] = study
+    report["historical_stress_only"] = {n: stress(data, report["scores"], n) for n in arms}
     report["miss"] = {
         "n": int(miss.sum()),
         "prevalence_brier": float(((miss - base) ** 2).mean()),
@@ -96,7 +121,7 @@ def judge(data: Path, root: Path, run: Path):
     report["allow_promotion"] = False
     report["keys"] = {
         "raw": len(ix),
-        "canonical": len(controls[False]),
+        "canonical": len(next(iter(controls.values()))),
         "legacy_row_label_disagreement": int((raw["is_true"].to_numpy() != judge.truth).sum()),
         "canonical_row_label_disagreement": 0,
     }
@@ -115,7 +140,14 @@ if __name__ == "__main__":
     result = judge(Path("data"), args.root, args.run)
     (args.run / "report.json").write_text(json.dumps(result, indent=2, allow_nan=False))
     for key in ("exact", "v13cond", "c3", "v13_C1", "v13_C2"):
-        print(key, {n: round(s, 5) for n, s in result["scores"][key].items() if n in ARMS or n == "archive"})
+        print(
+            key,
+            {
+                n: round(s, 5)
+                for n, s in result["scores"][key].items()
+                if n in STUDIES[result["study"]] or n in ("archive", "v13_oracle", "v13_raw_window")
+            },
+        )
     print(result["miss"], result["usage"])
     for name, cs in result["contrasts"].items():
         print(name, *(round(v, 5) for v in (cs["exact"]["delta"], *cs["exact"]["simultaneous95"])))

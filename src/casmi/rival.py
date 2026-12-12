@@ -50,8 +50,8 @@ class RivalPosterior(nn.Module):
         shift = (odds[:, :2] - norm).masked_fill(~alive, 0)
         return scores + torch.where(generated, shift[:, 1:], shift[:, :1]), odds[:, 2:]
 
-    def forward(self, x, generated, valid, attend, reference=False, separate=False):
-        """x is [B,K,16], generated and valid are [B,K] masks. Last three inputs select arms."""
+    def forward(self, x, generated, valid, attend, reference=False, separate=False, residual=False):
+        """x is [B,K,16], generated and valid are [B,K] masks. Scalar switches select arms."""
         # When the reference kernel is active, there is no second path that
         # could learn an adverse coefficient for match availability.
         u = x[..., 5:8]
@@ -60,7 +60,7 @@ class RivalPosterior(nn.Module):
         match = u[..., :2].mean(-1).square() * (-torch.expm1(-u[..., 2]))
         ref = -F.softplus(self.log_strength) * torch.log1p(-match)
         # Masked logits stay fp32 even for large negative likelihood gaps.
-        evidence = self.spectral(h).squeeze(-1).float() + x[..., 0] + ref * reference
+        evidence = self.spectral(h).squeeze(-1).float() + x[..., 0] + ref * (reference | residual)
         ctx = self.context(torch.cat((h.detach(), x[..., 8:], generated[..., None].float()), dim=-1))
         local = evidence.detach() + self.local(ctx).squeeze(-1).float()
         # Condition four heads on each source. Empty routes give exactly zero messages.

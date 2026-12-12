@@ -26,6 +26,20 @@ ARMS = {
     "both": (True, False, True, True),
     "both_open": (True, True, True, True),
 }
+# Source and missing-answer heads stay active. The last three interventions
+# add a reference residual, remove ppm/isotope or remove retrieval.
+SHIFT = {
+    "source_open": (True, True, False, True, False, False, False),
+    "residual": (True, True, False, True, True, False, False),
+    "no_mass": (True, True, False, True, False, True, False),
+    "residual_no_mass": (True, True, False, True, True, True, False),
+    "no_ret": (True, True, False, True, False, False, True),
+    "residual_no_ret": (True, True, False, True, True, False, True),
+    "no_both": (True, True, False, True, False, True, True),
+    "residual_no_both": (True, True, False, True, True, True, True),
+}
+STUDIES = {"factorial": ARMS, "shift": SHIFT}
+
 TENSORS = {
     "train.npz": TRAIN_SHA,
     "test.npz": "1da4c2c3b2a3a149ed36d1cdf92b4dcba2826be5c93139eaa2d2ee64238ecd9e",
@@ -45,17 +59,22 @@ def verify_inputs(root: Path) -> tuple[dict, str]:
     return meta, hashlib.sha256(raw).hexdigest()
 
 
-def recipe() -> dict:
+def recipe(study: str = "factorial") -> dict:
     return {
-        "arms_config": {k: list(v) for k, v in ARMS.items()},
+        "arms_config": {k: list(v) for k, v in STUDIES[study].items()},
         "epochs": EPOCHS,
         "n_train": TRAIN_COUNTS["train"],
         "steps": EPOCHS * ((TRAIN_COUNTS["train"] + BATCH - 1) // BATCH),
     }
 
 
+def artifacts(study: str) -> set[str]:
+    return {"scores.npz", *(f"{name}.pt" for name in STUDIES[study])}
+
+
 def seal(run: Path, info: dict) -> None:
-    info["artifacts"] = {k: digest(run / k) for k in sorted(ARTIFACTS)}
+    files = artifacts(info.get("study", "factorial"))
+    info["artifacts"] = {k: digest(run / k) for k in sorted(files)}
     with (run / "train.json").open("x") as f:
         json.dump(info, f, indent=2, allow_nan=False)
 
@@ -63,8 +82,9 @@ def seal(run: Path, info: dict) -> None:
 def verify_run(run: Path, receipt: str) -> dict:
     train = json.loads((run / "train.json").read_text())
     require(train["receipt"] == receipt, "stale preparation")
-    require(all(train.get(k) == v for k, v in recipe().items()), "training protocol mismatch")
-    require(set(train["artifacts"]) == ARTIFACTS, "incomplete release")
+    study = train.get("study", "factorial")
+    require(all(train.get(k) == v for k, v in recipe(study).items()), "training protocol mismatch")
+    require(set(train["artifacts"]) == artifacts(study), "incomplete release")
     for filename, expected in train["artifacts"].items():
         checked(run / filename, expected)
     return train
