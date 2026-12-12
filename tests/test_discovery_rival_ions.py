@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from scripts.discovery import rival_ions as ions
+from scripts.discovery import rival_ions_check as check
 from scripts.v34.slate_inputs import schedule
 
 
@@ -141,3 +142,31 @@ def test_ragged_order_alignment_and_corrupted_anchor(monkeypatch):
     perm_common["ll_fwd"][0] += 1
     with pytest.raises(ValueError, match="unmatched v8"):
         ions.transform(menu, tape, perm_common, perm_d, sp)
+
+
+def test_coherence_null_only_reassigns_opponent_not_measurement():
+    losses = np.array([[1.0, 2.0, 7.0], [0.0, 0.0, 7.0]])
+    results = check.coherence(losses, np.random.default_rng(7), repeats=40)
+    assert results[0] == 10 and set(results[1:]) == {9.0, 10.0}
+    # Every rival gives the same explanation on all ions.
+    np.testing.assert_equal(check.coherence(losses[:, 2:], np.random.default_rng(8)), 7.0)
+
+
+def test_native_cap_recovered_by_ordinal_with_uneven_quotas_and_weight_ties():
+    bag = _repeat(_bag(np.ones((2, 130))))
+    # With equal weights the native selection retains the first 128 in each scan.
+    sp = SimpleNamespace(
+        mz=bag.mz,
+        w=bag.obs[0, :, 4],
+        off=bag.off,
+        precursor_mz=bag.precursor,
+        adduct_id=bag.adduct,
+        ce=np.array([[20.0], [50.0]]),
+        charge=np.array([1, 1]),
+    )
+    selected = check.retained(bag, sp, np.arange(2))
+    np.testing.assert_array_equal(np.flatnonzero(~selected), [128, 129, 258, 259])
+    mixed = replace(bag, off=np.array([0, 124, 260]))
+    sp.off = mixed.off
+    selected = check.retained(mixed, sp, np.arange(2))
+    np.testing.assert_array_equal(np.flatnonzero(~selected), [256, 257, 258, 259])
