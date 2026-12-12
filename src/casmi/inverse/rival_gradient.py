@@ -109,11 +109,13 @@ def prices(model, query, positive, negative, shared, local, composition, live, a
     dtype = query.dtype
     if torch.is_autocast_enabled(query.device.type):
         dtype = torch.get_autocast_dtype(query.device.type)
-    q = query.to(dtype)
     mean = projection(composition, live, query.dtype)
     only = arm == "query"
     bits, code = model._structure_parts(positive)
-    regular = _Common.apply(q, bits.to(dtype), code.to(dtype), mean, None, only)
+    # Match the separate autocasts of the measured and sampled contractions.
+    # Their gradients accumulate on the FP32 query, as in the original model.
+    regular = _Common.apply(query.to(dtype), bits.to(dtype), code.to(dtype), mean, None, only)
+    q = query.to(dtype)
     fixed, learned = model._structure_parts(negative)
     fixed, learned = fixed.to(dtype), learned.to(dtype)
     _, random, tail = _Common.apply(q, fixed[:shared], learned[:shared], mean, local, only)
@@ -145,8 +147,10 @@ def objective(
     actual, direct, included, random, remainder, head = prices(
         model, query, bits, negative, shared, local, composition, live, arm
     )
+    # Use identical reduction shapes. Invalid slots have no price or gradient.
+    hidden = torch.full_like(head, -torch.inf)
     uniform = crossfit_mass.expanded(
-        direct, composition, live, random, mask, population, None, uncertainty=False
+        direct, composition, live, random, mask, population, hidden, uncertainty=False
     )
     leaders = crossfit_mass.expanded(
         included, composition, live, remainder, remainder_mask, residual, head + adjustment, uncertainty=False

@@ -95,7 +95,7 @@ def literal(t, arm):
         size = int(t.n[i])
         leaders = t.heads[i].tolist() if size > 3 else []
 
-        def term(score, use):
+        def term(score, use, *, leaders=leaders, pos=pos, uniform_keys=uniform_keys, size=size, i=i):
             top = leaders if use else []
             tail = [j for j in uniform_keys if j not in top]
             line = [score[pos], score[top]]
