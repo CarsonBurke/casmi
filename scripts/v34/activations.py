@@ -6,7 +6,9 @@ import numpy as np
 import torch
 from torch.nn.functional import linear
 
-from casmi.eval.replay import require
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
 
 GROUPS = {
     "paths": tuple(range(78)),

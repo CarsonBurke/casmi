@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.eval.report import (
+from casmi.core.eval.report import (
     NO_SPECTRA_SHARE,
     bootstrap,
     query_weights,
@@ -12,8 +12,7 @@ from casmi.eval.report import (
     true_ranks,
     truth_popularity,
 )
-from casmi.metric import grouped_rr
-from casmi.studies.query_rr import per_query
+from casmi.core.metric import grouped_rr
 
 
 def distinct(*args, **kwargs) -> pl.DataFrame:
@@ -51,9 +50,6 @@ def test_tie_definitions_differ_only_on_ties():
     assert midrank == {q: 1 / rank for q, rank in true_ranks(c, "s").iter_rows()}
     assert expected == pytest.approx({0: 0.75, 1: 0.5, 2: 1 / 24 / 3 + 1 / 25 / 3})
     assert dict(reciprocal_ranks(c, "s").iter_rows()) == midrank
-    qid = c["qid"].to_numpy()
-    starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
-    assert per_query(starts, c["is_true"].to_numpy(), c["s"].to_numpy()) == pytest.approx([expected[q] for q in range(3)])
 
 
 def test_report_counts_ties_as_asked():
@@ -118,7 +114,7 @@ def test_c2_cells_are_shared_across_pools():
 def test_bootstrap_paired_difference():
     import numpy as np
 
-    from casmi.eval.report import bootstrap
+    from casmi.core.eval.report import bootstrap
 
     rng = np.random.default_rng(0)
     rows, qs = [], []

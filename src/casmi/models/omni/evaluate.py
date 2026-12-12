@@ -13,22 +13,20 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import compile_cache
-from casmi.device import require_fp32_matmul
-from casmi.e2s import evaluate as e2s_eval
-from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
-from casmi.e2s.ktrain import CostTables, count_universe, keys_of
-from casmi.eval.report import NON_NP_SHARE, TIES
-from casmi.eval.report import report as cell_report
-from casmi.forward.model import ForwardConfig
-from casmi.fusion import reordered
-from casmi.omni import data as odata
-from casmi.omni import shapes as oshapes
-from casmi.omni import train as otrain
-from casmi.omni.model import OmniConfig, OmniModel
-from casmi.queries import read_queries
-from casmi.rank import KEYS, shortlist_view, stage2_shortlist
-from casmi.studies.fgate_standalone import QUERIES, per_query
+from casmi.core import compile_cache
+from casmi.core.device import require_fp32_matmul
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, rows_id
+from casmi.models.e2s.ktrain import CostTables, count_universe, keys_of
+from casmi.core.eval.report import NON_NP_SHARE, TIES
+from casmi.core.eval.report import report as cell_report
+from casmi.models.forward.model import ForwardConfig
+from casmi.pipeline.fusion import reordered
+from casmi.models.omni import data as odata
+from casmi.models.omni import shapes as oshapes
+from casmi.models.omni import train as otrain
+from casmi.models.omni.model import OmniConfig, OmniModel
+from casmi.core.queries import read_queries
+from casmi.pipeline.rank import KEYS, shortlist_view, stage2_shortlist
 
 OUT = otrain.ROOT / "data/e2s/omni/w1"
 KIN_NETWORK = "omni-control"
@@ -77,9 +75,9 @@ def complement(t: pl.DataFrame, q: pl.DataFrame, scored: list[Path]) -> pl.DataF
 
 
 def build(out: Path, workers: int = 8, all_formulas: bool = False, scored: tuple[Path, ...] = ()) -> None:
-    from casmi.e2s.kgroups import FWD_V2
-    from casmi.forward.score import load_model
-    from casmi.spectra import SpectrumStore
+    from casmi.models.e2s.kgroups import FWD_V2
+    from casmi.models.forward.score import load_model
+    from casmi.core.spectra import SpectrumStore
 
     t = table(all_formulas)
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
@@ -103,7 +101,7 @@ def panel_answers(panel: Path) -> pl.DataFrame:
 
 
 def panel_rows(shortlist: Path, answers: pl.DataFrame, workers: int = 8) -> pl.DataFrame:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     t = pl.read_parquet(shortlist, columns=["qid", "ik14", "formula", "smiles"])
     t = t.join(metric_keys(t["smiles"].unique().to_list(), workers), on="smiles", how="left", validate="m:1",
@@ -121,9 +119,9 @@ def build_panel(out: Path, shortlist: Path, panel: Path, workers: int = 8) -> No
 
 def pack_panel(out: Path, t: pl.DataFrame, answers: pl.DataFrame, panel: Path, inputs: dict[str, Path],
                workers: int = 8) -> None:
-    from casmi.e2s.kgroups import FWD_V2
-    from casmi.forward.score import load_model
-    from casmi.spectra import SpectrumStore
+    from casmi.models.e2s.kgroups import FWD_V2
+    from casmi.models.forward.score import load_model
+    from casmi.core.spectra import SpectrumStore
 
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore(panel / "input/spectra_store")
@@ -168,7 +166,7 @@ def roster_rows(roster, pop: str, answers: pl.DataFrame, sample: int, seed: int 
 
 
 def build_roster_panel(out: Path, pop: str, panel: Path, sample: int, workers: int = 8) -> None:
-    from casmi.roster import ROSTER, Roster
+    from casmi.pipeline.roster import ROSTER, Roster
 
     answers = panel_answers(panel)
     t = roster_rows(Roster.open(), pop, answers, sample)
@@ -187,8 +185,8 @@ class Prepared:
 
 
 def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8, log=print) -> Prepared:
-    from casmi.e2s.kgroups import records
-    from casmi.molstore import MolStore, mol_cache
+    from casmi.models.e2s.kgroups import records
+    from casmi.core.molstore import MolStore, mol_cache
 
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
@@ -215,8 +213,8 @@ def prepare(t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, workers: int = 8
 
 
 def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
-    from casmi.e2s.kpack import pack_store
-    from casmi.receipt import file_digest
+    from casmi.models.e2s.kpack import pack_store
+    from casmi.core.receipt import file_digest
 
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -255,7 +253,7 @@ class DegradedSpectra:
         return mz[keep], it[keep]
 
     def raw_peaks(self, ids: np.ndarray) -> np.ndarray:
-        from casmi.data.corpus import MAX_PEAKS
+        from casmi.core.data.corpus import MAX_PEAKS
 
         n = np.diff(np.asarray(self.store.peak_off)).astype(np.int32)
         clipped = n == MAX_PEAKS
@@ -265,9 +263,9 @@ class DegradedSpectra:
 
 
 def degrade(src: Path, out: Path, floor: float | None = None, cap: int | None = None) -> dict:
-    from casmi.e2s.kgroups import FWD_V2
-    from casmi.forward.score import load_model
-    from casmi.spectra import CORPUS, SpectrumStore
+    from casmi.models.e2s.kgroups import FWD_V2
+    from casmi.models.forward.score import load_model
+    from casmi.core.spectra import CORPUS, SpectrumStore
 
     if floor is None and cap is None:
         raise ValueError("a degraded build takes a floor, a cap or both")
@@ -409,7 +407,7 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
         net = OmniModel(OmniConfig(model=ForwardConfig(**tuples(ck["model_config"])), **tuples(ck["omni"])))
         net.load_state_dict(ck["model"])
         return cfg, net, {"ckpt": str(ckpt), "step": ck["step"], "ladder": cfg.ladder}
-    from casmi.forward.score import load_model
+    from casmi.models.forward.score import load_model
 
     cfg = kinetics_config(kin)
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
@@ -738,7 +736,7 @@ def within_formula(t: pl.DataFrame, scores: tuple[str, str] = ("score", "score_n
 
 
 def w1_view(cache: Path = OUT / "w1_view.parquet") -> tuple[pl.DataFrame, pl.DataFrame]:
-    from casmi.receipt import file_digest
+    from casmi.core.receipt import file_digest
 
     queries = read_queries(e2s_eval.SPLIT_QUERIES)
     inputs = {n: getattr(e2s_eval, n) for n in ("POOL", "STAGE1", "SERVED", "W1_SHORT")}
@@ -884,7 +882,7 @@ def main() -> None:
     ap.add_argument("--name", action="append", default=[], help="report: one per score")
     ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
     ap.add_argument("--shapes", type=Path, nargs="?", const=True, default=False,
-                    help="score: read under a shape family (`casmi.omni.shapes`): this file, or bare its default path "
+                    help="score: read under a shape family (`casmi.models.omni.shapes`): this file, or bare its default path "
                          "under the cache; default none, every read's shapes fitted to its tables alone")
     ap.add_argument("--check", action="store_true",
                     help="score: make every check the read makes before reading, on the host (no GPU, nothing "

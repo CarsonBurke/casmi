@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 
-from casmi.metric import expected_rr, grouped_rr, place, place_expr
+from casmi.core.metric import expected_rr, grouped_rr, place, place_expr
 
 
 def test_unscored_negatives_rank_below_finite_truth():
@@ -51,7 +51,7 @@ def test_keys_merge_truth_drawings_and_keep_null_keys_apart():
 
 
 def test_keys_match_issued_list_dedup():
-    from casmi.metric import dedupe_by_key
+    from casmi.core.metric import dedupe_by_key
     rng = np.random.default_rng(0)
     for _ in range(200):
         n = int(rng.integers(2, 12))
@@ -109,10 +109,3 @@ def test_a_truth_drawing_tied_just_below_joins_the_truth_by_key():
     s = np.array([0.0, -5e-6, 3e-6, 4e-6, -1.0])
     keys = ["T", "T", "R", "R", "Q"]
     np.testing.assert_allclose(grouped_rr(np.array([0]), np.array([True, False, False, False, False]), s, keys), [0.75])
-
-
-def test_fgate_reads_an_unscored_truth_at_the_scale_of_the_mean_it_stands_at():
-    from casmi.studies.fgate_standalone import per_query
-
-    t = pl.DataFrame({"qid": [0] * 3, "formula": ["A"] * 3, "is_true": [True, False, False], "s": [None, 1000.005, 999.995]})
-    np.testing.assert_allclose(per_query(t, "s")["rr"], expected_rr(np.array([0]), np.array([2])))
