@@ -6415,3 +6415,6 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 - `data/tmp/discovery_atom_triad_20261212/` 68,951,387 B, 41589 atom_lab triad trained on FIT prefixes. 41591 atom_triad and 41592 atom_challenge_grade, five exposed panels with K3 controls.
 - `data/tmp/discovery_bio_position_20261212/` 21,175,823 B scripts/discovery/bio_position*.py, COCONUT/LOTUS temporal cuts for W1/H1/NP500 45,168 offered keys excluding 98 banned archive identities, grades only.
 - `data/tmp/discovery_atom_origin_20261212/` 65,683,549 B. 41597 atom_lab origin on balanced measured blocks, 41607/08 atom_challenge_issue and grade on all native leader slates.
+- `data/tmp/discovery_atom_contrast_20261212/` 65,925,739 B. 41609 atom_lab contrast on conditional donor prefixes, 41616 atom_contrast and 41619 atom_challenge_grade on five exposed panels.
+- `data/tmp/discovery_atom_triangle_20261212/` 68,787,085 B payload. 41618 atom_lab triangle on 15-way FIT, 41624 atom_triangle issue, 41628 atom_challenge_grade on five prior slates.
+- `data/tmp/discovery_atom_placebo_20261212/` 1,633,854 B payload. 41623 atom_placebo on five prior slates with frozen 41589, 41625 atom_challenge_grade.

@@ -24,3 +24,21 @@ protecting formula and origin slots produced +.0009/+.0011/−.0004.
 Failure locus: comparison. The explicit graph term is only one route for a structure prior.
 Both competition and global compatibility mix graph and spectrum. Next isolate spectral
 identification by training and measuring same-formula spectrum swaps with balanced offers.
+
+### 2026-12-12: Paired physical exposure intervention
+
+[Atom placebo](../experiments/2026-12-12_discovery_atom-placebo.md) holds all encoded spectrum, graph and prior inputs and varies whether an ion can support a physical assignment.
+
+Failure locus: pending.
+
+### 2026-12-12: Train the physical coupling
+
+[Atom coupling](../experiments/2026-12-12_discovery_atom-coupling.md) learns the evidence difference between correct peak-to-structure assignments and counterfactual rotations of the same observations. The chemical graph and measurements are identical in each contrast.
+
+Failure locus: pending.
+
+### 2026-12-12: Physical assignment controls
+
+[41625](../experiments/2026-12-12_discovery_atom-placebo.md) physical contribution −.00219 W1, −.00810 NP500 vs +.00667 prospective. Against a mean of two rotations +.00200/−.00302/+.00125.
+
+Failure locus: comparison. Preserving measured assignment availability while altering the associated ion embeddings changes the apparent contribution. Independent correction for opportunity does not establish calibration of spectral likelihood.

@@ -19,3 +19,9 @@ Maintain a directed relation for every pair of sites, informed by covalent struc
 [Atom triangle](../experiments/2026-12-12_discovery_atom-triangle.md) forms joint assignment statistics between pairs of atoms through their shared observed peaks. Read each peak back through covalent and learned interaction matrices.
 
 Failure locus: pending.
+
+### 2026-12-12: Substituting independent marginals
+
+[41628](../experiments/2026-12-12_discovery_atom-triangle.md) marginal substitution changes aggregate RR by ≤.000058 across five prior additions, complete removal by ≤.00067.
+
+Failure locus: implementation. The single message passes through a normalized transition and a second small assignment multiplier before affecting the logits. Direct joint-path supervision and recurrent pair updates remain untested.

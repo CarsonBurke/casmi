@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-triangle
-status: planned
-result: unknown
+status: completed
+result: 41618 internal .86103, prospective +.00425 [+.00021,+.00832], W1 −.00214. Breaking joint assignments changes all panel scores by at most .000058.
 topics: inverse, architecture, forward-model, neural-ranker
 code: scripts/discovery/atom_triangle.py
 scratch: data/tmp/discovery_atom_triangle_20261212/
@@ -19,3 +19,17 @@ Same native donor 15 as 41589, all five exposed axes, no protected. First implem
 ### 2026-12-12 · 41613/15
 
 Independent marginals, site permutation, empty and gradients pass. 41615 29.85s 30.87 CPU-s 2.99 GiB RSS 2.27 anon 14.20 device reserved, ~22s cold compiler cost amortized. 9.67ms L24, 11.80ms L32. 20,376 updates and full validation predict 260 GPU-s .073 CPU-h ~3 GiB RSS vs measured 217s for K3 graph and ~35s new relation updates. 5G host 17 GiB device 2 CPUs 336s. Score with atom_triangle FIT_SHA, native controls with posterior blind, independent marginal and no triangle evidence. 5G 9 GiB device 2 CPUs 51s predict 16 GPU-s .006 CPU-h 3 GiB RSS vs 6s setup ~2.1 anon. Grader atom_challenge_grade triangle, 5G 2 CPUs 51s .005 CPU-h 2.6 GiB RSS vs .98 anon 8.57s.
+
+### 2026-12-12 · 41618/24/28
+
+Fit 2b2e3080e54650433b097d5d5527ae612a7d083e2d599ae479afe224a4f9f023 pass 10 .861035 NLL .638708 vs .867795/.629302 independently trained Triad. Issue e52f582aebac90c9b93e27a420c6aad99b97543230f7926784f05652d8b2d632. Training 270.10s 262.72 CPU-s 3.02 GiB RSS 2.27 anon 14.21 reserved. Issue 14.51 CPU-s 2.91 RSS 2.02 anon 2.73 reserved. Grade 9.27 CPU-s 2.53 RSS 1.03 anon.
+
+| panel | .25 vs prior [95%] | lost/restored | vs marginal | vs removal |
+|---|---:|---:|---:|---:|
+| history |−.00122 [−.00809,+.00522]|12/9|0|−.00012|
+| prospective |+.00425 [+.00021,+.00832]|10/19|−.000058|+.00029|
+| W1 |−.00214 [−.00652,+.00167]|7/6|0|−.00018|
+| H1 |−.00017 [−.00632,+.00841]|0/1|0|+.00004|
+| NP500 |−.00569 [−.01275,+.00047]|6/2|0|+.00067|
+
+This one-step message is a correction to site logits and has little downstream influence. The model can bypass it through its original site / yield channels. The prospective movement cannot be attributed to joint assignment through these triangles. No release.

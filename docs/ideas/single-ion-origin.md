@@ -31,3 +31,9 @@ Failure locus: pending.
 [41608](../experiments/2026-12-12_discovery_atom-origin.md) aggregate vs mean +.01120 W1 and +.01297 NP500, yet .25 additions lose .00742 and .01243 respectively.
 
 Failure locus: comparison. The per-ion model can outperform a fixed average while its aggregation still hurts the incumbent. Erasing the learned competitor differences narrows this gap on v13 but hurts both database competitions.
+
+### 2026-12-12: Conditional source losses
+
+[41619](../experiments/2026-12-12_discovery_atom-contrast.md) .81823 held, .25 update on prospective +.00121, W1 −.00386 and NP500 −.00361. All intervals include zero.
+
+Failure locus: objective. The retrieval prior and point targets share the observation. The model can learn to undo the retrieval score without learning the distribution of each ion given each structure.
