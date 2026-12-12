@@ -73,8 +73,9 @@ def watch_rr(model, spectra, source: lists.Lists, bags: np.ndarray, device, args
     for b in lists.prefetch(make, source.plan(bags, mass, args.bags, args.rows)):
         batch, out = run(model, spectra, b, device)
         listed = batch["target"] >= 0
-        own = out["rows"].gather(1, batch["target"].clamp_min(0)[:, None])[:, 0]
-        better, same = scorer.places(out["rows"], own)
+        rows = F.pad(out["rows"], (0, 1), value=-torch.inf)
+        own = rows.gather(1, batch["target"].clamp_min(0)[:, None])[:, 0]
+        better, same = scorer.places(rows, own)
         total.append(judge.rr_of(better.cpu().numpy(), (same - 1).clamp_min(0).cpu().numpy(), listed.cpu().numpy()))
     return float(np.concatenate(total).mean())
 
@@ -215,17 +216,18 @@ def score(model, weights: dict[str, torch.Tensor], spectra, source: lists.Lists,
         logp = torch.cat([got["rows"], got["null"][:, None]], dim=1).log_softmax(dim=1)
         frame = {"bag": b.bag, "listed": listed.cpu().numpy(), "size": batch["seen"].sum(1).cpu().numpy(),
                  "null_logp": logp[:, -1].cpu().numpy().astype(np.float32)}
+        ids = F.pad(torch.from_numpy(b.rows).to(device), (0, top), value=-1)
         for name, w in {"likelihood": None, **weights}.items():
             rows = got["rows"] if w is None else got["rows"] + (batch["prior"] @ w)[None, :]
             extra = got["truth"] if w is None else got["truth"] + batch["truth_prior"] @ w
+            rows = F.pad(rows, (0, top), value=-torch.inf)
             own = torch.where(listed, rows.gather(1, at)[:, 0], extra)
             better, same = scorer.places(rows, own)
             frame[f"better_{name}"] = better.cpu().numpy()
             frame[f"tied_{name}"] = (same - listed.long()).clamp_min(0).cpu().numpy()
             if name == "np78":
-                best = rows.topk(min(top, rows.shape[1]), dim=1)
-                ids = torch.from_numpy(b.rows).to(device)[best.indices]
-                frame["top_rows"] = torch.where(best.values.isfinite(), ids, -1).cpu().numpy()
+                best = rows.topk(top, dim=1)
+                frame["top_rows"] = torch.where(best.values.isfinite(), ids[best.indices], -1).cpu().numpy()
                 frame["top_score"] = best.values.cpu().numpy().astype(np.float32)
         out.append(pl.DataFrame(frame))
     return pl.concat(out).sort("bag")
@@ -274,7 +276,5 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
     RUNS.mkdir(parents=True, exist_ok=True)
     (fit if args.mode == "fit" else judged)(args)

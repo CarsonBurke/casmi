@@ -79,7 +79,7 @@ class Query(nn.Module):
         order = pad.float().argsort(dim=1, stable=True)[:, :keep]
         x, pad = x.gather(1, order[..., None].expand(-1, -1, x.shape[-1])), pad.gather(1, order)
         h = self.norm(self.encoder(x, src_key_padding_mask=pad)[:, 0])
-        return F.normalize(self.out(h), dim=-1), self.null(h).squeeze(-1), self.bits(h)
+        return F.normalize(self.out(h).float(), dim=-1), self.null(h).squeeze(-1), self.bits(h)
 
 
 def unpack(bits: torch.Tensor) -> torch.Tensor:
