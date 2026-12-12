@@ -6433,3 +6433,6 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 - `data/tmp/discovery_triad_host_20261212/` model metadata, hardlinked Triad state 28,840,374 B and pulled v1 source with metadata for pinned rehearsal, Kaggle CLI.
 
 - `data/tmp/discovery_intermediate_unmixing_20261212/` 330,188,136 bytes. scripts.discovery.intermediate_build 41717, 41720–22 projects measured K1/K2 emissions on 61,952 FIT train competitions and the 41525 W1/H1/NP500 exposed prefixes. 41725 intermediate_support → 41734 intermediate_assay → 41751 intermediate_control. FIT-only predictive assay and alternate scans. No release or promotion.
+- `data/tmp/discovery_atom_repriced_20261212/` 71,326,513 B, atom_lab repriced 72,152 conditional menus, held assay and 41755/57 exposure grade.
+- `data/tmp/discovery_atom_routing_20261212/` 64,746 B, atom_routing origin-restricted W1/H1/NP500 diagnostics comparing 41589, 41652, 41712 and 41740.
+- `data/tmp/discovery_reaction_memory_20261212/{density.npz,density.json,density_grade.json}` 19 MiB reaction_memory_density* 41758/60/64 six strict FIT/exposed axes. Separate {supplement,breadth,intensity,side}.json ~156 KiB aggregate isolated B4 training diagnostics only.
