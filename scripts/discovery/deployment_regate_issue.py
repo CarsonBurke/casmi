@@ -135,12 +135,42 @@ def boundary(orders, offsets):
     for name, m in orders.items():
         n = m.valid.sum(1)
         require(np.all(np.diff(m.scores, axis=1)[m.valid[:, 1:]] <= 0), "changed ranking order")
-        clipped = (np.diff(offsets) > n) & (n >= metric.MAX_RANK)
+        clipped = (np.diff(offsets) > n) & (n == m.valid.shape[1]) & (n >= metric.MAX_RANK)
         if clipped.any():
             scores = m.scores[clipped]
-            last = scores[np.arange(len(scores)), n[clipped] - 1]
-            _, tied = metric.place(last, scores[:, metric.MAX_RANK - 1])
-            require(not tied.any(), f"unresolved paid tie on {name}")
+            # Tolerance is relative to the possible answer. A middle
+            # position may tie both endpoints even when they differ.
+            unpaid, _ = metric.place(scores[:, metric.MAX_RANK - 1, None], scores)
+            _, extends = metric.place(scores[:, -1:], scores)
+            require(not (extends & ~unpaid).any(), f"unresolved paid tie on {name}")
+
+
+def split_channels(menu, values):
+    """Sample both contractions from the signed native tape at the same drawing addresses."""
+    ids = menu.positions[menu.valid]
+    require(
+        values.ndim == 2
+        and values.shape[0] == 3
+        and values.dtype == np.float32
+        and (ids >= 0).all()
+        and (ids < values.shape[1]).all(),
+        "wrong inverse channel layout",
+    )
+    out = np.zeros((2, *menu.sid.shape), np.float32)
+    out[:, menu.valid] = values[1:, ids]
+    return out
+
+
+def channels(menu, parts):
+    require(
+        parts.dtype == np.float32
+        and parts.shape == (2, *menu.sid.shape)
+        and np.isfinite(parts).all()
+        and not parts[:, ~menu.valid].any()
+        and np.allclose(parts.sum(0, dtype=np.float64), menu.native, atol=2e-5, rtol=1e-6),
+        "wrong signed channel reconstruction",
+    )
+    return parts
 
 
 def scope(role, fit, issue, sweep, prior_report, old, directory):
@@ -153,6 +183,9 @@ def scope(role, fit, issue, sweep, prior_report, old, directory):
         "wrong upstream arms or axes",
     )
     previous = original(role, old, prior_report)
+    boundary(previous, layout.offsets)
+    m = previous["products"]
+    split = {ORIGINAL: channels(m, split_channels(m, z[ORIGINAL]))}
     graph = sweep.read(role)
     products = gate.search.adjustments(role, bank.search.routes)["products"]
     ready = perf_counter()
@@ -163,6 +196,7 @@ def scope(role, fit, issue, sweep, prior_report, old, directory):
         boundary(orders, layout.offsets)
         ranked = perf_counter()
         fixed = project(z[name][0], old, sweep.coeffs)
+        split[name] = channels(fixed["products"][0], split_channels(m, z[name]))
         lock = gate.lock(orders, fixed)
         support = gate.support(previous, orders)
         common = shared_control(orders, fixed)
@@ -180,7 +214,10 @@ def scope(role, fit, issue, sweep, prior_report, old, directory):
         )
         print(role, name, support["new_work"], common, output[name]["elapsed_s"], flush=True)
         del orders, fixed
+    path = directory / f"{role}_channels.npz"
+    np.savez(path, **split)
     return dict(
+        channels=dict(bytes=path.stat().st_size, sha256=data.digest(path)),
         owners=prior_report["owners"],
         models=output,
         prepare_s=ready - start,
@@ -235,6 +272,13 @@ def load(pin):
                 "changed signed prices or support",
             )
             output[role][arm] = orders, fixed
+        record = report["channels"]
+        blob = rel_issue._read(ROOT / f"{role}_channels.npz", record["sha256"], record["bytes"])
+        with np.load(io.BytesIO(blob), allow_pickle=False) as f:
+            require(tuple(f.files) == (ORIGINAL, *MODELS), "wrong channel arms")
+            for arm in f.files:
+                m = output[role][arm][1]["products"][0]
+                m.contractions = channels(m, f[arm])
     return output, doc
 
 

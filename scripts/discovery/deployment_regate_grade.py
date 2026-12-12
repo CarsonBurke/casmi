@@ -169,6 +169,22 @@ def combine(role, labels, values):
     return values.mean(0)
 
 
+def channels(g, truth, score, menu, coefficient, masks):
+    """Local pressure of each native contraction with the chemistry and all other prices fixed."""
+    probability = pg.probabilities(g, score)
+    fp, latent = (v[g.pos].astype(float) for v in menu.contractions)
+    native = menu.native[g.pos].astype(float)
+    directions = np.column_stack([fp, latent, native - fp - latent, native]) * coefficient
+    gradient = pg.pressure(pg.moments(g, probability, directions), truth)
+    require(
+        np.allclose(gradient[:, :3].sum(1), gradient[:, 3], atol=1e-10, rtol=0),
+        "inverse components do not recover native score pressure",
+    )
+    return {
+        k: gradient[mask[truth.rows]].mean(0).tolist() for k, mask in masks.items() if mask[truth.rows].any()
+    }
+
+
 def estimands(view, labels, coeff):
     orders, fixed = view
     for name, m in orders.items():
@@ -204,6 +220,7 @@ def evaluate(role, views, labels):
     results = {}
     original = {}
     partial = {}
+    local = {}
     for arm, view in views.items():
         bounds_by_policy = {}
         for key, m, slot, g, truth, score, term, marginal in estimands(view, labels, coeff):
@@ -216,6 +233,8 @@ def evaluate(role, views, labels):
                 k: describe(row, original[key], truth, nll, derivative, mask) for k, mask in groups.items()
             }
             rr[name] = row["rr"]
+            if key.startswith("fixed.products.") and key.endswith((".base", ".mixed.native")):
+                local[name] = channels(g, truth, score, m, coeff[key.split(".")[2]], groups)
             if key.startswith("orders.") and key.split(".")[1] in view[1]:
                 policy = key.split(".")[1]
                 old, _, responses = view[1][policy]
@@ -225,12 +244,12 @@ def evaluate(role, views, labels):
                     interval = bounds(m, slot, pos, delta[0])
                     bounds_by_policy[policy][reader] = combine(role, labels, interval).tolist()
         partial[arm] = bounds_by_policy
-    return rr, results, partial
+    return rr, results, partial, local
 
 
 def run(role, pin, scope):
     views, doc, labels, anchor = attach(role, pin)
-    rr, descriptions, partial = evaluate(role, views, labels)
+    rr, descriptions, partial, local = evaluate(role, views, labels)
     keys = [k.removeprefix(issue.ORIGINAL + ".") for k in rr if k.startswith(issue.ORIGINAL + ".")]
     pairs = [
         (f"{a}.{k}", f"{b}.{k}")
@@ -258,6 +277,8 @@ def run(role, pin, scope):
         primary=bands[PRIMARY],
         contrasts=bands,
         partial=partial,
+        channel_derivatives=local,
+        derivative_terms=["fingerprint", "learned", "reduction", "native"],
         summary=descriptions,
         support={k: x["support"] for k, x in doc["reports"][role]["models"].items()},
         issuer=pin,

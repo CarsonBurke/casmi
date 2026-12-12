@@ -234,7 +234,7 @@ def sweep(stream, sources, models, *, profile):
 
 def _contract(fit):
     """No production training module is imported for the frozen-clone profile."""
-    from scripts.discovery import deployment_inverse_fit as trainer
+    from scripts.discovery import deployment_inverse_restore as trainer
 
     return dict(
         schema="casmi.deployment.inverse-diagnostic.v1",
@@ -254,6 +254,7 @@ def _contract(fit):
             m.__name__: data.digest(m.__file__)
             for m in (
                 trainer,
+                trainer.producer,
                 routing,
                 observed_issue_rank,
                 old,
@@ -294,8 +295,7 @@ def publish(root, prices_by_role, report):
             files[role] = dict(bytes=path.stat().st_size, sha256=h.hexdigest(), shape=list(z.shape))
         receipt = tmp / "receipt.json"
         receipt.write_bytes(panel_ancestry._encode(dict(report, files=files)))
-        root_path = root
-        tmp.rename(root_path)
+        tmp.rename(root)
     return data.digest(root / "receipt.json")
 
 
@@ -321,9 +321,10 @@ def _prices(root, role, proof, size):
 
 def load(role, fit_sha, issue_sha):
     """Read one diagnostic role only, with the untouched baseline and both new price tapes."""
-    from scripts.discovery import deployment_inverse_fit as trainer
 
     require(role in ROLES, "unauthorized diagnostic inventory")
+    from scripts.discovery import deployment_inverse_restore as trainer
+
     path = ROOT / "receipt.json"
     panel_ancestry._identity(path)
     doc = read_receipt(path, issue_sha)
@@ -367,7 +368,7 @@ def run(fit, *, profile):
             models = (original, copy.deepcopy(original))
             require(models[0].mass.data_ptr() != models[1].mass.data_ptr(), "shared clone parameters")
         else:
-            from scripts.discovery import deployment_inverse_fit as trainer
+            from scripts.discovery import deployment_inverse_restore as trainer
 
             require(not ROOT.exists(), "already published")
             contract = _contract(fit)
