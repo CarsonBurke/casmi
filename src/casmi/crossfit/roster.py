@@ -1,11 +1,16 @@
 """The judged roster: one bag per (molecule, instrument) with its real cells. Nothing here reads a model.
 
-A bag is what the competition calls a molecule: up to `MAX_SPECTRA` high-resolution scans of one structure on one
-instrument class, in the test's adducts. Its cells are facts about the structure and the acquisition:
+A bag is what the competition calls a molecule: high-resolution scans of one structure on one instrument class, in
+the test's adducts. `scans` is the judged view, cut to the test's scans-per-molecule distribution by a hash of the
+molecule (`TEST_SPECTRA_COUNTS`); `all_scans` is what a fit on this molecule may read. Cells are facts:
 
-  absent    the catalogue holds no row with the structure's metric key (`anchors/own.npy < 0`); never simulated
+  absent    `casmi.crossfit.catalogue` holds no row with the structure's metric key (`truth_row < 0`); never
+            simulated. `store_dropped` marks the few whose key the raw database does hold but the store's structure
+            model refused (charged, > 96 heavy atoms): they are in no cell.
   np_like   RDKit NP-likeness score > 0 (a structural property, defined for absent structures too)
   domain    instrument class; the hidden test is timsTOF
+  mass_ok   the bag's measured mass is within `WINDOW_PPM` of the structure's (false: a mislabelled adduct or
+            precursor in a public library; never false on timsTOF)
 
 `query_mass` is the neutral mass a server would compute (median over the bag's scans of the adduct-corrected measured
 precursor), and `ppm` its error against the structure's mass: the only use of the answer here, kept for the
@@ -24,8 +29,14 @@ import polars as pl
 from casmi.chem import TEST_ADDUCTS, parse_adduct
 from casmi.crossfit import OUT, ROOT, folds
 
-MAX_SPECTRA = 8  # the test has 1-7 (rarely 9) scans a molecule
+TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}  # of the visible test's 400 molecules
+WINDOW_PPM = 10.0  # timsTOF bags: |ppm| median 2.0, 99.9 % 4.7, max 4.7
 SEED = 20261212
+
+
+def _mix(x: pl.Expr, salt: int) -> pl.Expr:
+    """A 61-bit hash of an integer column (wrapping multiply): an answer-independent order."""
+    return ((x.cast(pl.UInt64) + salt) * 0x9E3779B97F4A7C15 // 65536) % (1 << 61)
 
 
 def build() -> pl.DataFrame:
@@ -39,6 +50,14 @@ def build() -> pl.DataFrame:
         status=pl.Series(np.load(anchors / "status.npy")),
         group=pl.Series(np.load(anchors / "group.npy")),
     )
+    from casmi.crossfit.catalogue import Catalogue
+
+    cat = Catalogue()
+    ext = cat.ext_row_of(corpus["key"].to_list())
+    own = corpus["own"].to_numpy()
+    truth_row = np.where(own >= 0, own, np.where(ext >= 0, cat.n + ext, -1))
+    db_keys = pl.scan_parquet(ROOT / "data/db/structures.parquet").select("ik14").filter(pl.col("ik14").is_in(corpus["key"].implode())).collect()["ik14"]
+    corpus = corpus.with_columns(truth_row=pl.Series(truth_row), in_raw_db=pl.col("key").is_in(db_keys.implode()))
     meta = (
         pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet")
         .with_row_index("scan")
@@ -48,24 +67,29 @@ def build() -> pl.DataFrame:
     meta = meta.with_columns(
         neutral=pl.struct("adduct", "precursor_mz").map_elements(
             lambda r: adducts[r["adduct"]].neutral_mass(r["precursor_mz"]), return_dtype=pl.Float64),
-        # an answer-independent order to cap a bag at MAX_SPECTRA
-        order=(pl.col("scan").cast(pl.UInt64) * 0x9E3779B97F4A7C15 + SEED) % (1 << 61),
+        order=_mix(pl.col("spec_id"), SEED),
     )
+    counts = np.repeat(list(TEST_SPECTRA_COUNTS), list(TEST_SPECTRA_COUNTS.values()))
     bags = (
         meta.sort("order")
         .group_by("mol_id", "domain")
-        .agg(pl.col("scan").head(MAX_SPECTRA).sort().alias("scans"), pl.col("neutral").head(MAX_SPECTRA).median().alias("query_mass"),
-             pl.col("lib").head(MAX_SPECTRA).unique().sort().alias("libs"), pl.len().alias("n_available"))
+        .agg(pl.col("scan").alias("all_scans"), pl.col("neutral").alias("neutrals"), pl.col("lib").unique().sort().alias("libs"))
+        .with_columns(take=pl.Series(counts)[(_mix(pl.col("mol_id"), SEED + 1) % len(counts)).cast(pl.UInt32)])
+        .with_columns(scans=pl.col("all_scans").list.head(pl.col("take")).list.sort(),
+                      query_mass=pl.col("neutrals").list.head(pl.col("take")).list.median(),
+                      all_scans=pl.col("all_scans").list.sort())
+        .drop("neutrals", "take")
     )
     table = (
-        bags.join(corpus.select("mol_id", "key", "mass", "charge", "n_heavy", "formula", "np_score", "own", "status", "group"), on="mol_id")
-        .join(folds.load().select("mol_id", "family", "component", "fold", "buffer"), on="mol_id")
+        bags.join(corpus.select("mol_id", "key", "mass", "charge", "n_heavy", "formula", "np_score", "truth_row", "status", "in_raw_db"), on="mol_id")
+        .join(folds.load().select("mol_id", "family", "cluster", "fold", "buffer"), on="mol_id")
         .with_columns(
-            absent=pl.col("own") < 0,
+            absent=pl.col("truth_row") < 0,
             np_like=(pl.col("np_score") > 0).fill_null(False),
             ppm=(pl.col("query_mass") - pl.col("mass")) / pl.col("mass") * 1e6,
-            representable=pl.col("status") == 0,  # the catalogue's structure model takes it (neutral, <= 96 heavy atoms, ...)
         )
+        .with_columns(store_dropped=pl.col("absent") & (pl.col("status") != 0) & pl.col("in_raw_db"),
+                      mass_ok=pl.col("ppm").abs() <= WINDOW_PPM)
         .sort("mol_id", "domain")
         .with_row_index("bag")
     )
@@ -83,16 +107,21 @@ def load() -> pl.DataFrame:
     return pl.read_parquet(OUT / "roster.parquet")
 
 
+def judged(table: pl.DataFrame) -> pl.DataFrame:
+    """The bags that are in a cell."""
+    return table.filter(~pl.col("store_dropped") & pl.col("mass_ok"))
+
+
 if __name__ == "__main__":
     table = build()
     table.write_parquet(OUT / "roster.parquet")
-    t = table.filter(pl.col("representable")).with_columns(cell(table.filter(pl.col("representable"))))
-    q = [0.5, 0.9, 0.99, 0.999]
+    t = judged(table)
+    t = t.with_columns(cell(t))
     summary = {
-        "bags": table.height, "unrepresentable": int((~table["representable"]).sum()),
-        "cells": {r["cell"]: {"bags": r["len"], "families": r["fam"]} for r in t.group_by("cell").agg(pl.len(), pl.col("family").n_unique().alias("fam")).sort("cell").to_dicts()},
-        "abs_ppm_quantiles": {d: dict(zip(map(str, q), np.quantile(np.abs(t.filter(pl.col("domain") == d)["ppm"].to_numpy()), q).round(2).tolist(), strict=True))
-                              for d in ("timstof", "orbitrap", "qtof")},
+        "bags": table.height, "store_dropped": int(table["store_dropped"].sum()), "mass_not_ok": int((~table["mass_ok"]).sum()),
+        "cells": {r["cell"]: {"bags": r["len"], "families": r["fam"], "clusters": r["clu"]} for r in t.group_by("cell").agg(
+            pl.len(), pl.col("family").n_unique().alias("fam"), pl.col("cluster").n_unique().alias("clu")).sort("cell").to_dicts()},
+        "timstof_scans_per_bag": dict(sorted(t.filter(pl.col("domain") == "timstof")["scans"].list.len().value_counts().rows())),
     }
     (OUT / "roster.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(summary, indent=2))
+    print(json.dumps(summary))
