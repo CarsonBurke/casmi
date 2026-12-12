@@ -317,7 +317,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
  section{margin-top:24px;padding-top:20px}
  *{print-color-adjust:exact}
 }
-#weights,#scans,#comparison,#inspiration,#exchange,#isomer{scroll-margin-top:90px}
+#fluorine,#weights,#scans,#comparison,#inspiration,#exchange,#isomer{scroll-margin-top:90px}
 #scanExample svg{width:100%;display:block;max-width:440px}
 #inspiration .tile{min-width:0}
 @media print{#weights,#scans,#comparison,#inspiration{break-inside:auto}}
@@ -352,7 +352,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. Kaggle accepted the <a href="#changes">Dual Forward entry</a> with the same search and writer, one fewer spectrum predictor and refitted ranking weights. Its score was pending at publication.</div>
   <div class="note purple"><b>What is Direct?</b> An <a href="#direct">experimental sorting model</a>. A search engine and a molecule writer give it guesses. It scores them together using the spectrum and their original ranks. <a href="#target">Why is .90 hard?</a></div>
  </div>
- <div class="links" style="margin-bottom:20px"><a href="#weights">Read the weights</a><a href="#comparison">Compare inverse models</a><a href="#inspiration">Reference systems</a><a href="#scans">Try the scan example</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
+ <div class="links" style="margin-bottom:20px"><a href="#weights">Read the weights</a><a href="#fluorine">Trace a real pair</a><a href="#comparison">Compare inverse models</a><a href="#inspiration">Reference systems</a><a href="#scans">Try the scan example</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
  <figure class="map" id="map">
   <div class="flex">
    <h3>How one query travels through the release</h3>
@@ -1132,25 +1132,69 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
       <span>Median similarity of pooled inputs</span><b>.933</b><div class="rail"><div class="fill vfill" style="width:93.3%"></div></div>
       <span>Median similarity after encoding</span><b>.929</b><div class="rail"><div class="fill vfill" style="width:92.9%"></div></div>
      </div>
-     <p class="small">At .929 cosine, the sum of the two equal-length vectors is 5.2 times as long as their difference. Subtracting the average training response left 47 pairs correct.</p>
+     <p class="small">At .929 cosine, the sum of the two equal-length vectors is 5.2 times as long as their difference. Subtracting the average training response in the full model fixed four pairs and broke four. The total stayed at 47.</p>
     </article>
    </div>
-   <details><summary>How can the model tell them apart and still fail?</summary>
-    <p>Suppose A beats B by three points on A’s spectrum and one point on B’s. The correct assignment wins by two points. On each spectrum separately the model still chooses A. Those numbers are illustrative.</p>
-    <p>For the learned branch, project both spectral vectors onto the difference between the two structures. Correct assignment needs a positive difference in projections. Two independent wins need that difference to exceed the absolute sum of the projections. A large common signal can overwhelm a real distinction.</p>
-   </details>
-   <h4>Does keeping peaks together in a scan help?</h4>
-   <p>In a separate model with a scan branch, freeze every weight and replace only the evidence about which peaks occurred together. Test both directions on all 441 close pairs, including pairs with different acquisition conditions.</p>
+   <div class="tile stack" id="fluorine">
+    <div class="flex"><h4>Follow one fluorine atom through the model</h4><span class="tag member">Measured example</span></div>
+    <div class="two">
+     <div class="stack">
+      <div class="bond-figure">
+       <figure class="member">
+        <svg class="chemistry" viewBox="0 0 176 144" role="img" aria-label="A. Fluorine meta to the amide attachment">
+         <polygon points="80,40 116,61 116,103 80,124 44,103 44,61"/>
+         <path d="M80 48L109 65M109 99L80 116M51 99V65M80 40V24M116 103L133 113"/>
+         <text x="50" y="19">R–NH</text><text x="136" y="120">F</text>
+        </svg>
+        <figcaption>A · meta</figcaption>
+       </figure>
+       <figure class="lab">
+        <svg class="chemistry" viewBox="0 0 176 144" role="img" aria-label="B. Fluorine ortho to the same amide attachment">
+         <polygon points="80,40 116,61 116,103 80,124 44,103 44,61"/>
+         <path d="M80 48L109 65M109 99L80 116M51 99V65M80 40V24M116 61L133 51"/>
+         <text x="50" y="19">R–NH</text><text x="136" y="54">F</text>
+        </svg>
+        <figcaption>B · ortho</figcaption>
+       </figure>
+      </div>
+      <p>Everything represented by R is identical. When the true molecule is A, B wins by <b>1.615</b>. When the truth is B, it wins by <b>1.997</b>. The correct one-to-one match has a <b>.382</b> advantage.</p>
+      <p class="small">Atom-pair features account for 1.103 and 1.373 points toward B. They help distinguish the spectra while favoring B twice. This is one decomposition of a learned score.</p>
+     </div>
+     <div class="stack">
+      <svg viewBox="0 0 430 190" role="img" aria-label="At collision energy 60, two peaks separated by 0.0012 in mass-to-charge fall on opposite sides of the boundary at 99.09.">
+       <rect x="15" y="16" width="200" height="128" fill="var(--iris)" rx="6"/><rect x="215" y="16" width="200" height="128" fill="var(--mint)" rx="6"/>
+       <g style="font:600 13px var(--sans)" fill="var(--ink)" text-anchor="middle">
+        <text x="115" y="37">99.08 bin</text><text x="315" y="37">99.10 bin</text>
+        <text x="135" y="76" fill="var(--indigo)">B · 99.0892</text><text x="293" y="76" fill="var(--forest)">A · 99.0904</text>
+        <text x="215" y="165" fill="var(--amber)">99.0900</text>
+        <text x="215" y="183" fill="var(--muted)" style="font-weight:400">Bin boundary · m/z</text>
+       </g>
+       <path d="M15 144H415" stroke="var(--muted)"/><path d="M215 13V150" stroke="var(--amber)" stroke-width="2" stroke-dasharray="4 4"/>
+       <path d="M135 85V144" stroke="var(--indigo)" stroke-width="4"/><path d="M255 85V144" stroke="var(--forest)" stroke-width="4"/>
+      </svg>
+      <p>At collision energy 60 the strongest local peaks fall on opposite sides of the 99.09 boundary. Equalizing the split between the bins across the two pooled spectra cuts the advantage from <b>.382 to .189</b>. Both still choose B.</p>
+      <p class="small">The chart shows positions in a magnified window. Line heights are illustrative. The test combines four scans per molecule. It cannot establish whether the shift reflects chemistry or measurement variation.</p>
+     </div>
+    </div>
+    <details><summary>Inspect both structures, the measured peaks and the intervention</summary>
+     <p>A · <code>Cc1noc(CN2CCN(CCC(=O)Nc3cccc(F)c3)CC2)n1</code></p>
+     <p>B · <code>Cc1noc(CN2CCN(CCC(=O)Nc3ccccc3F)CC2)n1</code></p>
+     <p>The strongest peak between 99.07 and 99.11 in A and B was 99.0923 / 99.0904 at energy 20, 99.0909 / 99.0906 at 40, 99.0904 / 99.0892 at 60, and 99.0909 / 99.0898 in the stepped acquisition.</p>
+     <p>We picked the median shared preference among the 83 pairs above, then followed the score difference through the weights. The boundary was selected after that inspection. Only the two encoded fragment bins were changed. Their sum for each query was preserved. <a href="../experiments/2026-12-11_discovery_stem-scale.md">Full attribution and tests</a></p>
+    </details>
+   </div>
+   <h4>Does it help to know which bins rise together?</h4>
+   <p>In a separate model with a scan branch, freeze every weight and replace only the measured relationships between fragment and neutral-loss bins. A single peak can contribute to both. Test both directions on all 441 close pairs, including pairs with different acquisition conditions.</p>
    <div class="tablebox"><table>
     <thead><tr><th>Information supplied</th><th class="num">Right out of 882</th><th class="num">Fixed</th><th class="num">Broken</th><th class="num">Both right</th></tr></thead>
     <tbody>
-     <tr><td>Measured peak pairs</td><td class="num">544</td><td class="num">—</td><td class="num">—</td><td class="num">125</td></tr>
-     <tr><td>Assume distinct peaks are independent</td><td class="num">546</td><td class="num">9</td><td class="num">7</td><td class="num">126</td></tr>
+     <tr><td>Measured bin pairs</td><td class="num">544</td><td class="num">—</td><td class="num">—</td><td class="num">125</td></tr>
+     <tr><td>Assume distinct bins are independent</td><td class="num">546</td><td class="num">9</td><td class="num">7</td><td class="num">126</td></tr>
      <tr><td>Turn off the scan branch</td><td class="num">533</td><td class="num">29</td><td class="num">40</td><td class="num">115</td></tr>
     </tbody>
    </table></div>
    <p>The scan branch is active. Its typical magnitude is 31% of the original input on multi-scan queries. Replacing just the joint measurements changes 16 decisions. The net gain of two is uncertain. A promising test would let a peak vote on the particular bond or attachment that distinguishes the two candidates before pooling.</p>
-   <div class="note hot"><b>Can we repair v13 by changing weights?</b> Only partly. Give each query the best possible nonnegative blend of three scores, even after seeing the answer. Of the mistakes among catalogue rivals with the correct formula, <b>40 of 63</b> on H1 and <b>35 of 71</b> on NP500 still cannot be fixed. The three scores are the existing ranking score with its lead bonus, the C2 writer’s sequence score and the physical evidence. Adjusting just the writer’s gate could rescue at most 5 and 2.</div>
+   <div class="note hot"><b>Can we repair the submitted v13 Dual Forward ranker by changing weights?</b> Only partly. Give each query the best possible nonnegative blend of three scores, even after seeing the answer. Of the mistakes among catalogue rivals with the correct formula, <b>40 of 63</b> on H1 and <b>35 of 71</b> on NP500 still cannot be fixed. The three scores are the existing ranking score with its lead bonus, the C2 writer’s sequence score and the physical evidence. Adjusting just the writer’s gate could rescue at most 5 and 2.</div>
    <figcaption>The two experimental models use measured TRAIN drawings with both answers present. The following catalogue test can use different representative structures. The v13 diagnostic uses separate, previously examined panels. These are mechanism tests. None estimates a public score.</figcaption>
    <div class="links"><a href="rank-bottleneck-2026-12-11.md#reading-the-weights">What the weights reveal</a><a href="../experiments/2026-12-11_discovery_isomer-weights.md">Catalogue decomposition</a><a href="../experiments/2026-12-11_discovery_scan-weights.md">Scan interventions</a><a href="../experiments/2026-12-11_discovery_release-weights.md">v13 limits</a></div>
   </figure>
