@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 
 from casmi import fusion, usage
+from casmi.core import code
 from casmi.absent import slotfill
 from casmi.chem import MetricKeys
 from casmi.eval.replay import require
@@ -33,14 +34,14 @@ F5 = ("fwd5", "fwd_v5")
 
 def readers():
     for mod, path in ((slotfill, "absent/slotfill.py"), (fusion, "fusion.py")):
-        require(Path(mod.__file__).read_bytes() == (build.DATA / "src/casmi" / path).read_bytes(), path)
+        require(code.same(Path(mod.__file__).read_text(), (build.DATA / "src/casmi" / path).read_text()), path)
     path = build.DATA / "src/casmi/pipeline/v8_unify/replay.py"
     spec = importlib.util.spec_from_file_location("_v13_replay", path)
     saved = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = saved
     spec.loader.exec_module(saved)
     for f in (replay.within_formula_reorder_slots, replay.apply_plugins):
-        require(inspect.getsource(f) == inspect.getsource(getattr(saved, f.__name__)), f.__name__)
+        require(code.same(inspect.getsource(f), inspect.getsource(getattr(saved, f.__name__))), f.__name__)
     filename = build.DATA / build.DECISION
     base = build._verified(filename, build.PINS[build.DECISION]).decode()
     sha = build._prepare(build.DATA, checked(build.MODEL, REFIT).read_bytes(), REFIT, False)

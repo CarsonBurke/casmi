@@ -327,6 +327,7 @@ def census(g):
 def check_source():
     import inspect
 
+    from casmi.core import code
     from casmi.e2s import kpack
     from casmi.v32 import input as ingest
     from casmi.v33 import instance_packing as pack
@@ -349,7 +350,7 @@ def check_source():
         (raw_reader.RawReader.pack, "raw_reader.py"),
     ):
         original = source.grid.checked(source.PACKAGE / key, manifest["files"][key]).read_text()
-        require(inspect.getsource(component) in original, f"different packing kernel {key}")
+        require(code.defines(original, component.__qualname__, inspect.getsource(component)), f"different packing kernel {key}")
     return manifest["files"]["casmi/v33/instance_packing.py"]
 
 
