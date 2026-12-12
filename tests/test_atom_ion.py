@@ -58,6 +58,9 @@ def test_renumbering_and_learning():
     peaks = q.select(x, torch.tensor([[[0, 0], [1, 0]], [[2, 1], [3, 1]]]))
     s = net.measurements(peaks)
     scores = net.scores(z, s)
+    repeated = m.Spectra(*(x.repeat_interleave(3, dim=0) for x in s))
+    singles = net.scores(z, repeated)
+    torch.testing.assert_close(tuple(x.reshape(2, 3) for x in singles), scores, atol=2e-5, rtol=1e-5)
     torch.testing.assert_close(net.scores(perm, s), scores, atol=2e-5, rtol=1e-5)
     valid = g.valid.any(1).view(2, 3)
     loss = m.objectives(
