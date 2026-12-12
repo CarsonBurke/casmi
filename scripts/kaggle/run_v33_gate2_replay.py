@@ -69,7 +69,9 @@ def _resolve_templates_store(dataset_dir: Path, sketches_dataset_dir: Path | Non
     raise FileNotFoundError(f"Could not locate reflib_v2_v10_sketches under {dataset_dir} or {sketches_dataset_dir}")
 
 
-def validate_submission_csv(sub_csv: Path, expected_n_bags: int | None = None) -> dict[str, Any]:
+def validate_submission_csv(
+    sub_csv: Path, expected_n_bags: int | None = None, *, expected_ids: list[str] | None = None,
+) -> dict[str, Any]:
     rows: list[tuple[str, str]] = []
     with sub_csv.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -101,8 +103,9 @@ def validate_submission_csv(sub_csv: Path, expected_n_bags: int | None = None) -
             bad_bags.append(f"{mid}(len={len(parts)},valid={len(valid_mks)},uniq={len(set(valid_mks))})")
 
     exp = len(rows) if expected_n_bags is None else int(expected_n_bags)
+    roster_matches = expected_ids is None or [mid for mid, _ in rows] == expected_ids
     passed = (
-        exp > 0 and "" not in seen_mids
+        roster_matches and exp > 0 and "" not in seen_mids
         and header == ["molecule_id", "smiles"]
         and len(rows) == exp
         and n_valid_25 == exp
@@ -110,6 +113,7 @@ def validate_submission_csv(sub_csv: Path, expected_n_bags: int | None = None) -
     )
     return {
         "header": header,
+        "roster_matches": roster_matches if expected_ids is not None else None,
         "n_rows": len(rows),
         "expected_n_bags": exp,
         "n_valid_25_unique": n_valid_25,
@@ -126,8 +130,11 @@ def _verify_contracts_isolated(
     *,
     python_bin: str,
 ) -> dict[str, Any]:
+    from kaggle.v33_joint.casmi_v33_joint import verify_release
+
+    frozen = verify_release(dataset_dir, templates_store, zip_extract_dir)
     code = f"""
-import hashlib, inspect, json, os, sys
+import inspect, json, os, sys
 from pathlib import Path
 z = {str(zip_extract_dir)!r}
 sys.path = [p for p in sys.path if '/src' not in p and '.worktrees' not in p]
@@ -143,25 +150,22 @@ assert not leaked, f"Legacy packages found in casmi_src.zip: {{leaked}}"
 from casmi.retrieval.reflib_v2 import Reflib
 from casmi.v33.forward_scoring import ReflibV10SketchStore
 from casmi.v33 import serve_pipeline
-from casmi.v33.serve_pipeline import build_ctx_feat_24_from_cands, load_joint_v33_checkpoint
+from casmi.v33.serve_pipeline import CANONICAL_ADDUCT_VOCAB, build_ctx_feat_24_from_cands, load_joint_v33_checkpoint
 
 ds = Path({str(dataset_dir)!r})
 manifest = json.loads((ds / "v33_release_manifest.json").read_text(encoding="utf-8"))
 got_sha = (Path(z) / "git_sha.txt").read_text(encoding="utf-8").strip()
 assert got_sha == manifest["git_head"], f"git_sha mismatch: {{got_sha}} != {{manifest['git_head']}}"
 
-for filename, digest in (
-    ("casmi_src.zip", "casmi_src_zip_sha256"),
-    ("run_v33_serve.py", "run_v33_serve_sha256"),
-    ("joint_v33.pt", "joint_ckpt_sha256"),
-):
-    with (ds / filename).open("rb") as handle:
-        if hashlib.file_digest(handle, "sha256").hexdigest() != manifest[digest]:
-            raise ValueError(f"Staged artifact differs from release manifest: {{filename}}")
-
 model, adducts, meta = load_joint_v33_checkpoint(ds / "joint_v33.pt", device="cpu", min_k_total=640)
 assert model.joint_cfg.identical_numerics is True
-assert len(adducts) == 22
+if adducts != CANONICAL_ADDUCT_VOCAB:
+    raise ValueError("Forward adduct order differs from the training spectral packer")
+if (
+    {{k: v for k, v in meta.items() if k != "ckpt_path"}} !=
+    {{k: v for k, v in manifest["joint_ckpt_meta"].items() if k != "ckpt_path"}}
+):
+    raise ValueError("Effective checkpoint metadata differs from the release")
 
 # Rule-5 hard lock check
 ctx_test = build_ctx_feat_24_from_cands([
@@ -187,7 +191,9 @@ print(json.dumps({{
     "sketches_n_spec": int(sk.n_spectra),
     "rule5_c3_np_zero": True,
     "s9_t4_guard": s9_ok,
-    "passed": bool(not leaked and s9_ok and rl.calib is not None and sk.n_spectra > 0),
+    "verified_release": {frozen},
+    "passed": bool({frozen} and not leaked and s9_ok and rl.calib is not None
+                   and sk.n_spectra == rl.n_spec > 0 and meta["used_ema"]),
 }}))
 """
     env = dict(os.environ)
@@ -270,52 +276,33 @@ def _run_e2e_raw_parquet(
     e2e_dir.mkdir(parents=True, exist_ok=True)
     sub_csv = e2e_dir / "submission.csv"
     rep_json = e2e_dir / "report.json"
-    cache_root = e2e_dir / "cache"
-    cache_root.mkdir(parents=True, exist_ok=True)
-
-    df_in = pl.read_parquet(test_pq, columns=["molecule_id"])
-    n_total_mids = int(df_in["molecule_id"].n_unique())
-    expected_n = min(n_total_mids, int(max_queries)) if (max_queries is not None and int(max_queries) > 0) else n_total_mids
+    ids = pl.read_parquet(test_pq, columns=["molecule_id"])["molecule_id"].unique(maintain_order=True)
+    expected_ids = [str(mid or "").strip() for mid in ids]
+    if max_queries and max_queries > 0:
+        expected_ids = expected_ids[:max_queries]
+    expected_n = len(expected_ids)
 
     runner_path = dataset_dir / "run_v33_serve.py"
+    # Use the same seeded launcher as Rule 4 and fresh outputs on every invocation.
+    attempt = Path(tempfile.mkdtemp(dir=e2e_dir, prefix="attempt_"))
     cli = _v33_cli_args(
         dataset_dir,
         templates_store,
         data_root,
         test_pq,
-        sub_csv,
-        rep_json,
+        attempt / sub_csv.name,
+        attempt / rep_json.name,
         workers=2,
         amp_dtype=amp_dtype,
         max_queries=max_queries,
         pin_ppm_cal=True,
     )
-    bootstrap = f"""
-import os, runpy, sys
-z = {str(zip_extract_dir)!r}
-sys.path = [p for p in sys.path if '/src' not in p and '.worktrees' not in p]
-sys.path.insert(0, z)
-import casmi
-assert os.path.realpath(casmi.__file__).startswith(os.path.realpath(z)), f"LEAKED: {{casmi.__file__}}"
-sys.argv = [{str(runner_path)!r}, *{cli!r}]
-runpy.run_path({str(runner_path)!r}, run_name="__main__")
-"""
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(zip_extract_dir)
-    env["CASMI_SRC"] = str(zip_extract_dir)
-    env["CASMI_CACHE_ROOT"] = str(cache_root)
-    env["CASMI_RERUN_FAILSAFE"] = "0"
-
-    t0 = time.perf_counter()
-    res = subprocess.run([python_bin, "-I", "-c", bootstrap], env=env, text=True, capture_output=True)
-    wall_s = time.perf_counter() - t0
-    if res.returncode != 0:
-        raise RuntimeError(
-            f"E2E {tag} failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout[-3000:]}\nSTDERR:\n{res.stderr[-3000:]}"
-        )
+    wall_s = _run_replay_runner(python_bin, zip_extract_dir, runner_path, cli, attempt / "runner")
+    for dst in (sub_csv, rep_json):
+        (attempt / dst.name).replace(dst)
 
     rep = json.loads(rep_json.read_text(encoding="utf-8"))
-    val = validate_submission_csv(sub_csv, expected_n_bags=expected_n)
+    val = validate_submission_csv(sub_csv, expected_n_bags=expected_n, expected_ids=expected_ids)
     infer_s = float(rep.get("total_wall_s") or wall_s)
     sec_per_q = infer_s / max(1, expected_n)
 
@@ -333,7 +320,7 @@ runpy.run_path({str(runner_path)!r}, run_name="__main__")
         int(rep.get("n_fallbacks", 999)) == 0
         and int(rep.get("n_fp32_fallbacks", 999)) == 0
         and rep["n_deadline_skips"] == 0
-        and rep["n_queries"] == expected_n
+        and rep["n_queries"] == expected_n and not rep["errors"] and not rep["assembly_only"]
         and bool(val["passed"])
         and budget_ok
     )
@@ -536,7 +523,8 @@ def _semantic_parity(
         roster = receipt["roster"]
         if (receipt["version"] != 1 or len(roster) != len(expected) or set(roster) != expected
                 or list(receipt["digests"]) != roster
-                or any(not isinstance(v, str) or len(v) != 64 for v in receipt["digests"].values())):
+                or any(not isinstance(v, str) or len(v) != 64 or not set(v) <= set("0123456789abcdef")
+                       for v in receipt["digests"].values())):
             raise ValueError("Semantic digest query roster mismatch")
     if exported["roster"] != raw["roster"] or exported["provenance"] != raw["provenance"]:
         raise ValueError("Query order, checkpoint, raw data, masks or replay policies differ")
@@ -641,7 +629,7 @@ def _run_rule4_parity_30q(
     serve_rep = json.loads((p_dir / "serve.json").read_text())
     semantic = _semantic_parity(chosen, exported, json.loads(raw_digest_path.read_text()))
     sub_csv = p_dir / "serve.csv"
-    valid = validate_submission_csv(sub_csv, expected_n_bags=len(chosen))
+    valid = validate_submission_csv(sub_csv, expected_n_bags=len(chosen), expected_ids=exported["roster"])
     served: dict[str, list[str]] = {}
     mk_cache: dict[str, str] = {}
     with sub_csv.open(newline="") as stream:

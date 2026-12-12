@@ -14,16 +14,18 @@ from __future__ import annotations
 
 import argparse
 import ast
-from dataclasses import asdict
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Any
+import tarfile
+import tempfile
 import zipfile
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 _WT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/db").is_dir() else _WT_ROOT.parents[1]
@@ -63,6 +65,8 @@ def _reflink_copy(src: Path, dst: Path) -> None:
         raise FileNotFoundError(f"Missing required asset: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
+        if src.samefile(dst):
+            return
         dst.unlink()
     res = subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], capture_output=True, text=True)
     if res.returncode != 0:
@@ -214,9 +218,23 @@ def build_v33_casmi_src_zip(
     extra_modules: tuple[str, ...] = EXTRA_CLOSURE_MODULES,
 ) -> tuple[str, list[str]]:
     """Build slim ``casmi_src.zip`` containing ONLY the clean v33 closure + ``git_sha.txt``."""
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    if from_git_head:
+        # Trace imports in precisely the revision whose bytes are packaged. A dirty
+        # runner may otherwise omit HEAD dependencies or add untracked modules.
+        with tempfile.TemporaryDirectory(dir=out_zip.parent) as tmp:
+            snapshot = Path(tmp)
+            cmd = ["git", "archive", git_head, "src/casmi", "scripts/kaggle/run_v33_serve.py"]
+            with subprocess.Popen(cmd, cwd=wt_root, stdout=subprocess.PIPE) as proc:
+                with tarfile.open(fileobj=proc.stdout, mode="r|") as src:
+                    src.extractall(snapshot, filter="data")
+                if proc.wait():
+                    raise RuntimeError(f"Cannot read release sources from git {git_head}")
+            return build_v33_casmi_src_zip(
+                snapshot, out_zip, git_head, from_git_head=False, extra_modules=extra_modules
+            )
     src_root = wt_root / "src"
     closure_files = collect_v33_import_closure(wt_root, extra_modules=extra_modules)
-    out_zip.parent.mkdir(parents=True, exist_ok=True)
     if out_zip.exists():
         out_zip.unlink()
 
@@ -224,16 +242,7 @@ def build_v33_casmi_src_zip(
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for fpath in closure_files:
             rel_in_src = fpath.relative_to(src_root).as_posix()
-            rel_in_repo = fpath.relative_to(wt_root).as_posix()
-            if from_git_head:
-                try:
-                    data = subprocess.check_output(
-                        ["git", "show", f"{git_head}:{rel_in_repo}"], cwd=wt_root, stderr=subprocess.DEVNULL
-                    )
-                except subprocess.CalledProcessError:
-                    data = fpath.read_bytes()
-            else:
-                data = fpath.read_bytes()
+            data = fpath.read_bytes()
             zi = zipfile.ZipInfo(rel_in_src, date_time=(2026, 12, 11, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(zi, data)
@@ -249,10 +258,7 @@ def build_v33_casmi_src_zip(
 def _export_v33_runner(wt_root: Path, out_py: Path, git_head: str, *, from_git_head: bool = True) -> str:
     rel = "scripts/kaggle/run_v33_serve.py"
     if from_git_head:
-        try:
-            raw = subprocess.check_output(["git", "show", f"{git_head}:{rel}"], cwd=wt_root, stderr=subprocess.DEVNULL)
-        except subprocess.CalledProcessError:
-            raw = (wt_root / rel).read_bytes()
+        raw = subprocess.check_output(["git", "show", f"{git_head}:{rel}"], cwd=wt_root)
     else:
         raw = (wt_root / rel).read_bytes()
     out_py.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +271,7 @@ def _export_joint_ckpt_from_forward(forward_ckpt: Path, dst_pt: Path) -> None:
     if str(_WT_ROOT / "src") not in sys.path:
         sys.path.insert(0, str(_WT_ROOT / "src"))
     import torch
+
     from casmi.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
 
     model, adducts, _ = build_joint_v33_from_forward_ckpt(forward_ckpt, device="cpu", min_k_total=640)
@@ -390,6 +397,7 @@ def main() -> int:
         dst_w = wheels_dst / whl.name
         _reflink_copy(whl, dst_w)
         wheel_names.append(whl.name)
+        shas[f"wheels/{whl.name}"] = _sha256_file(dst_w)
         wheel_bytes += dst_w.stat().st_size
     if not wheel_names:
         raise FileNotFoundError(f"No .whl files found in {args.wheels_dir}")
@@ -422,9 +430,15 @@ def main() -> int:
     core_bytes = sum(v for k, v in size_breakdown.items() if k != "reflib_v2_v10_sketches/")
     total_bytes = core_bytes + sk_bytes
 
+    # Kaggle can materialize the zip as an extracted directory. Bind the same bytes in either form.
+    with zipfile.ZipFile(zip_path) as bundle:
+        source_files = {name: hashlib.sha256(bundle.read(name)).hexdigest() for name in bundle.namelist()}
     manifest: dict[str, Any] = {
-        "schema_version": "v33_joint_release.v1",
-        "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "schema_version": "v33_joint_release.v2",
+        "from_git_head": from_head,
+        "casmi_src_files": source_files,
+        "asset_files": shas,
+        "created_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git_head": git_head,
         "casmi_src_zip_sha256": zip_sha,
         "casmi_src_zip_n_files": len(rel_files),

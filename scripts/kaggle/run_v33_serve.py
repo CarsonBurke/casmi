@@ -283,6 +283,39 @@ def _require_masked_assets(args: argparse.Namespace) -> None:
         raise FileNotFoundError(f"Catalogue replay requires --templates-store ({args.templates_store})")
 
 
+def _check_requested_assets(args: argparse.Namespace) -> None:
+    """An omitted optional feature is distinct from an explicitly requested but missing one."""
+    for name in (
+        "joint_ckpt", "spec2fp_ckpt", "curated_prior", "curated_missing", "brics_index",
+        "isorefine_ckpt", "isorefine_trunk_ckpt", "a1_priors",
+    ):
+        path = getattr(args, name)
+        if path is not None and not path.is_file():
+            raise FileNotFoundError(f"Missing --{name.replace('_', '-')} file {path}")
+    if args.reflib_v2 is not None and not args.reflib_v2.exists():
+        raise FileNotFoundError(f"Missing --reflib-v2 at {args.reflib_v2}")
+    if args.templates_store is not None and not args.templates_store.is_dir():
+        raise FileNotFoundError(f"Missing --templates-store at {args.templates_store}")
+    if args.isomers_morgan2_dir is not None and not (args.isomers_morgan2_dir / "fp.npy").is_file():
+        raise FileNotFoundError(f"Missing --isomers-morgan2-dir/fp.npy under {args.isomers_morgan2_dir}")
+
+
+def _check_isomer_rows(args: argparse.Namespace, retriever: WholeDBRetriever | None) -> None:
+    if args.isomers_index_dir is None and args.isomers_morgan2_dir is None and args.a1_priors is None:
+        return
+    if retriever is None:
+        raise ValueError("Requested isomer index is incomplete")
+    n = len(retriever.ik14)
+    if not n or int(retriever.group_off[-1]) != n or len(retriever.smiles_off) != n + 1:
+        raise ValueError("Inconsistent structure and SMILES index row spaces")
+    fp = retriever.fp_u64
+    if fp is not None and (fp.shape != (n, 32) or fp.dtype != np.uint64):
+        raise ValueError("Morgan2 row count or layout differs from the isomer index")
+    prior = retriever.a1_u8
+    if prior is not None and (prior.ndim != 2 or len(prior) != n or prior.shape[1] < 2 or prior.dtype != np.uint8):
+        raise ValueError("Prior row count or layout differs from the isomer index")
+
+
 def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
@@ -309,6 +342,8 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         raise ValueError(
             "Catalogue masks require full replay, reference exclusions and explicit catalogue files"
         )
+    if args.catalogue_exclusions is None:
+        _check_requested_assets(args)
     eff_dev_str = (
         ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else str(args.device)
     )
@@ -437,6 +472,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         isomers_morgan2_dir=args.isomers_morgan2_dir,
         a1_priors_path=args.a1_priors,
     )
+    _check_isomer_rows(args, retriever)
     if excluded is not None:
         if retriever is None or retriever.fp_u64 is None or retriever.a1_u8 is None:
             raise ValueError("Catalogue masking requires a complete isomer index")
@@ -471,11 +507,12 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         else None
     )
     isorefine_runner = _load_isorefine_runner(args.isorefine_ckpt, args.isorefine_trunk_ckpt, device=eff_dev_str)
-    if excluded is not None:
-        if any(asset is None for asset in (spec2fp_scorer, brics_index, isorefine_runner, sketch_store)):
-            raise ValueError("Missing catalogue replay asset")
-        if sketch_store.n_spectra != reflib.n_spec:
-            raise ValueError("Template and reference spectrum row counts differ")
+    if excluded is not None and any(
+        asset is None for asset in (spec2fp_scorer, brics_index, isorefine_runner, sketch_store)
+    ):
+        raise ValueError("Missing catalogue replay asset")
+    if sketch_store is not None and (reflib is None or sketch_store.n_spectra != reflib.n_spec):
+        raise ValueError("Template and reference spectrum row counts differ")
 
     report = run_v33_serving(
         bags=bags,

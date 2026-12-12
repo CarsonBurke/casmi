@@ -18,16 +18,18 @@ End-to-end offline serving:
 
 from __future__ import annotations
 
-from collections.abc import Collection
 import csv
+import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
+from collections.abc import Collection
+from pathlib import Path
 
 JOINT_CKPT_NAME = "joint_v33.pt"
 MANIFEST_NAME = "v33_release_manifest.json"
@@ -35,13 +37,12 @@ MANIFEST_NAME = "v33_release_manifest.json"
 INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
 WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi_v33_joint"))
-os.environ.setdefault("NUMBA_CACHE_DIR", str(TREE / "numba_cache"))
-os.environ.setdefault("CASMI_CACHE_ROOT", str(TREE / "cache"))
 
 RERUN_ENV = "KAGGLE_IS_COMPETITION_RERUN"
 COMMIT_STUB_ENV = "CASMI_COMMIT_STUB_ONLY"
 DEFAULT_COMMIT_STUB_ONLY = True
 TOP_K = 25
+CHUNK_SIZE = 32
 START = time.monotonic()
 
 _FALLBACK_SMILES: tuple[str, ...] = (
@@ -140,9 +141,8 @@ def _wheel_matches_python(name: str, major: int, minor: int) -> bool:
         return False
     py_tag, abi_tag = parts[-3], parts[-2]
     cp = f"cp{major}{minor}"
-    if cp in py_tag.split(".") or "py3" in py_tag.split("."):
-        if abi_tag in ("none", cp, "abi3"):
-            return True
+    if (cp in py_tag.split(".") or "py3" in py_tag.split(".")) and abi_tag in ("none", cp, "abi3"):
+        return True
     if abi_tag == "abi3" and py_tag.startswith("cp"):
         try:
             req_minor = int(py_tag[3:])
@@ -195,58 +195,74 @@ def _install_offline_wheels(wheels_dir: Path, tree: Path) -> Path | None:
     return site_dir
 
 
-def _resolve_asset_prefer_dir(assets_dir: Path, filename: str, fallback_matches: list[Path]) -> Path | None:
-    local = assets_dir / filename
-    if local.exists():
-        return local
-    return fallback_matches[0] if fallback_matches else None
-
-
-def _resolve_casmi_src_zip(assets_dir: Path, fallback_matches: list[Path]) -> Path:
-    local_dir = assets_dir / "casmi_src"
-    if local_dir.is_dir() and (local_dir / "casmi").is_dir():
-        return local_dir
-    local_zip = assets_dir / "casmi_src.zip"
-    if local_zip.is_file():
-        return local_zip
-    return fallback_matches[0] if fallback_matches else local_zip
-
-
-def _extract_casmi_src(zip_path: Path, manifest_path: Path | None, tree: Path) -> Path:
-    if zip_path.is_dir() and (zip_path / "casmi").is_dir():
-        src_dir = zip_path
+def _check_file(path: Path, expected: str) -> None:
+    if expected.startswith("size:"):
+        if expected != f"size:{path.stat().st_size}":
+            raise ValueError(f"Asset size mismatch for {path}")
     else:
-        unpacked_dir = zip_path.parent / "casmi_src"
-        if unpacked_dir.is_dir() and (unpacked_dir / "casmi").is_dir():
-            src_dir = unpacked_dir
-        else:
-            src_dir = tree / "casmi_src"
-            if src_dir.exists():
-                shutil.rmtree(src_dir)
-            src_dir.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(src_dir)
-    if manifest_path is not None and manifest_path.is_file():
-        rel = json.loads(manifest_path.read_text(encoding="utf-8"))
-        exp_sha = str(rel.get("git_head") or "").strip()
-        sha_file = src_dir / "git_sha.txt"
-        got_sha = sha_file.read_text(encoding="utf-8").strip() if sha_file.is_file() else ""
-        if exp_sha:
-            if not got_sha:
-                raise RuntimeError(f"FAIL-CLOSED: casmi_src git_sha.txt missing in {src_dir} (expected {exp_sha})")
-            if exp_sha != got_sha:
-                raise RuntimeError(f"FAIL-CLOSED: casmi_src git_sha={got_sha} != manifest git_head={exp_sha}")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError(f"Asset digest mismatch for {path}")
+
+
+def _check_directory(root: Path, hashes: dict[str, str]) -> None:
+    # A stale optional calibration or lookup table can change retrieval even
+    # when every named required file still matches.
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+              and "__pycache__" not in p.parts and not p.name.startswith(".")}
+    if not hashes or actual != {n for n in hashes if not Path(n).name.startswith(".")}:
+        raise ValueError(f"Asset inventory mismatch for {root}")
+    for name, expected in hashes.items():
+        _check_file(root / name, expected)
+
+
+def verify_release(
+    assets_dir: Path, templates_store: Path, src_dir: Path, *, competition: bool = False,
+) -> bool:
+    """Check the files actually used by this kernel. Also called by local Gate 2."""
+    release = json.loads((assets_dir / MANIFEST_NAME).read_text())
+    if release["schema_version"] != "v33_joint_release.v2":
+        raise ValueError("Restage v33 assets with the complete release manifest")
+    _check_file(assets_dir / "run_v33_serve.py", release["run_v33_serve_sha256"])
+    bundle = assets_dir / "casmi_src.zip"
+    if bundle.is_file():
+        _check_file(bundle, release["casmi_src_zip_sha256"])
+    _check_directory(src_dir, release["casmi_src_files"])
+    if not release["git_head"] or (src_dir / "git_sha.txt").read_text().strip() != release["git_head"]:
+        raise ValueError("Release and source revisions differ")
+    assets = release["asset_files"]
+    wheels = {f"wheels/{p.name}" for p in (assets_dir / "wheels").glob("*.whl")}
+    required = {
+        JOINT_CKPT_NAME, "spec2fp_v4_final.pt", "curated_prior_v2.parquet",
+        "curated_missing_structures_v2.parquet", "brics_synthon_index.pkl", "isorefine_v11/best.pt",
+        "isorefine_v11/specuni_ema_stage2b.pt", "a1_priors_u8.npy", "commit_stub_heavy_stress.parquet",
+    }
+    if not wheels or assets.keys() != required | wheels or assets[JOINT_CKPT_NAME] != release["joint_ckpt_sha256"]:
+        raise ValueError("Release asset list or checkpoint binding mismatch")
+    for name, expected in assets.items():
+        _check_file(assets_dir / name, expected)
+    _check_directory(assets_dir / "reflib_v2", release["reflib_v2_files"])
+    _check_directory(templates_store, release["templates_store_files"])
+    expected = [release["run_v33_serve_sha256"], release["joint_ckpt_sha256"]]
+    for key in ("asset_files", "reflib_v2_files", "templates_store_files", "casmi_src_files"):
+        expected.extend(release[key].values())
+    frozen = release["from_git_head"] is True and all(len(h) == 64 for h in expected)
+    if competition:
+        ckpt = release["joint_ckpt_meta"]
+        if not frozen or not ckpt["used_ema"] or int(ckpt["step"] or 0) <= 0:
+            raise ValueError("Competition inference requires a frozen release and trained EMA weights")
+    return frozen
+
+
+def _extract_casmi_src(assets_dir: Path, tree: Path) -> Path:
+    bundle = assets_dir / "casmi_src.zip"
+    if not bundle.is_file():
+        # Kaggle can unpack uploaded archives into a sibling directory.
+        return assets_dir / "casmi_src"
+    src_dir = Path(tempfile.mkdtemp(prefix="casmi_src_", dir=tree))
+    with zipfile.ZipFile(bundle, "r") as zf:
+        zf.extractall(src_dir)
     return src_dir
-
-
-def _resolve_reflib_v2(assets_dir: Path, fallback_matches: list[Path]) -> Path:
-    if (assets_dir / "reflib_v2").is_dir():
-        return assets_dir / "reflib_v2"
-    if (assets_dir / "reflib_v2.npz").is_file():
-        return assets_dir / "reflib_v2.npz"
-    if fallback_matches:
-        return fallback_matches[0].parent
-    raise FileNotFoundError(f"FAIL-CLOSED: reflib_v2 missing under {assets_dir} and {INPUT}")
 
 
 def _resolve_templates_store(assets_dir: Path, sketch_markers: list[Path]) -> Path:
@@ -260,36 +276,63 @@ def _resolve_templates_store(assets_dir: Path, sketch_markers: list[Path]) -> Pa
     )
 
 
-def _write_aligned_submission(raw_sub_csv: Path, sample_sub_csv: Path | None, final_sub_csv: Path) -> int:
-    preds: dict[str, str] = {}
-    if raw_sub_csv.is_file():
-        with raw_sub_csv.open("r", encoding="utf-8", newline="") as fh:
-            for row in csv.DictReader(fh):
-                mid = str(row.get("molecule_id") or "").strip()
-                smi = str(row.get("smiles") or "").strip()
-                if mid and smi:
-                    preds[mid] = smi
+def _read_predictions(path: Path, expected: list[str] | None = None) -> dict[str, str]:
+    """Require the complete shard. A duplicate must never mask a dropped query."""
+    preds = {}
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        rows = csv.DictReader(fh)
+        if rows.fieldnames != ["molecule_id", "smiles"]:
+            raise ValueError(f"Unexpected prediction schema in {path}")
+        for row in rows:
+            mid = str(row["molecule_id"] or "").strip()
+            smis = [s.strip() for s in (row["smiles"] or "").split(";")]
+            if not mid or mid in preds or None in row:
+                raise ValueError(f"Missing, malformed or duplicate molecule ID {mid!r} in {path}")
+            if len(smis) != TOP_K or not all(smis) or len(set(smis)) != TOP_K:
+                raise ValueError(f"{mid}: invalid prediction width or duplicate drawing")
+            preds[mid] = ";".join(smis)
+    if not preds or (expected is not None and list(preds) != expected):
+        raise ValueError(f"Prediction roster mismatch in {path}")
+    return preds
 
-    fallback_str = ";".join(_FALLBACK_SMILES[:TOP_K])
-    out_rows: list[tuple[str, str]] = []
-    if sample_sub_csv is not None and sample_sub_csv.is_file():
-        with sample_sub_csv.open("r", encoding="utf-8", newline="") as fh:
-            for row in csv.DictReader(fh):
-                mid = str(row.get("molecule_id") or "").strip()
-                if mid:
-                    out_rows.append((mid, preds.get(mid, fallback_str)))
-    else:
-        for mid, smi in preds.items():
-            out_rows.append((mid, smi))
 
-    final_sub_csv.parent.mkdir(parents=True, exist_ok=True)
-    tmp = final_sub_csv.with_name(f".{final_sub_csv.name}.tmp.{os.getpid()}")
+def _publish(rows: list[tuple[str, str]], destination: Path) -> int:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmp = destination.with_name(f".{destination.name}.tmp.{os.getpid()}")
     with tmp.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["molecule_id", "smiles"])
-        w.writerows(out_rows)
-    os.replace(tmp, final_sub_csv)
-    return len(out_rows)
+        w.writerows(rows)
+    os.replace(tmp, destination)
+    return len(rows)
+
+
+def _write_aligned_submission(
+    raw_sub_csv: Path, sample_sub_csv: Path | None, final_sub_csv: Path, *, commit_stub: bool = False,
+) -> int:
+    preds = _read_predictions(raw_sub_csv)
+    if sample_sub_csv is None:
+        return _publish(list(preds.items()), final_sub_csv)
+    with sample_sub_csv.open("r", encoding="utf-8", newline="") as fh:
+        roster = [str(row["molecule_id"] or "").strip() for row in csv.DictReader(fh)]
+    if not all(roster) or len(set(roster)) != len(roster) or not preds.keys() <= set(roster):
+        raise ValueError("Invalid or incompatible sample submission roster")
+    if not commit_stub and len(preds) != len(roster):
+        raise ValueError("A full rerun cannot pad missing molecule IDs")
+    # Commit mode intentionally predicts just the heaviest placeholder queries.
+    fallback = ";".join(_FALLBACK_SMILES[:TOP_K])
+    return _publish([(mid, preds.get(mid, fallback)) for mid in roster], final_sub_csv)
+
+
+def _shard_rosters(mids: list[str], n_gpus: int) -> list[list[str]]:
+    """IsoRefine draws and Pass-1 packing depend on the other molecules in a serving chunk."""
+    if not mids or len(set(mids)) != len(mids) or not all(mids):
+        raise ValueError("Empty or ambiguous raw roster")
+    workers = max(1, min(n_gpus, (len(mids) + CHUNK_SIZE - 1) // CHUNK_SIZE))
+    chunks = [[] for _ in range(workers)]
+    for i, start in enumerate(range(0, len(mids), CHUNK_SIZE)):
+        chunks[i % workers].extend(mids[start:start + CHUNK_SIZE])
+    return chunks
 
 
 def _build_heavy_commit_stub_parquet(test_pq: Path, stub_dir: Path, n_heavy: int = 5) -> Path:
@@ -348,7 +391,7 @@ def _run_sharded_inference(
         "--max-db-candidates", "256",
         "--max-candidates", "608",
         "--amp-dtype", "auto",
-        "--chunk-size", "32",
+        "--chunk-size", str(CHUNK_SIZE),
         "--joint-batch-size", "1",
         "--pass1-max-inst", "1024",
         "--workers", "2",
@@ -364,69 +407,49 @@ def _run_sharded_inference(
     if morgan2_dir is not None:
         base_args.extend(["--isomers-morgan2-dir", str(morgan2_dir)])
 
-    if single_gpu_only or n_gpus <= 1:
+    from concurrent.futures import ThreadPoolExecutor
+
+    ids = pl.read_parquet(test_pq, columns=["molecule_id"])["molecule_id"].unique(maintain_order=True)
+    mids = [str(m or "").strip() for m in ids]
+    rosters = _shard_rosters(mids, 1 if single_gpu_only else n_gpus)
+    data = pl.read_parquet(test_pq) if len(rosters) > 1 else None
+    visible = env.get("CUDA_VISIBLE_DEVICES", "").split(",")
+
+    def run_shard(index: int) -> dict[str, str]:
+        roster = rosters[index]
+        shard = TREE / f"gpu{index}"
+        shard.mkdir(parents=True, exist_ok=True)
+        shard_env = dict(env)
+        if n_gpus:
+            shard_env["CUDA_VISIBLE_DEVICES"] = visible[index] if visible[0] else str(index)
+        shard_env["CASMI_CACHE_ROOT"] = str(shard / "cache")
+        spq = test_pq
+        if data is not None:
+            spq = shard / "test.parquet"
+            data.filter(pl.col("molecule_id").cast(pl.String).str.strip_chars().is_in(roster)).write_parquet(spq)
+        scsv = shard / "predictions.csv"
+        scsv.unlink(missing_ok=True)
         cmd = [
-            sys.executable,
-            str(runner_script),
-            *base_args,
-            "--test-parquet", str(test_pq),
-            "--output-csv", str(out_csv),
-            "--device", "cuda" if n_gpus >= 1 else "cpu",
+            sys.executable, str(runner_script), *base_args, "--test-parquet", str(spq),
+            "--output-csv", str(scsv), "--device", "cuda" if n_gpus else "cpu",
         ]
-        res = subprocess.run(cmd, env=env, text=True, capture_output=True)
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Runner failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout[-2500:]}\nSTDERR:\n{res.stderr[-2500:]}"
-            )
-        stamp(f"Runner report (stdout): {res.stdout.strip()[-1500:]}")
-        if res.stderr.strip():
-            stamp(f"Runner log tail (stderr):\n{res.stderr.strip()[-1500:]}")
-        return
+        stamp(f"Launching shard {index} ({len(roster)} molecules)")
+        # Drain each child independently. A log-heavy second GPU cannot stall behind the first.
+        with tempfile.TemporaryFile(dir=shard) as log:
+            proc = subprocess.run(cmd, env=shard_env, stdout=log, stderr=subprocess.STDOUT)
+            log.seek(max(0, log.tell() - 3000))
+            tail = log.read().decode(errors="replace")
+        if proc.returncode:
+            raise RuntimeError(f"Shard {index} failed (rc={proc.returncode}): {tail}")
+        stamp(f"Shard {index} report: {tail}")
+        return _read_predictions(scsv, roster)
 
-    # 2xT4 automatic sharding by molecule_id
-    df = pl.read_parquet(test_pq)
-    mids = df["molecule_id"].unique(maintain_order=True).to_list()
-    mid_sets = [set(mids[i::n_gpus]) for i in range(n_gpus)]
-    procs: list[tuple[int, subprocess.Popen[str], Path]] = []
-    shard_root = TREE / "shards"
-    shard_root.mkdir(parents=True, exist_ok=True)
-    for gi in range(n_gpus):
-        sdir = shard_root / f"gpu{gi}"
-        sdir.mkdir(parents=True, exist_ok=True)
-        spq = sdir / "test.parquet"
-        df.filter(pl.col("molecule_id").is_in(list(mid_sets[gi]))).write_parquet(spq)
-        scsv = sdir / "sub.csv"
-        s_env = dict(env)
-        s_env["CUDA_VISIBLE_DEVICES"] = str(gi)
-        s_env["CASMI_CACHE_ROOT"] = str(sdir / "cache")
-        cmd = [
-            sys.executable,
-            str(runner_script),
-            *base_args,
-            "--test-parquet", str(spq),
-            "--output-csv", str(scsv),
-            "--device", "cuda",
-        ]
-        stamp(f"Launching GPU {gi} shard ({len(mid_sets[gi])} molecules)")
-        procs.append((gi, subprocess.Popen(cmd, env=s_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE), scsv))
-
-    merged_rows: list[tuple[str, str]] = []
-    for gi, proc, scsv in procs:
-        stdout, stderr = proc.communicate()
-        if proc.returncode != 0:
-            raise RuntimeError(f"GPU {gi} shard failed (rc={proc.returncode}): {stderr[-2000:]}")
-        stamp(f"GPU {gi} report (stdout): {stdout.strip()[-1200:]}")
-        if stderr.strip():
-            stamp(f"GPU {gi} log tail (stderr):\n{stderr.strip()[-1000:]}")
-        with scsv.open("r", encoding="utf-8", newline="") as fh:
-            for row in csv.DictReader(fh):
-                merged_rows.append((row["molecule_id"], row["smiles"]))
-
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    with out_csv.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["molecule_id", "smiles"])
-        w.writerows(merged_rows)
+    if len(rosters) == 1:
+        predictions = run_shard(0)
+    else:
+        with ThreadPoolExecutor(max_workers=len(rosters)) as pool:
+            predictions = {mid: smis for rows in pool.map(run_shard, range(len(rosters))) for mid, smis in rows.items()}
+    _publish([(mid, predictions[mid]) for mid in mids], out_csv)
 
 
 def main() -> None:
@@ -437,52 +460,40 @@ def main() -> None:
     markers = _scan_input_markers(
         INPUT,
         {
-            MANIFEST_NAME,
             JOINT_CKPT_NAME,
-            "casmi_src.zip",
-            "run_v33_serve.py",
-            "spec2fp_v4_final.pt",
-            "commit_stub_heavy_stress.parquet",
-            "a1_priors_u8.npy",
             "frag_sketch_32.npy",
-            "calibration.json",
             "group_mass.npy",
             "fp.npy",
             "test.parquet",
             "sample_submission.csv",
         },
     )
-    if not markers[JOINT_CKPT_NAME]:
-        raise FileNotFoundError(f"Could not find {JOINT_CKPT_NAME} under {INPUT}")
+    for name in (JOINT_CKPT_NAME, "group_mass.npy", "fp.npy", "test.parquet"):
+        if len(markers[name]) != 1:
+            raise ValueError(f"Expected exactly one {name} under {INPUT}, got {markers[name]}")
+    if len(markers["sample_submission.csv"]) > 1:
+        raise ValueError("Ambiguous sample submission")
     joint_ckpt_path = markers[JOINT_CKPT_NAME][0]
     assets_dir = joint_ckpt_path.parent
-    reflib_v2_path = _resolve_reflib_v2(assets_dir, markers["calibration.json"])
+    reflib_v2_path = assets_dir / "reflib_v2"
     templates_store_path = _resolve_templates_store(assets_dir, markers["frag_sketch_32.npy"])
-    a1_priors_path = _resolve_asset_prefer_dir(assets_dir, "a1_priors_u8.npy", markers["a1_priors_u8.npy"])
-    isomers_dir = markers["group_mass.npy"][0].parent if markers["group_mass.npy"] else None
-    morgan2_dir = markers["fp.npy"][0].parent if markers["fp.npy"] else None
-    test_pq = markers["test.parquet"][0] if markers["test.parquet"] else None
+    a1_priors_path = assets_dir / "a1_priors_u8.npy"
+    isomers_dir = markers["group_mass.npy"][0].parent
+    morgan2_dir = markers["fp.npy"][0].parent
+    test_pq = markers["test.parquet"][0]
     sample_csv = markers["sample_submission.csv"][0] if markers["sample_submission.csv"] else None
-    manifest_path = _resolve_asset_prefer_dir(assets_dir, MANIFEST_NAME, markers[MANIFEST_NAME])
-    stress_pq = (
-        _resolve_asset_prefer_dir(
-            assets_dir, "commit_stub_heavy_stress.parquet", markers["commit_stub_heavy_stress.parquet"]
-        )
-        or (assets_dir / "commit_stub_heavy_stress.parquet")
-    )
-    zip_path = _resolve_casmi_src_zip(assets_dir, markers["casmi_src.zip"])
-    runner_script = (
-        _resolve_asset_prefer_dir(assets_dir, "run_v33_serve.py", markers["run_v33_serve.py"])
-        or (assets_dir / "run_v33_serve.py")
-    )
+    stress_pq = assets_dir / "commit_stub_heavy_stress.parquet"
+    runner_script = assets_dir / "run_v33_serve.py"
 
     stamp(
         f"Resolved assets={assets_dir} ckpt={joint_ckpt_path.name} reflib_v2={reflib_v2_path} "
         f"templates={templates_store_path} a1={a1_priors_path} isomers={isomers_dir} morgan2={morgan2_dir} test={test_pq}"
     )
 
+    stub_mode = _is_commit_stub()
+    src_dir = _extract_casmi_src(assets_dir, TREE)
+    verify_release(assets_dir, templates_store_path, src_dir, competition=not stub_mode)
     site_dir = _install_offline_wheels(assets_dir / "wheels", TREE)
-    src_dir = _extract_casmi_src(zip_path, manifest_path, TREE)
 
     py_paths = [str(src_dir)]
     if site_dir is not None:
@@ -495,10 +506,6 @@ def main() -> None:
     env["NUMBA_CACHE_DIR"] = str(TREE / "numba_cache")
     env["CASMI_CACHE_ROOT"] = str(TREE / "cache")
 
-    if test_pq is None:
-        raise FileNotFoundError(f"Could not locate test.parquet under {INPUT}")
-
-    stub_mode = _is_commit_stub()
     raw_sub = TREE / "raw_submission.csv"
     if stub_mode:
         stamp("COMMIT-STUB MODE: exercising 5 heaviest placeholder bags + 10-bag heavy/adduct stress parquet")
@@ -561,7 +568,7 @@ def main() -> None:
             strict_no_failsafe=False,
         )
 
-    n_written = _write_aligned_submission(raw_sub, sample_csv, WORK / "submission.csv")
+    n_written = _write_aligned_submission(raw_sub, sample_csv, WORK / "submission.csv", commit_stub=stub_mode)
     stamp(f"Published {WORK / 'submission.csv'} ({n_written} rows)")
 
 

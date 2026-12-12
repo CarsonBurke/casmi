@@ -176,7 +176,10 @@ def _safe_score(val: float) -> float:
 
 
 def _strip_compiled_prefix(sd: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    return {k.removeprefix("_orig_mod."): v for k, v in sd.items()}
+    stripped = {k.removeprefix("_orig_mod."): v for k, v in sd.items()}
+    if len(stripped) != len(sd):
+        raise ValueError("Checkpoint contains duplicate compiled and uncompiled parameter names")
+    return stripped
 
 
 def _clean_dataclass_dict(raw: Mapping[str, Any], cls: type) -> dict[str, Any]:
@@ -261,8 +264,13 @@ def load_joint_v33_checkpoint(
     model.load_state_dict(_strip_compiled_prefix(sd), strict=True)
     model = model.to(dev).eval()
 
-    raw_ads = ck.get("adducts") or ck["forward_cfg"].get("adducts") or ()
-    adducts = tuple(str(a) for a in raw_ads) if raw_ads else CANONICAL_ADDUCT_VOCAB
+    forward_ads = tuple(fwd_cfg.adducts or ())
+    adducts = tuple(ck.get("adducts") or forward_ads or CANONICAL_ADDUCT_VOCAB)
+    if forward_ads and adducts != forward_ads:
+        raise ValueError("Joint checkpoint and Forward disagree on adduct index order")
+    if (not all(isinstance(a, str) and a for a in adducts) or len(set(adducts)) != len(adducts)
+            or len(adducts) > min(fwd_cfg.n_adducts, pf_cfg.n_adducts)):
+        raise ValueError("Adduct vocabulary is ambiguous or exceeds the checkpoint embeddings")
     meta = {
         "ckpt_path": str(p),
         "used_ema": used_ema,
@@ -1479,8 +1487,10 @@ def rank_joint_predictions_top_k(
 ) -> list[str]:
     """Tie-free stereoisomer-merged top-K SMILES emission sorted by ``(-ll_total, -ll_phys, metric_key)``."""
     eff_mk_fn = cached_metric_key_fn() if mk_fn is None else mk_fn
-    if len(cands) != len(ll_total) or len(cands) != len(ll_phys):
+    if np.shape(ll_total) != (len(cands),) or np.shape(ll_phys) != (len(cands),):
         raise ValueError("Candidate and score counts differ")
+    if not np.isfinite(ll_total).all() or not np.isfinite(ll_phys).all():
+        raise ValueError("Non-finite prediction scores cannot be ranked")
     best_by_mk: dict[str, tuple[float, float, str]] = {}
     for i, c in enumerate(cands):
         smi = str(c.get("smiles") or "").strip()
@@ -1507,6 +1517,11 @@ def write_submission_csv_atomic(
     top_k: int = 25,
 ) -> Path:
     """Write exact Kaggle competition ``submission.csv`` (``molecule_id,smiles`` with ``;``-joined top-K)."""
+    if top_k <= 0 or len({mid for mid, _ in rows_out}) != len(rows_out) or any(
+        not str(mid).strip() or len(smis) != top_k or len(set(smis)) != top_k
+        or any(not s or ";" in s for s in smis) for mid, smis in rows_out
+    ):
+        raise ValueError("Invalid submission roster or prediction width")
     out = Path(output_csv)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.tmp.{os.getpid()}")
@@ -1594,7 +1609,7 @@ def empty_slate_digest(uid: str, scan_ids: np.ndarray, spectra: PackedSpectra) -
 
 def _served_metadata(bag: JointBagSpec, cands: Sequence[dict[str, Any]], mk_fn: Callable) -> dict[str, Any]:
     smiles = [str(c["smiles"]).strip() for c in cands]
-    keys = [str(c["metric_key"]) for c in cands]
+    keys = [str(c.get("metric_key") or "").strip() for c in cands]
     issued = [str(mk_fn(s) or "")[:14] for s in smiles]
     if len(set(keys)) != len(keys) or not all(keys) or not all(issued):
         raise ValueError(f"{bag.owner_id}: missing or duplicate source keys or missing canonical key")
