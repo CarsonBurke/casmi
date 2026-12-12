@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
-<title>Where v13 still wins · CASMI 2026</title>
+<title>Inside the v13 replay · CASMI 2026</title>
 <style>
 :root {
   --ink:#132f31; --quiet:#506568; --line:#ced9d4; --back:#f7f7f2; --paper:#fff;
@@ -45,6 +45,7 @@ nav a:hover {text-decoration:underline}
 .hero p {font-size:1.13rem; line-height:1.55; max-width:46ch}
 .hero .eyebrow {margin-bottom:12px}
 .hero a {font-weight:650}
+.warning {padding:13px 17px; margin-bottom:15px; background:#fcf0df; border-left:4px solid var(--loss); color:#5a321e; line-height:1.55}
 .controls {position:sticky; top:0; z-index:3; background:var(--back); border-block:1px solid var(--line); padding:12px 0; display:grid; grid-template-columns:minmax(230px,1fr) minmax(156px,.47fr) auto; gap:16px}
 .controls label,.controls fieldset {display:flex; align-items:center; gap:10px; min-width:0; padding:0; border:0}
 .controls select {width:100%}
@@ -228,10 +229,14 @@ code {overflow-wrap:anywhere; font-size:.86em}
   </div>
   <div class="hero">
     <div><div class="eyebrow">Development review &nbsp; / &nbsp; 11 Dec 2026</div>
-      <h1>Where v13 still wins</h1>
+      <h1>Inside the v13 replay</h1>
     </div>
     <p id="finding"></p>
   </div>
+  <p class="warning" id="exposure"><strong>The v13 scorer was fitted on all 845 labels, including all 238 masked cases.</strong>
+    Its final selection step used 824 positive matches and 21 null labels for absent answers.
+    Both v13 replays retain features derived from the correct mass on public spectra.
+    These scores diagnose errors on training data. They cannot establish a public leaderboard advantage.</p>
 </header>
 <main>
   <noscript>This standalone report uses local JavaScript for calculations and interactive views. Enable JavaScript to read it.</noscript>
@@ -255,7 +260,7 @@ code {overflow-wrap:anywhere; font-size:.86em}
     <p class="summary" id="message" aria-live="polite" aria-atomic="true"></p>
     <div class="attribution">
       <p id="counts"></p>
-      <span class="scope">Retrospective development</span>
+      <span class="scope">v13 fitted on all 845 labels</span>
     </div>
     <p class="summary" id="refnote"></p>
   </section>
@@ -324,7 +329,7 @@ code {overflow-wrap:anywhere; font-size:.86em}
     <summary>Scoring, exposure and limitations</summary>
     <p><b>Mean reciprocal rank at 25.</b> The first correct structure earns 1 divided by rank, with no credit outside the top 25. The analysis uses canonical keys and averages over ties in model scores. The weighted panel gives 85% to 607 catalogue members and 15% to 238 masked answers. Each other view uses an ordinary mean. Counts always refer to actual molecules.</p>
     <p><b>Model definitions.</b> v32 uses archived search results after removing alternate precursor hypotheses. Direct combines these with the V5 writer and scores each candidate against a fingerprint predicted from the spectrum. It keeps the 25 highest search-only candidates including cutoff ties, plus writer candidates. Global uses the same shortlist and a simpler calibration. Library test repeats Direct while withholding each library and related families from the final fit.</p>
-    <p><b>Comparison limits.</b> The team repeatedly used this development set for training decisions. Direct was selected after comparing models. Some earlier models may have seen evaluation families, and older reference copies may remain. Leaving a library out of the final fit cannot remove earlier exposure. The copy-flag view only removes affected families from these summaries.</p>
+    <p><b>Comparison limits.</b> The historical v13 scorer used every label in the panel, even when the answer was absent. No independent v13 subset remains. This finding concerns the offline replay and says nothing about the public test labels. The team repeatedly used the development set for training decisions and selected Direct after comparing models. Leaving a library out of the final fit cannot remove earlier exposure. The copy-flag view only removes affected families from these summaries.</p>
     <p id="uncertainty"></p>
     <p id="outside"></p>
     <p id="provenance"></p>
@@ -432,7 +437,7 @@ function renderScores() {
     "The panel weights members at 85% and masked answers at 15%. " : "This view weights every molecule equally. ") + interval;
   $("counts").innerHTML = `<b>${name()}</b> scores higher on <b class="good">${r.ahead}</b> molecules, lower on
     <b class="bad">${r.behind}</b> and ties on <b>${subset.n - r.ahead - r.behind}</b>.`;
-  $("refnote").innerHTML = `<b>${controlNames[1-ref]} scores ${fixed(subset.ref[1-ref])}.</b> The original used answer-derived masses for public spectra. The raw window approximates a 10 ppm filter on existing candidates. It keeps old features and cannot add missing proposals. Repeated development use and model selection limit both comparisons.`;
+  $("refnote").innerHTML = `<b>${controlNames[1-ref]} scores ${fixed(subset.ref[1-ref])}.</b> The raw window approximates a 10 ppm filter on existing candidates. It retains the original answer-derived mass features and cannot add missing proposals. Neither v13 control has any independent evaluation labels here.`;
 }
 
 function renderTable() {
@@ -528,4 +533,3 @@ initialize();
 </script>
 </body>
 </html>
-

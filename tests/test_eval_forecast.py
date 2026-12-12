@@ -285,7 +285,19 @@ def sample_pair(tmp_path, monkeypatch):
         allow_promotion=False,
         scores=cumulative.intervals(rows, 3.0),
     )
-    binding = {"control": {"receipt": "A"}, "trial": {"receipt": "B", "cumulative": receipt}}
+    exposure = dict(
+        owners=len(ids),
+        decision_exposed=len(ids),
+        slot_positives=4,
+        slot_nulls=2,
+        unexposed_owners_after_family_exclusion=0,
+        selection_eligible=False,
+        decision_sha256="fixture",
+    )
+    binding = {
+        "control": {"receipt": "A"},
+        "trial": {"receipt": "B", "cumulative": receipt, "v13_exposure": exposure},
+    }
     seen = []
 
     def read(data, control, trial):
@@ -319,10 +331,23 @@ def test_pair_uses_registered_scores_and_never_prices_the_change_from_public_lab
     assert change["quarter_movement"] == pytest.approx(0.25 * (0.8 - change["q"]))
     assert not change["direction_survives_both_endpoints"]
     old = out["historical_anchor_only"]
+    assert old["strict_independent_comparison"] is False
+    assert old["v13_exposure"] == binding["trial"]["v13_exposure"]
+    assert "all 6 replay owners" in old["scope"] and "2 supervised nulls" in old["scope"]
     monkeypatch.setitem(transfer.FAMILIES["writer"], "v13_shipped", old["v13_public"] + 0.1)
     changed = pair.compare(data, "control", "trial")
     assert change == changed["development_c2"]
     assert changed["historical_anchor_only"]["trial"] == pytest.approx(old["trial"] + 0.1)
+
+
+def test_pair_requires_the_production_comparator_exposure_binding(sample_pair):
+    data, binding, _ = sample_pair
+    binding["trial"]["v13_exposure"]["selection_eligible"] = True
+    with pytest.raises(ValueError, match="v13 exposure"):
+        pair.compare(data, "control", "trial")
+    del binding["trial"]["v13_exposure"]
+    with pytest.raises(ValueError, match="v13 exposure"):
+        pair.compare(data, "control", "trial")
 
 
 @pytest.mark.parametrize("field", ["comparison", "ll_total", "cleared_ll_total", "probe"])

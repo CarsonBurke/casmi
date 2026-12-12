@@ -28,16 +28,52 @@ PINS = {
     "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
     "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
     "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
-    "evaluator": "9de23e82a26b993692a5fddc332225d9343f21c56424e2531b8c111d396115d9",
+    "evaluator": "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
     "spectra": "eeb7770e8873fa74f478cdeb716dee8e6256cb3aaea46eefe827555e19a051f3",
 }
 ANCHOR_SHA = "83654c2a287592a52a94d6f56e2e25d3a3253b75aa053a31370d7f7fed8508f2"
+DECISION_SHA = "c270dd2354e30761ef2a6884afe0a5f07168b5d84bf52b6b741718e4b963a975"
 ROW_NAMES = {"ll_total": "", "cleared_ll_total": "_clear", "ll_phys": "_physical"}
 N_ROWS = 572179
 N_BAGS = 1012
+
+
+def decision_exposure(data: Path, exact: pl.DataFrame) -> dict:
+    """Bind the historical comparator to its label use, including supervised nulls."""
+    path = checked(data / "tmp/historical_exposure_20261211/decision.parquet", DECISION_SHA)
+    ledger = pl.read_parquet(path).sort("uid")
+    ids = ["uid", "truth_key", "masked_c3"]
+    require(
+        ledger.select(ids).equals(exact.select(ids).sort("uid"))
+        and ledger["uid"].n_unique() == len(ledger)
+        and not any(ledger.null_count().row(0)),
+        "v13 exposure roster mismatch",
+    )
+    slot = ledger["slot_target_present"] | ledger["slot_target_null"]
+    active = slot | ledger["arm_positive"]
+    require(
+        not (ledger["slot_target_present"] & ledger["slot_target_null"]).any()
+        and slot.equals(ledger["slot_active"])
+        and active.equals(ledger["decision_active"]),
+        "inconsistent v13 decision supervision",
+    )
+    family = ledger["merged_family"].to_numpy()
+    unseen = ~np.isin(family, family[active.to_numpy()])
+    return {
+        "archive_sha256": ANCHOR_SHA,
+        "decision_sha256": DECISION_SHA,
+        "applies_to": ["v13_oracle", "v13_raw_window"],
+        "owners": len(ledger),
+        "slot_positives": ledger["slot_target_present"].sum(),
+        "slot_nulls": ledger["slot_target_null"].sum(),
+        "decision_exposed": active.sum(),
+        "unexposed_owners_after_family_exclusion": int(unseen.sum()),
+        "selection_eligible": False,
+        "scope": "Historical fitted references only. A mass filter cannot undo supervised decision fitting.",
+    }
 
 
 def anchors(data: Path, panel: pl.DataFrame) -> dict[str, np.ndarray]:
@@ -243,6 +279,7 @@ def anchor_check(data: Path) -> dict:
         panel["family"].to_numpy(), cells, rr, [("v32", "v13_oracle"), ("v32", "v13_raw_window")], draws=8192
     )
     result["allow_promotion"] = False
+    result["v13_exposure"] = decision_exposure(data, panel.filter(cells["v13_C1C2"] | cells["c3"]))
     result["scope"] = (
         "Historical only. v13 raw window emulates a mass filter on the original slate. Arm A masks describe a fixed subset, not v32 training exposures."
     )
@@ -282,6 +319,7 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
     # Also covers the prior, transfer and acquisition screens that share this reader.
     # Register before returning any outcomes, including comparisons to a new control.
     keep = cells["v13_C1C2"] | cells["c3"]
+    bindings["trial"]["v13_exposure"] = decision_exposure(data, panel.filter(keep))
     bindings["trial"]["cumulative"] = cumulative.record(
         data,
         panel["uid"].to_numpy()[keep].tolist(),
@@ -311,6 +349,7 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
         interactions=(("trial", "control", "trial_clear", "control_clear"),),
     )
     result["bindings"] = bindings
+    result["v13_exposure"] = bindings["trial"]["v13_exposure"]
     result["historical_stress_only"] = {n: stress(data, result["scores"], n) for n in bindings}
     result["backtest"] = intervention_backtest(data)
     result["scope"] = (

@@ -126,6 +126,7 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     monkeypatch.setattr(screen, "checked", lambda *_: path)
     refs = ("v13_oracle", "v13_raw_window", "v32")
     monkeypatch.setattr(screen, "anchors", lambda *_: dict.fromkeys(refs, np.zeros(1)))
+    monkeypatch.setattr(screen, "decision_exposure", lambda *_: {"selection_eligible": False})
     monkeypatch.setattr(screen, "N_ROWS", 1)
     rows = census.rename({"mk": "issued_key"}).with_columns(
         ll_total=0.0, ll_phys=0.0, cleared_ll_total=0.0, cleared_ll_phys=0.0

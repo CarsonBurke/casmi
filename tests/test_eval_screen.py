@@ -11,6 +11,36 @@ from casmi.eval.replay import Judge
 from casmi.receipt import file_digest
 
 
+def test_historical_decision_labels_include_nulls_and_close_families(tmp_path, monkeypatch):
+    path = tmp_path / "tmp/historical_exposure_20261211/decision.parquet"
+    path.parent.mkdir(parents=True)
+    exact = pl.DataFrame(dict(uid=list("abcd"), truth_key=list("ABCD"), masked_c3=[True, False] * 2))
+    flags = [True, False, False, False]
+    frame = exact.with_columns(
+        merged_family=pl.Series([8, 8, 9, 10]),
+        slot_target_null=pl.Series(flags),
+        slot_target_present=False,
+        slot_active=pl.Series(flags),
+        arm_positive=pl.Series([False, False, True, False]),
+        decision_active=pl.Series([True, False, True, False]),
+    )
+    frame.write_parquet(path)
+    monkeypatch.setattr(screen, "DECISION_SHA", file_digest(path)["sha256"])
+    evidence = screen.decision_exposure(tmp_path, exact.reverse())
+    assert evidence["slot_positives"] == 0 and evidence["slot_nulls"] == 1
+    assert evidence["decision_exposed"] == 2
+    assert evidence["unexposed_owners_after_family_exclusion"] == 1
+    assert not evidence["selection_eligible"]
+    with pytest.raises(ValueError, match="roster"):
+        screen.decision_exposure(tmp_path, exact.with_columns(masked_c3=False))
+    frame.with_columns(slot_target_null=False).write_parquet(path)
+    with pytest.raises(ValueError):
+        screen.decision_exposure(tmp_path, exact)
+    monkeypatch.setattr(screen, "DECISION_SHA", file_digest(path)["sha256"])
+    with pytest.raises(ValueError, match="supervision"):
+        screen.decision_exposure(tmp_path, exact)
+
+
 @pytest.fixture
 def gate():
     check = dict(same_formula_n_pairs=7, same_formula_auroc=0.5, per_bag_auroc=0.5, overall_auroc=0.5)

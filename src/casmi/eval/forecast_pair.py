@@ -1,8 +1,9 @@
 """Fixed-slate C2 transfer diagnostic for newly registered development pairs.
 
 The new pair's change never uses public outcomes. A separate retrospective
-stress explicitly uses a known v13 score and a DB-only intervention. Neither
-is a leaderboard interval. No input can select different queries or weights.
+stress uses a known v13 score and a DB-only intervention. The v13 decision
+layer trained on the replay owners, including supervised nulls. Neither
+diagnostic is a leaderboard interval. Inputs cannot change queries or weights.
 """
 
 from __future__ import annotations
@@ -90,7 +91,14 @@ def _registered(data, exact, masks, rr, keep, bindings):
     return design, full_and_clear
 
 
-def _historical(data, c2, member, full, cleared, q):
+def _historical(data, c2, member, full, cleared, q, exposure):
+    require(
+        exposure
+        and exposure["selection_eligible"] is False
+        and exposure["decision_exposed"] == exposure["owners"] == len(member)
+        and exposure["unexposed_owners_after_family_exclusion"] == 0,
+        "missing or changed v13 exposure binding",
+    )
     rows = json.loads(transfer.checked(data / transfer.TABLE, transfer.TABLE_HASH).read_text())[
         "system_metrics"
     ]
@@ -99,12 +107,17 @@ def _historical(data, c2, member, full, cleared, q):
     price = fc.SLOPE * 0.85 * c2.sum() / member.sum()
     level = ref + price * ((1 - q) * full[c2].mean(0) + q * cleared[c2].mean(0) - baseline)
     return dict(
+        strict_independent_comparison=False,
+        v13_exposure=exposure,
         v13_public=ref,
         price=price,
         trial=float(level[0]),
         control=float(level[1]),
         table_sha256=transfer.TABLE_HASH,
-        scope="Adaptive historical sensitivity using the v13 public result and a DB-only physical control. "
+        scope=f"Production comparator only. The v13 decision layer used all {exposure['owners']} replay "
+        f"owners in fitting, including {exposure['slot_nulls']} supervised nulls. "
+        "No independent matched comparison survives. This diagnostic uses the v13 public result "
+        "and a DB-only physical control. "
         "Only four historical releases support this intervention. No validated estimate on this architecture.",
     )
 
@@ -129,6 +142,8 @@ def compare(data, control, trial):
         "cover the original exact mixture only. C2 movement omits generated answers and serving risk.",
         prior_probe_sha256=deltas.SOURCES[fc.W1],
         development_c2=paired,
-        historical_anchor_only=_historical(data, c2, design.member, full, cleared, q),
+        historical_anchor_only=_historical(
+            data, c2, design.member, full, cleared, q, bindings["trial"].get("v13_exposure")
+        ),
         usage=process(),
     )
