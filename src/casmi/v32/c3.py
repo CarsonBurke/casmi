@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -18,7 +18,7 @@ from casmi.c3.brics_synthon import (
 )
 from casmi.c3gen.beam_2step import BeamSeed, Spec2FPv4FastScorer, generate_beam_2step_candidates
 from casmi.chem import formula_mass, metric_key, parse_formula, tautomer_enumerator
-from casmi.generate.edits import _GROUP, _PATTERNS, EDITS, _terminal_group_atoms, apply_edit
+from casmi.generate.edits import _GROUP, _PATTERNS, EDITS, Group, _sanitized, _terminal_group_atoms, attach
 from casmi.physics.precursor_iso_ppm import (
     IsotopeLikelihoodConfig,
     formula_to_elem11,
@@ -808,6 +808,72 @@ def generate_adm_candidates_for_bag(
     return out
 
 
+def _regio_cores(mol: Any, group: Group, neighbors: Sequence[Sequence[int]]) -> Iterator[str]:
+    """Exact detach for a connected group, checking only the matched atoms' boundary.
+
+    A match equals the whole side of a cut iff the root has one external bond
+    and no other matched atom has one. This avoids a graph walk per possible cut.
+    Retain the same match limit, host, bond, sanitization and stereo as edits.detach.
+    """
+    from rdkit import Chem
+
+    seen: set[tuple[int, int]] = set()
+    for match in mol.GetSubstructMatches(_PATTERNS[group.name], uniquify=False, maxMatches=10000):
+        root = match[0]
+        side = frozenset(match)
+        outside = [nb for nb in neighbors[root] if nb not in side]
+        if len(outside) != 1:
+            continue
+        anchor = outside[0]
+        if (root, anchor) in seen or mol.GetAtomWithIdx(anchor).GetSymbol() not in group.hosts:
+            continue
+        if any(nb not in side for atom in match[1:] for nb in neighbors[atom]):
+            continue
+        bond = mol.GetBondBetweenAtoms(root, anchor)
+        if bond.GetBondType() != Chem.BondType.SINGLE or bond.IsInRing():
+            continue
+        seen.add((root, anchor))
+        sub = Chem.RWMol(mol)
+        for idx in sorted(side, reverse=True):
+            sub.RemoveAtom(idx)
+        atom = sub.GetAtomWithIdx(anchor - sum(idx < anchor for idx in side))
+        atom.SetNoImplicit(False)
+        if atom.GetIsAromatic() and atom.GetSymbol() == "N":
+            atom.SetNumExplicitHs(atom.GetNumExplicitHs() + 1)
+        smi = _sanitized(sub)
+        if smi is not None:
+            yield smi
+
+
+def _regio_moves(seed_smi: str, attachments: dict[tuple[str, str], set[str]]) -> list[set[str]]:
+    """Match apply_edit for each move, sharing parses and identical cores within a query."""
+    from rdkit import Chem
+
+    products = [set() for _ in _MOVE_REGIO_EDITS]
+    try:
+        mol = Chem.MolFromSmiles(seed_smi)
+        if mol is None:
+            return products
+        canonical = Chem.MolToSmiles(mol)
+        neighbors = tuple(tuple(nb.GetIdx() for nb in atom.GetNeighbors()) for atom in mol.GetAtoms())
+    except Exception:
+        return products
+    for edit, out in zip(_MOVE_REGIO_EDITS, products, strict=True):
+        group = _GROUP[edit.target]
+        try:
+            for smi in _regio_cores(mol, group, neighbors):
+                key = (group.name, smi)
+                if key not in attachments:
+                    stripped = Chem.MolFromSmiles(smi)
+                    attachments[key] = set(attach(stripped, group)) if stripped is not None else set()
+                out.update(attachments[key])
+            out.discard(canonical)
+        except Exception:
+            # Preserve the caller's original per-edit failure boundary.
+            out.clear()
+    return products
+
+
 def generate_move_regioisomers_for_bag(
     db_cands: Sequence[Mapping[str, Any]],
     *,
@@ -841,16 +907,13 @@ def generate_move_regioisomers_for_bag(
 
     raw_prods: list[tuple[str, Mapping[str, Any]]] = []
     seen_prod_smi: set[str] = set()
+    attachments: dict[tuple[str, str], set[str]] = {}
     for seed in seeds:
         seed_smi = str(seed.get("smiles") or "").strip()
         if not seed_smi:
             continue
         seen_prod_smi.add(seed_smi)
-        for ed in _MOVE_REGIO_EDITS:
-            try:
-                prods = apply_edit(seed_smi, ed)
-            except Exception:
-                continue
+        for prods in _regio_moves(seed_smi, attachments):
             for prod_smi in sorted(prods):
                 if not prod_smi or prod_smi in seen_prod_smi:
                     continue
