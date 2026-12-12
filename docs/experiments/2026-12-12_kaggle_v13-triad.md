@@ -21,3 +21,7 @@ Private parent verified before upload. Kaggle model variant 798823 Triad 1 ready
 ### 2026-12-12 · Hosted rehearsal
 
 [Pushed v1](https://www.kaggle.com/code/marvintmb/casmi-v13-triad) at 16:55 UTC. Running. CLI pull matched c761f7ff42fea4e2ad79e40886981f40f1e00e64f62b2004a2fbcc7baa92ec66. Kaggle normalized code filename, framework case, dataset order and numeric ID only. Private visibility, offline T4, pinned digest and model version confirmed.
+
+### 2026-12-12 · Rehearsal output audit
+
+Use discovery_parity metadata verification, test owner order and 25 distinct literal predictions per owner. Verify metric keys through casmi.chem.MetricKeys, cached by exact spelling and filled once when needed. Require resulting 10,000 valid keys distinct within each owner. Check published stage receipt and telemetry against earlier guards. CPUjob 4 CPUs 5 GiB 168s .025 CPU-h expected 2 GiB RSS 1.25 anon relative to ~4s imports and metadata reads plus rare cache fills. Upper bound 10k new proposed keys × ~30ms mean = 300 CPU-s. Network CLI for pulled receipt and logs .001 CPU-h .14 GiB RSS vs .08 minimum.
