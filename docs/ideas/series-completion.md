@@ -25,3 +25,15 @@ Failure locus: inputs. Natural product public representatives did not supply the
 41928 global frequency with recurring-site pressure and cross-cut agreement achieved .51380 on masked natural products, .06708 on genuine unindexed. Learned transfer .30844/.06461. Direct mass search reached nine of 40 unindexed unknown formulas without an indexed route.
 
 Failure locus: objective. Degree-normalized co-substitution sacrificed ten masked NP contacts and 23 firsts against direct prevalence, which already captures plausible common substituents. This comparison changes both admission and relative votes. Strong standalone on natural series does not establish integration benefit.
+
+### 2026-12-12: [Placement transfer](../experiments/2026-12-12_discovery_series-prior.md)
+
+41934 adds two of 89 genuine cases over earlier raw writers. 41938 uncensored v13 contact prior +.06219 masked NP, −.003986 on ordinary controls. Constraining to hypothesis positions reduces the effect to +.000186 overall.
+
+Failure locus: comparison. The exposure protocol deletes observed NP edges only on the simulated domain. A symmetric leave-one-drawing-out index is needed to test whether chemistry transfers when the truth is listed.
+
+### 2026-12-12: [Every candidate as a missing edge](../experiments/2026-12-12_discovery_series-site.md)
+
+41949/50/52 mixed common-site bonus +.003035 exact W1, −.00327 H1 and +.00100 NP500. Counting distinct public parents caused substantial loss on NP500. Listed-only effects were all negative.
+
+Failure locus: objective. Aggregate site recurrence lacks a mechanism for location-specific chemistry. Multiple plausible placements across one scaffold can all benefit from the same popularity.
