@@ -80,7 +80,7 @@ DOCS_KEEP = frozenset({"README.md", "STATE.md"})
 FROZEN = ("docs/experiments/", "docs/ideas/", "docs/history/", "docs/papers/", "docs/reports/", "kaggle/",
           "research_notes/", "reports/", "explainer/", "uv.lock")
 PINNED = frozenset({"scripts/discovery/v13/v13_portable.py", "scripts/kaggle/v13_no_fwd5.py",
-                    "scripts/v33/response_source_judge.py"})
+                    "scripts/v33/response_source_judge.py", "scripts/discovery/density/__init__.py"})
 TEXT = frozenset({".py", ".md", ".sh", ".json", ".yaml", ".yml", ".toml", ".txt", ".service", ".slice", ".cfg",
                   ".ini", ".html"})
 

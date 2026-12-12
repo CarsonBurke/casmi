@@ -16,7 +16,7 @@ from scripts.discovery.far_proposer_grammar import require, sha
 ROOT = Path("data/tmp/discovery_system_assembly_20261211")
 PARAMS = ROOT / "fit.npz"
 PROOF = PARAMS.with_suffix(".json")
-CONTRACT = "82458e896de905aa84e52289b3b993006fc4dc70ff01e46ec19edfdc07644a16"
+CONTRACT = "5c30b16b8210532cf89129c7220f089e611a4cef02e2cad52856fea6f1ccf59a"
 MASKS = "63d2ead3ec12c34a8ccab1a0f992de1dfd257d17b689feb4d0439a460d1ffe77"
 QUERY = "527e90bf7f1462c9aab735eee377608f2a2b5bff9b8db4fa5d405f1666d14a8e"
 

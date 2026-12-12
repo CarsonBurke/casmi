@@ -14,6 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
+from casmi import _moved
+from scripts.discovery import sibling
+
 FIT = "d20e61f86c286187054d47ad1a2717da4a5c50c7f4180c5db0f8b1ff55ce901e"
 GRAPH = "327b563c732f9854746c5f8f2f036d0dedddceda3c3f2afd7649dd9731aef291"
 UNION = "43246165442f435abdf3053f6dd1e74e3300ee314b682377f58e3120efb4a56b"
@@ -155,7 +158,8 @@ def load(root=Path("data/tmp")):
         "assembly_union_run.py": union["runner"],
     }
     for name, expected in sources.items():
-        _require(_sha(Path(__file__).with_name(name).read_bytes()) == expected, f"changed source {name}")
+        path = sibling(name)
+        _require(expected in _moved.digests(path, _sha(path.read_bytes())), f"changed source {name}")
     hashes = []
     for i, (entry, stat) in enumerate(zip(issue["logs"], fit["stats"], strict=True)):
         digest = entry["query"]["weights.npy"]

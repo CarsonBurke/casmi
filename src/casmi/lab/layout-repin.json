@@ -1,5 +1,13 @@
 [
  {
+  "path": "AGENTS.md",
+  "former": "AGENTS.md",
+  "base_sha256": "c58a4f2139c38407a2827d5662e6740ae181707c70be99046b7d56a9b6dfa565",
+  "base_bytes": 1716,
+  "sha256": "155971caae0006e9bfc48d41d5f8060c4e34c49eb7c856e21066192449e9e963",
+  "bytes": 1785
+ },
+ {
   "path": "docs/bench-crossfit.md",
   "former": "docs/bench-crossfit.md",
   "base_sha256": "3175e472d778b99e375ea16371e52d6cca58c748c1d33523f419e54adeccc493",
@@ -256,6 +264,14 @@
   "bytes": 2027
  },
  {
+  "path": "scripts/aligned/branch.sh",
+  "former": "scripts/aligned/branch.sh",
+  "base_sha256": "63412dac4c1ce0dc398d4d338a7965ab1199d3aa1beddb9cc16dd2bda683e0be",
+  "base_bytes": 1017,
+  "sha256": "f4e98d6b5b0fd3e4efff9e59d4c6797a423b3cd4563e332023c6b7fa9a3d9fde",
+  "bytes": 676
+ },
+ {
   "path": "scripts/aligned/build_analog_store.py",
   "former": "scripts/aligned/build_analog_store.py",
   "base_sha256": "d0d28f5320231ac7cc837084ae4fa9a511a51c63b465cbb34038bc913e89dc68",
@@ -326,6 +342,14 @@
   "base_bytes": 24442,
   "sha256": "4a2d62ed63616dd4c252fb8a01df0aab926639d3cc9c28f2ef807008de981ecf",
   "bytes": 24197
+ },
+ {
+  "path": "scripts/aligned/trunk.sh",
+  "former": "scripts/aligned/trunk.sh",
+  "base_sha256": "1dcacca27585d8023e3f15fd4740798bcb68d6c43ea3d79cc9369602cc87c377",
+  "base_bytes": 1149,
+  "sha256": "114d268b698b112dd3c76e4f6635489ccc184417280988b102aa3b4870b714ad",
+  "bytes": 689
  },
  {
   "path": "scripts/aligned/w1_c3_rescue.py",
@@ -406,6 +430,22 @@
   "base_bytes": 2235,
   "sha256": "aaa26bab1654d7a99f7f5eb6c304c853a1af0b390c1bf91cf99c6b5f000fa4f7",
   "bytes": 2113
+ },
+ {
+  "path": "scripts/bench/incumbent_replay.py",
+  "former": "scripts/bench/incumbent_replay.py",
+  "base_sha256": "fbadd3ec0ed3404977d090feb7c4bdd735a53bfa066499e67d52d96d50eeeb3a",
+  "base_bytes": 28638,
+  "sha256": "a4e46d7f1c0cd4399e5ef3b12c4695c1241f027c5eb4cbe19f6e2e6c6ef9b6eb",
+  "bytes": 28712
+ },
+ {
+  "path": "scripts/bench/incumbent_run.sh",
+  "former": "scripts/bench/incumbent_run.sh",
+  "base_sha256": "4e8e600db6bd99a0ded597ba8ab80b8c7664ff752f8ce1ce8da0ac0b6d89630e",
+  "base_bytes": 3363,
+  "sha256": "c68b92a0a75e8dfc90b5169d89cf81b72f2958b6bd1640569b2bf8ccb47593d9",
+  "bytes": 3291
  },
  {
   "path": "scripts/bench/inverse_score_profile.py",
@@ -2199,7 +2239,9 @@
   "sha256": "5c42f443276ad266d850671aabf79823f8574c5b80fa24424d5681a612f7fb0f",
   "bytes": 17261,
   "earlier": [
-   "873413b764f8ce27759511d4686d0f12505f173bd05c5fb3356f9efb87a7976f"
+   "873413b764f8ce27759511d4686d0f12505f173bd05c5fb3356f9efb87a7976f",
+   "5c42f443276ad266d850671aabf79823f8574c5b80fa24424d5681a612f7fb0f",
+   "8deb4869876c3500ae4e316d18056446ece22a0eaee03c43b2617751c2df7286"
   ]
  },
  {
@@ -2927,6 +2969,14 @@
   "base_bytes": 14789,
   "sha256": "881f3077bbab7363483bb21d8706d6081ba44addcec0aa78123b321afba5bebb",
   "bytes": 14611
+ },
+ {
+  "path": "scripts/discovery/frozen/frozen_assembly_contract.py",
+  "former": "scripts/discovery/frozen_assembly_contract.py",
+  "base_sha256": "82458e896de905aa84e52289b3b993006fc4dc70ff01e46ec19edfdc07644a16",
+  "base_bytes": 7514,
+  "sha256": "5c30b16b8210532cf89129c7220f089e611a4cef02e2cad52856fea6f1ccf59a",
+  "bytes": 7603
  },
  {
   "path": "scripts/discovery/generated/generated_competition_fit.py",
@@ -7749,6 +7799,14 @@
   "bytes": 4417
  },
  {
+  "path": "scripts/discovery/system/system_assembly_fit.py",
+  "former": "scripts/discovery/system_assembly_fit.py",
+  "base_sha256": "e6e9136f0b2577ba25f6dc586ec91c9ff0d59df2ce05b612f6458e3b8f039a96",
+  "base_bytes": 5259,
+  "sha256": "c146da55adb45e811ff94e290d6b87733a8415f86b947a92e3f106ccc1f80183",
+  "bytes": 5259
+ },
+ {
   "path": "scripts/discovery/system/system_assembly_run.py",
   "former": "scripts/discovery/system/system_assembly_run.py",
   "base_sha256": "116ee8b4ffa6fc08551a927e83e9550bad7d413f3567a0549abcc68e1a5a1a10",
@@ -8830,6 +8888,30 @@
   "bytes": 26530
  },
  {
+  "path": "scripts/e2s/isomers_run.sh",
+  "former": "scripts/e2s/isomers_run.sh",
+  "base_sha256": "bfbf852154b39ae6de4a1cd490ada8e654ac6e890a6d043a4ac0f8785d9d6110",
+  "base_bytes": 797,
+  "sha256": "38fce0961f25a1cbd64f6d9ac5017871c4ff5e41cd22fdb26b015322953d883f",
+  "bytes": 370
+ },
+ {
+  "path": "scripts/e2s/isomers_submit.sh",
+  "former": "scripts/e2s/isomers_submit.sh",
+  "base_sha256": "373a17a025e2603b3a27539de5fcc18d6d1a421310eb33ad22814c58da2b37d2",
+  "base_bytes": 1431,
+  "sha256": "d2dffab8cdca5273e38d9a49e7505da578baccbcf93a70da9610a96d54ad8983",
+  "bytes": 986
+ },
+ {
+  "path": "scripts/e2s/submit.sh",
+  "former": "scripts/e2s/submit.sh",
+  "base_sha256": "b0bc0130e3fe81d12c7eb6cfd69efb0156e9d038ae15f905c65b910d871c320c",
+  "base_bytes": 1535,
+  "sha256": "88e3ed30a9f023830c93cbc39563a19e5586022d3588d4d28fd4e0a49afaef44",
+  "bytes": 946
+ },
+ {
   "path": "scripts/editsearch/beam.py",
   "former": "scripts/editsearch/beam.py",
   "base_sha256": "9a3287aae62fb648ac89c6c238654e766debd79cfe0b8e06222debc4e8bcddec",
@@ -9239,6 +9321,14 @@
   "bytes": 5807
  },
  {
+  "path": "scripts/host/install_venv_hooks.sh",
+  "former": "scripts/host/install_venv_hooks.sh",
+  "base_sha256": "c80187bca91a17aa3ae540ef58722cb581e2b6c96316235282245d048996bb74",
+  "base_bytes": 1717,
+  "sha256": "9ddac68b0183f5e525c08bbcf3b73ad6483839297b9d0d9b9a4561307124adef",
+  "bytes": 688
+ },
+ {
   "path": "scripts/inverse2/editft/switch_masks.py",
   "former": "scripts/inverse2/editft/switch_masks.py",
   "base_sha256": "6d14fcb13e2c58614040bba30570c935ac3a9f85af6ae4bf21d3b9c8106c393a",
@@ -9464,12 +9554,28 @@
   "bytes": 38781
  },
  {
+  "path": "scripts/kaggle/kaggle_env.sh",
+  "former": "scripts/kaggle/kaggle_env.sh",
+  "base_sha256": "457cdbcfc903f7b925b8770e1dd28789255b62266c6e0834f51e69968c8a4c35",
+  "base_bytes": 2887,
+  "sha256": "88062fa94f98e126faddf22de15ef6642ecbd0d2b0399013e6cf0c0c0e6a5c91",
+  "bytes": 1535
+ },
+ {
   "path": "scripts/kaggle/lb_power.py",
   "former": "scripts/kaggle/lb_power.py",
   "base_sha256": "cf142dcd0ae241ad90b5dc9e7187b20d81e97a54712b020b233c99b8f92ee6af",
   "base_bytes": 14863,
   "sha256": "4302721aff8f0565cb62ff8da766b1bc1dfaa4f894834eadcff07f1ef67cfee9",
   "bytes": 14041
+ },
+ {
+  "path": "scripts/kaggle/local_e2e.sh",
+  "former": "scripts/kaggle/local_e2e.sh",
+  "base_sha256": "82ebb5b488d799ea74768d36ed4115b0dac85458ec962bbb9eee688473b10a18",
+  "base_bytes": 10459,
+  "sha256": "cf33d4c58c9d7bebe7433bc0250c5394bf34095c856362e98e66ef48de6ebc87",
+  "bytes": 4282
  },
  {
   "path": "scripts/kaggle/population_posterior.py",
@@ -9499,12 +9605,28 @@
   ]
  },
  {
+  "path": "scripts/kaggle/preflight.sh",
+  "former": "scripts/kaggle/preflight.sh",
+  "base_sha256": "5e0a50d0568bcc58e3455a572453422ef5c247d4475c4fad9c532c7d9511f318",
+  "base_bytes": 1172,
+  "sha256": "b987f77be8dc2bf309ab7937898c06ffd55bec5946c843ad326ed787213b2c1b",
+  "bytes": 649
+ },
+ {
   "path": "scripts/kaggle/protocol_panel.py",
   "former": "scripts/kaggle/protocol_panel.py",
   "base_sha256": "1c27a7a34da25370429595ffd610acbd562e622928bfbea47e14cb0a5c25f847",
   "base_bytes": 15220,
   "sha256": "3f0f4425bdf22915c6b1cf0e2413f345dea80645f7a529d8f8a54577400f7f7c",
   "bytes": 15058
+ },
+ {
+  "path": "scripts/kaggle/push_arm.sh",
+  "former": "scripts/kaggle/push_arm.sh",
+  "base_sha256": "7d5353c25292a0f29482673ecca7c1767541fb1cbae9fa7c140e3cda4e7a43b7",
+  "base_bytes": 3647,
+  "sha256": "1ed52c50daaae33501695a99529af3272832f2ed69ec14bb87aaf8fa64b04ea2",
+  "bytes": 2056
  },
  {
   "path": "scripts/kaggle/refit_v13_ko.py",
@@ -9562,8 +9684,11 @@
   "former": "scripts/kaggle/stress_e2e.sh",
   "base_sha256": "c17a0795d5c05f8711e4d65ff87a3c8ffffa2d7fcfcd2b5a751448f1533bd3fb",
   "base_bytes": 4346,
-  "sha256": "475afe6b52ad394727f041ffbca3bd8c1a25c7a2f1ea3c78aa7e2c0edea8242b",
-  "bytes": 4353
+  "sha256": "781cb367c0fb4c7a63981fa3edb7b935b552d712c978a49728314e7046654a72",
+  "bytes": 2590,
+  "earlier": [
+   "475afe6b52ad394727f041ffbca3bd8c1a25c7a2f1ea3c78aa7e2c0edea8242b"
+  ]
  },
  {
   "path": "scripts/kaggle/stress_sets.py",
@@ -9928,6 +10053,14 @@
   "base_bytes": 7907,
   "sha256": "958dc9bf7bdc3e1380f5b17329a0fbf3fe2b88e3a2e00b74ae47bb460db0212e",
   "bytes": 7369
+ },
+ {
+  "path": "scripts/ranker/queue.sh",
+  "former": "scripts/ranker/queue.sh",
+  "base_sha256": "cee0c8c80a23c71e28c992a032b06407b33189348c335a69a0b7ad7d97fca8bc",
+  "base_bytes": 4750,
+  "sha256": "8cb874b4f5d09a0694aa3ee9cd15b67c0e3de35bad08889d44285c77f70ecf2a",
+  "bytes": 2356
  },
  {
   "path": "scripts/ranker/setrank.py",
@@ -11385,6 +11518,14 @@
   "bytes": 64844
  },
  {
+  "path": "scripts/v33/submit_35964_numerics.sh",
+  "former": "scripts/v33/submit_35964_numerics.sh",
+  "base_sha256": "c5993dbd1fb9f4d69b287976354b1aec6b2982937601577b6f8422640ffc1dfa",
+  "base_bytes": 3175,
+  "sha256": "a2fe0cf7daba9e26f44e8123221af08ee2554de179527d035751b409ac5a8408",
+  "bytes": 2949
+ },
+ {
   "path": "scripts/v33/swap_decomposition.py",
   "former": "scripts/v33/swap_decomposition.py",
   "base_sha256": "501ceac75a287b7f32e57dde6db6cbfcab7dc1394f1cbfbc5c0bfcb095d1418a",
@@ -12794,10 +12935,11 @@
   "former": "src/casmi/disk.py",
   "base_sha256": "226a10ac0e40333092c951fc2538bebe454945a291711475d1ba7cd2e51af591",
   "base_bytes": 54410,
-  "sha256": "d29feb12f4edc204bad1a277e7c21e930fe62daf514328e8ef7c0bff37c36cc7",
-  "bytes": 51979,
+  "sha256": "5c3ac63aa645c193a1860db10f7ae23cbe1258dd46cd34ed995dbdb598835c08",
+  "bytes": 52084,
   "earlier": [
-   "477c370234285c8eb64687c70d74c03627042e92783357c5369f9411b382a046"
+   "477c370234285c8eb64687c70d74c03627042e92783357c5369f9411b382a046",
+   "d29feb12f4edc204bad1a277e7c21e930fe62daf514328e8ef7c0bff37c36cc7"
   ]
  },
  {
@@ -13146,6 +13288,17 @@
   "bytes": 20389,
   "earlier": [
    "0a40666333fbe4f66fb3b1b104f63807973bc9093e868e48e0548b91f54e8a50"
+  ]
+ },
+ {
+  "path": "src/casmi/lab/layout-repin.json",
+  "former": "src/casmi/lab/layout-repin.json",
+  "base_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "base_bytes": 0,
+  "sha256": "be584fd035f6f9a5d5fe4ed11035932ba899ede95dae188a04552dd1ce315afc",
+  "bytes": 1015493,
+  "earlier": [
+   "6a400350964072c88e1378c51f5ffbff868a7a18630e0dc7a56058c78805203f"
   ]
  },
  {
@@ -17658,12 +17811,31 @@
   "bytes": 4955
  },
  {
+  "path": "src/casmi/pipeline/crossfit/catalogue.py",
+  "former": "src/casmi/crossfit/catalogue.py",
+  "base_sha256": "70c73c1c341950630fd82f10191c2fd868c3eea725d3ef63444f5c2e3bf6619a",
+  "base_bytes": 7462,
+  "sha256": "b70957373564a2040a51ac51bc84d5179334277ff8687738f7462857cd71485a",
+  "bytes": 7512
+ },
+ {
+  "path": "src/casmi/pipeline/crossfit/folds.py",
+  "former": "src/casmi/crossfit/folds.py",
+  "base_sha256": "a9ef30526a7a9ef22607acaaa6dbe3e6d28b605f8cc7887bad133ca0b220d7e2",
+  "base_bytes": 15913,
+  "sha256": "fd4434014ab1e2df4d5279cb81fc1b0aa2ee99906cdd6de95d10d82fa4dd21b9",
+  "bytes": 15899
+ },
+ {
   "path": "src/casmi/pipeline/crossfit/roster.py",
   "former": "src/casmi/pipeline/crossfit/roster.py",
   "base_sha256": "1249ac581f57eb987e5d2a0222a5a46d2f97eb45197ae7f4d04678f3ca86bd7b",
   "base_bytes": 6520,
-  "sha256": "e3bb028a32b24cf4ef73e674b65736096490f7eac078b412f4245e1893725f81",
-  "bytes": 7940
+  "sha256": "d68bf2ed5305f530fc9e584df0aca81f69f7675790e30848832ff0c7d4406f3e",
+  "bytes": 8733,
+  "earlier": [
+   "e3bb028a32b24cf4ef73e674b65736096490f7eac078b412f4245e1893725f81"
+  ]
  },
  {
   "path": "src/casmi/pipeline/forest.py",
