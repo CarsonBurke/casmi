@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>When do both writers beat Direct? · CASMI</title>
+<style>
+:root {--text:#15292b;--teal:#03634e;--rust:#a43623;--quiet:#476164;--line:#c9d6d4;--wash:#f1f6f4;font:15px/1.5 system-ui,sans-serif;color:var(--text);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0;background:var(--wash)}main{max-width:1160px;margin:auto;padding:32px 26px}
+p,h1,h2{margin:0}h1{font:normal clamp(2rem,4vw,3.45rem)/1.15 Georgia,serif;margin:8px 0}
+h2{font-size:1.12rem;margin-bottom:4px}small,.sub{color:var(--quiet)}.sub{max-width:82ch}
+.flag{font-size:.76rem;letter-spacing:.13em;color:var(--teal);font-weight:bold;text-transform:uppercase}
+article,.toolbar{margin-top:18px;border:1px solid var(--line);border-radius:12px;background:white;padding:19px 22px}
+.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.toolbar select{max-width:100%}
+button,select,input[type=number]{color:inherit;padding:7px 12px;border:1px solid #89a3a0;border-radius:6px;background:white;font:inherit}
+button{cursor:pointer;background:var(--teal);color:white;border-color:var(--teal)}.toolbar button{margin-left:auto}
+.split{display:grid;grid-template-columns:minmax(275px,.8fr) 1.45fr;gap:18px}
+.control{margin:16px 0 7px;display:grid;grid-template-columns:1fr auto;gap:5px}
+.control output{font-weight:bold;color:var(--teal)}input[type=range]{width:100%;grid-column:1/-1;accent-color:var(--teal);margin:2px 0}
+.big{font:normal clamp(2.3rem,5vw,4rem)/1.25 Georgia,serif}.good{color:var(--teal)}.bad{color:var(--rust)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:14px}
+.stats small{display:block}.stats b{font-size:1.18rem}svg{width:100%;display:block;overflow:visible}
+.chart{border-block:1px solid var(--line);margin:14px 0;padding:10px 0}.chart p{font-size:.93rem}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;margin-top:12px;text-align:right;white-space:nowrap;font-size:.94rem}
+th,td{padding:8px 7px;border-top:1px solid #e3eae8}th:first-child,td:first-child{text-align:left;padding-left:0}
+thead th{font-size:.82rem;color:var(--quiet);font-weight:600}tfoot th,tfoot td{background:var(--wash);font-weight:bold}
+summary{font-weight:bold;cursor:pointer;font-size:1.12rem}.lib input{width:84px;padding:3px 6px;text-align:right}
+.libout{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+footer{font-size:.88rem;color:var(--quiet);padding:17px 1px;overflow-wrap:anywhere}
+@media(max-width:810px){main{padding:18px 12px}.split{display:block}article,.toolbar{padding:15px}.stats{grid-template-columns:1fr 1fr}.toolbar button{margin-left:0}}
+</style>
+</head>
+<body><main>
+<div class="flag">CASMI &nbsp;/&nbsp; Development sensitivity &nbsp; · &nbsp; 37760</div>
+<h1>When do both writers beat Direct?</h1>
+<p class="sub">Change the mix of test cases while keeping each group’s measured result fixed. The comparison is Both minus Direct in mean reciprocal rank at 25. Every missing answer scores zero.</p>
+<div class="toolbar">
+<label for="split">Evaluation</label><select id="split">
+<option value="refit/libraries">839 · Library holdouts · Exposure removed</option>
+<option value="refit/panel">839 · Family folds · Exposure removed</option>
+<option value="full/libraries">845 · Library holdouts</option>
+<option value="full/panel">845 · Family folds</option>
+</select><button id="reset">Reset to 15% masked</button>
+</div>
+<div class="split">
+<article><h2>Answer mix</h2>
+<p class="sub">Masked cases have their answer hidden from the catalogue. Writer-only means V5 supplied the answer and search missed it.</p>
+<div id="controls"></div>
+<small>The last three shares use masked cases as their denominator. The overlap is constrained by both totals.</small></article>
+<article aria-live="polite"><div class="flag">Change in MRR at 25</div>
+<div class="big" id="net"></div><p id="comparison"></p>
+<div class="chart">
+<b>Range if only the overlap is unknown</b>
+<svg viewBox="0 0 540 63" role="img" aria-label="Possible score change with a zero reference">
+<line x1="28" x2="512" y1="27" y2="27" stroke="#c2cfcc" stroke-width="3"/>
+<line id="extent" y1="27" y2="27" stroke="#76a499" stroke-width="10" stroke-linecap="round"/>
+<line id="zero" y1="10" y2="43" stroke="#172e2c" stroke-width="2"/>
+<text id="zeroLabel" x="0" y="58" font-size="13" text-anchor="middle">zero</text>
+<circle id="spot" cy="27" r="8" stroke="white" stroke-width="2"/>
+</svg>
+<p id="interval"></p><p class="sub" id="cross"></p></div>
+<div class="stats" id="stats"></div></article>
+</div>
+<article><h2>Which answers gain and which pay the cost?</h2>
+<p class="sub">Each row shows observed rates and its current contribution. “Other” includes shared answers, search-only answers and misses.</p>
+<div class="scroll"><table>
+<thead><tr><th>Group</th><th>Owners</th><th>Absent</th><th>RR wins / harms</th><th>First saved / lost</th><th>Change</th><th>Mix</th><th>Contribution</th></tr></thead>
+<tbody id="roleRows"></tbody><tfoot id="roleTotal"></tfoot></table></div>
+<p id="supply" class="sub"></p>
+</article>
+<article><details><summary>Independent scenario by acquisition library</summary>
+<p class="sub">Edit relative weights here to preserve each library’s observed answer mix. These weights normalize automatically and are separate from the sliders above.</p>
+<div class="libout"><strong id="libNet"></strong><button id="libraryReset">Restore sample counts</button></div>
+<div class="scroll"><table class="lib"><thead><tr><th>Library</th><th>Owners</th><th>Masked</th><th>RR wins / harms</th><th>Change</th><th>Weight</th><th>Mix</th><th>Contribution</th></tr></thead>
+<tbody id="libRows"></tbody></table></div></details></article>
+<footer>Measured outcomes on exposed development cases. The ranges vary population weights. They omit sampling and model uncertainty. Some groups contain only three answers. Effects may change in unseen libraries.<br>Aggregate report SHA256 2094222111c1470e90267613e6edcd0729aaa29048530f251b5a5f05302fbab4</footer>
+</main>
+<script>
+"use strict"
+const data = /*AGGREGATES*/ null
+const $ = id => document.getElementById(id)
+const signed = v => (v>0?"+":"")+v.toFixed(6)
+const pct = v => (100*v).toFixed(3)+"%"
+const color = v => v>0?"good":v<0?"bad":""
+const labels=["Masked share","Enveda within masked","Writer-only within masked","Enveda and writer-only"]
+const names=["Members","NP · Other","NP · Writer-only","Enveda · Other","Enveda · Writer-only"]
+let record, groups, shares
+function makeSliders(){
+ labels.forEach((label,i)=>{
+ const row=document.createElement("div")
+ row.className="control"
+ row.innerHTML='<label for="s'+i+'">'+label+'</label><output id="v'+i+'"></output><input type="range" min="0" max="1" step="any" id="s'+i+'">'
+ $("controls").append(row)
+ $("s"+i).oninput=e=>{shares[i]=Number(e.target.value);draw()}
+ })
+}
+function weights(m,e,w,t) {return [1-m,m*(1-e-w+t),m*(w-t),m*(e-t),m*t].map(x=>Math.max(0,x))}
+function sum(p,get){return p.reduce((z,v,i)=>z+v*get(groups[i]),0)}
+function gap(p){return sum(p,c=>c.delta)}
+function rule(m,e,w){
+ const lo=Math.max(0,e+w-1),hi=Math.min(e,w)
+ return [lo,hi,gap(weights(m,e,w,lo)),gap(weights(m,e,w,hi))]
+}
+function draw(){
+ const [m,e,w]=shares,[lo,hi,a,b]=rule(m,e,w)
+ shares[3]=Math.min(hi,Math.max(lo,shares[3]))
+ $("s3").min=lo;$("s3").max=hi;$("s3").disabled=hi<=lo
+ shares.forEach((v,i)=>{$("s"+i).value=v;$("v"+i).textContent=pct(v)})
+ const p=weights(...shares),y=gap(p),rate=term=>sum(p,c=>c[term]/c.n)
+ $("net").className="big "+color(y)
+ $("net").textContent=signed(y)
+ $("comparison").textContent="Direct "+rate("direct").toFixed(6)+"   ·   Both "+rate("both").toFixed(6)
+ const lower=Math.min(a,b),upper=Math.max(a,b),low=Math.min(0,lower),high=Math.max(0,upper)
+ const pos=x=>high===low?270:28+484*(x-low)/(high-low)
+ $("extent").setAttribute("x1",pos(lower));$("extent").setAttribute("x2",pos(upper))
+ $("zero").setAttribute("x1",pos(0));$("zero").setAttribute("x2",pos(0))
+ $("zeroLabel").setAttribute("x",pos(0))
+ $("spot").setAttribute("cx",pos(y));$("spot").setAttribute("fill",y>0?"#03634e":"#a43623")
+ $("interval").textContent=signed(lower)+" to "+signed(upper)+" MRR"
+ $("cross").textContent=lower>0?"Both leads across all feasible overlaps.":upper<0?"Direct leads across all feasible overlaps.":a===b?"Overlap has no effect.":"Both leads "+(b>a?"above ":"below ")+pct(lo-a*(hi-lo)/(b-a))+" overlap within masked cases."
+ const stats=[["Firsts saved / lost",pct(rate("first_saved"))+" / "+pct(rate("first_lost"))],["Paid 25 saved / lost",pct(rate("paid_saved"))+" / "+pct(rate("paid_lost"))],["Missing from list",pct(rate("absent"))]]
+ $("stats").innerHTML=stats.map(([label,value])=>"<div><small>"+label+"</small><b>"+value+"</b></div>").join("")
+ $("roleRows").innerHTML=groups.map((c,i)=>"<tr><td>"+names[i]+"</td><td>"+c.n+"</td><td>"+c.absent+"</td><td>"+c.wins+" / "+c.harms+"</td><td>"+c.first_saved+" / "+c.first_lost+"</td><td>"+signed(c.delta)+"</td><td>"+pct(p[i])+"</td><td class="+color(p[i]*c.delta)+">"+signed(p[i]*c.delta)+"</td></tr>").join("")
+ $("roleTotal").innerHTML='<tr><th colspan="6">Weighted total</th><th>100%</th><th>'+signed(y)+"</th></tr>"
+ return y
+}
+function libDraw(){
+ const entries=Object.entries(record.libs)
+ const values=entries.map((_,i)=>Number($("w"+i).value))
+ const total=values.reduce((a,b)=>a+b,0),valid=Number.isFinite(total)&&total>0&&values.every(x=>x>=0)
+ let y=0
+ entries.forEach(([,c],i)=>{
+ const share=values[i]/total
+ y+=share*c.delta
+ $("mass"+i).textContent=valid?pct(share):"—"
+ $("gain"+i).textContent=valid?signed(share*c.delta):"—"
+ })
+ $("libNet").textContent=valid?"Change in MRR   "+signed(y):"Enter non-negative weights with a positive total."
+ return y
+}
+function libReset(){
+ $("libRows").innerHTML=Object.entries(record.libs).map(([k,c],i)=>"<tr><td>"+k+"</td><td>"+c.n+"</td><td>"+c.masked+"</td><td>"+c.wins+" / "+c.harms+"</td><td>"+signed(c.delta)+'</td><td><input id="w'+i+'" aria-label="'+k+' weight" type="number" min="0" step="any" value="'+c.n+'"></td><td id="mass'+i+'"></td><td id="gain'+i+'"></td></tr>').join("")
+ $("libRows").oninput=libDraw
+ return libDraw()
+}
+function reset(){
+ record=data[$("split").value]
+ groups=record.groups
+ shares=[.15,...record.shares]
+ $("supply").textContent=record.note
+ return draw()
+}
+function change(){
+ const a=reset(),b=libReset()
+ if(Math.abs(a-record.nominal)>1e-10||Math.abs(b-record.unweighted)>1e-10)throw Error("Nominal drift")
+}
+makeSliders()
+$("reset").onclick=reset
+$("libraryReset").onclick=libReset
+$("split").onchange=change
+change()
+</script>
+</body></html>
