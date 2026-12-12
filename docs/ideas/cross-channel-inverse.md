@@ -30,3 +30,9 @@ Failure locus: pending catalogue grade. The initial projection preserves channel
 Failure locus: unexplained
 
 Failure locus: the first implementation worsens competition with distant alternatives. The same linear input banks, three normalized products per tower and frozen support allow dependence on fitting examples. Separate the two product paths and test their role in the score. The result leaves explicit site conditioning and scan-level comparisons untested.
+
+### 2026-12-12: Frozen-path intervention
+
+[38238 and 38247](../experiments/2026-12-11_discovery_local-model.md) measured both interaction paths on fit and receiving rows at the same formula. Together they added 3.027 score units when preferring the fitting molecule to the receiving molecule on its own spectrum. They added −.004 on the reverse task. On 807 covered receivers facing rivals chosen by two simpler related models, disabling both interactions reduced first credit from 312 to 277. Inference scaling alone does not account for the whole loss.
+
+Failure locus: training-signal. The fitted product paths disproportionately reward training owners. This leaves a test of using multiple independent model families to supply hard rivals during training, then comparing each complete scorer against every eligible alternative. The restricted comparison favors a distinct architecture when simpler model families share errors. Its direction does not overturn the full-catalogue result.

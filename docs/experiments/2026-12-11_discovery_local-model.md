@@ -39,3 +39,46 @@ Hypotheses include implementation mismatch, oversensitivity to a normalized weak
 Compare FIT and receiving queries of the same formula where available, each versus an identical uniformly indexed member of the signed fitting alternative pool. Use the loaded fitting target and receiving target fingerprints and the same gain interventions, with no updates. Expect the cross model to improve FIT margins more than receiving margins by >1 point vs plain catalogue. Expect at least one path to have median contribution >25% of its additive norm. Expect at most 5% of matched directions to differ under BF16, and removing both paths to lower FIT margins more than receiving margins. Direction and magnitude of candidate-only vs spectrum-only interventions are uncertain. A conditional gain cannot distinguish a shortcut learned in a base weight from generalization of the product itself.
 
 Budget. One synthetic CPU check in cpujob, 1 CPU, 3 GiB, 25s, 2–6 CPU-s, .75 GiB RSS vs 1.5s/.4 GiB import floor. Sparse read 2 CPUs, 3 GiB, 59s. Expect 8–24 CPU-s, .0067 CPU-h and 2.0 GiB RSS with 1.55 GiB anonymous vs ~4.5 CPU-s and 1.15 GiB loading floor from 38161 plus checkpoint validation. Keep only the selected inputs and score contributions in memory, stream in blocks. No GPU, no full catalogue sweep, no protected panels, no new data products. A separate read may measure exposure of receiving labels to sampling as fitting alternatives.
+
+## 2026-12-11 · Sparse post-grade read 38236 and 38238
+
+[Intervention](../../scripts/discovery/local_cross_read.py) used immutable trained 38057 and local model states. All local modules in evaluation, exact campaign contract, BF16 input staging and FP32 query and candidate expressions. Signed winner IDs reproduced within 1e−4 on the restricted catalogue pool. Three fixture checks passed 38236 (.45 GiB peak anonymous). 38238 CPU 12.765 process seconds, 1.982 GiB peak RSS, 1.112 GiB sampled anonymous, 2.858 GiB including mapped pages. No GPU.
+
+Median learned gains across the 256 coordinates were .31873 on spectra and .34745 on structures (initial .25). Median norm of product contribution relative to additive signal on the 823 receiving endpoints was .40407 and .40473, on the matched fitting draws .41324 and .40461 respectively. Matched latent spectral similarity .9255 narrowly missed the <.925 prediction. The CPU BF16 arithmetic control changed 2 of 350 individual matched directions vs FP32. This is a small sensitivity check, insufficient to certify GPU equivalence. On the 441 measured pairs, 313 (129 matched) assigned, 112 (40 matched) both right. Disabling both paths gave 313 (136 matched) assigned and 113 (46 matched) both. Disabling just the spectrum products gave 320 assigned and 113 both, disabling just structure products gave 312 and 101.
+
+712 of the 823 receiving endpoints supported a parallel fitting draw in the same formula and a sampled fitting catalogue rival distinct from that receiving target. 626 different fitting owners and 328 formulas, with replacement. Use the target drawing from each measured role. Below are average score differences. Allocate the observed interaction by averaging both gain-enabling orders.
+
+| Source | FIT vs sampled rival | Receiving vs same rival | FIT vs receiving molecule | Receiving vs FIT molecule |
+| --- | ---: | ---: | ---: | ---: |
+| Products on vs off together | +2.96946 | +.31885 | +3.02697 | −.00426 |
+| Spectrum contribution | +1.89473 | +.24799 | +2.15098 | +.48636 |
+| Structure contribution | +1.07473 | +.07086 | +.87599 | −.49062 |
+| Entire local vs separately trained catalogue | +1.41569 | +.44711 | +1.06157 | −.21120 |
+
+The predicted relative whole-model advantage exceeded its >1 target against the opposite measured molecule (+1.273). Against the identical sampled alternative it reached +.969. Both products strongly reward training targets. The structure contribution against the competing measured molecule goes in opposite directions by role. These 712 examples are selected and do not control for intrinsic difficulty. Crossing adds much more training margin, while there is no general improvement in receiving discrimination vs another measured candidate. This is consistent with fitting-specific dependence. Lower training loss and larger activations do not by themselves identify a memorized label.
+
+### Follow-up before execution
+
+Original winner-versus-truth accuracy on a retrospective union of winners is biased against each selection model, and duplicate addresses can affect exact ≥ comparisons. Discard those counts. Use instead the first incorrect nominee from each of the separately trained pair and views arms among their top two. Retain original local and catalogue winners only to validate parity. At most five physical addresses per receiving target (807 × 5), deduplicate before encoding, use the standard evaluator relative tie tolerance. Compare full, half and disabled products separately and jointly, catalogue comparator and a BF16 control. Pair and views use the simpler architecture, so their selected rivals are still correlated with the catalogue baseline. Expect a smaller improvement from disabling both paths than the retrospective union suggested, and at most two BF16 changes in 100. Keep the same sparse read and fixture budgets. No rank estimate.
+
+## 2026-12-12 · Fixed third-party rivals, 38246–38247
+
+Four fixture tests passed, 1.79 pytest seconds, .45 GiB peak anonymous. [Sparse read](../../scripts/discovery/local_cross_read.py) on the same 823 endpoints, 807 covered, at most five requested slots each and 1,783 distinct indexed rows after deduplication. 38247 consumed 12.65 process CPU-s, 2.009 GiB peak RSS, 1.092 GiB sampled anonymous, 2.854 GiB including mapped pages. No new artifact. Matched-role effects reproduced exactly at displayed precision. Inference disabled dropout on every submodule. Catalogue and local top answers dominated the validation subset within 1e−4. This sparse replay cannot establish parity against other candidates.
+
+The two challengers are the first incorrect proposal among the top two from the pair arm and the first incorrect proposal among the top two from the views arm. Deduplicate repeated physical addresses and split ties under the evaluator. Include the correct structure explicitly. Exclude original catalogue and local nominees from the challenge. Changes count directions relative to the local fit, with even a partial tie change counted once.
+
+| Fixed model | First credit of 807 | Improved | Worsened | Mean target minus best challenger |
+| --- | ---: | ---: | ---: | ---: |
+| Local, FP32 | 312 | — | — | −.9183 |
+| Local, CPU BF16 | 311 | 0 | 1 | −.9183 |
+| Both interactions off | 277 | 76 | 111 | −1.1133 |
+| Both half | 291 | 35 | 56 | −1.0129 |
+| Spectrum off | 298 | 53 | 67 | −1.0462 |
+| Spectrum half | 307 | 22 | 27 | −.9793 |
+| Structure off | 290 | 56 | 78 | −.9677 |
+| Structure half | 306.5 | 31 | 37 | −.9482 |
+| Original catalogue | 269 | 82 | 125 | −1.1728 |
+
+The direction reversed relative to the discarded retrospective union. A winner produced by model X is already a hard negative for X whenever X is wrong. Here both nominating models share the simpler catalogue architecture. Their hardest mistakes can favor a more distinct model on this restricted challenge. The two model rankings on these selected rivals tell us that local does distinguish some of the rivals the simpler family finds confusing. The much larger whole-catalogue loss still determines model selection. The result argues against disabling the interactions after training as a general fix. The next useful comparison is to vary negative exposure during training while retaining the two towers, including independently cross-fitted leaders that one model family over-ranks. Compare all policies on all targets against their own nominated rivals, retaining misses. The current hardware precision and sampling checks leave no strong evidence that inference arithmetic caused the aggregate deficit.
+
+Repeat with `scripts/host/cpujob --mem 3G --threads 2 --name local-cross-rival-read --time-limit 59s -- env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=2 POLARS_MAX_THREADS=2 .venv/bin/python -u -m scripts.discovery.local_cross_read` while the signed full catalogue storage is present. The script retains no dense outputs.
