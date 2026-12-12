@@ -349,3 +349,21 @@ Failure locus: inputs, comparison. Only 22/89 naturally unlisted owners reached 
 [40760/64](../experiments/2026-12-12_discovery_analog-portable.md) represented 5.455 billion legal actions via shared encodings and sparse active addresses. [40885/88 and 40923](../experiments/2026-12-12_discovery_observed-writer.md) matched 10,000 independent output strings on the visible set after the full measured search and both generators. Thread-dependent arithmetic in the DB entropy changed tiny prior terms and no ranks in a separate replay.
 
 Failure locus: comparison. Visible replay measures portability. No inference about which analogue family occurs in hidden data.
+
+### 2026-12-12: Propagate both amplitude scales into completion
+
+[40957–88](../experiments/2026-12-12_discovery_duplex-completion.md) changed the observations, caps, catalogue evidence and seeds consistently. No direct certificate refusals in 2,520,193 attempts. All 51,200 compact visible proposals match the isolated runtime. Accuracy depends on the joint grade.
+
+Failure locus: pending
+
+### 2026-12-12: Public mounted measurements
+
+[Reference sidecar](../experiments/2026-12-12_discovery_reference-mounted.md) recovers exact public B4 measurements from mounted raw competition train, keeping additional audited public observations directly. The full set of acquired rows of each nominated key determines its copy veto.
+
+Failure locus: pending
+
+### 2026-12-12: Complete proposals on full Duplex transfer
+
+[41021/22](../experiments/2026-12-12_discovery_duplex-regate.md) recovered 30 historical firsts and lost zero, recovered ten prospective firsts and lost two relative to the new catalogue. Compared with balanced full writer and reader, RR@25 moved by +.00014 historical weighted and +.00792 prospective.
+
+Failure locus: comparison. Additional W above C contributes +.01932 on historical but +.00242 on prospective with a simultaneous interval crossing zero. Most prospective transfer over balanced was already present before adding the writers. The live writer uses structural analogs, with no in-context spectral conditioning.

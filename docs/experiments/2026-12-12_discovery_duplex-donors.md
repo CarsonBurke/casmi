@@ -1,0 +1,30 @@
+---
+date: 2026-12-12
+line: discovery
+arm: duplex-donors
+status: completed
+result: "Duplex W acquired 284,593 slots and changed 1,653/2,283 development leaders (72.40%) versus balanced before spelling. All seven W arrays match on 400 deployment rows."
+topics: inverse, writer, generation, kaggle-serving
+code: scripts/discovery/duplex_donors.py
+scratch: data/tmp/discovery_duplex_donors_20261212/
+---
+
+## 2026-12-12 · Fresh donor placement with the two-stream inverse
+
+Searches for Duplex and live-donors found [40921/40941](2026-12-12_discovery_retrieval-production.md), [40854](2026-12-12_discovery_live-donors.md), [40894/93](2026-12-12_discovery_writer-balanced-grade.md) and the [new gate](2026-12-12_discovery_duplex-regate.md). W gained .01803 historical over C on 40125 balanced and .00293 prospective. Test [independent public donor reconstruction](../ideas/convergent-edit-search.md) under the new inverse at both nomination and product-pricing steps. Same equations, narrow and wide beams, no spectral supplements, masks, disjoint-vote policy, 128-slot acquisition and physical denominators. Preserve exact targetless measurement routes from 40737 and 40794. Fill any nonempty observation with no inventory support from the new spectral encoder before ranking W. Hardware parity as in 40862, visible authorities kept separate. Predict 271–289k slots on 845 history + 1,438 prospective, 25–70% of firsts changed on those cohorts, 2e−5 maximum direct GEMM deviation at systematic checks. No grade here.
+
+Compute follows measured 40795/96, 40828, 40803, 40810 and 40854 with a larger model restore. Visible precursor table rebuild after retirement 2 CPUs 2 GiB 19s, .002 CPU-h / .7 GiB anonymous 1.2 RSS vs .001 CPU-h and .5 GiB imports and tables. Parent replay two priority-2 gpuscope jobs each 3 CPUs, 4 GiB host, 5 GiB device, cap 43s. Forecast .005–.009 CPU-h and 8–15 GPU-s, 2.0 GiB anonymous 3.1 RSS / 3 GiB reserved, vs .002 CPU-h 1.3 GPU-s 1.7 GiB for 3,487,778/1,966,935 unique parents, imports, immutable model and block-local index. Geometry 4 CPUs 5/3 GiB caps 188/48s diagnostic/visible. Forecast .09/.008 CPU-h, 3.0/1.3 GiB anonymous 3.6/1.9 RSS vs .045/.004 CPU-h 1.9/.75 GiB for ~13M/780k canonicalizations, exact words and contacts. Final price 2 CPU 3 GiB host 4 GiB device each cap 32s, ~.003 CPU-h 1–5 GPU-s, 1.8 GiB anonymous 3.8 mapped RSS, 2.2 GiB device vs .001 CPU-h .4 GPU-s and 1.1 GiB resident for CUDA and all private graphs. No overlap of signed authorities. One-file fixtures 1 CPU 2 GiB 18s .001 CPU-h .55 GiB RSS vs .0005 CPU-h .35 GiB imports.
+
+### 2026-12-12 · Parent support and visible parity
+
+40953 [precursor table](../../data/tmp/discovery_duplex_donors_20261212/visible/prepare.json) matched the original 40794 SHA, 7.37 CPU-s / 1.16 GiB RSS / .63 anonymous. [40963 development](../../data/tmp/discovery_duplex_donors_20261212/diagnostic/price.json) and [40968 visible](../../data/tmp/discovery_duplex_donors_20261212/visible/price.json) preserve all 80,768,311 and 19,457,610 parent positions. Max error 5.25e−6 / 2.86e−6 on 388 / 219 direct comparisons. Respectively CPU-s 19.86/12.51, GiB RSS 2.73/2.05, anonymous 2.01/1.41, reserved 3.13/2.24, parent prices in 4.81/3.24s excluding layout. [40944](2026-12-12_discovery_retrieval-production.md) had no admitted catalogue query on 14 otherwise measured prospective questions. Apply the exact deployment encoder to those rows under both parent and product pricing and preserve zero vectors for the nonmeasured ones. No such gap on historical or visible.
+
+40975 [visible geometry](../../data/tmp/discovery_duplex_donors_20261212/visible/geometry.json), 28.77 CPU-s / 1.67 GiB RSS / 1.16 anonymous. [40985 visible acquisition](../../data/tmp/discovery_duplex_donors_20261212/visible/acquire.json) b15ba90bca5428a7255e1b29f5520132ac2f0c2cb8e2a6727acff83fbc659e8c, 6.07 CPU-s / 1.94 GiB RSS / 1.03 anonymous / 2.24 device. All seven arrays from the [mounted 40952](../../data/tmp/discovery_observed_duplex_20261212/visible/w.npz) match the independent [40985 projection](../../data/tmp/discovery_duplex_donors_20261212/visible/test.npz) exactly using np.array_equal on raw, off, index, formula, native, before and gain. 50,692 acquired slots on 50,585 physical graphs, before spelling. 40979 passed the [leader comparison fixture](../../tests/test_duplex_donors.py), .47 GiB anonymous.
+
+### 2026-12-12 · Independent Duplex proposals on development spectra
+
+[40971](../../data/tmp/discovery_duplex_donors_20261212/diagnostic/geometry.json) canonicalized 13,043,923 of 27,011,764 actions with no refusals. Of 1,330,721 offered positions, 1,281,349 were unlisted, spanning 1,234,046 graphs. 282.70 CPU-s / 3.11 GiB RSS / 2.67 anonymous. [40995](../../data/tmp/discovery_duplex_donors_20261212/diagnostic/acquire.json) 135bd5c5611a4c02174cbfad4b8ca97bc9206de0d6aaa6c31898d77d484188c8 spent 4.14s on private pricing, 12.34 CPU-s / 3.37 GiB RSS / 1.80 anonymous / 2.24 device. File cache reclaim at MemoryHigh with 3 GiB cap.
+
+[Historical](../../data/tmp/discovery_duplex_donors_20261212/diagnostic/history.npz) 106,876 slots, 984 with positive disjoint support. [Prospective](../../data/tmp/discovery_duplex_donors_20261212/diagnostic/prospective.npz) 177,717 slots, 1,729 with support. Total 284,593 in range. Relative to 40854, literal first graph words before spelling changed for 593/845 (70.18%) and 1,060/1,438 (73.71%), combined 72.40%, above the predicted upper bound. Both parent nomination and private prices changed. Attribution and effect on the final answer require separate comparisons. No target read here.
+
+Replay using `python -m scripts.discovery.duplex_donors AUTHORITY price --pin SHA` with diagnostic 40944 receipt or visible 40952 search.json and retained [visible plan](../../data/tmp/discovery_duplex_donors_20261212/visible/plan.npz). Use the same command with `geometry` and price.json digest, then `python -m scripts.discovery.duplex_donors_acquire AUTHORITY --pin SHA` with geometry.json digest. Retired transient nomination rows, graph words and private fingerprints after confirming signed acquisition files.

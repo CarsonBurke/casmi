@@ -163,3 +163,9 @@ Failure locus: pending
 [40828/54](../experiments/2026-12-12_discovery_live-donors.md) reached 1,303,656 unlisted placements across 2,283 exposed owners before physical acquisition. Requiring exact shared digests after an invariant screen and compressing pending words reduced peak anonymous memory from an interrupted 7.8 GiB to 2.75 GiB. The 40777 sampled owner and 40803 visible control projections were unchanged. The active 284,804 pre-spelling slots retain all unspent prior mass in their normalization.
 
 Failure locus: pending. This proves deployment mechanics. The joint reader still has to recover true unlisted structures without demoting indexed answers.
+
+### 2026-12-12: Reprice both parents and edited graphs with Duplex
+
+[40971/95](../experiments/2026-12-12_discovery_duplex-donors.md) preserved the balanced parent roster but changed 72.40% of first unlisted proposals across 2,283 exposed owners before spelling. All seven proposal arrays reproduced the mounted implementation exactly on the separate 400 visible rows.
+
+Failure locus: pending. The reader comparison must determine whether the changed graph choices benefit identification.

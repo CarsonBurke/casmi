@@ -57,3 +57,27 @@ Failure locus: none
 [Production projection](../experiments/2026-12-12_discovery_retrieval-production.md) tests the unchanged Duplex transformation with all 141,564 weighted assignments.
 
 Failure locus: pending
+
+### 2026-12-12: Production transfer
+
+[40921/40944](../experiments/2026-12-12_discovery_retrieval-production.md) deploy both Duplex pathways at full width on the balanced production schedule. 247,143,324 native prices issued, router projections and portable runtime parity verified.
+
+Failure locus: none. No discrepancy in sampled projections, production ranking effects require separate reads, these exposed roles cannot certify held transfer.
+
+### 2026-12-12: Portable full-width issuance
+
+[40952/92](../experiments/2026-12-12_discovery_observed-duplex.md) passed both amplitude pathways through complete raw search and the live completion and parent generators. All 153,600 visible prices matched after substitution of independent C and W acquisitions from the common raw measurements. 31/400 firsts changed vs the earlier single-map inverse.
+
+Failure locus: comparison. The visible roster measures transport and movement. Hidden accuracy remains unobserved.
+
+### 2026-12-12: Propagate both amplitude scales into completion
+
+[40957–88](../experiments/2026-12-12_discovery_duplex-completion.md) changed the observations, caps, catalogue evidence and seeds consistently. No direct certificate refusals in 2,520,193 attempts. All 51,200 compact visible proposals match the isolated runtime. Accuracy depends on the joint grade.
+
+Failure locus: pending
+
+### 2026-12-12: Independent Duplex admission and matched physical rerank
+
+[40984/83](../experiments/2026-12-12_discovery_duplex-regate.md) replayed 247,143,324 full positions. Products RR rose by .01034/.01664 and prospective scalar by .00750. Weighted historical scalar changed by −.00120. Prospective Enveda-180 recovered 4 more answers at K128, with .0036 less within-formula loss.
+
+Failure locus: comparison. Historical transfer after physical reranking. On 381 historical C2 NP queries within-formula loss fell .0069 but cross-formula loss rose .0060 and the gate retained 327 answers vs 328. The fixed-control intervention leaves overall historical RR unchanged, despite a better products order.

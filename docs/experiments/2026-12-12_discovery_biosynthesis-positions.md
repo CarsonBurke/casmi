@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: biosynthesis-positions
-status: running
-result: unknown
+status: completed
+result: "40958/59 paired 40569/70 RR −.00561 [−.01108,−.00132] historical and +.00035 [−.00312,.00379] prospective. Synthetic pair accuracy .821 vs .557/.589 on reachable alternatives and .440/.510 on close ambiguous isomers."
 topics: np-chemistry, catalogue-prior, inverse, dev-panels
 code: scripts/discovery/biosynthesis*.py, src/casmi/inverse/biosynthesis.py
 scratch: data/tmp/discovery_biosynthesis_positions_20261212/
@@ -42,3 +42,34 @@ After the final full score tape is sealed, measure formula-preserved within odds
 [40922](../../data/tmp/discovery_biosynthesis_positions_20261212/profile.json) ebaec40f. 107,520 parameters including atom state projection. Startup .832s, 48 warm CUDA graph updates .140s or 2.917 ms/step. Peak 2.803 GiB reserved vs 2.550 allocated, 1.83 GiB RSS and 1.23 anonymous. 2.16 scope CPU-s. Full 16 passes per arm, cosine .0012 AdamW with half-pass warmup, select minimum internal challenge NLL, stop three passes after that minimum if deterioration exceeds .005 nats. 60,815 eligible training owners and 3,928 internal on positional; 61,952 and 4,008 less singletons for measured. Captured updates stream pre-expanded compact graphs on device. Estimate ≤7,680 steps × 2.92ms = 22.4s plus 3–8s validation/setup, .010 CPU-h and 3.0 GiB device/1.9 GiB host RSS. 2 CPUs 2G host 4G device, 54s guard. Lower bound ~8.5s at 2 GB touched per step, fastest measured ~22s including LayerNorm and temporal storage of activations. No multirun selection.
 
 Inference on unique union of development and calibration addresses only, preserving the physical projection of each split. Bound both to calibrated coefficients by matching all overlapping graph records. Slopes fitted by unconstrained conditional likelihood (exact GPU gradient, zero initialization, no intercept); apply separately, both together, and after a same-formula permutation. Independent standalone energies retain the reference formula totals. Expect 4–10 GPU-s for up to 1.5M graph forwards, 2 CPUs 3G host 3G device 29s cap, .003 CPU-h, 2.3 GiB RSS/1.65 anonymous, 1.2 device, vs .9 host and .35 device for arrays and activations and ~1.5s arithmetic plus compressed staging. Grade as registered above after price sealing.
+
+### 2026-12-12 · A positional likelihood is poorly anchored between unrelated skeletons
+
+[40948](../../data/tmp/discovery_biosynthesis_positions_20261212/training.json) 9d7bc315. The synthetic energy chose pass 16 (60,815 fit, 3,928 internal), challenge NLL .8694, first .6062, pair .8208. The competing menu energy chose pass 14 (61,885 fit, 4,004 internal), challenge NLL 1.3349, first .3430, pair .5923. These are comparisons against at most three challengers. Physical hard mining uses the frozen reader trained on FIT, so its choice of competitors can leak in-sample difficulty. 42.08s training and validation, 41.94 scope CPU-s, 1.88 GiB RSS/1.27 anonymous and 3.10 GiB device reserved. Warm training rose from 2.92 to ~5.9 ms/update in the shared run. [40954](../../data/tmp/discovery_biosynthesis_positions_20261212/prices.json) 44c8b32b sealed 712,128 distinct graph scores, 10,947 reused across inputs. Slopes on the whole 4,008 × 128 internal response were .002342 for position alone, .47791 menu alone and −.002803 / .48130 jointly. Internal conditional NLL .601102→.601093, .597500, .597487 respectively. 6.32 scope CPU-s, 1.98 GiB RSS/1.40 anonymous, .211 GiB device reserved, 3.14s forward. 40950 passed eight fixtures.
+
+[40958](../../data/tmp/discovery_biosynthesis_positions_20261212/history.json) bad22d65 and [40959](../../data/tmp/discovery_biosynthesis_positions_20261212/prospective.json) 53a9e6d4 reproduced the sealed historical and prospective controls. Formula mass and answer composition NLL are unchanged. Wall 22/20s, scope 11.51/9.52 CPU-s, 2.96/2.93 GiB process RSS, 1.30/1.37 GiB sampled anonymous. Files including signed inputs and checkpoints total 469,886,194 bytes.
+
+| Arm | Historical .85/.15 RR | Prospective RR | Within RR, unweighted H/P | Isomer NLL H/P |
+|---|---:|---:|---:|---:|
+| Scalar | .57383 | .76289 | .48882 / .76617 | 1.2517 / .5760 |
+| Both calibrated | .56822 | .76324 | .48421 / .76646 | 1.2995 / .5920 |
+| Position calibrated | .57176 | .76282 | .48727 / .76609 | 1.2542 / .5767 |
+| Menu calibrated | .56806 | .76361 | .48407 / .76683 | 1.3026 / .5929 |
+| Exchanged | .56392 | .75855 | .48077 / .76216 | 1.3207 / .6015 |
+| Position alone | .05649 | .05440 | .05947 / .06013 | 21.1342 / 16.1836 |
+| Menu alone | .06086 | .06838 | .05455 / .07045 | 4.8284 / 4.6505 |
+
+Primary family 95% intervals in headline, simultaneous [−.01249,+.00127] / [−.00466,+.00536]. Matched conditional NLL deteriorates +.04779 / +.01600, simultaneous 95% [+.01278,+.08279] / [+.00306,+.02894]. C2 NP 381 .61550→.60873 (−.00677 [−.01695,+.00043]). Oxygen rich 251/90 .43625→.42829 / .55254→.54402. E180 700 .84414→.84701 (+.00288 [−.00174,+.00769]). These are exposed diagnostic panels, no public inference.
+
+| Same formula decisions | Owners H/P | Pairs H/P | Position only | Menu only | Scalar | Both |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 525 / 1,230 | 47,230 / 129,211 | .462 / .510 | .473 / .570 | .972 / .989 | .970 / .989 |
+| Close | 380 / 595 | 6,920 / 2,252 | .518 / .552 | .518 / .536 | .898 / .937 | .898 / .943 |
+| Close and ±2 nats | 193 / 199 | 743 / 288 | .440 / .510 | .477 / .463 | .690 / .767 | .691 / .778 |
+| One exchange | 167 / 288 | 357 / 505 | .557 / .589 | .478 / .485 | .864 / .913 | .864 / .922 |
+
+A score change constant within every connected component of the H-exchange graph leaves the synthetic loss unchanged. In particular, arbitrary functions of atom-state counts cancel on every training example. That explains why a strong synthetic classifier can be so poorly calibrated between skeletons. Even restricting the read to actual reachable rivals shrinks discrimination. Real alternatives have already survived catalogue selection and retrieval. The synthetic task did not require those stages. The menu arm also worsens conditional NLL after internal calibration, with a different sign on E180. No release recommendation. Correctly isolating attachment energies requires comparisons inside their support, and measuring donor shift requires source-matched real alternatives or an independently fitted selector.
+
+### 2026-12-12 · Training exposure and proposal law
+
+Independent review of [40906](../../data/tmp/discovery_biosynthesis_positions_20261212/fit.npz) found that 275 of 4,004 internal measured-arm positives occur as negatives in its training challenges and zero as positives. Of held rival slots, 302 occur as training positives and 607 as training negatives before singleton suppression. Thus the FIT calibration split holds out positive families, but has overlap in unlabelled alternative structures, in addition to the upstream reader's exposure to all FIT. Random order over distinct directed moves also gives inequivalent branches different proposal probabilities when symmetries are present. A parent and branch held fixed across all possible attachments would give a better conditional test.

@@ -43,3 +43,9 @@ Failure locus: pending
 [40917/20](../experiments/2026-12-12_discovery_valence-transfer.md) added two genuine firsts at fixed support but only +.00110 prospective overall, with zero inside the interval. [Disconnect census](../experiments/2026-12-12_discovery_valence-disconnect.md) tests the remaining reach of physical branch assembly on the exposed missing cohort.
 
 Failure locus: inputs
+
+### 2026-12-12: Recombine intact molecular hypotheses
+
+[40942](../experiments/2026-12-12_discovery_valence-disconnect.md) found 22/64 prospective misses compatible with a single central block and known branches. [Exchange](../experiments/2026-12-12_discovery_valence-exchange.md) lets each active structure contribute rooted sides after whole-molecule scoring. Include novel branches and multiport connectors from independent donors.
+
+Failure locus: pending

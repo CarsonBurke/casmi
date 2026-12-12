@@ -20,3 +20,21 @@ Natural-product families repeat pathways of substitution and skeleton formation.
 [Positional contrast](../experiments/2026-12-12_discovery_biosynthesis-positions.md) fits the selection energy on signed FIT molecules against generated hydrogen exchanges and against the actual competing isomers.
 
 Failure locus: pending
+
+### 2026-12-12: Real alternatives with the same inventories
+
+[40958/59](../experiments/2026-12-12_discovery_biosynthesis-positions.md) measured .821 synthetic pair discrimination vs .557/.589 on real one-exchange rivals. The joint result with a separate real-competitor energy was −.00561 historical / +.00035 prospective RR. Both matched conditional likelihoods deteriorated.
+
+Failure locus: objective. Inputs also limit the comparison. Exchange groups never identify odds between unrelated skeletons and preserve the entire multiset of atom states. Real alternatives surviving retrieval are more plausible than random positional moves. Training against actual preferred rivals on mixed acquisition FIT also failed to improve the calibrated historical score.
+
+### 2026-12-12: Credit recoverable by resolving attachment ambiguity
+
+[Support diagnostic](../experiments/2026-12-12_discovery_biosynthesis-support.md) bounds truth-directed probability transfer among observed positional alternatives.
+
+Failure locus: pending
+
+### 2026-12-12: Limits of directly comparable attachments
+
+[41004/05](../experiments/2026-12-12_discovery_biosynthesis-support.md) place only .017 of historical C2 NP's .237 within-formula headroom in direct attachment transfers. Whole atom-state multiset matching expands that to .085. The energy chooses the right direction on .474/.526 of close-margin direct comparisons.
+
+Failure locus: comparison. Passing the single attachment test leaves the greater part of the isomer problem open. Atom-state invariance alone still excludes many relevant rival skeletons.

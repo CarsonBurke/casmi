@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-production
-status: running
-result: unknown
+status: completed
+result: 40921 Duplex production sampled NLL .02512, 40941 exact portable parity, 40944 247,143,324 native prices signed on 845 + 1,438 exposed queries. No held estimate.
 topics: inverse, training-recipe, kaggle-serving, retrieval-recall
 code: scripts/discovery/retrieval_production.py
 scratch: data/tmp/discovery_retrieval_production_20261212/
@@ -36,3 +36,15 @@ Supply matching signed FP32 [owners, 10,240] queries on both exposed axes in the
 [40921 fit](../../data/tmp/discovery_retrieval_production_20261212/fit/receipt.json) ee3aa6a5294897c51b74cb4c816eca518c7ad5d42693435ec8abe81684f3eeeb. 809,705,369 bytes, 664a488f818504f1230f168f48887a5ecf33d408c17d67519b5d7cfbd6c14de8. All 3,336 balanced updates, 71.40s replay, 90.76s elapsed, 117.67 CPU-s, 2.99 GiB RSS and 1.83 anonymous. First two passes identical to profile. Final training sampled NLL .02512. 40933 two checks passed, .52 GiB anonymous. [40941 portable parity](../../data/tmp/discovery_retrieval_production_20261212/overlay.json) e749ffcf9045d4d6134e1edd23bcc08506f63776020fc64312cfd6d0f48904f0 exact 33 tensors and 24,672 scores. Scope 2.96 CPU-s, 1.27 GiB anonymous. [Overlay](../../scripts/discovery/retrieval_overlay.py) and [raw issue](../../scripts/discovery/retrieval_production_issue.py).
 
 40940 passed terminal exact comparisons and profile coverage 788,079/1,924,457 positions. 5.08s schedule, .534/.293/.294s three 262,144-row regions. 8.43s total, 13.68 CPU-s, 3.67 GiB RSS and 2.99 anonymous, 4.26 GiB reserved. Runtime estimate 72.7s warm sweep, 85–101 GPU-s including setup and output versus projected base 72.7+8s, .04 CPU-h. 4 CPUs 5 GiB host 6 GiB device. 166s cap allowing contention from 40931 as observed with the 40874 twofold sweep duration.
+
+### 2026-12-12 · 40944 full issuance
+
+[Raw receipt](../../data/tmp/discovery_retrieval_production_20261212/issue/receipt.json) 60839d43654439236ecb0082c6e3dc82df77240ab5011e59ac176d8021ad6fd1. All 65,049,779 shared representatives, 80,988,167 historical and 166,155,157 prospective prices and their 10,240-coordinate queries. Bitwise direct price agreement across 7 and 8 sampled tiles. 87.02s sweep, 94.98s elapsed, 157.82 CPU-s, 4.26 GiB reserved, 3.39 GiB RSS and 2.76 GiB anonymous. File reclaim near 5 GiB cgroup high watermark, anonymous within forecast. Downstream joins commissioned separately, no direct promotion claim.
+
+### 2026-12-12 · Contingency for private quota
+
+Records find fp16 transport and lossless gave no matching Duplex method. In case a 474 MB ceiling applies, test FP16 transport of two-dimensional spectral parameters only, promote to FP32 before inference, require candidate states bitwise unchanged. Compare the mixed runtime against both signed 40944 exposed query tapes without labels. For each owner compute the sum of the norms of the two code differences, an upper bound on exact arithmetic score drift by Cauchy-Schwarz under unit-normalized candidate halves. Predict max below .04 and typical below .015, payload 432 MB. Report exact round-trip counts. No claim of identical ordering, prefer full FP32 if available. One job via gpuscope 2 CPUs 5 GiB host 4 GiB device 35s, ~12–21 GPU-s and .006 CPU-h, 3.5 GiB RSS vs ~2 GiB weights/maps, 2.3 GB read/write, 2x sparse layout authentication and imports. No additional inventory sweep.
+
+### 2026-12-12 · [40984/83 product and physical transfer](2026-12-12_discovery_duplex-regate.md)
+
+Product RR@25 historical .439675 → .450012 and prospective .597227 → .613864. Fixed joint .573834 → .573831 and .762887 → .767457, fresh −.001201 [−.01485,+.01245] and +.007500 [−.00220,+.01720] simultaneous. The two-scale encoder shows stronger native order on both diagnostics, uncertain gain downstream, no material historical effect. Quota contingency on hold for full precision private model, no reduced precision job issued.

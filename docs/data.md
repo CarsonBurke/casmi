@@ -6289,6 +6289,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_analog_parent_20261212/` | 804,266,244 | Balanced-projection W evidence, packed parent bits and query routes | analog_parent → writer |
 | `discovery_analog_portable_20261212/` | 1,501,953,387 | Portable C vocabularies and donor caps | analog_memory_portable → C/W projection |
 | `discovery_observed_writer_20261212/` | 1,970,672,834 | Balanced raw independent writer support and catalogue certificate | observed_writer scripts → release audit |
+| `discovery_observed_duplex_20261212/` | 1,903,708,708 | Duplex inverse, private Model wrapper and visible raw acquisition | observed_duplex_stage / model / verify → independent C and W audits |
 | `discovery_novel_absolute_20261212/` | 148,588,948 | 40719 restored singleton and multi-parent prices | novel_absolute → 40722 donor-recovery analysis |
 | `discovery_concerted_fragmentation_20261212/` | 3,393,335 | FIT 70,902 latent chemistry and prior calibration | concerted_fragmentation_fit → concerted_fragmentation_issue |
 | `discovery_odds_pressure_20261212/` | 271,186 | 40694 FIT gradient and evidence pressure on two slices | odds_pressure_audit → objective audit |
@@ -6319,3 +6320,11 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_writer_frontier_20261212/` | 45,901 | Exposed 845 and 1,438 source bounds and paired intervals | writer_frontier → writer arbitration |
 | `discovery_product_site_attention_20261212/` | 3,604,757 | 70,902 FIT | product_site_fit → product_site_issue |
 | `discovery_observed_event_20261212/product_site_issue/` | 12,127,834 | 845 + 1,438 | product_site_issue → product_site_grade |
+| `discovery_writer_check_20261212/` | 444,213 | Private writer v1 hosted 400 rehearsal, source, metadata, log and CSV | Kaggle kernels pull/output → scripts.kaggle.discovery_parity |
+| `discovery_biosynthesis_positions_20261212/` | 469,886,194 | FIT 65,960 and exposed 845/1,438 geometry, weights, prices and reports | biosynthesis_inputs → biosynthesis_fit, biosynthesis_issue, biosynthesis_grade |
+| `discovery_retrieval_production_20261212/` | 1,891,828,622 | Duplex checkpoint and 247,143,324 prices across both exposed roles | retrieval_production, retrieval_production_issue → duplex_regate and proposed completions |
+| `discovery_duplex_host_20261212/` | 809,706,375 | Private model metadata and reflinked Duplex state | 40945 → private model upload |
+| `discovery_duplex_completion_20261212/` | 109,945,764 | Signed C proposals for the three exposed rehearsal and comparison roles | duplex_completion → 40952 verification and writer grade |
+| `discovery_biosynthesis_support_20261212/` | 22,304 | Exposed 845 and 1,438 positional intervention bounds | biosynthesis_support → comparison of isomer supports |
+| `discovery_duplex_donors_20261212/` | 129.8 MiB | Fresh Duplex W on 845/1,438 and isolated 400 | duplex_donors* → duplex_regate_writer and observed_duplex_compare |
+| `discovery_directed_peak_competition_20261212/` | 9,912,643,129 | 70,902 FIT and 845 history / 1,438 prospective products, sparse six-hop assignments, 40977 model and grade | directed_peak_inputs → directed_peak_table / directed_peak_fit → directed_peak_issue / directed_peak_grade |

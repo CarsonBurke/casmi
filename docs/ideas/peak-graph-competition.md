@@ -32,3 +32,15 @@ Failure locus: pending
 [40858/40901/40905](../experiments/2026-12-12_discovery_peak-graph-competition.md) changed retained Enveda-180 .907889→.911965, with .545742 vs .545285 historical .85/.15. Erasing path marks at fixed weights costs .00807/.00679 historical/prospective. Removing the pooled root dictionary gives .55026/.75879. The extra five passes after the selected second pass cut training NLL from .608 to .198 but cost .513 internal validation nats.
 
 Failure locus: inputs. A separate set of summed per-peak signals and pooled candidate roots cannot show which directed environment supplied each measured ion. The assessment of graph-only memorization remains confounded with learning familiar local chemistry.
+
+### 2026-12-12: Historical gains with limited directional attribution
+
+[40977/41006/41009](../experiments/2026-12-12_discovery_directed-peak-competition.md) historical +.01258 [.00329,.02187], prospective +.00172 [−.00389,.00732]. Replacing the directional chemistry at every peak by its within-formula average at fixed quantized path counts changes these point gains by −.00292 and +.00118. 154/172 and 200/214 strict scalar errors have at least one occupied, equal-code observed product whose assigned chemistry differs from its strongest rival.
+
+Failure locus: comparison. Fixed-weight erasures retain directional information inside physical mark rates and cannot prove which part of the improvement a separately trained multiplicity reader can recover.
+
+### 2026-12-12: Train the matched support control
+
+[Peak multiplicity](../experiments/2026-12-12_discovery_peak-multiplicity.md) asks whether a reader limited to measured peaks, assigned K1/K2 counts and frozen signals can retain transfer without extra chemistry.
+
+Failure locus: pending

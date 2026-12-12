@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-geometry-kernel
-status: running
-result: unknown
+status: completed
+result: "40943. Prospective 1,438 .762887→.766406 conditional [−.00185,+.00888] simultaneous, .766638 independent, .765712 reversed. Historical 845 weighted .573834→.569946."
 topics: library-matching, analogs, inverse, shortcut-leakage
 code: scripts/discovery/analog_geometry_kernel.py
 scratch: data/tmp/discovery_analog_geometry_kernel_20261212/
@@ -30,3 +30,18 @@ First fixture and retained profile of actual measured projection. CPU only, 2 CP
 Use fixed ridge 0.1 in unit-diagonal coordinates. For each of five Tanimoto kernels K among the authorized eight donors solve (K+0.1I) b = y. The five responses y are donor weight normalized within bag, direct product similarity, shifted similarity, same-carrier and square root of joint rare-ion weight. Predict each by dot product with the candidate's donor similarities. The uncertainty channel is the squared norm of the candidate's projection into that donor span, k'(K+0.1I)^−1 k. The independent control uses k'y and k'k, with identical dimensionality. A simple weighted drawing control has only joint Tanimoto under normalized weight. Fit separate conditional softmax residuals on the authorized 65,960 retained positions, preserving scalar prices exactly as offsets. Use a ridge of 10 on coefficients in within-query RMS units (a prior of .316 log units per feature at one typical contrast). Fit a standalone contextual score in the same geometry and labels, without the offset. Compare the signed scalar to weighted, independent, conditional and standalone on all exposed owners. Compare conditional to independent, weighted, and reversing the active donor-response assignment at evaluation with all gains otherwise fixed. Registry of seven contrasts per panel. Track within-formula RR, family intervals, conditional NLL and direct agreement ≥.50 or shifted ≥.50. Expect conditional NLL to fall by .005 nats, standalone ranking below the scalar. Reverse controls may retain confidence from density.
 
 Queue 2 CPUs 4 GiB host 10 GiB CUDA, 58s bound. One actual graph-captured finite-dimensional optimizer with fixed matrix and FP32 residuals for likelihood precision, FP64 reduction, CPU line search on parameter vectors only. 40–200 full iterations per arm, roughly .6–3 TB memory traffic against 1.8 TB/s peak, 750 MB upload once, features formed in 2,048-owner tiles and packed as FP32, peak device 4–7 GiB vs 1 GiB design matrix minimum plus unpacking and GEMM workspaces. Measure first true updates in the complete job. Expect 6–20 GPU-s including input authentication and startup, .004 CPU-h / 2.0 GiB anonymous and 2.8 RSS, vs imports + hashes ~4 CPU-s/.9 GiB and .75 GiB immutable payload. Fixture suite 2 CPUs 3 GiB 32s, .002 CPU-h/.9 GiB RSS vs .0009/.5 imports, small CPU arrays for exact identities only. Grade after sealing 2 CPUs 7 GiB 64s, .005–.010 CPU-h, 3 GiB RSS and 1.6 anonymous vs 40818's 23.9 CPU-s and 3.01 GiB RSS. No new direct measured inventory.
+
+### 2026-12-12 · Conditional geometry read
+
+40924 passed both ordered and empty donor fixtures (.55 GiB anonymous). 40926 [signed training and issuance](../../data/tmp/discovery_analog_geometry_kernel_20261212/fit.json) 0ea518c8. Linear convex optimizer for the weighted, independent, conditional and standalone arms required 5, 108, 105 and 198 evaluations (.586 s total), 1.94 s for features. Respective standardized gradient norms on the summed ridge objective .0048, 8.91, 4.22 and 15.14. Solver stopped on relative function tolerance except the first if already converged. Per retained query penalized NLL reductions .00276, .02596, .03057 vs frozen offset and 1.78416 standalone vs uniform. 8.21 process CPU-s, 2.23 GiB peak RSS, 1.58 anonymous and 4.35 GiB device reserved. Shared 40922+40926 reported 312 W and 12.9 GiB, 40926+40940+40941 136 W and 3.0 GiB. Future equivalent leases can use 1 CPU and 6 GiB GPU. 40943 [grades](../../data/tmp/discovery_analog_geometry_kernel_20261212/grade.json) 13e85bce, 23.76 process CPU-s, 2.97 GiB peak RSS and 1.39 GiB anonymous.
+
+| Exposed raw decision | Scalar | Weighted | Independent | Conditional | Reverse | Standalone |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,438 RR | .762887 | .765785 | .766638 | .766406 | .765712 | .309605 |
+| Same formula, misses zero | .766167 | .768925 | .769641 | .769464 | .768737 | .345402 |
+| Historical .85/.15 RR | .573834 | .574285 | .572627 | .569946 | .572479 | .145184 |
+| Historical unweighted same formula | .488823 | .489205 | .487804 | .485539 | .487732 | .172283 |
+
+Conditional minus scalar +.003518 simultaneous 95% [−.001845,+.008882] on prospective. Historical −.003888 [−.010864,+.003088]. On prospective the conditional comparison against independent was −.000232 [−.002709,+.002245] and against reverse +.000694 [−.003729,+.005117]. Conditional rescued 18 and spoiled ten leaders, versus three and nine on history. Weighted +.002898 paired [.000265,.005602] simultaneous [−.000692,+.006488]. No simultaneous positive ranking gain established.
+
+Mean prospective retained log loss fell .618→.601, with .609 on reversal. On the 809 strong owners, .499→.464, RR .8241→.8308. On the 629 weak .798→.805, RR .6841→.6836. Enveda-180 .8441→.8517 versus .8516 reversed, NLL .402→.367 versus .382. Historical tims .4183→.4156, NLL .928→.919. The conditional channels contain information about the measurement even after reversal, as the same query selected the set. [38841](2026-12-12_discovery_analog-memory.md) also established a forced negative at an exact donor match. These effects make it unsafe to interpret a gain as a learned local spectral contrast. No deployment.
