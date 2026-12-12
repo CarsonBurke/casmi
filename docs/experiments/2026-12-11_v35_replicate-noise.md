@@ -98,3 +98,5 @@ As implied by the denominator, local shape-only signs are identical for every la
 ### 2026-12-11 · Post-issue bounds check
 
 The exact issued code remains at df01f4978, SHA eb53f058. Restrict grouped offsets to validated signed integer arrays and compare neighboring values directly to prevent overflow or unsigned wrap on malformed inputs. Exercise signed, unsigned and decreasing bounds through both prediction and estimation. Keep signed data products unchanged. Combined independent and local fixtures 3G/two CPUs/45s, floor imports ~1 CPU-s/.35 GiB, expected 3–8 CPU-s/.9 GiB. No analytical rerun or score selection.
+
+37437 passed all 23 local and independent fixtures, 2.75s pytest and .48 GB peak anonymous. The revision changes input rejection only. All signed measurement arrays already satisfied the strengthened contract.

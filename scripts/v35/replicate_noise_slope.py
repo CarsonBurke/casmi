@@ -31,10 +31,10 @@ def estimate(d, truth_z, bounds):
         and (d >= 0).all()
         and bounds.ndim == 1
         and len(bounds) >= 2
-        and bounds.dtype.kind in "iu"
+        and bounds.dtype.kind == "i"
         and bounds[0] == 0
         and bounds[-1] == len(d)
-        and (np.diff(bounds) > 0).all()
+        and (bounds[1:] > bounds[:-1]).all()
         and np.isfinite(d).all()
         and np.isfinite(truth_z).all(),
         "invalid signed series",
@@ -105,10 +105,10 @@ def predict(model, d, z, bounds=None):
             or (
                 bounds.ndim == 1
                 and len(bounds) >= 2
-                and bounds.dtype.kind in "iu"
+                and bounds.dtype.kind == "i"
                 and bounds[0] == 0
                 and bounds[-1] == len(d)
-                and (np.diff(bounds) > 0).all()
+                and (bounds[1:] > bounds[:-1]).all()
             )
         ),
         "invalid directional inputs or law",

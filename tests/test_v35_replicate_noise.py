@@ -179,3 +179,17 @@ def test_directional_scale_retained_at_zero_evidence():
     d, z, _ = slope.physical(a, np.zeros((2, 2, 4), np.float32), off, params, False).T
     np.testing.assert_allclose(d, np.sqrt(2))
     np.testing.assert_array_equal(z, 0)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [np.array([0, 2, 1, 3], dtype=np.uint8), np.array([0, 2, 1, 3]), np.array([0, 1, 3], dtype=np.uint64)],
+)
+def test_reject_wrapping_or_decreasing_offsets(bounds):
+    from scripts.v35 import replicate_noise_slope as slope
+
+    d = np.ones(3)
+    with pytest.raises(ValueError, match="signed"):
+        slope.estimate(d, d, bounds)
+    with pytest.raises(ValueError, match="directional"):
+        slope.predict(dict(beta=1.0, sigma2=1.0, tau2=0.0), d, d, bounds)
