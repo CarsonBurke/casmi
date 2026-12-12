@@ -48,18 +48,14 @@ from casmi.e2s.kpack import (
     PackedSpectra,
     RaggedShape,
     _copy_packed_rows,
-    _copy_rows,
     _pair_codes,
     _refuse_compact_source,
     _sort_formulas,
-    first_fit,
     first_unique,
     gather_into,
-    gather_views,
 )
 from casmi.forward.cascade import CascadeContext, _can_flex_cascade
 from casmi.forward.data import ITEMS_V8
-from casmi.forward.kinetics import peak_features as gpu_peak_features
 from casmi.forward.likelihood import measurement_log_density
 from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP
 from casmi.forward.physics_v5 import (
@@ -68,7 +64,6 @@ from casmi.forward.physics_v5 import (
     apply_count_noise_weights,
     detect_count_spectra,
     grass_safe_weights,
-    safe_dim_lse,
     safe_row_lse,
     segment_lse_1d,
     segment_lse_2d,
@@ -76,7 +71,7 @@ from casmi.forward.physics_v5 import (
 )
 from casmi.kernels.gather import gather, segment_pool
 from casmi.kernels.match_lik import _compact_op
-from casmi.molstore import COMPUTED, GROUPS, MAX_K, MolStore
+from casmi.molstore import GROUPS, MAX_K, MolStore
 from casmi.optim import Muon, _muon_update, _normuon_update
 from casmi.retrieval.a1_context import check_context
 from casmi.v33.bilateral_packer import (
@@ -85,7 +80,6 @@ from casmi.v33.bilateral_packer import (
     DEFAULT_MAX_OBS_PEAKS,
     DEFAULT_MAX_TMPL_PEAKS,
     DEFAULT_N_TEMPLATES,
-    DEFAULT_SKETCH_DIM,
     PEAK_STATIC_DIM,
     TemplateSpectrum,
     _canonical_scan_fracs,
@@ -112,6 +106,7 @@ from casmi.v33.cleavage import (
     oriented_cut_codes,
 )
 from casmi.v33.grad_budget import GradBudget
+from casmi.v33.instance_packing import instance_indices, prepare_instance_buffer
 from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
 from casmi.v33.sampled_grid import SampledGrid
 from casmi.v33.static_batch import candidate_labels, judge_inputs
@@ -1176,172 +1171,21 @@ def pack_mol_scan_instances(
     pin_memory: bool = False,
     size_cache: MolGroupSizeCache | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
-    """Pack arbitrary ``(mol_row, scan_id)`` instances directly from ``MolStore`` + ``PackedSpectra``.
-
-    ZERO RDKit calls: uses cached ``MolGroupSizeCache`` + fast single-threaded direct gather
-    (for ``nm <= 1024``, byte-for-byte identical to ``gather_into(..., sort_formulas=True)``) +
-    ``first_fit`` + ``gpumatch.expand`` + ``gpu_peak_features`` into an exact tight ``RaggedShape``.
-    """
-    i_mol_raw = np.asarray(inst_mc_rows, dtype=np.int64)
-    i_sid_raw = np.asarray(inst_scan_ids, dtype=np.int64)
-    n_inst = int(i_mol_raw.shape[0])
-    if n_inst == 0:
-        raise ValueError("pack_mol_scan_instances requires at least 1 instance")
-
-    mols, im = first_unique(i_mol_raw)
-    unique_sids, isp = first_unique(i_sid_raw)
-    nm = int(mols.shape[0])
-    ns = int(unique_sids.shape[0])
-
+    """Pack arbitrary molecule-scan instances directly into a single transfer buffer."""
+    mols, im, unique_sids, isp = instance_indices(inst_mc_rows, inst_scan_ids)
     cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
     na, nb, nu, nf, st_m = cache.lookup_with_status(mols)
-
-    sp_off = np.asarray(spectra.off)
-    sp_mz = np.asarray(spectra.mz)
-    sp_w = np.asarray(spectra.w)
-    npk = (sp_off[unique_sids + 1] - sp_off[unique_sids]).astype(np.int64)
-
-    max_atoms = int(na.max()) if nm > 0 else 1
-    row_len = max(64, int(1 << max(6, (max_atoms + 1).bit_length())))
-    chunk_len = 64
-
-    # Pack molecules tightly into token rows via first_fit.
-    max_rows_cap = max(nm + 2, int(np.ceil((na + 1).sum() / max(1, row_len))) + nm)
-    row, off = first_fit(na + 1, row_len, max_rows_cap)
-    if (row < 0).any():
-        row_len = max(row_len, max_atoms + 2)
-        row, off = first_fit(na + 1, row_len, nm + 2)
-    nr = int(row.max()) + 1
-    row_tot = np.bincount(row, weights=nf, minlength=nr).astype(np.int64)
-    row_pad = np.maximum(chunk_len, -(-row_tot // chunk_len) * chunk_len)
-    n_chunks = int((row_pad // chunk_len).sum())
-
-    order = np.lexsort((off, row))
-    row_base = np.cumsum(row_pad) - row_pad
-    cum = np.cumsum(nf[order]) - nf[order]
-    first_of_row = np.cumsum(row_tot) - row_tot
-    slot0 = np.empty(nm, dtype=np.int64)
-    slot0[order] = row_base[row[order]] + cum - first_of_row[row[order]]
-    chunks_per_row = row_pad // chunk_len
-
-    def _geom_bucket(n: int, floor: int = 64) -> int:
-        """Snap ``n`` to a small set of geometric buckets (powers of 2 and 1.5x midpoints).
-
-        Every bucket is a multiple of 16 and at most 1.5x ``n`` (avg ~1.20x), collapsing
-        Triton ``S: tl.constexpr`` / ``capacity: tl.constexpr`` recompilations in
-        ``frag_mlp`` / ``frag_pool`` / ``item_presence`` from 1000+ (~1.8s/batch) down to ~8 ever!
-        """
-        v_i = max(int(floor), int(n))
-        p = 1 << (v_i - 1).bit_length()
-        half = (p >> 1) + (p >> 2)  # 0.75 * p (always a multiple of 16 for floor >= 64)
-        return half if v_i <= half else p
-
-    tot_atoms = _geom_bucket(max(1, int(na.sum())), floor=256)
-    tot_bonds = _geom_bucket(max(1, int(nb.sum())), floor=256)
-    tot_formulas = _geom_bucket(max(1, int(nu.sum())), floor=256)
-    tot_frags = _geom_bucket(max(1, int(nf.sum())), floor=256)
-    tot_codes = _geom_bucket(max(1, int((na * na).sum())), floor=1024)
-    tot_upeaks = _geom_bucket(max(1, int(npk.sum())), floor=256)
-    tot_item_rows = _geom_bucket(max(1, int(nu[im].sum())) + 1, floor=1024)
-    tot_pairs = _geom_bucket(max(1, int(nf[im].sum())) + 1, floor=1024)
-    tot_peaks = _geom_bucket(max(1, int(npk[isp].sum())) + 1, floor=512)
-    n_spectra_pad = _geom_bucket(n_inst + 1, floor=64)
-    edges_cap = _geom_bucket(max(64, int(tot_peaks) * max(4, int(edge_mult))), floor=4096)
-
-    shape = RaggedShape(
-        rows=_geom_bucket(nr, floor=32),
-        row_len=row_len,
-        chunks=_geom_bucket(max(1, n_chunks), floor=64),
-        chunk_len=chunk_len,
-        mols=_geom_bucket(nm, floor=64),
-        atoms=tot_atoms,
-        bonds=tot_bonds,
-        formulas=tot_formulas,
-        frags=tot_frags,
-        codes=tot_codes,
-        uspectra=_geom_bucket(ns, floor=64),
-        upeaks=tot_upeaks,
-        spectra=n_spectra_pad,  # trailing dummy sink spectra
-        item_rows=tot_item_rows,
-        pairs=tot_pairs,
-        peaks=tot_peaks,
-        edges=edges_cap,
+    host, views = prepare_instance_buffer(
+        spectra, mols, im, unique_sids, isp, na, nb, nu, nf,
+        edge_mult=edge_mult, pin_memory=pin_memory and device.type == "cuda",
     )
-
-    lay, nbytes = shape.layout()
-    fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in lay.items()]
-    if pin_memory and device.type == "cuda":
-        buf_t = torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
-        buf = buf_t.numpy()
-    else:
-        buf = np.empty(nbytes, dtype=np.uint8)
-        buf_t = torch.from_numpy(buf)
-
-    v = {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in fields}
-    for k in ("n", "m_tok0", "m_atoms", "m_bonds", "m_formulas", "m_frags", "m_slot0", "chunk_row", "s_peaks", "i_mol", "i_spec"):
-        v[k][...] = 0
-    v["chunk_row"][:n_chunks] = np.repeat(np.arange(nr), chunks_per_row)
-    v["n"][:] = (nm, n_inst)
-    for k, x in (
-        ("tok0", row * row_len + off),
-        ("atoms", na),
-        ("bonds", nb),
-        ("formulas", nu),
-        ("frags", nf),
-        ("slot0", slot0),
-    ):
-        v[f"m_{k}"][:nm] = x
-    if nm <= 1024:
+    if len(mols) <= 1024:
         _fast_gather_into_with_sizes(
-            ms, mols, gather_views(v), na, nb, nu, nf, statuses=st_m, sort_formulas=True
+            ms, mols, views, na, nb, nu, nf, statuses=st_m, sort_formulas=True
         )
     else:
-        gather_into(ms, mols, gather_views(v), sort_formulas=True)
-
-    v["s_peaks"][:ns] = npk
-    v["s_ce"][:ns] = spectra.ce[unique_sids]
-    v["s_adduct"][:ns] = spectra.adduct_id[unique_sids]
-    v["s_lib"][:ns] = spectra.lib_id[unique_sids]
-    v["s_domain"][:ns] = spectra.domain_id[unique_sids]
-    v["s_charge"][:ns] = spectra.charge[unique_sids]
-    v["s_pmz"][:ns] = spectra.precursor_mz[unique_sids]
-    v["s_carrier_mass"][:ns] = spectra.carrier_mass[unique_sids]
-    v["s_carrier_h"][:ns] = spectra.carrier_h[unique_sids]
-
-    _copy_rows(v["p_mz"].reshape(-1), sp_mz, sp_off, unique_sids, 1)
-    _copy_rows(v["p_w"].reshape(-1), sp_w, sp_off, unique_sids, 1)
-    v["i_mol"][:n_inst] = im
-    v["i_spec"][:n_inst] = isp
-
-    buf_dev = buf_t.to(device, non_blocking=(device.type == "cuda"))
-    raw = shape.views(buf_dev)
-    batch, matching = gpumatch.expand(raw, shape)
-    if "peak_feat" not in batch:
-        s_peaks = raw["s_peaks"].long()
-        up_spec, _, up_valid, _ = gpumatch.segments(s_peaks, int(shape.upeaks))
-        up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
-        up_feat = gpu_peak_features(
-            raw["p_mz"].double(),
-            raw["p_w"].float(),
-            up_spec_pad,
-            raw["s_pmz"].double(),
-            s_peaks,
-        )
-        up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
-        batch["peak_feat"] = up_feat[matching["peak_u"].long()]
-
-    inst_peak_counts = npk[isp].astype(np.int64)
-    inst_peak_starts = np.cumsum(inst_peak_counts) - inst_peak_counts
-    meta = {
-        "shape": shape,
-        "n_inst": n_inst,
-        "unique_sids": unique_sids,
-        "inst_to_uspec": isp,
-        "inst_peak_counts": inst_peak_counts,
-        "inst_peak_starts": inst_peak_starts,
-        "edges_cap": edges_cap,
-    }
-    return batch, matching, meta
+        gather_into(ms, mols, views, sort_formulas=True)
+    return host.to_device(device)
 
 
 # ---------------------------------------------------------------------------

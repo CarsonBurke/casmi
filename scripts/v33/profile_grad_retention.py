@@ -54,6 +54,7 @@ def _hashes():
         ROOT / "src/casmi/v33/grad_budget.py",
         ROOT / "src/casmi/v33/bilateral_pairformer.py",
         ROOT / "src/casmi/v33/async_pack.py",
+        ROOT / "src/casmi/v33/instance_packing.py",
         ROOT / "src/casmi/forward/physics_v5.py",
     ]
     return {str(f.relative_to(p.SHARED)): h for f, h in inputs.items()} | {

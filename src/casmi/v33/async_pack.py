@@ -1,24 +1,9 @@
-"""Async CPU host pre-packing and zero-re-read subset slicing for JointForwardPairformerV33.
+"""Bounded CPU prefetch and store-free molecule subsetting for v33.
 
-Design goals (strict train/serve bitwise parity, zero fast-eval approximations):
-1. ``pack_mol_scan_host`` runs the exact same ``MolGroupSizeCache`` + ``_fast_gather_into_with_sizes``
-   + ``first_fit`` + ``RaggedShape`` host packing as ``pack_mol_scan_instances``, completely on CPU
-   with thread-safe locking around ``MolGroupSizeCache`` misses (allowing parallel ``Heavy3CutMolStore``
-   upgrades across threads without serialising on the cache lock) and ZERO CUDA calls inside workers.
-2. ``materialize_host_batch_to_device`` uploads the prepacked host buffer to ``device`` and runs the
-   exact same ``gpumatch.expand`` + ``gpu_peak_features`` path, yielding bit-for-bit identical
-   ``(batch, matching, meta)`` to ``pack_mol_scan_instances``.
-3. ``pack_subset_from_host_batch`` slices Mode-3 ``K_grad`` and ``aux_nll`` missed-truth sub-batches
-   directly from ``PrepackedHostBatch``'s already-upgraded, formula-sorted, pair-coded host arrays
-   via compiled Numba ``_copy_rows`` — zero ``MolStore`` reads, zero ``Heavy3CutMolStore._upgrade_row``
-   re-runs, zero ``_sort_formulas`` / ``_pair_codes`` recomputation, bit-for-bit identical to
-   ``pack_mol_scan_instances``.
-4. ``AsyncJointBatchPrefetcher`` runs ``prepack_joint_batch_host`` across a bounded
-   ``ThreadPoolExecutor`` (sized from ``casmi.compile_cache.grant()``) with bounded in-flight depth
-   (bounded host RAM), deterministic per-batch RNG seeding (identical results for any worker count),
-   exact input order preservation, and clean context-manager shutdown.
-5. ``build_budgeted_batches`` packs variable-size bags (e.g. full-slate ``K ~ 565``) under an optional
-   ``max_cand_scans`` budget to prevent VRAM spikes while preserving shuffled bag order.
+The same instance buffer serves direct scoring, CPU workers and selected
+subsets. Worker reads lock only the size cache around shared state updates.
+Prepacked batches also retain a local molecule index so selected candidates
+and missed-truth auxiliaries can reuse sorted formulas and pair codes.
 """
 
 from __future__ import annotations
@@ -37,21 +22,16 @@ import torch
 from casmi.cache import random_access
 from casmi.cache import read_ahead as read_ahead_rows
 from casmi.compile_cache import grant
-from casmi.e2s import gpumatch
 from casmi.e2s.kpack import (
     CODE_GROUP,
     GROUP_OF,
     PackedSpectra,
-    RaggedShape,
     _copy_rows,
-    first_fit,
-    first_unique,
-    gather_views,
 )
-from casmi.forward.kinetics import peak_features as gpu_peak_features
 from casmi.molstore import COLUMNS, MolStore
 from casmi.v33.bilateral_packer import pack_templates
 from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
+from casmi.v33.instance_packing import InstanceBuffer, instance_indices, prepare_instance_buffer
 from casmi.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
@@ -190,177 +170,10 @@ def prewarm_mol_group_sizes_parallel(
         return len(cache) - n_before
 
 
-def _geom_bucket(n: int, floor: int = 64) -> int:
-    """Exact copy of ``pack_mol_scan_instances._geom_bucket`` (powers of 2 and 1.5x midpoints)."""
-    v_i = max(int(floor), int(n))
-    p = 1 << (v_i - 1).bit_length()
-    half = (p >> 1) + (p >> 2)
-    return half if v_i <= half else p
-
-
-def _plan_ragged_host_layout(
-    mols: np.ndarray,
-    im: np.ndarray,
-    unique_sids: np.ndarray,
-    isp: np.ndarray,
-    na: np.ndarray,
-    nb: np.ndarray,
-    nu: np.ndarray,
-    nf: np.ndarray,
-    npk: np.ndarray,
-    *,
-    n_inst: int,
-    edge_mult: int,
-) -> tuple[RaggedShape, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, int]:
-    """Compute exact ``first_fit`` placement and ``RaggedShape`` matching ``pack_mol_scan_instances``."""
-    nm = int(mols.shape[0])
-    ns = int(unique_sids.shape[0])
-    max_atoms = int(na.max()) if nm > 0 else 1
-    row_len = max(64, int(1 << max(6, (max_atoms + 1).bit_length())))
-    chunk_len = 64
-
-    max_rows_cap = max(nm + 2, int(np.ceil((na + 1).sum() / max(1, row_len))) + nm)
-    row, off = first_fit(na + 1, row_len, max_rows_cap)
-    if (row < 0).any():
-        row_len = max(row_len, max_atoms + 2)
-        row, off = first_fit(na + 1, row_len, nm + 2)
-    nr = int(row.max()) + 1
-    row_tot = np.bincount(row, weights=nf, minlength=nr).astype(np.int64)
-    row_pad = np.maximum(chunk_len, -(-row_tot // chunk_len) * chunk_len)
-    n_chunks = int((row_pad // chunk_len).sum())
-
-    order = np.lexsort((off, row))
-    row_base = np.cumsum(row_pad) - row_pad
-    cum = np.cumsum(nf[order]) - nf[order]
-    first_of_row = np.cumsum(row_tot) - row_tot
-    slot0 = np.empty(nm, dtype=np.int64)
-    slot0[order] = row_base[row[order]] + cum - first_of_row[row[order]]
-    chunks_per_row = row_pad // chunk_len
-
-    tot_atoms = _geom_bucket(max(1, int(na.sum())), floor=256)
-    tot_bonds = _geom_bucket(max(1, int(nb.sum())), floor=256)
-    tot_formulas = _geom_bucket(max(1, int(nu.sum())), floor=256)
-    tot_frags = _geom_bucket(max(1, int(nf.sum())), floor=256)
-    tot_codes = _geom_bucket(max(1, int((na * na).sum())), floor=1024)
-    tot_upeaks = _geom_bucket(max(1, int(npk.sum())), floor=256)
-    tot_item_rows = _geom_bucket(max(1, int(nu[im].sum())) + 1, floor=1024)
-    tot_pairs = _geom_bucket(max(1, int(nf[im].sum())) + 1, floor=1024)
-    tot_peaks = _geom_bucket(max(1, int(npk[isp].sum())) + 1, floor=512)
-    n_spectra_pad = _geom_bucket(n_inst + 1, floor=64)
-    edges_cap = _geom_bucket(max(64, int(tot_peaks) * max(4, int(edge_mult))), floor=4096)
-
-    shape = RaggedShape(
-        rows=_geom_bucket(nr, floor=32),
-        row_len=row_len,
-        chunks=_geom_bucket(max(1, n_chunks), floor=64),
-        chunk_len=chunk_len,
-        mols=_geom_bucket(nm, floor=64),
-        atoms=tot_atoms,
-        bonds=tot_bonds,
-        formulas=tot_formulas,
-        frags=tot_frags,
-        codes=tot_codes,
-        uspectra=_geom_bucket(ns, floor=64),
-        upeaks=tot_upeaks,
-        spectra=n_spectra_pad,
-        item_rows=tot_item_rows,
-        pairs=tot_pairs,
-        peaks=tot_peaks,
-        edges=edges_cap,
-    )
-    return shape, row, off, slot0, chunks_per_row, nr, n_chunks, edges_cap
-
-
-def _allocate_host_views(shape: RaggedShape) -> tuple[torch.Tensor, np.ndarray, dict[str, np.ndarray]]:
-    lay, nbytes = shape.layout()
-    buf = np.empty(nbytes, dtype=np.uint8)
-    buf_t = torch.from_numpy(buf)
-    v = {
-        k: buf[o : o + int(np.prod(s)) * d.itemsize].view(d).reshape(s)
-        for k, (d, s, o) in lay.items()
-    }
-    return buf_t, buf, v
-
-
-def _populate_header_and_spectra(
-    v: dict[str, np.ndarray],
-    *,
-    nm: int,
-    n_inst: int,
-    nr: int,
-    n_chunks: int,
-    row_len: int,
-    row: np.ndarray,
-    off: np.ndarray,
-    na: np.ndarray,
-    nb: np.ndarray,
-    nu: np.ndarray,
-    nf: np.ndarray,
-    slot0: np.ndarray,
-    chunks_per_row: np.ndarray,
-    spectra: PackedSpectra,
-    unique_sids: np.ndarray,
-    npk: np.ndarray,
-    im: np.ndarray,
-    isp: np.ndarray,
-) -> None:
-    for k in (
-        "n",
-        "m_tok0",
-        "m_atoms",
-        "m_bonds",
-        "m_formulas",
-        "m_frags",
-        "m_slot0",
-        "chunk_row",
-        "s_peaks",
-        "i_mol",
-        "i_spec",
-    ):
-        v[k][...] = 0
-    v["chunk_row"][:n_chunks] = np.repeat(np.arange(nr), chunks_per_row)
-    v["n"][:] = (nm, n_inst)
-    for k, x in (
-        ("tok0", row * row_len + off),
-        ("atoms", na),
-        ("bonds", nb),
-        ("formulas", nu),
-        ("frags", nf),
-        ("slot0", slot0),
-    ):
-        v[f"m_{k}"][:nm] = x
-
-    ns = int(unique_sids.shape[0])
-    v["s_peaks"][:ns] = npk
-    v["s_ce"][:ns] = spectra.ce[unique_sids]
-    v["s_adduct"][:ns] = spectra.adduct_id[unique_sids]
-    v["s_lib"][:ns] = spectra.lib_id[unique_sids]
-    v["s_domain"][:ns] = spectra.domain_id[unique_sids]
-    v["s_charge"][:ns] = spectra.charge[unique_sids]
-    v["s_pmz"][:ns] = spectra.precursor_mz[unique_sids]
-    v["s_carrier_mass"][:ns] = spectra.carrier_mass[unique_sids]
-    v["s_carrier_h"][:ns] = spectra.carrier_h[unique_sids]
-
-    sp_off = np.asarray(spectra.off)
-    sp_mz = np.asarray(spectra.mz)
-    sp_w = np.asarray(spectra.w)
-    _copy_rows(v["p_mz"].reshape(-1), sp_mz, sp_off, unique_sids, 1)
-    _copy_rows(v["p_w"].reshape(-1), sp_w, sp_off, unique_sids, 1)
-    tot_up = int(npk.sum())
-    if tot_up < v["p_mz"].size:
-        v["p_mz"].reshape(-1)[tot_up:] = 0.0
-        v["p_w"].reshape(-1)[tot_up:] = 0.0
-    v["i_mol"][:n_inst] = im
-    v["i_spec"][:n_inst] = isp
-
-
 @dataclass
-class HostPackedInstances:
-    """CPU-side packed ``RaggedShape`` buffer + O(1) molecule-slice index for zero-re-read subsetting."""
+class HostPackedInstances(InstanceBuffer):
+    """A gathered CPU buffer with a molecule index for slicing without store reads."""
 
-    buf_t: torch.Tensor
-    shape: RaggedShape
-    meta: dict[str, Any]
     mols: np.ndarray
     inst_to_mol: np.ndarray
     mol_to_local: dict[int, int]
@@ -370,10 +183,6 @@ class HostPackedInstances:
     nf: np.ndarray
     group_offs: dict[str, np.ndarray]
     mol_views: dict[str, np.ndarray]
-
-    @property
-    def nbytes(self) -> int:
-        return int(self.buf_t.numel())
 
 
 @dataclass
@@ -460,64 +269,17 @@ def pack_mol_scan_host(
     size_cache: MolGroupSizeCache | None = None,
 ) -> HostPackedInstances:
     """CPU-only host packing matching ``pack_mol_scan_instances`` bit-for-bit, safe on worker threads."""
-    i_mol_raw = np.asarray(inst_mc_rows, dtype=np.int64)
-    i_sid_raw = np.asarray(inst_scan_ids, dtype=np.int64)
-    n_inst = int(i_mol_raw.shape[0])
-    if n_inst == 0:
-        raise ValueError("pack_mol_scan_host requires at least 1 instance")
-
-    mols, im = first_unique(i_mol_raw)
-    unique_sids, isp = first_unique(i_sid_raw)
-    nm = int(mols.shape[0])
-
+    mols, im, unique_sids, isp = instance_indices(inst_mc_rows, inst_scan_ids)
     cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
     na, nb, nu, nf, st_m = thread_safe_lookup_with_status(cache, mols)
 
-    sp_off = np.asarray(spectra.off)
-    npk = (sp_off[unique_sids + 1] - sp_off[unique_sids]).astype(np.int64)
-
-    shape, row, off, slot0, chunks_per_row, nr, n_chunks, edges_cap = _plan_ragged_host_layout(
-        mols, im, unique_sids, isp, na, nb, nu, nf, npk, n_inst=n_inst, edge_mult=edge_mult
+    host, gv = prepare_instance_buffer(
+        spectra, mols, im, unique_sids, isp, na, nb, nu, nf, edge_mult=edge_mult
     )
-    buf_t, _buf, v = _allocate_host_views(shape)
-    _populate_header_and_spectra(
-        v,
-        nm=nm,
-        n_inst=n_inst,
-        nr=nr,
-        n_chunks=n_chunks,
-        row_len=shape.row_len,
-        row=row,
-        off=off,
-        na=na,
-        nb=nb,
-        nu=nu,
-        nf=nf,
-        slot0=slot0,
-        chunks_per_row=chunks_per_row,
-        spectra=spectra,
-        unique_sids=unique_sids,
-        npk=npk,
-        im=im,
-        isp=isp,
-    )
-
-    gv = gather_views(v)
     # Direct single-threaded gather for ANY nm (no redundant group_sizes re-read or nested threadpool
     # even on full-slate K~565 batches where nm > 1024; byte-for-byte identical to gather_into).
     _fast_gather_into_with_sizes(ms, mols, gv, na, nb, nu, nf, statuses=st_m, sort_formulas=True)
 
-    inst_peak_counts = npk[isp].astype(np.int64)
-    inst_peak_starts = np.cumsum(inst_peak_counts) - inst_peak_counts
-    meta = {
-        "shape": shape,
-        "n_inst": n_inst,
-        "unique_sids": unique_sids,
-        "inst_to_uspec": isp,
-        "inst_peak_counts": inst_peak_counts,
-        "inst_peak_starts": inst_peak_starts,
-        "edges_cap": edges_cap,
-    }
     group_offs = {
         "atom_off": np.r_[0, np.cumsum(na)].astype(np.int64),
         "bond_off": np.r_[0, np.cumsum(nb)].astype(np.int64),
@@ -527,9 +289,9 @@ def pack_mol_scan_host(
     }
     mol_to_local = {int(m): idx for idx, m in enumerate(mols.tolist())}
     return HostPackedInstances(
-        buf_t=buf_t,
-        shape=shape,
-        meta=meta,
+        buf_t=host.buf_t,
+        shape=host.shape,
+        meta=host.meta,
         mols=mols,
         inst_to_mol=im,
         mol_to_local=mol_to_local,
@@ -543,28 +305,12 @@ def pack_mol_scan_host(
 
 
 def materialize_host_batch_to_device(
-    host: HostPackedInstances | PrepackedHostBatch,
+    host: InstanceBuffer | PrepackedHostBatch,
     device: torch.device,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict[str, Any]]:
     """Upload a CPU ``HostPackedInstances`` buffer to ``device`` and run ``gpumatch.expand`` + ``gpu_peak_features``."""
     h = host.molecules() if isinstance(host, PrepackedHostBatch) else host
-    buf_dev = h.buf_t.to(device, non_blocking=(device.type == "cuda"))
-    raw = h.shape.views(buf_dev)
-    batch, matching = gpumatch.expand(raw, h.shape)
-    if "peak_feat" not in batch:
-        s_peaks = raw["s_peaks"].long()
-        up_spec, _, up_valid, _ = gpumatch.segments(s_peaks, int(h.shape.upeaks))
-        up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
-        up_feat = gpu_peak_features(
-            raw["p_mz"].double(),
-            raw["p_w"].float(),
-            up_spec_pad,
-            raw["s_pmz"].double(),
-            s_peaks,
-        )
-        up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
-        batch["peak_feat"] = up_feat[matching["peak_u"].long()]
-    return batch, matching, h.meta
+    return h.to_device(device)
 
 
 def pack_subset_from_host_batch(
@@ -583,14 +329,7 @@ def pack_subset_from_host_batch(
     ``pack_mol_scan_instances(ms, spectra, sub_mc_rows, sub_scan_ids, device, edge_mult=edge_mult)``.
     """
     h = parent.molecules() if isinstance(parent, PrepackedHostBatch) else parent
-    i_mol_raw = np.asarray(sub_mc_rows, dtype=np.int64)
-    i_sid_raw = np.asarray(sub_scan_ids, dtype=np.int64)
-    n_inst = int(i_mol_raw.shape[0])
-    if n_inst == 0:
-        raise ValueError("pack_subset_from_host_batch requires at least 1 instance")
-
-    sub_mols, sub_im = first_unique(i_mol_raw)
-    unique_sids, isp = first_unique(i_sid_raw)
+    sub_mols, sub_im, unique_sids, isp = instance_indices(sub_mc_rows, sub_scan_ids)
     sub_nm = int(sub_mols.shape[0])
 
     m2l = h.mol_to_local
@@ -608,36 +347,9 @@ def pack_subset_from_host_batch(
     sub_nu = h.nu[local_idx]
     sub_nf = h.nf[local_idx]
 
-    sp_off = np.asarray(spectra.off)
-    npk = (sp_off[unique_sids + 1] - sp_off[unique_sids]).astype(np.int64)
-
-    shape, row, off, slot0, chunks_per_row, nr, n_chunks, edges_cap = _plan_ragged_host_layout(
-        sub_mols, sub_im, unique_sids, isp, sub_na, sub_nb, sub_nu, sub_nf, npk, n_inst=n_inst, edge_mult=edge_mult
+    sub_host, dst_gv = prepare_instance_buffer(
+        spectra, sub_mols, sub_im, unique_sids, isp, sub_na, sub_nb, sub_nu, sub_nf, edge_mult=edge_mult
     )
-    buf_t, _buf, v = _allocate_host_views(shape)
-    _populate_header_and_spectra(
-        v,
-        nm=sub_nm,
-        n_inst=n_inst,
-        nr=nr,
-        n_chunks=n_chunks,
-        row_len=shape.row_len,
-        row=row,
-        off=off,
-        na=sub_na,
-        nb=sub_nb,
-        nu=sub_nu,
-        nf=sub_nf,
-        slot0=slot0,
-        chunks_per_row=chunks_per_row,
-        spectra=spectra,
-        unique_sids=unique_sids,
-        npk=npk,
-        im=sub_im,
-        isp=isp,
-    )
-
-    dst_gv = gather_views(v)
     src_gv = h.mol_views
     src_offs = h.group_offs
     for name, group in GROUP_OF.items():
@@ -645,31 +357,6 @@ def pack_subset_from_host_batch(
         width = int(np.prod(col_shape)) if col_shape else 1
         _copy_rows(dst_gv[name].reshape(-1), src_gv[name].reshape(-1), src_offs[group], local_idx, width)
 
-    inst_peak_counts = npk[isp].astype(np.int64)
-    inst_peak_starts = np.cumsum(inst_peak_counts) - inst_peak_counts
-    meta = {
-        "shape": shape,
-        "n_inst": n_inst,
-        "unique_sids": unique_sids,
-        "inst_to_uspec": isp,
-        "inst_peak_counts": inst_peak_counts,
-        "inst_peak_starts": inst_peak_starts,
-        "edges_cap": edges_cap,
-    }
-    sub_host = HostPackedInstances(
-        buf_t=buf_t,
-        shape=shape,
-        meta=meta,
-        mols=sub_mols,
-        inst_to_mol=sub_im,
-        mol_to_local={},
-        na=sub_na,
-        nb=sub_nb,
-        nu=sub_nu,
-        nf=sub_nf,
-        group_offs={},
-        mol_views={},
-    )
     return materialize_host_batch_to_device(sub_host, device)
 
 

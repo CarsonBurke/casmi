@@ -478,6 +478,7 @@ def test_stage_v33_ast_closure_clean() -> None:
     assert "casmi/v33/serve_pipeline.py" in rels
     assert "casmi/v33/pass1.py" in rels
     assert "casmi/v33/pass1_io.py" in rels
+    assert "casmi/v33/instance_packing.py" in rels
     assert "casmi/v33/joint_forward_pairformer.py" in rels
     assert "casmi/v33/bilateral_pairformer.py" in rels
     assert "casmi/v33/forward_scoring.py" in rels

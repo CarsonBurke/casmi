@@ -87,7 +87,10 @@ def _hashes() -> dict[str, str]:
         _shard(True): "2fd4528a5e63691895f5f9a9a0f03da2942d3059ed5187892a24f68ab734d02d",
         _shard(False): "a98561123eaf2a95e84e9563084df6257ea8a1d19234b1c480f058ec28145268",
     }
-    modules = (ROOT / MODULE, ROOT / "src/casmi/v33/ion_index.py", Path(__file__).resolve())
+    modules = (
+        ROOT / MODULE, ROOT / "src/casmi/v33/ion_index.py",
+        ROOT / "src/casmi/v33/instance_packing.py", Path(__file__).resolve(),
+    )
     hashes = {p: _sha256(p) for p in (*modules, *expected)}
     for path, digest in expected.items():
         if hashes[path] != digest:

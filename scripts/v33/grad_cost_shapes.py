@@ -14,15 +14,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from casmi.e2s.kpack import first_unique  # noqa: E402
-from casmi.v33.async_pack import _plan_ragged_host_layout  # noqa: E402
 from casmi.v33.grad_budget import GradBudget  # noqa: E402
+from casmi.v33.instance_packing import plan_ragged_host_layout  # noqa: E402
 from scripts.v33 import profile_live as p  # noqa: E402
 
 
 def sizes(store, rows, ns, counts):
     mols, im = first_unique(np.repeat(rows, ns))
     na, nb, nu, nf = store.lookup(mols)
-    layout = _plan_ragged_host_layout(
+    layout = plan_ragged_host_layout(
         mols,
         im,
         np.arange(ns),
