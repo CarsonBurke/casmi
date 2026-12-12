@@ -12,9 +12,9 @@ Shared by both serving (``scripts/kaggle/run_v27_bayesian_serve.py``) and evalua
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -308,6 +308,82 @@ def _elem16_to_hill(counts: np.ndarray) -> str:
     return "".join(parts)
 
 
+class CuratedPriors(Mapping[bytes, tuple[bool, float]]):
+    """Immutable full-key lookup with a compact prefilter for entire mass windows.
+
+    Build only from visible priors. A zero bit rules out all keys with that
+    eight-byte prefix. A set bit never determines a hit, even for collisions.
+    At 24 bits the ~690k-key host catalogue needs 2 MiB of flags.
+    """
+
+    _HEAD = np.dtype([("prefix", "<u8"), ("rest", "V6")])
+
+    def __init__(self, priors: Mapping[str, tuple[bool, float]]):
+        self._lookup = {k.encode("ascii", errors="ignore"): v for k, v in priors.items() if k}
+        # Scale the bitmap for tiny or alternate catalogues. All construction
+        # and reads use unsigned operations, including the wraparound product.
+        self._shift = 64 - min(24, max(8, (len(self._lookup) * 24).bit_length()))
+        self._bits = np.zeros(1 << (61 - self._shift), dtype=np.uint8)
+        head = np.fromiter(self._lookup, "S8", count=len(self._lookup)).view("<u8")
+        byte, mask = self._positions(head)
+        np.bitwise_or.at(self._bits, byte, mask)
+
+    def __len__(self):
+        return len(self._lookup)
+
+    def __getitem__(self, key):
+        return self._lookup[key]
+
+    def __iter__(self):
+        return iter(self._lookup)
+
+    def get(self, key, default=None):
+        return self._lookup.get(key, default)
+
+    def _positions(self, head):
+        h = (head * np.uint64(0x9E3779B97F4A7C15)) >> self._shift
+        return h >> 3, np.left_shift(np.uint8(1), (h & 7).astype(np.uint8))
+
+    def possible(self, iks: np.ndarray) -> np.ndarray:
+        byte, mask = self._positions(iks.view(self._HEAD)["prefix"])
+        return (self._bits[byte] & mask) != 0
+
+
+def curated_window(ik_map, iks, flags, rows):
+    """Return the sparse prior/NP union using the original compact row ordinals."""
+    iks = np.asarray(iks)
+    np_mask = (flags & 6) != 0
+    if not ik_map:
+        locs = np.flatnonzero(np_mask)
+        return dict.fromkeys(rows[locs].tolist(), (True, 1.0))
+    if isinstance(ik_map, CuratedPriors) and iks.dtype == np.dtype("S14"):
+        locs = np.flatnonzero(np_mask | ik_map.possible(iks))
+    else:
+        locs = np.arange(len(iks))
+    out = {}
+    for row, ik, is_np in zip(rows[locs].tolist(), iks[locs].tolist(), np_mask[locs].tolist(), strict=True):
+        hit = ik_map.get(bytes(ik))
+        if hit is not None:
+            out[row] = (hit[0] or is_np, max(hit[1], 1.0 if is_np else 0.0))
+        elif is_np:
+            out[row] = (True, 1.0)
+    return out
+
+
+def window_key_hints(rows: np.ndarray, kr, kv):
+    """One sparse-index search for all selected rows, including compacted catalogues."""
+    if kr is None or kv is None or not kr.size:
+        return {}
+    positions = np.searchsorted(kr, rows)
+    valid = positions < kr.size
+    rows, positions = rows[valid], positions[valid]
+    hit = kr[positions] == rows
+    return {
+        r: bytes(k).decode("ascii", errors="ignore")
+        for r, k in zip(rows[hit].tolist(), kv[positions[hit]].tolist(), strict=True)
+    }
+
+
 def retrieve_alt_hypothesis_rows(
     wholedb: Any,
     hyp: PrecursorHypothesis,
@@ -415,24 +491,22 @@ def retrieve_alt_hypothesis_rows(
     w_np = w["in_np_db"]
     w_nc = w["log1p_n_curated"]
 
-    curated_meta: dict[int, tuple[bool, float]] = {}
-    excl_set: set[int] = set()
-    for i in range(m_kept):
-        r_abs = int(kept_abs[i])
-        ik_b = bytes(iks_kept[i])
-        if exclude_row_fn is not None and exclude_row_fn(r_abs, ik_b):
-            excl_set.add(r_abs)
-            score[i] = -np.inf
-            continue
-        if seen_rows is not None and r_abs in seen_rows:
-            score[i] = -np.inf
-            continue
-        hit = ik_map.get(ik_b) if ik_map else None
-        is_np_flag = (int(fl_kept[i]) & 6) != 0
-        if hit is not None or is_np_flag:
-            is_np_v = (hit[0] if hit is not None else False) or is_np_flag
-            nc_v = max(hit[1] if hit is not None else 0.0, 1.0 if is_np_flag else 0.0)
-            curated_meta[r_abs] = (is_np_v, nc_v)
+    if exclude_row_fn is not None:
+        for i, (row, key) in enumerate(zip(kept_abs.tolist(), iks_kept.tolist(), strict=True)):
+            if exclude_row_fn(row, bytes(key)):
+                score[i] = -np.inf
+    if seen_rows:
+        # Element filters may introduce holes. Only actual matches are excluded.
+        seen = np.fromiter((r for r in seen_rows if r_start <= r < r_end), dtype=np.int64)
+        idx = np.searchsorted(kept_abs, seen)
+        valid = idx < m_kept
+        idx, seen = idx[valid], seen[valid]
+        score[idx[kept_abs[idx] == seen]] = -np.inf
+    curated_meta = curated_window(ik_map, iks_kept, fl_kept, kept_abs)
+    if curated_meta:
+        selected = np.fromiter(curated_meta, dtype=np.int64)
+        locs = np.searchsorted(kept_abs, selected) if hyp.elem_filter is not None else selected - r_start
+        for i, (is_np_v, nc_v) in zip(locs.tolist(), curated_meta.values(), strict=True):
             score[i] += w_cur + (w_np if is_np_v else 0.0) + w_nc * math.log1p(max(0.0, float(nc_v)))
 
     # 4. Select top k_cap deduplicated by metric_key
@@ -450,6 +524,7 @@ def retrieve_alt_hypothesis_rows(
     ik_to_mk = curated.ik14_to_mk if curated is not None else {}
     kr = key_rows if key_rows is not None else getattr(wholedb, "key_rows", None)
     kv = key_vals if key_vals is not None else getattr(wholedb, "key_vals", None)
+    hints = window_key_hints(kept_abs[top_i], kr, kv)
     formulas_cache: dict[int, str] = {}
 
     out: list[dict[str, Any]] = []
@@ -459,17 +534,13 @@ def retrieve_alt_hypothesis_rows(
         if len(out) >= k_cap:
             break
         r_abs = int(kept_abs[i_val])
-        if r_abs in excl_set or (seen_rows is not None and r_abs in seen_rows):
+        if seen_rows is not None and r_abs in seen_rows:
             continue
         smi = wholedb._read_smiles(r_abs)
         if not smi:
             continue
         ik_str = bytes(iks_kept[i_val]).decode("ascii", errors="ignore").strip()
-        mk_hint = ""
-        if kr is not None and kv is not None and kr.size > 0:
-            pos = int(np.searchsorted(kr, r_abs))
-            if pos < kr.size and int(kr[pos]) == r_abs:
-                mk_hint = bytes(kv[pos]).decode("ascii", errors="ignore").strip()
+        mk_hint = hints.get(r_abs, "").strip()
         mk_resolved = (mk_hint or ik_to_mk.get(ik_str, "") or ik_str)[:14]
         if not mk_resolved and mk_fn is not None:
             mk_resolved = (mk_fn(smi) or "")[:14]

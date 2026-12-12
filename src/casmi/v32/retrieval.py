@@ -29,10 +29,13 @@ from casmi.physics.sirius_formula_dp import (
 )
 from casmi.retrieval import a1_context as a1
 from casmi.retrieval.precursor_hypotheses import (
+    CuratedPriors,
     PrecursorHypConfig,
+    curated_window,
     generate_precursor_hypotheses,
     retrieve_alt_hypothesis_rows,
     tag_declared_candidate,
+    window_key_hints,
 )
 from casmi.retrieval.spec2fp_window import (
     QuerySpec2FPEncoding,
@@ -975,9 +978,7 @@ class CuratedCatalogue:
     ) -> None:
         self.prior_by_mk = prior_by_mk
         self.prior_by_ik14 = prior_by_ik14
-        self.prior_by_ik14_bytes: dict[bytes, tuple[bool, float]] = {
-            k.encode("ascii", errors="ignore"): v for k, v in prior_by_ik14.items() if k
-        }
+        self.prior_by_ik14_bytes = CuratedPriors(prior_by_ik14)
         self.ik14_to_mk: dict[str, str] = dict(ik14_to_mk) if ik14_to_mk is not None else {}
         self.missing_masses = missing_masses
         self.missing_rows = missing_rows
@@ -1265,6 +1266,9 @@ class WholeDBRetriever:
         self._deletion: _RowDeletion | None = None
         self._u8_to_count = np.expm1(np.arange(256, dtype=np.float64) / 255.0 * 15.0)
         self._u8_to_count[0] = 0.0
+        self._literature = 0.06 * np.log1p(np.minimum(self._u8_to_count, 10000.0))
+        short = np.log1p(np.minimum(self._u8_to_count, 50.0))
+        self._synonyms, self._cids = 0.65 * short, 0.51 * short
 
     @classmethod
     def load(
@@ -1388,10 +1392,7 @@ class WholeDBRetriever:
         if m == 0 or self.a1_u8 is None:
             return np.zeros(m, dtype=np.float64)
         u = np.asarray(self.a1_u8[r_start:r_end], dtype=np.uint8)
-        lit = np.log1p(np.minimum(self._u8_to_count[u[:, 0]], 10000.0))
-        syn = np.log1p(np.minimum(self._u8_to_count[u[:, 1]], 50.0))
-        cid = np.log1p(np.minimum(self._u8_to_count[u[:, 3]], 50.0))
-        return 0.06 * lit + 0.65 * syn + 0.51 * cid
+        return self._literature[u[:, 0]] + self._synonyms[u[:, 1]] + self._cids[u[:, 3]]
 
     def query_spec2fp_op_mass_seeds(
         self,
@@ -1617,7 +1618,8 @@ class WholeDBRetriever:
             return []
 
         gf_slice = np.asarray(self.group_formula[g_lo:g_hi], dtype=np.int16)
-        n_iso = (self.group_off[g_lo + 1 : g_hi + 1] - self.group_off[g_lo:g_hi]).astype(np.int64)
+        g_off = np.asarray(self.group_off[g_lo : g_hi + 1], dtype=np.int64)
+        n_iso = np.diff(g_off)
         formulas_str = [elem16_to_hill(gf_slice[i]) for i in range(n_groups)]
         g_masses = np.asarray(self.group_mass[g_lo:g_hi], dtype=np.float64)
 
@@ -1688,33 +1690,15 @@ class WholeDBRetriever:
             ppm_err = (g_masses - nm) / max(nm, 1.0) * 1e6
             log_p_ppm_group = -0.5 * (ppm_err / max(float(sigma_ppm), 0.5)) ** 2
 
-        curated_meta_by_row: dict[int, tuple[bool, float]] = {}
-        ik_map = curated.prior_by_ik14_bytes
-        for gl in range(n_groups):
-            r0 = int(self.group_off[g_lo + gl])
-            r1 = int(self.group_off[g_lo + gl + 1])
-            if r1 <= r0:
-                continue
-            fl = np.asarray(self.flags[r0:r1], dtype=np.uint8)
-            iks = self.ik14[r0:r1]
-            if ik_map:
-                for off_i in range(r1 - r0):
-                    hit = ik_map.get(bytes(iks[off_i]))
-                    is_np_flag = (int(fl[off_i]) & 6) != 0
-                    if hit is not None or is_np_flag:
-                        curated_meta_by_row[r0 + off_i] = (
-                            (hit[0] if hit is not None else False) or is_np_flag,
-                            max(hit[1] if hit is not None else 0.0, 1.0 if is_np_flag else 0.0),
-                        )
-            else:
-                for off_i in np.flatnonzero((fl & 6) != 0).tolist():
-                    curated_meta_by_row[r0 + off_i] = (True, 1.0)
-
-        r_start = int(self.group_off[g_lo])
-        r_end = int(self.group_off[g_hi])
+        r_start, r_end = int(g_off[0]), int(g_off[-1])
         m_win = r_end - r_start
         if m_win <= 0:
             return []
+        iks = np.asarray(self.ik14[r_start:r_end])
+        flags = np.asarray(self.flags[r_start:r_end], dtype=np.uint8)
+        curated_meta_by_row = curated_window(
+            curated.prior_by_ik14_bytes, iks, flags, np.arange(r_start, r_end, dtype=np.int64)
+        )
 
         s_ret_window: np.ndarray | None = None
         if spec2fp_scorer is not None and spec2fp_enc is not None and self.fp_u64 is not None:
@@ -1739,7 +1723,7 @@ class WholeDBRetriever:
                 s_ana_m, s_ana_x = tanimoto_sim_weighted_and_max(cand_fp, cand_pop, nb_fp_u64, nb_fp_pop, nb_sims)
                 s_ana_window = 0.5 * np.where(np.isfinite(s_ana_m), s_ana_m, 0.0) + 0.5 * np.where(np.isfinite(s_ana_x), s_ana_x, 0.0)
             else:
-                g_lens = np.maximum(0, np.diff(np.asarray(self.group_off[g_lo : g_hi + 1], dtype=np.int64)))
+                g_lens = np.maximum(0, n_iso)
                 pre_sc = (
                     (np.asarray(s_ret_window, dtype=np.float64) if s_ret_window is not None else 0.0)
                     + 0.6 * np.repeat(np.clip(log_p_dp_group, -14.0, 0.0), g_lens)
@@ -1755,14 +1739,14 @@ class WholeDBRetriever:
         all_items = stage1_window_select(
             r_start=r_start,
             r_end=r_end,
-            group_off_window=np.asarray(self.group_off[g_lo : g_hi + 1], dtype=np.int64),
+            group_off_window=g_off,
             a1_prior_window=a1_prior_window,
             curated_meta_by_row=curated_meta_by_row,
             s_ret_window=s_ret_window,
             log_p_dp_group=log_p_dp_group,
             log_p_ppm_group=log_p_ppm_group,
             s_ana_window=s_ana_window,
-            ik14_window=self.ik14[r_start:r_end],
+            ik14_window=iks,
             ik14_to_mk=curated.ik14_to_mk,
             read_smiles_fn=self._read_smiles,
             mk_fn=mk_fn,
@@ -1773,16 +1757,24 @@ class WholeDBRetriever:
         )
 
         out: list[dict[str, Any]] = []
-        for r_abs, gl, is_np_v, nc_v, s_ret_v in all_items:
-            smi = self._read_smiles(r_abs)
+        if not all_items:
+            return out
+        ids = np.fromiter((row[0] for row in all_items), dtype=np.int64, count=len(all_items))
+        hints = window_key_hints(ids, self.key_rows, self.key_vals)
+        # Transform compact to physical ordinals once. Keep the heap mapped,
+        # touching only the byte ranges for the selected literal spellings.
+        physical = self._deletion.source(ids) if self._deletion is not None else ids
+        starts, ends = self.smiles_off[physical].tolist(), self.smiles_off[physical + 1].tolist()
+        heap = memoryview(self.smiles_heap)
+        priors = None
+        if self.a1_context is None and self.a1_u8 is not None and r_end <= self.a1_u8.shape[0]:
+            priors = np.asarray(self.a1_u8[ids])
+        for i, (r_abs, gl, is_np_v, nc_v, s_ret_v) in enumerate(all_items):
+            smi = bytes(heap[starts[i] : ends[i]]).decode("ascii", errors="ignore")
             if not smi:
                 continue
-            ik_str = bytes(self.ik14[r_abs]).decode("ascii", errors="ignore")
-            mk_hint = ""
-            if self.key_rows is not None and self.key_vals is not None and self.key_rows.size > 0:
-                pos = int(np.searchsorted(self.key_rows, r_abs))
-                if pos < self.key_rows.size and int(self.key_rows[pos]) == r_abs:
-                    mk_hint = bytes(self.key_vals[pos]).decode("ascii", errors="ignore")
+            ik_str = bytes(iks[r_abs - r_start]).decode("ascii", errors="ignore")
+            mk_hint = hints.get(r_abs, "")
             mk_resolved = (mk_hint or curated.ik14_to_mk.get(ik_str, "") or ik_str)[:14]
             pc_lit = 0.0
             syn = 0.0
@@ -1792,7 +1784,7 @@ class WholeDBRetriever:
             in_coco = 0.0
             in_lot = 0.0
             if self.a1_context is None and self.a1_u8 is not None and r_abs < self.a1_u8.shape[0]:
-                u = self.a1_u8[r_abs]
+                u = priors[i] if priors is not None else self.a1_u8[r_abs]
                 pc_lit = float(self._u8_to_count[int(u[0])])
                 syn = float(self._u8_to_count[int(u[1])])
                 patents = float(self._u8_to_count[int(u[2])]) if len(u) > 2 else 0.0
@@ -1807,7 +1799,7 @@ class WholeDBRetriever:
                 "metric_key": mk_resolved,
                 "ik14": ik_str,
                 "formula": formulas_str[gl],
-                "exact_mass": float(self.group_mass[g_lo + gl]),
+                "exact_mass": float(g_masses[gl]),
                 "in_coconut_or_lotus": 1.0 if is_np_v else 0.0,
                 "in_coconut": in_coco,
                 "in_lotus": in_lot,
