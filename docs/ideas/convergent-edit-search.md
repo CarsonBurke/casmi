@@ -157,3 +157,9 @@ Failure locus: objective
 [Training the global graph posterior](../experiments/2026-12-12_discovery_novel-graph.md) compares the product of every legal edit with every rival. Use ion opportunities, topology and donor density in the same direct likelihood while withholding all appearances of each query family from its estimators.
 
 Failure locus: pending
+
+### 2026-12-12: Public donor reconstruction under the calibrated deployment inverse
+
+[40828/54](../experiments/2026-12-12_discovery_live-donors.md) reached 1,303,656 unlisted placements across 2,283 exposed owners before physical acquisition. Requiring exact shared digests after an invariant screen and compressing pending words reduced peak anonymous memory from an interrupted 7.8 GiB to 2.75 GiB. The 40777 sampled owner and 40803 visible control projections were unchanged. The active 284,804 pre-spelling slots retain all unspent prior mass in their normalization.
+
+Failure locus: pending. This proves deployment mechanics. The joint reader still has to recover true unlisted structures without demoting indexed answers.

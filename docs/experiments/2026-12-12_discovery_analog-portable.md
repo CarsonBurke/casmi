@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-portable
-status: running
-result: unknown
+status: completed
+result: "40724/60/64. Roundtrip exact on 423,178 FIT fragments. Sparse closure on 5,454,991,157 legal actions, 174,438,521 finite 40125 logits on two exposed panels (18.06% active)."
 topics: generation, writer, inverse, dev-panels, kaggle-serving
 code: scripts/discovery/analog_memory_portable*.py, src/casmi/inverse/analog_memory_portable*.py
 scratch: data/tmp/discovery_analog_portable_20261212/
@@ -36,3 +36,7 @@ plan.json 1021ad54b35d2c02bc39f6bf71d3311e134b0c0e8d48998c05e9f0016097a087 close
 ### 2026-12-12 · 40764 balanced cap projection
 
 [Receipt](../../data/tmp/discovery_analog_portable_20261212/caps.json) records 174,438,521 active finite prices in [−16.164,19.097] at 40125 on the two exposed roles. Projection 3.877s, 1.629 GiB device reserved, 9.933 process CPU-s, 3.117 GiB RSS/2.294 GiB anonymous. Published SHA 05cd7cef5b2b389de3eeb00755cc6879b83810a16e5470395bb11c4164cacda0. This is a diagnostic input only.
+
+### 2026-12-12 · Downstream check
+
+[40871 and 40882/83](2026-12-12_discovery_portable-c.md) compare all 437,373 native visible exposures and 83,618 sampled original-policy offers. The full 40125 diagnostic now uses those sparse addresses. [40894/93](2026-12-12_discovery_writer-balanced-grade.md) measured competition with catalogue and public-parent proposals. Visible issue is tracked separately in [observed writer](2026-12-12_discovery_observed-writer.md).

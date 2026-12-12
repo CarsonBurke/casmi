@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: portable-c
-status: running
-result: unknown
+status: completed
+result: "40882/83 40125 portable C, 64 sampled exposed owners. Exact membership on 83,618 offers, all 7,852 selected certificates matched, max log-price drift 3.55e−15. 40871 all 437,373 visible native scores exact."
 topics: generation, writer, inverse, kaggle-serving
 code: scripts/discovery/observed_writer_c*.py, tests/test_observed_writer_c.py
 scratch: data/tmp/discovery_portable_c_20261212/
@@ -24,3 +24,25 @@ Rank per role under one CPU 4 GiB 43s .003–.007 CPU-h and 2.3 GiB RSS/1.8 anon
 ### 2026-12-12 · Bounded deployment projection
 
 The live scorer now accumulates packed products in a single 8192 × 1152-byte buffer, then scatters each response to its private request. It no longer holds all individual blocks plus their full concatenation. Verify split formulas and repeated recipients in fixtures, then compare every 40852 visible response in newly streamed order against the frozen original native outputs. Exact FP32 parity expected under the same batch boundaries, equivalent physical axes and identical sorted participating owners. No graph reconstruction or repeated production search. One GPU, 2 CPU 3 GiB host and 4 GiB device 29s, .003 CPU-h and 2 active GPU-s expected, RSS 2 GiB and anonymous 1.4 GiB vs .001 CPU-h/.1 GPU-s/.9 GiB imports, one measured query and model plus one tile.
+
+### 2026-12-12 · Independent menus and parity
+
+Each rank receipt binds the exact proposal dictionary and earlier receipts. Delivery under [discovery_portable_c_20261212](../../data/tmp/discovery_portable_c_20261212/) consists of those receipts plus proposals.npz per role, raw int32 certificates with int64 offsets, one-based index with zero padding, formula, native, before and zero gain. No seeds, visible inputs, role files or score tapes go inside the [deployment closure](../../scripts/discovery/observed_writer_c_stage.py). The 40125 gate supplies late orders over the full native evidence prefix for generation and products orders for the concurrent catalogue. This intentionally changes the upstream state from 40684.
+
+| Input | Build, score, rank | Distinct graphs | Listed | Offers | Acquired before spelling | Distinct acquired |
+|---|---|---:|---:|---:|---:|---:|
+| [History](../../data/tmp/discovery_portable_c_20261212/history/rank.json) | 40822/37/48 | 1,251,339 | 13,829 | 1,254,320 | 107,988 | 107,876 |
+| [Prospective](../../data/tmp/discovery_portable_c_20261212/prospective/rank.json) | 40833/51/56 | 1,598,729 | 24,150 | 1,601,898 | 177,569 | 177,364 |
+| [Visible deployment](../../data/tmp/discovery_portable_c_20261212/test/rank.json) | 40843/52/57 | 436,900 | 4,986 | 437,373 | 51,200 | 51,196 |
+
+40833 verified another 18,852 choices in 128 requests and 24,607 matched fingerprints. 40867 four unit tests passed. [40882](../../data/tmp/discovery_portable_c_20261212/history/check.json) and [40883](../../data/tmp/discovery_portable_c_20261212/prospective/check.json) sampled 32 owners each, including two empty prospective owners. Old full catalogue membership and original raw calibrated competition on the same balanced offers independently recovered all 414/50,818 and 482/32,800 exact exclusions, the 4,096 and 3,756 complete ordered selected certificates and native values. Largest branch-6 relative log-price gaps 1.78e−15 and 3.55e−15. Mass equality on every unselected path was not separately measured. [40871](../../data/tmp/discovery_portable_c_20261212/test/stream.json) reproduced 437,373 of 437,373 native FP32 outputs bitwise in 2.60s with a single 9 MiB staging buffer. No answer keys, grades or promotion.
+
+Remaining costs as process CPU-s / RSS / scope anonymous GiB. Builds prospective 84.29/3.27/2.81, visible 28.37/2.06/1.51. Native prospective 8.45/3.53/1.22 and visible 5.49/2.20/1.13, device 1.63/1.56 GiB reserved. Ranks in table order 6.08/1.51/1.03, 6.27/1.57/1.06 and 4.71/1.15/.65. Independent checks 9.69/2.03/1.13 and 11.24/2.24/1.28. Stream check 7.06/2.10/1.14, 1.56 GiB device. Temporary fingerprint tiles, proposal ledgers, native arrays, requests and test cap scratch removed after these checks. Reissue with scripts.discovery.observed_writer_c_issue prepare, test-only caps, build, score, rank under a fresh root with new matching receipt pins. The complete visible mounted rehearsal belongs to [observed-writer](2026-12-12_discovery_observed-writer.md).
+
+### 2026-12-12 · 40885 strict check and isolation of the changed channel
+
+The first isolated full writer test reported 592 unequal before values among 51,200 C positions with every identity, raw, native and acquired order identical. Its verifier saved counts only. Hypothesis is DB entropy via a long FP64 dot in two BLAS workers at 40807 vs one in the mounted service, while the rank projection was single-threaded both times. Rehearse C only in the signed isolated script using the 40378 native and authenticated visible early covariates, hold all measured quantities and legal decisions fixed, and swap the BLAS thread count for the DB summary alone. Predict 592 positions changed at one thread, zero at two, maximum log-price gap below 1e−10. Retain both price arrays and the owner-slot contrasts. No labels. Mixed live path 4 CPU 5 GiB host and 4 GiB device 112s cap via gpuscope. 40885 spent 33.47s on this stage. Including cold installation, raw measurement, early late-prefix read and both reductions predict .018 CPU-h, 5 active GPU-s, 3.1 GiB anonymous and 4.2 RSS, 2.3 device vs .005 CPU-h/.5 GPU-s dense floor for one pass on 436,900 structures and the 423,178 fragment vocabulary, 1.5 GiB for environment, inventory and stream. Reuse all catalogue encoder outputs and perform one graph synthesis since its scratch was retired.
+
+### 2026-12-12 · 40916 BLAS reduction isolated
+
+[40916 receipt](../../data/tmp/discovery_portable_c_20261212/test/rounding.json) 208d83e8712415b7f85ec2c932d0d26057c97a5af3e338f335fbebd76e29a3f0, [three price tapes](../../data/tmp/discovery_portable_c_20261212/test/rounding.npz) e76a21f83e771d780abf7810f8ef212089462a4465e5ac9daa220132b1a3136a. [Isolated replay](../../scripts/discovery/observed_writer_c_rounding.py) used the same signed release as 40885 and 40378 native values. Changing only the BLAS thread count for the catalogue summary changed 131 of 3,200 entropy values by ≤3.553e−15. All five remaining statistics, route requests, picked structures, native energies and acquisition addresses agreed exactly. One thread reproduced 592 unequal prices on 9 owners against the saved 40857 tape, max 1.776e−15, RMS 1.803e−16 over all 51,200 positions. Two threads there alone recovered 40857 exactly. 40885 saved counts only. These tapes are the controlled replay. 53.69 CPU-s, 3.97 GiB RSS, 3.12 anonymous, 1.49 device reserved. Use one BLAS thread also for the preparation job on future releases to match the deployed reduction.

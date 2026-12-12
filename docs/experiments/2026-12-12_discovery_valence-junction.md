@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: valence-junction
-status: running
-result: unknown
+status: completed
+result: "40877 1,790 genuine supplied FIT. Generated RR .10331→.13977 [Δ+.02463,+.04829]. At .15 prior, .04644 [+.03669,.05619] vs DB, 23 firsts and 0 firsts lost on 1,539 matched intact controls (Δ−.00255)."
 topics: generation, writer, c3-absent-truth, training-recipe, eval-protocol
 code: scripts/discovery/valence_junction*.py, tests/test_discovery_valence_junction*.py
 scratch: data/tmp/discovery_valence_junction_20261212/
@@ -30,3 +30,20 @@ GPU priority 2, 2 CPUs, 3 GiB host 3 GiB device 33s, .004 CPU-h and 5–14 GPU-s
 ### 2026-12-12 · Held odds and ambiguity volume
 
 40861 passed three fixtures, .49 GiB anonymous. [40864 held](../../data/tmp/discovery_valence_junction_20261212/held.json) c7c69c5e, 514/551/566/531 fitted on partner folds, 864/790/806/869 held, 36/36/36/32 steps. First-fold loss and gradient error per observation versus autograd ≤1.19e−7. 11.1s lease, 10.90 CPU-s, 2.26 GiB mapped RSS and 1.60 GiB anonymous, 1.08 GiB card. Only .05 busy share due to imports and optimizer launch overhead at a few hundred cases per fold. No more GPU fits of this tiny line without batching. [40872 new aliases](../../data/tmp/discovery_valence_junction_20261212/volume.json) 81ad00e2, 5.85 CPU-s 1.75 GiB RSS, 1.09 GiB anonymous. 404 generated, 160 catalogue lookups among 657 new ambiguous cells. Keep registered cost, .005 CPU-h over floor .003 CPU-h including 40787 real profile and one grade.
+
+### 2026-12-12 · Held-family results
+
+[40877 grade](../../data/tmp/discovery_valence_junction_20261212/grade/grade.json) 46f0ea4f, 14.18 CPU-s, 1.73 GiB process RSS, 1.19 anonymous and 3.80 including cache pages. 270 additional aliases, zero invalid generated keys, identical 40800 direct grades after adding these aliases. 8,192 whole-family draws with simultaneous 95% intervals over 11 merged and 4 generated-only RR contrasts per stratum. Duplicates of catalogue drawings remain at their original price when merged and are unavailable when scoring just the posterior proposals. Thus the alone comparison below uses only unlisted recipients, who cannot have the catalogue as their true answer.
+
+| Law | 1,790 unlisted alone | Merged | First / paid | Outside W 1,118 merged | Outside W,H 962 merged | Matched 1,539 genuine merged | 1,539 intact merged |
+|---|---|---|---|---|---|---|---|
+| Catalogue | 0 | 0 | 0 / 0 | 0 | 0 | 0 | .51224 |
+| Raw direct | .10331 | .10327 | 110 / 473 | .08059 | .08394 | .10189 | .13942 |
+| Native calibration | .10948 | .03348 | 16 / 295 | .02817 | .02980 | .03163 | .51021 |
+| Add chemistry | .13322 | .04356 | | .03685 | .03934 | .04029 | .50940 |
+| Add products only | .11770 | .03596 | | .02973 | .03131 | .03371 | .51007 |
+| Both .15 | .13977 | .04644 | 23 / 375 | .03906 | .04172 | .04438 | .50969 |
+| Both .025 | .13977 | .02163 | 6 / 237 | .01654 | .01757 | .01929 | .51198 |
+| Both .30 | .13977 | .06361 | 40 / 418 | .05341 | .05718 | .05925 | .50197 |
+
+Generated-only both vs raw +.03646 [.02463,.04829], 161 firsts instead of 110, 539 paid instead of 473 at identical 623 reachable drawings. Adding chemistry conditional on ion evidence gave +.02207 [.01158,.03255], adding products conditional on chemistry +.00655 [.00111,.01199]. Merged primary .15 vs native calibration on genuine +.01296 [.00802,.01789], intact −.00051 [−.00185,+.00082]. Merged vs intact catalogue −.00255 [−.00381,−.00128], no firsts lost, 15 net fewer paid. On 962 outside W,H .04172 [.02809,.05536], 15 firsts, 166 paid. This falls short of the absolute forecast, especially with catalogue competition. Source calibration and proposal ordering measure different problems. The matched indexed population is selected, and two same-formula donor halves cannot license an inference about the unmeasured prevalence. Existing deployed C already has its own splice correction, so chemistry transfer needs direct comparison.

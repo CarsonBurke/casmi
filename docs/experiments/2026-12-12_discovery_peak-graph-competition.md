@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: peak-graph-competition
-status: running
-result: unknown
+status: completed
+result: "40858,40901,40905. 16.86M attention on E180 651 held retained within RR .90789→.91197 (+.00408 [−.00137,+.00999]). Prospective +.00373, historical +.00046. Later passes overfit."
 topics: inverse, neural-ranker, architecture, e180, eval-protocol
 code: scripts/discovery/peak_graph_marks.py, src/casmi/inverse/peak_graph_competition.py
 scratch: data/tmp/discovery_peak_graph_competition_20261212/
@@ -44,3 +44,22 @@ Before issue, freeze three comparisons. Learned residual vs exact 40515/16 scala
 ### 2026-12-12 · External review
 
 Red team identified all-masked rows can make attention undefined. At issuance preserve exact control on rows lacking peaks or offers and count them, without changing the denominator. Price input cast to float32 as on FIT, scores added in float64. Training telemetry first and RR use a strict greater count that can overcredit ties. Selection uses NLL only and the grading code uses published tie definitions. 40815 held source f6a36c3d before tolerance update, FIT 5ad8b106 afterwards. Run expanded fixtures at same cost.
+
+### 2026-12-12 · Capacity fits training errors, little evidence of transfer from pooled roots
+
+[40858 training](../../data/tmp/discovery_peak_graph_competition_20261212/train.json) epoch two selected, epoch seven stopped. 165.14s, 169.32 CPU-s, 4.11 GiB RSS and 8.85 GiB reserved. Validation NLL fell .60838 to .60716 then rose .62899, .73044, .75820, 1.02762, 1.11997. Training NLL .62645 to .19770. 40873 four fixtures passed. [40901 issue](../../data/tmp/discovery_peak_graph_competition_20261212/issue.json) 0/845 and 26/1,438 no joint peak-and-candidate support, control preserved. 10.93 CPU-s, 3.12 GiB RSS, .94 device. [40905 signed grade](../../data/tmp/discovery_peak_graph_competition_20261212/grade.json) SHA 9442cb74522c9e09e9a49e6b32cbc419a0aba36d5330c900dd3742639c9a988b, 24.75 CPU-s 2.91 GiB RSS.
+
+| Population | 40469 RR | 40858 RR | Δ 95% simultaneous |
+|---|---:|---:|---|
+| Enveda-180 retained conditional within 651 | .907889 | .911965 | +.00408 [−.00271,+.01086] |
+| All Enveda-180 700 | .844337 | .848128 | descriptive |
+| Prospective 1,438 | .757743 | .761470 | +.00373 [−.00187,+.00932] |
+| Historical .85/.15, 845 | .545285 | .545742 | +.00046 [−.00649,+.00741] |
+| Historical v13_C2_np 381 | .577503 | .575971 | descriptive |
+| Prospective NP examples 38 | .753520 | .744511 | descriptive |
+| Historical N-free O≥4 251 | .408547 | .407618 | descriptive |
+| Prospective N-free O≥4 90 | .518757 | .527150 | descriptive |
+
+Enveda-180 retained pointwise [−.00137,+.00999]. Firsts 553→559, paid 649→649, conditional structure NLL .456807→.456111. The .925 target is above this comparison's interval. Removing marked intensities at fixed weights reduces historical/prospective RR .00807 [.00166,.01447] and .00679 [.00163,.01194] simultaneous. Removing the learned site dictionary leaves .55026/.75879. These erasures retain the physical 40469 prior, and site count remains. They are sensitivity checks with changed input distributions. No release justified. Most of the remaining benefit from more training applies only to familiar chemistry, consistent with graph recognition or overfitting acquisition-specific assignments. A graph-only explanation cannot be distinguished by this study.
+
+The preceding [training replay](2026-12-12_discovery_reader-fit-gap.md) established room to learn on FIT, conditional on a small physical reader. It did not establish that unconstrained peak and root attention can generalize. [Directed site response](2026-12-12_discovery_directed-peak-competition.md) separates peak-local evidence from graph-level preference.

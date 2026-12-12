@@ -325,3 +325,27 @@ Failure locus: pending
 [40818](../experiments/2026-12-12_discovery_reference-scalar.md) found +.00477 RR@25 from independent alternate references over the physical reader, just +.00032 from including measured keys discarded before 128. Direct application lost .00528 on historical controls despite improving .09732 among 34 with the correct reference.
 
 Failure locus: inputs, comparison. The number of eligible donors varies strongly by source. Neither evidence against true reference absence nor a conservative cap alone resolves close isomers or characterizes production access.
+
+### 2026-12-12: Production-only measured reference coverage
+
+[40850 and 40865](../experiments/2026-12-12_discovery_reference-production.md) verified 228,764 public keys on a 2.64 GB mount and 22.63 s cold matching on visible inputs. 361 of 400 had at least one veto. Expanding beyond the reader changed thousands of lower ranks without additional firsts.
+
+Failure locus: comparison. This independent production source contains training identities excluded by the development protocol, so no paired offline utility grade belongs to that package.
+
+### 2026-12-12: Portable completion branch
+
+[Portable C](../experiments/2026-12-12_discovery_portable-c.md) reuses the learned branch vocabulary for fresh raw compositions. All 7,852 sampled retained proposals matched the original selector. All 437,373 visible native scores matched under streaming. [Balanced grade](../experiments/2026-12-12_discovery_writer-balanced-grade.md) measures the resulting competition including the donor branch.
+
+Failure locus: none
+
+### 2026-12-12: Reissue both proposal sources under production retrieval
+
+[40894/93](../experiments/2026-12-12_discovery_writer-balanced-grade.md) with 40125 plus D and the 40469 scalar recovered 26 new historical firsts, zero lost, and nine new prospective firsts, two lost. Completion C found all five prospective firsts with known composition, disjoint reconstruction W all four outside the known inventory. W shifted prospective tims RR by −.000012 over C. All 15 firsts among the deliberately masked historical NP came through W.
+
+Failure locus: inputs, comparison. Only 22/89 naturally unlisted owners reached the first 25. The contribution of W under unknown chemistry and acquisition frequencies remains unresolved.
+
+### 2026-12-12: Portable completion and reconstruction
+
+[40760/64](../experiments/2026-12-12_discovery_analog-portable.md) represented 5.455 billion legal actions via shared encodings and sparse active addresses. [40885/88 and 40923](../experiments/2026-12-12_discovery_observed-writer.md) matched 10,000 independent output strings on the visible set after the full measured search and both generators. Thread-dependent arithmetic in the DB entropy changed tiny prior terms and no ranks in a separate replay.
+
+Failure locus: comparison. Visible replay measures portability. No inference about which analogue family occurs in hidden data.

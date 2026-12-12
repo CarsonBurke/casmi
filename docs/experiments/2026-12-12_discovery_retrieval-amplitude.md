@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-amplitude
-status: running
-result: unknown
+status: completed
+result: "40887 TRAIN 18,038 supplied RR@25 .57697→.60215 (+.02517 [.01964,.03071]), unchanged 39981 physical menus .78454→.79070 (+.00616 [.00286,.00946]). Broad .57414."
 topics: inverse, architecture, neural-ranker, training-recipe
 code: scripts/discovery/retrieval_amplitude.py
 scratch: data/tmp/discovery_retrieval_amplitude_20261212/
@@ -30,3 +30,21 @@ Physical plan d4b8ffbc825a1a67896688103780977414351d2d9e53e4ecb4b49443b8fde726 a
 ### 2026-12-12 · Shared GPU timing
 
 40874 passed 8.39M of 20.79M rows after ~35s from submission while 40858 shared the card, 522 W/100% utilization. That pace projects 80–90s and exceeds even the original 69s limit. Set this attempt to 105s including the remaining 12.4M-row sweep and 705 MB write. No preference or parallel-run restriction.
+
+### 2026-12-12 · 40874 independent issue and 40887 paired read
+
+[Price tape](../../data/tmp/discovery_retrieval_amplitude_20261212/issue/scores.json) aa7c02c15fbb6b67f544e00a1d675df3165edba3c788c0aef099b862a2437f39. Both treatments at every supplied catalogue position. 64.61s sweep including 4.81s reads, 69.48 CPU-s, 2.61 GiB RSS and 1.22 GiB sampled anonymous. Shared-card sweep was roughly twice 40809's time despite similar reads. [Grade](../../data/tmp/discovery_retrieval_amplitude_20261212/grade.json) f0b0bf59d5268389767cd2ef3c955c7ef6f7fb4e33afec4236c2c91774a6c2b9 via [joint judge](../../scripts/discovery/retrieval_joint_grade.py), 7.32 CPU-s 1.51 GiB RSS/.84 anonymous.
+
+| Model | Native RR@25 | First | Expected recall@128 | Fixed 39981 joint RR@25 |
+|---|---:|---:|---:|---:|
+| Structure | .576972 | .456204 | .934139 | .784539 |
+| Broad | .574135 | .452628 | .933030 | .784883 |
+| Duplex | .602147 | .483729 | .935691 | .790701 |
+
+| Paired contrast | Catalogue RR@25, simultaneous 95% | Joint RR@25 on unchanged slots |
+|---|---:|---:|
+| Broad − Structure | −.00284 [−.00788,.00221] | +.00034 [−.00266,.00334] |
+| Duplex − Structure | +.02517 [.01964,.03071] | +.00616 [.00286,.00946] |
+| Duplex − Broad | +.02801 [.02291,.03312] | +.00582 [.00268,.00895] |
+
+Duplex minus Structure on 5,003 exposed negatives +.01932 [.00931,.02933], 13,035 complement +.02742 [.02101,.03383]. Close subset 6,343 +.02454 [.01489,.03420] standalone and +.00970 [.00275,.01664] fixed joint. The width contrast alone cannot account for this change. The second pathway increases the influence of weak pooled coordinates, including acquisition context and metadata. It does not establish which channels mattered, whether two powers are better than one, or how much improvement generalizes through raw search. Expected recall uses uniform credit at tolerance ties. Actual selected positions on new menus are not measured. 39981 repricing retains all other terms including native-dependent memory. No reserve or leaderboard claim.

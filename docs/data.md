@@ -6287,8 +6287,8 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_novel_site_20261212/` | 736,651,638 | 15.3M owner–graph pairs and held-family assignment | novel_site_mix, novel_site_grade → competition and contact |
 | `discovery_inverse_view_grade_20261212/` | 156,094 | 40649/53 raw aggregates | inverse_view_grade → inverse acquisition channel review |
 | `discovery_analog_parent_20261212/` | 804,266,244 | Balanced-projection W evidence, packed parent bits and query routes | analog_parent → writer |
-| `discovery_analog_portable_20261212/` | 75,869,613 | Portable C vocabularies and donor caps | analog_memory_portable → C/W projection |
-| `discovery_observed_writer_20261212/` | 1,640,764,690 | Balanced raw independent writer support and catalogue certificate | observed_writer scripts → release audit |
+| `discovery_analog_portable_20261212/` | 1,501,953,387 | Portable C vocabularies and donor caps | analog_memory_portable → C/W projection |
+| `discovery_observed_writer_20261212/` | 1,970,672,834 | Balanced raw independent writer support and catalogue certificate | observed_writer scripts → release audit |
 | `discovery_novel_absolute_20261212/` | 148,588,948 | 40719 restored singleton and multi-parent prices | novel_absolute → 40722 donor-recovery analysis |
 | `discovery_concerted_fragmentation_20261212/` | 3,393,335 | FIT 70,902 latent chemistry and prior calibration | concerted_fragmentation_fit → concerted_fragmentation_issue |
 | `discovery_odds_pressure_20261212/` | 271,186 | 40694 FIT gradient and evidence pressure on two slices | odds_pressure_audit → objective audit |
@@ -6301,4 +6301,21 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | Directory under data/tmp | Bytes | Population | Producer and consumer |
 |---|---:|---|---|
 | `discovery_scalar_check_20261212/` | 463,534 | Hosted 400 rehearsal, source, metadata, log and CSV | Kaggle kernels pull/output → discovery-scalar v1 parity |
-| `discovery_dual_policy_20261212/` | 5,422,978 | 845 historical raw-window and scalar literal keys, paired and channel reports | scripts.discovery.dual_policy → incumbent transfer diagnostic |
+| `discovery_dual_policy_20261212/` | 9,654,276 | 845 historical raw-window and scalar literal keys, paired and channel reports | scripts.discovery.dual_policy → incumbent transfer diagnostic |
+| `discovery_live_donors_20261212/` | 146,437,596 | Balanced W pre-spelling 845/1,438 and isolated 400 proposal tapes plus visible geometry controls | observed_writer_w_issue/acquire → writer grade and deployment parity |
+| `discovery_valence_junction_20261212/` | 199,522,483 | 3,329 FIT OOF rooted chemistry and ion fields | valence_junction* → held competition |
+| `discovery_retrieval_subspaces_20261212/` | 1,506,043,031 | 70,902 FIT + 18,038 TRAIN | retrieval_subspaces → retrieval_subspaces_issue → retrieval_subspaces_grade / retrieval_transfer |
+| `discovery_retrieval_amplitude_20261212/` | 2,328,258,016 | 70,902 FIT + 18,038 TRAIN | retrieval_amplitude → retrieval_amplitude_issue → retrieval_joint_grade |
+| `discovery_portable_c_20261212/` | 111,158,853 | Pre-spelling completion dictionaries for 845, 1,438 and 400 | observed_writer_c_issue → observed_writer_joint and writer_balanced_grade |
+| `discovery_reference_scalar_20261212/` | 48.8 MB | 845 and 1,438 development only | reference_scalar_issue → reference_scalar_grade |
+| `discovery_reference_production_20261212/` | 2,640,123,810 plus receipts | 1,514,119 B4 scans including 1,507,208 raw training records, deployment only | reference_production_stage → reference_production_visible |
+| `discovery_writer_balanced_grade_20261212/` | 399,488,631 | 845 + 1,438 40125/40469 balanced + D, 568,260 valid generated positions, carrier effects and signed joint grades | writer_balanced* → writer grade and valence-junction pricing |
+| `discovery_reader_fit_gap_20261212/` | 72,609,941 | 70,902 FIT menus with 40469 BF16 physical and scalar scores, 40515/16 conditional audit | reader_fit_gap → reader_fit_gap_grade, peak_graph_inputs |
+| `discovery_peak_graph_competition_20261212/` | 1,877,845,109 | FIT 70,902 and exposed 845/1,438 ×128×96 physical log marks, learned reader and sealed scores | peak_graph_marks → peak_graph_fit, peak_graph_issue, peak_graph_grade, directed_peak_inputs |
+| `discovery_observed_event_20261212/trajectory_contrast_issue/` | 20,605,320 | 845 + 1,438 exposed grades | trajectory_contrast_issue → trajectory_contrast_grade |
+| `discovery_observed_event_20261212/charge_flux_issue/` | 14,459,755 | 845 + 1,438 exposed grades | charge_flux_issue → charge_flux_grade |
+| `discovery_charge_localization_20261212/learned/` | 3,582,978 | 70,902 FIT | charge_flux_fit → charge_flux_issue |
+| `discovery_valence_transfer_20261212/` | 22,176,043 | 845 and 1,438 exposed 40890 menus | valence_transfer* → FIT chemistry calibration transfer |
+| `discovery_writer_frontier_20261212/` | 45,901 | Exposed 845 and 1,438 source bounds and paired intervals | writer_frontier → writer arbitration |
+| `discovery_product_site_attention_20261212/` | 3,604,757 | 70,902 FIT | product_site_fit → product_site_issue |
+| `discovery_observed_event_20261212/product_site_issue/` | 12,127,834 | 845 + 1,438 | product_site_issue → product_site_grade |

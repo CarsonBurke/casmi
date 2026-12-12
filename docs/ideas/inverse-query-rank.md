@@ -45,3 +45,15 @@ Failure locus: unexplained
 [Amplitude comparison](../experiments/2026-12-12_discovery_retrieval-amplitude.md) tests 2,048 spectral coordinates and 1,024 learned candidate coordinates on the original schedule. The second treatment uses equal spectral bandwidth for the original amplitude and a compressed dynamic range. Let the encoder infer whether weak evidence agrees with the strongest peaks instead of losing this distinction before its first nonlinearity.
 
 Failure locus: pending
+
+### 2026-12-12: The second amplitude scale helped even at fixed width
+
+[40887](../experiments/2026-12-12_discovery_retrieval-amplitude.md). Duplex .60215 vs Broad .57414 at the same 202,415,104 parameters, +.02801 [.02291,.03312] on 18,038 supplied TRAIN owners, +.00582 [.00268,.00895] under direct native-energy substitution on fixed geodesic joint menus. Separately passing the native and compressed amplitudes let the model respond differently to weak coordinates. Whether two pathways are needed and which weak signals transfer is unresolved.
+
+Failure locus: none
+
+### 2026-12-12: Full deployment training with both amplitude scales
+
+[Production projection](../experiments/2026-12-12_discovery_retrieval-production.md) tests the unchanged Duplex transformation with all 141,564 weighted assignments.
+
+Failure locus: pending

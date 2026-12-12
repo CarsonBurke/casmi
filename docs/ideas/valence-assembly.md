@@ -25,3 +25,21 @@ Failure locus: inputs
 [Valence junction](../experiments/2026-12-12_discovery_valence-junction.md) measures how often each entire branch used the proposed opposite local environment, jointly with physical product support and direct catalogue competition. A normalized model can attribute the observation to any direct join or to the catalogue as a whole.
 
 Failure locus: pending
+
+### 2026-12-12: New bridge evidence improves order at fixed support
+
+[40877](../experiments/2026-12-12_discovery_valence-junction.md) held-fold chemistry and ion terms raised generated-only FIT RR on 1,790 genuine unlisted .10331→.13977, 110→161 firsts. A catalogue event and fixed .15 source prior retained all indexed firsts on 1,539 selected controls, yet kept only 23 of those 161 generated firsts. Transfer to raw mixtures and to the incumbent chemistry correction remains open.
+
+Failure locus: objective
+
+### 2026-12-12: Transfer to exposed raw retrieval
+
+[Balanced raw transfer](../experiments/2026-12-12_discovery_valence-transfer.md) carries the learned branch relationship to independently selected 40125 C and W menus. Compare changes to order within supported completions while protecting existing catalogue and reconstruction hypotheses.
+
+Failure locus: pending
+
+### 2026-12-12: Frozen branch transfer and missing support
+
+[40917/20](../experiments/2026-12-12_discovery_valence-transfer.md) added two genuine firsts at fixed support but only +.00110 prospective overall, with zero inside the interval. [Disconnect census](../experiments/2026-12-12_discovery_valence-disconnect.md) tests the remaining reach of physical branch assembly on the exposed missing cohort.
+
+Failure locus: inputs

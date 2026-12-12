@@ -22,3 +22,9 @@ Address the complete atom graph from each event without materializing incidence 
 [Products](../experiments/2026-12-12_discovery_product-site-attention.md) compares marginal and site-dependent readout.
 
 Failure locus: pending
+
+### 2026-12-12: Whole-fragment retention and cut-conditioned recognition
+
+[40919, 40937/38](../experiments/2026-12-12_discovery_product-site-attention.md). On original products 845/1,438, routed RR .55277/.76173 vs marginal .55361/.76160 and flux .55152/.76166. Erasing the retained and lost product fields costs .05113 [.01913,.08312] nats prospective conditional isomer likelihood. On exact-coverage peers the cost is .00006.
+
+Failure locus: unexplained. The measured dependence on whole-product chemistry is concentrated among hypotheses with different explanations. These fits leave uncertainty over how to recover meaningful extra evidence from distinct graph partitions at identical observed coverage.

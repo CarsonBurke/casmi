@@ -33,3 +33,7 @@ Scalar improves 65 members including 13 exclusive hits. Of these, 47 improvement
 ### 2026-12-12 · Tie correction protocol
 
 Review found eight literal mixture orders affected by float sums of tied rational scores. Reissue all mixture variants from 40806's unchanged input lists with integer scores scaled by twice the LCM of ranks 1–25 and repeat the full 40841 grade. Expect <.002 change. Same issue and grade budgets as 40824/27. Retain the original reports as computed.
+
+### 2026-12-12 · Exact ties verified
+
+[40878 exact lists](../../data/tmp/discovery_dual_policy_20261212/exact_channels.json) 0c5c86071a859f763b929c3d76ff9092835897949cb057bf9cff08c3a635a2d0. [40880 corrected report](../../data/tmp/discovery_dual_policy_20261212/exact_report.json) f5a9eea06991d61de3a2dd8a839d7aff91cc2de423ad1936b8bb2613353c5c98. All report fields equal 40841 after JSON decoding, including intervals. Regression covers 1/3 + 1/15 vs 1/5 + 1/5. Scope .34/.67 CPU-s, .48/.50 GiB peak RSS.

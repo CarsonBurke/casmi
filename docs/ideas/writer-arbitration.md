@@ -31,3 +31,9 @@ Failure locus: comparison
 [Both portable rankers](../experiments/2026-12-11_discovery_arbiter-issue.md) reproduced every reconstructed development key in order. The external judge found no per-query RR change under lexical tie breaking. This separates numerical issue fidelity from unresolved generalization of the historical search scores, writer and calibrated weights.
 
 Failure locus: comparison
+
+### 2026-12-12: Catalogue vs generated upper bound after 40125 and 40469
+
+[40925 and 40927](../experiments/2026-12-12_discovery_writer-frontier.md) found perfect source choice recovers 67 firsts on 238 artificial omissions and three on 89 genuinely unindexed cases. Uniformly lifting generated odds by two nats helps historical and hurts prospective. Only 25 of 89 genuine cases reached the joint list, so transfer of the source rule depends strongly on proposal support.
+
+Failure locus: inputs
