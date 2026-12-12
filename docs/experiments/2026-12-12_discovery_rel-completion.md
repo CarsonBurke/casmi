@@ -1,0 +1,20 @@
+---
+date: 2026-12-12
+line: discovery
+arm: rel-completion
+status: running
+result: unknown
+topics: generation, writer, inverse, dev-panels
+code: src/casmi/inverse/completion.py, scripts/discovery/rel_completion*.py
+scratch: data/tmp/discovery_rel_completion_20261212/
+---
+
+## 2026-12-12 · Can we change the residual graph while retaining the terminal and the complete-graph budget?
+
+Search for terminal-start and counterjoin found [38476](2026-12-12_discovery_terminal-start.md), [38454](2026-12-12_discovery_writer-closure.md) and the [38424 reference](2026-12-12_discovery_join-decisions.md). [The port hypothesis](../ideas/port-completion.md) needs an actual whole-graph test. Structure currently reaches 260 of 446 missing, with 183 paid, 36 first and .153335 RR. Raw union costs .377132 on 1,024 indexed controls. A selected end can be right while no donor pair in inventory has the correct opposite end.
+
+Use the same 38350 checkpoint, query role, capped-fragment evidence, supplied formula and DB comparison as 38424. Recreate the exact per-owner decomposition order from retired temporary fragment prices and require the original price digest. Spend three quarters of each owner's distinct graph calls on the strongest additive proposals after collapsing duplicates in proposal order. Only already scored drawings in that prefix can vote on 16 endpoints of the 25 highest-scoring initial products. Reallocate the remaining quarter to new graphs under the exact residual inventory. Include edits that move the residual attachment while retaining hydrogen count, element labels, charge, bond order and the chosen rooted side. Compare with retrieval only and a control that removes conditioning on the retained side when ranking the same available residuals. Fill any unallocated slots with the old decomposition order. Reference and treatments all use the same count of declared complete-graph Structure calls for every owner. Report additional sparse search costs separately.
+
+Lock offered keys and score tapes before opening labels. Use the 38424 assay including the same inventory, duplicate convention, ranks and all 1,470 queries. Compare gained and lost reach, firsts, paid, RR@25 and indexed displacement, with family-cluster simultaneous intervals on primary RR differences at missing, indexed, 446/18038 and illustrative .15 absence. Report outcomes outside the original full grammar. Historical development labels have already informed design, no reserve or leaderboard inference. Prediction from the [writer audit](../reports/opt-writer-2026-12-12.md) for this first conditional implementation is 270 reached, .159 missing RR under fixed complete-graph calls. I expect at least one reachable drawing outside the old grammar, at most .01 change to indexed cost and unresolved overall difference. I expect a positive conditioning effect on reach.
+
+**Cost forecast before issue.** Reproduce the 38381 fragment matrix using the signed query without recomputing spectral encodings. Its projection took .552 GPU-s with checkpoint authentication and publication on top. Expected 7–12 GPU-s, .002 CPU-h, 3.7 GiB RSS, 1.2 GiB anonymous and 6.4 GiB device. Minimum .5s GPU projection plus ~3s load and hashing 2.31GB, .9 GiB anonymous and 3.4 GiB device for inputs, tile and output. Both GPU stages under mlq priority 2, gpuscope, 2 CPUs, 6G host 11G device, 34s including import variance. Final scoring projects the union of new slots only, estimated 8–14 GPU-s, .004 CPU-h, 3.7 GiB RSS, 1.2 GiB anonymous, 6.6 GiB device vs ~4s, 1.1 GiB anonymous and 2.2 GiB device floor including loading and verifying the same signed model. Unit fixtures via cpujob 1–2 CPUs 3G 35s, ~.002 CPU-h, 1.1 GiB RSS vs .5 GiB import floor. CPU assembly and grade via cpujob, representative profile before large work. Prior measured 61.54 CPU-s for 1.38M products, 1.37 GiB RSS. Expect .04–.1 CPU-h including local comparisons and .009 CPU-h for judgment, 2.5–3 GiB peak RSS, 1.1 GiB anonymous vs .7 GiB minimum for lexicon, menus, graph indices and scores and .012 CPU-h hash and graph enumeration floor. Exact schedule to follow measurements.

@@ -26,3 +26,9 @@ Failure locus: pending
 [38488](../experiments/2026-12-12_discovery_objective-audit.md) passed 17 fixtures, including an independent dense oracle, an exactly saturated wrong answer, absent and censored choices, and scattered zero-probability slots. [The audit](../reports/opt-objective-2026-12-12.md) distinguishes exact posterior risk from a biased sampled menu and estimates exhaustive costs. Trained improvement remains unmeasured.
 
 Failure locus: none
+
+### 2026-12-12: Real top-128 menus with a missing-answer outcome
+
+[The conditional reader](../experiments/2026-12-12_discovery_rel-reader.md) compares likelihood with and without the award on the same out-of-fold search results. A correct molecule outside the menu contributes a miss.
+
+Failure locus: pending
