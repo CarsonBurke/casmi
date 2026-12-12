@@ -348,7 +348,7 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
   <div class="note"><b>What ran on Kaggle?</b> v13 scored .529. Kaggle accepted the <a href="#changes">Dual Forward entry</a> with the same search and writer, one fewer spectrum predictor and refitted ranking weights. Its score was pending at publication.</div>
   <div class="note purple"><b>What is Direct?</b> An <a href="#direct">experimental sorting model</a>. A search engine and a molecule writer give it guesses. It scores them together using the spectrum and their original ranks. <a href="#target">Why is .90 hard?</a></div>
  </div>
- <div class="links" style="margin-bottom:20px"><a href="#catalogue">Inverse results</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
+ <div class="links" style="margin-bottom:20px"><a href="#comparison">Compare inverse models</a><a href="#isomer">New ranker</a><a href="#ceiling">Why switching models falls short</a><a href="#tradeoff">Test the ranking inputs</a></div>
  <figure class="map" id="map">
   <div class="flex">
    <h3>How one query travels through the release</h3>
@@ -1053,8 +1053,62 @@ footer .page{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
      <div class="note"><b>Cancel shared evidence in the comparison</b><div class="weight" id="bitOdds"></div>The score difference stays at −.05. The two shared terms subtract away. The remaining evidence favors B.</div>
     </div>
    </div>
-   <p>In the experimental model a spectrum sets weights for four fingerprint channels and eight learned structure channels. The explicit bits cancel as shown. The learned channels can still detect interactions between parts of the structure. Both models learn against real catalogue alternatives from the fitting formulas.</p>
+   <p>In the experimental model a spectrum sets weights for four fingerprint channels and eight learned structure channels. The explicit bits cancel as shown. The learned channels can still detect interactions between parts of the structure. Both the reference catalogue model and this variant learn against real alternatives from the fitting formulas.</p>
    <figcaption>The example isolates one channel and omits common positive scale factors. The actual model receives 9,216 bits per candidate. The measurements above came from earlier models. <a href="../experiments/2026-12-11_discovery_isomer-energy.md">New model design</a> · <a href="../../src/casmi/inverse/isomer.py">Code</a></figcaption>
+  </figure>
+  <figure class="frame stack spacer" id="comparison">
+   <div class="flex"><h3>How much better is the new inverse?</h3><span class="tag member">Matched comparison</span></div>
+   <p>Given a spectrum, the <b>inverse</b> searches for the structure that produced it. We rebuilt the older Spec2FP-v4 scoring head and training loss on the same spectrum encoder as the new models. All fits used the same 70,902 training molecules. The test used the same 18,038 other molecules, their true formulas and the same 88.2 million candidate comparisons. This isolates a recipe change. The old transformer itself is outside this comparison.</p>
+   <div class="two">
+    <div class="stack">
+     <h4>Rank among the whole catalogue</h4>
+     <p class="small">Mean reciprocal rank over 18,038 queries. Rank two earns half. A miss or rank past 25 earns zero.</p>
+     <div class="bound">
+      <span>Spec2FP-v4 head · 2,048 bits</span><b>.42077</b>
+      <div class="rail"><div class="fill vfill" style="width:42.077%"></div></div>
+      <span>Joint · 2,048 bits</span><b>.45367</b>
+      <div class="rail"><div class="fill vfill" style="width:45.367%"></div></div>
+      <span>Joint · 9,216 bits</span><b>.50233</b>
+      <div class="rail"><div class="fill" style="width:50.233%"></div></div>
+      <span>Joint + catalogue rivals</span><b>.52845</b>
+      <div class="rail"><div class="fill" style="width:52.845%"></div></div>
+     </div>
+    </div>
+    <div class="stack">
+     <h4>Beat the most similar rival</h4>
+     <p class="small">Chance the answer beats its nearest competitor on 1,032 queries with fingerprint similarity at least .80.</p>
+     <div class="bound">
+      <span>Spec2FP-v4 head · 2,048 bits</span><b>58.14%</b>
+      <div class="rail"><div class="fill vfill" style="width:58.14%"></div></div>
+      <span>Joint · 2,048 bits</span><b>56.59%</b>
+      <div class="rail"><div class="fill vfill" style="width:56.59%"></div></div>
+      <span>Joint · 9,216 bits</span><b>57.70%</b>
+      <div class="rail"><div class="fill" style="width:57.70%"></div></div>
+      <span>Joint + catalogue rivals</span><b>58.87%</b>
+      <div class="rail"><div class="fill" style="width:58.87%"></div></div>
+     </div>
+    </div>
+   </div>
+   <p class="note"><b>Most progress came from passing other candidates.</b> At the original width, joint training gained .03290 [.02768, .03812]. Widening the joint model added .04866. Training against real catalogue rivals added another .02612 [.02164, .03062]. Its change against the nearest rival was only +1.16 percentage points, with a 95% family interval from −1.83 to +3.92.</p>
+   <details><summary>Why didn’t more bits help the old head?</summary><div>
+    <p>Giving the old head the same 9,216 bits reduced its score to .35309. The old score combines a prediction of which bits are on with a learned similarity. On 2,048 bits, these parts scored .27890 and .00369 alone, yet .42077 together. Their errors can offset one another. We measured strong negative correlation between their scores. That still leaves the cause of the width penalty open.</p>
+   </div></details>
+   <div class="tablebox">
+    <table>
+     <thead><tr><th>Change to catalogue training</th><th class="num">RR@25</th><th class="num">Nearest win</th><th>What changed</th></tr></thead>
+     <tbody>
+      <tr><td><b>Catalogue reference</b></td><td class="num">.52845</td><td class="num">58.87%</td><td>Sample 32 rivals per formula with population weights.</td></tr>
+      <tr><td>Cancel shared bits</td><td class="num">.51133</td><td class="num">57.03%</td><td>Learn separate channel weights as in the diagram above.</td></tr>
+      <tr><td>Show more close rivals</td><td class="num">.50879</td><td class="num">57.80%</td><td>Split the slots between close and random choices. Correct their sampling weights.</td></tr>
+      <tr><td>Overweight close rivals</td><td class="num">.43607</td><td class="num">57.32%</td><td>Use the same choices, give the close ones more influence. Distant rivals overtake the correct structure.</td></tr>
+      <tr><td>Preserve energy response</td><td class="num">.52973</td><td class="num">58.72%</td><td>Record which ions strengthen or weaken as collision energy rises.</td></tr>
+      <tr><td>Randomize its direction</td><td class="num">.51462</td><td class="num">57.03%</td><td>Flip the signs together for a random subset of molecules.</td></tr>
+     </tbody>
+    </table>
+   </div>
+   <p class="note purple"><b>One way the input loses information.</b> Exchange the peaks of two scans taken at different energies under otherwise identical conditions. The old sums and energy histogram stay identical. Adding the energy response distinguishes these cases. It beat the sign control by .01512, yet the gain over the reference was only .00128 [−.00314, .00573]. A simple rule could recover 97% of the control signs.</p>
+   <figcaption>These repeated TRAIN development tests use a family split. They leave the separate evaluation panel untouched. The job of <a href="#direct">Direct</a> starts later, when it receives a short list that may also contain newly written structures.</figcaption>
+   <div class="links"><a href="inverse-history-2026-12-11.md">Earlier systems</a><a href="../experiments/2026-12-11_discovery_refit-model-history.md">Controlled refit</a><a href="../experiments/2026-12-11_discovery_refit-model-density.md">Score decomposition</a><a href="../experiments/2026-12-11_discovery_isomer-grade.md">Rival training</a><a href="../experiments/2026-12-11_discovery_isomer-hard-grade.md">Harder rivals</a><a href="../experiments/2026-12-11_discovery_energy-grade.md">Energy response</a></div>
   </figure>
   <div class="three spacer">
    <article class="tile"><h3>Separate the data</h3><p>Keep related graphs together when splitting. Exclude copies of a query acquisition from reference searches. Regenerate every learned input for the appropriate training complement. A clean last layer cannot undo earlier exposure.</p></article>
