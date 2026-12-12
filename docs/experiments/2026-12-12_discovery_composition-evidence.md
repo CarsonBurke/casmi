@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: composition-evidence
-status: running
-result: unknown
+status: completed
+result: "39003/04 product evidence moves historical 85/15 RR .34799→.36077 and upstream .54868→.55988, simultaneous 95% gains [.00162,.02394] and [.00432,.01807]. Upstream formula first 946→1177/1438. No C3 writer."
 topics: formula-adduct, retrieval-recall, dev-panels
 code: scripts/discovery/observed_search_*.py, src/casmi/inverse/observed_search*.py
 scratch: data/tmp/discovery_composition_evidence_20261212/
@@ -86,3 +86,30 @@ For each existing signed monomer role, add exactly one full log-evidence increme
 Grade the signed release on history and prospective only. Compare raw chemistry ECE with fixed .10-width confidence bins, top-k, Brier including unrepresented truths, and log loss conditional on representation. Show missing truth opportunities separately, no finite pseudocredit. Use all 1,438 on charge and dimer incidence ablations. For structure score use official tie credit over the full denominator, old late joint and bitwise paired full-control rank. Report history 85/15 C1+C2/C3 and owner means separately. Family-cluster bootstrap 8,192 paired draws with simultaneous bands over composition, product and joint changes, plus simultaneous three-arm contrasts in primary single- vs multi-precursor strata. No use of per-case labels in the issued scores. Retain only aggregate results, include family-contact and label-conditioned eligibility strata.
 
 Each grade via cpujob 2 CPUs 7 GiB 73s, forecast 18–44 CPU-s (.012 CPU-h), 4.6 GiB mapped RSS / 1.7 anonymous. Minimum ~10 CPU-s/.8 anonymous to verify existing inventory, alias, score, custody and family files and issue exact credits. CPU fixtures 2–8s and 1.3 GiB RSS, floor .5 GiB and 2 CPU-s.
+
+### 2026-12-12 · Signed answer read, including unscorable owners
+
+38999 passed two likelihood and credit fixtures. [39003 history](../../data/tmp/discovery_composition_evidence_20261212/history-grade.json) 1f751f67 and [39004 prospective](../../data/tmp/discovery_composition_evidence_20261212/prospective-grade.json) 79e353c1 took 14.33/13.93 CPU-s, 2.84/2.86 GiB RSS, 1.18/1.37 anonymous.
+
+| Input to the likelihood | History top 1 / 845 | Top 5 | Conditional NLL | Historical mixed structure RR | Prospective top 1 / 1438 | Top 5 | Conditional NLL | Prospective structure RR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Measured precursor and count | 539 | 762 | 1.264 | .347990 | 946 | 1261 | 1.058 | .548679 |
+| + composition context | 481 | 683 | 1.730 | .331328 | 944 | 1226 | 1.179 | .54281 |
+| + product evidence | 648 | 765 | .992 | .360772 | 1177 | 1304 | .574 | .559876 |
+| + both (primary) | 639 | 756 | 1.138 | .356688 | 1171 | 1297 | .640 | .556699 |
+
+The historical 85/15 product change +.012782 simultaneous 95% [.00162,.02394]. Prospective +.011197 [.00432,.01807]. These bands account for the three registered head contrasts within each comparison. Historical raw owner RR .29409→.30489. The primary joint effects +.00870 [−.00127,.01867] and +.00802 [.00070,.01534] missed expectations on top-five ranking, with clearer first-rank gains. The prospective 1,367 outside TRAIN contacts and historical v13 families moved .5492→.5609 for products. The earlier late evidence-joint cross control was .310051 historical mixed and .528437 prospective. Its relationship to full-policy prices is separately verified by the [early procedure](2026-12-12_discovery_observed-early.md). Every comparison here is development only. Masked C3 structures remain excluded and have zero catalogue RR.
+
+Products restored 14 first-place structures and lost 4 on history. On prospective 26 restored, 9 lost and 16 added to the 128 vs 9 dropped. The prospective product effect on single-precursor 771 owners +.0121 (pointwise [.00383,.02048]) and multiple 655 +.0103 [.00243,.01818]. Twelve had no supported precursor. Among 738 Enveda-source owners .6445→.6488, and only 7/400 unlabelled leaders changed. Historical 496 timsTOF formulas 352→436 first, structure RR .3077→.3127. Neither the observed gain elsewhere nor its uncertainty predicts the public gain at this precision.
+
+The known 20 ppm cut matters. Only 1 of 15 owners passing all earlier tests and failing the ion-ppm cut had a matching formula in our union. Thirteen of 53 failing earlier cuts reached it. The prior eligible 1,370 had 1,344 formula hits with .522 products conditional NLL and .5862 structure RR, versus .574 and .5599 across all 1,438. Dimer support added 8 reachable formulas, product first-place count 1177→1180 and top-five 1304→1311. Supporting 22 additional doubly charged scans added zero reachable formulas and changed first to 1179. Genuine unsupported-only retrieval therefore has a separate success criterion from pooling all dimers indiscriminately.
+
+Choose the products likelihood for further raw testing. Composition estimated on the eligible FIT cohort is adverse across both external comparisons, despite improving training loss. The joint fit includes large elemental log-odds corrections and strong signed count interactions. The proposed elemental audit will separate shift in those priors from density effects in the remaining product evidence. No public predictions or submissions from this audit.
+
+### 2026-12-12 · Production parity forecast
+
+Export the fixed 30 coefficient product readout to a tiny .npy without training code. Build the feature block freshly from raw test.parquet; the same ion projection and same product-only design. Compare against the signed test projections before one GPU readout. Expect 189,301 × 17 entries exact, absolute score error zero on the same hardware. CPU live reconstruction estimate 11–22 CPU-s (.006 CPU-h), 1.7 GiB RSS / .8 anonymous vs ~9s measured kernel floor and .5 GiB for imports. Two CPUs, 3 GiB 47s. Readout on GPU estimate 5–9 lease seconds (.002 CPU-h), 1.6 GiB RSS / 1.2 anon, .5 GiB VRAM versus import, device and receipt floor 3s / .8 GiB anonymous / .1 GiB VRAM. Cap 1 CPU 2 GiB host 2 GiB VRAM, 16s through mlq and gpuscope. Reuse existing verified projected bytes in the GPU phase.
+
+### 2026-12-12 · Live pricing parity
+
+[39039](../../data/tmp/discovery_composition_evidence_20261212/parity-projection.json) rebuilt 189,301 × 17 raw responses and all four consumed context coordinates from the visible raw 400, bitwise identical to the independent projection. 11.77s kernel, total 16.24 CPU-s / 1.09 GiB RSS / .58 anonymous. [39044](../../data/tmp/discovery_composition_evidence_20261212/parity-score.json) ran the deterministic CUDA readout against those identical bytes, all 189,301 products scores identical, maximum error 0.0. 1.225s including CUDA initialization / .182 GiB reserved, 4.85 CPU-s / 1.62 GiB RSS / .925 anonymous. Use scripts.discovery.observed_search_deploy.adjustment(panel, grid, weights(path)) with [368-byte release](../../data/tmp/discovery_composition_evidence_20261212/likelihood/products.npy) d29373cc before physical top-k. Scope is exact test-only physical log-evidence parity. No Kaggle run or public score from this line.

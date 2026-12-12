@@ -61,3 +61,15 @@ Failure locus: pending
 [38973](../experiments/2026-12-12_discovery_context-reader.md) monotone donor support trained alongside physical events adds .00513 [.00311,.00716] on supplied formula. The much larger .0391 inventory read on Structure does not carry over intact. Both factors can recognize the same measured cleavage.
 
 Failure locus: none for a conditional increment. Generalization to raw menus and library sources remains open.
+
+### 2026-12-12: Measured reference access before pruning
+
+[39009](../experiments/2026-12-12_discovery_raw-references.md) authenticates scan-level evidence under whole-source, measured copy and identity exclusions. The strongest ≥.70 edge was correct for 66/78 open alternate winners and 16/107 masked-history winners. Eighteen and five true winners respectively were already missing from the first 128 positions.
+
+Failure locus: comparison, inputs. Correct edges can be outside the shortlist and raw match strength confounds support with spectral similarity. Reference edges are accessible before the truncation, although the prior chance of an actual answer match varies substantially across populations.
+
+### 2026-12-12: Local residual after accounting for candidate fragmentation
+
+[39074](../experiments/2026-12-12_discovery_analog-anchors.md) isolates a .006202 [.004121,.008284] supplied-formula 18,038 RR increment from adding localized donor support to reliable candidate support. Unconditional inventory .616100 and candidate power .616415 are tied. On the stronger .745698 posterior, localized support retains a positive conditional log-likelihood derivative.
+
+Failure locus: comparison, inputs. The conditional residual may reflect structural similarity and global match quality in addition to transferred atom identity. The assay cannot distinguish their contributions.

@@ -1,0 +1,29 @@
+---
+date: 2026-12-12
+line: discovery
+arm: cleavage-environment
+status: completed
+result: 39070 on 845 historical owners. All 71,833,152 BF16 fields exact at 10.11 µs per 32 owners. The 48-site quotient collapsed both endpoints for 9.13% of bridge and 2.47% of ring occurrences.
+topics: inverse, architecture, speed
+code: src/casmi/inverse/cleavage_environment.py
+---
+
+## 2026-12-12 · Continuous directed chemical neighborhoods
+
+Record searches for context-grade, cleavage-pack and ion-bridge found [38973](2026-12-12_discovery_context-grade.md) where 868 newly distinguishable measured-cut reversals were right and 881 wrong. Root embeddings increased held NLL 1.314→1.393. [38913–14](2026-12-12_discovery_cleavage-context.md) separated 14,418 of 14,662 formerly tied witnesses using exact radius-one and radius-two environments. The new operator trades some of that resolution for sharing substitution effects across uncommon structures. Compare with a separate torch reference on the [38732](2026-12-12_discovery_ion-bridge-live.md) historical input and [39013](2026-12-12_discovery_cleavage-two-pack.md) ring projection. No targets, rank measurements or training. Predict this representation retains substantial uniqueness with less risk of fitting context-specific shortcuts. An independently graded learner must test that prediction.
+
+Aggregate the four outgoing bond slots after deleting the severed link and the sixteen possible two-step continuations after excluding an immediate return. First shell distinguishes phosphorus and sulfur, second groups them and tracks polar atoms reached via planar or aromatic centers. Other channels count element classes, donor-capable hydrogens, charge signs, ring participation, branching, aromaticity, nonaromatic unsaturation and incoming bond type. Compress every nonnegative count x to x/(1+x). Preserve distinct paths reaching the same atom. A ring may reach the opposite atom by a different path. Treat a bond collapsed to a single quotient root as directionally unknown and return zero there. Both terminal and impossible contexts can be empty. Existing side features expose root overflow and compression.
+
+Expect all padded entries zero, bitwise BF16 parity, directional exchange and invariance to atom and slot permutation. Predict <.08 ms combined median for the two captured decodes at 32 owners. The signed 845-owner history includes ~50k cut and ring slots per batch. Output ≥6 MB plus paths and compact site rows with HBM floor ~4–8 μs at 1.79 TB/s. CPU fixtures via cpujob 1 CPU, 2G, .0015 CPU-h and .5 GB anonymous vs .0004 and .25GB imports. GPU fixture then real profile via mlq gpuscope priority 2, two CPUs 3G host 4G device 34s each, .002 and .004 CPU-h, 7 and 11 GPU-s respectively incl ~3s startup and ~2s cold Triton. Expect 1.25 GiB anonymous and 1.8 GiB peak process RSS, 2.2 GiB device vs .45 GiB import-only, .43 GiB resident in 39013 and ~.6 GiB of oracle buffers. No persistent arrays.
+
+### 2026-12-12 · Initial fixtures
+
+39056 passed all three CPU cases including reversed orientations, paths through a triangle, heterogeneous terminals, address permutation and all padding checks. 2s, .34 GB anon. 39057 stopped in shared setup because torch.utils._triton had not been imported. Load it in the GPU fixture module before setup and retry on the same budget.
+
+### 2026-12-12 · 39064 and 39070
+
+[39064](../../tests/test_inverse_cleavage_environment.py) passed captured graph replay with changing live masks and candidate indices. 3.07s pytest and 633 MB reported CUDA test allocation including runtime initialization. [39070](../../scripts/discovery/cleavage_environment_profile.py) compared every field in 27 batches at 32 owners × 41 slots. 38732 K1 e940f880, K2 85d03d9f. Including repeated structures in separate slots, 546,969 bridge occurrences and 575,424 ring occurrences across 845 owners. All 71,833,152 values identical to the FP32 oracle rounded to BF16. The comparison also included zero padding. Timing used the 39013 schedule, repeating cheapest owners to fill static shapes and excluding padding repetitions from coverage counts. K1 median/p95 6.14/6.41 μs, ring 6.50/6.76 μs and combined captured graph 10.11/10.44 μs for 25,710 and 26,928 slots, 666 GB/s of outputs. Excludes upstream packing and downstream learning. 5.09 CPU-s, .84 GiB anonymous peak, 1.495 GiB process peak RSS, .210 GiB allocated and .297 GiB reserved device. [Implementation](../../src/casmi/inverse/cleavage_environment.py) frozen SHA-256 e8880be0ada2335814dc2e6db3b167969b172d767de7e780a8aac54eb5bdf3f9.
+
+Nonzero near and next path counts on 787,252 and 734,799 of 1,093,938 bridge directions, and 1,121,957 and 1,121,497 of 1,150,848 ring directions. Second-shell N/O/P/S reached via sp, sp2 or aromatic sites on 120,987 and 247,702 directions. Near positive centers on only 408 bridge and 777 ring directions, vs near protic N/O/S on 79,245 and 108,672. Most channels are shared counts. Halogens and uncommon elements collapse into a count, second-shell P and S share a count. Different neighbor assignments can have the same totals.
+
+Actual quotient information loss here is substantial. 49,961 bridges and 14,235 rings had identical compressed endpoints. These directions get zero context. Others can still have incomplete adjacency. [38525/38549](2026-12-12_discovery_rel-sites.md) found a complete topology for 29,645 of 34,387 historical structures vs all but 138 of 1,966,449 in the supplied receiver. The historical frequency of ambiguous endpoints cannot be inferred from FIT and is not a known test frequency. Raw atom addresses remain available at bytes 2 and 3 for both bond types, so an uncontracted graph supplement keyed only to affected drawings could recover them. This work measures implementation and representational exposure, with no claim of ranking gain.

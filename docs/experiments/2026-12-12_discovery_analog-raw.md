@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-raw
-status: running
-result: unknown
+status: completed
+result: "38920/21 measured references reached 1425/1438 prospective, 843/845 exposed. 39010 transported 21 channels to 38931 full, 94,213 added and 2,257/2,257 common-slot checks exact. No grade."
 topics: analogs, library-matching, shortcut-leakage, inverse
 code: scripts/discovery/analog_memory_raw.py
 scratch: data/tmp/discovery_analog_raw_20261212/
@@ -44,3 +44,13 @@ Request from the lead for an exact comparison on [38849](2026-12-12_discovery_cl
 The [38931 amendment](2026-12-12_discovery_observed-early.md) changes which physical offers reach the model. Records search 38931 found the accompanying [graph extension](2026-12-12_discovery_observed-cleavage-early.md). Preserve the signed role-specific references in 38920 and 38921. Since they are chosen only by query and eligibility, every transferred support must reproduce on retained physical slots. Move them by exact sid identity, verify offsets and groups with the signed alignment and derive only added slots plus one independently recomputed old slot per owner. Use the original declared carrier convention for the 21 channels. A carrier reinterpretation changes the ion witness itself and would break the matched comparison. Require byte parity on all audited terms, including both diagnostic controls. Forecast all audits pass. Physical offers can change average support, even if their retained values remain fixed. No labels.
 
 Budget one role pair under 4 CPUs 6 GiB 93 s, .019 CPU-h and 3.8 GiB RSS expected. Measured cold upper bound 67.22 CPU-s for all slots (38920 + 38921). Minimum authentication, one signed donor and training-library read, two matched-role joins, plus touched compressed blocks (~.5 GB/s exposed in previous profiles) for each truly added draw. Verification 2 CPUs 3 GiB 34 s .002 CPU-h, 1.2 GiB RSS, floor .0006 CPU-h and .45 GiB imports. No GPU.
+
+39010 signed [full policy](../../data/tmp/discovery_analog_raw_20261212/full/) prospective 41c54b27 and history 8790bbbd. On prospective, 122,268 retained plus 58,312 changed. On history, 72,195 retained plus 35,901 changed. Independent recomputation of 1,412 and 845 retained positions respectively gave byte-identical support across all 21 model channels and both controls. Added draws are dispersed over 7.17 GB of compressed blocks even though the active subset is small. 46.81 CPU-s, 2.66 GiB RSS and 2.13 GiB anonymous. 39012 reopened both with exact 38931 menu pin, 4.20 CPU-s, 1.06 GiB RSS and .57 GiB anonymous.
+
+### 2026-12-12 · Portable physical input authority on the visible 400
+
+The menu owner requested a small reference for physical parity checks on the permitted placeholder 400. This stage has no donor search, no outcome or grade. Share graph arrays between both 38931 full and old evidence via the same authenticated global physical addresses. Recover existing graph records across both previous raw roles and [38997](2026-12-12_discovery_observed-cleavage-early.md), fill only missing structures by the menu owner's compact representation and cached K1 prefix builder. Require restoration of every active and padded drawing and original owner identity. Predict >40k active drawings per menu, >20% shared cross-policy. Previous raw profile 38921 ~29 CPU-s including descriptor decode, ~.3 s for matching 108k slots. For the roughly 80k new primary graph set, budget 3 CPUs 5 GiB 71s .008 CPU-h, 2.8 GiB RSS, 1.5 GiB anonymous. Minimum .45 GiB imports, authenticated graph extents, one native cleavage determination per new physical row, one match per distinct requested slot. API re-open 2 CPUs 3 GiB 37s .002 CPU-h and 1.3 GiB RSS vs .0007 CPU-h .45 GiB framework and one hash pass.
+
+39026 [test physics](../../data/tmp/discovery_analog_raw_20261212/test-physical/receipt.json) e025b713 pooled 65,427 distinct graphs, 62,729 outside the available projections. Both policies have 51,200 active slots, with 36,481 shared. There are 775,231 unique observation-to-cleavage edges. 10.23 CPU-s, 2.31 GiB RSS and .96 GiB anonymous. 39034 verified each SID, owner, observation, gate, native price and group of 609,236 full and 632,535 late evidence placements of those edges. 6.17 CPU-s, 1.14 GiB RSS and .59 GiB anonymous. The visible 400 are rehearsal only.
+
+Read via [analog_memory_raw](../../scripts/discovery/analog_memory_raw.py), [analog_memory_full](../../scripts/discovery/analog_memory_full.py), [the archive reader](../../scripts/discovery/analog_memory_historical.py) or [physical rehearsal](../../scripts/discovery/analog_memory_test.py). The 21 channels are inputs to [an independent raw protocol](2026-12-12_discovery_observed-context.md), with their actual public value unresolved. Carrier-sensitive positions are an open issue. The local terms use measured precursor channels, which need not be the best interpretation of a new candidate.

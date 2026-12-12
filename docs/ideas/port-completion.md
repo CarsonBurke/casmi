@@ -43,3 +43,15 @@ Failure locus: objective
 [Raw completion](../experiments/2026-12-12_discovery_rel-raw-completion.md) gives the inverse only measured acquisitions and a single FIT fragment vocabulary. Compare direct bridge completion and edits of ordered raw seeds against the existing catalogue-only order on both historical global exclusions and the prospective corpus.
 
 Failure locus: pending
+
+### 2026-12-12: Raw formula and mixed source closure
+
+[39020](../experiments/2026-12-12_discovery_rel-raw-completion.md) recovered 84 historical masked structures from joins and another 19 by real seed edits. At .15 the direct policy paid 45 and added .00483 on the historical mixture. For prospective unindexed owners the correct measured formula reached the writer in 43/89 cases, with 18 recoveries. All 22 Enveda cases saw their formula, with 14 recoveries. The same setting lost .00167 prospective. At TRAIN odds direct gained .00029 within uncertainty. Improving which new offers survive competition is distinct from making more offers available.
+
+Failure locus: objective
+
+### 2026-12-12: Separate graph opportunity from scoring on raw menus
+
+The [post-grade grammar audit](../experiments/2026-12-12_discovery_rel-raw-ceiling.md) compares which target substructures are represented in FIT against the archived no-writes route. The [physical competition](../experiments/2026-12-12_discovery_rel-raw-hazard.md) prices the generated top 128 and indexed top 128 under the identical conditional ion evidence.
+
+Failure locus: pending

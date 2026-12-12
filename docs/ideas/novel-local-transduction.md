@@ -1,0 +1,21 @@
+---
+idea: novel-local-transduction
+title: Measured mass directs a reversible local graph transducer
+status: open
+since: 2026-12-12
+pitch: Search a catalogue at precursor masses offset by exact graph changes, then localize those changes by which observed ions the unedited graph explains and which require a shifted subgraph.
+---
+
+# Measured mass directs a reversible local graph transducer
+
+## Claim
+
+A missing connectivity and a missing molecular formula can both have many nearby catalogue witnesses. Each reversible local graph edit fixes a neutral mass difference independently of its location. Invert that arithmetic on measured precursor channels to retrieve graphs at the *other* mass, even when no known molecule has the target formula. Compute the joint distribution of precursor, parent, edit and location from the query. The spectrum can anchor conserved parts through ions that should stay put. Shifted or broken ions then distinguish locations. Embed the written products with the same structure model used for retrieval. Collapse all paths ending at one physical identity and keep uncertainty on unsearched paths. Learn graph edits compositionally, so a missing ring, heteroatom pattern or side chain can be explained by more than one step without requiring a donor fragment with that connectivity.
+
+## Attempts
+
+### 2026-12-12: Reversible drawing census
+
+[Exposed-development witness audit](../experiments/2026-12-12_discovery_novel-witness.md) measures the coverage available from single local moves and the incremental support over 39020.
+
+Failure locus: pending

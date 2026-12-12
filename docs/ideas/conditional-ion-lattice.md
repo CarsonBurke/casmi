@@ -20,3 +20,15 @@ Each acquisition observes many noisy differences from a common constrained eleme
 [Composition evidence](../experiments/2026-12-12_discovery_composition-evidence.md) tests measured physical root ranking conditional on catalogue coverage.
 
 Failure locus: pending
+
+### 2026-12-12: Conserved products improve composition and whole-pool rank
+
+[39003/04](../experiments/2026-12-12_discovery_composition-evidence.md) improved mean reciprocal rank at the full physical inventory by .01278 on the history mixture and .01120 on upstream. Product evidence alone exceeded the primary fit with added elemental priors. Complementary isotope conservation and relative ppm shifts survived. The kernel uses the dominant assignment for product incidence and averages over measured spectra, with one response per peak. Joint path inference, generation and mechanisms for chemically unsupported or missing inventory remain untested.
+
+Failure locus: none
+
+### 2026-12-12: Distinguish true extra atoms from accidental support
+
+[Composition anatomy](../experiments/2026-12-12_discovery_composition-anatomy.md) measures atom sets, atom inventories, lattice size and physical measure errors on the frozen product decisions.
+
+Failure locus: pending

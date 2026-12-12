@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-anatomy
-status: running
-result: unknown
+status: completed
+result: "Offered Enveda NP vs Enveda-180 within-formula RR .119 vs .645 (38 vs 670). Empirical isomer centering reduces NP atom-pair slope 355→21. Half-scale fingerprint gain −122 nats [−182,−62] NP vs +97 [89,105] Enveda-180."
 topics: inverse, eval-protocol, retrieval-recall, dev-panels
 code: scripts/discovery/observed_anatomy.py
 scratch: data/tmp/discovery_observed_anatomy_20261212/
@@ -130,3 +130,47 @@ Search for calibration, logit and residual found the uniform-bit dispersion deco
 As a second check, replace x by each different owner's x in the same source and compute the mean d by an exact sufficient statistic. This quantifies broad source drift separately from within-source alignment. Formula and scan effects may explain part of that alignment. Decompose per channel. No post hoc tuning, refit, new exposure, or submission. Expect ≥half the 30 NP likelihood losses to have d > 0 and the half scale to recover over 50 nats on average. Predict the matched direction exceeds the off-diagonal by at least 25 nats on NP, with at least a 2× larger difference on Enveda-180.
 
 Use the same CPU path measured in 38960/38962, reading only targets once in unique physical order across both roles. The largest contraction is unchanged. One additional derivative and two extra likelihood reads over 17.5M values, about 280 MB of linear reads. Expect 10–29 CPU-s (.0081 CPU-h), process RSS 2.2 GiB, 1.3 GiB anonymous, two CPUs, cpujob 5G cap 49s. Floor .6 GiB imports, .4 GiB weights, one 255 GFLOP projection, 1,895 or fewer compressed blocks, target-only gather with two workers, 2s verification. Tiny fixtures at the previous test budget, no GPU.
+
+### 2026-12-12 · Most novel structures retain a positive direction of evidence
+
+39015 passed all 13 tests. 39016 gathered all 1,895 answered targets in 6.89 s and finished at 22.37 CPU-s, peak process RSS 1.90 GiB and anonymous 1.12 GiB. Reproduced all counts of likelihood losses and all mean gains to .001 nats. [direction.json](../../data/tmp/discovery_observed_anatomy_20261212/direction.json) SHA256 3304ea0ed7d4f1ea548c01080f61c4f5058be4d323fb7786fc870e49176b21d1.
+
+| Offered | d | Different owner, same source | Cost d−G(1) | G(1) | G(1/2) | G(1/4) | d ≤ 0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Enveda NP | 505 | −13 | 693 | −188 | 62 | 74 | 1/38 |
+| Enveda-180 | 640 | 18 | 531 | 109 | 152 | 110 | 5/670 |
+| Historical NP250 | 526 | 26 | 670 | −144 | 68 | 76 | 5/99 |
+| Historical C2 NP | 501 | 82 | 678 | −177 | 68 | 76 | 31/375 |
+| Historical C2 balance | 642 | 4 | 538 | 104 | 153 | 111 | 1/163 |
+
+29/30 of the prospective NP likelihood losses have a positive derivative. Half strength recovers +250 nats [177,324], leaving +62 [8,116] vs prior. On historical C2 NP, +246 [210,281] leaves +68 [37,99]. Each interval is a simultaneous 95% family bootstrap band across six prespecified or derived means within its source using 8,192 draws. The expectation of a 2× difference in matched vs off-diagonal signal was too large. It was 621 vs 518, largely because atom pairs carry particularly strong signal on NP. On NP the per-channel gains at half strength are −2.6 Morgan2, −4.5 Morgan3, +72.3 atom pairs, −3.2 torsions. On Enveda-180 they are +29.8, +38.1, +63.1, +21.1. Historical C2 NP gives −5.8, −10.0, +86.6, −2.5. This indicates a combination of excess confidence and difficulty predicting local structure. This scalar cannot repair retrieval because the explicit component normalizes x before scoring.
+
+### 2026-12-12 · Condition on the actual composition to separate global from local alignment
+
+Search for formula-conditioned bit prior found the learned [SpecWorld formula prior](2026-11-27_specworld_substructure-v1.md) on a different universe. No census found for the newly issued composition inventories. Aggregate exact bit frequencies p_f over each visible candidate inventory. The target is present by definition and counted exactly like any candidate. Repeat the derivative and likelihood comparison using p_f instead of the unconditional FIT prior. Zero and one frequency bits have exactly zero information and cost. d_f = x · (y − p_f) equals the average unnormalized evidence margin against all candidates in the same formula. It includes catalogue frequency effects, so a positive value is insufficient to establish causation by observed peaks. Compare against the different-owner control within each source on these same residuals. Also measure the gain from p_f itself over FIT frequencies before applying any spectrum. No grades or fitted weights. Predict that at least two-thirds of the +355 atom-pair slope on Enveda NP disappears, its half-scale gain falls below +15 nats, and the sum of local channel slopes on Enveda-180 exceeds twice the corresponding NP mean.
+
+Operate entirely on the previous two signed answer-side inventories. Read the union of compressed blocks once for both roles, accumulate per physical group before expanding to owners. The sparse representation permits counting set bits directly. Profile an interleaved physical sample with actual reads before measuring all 6,093,880 distinct in-role rows from at most 2,370 blocks. CPU job three cores, 5G, 47 s profile and 73 s full cap. Expect 7–22 and 19–49 CPU-s, .0062 and .0137 CPU-h, 2.0 and 2.6 GiB RSS and 1.3/1.7 GiB anonymous. Floor .6 GiB imports, .4 GiB mapped weight restore, 255 GFLOP projection and all source block reads as in 39016, about 7 GB uncompressed candidate rows and 2 billion present-bit increments if sparse. No bit cache or GPU. Same fixture budget as above.
+
+### 2026-12-12 · Real profile and correction to physical traversal
+
+39046 passed 14 tests. 39047 read 556,883 candidates spanning every twelfth physical block of the union and verified all 9,216 aggregate columns of the first block against literal unpacking. It spent 5.68 s on the warm count path alone, 6.81 s gathering, 14.98 CPU-s, 1.90 GiB RSS, 1.11 GiB anonymous. The warm path extrapolates to 62 s before dispatch and scoring overhead. The block loop passed two 64-bit integer bounds to searchsorted on arrays of 1.58M and 4.51M 32-bit indices each time, potentially promoting the entire vector. Replace repeated searches with one batched int32 lookup per role, maintaining exactly the same boundaries. Repeat the profile on the same rows within the original profile cap. Expect under 2 s for warm counting. Keep full read blocked on observed cost.
+
+### 2026-12-12 · Batched bounds confirmed
+
+39062 rechecked exactly the same 556,883 positions and first literal block. Warm counting .586 s vs 5.677 s (9.70×), overall gather 1.087 vs 6.807 s including first-call compilation differences and disk state. 9.99 CPU-s, 1.83 GiB RSS, .99 GiB anonymous. Tighten full cap to 47s and 3G for the frequency table and additional computations. Expect 25–42 CPU-s, 1.4 GiB anonymous and 2.4 GiB RSS.
+
+### 2026-12-12 · Same-composition centering removes nearly all NP atom-pair alignment
+
+39067 passed 15 fixtures. 39071 read exactly 2,178 union blocks and all 6,093,880 in-role physical rows, one split per frozen inventory. The scan took 8.22 s including 5.11 s of warm counting. Job total 28.40 CPU-s, peak 1.89 GiB process RSS and 1.18 GiB anonymous. [formula.json](../../data/tmp/discovery_observed_anatomy_20261212/formula.json) SHA256 4f032492416ae7475f0842e3d76e3a43abca0a182e53e3d13255a177b4b6ca8d. Full cited audit tree 114,998,384 bytes. Scripts observed_anatomy, observed_anatomy_fit, observed_anatomy_scan, observed_anatomy_assay, observed_anatomy_report, observed_anatomy_head, observed_anatomy_direction and observed_anatomy_formula under scripts/discovery. Answer-side diagnosis only.
+
+| Offered population | d_f | Different spectra | d_f ≤ 0 | Atom-pair d_f | Local d_f | G_f(1/2) | G_f(1/4) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Enveda NP | 79.8 | −19.0 | 11/38 | 20.7 | 59.2 | −122 | −24 |
+| Enveda-180 | 459.4 | 16.6 | 11/670 | 161.5 | 297.9 | 97 | 77 |
+| Historical NP250 | 93.2 | −9.5 | 30/99 | — | — | −99 | −17 |
+| Historical C2 NP | 65.1 | −2.8 | 119/375 | 29.5 | 35.6 | −108 | −22 |
+| Historical C2 balance | 444.2 | 6.7 | 2/163 | 157.3 | 286.9 | 88 | 72 |
+
+Local means both Morgan channels plus torsions. Atom-pair slope declined from 354.7 to 20.7 on Enveda NP (94%), and its half-scale gain went from +72 to −80. Half-scale gain over all bits was −122 [−182,−62] on NP and +97 [89,105] in Enveda-180. Corresponding C2 NP and balance were −108 [−126,−89] and +88 [68,108]. Intervals are family bootstrap simultaneous 95% across the five means within the given source. The different spectra column shuffles the residual against all other targets in its own source, now subtracting each target's actual composition frequencies.
+
+Counting each identity once gives a strong baseline for marginal bit prediction. Its improvement over FIT frequencies was +566 nats on NP and +72 in Enveda-180, with different inventory sizes and structure selection processes. Truly constant coordinates score perfectly for every admitted candidate. On 11/38 NP owners the raw explicit target score is at or below the mean among alternatives. Both prospective comparisons have no singleton group. Four C2 NP singleton groups contribute d_f = 0. Normalization, the learned channel and decision priors can still rescue a ranking. The diagnostic therefore measures a training discrepancy, without identifying the causal effect of a new objective or a board gain. The older model learned useful broad chemistry, but that evidence loses much of its alignment once rival formulas match. Test learning against these variable candidate coordinates on unexposed training roles, retaining a genuine full-sweep retrieval comparison.

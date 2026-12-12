@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: raw-references
-status: running
-result: unknown
+status: completed
+result: "39009 strong references correct 66 of 78 on 1,438 source-held and 16 of 107 on 845 masked. Current top 128 misses 18 of 66 and 5 of 16. FIT control has 43 false matches."
 topics: library-matching, retrieval-recall, eval-protocol, shortcut-leakage, inverse
 code: scripts/discovery/raw_references.py
 scratch: data/tmp/discovery_raw_references_20261212/
@@ -66,3 +66,26 @@ Restrict the second issuance to external-only globally, with source-family and p
 [The uniform recording masks](../../scripts/discovery/prospective_c1_scans.py) are 606d746372d8e3ce882ff01e898e1f8feb56cc21c3b1109ae9e2da45c8714501 for all four withheld sources and e5be447565a3f14052f767bca340171bd9065c444cf04dede751eb86458e83d6 for the stricter post-corpus sensitivity. Reject every library containing Enveda, GNPS or MassBank in its name as well. 38992 profiled 48 owners, 452,671 donor records, 7,718 window pairs and 2,304 distinct measurements before copy screening. 344 candidate physical keys agreed with the canonical cache without misses. 13.70 CPU-s, .93 GiB anonymous and 2.63 GiB RSS. Full release forecast 23–42 CPU-s (.012 CPU-h), 1.4 GiB anonymous/3.4 GiB RSS vs .8 GiB plus file mappings and ~12 CPU-s minimum hash and match costs. Keep 2 CPUs, 7 GiB, 62s under cpujob given 6.16 GiB peak file charge. Grade under the previously recorded ceiling.
 
 39002 signed [the alternate tape](../../data/tmp/discovery_raw_references_alternate_20261212/receipt.json) 5e83b87cccab24d6526ab2667de92cba3f72d36157b2fabbe94fa432c9897063. 29.66 scoped CPU-s, 3.61 GiB peak process RSS, 2.08 GiB anonymous. 271,008 scan pairs among 59,663 references, with 31 owners triggering a direct veto and 2,444 further pairs removed by the source-sibling rule. 267,067 pairs on 7,571 keys remain and 9,203 connections to user candidate addresses. The 38987 custody mask already includes 38968 owner denials. Independently confirm them against the issued native scan addresses before opening answer witnesses.
+
+### 2026-12-12 · 39009 exposed, signed measurements
+
+[Grade](../../data/tmp/discovery_raw_references_grade_20261212.json) SHA256 f98a54a25d6b6709d4a0c3073e1c71a70dd641602dbbae01d9eec1aa1ea87c16. 9.44 process CPU-s, 2.49 GiB RSS and .83 GiB sampled anonymous. The 38968 physical owner check, 38987 paired recording denials, 38907 and 39002 releases, exclusion of all Enveda/GNPS/MassBank names on alternate, and all four serialized orders matched before the grade opened answers. Signed C2, C3 and all 1,438 FIT-control queries have zero exact-reference tokens, even before applying the four-match floor.
+
+| Role | Queries | Any token / any exact | Best strong | Correct | Correct absent / below 128 / 26–128 / top 25 | Correct first |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Signed history | 845 | 756 / 34 | 107 | 16 | 0 / 5 / 5 / 6 | 1 |
+| History C1 | 48 | 43 / 34 | 18 | 16 | 0 / 5 / 5 / 6 | 1 |
+| History NP | 99 | 88 / 22 | 17 | 12 | 0 / 4 / 5 / 3 | 1 |
+| FIT-only prospective | 1,438 | 1,145 / 0 | 43 | 0 | 0 / 0 / 0 / 0 | 0 |
+| Alternate | 1,438 | 1,192 / 97 | 78 | 66 | 3 / 15 / 4 / 44 | 11 |
+| Alternate Enveda NP | 38 | 26 / 2 | 4 | 2 | 0 / 1 / 0 / 1 | 0 |
+| Alternate Enveda 180 | 700 | 664 / 5 | 6 | 5 | 1 / 0 / 0 / 4 | 1 |
+| Alternate GNPS | 400 | 316 / 62 | 46 | 39 | 2 / 6 / 2 / 29 | 7 |
+| Alternate MassBank | 300 | 186 / 28 | 22 | 20 | 0 / 8 / 2 / 10 | 3 |
+| Visible | 400 | 398 / unknown | 85 | unknown | unknown | unknown |
+
+Every strong (≥.70) truth match was the best qualifying reference on that query. Precision was 16/18 in historical C1 and 16/107 overall, 66/78 across the alternate donors. Among single-key strong winners with repeats, 5/19 history, 18/22 alternate and 0/16 FIT. Excluding the five known FIT contacts leaves 65/77 alternate and all 43 false controls. Stronger entropy cutoffs ≥.80 / ≥.90 yield 12/67 and 1/16 correct in history, 41/45 and 16/16 in alternate, zero correct among 19 and 2 in the FIT control. The masked and alternate precision ranges strongly disagree. Fragment resemblance alone cannot estimate the chance that the library actually contains the identity. The ≥.70 precision forecast on alternate was too low. The #correct forecasts were met. Among challenge history C1 only 34/48 have any exact edge. A ≥4 match requirement retains 31. Only 16 survive the diagnostic .70 floor. Most of the raw winner errors here are other roles. Visible strong winners fell below the original ≥100 forecast, while the stronger origin restriction gave only 2 as expected.
+
+The strict extension-only condition has 26 owners with any contact after vetoes, eight with ≥4 matches, none exact. The [38987 cover](2026-12-12_discovery_prospective-capacity.md) severely restricts what remains eligible and the withheld panel assignment deliberately disallows future sources. Neither the 66/1,438 nor the 16/845 fraction estimates true deployment prevalence. Similarly the 400 visible inputs carry large acquisition overlap. Repetition and source names cannot establish independence of all laboratory acquisitions.
+
+Use `scripts.discovery.raw_references_tokens.load(role, pin)` for the inference view, with 38907 pin for history, test and prospective, 39002 pin for alternate. Every edge has one physical acquisition row, one reference row, signed full and fragment matches, counts, signed ppm, carrier agreement and collision energy with its validity flag. Integer fields are addresses. Offsets `off[link[t]]:off[link[t]+1]` index only served candidate positions. Empty ranges remain measurable for a future proposal mechanism. These are exposed inference tapes only. A future reader needs disjoint FIT measurements and a no-supported-match alternative calibrated under ambiguity across identities, before truncating to 128.

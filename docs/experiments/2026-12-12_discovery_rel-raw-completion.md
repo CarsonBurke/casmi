@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-raw-completion
-status: running
-result: unknown
+status: completed
+result: "39020 103/238 masked C3 and 18/89 natural misses generated. Direct retained historical .310051→.314885 at .15 (+.004834 simultaneous [.00149,.00818]). Prospective .528437→.528729 at TRAIN rate, within uncertainty."
 topics: generation, writer, inverse, dev-panels, formula-adduct, kaggle-serving
 code: scripts/discovery/rel_completion_raw*.py, src/casmi/inverse/completion_raw*.py
 scratch: data/tmp/discovery_rel_raw_completion_20261212/
@@ -50,3 +50,29 @@ Receipt bd5662881cfb41b5f3a676e6e08dcaa24355b3e2e6c8f6835045cc0b90c3dfcf. 18,030
 Use full indexed evidence within each measured formula to update its prior mass. Keep 38753's 128 evidence-policy catalogue logits exactly, and put new logits on their scale. Eight decisions cross direct vs direct plus edits, constant exposure vs the frozen comparative source and retention model from 38801's first 1,470 supplied-inventory TRAIN, and 446/18,038 vs .15 prevalence. The latter is illustrative. Fixed uses the sum of strongest action probabilities across distinct novel outcomes as exposure. Expanded averages over nonempty action channels. Unavailable or untried mass remains unavailable. No raw-label fitting. Training registry noncontact is unproven. Each top-25 competition keeps the first of aliased new offers and gives precedence to any catalogue representative retained by the 128 menu. Resolve collisions with actual competition metric keys after a conservative skeleton prefilter. Lock all scores and emissions before adjudication.
 
 Rank via cpujob 2 CPUs 5G 95s, predicted .010 CPU-h 3.7 GiB peak RSS 1.8 GiB anonymous vs .003 CPU-h 1.1 GiB to authenticate, read 246M scores and account for all outcomes. Emit only selected drawings, resolve ambiguous identities and refill any rejected prefix. 4 CPUs 5G 149s expected .034 CPU-h and 2.8 GiB RSS 1.8 GiB anonymous vs .009 CPU-h 1.1 GiB to publish ~20k outputs based on 38944. Grade via 3 CPUs 6G 125s, expected .017 CPU-h and 3.8 GiB RSS 2.0 GiB anonymous vs .005 CPU-h 1.2 GiB for authenticated outcome reads, sparse key disambiguation, clustered uncertainty and saved paired results.
+
+### 2026-12-12 · 38985, 39006, 39020 measured-acquisition read
+
+[Prices](../../scripts/discovery/rel_completion_raw_rank.py) 38985 receipt 197c8294cad263b8c4c8b5a73d01cb37f2a1b9a1f70cf940187e0cf0c831d2c3. All 1,982,625 eligible direct and 2,737,782 expanded scores sealed over eight decisions. 14.98 CPU-s, RSS 2.63 GiB, anonymous 1.56 GiB. [Emission](../../scripts/discovery/rel_completion_raw_emit.py) 39006 receipt 4540e458c6428315d8af0b8cf64c9b185a742b8a91a9c11e880f48f771d60b63. Spelled 22,711 unique drawings including 4 invalid. Resolved 592 generated and 264 catalogue metric identities on skeleton conflicts, removed 1,522 alias or invalid entries across every policy and refilled. Four rounds with 15 boundaries expanded to 26 for tie handling. The score normalizer includes offers below that boundary. 81.63 CPU-s, RSS 2.40 GiB, scope anonymous 3.04 GiB. Repeated process imports explain most excess memory and wall on tiny refills. [Grade](../../scripts/discovery/rel_completion_raw_grade.py) 39020 receipt cf43c388df485857b83b956763ed8ddc5e29461b6c24a6b5e41e0008f9dd61f6. Matched physical output strings to every possible truth occurrence, with full skeleton filtering then 1,375 actual metric-key checks. Both controls reproduced RR, paid and first credit within 1e−12. No prefix retained two representatives of an answer. 37.69 CPU-s, RSS 3.27 GiB, anonymous 2.62 GiB. 8,192 family draws. Bands simultaneous over the eight changes in each panel separately. All arms on these reused owners are diagnostics.
+
+| Decision | Historical .85 members .15 masked | Prospective all 1,438 |
+|---|---:|---:|
+| 38753 control | .310051 | .528437 |
+| Direct fixed TRAIN | .312256 | .528250 |
+| Direct fixed .15 | .312996 | .526655 |
+| Direct retained TRAIN | .313192 | .528729 |
+| Direct retained .15 | .314885 | .526766 |
+| Expanded fixed TRAIN | .312258 | .528052 |
+| Expanded fixed .15 | .314460 | .526645 |
+| Expanded retained TRAIN | .312604 | .528554 |
+| Expanded retained .15 | .314204 | .527086 |
+
+Historical 238 simulated absences went to 234 selected true formulas, 233 with legal donor inventory and 220 with a selected seed. Direct recovered 84, edits 48 with 29 overlapping, leaving 103 distinct recovered owners. No masked truth was a visible catalogue duplicate. Direct retained .15 paid 45 including 2 firsts for .042602 RR. On the 607 members it displaced 28 answers without a lost first, −.001831. Their mixture gives +.004834 simultaneous [.001489,.008178]. The outside 656 row gives +.006193 [.002508,.009879] on its same-weight mixture. The absent count on the full historical roster is 246 as eight member controls are also unavailable. They remain member controls, including in the denominator. No missing answer was inserted.
+
+On naturally missing answers, only 43/89 reached the true formula, 42 with legal pairs and 37 with an editable seed. The 22 Enveda-180 missing all reached their formula with 12 direct hits and 2 unique edit hits. GNPS reached 16/38 and recovered three. MassBank reached 5/29 and recovered one. All three prospective rescues by direct retained TRAIN are on Enveda. Their summed RR .666667 came with eight displacements and zero first losses on indexed owners, giving +.000292 [−.000731,.001314] overall. The 1,367 flagged clear of TRAIN and v13 give +.000307. At .15 direct retained, two indexed firsts are displaced, 47 losses against five wins. The 39 formula misses and 238 indexed prefix misses remain unpaid on all branches.
+
+The higher-than-forecast historical reach did not translate proportionally to credit. Edit-only recoveries need source-conditional scoring and formula support differs sharply by sample. These measured differences leave an unknown deployment mixture, a source law fitted on another proposal budget and unverified broader training contact. No reserve, test outcomes or submission claim. Reuse 39020's grade.npz only for post-issuance audits.
+
+Follow-up five focused fixtures cpujob 1 CPU 3G 35s .002 CPU-h and .9 GiB RSS vs imports .001 CPU-h .5 GiB.
+
+39040 passed 5 fixtures, .47 GiB anonymous, including conserved mass, unresolved aliases, deterministic price ties and fallbacks.

@@ -25,3 +25,9 @@ Failure locus: pending
 The [first issue and direct-contact audit](../experiments/2026-12-12_discovery_prospective-raw.md) preserve the known-mass selector's 68 lost owner cases on a 1,438-owner development draw. The primary draw is fixed. An additional authenticated sensitivity keeps 1,430 excluding direct TRAIN contacts. 1,367 also exclude historical v13 families. Of 38 Enveda NP examples only four lack v13 family contact.
 
 Failure locus: comparison. No fresh blind acquisition IDs or independent hidden-response calibration can be created from a historical training release.
+
+### 2026-12-12: Census of independent chemistry and acquisition support
+
+[Control capacity](../experiments/2026-12-12_discovery_prospective-capacity.md) leaves 751 independent family-or-formula units after observed recordings and alternate physical drawings. In the first pilot 138 identities retain potential alternate-source reference support under broad acquisition controls, three through external-only references.
+
+Failure locus: comparison. The chemistry that remains outside prior exposures is predominantly GNPS and MassBank. A standalone assignment can test extrapolation there. The timsTOF spectra in the E180 complement do not identify the same natural-product population.
