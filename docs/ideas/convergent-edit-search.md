@@ -55,3 +55,21 @@ Failure locus: objective
 [Cross-formula contact supervision](../experiments/2026-12-12_discovery_novel-fit-contacts.md) compares reverse physical coverage for genuine missing structures and counterfactual catalogue omissions in the isolated FIT population. No exposures outside FIT enter its construction.
 
 Failure locus: pending
+
+### 2026-12-12: Public-parent sparsity
+
+[39990](../experiments/2026-12-12_discovery_novel-fit-contacts.md) found zero FIT genuine absences with five independent eligible parent skeletons, against 929 indexed omissions. Only 47 of 1,790 have any public parent. Disentangling structural eligibility from the public filter requires the larger catalogue.
+
+Failure locus: inputs
+
+### 2026-12-12: Unrestricted donor comparison
+
+[Non-curated donor comparison](../experiments/2026-12-12_discovery_novel-fit-unlisted.md) isolates the public metadata gate by holding the chemistry of the inverse move and the answer formula fixed, testing the full approved physical inventory on the genuinely missing training cohort.
+
+Failure locus: pending
+
+### 2026-12-12: Missing public parents account for most missing structure support
+
+[40052](../experiments/2026-12-12_discovery_novel-fit-unlisted.md) found 672/1,790 FIT genuine absences with at least one exact parent before nomination, against only 47 with the public flag restriction. Matched omission has 12.9 percentage points greater coverage at the same composition. Whether uncurated parents can be selected from measurements and beat real catalogue challenges remains open.
+
+Failure locus: inputs

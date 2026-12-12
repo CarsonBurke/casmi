@@ -22,3 +22,9 @@ The physical likelihood has two jobs. It should identify a molecule from measure
 [Deployment repeat](../experiments/2026-12-12_discovery_deployment-repeat.md) compares a single repeat reader on the supplement alone, uniform mixed data, square-root balancing and a dual objective of transferred and neutral physical likelihood.
 
 Failure locus: pending
+
+### 2026-12-12: Completed mixed likelihood contrast
+
+[39954/55](../experiments/2026-12-12_discovery_deployment-repeat.md) expose real gains on two different dimensions. Uniform mixed training lifts historical product score .48724→.51105, reducing formula and within-formula NLL by .4368 and .3164. Dual training lifts prospective .71921→.73199, with .0095 of that .0128 gain inside compositions. Additional production contacts remain possible. The primary balanced arm crossed zero in both simultaneous comparisons. Oxygen-rich retained rows remain disproportionately overconfident under both offsets. A direct signal of evidence reliability should replace population-frequency heuristics before drawing a broad conclusion about rare chemistry.
+
+Failure locus: objective

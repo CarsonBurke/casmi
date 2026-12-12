@@ -19,3 +19,15 @@ A matched mass distinguishes ion compositions much more strongly than it disting
 [Residual background](../experiments/2026-12-12_discovery_residual-background.md) compares locally normalized fine-mass likelihoods against broad clutter and a composition-aware null, preserving the shared observed signal and exposure integral.
 
 Failure locus: pending
+
+### 2026-12-12: Physical likelihood and nuisance readout fit
+
+[39996](../experiments/2026-12-12_discovery_residual-background.md) lowered fourth-pass TRAIN FIT NLL from .91506 Cross to .90791 Flat and .89932 Chemistry. On 1,494,047 active observations the fused ratio and gradient matched independent Torch/FP64 calculations within 1.1e−6. Only 1,109 of 827,763,970 signed paths hit a residual endpoint. [40007](../experiments/2026-12-12_discovery_residual-background-grade.md) and [40008](../experiments/2026-12-12_discovery_observed-residual-background.md) expose matched controls and density erasures independently.
+
+Failure locus: none
+
+### 2026-12-12: Read the learned precision and unrepresented chemistry on real training exposures
+
+[Residual mixture](../experiments/2026-12-12_discovery_residual-mixture.md) measures the circumstances in which a more accurate product can distinguish the strongest same-composition alternatives and the signed weight response to tims-like calibration.
+
+Failure locus: pending

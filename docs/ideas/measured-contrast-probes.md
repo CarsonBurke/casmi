@@ -27,3 +27,9 @@ Failure locus: inputs. Broad 20 mDa incidence can include both nearby controls. 
 [39925 on the same visible 400](../experiments/2026-12-12_discovery_prospective-precision.md) shows a +.07779 ± .00697 excess of weighted within-formula disagreement per 16 selected probe slots at 5 ppm after matching broad opportunity counts, with a control–control difference −.00041 ± .00453. Omitted measurements split 27/101 top-two ties vs 20 and 23 by the two shifted controls. Both paired selections retained all 27.
 
 Failure locus: comparison. No labels here. Original responses may distinguish more alternatives yet favor a wrong candidate. Measure incremental direction with the same selector on already released development acquisitions.
+
+### 2026-12-12: Conditional gain on the two development rosters
+
+[40072/73](../experiments/2026-12-12_discovery_prospective-probes.md) froze symmetric 16-probe support differences under 5 ppm measured and two mass controls. Corrected raw RR changed by +.00073 prospective, −.00077 historical, with simultaneous family intervals spanning zero. Favorable:adverse movements against the strongest same-formula rival were 523:328 and 152:111 but 73:71 and 22:21 against a rival with the same original 96 signatures.
+
+Failure locus: objective. The binary intervention ignores which pathways should fire, at what intensity and in which chemical environments. At this prescribed price it worsens conditional negative log likelihood and the favorable marginal directions disproportionately reinforce previous wins. No support for deploying this fixed additive intervention. Sufficient distinguishing information and a well-calibrated response remain separate questions.

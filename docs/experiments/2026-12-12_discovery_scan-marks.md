@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: scan-marks
-status: running
-result: unknown
+status: completed
+result: "39963 complete .78154 vs .77871 supplied joint (+.00283 [.00082,.00484]). Raw .72677/.50605 vs cross .72435/.50067 unresolved. Historical retained NLL −.24584 [−.42635,−.06534]."
 topics: architecture, inverse, training-recipe, dev-panels
 code: src/casmi/inverse/scan_marks.py, scripts/discovery/scan_marks_fit.py
 scratch: data/tmp/discovery_scan_marks_20261212/
@@ -22,3 +22,9 @@ Unit fixtures and plan .006 CPU-h vs .002, 1GiB vs .5 imports. 39840 4.8ms base 
 ### 2026-12-12 · Gradient check and replay budget
 
 39938 exposed an unnecessary second zero map in the reliability branch. 39942 then confirmed one remaining, intentional constant initial ion probability. The new channel now enters the hidden reliability state in parallel. 39958 passed 20 checks including equality, erasure and gradients immediately after opening the shared reliability readout. 39943 final plan. 39948 measured 14.33s for validation, staging, CUDA graph capture and real profile, 1.81GiB anonymous vs 2.84 RSS, 15.70 allocated vs 17.08 reserved. B128×48 warm .230/.266/.267/.244/.283s. Estimated 59.6s updates plus 15s preflight and receipt, cap 122s with load and concurrency variance, 4G host and 19GiB VRAM.
+
+### 2026-12-12 · Which information survives?
+
+39963 fit 8aa0c6c3f1aa64b60fca1c1fc078a51170fae2f8e3ede08b0ce482d03fe0d882 in 77.54s worker, 2.37GiB anonymous. [39983 and 39998/99](2026-12-12_discovery_scan-marks-grade.md) issue 1.89 GiB anonymous. Supplied complete−cross .744636 vs .741055, +.003581 [.001485,.005677]. Joint .781539 vs .778709, quality-only .782008 and assignment-only .780848. Historical joint .559872 vs .548190, +.01168 [−.00593,.02930]. Assignment and quality effects need not add. Single-scan contrast exceeded multiscan, contrary to the recurrence prediction.
+
+[40002 and 40023–24](2026-12-12_discovery_observed-scan-marks.md) f39eea02b8ca309854bc8c8be6bb2941d38b9a980f0936e68266a16e441a55f9. 11s worker, 2.20GiB anon and 1.76 device. All earlier physical controls reproduced. Products 1,438 complete .726766, +.002415 [−.006573,.011403] vs cross. Historical 845 .506048, +.005373 [−.010665,.021410]. Full .721114/.504858. Quality .722864/.506241, assignments .723548/.504701. History heavy .5699→.6116, reverse .6140. Historical retained NLL −.24584 [−.42635,−.06534] vs cross, −.24153 for quality. The integrated activity choice .723312/.495809 fell below both predictions. Erasure costs .02014/.02890. Reversal costs .00694 prospective but history −.00058. Symmetric hardest-isomer pairs 51 gains against 49 losses on prospective, historical 24/24. This limits an interpretation based on identifying repeated ions. A per-acquisition confidence response could explain much of the historical effect. No leaderboard inference.

@@ -25,3 +25,9 @@ Failure locus: pending
 [39802–03](../experiments/2026-12-12_discovery_internal-loss.md) raw +.00724 and historical −.00682, both simultaneous intervals include zero. Strong effects of removing or reversing observations at fixed weights. On 14,524 supplied rival pairs tied on assignment coverage, 82% also have identical sets of internal features ignoring direction. Exact endpoint and ion-pair identities remain unresolved.
 
 Failure locus: inputs
+
+### 2026-12-12: Matched internal ambiguity on cross-formula rows
+
+[39946–40018](../experiments/2026-12-12_discovery_path-ladder-virtual.md) recover oriented neutral measurements on 85,554,696 cross-formula cuts. A separate rate discount counts only primary transitions with exactly the same bond order and elemental inventories within a drawing. The projections and first-order log counts agree with direct gathers on all required order types.
+
+Failure locus: inputs. Matching formula and order identifies duplicate theoretical opportunities, while different theoretical opportunities can still give the same measured mass after H transfer. No discrimination result follows from the projection itself.

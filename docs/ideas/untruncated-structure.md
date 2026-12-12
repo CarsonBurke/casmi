@@ -22,3 +22,21 @@ A single inverse should learn the transferable evidence from all qualified chemi
 [The deployment reach diagnostic](../experiments/2026-12-12_discovery_deployment-reach.md) separates exposure loss from inventory size, acquisition differences and physical position spending at fixed budget.
 
 Failure locus: pending
+
+### 2026-12-12: Limits of position redistribution
+
+[39953](../experiments/2026-12-12_discovery_deployment-reach.md) finds 240 additional N-free training answers present at fixed total physical position count by allocating in proportion to the inverse square root of first softmax probability.
+
+Failure locus: inputs. The ranking leaves the median indexed oxygen-rich N-free answer at 38 in inventories of median width 108. Changing which positions the physical reader can access leaves those prices unchanged.
+
+### 2026-12-12: Teach the inverse from every authorized assignment
+
+[The production comparison](../experiments/2026-12-12_discovery_deployment-inverse.md) trains two independent Structure refits on all exposed FIT and disjoint supplemental assignments, preserving comparisons lost in the current 128-place training menus.
+
+Failure locus: pending
+
+### 2026-12-12: Replace the inverse before and after selection
+
+[New Structure gate](../experiments/2026-12-12_discovery_deployment-regate.md) measures where a deployment inverse changes retrieval and conditional ordering, including repricing frozen physical evidence. Newly selected positions lacking physical evidence stay unknown.
+
+Failure locus: pending

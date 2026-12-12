@@ -21,3 +21,9 @@ Route chemical states through native bonds with order, conjugation, ring members
 [39784](../experiments/2026-12-12_discovery_trajectory-site-alias.md) on exposed development inputs. Six directed refinement steps distinguish 35%, 47% and 56% of primary, central and ring legacy local aliases at 101 close historical same-formula leaders with measured precursor m/z ≥550. Additional flags on the severed bond distinguish none, while retained pair separation splits 29% of the central aliases.
 
 Failure locus: inputs. The feature bottleneck is measurable, but the count neither prices the alternatives nor identifies which new distinctions matter spectrally. Test a shared model on the true physical menu.
+
+### 2026-12-12: Tied update and surviving segment
+
+[39950, 39981–82 and 39992–93](../experiments/2026-12-12_discovery_trajectory-site-context.md). Six directed updates and central path context add .00627 simultaneous [.00376,.00878] vs repeat on supplied 18,038, +.00575 on 1,438 prospective upstream and +.00027 on 845 historical upstream with both raw bands spanning zero. Equal primary-support AUC improves. Erasing the central path drops both raw reads by over .005.
+
+Failure locus: training-signal. Distinguishing remote chemistry is useful on supplied questions but the most consequential heavy shifts remain uncertain. Real training competition across multiple formulas and appropriately diverse chemistry need to be tested with these inputs.

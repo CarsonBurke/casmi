@@ -19,3 +19,9 @@ The existence of a repeat should inform which bond, carrier, hydrogen state and 
 [Scan marks](../experiments/2026-12-12_discovery_scan-marks.md) projects every recorded occurrence into 48 context fields on each retained anchor ion. Train matched reliability-only, event-only, complete and marginalized responses on raw competitor sets.
 
 Failure locus: pending
+
+### 2026-12-12: Quality and assignment readout
+
+[39963](../experiments/2026-12-12_discovery_scan-marks.md) joint .77871→.78154 supplied. Raw .72677/.50605, both changes unresolved. Historical NLL −.24584 complete and −.24153 quality only. Reversing peak correspondence loses effectively nothing on history. Symmetric isomer splits remain 24 gains and 24 losses. The new controls need to separate scan quality from peak-local attribution and preserve paths with no retained anchor.
+
+Failure locus: inputs

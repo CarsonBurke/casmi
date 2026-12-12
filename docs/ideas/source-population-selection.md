@@ -86,3 +86,21 @@ Failure locus: pending
 [Selection cross](../experiments/2026-12-12_discovery_selection-cross.md) tests whether the visible population retains information after a physical reader learns competition among measured compositions, and what formula mass can support unknown structures.
 
 Failure locus: pending
+
+### 2026-12-12: Other sources explain most of the gain
+
+[39991](../experiments/2026-12-12_discovery_selection-cross.md) cross+D historical +.00617 and prospective +.00108. Historical and prospective tims +.00018 and +.00025. The composition posterior favors measured heavy inventory NP but cannot resolve the natural missing Enveda-180 question where 22/22 formulas were first before the intervention.
+
+Failure locus: inputs
+
+### 2026-12-12: Account for all extra rivals
+
+[39854 decomposition](../experiments/2026-12-12_discovery_selection-competition.md) attributes changes in formula probability to additions and removals through their common support.
+
+Failure locus: pending
+
+### 2026-12-12: New alternatives with implausibly strong physical odds
+
+[40045](../experiments/2026-12-12_discovery_selection-competition.md) measured .23439 extra historical formula NLL from fresh rivals. Two owners carried 95%, and formulas with only one catalogue entry carried .011%. The large shift arose when adding the physical response. The impact of other physical readers under the same admission change is unresolved.
+
+Failure locus: training-signal

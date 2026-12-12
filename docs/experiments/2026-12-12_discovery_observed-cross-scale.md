@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: observed-cross-scale
-status: running
+status: completed
 result: "39929–30. Against restricted, historical RR rises .47916→.48916 matching local scales, then .50067 changing direction. Formula evidence accounts for +.01811 [.00390,.03231] in the two-order attribution."
 topics: inverse, architecture, eval-protocol, dev-panels, formula-adduct, training-recipe
 code: scripts/discovery/observed_cross_scale*.py
@@ -62,3 +62,20 @@ The historical formula NLL decrease vs restricted decomposes into scale −.3644
 Against the highest-mass wrong formula under restricted, chemistry reversals favoring vs opposing truth were 50 vs one historical, including 17 vs zero heavy550, and 16 vs six prospective. This selection favors measuring improvement. Records search for rival and selection found [far-rival exposure](2026-11-23_farrival_far-rival-loss-anatomy.md) and [39565](2026-12-12_discovery_selection-chemistry.md). Before interpreting the change as better attribution of chemistry, compare every alternative with equal weight per owner and compare against the strongest pre-chemistry rival. Separately select the strongest rival under cross to measure the opposite selection bias, and the rival with highest maximum normalized posterior across both arms, invariant to swapping them. For formula comparisons, check uniform within-group physical evidence to distinguish chemistry-prior agreement from a direct effect of new chemistry with equal starting weights. No adjustment of model, score or training data. Use the same exposures and raw receipt.
 
 Primary estimate is the change in pairwise physical preference with half ties among all formula rivals, equal weight for each hit owner with at least one rival. Predict historical +.03, prospective +.007, near zero for isomer preference. Expect fewer positive reversals when choosing the new leader. Compute 8,192 simultaneous family contrasts across four rival selections and three definitions of evidence, conditional on each set of eligible owners. Fixture and both CPU grades under the same caps and expected costs as 39926 and 39929/30, no GPU or additional prediction data. This is an adaptive check.
+
+### 2026-12-12 · Direction survives independent rival selection between formulas
+
+39972 two passing tests for model-swap invariance, unequal numbers of rivals and tie handling. [39976 history](../../data/tmp/discovery_observed_cross_scale_20261212/history_rivals.json) 255928f0 and [39979 prospective](../../data/tmp/discovery_observed_cross_scale_20261212/prospective_rivals.json) aa782dfa used 15.23/13.76 CPU-s, 2.87 GiB RSS, 1.21/1.31 anonymous. Total retained 944,232 bytes. Every original rival count agreed.
+
+Across all 5,485 competing formulas on 362 eligible historical queries, equal query weight, restricted→cross improved physical preference .88225→.93989, +.05764 simultaneous [.03000,.08527]. Against repeat +.04532 [.01839,.07225]. Using uniform prior weights among a formula's retained structures preserved +.0522 [.0277,.0767] vs restricted. Across 4,943 formulas on 720 prospective queries +.00780 [.00017,.01544], against repeat +.00984 [.00091,.01878]. Uniform within-formula +.0111 [.0022,.0200] vs restricted. Intervals simultaneous across twelve comparisons for each role and reference arm. The training change improves relative preferences even when the within-formula prior is flat.
+
+|Historical rival selection|Changed toward truth|Changed away|Physical preference change|
+|---|---:|---:|---:|
+|Strongest under restricted|50|1|+.13536|
+|Strongest before chemistry|27|4|+.06354 [.02111,.10596]|
+|Strongest under cross|32|9|+.06354 [.01168,.11540]|
+|Largest posterior under either model|47|5|+.11602 [.06023,.17181]|
+
+Historical heavy formula preference +.0883 over all alternatives and 15 favorable vs zero unfavorable reversals against the symmetric hardest rival. Historical low-literature +.0617 over all alternatives. The effect is larger on single acquisitions (+.0973 historical and +.0226 prospective) than on multiple acquisitions (+.0389 and +.0055). These are descriptive cells.
+
+Within one formula the story differs. Across 45,849 isomers on 511 historical queries, physical preference moves .9060→.9065, +.0005 [−.0074,.0085]. Across 128,452 on 1,227 prospective queries, .9546→.9548, +.0001 [−.0026,.0028]. For the historical symmetric hardest isomer it is .5147 both times, 21 gains and 21 losses. Along with the stronger posterior against those isomers this suggests that the new magnitude of evidence usefully balances the prior without resolving the main ambiguity in relative physical evidence. The strongest historical formula result exceeds the preregistered prediction, while the prospective result and the isomer null are near forecast. These experiments establish effects on the selected supports. They leave unanswered how to learn which close isomer explains an acquisition.

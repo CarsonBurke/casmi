@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: acquisition-regime
-status: running
-result: unknown
+status: completed
+result: "39977/78 signed precursor. First formula 648→667/845 historical, 1177→1199/1438 prospective. Early RR +.00220 [−.00407,.00917], +.00738 [.00357,.01156]. Late independent +.00382, +.00228 with simultaneous intervals crossing zero."
 topics: formula-adduct, forward-model, inverse, eval-protocol
 code: scripts/discovery/observed_search_regime*.py
 scratch: data/tmp/discovery_acquisition_regime_20261212/
@@ -75,3 +75,24 @@ Apply the five auxiliary arms and unmodified products control before physical to
 ### 2026-12-12 · Fixed opportunity comparison
 
 39956 passed both sparse-address tests. [39960 all roles](../../data/tmp/discovery_acquisition_regime_20261212/orders/receipt.json) 1b05d8102e4ac6776d686cf9802892063704140b52e3fd63e8b3a3368689e6c7. 21.27 CPU-s, 4.17 GiB RSS and 1.75 anonymous. Signed changed 64/845, 83/1,438 and 4/400 early leaders and 33/845 and 33/1,438 late leaders. Test is the visible role, early only. Every unmodified product slot and independent-reader address agreed before release. Compare each role separately against the five predeclared contrasts signed minus products, declared-only training, even and reflected and fixed minus products. Use family bootstrap on all arms, separate owner mean and historical registered mix. Count target alternative and isotope responsibility separately, along with declared support, all-scan polarity and heavy known mass groups. Each historical and upstream job 12–29 CPU-s (.008 CPU-h) and 3.5 GiB RSS / 1.45 anonymous. Floor from 39760 18.77 CPU-s and 1.21 anonymous including accession checks. Two CPUs 5 GiB 52s each. Test likelihood-free address and support fixtures 2–7 CPU-s .002 CPU-h, 1.1 GiB RSS .55 anonymous, one CPU 2 GiB 18s.
+
+### 2026-12-12 · Independent reader transfer
+
+39973 passed both support fixtures. [39977 historical](../../data/tmp/discovery_acquisition_regime_20261212/history-grade.json) 5ecfb1e5 and [39978 prospective](../../data/tmp/discovery_acquisition_regime_20261212/prospective-grade.json) dc64b5d3. 16.79 / 15.41 CPU-s, 2.88 / 2.86 GiB RSS and 1.22 / 1.33 anonymous. Age of evidence matters. This independent physical reader predates [39862 cross-formula competition](2026-12-12_discovery_observed-cross.md) and [39910 production repeat](2026-12-12_discovery_deployment-repeat.md). Use a new intervention on those sealed scores before drawing serving conclusions. Exposed development at every stage.
+
+| Head | History first /845 | Upstream first /1438 | History early RR | Upstream early | History late | Upstream late |
+|---|---:|---:|---:|---:|---:|---:|
+| Products | 648 | 1177 | .360772 | .559876 | .481198 | .718066 |
+| Positive +1.75 ppm | 653 | 1190 | .359793 | .561395 | .482286 | .718438 |
+| Declared training | 667 | 1199 | .362994 | .567349 | .485097 | .720344 |
+| Even | 657 | 1188 | .363640 | .564615 | .483626 | .719668 |
+| Signed | 667 | 1199 | .362970 | .567254 | .485018 | .720344 |
+| Reflection | 549 | 979 | .350511 | .550214 | .481758 | .717765 |
+
+RR@25 means all owners with the 85/15 member-masked mix historically and uniform upstream. Conditional likelihood uses represented truths only. Formula first changes +.02249 [.00370,.04254] / +.01530 [.00348,.02712]. Signed versus products early +.00220 [−.00407,.00917] / +.00738 [.00357,.01156] and late +.00382 [.00016,.00823] / +.00228 [.00040,.00443]. Family bands with simultaneous protection across five prespecified contrasts −.00667 to .01106 / .00198 to .01278 early and −.00179 to .00943 / −.00038 to .00493 late. Early first reversals +7 −4 / +14 −3, additions and drops +6 −2 / +4 −3. Late +5 −1 on each population with every within-composition rank unchanged. At one precursor raw owner late deltas +.0046 [−.00075,.01108] and +.0038 [.00102,.00744]. At multiple precursors +.0016 [−.00042,.00478] and +.0005 [−.00172,.00277]. No late advantage over declared training on these data. Signed minus declared −.000078 / .00000.
+
+The signed treatment reduces the erroneous +C−4H+4N−4O substitution from 38 to 13 and 16 to 4, and excess-heavy-atom rivals from 110 to 75 and 94 to 77. Errors with a mass difference below .001 Da rise 46→63 historically while falling 85→80 upstream. The polarity and measurement direction matter substantially on raw formula ranking. Positive-only owners +7 / +10 formula first, negative-only +4 / +5 and mixed +8 / +7. Learned common and polarity direction terms +1.837 and +.241 with peak-count interaction +.645 and quality −.443, in contrast to exact-rounding interactions +4.121 with replicates and +2.490 with quality. These are conditional effects in a correlated basis. The signed likelihood does not move the metadata by a constant. Both wrong sign and an unconditioned fixed positive correction fall short.
+
+NLL on 827 and 1,358 represented truths .9919→.9963 (+.0043 [−.0621,.0713]) and .5739→.5294 (−.0445 [−.0789,−.0104]). The historical prediction of −.05 missed. timsTOF .4615→.3544 and .1894→.1383. At known mass >550, .1384 / .1062 worse, despite raw late RR increases .0043 / .0141. timsTOF heavy .1 to .25 nats better but just 27 and 9 owners. Historical clear families with novel formula n196 lose .0018 late, upstream direct-contact-clear novel n543 gain .0041. timsTOF clear novel n70 / 101 formula first 54→51 / 88→91 and late +.0010 / +.0056. The clear masks differ between panels.
+
+Of 827 historical target entries, three carry alternative ordinary carrier majority and one isotope majority under the original marginal prior. Of 1,358 upstream, zero and one. No first formula retrieved on the four and one alternate-only cases. On upstream top formula assignments, alternative majority rises 5→10 and isotope majority 1→5. These prior weights provide no direct supervision of true carriers. Continue to retain alternatives. Falsification on independent shifts and a shared compact release are warranted before use.

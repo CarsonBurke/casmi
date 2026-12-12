@@ -235,3 +235,21 @@ Failure locus: comparison. A simulated catalogue hole is often much denser than 
 [Quartets](../experiments/2026-12-12_discovery_analog-quartets.md) asks whether agreement from additional independent parent pairs supplies the missing probability of unusual synthetic holes in an otherwise observed composition class.
 
 Failure locus: pending
+
+### 2026-12-12: Strong agreement among edits can overcome a missing-source penalty
+
+[40001](../experiments/2026-12-12_discovery_analog-quartets.md) added six masked NP firsts over preserved physical competition. Removing the listed subtraction added ten with no lost firsts on either exposure. High-support positions are rare for the naturally absent chemistry measured on FIT.
+
+Failure locus: inputs, comparison. Hiding a highly connected catalogue molecule simulates unusually favorable graph agreement. Real undiscovered chemistry can lack every independent four-parent group. The physical source needs evidence for both regimes.
+
+### 2026-12-12: Does visible chemistry have the same dense holes?
+
+[Visible measurement](../experiments/2026-12-12_discovery_analog-visible.md) tests the availability of unlisted corroborating products from public parents on unlabelled competition acquisitions.
+
+Failure locus: pending
+
+### 2026-12-12: One acquired drawing after the different chemical routes agree
+
+[Alias closure](../experiments/2026-12-12_discovery_analog-closure.md) resolves measured completion, exchange and cross-formula outcomes under the same inverse and physical prices, separating the rescue of unseen formulas from denser simulated omissions.
+
+Failure locus: pending

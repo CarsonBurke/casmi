@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-ladder-virtual
-status: running
-result: unknown
+status: completed
+result: "39946, 39975, 40000, 40018. 86.2% raw FIT cut rows reuse old measurements. 1,816,961 virtual and 825,412 supplied and raw evaluation cuts bit-exact. GPU median combined lookup 210.94→12.45 µs."
 topics: inverse, architecture, speed
 code: scripts/discovery/path_ladder_virtual.py, scripts/discovery/path_ladder_virtual_issue.py
 scratch: data/tmp/discovery_path_ladder_virtual_20261212/
@@ -30,3 +30,25 @@ Full projection via cpujob 4 CPUs 6 GiB cap 51s. Predict 25–40 CPU-s (.011 CPU
 39946 signed [eb2d86e3](../../data/tmp/discovery_path_ladder_virtual_20261212/issue/receipt.json). 85,554,696 physical rows with 14,963,493 exact owner-specific signatures across 90,896 virtual profiles. 73,709,578 rows (86.2%) and 9,414,986 signatures (62.9%) matched existing moments. Calculated 5,548,507 unseen groups, 35,921,654 measured assignments. The new alias and supplemental columns require 697,323,232 bytes total. The original moment column is untouched. 22.81 CPU-s, 4.69 GiB RSS, .94 GiB anonymous. Signature join plus projection 7.28s elapsed. No second structure enumeration or duplicated moments.
 
 Primary-only profile on the first 262,144 raw FIT drawings against explicit two-direction enumeration via 4 CPUs, 4 GiB cap, 39s and .005 CPU-h estimate. Expect 1.6 GiB mapped / .8 GiB anonymous vs .5 GiB imports, 1.5 GB signed geometry SHA and one linear pass over a subset. Expect above 15% ambiguous cuts. Preserve count per order and all 16 element fields, including hydrogen, before rearrangement. Each common catalogue drawing across the roles reuses any earlier count vector only after checking the ordered inventory and bond orders. Historical literal assignments have an independent axis. Plan the authorized GPU parity check after these CPU projections.
+
+### 2026-12-12 · 39969 profile and first-order ambiguity check
+
+39969 opened 262,144 raw FIT inventory entries. 442,660/1,757,228 cut positions (25.2%) were ambiguous at fixed order and composition, maximum 10. Exact independent enumeration of both directions across 1,986 directed hypotheses, 4.99 CPU-s, .49 GiB anonymous / 1.04 GiB mapped. Load 1.06s, .713s including Numba. Approve the full additive projection on 4 CPUs via cpujob 6 GiB 61s. Forecast 23–38 CPU-s (.011 CPU-h) and 1.6 GiB anonymous / ~4.9 GiB mapped from this profile and the [39495](2026-12-12_discovery_path-counts-table.md) role costs. Minimum .5 GiB imported runtime and ~10 CPU-s including source integrity and physical raw joins, one byte per active cut. Process catalogue roles in order and reuse only after identity verification on all input quantities. Omit scores and targets from computation. Original historical literals have an independent drawing index.
+
+### 2026-12-12 · 39975 ambiguity projection and GPU profile budget
+
+[39975](../../data/tmp/discovery_path_ladder_virtual_20261212/primary/receipt.json) signed 83da1450c51070a2b0fa55c916c2c0ac1d452bdf3779335af10b22747964afba across six physical roles. Maximum count by role 36/35/24/34/39/21 for raw FIT, old FIT, receiver, history, prospective and supplied historical respectively. Repeated counts reach 16,627,568/55,175,024 raw FIT cuts. Exact per-direction verification on 22,036 hypotheses. The raw full and products variants share all geometry. 18.47 CPU-s, 5.26 GiB process RSS and 1.28 GiB anonymous.
+
+Verify the authenticated attachment projection using exact K1 drawing coordinates in 12 reordered, repeated or terminal padded packs of 192 virtual rows under CUDA graphs. Check bitwise versus direct device gathers for both lookups. No model or score reads. Approved GPU priority 2, 4 GiB host, 6 GiB device, two CPUs 25s cap. Expect 7–13 GPU-s, .004 CPU-h, 1.8 GiB RSS / .9 GiB anonymous, 2.5 GiB device vs ~3–5s setup/verification, .6 GiB imports and ~1.7 GiB device for mandatory projection, index and counts. Predict combined pair of accelerated gathers <40 µs vs ~15 µs algorithmic DRAM floor.
+
+### 2026-12-12 · 40000 raw FIT replay
+
+[40000](../../scripts/discovery/path_ladder_virtual_profile.py) checked 1,816,961 signed active cuts under 12 CUDA graph replays, including reversed and repeated owner rows, partial padding and an entirely terminal batch. Both lookup outputs were bit-exact against the direct device gather. Composite p50/p95 210.94/219.06 µs direct → 12.45/26.86 µs optimized. The kernel only gathers already staged measurements. Warm-cache effects and saturation matter when comparing this measurement to the DRAM floor. The loop does not include pack, reader, optimizer or training. 1.304s initial attachment, 7.15 CPU-s, 1.55 GiB process RSS / .92 GiB anonymous, 1.66 GiB device reserved. Source [adapter](../../scripts/discovery/path_ladder_virtual.py) SHA-256 721328791dc262784302717f62d8121f4429297d10cb61a21ca3aa5b902798c6.
+
+Repeat the expanded CPU fixtures within the previous 2-CPU 3 GiB test budget. Check supplied and raw evaluation mounts and their active K1 addresses using their verified physical rows without the training/target path. CPUjob 2 CPUs 5 GiB cap 53s, forecast 10–22 CPU-s (.006 CPU-h), 2 GiB anonymous / 3 GiB mapped vs 4 CPU-s opening physical dictionaries and .6 GiB imports plus largest 1.12 GB moment table and per-role compact addressing arrays.
+
+### 2026-12-12 · 40009 and 40018 all mounted orders
+
+40009 passed four focused fixtures including balanced symmetric halves, explicit order, different high-word elemental counts, repeated row ids, end padding and carrier inconsistency. .51 GiB anonymous. 40013 failed because a test-only placeholder for the cut tensor did not expose its device. Replaced that placeholder with a tensor in the [unbound verification script](../../scripts/discovery/path_ladder_virtual_verify.py). No deployed adapter changed. 40018 passed direct concatenation against both signed gathers on 825,412 active cuts. Sampled 128 rows per order, including repeated and terminal real rows. CPU attachment time 1.072/.264/.016s for supplied FIT/receiver/historical and .039/.030/.047/.034s for raw history full/products and prospective full/products, excluding upstream. Total 10.89 CPU-s, 2.23 GiB process RSS / 1.39 GiB anonymous.
+
+The adapter's attach(table, role, virtual) adds two lookups while preserving existing proof, addressing and batch fields. Only observed evaluation takes a virtual argument. Pass rows.ids on cross-formula training, ordinary ids otherwise. ladder(ids,b) gives uint8 [C,2,32]. primary(ids,b) gives flattened float32 log count [2C], including equal counts on complementary directions. Frozen fold and label exclusions remain unchanged. A primary-only count describes exact equality of directed order and formula before H transfer. Unequal formulas can still yield indistinguishable measured differences. In particular this count cannot resolve aliases with different hydrogen budgets or different bond orders permitting a shared transition. No leaderboard estimate, loss comparison or training claim follows from these projection checks.

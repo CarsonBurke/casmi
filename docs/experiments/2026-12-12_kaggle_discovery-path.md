@@ -24,3 +24,9 @@ Search on upload, private datasets, observed-path and board-transfer forecast fo
 ### 2026-12-12 · Private input transfer measurement
 
 39275 read 10.43 GB in 1,784s, ~5.85 MB/s, recent difference 1.66 GB over 280s. Extrapolated 3,920s, near the 4,150s guard. Allow 20% variation and finalization (4,730s), one existing upload, no restart. Client about .055 GiB resident.
+
+### 2026-12-12 · Private quota and changed transport
+
+39275 ended with status 0 but a Kaggle service error after 3,846s, .05 GiB anon, .06 resident. The 21.349GiB catalogue exceeds 2.873GiB of available private dataset space. No catalogue created. Read service responses as well as process exit. No deletion, publication or official submission. Existing model-free inputs match the inverse-catalogue, Morgan and SMILES manifests. 40015–40030 bound only 934,307,840 residual bytes including 2,048 clipped atoms corrected over 90,821,723 drawings. Reconstruct all signed presence, graph and identity inputs offline using private CPU kernels. Original forecast unchanged, recheck complete authority and visible prediction parity.
+
+Private residual SHA 11c26148c1a9526a8dd3df736c04ed5b6d9192e4e3ea97dd3481139738d0f72d verified before upload. 934 MB / 5.96 MB/s, budget 235s including registration, .003 CPU-h vs .001 hashing and encryption, 0 GPU, .1GiB anon vs .05 measured. Only new private sources. No modification of existing datasets.

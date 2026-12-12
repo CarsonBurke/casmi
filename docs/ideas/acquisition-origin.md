@@ -20,3 +20,15 @@ A precursor field can be a theoretical ion rounded for distribution, a measured 
 [Acquisition regime](../experiments/2026-12-12_discovery_acquisition-regime.md) separates exact metadata prevalence and carrier uncertainty before fitting over complete blinded inventories.
 
 Failure locus: pending
+
+### 2026-12-12: A directional likelihood over physical assignments
+
+[39977/78](../experiments/2026-12-12_discovery_acquisition-regime.md) recovered 19 and 22 additional first compositions. Reflection destroyed 118 and 220 firsts relative to signed orientation. The selected FIT role had no alternate-only target. All-opportunity training and declared training agreed closely. On an independent physical reader signed acquisition rescued five first choices and lost one on each panel. Simultaneous late intervals include zero. Test against the newer cross-formula reader and alternate observation regimes.
+
+Failure locus: training-signal
+
+### 2026-12-12: Measurement-only calibration on current cross-formula decisions
+
+[Acquisition transfer](../experiments/2026-12-12_discovery_acquisition-cross.md) tests a common likelihood conditional on product supervision excluding the same held family at every step. A constant acquisition shift and reflected controls distinguish useful sign information from a lucky production offset.
+
+Failure locus: pending

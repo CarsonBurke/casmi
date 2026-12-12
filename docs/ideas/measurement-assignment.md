@@ -22,3 +22,9 @@ Individual decisions remain necessary. At the same time learn the posterior of t
 The [opportunity census](../experiments/2026-12-12_discovery_measurement-assignment.md) separates assignment from individual decision errors using genuine same-composition acquisitions at compatible settings.
 
 Failure locus: pending
+
+### 2026-12-12: Conditioning removes much of the remaining error
+
+[40019](../experiments/2026-12-12_discovery_measurement-assignment.md) found .9955 correct exchanges on N-bearing pairs, .6864 around close chemistry and only .4965 on close N-free peers. Fully matched three-way opportunities are absent for N-free chemistry. Only 11 of 2,043 indexed oxygen-rich N-free first-choice mistakes have their actual winner among any measured disjoint peers.
+
+Failure locus: training-signal. Strictly matched assignment cannot supply most of the supervision of interest from this projection. This leaves looser conditioning with explicit acquisition uncertainty and measured chemistry analogs open.

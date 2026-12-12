@@ -24,3 +24,9 @@ Measure the easiest opportunity for a writer that inherits formula support from 
 [Cross-formula replay](../experiments/2026-12-12_discovery_selection-cross.md) studies how an occupancy prior changes the latent opportunity on two missingness regimes.
 
 Failure locus: pending
+
+### 2026-12-12: Composition unavailable versus concentrated visible mass
+
+[39991](../experiments/2026-12-12_discovery_selection-cross.md) sees 22/22 naturally unindexed Enveda-180 compositions first with .99929 mean physical posterior. A perfect single writer per composition needs median .441 fraction of that formula's mass to beat visible competitors. Across 89 total natural holes, 40 have no represented composition under the original vocabulary. The opportunity changes drastically by source.
+
+Failure locus: inputs
