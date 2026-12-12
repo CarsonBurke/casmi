@@ -16,7 +16,17 @@ from torch.nn.functional import scaled_dot_product_attention
 from torch.overrides import TorchFunctionMode
 
 CHECKPOINT = "f5341c45cfc62bba3d617cccec9095666a5356d610412d877f099055900806f0"
+PRIOR = "559f7d9160a07d771af5a833d1dd674e4e4c82f330369947f314b238a2d05ae4"
+PEAK_READERS = {
+    "e1bb046989902dc28946d70e4e85dd0517fd8b2c35761e7ea999aff2dfbd0c0a",
+    "b97f0741df7993bdcb435537a463a2c8fc1c993e1344531c8bb67cffe7fc1a9c",
+}
 LOCATION = 4.76
+
+
+def _sha(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class GroupedCPUAttention(TorchFunctionMode):
@@ -98,13 +108,60 @@ class AlignedEvidence:
 
     @classmethod
     def load(cls, path, *, device="cpu"):
-        from casmi.bayesian.v31_factorised_serve import UnifiedEvidenceEnsemble
+        from casmi.bayesian.v31_factorised_serve import PeakComparativeResidual, UnifiedEvidenceEnsemble
 
-        with Path(path).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != CHECKPOINT:
-                raise ValueError("different v32 evidence checkpoint")
+        if _sha(PeakComparativeResidual.forward.__code__.co_filename) not in PEAK_READERS:
+            raise ValueError("different v32 peak reader")
+        if _sha(path) != CHECKPOINT:
+            raise ValueError("different v32 evidence checkpoint")
         return cls(UnifiedEvidenceEnsemble.load(path, device=device))
 
     def score_bag(self, bag, *, amp_dtype=None):
         x = bag if self._native else _calibrated(bag)
+        if self._ensemble.device.type == "cpu":
+            with GroupedCPUAttention():
+                return self._ensemble.score_bag(x, amp_dtype=amp_dtype)
         return self._ensemble.score_bag(x, amp_dtype=amp_dtype)
+
+
+def load_aligned_pair(*, evidence_path, prior_path, device="cpu"):
+    """Load only the assessed v32 E and all-data drop-alt head, once per process."""
+    from scripts.discovery.live_search import FACTORISED
+
+    try:
+        from casmi.bayesian.v31_factorised_serve import V32FactorisedParams
+    except ModuleNotFoundError as exc:
+        raise RuntimeError("Stage the frozen v32 producer modules alongside main") from exc
+    if _sha(V32FactorisedParams.load.__code__.co_filename) != FACTORISED:
+        raise ValueError("different v32 prior reader")
+    if _sha(prior_path) != PRIOR:
+        raise ValueError("different v32 prior checkpoint")
+    params = V32FactorisedParams.load(prior_path, verify_sha256=True)
+    if not params.is_v32:
+        raise ValueError("missing v32 prior")
+    return AlignedEvidence.load(evidence_path, device=device), params
+
+
+def aligned_search(fps, *, key_of, evidence_path, prior_path, device="cpu", **assets):
+    """Build the search callback for LiveInverse.query on a fresh group.
+
+    Pass the remaining native run_v32_serving assets, including the retriever,
+    curated catalogue, Forward model and adducts. The reviewed raw projection
+    uses a fixed zero offset and 2 ppm scale. Do not fit these on one query.
+    This exported all-data prior cannot evaluate its own calibration panel.
+    """
+    from scripts.discovery.live_search import V32Search
+
+    if {"evidence_ensemble", "v32_params", "pin_ppm_cal", "ppm_sigma_floor"} & assets.keys():
+        raise ValueError("cannot override the calibrated v32 search assets")
+    evidence, params = load_aligned_pair(evidence_path=evidence_path, prior_path=prior_path, device=device)
+    return V32Search.from_serving(
+        fps,
+        key_of=key_of,
+        device=device,
+        evidence_ensemble=evidence,
+        v32_params=params,
+        pin_ppm_cal=True,
+        ppm_sigma_floor=2.0,
+        **assets,
+    )

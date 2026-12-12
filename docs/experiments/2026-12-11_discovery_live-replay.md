@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: live-replay
-status: running
-result: unknown
+status: completed
+result: "Restored v32 retrieval recentering exactly on 9,063 development E rows. 15/16 queries issued, 39/375 top-25 memberships and one first choice changed. Isotope and ppm exact on all 419,395 primary rows. No grade."
 topics: release, kaggle-serving, eval-protocol
 code: scripts/discovery/live_replay.py, scripts/discovery/live_evidence.py
 ---
@@ -29,3 +29,42 @@ CPU-only. A source and schema check via cpujob 2 CPUs, 2G, 24s reads digests and
 The ppm and isotope comparison produced p99 discrepancies 43.65 and 6.97. Inspection showed the harness reused pre-permutation row offsets after constructing the Forward-aligned frame. All other numerical comparisons used materialized aligned arrays. Fix the offsets and verify keyed ordering with a synthetic regression. Independently calculate native precursor features without E or the harness permutation for all 419,395 primary development drawings over 845 queries. Predict p99 below 1e−6 where the same adduct and candidate mass are observable. Count discrepancies by proposal origin, verify the unsupported row's source and validity and preserve the strict gate. Include pin checks for a live constructor, no new learned-model scoring on the development archive.
 
 CPU-only fixture run 2 CPUs, 3G, 40s. Floor 2 CPU-s, .4 GiB for imports. Predict 4–10 CPU-s, 1 GiB. All-row physics audit 2 CPUs, 4G, 66s. Floor one read of the NumPy archive for mask metadata plus the raw and candidate projections, ~2 CPU-s and 1.3 GiB. Predict 8–36 CPU-s (.01 CPU-h), 2.4–3 GiB. Same budget for correction. No GPU, reserve, grading or persistent outputs.
+
+## 2026-12-11 Corrected comparison and usage
+
+37856 [independently recomputed precursor terms](../../scripts/discovery/live_replay_physics.py) in source order from the anonymous raw measurements with zero offset and 2 ppm scale. The maximum absolute discrepancy was zero for both isotope and ppm over 419,395 primary rows on 845 queries, including 7,813 on the first 16. The earlier discrepancy came from the verifier permutation. Its [corrected lookup](../../scripts/discovery/live_replay.py) binds primary keys in the frame's current row order. The rejected example has one primary `curated_missing` row with a false validity bit and Forward likelihood −10000. Keep the strict failure until the Forward producer supplies valid evidence. 5.94 CPU-s and 2.04 GiB peak RSS with 1.5 GB anonymous. The leaner projection skipped loading learned weights and fingerprints.
+
+The [adapter](../../scripts/discovery/live_evidence.py) restores the original valid-candidate mean shift before clipping the retrieval channel. It detects a reader that performs its own shift, verifies the evidence, reader and prior digests and refuses calibration overrides. 37869 passed all 18 [adapter](../../tests/test_discovery_live_evidence.py), [search](../../tests/test_discovery_live_search.py) and [fingerprint](../../tests/test_discovery_live_fingerprints.py) tests in 3.52s with .50 GB peak anonymous. The native synthetic exercise passes one fresh raw group through the actual v32 serving control flow, small E and prior, and Direct including a writer-only drawing. It supplies invented retrieval, Forward and writer outputs. The fixture also rejects changed weights and tests the corrected row permutation. Native tests skip if the historic source is absent. No new GPU or model fit.
+
+### Consuming the calibrated scorer on a fresh group
+
+Stage the [three exact source files](2026-12-11_discovery_live-search.md#reproduction-and-dependencies) under their importable `casmi` names alongside main. Use the main peak reader e1bb0469 or the archived b97f0741. Supply the approved Spec2FP-v4 scorer, LiveWriter, independently verified [Direct packet](2026-12-11_discovery_direct-issue.md), scratch directory and the remaining native proposal assets. These include Forward and its adducts, retrieval and curated stores, applicable reference and generator assets and the intended proposal options. Keep these objects open across groups. Each frame contains exactly one acquisition group.
+
+```python
+from pathlib import Path
+from casmi.v33.live_writer import _RAW, _OPTIONAL
+from scripts.discovery.direct_issue import DirectIssuer
+from scripts.discovery.live_evidence import aligned_search
+from scripts.discovery.live_fingerprints import LiveFingerprints
+from scripts.discovery.live_inverse import LiveInverse
+from scripts.v35.live_store import LiveStore
+
+root = Path("data/tmp/v32_full_run_20261211")
+inverse = LiveInverse(spec2fp_v4_scorer)
+ranker = DirectIssuer(verified_packet_bytes)
+with LiveStore(scratch) as store, LiveFingerprints(scratch) as fps:
+    search = aligned_search(
+        fps, key_of=store.key_of,
+        evidence_path=root / "e_v32_zeroshot_aligned/e_ensemble.pt",
+        prior_path=root / "part5_v32_zeroshot_dropalt_export/v32_factorised_params_f010.json",
+        device="cpu", **proposal_assets,
+    )
+    columns = sorted(_RAW | (_OPTIONAL & set(frame.columns)))
+    rows = frame.select(columns).iter_rows(named=True)
+    observation = inverse.query(rows, writer=writer, search=search)
+    ordered_keys_and_drawings = observation.ranked(ranker)
+```
+
+The CPU device above applies to the search scorer. LiveWriter has separate device and asset requirements. The verifier compared fresh Spec2FP values with stored retrieval values separately. It used the stored unranked candidates, retrieval column and per-peak Forward outputs for controlled E comparisons. Stage 1, generation and Forward were never rerun on real queries. The original v32 pipeline at lines 371–381 rewrites database keys before finalization. On historical inputs 115 extra primary rows on 63 queries share a canonical key. This measures possible exposure to early merging or duplicate rejection. It does not measure how often the fresh source actually loses them.
+
+The all-data prior read this development population. Its five held-fold counterparts were unavailable to this replay. A pooled Direct packet on a fresh acquisition also lacks a measured out-of-population calibration. The 39 changed top-25 memberships quantify sensitivity to the shift under fixed coefficients. No direction of accuracy change, independent leaderboard forecast, live end-to-end equivalence or deployment clearance follows.

@@ -40,7 +40,6 @@ RUN = TMP / source.RUN
 E = RUN / "e_v32_zeroshot_aligned/e_ensemble.pt"
 RAW_SHA = "5dc3249ff6d79ea3a84676e20cbc040b19e3ec06a0ed3c131ca6382b32d55d92"
 PACK_SHA = "cd09d44df6e8e94adbbf82086193f6ab5e4012b745ca20b6f9f6685f21ecca3a"
-HEAD_SHA = "559f7d9160a07d771af5a833d1dd674e4e4c82f330369947f314b238a2d05ae4"
 FWD_SHA = "1c7360eca1a6c0db0ae500b242fa8564628a556a504a33f6b132afccadbb6ecd"
 PEAK_SHA = "b97f0741df7993bdcb435537a463a2c8fc1c993e1344531c8bb67cffe7fc1a9c"
 C1_SHA = "d90fead0aa284720da4ca8be635f13d980f84a6e739d7a51153e61765166770d"
@@ -115,15 +114,14 @@ def _models():
     factor = _source("bayesian.v31_factorised_serve", live_search.FACTORISED)
     _source("v32.pipeline", live_search.PIPELINE)
     archive = _source("forward.peak_comparative", PEAK_SHA, "_native_peak_oracle")
-    aligned = live_evidence.AlignedEvidence.load(E)
+    path = RUN / "part5_v32_zeroshot_dropalt_export/v32_factorised_params_f010.json"
+    aligned, params = live_evidence.load_aligned_pair(evidence_path=E, prior_path=path)
     data = torch.load(E, map_location="cpu", weights_only=True)
     cfg = archive.PeakComparativeConfig(**data["cfg"])
     model = archive.PeakComparativeResidual(cfg)
     (state,) = data["state_dicts"]
     model.load_state_dict(state, strict=True)
     old = factor.UnifiedEvidenceEnsemble([model], cfg, device=torch.device("cpu"), metadata=data["metadata"])
-    path = RUN / "part5_v32_zeroshot_dropalt_export/v32_factorised_params_f010.json"
-    params = factor.V32FactorisedParams.load(checked(path, HEAD_SHA))
     scorer = Spec2FPv4WindowScorer.from_checkpoint(
         checked(DATASET / "spec2fp_v4_final.pt", SERVE_SCORER), device="cpu"
     )
@@ -215,6 +213,13 @@ def _rank(hits):
     return sorted(scores, key=lambda k: (-scores[k], k))[:25]
 
 
+def _hit_rows(hits, keys):
+    """Bind by raw metric key in the frame's current physical order."""
+    row = {key: i for i, key in enumerate(keys)}
+    require(len(row) == len(keys), "ambiguous physics row")
+    return np.array([row[h.metric_key] for h in hits], dtype=int)
+
+
 class _Trace:
     def __init__(self, model):
         self.model, self.cfg = model, model.cfg
@@ -302,7 +307,7 @@ def _test(qid, keys, packed, features, *, tables, draws, fps, raw, enc, models, 
         previous, _ = aligned._ensemble.score_bag(x)
     errors["corrected_vs_native"].append(shifted - y)
     errors["unshifted_vs_native"].append(previous - y)
-    ii = np.array([indices[h.metric_key] for h in hits], dtype=int)
+    ii = _hit_rows(hits, df["metric_key"])
     for field in ("log_p_iso", "log_p_ppm"):
         errors[field].append(np.array([getattr(h, field) for h in hits]) - df[field].to_numpy()[ii])
     original, changed = _rank(old_hits), _rank(hits)

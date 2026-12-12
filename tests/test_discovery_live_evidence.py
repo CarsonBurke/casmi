@@ -1,10 +1,17 @@
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import test_discovery_live_search as fixtures
 import torch
 
+from scripts.discovery import direct_issue as direct
+from scripts.discovery import live_evidence, live_inverse
 from scripts.discovery.live_evidence import LOCATION, AlignedEvidence, GroupedCPUAttention
+
+native = fixtures.native
+prepared = fixtures.prepared
 
 
 def net(shift=None):
@@ -13,6 +20,7 @@ def net(shift=None):
     )
     return SimpleNamespace(
         cfg=cfg,
+        device=torch.device("cpu"),
         metadata={"s_ret_recenter_to": LOCATION},
         drop_phys_cols=tuple(range(8)),
         drop_ref_peak_feat=True,
@@ -55,3 +63,77 @@ def test_bounded_cpu_groups_preserve_full_attention():
     with mode:
         got = f(*qkv, attn_mask=bias, dropout_p=0.0)
     assert torch.equal(expected, got)
+
+
+def test_hit_physics_uses_current_raw_order_even_for_aliases():
+    from scripts.discovery.live_replay import _hit_rows
+
+    hits = [SimpleNamespace(metric_key=k, key="A" * 14) for k in ("a", "b")]
+    assert _hit_rows(hits, ["b", "alt", "a"]).tolist() == [2, 0]
+    with pytest.raises(ValueError, match="ambiguous"):
+        _hit_rows(hits, ["a", "b", "a"])
+
+
+def test_calibrated_live_inverse_and_direct_refuse_swapped_weights(native, prepared, tmp_path, monkeypatch):
+    _, pipeline = native
+    payload, fps, keys, row, _ = prepared
+    keys[1] = "D" * 14
+    cands = payload["assembled"]["cands"]
+    z = payload["assembled"]["spec2fp_enc"]
+    net = payload["evidence_ensemble"]
+    e_path = tmp_path / "e.pt"
+    prior_path = payload["v32_params"].save(tmp_path / "head.json")
+    torch.save(
+        dict(
+            cfg=dict(asdict(net.cfg), s_ret_recenter_to=LOCATION),
+            metadata=dict(drop_phys_cols=list(range(8)), drop_ref_peak_feat=True, s_ret_recenter_to=LOCATION),
+            state_dicts=[net.models[0].state_dict()],
+        ),
+        e_path,
+    )
+    monkeypatch.setattr(live_evidence, "CHECKPOINT", live_evidence._sha(e_path))
+    monkeypatch.setattr(live_evidence, "PRIOR", live_evidence._sha(prior_path))
+
+    def forward(**kw):
+        kw["per_peak_out"][0] = payload["packed_per_peak"]
+        return {0: payload["ll_fwd"]}, set(), [], 0.0, len(cands), 0, 0
+
+    monkeypatch.setattr(pipeline, "_score_smiles_chunk_with_bisection", forward)
+    assets = dict(
+        key_of=payload["mk_fn"],
+        evidence_path=e_path,
+        prior_path=prior_path,
+        forward_model=object(),
+        workers=1,
+        retriever=SimpleNamespace(retrieve=lambda *a, **k: [dict(c) for c in cands]),
+        curated=SimpleNamespace(missing_masses=np.zeros(0)),
+        enable_move_regioisomers=False,
+        enable_beam2step=False,
+        enable_guided=False,
+        use_c3_analog_delta_m=False,
+    )
+    search = live_evidence.aligned_search(fps, **assets)
+    scorer = SimpleNamespace(
+        encode_single_bag=lambda q: z,
+        mol_m2_weight_t=np.zeros((2048, 256), np.float32),
+        mol_bias=z.z_spec,
+        tau_joint=1.0,
+        nb_coeff=1.0,
+    )
+    extra = SimpleNamespace(key="Z" * 14, smiles="novel", fp=fps["draw1"])
+    writer = SimpleNamespace(stream=lambda r: [(r[0]["molecule_id"], (extra,))])
+    received = live_inverse.LiveInverse(scorer).query([row], writer=writer, search=search)
+    issuer = direct.DirectIssuer(direct.pack_weights(np.ones((5, 16)), np.ones((5, 6))))
+    assert dict(received.ranked(issuer)) == {
+        **dict(zip(keys[:3], fps, strict=False)),
+        extra.key: extra.smiles,
+    }
+    assert all(np.isfinite(received.evidence[k].log_l_e) for k in keys[:3])
+    with pytest.raises(ValueError, match="override"):
+        live_evidence.aligned_search(fps, **assets, ppm_sigma_floor=9.0)
+    e_path.write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="evidence checkpoint"):
+        live_evidence.aligned_search(fps, **assets)
+    prior_path.write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="prior checkpoint"):
+        live_evidence.aligned_search(fps, **assets)

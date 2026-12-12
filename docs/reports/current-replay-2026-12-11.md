@@ -47,6 +47,8 @@ The [same-formula loss](../experiments/2026-12-11_board_loss-atlas.md) of .13562
 
 The [scoring bridge](../experiments/2026-12-11_v35_live-bridge.md), [roster validation](../experiments/2026-12-11_v35_live-roster.md), [wider ties](../experiments/2026-12-11_v35_live-wide.md) and [isolated bundle](../experiments/2026-12-11_v35_live-bundle.md) have synthetic checks through CSV. Independent raw retrieval and its full served order remain unverified.
 
+[Live search replay](../experiments/2026-12-11_discovery_live-replay.md#consuming-the-calibrated-scorer-on-a-fresh-group) uses [aligned_search](../../scripts/discovery/live_evidence.py) for the archived Direct comparator. It restores the fitted mean shift before clipping and rejects missing Forward evidence. The replay used supplied candidates and stored Forward predictions. The [likelihood reconstruction](../experiments/2026-12-11_v35_likelihood-proxy.md) kept just 41 of 328 hidden leading likelihoods under the physical control. Obtain the original evidence on all alternative keys for first-place comparisons.
+
 ## Layer contracts from a supplied roster to a deployable ranker
 
 **Reuse the Forward block, before aggregation.** The staged [raw reader](../../scripts/v34/raw_reader.py) ends at three physical scores per supplied slot. Those means discard the rival and ion inputs V35 needs. Job 37032 (`combined.json`) and the original model used a target-domain placeholder on 738 scans. Keep them as historical controls only.
