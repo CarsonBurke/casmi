@@ -54,3 +54,32 @@ Recompute exact seed selection for the 154 exposed masked owners absent initiall
 While GPU is busy, identify potential OOF mismatches before full walking: read sixteen dispersed exact archival rows on every exposed owner using frozen-model CPU LightGBM. Estimate .004 CPU-h / 5–14 CPU-s, 2 cores 3G cap, 1.2 RSS / .8 anonymous vs 4.8M reference keys and 5392 × 118 floats (~.25 GiB string + map reads and imports). No target use.
 
 41956 remainder exact native support for all 144, 85.05 CPU-s / .64 anonymous / 3.35 RSS, total archive 33,880 editing tasks by query, 162,167 original collapsed products. 41957 identified a unique matching held fold for each of 337 owners, 5,392 samples, 2.52 CPU-s / 1.25 anonymous / 1.34 RSS (CPU archive join allocated more buffers than expected). Four fixtures check support alias and ties, reference multiset equality, additive mechanism, family resampling. Predict .002 CPU-h, .6 RSS / .4 anonymous vs bare imports and 8192 small draws. Two workers 2G cap.
+
+### 2026-12-12: Measured first-stage inverse sensitivity
+
+[41948](../../data/tmp/discovery_v13_domain_20261212/standalone-grade.json) (0b02f7d6) and [native replay](../../data/tmp/discovery_v13_domain_20261212/full.json) (b05b1551). The entries are raw owner-means within each row. Δ compares QTOF against paired native at fixed scans, structure rows and exclusions. Intervals are pointwise 95% on 8,192 merged-family draws. Each winning or lost top-five entry counts an owner who gained or lost truth coverage.
+
+| W1 group | n | Inverse ΔRR | Joint RR native → QTOF | Joint ΔRR [95%] | Joint top-five won/lost | Joint top-500 won/lost | Joint first formula won/lost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| NP C1 | 29 | +.235 | .2265 → .3736 | +.1472 [.0041,.2871] | 7/0 | 2/1 | 2/0 |
+| NP C2 | 70 | +.108 | .1257 → .3042 | +.1785 [.1095,.2487] | 10/1 | 2/2 | 4/0 |
+| NP masked | 97 | +.071 | .0727 → .1636 | +.0909 [.0534,.1349] | 12/2 | 6/1 | 1/0 |
+| E180 masked | 141 | structural zero | 0 → 0 | structural zero | 0/0 | 0/0 | 1/3 |
+
+The joint top five changes on 325/337 queries for QTOF and 7/337 for exact stored vs replay native. One alternative joint tie at the masked NP fifth boundary. The first formula is already correct on 96/97 native masked NP queries, so formula recovery cannot explain all that gain. On E180 the inverse alone loses seven correct first formulas with none gained. Median absolute difference of native inv_mean to archived .008591 pooled, p99 .04176.
+
+Across candidates common to first-stage and the earlier frozen-shortlist axis, center observations separately for each owner. Regressing the actual inverse shift on 22968's chemistry projection gives slope 1.047, 1.015, .954, 1.112 and correlation .949, .941, .946, .957 in table order (9,908 / 21,505 / 33,572 / 43,450 placements). This is a selected finalist subset and repeated structures are correlated. It shows a strong common component, without identifying its training cause or the instrument distribution on hidden spectra.
+
+41961 four fixtures passed, .15 anonymous GiB. The [serving-path map](../reports/v13-acquisition-map-2026-12-12.md) identifies where this treatment would first alter generation. Profiled held-fold native generation reproduced 154/154 missing-owner outcomes. Full treatment reuses exact outputs only for unchanged five-drawing multisets, uses same calibrated original task and identity caches for changed seeds. Forecast 110–230 CPU-s (.064 CPU-h), 4 threads 7 GiB cap, .9 anonymous / 4 RSS vs 41956 85 CPU-s / 3.35 RSS per full roster. Delta counting + bootstrap 3–10 CPU-s (.003 CPU-h), expected .5 GiB RSS / .25 anonymous, 2 cores 2G cap vs 100k seed keys and one resample matrix. Keep no structure-level cache copies after receipts.
+
+Red-team review identified an existing-key merge condition. The grading step now checks each recovered key against the old (qid,ik14) pool, where the original drawing wins. The OR of separate support outcomes is an envelope for retaining both sets of collapsed products, and could be optimistic for a single combined merge where another drawing overrides the winner. Reference set changes count stable ties in the diagnostic. The guided replay always uses production reference_smiles on each arm and is authoritative there.
+
+41946 forest profile 1.615 s for 84,695 × five arms after load including first specialization, 3.04 process CPU-s 1.26 RSS / .56 anonymous, .164 GiB reserved. 84,695 exactly restored OOF scores and sparse CPU/GPU equality in all five folds. Full largest batch 167,111 rows, reserve .4-.65 GiB, 2 GiB cap incl context, 4G host 2 cores target 2.3 RSS / 1.8 anonymous, vs 175 MB input max plus five-fold GPU reductions copied to host and one full 609k key table. 35–91 GPU-s, .017 CPU-h, based on linear 90 s before removing repeated compile and CPU validation. 135 s cap.
+
+### 2026-12-12: Midpoint support check after first-stage read
+
+41970 all 4,820,758 exact archive OOF scores. 41973 midpoint on C2 +.0393 [.0060,.0809], full switch +.0314 [−.0059,.0752]. 41974/41977 full switch adds no previously missing owner while losing three measured E180. Check midpoint independently as a post-read follow-up, same held-fold comparisons on original missing set. Predict no new NP, one E180 gain/one loss. Four cores 7G cap, 40–85 CPU-s .024 CPU-h, 3 RSS / .7 anonymous vs 41974 81.57 CPU-s, 3.25 RSS / .65 anonymous on 99 changed sets. Count as before (41977 used 1.01 CPU-s / .60 RSS / .54 anonymous). Two cores 2G cap, 3 CPU-s .001 CPU-h, .6 RSS / .55 anonymous. No new GPU.
+
+### 2026-12-12: Read-only W1 availability inventory
+
+Search token_axis and u_other found the [22971 projection](2026-11-22_inverse2_inverse5-is-the-inverse-s-np-qtof-minus-own-gain-a-structure.md) paired to 22968. Before designing a treatment, count availability by qid and structure for native top 15 distinct keys on 845 exposed owners only. Expect most listed rows coincide with original OOF proposal tape, inserted structures do not. Do not access outcomes. CPU read 2 cores 3G, expected 3–10 CPU-s (.003 CPU-h), .9 RSS / .65 anonymous vs required 421k projected slots, aligned shortlist and 12.7k retained keys, no new cache.

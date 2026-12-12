@@ -101,7 +101,7 @@ def run(stage):
     catalogue = guided.catalogue_fingerprints(guided.ISOMERS)
     assert catalogue is not None
     results = []
-    active = ARMS if stage == "full" else ARMS[:1]
+    active = ARMS + ["mid"] if stage == "mid" else ARMS if stage == "full" else ARMS[:1]
     references = {
         arm: refs(missing["qid"][:10] if stage == "profile" else missing["qid"], arm) for arm in active
     }
@@ -116,7 +116,7 @@ def run(stage):
             table = pl.scan_parquet(check(path, info["sha"]))
             own = missing.slice(a, b - a)
             ids = own["qid"]
-            for arm in ["archive"] if stage != "full" else ARMS[1:]:
+            for arm in ["mid"] if stage == "mid" else ARMS[1:] if stage == "full" else ["archive"]:
                 if stage == "archive" and not a:
                     continue
                 tic = time.monotonic()
@@ -178,13 +178,13 @@ def run(stage):
         code=sha(__file__),
         windows=WINDOWS,
         guided=sha(guided.__file__),
-        ranks={p.name: sha(p) for p in ROOT.glob("rank-*.json")} if stage == "full" else {},
+        ranks={p.name: sha(p) for p in ROOT.glob("rank-*.json")} if stage in {"mid", "full"} else {},
     )
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["profile", "archive", "full"])
+    p.add_argument("mode", choices=["profile", "archive", "full", "mid"])
     mode = p.parse_args().mode
     with usage.Scope() as scope:
         report = run(mode)

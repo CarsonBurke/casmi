@@ -1,5 +1,6 @@
 """Count exact guided admissions, displacements and opportunity for seed-set union."""
 
+import argparse
 import json
 
 import numpy as np
@@ -17,9 +18,11 @@ ARCHIVE = {
 KEYS = ["qid", "edit", "seed_ik14"]
 
 
-def collect():
+def collect(mid):
     hosts, seed = [], []
     pins = {**ARCHIVE, "full": sha(ROOT / "guided-full.json")}
+    if mid:
+        pins["mid"] = sha(ROOT / "guided-mid.json")
     for mode, pin in pins.items():
         doc = json.loads(check(ROOT / f"guided-{mode}.json", pin).read_text())
         for rec in doc["results"]:
@@ -32,10 +35,33 @@ def collect():
 
 
 def compare(owners, seeds):
+    # The original drawing wins every ik14 collision in merge_guided.
+    offered = (
+        owners.select("arm", "qid", "recovered")
+        .explode("recovered")
+        .drop_nulls()
+        .rename({"recovered": "ik14"})
+    )
+    keys = ["qid", "ik14"]
+    existing = (
+        pl.scan_parquet(ROOT / "pool.parquet")
+        .select(keys)
+        .join(offered.lazy().select(keys), on=keys, how="semi")
+        .collect()
+    )
+    novel = (
+        offered.join(existing, on=keys, how="anti")
+        .select("arm", "qid")
+        .unique()
+        .with_columns(issued=pl.lit(True))
+    )
+    owners = owners.join(novel, on=["arm", "qid"], how="left", validate="1:1").with_columns(
+        hit=pl.col("issued").fill_null(False)
+    )
     panel, _ = read_support()
     panel = panel.filter(pl.col("masked_c3"))
-    result = {}
-    for arm in ["archive", "own", "qtof"]:
+    result = {"colliding_keys": existing.height}
+    for arm in owners["arm"].unique().to_list():
         outcome = owners.filter(pl.col("arm") == arm)
         assert len(outcome) == 154 and outcome["qid"].n_unique() == 154
         panel = panel.join(
@@ -46,7 +72,11 @@ def compare(owners, seeds):
         s = seeds.filter(pl.col("arm") == arm)
         assert s.unique(subset=KEYS).height == len(s)
     assert panel["archive"].equals(panel["grown"].is_not_null())
-    for baseline, arm in [("archive", "own"), ("own", "qtof"), ("archive", "qtof")]:
+    for baseline, arm in (
+        [("archive", "mid"), ("own", "mid")]
+        if "mid" in owners["arm"]
+        else [("archive", "own"), ("own", "qtof"), ("archive", "qtof")]
+    ):
         native = seeds.filter(pl.col("arm") == baseline)
         alt = seeds.filter(pl.col("arm") == arm)
         changed = alt.join(native, on=KEYS, how="anti")
@@ -72,8 +102,17 @@ def compare(owners, seeds):
 
 
 if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--mid", action="store_true")
+    mid = p.parse_args().mid
     with usage.Scope() as scope:
-        owners, seeds, pins = collect()
+        owners, seeds, pins = collect(mid)
         result = compare(owners, seeds)
         print(result)
-    publish(ROOT / "delta.json", scope, code=sha(__file__), inputs=pins, summary=result)
+    publish(
+        ROOT / ("delta-mid.json" if mid else "delta.json"),
+        scope,
+        code=sha(__file__),
+        inputs=pins,
+        summary=result,
+    )

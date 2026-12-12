@@ -79,6 +79,7 @@ def summary(rows):
             additional5=frame["added5"].sum(),
             additional500=frame["added500"].sum(),
             ties5=frame["tie5"].sum(),
+            native_ties5=frame["native_tie5"].sum(),
             **metrics,
         )
     return outputs
