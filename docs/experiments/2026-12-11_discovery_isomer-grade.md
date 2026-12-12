@@ -122,3 +122,20 @@ Predicted total 15–25 GPU-s (.007 CPU-h), minimum ~11 s, peak 2.6 GiB RSS
 and 4.1 GiB reserved VRAM. Same command as profile with `issue`, same
 resources, 43s cap for cold stream variability. No identity ledger opened
 by this command. Grade is separately issued only after production hash.
+
+### 2026-12-11 · Throughput correction during issue
+
+38064 overlapped the large history fit and a separate integration job.
+At +24s the reader had crossed 8,388,608 of 20,785,817, below the
+isolated window rate, projecting ~50–60s with contention. Keep the
+same job, arrays and controls. Increase measured wall cap to 65s inside
+the 100 GPU-s total allocation rather than repeat the full stream.
+
+### 2026-12-11 · Score freeze
+
+The remaining rows finished immediately when the competing fit completed.
+The scheduler therefore rejected the limit change, and 38064 completed
+under its original 43s cap. Score receipt
+`e97d8dd20dd4fd9cef40f4d599a4d2d3da78880e0e7a16dd9737e8fd0aa1c1cb`,
+fit 562a17e0, 88,171,434 comparisons per arm, all finite. No answers
+or grades were supplied to the issuer. Proceed to the separate grade.
