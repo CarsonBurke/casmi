@@ -9,6 +9,7 @@ a feature available to any reader.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -66,11 +67,14 @@ def _manifest(pin):
         len(pin) == 64
         and ISSUE.resolve() == ISSUE.absolute()
         and not receipt.is_symlink()
+        and receipt.stat().st_nlink == 1
         and not receipt.stat().st_mode & 0o222
-        and data.digest(receipt) == pin,
+        and receipt.stat().st_size <= 65536,
         "wrong FIT K1 receipt",
     )
-    doc = json.loads(receipt.read_bytes())
+    raw = receipt.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == pin, "wrong FIT K1 receipt digest")
+    doc = json.loads(raw)
     require(doc["binding"] == producer.binding(doc["binding"]["menu"]), "different virtual projection")
     spec = layout(**doc["size"])
     require(
@@ -109,6 +113,7 @@ def _coverage(raw, v, owner, position, index):
         and len(owner) > 0
         and owner[0] == 0
         and owner[-1] == len(raw.index) - 1
+        and np.count_nonzero(index) == np.count_nonzero(raw.index)
         and np.all(np.isin(np.diff(owner), [0, 1])),
         "crossed virtual owner rows",
     )

@@ -20,8 +20,7 @@ from torch import Tensor
 
 from casmi import chem
 from scripts.discovery import observed_bridge_channel as channel
-from scripts.discovery import path_device
-from scripts.discovery.refit_model_data import require
+from scripts.discovery.observed_sites import require
 
 
 class Marks(NamedTuple):
@@ -183,6 +182,8 @@ class Store:
 
     @classmethod
     def staged(cls, data, one, two):
+        from scripts.discovery import path_device
+
         a = path_device._opened(data, "bridge", "isotope")
         b = path_device._opened(data, "paths", "isotope")
         return cls(data.bridge, a, b, one.h_off, two.h_off)
@@ -204,8 +205,8 @@ class Store:
             )
         return cls(
             virtual,
-            path_device._upload(virtual.isotope),
-            path_device._upload(paths.isotope),
+            torch.tensor(virtual.isotope, device=one.device),
+            torch.tensor(paths.isotope, device=two.device),
             one.h_off,
             two.h_off,
         )

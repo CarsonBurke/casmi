@@ -13,7 +13,14 @@ from torch.nn import functional as F
 
 from casmi.compile_cache import grant
 from casmi.inverse import refit
-from scripts.discovery import fit_prior, fit_routes, fit_routes_extend, observed_early, rel_issue_oof
+from scripts.discovery import (
+    fit_prior,
+    fit_routes,
+    fit_routes_extend,
+    fit_routes_support,
+    observed_early,
+    rel_issue_oof,
+)
 from scripts.discovery import fit_routes_stream as feed
 from scripts.discovery import observed_search_crossfit_values as products
 from scripts.discovery import refit_model_data as data
@@ -177,12 +184,14 @@ class Prefix:
         self.transfer = torch.full((n, KEEP), -torch.inf, device="cuda")
         self.flags = torch.zeros((n, KEEP), dtype=torch.uint8, device="cuda")
 
-    def update(self, frame, owners, e, raw, control, flags):
+    def update(self, frame, owners, e, raw, control, flags, *, diagnostic=None, verify=False):
         # Earlier blocks have smaller physical ids. Preserving order on ties
         # is therefore equivalent to sorting the full list in physical order.
         e[:, :KEEP] = self.score[owners]
         if len(frame.banned):
             e[:, upload(frame.banned) + KEEP] = -torch.inf
+        if diagnostic is not None:
+            fit_routes_support.observe(diagnostic, owners, flags, e[:, KEEP:], verify=verify)
         order = torch.argsort(e, dim=1, descending=True, stable=True)[:, :KEEP].contiguous()
         z = e.gather(1, order)
         new = order >= KEEP
@@ -269,6 +278,7 @@ def compare(frame, bias, native, score, transfer):
 def sweep(models, q, bias, catalogue, indices, tiles, routes, windows, *, verify):
     shifts = torch.arange(7, -1, -1, device="cuda").byte()
     winners = Prefix(len(q))
+    diagnostic = fit_routes_support.initial(len(q))
     timings = []
     owner_count = operations = native_rows = budget = 0
     cols = rows = 0
@@ -319,7 +329,9 @@ def sweep(models, q, bias, catalogue, indices, tiles, routes, windows, *, verify
             clock[3].record()
             if validate:
                 measured.append(compare(frame, bias, native, score, control))
-        winners.update(frame, owners, score, native, control, public[4])
+        winners.update(
+            frame, owners, score, native, control, public[4], diagnostic=diagnostic, verify=validate
+        )
         if verify:
             clock[4].record()
             if not validate:
@@ -332,6 +344,7 @@ def sweep(models, q, bias, catalogue, indices, tiles, routes, windows, *, verify
         budget += tiles["counts"][i, 1]
         if not verify and rows % 500 == 0:
             print("tile", rows, cols, int(budget), flush=True)
+    winners.mass = fit_routes_support.finish(diagnostic)
     torch.cuda.synchronize()
     stats = dict(
         tiles=rows,

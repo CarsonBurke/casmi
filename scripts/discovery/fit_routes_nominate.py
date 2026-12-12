@@ -27,7 +27,13 @@ TEACHER = "663d21efae0d06751a1f62ccc42fa5ad76a365e9cb4dd5277105d10b4039e4f6"
 N = fit_routes.N
 K = sweep.KEEP
 FIELDS = dict(
-    address="int32", score="float64", native="float32", transfer="float32", miss="float32", flags="uint8"
+    address="int32",
+    score="float64",
+    native="float32",
+    transfer="float32",
+    miss="float32",
+    flags="uint8",
+    mass="float32",
 )
 
 
@@ -50,6 +56,7 @@ def binding(head, products):
         sweep.rel_issue_oof,
         sweep.refit,
         sweep.products,
+        sweep.fit_routes_support,
         sweep,
         sweep.feed,
         sweep.feed.layout,
@@ -84,13 +91,20 @@ def check(arrays):
     require(
         set(arrays) == FIELDS.keys()
         and all(
-            a.shape == (N, 2 if k == "miss" else K) and a.dtype == np.dtype(FIELDS[k])
+            a.shape == (N, {"miss": 2, "mass": 7}.get(k, K)) and a.dtype == np.dtype(FIELDS[k])
             for k, a in arrays.items()
         ),
         "changed nomination axes",
     )
     pos = arrays["address"]
     z = arrays["score"]
+    mass = arrays["mass"]
+    require(
+        np.isfinite(mass[:, 0]).all()
+        and (mass[:, 1:] <= mass[:, :1] + 1e-5).all()
+        and (np.logaddexp.reduce(z, axis=1) <= mass[:, 0].astype(float) + 1e-5).all(),
+        "invalid catalogue normalization",
+    )
     live = pos >= 0
     require(
         live.any(1).all()
@@ -153,6 +167,7 @@ def issue(head, products, scope):
         stage = Path(tmp)
         prices = stage / "prices.npz"
         np.savez(prices, **arrays)
+        prices.chmod(0o444)
         receipt = stage / "receipt.json"
         doc = dict(
             binding=proof,
@@ -162,6 +177,7 @@ def issue(head, products, scope):
             scope=scope.report(),
         )
         receipt.write_text(json.dumps(doc, indent=2, allow_nan=False) + "\n")
+        receipt.chmod(0o444)
         pin = data.digest(receipt)
         stage.rename(ROOT)
     print("nomination", pin, usage.process(), scope.report(), flush=True)

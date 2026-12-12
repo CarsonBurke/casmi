@@ -27,6 +27,7 @@ FIELDS = dict(
     scores="<f8",
     transfer="<f4",
     miss="<f4",
+    mass="<f4",
 )
 
 
@@ -40,6 +41,7 @@ class Menu:
     branches: np.ndarray
     channels: np.ndarray
     flags: np.ndarray
+    mass: np.ndarray
     log_mass: np.ndarray
     adjustment: np.ndarray
     native: np.ndarray
@@ -77,7 +79,7 @@ def validate(cols):
     require(
         set(cols) == set(FIELDS)
         and all(
-            a.dtype == np.dtype(FIELDS[k]) and a.shape == (N, 2 if k == "miss" else K)
+            a.dtype == np.dtype(FIELDS[k]) and a.shape == (N, {"miss": 2, "mass": 7}.get(k, K))
             for k, a in cols.items()
         ),
         "wrong cross-formula axes",
@@ -87,6 +89,9 @@ def validate(cols):
         live.any(1).all()
         and not ((~live[:, :-1]) & live[:, 1:]).any()
         and np.isfinite(cols["miss"]).all()
+        and np.isfinite(cols["mass"][:, 0]).all()
+        and (cols["mass"][:, 1:] <= cols["mass"][:, :1] + 1e-5).all()
+        and (cols["flags"] < 64).all()
         and np.array_equal(live, np.isfinite(cols["transfer"]))
         and np.isneginf(cols["transfer"][~live]).all(),
         "bad support or no-public offsets",
@@ -129,7 +134,7 @@ def load(pin):
     cols = {}
     for key, dt in FIELDS.items():
         path = ROOT / key
-        width = 2 if key == "miss" else K
+        width = {"miss": 2, "mass": 7}.get(key, K)
         require(
             path.stat().st_size == N * width * np.dtype(dt).itemsize
             and data.digest(path) == doc["files"][key],

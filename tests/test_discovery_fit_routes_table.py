@@ -122,14 +122,23 @@ def test_physical_sign_and_isotope_allocation(shift):
         assert torch.equal(marks.retained[marks.valid], torch.tensor(expected))
         assert torch.equal(marks.peak[marks.valid], batch.hit[batch.hit_live, 0].int())
         assert torch.all(marks.retained <= marks.parent)
-        assert not marks.clipped.any()
+        ticks = batch.hit[:, 4:].contiguous().view(torch.int16)
+        assert torch.equal(marks.clipped, ((ticks == -32768) | (ticks == 32767)).any(1))
         for field in marks:
             assert not field[~marks.valid].any()
-        # The correct three-carbon ion, under the complete heavy parent.
-        take = marks.valid & (marks.parent == shift) & (marks.precursor.abs() < 0.0002)
+        # The known heavy-product table numbers the three label counts
+        # 0, 1 and 2 for each composition. Retaining one additional H
+        # instead of a 13C differs by only 4.47 mDa, a distinct hypothesis.
+        take = (
+            marks.valid
+            & (marks.parent == shift)
+            & (marks.precursor.abs() < 0.0002)
+            & (marks.retained == marks.peak % 3)
+        )
         if not take.any():
             continue
         measured += int(take.sum())
+        assert not marks.clipped[take].any()
         assert ((marks.direct[take] - 0.00036).abs() < 0.00002).all()
         assert ((marks.loss[take] + 0.00023).abs() < 0.00002).all()
         assert ((marks.precursor[take] - 0.00013).abs() < 0.000004).all()

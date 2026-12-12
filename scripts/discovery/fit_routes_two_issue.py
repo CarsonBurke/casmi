@@ -14,18 +14,55 @@ from types import SimpleNamespace
 import numpy as np
 
 from casmi import usage
+from casmi.compile_cache import grant
 from scripts.discovery import fit_routes_bridge as first
 from scripts.discovery import fit_routes_bridge_graph as geometry
 from scripts.discovery import fit_routes_two as release
 from scripts.discovery import fit_routes_two_match as engine
 from scripts.discovery import ion_two_cut as k2
 from scripts.discovery import observed_two_channel_issue as events
-from scripts.discovery import path_archive
+from scripts.discovery import path_archive, rel_issue
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
 DRAWINGS = 32768
 STEP = 128
+
+
+def prior_inputs(virtual):
+    """Read physical K2 and its signed K1 coordinates only.
+
+    The old model, its energies, the atom site table and old K1 events
+    play no role in this assignment. Both menus share the immutable FIT
+    owner and peak axes, which we verify before reusing any events.
+    """
+    proof, columns, _, doc = path_archive.manifest("fit")
+    menu_root = rel_issue.ROOT / "fit"
+    require(menu_root.resolve() == menu_root.absolute(), "aliased FIT support")
+    menu = json.loads(rel_issue._read(menu_root / "menu.json", proof["menu"], 16384))
+    owners = np.frombuffer(rel_issue._read(menu_root / "owners", menu["files"]["owners"], 1 << 20), "<u4")
+    ids = np.frombuffer(rel_issue._read(menu_root / "sid", menu["files"]["sid"], 64 << 20), "<i4")
+    sid = np.unique(ids)
+    require(
+        sid[0] == -1
+        and np.array_equal(virtual.source.owners, owners)
+        and data.sha(sid) == doc["sid"]
+        and data.sha(virtual.source.values) == doc["values"],
+        "prior FIT axes changed",
+    )
+    selected = [
+        col
+        for col in columns
+        if col.section == "paths" or col.path.name in ("index", "whole", "cuts", "cut_off", "mask")
+    ]
+    arrays, _ = release._read(sorted(selected, key=lambda col: -col.size), None, min(4, grant()))
+    require(
+        data.sha(arrays["index"]) == doc["index"] and np.array_equal(sid[arrays["index"].ravel()], ids),
+        "different prior membership",
+    )
+    paths = k2.Inputs(*(arrays.pop(k) for k in (*events.GEOMETRY, "off", "hits")))
+    old = SimpleNamespace(sid=sid, values=virtual.source.values, **arrays)
+    return SimpleNamespace(bridge=old, paths=paths, proof=proof)
 
 
 class Stream:
@@ -85,9 +122,12 @@ def draw(stage, v, prior, novel, stats):
         ring_rows=count,
     )
     spec = release.ion_two_cut_issue.layout(len(rows), 0, count, 0)
-    inv = k2.Inventory(
-        *(np.memmap(stage / k, dt, "r", shape=shape) for k in events.GEOMETRY for dt, shape in [spec[k]])
-    )
+
+    def read(key):
+        dtype, shape = spec[key]
+        return np.memmap(stage / key, dtype, "r", shape=shape)
+
+    inv = k2.Inventory(*(read(k) for k in events.GEOMETRY))
     return inv, out.hashes()
 
 
@@ -176,9 +216,8 @@ def publish(pin, scope):
     begin = perf_counter()
     v = first.load(pin)
     binding = release.binding(pin, v.menu)
-    prior = path_archive.load("fit")
+    prior = prior_inputs(v)
     require(prior.proof == binding["prior"], "different signed source")
-    prior = SimpleNamespace(bridge=prior.bridge, paths=prior.paths)
     novel = first.novel(pin, v)
     reused = first.reused(pin, v)
     stats = dict(load_s=perf_counter() - begin)
