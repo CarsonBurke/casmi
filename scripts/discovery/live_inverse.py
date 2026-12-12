@@ -108,16 +108,26 @@ def _anonymous(rows):
         if not output:
             uid = current
         if (
-            type(current) not in (str, int) or current == "" or current != uid
-            or type(sid) not in (str, int) or sid == "" or sid in ids
+            type(current) not in (str, int)
+            or current == ""
+            or current != uid
+            or type(sid) not in (str, int)
+            or sid == ""
+            or sid in ids
         ):
             raise ValueError("expected one query with unique scan IDs")
         ids.add(sid)
         # group_rows_to_bags tests list truthiness. Array inputs must retain
         # their values without NumPy's ambiguous boolean or a float downcast.
-        output.append(dict(row, molecule_id="query", spectrum_id=len(output),
-                           ms2_mzs=list(row["ms2_mzs"]),
-                           ms2_normalized_intensities=list(row["ms2_normalized_intensities"])))
+        output.append(
+            dict(
+                row,
+                molecule_id="query",
+                spectrum_id=len(output),
+                ms2_mzs=list(row["ms2_mzs"]),
+                ms2_normalized_intensities=list(row["ms2_normalized_intensities"]),
+            )
+        )
     if not output:
         raise ValueError("empty acquisition")
     return output
