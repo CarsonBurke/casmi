@@ -23,8 +23,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from casmi.lab.layout import source_path
-
 SCHEMA = "casmi.v35.live.bundle.v1"
 MANIFEST = "manifest.json"
 PARENT = "v35_manifest.json"
@@ -128,6 +126,7 @@ def _destination(directory, *parents):
 def extend(bridge_directory, directory, *, source=None):
     """Extend a retained 37599 bridge without modifying its files."""
     from casmi.disk import clone
+    from casmi.lab.layout import source_path
 
     bridge = Path(bridge_directory)
     output = _destination(directory, bridge)
@@ -148,7 +147,7 @@ def extend(bridge_directory, directory, *, source=None):
         (root / "scripts/discovery/__init__.py").touch()
         (root / WRITER).write_bytes(_writer_types(source_path(WRITER, source)))
         for name in SUPPLEMENT:
-            src = source / name
+            src = source_path(name, source)  # the bundle keeps each script's former name
             _check(src.is_file() and not src.is_symlink(), f"missing or linked source {name}")
             shutil.copyfile(src, root / name)
         shutil.copyfile(Path(__file__), root / "live_bundle.py")

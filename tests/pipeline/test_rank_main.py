@@ -71,7 +71,7 @@ def test_stage1_scores_every_candidate(inputs, tmp_path, monkeypatch):
     assert_frame_equal(rank.ranked_folds(tmp_path / "ranked.parquet", FOLDS), rank.fold_table(np.arange(N_Q, dtype=np.uint32), FOLDS))
     made = json.loads((tmp_path / "ranked.receipt.json").read_text())
     assert set(made["inputs"]) == {"pool", "queries", "scores"} and made["config"]["folds"] == FOLDS
-    assert "casmi.rank" in made["source"] and "folds" in made["tables"]
+    assert "casmi.pipeline.rank" in made["source"] and "folds" in made["tables"]
     assert np.isfinite(s1["rank_score"].to_numpy()).all() and np.isfinite(s1["rank_score_non_np"].to_numpy()).all()
     # Learned from the informative score: well above chance (a random order's MRR over N_C candidates).
     assert _mrr(s1, "rank_score") > 2 * np.mean(1 / np.arange(1, N_C + 1))

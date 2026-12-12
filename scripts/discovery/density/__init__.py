@@ -21,6 +21,7 @@ from casmi import usage
 from casmi.eval.replay import require
 from casmi.receipt import file_digest
 from casmi.v34.receipt import authenticated
+from scripts.discovery import sibling
 
 ROOT = Path("data/tmp/discovery_density_20261211")
 PREP = ROOT.with_name("discovery_density_inputs_20261211")
@@ -43,8 +44,8 @@ def _binding():
     aligned = here.parents[3] / "src/casmi/models/aligned"
     source = (
         here,
-        here.with_name("density_inputs.py"),
-        here.with_name("density_evidence.py"),
+        sibling("density_inputs.py"),
+        sibling("density_evidence.py"),
         aligned / "writer.py",
         aligned / "writer_breakdown.py",
         aligned / "wdata.py",
@@ -52,7 +53,7 @@ def _binding():
         aligned / "analog_retrieval.py",
         aligned.parent / "denovo/model.py",
         aligned.parent / "denovo/tokens.py",
-        aligned.parent / "transformer.py",
+        aligned.parents[1] / "nn/transformer.py",
     )
     hashes = {str(p.relative_to(here.parents[3])): file_digest(p)["sha256"] for p in source}
     require(

@@ -41,9 +41,12 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
+import casmi
 from casmi.cache import file_arrays
 
-ROOT = Path(__file__).resolve().parents[4]
+# The tree's root by `casmi`'s own place, which no layout moves: this file also serves, copied to its former place
+# (`casmi/data/mirrors.py`), in archived trees from before the layer layout (`kaggle/build_assets.py`'s S2o adapters).
+ROOT = Path(casmi.__file__).resolve().parents[2]
 LIBRARY_STORE = ROOT / "data/library/spectra_store"
 MIRRORS = ROOT / "data/library/mirrors"
 TOL = 1e-3  # Da: every m/z of a copy, in sorted order

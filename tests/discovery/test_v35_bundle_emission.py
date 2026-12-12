@@ -17,7 +17,7 @@ from test_v35_live_stage import digest, inputs, payload  # noqa: F401 (shared sy
 
 from casmi import disk
 from scripts.discovery import direct_issue
-from scripts.kaggle.stage_v33_joint import collect_v33_import_closure
+from scripts.kaggle.stage_v33_joint import bundle_name, collect_v33_import_closure
 from scripts.v33 import issue_physical
 from scripts.v34 import raw_reader, slate_model
 from scripts.v35 import live_stage
@@ -57,8 +57,8 @@ def _parent(root):
             "casmi.v34.physical_grid",
         ),
     )
-    for src in closure:
-        dst = root / src.relative_to(ROOT / "src")
+    for src in closure:  # at its former place, as the snapshot `raw_reader_stage` archives has it
+        dst = root / bundle_name(src, ROOT / "src")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
     body = Path(raw_reader.__file__).read_text()

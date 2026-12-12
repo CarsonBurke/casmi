@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from casmi import _moved
 from casmi.eval.replay import require
 from casmi.lab.layout import source_path
 from casmi.usage import Scope, process
@@ -244,6 +245,8 @@ def load(root, issue_sha, fit_sha, code):
     fit = json.loads(authenticated(fit_path, fit_sha))
     held = root / "held"
     issue = json.loads(authenticated(held / "receipt.json", issue_sha))
+    # An issuer records its modules by `__name__`: a module's current name since the layer layout, its former before
+    issue["dependencies"] = {_moved.canonical(k): v for k, v in issue.get("dependencies", {}).items()}
     common = dict(uniform=True, allow_promotion=False, grid_sha=FIT_GRID, arms=list(ARMS))
     _expect(
         fit,
@@ -267,7 +270,7 @@ def load(root, issue_sha, fit_sha, code):
         schema="casmi.v35.relation.held.v1",
         role="local_component_zero",
         issuer=code["scripts.v35.relation_issue"],
-        dependencies={k: code[k] for k in ISSUE_MODULES},
+        dependencies={_moved.canonical(k): code[k] for k in ISSUE_MODULES},
         fit=fit_sha,
         fit_role="fit",
         fit_path=str(fit_path),

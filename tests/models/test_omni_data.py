@@ -1019,13 +1019,14 @@ def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monk
         return lambda path: "edited" if Path(path).relative_to(startup.PACKAGE).as_posix() in names else digest(path)
 
     with monkeypatch.context() as m:
-        m.setattr(receipt, "file_digest", edited("omni/model.py", "omni/train.py", "omni/evaluate.py", "omni/query.py"))
+        m.setattr(receipt, "file_digest", edited("models/omni/model.py", "models/omni/train.py", "models/omni/evaluate.py",
+                                                        "models/omni/query.py"))
         again = startup.Cache(tmp_path, cfg)
         assert again.path == cache.path
         again.save_steps(0, lambda: pytest.fail("an edit off the data path is not packed again"), cfg, plan, sized)
-        m.setattr(receipt, "file_digest", edited("e2s/kpack.py"))
+        m.setattr(receipt, "file_digest", edited("models/e2s/kpack.py"))
         assert startup.Cache(tmp_path, cfg).path != cache.path
-        m.setattr(receipt, "file_digest", edited("omni/acquire.py"))  # applied by the collators, never imported
+        m.setattr(receipt, "file_digest", edited("models/omni/acquire.py"))  # applied by the collators, never imported
         assert startup.Cache(tmp_path, cfg).path != cache.path
     for b, e, r in phases:
         nbytes = [c.nbytes for c in colls[r]]

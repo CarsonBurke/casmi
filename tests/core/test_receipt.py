@@ -67,7 +67,7 @@ def test_receipt_binds_content_config_and_tables(tmp_path):
     base = receipt({"a": a, "many": [a, a]}, {"k": 1, "p": tmp_path}, {"folds": folds})
     assert base["inputs"]["many"][0] == base["inputs"]["a"]
     assert base["config"]["p"] == str(tmp_path)
-    assert "casmi.receipt" in base["source"] and "polars" in base["versions"]
+    assert "casmi.core.receipt" in base["source"] and "polars" in base["versions"]
     path = tmp_path / "fits" / "receipt.json"
     require(path, base)
     require(path, receipt({"a": a, "many": [a, a]}, {"k": 1, "p": tmp_path}, {"folds": folds}))
@@ -88,7 +88,7 @@ def test_receipt_binds_the_running_script(tmp_path):
     for run, key in (([script], "drive.py"), (["-m", "drive"], "drive")):  # a script by its file, `-m` by its module
         source = json.loads(subprocess.run([sys.executable, *run], capture_output=True, text=True, check=True,
                                            cwd=tmp_path).stdout)
-        assert source[key] == digest and "casmi.receipt" in source and "__main__" not in source
+        assert source[key] == digest and "casmi.core.receipt" in source and "__main__" not in source
 
 
 def test_frame_digest_needs_a_fixed_byte_form():

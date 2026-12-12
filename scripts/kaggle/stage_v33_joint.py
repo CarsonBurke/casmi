@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from casmi._moved import canonical, module_file
+from casmi._moved import canonical, module_file, package_name
 
 _WT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/db").is_dir() else _WT_ROOT.parents[1]
@@ -147,6 +147,13 @@ def _is_forbidden_mod(mod: str, forbidden_packages: tuple[str, ...]) -> str | No
     return None
 
 
+def bundle_name(fpath: Path, src_root: Path) -> str:
+    """The name of the closure file `fpath` (under `src_root`) in ``casmi_src.zip``: its place before the layer
+    layout (`casmi/v33/pass1.py`), which release manifests and the kernels that check them name; the code imports
+    by former names, which in that layout are where the files are."""
+    return "casmi/" + package_name(fpath.relative_to(src_root / "casmi").as_posix())
+
+
 def collect_v33_import_closure(
     wt_root: Path,
     *,
@@ -238,7 +245,7 @@ def build_v33_casmi_src_zip(
     rel_written: list[str] = []
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for fpath in closure_files:
-            rel_in_src = fpath.relative_to(src_root).as_posix()
+            rel_in_src = bundle_name(fpath, src_root)
             data = fpath.read_bytes()
             zi = zipfile.ZipInfo(rel_in_src, date_time=(2026, 12, 11, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED

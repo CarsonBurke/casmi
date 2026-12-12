@@ -109,6 +109,7 @@ from packaging import tags
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
+from casmi._moved import module_file
 from casmi.cache import locked
 from casmi.data import curated as curated_db
 from casmi.data.catalogue_variants import FILENAME as VARIANT_FILENAME
@@ -214,6 +215,18 @@ def snapshot(src: Path, dst: Path, exclude: tuple[str, ...] = ()) -> None:
         raise ValueError(f"release input changed while snapshotting: {src}")
 
 
+def source_file(src: Path, module: str) -> Path:
+    """The file of `module`, named as before the layer layout (`casmi.poe`), under the import root `src` of a tree
+    from either side of it: a staged release, an archived commit, this repository. One it does not hold is where the
+    tree's layout would put it: by its current name in a tree that has `casmi/_moved.py`, else by the name given."""
+    if (found := module_file(module, src)) is not None:
+        return found
+    from casmi._moved import canonical
+
+    name = canonical(module) if (src / "casmi/_moved.py").is_file() else module
+    return src.joinpath(*name.split(".")).with_suffix(".py")
+
+
 def copy_source(out: Path) -> None:
     snapshot(ROOT / "src/casmi", out / "src/casmi", exclude=("__pycache__", "studies"))
 
@@ -313,7 +326,7 @@ def snapshot_models(out: Path, inverse: dict[str | None, Path], ranker: Path, fo
         target = out / MODELS["ranker_s2"]
         snapshot(ranker_s2, target / POE_MANIFEST if stage2_backend == "poe" and ranker_s2.is_file() else target)
         validate_stage2(target, stage2_backend, legacy_folds,
-                        out / "src/casmi/poe.py" if stage2_backend == "poe" else None,
+                        source_file(out / "src", "casmi.poe") if stage2_backend == "poe" else None,
                         out / MODELS["readout"] if readout is not None else None,
                         out / MODELS["envprior"] if envprior is not None else None,
                         out / MODELS["curated"] if curated is not None else None)
@@ -791,17 +804,16 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
         extract(commit, "src", release)
-        if not (release / "src/casmi/omni/serve.py").is_file():
+        if module_file("casmi.omni.serve", release / "src") is None:
             raise ValueError(f"{commit} has no casmi.omni.serve")
         check_import = "import casmi.omni.serve"
         if isoformer_checkpoint is not None:
-            adapters = ("src/casmi/isoformer/kaggle_serve.py", "src/casmi/omni/serve.py", "src/casmi/setrank_nomination.py")
+            adapters = ("casmi.isoformer.kaggle_serve", "casmi.omni.serve", "casmi.setrank_nomination")
             if header["isoformer"].get("requires_library"):
                 from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT
 
-                adapters += ("src/casmi/isoformer/library_live.py", "src/casmi/isoformer/library_copy.py",
-                             "src/casmi/isoformer/library_pack.py", "src/casmi/isoformer/library_peaks.py",
-                             "src/casmi/data/mirrors.py")
+                adapters += ("casmi.isoformer.library_live", "casmi.isoformer.library_copy",
+                             "casmi.isoformer.library_pack", "casmi.isoformer.library_peaks", "casmi.data.mirrors")
                 header["isoformer"]["live_library"] = LIVE_LIBRARY_FORMAT
                 check_import += (
                     "\nfrom inspect import signature"
@@ -819,10 +831,12 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                         " or 'donor_present' not in LibrarySidecar.__dataclass_fields__):"
                         "\n    raise ValueError('archived runtime cannot read wide donor sidecars')"
                     )
-            for rel in adapters:
-                shutil.copyfile(ROOT / rel, release / rel)
+            # This tree's adapters, each at its place in the archived tree, recorded by its former path there
+            placed = {f"src/{name.replace('.', '/')}.py": source_file(release / "src", name) for name in adapters}
+            for name, target in zip(adapters, placed.values(), strict=True):
+                shutil.copyfile(source_file(ROOT / "src", name), target)
             header["isoformer"].update(mode=isoformer_mode,
-                                      adapters={rel: file_digest(release / rel)["sha256"] for rel in adapters})
+                                      adapters={rel: file_digest(target)["sha256"] for rel, target in placed.items()})
             check_import += ("\nfrom casmi.isoformer.serve import score_packed"
                              "\nfrom casmi.isoformer.checkpoints import checkpoint_digest"
                              "\nfrom casmi.isoformer.model import _can_flex, _neg_mask"

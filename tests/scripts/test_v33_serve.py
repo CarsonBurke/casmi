@@ -46,7 +46,7 @@ from scripts.kaggle.run_v33_gate2_replay import (
     _reference_exclusions,
     validate_submission_csv,
 )
-from scripts.kaggle.stage_v33_joint import FORBIDDEN_LEGACY_PACKAGES, collect_v33_import_closure
+from scripts.kaggle.stage_v33_joint import FORBIDDEN_LEGACY_PACKAGES, bundle_name, collect_v33_import_closure
 from scripts.v33.build_joint_bags_from_slates import (
     CompactSpectraAccumulator,
     build_cand_phys_extra_12,
@@ -474,7 +474,7 @@ def test_run_v33_serving_e2e_synthetic_submission_schema(tmp_path: Path) -> None
 @pytest.mark.slow(reason="Full AST parse across ~100 casmi modules (~2.0s CPU)")
 def test_stage_v33_ast_closure_clean() -> None:
     files = collect_v33_import_closure(_WT_ROOT)
-    rels = {f.relative_to(_WT_ROOT / "src").as_posix() for f in files}
+    rels = {bundle_name(f, _WT_ROOT / "src") for f in files}  # as the release zip names them
     assert "casmi/v33/serve_pipeline.py" in rels
     assert "casmi/v33/pass1.py" in rels
     assert "casmi/v33/pass1_io.py" in rels

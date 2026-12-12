@@ -49,7 +49,7 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import receipt  # noqa: E402
+from casmi import _moved, receipt  # noqa: E402
 from casmi.cache import KeyedStore  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
 from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
@@ -160,12 +160,12 @@ class PanelInputs:
 def bind_scoring_code(inputs: PanelInputs) -> dict:
     """Pin both paths, including optional modules before they are imported lazily."""
     root = _WT_ROOT / "src" / "casmi"
-    paths = {root / p for p in (
+    paths = {_moved.package_file(p, root) for p in (
         "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py",
         "eval/screen.py", "eval/cumulative.py",
     )}
     for package in ("v33", "forward"):
-        paths.update((root / package).rglob("*.py"))
+        paths.update(_moved.package_file(f"{package}/__init__.py", root).parent.rglob("*.py"))
     # An explicit CASMI_SRC/PYTHONPATH or an already-imported package can
     # otherwise run a second checkout while the receipt hashes this one.
     for name, module in tuple(sys.modules.items()):
@@ -175,7 +175,8 @@ def bind_scoring_code(inputs: PanelInputs) -> dict:
                 raise ValueError(f"Foreign scoring module {name}: {path}")
             paths.add(path)
     # Record the code stack independently of which optional heads are active.
-    return {p.relative_to(root).as_posix(): inputs.bind(p) for p in sorted(paths)}
+    # Each by its former name in the package, which receipts written before the layer layout used (`casmi._moved`)
+    return {_moved.package_name(p.relative_to(root).as_posix()): inputs.bind(p) for p in sorted(paths)}
 
 
 def bind_molecule_rows(

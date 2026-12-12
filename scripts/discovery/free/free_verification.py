@@ -19,7 +19,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import cache, chem, receipt, usage
+import casmi
+from casmi import _moved, cache, chem, receipt, usage
 from scripts.discovery import sibling
 
 ROOT = Path("data/tmp/discovery_free_writer_20261211")
@@ -74,7 +75,7 @@ def bind(sha):
     for name, path in {
         "casmi.cache": Path(cache.__file__),
         "casmi.chem": Path(chem.__file__),
-        "casmi.denovo.tokens": Path(chem.__file__).parent / "denovo/tokens.py",
+        "casmi.denovo.tokens": _moved.module_file("casmi.denovo.tokens", Path(casmi.__file__).parents[1]),
         "scripts.discovery.issue_blind": sibling("issue_blind.py"),
         "scripts.discovery.resolve_blind": sibling("resolve_blind.py"),
     }.items():

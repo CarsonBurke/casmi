@@ -22,8 +22,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from casmi.lab.layout import source_path
-
 # Published V34 package 37258 and V35 uniform fit 37218. All three physical
 # assets and the historical Python closure are committed by the V34 manifest.
 V34 = "4d873f23d5e98b49cca9be7ab0991411aed86190451bd50c582efa19e6d45489"
@@ -152,6 +150,7 @@ def verify(directory, identity):
 def stage(v34_package, fit_dir, directory, *, source=None):
     """Build a new directory by sharing the original reader's disk extents."""
     from casmi.disk import clone
+    from casmi.lab.layout import source_path
 
     raw, fit_root, output = map(Path, (v34_package, fit_dir, directory))
     source = Path(source) if source is not None else Path(__file__).resolve().parents[2]

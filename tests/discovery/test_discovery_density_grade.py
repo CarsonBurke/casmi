@@ -154,7 +154,7 @@ def test_library_purge_holds_relatives_and_frozen_repair_local():
 
 def test_signed_input_rejects_substitution(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "ROOT", tmp_path)
-    monkeypatch.setattr(g, "__file__", str(tmp_path / "judge.py"))
+    monkeypatch.setattr(g, "sibling", lambda name: tmp_path / name)  # the producer beside the judge
     blob = tmp_path / "scores.npz"
     np.savez(blob, **tape())
     code = tmp_path / "density.py"

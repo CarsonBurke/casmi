@@ -22,7 +22,7 @@ import torch
 from rdkit import rdBase
 from torch.utils.data import DataLoader
 
-from casmi import receipt
+from casmi import _moved, receipt
 from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 from casmi.device import amp_dtype
@@ -134,7 +134,7 @@ def _source_hashes() -> dict[str, str]:
         "config.py",
         "spectra.py",
     )
-    return {name: _file_hash(root / name) for name in names}
+    return {name: _file_hash(_moved.package_file(name, root)) for name in names}
 
 
 def _spectrum_hash(spectra, ids: list[int]) -> str:

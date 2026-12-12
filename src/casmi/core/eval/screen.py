@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi import _moved
 from casmi.cache import generation_of
 from casmi.eval import cumulative
 from casmi.eval.replay import Judge, paired, require, roster
@@ -229,7 +230,9 @@ def scoring_code(files: dict) -> dict[str, str]:
     }
     require(files and required.issubset(files), "missing scoring code")
     for name, entry in files.items():
-        require(Path(entry["path"]).as_posix().endswith("/casmi/" + name), "misbound scoring source")
+        current = _moved.current_path(f"src/casmi/{name}")  # a name is a file's place before the layer layout
+        places = ("/casmi/" + name, *(["/" + current.removeprefix("src/")] if current else []))
+        require(Path(entry["path"]).as_posix().endswith(places), "misbound scoring source")
         _verify_file(entry)
     return {name: item["sha256"] for name, item in files.items()}
 

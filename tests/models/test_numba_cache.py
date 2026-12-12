@@ -31,8 +31,8 @@ def test_casmi_functions_cache_under_the_root_by_their_import_closure(tmp_path):
     got = _probe(env)
     assert got["first"] == "TreeLocator" and got["locator"] == "TreeLocator"
     rel = Path(got["path"]).relative_to(tmp_path)
-    kpack = numba_cache.SRC / "casmi/e2s/kpack.py"
-    assert rel.parent == Path("casmi/e2s/kpack") and rel.name == numba_cache._closure_digest(kpack.resolve())
+    kpack = numba_cache.SRC / "casmi/models/e2s/kpack.py"
+    assert rel.parent == Path("casmi/models/e2s/kpack") and rel.name == numba_cache._closure_digest(kpack.resolve())
     assert _probe(env)["path"] == got["path"]  # another process, the same entry
 
 

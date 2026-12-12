@@ -21,6 +21,22 @@ def builder():
     return module
 
 
+def test_source_files_are_found_on_either_side_of_the_layer_layout(builder, tmp_path):
+    """This tree holds `casmi.poe` at its layered place; an archived tree from before the layout at its former one,
+    and a module either lacks is placed where that tree's own layout would put it."""
+    assert builder.source_file(ROOT / "src", "casmi.poe") == ROOT / "src/casmi/pipeline/poe.py"
+    assert builder.source_file(ROOT / "src", "casmi.isoformer.kaggle_serve") == (
+        ROOT / "src/casmi/models/isoformer/kaggle_serve.py")
+    archive = tmp_path / "archive/src"
+    (archive / "casmi/omni").mkdir(parents=True)
+    (archive / "casmi/omni/serve.py").write_text("READ = True\n")
+    assert builder.source_file(archive, "casmi.omni.serve") == archive / "casmi/omni/serve.py"
+    assert builder.source_file(archive, "casmi.data.mirrors") == archive / "casmi/data/mirrors.py"
+    (archive / "casmi/_moved.py").write_bytes((ROOT / "src/casmi/_moved.py").read_bytes())
+    assert builder.source_file(archive, "casmi.omni.serve") == archive / "casmi/omni/serve.py"
+    assert builder.source_file(archive, "casmi.data.mirrors") == archive / "casmi/core/data/mirrors.py"
+
+
 def test_release_snapshot_does_not_follow_live_file_edits(builder, tmp_path):
     live = tmp_path / "live.txt"
     live.write_text("original")
@@ -177,7 +193,7 @@ def test_isoformer_release_requires_padding_safe_weights_and_frozen_backbone(bui
 def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp_path):
     base = staged_base(builder, tmp_path / "base", [])
     overlay = tmp_path / "overlay"
-    analogs = overlay / "src/casmi/pipeline/analogs.py"
+    analogs = overlay / "src/casmi/analogs.py"
     analogs.parent.mkdir(parents=True)
     analogs.write_bytes(b"frozen source")
     spectra = analogs.with_name("spectra.py")
@@ -268,8 +284,8 @@ def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_sour
     frozen, overlay = tmp_path / "frozen", tmp_path / "overlay"
     for tree, analogs in ((frozen, NATIVE_ANALOGS), (overlay, WITHHOLDING)):
         (tree / "src/casmi").mkdir(parents=True)
-        (tree / "src/casmi/pipeline/analogs.py").write_text(analogs)
-        (tree / "src/casmi/core/spectra.py").write_text("frozen corpus")
+        (tree / "src/casmi/analogs.py").write_text(analogs)
+        (tree / "src/casmi/spectra.py").write_text("frozen corpus")
     mount = tmp_path / "h1/runtime/mount.json"
     mount.parent.mkdir(parents=True)
     mount.write_text(json.dumps({"assets_manifest": builder.file_digest(base / builder.RELEASE), "native_source": {
@@ -285,14 +301,14 @@ def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_sour
         builder.stage_entropy_reference(reference, tmp_path / "unbound", base, overlay)  # no frozen tree to read
     binding = builder.stage_entropy_reference(reference, tmp_path / "staged", base, overlay, frozen)
     assert binding["search_equivalent"]["casmi/analogs.py"] == {
-        "native_sha256": builder.file_digest(frozen / "src/casmi/pipeline/analogs.py")["sha256"],
-        "served_sha256": builder.file_digest(overlay / "src/casmi/pipeline/analogs.py")["sha256"],
+        "native_sha256": builder.file_digest(frozen / "src/casmi/analogs.py")["sha256"],
+        "served_sha256": builder.file_digest(overlay / "src/casmi/analogs.py")["sha256"],
         "differs_in": ["analog_features", "fspath", "own_keys"]}
-    (overlay / "src/casmi/pipeline/analogs.py").write_text(WITHHOLDING.replace("np.sort(store)", "store"))
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING.replace("np.sort(store)", "store"))
     with pytest.raises(ValueError, match="beyond the feature side"):
         builder.stage_entropy_reference(reference, tmp_path / "search-changed", base, overlay, frozen)
-    (overlay / "src/casmi/pipeline/analogs.py").write_text(WITHHOLDING)
-    (overlay / "src/casmi/core/spectra.py").write_text("changed")  # the spectrum reader has no such allowance
+    (overlay / "src/casmi/analogs.py").write_text(WITHHOLDING)
+    (overlay / "src/casmi/spectra.py").write_text("changed")  # the spectrum reader has no such allowance
     with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
         builder.stage_entropy_reference(reference, tmp_path / "reader-changed", base, overlay, frozen)
 
@@ -519,7 +535,7 @@ def test_poe_snapshot_validates_artifact_and_retains_stage1_booster_path(builder
     source, out = tmp_path / "live", tmp_path / "staged"
     source.mkdir()
     out.mkdir()
-    runtime = out / "src/casmi/pipeline/poe.py"
+    runtime = out / "src/casmi/poe.py"
     runtime.parent.mkdir(parents=True)
     runtime.write_text("# fake production runtime\n")
     artifact = source / "poe.json"
@@ -602,7 +618,7 @@ def test_poe_curated_membership_table_is_staged_when_consumed(builder, tmp_path,
     ranker.mkdir()
     monkeypatch.setattr(builder, "validate_ranker", lambda p, n: {"folds": 5})
     out = tmp_path / "staged"
-    runtime = out / "src/casmi/pipeline/poe.py"
+    runtime = out / "src/casmi/poe.py"
     runtime.parent.mkdir(parents=True)
     runtime.write_text("# tiny runtime fixture\n")
     artifact.write_text(json.dumps({**json.loads(artifact.read_text()),
@@ -666,7 +682,7 @@ def test_real_poe_artifact_dependency_snapshot_and_kernel_contract(builder, tmp_
     ranker.mkdir()
     (ranker / "fold0.txt").write_text("tiny Stage-1 fixture")
     out = tmp_path / "staged"
-    runtime = out / "src/casmi/pipeline/poe.py"
+    runtime = out / "src/casmi/poe.py"
     runtime.parent.mkdir(parents=True)
     runtime.write_bytes(Path(poe.__file__).read_bytes())
     monkeypatch.setattr(builder, "validate_ranker", lambda p, n: {"folds": 5})
@@ -873,7 +889,7 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
     base = staged_base(builder, tmp_path / "base", [db])
     archive = tmp_path / "archive"
     (archive / "src/casmi").mkdir(parents=True)
-    (archive / "src/casmi/pipeline/submit.py").write_text("frozen submission entry point")
+    (archive / "src/casmi/submit.py").write_text("frozen submission entry point")
     (archive / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker", "data": []}))
     models = archive / "data/models"
     models.mkdir(parents=True)
@@ -907,8 +923,8 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
     builder.stage_overlay("fast-w1", None, None, None, None, "ranker", files, base,
                           frozen_w1=archive, data_root=shared_root)
     out = shared_root / "kaggle/fast-w1"
-    assert (out / "src/casmi/pipeline/submit.py").read_bytes() == (archive / "src/casmi/pipeline/submit.py").read_bytes()
-    assert (out / "src/casmi/core/molgraph.py").read_text() == "updated molgraph.py"
+    assert (out / "src/casmi/submit.py").read_bytes() == (archive / "src/casmi/submit.py").read_bytes()
+    assert (out / "src/casmi/molgraph.py").read_text() == "updated molgraph.py"
     for file in models.rglob("*"):
         if file.is_file():
             assert (out / file.relative_to(archive)).read_bytes() == file.read_bytes()
@@ -988,11 +1004,11 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
                               capture_output=True, text=True).stdout.strip()
 
     def commit(serve: str) -> str:
-        (tmp_path / "src/casmi/models/omni").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src/casmi/omni").mkdir(parents=True, exist_ok=True)
         for d in ("casmi", "casmi/omni"):
             (tmp_path / "src" / d / "__init__.py").write_text("")
-        (tmp_path / "src/casmi/models/omni/serve.py").write_text(serve)
-        git("add", "src/casmi/__init__.py", "src/casmi/models/omni")
+        (tmp_path / "src/casmi/omni/serve.py").write_text(serve)
+        git("add", "src/casmi/__init__.py", "src/casmi/omni")
         git("commit", "-qm", "omni")
         return git("rev-parse", "HEAD")
 
@@ -1024,19 +1040,19 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     broken = commit("import casmi.omni.missing\n")
     with pytest.raises(ValueError, match="does not import"):
         stage("broken-s2o", s2o, broken)
-    (archive / "src/casmi/pipeline/submit.py").write_text("another frozen submit")
+    (archive / "src/casmi/submit.py").write_text("another frozen submit")
     with pytest.raises(ValueError, match="not the one the S2o patch was cut from"):
         stage("other-s2o", s2o, good)
-    (archive / "src/casmi/pipeline/submit.py").write_text("frozen submit.py")
+    (archive / "src/casmi/submit.py").write_text("frozen submit.py")
 
     out = stage("s2o-w1", s2o, good[:7])
-    assert (out / "src/casmi/pipeline/submit.py").read_text() == "patched submit"
-    assert (out / "src/casmi/pipeline/rank.py").read_text() == "patched rank"
+    assert (out / "src/casmi/submit.py").read_text() == "patched submit"
+    assert (out / "src/casmi/rank.py").read_text() == "patched rank"
     assert (out / "src/casmi/other.py").read_text() == "frozen other.py"
     for i in range(5):
         assert (out / f"data/models/ranker_s2/fold{i}.txt").read_bytes() == (s2o / f"fold{i}.txt").read_bytes()
     release = out / "data/models/omni"
-    assert (release / "src/casmi/models/omni/serve.py").read_text() == "READ = True\n"
+    assert (release / "src/casmi/omni/serve.py").read_text() == "READ = True\n"
     assert (release / "ema.pt").read_bytes() == b"weights"
     assert (out / "data/models/ranker_s2/contract.json").read_text() == contract
     omni = {"commit": good, "src": "src", "ckpt": "ema.pt", "precision": "fp16"}
@@ -1044,7 +1060,7 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni
     assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
-    assert (archive / "src/casmi/pipeline/submit.py").read_text() == "frozen submit.py"
+    assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
 
     # A checkpoint probe serves another checkpoint of the same network; one of another network is refused.
     import torch
@@ -1105,11 +1121,11 @@ def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_t
     write("scripts/serving_parity/omni_labelled_precision.py", "")
     write("scripts/serving_parity/unrelated.py", "")
     write("scripts/bench/refit_inverse_scores.py", "PACK = 1\n")
-    write("src/casmi/models/omni/evaluate.py", "READ = 1\n")
+    write("src/casmi/omni/evaluate.py", "READ = 1\n")
     git("add", "-A")
     git("commit", "-qm", "runner, bench and omni")
     commit = git("rev-parse", "HEAD")
-    write("src/casmi/models/omni/evaluate.py", "READ = 2\n")  # the live tree moves on; the pin keeps the committed one
+    write("src/casmi/omni/evaluate.py", "READ = 2\n")  # the live tree moves on; the pin keeps the committed one
     git("commit", "-qam", "omni moves on")
 
     work = tmp_path / "work"

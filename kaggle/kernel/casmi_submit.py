@@ -15,6 +15,7 @@ failure (`write_fallback`).
 import csv
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -43,6 +44,25 @@ def find_optional(name: str) -> Path | None:
     if not hits:
         return None
     return hits[0]
+
+
+def module_source(release: Path, module: str) -> Path:
+    """The file of `module`, named as before the layer layout (`casmi.poe`), in a release's source tree: where a
+    source from before the layout holds it, else where the source's own table of former names
+    (`casmi/_moved.py`) puts it. A file in neither is returned at its former place, for the caller's check to fail on."""
+    src = release / "src"
+    former = src.joinpath(*module.split("."))
+    for path in (former.with_suffix(".py"), former / "__init__.py"):
+        if path.is_file():
+            return path
+    table = src / "casmi/_moved.py"
+    if table.is_file():
+        spec = importlib.util.spec_from_file_location("casmi_release_moved", table)
+        moved = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(moved)
+        if (found := moved.module_file(module, src)) is not None:
+            return found
+    return former.with_suffix(".py")
 
 
 def verify_release(root: Path) -> None:
@@ -146,7 +166,7 @@ def stage2_arguments(assets: Path, overlay: Path | None) -> list[str]:
         for name, needed in required.items():
             if needed and name not in assets_declared:
                 raise ValueError(f"PoE raw_schema requires the declared {name} feature-producer asset")
-        source = (overlay or assets) / "src/casmi/poe.py"
+        source = module_source(overlay or assets, "casmi.poe")
         if not source.is_file():
             raise ValueError("PoE artifact requires its compatible runtime source")
         with source.open("rb") as stream:
@@ -177,7 +197,7 @@ def guided_arguments(assets: Path, overlay: Path | None) -> list[str]:
 
 # Source that serves the reference library (`casmi.data.library`) reads data older base assets lack: its structures
 # and spectrum store, which must come from one build (one bundle).
-LIBRARY_SOURCE = "src/casmi/data/library.py"
+LIBRARY_SOURCE = "casmi.data.library"
 LIBRARY_DATA = ("data/library/structures.parquet",
                 *(f"data/library/spectra_store/{name}" for name in
                   ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")))
@@ -190,7 +210,7 @@ def required_data(assets: Path, overlay: Path | None) -> None:
     source = overlay or assets
     header = json.loads((source / ("casmi-overlay.json" if overlay else "casmi-assets.json")).read_text())
     required = header.get("requires")
-    serves_library = (source / LIBRARY_SOURCE).is_file()
+    serves_library = module_source(source, LIBRARY_SOURCE).is_file()
     if required is None:
         if serves_library:
             raise ValueError("the release source serves the reference library but declares no required data; restage it")

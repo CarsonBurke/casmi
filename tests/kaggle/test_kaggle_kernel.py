@@ -186,7 +186,7 @@ def add_library_source(root, requires=None, data=()):
     """Source that serves the reference library, its header's required data and the data files it carries."""
     marker = root / ("casmi-overlay.json" if (root / "casmi-overlay.json").exists() else "casmi-assets.json")
     marker.write_text(json.dumps({} if requires is None else {"requires": requires}))
-    for name in ("src/casmi/core/data/library.py", *data):
+    for name in ("src/casmi/data/library.py", *data):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("fixture")
     rehash_release(root)
@@ -234,6 +234,32 @@ def test_required_data_names_are_plain_data_paths(kernel, tmp_path, name):
         kernel.required_data(tmp_path / "assets", None)
 
 
+def test_release_sources_are_found_in_the_layer_layout(kernel, tmp_path):
+    """A release staged from this tree holds `casmi.poe` and `casmi.data.library` at their layered places; the
+    kernel finds them through the release's own former-name table, as it finds them at their former places in a
+    release staged before the layout."""
+    assets = tmp_path / "assets"
+    make_release(assets)
+    moved = Path(__file__).resolve().parents[2] / "src/casmi/_moved.py"
+    (assets / "src/casmi").mkdir(parents=True, exist_ok=True)
+    (assets / "src/casmi/_moved.py").write_bytes(moved.read_bytes())
+    add_poe(assets)
+    (assets / "src/casmi/pipeline").mkdir(parents=True)
+    (assets / "src/casmi/poe.py").rename(assets / "src/casmi/pipeline/poe.py")
+    assert kernel.module_source(assets, "casmi.poe") == assets / "src/casmi/pipeline/poe.py"
+    rehash_release(assets)
+    kernel.verify_release(assets)
+    assert kernel.stage2_arguments(assets, None) == ["--stage2-backend", "poe", "--ranker-s2", "data/models/ranker_s2"]
+    (assets / "src/casmi/pipeline/poe.py").write_text("# incompatible runtime\n")
+    with pytest.raises(ValueError, match="does not match the selected runtime source"):
+        kernel.stage2_arguments(assets, None)
+    library = assets / "src/casmi/core/data/library.py"
+    library.parent.mkdir(parents=True)
+    library.write_text("fixture")
+    with pytest.raises(ValueError, match="declares no required data"):
+        kernel.required_data(assets, None)
+
+
 def test_kernel_library_data_is_what_releases_require(kernel):
     spec = importlib.util.spec_from_file_location("casmi_build_assets_kernel_test",
                                                   Path(__file__).resolve().parents[2] / "kaggle/build_assets.py")
@@ -244,7 +270,7 @@ def test_kernel_library_data_is_what_releases_require(kernel):
 
 def add_poe(root, marker="casmi-assets.json"):
     runtime = b"# tiny fake PoE source\n"
-    payloads = {"src/casmi/pipeline/poe.py": runtime, "data/models/forward.pt": b"checkpoint fixture",
+    payloads = {"src/casmi/poe.py": runtime, "data/models/forward.pt": b"checkpoint fixture",
                 "data/models/ranker_s2/poe_artifact.json": json.dumps({"format": "casmi-poe", "version": 1,
                     "model_count": 5, "aggregation": "arithmetic_mean_scores",
                     "raw_schema": {"qid": "query_id", "ik14": "string"},
@@ -287,7 +313,7 @@ def test_invalid_poe_fails_before_install_without_backend_fallback(kernel, tmp_p
     if bad == "manifest":
         artifact.unlink()
     elif bad == "source":
-        (assets / "src/casmi/pipeline/poe.py").write_text("# incompatible runtime\n")
+        (assets / "src/casmi/poe.py").write_text("# incompatible runtime\n")
     elif bad in {"backend", "path"}:
         marker = assets / "casmi-assets.json"
         header = json.loads(marker.read_text())
@@ -315,7 +341,7 @@ def test_code_only_overlay_must_match_base_poe_runtime(kernel, tmp_path):
     make_release(overlay, "casmi-overlay.json")
     with pytest.raises(ValueError, match="runtime source"):
         kernel.stage2_arguments(assets, overlay)
-    (overlay / "src/casmi/pipeline/poe.py").write_bytes((assets / "src/casmi/pipeline/poe.py").read_bytes())
+    (overlay / "src/casmi/poe.py").write_bytes((assets / "src/casmi/poe.py").read_bytes())
     assert kernel.stage2_arguments(assets, overlay)[1] == "poe"
 
 

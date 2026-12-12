@@ -10,8 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 RAW = "23b88d728c33a7f93e659564ff37e27b1489c8058ab53baf47f3b9364cf1bf19"
 INVENTORY = "391af4450989616d4a2292c3aed4a5c8a153d57d1f249e50695de24e0938ce17"
-MODULE = "scripts/discovery/observed/observed_native_inventory.py"
-PATHS = "scripts/discovery/observed/observed_geometry_paths.py"
+MODULE = "scripts/discovery/observed_native_inventory.py"
+PATHS = "scripts/discovery/observed_geometry_paths.py"
 
 
 def function(path, digest, name):

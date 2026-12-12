@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from casmi import _moved
 from casmi.eval.replay import require
 from casmi.eval.transfer import checked
 from casmi.metric import grouped_rr
@@ -64,9 +65,11 @@ def relation_scores(slots, available):
     )
     checked(fit_path.with_name("weights.pt"), fit["weights"])
     tapes._all_scans(meta, PHYSICS)
+    # The issuer keys its modules by `__name__`: current names since the layer layout, former ones before it
+    dependencies = {_moved.canonical(k): v for k, v in meta["dependencies"].items()}
     require(
-        meta["dependencies"]["casmi.v35.relational"] == fit["sources"]["relational.py"]
-        and meta["dependencies"]["scripts.v35.relation_fit"] == fit["sources"]["relation_fit.py"]
+        dependencies[_moved.canonical("casmi.v35.relational")] == fit["sources"]["relational.py"]
+        and dependencies["scripts.v35.relation_fit"] == fit["sources"]["relation_fit.py"]
         and meta["canonical"] == "physical-bytes-v1"
         and meta["permutations"] == ["original", "reverse"]
         and meta["weak_order"] is True

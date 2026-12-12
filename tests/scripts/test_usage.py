@@ -81,7 +81,7 @@ def test_workers_keep_each_workers_last_reading():
 
 _ALLOCATE = f"""
 import multiprocessing as mp, sys, time
-sys.path.insert(0, {str(Path(__file__).parent.parent)!r})
+sys.path.insert(0, {str(Path(__file__).parent)!r})
 from test_usage import _init, _task
 if __name__ == "__main__":
     ctx = mp.get_context("forkserver")

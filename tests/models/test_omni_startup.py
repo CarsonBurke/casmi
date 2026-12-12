@@ -118,10 +118,12 @@ def test_the_source_bound_is_the_data_paths():
     with every casmi module they import, the packing) and to the trainer's glue by its source (`glue_source`), not to
     the model, the trainer or the evaluation."""
     closure = startup.source_closure()
-    for path in ("omni/data.py", "omni/startup.py", "omni/contracts.py", "e2s/kpack.py", "e2s/ktrain.py", "molstore.py",
-                 "cache.py", "__init__.py", "omni/__init__.py", "e2s/__init__.py"):
+    for path in ("models/omni/data.py", "models/omni/startup.py", "models/omni/contracts.py", "models/e2s/kpack.py",
+                 "models/e2s/ktrain.py", "core/molstore.py", "core/cache.py", "__init__.py", "models/omni/__init__.py",
+                 "models/e2s/__init__.py"):
         assert path in closure, path
-    for path in ("omni/train.py", "omni/model.py", "omni/query.py", "omni/emission.py", "omni/evaluate.py"):
+    for path in ("models/omni/train.py", "models/omni/model.py", "models/omni/query.py", "models/omni/emission.py",
+                 "models/omni/evaluate.py"):
         assert path not in closure, path
     glue = startup.glue_source()
     assert set(glue) == set(startup.GLUE)

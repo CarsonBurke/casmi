@@ -32,6 +32,7 @@ _REPO_SRC = str(_REPO_ROOT / "src")
 if _REPO_SRC not in sys.path:
     sys.path.insert(0, _REPO_SRC)
 
+from casmi._moved import module_file  # noqa: E402
 from casmi.v8_unify.release_contract import (  # noqa: E402
     C1_CORPUS_ALLOWLIST,
     SOURCE_TREE_ALLOWED_EXTENSIONS,
@@ -112,28 +113,21 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     entry_files = [
         staging / "scripts/v15_clean/run_stage_a.py",
         staging / "scripts/v15_clean/run_v15_stage.py",
-        staging / "src/casmi/pipeline/v15_clean/serve.py",
+        module_file("casmi.v15_clean.serve", staging / "src") or staging / "src/casmi/v15_clean/serve.py",
     ]
     visited: set[Path] = set()
     queue: list[tuple[Path, str | None]] = [(p, None) for p in entry_files if p.is_file()]
     missing: list[str] = []
 
     def _resolve_mod_file(mod: str) -> Path | None:
+        # As the import resolves it: by the name given, or a former name by its current one (`casmi._moved`)
         parts = mod.split(".")
         if not parts or parts[0] != "casmi":
             return None
-        base = src_root.joinpath(*parts)
-        if base.with_suffix(".py").is_file():
-            return base.with_suffix(".py")
-        if (base / "__init__.py").is_file():
-            return base / "__init__.py"
-        if len(parts) >= 2:
-            parent = src_root.joinpath(*parts[:-1])
-            if parent.with_suffix(".py").is_file():
-                return parent.with_suffix(".py")
-            if (parent / "__init__.py").is_file():
-                return parent / "__init__.py"
-        return None
+        found = module_file(mod, src_root)
+        if found is None and len(parts) >= 2:  # `from casmi.x import name`: a name in module casmi.x
+            found = module_file(".".join(parts[:-1]), src_root)
+        return found
 
     while queue:
         fpath, cur_pkg = queue.pop(0)
