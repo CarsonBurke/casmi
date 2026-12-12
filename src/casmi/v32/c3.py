@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import math
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -11,12 +11,14 @@ import numpy as np
 from casmi.c3.analog_delta_m import AnalogSeed, generate_analog_delta_m_candidates
 from casmi.c3.brics_synthon import (
     AnalogSeed as BricsAnalogSeed,
+)
+from casmi.c3.brics_synthon import (
     BRICSSynthonIndex,
     assemble_brics_synthons,
 )
 from casmi.c3gen.beam_2step import BeamSeed, Spec2FPv4FastScorer, generate_beam_2step_candidates
 from casmi.chem import formula_mass, metric_key, parse_formula, tautomer_enumerator
-from casmi.generate.edits import EDITS, _GROUP, _PATTERNS, _terminal_group_atoms, apply_edit
+from casmi.generate.edits import _GROUP, _PATTERNS, EDITS, _terminal_group_atoms, apply_edit
 from casmi.physics.precursor_iso_ppm import (
     IsotopeLikelihoodConfig,
     formula_to_elem11,
@@ -25,7 +27,7 @@ from casmi.physics.precursor_iso_ppm import (
 )
 from casmi.retrieval.precursor_hypotheses import ISOTOPE_SHIFT_HYP_TYPES
 from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
-from casmi.v32.input import CleanQueryBag
+from casmi.v32.input import CachedMetricKeys, CleanQueryBag
 from casmi.v32.retrieval import (
     pack_fp2048,
     query_tanimoto_guided_op_mass_seeds_for_retriever,
@@ -435,7 +437,7 @@ def _pack_fp2048_mols_u8(mols: Sequence[Any]) -> np.ndarray:
 
 def _is_standard_metric_key_fn(mk_fn: Any) -> bool:
     """Return True when ``mk_fn`` is ``None``, ``casmi.chem.metric_key``, or ``cached_metric_key_fn``."""
-    if mk_fn is None or mk_fn is metric_key:
+    if mk_fn is None or mk_fn is metric_key or type(mk_fn) is CachedMetricKeys:
         return True
     mod = str(getattr(mk_fn, "__module__", "") or "")
     name = str(getattr(mk_fn, "__name__", "") or "")

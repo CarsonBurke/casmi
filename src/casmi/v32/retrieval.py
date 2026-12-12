@@ -38,7 +38,7 @@ from casmi.retrieval.spec2fp_window import (
     Spec2FPv4WindowScorer,
     stage1_window_select,
 )
-from casmi.v32.input import CleanQueryBag, elem16_to_hill
+from casmi.v32.input import CachedMetricKeys, CleanQueryBag, elem16_to_hill
 
 logger = logging.getLogger(__name__)
 
@@ -1565,6 +1565,10 @@ class WholeDBRetriever:
                 )
                 out_all.extend(alt_sub)
 
+        # Assembly canonicalizes every selected drawing after proposal selection.
+        # Prime only the exact lookup. Custom resolvers and row hints stay untouched.
+        if type(mk_fn) is CachedMetricKeys:
+            mk_fn.prefetch(row["smiles"] for row in out_all)
         return out_all
 
     def _retrieve_single_mass(

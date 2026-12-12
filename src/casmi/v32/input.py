@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
 import logging
 import math
 import os
-from pathlib import Path
 import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import polars as pl
 
 from casmi.bayesian.batch_bp import clean_spectrum_for_modcos
-from casmi.chem import metric_key, parse_adduct
+from casmi.cache import KeyIndex
+from casmi.chem import MetricKeys, metric_key, parse_adduct
 from casmi.forward.serve_scorer import (
     ServeScanRecord,
     normalize_adduct_alias,
@@ -144,19 +145,67 @@ def discover_input_file(input_dir: Path, filename: str) -> Path | None:
     return None
 
 
-def cached_metric_key_fn() -> Any:
-    """Return a memoized ``metric_key(smiles) -> str | None`` callable."""
-    cache: dict[str, str | None] = {}
+class CachedMetricKeys:
+    """Exact memoized keys, optionally backed by the shared literal-SMILES index.
 
-    def _lookup(smi: str) -> str | None:
+    Snapshot only its immutable indexed prefix. The parquet tail can contain
+    millions of strings and scanning it per query costs more than a miss.
+    A new spelling, a tail entry or a deployment without this store takes the
+    same RDKit path. No writes or lookups by catalogue identifiers.
+    """
+
+    # Keep only a few chunks of index hits. Only uncached chemistry needs a
+    # run-long memo to avoid re-enumerating the same tautomers across chunks.
+    _WINDOW = 65536
+
+    def __init__(self, store: MetricKeys):
+        self._memo: dict[str, str | None] = {}
+        self._hits: dict[str, str | None] = {}
+        self._unindexed: set[str] = set()
+        self._index = KeyIndex(store.root)
+        n, self._arrays = self._index.open(store.generation())
+        if self._arrays is not None:
+            try:
+                self._values = np.memmap(store.root / "key.bin", store.DTYPE, "r", shape=(n,))
+            except (OSError, ValueError):
+                # A partial deployment cannot supply exact keys. Use RDKit for every spelling.
+                self._arrays = None
+
+    def prefetch(self, smiles: Iterable[str]) -> None:
+        """Read the selected rows in one sorted-index probe, preserving callback order on misses."""
+        if self._arrays is None:
+            return
+        if len(self._hits) >= self._WINDOW:
+            self._hits.clear()
+        unique = dict.fromkeys(s for raw in smiles if (s := (raw or "").strip()))
+        want = [s for s in unique if s not in self._hits and s not in self._memo]
+        unindexed = set(want)
+        if want:
+            pos, rows = self._index.lookup(self._arrays, want)
+            for i, key in zip(pos.tolist(), self._values[rows].tolist(), strict=True):
+                self._hits[want[i]] = key.decode("ascii") or None
+                unindexed.remove(want[i])
+        self._unindexed = unindexed
+
+    def __call__(self, smi: str) -> str | None:
         s = (smi or "").strip()
         if not s:
             return None
-        if s not in cache:
-            cache[s] = metric_key(s)
-        return cache[s]
+        if s in self._memo:
+            return self._memo[s]
+        if self._arrays is not None:
+            # Curated injections and wrapped callbacks may arrive outside a DB batch.
+            if s not in self._hits and s not in self._unindexed:
+                self.prefetch((s,))
+            if s in self._hits:
+                return self._hits[s]
+        result = self._memo[s] = metric_key(s)
+        return result
 
-    return _lookup
+
+def cached_metric_key_fn() -> CachedMetricKeys:
+    """Return one exact-key resolver per serving run."""
+    return CachedMetricKeys(MetricKeys())
 
 
 def elem16_to_hill(counts: np.ndarray) -> str:
