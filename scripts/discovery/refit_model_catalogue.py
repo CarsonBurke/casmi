@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import mmap
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -142,8 +143,66 @@ def release_pages(array):
         array._mmap.madvise(mmap.MADV_DONTNEED)
 
 
+class PackedReader:
+    """Read contiguous ranges from the signed file into caller-owned bounded buffers.
+
+    Unmapping leaves pages charged to the reading job. Retire completed file
+    ranges as well so a cold stream does not continually fault at MemoryHigh.
+    """
+
+    def __init__(self, bits):
+        self.bits = bits
+        self.file = None
+        self.start = self.end = 0
+
+    def __enter__(self):
+        if isinstance(self.bits, np.memmap):
+            data.require(self.bits.mode == "r" and self.bits.offset == 0, "unknown packed layout")
+            self.file = Path(self.bits.filename).open("rb", buffering=0)
+            os.posix_fadvise(self.file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        return self
+
+    def retire(self):
+        if self.end > self.start:
+            os.posix_fadvise(self.file.fileno(), self.start, self.end - self.start, os.POSIX_FADV_DONTNEED)
+            self.start = self.end
+
+    def read(self, lo, dest):
+        if self.file is None:
+            np.copyto(dest, self.bits[lo : lo + len(dest)])
+            return
+        start = int(lo * self.bits.shape[1])
+        if start != self.end:
+            self.retire()
+            self.start = self.end = self.file.seek(start)
+        data.require(self.file.readinto(dest) == dest.nbytes, "truncated packed stream")
+        self.end += dest.nbytes
+        if self.end - self.start >= 128 * 2**20:
+            self.retire()
+
+    def __exit__(self, *exc):
+        if self.file is not None:
+            try:
+                self.retire()
+            finally:
+                self.file.close()
+
+
+def profile_io(bank, layout):
+    """Measure cold file transport through the identical two-buffer schedule."""
+    buf = np.empty((2, TILE, WIDTH), dtype=np.uint8)
+    with PackedReader(bank.bits) as reader:
+        n = 192 * TILE
+        for lo in (0, len(bank.bits) // 2, len(bank.bits) - n):
+            start = perf_counter()
+            for i, (a, b, _) in enumerate(layout.tiles(lo, lo + n)):
+                reader.read(a, buf[i % 2, : b - a])
+            reader.retire()
+            print("Read", lo, int(n * WIDTH), "bytes", perf_counter() - start, "s", flush=True)
+
+
 class Stream:
-    """Two pinned buffers allow the next mapped read to overlap current device work."""
+    """Two pinned buffers allow the next read to overlap current device work."""
 
     def __init__(self, bank, layout):
         self.bits = bank.bits
@@ -151,23 +210,24 @@ class Stream:
         self.host = torch.empty((2, TILE, WIDTH), dtype=torch.uint8, pin_memory=True)
         self.ready = [torch.cuda.Event(), torch.cuda.Event()]
         self.live = [False, False]
-        if isinstance(self.bits, np.memmap):
-            self.bits._mmap.madvise(mmap.MADV_SEQUENTIAL)
+        self.read_seconds = 0.0
 
     def read(self, lo, hi):
-        for i, (a, b, span) in enumerate(self.layout.tiles(lo, hi)):
-            p = i % 2
-            if self.live[p]:
-                self.ready[p].synchronize()
-            dest = self.host[p, : b - a]
-            np.copyto(dest.numpy(), self.bits[a:b])
-            device = dest.to("cuda", non_blocking=True)
-            self.ready[p].record()
-            self.live[p] = True
-            yield a, b, span, device
-            if i % 16 == 15:
-                release_pages(self.bits)
-        release_pages(self.bits)
+        with PackedReader(self.bits) as reader:
+            for i, (a, b, span) in enumerate(self.layout.tiles(lo, hi)):
+                p = i % 2
+                if self.live[p]:
+                    self.ready[p].synchronize()
+                dest = self.host[p, : b - a]
+                before = perf_counter()
+                reader.read(a, dest.numpy())
+                self.read_seconds += perf_counter() - before
+                device = dest.to("cuda", non_blocking=True)
+                self.ready[p].record()
+                self.live[p] = True
+                yield a, b, span, device
+                if i % 512 == 511:
+                    print("Processed", b - lo, "representatives", flush=True)
 
 
 @torch.inference_mode()
@@ -190,6 +250,7 @@ def score(plan, models, bank, layout, *, profile):
     for lo, hi in windows:
         torch.cuda.synchronize()
         before = perf_counter()
+        read_before = reader.read_seconds
         count, computed = 0, 0
         for a, b, span, packed in reader.read(lo, hi):
             z = compare(q[span], models["joint"], packed, shifts)
@@ -197,7 +258,15 @@ def score(plan, models, bank, layout, *, profile):
             count += 1
             computed += int(z.numel() // 2)
         torch.cuda.synchronize()
-        times.append(dict(rows=int(hi - lo), seconds=perf_counter() - before, tiles=count, rectangle=computed))
+        times.append(
+            dict(
+                rows=int(hi - lo),
+                seconds=perf_counter() - before,
+                read_seconds=reader.read_seconds - read_before,
+                tiles=count,
+                rectangle=computed,
+            )
+        )
     if profile:
         # Each pair has two scores. Check exact coverage without opening any answer.
         volume = sum(
@@ -226,11 +295,16 @@ def publish(scores, report):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("command", choices=("profile", "issue"))
+    args.add_argument("command", choices=("profile", "io", "issue"))
     args.add_argument("--catalogue", required=True)
     option = args.parse_args()
     profile = option.command == "profile"
     data.require(not ROOT.exists() and not ROOT.is_symlink(), "already issued")
+    if option.command == "io":
+        with usage.Scope() as scope:
+            profile_io(*open_bank(option.catalogue))
+        print("IO", scope.report(), usage.process())
+        return
     trainer.configure()
     with usage.Scope() as scope:
         plan = panel_nested.Plan()
