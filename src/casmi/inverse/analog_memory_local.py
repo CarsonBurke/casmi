@@ -15,6 +15,7 @@ import numpy as np
 from numba import njit, prange
 
 from casmi.inverse.analog_memory import KEEP, PEAKS, ref
+from casmi.inverse.analog_memory_support import _count
 
 NAMES = (
     "memory_inventory",  # unchanged side's entire atom inventory
@@ -25,8 +26,10 @@ NAMES = (
     "memory_largest_root",  # largest unchanged fraction, even on a weak ion
     "memory_distinct_root",  # fraction weighted by inverse multiplicity
     "memory_two_sided",  # direct and shifted anchor on the same donor
+    "memory_localized",  # assigned power times root union when a change can lie outside every retained side
 )
-CONTROLS = ("memory_shared_peak",)  # both offer a bridge for this actual measured pair
+CONTROLS = ("memory_shared_peak", "memory_unique_five")
+CHANNELS = len(NAMES) + len(CONTROLS)
 SITES = 48
 
 
@@ -230,7 +233,7 @@ def _pairs(q, library, donor, rows, aligned, options, ends, links, amounts):
 
 
 @njit(cache=True)
-def _resolve(graph, donor, slot, d, hit, q, library, p, link, support, temp):
+def _resolve(graph, donor, slot, d, hit, q, library, p, link, support, cover, temp):
     """Track the best witness and its multiplicity for one assigned pair."""
     ip, loss = link[2], link[3]
     a, b = graph.whole[slot], donor.whole[d]
@@ -259,6 +262,9 @@ def _resolve(graph, donor, slot, d, hit, q, library, p, link, support, temp):
         support[2] = max(support[2], w * retained)
         support[3] = max(support[3], retained)
         support[4] += 1
+        # Only read the mask pair when this placement is unique.
+        cover[0] = left
+        cover[1] = right
 
 
 @njit(cache=True)
@@ -272,7 +278,9 @@ def _owner(i, graph, index, donor, q, library, rows, aligned, out):
     ready = np.zeros((PEAKS, KEEP), np.bool_)
     used = np.empty((PEAKS * KEEP, 2), np.int32)
     support = np.empty((PEAKS, KEEP, 5), np.float64)
-    sums = np.empty((KEEP, 9), np.float64)
+    cover = np.empty((PEAKS, KEEP, 2), np.uint64)
+    joint = np.empty((KEEP, 2), np.uint64)
+    sums = np.empty((KEEP, CHANNELS), np.float64)
     for k in range(index.shape[1]):
         flat = i * index.shape[1] + k
         count = 0
@@ -288,10 +296,24 @@ def _owner(i, graph, index, donor, q, library, rows, aligned, out):
                     used[count, 1] = j
                     count += 1
                     support[p, j] = 0
-                _resolve(graph, donor, slot, rows[j], hit, q, library, p, links[p, j], support[p, j], scratch)
+                _resolve(
+                    graph,
+                    donor,
+                    slot,
+                    rows[j],
+                    hit,
+                    q,
+                    library,
+                    p,
+                    links[p, j],
+                    support[p, j],
+                    cover[p, j],
+                    scratch,
+                )
         if count == 0:
             continue
         sums[:] = 0
+        joint[:] = 0
         for h in range(count):
             p, j = used[h]
             ready[p, j] = False
@@ -304,16 +326,30 @@ def _owner(i, graph, index, donor, q, library, rows, aligned, out):
             vals[4] += w * scores[2]
             vals[5] = max(vals[5], scores[3])
             vals[6] += w * scores[2] / max(1.0, scores[4])
-            vals[8] += w
+            if scores[4] == 1:
+                joint[j, 0] |= cover[p, j, 0]
+                joint[j, 1] |= cover[p, j, 1]
+                vals[8] += w * scores[1]
+                if _count(cover[p, j, 0]) >= 5:
+                    vals[10] += w * scores[1]
+            vals[9] += w
         for j in range(KEEP):
             sums[j, 7] = 2 * math.sqrt(sums[j, 2] * sums[j, 3])
-            for c in range(9):
+            if sums[j, 8]:
+                u, v = _count(joint[j, 0]), _count(joint[j, 1])
+                a = np.int32(graph.whole[slot, 5])
+                b = np.int32(donor.whole[rows[j], 5])
+                if u == a or v == b:
+                    sums[j, 8] = 0
+                else:
+                    sums[j, 8] *= math.sqrt((u * v) / (a * b))
+            for c in range(CHANNELS):
                 out[k, c] = max(out[k, c], sums[j, c])
 
 
 @njit(parallel=True, cache=True, nogil=True)
 def _batch(ids, graph, index, donor, query, library, rows, aligned):
-    out = np.zeros((len(ids), index.shape[1], 9), np.float32)
+    out = np.zeros((len(ids), index.shape[1], CHANNELS), np.float32)
     for i in prange(len(ids)):
         u = ids[i]
         _owner(u, graph, index, donor, query[u], library, rows[u], aligned[u], out[i])

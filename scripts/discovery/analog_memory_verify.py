@@ -3,7 +3,7 @@
 import numpy as np
 
 from casmi import usage
-from scripts.discovery import analog_memory, rel_issue
+from scripts.discovery import analog_memory, analog_memory_local, rel_issue
 from scripts.discovery.refit_model_data import require
 
 
@@ -28,4 +28,5 @@ def verify(provider):
 if __name__ == "__main__":
     with usage.Scope() as scope:
         verify(analog_memory)
+        verify(analog_memory_local)
     print(usage.process(), scope.report())

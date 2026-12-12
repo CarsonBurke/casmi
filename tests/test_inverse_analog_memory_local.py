@@ -98,7 +98,7 @@ def fixture():
 def test_shifted_peak_requires_complement_and_symmetric_cuts_count_once():
     args = fixture()
     out = transfer.measure(*args)
-    assert np.allclose(out[0, 0], [1, 1, 0.5, 0.5, 0.5, 0.5, 0.3125, 1, 1])
+    assert np.allclose(out[0, 0], [1, 1, 0.5, 0.5, 0.5, 0.5, 0.3125, 1, 0.25, 1, 0])
     args[-1].assignments[0, 0, 1] = 2
     out = transfer.measure(*args)
     assert np.allclose(out[0, 0, :6], [1, 0.5, 0.5, 0, 0.25, 0.5])
@@ -109,7 +109,7 @@ def test_charge_and_atom_inventory_reject_isobaric_false_match():
     args = fixture()
     args[3].cuts[0, 6] = 127
     out = transfer.measure(*args)
-    assert np.allclose(out[0, 0], [0] * 8 + [1])
+    assert np.allclose(out[0, 0], [0] * 9 + [1, 0])
     args[3].cuts[0, 6] = 128
     args[3].cuts[0, 10] = 1
     assert np.array_equal(out, transfer.measure(*args))

@@ -50,6 +50,7 @@ def header(role):
                 rel_issue,
                 rel_site_inputs,
                 model,
+                global_memory.model,
             )
         },
         producer=data.digest(__file__),
@@ -103,7 +104,7 @@ def run(role, profile, scope):
         and values.min() >= 0
         and values.max() <= 1.00001
         and not values[~menu.valid[ids]].any()
-        and (values[:, :, 0] <= values[:, :, 8] + 1e-6).all()
+        and (values[:, :, 0] <= values[:, :, 9] + 1e-6).all()
         and (values[:, :, 1] <= values[:, :, 0] + 1e-6).all()
         and (values[:, :, 4] <= values[:, :, 1] + 1e-6).all()
         and (values[:, :, 6] <= values[:, :, 4] + 1e-6).all(),
