@@ -6442,3 +6442,4 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 - `data/tmp/discovery_atom_amplitude_20261212/` 24,733,025 B, atom_lab amplitude within-scan conditional pairs, 41776/78 five exposed grades, initializer for wager.
 - `data/tmp/discovery_atom_response_20261212/` 24,444,310 B, atom_lab response on augmented 136,622, atom_response_read 41782/84 deployment diagnostics on three menus only.
 - `data/tmp/discovery_atom_wager_20261212/` 24,733,916 B, atom_lab wager signed 23-way mixed FIT and 41794/95 exposed scores.
+- `data/tmp/discovery_atom_neighbor_20261212/` 24,735,604 B, atom_lab neighbor translated product pairs on FIT and 41801/02 exposed scores.
