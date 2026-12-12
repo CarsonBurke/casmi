@@ -165,7 +165,9 @@ def integral(keys, count, sigma, step, mass, label):
 
 
 @njit(cache=True, inline="always")
-def _tally(out, n, d, types, mixed_label, exchange, clash, sensitivity, blind, known, half, half_label, nt, nl):
+def _tally(
+    out, n, d, types, mixed_label, exchange, clash, sensitivity, blind, known, half, half_label, nt, nl
+):
     out[0] += 1
     out[1] += n
     out[2] += d
