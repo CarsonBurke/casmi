@@ -49,3 +49,9 @@ Failure locus: inputs. Even the full supplied formula contains eligible parents 
 [rel-fit-contact](../experiments/2026-12-12_discovery_rel-fit-contact.md) learns from genuinely absent cases, counterfactual omissions and their untouched indexed controls on independently priced measurement menus. Compare which features transport through real absence before writing any products.
 
 Failure locus: pending
+
+### 2026-12-12: Held FIT transfer of donor and incidence supervision
+
+[39934](../experiments/2026-12-12_discovery_rel-fit-contact.md) learned independently on opposite family halves within each upstream FIT fold. On the 363 genuine natural contacts the balanced donor law raised conditional RR from .44078 to .48313, with the no-public control .46886. Synthetic training predicts .330 reachable against .203 observed. Joint event AUC was .560 for synthetic, .604 for natural and .590 balanced.
+
+Failure locus: training-signal. Natural and withheld listed controls exhibit different effective donor exposure and the learned missingness score alone cannot justify paid placement above the catalogue. Legal-parent credit leaves the placement of a particular edit unsupervised.

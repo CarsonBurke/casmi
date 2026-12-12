@@ -31,3 +31,9 @@ Failure locus: inputs. The 880-token row still drops 1,951 recurrent fine coordi
 [38364 and 38366](../experiments/2026-12-12_discovery_recurrence-spectra.md) measured −.012970 [−.018995,−.006944] vs the original single Tower across 18,038 TRAIN owners with supplied formulas. Among owners receiving extra fine features, Δ−.016745 vs −.003180 on other owners. Close-pair double wins rose, but far competitors caused more rank losses.
 
 Failure locus: inputs. This implementation prices repeated faint ions in the same coordinates as the original strong features, injecting .15 additional squared amplitude on average across recurrence and condition contrasts. A separate learned conditional contribution could protect the ordinary representation. The experiment does not isolate individual channels or settle the broader claim.
+
+### 2026-12-12: Conditional support at existing physical events
+
+[39833, 39839 and 39880](../experiments/2026-12-12_discovery_path-scan-context.md) attached full-scan context to the existing 96 observations without adding a fixed dose. Direct support from omitted witnesses reached 57.4% of retained FIT events and 25.3% of retained historical events. The projection and owner mapping were verified across 90,896 raw FIT carrier rows.
+
+Failure locus: inputs. The conditional projection can localize additional witnesses around an existing event and report aggregate opportunity. An omitted-only pair may have no retained slot to carry its specific structural explanation. These checks did not fit a model or grade ranks.

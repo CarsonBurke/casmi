@@ -223,3 +223,15 @@ Failure locus: comparison, inputs. The geometric and Poisson assumptions give ma
 [Wide support](../experiments/2026-12-12_discovery_analog-wide.md) decomposes reciprocal sibling multiplicity under each parent pair by edit operation, elemental displacement and natural-product provenance.
 
 Failure locus: pending
+
+### 2026-12-12: Composition changes and the missing-center signal
+
+[39918](../experiments/2026-12-12_discovery_analog-wide.md) found uniquely maximal independent pair support in 57/84 hidden NP, 18/28 strict incremental and 0/9 naturally absent reaches. The active Structure price overrules considerable private agreement for the simulated omissions.
+
+Failure locus: comparison. A simulated catalogue hole is often much denser than a genuine absence. The support statistic needs conditioning on whether any measured catalogue alternative has comparable closure and whether a formula was already present.
+
+### 2026-12-12: Corroboration from disjoint sets of parents
+
+[Quartets](../experiments/2026-12-12_discovery_analog-quartets.md) asks whether agreement from additional independent parent pairs supplies the missing probability of unusual synthetic holes in an otherwise observed composition class.
+
+Failure locus: pending

@@ -43,3 +43,15 @@ Failure locus: objective
 [Physical competition](../experiments/2026-12-12_discovery_novel-physical.md) evaluates a fixed 128-proposal menu under the same physical score as the indexed population. The prior signed pair policy determines the writer menu.
 
 Failure locus: pending
+
+### 2026-12-12: Competition removes most generated positives
+
+[39914](../experiments/2026-12-12_discovery_novel-physical.md) yielded 33 masked NP K2 firsts, only three with catalogue competitors at fixed TRAIN odds. Four natural firsts arise on missing compositions. Relative source prices and family transfer require a separate test of whether real uncatalogued structures resemble comparisons among synthetic omissions.
+
+Failure locus: objective
+
+### 2026-12-12: Omission versus true absence
+
+[Cross-formula contact supervision](../experiments/2026-12-12_discovery_novel-fit-contacts.md) compares reverse physical coverage for genuine missing structures and counterfactual catalogue omissions in the isolated FIT population. No exposures outside FIT enter its construction.
+
+Failure locus: pending

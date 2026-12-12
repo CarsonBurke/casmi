@@ -19,3 +19,9 @@ A spectrum can suggest the right formula without identifying the best isomer. A 
 [Cross-formula](../experiments/2026-12-12_discovery_cross-formula.md) learns on the exact raw competition including all generated composition alternatives that reach 128 slots. Test conditional-only, complete, complete without database flags, observed misses, and marginalization over total activity only at the formula level.
 
 Failure locus: pending
+
+### 2026-12-12: Competing formulas constrain the absolute level
+
+[39845–39874](../experiments/2026-12-12_discovery_cross-formula.md) controlled for training nominations. Removing the wrong-formula mask added .02151 [.00416,.03887] historical raw and .00661 [−.00108,.01430] on 1,438. Historical formula NLL .828→.293. Same-formula supplied joint cross−repeat −.000211. This identifies a missing training contrast. The remaining same-formula limitation requires evidence beyond absolute calibration.
+
+Failure locus: none

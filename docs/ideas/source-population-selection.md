@@ -68,3 +68,21 @@ Failure locus: comparison
 [39854](../experiments/2026-12-12_discovery_selection-admit.md) identifies an incremental +.008875 historical and +.001071 prospective on original addresses after physical activity. [Admission change](../experiments/2026-12-12_discovery_selection-stability.md) adds 15 and 8 answers, all outside tims, with +.003452 and +.001091 additional RR, zero within simultaneous intervals. Conditional composition loss on old answers increases when new competitors enter. A public density argument alone does not determine how far each new competitor should displace existing answers.
 
 Failure locus: inputs
+
+### 2026-12-12: Isolated competition authority
+
+[Production aggregate](../experiments/2026-12-12_discovery_selection-delivery.md) derives public density directly under the competition alias policy and verifies a separate deployment-only namespace.
+
+Failure locus: pending
+
+### 2026-12-12: Deployment archive verified
+
+[39898 and 39908](../experiments/2026-12-12_discovery_selection-delivery.md) implemented the competition public archive with exact visibility per composition and .247s reader cost. This verifies integrity and eligibility alone.
+
+Failure locus: pending
+
+### 2026-12-12: After learning cross-formula competition
+
+[Selection cross](../experiments/2026-12-12_discovery_selection-cross.md) tests whether the visible population retains information after a physical reader learns competition among measured compositions, and what formula mass can support unknown structures.
+
+Failure locus: pending

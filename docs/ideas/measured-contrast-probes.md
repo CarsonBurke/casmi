@@ -21,3 +21,9 @@ Selection can manufacture signal by rewarding a hypothesis with many opportuniti
 [39865 on the visible 400](../experiments/2026-12-12_discovery_prospective-contrast.md) found 35.23% of the post-path same-formula pair mass tied by the binary 96 signatures despite only 0.94% pair incidence. Full omitted measurements split 38.78% of that mass. Sixteen paired probes recover 95.34% of those distinctions. Matched-control excess +.263 per mark under one-sided selection falls to −.0055 with symmetric selection.
 
 Failure locus: inputs. Broad 20 mDa incidence can include both nearby controls. The original-minus-shift contrast under symmetric selection at 16 was −.00008 ± .00479 owner SE. A split of binary signatures does not establish the correct choice. Test precise mass and matched opportunities on those same candidate sets. No outcomes, training or deployment changes in this attempt.
+
+### 2026-12-12: Mass precision and measured opportunity density
+
+[39925 on the same visible 400](../experiments/2026-12-12_discovery_prospective-precision.md) shows a +.07779 ± .00697 excess of weighted within-formula disagreement per 16 selected probe slots at 5 ppm after matching broad opportunity counts, with a control–control difference −.00041 ± .00453. Omitted measurements split 27/101 top-two ties vs 20 and 23 by the two shifted controls. Both paired selections retained all 27.
+
+Failure locus: comparison. No labels here. Original responses may distinguish more alternatives yet favor a wrong candidate. Measure incremental direction with the same selector on already released development acquisitions.

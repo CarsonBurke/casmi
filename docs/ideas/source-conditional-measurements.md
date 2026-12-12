@@ -44,3 +44,9 @@ Failure locus: comparison. Most corroborated ion intensity can validate common c
 [Multiplex gradient](../experiments/2026-12-12_discovery_multiplex-gradient.md) measures incremental transfer of label sets after subtracting the prediction from independent singleton acquisitions, using paired exact-composition recipients and frozen folds.
 
 Failure locus: pending
+
+### 2026-12-12: Exact incremental label transfer
+
+[39889](../experiments/2026-12-12_discovery_multiplex-gradient.md) found common bits improve paired structural evidence +.00802 ±.00159 SE on 87 independent chemistry swaps. The apparent .0230 sign improvement also occurred with repeated labels and was smaller than the local exchange control.
+
+Failure locus: objective. This squared-cosine transfer of normalized bit directions improves the average signed margin without establishing fewer isomer inversions. A structural likelihood over entire sets and physical alternatives remains open.
