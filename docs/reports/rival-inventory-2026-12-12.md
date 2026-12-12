@@ -53,3 +53,47 @@ The acquisition IDs are local to each spectrum store. On the signed 398,609 nonv
 Generated competition is the clearest source of additional difficulty. On C2 alone, the full top 15 contains 4,062 fewer answers than the DB route prefix. The gap in firsts is much larger in the mixed comparison, with different common subsets. This can also indicate a generated-candidate scoring defect. Query bags can be subsets of 41535 scans. A model conditioned on the entire scan bag cannot assume the old prior used all views.
 
 Crucial limits. The owner's fold excluded its skeleton from its own Spec2FP producer, but producers were trained on broader library pools. [Owner selection](../../data/tmp/pretrain_slates_80k_20261211/owners_audit_80k.json) uses a previous panel policy. `scripts/eval/eval_serving_matched_k256.py` masks neighbors using truth similarity and C3 deletes the truth before catalogue truncation. `src/casmi/pretrain_slates/bags.py` reconciles truth aliases after assembly. Keep all labels, aliases, regime flags, owner IDs, weights, topology of the masks, origin-specific missing features and truth-derived analogue/reference evidence out of the spectral reader. Hiding fields alone cannot undo the resulting selection. Verify canonical metric keys from the actual submitted drawings before using any of these sets as hard negatives. Counts above use the stored keys.
+
+## Catalogue competition and legacy V7 prices
+
+[Fold 0 K40](../../data/tmp/ranker_union_20261128/matched-formula-stack/k40-fold0-nomination/manifest.json) `3d8cc264bc765080612a3d94f661f816756fe49e38ccef0ac4187eb281fc40a9` binds all 64 nominations.parquet shards by output hash. 41594 and 41601 verified those payloads. The issuer at git `11869a892:scripts/specworld/nominate_union_v7_fold.py` matches source digest `f17c945fc55bd84989b9b4087c0df17377630189f7fb127f139774c1343c74a2`. The [original procedure](../experiments/2026-11-28_ranker-union_matched-formula-stack.md) takes three formula lanes, ranks by formula_posterior / (lane_rank × (lane_rank + 1)), issues source_rank 1–32 plus eight tail samples through 512, and records qid, isomer_row, metric_key, substructure_ll and substructure_score. Use raw substructure_ll for chemistry alone. The served score adds is_db, is_np_db and log1p_curated_count through fold-local coefficients from a separate legacy calibration cohort. The wrong-spectrum fields are controls.
+
+* 16,267 FIT training owners with 648,891 rows. 243,775 positions through rank 15, all finite on both substructure scores and formula posterior, 16,236 complete prefixes. 10,782 positive prefixes, of which 139,796 total positions have the retained truth's formula. 12,051 positives retained through the sampled K40. Other fold directories lack a complete K40 release.
+* On these 16,267 owners, V7 first 4,332 and donor first 6,773. V7 retained 10,782 vs donor 13,315. On the 9,752 owners with positive top-15 prefixes in both, V7 first 4,023 vs donor 5,275. 27,905 of 136,423 V7 alternative isomer rows also occur in the donor's first 15.
+* [K64 scored probe](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/features/manifest.json) `c8c60f8eabb7e4b12498a4ca16f7f0455b46317194e255690bf3b2b640638ff9` retains 253 matching training owners, 205 retained positives, 16,053 exact ordered identities with finite right Forward-v4.0, Physics-v5 and V7 scores. [Frozen Forward on near-first rivals](../experiments/2026-11-28_specworld_specreader-frag-quarter.md) used stock Forward and truth-near selection. Neither provides independent high-scale S2 scores.
+* The [four teacher fits](../experiments/2026-11-28_ranker-union_producer-crossfit.md) excluded their own V4 fold, trained on other V4 folds and used a separate calibration pool. They do not provide the current donor-only producer boundary.
+
+## Ranked catalogue, writer and graph alternatives
+
+[Shared root](../../data/tmp/ranker_union_20261128/specreader-hard-negatives/packed/manifest.json) `5ca2e6ab882f144d214c5eb04fe20c93d76c0363a3e73db43d74cf3ceaaf1c63` binds four owners.parquet and negatives.parquet pairs. [29373](../experiments/2026-11-28_ranker-union_specreader-hard-negatives.md) checked all 240,400 owners and 11,190,696 rows. Restrict to qid and exact truth_key before reading negatives, require fold equality and project candidate source flags, rank, isomer_row and metric_key. On 54,319 training owners with truth in 41535's first 15, 41594 counted 2,524,593 distinct alternatives. Source bits overlap.
+
+| Source | Owners | Source rows |
+|---|---:|---:|
+| Catalogue | 54,300 | 2,149,362 |
+| Writer V5 | 51,561 | 229,868 |
+| Edits | 54,309 | 162,806 |
+
+Of 811,097 V7 nontruth catalogue offers through rank 15, 152,797 coincide literally with the donor's top 15, 396,548 with its top 128. 21,090 of 54,300 first alternatives occur in the donor top 15. These are alternatives only, conditioned on a training formula. The negative-only designation makes an artificial positive distinguished if features or pricing depend on the catalogue negative rank. The edits also depend directly on the target.
+
+Four frozen `specreader-hard-negatives/v7-encoded/fold{0..3}/parts/*/query-weights.npy` banks exist with 8,192-wide float32 slopes, training formula supplied, no wrong views. Manifest SHA-256 in order:
+
+```
+dbf6889165b0aa07472645e0b38ce8d2c3157c03e8f04ce8cbbf54e5dfe50c5a
+8fee9f98a9cf9a3bcee07ed10dd12dd8e52476904dd5b503bd167cb411f91948
+3d9b88633c61a7b1e14ca84d9a57aacbf0fdcd58182a64912595969ddea719fa
+fd55c48854e71ec60b1b7ffbe88d7a013716239b10d6673ffea89bdf145dd458
+```
+
+These manifest digests identify the banks. Weight payloads would need verification before use. The original issuer's paired_scores implements packed Morgan and extra fingerprints, scaled by the inverse square root of the combined active-bit count before applying source coefficients. Both signs need identical projection. Catalogue-free products require parity on both fingerprints and the same query law. An earlier [Stage-3 list](../experiments/2026-11-24_iso-unified_lists-s3-ancestry.md) has an [independent embargo warning](../experiments/2026-12-04_isoformer_e2e-v3-libopen2-zeroce.md) and was excluded.
+
+## Clean generated alternatives
+
+Use local graph moves on actual donor-nominated rows. [39832](../experiments/2026-12-12_discovery_rel-fit-h.md) found single omitted indexed contacts for 20,014 of 69,112 from the first 16 measured parents and 290 of 1,790 natural contacts. Those labels can audit blind nomination, never choose parents. [40327](../experiments/2026-12-12_discovery_rel-placement.md) shows the need for both parent and site coverage. Do not read its target-selected donor list as a feature. [41464](../experiments/2026-12-12_discovery_atom-neighbors.md) inherited a pooled query mass filter, avoided by operating only on the actual FIT menu and its cached physical graphs.
+
+Use two complementary answer-blind availability views to hide positives and rivals alike, plus the original menu. Generate from the union of retained leading parents. For a fixed-depth approach partition adjacent ranked pairs by a deterministic identity hash and take one in each view. Use the same transform on all queries, including natural misses. Emit the top eight parents per view from 16 existing rows, giving every omitted indexed candidate an opportunity to return through independent alternative parents. Retain full menus for evaluation of the generated distraction cost. Evaluate reach first, then the result of purchasing a limited number of generated slots. Quotas and normalization across views can otherwise buy improvements simply by deleting hard rivals.
+
+The FIT-only issuer can reuse the graph operators in [placement](../../scripts/discovery/rel_completion_placement.py), [bits](../../scripts/discovery/rel_completion_placement_bits.py) and [prices](../../scripts/discovery/rel_completion_placement_price.py) with a new, blind parent axis and separate eligibility audit. Avoid reuse of truth-selected schedules or pooled archives. 40146 projected 3.55M drawings in 177.64 CPU-s and 40196 priced 3.90M assignments in 5.83 price seconds. Cache by certified drawing and distinguish atom-order effects on triangle torsion bits from actual graph collisions. Charge canonical rendering and K1/K2 only on surviving unique offers after blind pricing. Require final exact competition keys, including every retained alias. Measure uncertainty by family, merging views before any resampling.
+
+## Resource receipts
+
+41593 projection stopped on a mixed Polars and ndarray filter. 41594 corrected it, 0.98 CPU-s, .38 GiB RSS/.30 anonymous. 41601 .52 CPU-s .29/.23 GiB. 41611 8.53 CPU-s .36/.30 GiB. 41614 10.12 CPU-s .39/.33 GiB. No generated stores or fitted scores. The read-only invocations are in mlq job arguments. No protected panels were opened.
