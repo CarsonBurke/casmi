@@ -40,3 +40,28 @@ def masks(ids, pin):
     result = _masks(ids, doc)
     require([int(x.sum()) for x in result.values()] == [1433, 1430, 1367], "changed contact counts")
     return result
+
+
+def counts(ids, pin):
+    """Projection of the old pack selector against the signed, unfiltered query roster."""
+    from io import BytesIO
+
+    excluded = masks(ids, pin)
+    path = ROOT / "counts.parquet"
+    raw = path.read_bytes()
+    require(
+        not path.is_symlink()
+        and hashlib.sha256(raw).hexdigest()
+        == "dd74f7f4c21c9f341d5369f474b89583132a11dedf40dc5e881c84576e85fad2",
+        "changed support counts",
+    )
+    table = pl.read_parquet(BytesIO(raw))
+    fit = table["n_fit_contacts"].to_numpy() > 0
+    dev = table["n_development_contacts"].to_numpy() > 0
+    require(
+        np.array_equal(table["molecule_id"].to_numpy(), ids)
+        and np.array_equal(~fit, excluded["fit_clear"])
+        and np.array_equal(~(fit | dev), excluded["train_clear"]),
+        "wrong contact records",
+    )
+    return table

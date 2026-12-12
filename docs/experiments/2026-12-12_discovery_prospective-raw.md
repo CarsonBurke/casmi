@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: prospective-raw
-status: running
-result: unknown
+status: completed
+result: "1,438 raw queries / 9,673 scans before pack cuts. 68 owners have no old usable scan. 1,430 clear direct TRAIN-copy screen. 1,367 also clear historical v13 families. No leaderboard estimate."
 topics: dev-panels, eval-protocol, shortcut-leakage
 code: scripts/discovery/prospective_frame.py
 scratch: data/tmp/discovery_prospective_raw_20261212/
@@ -68,3 +68,9 @@ The pack usability selector alone omits 68 queries (4.73%, slightly below foreca
 38712 [screen](../../data/tmp/discovery_prospective_raw_20261212/screen.json) SHA-256 faa66ffffbe0f464d452ab18216b4f6694508d8c9c497c7688cb0d6dd0677f86, 5.84 CPU-s and 4.02 GiB RSS/.75 GiB anonymous. All 22 candidate contacts contain a list of 8–11 peaks in one of 40–512. Six pairs have identical precursors. Others differ by .0033–.0485 Da. This diagnostic can detect shared fragmentation of independently measured different molecules as well as copied measurements. Apply it conservatively. One query has contacts with both FIT and TRAIN development. [masks(ids, pin)](../../scripts/discovery/prospective_masks.py) returns three signed inclusion masks. fit_clear retains 1,433, train_clear retains 1,430 and train_and_v13_clear retains 1,367 excluding historical v13 supervision families too. Keep 1,438 as the original full denominator. No model or score read in computing these masks.
 
 Before the route-calibration analysis, export signed grade-only per-query count arrays from the same 38702 support selectors. Include absolute ppm ≤20 independently of high resolution and peak count where previously parsed corpus rows support it. Use recorded declared ion ppm without additional tolerance floors or alternate adducts. Report old dropouts before vs after known-mass filtering. Reconcile with the signed aggregates. No newly scored hypotheses. Budget 2 CPUs 3 GiB 26s, .001 CPU-h and .55 GiB RSS vs .7 CPU-s and .4 GiB for the published axis alone. Fixtures 2 CPUs 3 GiB 26s as above.
+
+### 2026-12-12 · Support replay and status
+
+38729 [counts](../../data/tmp/discovery_prospective_raw_20261212/counts.parquet) SHA-256 dd74f7f4c21c9f341d5369f474b89583132a11dedf40dc5e881c84576e85fad2. The recorded ppm gate would admit 8,117/8,367 corpus ions when applied without the high-resolution and peak minima. Combined pack usability 7,681. The count export reproduced every support selector by source. 3.66 CPU-s and 1.17 GiB RSS, .70 GiB anonymous. Importing the shared audit also loaded compiled copy-screen dependencies, larger than the .55 GiB estimate. The lightweight grade reader avoids these imports. 38744 passed all 19 focused fixtures.
+
+Reproduce in serial with the cpujob budgets above using python -m scripts.discovery.prospective_frame, then prospective_families, prospective_export, prospective_audit, prospective_screen and prospective_counts. Each producer refuses an existing publication. New generation receipts include process measurements and require explicit pinning at each successive boundary. The issued raw corpus has a fixed opaque order. Admission is upstream of precursor quality, but a group still uses all identity-resolved scans in the source. Hidden acquisition grouping, source composition, adduct mix and historical supervision remain unknown. The [independent control census](2026-12-12_discovery_prospective-capacity.md) asks what remains identifiable. This release does not price a public score.

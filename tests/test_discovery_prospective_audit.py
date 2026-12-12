@@ -45,3 +45,28 @@ def test_short_contacts_do_not_imply_registered_copies():
 
 def test_ragged_gather_preserves_order_and_empty_spectra():
     assert audit._indices(np.array([19, 10, 31]), np.array([2, 0, 3])).tolist() == [19, 20, 31, 32, 33]
+
+
+def test_known_mass_selector_does_not_count_lower_resolution():
+    import polars as pl
+
+    from scripts.discovery import prospective_counts as support
+
+    meta = pl.DataFrame(
+        {
+            "group": [0, 0, 1, 2],
+            "scan": [25, 4, 3, None],
+            "ppm": [-20.0, 0.0, 20.01, None],
+            "n_peaks": [3, 20, 4, None],
+            "high_res": [True, False, True, None],
+            "adduct_id": [0, 0, 1, None],
+        }
+    )
+    raw = pl.DataFrame({"adduct": ["[M+H]+"] * 3 + ["[2M+Na]+"]})
+    owners = pl.DataFrame({"molecule_id": ["x", "y", "z"]})
+    result = support.counts(raw, meta, owners, {"owners": ["x", "y", "z"], "contacts": []})
+    assert result["n_in_corpus_20"].to_list() == [2, 0, 0]
+    assert result["n_high_min3"].to_list() == [1, 1, 0]
+    assert result["n_old_usable"].to_list() == [1, 0, 0]
+    assert result["failed_only_ppm"].to_list() == [False, True, False]
+    assert result["failed_before_ppm"].to_list() == [False, False, True]
