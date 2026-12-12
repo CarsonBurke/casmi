@@ -11,6 +11,7 @@ from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
 from casmi.e2s import gpumatch
 from casmi.v33 import joint_forward_pairformer as joint
+from casmi.v33 import pass1
 from casmi.v33 import serve_pipeline as serve
 from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
 from scripts.v33 import profile_live
@@ -121,7 +122,7 @@ def test_served_pass1_uses_exact_likelihood_only_for_all_scans(toy_world, monkey
         return joint.score_bag_candidates_differentiable(*args, **kwargs)
 
     actual, stats = serve.score_pass1_forward_v10(*args, device=torch.device("cpu"), strict_no_failsafe=True)
-    monkeypatch.setattr(serve, "score_bag_candidates_differentiable", reference)
+    monkeypatch.setattr(pass1, "score_bag_candidates_differentiable", reference)
     expected, old_stats = serve.score_pass1_forward_v10(*args, device=torch.device("cpu"), strict_no_failsafe=True)
     assert calls == [True] and stats == old_stats and not stats["n_failed"]
     np.testing.assert_array_equal(actual, expected)

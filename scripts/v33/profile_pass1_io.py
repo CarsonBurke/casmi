@@ -17,19 +17,14 @@ sys.path.insert(0, str(ROOT))
 from casmi.e2s.kpack import GROUP_OF  # noqa: E402
 from casmi.usage import process  # noqa: E402
 from casmi.v33.async_pack import pack_mol_scan_host  # noqa: E402
+from casmi.v33.pass1 import Pass1Instances  # noqa: E402
 from casmi.v33.pass1_io import visit_pass1_chunks  # noqa: E402
 from scripts.v33 import profile_live as p  # noqa: E402
 
 
 def instances(bags):
-    rows, scans = [], []
-    for b in bags:
-        mc = np.asarray(b.cand_mc_rows, np.int64)
-        mc = mc[mc >= 0]
-        sids = np.asarray(b.scan_ids[:4], np.int64)
-        rows.append(np.repeat(mc, len(sids)))
-        scans.append(np.tile(sids, len(mc)))
-    return np.concatenate(rows), np.concatenate(scans)
+    plan = Pass1Instances.build([b.cand_mc_rows for b in bags], [b.scan_ids[:4] for b in bags])
+    return plan.mol_rows, plan.scan_ids
 
 
 def fingerprint(hosts, spectra, mc, sid):

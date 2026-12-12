@@ -8,6 +8,7 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
+from casmi.v33 import inference, pass1
 from casmi.v33 import pass1_io as io
 from casmi.v33 import serve_pipeline as serve
 
@@ -67,9 +68,9 @@ def test_pass1_multiple_scans_and_oom_bisection_exact(toy_world, monkeypatch):
     fwd = _make_joint_model(len(toy_world["adducts"])).forward_model
     sids = toy_world["bags"][0].scan_ids
     rows = [np.array([3, -1, 2, 3]), np.array([1])]
-    scorer = serve.score_bag_candidates_differentiable
+    scorer = pass1.score_bag_candidates_differentiable
     monkeypatch.setattr(io, "grant", lambda: 2)
-    monkeypatch.setattr(serve, "_clear_cuda_cache_safe", lambda: None)
+    monkeypatch.setattr(inference, "_clear_cuda_cache_safe", lambda: None)
 
     def score(sparse):
         attempts = []
@@ -80,7 +81,7 @@ def test_pass1_multiple_scans_and_oom_bisection_exact(toy_world, monkeypatch):
                 raise torch.cuda.OutOfMemoryError("injected bisection")
             return scorer(*args, **kwargs)
 
-        monkeypatch.setattr(serve, "score_bag_candidates_differentiable", fail_once)
+        monkeypatch.setattr(pass1, "score_bag_candidates_differentiable", fail_once)
         return serve.score_pass1_forward_v10(
             fwd,
             ms,

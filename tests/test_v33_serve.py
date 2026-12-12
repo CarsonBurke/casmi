@@ -21,7 +21,7 @@ from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
 from casmi.forward.serve_scorer import ServeScanRecord
 from casmi.v32.input import CleanQueryBag, CleanScan
 from casmi.v32.retrieval import CuratedCatalogue, pack_fp2048
-from casmi.v33 import serve_pipeline
+from casmi.v33 import inference, serve_pipeline
 from casmi.v33.bilateral_packer import TemplateSpectrum
 from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
 from casmi.v33.joint_forward_pairformer import (
@@ -476,6 +476,8 @@ def test_stage_v33_ast_closure_clean() -> None:
     files = collect_v33_import_closure(_WT_ROOT)
     rels = {f.relative_to(_WT_ROOT / "src").as_posix() for f in files}
     assert "casmi/v33/serve_pipeline.py" in rels
+    assert "casmi/v33/pass1.py" in rels
+    assert "casmi/v33/pass1_io.py" in rels
     assert "casmi/v33/joint_forward_pairformer.py" in rels
     assert "casmi/v33/bilateral_pairformer.py" in rels
     assert "casmi/v33/forward_scoring.py" in rels
@@ -554,7 +556,7 @@ def test_scoring_only_retries_oom_and_fails_closed_on_nonfinite(monkeypatch):
         return dict.fromkeys(("ll_total", "ll_phys", "delta_ctx", "ll_fwd"), score)
 
     monkeypatch.setattr(model, "forward", forward)
-    monkeypatch.setattr(serve_pipeline, "_clear_cuda_cache_safe", lambda: None)
+    monkeypatch.setattr(inference, "_clear_cuda_cache_safe", lambda: None)
     res, stats = score_joint_bags_v33(model, bags, None, None, batch_size=2, strict_no_failsafe=True)
     assert calls == [2, 1, 1]
     assert stats["n_oom_bisections"] == 1 and stats["n_fp32_fallbacks"] == 0

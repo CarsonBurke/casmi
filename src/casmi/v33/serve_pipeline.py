@@ -100,15 +100,14 @@ from casmi.v32.retrieval import (
 from casmi.v33.bilateral_packer import DEFAULT_N_TEMPLATES, DEFAULT_SKETCH_DIM, TemplateSpectrum
 from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
 from casmi.v33.forward_scoring import ReflibV10SketchStore, retrieve_top_templates_pure_sim
+from casmi.v33.inference import BisectOnOOM
 from casmi.v33.isorefine_policy import IsoRefineReplay
 from casmi.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
-    pack_mol_scan_instances,
-    score_bag_candidates_differentiable,
 )
-from casmi.v33.pass1_io import visit_pass1_chunks
+from casmi.v33.pass1 import Pass1Drawings, Pass1Scores, pass1_seed_scores, score_pass1_forward_v10
 from casmi.v33.precursor_policy import is_alternative
 from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
 from casmi.v33.validation_gates import checkpoint_gate_failures
@@ -165,14 +164,6 @@ def _peak_vram_mb(device: torch.device) -> float:
         return float(torch.cuda.max_memory_allocated(device)) / (1024.0 * 1024.0)
     except Exception:
         return 0.0
-
-
-def _clear_cuda_cache_safe() -> None:
-    try:
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
 
 
 def _safe_score(val: float) -> float:
@@ -1189,125 +1180,6 @@ def _assemble_v33_stage1(
 
 
 # ---------------------------------------------------------------------------
-# Pass-1 Forward-v10 Scoring (Live ForwardPhysicsV5 inside JointForwardPairformerV33)
-# ---------------------------------------------------------------------------
-
-
-@torch.no_grad()
-def score_pass1_forward_v10(
-    forward_model: ForwardPhysicsV5,
-    ms: MolStore,
-    spectra: PackedSpectra,
-    cand_mc_rows_per_bag: Sequence[np.ndarray],
-    scan_ids_per_bag: Sequence[np.ndarray],
-    *,
-    device: torch.device,
-    amp_dtype: torch.dtype | None = None,
-    identical_numerics: bool = True,
-    edge_mult: int = 24,
-    hits: int = 4,
-    max_inst_per_batch: int = 1024,
-    max_frag_slots: int = 160_000,
-    max_pairs: int = 320_000,
-    sparse_reads: bool = False,
-    strict_no_failsafe: bool = False,
-) -> tuple[list[np.ndarray], dict[str, int]]:
-    """Score Stage-1 candidates with the checkpoint's live ``Forward-v10`` weights for C3 seeding.
-
-    Uses fragment-slot & pair-budgeted batching + OOM bisection so peak
-    VRAM stays comfortably within a single 16 GiB T4 even on 1,047 Da heavy natural products.
-    """
-    forward_model.eval()
-    out_ll = [np.full(len(rows), -100.0, dtype=np.float64) for rows in cand_mc_rows_per_bag]
-    stats = {"n_instances": 0, "n_fp32_fallbacks": 0, "n_oom_bisections": 0, "n_failed": 0}
-
-    # Build flat list of valid (mol_row, scan_id, bag_i, cand_i) instances.
-    inst_mc: list[int] = []
-    inst_sid: list[int] = []
-    inst_bi: list[int] = []
-    inst_ci: list[int] = []
-    for bi, (mc_rows, sids) in enumerate(zip(cand_mc_rows_per_bag, scan_ids_per_bag, strict=True)):
-        if mc_rows.size == 0 or sids.size == 0:
-            continue
-        for ci, mr in enumerate(mc_rows.tolist()):
-            if mr < 0:
-                continue
-            for sid in sids.tolist():
-                inst_mc.append(mr)
-                inst_sid.append(sid)
-                inst_bi.append(bi)
-                inst_ci.append(ci)
-            out_ll[bi][ci] = 0.0
-
-    total_inst = len(inst_mc)
-    stats["n_instances"] = total_inst
-    if total_inst == 0:
-        return out_ll, stats
-
-    mc_all = np.asarray(inst_mc, dtype=np.int64)
-    sid_all = np.asarray(inst_sid, dtype=np.int64)
-    bi_all = np.asarray(inst_bi, dtype=np.int64)
-    ci_all = np.asarray(inst_ci, dtype=np.int64)
-
-    def _score_slice(lo: int, hi: int) -> None:
-        batch, matching, meta = pack_mol_scan_instances(
-            ms,
-            spectra,
-            mc_all[lo:hi],
-            sid_all[lo:hi],
-            device,
-            edge_mult=edge_mult,
-            pin_memory=(device.type == "cuda"),
-        )
-        amp_on = bool(amp_dtype is not None and device.type == "cuda")
-        with torch.amp.autocast(device.type, dtype=(amp_dtype or torch.float32), enabled=amp_on):
-            res = score_bag_candidates_differentiable(
-                forward_model,
-                batch,
-                matching,
-                edges=meta["edges_cap"],
-                hits=hits,
-                frag_post_proj=None,
-                frag_post_dim=0,
-                identical_numerics=identical_numerics,
-                return_pred_ions=False,
-                return_absent_state=False,
-                likelihood_only=True,
-            )
-        ll_vals = res["ll_fwd"][: hi - lo].detach().float().cpu().numpy()
-        if not np.isfinite(ll_vals).all():
-            raise FloatingPointError("Non-finite Pass-1 Forward-v10 scores under low-precision AMP")
-        for k_local, val in enumerate(ll_vals.tolist()):
-            idx = lo + k_local
-            out_ll[int(bi_all[idx])][int(ci_all[idx])] += float(val)
-
-    def _run_slice(lo: int, hi: int) -> None:
-        try:
-            _score_slice(lo, hi)
-            return
-        except torch.cuda.OutOfMemoryError:
-            if hi - lo <= 1:
-                if strict_no_failsafe:
-                    raise
-                out_ll[int(bi_all[lo])][int(ci_all[lo])] = -100.0
-                stats["n_failed"] += 1
-                return
-        # Release the failed batch and traceback before allocating smaller batches.
-        _clear_cuda_cache_safe()
-        stats["n_oom_bisections"] += 1
-        mid = (lo + hi) // 2
-        _run_slice(lo, mid)
-        _run_slice(mid, hi)
-
-    visit_pass1_chunks(
-        ms, mc_all, _run_slice, max_slots=max_frag_slots, max_pairs=max_pairs,
-        max_instances=max_inst_per_batch, sparse_reads=sparse_reads,
-    )
-
-    return out_ll, stats
-
-
-# ---------------------------------------------------------------------------
 # Stage-6: JointForwardPairformerV33 Full-Slate Inference (with OOM Bisection)
 # ---------------------------------------------------------------------------
 
@@ -1355,14 +1227,14 @@ def score_joint_bags_v33(
     dev = model._device()
     n = len(bags)
     results: list[dict[str, np.ndarray] | None] = [None] * n
-    stats = {"n_fp32_fallbacks": 0, "n_oom_bisections": 0, "n_failed": 0}
     k_cap = int(model.joint_cfg.k_total)
     if any(len(b.cand_mc_rows) > k_cap for b in bags):
         # Model-side truncation changes order. Indexing these scores against the
         # untruncated candidate list would silently assign scores to wrong keys.
         raise ValueError(f"Full-slate scoring requires k_total >= largest slate (got {k_cap})")
 
-    def _score_sub(idxs: list[int]) -> None:
+    def _score_sub(lo: int, hi: int) -> None:
+        idxs = range(lo, hi)
         sub_bags = [bags[i] for i in idxs]
         amp_on = bool(amp_dtype is not None and dev.type == "cuda")
         with torch.amp.autocast(dev.type, dtype=(amp_dtype or torch.float32), enabled=amp_on):
@@ -1394,27 +1266,12 @@ def score_joint_bags_v33(
                 "ll_fwd": lf_i,
             }
 
-    def _run_sub(idxs: list[int]) -> None:
-        try:
-            _score_sub(idxs)
-            return
-        except torch.cuda.OutOfMemoryError:
-            if len(idxs) <= 1:
-                if strict_no_failsafe:
-                    raise
-                stats["n_failed"] += 1
-                return
-        _clear_cuda_cache_safe()
-        stats["n_oom_bisections"] += 1
-        mid = len(idxs) // 2
-        _run_sub(idxs[:mid])
-        _run_sub(idxs[mid:])
-
+    run = BisectOnOOM(_score_sub, strict_no_failsafe)
     step = max(1, int(batch_size))
     for i0 in range(0, n, step):
-        _run_sub(list(range(i0, min(n, i0 + step))))
+        run(i0, min(n, i0 + step))
 
-    return results, stats
+    return results, run.stats()
 
 
 # ---------------------------------------------------------------------------
@@ -2089,25 +1946,14 @@ def run_v33_serving(
                 scans_chunk, max_scans_per_bag=jc.max_scans_per_bag
             )
 
-            s1_smis: list[str] = []
-            for asm in assembled_list:
-                if asm is not None:
-                    for c in asm["cands"]:
-                        if (slate_capture is not None or disable_alt_hyps) and is_alternative(c):
-                            if disable_alt_hyps:
-                                raise ValueError("Alternative precursor reached declared-only Pass-1")
-                            n_alt_pass1 += 1
-                        s = str(c.get("smiles") or "").strip()
-                        if s:
-                            s1_smis.append(s)
-            timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(s1_smis)
+            drawings = Pass1Drawings.collect(
+                assembled_list, audit=slate_capture is not None, disable_alt_hyps=disable_alt_hyps
+            )
+            n_alt_pass1 += drawings.n_alternative
+            timings["mol_featurise_wall_s"] += mol_cache_mgr.ensure_smiles(drawings.nonempty())
             ms_view = mol_cache_mgr.view()
 
-            # 4. Pass-1 Forward-v10 scoring (using joint_model.forward_model directly!)
-            p1_ll_list: list[np.ndarray] = [
-                np.zeros(len(asm["cands"]), dtype=np.float64) if asm is not None else np.zeros(0, dtype=np.float64)
-                for asm in assembled_list
-            ]
+            # 4. Score the original slots before any generator extends the slate.
             use_pass2_c3 = (not past_deadline) and (
                 (enable_move_regioisomers and move_top_k > 0)
                 or (enable_beam2step and beam2step_max_candidates > 0 and spec2fp_scorer is not None)
@@ -2116,21 +1962,10 @@ def run_v33_serving(
             )
             use_isorefine = (not past_deadline) and (isorefine_runner is not None and isorefine_max_candidates > 0)
 
-            if (use_pass2_c3 or use_isorefine) and not past_deadline:
-                p1_mc_rows: list[np.ndarray] = []
-                for asm in assembled_list:
-                    if asm is None or not asm["cands"]:
-                        p1_mc_rows.append(np.zeros(0, dtype=np.int64))
-                    else:
-                        p1_mc_rows.append(
-                            np.fromiter(
-                                (mol_cache_mgr.smi_to_row.get(str(c.get("smiles") or "").strip(), -1) for c in asm["cands"]),
-                                dtype=np.int64,
-                                count=len(asm["cands"]),
-                            )
-                        )
+            if use_pass2_c3 or use_isorefine:
+                p1_mc_rows = drawings.rows(mol_cache_mgr.smi_to_row)
                 t_p1 = time.perf_counter()
-                p1_ll_list, p1_stats = score_pass1_forward_v10(
+                forward_ll, p1_stats = score_pass1_forward_v10(
                     joint_model.forward_model,
                     ms_view,
                     packed_spec,
@@ -2151,27 +1986,17 @@ def run_v33_serving(
                 n_fp32_fallbacks += int(p1_stats["n_fp32_fallbacks"])
                 n_oom_bisections += int(p1_stats["n_oom_bisections"])
 
-            # 5. Pass-2 C3 generators + IsoRefine (outside max_candidates cap)
-            pass1_scores_by_i: dict[int, np.ndarray | None] = {}
-            if use_pass2_c3 or use_isorefine:
-                for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
-                    if asm is None or bag.neutral_mass is None:
-                        continue
-                    cands_p1 = asm["cands"]
-                    ll_p1 = p1_ll_list[i]
-                    if cands_p1 and ll_p1.size == len(cands_p1):
-                        lp_iso, lp_ppm = compute_bag_iso_ppm_scores(
-                            bag, cands_p1, asm["iso_obs"], ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
-                        )
-                        pass1_scores_by_i[i] = ll_p1 + lp_iso + lp_ppm
-                    else:
-                        pass1_scores_by_i[i] = None
+                pass1 = pass1_seed_scores(
+                    chunk_bags, assembled_list, forward_ll, ppm_offset=ppm_offset, sigma_ppm=sigma_ppm
+                )
+            else:
+                pass1 = [Pass1Scores() for _ in chunk_bags]
 
             if trace is not None:
-                for i, (bag, asm) in enumerate(zip(chunk_bags, assembled_list, strict=True)):
-                    forward_ll = p1_ll_list[i] if use_pass2_c3 or use_isorefine else None
-                    trace.start(bag, asm, forward_ll, pass1_scores_by_i.get(i))
+                for bag, asm, scores in zip(chunk_bags, assembled_list, pass1, strict=True):
+                    trace.start(bag, asm, scores.forward_ll, scores.seed_scores)
 
+            # 5. Pass-2 C3 generators + IsoRefine (outside max_candidates cap)
             if use_pass2_c3 or use_isorefine:
                 p2_new_cands: dict[int, list[dict[str, Any]]] = {}
                 if use_pass2_c3:
@@ -2186,7 +2011,7 @@ def run_v33_serving(
                                 seen_mk=asm["seen_mk"],
                                 adm_mk_to_idx=asm["adm_mk_to_idx"],
                                 mk_fn=mk_fn,
-                                pass1_scores=pass1_scores_by_i.get(i),
+                                pass1_scores=pass1[i].seed_scores,
                                 analog_seeds=asm["analog_seeds"],
                                 spec2fp_brics_seeds=asm["spec2fp_brics_seeds"],
                                 top_forms_fallback=asm["top_forms"],
@@ -2238,7 +2063,7 @@ def run_v33_serving(
                         if max_s_c1 >= 0.98:
                             continue
                         bf, bseeds = select_isorefine_blind_seeds(
-                            asm["cands"], pass1_scores=pass1_scores_by_i.get(i), k_seeds=4
+                            asm["cands"], pass1_scores=pass1[i].seed_scores, k_seeds=4
                         )
                         if bf and bseeds:
                             if trace is not None:
@@ -2565,10 +2390,9 @@ def run_v33_serving(
                         if (asm is not None and cands_fb)
                         else (None, None)
                     )
-                    ll_fb = p1_ll_list[i] if (asm is not None and p1_ll_list[i].size == len(cands_fb)) else None
                     fb_smis = _failsafe_rank_v33(
                         cands_fb,
-                        ll_fwd=ll_fb,
+                        ll_fwd=pass1[i].forward_ll,
                         log_p_iso=lp_iso_fb,
                         log_p_ppm=lp_ppm_fb,
                         top_k=top_k,
