@@ -582,7 +582,11 @@ class ServeSpectraPacker:
         *,
         max_peaks: int = 128,
         power: float = 0.5,
+        scan_selection: str | None = None,
     ) -> None:
+        if scan_selection is not None and (scan_selection != "coverage-v1" or max_peaks != 128 or power != 0.5):
+            raise ValueError("coverage-v1 requires 128 peaks and square-root intensity weights")
+        self.scan_selection = scan_selection
         self.adduct_vocab = tuple(str(a) for a in adduct_vocab)
         self.ad = AdductVocab(list(self.adduct_vocab))
         self.max_peaks = int(max_peaks)
@@ -651,7 +655,7 @@ class ServeSpectraPacker:
             rmz_b: list[np.ndarray] = []
             inst_b: list[int] = []
             for rec in recs:
-                if len(sids_b) >= cap_s:
+                if len(sids_b) >= cap_s and self.scan_selection is None:
                     break
                 mz_raw = np.asarray(rec.mz, dtype=np.float64)
                 it_raw = np.asarray(rec.intensity, dtype=np.float32)
@@ -744,6 +748,10 @@ class ServeSpectraPacker:
                 carrier_h=np.asarray(chs, dtype=np.int64),
                 kept=np.ones(n, dtype=np.bool_),
             )
+        if self.scan_selection is not None:
+            from casmi.v33.scan_fusion import select_packed_scans
+
+            return select_packed_scans(packed, bag_sids, bag_raw_mzs, bag_inst_ids, cap=cap_s)
         return packed, bag_sids, bag_raw_mzs, bag_inst_ids
 
 
@@ -1818,6 +1826,7 @@ def run_v33_serving(
     dynamic_k: bool = True,
     dynamic_k_max: int = 384,
     max_peaks_pack: int = 128,
+    scan_selection: str | None = None,
     chunk_size: int = 32,
     joint_batch_size: int = 1,
     pass1_max_inst: int = 1024,
@@ -1854,7 +1863,14 @@ def run_v33_serving(
     elif slate_capture is not None and "writer_offers_sha256" in slate_capture.provenance:
         raise ValueError("Declared writer release missing from masked replay")
     hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
-    spec_packer = ServeSpectraPacker(adduct_vocab=adduct_vocab, max_peaks=int(max_peaks_pack), power=0.5)
+    if (
+        slate_capture is not None
+        and slate_capture.provenance.get("policy", {}).get("scan_selection") != scan_selection
+    ):
+        raise ValueError("Scan selection differs from the registered replay policy")
+    spec_packer = ServeSpectraPacker(
+        adduct_vocab=adduct_vocab, max_peaks=int(max_peaks_pack), power=0.5, scan_selection=scan_selection
+    )
 
     assembly_only = slate_capture is not None and slate_capture.export_dir is not None
     if slate_capture is not None:
@@ -2459,6 +2475,7 @@ def run_v33_serving(
     total_wall_s = time.perf_counter() - t_start
     return {
         "n_queries": len(bags) if assembly_only else len(rows_out),
+        **({"scan_selection": scan_selection} if scan_selection is not None else {}),
         "assembly_only": assembly_only,
         "n_fallbacks": int(n_fallbacks),
         "n_fp32_fallbacks": int(n_fp32_fallbacks),

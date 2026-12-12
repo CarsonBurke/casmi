@@ -129,10 +129,11 @@ def _verify_contracts_isolated(
     templates_store: Path,
     *,
     python_bin: str,
+    scan_selection: str | None = None,
 ) -> dict[str, Any]:
     from kaggle.v33_joint.casmi_v33_joint import verify_release
 
-    frozen = verify_release(dataset_dir, templates_store, zip_extract_dir)
+    frozen = verify_release(dataset_dir, templates_store, zip_extract_dir, scan_selection=scan_selection)
     code = f"""
 import inspect, json, os, sys
 from pathlib import Path
@@ -219,6 +220,7 @@ def _v33_cli_args(
     pin_ppm_cal: bool = True,
     disable_alt_hyps: bool = False,
     mol_store_dir: Path | None = None,
+    scan_selection: str | None = None,
 ) -> list[str]:
     args = [
         "--joint-ckpt", str(dataset_dir / "joint_v33.pt"),
@@ -248,6 +250,8 @@ def _v33_cli_args(
         "--amp-dtype", str(amp_dtype),
         "--strict-no-failsafe",
     ]
+    if scan_selection is not None:
+        args.extend(["--scan-selection", scan_selection])
     if pin_ppm_cal:
         args.append("--pin-ppm-cal")
     if disable_alt_hyps:
@@ -271,6 +275,7 @@ def _run_e2e_raw_parquet(
     amp_dtype: str = "auto",
     max_queries: int | None = None,
     tag: str = "raw_e2e",
+    scan_selection: str | None = None,
 ) -> dict[str, Any]:
     e2e_dir = out_dir / tag
     e2e_dir.mkdir(parents=True, exist_ok=True)
@@ -295,6 +300,7 @@ def _run_e2e_raw_parquet(
         workers=2,
         amp_dtype=amp_dtype,
         max_queries=max_queries,
+        scan_selection=scan_selection,
         pin_ppm_cal=True,
     )
     wall_s = _run_replay_runner(python_bin, zip_extract_dir, runner_path, cli, attempt / "runner")
@@ -302,6 +308,8 @@ def _run_e2e_raw_parquet(
         (attempt / dst.name).replace(dst)
 
     rep = json.loads(rep_json.read_text(encoding="utf-8"))
+    if rep.get("scan_selection") != scan_selection:
+        raise ValueError("Raw serving used a different scan policy")
     val = validate_submission_csv(sub_csv, expected_n_bags=expected_n, expected_ids=expected_ids)
     infer_s = float(rep.get("total_wall_s") or wall_s)
     sec_per_q = infer_s / max(1, expected_n)
@@ -574,6 +582,7 @@ def _run_rule4_parity_30q(
     python_bin: str,
     amp_dtype_name: str = "auto",
     issued_keys: Path | None = None,
+    scan_selection: str | None = None,
 ) -> dict[str, Any]:
     """Test independent assembly and scoring of unmasked queries, keeping the historical read separate."""
     eval_meta = json.loads((eval_slates_dir / "panel_meta.json").read_text())
@@ -591,6 +600,7 @@ def _run_rule4_parity_30q(
         return _v33_cli_args(
             dataset_dir, templates_store, data_root, raw_pq, p_dir / f"{tag}.csv", p_dir / f"{tag}.json",
             workers=2, amp_dtype=amp_dtype_name, pin_ppm_cal=True, disable_alt_hyps=False,
+            scan_selection=scan_selection,
         ) + ["--reference-exclusions", str(mask_path)]
 
     # No joint scoring or ranking in this child. It operates on raw inputs and the real Pass-1 checkpoint.
@@ -627,6 +637,9 @@ def _run_rule4_parity_30q(
         runner_args("serve") + ["--slate-digests", str(raw_digest_path)], p_dir / "raw",
     )
     serve_rep = json.loads((p_dir / "serve.json").read_text())
+    if (assembly.get("scan_selection") != scan_selection or serve_rep.get("scan_selection") != scan_selection
+            or exported["provenance"].get("policy", {}).get("scan_selection") != scan_selection):
+        raise ValueError("Rule 4 replay differs from the staged scan policy")
     semantic = _semantic_parity(chosen, exported, json.loads(raw_digest_path.read_text()))
     sub_csv = p_dir / "serve.csv"
     valid = validate_submission_csv(sub_csv, expected_n_bags=len(chosen), expected_ids=exported["roster"])
@@ -691,6 +704,7 @@ def main() -> int:
     ap.add_argument("--skip-raw-e2e", action="store_true")
     ap.add_argument("--skip-stress", action="store_true")
     ap.add_argument("--skip-rule4", action="store_true")
+    ap.add_argument("--scan-selection", choices=("coverage-v1",), help="Must match the staged release")
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -704,7 +718,8 @@ def main() -> int:
 
         print("[v33-Gate2] 1/4 Running isolated contract checks...", flush=True)
         c_rep = _verify_contracts_isolated(
-            zip_extract_dir, args.dataset_dir, templates_store, python_bin=args.python_bin
+            zip_extract_dir, args.dataset_dir, templates_store, python_bin=args.python_bin,
+            scan_selection=args.scan_selection,
         )
         print("[v33-Gate2] Contracts:", json.dumps(c_rep), flush=True)
 
@@ -723,6 +738,7 @@ def main() -> int:
                 amp_dtype=args.amp_dtype,
                 max_queries=None,
                 tag="heavy_stress_10q",
+                scan_selection=args.scan_selection,
             )
             print(
                 f"[v33-Gate2] Heavy stress: passed={stress_rep['passed']} fallbacks={stress_rep['runner_report'].get('n_fallbacks')} "
@@ -746,6 +762,7 @@ def main() -> int:
                 amp_dtype=args.amp_dtype,
                 max_queries=max_q,
                 tag="comp_test_e2e",
+                scan_selection=args.scan_selection,
             )
             print(
                 f"[v33-Gate2] Raw test E2E: passed={raw_rep['passed']} fallbacks={raw_rep['runner_report'].get('n_fallbacks')} "
@@ -769,6 +786,7 @@ def main() -> int:
                 python_bin=args.python_bin,
                 amp_dtype_name=args.amp_dtype,
                 issued_keys=args.issued_keys,
+                scan_selection=args.scan_selection,
             )
             print(
                 f"[v33-Gate2] Rule-4 30q: same_slate_ov25={r4_rep['same_slate_scorer_parity']['mean_top25_overlap']} "
@@ -786,6 +804,7 @@ def main() -> int:
     complete = all(r is not None for r in checks)
     trained = int(c_rep["ckpt_meta"].get("step") or 0) > 0
     summary = {
+        **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         "trained_checkpoint": trained,
         "contracts": c_rep,
         "heavy_stress_10q": stress_rep,

@@ -259,6 +259,18 @@ def test_policy_requires_verified_fold_checkpoint_and_undegraded_export(tmp_path
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
     assert train._receipt(tmp_path, plan, spec) == receipt
+    requested = dict(plan, scan_selection="coverage-v1")
+    with pytest.raises(ValueError, match="different policy"):
+        train._receipt(tmp_path, requested, spec)
+    policy["scan_selection"] = "coverage-v1"
+    with pytest.raises(ValueError, match="degraded"):
+        train._receipt(tmp_path, requested, spec)
+    path.write_text(json.dumps(dict(report, scan_selection="coverage-v1")))
+    assert train._receipt(tmp_path, requested, spec) == receipt
+    with pytest.raises(ValueError, match="different policy"):
+        train._receipt(tmp_path, plan, spec)
+    del policy["scan_selection"]
+    path.write_text(json.dumps(report))
     policy["spec2fp_ckpt"] = "all-data"
     with pytest.raises(ValueError, match="policy"):
         train._receipt(tmp_path, plan, spec)

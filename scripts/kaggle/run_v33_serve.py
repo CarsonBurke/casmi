@@ -137,6 +137,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Runtime & fail-safe controls
     p.add_argument("--max-queries", type=int, default=None)
+    p.add_argument(
+        "--scan-selection", choices=("coverage-v1",),
+        help="Preserve the first precursor and maximize complementary TIC before the scan cap",
+    )
     p.add_argument("--chunk-size", type=int, default=32)
     p.add_argument("--joint-batch-size", type=int, default=1)
     p.add_argument("--pass1-max-inst", type=int, default=1024)
@@ -387,6 +391,8 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
             "training_export_cache",
             "writer_offers",
         }
+        if args.scan_selection is None:
+            skip.add("scan_selection")
         provenance = {
             "checkpoint_sha256": slate_file_sha256(args.joint_ckpt),
             "policy": {
@@ -552,6 +558,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         isorefine_max_candidates=args.isorefine_max_candidates,
         enable_alt_hypotheses=(not args.disable_alt_hyps),
         chunk_size=args.chunk_size,
+        scan_selection=args.scan_selection,
         joint_batch_size=args.joint_batch_size,
         pass1_max_inst=args.pass1_max_inst,
         workers=args.workers,

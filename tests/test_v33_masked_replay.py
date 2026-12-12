@@ -81,6 +81,14 @@ def test_refuse_copied_or_untrained_receipts(monkeypatch):
     )
     monkeypatch.setattr(replay, "N", 1)
     replay.validate(receipt, report, ["a"], "trained")
+    with pytest.raises(ValueError, match="scan selection"):
+        replay.validate(receipt, report, ["a"], "trained", scan_selection="coverage-v1")
+    policy["scan_selection"] = "coverage-v1"
+    opt_report = dict(report, scan_selection="coverage-v1")
+    replay.validate(receipt, opt_report, ["a"], "trained", scan_selection="coverage-v1")
+    with pytest.raises(ValueError, match="scan selection"):
+        replay.validate(receipt, opt_report, ["a"], "trained")
+    del policy["scan_selection"]
     for field, value in [("step", 0), ("used_ema", False), ("effective_k_total", 128)]:
         toy = copy.deepcopy(report)
         toy["checkpoint_meta"][field] = value

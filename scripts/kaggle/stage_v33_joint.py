@@ -304,6 +304,9 @@ def main() -> int:
     )
     ap.add_argument("--joint-ckpt", type=Path, default=None, help="Trained JointForwardPairformerV33 checkpoint (.pt)")
     ap.add_argument(
+        "--scan-selection", choices=("coverage-v1",), help="Bind the pre-cap scan policy for Gate 2 and Kaggle"
+    )
+    ap.add_argument(
         "--init-from-forward-ckpt",
         type=Path,
         default=None,
@@ -434,7 +437,9 @@ def main() -> int:
     with zipfile.ZipFile(zip_path) as bundle:
         source_files = {name: hashlib.sha256(bundle.read(name)).hexdigest() for name in bundle.namelist()}
     manifest: dict[str, Any] = {
-        "schema_version": "v33_joint_release.v2",
+        # A v2-only kernel would silently ignore the selected acquisition policy.
+        "schema_version": "v33_joint_release.v2" if args.scan_selection is None else "v33_joint_release.v3",
+        **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         "from_git_head": from_head,
         "casmi_src_files": source_files,
         "asset_files": shas,

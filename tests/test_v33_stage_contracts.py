@@ -105,7 +105,8 @@ def _fake_top(mid: str) -> str:
     return ";".join(f"{mid}_{i}" for i in range(25))
 
 
-def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scan_selection", [None, "coverage-v1"])
+def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, monkeypatch, scan_selection):
     mids = [f"m{i}" for i in range(69)]
     raw, output = tmp_path / "test.parquet", tmp_path / "submission.csv"
     pl.DataFrame({"molecule_id": mids + mids, "scan": range(138)}).write_parquet(raw)
@@ -118,7 +119,15 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, mo
     parser = runner.build_parser()
     gate_args = vars(
         parser.parse_args(
-            gate._v33_cli_args(tmp_path, templates, tmp_path, raw, output, tmp_path / "report.json")
+            gate._v33_cli_args(
+                tmp_path,
+                templates,
+                tmp_path,
+                raw,
+                output,
+                tmp_path / "report.json",
+                scan_selection=scan_selection,
+            )
         )
     )
 
@@ -137,6 +146,7 @@ def test_kaggle_shards_keep_the_exact_serving_batches_and_raw_order(tmp_path, mo
     monkeypatch.setattr(kernel, "subprocess", SimpleNamespace(run=fake_worker, STDOUT=subprocess.STDOUT))
     kernel._run_sharded_inference(
         runner_script=tmp_path / "runner.py",
+        scan_selection=scan_selection,
         assets_dir=tmp_path,
         joint_ckpt_path=tmp_path / "joint_v33.pt",
         reflib_v2_path=tmp_path / "reflib_v2",
@@ -379,7 +389,10 @@ def test_missing_requested_models_and_shifted_row_counts_are_fatal(tmp_path):
 
 
 @pytest.mark.slow(reason="Assemble a synthetic release from git and run isolated Gate-2 contracts")
-def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scan_selection", [None, "coverage-v1"])
+def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(
+    tmp_path, monkeypatch, scan_selection
+):
     import numpy as np
 
     model = _make_tiny_joint_model()
@@ -441,6 +454,8 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(tmp_pat
         "heavy-stress-pq",
     ):
         argv.extend([f"--{name}", str(payload)])
+    if scan_selection is not None:
+        argv.extend(["--scan-selection", scan_selection])
     monkeypatch.setattr(stage.sys, "argv", argv)
     assert stage.main() == 0
     src = kernel._extract_casmi_src(assets, tmp_path)
@@ -449,6 +464,7 @@ def test_git_stage_release_and_gate2_use_identical_checkpoint_and_assets(tmp_pat
         assets,
         gate._resolve_templates_store(assets, sketches),
         python_bin=sys.executable,
+        scan_selection=scan_selection,
     )
     assert actual["passed"] and actual["verified_release"] and actual["ckpt_meta"]["step"] == 5
 

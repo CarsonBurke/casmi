@@ -7,7 +7,7 @@ indices, exactly as in the scorer's (instance, bag, candidate, scan) map.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -197,6 +197,55 @@ def select_scans(
         seen |= source
         envelope[source] = np.maximum(envelope[source], profiles[pick])
     return np.asarray(selected, dtype=np.int64)
+
+
+def select_packed_scans(
+    spectra: PackedSpectra,
+    scan_ids: list[np.ndarray],
+    raw_mz: list[list[np.ndarray]],
+    instrument_ids: list[np.ndarray],
+    *,
+    cap: int,
+) -> tuple[PackedSpectra, list[np.ndarray], list[list[np.ndarray]], list[np.ndarray]]:
+    """Compact aligned serving rows once, preserving all sub-cap rows and the first valid anchor."""
+    if all(len(ids) <= cap for ids in scan_ids):
+        return spectra, scan_ids, raw_mz, instrument_ids
+    chosen, compact, raw, inst = [], [], [], []
+    start = 0
+    for ids, mz, instruments in zip(scan_ids, raw_mz, instrument_ids, strict=True):
+        if not len(mz) == len(instruments) == len(ids):
+            raise ValueError("misaligned scan metadata")
+        local = (
+            select_scans(scan_evidence(spectra, ids), cap, primary=0)
+            if len(ids) > cap
+            else np.arange(len(ids))
+        )
+        chosen.append(ids[local])
+        compact.append(np.arange(start, start + len(local), dtype=np.int64))
+        start += len(local)
+        raw.append([mz[j] for j in local])
+        inst.append(instruments[local])
+    take = np.concatenate(chosen)
+    sizes = spectra.off[take + 1] - spectra.off[take]
+    off = np.r_[0, sizes.cumsum()]
+    peaks = np.arange(off[-1]) + np.repeat(spectra.off[take] - off[:-1], sizes)
+    reduced = replace(
+        spectra,
+        mz=spectra.mz[peaks],
+        w=spectra.w[peaks],
+        off=off,
+        feat=None if spectra.feat is None else spectra.feat[peaks],
+        adduct_id=spectra.adduct_id[take],
+        lib_id=spectra.lib_id[take],
+        domain_id=spectra.domain_id[take],
+        ce=spectra.ce[take],
+        precursor_mz=spectra.precursor_mz[take],
+        charge=spectra.charge[take],
+        carrier_mass=spectra.carrier_mass[take],
+        carrier_h=spectra.carrier_h[take],
+        kept=spectra.kept[take],
+    )
+    return reduced, compact, raw, inst
 
 
 @dataclass(frozen=True)

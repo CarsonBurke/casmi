@@ -243,10 +243,11 @@ def _provenance(inputs: Path) -> dict:
     }
 
 
-def prepare(root: Path) -> dict:
+def prepare(root: Path, *, scan_selection: str | None = None) -> dict:
     from casmi.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
+    require(scan_selection in (None, "coverage-v1"), "unknown training scan policy")
     split = _split()
     source, spec = _source(split)
     census = _census(source, split)
@@ -275,6 +276,7 @@ def prepare(root: Path) -> dict:
     _write(inputs / "catalogue.json", {"version": 1, "sha256": hashes, **rows})
     plan = {
         **census,
+        **({"scan_selection": scan_selection} if scan_selection is not None else {}),
         "n_queries": len(panel),
         "mask_counts": sizes,
         "n_reference_rows": len(hidden),
@@ -287,7 +289,9 @@ def prepare(root: Path) -> dict:
     return plan
 
 
-def _cli(root: Path, spec: Path, *, output: Path | None = None) -> list[str]:
+def _cli(
+    root: Path, spec: Path, *, output: Path | None = None, scan_selection: str | None = None
+) -> list[str]:
     from casmi.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
@@ -300,6 +304,7 @@ def _cli(root: Path, spec: Path, *, output: Path | None = None) -> list[str]:
         inputs / "test.parquet",
         output / "forbidden.csv",
         output / "report.json",
+        scan_selection=scan_selection,
     )
     cli[cli.index("--joint-ckpt") + 1] = str(inputs / "seed.pt")
     cli[cli.index("--spec2fp-ckpt") + 1] = str(spec)
@@ -321,6 +326,7 @@ def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
     panel, raw = _observed(source)
     require(
         plan["split_sha256"] == ARM_A_SHA256
+        and plan.get("scan_selection") in (None, "coverage-v1")
         and plan["allow_promotion"] is False
         and plan["forward_sha256"] == split["inputs_sha256"][str(FORWARD)]
         and plan["spec2fp_sha256"] == split["inputs_sha256"][str(spec)]
@@ -349,7 +355,7 @@ def verify(root: Path) -> dict:
     split = _split()
     source, spec = _source(split)
     plan = _plan(root, split, source, spec)
-    args = runner.build_parser().parse_args(_cli(root, spec))
+    args = runner.build_parser().parse_args(_cli(root, spec, scan_selection=plan.get("scan_selection")))
     runner._require_masked_assets(args)
     hashes = runner.catalogue_input_hashes(
         args.test_parquet,
@@ -383,7 +389,7 @@ def verify(root: Path) -> dict:
     require(all(refs[k] is hidden for k in roster), "query-dependent training masks")
     own = source.filter(pl.col("id").is_in(roster))["scan_ids"].explode(empty_as_null=False)
     require(np.isin(np.flatnonzero(np.isin(original, own.to_numpy())), hidden).all(), "visible own scan")
-    packer = ServeSpectraPacker(adducts)
+    packer = ServeSpectraPacker(adducts, scan_selection=args.scan_selection)
     counts = dict(n_scans=0, n_multi_scan=0, n_multi_pmz=0)
     for group in batched(bags, args.chunk_size):
         spectra, sids, _, _ = packer.pack_chunk(
@@ -396,6 +402,7 @@ def verify(root: Path) -> dict:
             counts["n_multi_pmz"] += int(np.ptp(spectra.precursor_mz[idx]) > 0.05)
     return dict(
         **counts,
+        **({"scan_selection": args.scan_selection} if args.scan_selection is not None else {}),
         n_questions=len(roster),
         n_reference_rows=len(hidden),
         allow_promotion=False,
@@ -411,7 +418,7 @@ def export(root: Path) -> dict:
 
     split = _split()
     source, spec = _source(split)
-    _plan(root, split, source, spec)
+    plan = _plan(root, split, source, spec)
     del source
     # Incomplete attempts cannot publish shards. Any committed molecule rows
     # remain usable by the next attempt via the shared append-only cache.
@@ -424,13 +431,21 @@ def export(root: Path) -> dict:
                 sys.executable,
                 Path.cwd() / "src",
                 Path("scripts/kaggle/run_v33_serve.py").resolve(),
-                _cli(root, spec, output=staging),
+                _cli(root, spec, output=staging, scan_selection=plan.get("scan_selection")),
                 work,
             )
         finally:
             if (work / "runner.log").exists():
                 (work / "runner.log").rename(root / f"{staging.name}.log")
         require((staging / "export/receipt.json").is_file(), "missing training export receipt")
+        issued = json.loads((staging / "export/receipt.json").read_text())
+        report = json.loads((staging / "report.json").read_text())
+        require(
+            issued.get("provenance", {}).get("policy", {}).get("scan_selection")
+            == report.get("scan_selection")
+            == plan.get("scan_selection"),
+            "training export differs from the planned scan selection",
+        )
         (staging / "report.json").replace(root / "report.json")
         (staging / "export").rename(root / "export")
     return json.loads((root / "report.json").read_text())
@@ -442,11 +457,12 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
 
     receipt = verify_export(root / "export", root / "inputs/seed.pt", training_cache=_binding())
     prov = receipt["provenance"]
-    expected = vars(build_parser().parse_args(_cli(root, spec)))
+    expected = vars(build_parser().parse_args(_cli(root, spec, scan_selection=plan.get("scan_selection"))))
     expected = {k: str(v) if isinstance(v, Path) else v for k, v in expected.items()}
     policy = prov["policy"]
     require(
         {k: v for k, v in prov.items() if k != "policy"} == plan["provenance"]
+        and policy.get("scan_selection") == plan.get("scan_selection")
         and all(expected[k] == v for k, v in policy.items())
         and policy["spec2fp_ckpt"] == str(spec)
         and policy["strict_no_failsafe"]
@@ -460,6 +476,7 @@ def _receipt(root: Path, plan: dict, spec: Path) -> dict:
     ck = report["checkpoint_meta"]
     require(
         report["assembly_only"]
+        and report.get("scan_selection") == plan.get("scan_selection")
         and report["output_csv"] is None
         and report["n_queries"] == plan["n_queries"] == len(receipt["roster"])
         and ck["used_ema"]
@@ -629,6 +646,11 @@ def _pack(root: Path, split: dict, source: pl.DataFrame, receipt: dict, destinat
         "scope": "Training diagnostics only. No reuse of Arm A confirmation.",
         "n_confirmation_alias_overlaps": n_overlap,
         "receipt_sha256": _sha(export_dir / "receipt.json"),
+        **(
+            {"scan_selection": receipt["provenance"]["policy"]["scan_selection"]}
+            if "scan_selection" in receipt["provenance"].get("policy", {})
+            else {}
+        ),
         "n_owners": len(rows),
         "n_scanless": len(rows) - len(panel),
         "n_empty_support": len(empty),
@@ -670,12 +692,19 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("stage", choices=["census", "prepare", "verify", "export", "pack"])
     p.add_argument("--root", type=Path, default=ROOT)
+    p.add_argument(
+        "--scan-selection", choices=("coverage-v1",), help="Record at prepare. Later stages use plan.json."
+    )
     args = p.parse_args()
+    if args.scan_selection is not None and args.stage != "prepare":
+        p.error("Set scan selection only at prepare. Later stages must follow plan.json.")
     if args.stage == "census":
         split = _split()
         result = _census(_source(split)[0], split)
+    elif args.stage == "prepare":
+        result = prepare(args.root, scan_selection=args.scan_selection)
     else:
-        result = {"prepare": prepare, "verify": verify, "export": export, "pack": pack}[args.stage](args.root)
+        result = {"verify": verify, "export": export, "pack": pack}[args.stage](args.root)
     print(json.dumps(dict(result, usage=process()), indent=2, allow_nan=False))
 
 

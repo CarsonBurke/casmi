@@ -222,6 +222,7 @@ def _check(dest, ids, plan, report, receipt):
         and prov["catalogue_exclusions_sha256"] == train._sha(dest / "catalogue.json")
         and prov["checkpoint_sha256"] == plan["provenance"]["checkpoint_sha256"]
         and prov["policy"]["spec2fp_ckpt"] == str(SPEC)
+        and prov["policy"].get("scan_selection") == report.get("scan_selection") == plan.get("scan_selection")
         and prov["policy"]["max_queries"] is None
         and report["n_queries"] == N
         and report["assembly_only"]
