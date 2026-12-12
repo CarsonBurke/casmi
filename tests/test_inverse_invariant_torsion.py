@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pickle
+from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,6 +117,11 @@ def test_legacy_or_unsupported_inputs_rejected(monkeypatch):
         {},
         {"contract": tt.contract()},
         dict(fit, contract={"channels": list(tt.V1_CHANNELS)}),
+        dict(fit, graph_rows="z" * 64),
+        dict(fit, rows=True),
+        dict(fit, changed_rows=5),
+        dict(fit, extra=1),
+        dict(fit, contract=dict(tt.contract(), source="0" * 64)),
     ]:
         with pytest.raises(ValueError, match="matched v2"):
             tt.for_retrieval(packet, invalid)
@@ -122,6 +129,14 @@ def test_legacy_or_unsupported_inputs_rejected(monkeypatch):
         tt.for_retrieval(raw, fit)
     with pytest.raises(ValueError, match="fit requires"):
         tt.for_fit(raw)
+    with pytest.raises(ValueError, match="nonempty"):
+        tt.for_fit(encoded(raw[:0], ids[:0]))
+    with pytest.raises(ValueError, match="issuer"):
+        replace(packet, _payload=raw.tobytes())
+    with pytest.raises(TypeError, match="ephemeral"):
+        pickle.dumps(packet)
+    with pytest.raises(ValueError, match="use project"):
+        tt.Packet(None, raw.tobytes(), "0" * 64, "0" * 64, 0, 0, 0)
     with pytest.raises(ValueError, match="legacy v1"):
         tt.project(raw, ids, channels=tt.CHANNELS)
     for wrong in [np.array([-1]), np.array([1]), np.array([0.0])]:

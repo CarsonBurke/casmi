@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import mmap
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +35,7 @@ HYB_SP3 = 3
 H = ELEMENT_INDEX["H"]
 Z = np.array(pickled.ATOMIC_NUMBERS, np.int64)
 SOURCE = hashlib.sha256(Path(__file__).read_bytes() + Path(pickled.__file__).read_bytes()).hexdigest()
+_ISSUER = object()
 
 
 def _check(ok, message):
@@ -188,12 +189,20 @@ def _patch(out, rows, order, status, atom_off, atom, bond_off, ends, features, s
 class Packet:
     """Immutable transformed bytes and their ordered graph/feature evidence."""
 
+    _issuer: InitVar[object]
     _payload: bytes
     graph_sha256: str
     input_sha256: str
     triangle_rows: int
     changed_rows: int
     triangles: int
+
+    def __post_init__(self, _issuer):
+        _check(_issuer is _ISSUER, "use project() to issue v2 features")
+
+    def __reduce__(self):
+        # Never attach the current contract to bytes unpickled from a prior law.
+        raise TypeError("v2 packets are ephemeral, persist the signed fit evidence")
 
     def _view(self):
         return np.frombuffer(self._payload, np.uint8).reshape(-1, WIDTH)
@@ -214,21 +223,30 @@ class Packet:
 
 def for_fit(packet: Packet):
     """Return a read-only packed target matrix and the binding to sign in the fit."""
-    _check(type(packet) is Packet, "fit requires a v2 packet")
+    _check(type(packet) is Packet and len(packet._payload) > 0, "fit requires a nonempty v2 packet")
     return packet._view(), packet.evidence()
 
 
 def for_retrieval(packet: Packet, fit_binding: dict):
-    """Reject legacy, missing or mismatched model declarations before scoring."""
+    """Check the exact feature evidence from an independently authenticated fit."""
+    hashes = ("graph_rows", "input_sha256", "output_sha256")
+    counts = ("rows", "triangle_rows", "changed_rows", "triangles")
     _check(
         type(packet) is Packet
         and type(fit_binding) is dict
+        and set(fit_binding) == {"contract", *hashes, *counts}
         and fit_binding.get("contract") == contract()
-        and type(fit_binding.get("rows")) is int
+        and all(type(fit_binding[k]) is int for k in counts)
         and fit_binding["rows"] > 0
+        and 0 <= fit_binding["changed_rows"] <= fit_binding["triangle_rows"] <= fit_binding["rows"]
+        and fit_binding["triangles"] >= fit_binding["triangle_rows"]
+        and bool(fit_binding["triangles"]) == bool(fit_binding["triangle_rows"])
+        and (fit_binding["input_sha256"] != fit_binding["output_sha256"]) == bool(fit_binding["changed_rows"])
         and all(
-            type(fit_binding.get(k)) is str and len(fit_binding[k]) == 64
-            for k in ("graph_rows", "input_sha256", "output_sha256")
+            type(fit_binding[k]) is str
+            and len(fit_binding[k]) == 64
+            and all(c in "0123456789abcdef" for c in fit_binding[k])
+            for k in hashes
         ),
         "retrieval requires matched v2 fit and candidate contracts",
     )
@@ -268,6 +286,8 @@ def project(bits: np.ndarray, rows: np.ndarray, *, channels, strict=False) -> Pa
     status, ao, atom, bo, bond, bf = source
     _check(
         len(ao) == len(bo) == len(status) + 1
+        and status.ndim == ao.ndim == bo.ndim == 1
+        and status.dtype == np.uint8
         and len(bond) == len(bf)
         and atom.shape == (len(atom), 9)
         and bond.shape == (len(bond), 2)
@@ -296,4 +316,4 @@ def project(bits: np.ndarray, rows: np.ndarray, *, channels, strict=False) -> Pa
     finally:
         for page in pages:
             page.madvise(mmap.MADV_NORMAL)
-    return Packet(out.tobytes(), _digest(rows), _digest(bits), total, changed, closed)
+    return Packet(_ISSUER, out.tobytes(), _digest(rows), _digest(bits), total, changed, closed)

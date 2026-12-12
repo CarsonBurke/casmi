@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import mmap
 from time import perf_counter, process_time
@@ -32,6 +33,26 @@ def _run(name, raw, rows, strict, log):
     )
     print(name, log[name], flush=True)
     return packet
+
+
+def profile():
+    """Bounded sequential consumer tiles. No answers or query addresses."""
+    from scripts.discovery.refit_catalogue_build import addresses
+
+    bank = refit_catalogue.load()
+    layout = dict(off=bank.off, rep_start=bank.rep_start)
+    total = len(bank.bits)
+    log = {}
+    for start in (total // 16, total // 2, 7 * total // 8):
+        stop = start + 32768
+        rows = addresses(layout, start, stop)
+        original = bank.bits[start:stop]
+        fast = _run(f"{start}_fast", original, rows, False, log)
+        strict = _run(f"{start}_strict", original, rows, True, log)
+        check(fast.evidence() == strict.evidence(), "different fast catalogue tile")
+        del fast, strict
+        bank.bits._mmap.madvise(mmap.MADV_DONTNEED)
+    return dict(law=tt.contract(), performance=log)
 
 
 def verify():
@@ -93,6 +114,8 @@ def verify():
 
 
 if __name__ == "__main__":
+    args = argparse.ArgumentParser()
+    args.add_argument("--profile", action="store_true")
     with usage.Scope() as scope:
-        summary = verify()
+        summary = profile() if args.parse_args().profile else verify()
     print(json.dumps(summary), usage.process(), scope.report())
