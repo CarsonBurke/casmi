@@ -19,3 +19,9 @@ Competing molecular solvers that gain in every transferable population cell shou
 [Held-family read](../experiments/2026-12-11_board_transport-envelope.md) exposes 18 reversals of coordinate dominance across 22 releases. The v7-fix versus v30 public gap alone forces at least .056 worst absolute error on three cells. Permitting unrelated lineage offsets leaves at least .0555 contrast slack under the unit-slope model. Splitting C2 improves observed winner regret yet still selects v15.9 above v13. The next calibration needs matched interventions and measurement provenance capable of separating these reversals.
 
 Failure locus: comparison
+
+### 2026-12-12: Joint owner responses
+
+[Portfolio response](../experiments/2026-12-12_discovery_portfolio-response.md) holds complete release moments fixed while allowing redistribution among historical owners. Test whether shared variation identifies subsequent challengers even after matching publicly rewarded and penalized interventions.
+
+Failure locus: pending
