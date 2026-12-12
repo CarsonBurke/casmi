@@ -125,3 +125,18 @@ def test_reject_shifted_owner_and_cross_model_price():
         requests({"owners": np.array([1, 2])}, {"owners": np.array([2, 1])})
     with pytest.raises(ValueError, match="external"):
         run("structure", None, None, "other")
+
+
+def test_audit_requires_identical_inputs_and_bitwise_same_model_output():
+    from scripts.discovery import join_proposal_audit as audit
+
+    owners = np.array([2, 5])
+    a = dict(owners=owners, slots=np.array([0, 1, 1]), ptr=np.array([0, 2, 3]), prior=np.array([-1, 0]))
+    b = dict(owners=owners, slots=np.array([0, 2]), ptr=np.array([0, 1, 2]))
+    prices = (np.array([3, 1, 2], np.float32), np.array([1, 7], np.float32))
+    assert audit.overlap(a, b, "prior", prices)["shared"] == 1
+    prices[0][1] += 1
+    with pytest.raises(ValueError, match="shared price"):
+        audit.overlap(a, b, "prior", prices)
+    with pytest.raises(ValueError, match="packed feature"):
+        audit.validate_features(np.zeros((2, 5)), np.ones((3, 5)), a["prior"])
