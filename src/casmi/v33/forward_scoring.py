@@ -548,121 +548,15 @@ def retrieve_top_templates_pure_sim(
       inverted-index shifted analogs (``|dM| > 0``), deduplicates by ``spec_id``, and takes the
       top-``max_templates`` strictly by descending spectral similarity!
     """
-    from casmi.retrieval.reflib_v2 import (
-        BIN,
-        FRAG_MARGIN,
-        _clean,
-        _index_scores,
-        _loss_sims,
-        _prep,
-        is_query_copy_mask,
-        prepare,
-    )
+    from casmi.retrieval.reflib_v2 import search_references
 
     if not scans or max_templates <= 0:
         return []
-    q = prepare(list(scans))
-    excl_arr = np.asarray(exclude, dtype=np.int64) if (exclude is not None and len(exclude) > 0) else None
-    excl_set = set(excl_arr.tolist()) if excl_arr is not None else None
-    best_sim: dict[int, float] = {}
-    best_route: dict[int, str] = {}
-
-    # 1. Precursor-window candidates (same-formula isomers / dM ~ 0)
-    pq_l: list[np.ndarray] = []
-    pr_l: list[np.ndarray] = []
-    for s in range(len(q.pmz)):
-        w = reflib.precursor_window(float(q.pmz[s]), bool(q.neg[s]))
-        if excl_set is not None and len(w):
-            w = w[np.fromiter((int(x) not in excl_set for x in w.tolist()), dtype=np.bool_, count=len(w))]
-        if len(w):
-            pq_l.append(np.full(len(w), s, dtype=np.int64))
-            pr_l.append(w)
-    if pr_l:
-        pq = np.concatenate(pq_l)
-        pr = np.concatenate(pr_l)
-        full, frag, _ = reflib._sims(q, pq, pr, frag=True)
-        sc_win = np.maximum(full, frag)
-        for r, v in zip(pr.tolist(), sc_win.tolist(), strict=True):
-            if v > best_sim.get(r, -1.0):
-                best_sim[r] = float(v)
-                best_route[r] = "c1_isomer"
-
-    # 2. Inverted-index fragment + neutral-loss analog candidates (all masses!)
-    for s, scan in enumerate(scans):
-        mz, y = _clean(scan)
-        fr = mz < scan.precursor_mz - FRAG_MARGIN
-        gm, gy = mz[fr], y[fr]
-        if len(gm) == 0:
-            continue
-        top = np.argsort(-gy)[:n_index]
-        w = np.sqrt(gy[top])
-        w = (w / max(float(np.linalg.norm(w)), 1e-12)).astype(np.float32)
-        fb = np.rint(gm[top] * BIN).astype(np.int32)
-        lb = np.rint((q.pmz[s] - gm[top]) * BIN).astype(np.int32)
-        acc = _index_scores(fb, w, reflib.frag_bins, reflib.frag_off, reflib.frag_spec, reflib.frag_w, reflib.n_spec)
-        acc += _index_scores(lb, w, reflib.loss_bins, reflib.loss_off, reflib.loss_spec, reflib.loss_w, reflib.n_spec)
-        if excl_arr is not None:
-            acc[excl_arr] = 0.0
-        lo, hi = (int(reflib.pos_end), reflib.n_spec) if q.neg[s] else (0, int(reflib.pos_end))
-        acc_pol = acc[lo:hi]
-        pos_nz = np.flatnonzero(acc_pol > 0)
-        if pos_nz.size == 0:
-            continue
-        k = min(int(n_prefilter), int(pos_nz.size))
-        if pos_nz.size > k:
-            vals_nz = acc_pol[pos_nz]
-            top_sub = np.argpartition(-vals_nz, k - 1)[:k]
-            pre = (pos_nz[top_sub] + lo).astype(np.int64)
-        else:
-            pre = (pos_nz + lo).astype(np.int64)
-        _, frag_a, _ = reflib._sims(q, np.full(k, s, dtype=np.int64), pre, frag=True)
-        lmp, lpp = _prep((q.pmz[s] - gm)[::-1], gy[::-1], np.inf)
-        loss_a = _loss_sims(lmp, lpp, pre, reflib.peak_off, reflib.peak_mz, reflib.peak_in, reflib.precursor_mz)
-        sc_an = np.maximum(frag_a, loss_a)
-        for r, v in zip(pre.tolist(), sc_an.tolist(), strict=True):
-            if v > best_sim.get(r, -1.0):
-                best_sim[r] = float(v)
-                best_route[r] = "analog"
-
-    q_pmz_ref = float(q.pmz[0])
-    ranked = sorted(best_sim.items(), key=lambda t: (-t[1], t[0]))
-
-    def _is_query_copy(spec_ids: list[int]) -> set[int]:
-        """Unified ``reflib_v2.is_query_copy_mask`` (same-precursor + canonical adduct-shift copy check)."""
-        if not spec_ids:
-            return set()
-        r_arr = np.asarray(spec_ids, dtype=np.int64)
-        bad = is_query_copy_mask(reflib, q, r_arr)
-        return {int(rid) for rid in r_arr[bad].tolist()}
-
-    out: list[dict[str, Any]] = []
-    pos = 0
-    n_ranked = len(ranked)
-    while pos < n_ranked and len(out) < int(max_templates):
-        chunk_end = min(n_ranked, pos + max(int(max_templates) * 4, 32)) if filter_query_copies else n_ranked
-        chunk = ranked[pos:chunk_end]
-        pos = chunk_end
-        copy_bad = _is_query_copy([r for r, v in chunk if v > 0.0]) if filter_query_copies else set()
-        for r, v in chunk:
-            if v <= 0.0 or int(r) in copy_bad:
-                continue
-            r_pmz = float(reflib.precursor_mz[r])
-            if min_abs_dm > 0.0 and abs(q_pmz_ref - r_pmz) < float(min_abs_dm):
-                continue
-            out.append(
-                {
-                    "spec": int(r),
-                    "sim": float(v),
-                    "route": best_route.get(r, "analog"),
-                    "precursor_mz": r_pmz,
-                    "neutral_mass": float(reflib.spec_neutral_mass[r]),
-                    "adduct": str(reflib.adduct_names[reflib.spec_adduct[r]]),
-                    "mol": int(reflib.spec_mol[r]),
-                }
-            )
-            if len(out) >= int(max_templates):
-                break
-    return out
+    _, matches = search_references(
+        reflib, list(scans), R=None, n_prefilter=n_prefilter, exclude=exclude, n_index=n_index
+    )
+    assert matches is not None
+    return matches.select(max_templates, min_abs_dm=min_abs_dm, filter_query_copies=filter_query_copies)
 
 
 @torch.no_grad()

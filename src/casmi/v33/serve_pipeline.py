@@ -63,6 +63,7 @@ from casmi.retrieval.precursor_hypotheses import (
     generate_precursor_hypotheses,
     tag_declared_candidate,
 )
+from casmi.retrieval.reflib_v2 import Reflib, search_references
 from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
 from casmi.spectra import MAX_CE_VALUES, AdductVocab
 from casmi.structure import featurise
@@ -867,6 +868,7 @@ def _assemble_v33_stage1(
     precursor_hyp_cfg: PrecursorHypConfig | None = None,
     dynamic_k: bool = True,
     dynamic_k_max: int = 384,
+    prepare_templates: bool = False,
     reflib_exclude_fn: Callable[[CleanQueryBag, Sequence[Any]], np.ndarray | None] | None = None,
 ) -> dict[str, Any]:
     """Assemble Stage-1 DB + Curated-Missing + Reflib-v2 C1 (all 6 fields) + Pass-1 ADM."""
@@ -891,13 +893,17 @@ def _assemble_v33_stage1(
 
     t_c1_start = time.perf_counter()
     reflib_refs: list[dict[str, Any]] = []
+    template_matches = None
     nb_fp_u64: np.ndarray | None = None
     nb_fp_pop: np.ndarray | None = None
     nb_sims: np.ndarray | None = None
     analog_seeds: list[tuple[str, float]] = []
 
     if reflib is not None and reflib_scans:
-        reflib_refs = list(reflib.refs(reflib_scans, R=8, exclude=reflib_exclude))
+        if prepare_templates and type(reflib) is Reflib:
+            reflib_refs, template_matches = search_references(reflib, reflib_scans, R=8, exclude=reflib_exclude)
+        else:
+            reflib_refs = list(reflib.refs(reflib_scans, R=8, exclude=reflib_exclude))
         if reflib_refs:
             mols = [int(r["mol"]) for r in reflib_refs]
             sims = np.array([float(r["sim"]) for r in reflib_refs], dtype=np.float64)
@@ -1144,6 +1150,7 @@ def _assemble_v33_stage1(
         "reflib_scans": reflib_scans,
         "reflib_exclude": reflib_exclude,
         "reflib_refs": reflib_refs,
+        "template_matches": template_matches,
         "analog_seeds": analog_seeds,
         "spec2fp_brics_seeds": spec2fp_brics_seeds,
         "spec2fp_enc": spec2fp_enc,
@@ -1416,6 +1423,15 @@ def retrieve_bag_templates_v33(
         min_abs_dm=0.0,
         filter_query_copies=bool(filter_query_copies),
     )
+    return _template_spectra(hits, sketch_store, query_pmz, sketch_dim)
+
+
+def _template_spectra(
+    hits: Sequence[dict[str, Any]],
+    sketch_store: ReflibV10SketchStore,
+    query_pmz: float,
+    sketch_dim: int,
+) -> list[TemplateSpectrum] | None:
     if not hits:
         return None
     out: list[TemplateSpectrum] = []
@@ -1988,6 +2004,9 @@ def run_v33_serving(
                         precursor_hyp_cfg=hyp_cfg,
                         dynamic_k=dynamic_k,
                         dynamic_k_max=dynamic_k_max,
+                        prepare_templates=(
+                            sketch_store is not None and pc.use_template_track and not past_deadline and jc.max_templates > 0
+                        ),
                         reflib_exclude_fn=reflib_exclude_fn,
                     )
                     assembled_list[i] = asm
@@ -2280,16 +2299,21 @@ def run_v33_serving(
                 if reflib is not None and sketch_store is not None and pc.use_template_track and not past_deadline:
                     q_pmz = float(packed_spec.precursor_mz[int(bag_sids[i][0])])
                     try:
-                        tmpls = retrieve_bag_templates_v33(
-                            reflib,
-                            sketch_store,
-                            asm["reflib_scans"],
-                            query_pmz=q_pmz,
-                            max_templates=jc.max_templates,
-                            sketch_dim=pc.sketch_dim,
-                            exclude=asm.get("reflib_exclude"),
-                            filter_query_copies=filter_query_copies,
-                        )
+                        matches = asm.get("template_matches")
+                        if matches is not None:
+                            hits = matches.select(jc.max_templates, filter_query_copies=filter_query_copies)
+                            tmpls = _template_spectra(hits, sketch_store, q_pmz, pc.sketch_dim)
+                        else:
+                            tmpls = retrieve_bag_templates_v33(
+                                reflib,
+                                sketch_store,
+                                asm["reflib_scans"],
+                                query_pmz=q_pmz,
+                                max_templates=jc.max_templates,
+                                sketch_dim=pc.sketch_dim,
+                                exclude=asm.get("reflib_exclude"),
+                                filter_query_copies=filter_query_copies,
+                            )
                         if tmpls:
                             n_templates_total += len(tmpls)
                     except Exception as exc:

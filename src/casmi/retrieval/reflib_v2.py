@@ -21,6 +21,7 @@ within `COPY_PREC` Da, full similarity >= `COPY_SIM` and >= `COPY_MIN_PEAKS` mat
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -170,8 +171,12 @@ def _ref_sims(refs, roff, pq, qf_off, qf_mz, qf_p, qg_off, qg_mz, qg_p, r_off, r
 
 
 @njit(parallel=True, cache=True)
-def _loss_sims(q_mz, q_p, refs, r_off, r_mz, r_in, r_pmz):
-    """Entropy similarity of a prepared neutral-loss query spectrum vs each reference's neutral-loss spectrum."""
+def _loss_sims(q_mz, q_p, refs, r_off, r_mz, r_in, r_pmz, frag_mz=None, frag_p=None):
+    """Neutral-loss similarity, optionally maximized with fragment similarity in the same pass.
+
+    Analog ranking never uses full-spectrum similarity. Keep the two centroiding
+    directions separate: reversal after centroiding changes near-tied clusters.
+    """
     out = np.zeros(len(refs))
     for t in prange(len(refs)):
         r = refs[t]
@@ -181,6 +186,10 @@ def _loss_sims(q_mz, q_p, refs, r_off, r_mz, r_in, r_pmz):
         k = m < r_pmz[r] - FRAG_MARGIN
         mb, pb = _prep((r_pmz[r] - m[k])[::-1], y[k][::-1], np.inf)
         out[t], _ = _match(q_mz, q_p, mb, pb)
+        if frag_mz is not None and frag_p is not None:
+            mg, pg = _prep(r_mz[a:b], r_in[a:b], r_pmz[r] - FRAG_MARGIN)
+            fr, _ = _match(frag_mz, frag_p, mg, pg)
+            out[t] = max(fr, out[t])
     return out
 
 
@@ -743,69 +752,225 @@ class Reflib:
         by shared fragment / neutral-loss bins, rescored by max(fragment, neutral-loss) entropy similarity), up to
         round(R * c1_share) c1 rows first, the rest analogs, deduplicated. Each row: spec, sim, route, neutral_mass
         (exact, of the reference structure), adduct, mol."""
-        if not scans:
+        refs, _ = search_references(
+            self, scans, R=R, c1_share=c1_share, n_prefilter=n_prefilter, n_index=n_index, exclude=exclude,
+            templates=False,
+        )
+        return refs
+
+
+@dataclass
+class _Prefilter:
+    quota: np.ndarray
+    pure: np.ndarray
+    restore_order: Callable[[], np.ndarray] | None = None
+
+
+def _quota_analogs(analog: dict[int, float], blocked: dict, limit: int,
+                   selections: list[_Prefilter]) -> list[tuple[int, float]]:
+    """Restore dense first-mention order only when it can affect a returned analog.
+
+    A later scan can improve an earlier spectrum into a tie, without changing
+    its insertion order. Check final maxima, including the first omitted row.
+    """
+    if limit <= 0:
+        return []
+    ranked = sorted(((r, v) for r, v in analog.items() if r not in blocked), key=lambda t: -t[1])
+    tied = {v for i, (_, v) in enumerate(ranked[:limit]) if i + 1 < len(ranked) and ranked[i + 1][1] == v}
+    if tied:
+        exact = {}
+        for sel in selections:
+            ids = sel.quota.tolist()
+            if sel.restore_order is not None and sum(analog[r] in tied for r in ids) >= 2:
+                ids = sel.restore_order().tolist()
+            for r in ids:
+                if r not in blocked:
+                    exact[r] = analog[r]
+        ranked = sorted(exact.items(), key=lambda t: -t[1])
+    return ranked[:limit]
+
+
+def _quota_refs(lib: Reflib, R: int, share: float, window: dict[int, float], analog: dict[int, float],
+                selections: list[_Prefilter]) -> list[dict]:
+    c1_rows = sorted(window.items(), key=lambda t: -t[1])
+    n_c1 = min(len(c1_rows), round(R * share))
+    cand = {r: (v, "c1") for r, v in c1_rows[:n_c1]}
+    for r, v in _quota_analogs(analog, cand, R - len(cand), selections):
+        cand[r] = (v, "analog")
+    for r, v in c1_rows[n_c1:]:
+        if len(cand) >= R:
+            break
+        cand.setdefault(r, (v, "c1"))
+    return [{"spec": r, "sim": v, "route": route, "neutral_mass": float(lib.spec_neutral_mass[r]),
+             "adduct": str(lib.adduct_names[lib.spec_adduct[r]]), "mol": int(lib.spec_mol[r])}
+            for r, (v, route) in cand.items()]
+
+
+@dataclass
+class TemplateMatches:
+    """Bag-local template scores after exclusion and before optional copy filtering."""
+
+    lib: Reflib
+    query: Prepared
+    best: dict[int, tuple[float, str]]
+
+    def select(self, max_templates: int, *, min_abs_dm: float = 0.0, filter_query_copies: bool = False) -> list[dict]:
+        if not self.best or max_templates <= 0:
             return []
-        q = prepare(scans)
-        vis = self.visible(exclude)
-        cand: dict[int, tuple[float, str]] = {}
-        pq_l, pr_l = [], []
-        for s in range(len(q.pmz)):
-            w = self.precursor_window(q.pmz[s], bool(q.neg[s]))
-            if vis is not None:
-                w = w[vis[w]]
-            pq_l.append(np.full(len(w), s))
-            pr_l.append(w)
-        pq, pr = np.concatenate(pq_l), np.concatenate(pr_l)
-        c1_rows: list[tuple[int, float]] = []
+        lib, q = self.lib, self.query
+        ranked = sorted(self.best.items(), key=lambda t: (-t[1][0], t[0]))
+        chunk_size = max(int(max_templates) * 4, 32) if filter_query_copies else len(ranked)
+        out = []
+        for start in range(0, len(ranked), chunk_size):
+            chunk = ranked[start:start + chunk_size]
+            copies = set()
+            if filter_query_copies:
+                ids = np.asarray([r for r, (v, _) in chunk if v > 0], np.int64)
+                if len(ids):
+                    copies = set(ids[is_query_copy_mask(lib, q, ids)].tolist())
+            for r, (v, route) in chunk:
+                if v <= 0 or r in copies:
+                    continue
+                pmz = float(lib.precursor_mz[r])
+                if min_abs_dm > 0 and abs(float(q.pmz[0]) - pmz) < min_abs_dm:
+                    continue
+                out.append({"spec": r, "sim": v, "route": route, "precursor_mz": pmz,
+                            "neutral_mass": float(lib.spec_neutral_mass[r]),
+                            "adduct": str(lib.adduct_names[lib.spec_adduct[r]]), "mol": int(lib.spec_mol[r])})
+                if len(out) >= max_templates:
+                    return out
+        return out
+
+
+def _analog_prefilter(lib: Reflib, fragment: np.ndarray, intensity: np.ndarray, pmz: float, neg: bool,
+                      exclude: np.ndarray | None, n_index: int, n_prefilter: int, quota: bool, templates: bool) -> _Prefilter:
+    """Each selector keeps its historical partition. Dense and positive-only ties can pick different spectra."""
+    top = np.argsort(-intensity)[:n_index]
+    w = np.sqrt(intensity[top])
+    w = (w / max(np.linalg.norm(w), 1e-12)).astype(np.float32)
+    fb = np.rint(fragment[top] * BIN).astype(np.int32)
+    lb = np.rint((pmz - fragment[top]) * BIN).astype(np.int32)
+
+    def accumulate():
+        acc = _index_scores(fb, w, lib.frag_bins, lib.frag_off, lib.frag_spec, lib.frag_w, lib.n_spec)
+        acc += _index_scores(lb, w, lib.loss_bins, lib.loss_off, lib.loss_spec, lib.loss_w, lib.n_spec)
+        if exclude is not None:
+            acc[exclude] = 0
+        lo, hi = (int(lib.pos_end), lib.n_spec) if neg else (0, int(lib.pos_end))
+        acc[:lo] = 0
+        acc[hi:] = 0
+        return acc
+
+    acc = accumulate()
+    pos = np.flatnonzero(acc > 0)
+    k = min(n_prefilter, len(pos))
+    empty = np.empty(0, np.int64)
+    if k == 0:
+        return _Prefilter(empty, empty)
+    tied = False
+    sparse = pos
+    if k < len(pos):
+        values = acc[pos]
+        subset = np.argpartition(-values, k - 1)[:k]
+        sparse = pos[subset]
+        if quota:
+            cutoff = values[subset[-1]]
+            tied = np.count_nonzero(values == cutoff) > np.count_nonzero(values[subset] == cutoff)
+    pure = sparse if templates else empty
+    if not quota:
+        return _Prefilter(empty, pure)
+    if tied:
+        # Membership may differ, so compute both sets before entropy scoring.
+        return _Prefilter(np.argpartition(-acc, k - 1)[:k].copy(), pure)
+    # Defer order only. Capture the tiny peak bins and weights via accumulate,
+    # never a dense score vector or a reference-sized permutation per scan.
+    return _Prefilter(sparse, pure, lambda: np.argpartition(-accumulate(), k - 1)[:k].copy())
+
+
+def _analog_scores(lib: Reflib, q: Prepared, s: int, gm: np.ndarray, gy: np.ndarray, refs: np.ndarray) -> np.ndarray:
+    lm, lp = _prep((q.pmz[s] - gm)[::-1], gy[::-1], np.inf)
+    args = (lm, lp, refs, lib.peak_off, lib.peak_mz, lib.peak_in, lib.precursor_mz)
+    if type(lib) is Reflib:
+        sl = slice(q.g_off[s], q.g_off[s + 1])
+        return _loss_sims(*args, q.g_mz[sl], q.g_p[sl])
+    # Keep adapter-provided similarity implementations for external libraries.
+    _, frag, _ = lib._sims(q, np.full(len(refs), s), refs, frag=True)
+    return np.maximum(frag, _loss_sims(*args))
+
+
+def search_references(lib: Reflib, scans: list[Scan], *, R: int | None = 8, templates: bool = True,
+                      n_prefilter: int = 256, exclude: np.ndarray | None = None, c1_share: float = 0.5,
+                      n_index: int = 16) -> tuple[list[dict], TemplateMatches | None]:
+    """Retrieve quota references and/or pure template matches with one index traversal per scan.
+
+    R=None skips quota retrieval. Both selectors use the same query and exclusions.
+    Their C1 metrics, analog prefilter tie behavior, and final ordering are distinct.
+    """
+    quota = R is not None
+    q = prepare(scans)
+    pool = TemplateMatches(lib, q, {}) if templates else None
+    if not scans or (not quota and not templates):
+        return [], pool
+    if exclude is not None and len(exclude):
+        exclude = np.asarray(exclude)
+        # Reflib.refs historically accepted NumPy boolean masks and negative
+        # row indices. Preserve those semantics and reject invalid rows even
+        # when a scan has no fragment peaks.
+        if quota and (exclude.dtype.kind not in "iu" or exclude.min() < 0 or exclude.max() >= lib.n_spec):
+            exclude = np.flatnonzero(~lib.visible(exclude))
+        else:
+            exclude = exclude.astype(np.int64, copy=False)
+    else:
+        exclude = None
+    pairs = []
+    for s in range(len(q.pmz)):
+        rows = lib.precursor_window(q.pmz[s], bool(q.neg[s]))
+        if len(rows):
+            pairs.append((np.full(len(rows), s), rows))
+    window: dict[int, float] = {}
+    analog: dict[int, float] = {}
+    selections = []
+    if pairs:
+        pq, pr = (np.concatenate(v) for v in zip(*pairs, strict=True))
+        if exclude is not None and len(exclude):
+            visible = ~np.isin(pr, exclude)
+            pq, pr = pq[visible], pr[visible]
         if len(pr):
-            full, _, _ = self._sims(q, pq, pr, frag=False)
-            best: dict[int, float] = {}
-            for r, v in zip(pr.tolist(), full.tolist(), strict=True):
-                if v > best.get(r, -1.0):
-                    best[r] = v
-            c1_rows = sorted(best.items(), key=lambda t: -t[1])
-        n_c1 = min(len(c1_rows), round(R * c1_share))
-        for r, v in c1_rows[:n_c1]:
-            cand[r] = (v, "c1")
-        an_best: dict[int, float] = {}
-        for s, scan in enumerate(scans):
-            mz, y = _clean(scan)
-            fr = mz < scan.precursor_mz - FRAG_MARGIN
-            gm, gy = mz[fr], y[fr]
-            if len(gm) == 0:
-                continue
-            top = np.argsort(-gy)[:n_index]
-            w = np.sqrt(gy[top])
-            w = (w / max(np.linalg.norm(w), 1e-12)).astype(np.float32)
-            fb = np.rint(gm[top] * BIN).astype(np.int32)
-            lb = np.rint((q.pmz[s] - gm[top]) * BIN).astype(np.int32)
-            acc = _index_scores(fb, w, self.frag_bins, self.frag_off, self.frag_spec, self.frag_w, self.n_spec)
-            acc += _index_scores(lb, w, self.loss_bins, self.loss_off, self.loss_spec, self.loss_w, self.n_spec)
-            lo, hi = (int(self.pos_end), self.n_spec) if q.neg[s] else (0, int(self.pos_end))
-            acc[:lo] = 0
-            acc[hi:] = 0
-            if vis is not None:
-                acc[~vis] = 0
-            k = min(n_prefilter, int((acc > 0).sum()))
-            if k == 0:
-                continue
-            pre = np.argpartition(-acc, k - 1)[:k]
-            _, frag, _ = self._sims(q, np.full(k, s), pre)
-            lmp, lpp = _prep((q.pmz[s] - gm)[::-1], gy[::-1], np.inf)
-            loss = _loss_sims(lmp, lpp, pre.astype(np.int64), self.peak_off, self.peak_mz, self.peak_in,
-                              self.precursor_mz)
-            for r, v in zip(pre.tolist(), np.maximum(frag, loss).tolist(), strict=True):
-                if v > an_best.get(r, -1.0):
-                    an_best[r] = v
-        for r, v in sorted(an_best.items(), key=lambda t: -t[1]):
-            if len(cand) >= R:
-                break
-            if r not in cand:
-                cand[r] = (v, "analog")
-        for r, v in c1_rows[n_c1:]:  # fill with c1 rows if analogs ran out
-            if len(cand) >= R:
-                break
-            cand.setdefault(r, (v, "c1"))
-        return [{"spec": r, "sim": v, "route": route, "neutral_mass": float(self.spec_neutral_mass[r]),
-                 "adduct": str(self.adduct_names[self.spec_adduct[r]]), "mol": int(self.spec_mol[r])}
-                for r, (v, route) in cand.items()]
+            full, frag, _ = lib._sims(q, pq, pr, frag=templates)
+            if quota:
+                for r, v in zip(pr.tolist(), full.tolist(), strict=True):
+                    if v > window.get(r, -1.0):
+                        window[r] = v
+            if pool is not None:
+                for r, v in zip(pr.tolist(), np.maximum(full, frag).tolist(), strict=True):
+                    if v > pool.best.get(r, (-1.0, ""))[0]:
+                        pool.best[r] = (v, "c1_isomer")
+
+    for s, scan in enumerate(scans):
+        mz, y = _clean(scan)
+        fr = mz < scan.precursor_mz - FRAG_MARGIN
+        gm, gy = mz[fr], y[fr]
+        if not len(gm):
+            continue
+        sel = _analog_prefilter(lib, gm, gy, q.pmz[s], q.neg[s], exclude, n_index, n_prefilter, quota, templates)
+        dense, sparse = sel.quota, sel.pure
+        if quota:
+            selections.append(sel)
+        if not len(dense) and not len(sparse):
+            continue
+        if dense is not sparse and len(dense) and len(sparse):
+            refs, order = np.unique(np.concatenate((dense, sparse)), return_inverse=True)
+            scores = _analog_scores(lib, q, s, gm, gy, refs)[order]
+            quota_scores, pure_scores = scores[:len(dense)], scores[len(dense):]
+        else:
+            quota_scores = pure_scores = _analog_scores(lib, q, s, gm, gy, dense if quota else sparse)
+        if quota:
+            for r, v in zip(dense.tolist(), quota_scores.tolist(), strict=True):
+                if v > analog.get(r, -1.0):
+                    analog[r] = v
+        if pool is not None:
+            for r, v in zip(sparse.tolist(), pure_scores.tolist(), strict=True):
+                if v > pool.best.get(r, (-1.0, ""))[0]:
+                    pool.best[r] = (v, "analog")
+
+    return _quota_refs(lib, R, c1_share, window, analog, selections) if quota else [], pool
