@@ -12,6 +12,7 @@ from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
 from casmi.v33.exchange import ExchangeEpoch, ExchangePool, exchange_inputs, exchange_terms
 from scripts.v33 import train_joint_v33 as trainer
+from scripts.v33.exchange_support import Support
 
 
 def _meta(bag):
@@ -59,6 +60,66 @@ def test_spectrum_exchange_sign_and_identical_or_mass_only_null():
         assert t["margin"] == 0 and t["wrong_or_tied"] == 1
         assert float(t["exchange_ce"]) == pytest.approx(np.log(2))
     assert exchange_terms(torch.eye(2), [0])["both_correct"] == 1
+
+
+def test_balance_is_relative_nll_for_distinct_winners_and_is_assignment_blind():
+    scores = torch.tensor([[9.0, 0.0], [3.0, 0.0]])
+    assert "balance" not in exchange_terms(scores, [0])
+    terms = exchange_terms(scores, [0], include_balance=True)
+    assert terms["abs_intercept"] == 6
+
+    def log_distinct(values):
+        p = values.double().softmax(dim=1)
+        return torch.log(p[0] @ p[1].flip(0))
+
+    centered = scores - scores.mean(dim=0)
+    expected = log_distinct(centered) - log_distinct(scores)
+    torch.testing.assert_close(terms["balance"], expected.float())
+    offset = torch.tensor([[23.0], [-18.0]])
+    for alt in (scores.flip(0), scores.flip(1), scores + offset):
+        for col in (0, 1):
+            changed = exchange_terms(alt, [col], include_balance=True)
+            torch.testing.assert_close(changed["balance"], terms["balance"])
+
+
+def test_balance_gradient_is_only_the_shared_structure_component_of_both_losses():
+    scores = torch.tensor([[9.0, 0.0], [3.0, 0.0], [3.0, 1.0], [0.0, 1.0]], requires_grad=True)
+    terms = exchange_terms(scores, [0, 1], temperature=2.0, include_balance=True)
+    single = torch.autograd.grad(terms["single_ce"], scores, retain_graph=True)[0].view(2, 2, 2)
+    grad = torch.autograd.grad(terms["balance"], scores)[0].view(2, 2, 2)
+    torch.testing.assert_close(grad, 2 * single.mean(1, keepdim=True).expand_as(grad))
+    torch.testing.assert_close(grad[:, 0], grad[:, 1], atol=0, rtol=0)
+    torch.testing.assert_close(grad.sum(2), torch.zeros(2, 2), atol=0, rtol=0)
+
+
+def test_balance_can_recover_one_strong_and_one_losing_direction_without_changing_assignment():
+    scores = torch.tensor([[9.0, 0.0], [3.0, 0.0]], requires_grad=True)
+    before = exchange_terms(scores, [0], include_balance=True)
+    assert before["one_sided"] == 1 and before["both_correct"] == 0
+    before["balance"].backward()
+    after = exchange_terms(scores.detach() - 4 * scores.grad, [0], include_balance=True)
+    assert after["both_correct"] == 1
+    assert after["abs_intercept"] < before["abs_intercept"]
+    torch.testing.assert_close(after["margin"], before["margin"])
+
+
+@pytest.mark.parametrize("direction", [1, -1, 0])
+def test_no_reward_for_amplifying_already_balanced_or_wrong_reversal(direction):
+    scores = (torch.eye(2) * direction * 20).requires_grad_()
+    terms = exchange_terms(scores, [0], include_balance=True)
+    assert terms["both_correct"] == (direction == 1)
+    assert terms["balance"] == 0
+    terms["balance"].backward()
+    assert torch.count_nonzero(scores.grad) == 0
+
+
+def test_balance_stays_finite_at_extremes_and_positive_near_zero():
+    for v in (1e-5, 1e4):
+        scores = torch.tensor([[v, 0.0], [v, 0.0]], dtype=torch.bfloat16, requires_grad=True)
+        terms = exchange_terms(scores, [0], include_balance=True)
+        assert torch.isfinite(terms["balance"]) and terms["balance"] > 0
+        terms["balance"].backward()
+        assert torch.isfinite(scores.grad).all() and torch.all(scores.grad[:, 0] > 0)
 
 
 @pytest.mark.parametrize(
@@ -131,15 +192,50 @@ def test_pair_construction_strips_labels_and_uses_only_shared_acquisition(toy_wo
             assert len(obs.scan_ids) == 1 and obs.formula_ids.tolist() == [0, 0]
 
 
-def test_loss_updates_live_forward_and_judge_with_main_rng_restored(toy_world):
+@pytest.mark.parametrize("changed", ["key", "formula", "drawing", "none"])
+def test_binary_roster_is_distinct_from_mutual_same_graph_coverage(toy_world, changed):
+    x, y = toy_world["bags"][:2]
+    # x already offers y's answer. Give y one version of x's drawing.
+    pool = Support(toy_world["packed"])
+    meta = _meta(y)
+    if changed != "key":
+        meta["metric_keys"][2] = x.cand_ik14[x.target]
+    if changed == "formula":
+        meta["formulas"][2] = "different"
+    if changed != "drawing":
+        rows = y.cand_mc_rows.copy()
+        rows[2] = x.cand_mc_rows[x.target]
+        y = replace(y, cand_mc_rows=rows)
+    pool.add(x, _meta(x))
+    pool.add(y, meta)
+    report = pool.report()
+    assert report["matched_owners"] == 2
+    assert sum(e["pairs"] for e in report["epochs"]) == 5
+    distinct = report["distinct"]
+    assert distinct["pairs"] == 1
+    assert distinct["mutual_key"] == int(changed != "key")
+    assert distinct["mutual_drawing"] == int(changed == "none")
+    assert distinct["one_drawing"] == int(changed != "none")
+
+
+@pytest.mark.parametrize("balance", [False, True])
+def test_loss_updates_live_forward_and_judge_with_main_rng_restored(toy_world, balance):
     model = _make_joint_model(len(toy_world["adducts"]), k_grad=1, dropout=0.15).train()
     pool = _pool(toy_world)
     epoch = ExchangeEpoch(pool, seed=45)
     before = torch.get_rng_state()
-    kwargs = dict(w_single=0.0, w_exchange=1.0, batch_pairs=1, temperature=1.0, use_bf16=False)
+    kwargs = dict(
+        w_single=0.0,
+        w_exchange=float(not balance),
+        w_balance=float(balance),
+        batch_pairs=1,
+        temperature=1.0,
+        use_bf16=False,
+    )
     for processed in [1, 2, 4]:
         epoch.backward(model, toy_world["ms"], toy_world["packed"], processed_bags=processed, **kwargs)
     report = epoch.report()
+    assert ("balance" in report) == balance
     assert torch.equal(before, torch.get_rng_state())
     assert report["pairs"] == report["updates"] == report["eligible_pairs"] == 2
     assert report["wrong_or_tied"] + report["one_sided"] + report["both_correct"] == 1
@@ -185,6 +281,7 @@ def test_chunking_does_not_change_gradient_denominator(toy_world):
             processed_bags=4,
             w_single=0.25,
             w_exchange=0.5,
+            w_balance=0.125,
             batch_pairs=batch_pairs,
             temperature=2.0,
             use_bf16=False,
@@ -306,7 +403,23 @@ def test_opt_in_cli_cross_shard_train_epoch_with_partial_accumulation(toy_world,
     ]
     parser = trainer.build_arg_parser()
     defaults = parser.parse_args(argv)
-    assert defaults.w_exchange == defaults.w_exchange_single == 0
+    assert defaults.w_exchange == defaults.w_exchange_single == defaults.w_exchange_balance == 0
+    for invalid in ("nan", "-1", "inf"):
+        with pytest.raises(ValueError, match="Exchange weights"):
+            trainer.main([*argv, "--w-exchange-balance", invalid])
+    with pytest.raises(ValueError, match="exchange bags lack aligned observations"):
+        trainer.main(
+            [
+                *argv,
+                "--w-exchange-balance",
+                "0.125",
+                "--reach-manifest",
+                str(manifest_path),
+                "--max-scans-per-bag",
+                "4",
+                "--fresh-observations",
+            ]
+        )
     with pytest.raises(SystemExit):
         parser.parse_args(argv + ["--served-mol-cache", str(tmp_path)])
     result = trainer.main(
@@ -316,6 +429,8 @@ def test_opt_in_cli_cross_shard_train_epoch_with_partial_accumulation(toy_world,
             "0.5",
             "--w-exchange-single",
             "0.25",
+            "--w-exchange-balance",
+            "0.125",
             "--w-outside",
             "1",
             "--reach-manifest",
@@ -329,6 +444,8 @@ def test_opt_in_cli_cross_shard_train_epoch_with_partial_accumulation(toy_world,
     assert epoch["exchange"]["single_ce"] > 0 and epoch["l_outside"] > 0
     assert result["disjointness_audit"]["reach_audit"]["n_misses"] == 1
     assert result["training_args"]["w_exchange"] == 0.5
+    assert result["training_args"]["w_exchange_balance"] == 0.125
+    assert epoch["exchange"]["balance"] >= 0
     checkpoint = torch.load(tmp_path / "out/last.pt", map_location="cpu", weights_only=False)
     assert checkpoint["history"] == result["history"]
     assert checkpoint["joint_cfg"]["w_outside"] == 1

@@ -178,11 +178,29 @@ def exchange_inputs(pairs: Sequence[ExchangePair]) -> list[JointBagSpec]:
     return bags
 
 
+def _balance_loss(response: torch.Tensor, intercept: torch.Tensor) -> torch.Tensor:
+    """Excess NLL of distinct winners, with the assignment response held fixed.
+
+    At response u and shared preference v the probability of different
+    independent choices is cosh(u)/(cosh(u)+cosh(v)). Divide by its maximum
+    over v. The loss is log1p((sinh(v/2)/cosh(u/2))**2). Work in log space
+    to avoid overflow at large margins and cancellation near balance.
+
+    Detaching u is essential. Otherwise a *wrong* confident assignment can
+    lower this loss by becoming even more confident.
+    """
+    u = response.detach().abs()
+    v = intercept.abs()
+    log_tail = (-torch.expm1(-v)).clamp_min(torch.finfo(v.dtype).tiny).log()
+    return F.softplus(v - u + 2 * (log_tail - F.softplus(-u))).mean()
+
+
 def exchange_terms(
     ll_phys: torch.Tensor,
     x_cols: Sequence[int],
     *,
     temperature: float = 1.0,
+    include_balance: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Two proper binary log losses and a separate assignment contrast.
 
@@ -200,7 +218,7 @@ def exchange_terms(
     b = sign * (logits[:, 1, 1] - logits[:, 1, 0])
     margin = a + b
     both = (a > 0) & (b > 0)
-    return {
+    terms = {
         "single_ce": (F.softplus(-a) + F.softplus(-b)).mean() * 0.5,
         "exchange_ce": F.softplus(-margin).mean(),
         "margin": margin.mean(),
@@ -208,6 +226,11 @@ def exchange_terms(
         "one_sided": ((margin > 0) & ~both).float().mean(),
         "both_correct": both.float().mean(),
     }
+    if include_balance:
+        intercept = (a - b) * 0.5
+        terms["balance"] = _balance_loss(margin * 0.5, intercept)
+        terms["abs_intercept"] = intercept.detach().abs().mean()
+    return terms
 
 
 class ExchangeEpoch:
@@ -236,6 +259,7 @@ class ExchangeEpoch:
         processed_bags: int,
         w_single: float,
         w_exchange: float,
+        w_balance: float = 0.0,
         batch_pairs: int,
         temperature: float,
         use_bf16: bool,
@@ -266,8 +290,12 @@ class ExchangeEpoch:
                         k_grad_override=2,
                         clear_priors=True,
                     )["ll_phys"]
-                terms = exchange_terms(scores, [p.x_col for p in chunk], temperature=temperature)
+                terms = exchange_terms(
+                    scores, [p.x_col for p in chunk], temperature=temperature, include_balance=bool(w_balance)
+                )
                 loss = w_single * terms["single_ce"] + w_exchange * terms["exchange_ce"]
+                if w_balance:
+                    loss = loss + w_balance * terms["balance"]
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Nonfinite exchange loss")
                 (loss * (len(chunk) / (stop - self.used))).backward()

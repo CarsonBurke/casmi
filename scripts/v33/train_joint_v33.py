@@ -1183,6 +1183,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--w-phys", type=float, default=1.0)
     p.add_argument("--w-exchange", type=float, default=0.0, help="Matched-isomer assignment CE on ll_phys")
     p.add_argument("--w-exchange-single", type=float, default=0.0, help="Mean CE on both individual isomer decisions")
+    p.add_argument(
+        "--w-exchange-balance", type=float, default=0.0,
+        help="Penalize a shared isomer preference while holding the assignment contrast fixed",
+    )
     p.add_argument("--exchange-batch-pairs", type=int, default=4, help="Max pairs per auxiliary forward call")
     p.add_argument("--w-sf", type=float, default=0.5)
     p.add_argument("--w-aux-nll", type=float, default=0.1)
@@ -1306,8 +1310,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         if profile is not None:
             args.a1_context = profile
     training_args = json.loads(json.dumps(vars(args), default=str))
+    weights = (args.w_exchange, args.w_exchange_single, args.w_exchange_balance)
+    if any(not math.isfinite(w) or w < 0 for w in weights):
+        raise ValueError("Exchange weights must be finite and nonnegative")
     if args.fresh_observations and (
-        not args.reach_manifest or args.val_bags or args.w_exchange or args.w_exchange_single
+        not args.reach_manifest or args.val_bags or any(weights)
         or args.max_scans_per_bag != 4 or args.allow_in_sample_forward_train or args.allow_unverified_forward_ckpt
         or args.audit_hybrid_grad_parity
     ):
@@ -1384,9 +1391,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     # disjointness audit. Avoid a second full read of all bag shards.
     audited_truths: set[str] = set()
     shard_work: dict[Path, list[int]] = {}
-    weights = (args.w_exchange, args.w_exchange_single)
-    if any(not math.isfinite(w) or w < 0 for w in weights):
-        raise ValueError("Exchange weights must be finite and nonnegative")
     exchange_pool = ExchangePool(spectra) if any(weights) else None
     if exchange_pool is not None and (j_cfg.k_total == 1 or args.exchange_batch_pairs < 1):
         raise ValueError("Exchange requires two candidate slots and positive --exchange-batch-pairs")
@@ -1686,6 +1690,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                                 processed_bags=ep_bags,
                                 w_single=args.w_exchange_single,
                                 w_exchange=args.w_exchange,
+                                w_balance=args.w_exchange_balance,
                                 batch_pairs=args.exchange_batch_pairs,
                                 temperature=j_cfg.temperature,
                                 use_bf16=use_bf16,
