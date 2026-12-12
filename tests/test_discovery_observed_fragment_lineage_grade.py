@@ -98,3 +98,18 @@ def test_membership_partitions_firsts_and_ties():
     assert report["first"]["geometry"] == dict(rescues=1, losses=0)
     assert report["posterior"]["geometry"]["lineage_wins"] == 1
     assert report["physical"]["erased"]["preference"] == 0.5
+
+
+def test_named_reference_without_cross():
+    sid = np.array([[4, 1], [2, 1]])
+    menu = SimpleNamespace(sid=sid, groups=np.zeros_like(sid))
+    z = {
+        "paired": np.array([[2.0, 1.0], [1.0, 2.0]]),
+        "geometry": np.array([[1.0, 2.0], [1.0, 2.0]]),
+        "lineage": np.array([[2.0, -2.0], [1.0, 2.0]]),
+    }
+    rows = app.grade.common.outcomes(z, menu, np.array([0, 1]))
+    loss = {k: (v["nll"], np.zeros(2)) for k, v in rows.items()}
+    report = app.protocol.describe(np.ones(2, bool), rows, loss, (("lineage", "geometry"),))
+    assert report["scores"]["lineage"]["vs_geometry"]["first_rescues"] == 1
+    assert report["decisions"]["lineage - geometry"]["first_rescues"] == 1

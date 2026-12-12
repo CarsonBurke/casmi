@@ -11,6 +11,7 @@ from numba import njit
 from casmi import usage
 from scripts.discovery import fragment_lineage as tree
 from scripts.discovery import fragment_lineage_table as table
+from scripts.discovery import observed_anchor_grade as protocol
 from scripts.discovery import observed_conditional_cleavage_grade as factor
 from scripts.discovery import observed_cooperative_cleavage_grade as parent
 from scripts.discovery import observed_event as event
@@ -265,7 +266,7 @@ def extra(role, menus, values, slot, rows, losses, owner):
 
 def assess(run, role, pin):
     require(run.name == TRIAL, "different trial")
-    doc = grade.assess(
+    doc = protocol.assess(
         run,
         role,
         FIT,
