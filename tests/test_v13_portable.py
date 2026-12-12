@@ -57,3 +57,45 @@ def test_invalid_offer_refused(rows, bad):
     offer = pl.DataFrame([dict(qid=5, smiles="CN", ik14="e", score=3.0) | bad])
     with pytest.raises(ValueError, match="offer"):
         apply(*rows, lambda *_: (None, offer))
+
+
+def test_visible_arms_once_no_hidden_diagnostics(rows, capsys):
+    from scripts.discovery.v13_portable_counterfactual import issue
+
+    calls = []
+
+    def read(name):
+        def evidence(slots, scores, **context):
+            calls.append(name)
+            return np.array([0.0, 3.0, 0.0]), None
+
+        return evidence
+
+    def issuer(slots, scores, *, key_map, workers):
+        keys = key_map or {"OC": "a", "CC": "b", "N": "c"}
+        return issue_top25_from_scores(slots, scores, key_map=keys, workers=workers)
+
+    kw = dict(
+        apply=apply,
+        issuer=issuer,
+        selected="final",
+        plans={"original": {}, "final": {"model": 1.0}, "both": {"model": 0.25, "other": 1.0}},
+        loader=read,
+        workers=1,
+    )
+    _, values, visible = issue(*rows, visible=True, **kw)
+    assert calls == ["model", "other"] and visible["smiles"][0].to_list() == ["OC", "CC"]
+    text = capsys.readouterr().out
+    assert "v13 contrasts" in text and '"first": 1' in text and "OC" not in text
+    calls.clear()
+    _, same, hidden = issue(*rows, visible=False, **kw)
+    assert calls == ["model"] and np.array_equal(values, same) and visible.equals(hidden)
+    assert not capsys.readouterr().out
+
+
+def test_source_plans_fail_closed():
+    from scripts.discovery.v13_portable import arm_source
+
+    for invalid in ({"a": 0.0}, {"a": np.nan}, {"bad.name": 1.0}, {"unknown": 1.0}):
+        with pytest.raises(ValueError):
+            arm_source("selected", {"selected": invalid, "original": {}}, {"a": b"pass"})

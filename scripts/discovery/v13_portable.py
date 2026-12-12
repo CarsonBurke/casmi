@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -40,7 +41,13 @@ def checksum(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def patch(code):
+def patch(code, capture=None):
+    if capture:
+        return _once(
+            code,
+            "        issued, _ = issue_top25_from_scores(slots, final_scores, workers=workers)",
+            capture,
+        )
     return _once(
         code,
         "        n_nonfinite = int((~np.isfinite(final_scores)).sum())",
@@ -48,12 +55,14 @@ def patch(code):
     )
 
 
-def localize(folder, serve_pin, bridge_source, provider):
+def localize(folder, serve_pin, bridge_source, provider, capture=None, modules=None):
     sources = {name: _verified(folder / name, pin) for name, pin in PINS.items()}
-    body = patch(sources[SERVE].decode()).encode()
+    body = patch(sources[SERVE].decode(), capture).encode()
     if checksum(body) != serve_pin:
         raise ValueError("unexpected hook")
     files = {"src/casmi/discovery_evidence.py": bridge_source, "src/casmi/discovery_provider.py": provider}
+    for name, raw in (modules or {}).items():
+        files[f"src/casmi/discovery_{name}.py"] = raw
     for name, raw in files.items():
         compile(raw, name, "exec")
         with (folder / name).open("xb") as f:
@@ -101,10 +110,43 @@ def remove(source, start, end):
     return source[:a] + source[b:]
 
 
-def render(provider):
+def arm_source(selected, plans, modules):
+    if selected not in plans or plans.get("original") != {}:
+        raise ValueError("missing selection or parent")
+    sources = set()
+    for label, terms in plans.items():
+        if not label.isidentifier() or not isinstance(terms, dict):
+            raise ValueError("invalid arm declaration")
+        for name, weight in terms.items():
+            if (
+                not name.isidentifier()
+                or name in ("provider", "evidence")
+                or not isinstance(weight, (int, float))
+                or not math.isfinite(weight)
+                or not weight
+            ):
+                raise ValueError("invalid evidence source")
+            sources.add(name)
+    if sources != set(modules):
+        raise ValueError("incomplete or unused provider")
+    for name, raw in modules.items():
+        compile(raw, name, "exec")
+    return f"""
+        from casmi.discovery_evidence import apply
+        from casmi.discovery_provider import issue
+        slots, final_scores, issued = issue(
+            slots, final_scores, apply=apply, issuer=issue_top25_from_scores,
+            selected={selected!r}, plans={plans!r}, visible=os.environ["CASMI_DISCOVERY_VISIBLE"]=="1",
+            queries_path=queries_path, query_store_dir=query_store_dir, workers=workers,
+            raw_test=Path(os.environ["CASMI_DISCOVERY_TEST"]), input_root=Path(os.environ["CASMI_DISCOVERY_INPUT"]),
+        )
+"""
+
+
+def render(provider, *, capture=None, modules=None):
     text, meta = original()
     sources = {name: _verified(parent.DATA / name, pin) for name, pin in PINS.items()}
-    stage = patch(sources[SERVE].decode()).encode()
+    stage = patch(sources[SERVE].decode(), capture).encode()
     compile(stage, SERVE, "exec")
     bridge = BRIDGE.read_bytes()
     compile(bridge, str(BRIDGE), "exec")
@@ -146,6 +188,8 @@ def render(provider):
         BRIDGE_SOURCE=bridge,
         PROVIDER=provider,
     )
+    if capture:
+        attrs.update(CAPTURE=capture, MODULES=modules)
     helpers = "\n".join(f"{key} = {v!r}" for key, v in attrs.items()) + "\n\n"
     helpers += "\n\n".join(inspect.getsource(f) for f in (_once, _verified, checksum, patch, localize))
     text = _once(text, "def localize_v8_assets(", helpers + "\n\ndef localize_v8_assets(")
@@ -161,12 +205,41 @@ def render(provider):
         "CASMI_DISCOVERY_TEST": str(sample.with_name("test.parquet").resolve()),
         "CASMI_DISCOVERY_INPUT": str(INPUT.resolve()),""",
     )
+    if capture:
+        text = _once(
+            text,
+            "localize(v8_local, SERVE_PIN, BRIDGE_SOURCE, PROVIDER)",
+            "localize(v8_local, SERVE_PIN, BRIDGE_SOURCE, PROVIDER, CAPTURE, MODULES)",
+        )
+        text = _once(
+            text,
+            '        "CASMI_DISCOVERY_INPUT": str(INPUT.resolve()),',
+            '        "CASMI_DISCOVERY_INPUT": str(INPUT.resolve()),\n        "CASMI_DISCOVERY_VISIBLE": "0" if rerun else "1",',
+        )
     compile(text, "v13_discovery.py", "exec")
     return text, meta, checksum(stage)
 
 
-def build(dest, slug, provider=b"evidence = None\n", *, models=(), datasets=()):
-    body, meta, stage = render(provider)
+def build(
+    dest,
+    slug,
+    provider=b"evidence = None\n",
+    *,
+    models=(),
+    datasets=(),
+    selected=None,
+    plans=None,
+    modules=None,
+):
+    capture = None
+    if selected is not None:
+        if provider != b"evidence = None\n":
+            raise ValueError("duplicate provider")
+        provider = Path(__file__).with_name("v13_portable_counterfactual.py").read_bytes()
+        capture = arm_source(selected, plans, modules)
+    elif plans or modules:
+        raise ValueError("missing selection")
+    body, meta, stage = render(provider, capture=capture, modules=modules)
     meta.update(id="marvintmb/" + slug, title=slug, code_file="v13_discovery.py")
     meta["model_sources"].extend(models)
     meta["dataset_sources"].extend(datasets)
@@ -187,6 +260,10 @@ def build(dest, slug, provider=b"evidence = None\n", *, models=(), datasets=()):
             provider=checksum(provider),
             files={f.name: checksum(f.read_bytes()) for f in kernel.iterdir()},
         )
+        if capture:
+            proof.update(
+                selected=selected, plans=plans, modules={name: checksum(raw) for name, raw in modules.items()}
+            )
         kernel.rename(dest)
     return proof
 

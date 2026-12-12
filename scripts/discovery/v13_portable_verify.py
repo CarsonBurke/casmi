@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import json
@@ -74,7 +75,7 @@ def plugins(module):
     return entries
 
 
-def compare(work):
+def compare(work, *, fixture=False, duplex=False):
     require(sys.flags.isolated and "casmi" not in sys.modules, "expected isolated interpreter")
     require(digest(RELEASE / "release.json") == SEAL, "changed release")
     doc = json.loads((RELEASE / "release.json").read_text())
@@ -91,7 +92,58 @@ def compare(work):
     )
     sys.path.insert(0, os.environ["CASMI_SRC"])
     before = code(folder / kernel.SERVE, kernel.PINS[kernel.SERVE])
-    kernel.localize(folder, kernel.SERVE_PIN, kernel.BRIDGE_SOURCE, kernel.PROVIDER)
+    if fixture or duplex:
+        sys.path.insert(0, str(Path.cwd()))
+        from scripts.discovery import v13_portable
+
+        sys.path.pop(0)
+        # Counterfactual fixture confined to the temporary directory.
+        source = b"""import numpy as np
+import os
+calls=0
+def evidence(slots,scores,**kwargs):
+    global calls
+    calls+=1
+    assert os.environ["CASMI_DISCOVERY_VISIBLE"]=="1" and calls==1
+    return -scores,None
+"""
+        if duplex:
+            raw = Path("data/tmp/lead/h1e2e/mount/test.parquet").resolve()
+            require(
+                digest(raw) == "0614e9997c01f7d35ccda995f8255b550316bb983291460d2942da957747956b", "raw input"
+            )
+            os.environ["CASMI_DISCOVERY_TEST"] = str(raw)
+            model = "marvintmb/casmi-discovery-inverse/pytorch/duplex/1"
+            path = work / "models" / model
+            path.parent.mkdir(parents=True)
+            path.symlink_to(Path("data/tmp/discovery_observed_duplex_20261212/release/inverse").resolve())
+            source = Path("data/tmp/discovery_retrieval_v13_20261212/discovery_provider.py")
+            require(
+                digest(source) == "6adf33b242966dfa07578df7ac7bdd58e63372766bcc3f94bd7629b60bf967c9",
+                "unchecked provider",
+            )
+            profile = dict(
+                models=[model],
+                plans={
+                    "original": {},
+                    "small": {"duplex": 0.125},
+                    "primary": {"duplex": 0.25},
+                    "large": {"duplex": 0.5},
+                },
+                modules={"duplex": source.read_bytes()},
+            )
+        else:
+            profile = dict(
+                plans={"original": {}, "reduced": {"synthetic": 0.5}, "tied": {"synthetic": 1.0}},
+                modules={"synthetic": source},
+            )
+        doc = v13_portable.build(work / "fixture", "v13-local-fixture", selected="original", **profile)
+        kernel = code(work / "fixture/v13_discovery.py", doc["files"]["v13_discovery.py"])
+        kernel.localize(
+            folder, kernel.SERVE_PIN, kernel.BRIDGE_SOURCE, kernel.PROVIDER, kernel.CAPTURE, kernel.MODULES
+        )
+    else:
+        kernel.localize(folder, kernel.SERVE_PIN, kernel.BRIDGE_SOURCE, kernel.PROVIDER)
     after = code(folder / kernel.SERVE, doc["stage"])
     import numpy as np
     import polars as pl
@@ -106,7 +158,11 @@ def compare(work):
     require(old.height == 4166 and top.height == 8, "wrong archive")
     report = {}
     previous = None
-    for mode, module in [("parent", before), ("hook", after)]:
+    variants = [("visible", after), ("rerun", after)] if fixture else [("parent", before), ("hook", after)]
+    if duplex:
+        variants = [("visible", after)]
+    for mode, module in variants:
+        os.environ["CASMI_DISCOVERY_VISIBLE"] = "1" if mode == "visible" else "0"
         out = work / mode
         result = module.run_v8_on_v7fix(
             slots_path=LIVE / "sub_slot_fill.parquet",
@@ -147,15 +203,30 @@ def compare(work):
             sha256=stamp,
             seconds=result["wall_s"],
         )
+    if fixture:
+        from casmi import discovery_synthetic
+
+        require(discovery_synthetic.calls == 1, "duplicate provider execution")
+    if duplex:
+        import torch
+
+        report.update(
+            provider=doc["modules"], stage=doc["stage"], reserved=torch.cuda.max_memory_reserved() / 2**30
+        )
     return report
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--fixture", action="store_true")
+    group.add_argument("--duplex", action="store_true")
+    args = parser.parse_args()
     usage = runpy.run_path("src/casmi/usage.py")
     with TemporaryDirectory(dir=ROOT) as tmp, usage["Scope"]() as scope:
-        result = compare(Path(tmp))
+        result = compare(Path(tmp), **vars(args))
     result.update(code=digest(Path(__file__)), seal=SEAL, scope=scope.report(), usage=usage["process"]())
-    target = RELEASE / "parity.json"
+    target = RELEASE / ("fixture.json" if args.fixture else "duplex.json" if args.duplex else "parity.json")
     with target.open("x") as f:
         json.dump(result, f, indent=2, allow_nan=False)
     print(digest(target), result)
