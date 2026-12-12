@@ -87,3 +87,48 @@ def test_reaction_posterior_margin():
     np.testing.assert_allclose(score[5, 0], expected)
     np.testing.assert_allclose(score[7, 0], -expected)
     np.testing.assert_allclose(score[8, 0], 0, atol=1e-14)
+
+
+def test_training_donor_fold_exclusion_and_replication():
+    from scripts.discovery import reaction_memory_supply as supply
+
+    owner = np.array([0, 0, 1, 2, 3])
+    fold = np.array([0, 0, 0, 1, 2, 0])
+    key = np.array([99, 99, 99, 99, 77, 77])
+    marked = np.array([1, 2, 3, 2, 0])
+    actual = supply.cross_counts(key, owner, fold, marked)
+    np.testing.assert_allclose(actual[0], [0, 0, 1, 0])
+    np.testing.assert_allclose(actual[3], [0, 0.5, 0.5, 1])
+    np.testing.assert_allclose(actual[4], 0)
+    np.testing.assert_allclose(actual[5], [1, 0, 0, 0])
+
+
+def test_directional_ratios_follow_scan_polarity_and_energy():
+    from scripts.discovery import reaction_memory_breadth as breadth
+
+    h = memory.PROTON
+    raw = (
+        np.array([0, 2]),
+        np.array([6, 19]),
+        np.array([0, 4, 8]),
+        np.array([30.0, 100 + h, 160 + h, 190.0, 30.0, 100 - h, 160 - h, 190.0]),
+        np.array([1.0, 0.5, 0.25, 0.02, 1.0, 0.2, 0.4, 0.02]),
+        np.array([260 + h, 260 - h]),
+    )
+    observed = breadth.ratio.py_func(np.array([0, 0]), np.array([0, 1]), np.array([[100.0, 160.0]] * 2), raw)
+    np.testing.assert_allclose(observed, [[0.5, 0.25], [0.2, 0.4]])
+
+
+def test_quantitative_frequencies_exclude_receiving_folds():
+    from scripts.discovery import reaction_memory_intensity as intensity
+
+    owner = np.array([0, 1, 1, 2])
+    fold = np.array([0, 1, 1, 0])
+    key = np.ones(4, np.int64)
+    marked = np.array([3, 3, 3, 1])
+    observed = np.array([1.0, 3.0, 5.0, 1.0])
+    n, v = intensity.cross_moments(key, owner, fold, marked, observed, np.ones(4, bool))
+    np.testing.assert_allclose(n[0], [0, 0, 0, 1])
+    np.testing.assert_allclose(v[0], [0, 0, 0, 4])
+    np.testing.assert_allclose(n[1], [0, 1, 0, 1])
+    np.testing.assert_allclose(v[1], [0, 1, 0, 1])

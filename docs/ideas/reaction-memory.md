@@ -50,3 +50,31 @@ Failure locus: comparison and training distribution. Demand offered hard opponen
 [Supplemental chemistry](../experiments/2026-12-12_discovery_reaction-supply.md) compares supplying site-specific versus opportunity frequencies on anonymous internal B4 training components, with acquisition overlap controls. Deployment-only.
 
 Failure locus: pending
+
+[41724](../experiments/2026-12-12_discovery_reaction-supply.md) deployment-only training, B4 local frequencies conditional on FIT exposure .8881→.6481 nats on 11,512 site opportunities. Supplying exposure calibration alone .8758. Matched pair vote .4860→.5860 when supplementing both.
+
+Failure locus: coverage and assay specificity. Only 1,100/2,614 oxygen-rich nitrogen-free owners have opportunities. Similar measured series and acquisition regimes may still align across the recorded component folds.
+
+### 2026-12-12: Probe homolog transfer and reciprocal activation ratios
+
+[Breadth](../experiments/2026-12-12_discovery_reaction-breadth.md) tests exclusion of whole chemical series and paired positions on distinct measured isomers, deployment-only training.
+
+Failure locus: pending
+
+[41735](../experiments/2026-12-12_discovery_reaction-breadth.md) conditional NLL .8881→.6699 despite homolog blocking, but 9,618 of 11,512 measured N-free oxygen-rich events have C≥18 and H≥1.5C. Only 25 changed reciprocal site outcomes and 29 ≥2-fold peak-ratio changes in this class.
+
+Failure locus: comparison. B4 internal responses extend beyond homologs, yet classes outside H-rich series give weak measured-pair support. Ratio changes can be due to simple activation. Isolate quantitative changes while preserving the same activity pattern.
+
+### 2026-12-12: Learn uncensored relative product strength
+
+[Conditional intensity](../experiments/2026-12-12_discovery_reaction-intensity.md) asks whether paired measured ratios identify a local environment when activity is identical.
+
+Failure locus: pending
+
+[41747](../experiments/2026-12-12_discovery_reaction-intensity.md) B4 internal measured pairs after conditioning on identical activation and requiring ≥2-fold measured contrast. Mean log response ratio ordered 68.5% correctly in 905 uncensored N-bearing pairs. Conditional mean ordered 72.0% of 3,312 same-side pairs.
+
+Failure locus: comparison. A matched activation-odds comparator should use the probability of the active side directly. N-free oxygen-rich pairs remain sparse.
+
+[41753](../experiments/2026-12-12_discovery_reaction-intensity.md) measured conditional intensity minus active-side probability +.0411 paired formula SE .0084, using only N-bearing same-side changes. B4 internal training only.
+
+Failure locus: comparison. Stronger side-aware control explains most but leaves a consistent quantitative difference. Assay conditioning and selection remain.
