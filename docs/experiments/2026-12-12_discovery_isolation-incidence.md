@@ -1,0 +1,71 @@
+---
+date: 2026-12-12
+line: discovery
+arm: isolation-incidence
+status: completed
+result: "42119 later report RR vs counts −.05973 [−.07575,−.04372] for 1694 keys and −.07276 [−.10155,−.04396] for 478. 42130 history-only −.00489 and −.00524. 42141 prior plant 18 of 245 vs 294 of 351 by dating source."
+topics: np-chemistry, catalogue-prior, eval-protocol, prior-shift
+code: scripts/discovery/isolation_incidence*.py
+scratch: data/tmp/discovery_isolation_incidence_20261212/
+---
+
+## 2026-12-12: isolation-incidence (discovery)
+
+Search future-isolation, 39436, direct report, report-width. [42083](2026-12-12_discovery_isolation-forecast.md) hand-specified time dependence lost to frozen counts on distinct chemistry, while [42110](2026-12-12_discovery_isolation-derivatives.md) derived new structures without consistent coverage gains. [Report width](2026-11-28_ideate-prior_report-width.md) used static correction factors. Does directly learning the comparative incidence of a later publication across formula peers generalize to disjoint literature series? This is a stand-alone public bibliometric diagnostic. Only historical public metadata in [42064](2026-12-12_discovery_isolation-dating.md) and authorized public structural properties from COCONUT plus the older 2017 MMP index, with the same public structure withdrawal mask. No spectra, measurement/library labels, evaluation keys, owner roles, guard releases such as [39436](2026-12-12_discovery_prospective-selection-guard.md), subsequent CASMI scoring, transferable weight or model output. Public-only chronological prediction scope. A positive result would require a new validated sampling design with independent exclusion before any transfer, never permission to reuse.
+
+Historical forecasting trial. Train from earlier reports 1990–2003 to new works 2006–2009. In retrospective tests predict 2016–18 given reports through 2013, then 2020–24 given through 2017. No training labels past 2009. Fix the previous physically masked inventory at each cut, only LOTUS-annotated works within 1990–cut grouped into article × physical connectivity links. Additional inclusion requires a resolved 2017 MMP canonical witness, nonempty unambiguous COCONUT scaffold descriptor, single dated formula in the history, and no banned metric alias. The newer scaffold table and MMP aliases are **audit and purge fields only**. Their availability can nevertheless bias the test population. No date or name frequency computed across the cutoff. Predictors per key from earlier articles include count, age distribution, within-year bursts, unique genera, Archaeplastida incidence, article width and selectivity among same-formula isomers and DOI publication channel groups. Per-key bibliometric features only; no structure, identity or formula indicators as predictors. Never feed unseen outcomes as negatives. Fit a regularized conditional event logit over the real preceding same-formula alternatives, summing event probability over all future public works with a reachability diagnostic. Use one vote per subsequent distinct identity for the primary decision. Event incidence likelihood evaluates later keys conditional on earlier shelf and silent competitors are censored. No question of actual extraction, novelty or independence of samples.
+
+Split testing by deterministic hash of **formula** into eight partitions. For each fold purge all old training keys with a matching held formula, metric or Murcko string, and every key with any shared earlier or outcome article DOI, even when that disclosure hurts support. Never select a holdout using its future performance. No trained cutoff/year decision or shared normalization across folds. Emitted held scores produced before later linked publications are graded. Test all held keys with ≥1 earlier same-formula competitor, include newly absent reports at zero in the article-level measure. Compare vs frozen count, +log2 plant, 42083 model and a fitted count-only control. RR@25 exact expected ties, top1, NLL conditional on support. Paired formula-clustered simultaneous intervals. Predict >.01 RR vs counts and NLL reduction .03 on the 2016–18 historical recurrence; 2020–24 dominated by microbial indexing, direction uncertain. Train support census first, with no fit until it is assessed.
+
+Use issuer audit 3 CPUs 4G 57s .009 CPU-h RSS 2.2 GiB/1.4 anonymous vs .6 imports, one signed stream of world keys, 668 MiB COCONUT and mask, 42064 <9 scope CPU-s. Profile authenticated import and one features pass at 2003 plus guard-overlap counts on one later fold, 2 CPUs 3G 43s .004 CPU-h 1.7 GiB RSS vs .6 imports and ~.5 for authority. No GPU. Additional costs after counts.
+
+42112 profile 2013 first fold held 5,568 keys, 4,221 train candidates after article and family veto, 2,122 with competitors, 135 recurrent outcomes across 105 formulas. 3.57 scope CPU-s, 7.87 inclusive, 1.60 GiB RSS and 1.12 anonymous. The control annual exposure adjustment of 42083 uses aggregate article volume; this control is never an input to a trainable coefficient. Fit features use only purged article links and per-key count summaries. Continue at registered full mask budget.
+
+42113 b960034eda3d60aa5385ffed0fce552aacc9e56ae1ffe5570a6be72965a6cb13. 17,810 earlier keys and 51,090/58,503 public later-shelf keys, with 3,623–4,320 candidates remaining per training partition, 1,597–2,271 eligible competitors, 60–135 distinct later recurrences and 47–105 competitive formulas per training subset after direct purges. 4.09 scope CPU-s, 8.52 inclusive, 1.69 GiB RSS and 1.19 anonymous. This is not evidence that held CASMI families are absent from the public literature itself. The study never projects those model scores to any CASMI owner, and the older 39436 guard has no role.
+
+Learn conditional choice over eligible old formula members, using a unit weight for each distinct key with a matching later reported formula (2006–09). Primary shrunk to the log count baseline because of small effective support. Fit training-only column standardization and L2 penalty 32 on deviations from unit count slope with the 26 predeclared fields. Include count-only fitted with same regularization. No tuning, no checkpoint selection, no weights or per-identity scores saved. After generating all held prices and printing their hashes, allow loading later years for the test. Paired intervals across controls, simultaneous over RR, top one and NLL. Because public competition inventories are selected retrospectively, retained family uncertainty is conditional on observed supports and fixed prices, not all possible articles or folds.
+
+CPUjob 2 CPUs 3G 49s .006 CPU-h 1.7 GiB RSS and .94 anonymous vs .6 GiB imports plus 110k × 26 values, ~1 CPU-s for 42083 grading and ~1 CPU-s for 16 small L-BFGS fits and grouped summaries. Synthetic gradient and fold tests 1 CPU 2G 29s .002 CPU-h, .7 GiB RSS near .55 imports. No GPU.
+
+### 2026-12-12 · 42119 first comparison
+
+[42119](../../data/tmp/discovery_isolation_incidence_20261212/grade.json) d0815512ecfffdc6797510ee682e5ffd45bee60502d6f36af03e9f2bd3c2e7af. 42118 two fixtures cover gradient and direct article/scaffold purges (.62 GiB anonymous). Price hashes b16d16b4/44cdc043 precede later label reads. The two eight-fold public tests have overlapping histories, including reports from the earlier evaluation used as features for the later one. Both periods have already been explored in 42083. No extrapolation to CASMI.
+
+| Period | Distinct keys / formulas | RR count / plant / old mixture / refit count / learned | Learned − count RR [simultaneous 95%] | NLL difference [simultaneous 95%] |
+|---|---:|---:|---:|---:|
+| 2016–18 | 1694 / 969 | .45034 / .4363 / .4376 / .45034 / .39061 | −.05973 [−.07575,−.04372] | +.20991 [.14017,.27964] |
+| 2020–24 | 478 / 367 | .49760 / .4832 / .4874 / .49760 / .42484 | −.07276 [−.10155,−.04396] | +.24099 [.14661,.33537] |
+
+Top-one changes −.06204 and −.08916. Article weighted including all unreachable zeros 2016–18 count .13504 → learned .11967 (3045 of 11992 links reached), 2020–24 .04604 → .04145 (636 of 5463). .90 scope CPU-s, 6.52 inclusive, 1.20 GiB RSS and .71 anonymous.
+
+Audit correction. The 2017/current alias and scaffold tables are not direct predictors. But article-width fields counted only retained candidates, so availability directly influenced those feature values. The training shelf was much smaller than the test shelf after purging. Direct purges apply to selected physical representatives, not complete transitive closure through every drawing, species or coauthor. Formula clustering does not capture all publication or scaffold dependencies. No direct overlap of the selected candidate identities, formula, metric, Murcko strings or article IDs between fit and receiver within a forecast fold.
+
+### 2026-12-12 · Width control and source ablation, before scores
+
+Test the discrepancy with exactly the same sealed old and new shelves as 42119 and the same estimator, retaining all 42119 controls and requiring the original price hashes. Recount article identity width and formula competition before applying shelf or family filters on the entire as-of ledger. Every retained training DOI remains disjoint from every held representative's DOI in earlier records. Fit alternative versions using only intrinsic history (age, frequency, repetition, no article widths, genera or channel), intrinsic plus plant and distinct genus, and intrinsic plus full as-of article widths. Add a symmetric all-feature width correction. Hypothesis at least half the original loss is from features other than width, especially publication-channel and source turnover, with no resolved increase relative to frozen counts. Estimate rank and NLL deltas with simultaneous bands for every model vs count and corrected vs earlier, conditional on these exposed periods. This cannot test unobserved chemistry or isolate all sources of forecast error.
+
+CPUjob 2 CPUs 3G 51s .006 CPU-h 1.7 GiB RSS vs 42119 6.52 CPU-s, .71 GiB anonymous, plus four fits per fold on the same small feature matrices and one full article-width grouping. Fixture 1 CPU 2G 29s .002 CPU-h .7 GiB RSS vs prior .62. No GPU.
+
+### 2026-12-12 · 42130 separates inputs
+
+42127 three fixtures passed including full-width grouping (.58 GiB anonymous). 42130 e4c7b3ef reproduced the original hash of all earlier prices and outcomes. The mean log article width increased from 1.205 to 1.598 for training and 2.003 to 2.060 for 2013 histories, 1.207 to 1.605 and 2.009 to 2.076 respectively in the 2017 comparison. 1.57 scope CPU-s, 7.05 inclusive, 1.22 GiB RSS/.72 anonymous.
+
+| Inputs | ΔRR reported 2016–18 | ΔRR reported 2020–24 |
+| --- | ---: | ---: |
+| Intrinsic vs frozen counts | −.00489 [−.01410,.00432] | −.00524 [−.02410,.01362] |
+| Intrinsic and taxonomy vs counts | −.06315 [−.08216,−.04413] | −.08758 [−.12445,−.05070] |
+| Intrinsic and complete widths vs counts | −.01548 [−.02696,−.00400] | −.01795 [−.04085,.00495] |
+| All with complete widths vs counts | −.06123 [−.08022,−.04224] | −.07812 [−.11046,−.04578] |
+| Corrected vs original | −.00150 [−.01001,.00702] | −.00536 [−.02294,.01222] |
+
+Simultaneous 95% over all six contrasts and three measures, conditional on the fitted models, separately per period. Correcting observed article breadth does not account for the loss. Adding plant status, plant share, taxonomic spread and interactions to intrinsic history reproduces a large loss without any journal variables.
+
+### 2026-12-12 · Why a taxonomic reversal could happen
+
+Compare a binary earlier plant signal on exact same-formula pairs tied at the same prior report count. For each later distinct reported key, compare only a different plant-status rival with that count, owner weighting by one vote each. This yields prevalence of plant-associated winners on this selected population and not a calibrated odds estimate. Check the 16 purged training populations independently, both exposed earlier inventories, and the subset of outcomes with explicit NPAtlas dates as a coverage diagnostic. No additional fitting. Expect marked enrichment of microbial identities in explicit-year outcomes and a drop of >15 points in the plant-associated share of winners from training to later years. Job 2 CPUs 3G 34s .003 CPU-h RSS 1.4 GiB / .9 anonymous vs ~.6 imports, .15 GiB of group joins and 42119 6.52 inclusive CPU-s.
+
+42138 did not issue. The later outcome explicit flag shared the name of an earlier numeric feature, which Polars rejected as a Boolean filter. Give the later flag a distinct name. Retry same budget, no previous predictions changed.
+
+42141 53f5c9db. Among 596 distinct 2016–18 repeat outcomes with an opposite earlier plant status competitor at the identical prior report count and formula, 312 (52.3%) had prior Archaeplastida attribution. Only 18/245 (7.3%) where an outcome had an explicit NPAtlas date versus 294/351 (83.8%) where all outcome dates were DOI-derived. Among 168 analogous 2020–24 outcomes, 68 (40.5%) were previously plant-associated, 12/103 (11.7%) explicit versus 56/65 (86.2%) DOI-only. Across training subsets, repeated memberships included, 54.4%/54.6% prior plant, 7.1%/6.5% explicit and 72.5%/71.6% proxy. The predicted aggregate shift of >15 points failed. The difference between ascertainment regimes dwarfs the overall shift, and one publisher mixture is not a transferable sample law. This description is conditional on prior competitors, not a causal explanation of all losses. .30 scope CPU-s, 5.06 inclusive, 1.20 GiB RSS/.73 anonymous.
+
+Combined verdict. Learning repeat rates on these historical metadata did not beat frozen counts on disjoint, later reports. Taxonomic predictors were sensitive to reporting and calendar ascertainment. Counts themselves already lack incremental support against v13 on practically reachable pairs [42086–88](2026-12-12_discovery_isolation-forecast.md). No learned paper model, score or deployment decision should be transferred. Stronger evidence would require an independently dated series complete over a specified acquisition frame, ideally isolations and repeat measurements with direct specimen history. No transfer files. Retain 5,902,269 bytes in scratch, including prior inventories and masks.

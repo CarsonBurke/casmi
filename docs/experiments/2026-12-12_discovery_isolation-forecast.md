@@ -50,3 +50,7 @@ Mixture swapped 3/1/0, zero rescues and 2/0/0 spoils, W1 −.00140 [−.00387,.0
 **Search.** 42089 sealed 489,725 eligible seed addresses over 3,000 target queries. All reach among forward-verified edges 437 (.14567), above forecast. At equal budgets 8/64 seeds counts reach 109/258 targets, mixture 97/264, plant 91/236, mixture with genus diversity 101/262. Mixture gains 18/42 and loses 30/36 relative to count. Among 2,792 identities with all retained citations dated ≥2017, count 98/229 and mixture 83/237, ceiling 396. The remaining 208 stay in the main denominator. This sample was selected by the earlier calendar and CID proxy, with no claim about unseen structural discovery outside these records. This recurrence rule does not offer consistent gains on new derivative search.
 
 Cost 42078,42083,42087,42088,42086,42089 scope CPU-s 1.02/.69/1.17/.08/.17/.40, inclusive 5.26/4.96/5.82/4.65/4.76/4.88, RSS GiB 1.33/1.34/1.49/1.10/1.19/1.48, anonymous .86/.85/.98/.62/.69/.99. Fixture .65 GiB anonymous. Retain 8,070,509 bytes in scratch. No GPU.
+
+Final check at same 42082 fixture budget after tightening the expected exception type and AST-preserving argument layout cleanup.
+
+42146 both final fixture tests passed, .58 GiB peak anonymous.

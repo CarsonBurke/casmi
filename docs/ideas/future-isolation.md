@@ -27,3 +27,15 @@ Failure locus: data. Coverage is highly dependent on source and year and the rec
 [42083, 42086–89](../experiments/2026-12-12_discovery_isolation-forecast.md) predicted later isomer reports from Gamma-Poisson repeat rates at two timescales. The mixture lost .01111/.01361/.00817 RR to static counts in successive windows and .00140 RR on W1. Search reached 97/264 distinct novel targets at 8/64 expansions against frozen counts 109/258.
 
 Failure locus: objective. Recurrence of the seed itself is an indirect target for proposing a distinct derivative. Conditioning on its first observed identity also discards useful evidence of established frequency. Dated-to-dated v13 support was small even for a perfect rule.
+
+### 2026-12-12: Rate of related new identities
+
+[42110–11](../experiments/2026-12-12_discovery_isolation-derivatives.md) historical series arrival rate times discounted edit support covered 90/246 at 8/64 expansions versus earlier article counts 109/258 among 3,000 new public identities. Change-specific support alone covered 115/260. Metric deduplication did not reverse the loss.
+
+Failure locus: inputs. Neighbor arrival rate mixes occupied and remaining sites. An active series can have few unoccupied products. Actual spectra were absent, leaving little ability to choose among many partial structures at the required mass.
+
+### 2026-12-12: Direct historical report learning on disjoint formula peers
+
+[42119, 42130, 42141](../experiments/2026-12-12_discovery_isolation-incidence.md) trained on 2006–09 repeats, predicted 2016–18 and 2020–24. Direct family, formula and paper purges left 60–135 recurrent training keys per fold. History alone −.00489/−.00524 RR vs counts. History plus taxonomy −.06315/−.08758. Complete as-of article widths did not reverse the loss. At fixed earlier count and formula, 18/245 explicit-year winners versus 294/351 proxy-year winners had a prior plant attribution in the first window.
+
+Failure locus: data. The two dating channels sample different populations of chemistry, with different coverage over time. Historical report frequency in these sources cannot distinguish a new independent isolation from a new description or the sampling policy of an archive. A dated, consistently sampled acquisition series remains untested.
