@@ -42,3 +42,9 @@ Failure locus: pending.
 [41625](../experiments/2026-12-12_discovery_atom-placebo.md) physical contribution −.00219 W1, −.00810 NP500 vs +.00667 prospective. Against a mean of two rotations +.00200/−.00302/+.00125.
 
 Failure locus: comparison. Preserving measured assignment availability while altering the associated ion embeddings changes the apparent contribution. Independent correction for opportunity does not establish calibration of spectral likelihood.
+
+### 2026-12-12: Weak-ion contribution
+
+[Atom weak](../experiments/2026-12-12_discovery_atom-weak.md) separates the physical contribution of lower abundance peaks to Triad from their presence in the encoded scan.
+
+Failure locus: pending.
