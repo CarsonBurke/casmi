@@ -168,3 +168,7 @@ Exercise all changed test modules from the same base after the live reader, adap
 ### 2026-12-11 · Integrated verification after live reader
 
 37589 passed 3,121 tests in all 356 changed test files at collection, 167.41s pytest, 1.81 GB peak anonymous. Six memory advisories for isolated package tests and the same RMSNorm fused dispatch warning. Separate measured GPU checks and later de novo experiments have their own protocols.
+
+### 2026-12-11 · Cumulative checks for evaluation and supply
+
+Repeat collection among changed test files at 6995c9d07 versus the working tree after the de novo draws, neural likelihood issue, panel input guards and live-reader integrations. Approximately 425 files including unstaged changes. Import and fixture floor ~165 CPU-s with 1.4 GiB loaded RSS from 37589. Predict 185–330 CPU-s (.092 CPU-h upper end), peak process RSS 2.7 GiB, CPUjob 5G two CPUs up to 428s. Incremental checks on remaining modules and any failing fixtures share the estimate. No evaluation or GPU.

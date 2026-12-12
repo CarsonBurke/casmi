@@ -53,3 +53,9 @@ training comparison needs reassembled slates. The independent residual gate rema
 standalone and untrained.
 
 Failure locus: comparison
+
+### 2026-12-11: Calibrate evidence within and across acquisition channels
+
+[37723](../experiments/2026-12-11_v35_acquisition-pool.md) improved synthetic 7+1-channel top-1 from .67969 to .72461 and prevented duplicate credit. Balanced channels changed confidence. The data model is known in this test. Conditional dependence and cross-channel bias still need to be estimated on real spectra.
+
+Failure locus: comparison

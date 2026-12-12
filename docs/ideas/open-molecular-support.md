@@ -28,3 +28,21 @@ Failure locus: objective
 [37728](../experiments/2026-12-11_discovery_open-formula-score.md) added a composition absent from a synthetic V5 bank without displacing any of the three native slots. The adapter scores the caller's inclusive count box around the measured neutral mass. It still depends on the precursor interpretation, box and head vocabulary. Generating a valid graph and choosing among such routes remain unmeasured.
 
 Failure locus: implementation
+
+### 2026-12-11: Conditional decoding beyond the formula bank
+
+[37771](../experiments/2026-12-11_discovery_open-writer.md) produced two valid structures from 64 additional draws for a synthetic off-bank formula, preserving all 512 original draws and ordered proposals. Selected formulas that cannot fit the decoder vocabulary or token limit remain visible with zero draws. This test uses a toy model and separate budgets. No retrieval recall or ranking outcome was measured.
+
+Failure locus: implementation
+
+### 2026-12-11: Preserve the composition escape path
+
+[37646](../experiments/2026-12-11_discovery_open-formulas.md) enumerated 28,646,747 count vectors over 845 measured windows in 1.976 CPU-s. [37767](../experiments/2026-12-11_discovery_open-constraints.md) verified two separately budgeted lists, including uncertain chemical cases, on synthetic data. Neither coverage in the measured windows nor efficacy of the actual graph decoder follows from the count.
+
+Failure locus: comparison
+
+### 2026-12-11: Preserve evidence from the writer beyond its first sixteen structures
+
+[37708](../experiments/2026-12-11_discovery_free-pricing.md) lost .08310 on 31 masked writer-only answers in whole-library evaluation. [37744 and 37753](../experiments/2026-12-11_discovery_density-grade.md) instead used next-token scores on every retained structure the decoder could spell. Standalone native RR was .60457 on those 31 with 14 firsts. The combined fit scored .08546, with zero firsts. This particular pricing method cannot transfer the writer evidence reliably between the measured libraries.
+
+Failure locus: objective

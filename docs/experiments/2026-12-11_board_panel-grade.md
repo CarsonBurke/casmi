@@ -3,7 +3,7 @@ date: 2026-12-11
 line: board
 arm: panel-grade
 status: completed
-result: "8 synthetic tests passed on a signed 2,600-owner, 36,094-scan fixture. RR at a 25/26 tie was .02, all four intervals survived bag reordering exactly and a re-signed equal-size scan swap failed. No real grade."
+result: "8 grader fixtures and 1 integrated synthetic TRAIN-to-ledger test passed. 2,600 owners and 36,094 scans, one private read, .02 RR at a 25/26 tie. A re-signed scan swap failed. No real grade."
 topics: eval-protocol, dev-panels, shortcut-leakage
 code: scripts/discovery/panel_grade.py, tests/test_discovery_panel_grade.py
 ---
@@ -105,3 +105,24 @@ RSS per integration pass, up to two invocations if necessary. Floor ~2 CPU-s, .4
 including the writer type, one physical pass over three scans, about 8 billion floating-point
 operations for the batched synthetic inverse projections plus 21.3 million family selections.
 Zero GPU.
+
+### 2026-12-11 · Pipeline and ledger
+
+37748 passed the complete generated pipeline with direct invocation of the private grader.
+4.934 process CPU-s, .930 GiB RSS, .49 GB anonymous. The [single-use ledger](2026-12-11_board_panel-once.md)
+is now available. Use the second integration invocation budget above to register acquisition
+and private pins before issue, grade through the ledger and request the committed report again.
+Predict identical bytes and exactly one private read.
+
+37761 passed the [integrated test](../../tests/test_discovery_panel_pipeline.py) with exactly
+one private read and identical committed bytes on replay. It fit a slope of 1 and intercept .5
+on six peaks from three admitted scans via the [training wrapper](2026-12-11_board_panel-training.md).
+All six producers derived their toy parameters from that shared calibration. The issuer authenticated
+the complete ancestry, resolved three real isomer spellings per nonempty menu and issued 7,797 slots.
+An exception between proposal groups left no partial output directory. The retry succeeded.
+Substituting the shared ancestor blocked a new issue and a stale digest blocked loading, while the
+independently pinned closed package remained portable. Blind bounds allowed full movement on 2,598
+owners and no cleared movement. Both half-point changes and the unchanged writer-only fallback hit
+matched predictions. The joint criterion failed as designed. This tests software contracts only.
+No verifier was replaced. Only fixture paths, namespace constants and synthetic inputs were supplied.
+4.777 process CPU-s, .914 GiB RSS and .48 GB anonymous. Ruff passed. No persistent files or GPU.

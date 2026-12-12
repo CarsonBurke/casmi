@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: density
-status: planned
-result: unknown
+status: completed
+result: "37744 scored 34,454 of 34,615 positions in 12.68 GPU-s, 12,169 affected by restoring measured responses. 37753 lost .01529 vs Direct on the 839 whole-library comparison."
 topics: writer, generation, likelihood-q, decision-layer-2q, eval-protocol
 scratch: data/tmp/discovery_density_20261211/
 ---
@@ -29,3 +29,13 @@ GPU floor approximately 2–5s for a checkpoint load, verification and ~6M decod
 ### 2026-12-11 · Implementation checks before scoring
 
 37707 binds 34,454 encodable drawings with 1,883,435 target tokens, preserving 161 unencodable slots. 37714 binds 13,488 donor entries and the 11,217 changes. Require their exact projection, owner-order digest and source hashes at issue. A second worker compares grouped reads to direct teacher logits, including the ragged and unscorable cases. Synthetic oracle CPUjob 1 CPU 2G 29s, expected 2–8 CPU-s vs 1.5 CPU-s/.4 GiB import floor, peak .9 GiB. Escrow the transient input arrays for the independent, outcome-free spelling collision check before removing the buffers. No fitting here.
+
+### 2026-12-11 · Sealed preparation and GPU budget
+
+37736 consumed 14.18 process CPU-s, 1.76 GiB peak process RSS, 1.26 GB peak anonymous at the wrapper. 2,898 distinct hypotheses serve 34,454 spellings. The exact repair touches 847 hypotheses, 12,169 slots (35.16% of all slots, above the forecast), 298 owners and 11,217 original responses. Score 3 × 1,883,435 + 571,852 = 6,222,157 next tokens. Retain the 64s time limit and original resource prediction. The other 22,285 encodable slots share identical N/R scores by construction. Preparation SHA-256 f32c8ef004988237938c3f1ad2a04d02defe3768c66f0e81d4bd4891620fa5b4, 126,566,332 transient array bytes. 37737 caught inactive randomly initialized decoder projections in the oracle fixture. 37739 enabled them, verified the four conditions were distinct and reproduced grouped scores with direct CPU logits within 1e−5 including EOS on four fixtures (.47 GB anonymous).
+
+### 2026-12-11 · Issue and forecast errors
+
+[Producer](../../scripts/discovery/density.py) 1b8c0a7c, 37743 guards and oracle 12/12, .51 GB peak anonymous. 37744 issued [receipt](../../data/tmp/discovery_density_20261211/receipt.json) SHA-256 26ac702d98adb0474d953ea8f2e906ec199273a9e0742df03211f688d0014d5c and scores.npz c6f4ed08. All 12,169 changed positions had a numeric difference. 13.42s process region, 12.68s scorer for 6,222,157 useful targets, GPU peak allocated 1.79 GiB, reserved 2.95 GiB. CPU 14.74s, peak process RSS 2.02 GiB and anonymous 1.31 GiB. The two 10s device-log windows touching this short request averaged 283.65 W and max sampled board use 2.89 GiB, including startup and surrounding work. The scheduler attributed the first window only. Tighten the next lease to one CPU and 3G host. 37736 inputs retained temporarily to support the matched [uniform traversal control](2026-12-11_discovery_uniform.md).
+
+[37753](2026-12-11_discovery_density-grade.md) found whole-library −.015289, beyond my forecast floor −.010. Masked −.05040 reverses the predicted positive sign. The shared support check passed. The repaired vs native refit −.000678 is within the prediction. The primary spelling prior alone costs .01278. The difference between member .02409 and masked .69831 standalone RR motivates an explicit same-convention test. No scores are used for a release.

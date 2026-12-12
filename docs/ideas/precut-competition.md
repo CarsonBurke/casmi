@@ -20,3 +20,9 @@ This specializes [open support](open-support-key-posterior.md) and [retrieval fa
 Use the entire list of canonical competitors from a fixed measured search and its actual writer offers. Compare evidence from before and after truncation on unseen families and on whole acquisition libraries, keeping every visible key identical. A measured improvement in predicted survival should also survive replacing the discarded measurements with other queries' width-matched alternatives as a negative control. Test calibration and actual rank quality separately.
 
 ## Attempts
+
+### 2026-12-11: Full versus hidden and reversed tail evidence
+
+[37725 and 37734](../experiments/2026-12-11_discovery_decision-calibration.md) recovered prescribed event and within-source probabilities to .000096 on three constructed family folds. Source NLL was 1.002595 with the correct discarded measurements, 1.088900 without their summaries and 1.360941 with the measurements reversed. This clarifies the negative control in the first test. The advantage to reproduce is that of the correct evidence over a matched wrong assignment. Preserving the same improvement under a wrong assignment would weaken the proposed mechanism. These tests verify arithmetic and separation of signals, leaving the required complete measured comparison open.
+
+Failure locus: inputs
