@@ -1,0 +1,19 @@
+---
+idea: head-contest
+title: Learn differential spectral likelihood on incumbent molecular alternatives
+status: building
+since: 2026-12-12
+pitch: Resolve positional isomers by conditioning fragment formation on precisely the structural alternatives that explain the same spectrum.
+---
+
+# Learn differential spectral likelihood on incumbent molecular alternatives
+
+## Claim
+
+Learn the likelihood ratio of two molecules under exactly the same acquisition. Align their measured product ions first. For shared product masses marginalize charge retention, path multiplicity and competitive branching separately on either graph. Compare the intensity and energy response predicted by changing only the local bonds and their attached decorations. For unique ions require both evidence for formation and a credible detection model for missing products. Cancel the unchanged explanation of the rest of the spectrum. Anchor the result in incumbent odds and train against realistic alternatives including correct incumbent heads. The key training signal is which near-identical explanation of the peaks survives a local change of molecular context.
+
+## Attempts
+
+### 2026-12-12: [Head contest](../experiments/2026-12-12_discovery_head-contest.md)
+
+Failure locus: pending.
