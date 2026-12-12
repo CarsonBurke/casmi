@@ -156,3 +156,7 @@ Integration plan after joining production and diagnostic changes. Use the existi
 ### 2026-12-11 · Cumulative verification
 
 37256 passed 2,215 tests and exposed two integration errors across 261 files. The evaluator digest in the release verifier predates the new precursor physics mismatch rejection. The test double omitted the evaluator, publication and registry fields. Updated the digest after comparing the three-line change and checked mixed evaluators explicitly. 37405 passed all 24 affected tests. Repeat the same CPU protocol on the wider V34/V35, discovery and evaluator changes, about 320 files. Expected 195–340 CPU-s (.095 CPU-h), .06 CPU-h lower estimate including the added fixtures, peak RSS 2.7 GiB vs import and loaded test floor ~1.3 GiB. Same cpujob 5G, two CPUs, 428s, no GPU. Incremental test and style checks for newly added files in the same allocation.
+
+### 2026-12-11 · Integrated test result
+
+37497 passed 2,778 tests in 322 files relative to 6995c9d07, 168.41 s pytest, 1.73 GB peak anonymous. The existing BF16 RMSNorm reference warned that its fused path cannot dispatch mixed dtypes. Six staging fixtures exceeded the 300 MB per-test guidance, largest 1,061 MB in isolated package loading. The run covers the integration surface as of collection. Verify late additions separately under the same CPU protocol. This does not measure GPU parity.

@@ -26,3 +26,9 @@ Failure locus: implementation
 [Finalist replay](../experiments/2026-12-11_discovery_ion-transfer.md) corrected 5/12 errors but overturned 83/198 correct assignments. The same gain rate on experimental pairs can cost far more on survivors of strong selection. Learn the marginal evidence conditioned on what survived and which observations the first judge already used.
 
 Failure locus: comparison
+
+### 2026-12-11: Broaden the physical projection and test the reader
+
+The [edit projection](../experiments/2026-12-11_v33_response-edit.md) distinguishes the candidate sides on 79.85% of 1.475M training peaks and 58.23% of 355,434 real finalist peaks. [Removing the edit inputs](../experiments/2026-12-11_v34_response.md) gave .83621 single accuracy on close measurements vs .81513 with them.
+
+Failure locus: training-signal. Nonidentical descriptors do not guarantee acquisition-specific evidence. Common structural offsets competed with signed response.

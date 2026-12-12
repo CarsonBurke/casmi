@@ -154,3 +154,9 @@ supervision while carrying forward Arm 2's anchored unfreezing recipe and zero-p
 [Measurement coverage](../experiments/2026-12-11_v33_measured-first.md) tests giving observed peaks priority on the combined bilateral peak axis. Forward already receives every packed observation. On 5,355 fold-1 training questions, the bilateral reader exposed 197,001/266,953 packed measurements. Prioritizing measured ions gives 246,347 at unchanged capacity and removes all absence slots from 389 questions. Test ranking with paired training before changing defaults.
 
 Failure locus: inputs
+
+### 2026-12-11: Measure coverage on new development owners
+
+[Dense-spectrum replication](../experiments/2026-12-11_v33_peak-replication.md) improved expected RR .01756 on 752 retained-answer questions, simultaneous [−.00090,+.03545]. The 194 dense cases improved .05951 [.02074,.09779].
+
+Failure locus: comparison. The fixed trained checkpoint failed its validation controls. This isolates evidence lost at allocation time, without proving a complete serving gain.

@@ -164,3 +164,9 @@ Failure locus: pending
 [Shortlist replay](../experiments/2026-12-11_discovery_shortlist.md) on 845 owners. All omitted candidates added under the existing scores recovered two of 24 and gained .000361. An oracle choosing the best subset of those rows could gain only .000567. Original search rank and score gaps cost omitted truths a median 4.848 logits. Widening training support or changing the evidence remains open.
 
 Failure locus: inputs
+
+### 2026-12-11: Widen training and test the paid insertion decision
+
+[Broadening training](../experiments/2026-12-11_discovery_wide-rank.md) gave +.000809 [−.001472,+.003562] on 839 leave-library decisions. [The 5% mass rule](../experiments/2026-12-11_discovery_system-policy.md) admitted 8,404 new slots but no new correct answers on 845. [Historical four-class reweighting](../experiments/2026-12-11_board_target-premise.md) leaves at least .1550 total variation distance in public rank and miss probabilities at the point estimates.
+
+Failure locus: inputs. The missing-answer probability, per-key rank within an expansion and the expected displacement of current keys need separate supervision.

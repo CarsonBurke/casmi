@@ -25,3 +25,9 @@ Failure locus: inputs
 [Matched library stress](../experiments/2026-12-11_discovery_far-proposer-source.md) found that all 159 catalogue absences come from one broad source family. Removing that family leaves 7/159 reachable and 0/159 top-25 hits, despite at least 94.86 expected reachable with equal-size random thinning. Of the previous 105 reachable truths, 99 can be assembled from GNPS alone. The broad structural split did not remove recurrent source-specific chemistry. Expansion into unseen subgraphs and testing on multiple acquisition domains are necessary for a generalization claim.
 
 Failure locus: comparison
+
+### 2026-12-11: Opposite-source fit, four ballots and measured transfer
+
+[Ring expansion](../experiments/2026-12-11_discovery_ring-assembly.md) adds 30 attainable keys. [Learned parent ranking](../experiments/2026-12-11_discovery_parent-rank.md) raised RR .01205→.01794 on 739, the [four-ballot union](../experiments/2026-12-11_discovery_assembly-union.md) reached .03365, and [learned assignment](../experiments/2026-12-11_discovery_assembly-rank.md) reached .04507. In the [845-query system comparison](../experiments/2026-12-11_discovery_system-grade.md) all 27 hits were already in Direct’s top 25, with zero gains and 38 losses when reserving 5% posterior mass.
+
+Failure locus: inputs. The new first 25 offers did not supply the missing identities on the target development roster. The two cohorts differ in donor availability, training contrast counts, mass, chemistry and instrument mix.
