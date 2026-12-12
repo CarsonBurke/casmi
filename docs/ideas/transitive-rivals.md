@@ -26,3 +26,9 @@ Failure locus: training-signal. The 66 training contests remaining after holding
 [37863](../experiments/2026-12-11_discovery_rival-offset.md) inherited Direct pair margins and estimated canonical spectrum corrections on nested offsets. All-competitor training gave +.000498 [−.000566,+.001683] on 839 held by library, generated-only +.00111 [−.00095,+.00312]. Both preserved all member ranks. Separately, zeroing P and refitting the first attempt recovered +.00794 [+.00398,+.01232] on held libraries versus −.00033 on ordinary folds.
 
 Failure locus: training-signal. Every all-competitor fit set sequence slopes to zero. A generated-only fit used them and improved the estimated strength of V5-only targets, but moved only one into first place. The training question and the reference margin both constrain the residual correction.
+
+### 2026-12-11: Common spectral contests on the issued candidate lists
+
+[37958](../experiments/2026-12-11_discovery_common-choice.md) trained a simultaneous listwise model using signed pairwise support, agreement and composition contrasts from inverse, sequence and joint spectral measurements. .786987 held-library score vs .785819 Direct + N. Among 31 exclusively written answers RR improved .09271, with two firsts. One net member first was lost.
+
+Failure locus: inputs. The new votes bring the mean margin against the strongest earlier wrong rival from −5.04 to −3.79 on exclusive answers. They rarely overturn it. Additive common evidence alone scored .788457. This fit uses pooled victories, leaving many ways of representing conflicting chains of evidence untested.

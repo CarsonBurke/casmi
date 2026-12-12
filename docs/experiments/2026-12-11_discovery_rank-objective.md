@@ -25,3 +25,9 @@ code: scripts/discovery/rank_objective.py
 ### 2026-12-11 · Before grade, separate two confounds
 
 Register three additional policies. Full_retained is the conditional likelihood fit with full observations, so both RR contrasts isolate the objective with no outside penalty. Unpriced removes just the two unconditional source intercepts. Unranked removes the four inherited nomination order and score terms plus every context interaction based on their rankings. It preserves the two source intercepts and the other measurements, including the outside task. The old search-only physical columns still betray availability. Predict .790, .752 and .735 respectively. Compare all three to conditional and full_rr to full_retained, full to unpriced and unranked. The judge counts 20 pairs over two splits.
+
+### 2026-12-11 · 37994 outcome
+
+37979 passed the exact gradient and invariance fixtures, including a 41-slot numerical derivative and hard rank 25/26 examples. [Judge and cost](2026-12-11_discovery_rank-objective-grade.md). Frozen full .786137 versus .7905 predicted. Masked .625015 vs .647, two exclusive firsts vs four and zero net member firsts vs −2. The loss change on represented outcomes gave +.000952 and +.002414 on libraries, negative on ordinary folds. The evidence extension over context alone gave −.001912. Neither meets the planned .01 criterion.
+
+The larger trade-off comes from existing nomination ranks. Unranked .638932, unpriced .783761. The full model still leaves .141591 within-composition error of .153757 order loss. [Interpretation](../reports/rank-bottleneck-2026-12-11.md).

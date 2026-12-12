@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: rank-capacity
-status: running
-result: On 839 development owners all 786 movable answers individually admit strict firsts, yet exact contradictions force ≥13 lost firsts for one unrestricted vector and ≥11 under library-specific native signs. Global in-sample RR .806124–.934302 vs held .786987.
+status: completed
+result: On 839 development owners one native linear rule must lose ≥14 firsts, at least 3.68% of ranking loss. Preserving all 578 held firsts makes 96/209 separate repairs impossible, 85 only under cross-library constraints. Retrieval × common_E resolves seven.
 topics: eval-protocol, neural-ranker, shortlist, decision-layer-2q
 code: scripts/discovery/rank_capacity*.py
 scratch: data/tmp/discovery_rank_capacity_20261211/
@@ -43,3 +43,35 @@ Check whether each of the 209 non-firsts can individually reach strict first wit
 Remainder of original 180 CPU-s cap. Fixture pass via cpujob 1 CPU/2G/22s, 1–5 CPU-s (.0014 h) and .45 GiB RSS predicted, .7 CPU-s/.2 GiB import floor. Extension via cpujob 2 CPUs/4G/130s, single native thread, 45–95 CPU-s (.0264 h), optional search stops by 106 process CPU-s. Expected 1.3 GiB RSS, minimum ~5 CPU-s/.8 GiB for authenticated panel replay and integer inequalities on two designs. Zero GPU.
 
 Before the extension read, also test joint preservation of all 578 firsts across receiving libraries under one native vector as a sensitivity. Positive mathematical margins can fall inside the metric's tolerance. Count how many of the separately feasible cases also preserve full first credit in an actual paid-metric witness. Stop after five disjoint target-edge certificates per case or at the registered process budget.
+
+### 2026-12-11 · Product and protected-first read
+
+38023 passed five synthetic cases. 38025 `python -m scripts.discovery.rank_capacity_extension` produced [extension.json](../../data/tmp/discovery_rank_capacity_20261211/extension.json), SHA-256 1ab962b3dd2962a6beeb46e3c22c9d3da745f03aa1e7c97056bbc90434c32330, 4,640 bytes. 33.72 CPU-s (.00937 h), .862 GiB peak RSS, .684 GiB sampled anonymous. The small LPs with violated constraints added as needed converged early. No missing classifications.
+
+* Across all active candidates the number of complete 29-coordinate tuples shared by a true and false key is zero. Hence arbitrary nonlinear interpolation can separate the finite development observations. A memorizing interpolant has no demonstrated value for a new spectrum.
+* The added product left 1,361 new unrestricted and 144 additional signed exact contradictions. Even without slope restrictions it forces ≥13 missed firsts. Native signs force ≥.00563373 ranking loss, 3.68% of that gap. This upper RR bound .93426025 applies to the original model too by setting the new slope to zero. The small difference between searches reflects packing strength. Same-formula/same-origin conflicts still force ≥10 errors. The utility witness also reached .80612443 and 601 firsts.
+* Of 209 missed firsts tested separately, 198 can beat all rivals strictly while keeping every existing first in their library (197 also verified with the metric tolerance). Eleven cannot, 5 member and 6 masked, including one with at least two offending rivals under this protection. This costs at least .0028052 conditional on such protection. The product makes just one additional member feasible, with all 199 mathematical wins also verified under the paid metric. All 29 missed writer-only firsts are individually feasible with these controls in either design. The individual solutions may differ across targets.
+* A single native vector can preserve all 578 perfect firsts simultaneously across the panel, including the fixed fallback, under actual tie tolerance. This motivates a tighter conditional bound.
+
+### 2026-12-11 · Registration for joint protection
+
+Records search for rank-capacity found 38001, 38025 and the separate held interaction experiment. Repeat the same per-miss test and paired product control as 38025, now requiring one vector to preserve all 578 perfect firsts, including those in other libraries. Expect 40–160 of 209 exact conflicts under this protection and fewer than ten resolutions from the product. Strict feasible cases in the base design carry over at zero product slope. Reuse exact checks and group summaries, adding up to five disjoint failed comparisons per goal. Maintain a separate unknown count. Any resulting lower bound on loss assumes keeping every existing first, a restriction absent from the primary unconditional bound.
+
+Within the original .05 CPU-h budget, CPUjob 2 CPUs/4G/111s single-thread BLAS, stop optional work at 89 process CPU-s. Estimate 31–84 CPU-s (.0234 h), 1.1 GiB peak RSS. Floor ~5 CPU-s/.8 GiB replay plus exact checks of ~22k protected inequalities per feasible goal. One CPUjob fixture 1 CPU/2G/22s, 1–4 CPU-s (.0012 h), .45 GiB RSS vs .7 CPU-s/.2 GiB import minimum. Zero GPU.
+
+### 2026-12-11 · Joint protection read
+
+38031 passed the cross-library and zero-price inheritance fixture. 38032 `python -m scripts.discovery.rank_capacity_joint` wrote [joint.json](../../data/tmp/discovery_rank_capacity_20261211/joint.json), SHA-256 1e049f10582a01743963c109e03caf1b55cd6341073b1d9face6c67c58931c02, 2,725 bytes. Five passes used 305, 185, 48, 10 and 5 individual checks, with zero unknown first decisions. The 113 strict base solutions reused at zero product slope reduced the first pass from 418 checks to 305. CPU 27.93 s (.00776 h), RSS .913 GiB, sampled anonymous .709 GiB. All three real jobs together 82.57 CPU-s (.02294 h) plus three small fixtures. No export except these aggregates.
+
+| Current missed firsts | Count | Blocked preserving own library | Blocked preserving all libraries | All with product | Resolved |
+|---|---:|---:|---:|---:|---:|
+| Member | 111 | 5 | 50 | 47 | 3 |
+| Masked | 98 | 6 | 46 | 42 | 4 |
+| Of which writer-only | 29 | 0 | 9 | 8 | 1 |
+| Total | 209 | 11 | 96 | 89 | 7 |
+
+One vector can preserve all 578 perfect firsts. Under that constraint, 96 of the remaining 209 reachable owners cannot be individually repaired. For 28 of these 96 at least two rival margins must fail. All other 113 individual repairs passed the tie-aware metric alongside every original first. They may require different vectors. Keeping the 578 firsts costs at least .0305631, 19.99% of ranking loss. With proposal loss included, 42.57% of total loss is then unavoidable and RR ≤.909331. With the product, the corresponding floor is .0273024, 17.86% of ranking loss and RR ≤.912592. These conditional ceilings allow every other change except the loss of an original first.
+
+Of 96 blocked repairs, 85 are strictly feasible if only the current firsts in the same receiving library are protected. This is evidence of cross-library conflicts in the required rank decisions. It does not identify a causal library effect or imply that a fitted library-specific rule will transfer. A library intercept cancels within a slate. Candidate-varying reliability conditioned on observable acquisition or opponent context can change these inequalities. Independent library slopes are an expressive diagnostic but require examples from that receiving domain. A pure formula or source adjustment also leaves the within-formula and within-source contradictions intact. Any proposed feature has to change the relevant answer–rival differences and break the positive dependencies jointly to remove the bottleneck. The failed product illustrates why testing each dependency separately is insufficient.
+
+Without protecting previous firsts, the strongest verified bound for the original signed class uses the larger class's loss floor and the original counts. At least 14 reachable owners cannot be strict firsts together. At least .0056337 is lost to incompatible linear decisions (3.68% of ranking loss), plus .0601060 to absent proposals, together 30.86% of total loss. Global native in-sample capacity lies between .8061244 and .9342603. The larger conditional floor must not be added. How much of the remaining interval reflects fit sample size, criterion, local optima, development reuse or distribution shift is unresolved. This read changes no operational model.
