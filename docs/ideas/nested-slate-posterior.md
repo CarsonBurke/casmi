@@ -16,3 +16,9 @@ Train one distribution over distinct metric keys and an outside event on paired 
 Distil this into a search policy that predicts the incremental reciprocal rank of each available expansion before paying for it. A real search can uncover new explanatory evidence and revise all odds. Use the fixed-evidence identity only for output masking. Train search value from paired issued lists including losses on displaced truths. This realizes the [open-support posterior](open-support-key-posterior.md) under a fixed serving budget.
 
 ## Attempts
+
+### 2026-12-11: Predict withheld mass and choose which list to expand
+
+[Half-list training](../experiments/2026-12-11_v35_nested.md) hides half the candidates before encoding, holding the full teacher fixed. The event target is the sum of full teacher probabilities over hidden candidates, averaged with the hard absence label. On 2,998 measured choices [the independent judge](../experiments/2026-12-11_v35_nested-grade.md) found .161603 vs .162481 event log loss. Revealing a quarter of lists by the learned scores gave .731432 RR vs .609504 at random, with matching width budgets. Hard supervision tied that result. The conditional ordering was frozen.
+
+Failure locus: comparison. Every missing answer was guaranteed to be present on expansion. In real search an accurate outside estimate can direct the budget to cases the generator cannot solve. Test action-specific recovery and displaced answers under a genuine open-support process.
