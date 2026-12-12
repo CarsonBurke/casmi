@@ -44,3 +44,9 @@ Failure locus: data. The largest measured opportunity exists in the covered corp
 [Deployment measurements](../experiments/2026-12-12_discovery_deployment-measurements.md) asks how many independent measured donors remain after identity, acquisition and control custody for a separate deployment-only estimator. This keeps the strict discovery comparison unchanged.
 
 Failure locus: pending
+
+### 2026-12-12: Deployment-only measured expansion
+
+[39714 and 39783](../experiments/2026-12-12_discovery_deployment-measurements.md) issued 70,662 additional neutral identities on 383,119 scans after recording, physical alias, opposite-polarity and source review. Among 2,614 oxygen-rich N-free owners, 1,540 have peers under that composition. This permits independent production-only likelihood fitting. It provides no score evidence yet.
+
+Failure locus: pending

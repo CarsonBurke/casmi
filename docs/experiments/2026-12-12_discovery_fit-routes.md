@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: fit-routes
-status: running
-result: unknown
+status: completed
+result: "39785 issued 70,902 OOF raw FIT menus with 65,960 retained answers (.93030). Formula oracle adds .00649 RR overall, .10754 on 428 heavy FIT owners. Joint RR .53754 vs matched no-public .48448. Training diagnostics only."
 topics: architecture, inverse, formula-adduct, eval-protocol
 code: scripts/discovery/fit_routes*.py
 scratch: data/tmp/discovery_fit_routes_20261212/
@@ -64,3 +64,37 @@ CPU preparation and key audit after closing nominations. Expect ≥69k owners co
 39749 eight current fixtures pass, .50 GiB anonymous. Independently verify every raw winner in the supplied-composition branch against the corresponding 39580 tape position in the FIT diagnostics. Different active-owner orders change GEMM shapes, with maximum expected absolute error <1e−4. The verified 1,443,961,612-byte tape is read with bounded mappings, ~2 CPU-s more and 1.35 GiB transient on RSS, 5G cap 41s. No rescoring model.
 
 Search for fit-routes found the two registered bridge consumers, no retained set after 128. The writer needs one additional clean alternate after a virtual key removal. Preserve the original next 32 nominations after the same certificate check against all retained positions. The 129th is exact at frozen prices. Deleting a physical member before price calibration can change the route-normalizer and therefore alter ordering and entry into the list, so the tail alone cannot certify such an intervention. Reuse the nominations receipt computed independently from outcomes. CPU 2 cores, 5G, 49s. Predict 11–25 CPU-s (.007 CPU-h), 2.8 GiB RSS, 1.1 anonymous. Minimum ~6s for signed reads and offset translation and ~1.4GiB for mmapped source and labels-free score tape. No GPU.
+
+39785 page-inclusive peak 5.66 GiB for the full certificate lookup. Use 6G for the same bounded scan over the first 160 slots, same predicted 1.1–1.5 GiB anonymous, 5G would incur reclaim. Include column 128 as an independent physical address, owner and logical boundary check before dropping it from the sibling payload.
+
+## 2026-12-12 · Signed cross-formula training support
+
+[39729 nominations](../../data/tmp/discovery_fit_routes_20261212/nomination/receipt.json) used [39573 donor-only Structure](2026-12-12_discovery_fit-structure.md), [39613 paired priors](2026-12-12_discovery_fit-prior-honest.md), and 39719 four-way excluded product calibration over all 42,592,158 offers. The role is FIT. All models exclude each scoring family at negative selection and donor supervision. Every measured owner has a single aggregated offer per formula under the raw, alternative-carrier policy. No supplied composition or answer was used to change these offers. Earlier 20 ppm selection of this role cannot recover missing acquisition types.
+
+Only 89,382,912 physical rows required visits, and 175,710,208 learned drawing projections sufficed for 10,112,993,738 eligible scores after 1,244 excluded aliases. Query preparation 3.22s, paired lookup tables and calibration 2.72s, physical projection and retained miss offsets 207.73s. 280.24 CPU-s, 2.86 GiB RSS and 2.05 GiB anonymous, 13.98 GiB reserved device. Overlap with job 39750 coincided with increased frame time. No timeout extension or host reclaim. The original nomination position is a compact fingerprint address. It differs from both physical drawing id and global offer ordinal.
+
+[39785](../../data/tmp/discovery_fit_routes_20261212/menu/receipt.json) resolved 9,075,427 legal positions, 5,719,427 unique drawings. Every owner except one with 99 drawings has 128. Of 13,882 shared-skeleton positions spanning 12,181 physical drawings, none repeated a metric key in any menu. 31,690 owners have multiple formulae in the 128, below the 40k forecast. Per-owner group counts p10/50/90/max 1/1/5/97. 97,967 positions have no declared retrieval channel. [39793 and 39812 physical bridge](2026-12-12_discovery_fit-routes-bridge.md) assigned the appropriate scan/channel inventory to all 9,075,427. The 97,967 figure counts absent declared retrieval, a different condition from carrier selection at the physical reader. 18.93 CPU-s 2.67 GiB RSS 1.48 anonymous.
+
+[39788 separate witness](../../data/tmp/discovery_fit_routes_20261212/target/receipt.json) matched 65,960 exact answers among 66,231 possible skeleton witnesses. Every metric hit agreed with the earlier supplied-composition witness, zero recovered aliases. 9.31 CPU-s 5.21 GiB RSS and .61 anonymous. [39792 diagnostic](../../data/tmp/discovery_fit_routes_20261212/grade.json) cost 6.30 CPU-s 2.86 GiB RSS and 1.05 anonymous. All 8,304,978 retained scores in the supplied-composition branch were compared against [39580](2026-12-12_discovery_fit-structure-issue.md). Maximum absolute difference 2.48e−5 despite different GEMM extents. The 4,942 misses split into 1,790 with no original indexed molecule, one missing physical composition branch, 137 losing the entire answer branch at the gate, and 3,014 losing only the answer drawing. Versus 39594 supplied-composition Structure reach .90775, the new policy recovered 1,980 and displaced 381. It also changes the graph and prior evidence so this difference cannot be attributed to precursor marginalization alone.
+
+| FIT-only contrast | n | Reached | Joint RR@25 | No public RR@25 | Joint gain, family 95% | Known formula gain, family 95% |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 70,902 | 65,960 | .53754 | .48448 | .05306 [.05115,.05496] | .00649 [.00600,.00697] |
+| At least 550 Da | 428 | 405 | .65684 | .26515 | .39168 [.35133,.43204] | .10754 [.08119,.13389] |
+| Below 550 Da | 70,474 | 65,555 | .53681 | .48581 | .05100 [.04912,.05289] | .00587 [.00542,.00632] |
+
+All scores above include zeros on missed titles. Matched pricing uses the selection made with public evidence and both arms include product calibration. Known formula here removes other formulae from the *retained* list while keeping all misses and unchanged within-formula odds. Family normal intervals describe variation in this training cohort only. Rank decisions changed on 23,573 owners with public evidence, but only 1,178 of these crossed a formula. Supplied-composition 39594 reached .47149 RR. The corrected raw policy and matched no-public prices are both useful controls for a physical model.
+
+The ≥550 Da cohort is only .60% of FIT, however a competing formula survives for 99.01% of its retained answers versus 44.38% for lighter molecules. Joint conditional NLL splits into .80347 formula and 1.06463 within for heavy, .04392 and 2.18496 lighter. The predicted direction was only correct for the formula term. Overall the formula oracle gain was below the prediction. These are three distinct risks. Equal training weight on all owners dilutes cross-formula errors. A broadly strong public prior on the measured heavy cohort might not transfer. A shared additive physical shift invisible to a supplied-formula loss can hurt on the subset where formulas compete. Measure the formula and within-formula terms separately on raw held acquisitions when changing this loss.
+
+The exact pre-cut omitted fraction among supported indexed owners averaged .06054 versus .04559 observed misses, opposite to the overall prediction. Among heavy it was .01537 for .04255 observed. The transported joint miss classifier predicted .06521 over all FIT with .06970 observed. Neither raw candidate truncation nor this conditional miss model alone identifies the probability of an absent catalogue key. Gate LIPID MAPS placements were 2, 521, 206 and 2 by fold, with 1, 8, 2 and 0 matching the answer. The four donor coefficients behaved differently even under the same measurement policy.
+
+[39808 tail](../../data/tmp/discovery_fit_routes_20261212/tail/receipt.json) verified the rank-128 boundary independently and exposed the next 2,268,804 slots. 70,901 owners have rank 129. Across 160 slots there were 19,141 ambiguous skeleton positions and zero repeated metric keys. 11.71 CPU-s, 2.23 GiB RSS .89 anonymous. This sibling is fixed-price input to the writer's exclusion studies. 39749 passed eight CPU fixtures including direct alias and nats checks, .50 GiB anonymous. Entire directory 17,510,335,568 bytes. All artifacts are training-only.
+
+| Loader in scripts.discovery | Pinned receipt |
+|---|---|
+| fit_routes_menu.load | 076c1962467efb9d15576b1e217f63fabde3974637fc2c976b2b00d8e7f135ba |
+| fit_routes_target.load | e1318749f12aba56675e38067a2a32d94372f51f361aca1f921d6102261511c8 |
+| fit_routes_tail.load | 4516970e2cf2a1675908acfde070468f3dfdc92cd0dff926558c61e30bf71b9c |
+
+The menu's groups index the physical formula table, branches index the 42.59M measured owner/formula routes and positions index their concatenated legal exposures. Raw input scores are zero-padded. Training energies mask padding with negative infinity. Both transfer and joint include log_mass and adjustment, the latter carrying product calibration. Transfer retains donor spectral context but drops public membership and count channels. Mass contains pre-cut logsumexp over all legal offers, then six bit-specific totals. Outside calibration uses all retained 128. Labels use a separate uint8 byte per owner with value 128 for every outside event.

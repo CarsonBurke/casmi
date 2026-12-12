@@ -3,7 +3,7 @@ date: 2026-12-12
 line: discovery
 arm: fit-rare-prior
 status: running
-result: unknown
+result: "70,902 supplied FIT queries, partial pooling .543983 vs .543911 RR@25, +.000073 simultaneous [−.000066,.000212]. All 15 LIPID MAPS answers incurred donor penalties above 10 nats."
 topics: inverse, architecture, training-recipe, formula-adduct, eval-protocol
 code: scripts/discovery/fit_routes_support.py, scripts/discovery/fit_rare*.py
 scratch: data/tmp/discovery_fit_rare_20261212/
@@ -32,3 +32,40 @@ CPU controls 2 CPUs 3 GiB 35s .002 CPU-h .65 anonymous vs 1.6s imports and .45 G
 ### 2026-12-12 · Frozen alternatives
 
 39712 [conditional tape](../../data/tmp/discovery_fit_rare_20261212/issue/receipt.json) 54d8418146663a7af01ac075ad744a36e1524be3085e48030d561c5d23c75040. Reproduced all fitted donor memories exactly. Reconstructed donor objective errors below 3.2e−8. 11.86s, 12.48 CPU-s, 4.24 GiB mapped RSS, 2.15 anonymous, 6.60 device allocated and 6.80 reserved. The LIPID MAPS raw-effect ridge precision is 3.42e−6 to 9.71e−5. Partial pooling moved the fitted −10.697, 2.336, −.253 and −10.846 to −.178, 1.868, .199 and −1.200. No scoring-family outcomes used for these shifts. Grade under the registered CPU budget.
+
+### 2026-12-12 · Supplied competition
+
+39736 [held FIT grade](../../data/tmp/discovery_fit_rare_20261212/grade.json) 5bf040e31213cf92e4bdb8ce65afcae18b9b89adef872df039cea17f648e7f85, 7.43 CPU-s, 1.35 GiB RSS, .88 anonymous. Partial pooling changed only 32 leaders. RR@25 moved .543911→.543983, +.000073 [−.000066,.000212]. Complete NLL moved 2.125831→2.123795, −.002036 [−.005059,.000987]. Independent unit-normal shrinkage gave +.000054 and −.002029. The 95% intervals cluster 42,677 families and correct for twelve contrasts. These are training diagnostics.
+
+Sharing one coefficient per membership cost .000131 RR [−.000445,.000183]. Replacing the indicators by a single presence flag cost .000932 [−.001382,−.000481]. Erasing all cost .003845 [−.004627,−.003063]. Membership multiplicity carries evidence. The fitted data give little resolution on some source identities. Of 2,112 distinct retained answers with any membership, all 15 LIPID MAPS answers also belong to ChEBI, 13 to COCONUT and 11 each to LOTUS and HMDB. Every NPAtlas answer also belongs to COCONUT, 20/21 to LOTUS. Fisher information for a LIPID MAPS logit with all others fixed is only 1.47 across all reached queries.
+
+All 15 LIPID MAPS answers fell in the two folds whose respective donors had zero such answers. Original conditional probability summed to 4.57 LIPID MAPS answers across reached queries, partial pooling to 12.84. Removing only this penalty rescued four first choices and lost none. It improved NLL by .002038, larger than predicted and nearly the whole effect of pooling. No production changes.
+
+### 2026-12-12 · Pre-cut mass and support plan
+
+Use the seven streaming log masses from [FIT routes](2026-12-12_discovery_fit-routes.md) and the signed 39712 interventions. On all legal physical scores before pruning, report exposure and allocated mass per source, how much survives 128 and how often no representative survives. Predict average retained probability above .80 and LIPID MAPS mass below .002 per query. Condition on a physical candidate being the answer. The fitted outside probability only applies to the retained competition.
+
+Test partial pooling, LIPID MAPS erasure and full erasure. Evaluate fixed-128 outcomes and bound omitted-support changes to the full log normalizer, NLL for retained answers and possible new first choices. For a bit penalty, complement the indicator and factor out the negative change. Expand each resulting product of positive factors into intersections and use marginal Fréchet bounds per intersection. For winner bounds, a single omitted pattern cannot exceed the cutoff price or any matching marginal or complement. Allow one half ULP plus 1e−5 log units per stored marginal as a numerical sensitivity budget. Reject inconsistent inputs. Expect the largest absolute error on the sparsest groups, with population RR impact of partial pooling below .001. No further pass over the 10.1 billion prices or intermediate model tuning.
+
+Fixture CPU job 2 CPUs 3 GiB 32s, .002 CPU-h, .55 GiB anonymous versus .45 imports. Raw opening 2 CPUs 5 GiB 53s, .005 CPU-h, 1.5 anonymous and 2.6 GiB RSS versus signed menus, 2s imports and about .7 GiB mapped. No other roles.
+
+### 2026-12-12 · Support validation
+
+39809 passed numerical sensitivity and malformed-input tests. Three synthetic intersection fixtures failed the mass-box guard because separate floating point reductions of identical positive values differed by an ULP when every omitted point had one bit. Use small integer weights in those exact-marginal fixtures. Keep the strict check and the separate mixed-precision test. Repeat under the same budget.
+
+### 2026-12-12 · Competing hypotheses
+
+39814 all five support fixtures passed with .48 GiB anonymous. [39815 raw FIT](../../data/tmp/discovery_fit_rare_20261212/raw.json) a67358bf626330e0b847277807654bd736d10b62e78941f937bf80ff9fbd335c. 6.32 CPU-s, 1.78 GiB RSS, .88 anonymous. Mean omitted mass .061154 across all 70,902 owners, median .022944. 15,583 lost more than a tenth. Total 10,112,993,738 prices, 65,960 reached. These probabilities condition on some offered physical compound. Membership overlaps.
+
+|Source|Owners exposed pre-cut|At least one retained|Mass sum pre-cut|Mass kept before renormalizing|Expected given hit|Observed hit|
+|---|---:|---:|---:|---:|---:|---:|
+|COCONUT|70,891|29,965|1653.08|1621.46|1550.55|1432|
+|LOTUS|70,826|4,607|181.82|178.58|154.79|145|
+|ChEBI|70,869|24,390|1422.46|1413.56|1357.74|1336|
+|HMDB|70,761|11,420|890.45|887.76|852.09|824|
+|LIPID MAPS|66,157|244|26.00|25.87|21.08|11|
+|NPAtlas|70,390|2,390|46.52|45.26|36.15|25|
+
+Partial pooling changed 51 retained first choices and fixed-menu RR by +.000027 [−.000044,.000099] vs .537536. Under the stated log-mass error envelope at most 11 additional first choices could come from the unseen tail, and full-support mean NLL on retained answers changes between −.000119 and −.000047. Erasing only LIPID MAPS gave +.000008 RR [−.000029,.000046], full-support NLL shift −.000084 to −.000040. Erasing all six cost .004420 RR [.003690,.005149], NLL cost .02918 to .02962. RR intervals are simultaneous over the three contrasts. NLL ranges are numerical and partial-identification bounds under the declared tolerance, with no sampling uncertainty included.
+
+The signed physical answers carrying LIPID MAPS changed from 15 supplied to 11 raw, with nearly opposite probability imbalance. All 11 also belong to the first four sources. Audit the exact overlap by physical drawing and owner across both menus, source equality on shared drawings, and entry vs exit mass by scoring fold. Hypothesis that the same rare source was censored on folds with large penalties and exposed on high-prior folds. No fitting. One CPU diagnostic 2 CPUs 4 GiB 42s, .004 CPU-h 2.2 GiB RSS / 1.3 anonymous vs 39736 and 39815, .7 GiB maps, .45 imports and two brief folds over 9M signed slots.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-measurements
-status: running
-result: unknown
+status: completed
+result: "39714 and 39783 issued 70,662 isolated deployment-only owners on 383,119 scans. 3,112 N-free, 2,614 N-free with ≥4 O. 66,819 canonical catalogue matches under exact composition and 3,843 absences."
 topics: inverse, training-recipe, data-sources, instrument-shift
 code: scripts/discovery/deployment_capacity.py
 scratch: data/tmp/discovery_deployment_measurements_20261212/
@@ -93,3 +93,13 @@ The lead approved a further veto under [the 39679 finding](2026-12-12_discovery_
 [39703 final veto](../../data/tmp/discovery_prospective_b4_guard_20261212/sign/receipt.json) SHA `3898c4e9ddc0e241fdeca49c138c2194c6cfcabca330391c217b43c6be8f51d9`. Previous veto included, with every public sibling of each polarity conflict blocked. [39714 measurements](../../data/tmp/discovery_deployment_measurements_20261212/bundle/measurements/receipt.json) SHA `be6359094405c27af3418b9dc54881430590cbd4d17a34b97422ad6c486497a3`, [provenance](../../data/tmp/discovery_deployment_measurements_20261212/bundle/provenance/receipt.json) SHA `19fa555b3bf58f1601cccbb7df326f947a6dd3da9f078b2b2217a9fad3320769`. Anonymous [loader](../../scripts/discovery/deployment_release.py). The 810,358,247-byte detached bundle contains 70,662 distinct neutral keys in 68,491 complete recording and heavy-skeleton components. 383,119 scans, 65,575,616 stored peaks, 270,340 positive and 112,779 negative, 251,742 timsTOF. 379,684 prefix and 3,435 licensed additions. 3,112 N-free owners on 15,136 scans, including 2,614 ≥4O on 11,704 scans. 58,255 owners have another owner of the same exact composition here, including 1,540 of the latter. 21,938 distinct compositions, 34,047,211 catalogue positions, 336,427,339 comparisons, 8,520,990 depth-128 positions and 94 owners with no indexed composition. 14.74 total process CPU-s including 10.27 in scope. 4.95 GiB RSS and 1.55 GiB anonymous.
 
 These observations are for a production refit only and permanently excluded from protected comparisons. The authorized target reader is contingent on issuance of anonymous menus. This additional source is disjoint under the documented strict chemistry identifiers and recording checks. Related scaffolds and formulae can occur, as can the high-similarity spectral pairs in 39557. [Original positive support](2026-12-12_discovery_raw-measurement-loss.md) separately audits signal discarded by archival clipping.
+
+### 2026-12-12 · Exact canonical witnesses
+
+39771 authenticated 39766's ordered menu, SHA `aa8197f345cb8ff3d6c4d142c5d3a51ba0090b3d161f625d1cf1996498b231fe`, and stopped before computing new canonical keys. 131,106 potentially compatible catalogue representatives under exact heavy-skeleton matching, 56,090 sparse catalogued keys, 3,570 cold after the additional shared store. 29s elapsed, 1.28 GiB anonymous. The lead authorized up to these 3,570 missing keys only, through the persistent MetricKeys store. No other caches or menus modified. Measure one evenly spaced 1/32 sample on the persistent path and reuse those values. Estimate 15–50 CPU-s additional (.023 CPU-h total), .004–.014 CPU-s per row vs .0015 CPU-s median key and .013 CPU-s prior mined mean in [chem](../../src/casmi/chem.py). 3 CPU 8 GiB 119s including tails. Expected 2.3 GiB anonymous and 6 GiB RSS vs 39771's 1.28 GiB anonymous single-process prefix.
+
+### 2026-12-12 · 39783 post-menu target reconciliation
+
+[39783 targets](../../data/tmp/discovery_deployment_measurements_20261212/targets/receipt.json) SHA `b143c1223e6e217a28cec086bf37caf85cc748e160a88e736b658747cae40be1`, [reader](../../scripts/discovery/deployment_targets.py), 33,546,708 bytes. 132,313 compatible heavy skeletons, 131,106 visible representatives, 56,090 sparse labels and 3,570 new persistent metric keys. 66,819 exact under declared composition, 3,843 absent under the metric key and heavy skeleton convention, zero cross-composition aliases. Presence in an actual issue depends on proposal depth. Natural-product score directly cached on 70,645/70,662 owners. Preserve NaN on the remaining 17. Authenticated provenance and graph addresses are available to the authorized reader only after anonymous ordering. The initial 112 new keys cost 1.24 CPU-s. 48.59 scoped CPU-s, 5.73 GiB parent peak RSS and 2.56 GiB peak anonymous.
+
+Neither the expansion nor this projection is a measured accuracy change. Improved generalization requires an objective that can exploit the additional support despite surviving catalogue and acquisition selection, with subsequent public measurement kept separate from protected comparisons.

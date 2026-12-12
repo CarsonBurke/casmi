@@ -31,3 +31,15 @@ Failure locus: budget
 [Wide blind convergent search](../experiments/2026-12-12_discovery_novel-convergence.md) over measured shifts in 2,283 raw development owners. Distinct heavy-skeleton support, exact graph equivalence, controls on the same Structure query.
 
 Failure locus: pending
+
+### 2026-12-12: Wide generation and ranking
+
+[39817](../experiments/2026-12-12_discovery_novel-convergence.md) recovered 84/97 masked NP and 9/89 naturally unindexed. Writer-only reciprocal opportunity increased masked NP RR .14122→.20700. Marginalizing sibling-adjusted parent pairs further increased it to .36470. Natural .05150→.05178, a small uncertain change. The strongest masked result still depended on related native graphs, and many were reachable by a prior archived writer. With the catalogue competing, pair historical overall improved +.00236 [+.00039,+.00433] at TRAIN odds. Static arbitration left no new historical top-1.
+
+Failure locus: objective
+
+### 2026-12-12: Two-cut physical acquisition
+
+[Physical competition](../experiments/2026-12-12_discovery_novel-physical.md) evaluates a fixed 128-proposal menu under the same physical score as the indexed population. The prior signed pair policy determines the writer menu.
+
+Failure locus: pending

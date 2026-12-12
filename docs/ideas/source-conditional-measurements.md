@@ -32,3 +32,15 @@ Failure locus: training-signal. The single-label assumption on physically replic
 [Multiplex transfer](../experiments/2026-12-12_discovery_multiplex-transfer.md) checks the source assignment process and tests corroboration by independent measured fragment masses, with acquisition and exact-chemistry disjointness.
 
 Failure locus: pending
+
+### 2026-12-12: Reciprocal assay measured
+
+[39853](../experiments/2026-12-12_discovery_multiplex-transfer.md) finds .3456 product-ion intensity supported by all deposited alternatives and .3852 by any in 1,189 ambiguous acquisitions. Same-source, disjoint-acquisition reciprocal swaps give +.0578 ±.0314 clustered SE on 41 pairs. Common motifs have measured support, with unresolved individual assignment.
+
+Failure locus: comparison. Most corroborated ion intensity can validate common chemistry alone. The alternatives are not certified single standards.
+
+### 2026-12-12: Isolate weak-label learning
+
+[Multiplex gradient](../experiments/2026-12-12_discovery_multiplex-gradient.md) measures incremental transfer of label sets after subtracting the prediction from independent singleton acquisitions, using paired exact-composition recipients and frozen folds.
+
+Failure locus: pending

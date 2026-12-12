@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: crossfit-mass-grade
-status: running
-result: unknown
+status: completed
+result: "39872 exposed TRAIN 18,038 supplied-formula RR@25. Structure .576972, uniform .572922, leaders .565577, uncertainty .567240, stratified .563319. Leaders −.007345 [−.012889,−.001801] vs uniform, −.041696 on 1,163 additional head answers."
 topics: inverse, eval-protocol, training-recipe
 code: scripts/discovery/crossfit_mass_grade.py, tests/test_discovery_crossfit_mass_grade.py
 scratch: data/tmp/discovery_crossfit_mass_20261212/grade/

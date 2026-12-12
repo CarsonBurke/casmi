@@ -199,3 +199,27 @@ Failure locus: comparison. Distinct structures can share the same local edit pat
 [Convergence](../experiments/2026-12-12_discovery_analog-convergence.md) certifies all H parent paths and measures how many independent local edits point specifically at a candidate after accounting for alternatives shared by the same donors.
 
 Failure locus: pending
+
+### 2026-12-12: Shared alternatives matter after exact graph verification
+
+[39767](../experiments/2026-12-12_discovery_analog-convergence.md) measured +.501 [.184,.818] effective parent log advantage against the highest-priced wrong H proposal on 24 previously missed, contact-clear masked NP. Of strict listed prospective owners with a competing same-formula H offer, withholding the winner would erase the top alternative's only donor on 435/1,163.
+
+Failure locus: comparison. Convergence separates masked NP, while genuine natural absences have few parents and E180 likelihood slopes are negative. A symmetric global weight loses on the latter problems.
+
+### 2026-12-12: Price missing centers by attributable support beyond shared siblings
+
+[Source odds](../experiments/2026-12-12_discovery_analog-odds.md) integrates an independent parent arrival rate beyond the competing local neighbourhood. The same law evaluates unlisted placements and controls obtained by omitting an indexed node from its support.
+
+Failure locus: pending
+
+### 2026-12-12: Sibling-adjusted excess support rescues some masked edits
+
+[39844](../experiments/2026-12-12_discovery_analog-odds.md) raised the combined historical writer by five masked NP firsts and lost two strict prospective listed firsts. None of 89 naturally unindexed owners gained a first.
+
+Failure locus: comparison, inputs. The geometric and Poisson assumptions give materially different answers. Synthetic hidden truths have stronger local agreement than genuine omissions. Omission training needs to represent these exposure differences.
+
+### 2026-12-12: Compare independent donor evidence across different chemical transitions
+
+[Wide support](../experiments/2026-12-12_discovery_analog-wide.md) decomposes reciprocal sibling multiplicity under each parent pair by edit operation, elemental displacement and natural-product provenance.
+
+Failure locus: pending

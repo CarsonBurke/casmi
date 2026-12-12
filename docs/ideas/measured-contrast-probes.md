@@ -1,0 +1,23 @@
+---
+idea: measured-contrast-probes
+title: Choose extra measured ions that separate plausible structures under a matched null
+status: open
+since: 2026-12-12
+pitch: Spend each measurement slot on distinctions among plausible structures and keep the choice invariant to swapping an observation and its matched control.
+---
+
+# Choose extra measured ions that separate plausible structures under a matched null
+
+## Claim
+
+Every measurement is a question for a particular set of competing structures. An intense peak predicted by every plausible alternative may be less informative than a weak one predicted by only one. Let the joint reader compress its entire observation stream by the expected distinctions it can make among still-confusable structures. Use the current candidate probabilities and physical witness assignments to select additional measurements. Preserve a representation of the differences that matter for decisions and carry the remaining unsupported evidence as exposure. Run the same operation during training and serving.
+
+Selection can manufacture signal by rewarding a hypothesis with many opportunities to match a noisy peak. Give every proposed measurement a paired shadow with the same acquisition, intensity, carrier and local opportunity. Choose the pair by their joint ability to distinguish, without revealing which endpoint is real. Compare their responses in the reader. Under conditional exchangeability of the two endpoints this preserves zero expected signed null response after adaptive selection. Check exchangeability separately on physically plausible controls with the same masks and candidate sets. Reuse measurements sharing one acquisition cause as a joint contrast.
+
+## Attempts
+
+### 2026-12-12: Weighted ambiguity and symmetric probes
+
+[39865 on the visible 400](../experiments/2026-12-12_discovery_prospective-contrast.md) found 35.23% of the post-path same-formula pair mass tied by the binary 96 signatures despite only 0.94% pair incidence. Full omitted measurements split 38.78% of that mass. Sixteen paired probes recover 95.34% of those distinctions. Matched-control excess +.263 per mark under one-sided selection falls to −.0055 with symmetric selection.
+
+Failure locus: inputs. Broad 20 mDa incidence can include both nearby controls. The original-minus-shift contrast under symmetric selection at 16 was −.00008 ± .00479 owner SE. A split of binary signatures does not establish the correct choice. Test precise mass and matched opportunities on those same candidate sets. No outcomes, training or deployment changes in this attempt.

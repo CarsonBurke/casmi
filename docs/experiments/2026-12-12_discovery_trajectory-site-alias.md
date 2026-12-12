@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-site-alias
-status: planned
-result: unknown
+status: completed
+result: "39784. 101 close heavy historical leaders. Old K1/central/ring local inputs collide on 33.6/7.9/25.3% of matched assignments. Six native hops split 35/47/56% of these. Central span splits 29%."
 topics: inverse, architecture, dev-panels
 code: scripts/discovery/trajectory_site_alias.py
 scratch: data/tmp/discovery_trajectory_site_20261212/
@@ -30,3 +30,30 @@ Fixtures .004 CPU-h vs .002 minimum Numba compile and framework imports, 1.1 GiB
 ### 2026-12-12 · 39758 shell parity
 
 Three checks passed in 4.13s, .46 GB anonymous. Raw counts agree with the published two-step tensor oracle, which conflates the two nitrogen sites beyond the second shell in the fixture. Verify the counter under the same fixture budget with known multiplicities. Separately report same-formula runner-up counts where the independent gap is ≤2 natural-log score units.
+
+### 2026-12-12 · 39777 and 39781
+
+Counter fixtures 4/4 passed, .63 GB anonymous. Raw K1 is a reconstructed RAM array while K2 is read-only. Numba rejected heterogeneous write flags at tile compilation in 39781 (1.26 GB anonymous). Pass immutable views of both releases to the kernel. Same CPU and memory ceiling, zero outputs left to reuse.
+
+### 2026-12-12 · 39784 native site census
+
+[All blocks](../../data/tmp/discovery_trajectory_site_20261212/alias.json), SHA bd93da2253e47a3c927d940af71db6d07f29693ab7ee37a63e550feb13f92674. 37.45 CPU-s process (33.78 after imports), 2.59 GiB mapped RSS, 2.06 GiB anonymous peak. 76,438 historical and 140,843 prospective physical drawings, 77,441 and 142,267 active slots on the leading formula across 825/845 and 1,386/1,438 queries. Legacy root and raw shell count keys condition on both directed inputs for each implicated bond, the former enforcing exact elemental side inventory on central chains. A count equality before BF16 is sufficient for equality afterwards. Distinct counts can still round to the same value. Use the actual accepted assignment multiplicity. Larger and more symmetric structures can dominate pair totals.
+
+|Role and contrast|Channel|Mass matched|Legacy alias|Additional distinctions at 2 / 4 / 6 hops|Nearest / separation|
+|---|---|---:|---:|---:|---:|
+|History all same-formula rivals|K1|993,799|116,297|4.8 / 40 / 55%|31 / 0%|
+|History all|Central|23,001,326|783,240|12 / 43 / 62%|44 / 32%|
+|History all|Ring|2,379,785|95,925|4 / 63 / 83%|43 / 0.6%|
+|Prospective all|K1|1,198,753|57,063|10 / 68 / 88%|57 / 0%|
+|Prospective all|Central|4,919,447|169,877|28 / 70 / 90%|61 / 47%|
+|Prospective all|Ring|4,606,273|128,659|7 / 69 / 88%|49 / 0.1%|
+|History heavy close second|K1|6,313|2,123|5 / 22 / 35%|13 / 0%|
+|History heavy close second|Central|383,803|30,425|18 / 34 / 47%|29 / 29%|
+|History heavy close second|Ring|9,152|2,316|5 / 35 / 56%|17 / 0%|
+|Prospective heavy close second|K1|2,011|486|12 / 54 / 62%|43 / 0%|
+|Prospective heavy close second|Central|52,952|5,011|21 / 60 / 78%|49 / 68%|
+|Prospective heavy close second|Ring|5,377|1,354|3 / 30 / 61%|12 / 0%|
+
+Heavy uses maximum measured precursor m/z ≥550 and close means gap ≤2. The same-formula runner-up exists on 101 heavy close historical and 31 prospective. At least one legacy K1/central/ring alias on 76/76/43 of those historical comparisons. Six steps split one on 63/75/37, nearest descriptors on 37/59/23. The analogous prospective six-step counts were 13/18/21 of 16/20/21. Adding just the cut's conjugation and ring flags separates zero aliases throughout. The full native branch refinement carries stereofree bond labels and atom states to the original cut. In cycles a long walk may return to the origin via another bond. The separation statistic explicitly excludes both original cuts.
+
+Assignment ambiguity was lower in the broad mass-matched comparison than predicted. It remains substantial at the closest heavy competitors. Nonlocal context and retained central geometry can distinguish matching assignments where simple flags add nothing. Deciding if these differences transport requires refitting a chemistry-aware likelihood, including a control for the new model's depth. This census cannot establish that an extra feature improves ranking or estimate leaderboard score.

@@ -56,3 +56,15 @@ Failure locus: pending
 [39708](../experiments/2026-12-12_discovery_selection-admit.md) changes 13,438 positions. A [new K2 projection](../experiments/2026-12-12_discovery_selection-physical.md) will price new entries directly and preserve all shared posteriors.
 
 Failure locus: pending
+
+### 2026-12-12: Sparse gate sensitivity
+
+[39775 and 39791](../experiments/2026-12-12_discovery_selection-physical.md) fail exact numerical parity on arithmetic controls even with identical inputs, maximum 5.25e−6. [Decision sensitivity](../experiments/2026-12-12_discovery_selection-stability.md) preserves old physical scores and bounds the effect on grade for uncertain new offers.
+
+Failure locus: comparison
+
+### 2026-12-12: Density and physical scoring are complementary on history
+
+[39854](../experiments/2026-12-12_discovery_selection-admit.md) identifies an incremental +.008875 historical and +.001071 prospective on original addresses after physical activity. [Admission change](../experiments/2026-12-12_discovery_selection-stability.md) adds 15 and 8 answers, all outside tims, with +.003452 and +.001091 additional RR, zero within simultaneous intervals. Conditional composition loss on old answers increases when new competitors enter. A public density argument alone does not determine how far each new competitor should displace existing answers.
+
+Failure locus: inputs

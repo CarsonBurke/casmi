@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: charge-calibration
-status: running
-result: unknown
+status: completed
+result: "39760, 39765 recurrent closure on historical 85/15 early .36077→.35890, late .48120→.48313, prospective .55988→.56195 and .71807→.71884. All intervals span zero. |ppm| error median .087→.659 on 109 heavy historical scans."
 topics: formula-adduct, retrieval-recall, forward-model, dev-panels
 code: src/casmi/inverse/observed_calibration*.py, scripts/discovery/observed_search_calibration*.py
 scratch: data/tmp/discovery_charge_calibration_20261212/
@@ -68,3 +68,20 @@ Primary forecasting and reporting contrast is closure versus products, with raw 
 39732 completed the historical comparison but could not locate a test label-free physical reader issue. The signed 39213/14 physical scores include only history and prospective. Require all three early roles and exactly those two late roles. Omit late prices entirely from the test artifact. No change to any signed outcome or contrasted coefficient. Repeat within the initial physical issuance cap.
 
 [39746 frozen rankings](../../data/tmp/discovery_charge_calibration_20261212/orders/receipt.json) 21.26 CPU-s, 3.88 GiB mapped RSS, 1.75 anonymous. Every unchanged early product menu passed exact validation, every final formula identified by owner and physical address. 42 historical early leaders and 37 late leaders changed under closure, 33 prospective late. No test final score. Apply the registered grade and compare held-family indicators and FIT formula exposure on those exact axes. Use the existing historical heavy550_notwin cell and measured prospective mass >550. The prospective family assignment was disjoint before sampling, and the separate post-issuance FIT direct-contact mask retains 1,433. History has the 39337 broad-contact graph. Keep all outcomes in the primary denominator.
+
+### 2026-12-12 · Different calibration regimes, weak transfer
+
+[39760 historical](../../data/tmp/discovery_charge_calibration_20261212/history-grade.json) bf01986c and [39765 prospective](../../data/tmp/discovery_charge_calibration_20261212/prospective-grade.json) 0c988db4, 18.77/15.97 CPU-s, 2.90/2.89 GiB RSS and 1.21/1.37 anonymous. Reused development only. Simultaneous 95% intervals by family against products over the six principal contrasts.
+
+| Measure | Products | Precision | CHNO | Drift | Unbounded | Bounded | Closure | Reverse | Closure Δ interval |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| History 85/15 RR early | .360772 | .362762 | .362844 | .360164 | .360279 | .359792 | .358903 | .358060 | [−.00772,+.00398] |
+| History 85/15 RR late | .481198 | .481486 | .482438 | .483389 | .482601 | .481278 | .483134 | .481312 | [−.00428,+.00815] |
+| Prospective RR early | .559876 | .560409 | .560941 | .561077 | .559975 | .560664 | .561947 | .561633 | [−.00302,+.00716] |
+| Prospective RR late | .718066 | .718951 | .718932 | .718912 | .719043 | .719075 | .718841 | .719233 | [−.00122,+.00277] |
+
+Historical formula first 648→646/845 (forecast 666), eligible conditional NLL .992→1.147. Prospective 1,177→1,192/1,438 (forecast 1,201), .574→.571. The +C−4H+4N−4O rival mistakes increased 38→42 and 16→22. Historical single/multiple precursor first 348→349 of 457 and 300→297 of 388. Prospective single/multiple first 615→626 of 771 and 562→566 of 655. Twelve prospective unsupported-only observations stay in the denominator. The visible test 400 had five changed early top structures under closure, within the predicted 3–9, direction unknown.
+
+FIT formula contact among 376 historical outcomes and 854 upstream. For 321/496 historical timsTOF with the same composition as some FIT donor, first 307→313. Of 241 transitive-family-clear timsTOF, 70 had known formula absent from FIT. Those firsts went 54→48 and NLL .899→1.088. Of the 414 historical transitive-family-clear in total, 196 had novel indexed formulas and their firsts changed 121→117. The 543 upstream direct-contact-clear novel indexed formulas went 367→375, but NLL 1.263→1.303. The different family controls cannot be pooled.
+
+Among 1,854 declared historical scans with four anchors under both definitions, median absolute precursor error in ppm was 1.506 raw, 1.353 CHNO, 1.529 drift and 1.607 reverse. The corresponding 1,297 timsTOF scans measured 1.811, 1.547, 1.771 and 1.896. The historical heavy550_notwin cell gave .087, .719, .659 and .650 on 109 common scans. Its 79 member RR changed .49735→.49529 late [−.02021,+.01608]. The upstream 6,962 common scans gave .890, 1.160, 1.098 and 1.137. Among 3,194 upstream timsTOF the ordered values were 1.922, 1.709, 1.857 and 2.001. These are declared metadata errors, measured without a truth ppm filter, and include incorrect declarations. The planned advantage of recurrent anchors was absent on these axes. Follow the physical origin of nominal precursor metadata and the selection of declared training alternatives in [acquisition regime](2026-12-12_discovery_acquisition-regime.md). Do not promote the fitted closure correction.

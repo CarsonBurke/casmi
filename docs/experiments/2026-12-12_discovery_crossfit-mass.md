@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: crossfit-mass
-status: running
-result: unknown
+status: completed
+result: "39805, 39872 supplied formula 18,038. Fresh uniform .572922, exact eight .565577, uncertainty .567240, stratified .563319. Stratified minus uniform −.009603 simultaneous [−.015414,−.003792]."
 topics: inverse, training-recipe, neural-ranker, eval-protocol
 code: scripts/discovery/crossfit_mass.py, scripts/discovery/crossfit_mass_bank.py, scripts/discovery/crossfit_mass_train.py, scripts/discovery/crossfit_mass_fit.py, src/casmi/inverse/crossfit_mass.py
 scratch: data/tmp/discovery_crossfit_mass_20261212/
@@ -66,3 +66,36 @@ Because 39682 found residual variance above .1 for 76.0% of broad inventories, r
 CPU through cpujob, 1–2 CPUs and 3 GiB, 24s per invocation. Forecast 2–6 CPU-s per fixture group or physical rebind at .9–1.5 GiB RSS, .6 GiB minimum and 1.5s imports, .01 CPU-h total. Test exact denominator and gradient parity at full coverage, overlap removal, all-empty, short-tail, padded and saturated rows, stable sampled gradients, private matrix products and held-out ancestry checks. No GPU outside gpuscope.
 
 Profile via priority 2 mlq and gpuscope, 2 CPUs, 5 GiB host, 26 GiB device, limit 40s. Forecast 25–35 GPU-s, .009 CPU-h, 3.5 GiB RSS, 2.8 GiB sampled anonymous, 20–25 GiB device reserved. Measure the real physical projection, compact 10.86M-row cache, complete batch shapes, all four trainers with two epochs each. Floor 8.8s input as measured 39573, ~12 GiB packed cache, 1.6 GiB model and optimizer, gradients and activations, four base 140-step runs at ~.61s/35 steps plus additional 3×140×8,192 candidate projections. Exclude profile checkpoints. Full estimate 145–204 GPU-s with 6,720 updates at baseline .0175s/step plus extra head projections and hashing. Refine after profile. Hold all public and evaluation scores apart from TRAIN.
+
+### 2026-12-12 · Gradient and physical coverage checks
+
+[39757](2026-12-12_discovery_crossfit-mass-audit.md) independently verified all 360,990,403 physical prices in the stable exposed prefix calculation and the complete 54,002,784 uniform interactions. Non-exhaustive eight-head rows have k from 24 to 32 and stratified rows from 1 to 32. All 38 singleton samples in the latter use no sample uncertainty correction. [39779](2026-12-12_discovery_catalogue-strata.md) obtained median upper bounds on Jensen bias of 1.532 nats under uniform, .02907 with eight exact positions and .00354 with stratification. These bound the fixed model's expected log gap, not the direction of a fitted model change.
+
+39778 sealed physical plan `00fca87a32be436d8e68375dce073cb52d16262fb63f53ab3ba58567fbf279c5` and source `39cff91acbeb780582265075bba87c63d3e18da9a23d77839138c6668a99373d`, 1.617 CPU-s and .824 GiB RSS. 39786 passed all 27 fixtures in 2.53 pytest seconds, .43 GB sampled anonymous. Uniform recovery compares all five native diagnostics and every parameter gradient. The three treatment objectives use batched owner products that skip all cross-query head scores. Fixtures compare values and gradients to dense products in FP32, FP64 and BF16. Exhaustive, duplicate overlap, padding, rare tails and nearly degenerate gradients are covered.
+
+### 2026-12-12 · Measured trainer profile
+
+39789 passed all four arms and the four width buckets per arm. The physical cache copied 10,857,045 rows from the single catalogue stream in 8.731s including 8.300s of reads. Total setup 11.332s. Warm epochs were 1.038s uniform, 1.458s leaders, 1.462s uncertainty and 1.459s stratified. Each complete schedule visits 1,701,648 owners and shares 54,002,784 scheduled uniform comparisons over 14,445,344 candidate encodings, with 6.58% graph padding. Scope CPU 23.847s and peak 1 CPU, 2.434 GiB RSS and 1.663 GiB sampled anonymous. Device allocation peaked at 16.206 GiB. Allocator reserve reached 26.078 GiB over the sequence, above the 26 GiB declaration by .078 GiB before context overhead.
+
+Minimum measured replay ~130.026 GPU-s plus 11.33s setup, four optimizer initializations, one nested physical verification, one 1.59 GB serialization and readback. Forecast 154–170 GPU-s, .047 CPU-h, ~4 GiB peak RSS including parent verification, ~3.8 GiB sampled anonymous including host states and controller. Priority 2 mlq with gpuscope, 1 CPU, 6 GiB host, 28 GiB device and 198s limit for setup and replay variation. Reuse the exact profile source and pins.
+
+### 2026-12-12 · Four complete physical fits
+
+39805 signed [the fit](../../data/tmp/discovery_crossfit_mass_20261212/fit/fit.json) SHA-256 `d8ced466e6f18d998d482e03f2d1328ae61223e7aa4333bd22c79d0de06d3369`. Each model has 99,640,320 parameters and 1,680 optimizer steps on identical positives, batches, 24 uniform draw maps and prespecified update schedule. The first two epochs' losses exactly match 39789's profile. 1,594,431,415 bytes of weights, 1,597,854,939 bytes including fit metadata and physical role, 110,418,782 bytes of shared proposal metadata. No output from any fitted arm enters another arm.
+
+| Arm | Epoch 2 catalogue loss | Epoch 12 | Epoch 24 | Epoch 24 measured retrieval | Training GPU-s |
+|---|---:|---:|---:|---:|---:|
+| Uniform | 1.23435 | .08611 | .02749 | .00767 | 26.004 |
+| Leaders | 1.55472 | .07811 | .01913 | .00656 | 35.022 |
+| Uncertainty | 1.59107 | .08087 | .01980 | .00666 | 35.197 |
+| Stratified | 1.60910 | .07858 | .01838 | .00640 | 35.023 |
+
+The training loss gap changes sign near epochs 9–11. Both explanation by improved discrimination and memorization of particular negative exposures remain possible. Each catalogue loss uses its own stochastic approximation and cannot select the best network. [Independent issue](2026-12-12_discovery_crossfit-mass-issue.md), [family grade](2026-12-12_discovery_crossfit-mass-grade.md) and [exposure decomposition](2026-12-12_discovery_crossfit-mass-pressure.md) test transfer.
+
+Optimization 131.247 GPU-s vs 130.026 predicted, worker runtime 144.228s, complete scope ~158s and 148.061 CPU-s. Controller 3.742 and worker 3.460 GiB peak RSS, sampled peak anonymous 3.346 GiB and 4.712 GiB including reclaimable files. Device 16.206 GiB allocated and 25.498 GiB reserved. No retries. 39828 passed both pressure-decomposition fixtures, including exact derivative identities, in 4.40s and .44 GB peak sampled anonymous.
+
+### 2026-12-12 · The improved mass estimator taught a harmful preference
+
+[39846 and 39872](2026-12-12_discovery_crossfit-mass-grade.md) completed the independent supplied-formula comparison on all 18,038 exposed owners. The archived Structure was .576972. Fresh uniform .572922, leaders .565577, uncertainty .567240 and stratified .563319. Relative to fresh uniform the three differences were −.007345 [−.012889,−.001801], −.005682 [−.011246,−.000118] and −.009603 [−.015414,−.003792] with simultaneous family intervals. All three treatment forecasts were wrong in sign. Retain the archived Structure.
+
+The 1,163 receiver answers selected among the repeated eight but absent from the fresh uniform draw lost .041696 RR [−.063263,−.020129] in Leaders versus uniform. A differential within matched formulas outside the uniform draw was −.03214. Among 7,642 never touched by any proposal the change was −.005030 [−.013893,+.003833]. [39870](2026-12-12_discovery_crossfit-mass-pressure.md) attributes .1831 of the .2071 nats lost on the broader 1,846 repeatedly selected identities to decreased mass on their exposure category. Within-category errors elsewhere rose as well. Sampling pressure alone cannot distinguish useful query-specific evidence from a broad learned penalty for structures repeatedly seen only as competitors. This comparison concerns the complete one-way negative treatment in a single network. No public score or calibration claim.

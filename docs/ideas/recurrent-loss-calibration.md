@@ -20,3 +20,9 @@ A spectrum contains many estimates of its own precursor. A measured ion belongin
 [Charge calibration](../experiments/2026-12-12_discovery_charge-calibration.md) measures inferred precursor mass using recurrent exact products and complementary losses over disjoint training families, against the complete physical early and retained structure orders.
 
 Failure locus: pending
+
+### 2026-12-12: Product and loss adjustments on raw inventories
+
+[39760 and 39765](../experiments/2026-12-12_discovery_charge-calibration.md) increased prospective formula first by 15/1,438 but lost 2/845 historical and worsened historical conditional NLL .992→1.147. Late independent-reader effects +.00194 and +.00078 had simultaneous family intervals spanning zero. Training used only declared root risk sets and treated observed precursor metadata as another physical measurement across acquisition origins. Exact metadata and sign controls conflict with that assumption.
+
+Failure locus: inputs, objective

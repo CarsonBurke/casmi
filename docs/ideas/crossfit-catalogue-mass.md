@@ -1,7 +1,7 @@
 ---
 idea: crossfit-catalogue-mass
 title: Show a model the rivals that would beat it on a held family
-status: building
+status: open
 since: 2026-12-12
 pitch: Identify the truly confusable structures from every native inventory in a family-blind search and keep them in the training denominator at unit mass alongside an unbiased sample of the remainder.
 topics: inverse, neural-ranker, training-recipe
@@ -40,3 +40,9 @@ Failure locus: objective. Reduced bias coincided with increased individual logit
 [39728](../experiments/2026-12-12_discovery_catalogue-strata.md) found median relative mass variance .00643 versus .05763 for eight exact leaders on the frozen 39580 FIT tape. Broad inventories improved in 11,382 of 11,551 cases. The residual beyond rank 31 produced .03853 of the stratified mean .03981, so residual coverage still matters.
 
 Failure locus: pending. The result measures denominator uncertainty conditional on a fixed ranking. Marginally unbiased mass still permits biased log risk and changing rankings during training.
+
+### 2026-12-12: Matched transfer after full training
+
+[39872](../experiments/2026-12-12_discovery_crossfit-mass-grade.md) found −.00735, −.00568 and −.00960 RR@25 versus fresh uniform for leaders, uncertainty and stratification respectively. [39870](../experiments/2026-12-12_discovery_crossfit-mass-pressure.md) found most of the loss on repeated head answers came from reduced probability of the entire exposure group. Other answers lost within group.
+
+Failure locus: training-signal. Repeated pressure on a fixed collection of exclusively negative identities let the network reduce their scores across queries. Candidate-independent pressure diagnostics improved while exposed ranking deteriorated. Keep the identified rivals, but require an update tied to the spectrum that can justify moving the pair.

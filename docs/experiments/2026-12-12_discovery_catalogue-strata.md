@@ -50,3 +50,18 @@ Concavity gives the lower bound. The quadratic through log at a and tangent to l
 Evaluate the upper bound above on 39580's indexed FIT prices. Uniform has a lower bound from the measured target alone. Exact-eight adds all eight leaders. Stratified adds leaders one and two plus the minimum weight in each later stratum times that stratum's width. These bounds ignore residual draws' nonnegative contribution. Set the log gap exactly zero wherever N≤32. Preserve extreme log floors for cases where adding a very small target mass to the rest rounds to the rest alone. Report means and medians in nats per query. Predict median upper bounds ordering uniform > leaders > stratified, overall stratified median <.01 nats, broad <.08, and lower stratified bounds on at least 90% of broad arrays. This concerns guarantees on frozen FIT prices.
 
 No per-owner products persisted from 39728. Repeat the signed single numerical pass for these additional moments. CPU via cpujob, 1 thread, fixtures 3 GiB and 18s, predict 2–4 CPU-s and .9 GiB RSS vs ~1.4s and .4 GiB import. Full 4 GiB and 17s, predict 5–10 CPU-s and 2.4 GiB RSS, .65 GiB sampled anonymous vs 39728's 5.14s, 2.24 GiB RSS. Below .005 CPU-h combined, zero GPU-s.
+
+### 2026-12-12 · Bound measured on the fixed 39580 prices
+
+39776 passed 25 combined fixtures, including 221,760 literal offset and omission combinations for N=33, equality for two-point distributions attaining the bound, and a target log fraction of −6,000. Elapsed 2.09 pytest seconds and .47 GB peak sampled anonymous. 39779 reproduced all 39728 variances and mass parity. Cost 5.166 CPU-s, 2.242 GiB peak RSS and .460 GiB sampled anonymous. The additional read produced no persistent data.
+
+| FIT inventory | Mean upper bound uniform | Exact 8 | Stratified | Median upper bound uniform | Exact 8 | Stratified |
+|---|---:|---:|---:|---:|---:|---:|
+| All 69,112 indexed | 2.126874 | .101965 | .023428 | 1.531529 | .029065 | .003540 |
+| ≥10,000 rivals | 3.093497 | .243998 | .067094 | 2.580970 | .178381 | .032229 |
+| <2,048 rivals | 1.349531 | .023182 | .003552 | .812162 | .003871 | .001015 |
+| Wrong leader | 3.082311 | .135222 | .031366 | 2.612377 | .062818 | .007308 |
+| Paid | 1.477873 | .072851 | .015435 | 1.114977 | .015571 | .002171 |
+| 33–64 rivals | .157411 | .000214 | .000976 | .045381 | .000016 | .000368 |
+
+All predictions held. The stratified floor and variance jointly tighten the exact-eight upper bound on 62,149 indexed owners and 11,368 of 11,551 broad inventories. That guarantee weakens on 664 of the 753 nearly exhaustive inventories. These entries are upper bounds on downward log bias in nats per query, computed from a fixed model scored against a supplied formula. The comparison does not measure actual log bias, parameter gradients or RR@25.

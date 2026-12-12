@@ -2,10 +2,52 @@
 date: 2026-12-12
 line: discovery
 arm: acquisition-regime
-status: planned
+status: running
 result: unknown
+topics: formula-adduct, forward-model, inverse, eval-protocol
+code: scripts/discovery/observed_search_regime*.py
+scratch: data/tmp/discovery_acquisition_regime_20261212/
 ---
 
-## 2026-12-12: acquisition-regime (discovery)
+## 2026-12-12 · A measurement or a declaration
 
-Question, prediction, treatment and control, data and code, evaluation (docs/history/README.md#record-format).
+Records search for theoretical precursor found [formula-picker](2026-11-28_ranker-union_formula-picker.md) where a public theoretical m/z system led a raw learned model on H1, and [formula-fit roster](2026-11-25_c3-iterate_formula-fit-roster.md) whose acquisition subsets explicitly limited theoretical values. [39760 and 39765](2026-12-12_discovery_charge-calibration.md) found ordinary absolute precursor accuracy of .087 ppm on 109 historical heavy550_notwin acquisitions yet 1.811 ppm on timsTOF. This can mean that corrections learned under one nominal metadata process are destructive under another. The [acquisition-origin idea](../ideas/acquisition-origin.md) calls for explicit measurement uncertainty.
+
+Measure exact and rounded agreement of declared adduct m/z with true molecular composition over every authorized FIT owner and both already opened development panels. Separately compare physical m/z and precursor peak, corrected by the same recurring anchor posterior and independent CHNO control as 39760. Separate mass >550 Da regardless of panel cell, timsTOF, family-clear and FIT formula contact. Measure the nearest declared and alternative precursor residuals and count case types recovered by the true alternative, separating ordinary charge, adduct swap and heavy isotope assignments. Propagate ineligible cases as missing. Inspect observations only on visible test, never estimate a true mass or compare against an inferred truth. No reserve, no previously unopened label panels, no role identities as model inputs.
+
+Forecast at least half of heavy550_notwin scans have true nominal metadata within .1 ppm against below 10% of timsTOF. Expect most visible test precursor frequencies to coincide with four decimal places up to float quantization, resembling the timsTOF acquisition rather than heavy public data. Expect the gain from correcting nominal drift to improve as the MS2 precursor peak approaches the declared metadata, and expect a higher proportion of measured precursors than demonstration-like data in the visible 400. Score by actual denominators and median signed and absolute ppm per class. Estimate 10–33 CPU-s (.0092 CPU-h) from the 39760 grade and bound FIT stream. Minimum 5s for egress verification, ~.9 GiB imports and compact charge diagnostics. Predict RSS 4.7 GiB mapped and 1.5 anonymous. Two CPUs 5 GiB 59s. Fixtures 2–8 CPU-s .0023 CPU-h, 1.2 GiB RSS / .6 anonymous against .4 baseline. No GPU. Later training costs after opportunity read.
+
+### 2026-12-12 · A nonzero measurement center
+
+39801 passed both fixtures. [39804 acquisition audit](../../data/tmp/discovery_acquisition_regime_20261212/audit.json) 536fea0d39a08e1de24ec620281cc08757f0b20bf683194c27e15014f5fec792. 12.01 CPU-s, 3.88 GiB mapped RSS and .75 anonymous. Four decimals on all 424,020 FIT and 1,213 visible precursor fields. Visible test median m/z 329.20, 90th percentile 379.14, zero above 550. Supported FIT scans on 70,902 owners. Of 423,947 feasible nominal assignments 111,765 within .1 ppm, while only 33/1,315 historical timsTOF and 46/3,228 prospective timsTOF meet that precision. The 79 heavy550_notwin cell had 75/189 within .1 ppm, below the forecast of half. Its unconditional median .414 ppm compares with .087 ppm when requiring four anchors of both kinds in 39760. Upstream MassBank 1,715/3,307 within .1 ppm, GNPS 121/1,599 and Enveda NP 4/196.
+
+Across historical cells, 183 owners with indexed nominal mass >550, 27 timsTOF and 17 timsTOF with clear broad family contact and no same-formula FIT donor. In the 65 measurable heavy timsTOF scans nominal signed median +1.12 ppm, absolute 1.352, CHNO 1.402. All 1,315 measurable historical timsTOF signed median +1.76 ppm and absolute 1.798, CHNO 1.547. Prospective timsTOF median signed +1.87 ppm, absolute 1.902, CHNO 1.699. A product peak within .05 mDa of the named precursor did not make shift correction uniformly better. Historical timsTOF raw vs CHNO 2.199→1.871 ppm (56 near-peak), 1.815→1.587 (702 farther near parent) and 1.739→1.469 (557 without). The selected FIT role had zero owners requiring an alternative carrier or isotope to attain a 20 ppm root. History and prospective all timsTOF also had complete nominal owner opportunity within measurable support. Elsewhere alternative-only coverage recovered four and one owners respectively. The truth-ppm selection prevents treating other carrier assignments as reliable negative observations.
+
+Declarative charge accounting. The adduct stores neutral atom deltas. Predicted ion mass is (multiplicity × neutral mass + delta − signed charge × electron mass)/abs(charge). The inverse adds the electron before removing the carrier. A roughly .55 mDa positive residual on a positive ion could signify a second electron adjustment, a physical instrument shift or an acquisition timing error. Compare nominal, omitted, doubled, and polarity-independent alternatives before fitting any correction. Forecast under a universal convention error the negative mode should move by −.54858 mDa with constant magnitude over m/z. Under a detector calibration error expect both signs to retain a positive center, and larger changes in the measured near-parent peak than the metadata. Use one observation per unique (owner, carrier, precursor) to avoid repeated energy weighting. Validate all registered carrier offsets. Compare the near-parent residual sign without molecular truth on visible test. Extract only the label-free per-measurement context for future releases. The separately opened approved truth is used solely for diagnostics.
+
+New projection 7–18 CPU-s .005 CPU-h authorization and anchored descriptors, floor 5s for verification and .52 GiB imports. 2 CPUs / 5 GiB / 37s, RSS up to 4.2 GiB and 1.0 anonymous. Subsequent charge audit 6–15 CPU-s .0042 CPU-h with 3.1 GiB RSS / .9 anonymous vs 39804. Two CPUs 4 GiB / 38s. Fixtures 3–7 CPU-s .002 CPU-h 1.1 RSS .6 anonymous. Proposed learned adjustment uses a common signed mass likelihood shared across all actually offered carrier and isotope alternatives, imposing no preference for a known carrier or isotope from the selected FIT role. Grade polarity, declared and alternative assignment channels separately. No arbitrary reduction in candidate or scan support.
+
+39847 confirmed nominal single and double electron accounting and exposed a list-versus-array edge in fixture acquisition counts. Normalize counts before validation and repeat within the same fixture cap.
+
+### 2026-12-12 · The polarity test
+
+39848 passed both fixtures. [39850 observed contexts](../../data/tmp/discovery_acquisition_regime_20261212/observed/receipt.json) 51e70dc97b4c04627f4f495a597df194bfa4ec89f60cfe93b1d0a444d0a21a51. Unique measurements by FIT, historical, test and prospective: 132,721 / 1,429 / 597 / 2,583. 5.61 CPU-s and 3.91 GiB mapped RSS / .79 anonymous. [39856 electron count](../../data/tmp/discovery_acquisition_regime_20261212/charge.json) 25a337364cee2806ed087ea32bc635d13a4df0221e7f180b82d9ef96d98ef25e validated all 22 carrier definitions by atomic accounting and inverse round trip. 7.78 CPU-s and 2.33 GiB RSS / .68 anonymous.
+
+| Unique, measurable observations | n | Signed median mDa | Median absolute mDa | Omit electron | Double electron | +1.75 ppm prediction |
+|---|---:|---:|---:|---:|---:|---:|
+| FIT positive | 88,987 | +.612 | .619 | .315 | 1.162 | .302 |
+| FIT negative | 43,719 | +.108 | .198 | .662 | .447 | .482 |
+| History timsTOF positive | 646 | +.698 | .706 | .252 | 1.248 | .239 |
+| History timsTOF negative | 282 | +.216 | .372 | .771 | .372 | .428 |
+| Prospective timsTOF positive | 997 | +.746 | .747 | .280 | 1.295 | .246 |
+| Prospective timsTOF negative | 416 | +.258 | .307 | .814 | .312 | .359 |
+
+Historical timsTOF positive center at m/z <300, 300–450 and ≥450 was +.646 / +.710 / +.855 mDa. Upstream +.585 / +.761 / +.862. Its near-parent measured peak center on the positive side was +.568 and +.584 mDa across the two panels, less than the metadata bias. A universal missing electron predicts the opposite sign on negative ions and no variation over m/z. Keep the physical charge table unchanged.
+
+### 2026-12-12 · Conditional signed likelihood
+
+Apply a bounded residual basis with distinct contributions for theoretical precision, a symmetric measured center, a symmetric pair of shifted centers, and their difference. Evaluate the same residual basis under every authorized carrier and isotope channel, including exact ionic mass, group availability and isotope feasibility. Integrate with the current physical prior responsibilities within each distinct measured pair, then average across pairs as in the original model. Interact with charge polarity, m/z, peak count, repeated measurements and measured anchor quality. Keep an unshifted broad tail and a signed tail. No acquisition source label, supplied target, formula membership or carrier class as a learned feature. Preserve separate untrained alternative priors and log their state support. Given zero FIT alternative-only rescued truths, direct supervised labels for special carriers would manufacture a negative loss. Evaluate those routes separately.
+
+Compare a full all-opportunity model with a matched signed model trained only on declared alternatives, a symmetric model and reflection of the full signed residuals at inference. Include control +1.75 ppm only on positive scans with nominal physical Student likelihood retained otherwise. Use held-family product increments exactly once. Forecast +15 historical and +10 upstream formula first, conditional NLL −.05 and −.03 on represented roots. Primary end contrast full versus existing products before the complete structure prefix and after the frozen independent reader separately. Expect +.002 early and +.001 late with wide intervals, and a visible early leader change on at most 10 of 400. Reflection should reduce formula first by at least 20 on the upstream data. This follows an earlier grade on the same development panels and has no independent selection claim.
+
+CPU profile first 2,048 FIT owners and their actual measured alternatives from 39409. Sign and reuse these rows. Fixtures 3–14 CPU-s (.004 CPU-h) against 2s import and 3s Numba compilation. CPUjob two CPUs 3 GiB 35s. Expected profile 8–21 CPU-s (.006 CPU-h), including signed axes and calibration checks. Floor 4s fixed imports and approximately .3s per million candidate-measurement observations from the 39409 sweep. RSS 2.7 GiB /.9 anonymous vs at least .55 imports and .08 response. Two CPUs, 4 GiB, 41s. Record complete costs after profile.

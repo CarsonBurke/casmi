@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-menu
-status: planned
-result: unknown
+status: completed
+result: "39766/39810/39823/39855. Of 70,662 B4 deployment queries, 63,190 retained the answer with rivals, including 2,040 N-free and 1,702 N-free O-rich. Frozen physical offsets agree within 3.82e-6 on 62,206 positions. Training only."
 topics: inverse, retrieval-recall, training-recipe, data-sources, instrument-shift
 code: scripts/discovery/deployment_menu*.py
 scratch: data/tmp/discovery_deployment_menu_20261212/
@@ -54,3 +54,23 @@ After the additional polarity guard, [39714 anonymous release](2026-12-12_discov
 ### 2026-12-12 · Signed full catalogue decisions
 
 39750 [prices](../../data/tmp/discovery_deployment_menu_20261212/prices/issue/scores.json) 65608ffc, 336,427,339 finite FP32 native logits. 4,281 tiles, 34,047,211 distinct molecular encodings and 824,474,474 small-rectangle products. Swept in 58.198s with 53.541s recorded on prefetch, submit and buffer reuse. Read timing includes synchronization. Process 120.53 CPU-s, 2.94 GiB RSS, 2.24 anonymous, 6.54 GiB device allocation and 8.56 reserved. Total lease exceeded the nominal 66s estimate during input and 1.35 GB signing under shared I/O. 39766 [ordered menu](../../data/tmp/discovery_deployment_menu_20261212/ordered/receipt.json) aa8197f345cb8ff3d6c4d142c5d3a51ba0090b3d161f625d1cf1996498b231fe. 70,662 owners, 70,568 menus with at least one representative, 8,520,990 offers. Exact metric verification of all 195,911 same-skeleton ambiguous slots found no duplicate normalized key. 9.66 CPU-s, 3.68 GiB RSS, 1.48 GiB anonymous. Disclosed the menu digest to the independent custodian after signature.
+
+### 2026-12-12 · Post-issue support and exact projection budget
+
+Correction to the preceding link, [39750 prices](../../data/tmp/discovery_deployment_menu_20261212/prices/scores.json). 39810 [labels](../../data/tmp/discovery_deployment_menu_20261212/labels/receipt.json) 7522721a812608a513394f6606baf2b119f746a66817619d2ce428ef3c451ed8 after independent 39783 target release b143c122. 70,662 supplemental owners, 66,819 indexed, 63,268 retained (89.54%) and 63,190 retained with rivals. 3,843 absent and 3,551 pruned, no cross-composition ambiguity. N-free 3,112, 2,619 indexed, 2,054 retained (66.00%), 2,040 with rivals, 205 first and 1,338 below the first ten. N-free O-rich 2,614, 2,167 indexed, 1,711 retained, 1,702 with rivals, 124 first and 1,192 below the first ten. Negative contacts with the FIT fixed, rotated or physical-reader menus 1,266, 17,694 and 31,237 respectively. N-free 3, 33 and 16. 24.07 CPU-s, 1.41 GiB anonymous.
+
+5,966,527 distinct drawings, 2,072,927 reusable and 3,893,600 new. Project all slots. Prior .09–.13 CPU-h, 1.7–3.1 GiB anonymous, about 7–15 GiB mapped and 12–17 GB final storage vs lower bounds ~8–12 CPU-s hashing existing FIT geometry, ~30 s each staging sparse prefixes and decoding compressed native graphs, ~10 s for first and ~60 s for second boundary incidence, ~13 s authenticating final columns. 450 GB available. One pass shares both boundary orders and site features. 6 CPUs 8 GiB cap 286s including I/O variance. Reuse approved 9–18 GPU-s frozen offset projection if this geometry holds.
+
+Host cpujob enforces a four-worker limit before submission. Use 4 CPUs 8 GiB 370s for this projection, keeping prefix staging and graph decode parallelism unchanged with a 50% K2 wall allowance. No exception to the shared-host policy.
+
+### 2026-12-12 · Frozen physical training inputs
+
+39823 [physical coordinate receipt](../../data/tmp/discovery_deployment_menu_20261212/coordinates/receipt.json) a45598ad. Consumed 2,576,368 cached mask prefixes among 3,893,600 new drawings. 13.06 GB of coalesced reads, 54.23s staging, 27.41s geometry. 65,868,261 first and 81,967,917 second boundary coordinates. 127,267,965 single-boundary and 771,482,848 two-boundary assignments, respectively 4,956,290 and 69,253,691 with the declared product carrier flag. 9.88 and 62.14s incidence. 7,878,809 placements had a first boundary hit, 629,883 only a second boundary hit, 12,298 neither. 70,556 of 70,662 owners have evidence at either boundary order, including all but 12 with a representative. 14,517,866,341 bytes signed, 373.57 CPU-s (.104 h), 7.87 GiB peak RSS and 1.68 GiB anonymous. Single-boundary gaps were within the estimate while total coverage exceeded it. Frequency of assignment is no evidence for discrimination.
+
+39855 [offset release](../../data/tmp/discovery_deployment_menu_20261212/energies/receipt.json) e2958ed80812fcdc72bde0599b24318aaf2977fc4884bb5428e2dc97e91068eb. 3.234s opening, 2.422s topology projection, 1.838s for both scoring conditions. 512 systematically sampled owners, 62,206 active comparisons. Portable conditional correction vs the training scorer max absolute discrepancy 3.815e-6. Transfer and joint outside log masses recorded independently, including the 94 all-outside owners. 10.50 CPU-s, 4.85 GiB RSS including mapped source columns, 2.06 GiB anonymous, 3.44 GiB device allocation and 3.77 GiB reserved. File cache induced MemoryHigh reclaims. For this projection alone use one CPU and 5 GiB device on repeat. [Standalone reader](../../scripts/discovery/deployment_path.py) takes this pin and has 14.141 GiB static resident footprint before batch scratch. The [mixed reader](2026-12-12_discovery_deployment-mix.md) should avoid stacking this footprint and the original at full cost.
+
+The post-issue join resolved all 9,608 other offered candidates with the answer skeleton to different keys. Different deposited and representative spelling row IDs on 66,312 indexed answers do not establish chemically different structures. N-free with positive recorded NP score 2,641, 2,184 indexed, 1,687 retained, 1,674 retained with rivals and 1,213 below ten. Preserve 17 unavailable NP scores. These are deployment-only training coverage counts. No ranking generalization or leaderboard claim.
+
+### 2026-12-12 · Distinct retrieval and ordering constraints
+
+From [39810 counts](../../data/tmp/discovery_deployment_menu_20261212/labels/receipt.json), the nitrogen-free group has lower indexed support (84.16% vs 95.04% for nitrogen-containing), and more pruning conditional on indexing (21.57% vs 4.65%). Among those retained 65.14% vs 14.46% lie below ten. For the subset without nitrogen and with at least four oxygens, that last fraction is 69.67%. The conditional physical objective cannot reach the 565 nitrogen-free indexed omissions. Retaining and ordering these require independent focus. Formula, source and inventory size differ, so these are training-supply contrasts only.

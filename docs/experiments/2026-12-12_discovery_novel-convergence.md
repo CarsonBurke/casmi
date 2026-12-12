@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: novel-convergence
-status: running
-result: unknown
+status: completed
+result: "39817 exact reach 84/97 masked NP and 9/89 natural. Pair writer NP RR .36470 vs .14122 narrow, Δ+.22348 simultaneous [.10620,.34077]. Integrated history +.00236 [.00039,.00433]. Natural writer RR .05178 vs .05150."
 topics: generation, c3-absent-truth, writer, np-chemistry, catalogue-prior, dev-panels
 code: src/casmi/inverse/convergent.py, scripts/discovery/novel_convergence*.py
 scratch: data/tmp/discovery_novel_convergence_20261212/
@@ -87,3 +87,42 @@ Approved GPU pricing of fresh placements only, using the same measured raw query
 Only the two original source exposures are evaluated, retaining unresolved tail mass as before. Commit all eight score arrays before checking additional outputs and every actual emitted prefix before grade. Verify narrow control agreement. Contrast wider ranking against narrow alone, use simultaneous intervals for the entire contrast family within each reported panel.
 
 Unit tests on shared products, unsupported endpoints and exact alias handling via CPUjob one core 3 GiB 37s .003 CPU-h and .75 GiB RSS vs .001 CPU-h and .4 GiB on imports and JIT. Rank and survey through CPUjob one CPU 4 GiB 63s. Expected .006 CPU-h, 2.35 GiB RSS and 1.35 GiB anonymous vs .002 CPU-h and .9 GiB minimum for verified paths, 1.06M-representative score vectors and potential tie-safe prefixes. No further GPU.
+
+### 2026-12-12 · 39782 and 39787
+
+39782 passed two rank fixtures in 1.68s, .14 GiB anonymous. [39787 ranking](../../data/tmp/discovery_novel_convergence_20261212/rank.json) 7e05506a6e3a0e34242189818cac1ce4acfac4e17be7df1ab4c7d0688e735afe. Eight frozen scores on 1,058,893 placements. 529,429 representative pair contacts across 410,375 owner-specific independent parent pairs. 169,592 contacts (32.03%) had other outputs from the same pair before masking. 28,367 sparse original placements lacked a broader native path. 88,528 potential output spellings and 3,014 new plus 1,436 indexed conflict identities. 9.56 CPU-s, RSS 1.83 GiB, 1.09 GiB anonymous. The 39754 one-use bit projection retired after signed validation by 39787.
+
+Issue all prefixes and verify original output presence without reference to any answer. Use 39465's exact persistent spelling and refill procedure including alias checks and ties. CPUjob four cores 6 GiB 164s. Expected .036 CPU-h and 2.2 GiB RSS, 3.2 GiB aggregate anonymous vs .014 CPU-h and 1.4 GiB anonymous minimum at measured 39465 costs after persistent reuse. No GPU.
+
+### 2026-12-12 · 39795 immutable output
+
+[Actual spellings and mixed prefixes](../../data/tmp/discovery_novel_convergence_20261212/emitted.json) 2717ec90e4153e74a0da0de2295e6757ec0894824019b3d8e08f2f4ee0b28461. All 2,283 earlier narrow output position lists reproduced exactly for writer-only and both priors, with log normalizers within 1e−12. 90,009 spellings, 735 invalid, 1,545 indexed and 3,234 new metric conflict checks, 8,207 exclusions. Ten rounds including refills, maximum held 26 for boundary ties. 92.53 scope CPU-s, 2.10 GiB RSS and 3.15 GiB anonymous.
+
+Grade on the same 2,283 exposed owners and 8,192 family draws as 39492. Require exact pre-existing catalogue and narrow credits. Report raw generation, new beyond 39020 plus actual H-shift 39503, incremental paid and firsts and group-specific ranking by independent class count. Adjust writer intervals jointly over all differences against narrow, restricted repricing and broad Structure. Adjust integrated intervals over all differences against catalogue and same-prior narrow separately for each panel. CPUjob two cores 5 GiB 97s. Forecast .012 CPU-h, 3.1 GiB RSS and 2.6 GiB aggregate anonymous vs .004 CPU-h and 1.25 GiB minimum for authenticated roster, merged identity checks and family draws. No GPU.
+
+### 2026-12-12 · 39817 paired development outcomes
+
+[Grade](../../data/tmp/discovery_novel_convergence_20261212/grade.json) d3813190965d949f41458f001cbdb432553e3abe213a8e855611d033ec50a04a. [Sparse verified contacts and credits](../../data/tmp/discovery_novel_convergence_20261212/grade.npz). All 2,283 baseline and narrow owner credits reproduced exactly. Checked 2,191 distinct physical spellings across 2,231 possible contacts, 12 empty keys. 638 metric contacts across all populations including visible catalogue rows. 25.20 scope CPU-s, RSS 2.55 GiB, 1.89 GiB sampled anonymous.
+
+| Development owners | Narrow offer | Wide offer | Wide new over 39020 + 39503 | Combined offers | Pair writer firsts / paid | New firsts / paid beyond 39020 + 39503 |
+|---|---:|---:|---:|---:|---:|---:|
+| Masked NP 97 | 30 | 84 | 34 | 87 | 30 / 52 | 5 / 17 |
+| Masked E180 141 | 3 | 4 | 1 | 92 | 2 / 3 | 0 / 1 |
+| Naturally unindexed 89 | 7 | 9 | 8 | 27 | 4 / 9 | 4 / 8 |
+
+All 84 NP and 9 natural contacts have two independent parent classes. 72 and 8 have three, 61 and 8 have five. Of 40 with no indexed formula, 8 were recovered. Natural offers were 5/29 MassBank, 3/38 GNPS, 1/22 E180. The historical union with earlier attempts covers 179/238. Relative to 39020 plus the larger unacquired H screen the increment is 18/238, not 35. The v13 archive already offered all but 4 of the 88 wide historical contacts. Two of these four remained additional beyond both older methods. The likely dependence of the 97-case NP sample on archive selection limits inference to genuinely novel chemistry.
+
+| Writer RR@25 | Masked NP 97 | NP outside earlier training contacts 69 | Masked E180 141 | Natural 89 |
+|---|---:|---:|---:|---:|
+| Narrow opportunity | .14122 | .15653 | .01520 | .05150 |
+| Reprice narrow only | .19753 | .21670 | .01520 | .05431 |
+| Wide Structure and precursor | .07061 | .07775 | .01560 | .03068 |
+| Add count | .15913 | .17750 | .01560 | .05143 |
+| Add ambiguity | .10083 | .11077 | .01520 | .02997 |
+| Add opportunity | .20700 | .23042 | .01520 | .05056 |
+| Add pair | .36470 | .40708 | .01507 | .05178 |
+| Add subset | .29403 | .34022 | .01520 | .04803 |
+
+Primary wide opportunity improved NP writer RR +.06579 [+.01033,+.12124], in the forecast interval. The better fixed contrast was the pair rule at +.22348 [+.10620,+.34077]. On NP outside, +.25055 [+.10560,+.39551]. Wide pair improved all historical masked writer RR to .15757, +.09101 [+.03730,+.14472]. On natural, +.00028 [−.00371,+.00426]. Intervals use simultaneous 95% family bands within each panel. The pair treatment adds both the number of unordered pairs and their sibling discounts. This comparison does not separate them. Candidate multiplicity alone poses an ambiguity. Widening with no support prior reduced NP RR to .07061.
+
+Integrated with actual catalogue at TRAIN constant exposure, pair historical .31241 vs .31005, +.00236 [+.00039,+.00433], outside +.00229 [+.00026,+.00432]. No new historical firsts. NP writer .36470 reduced to .04249 under catalogue competition. At .15 exposure, historical .31560 (+.00555 [−.00012,+.01121]) and one additional first. Prospective all .53073 vs .52844, +.00229 [−.00198,+.00656] at TRAIN, −.00247 [−.00715,+.00222] at .15. On the 738 tims observations −.00073 [−.00188,+.00043] and −.00651 [−.00955,−.00347]. Global odds alone do not close the large source selection gap on these exposures. All eight rules saw the same outcomes simultaneously. No claim of board or novel-family transfer.

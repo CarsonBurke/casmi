@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-convergence
-status: running
-result: unknown
+status: completed
+result: "39767 clear incremental masked NP n24 H-only conditional RR .536 effective parent count vs .453 raw vs .419 incumbent. Log margin +.501 [.184,.818]. Natural n5 .023 vs .419 incumbent."
 topics: generation, inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/analog_memory_convergence.py
 scratch: data/tmp/discovery_analog_raw_20261212/convergence/
@@ -32,3 +32,19 @@ CPU first check fixtures 1 CPU 3 GiB 44s .003 CPU-h RSS .95 GiB vs .001 CPU-h .5
 [39742 remaining owners](../../data/tmp/discovery_analog_raw_20261212/convergence/remainder/receipt.json) 0d561f93a6c0d5104818da05030dd43fac8e7172048e89b6d840b28ef0be36c7. 20.22 CPU-s RSS 3.65 GiB anonymous 1.26 GiB. 8.92s for 830,595 further certifications with 114,275 additional persisted records. The forecast extrapolated too much of the profile's compile cost. Across all owners 1,097,848 probes led to 1,046,392 certified placements, 702,409 distinct parent-to-drawing pairs and 709,526 supporting pairs, of which 696,694 (98.19%) share at least one *other* coarse screen tag. Coarse estimates therefore cannot generally be counted as unique convergence. There are 99,484 recipient DB positions with at least one certified incoming path after removing the target slot, 285,806 emitted H positions all have one or more. Positive parent count is a structural certificate claim for the matched path only. The six-hop index is a necessary screen and the density correction remains an approximation.
 
 Postgrade. Compare against the top wrong **H** within formula on 39503, separated from catalogue competition. Report all same-formula pair credit, log-likelihood slope at frozen H prices and raw versus density-adjusted convergence margin. Compare true H firsts and plausible H rivals on strict indexed firsts. Separately compare strict indexed targets removed from their own exposure and the top live H approach on a fixed list. For that specific comparison remove the listed donor from the H candidate's exact parent count too. This cannot simulate a change in earlier retrieval, rerank affected proposals or support a density-adjusted effect under deletion. Include only raw matched count for the removed comparison. Family simultaneous intervals, no tuning or price intervention. CPUjob 2 CPUs 4 GiB 53s .004 CPU-h RSS 1.8 GiB, anonymous 1 GiB vs .0015 CPU-h .65 GiB framework and .4 GiB verified signatures. CPU only.
+
+### 2026-12-12: 39767 interpretation
+
+[Postgrade](../../data/tmp/discovery_analog_raw_20261212/convergence/grade.json) a5589f72e600a5bb01045e8dfb478b633233d3bc963110002f64fbb4f9ffc940. 5.46 CPU-s RSS 1.13 GiB anonymous .64 GiB. Effective parent count e solves e(e−1)/2 = sum(1/J) over unordered pairs of certified parents. J counts all shared distinct tags, including the current candidate. Remote pairs are supporting parents that cannot be joined to each other via any certified directed move in this screened graph. Density-adjusted means log e minus log(1 + mean additional multiplicity of the parents' other offspring). Compare truth against the highest-priced other H candidate of that same formula. RR is restricted to surviving H offers of that formula. Every reached query has a competitor. Clear NP is the original historical outside subset, not a new blind holdout. Clear incremental also excludes offers already reached by the earlier completion source.
+
+| H retained | Owners | Families | True/rival mean parent count | True/rival mean effective | RR count | RR effective | RR 39503 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| NP | 50 | 33 | 7.82 / 5.04 | 4.64 / 2.62 | .508 | .563 | .534 |
+| Clear NP | 33 | 25 | 7.58 / 5.03 | 4.32 / 2.47 | .515 | .579 | .509 |
+| Clear incremental NP | 24 | 19 | 7.25 / 5.21 | 3.85 / 2.38 | .453 | .536 | .419 |
+| E180 | 46 | 42 | 2.63 / 2.52 | 1.85 / 1.70 | .176 | .199 | .614 |
+| Natural | 5 | 5 | 1.40 / 1.20 | 1.17 / 1.12 | .017 | .023 | .419 |
+
+Across all retained NP, mean truth log count advantage +.500 [.227,.773], log effective +.550 [.311,.789], density-adjusted +.463 [.203,.723]. Expected .15 attenuation failed. Mean log(1+remote pairs) advantage +1.189 [.654,1.724]. On the 24 clear incremental NP the corresponding advantages are +.469 [.062,.877], +.501 [.184,.818], +.430 [.137,.723] and +1.074 [.422,1.726]. Twenty have at least five parents. Only one has a rank-zero parent. Exact remote parent pairs 341/695 for true answers versus 106/442 among top-priced rivals. Predictions of greater-than-half shared siblings and weaker count on natural held. Within-cohort simultaneous 95% intervals across contrasts for each metric using family bootstrap. The claims concern fixed retained sets, and any mass left below the retrieval threshold is unmeasured. The stored field called last16_support refers to any rank after the first 16.
+
+Among 12 clear NP H firsts versus 236 strict historical listed firsts with some H offer, effective and remote scores yield .934 and .936 unpaired AUC for H-first plausibility. Only one natural H first exists. E180's held log-likelihood slope for log effective is −.104 [−.206,−.002]. This undermines a global count boost. Of 1,163 strict prospective listed targets with an opposing H product in the same formula, 654 generate that rival directly and 435 erase its only parent when withheld. Of the 420 listed targets with their own incoming signal, the post-removal count wins at .577 with ties split. Conditional on both still supported this falls to .534 on 381. Exposure and neighborhood density differ markedly. No submitted-gain inference. The next step is selective source arbitration with a credible null and natural controls.

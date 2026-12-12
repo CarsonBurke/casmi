@@ -31,3 +31,21 @@ Failure locus: training-signal. Holding out a selected catalogue alternative cha
 [39692](../experiments/2026-12-12_discovery_rel-source-utility.md) fitted the loss from each opposing candidate crossing the true answer in other exposed historical family folds. Twelve of 41 masked firsts were restored and six indexed firsts lost on net. Historical 85/15 rose .00253 [−.00470,.00976] simultaneous. Training weighted by the lower TRAIN prevalence recovered only one masked first and gained .00403 by protecting indexed ranks. Only aggregate diagnostics were retained.
 
 Failure locus: comparison. Source-specific evidence enables occasional overrides, yet uncertain prevalence changes whether these are worth the indexed losses. The diagnostic used observed historical labels in training folds and cannot establish unseen performance or price any production candidates. It leaves the gap between synthetic and real training exposure unresolved.
+
+### 2026-12-12: Actual FIT contact supervision
+
+[rel-fit-h](../experiments/2026-12-12_discovery_rel-fit-h.md) uses inverse edits of labelled FIT structures to count all viable parental opportunities under a counterfactual catalogue omission. Compare with naturally unindexed positives and untouched control populations. The legal inverse identifies training labels independently of any proposal ranking.
+
+Failure locus: pending
+
+### 2026-12-12: Coverage after deleting a known answer
+
+[39819 and 39832](../experiments/2026-12-12_discovery_rel-fit-h.md) recover an exact legal FIT H donor at the measured gate for 363 genuinely absent owners and 25,301 synthetic omissions. Among these, multiple-support frequency .264 vs .473 distinguishes missingness mechanisms. The labels make a family-independent test of training-signal transport possible.
+
+Failure locus: inputs. Even the full supplied formula contains eligible parents for only 430/1,790 natural targets. The contact mechanism alone cannot teach recovery of the rest. Reach leaves price and displacement unresolved.
+
+### 2026-12-12: Factor availability and donor choice before generation
+
+[rel-fit-contact](../experiments/2026-12-12_discovery_rel-fit-contact.md) learns from genuinely absent cases, counterfactual omissions and their untouched indexed controls on independently priced measurement menus. Compare which features transport through real absence before writing any products.
+
+Failure locus: pending

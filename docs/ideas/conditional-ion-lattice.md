@@ -68,3 +68,9 @@ Failure locus: none
 [Physical isotope paths](../experiments/2026-12-12_discovery_path-isotope.md) compare ambiguity of real K1/K2 isotope, H-transfer and carrier explanations under ideal product and precursor calibration, then recover displaced support from the alternative measured channels.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional isotope and mass resolution on the actual TRAIN path support
+
+[39838](../experiments/2026-12-12_discovery_path-isotope.md) found that exact composition and isotope count still leave .18182 path-selection error on matched candidate-peaks under uniform physical paths. Resolving the heavy split recovers .03382 on heavy parents and .000031 over all peaks. In the current 9,075,427 offers only 4,814 admit another measured precursor channel. An optimistic coherent carrier change gains 8,830 supported candidate-peaks of 445.8 million. These findings are about single-peak ambiguity after the measured retrieval rule. They leave open cross-peak routing, exposure versus accidental matches and alternate support in earlier retrieval.
+
+Failure locus: inputs

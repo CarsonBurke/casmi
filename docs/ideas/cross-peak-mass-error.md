@@ -49,3 +49,9 @@ Failure locus: objective (unweighted `k<=3` graph-cut mass comb on CHO-rich spec
 [Charge calibration](../experiments/2026-12-12_discovery_charge-calibration.md) tests recurring products and exact losses as anchors before chemical ranking instead of recalibrating a frozen set of graph cuts.
 
 Failure locus: pending
+
+### 2026-12-12: Cross-formula measurements and sign control
+
+[39760 and 39765](../experiments/2026-12-12_discovery_charge-calibration.md) measured 1.811→1.771 ppm median absolute precursor error on 1,297 historical timsTOF scans with recurring drift correction, versus 1.547 ppm from a small CHNO mass grid. On 109 heavy historical scans .087→.659 ppm. These are discrepancies to the nominal declared precursor. An ion inferred from the query formula during public data curation can be immune to measured product drift.
+
+Failure locus: inputs

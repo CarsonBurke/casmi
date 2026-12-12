@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: fit-routes-bridge
-status: running
-result: unknown
+status: completed
+result: "39793 and 39812 verified 9,075,427 raw FIT placements on 90,896 carrier rows. 115,540,167 K1 matches with 5,264,634 exact reuses. No graph corrections required on 1,799,298 novel drawings."
 topics: inverse, architecture, formula-adduct
 code: scripts/discovery/fit_routes_bridge*.py
 scratch: data/tmp/discovery_fit_routes_bridge_20261212
@@ -22,3 +22,11 @@ Predict 100–135k virtual rows, 1–4M novel structures, >40% positions reused 
 39523 found the empty-prefix identity needs one zero offset. 39526 passed three graph/intervention fixtures. 39531 opened only physical FIT source fields in 6.89s. Of 32,768 known + one targeted discrepancy in a physical tile sample, 19,493 were MolStore hits. 3,596,355 mask words in 70,557,304 issued bytes. K1 coverage, endpoint identities and signed raw memberships exact on all common drawings. Comparing direct K2 against prefix-assisted K2 across all 389,980 ring rows found zero changes. Native witness SID 19,548,573 required one certified correction, exactly the previously identified false bridge. 96,060 positions across two 384-owner FIT slices carried exactly 1,322,337 original events between the shared and virtual paths. Both slices retained every original carrier. Altered heavy isotope and carrier branches covered by synthetic tests. 12.10 CPU-s 2.59 GiB RSS 1.15 GiB anonymous. 39585 passed four fixtures including independent projection, byte and exposure transport, no-cache source, K2 parity, signed load and mutation rejection.
 
 Full issuance only on a label-isolated fit-routes-menu receipt and the 70,902 existing FIT measurement arrays. Estimate 100–170 CPU-s (.047 CPU-h), 4–6 GiB mapped RSS, 2.1 GiB anonymous vs ~7 CPU-s authenticated original K1, ≤35 CPU-s sorted mask gather for 1–4M additional graphs, ~25 CPU-s graph calculations, ~25 CPU-s physical alignment and ≥.35 CPU-s/GB signing. Temporary prefix spans only through graph completion. Four CPUs, 8 GiB, 264s cap including cold sparse page variance. Output ~7 GiB active K1/sites, ~1 GiB temporary auxiliary novel K2 coordinates. Read verification 3 CPUs 5 GiB 71s .005 CPU-h 3.4 GiB RSS 2.6 anonymous vs read-only physical sources and one 96-tuple virtual copy. Opaque device staging only after all hashes, menu, ownership and immutability checks. No standalone GPU jobs.
+
+### 2026-12-12 · Signed raw FIT projection
+
+39686 passed four fixtures after strengthening virtual coverage against multiplicity wraparound. [39793 receipt](../../data/tmp/discovery_fit_routes_bridge_20261212/issue/receipt.json) binds menu 076c1962 from 39785 and the FIT acquisition order. Pass `d0a1bca582274c2208c45a53e8f5aa2ca005b5877e5adfb39911459f4d54e038` to `fit_routes_bridge.load`. Of 5,719,427 distinct drawings, 1,799,298 were absent on the old FIT axis. 1,010,700 of those had a stored mask prefix. No certified false bridge was encountered on this menu. Stored 55,175,024 bridge rows across all drawings and 29,688,612 ring rows for the newly covered subset.
+
+All 9,075,427 active placements survived the carrier transport. 5,264,634 had identical prior physical coordinates and events. 88,459 had a changed adduct in at least one scan, 9,890 had a heavy-isotope intervention. The 70,902 owners needed 90,896 virtual rows, below the predicted 100–135k. 8,154,227 placements had at least one K1 match, with 115,540,167 events and maximum 321. No label joins or score reads.
+
+[39793 issue](../../data/tmp/discovery_fit_routes_bridge_20261212/issue.log) took 86.92 CPU-s and 63.71s internal elapsed. Mapped RSS 7.45 GiB exceeded the estimate during the sorted 5.19 GB file-backed prefix stage plus output. Anonymous peak 1.58 GiB. The complete release is 6,646,147,055 bytes including new ring coordinates and prior lookup. [39812 verification](../../data/tmp/discovery_fit_routes_bridge_20261212/verify.log) loaded the 5,828,604,231-byte scoring axis in 4.22s with three workers, checked both companion columns, 10.30 CPU-s, 2.50 GiB RSS, 1.51 GiB anonymous. Companion K2 lookup by `fit_routes_bridge.novel` and `fit_routes_bridge.reused`.

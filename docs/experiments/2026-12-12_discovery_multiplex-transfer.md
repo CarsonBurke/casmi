@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: multiplex-transfer
-status: running
-result: unknown
+status: completed
+result: "39853 isolated GNPS sets explain .3824 vs .1176 product intensity on 1,189 matched ambiguous sets, Δ+.2649 ±.0186 clustered SE. Same-source reciprocal swaps Δ+.0578 ±.0314 on 41 pairs. No protected comparison."
 topics: inverse, training-recipe, data-sources, shortcut-leakage
 code: scripts/discovery/multiplex_custody.py
 scratch: data/tmp/discovery_multiplex_transfer_20261212/
@@ -54,3 +54,30 @@ Determine whether a deposited isomer set has physical support using the followin
 Hold answers and comparisons apart. For an external *assay-only* control, get catalogue representatives of identical neutral composition from the first max(32,4×member count) deterministically ordered positions per formula. Reject radical and unresolved drawings and every skeleton anywhere in the complete library. Match one-to-one by Morgan2 active bit count with Tanimoto as tiebreak. Require a full alternative for every label of the native set, keeping cardinality exact and assigning shared labels consistently across measurements. No public alternatives supply training supervision. For the alternative same-source assay, pair deposited sets with identical composition, cardinality and carrier on disjoint ownership components and evaluate the full reciprocal contrast. Report coverage for each estimator. Keep scores on singletons, multisets and multiple chromatographic peaks distinct. A precise hit can demonstrate compatibility, with no proof of definitive molecular identity.
 
 Prior [bridge work](2026-12-12_discovery_ion-bridge.md) provides native graph and measured hit access. Select only existing, licensed graph and formula addresses. Profile the first actual 1/32 of incidence work and reuse it. Estimates 18–36 CPU-s and 4.5 GiB mapped RSS / 1.3 GiB anonymous, against 5 CPU-s/.55 GiB anonymous floor for indexed sparse chemistry, random DB fetches, authenticated hashes, Numba and exact matching. CPU-only 3 threads 7 GiB 84s allowing random IO. Fixtures 1 CPU 3 GiB 29s, estimate 6 CPU-s .7 GiB vs imports ~2 CPU-s .35 GiB. H2, protected answers and query files remain inaccessible.
+
+### 2026-12-12 · Additional public custody diagnostic
+
+[39679 sign disagreement](2026-12-12_discovery_carrier-polarity.md) and [39595 changed acquisition support](2026-12-12_discovery_deployment-measurements.md) leave two uncertainties for the earlier contamination screen. Before a mechanism study, repeat exact mirror and processed-subset contact checks in both orientations without partitioning by reported mode against all public native records, changed positive lists and omitted acquisitions. Include non-candidate contributors in every eligible recording group. Compare each measured event once per candidate set, removing only the internal acquisition itself by identity. Require an independent sterile receipt or veto any impacted components from later work. No role expansion, no query metadata beyond the approved anonymous observation stream. Predict 0–10 new acquisition contacts. The lead approved a score-free residual diagnostic. Estimate 21–36 CPU-s (.010 CPU-h), 4.3 GiB mapped RSS and 1.1 GiB anonymous on 2 CPUs 6 GiB cap 78s. Floor 13 CPU-s and .45 GiB anonymous for authenticated streaming and the positional index. No GPU. Test two-direction contact and self-event handling with synthetic fixtures on 1 CPU 3 GiB 31s, 6 CPU-s .55 GiB vs imports 2 CPU-s .3 GiB.
+
+### 2026-12-12 · 39822 original and opposite-sign exclusion
+
+39820 orientation fixture passed. [39822](../../data/tmp/discovery_multiplex_transfer_20261212/residual.json) SHA `da714bc3a75d948fe4f091b25e530a8bc04c38ae076ca3f6f2891f9a34187d7c`. Across 6,375 physical siblings (2,933 distinct including two additional held-out contributors in 1,909 assignment components), unpartitioned contact screening checked 7,650,141 native, 114,522 omitted and 1,833,058 changed-original pairs under both directions. Zero contacts of either orientation on all three. No change to the isolated role. 24.45 CPU-s, 5.27 GiB mapped RSS and .82 GiB anonymous. For the registered assay include one full digest over the 23.25 GB native Morgan axis for positional authentication and 5.5 GB for canonical spellings. This adds 18–26 CPU-s against a floor of 10 CPU-s at 3 GB/s sequential read. Total estimate 36–62 CPU-s and 5.6 GiB mapped RSS / 1.35 GiB anonymous with 3 CPU 7 GiB cap 117s. Do not recompute any per-structure descriptors.
+
+### 2026-12-12 · 39853 isolated chemical support
+
+39851 matched controls, reciprocal composition and repeated-hit fixtures passed. [39853](../../data/tmp/discovery_multiplex_transfer_20261212/assay.json) SHA `6ee2b026867ec6b5c868e886daf3d83b65ceffff0809273b17b0fb8793b6b24e`. Complete archived structure, graph and observed ion support on all 2,931 acquisitions and 4,113 candidate labels. Of 51,529 distinct first-window public alternatives, 51,253 remained after skeleton exclusion, radical and availability checks. One-to-one matching per exact composition yielded 3,447 eligible identities, 2,159 with identical Morgan2 bit count, median gap 0, p95 6, mean .1862 Tanimoto. Only acquisitions with alternatives for every proposed label enter the comparison. Each spectrum contributes once. Entries below are mean fractions of product-ion intensity supported by the best member after excluding a 1.6 Da parent interval. Standard errors use the 39276 chemistry and acquisition units. Wins split ties equally. Background correction subtracts the mean difference at ±3 tolerances.
+
+| Cohort | Observations | Units | Deposited | Alternative | Difference ± SE | Corrected | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Public alternative | 2,813 | 1,101 | .4148 | .0917 | +.3231 ±.0129 | +.3228 | .8128 |
+| Singleton | 1,624 | 752 | .4385 | .0728 | +.3657 ±.0167 | +.3644 | .8627 |
+| Multiple labels | 1,189 | 412 | .3824 | .1176 | +.2649 ±.0186 | +.2659 | .7447 |
+| Multiple labels, zero listed isobaric peaks | 504 | 254 | .3570 | .1103 | +.2467 ±.0249 | +.2496 | .7321 |
+| Multiple labels, one listed peak | 383 | 175 | .4068 | .1326 | +.2742 ±.0258 | +.2727 | .7689 |
+| Multiple labels, several listed peaks | 302 | 112 | .3939 | .1105 | +.2834 ±.0356 | +.2846 | .7351 |
+| N-free | 242 | 91 | .4608 | .1385 | +.3223 ±.0482 | +.3222 | .7831 |
+| Reciprocal same-source pairs | 128 | 92 | .5609 | .3831 | +.1779 ±.0280 | +.1768 | .6992 |
+| Reciprocal singleton pairs | 87 | 70 | .6198 | .3853 | +.2345 ±.0338 | +.2338 | .7356 |
+| Reciprocal multiple-label pairs | 41 | 25 | .4361 | .3783 | +.0578 ±.0314 | +.0559 | .6220 |
+
+For the multi-label sets, union support .3852, mean-member support .3657 and all-member support .3456. The corresponding public controls are .1248, .0655 and .0246. A large part of the compatible signal belongs to every interpretation. Since the alternatives are only matched on formula, bit count and cardinality, they can differ in the number of available cuts or likelihood of forming unmeasured products. The same-source reciprocal comparison cancels much of the static chemistry but retains only 41 multi-label pairs and 25 chemistry units. Neither observation proves a particular deposited drawing. The [next diagnostic](2026-12-12_discovery_multiplex-gradient.md) asks whether evidence from ambiguous acquisitions helps transfer to independent single-label measurements. 24.83 total CPU-s, 3.84 GiB RSS and .88 GiB anonymous. Real 199-row incidence sample .0080 CPU-s, remainder .0450 CPU-s. No training, inference or protected comparisons from this measurement.

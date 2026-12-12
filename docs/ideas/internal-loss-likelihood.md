@@ -19,3 +19,9 @@ If a bond can shed a distinctive substituent from many larger fragments, the spa
 [Internal loss](../experiments/2026-12-12_discovery_internal-loss.md) compares conditioning the primary and two-edge mechanism on the loss direction with a dedicated probability for a witnessed internal transition. Use the same chemical state at the endpoint throughout.
 
 Failure locus: pending
+
+### 2026-12-12: Internal likelihood at 39724
+
+[39802–03](../experiments/2026-12-12_discovery_internal-loss.md) raw +.00724 and historical −.00682, both simultaneous intervals include zero. Strong effects of removing or reversing observations at fixed weights. On 14,524 supplied rival pairs tied on assignment coverage, 82% also have identical sets of internal features ignoring direction. Exact endpoint and ion-pair identities remain unresolved.
+
+Failure locus: inputs
