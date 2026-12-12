@@ -17,3 +17,15 @@ Learn to discriminate the true alternative from every strong incumbent on its ow
 [Challenger stress](../experiments/2026-12-12_discovery_challenger-stress.md) tests frozen endpoint and retrieval competitions on exposed archives.
 
 Failure locus: pending.
+
+### 2026-12-12: Challenger stress 41475–80, 41489–92
+
+[Paid-tail challenger results](../experiments/2026-12-12_discovery_challenger-stress.md) show equal-budget v13 prefixes beat frozen challenger favorites on W1, H1 and NP500. Source-only gains on H1 and NP500 match their extreme membership selection. Compare richer physical evidence directly on the incumbent top 15.
+
+Failure locus: inputs. The particular retrieval and atom reader logits lose much of their standalone information conditional on incumbent rank, gap, source and formula. A linear conditional choice fit and exposed owner panels leave nonlinear and genuinely shifted comparisons unresolved.
+
+### 2026-12-12: Literal K2 and recurrent assignments against the incumbent
+
+[Exchange on H1 and NP500](../experiments/2026-12-12_discovery_atom-literal-two.md) uses all native positions before limiting the contest to v13's top 15. Isolate the value of the feedback assignment when the choice set is fixed.
+
+Failure locus: pending.
