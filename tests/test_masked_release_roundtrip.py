@@ -34,6 +34,7 @@ def _release(root, support, guesses, checkpoint, *, writer=None):
         max_queries=None,
         max_candidates=608,
         isorefine_max_candidates=32,
+        disable_alt_hyps=False,
     )
     _save(
         root / "digests.json",
@@ -63,17 +64,21 @@ def _release(root, support, guesses, checkpoint, *, writer=None):
             n_c3_total=table["is_c3"].sum(),
             n_empty_support=len(empty),
             max_slate_size=max(map(len, support.values())),
-            n_writer_added=int(bool(writer)),
-            checkpoint_meta=dict(used_ema=True, step=9, effective_k_total=640),
+            **({"n_writer_added": 1} if writer else {}),
+            n_alt_pass1=4,
+            device="cuda",
+            amp_dtype="torch.bfloat16",
+            checkpoint_meta=dict(used_ema=True, step=9, effective_k_total=640, max_scans_per_bag=4, max_templates=8),
         ),
     )
     _save(
         root / "release.json",
         dict(
-            version=1,
+            version=replay.contract.VERSION,
             files={name: replay.sha(root / name) for name in replay.FILES},
             stack=_hash("same source"),
-            assets={"common": _hash("same assets")},
+            assets={key: _hash(key) for key in replay.contract.ASSETS},
+            writer=writer,
             checkpoint=checkpoint,
         ),
     )

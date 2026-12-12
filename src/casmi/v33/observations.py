@@ -121,17 +121,34 @@ def checkpoint(ck):
     if policy is None:
         _require(evidence is None, "lost checkpoint policy")
         return None
-    _require(policy == PROFILE and isinstance(evidence, dict), "missing training proof")
+    _require(policy == PROFILE, "missing training proof")
+    verify_training_proof(evidence)
+    _require(evidence["reach_manifest"] == ck.get("reach_manifest_sha256"), "changed fit lineage")
+    return evidence
+
+
+def verify_training_proof(evidence):
+    """Verify the proof saved in the checkpoint and copied into raw replay reports."""
+    _require(isinstance(evidence, dict), "missing training proof")
     b = evidence.get("binding")
     verify_fit(b, selection=b.get("scan_selection") if isinstance(b, dict) else None)
     _require(
         evidence.get("guard") == GUARD
-        and evidence.get("reach_manifest") == ck.get("reach_manifest_sha256")
-        and re.fullmatch("[0-9a-f]{64}", str(evidence.get("reach_manifest"))),
+        and isinstance(evidence.get("reach_manifest"), str)
+        and re.fullmatch("[0-9a-f]{64}", evidence["reach_manifest"]),
         "changed fit lineage",
     )
     verify_support(evidence["nonzero"], b["disable_alt_hyps"])
-    return evidence
+
+
+def verify_recipe(proof, trained):
+    _require(
+        all(
+            proof[k] == trained["binding"][k]
+            for k in ("profile", "reference", "disable_alt_hyps", "scan_selection")
+        ),
+        "serving recipe differs from training",
+    )
 
 
 def runtime(args, checkpoint_meta, capture):
@@ -173,13 +190,7 @@ def runtime(args, checkpoint_meta, capture):
         scan_selection=args.scan_selection,
     )
     if trained:
-        _require(
-            all(
-                proof[k] == trained["binding"][k]
-                for k in ("profile", "reference", "disable_alt_hyps", "scan_selection")
-            ),
-            "serving recipe differs from training",
-        )
+        verify_recipe(proof, trained)
     check_assets(args.spec2fp_ckpt, args.reflib_v2, training=training)
     return proof
 

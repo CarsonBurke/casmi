@@ -21,10 +21,13 @@ from casmi.eval import cumulative
 from casmi.eval.replay import paired, require, roster
 from casmi.eval.screen import anchors
 from casmi.eval.transfer import checked
+from casmi.receipt import write
 from casmi.usage import process
 from casmi.v33.isorefine_policy import POLICIES as ISOREFINE_POLICIES
 from casmi.v33.isorefine_policy import check_sampling
-from casmi.v33.precursor_policy import check_precursor_policy
+from scripts.v33 import masked_contract as contract
+from scripts.v33.masked_contract import FILES as FILES
+from scripts.v33.masked_contract import sha as sha
 from scripts.v33.masked_policy import DATASET, ROOT, alias_keys, opaque, population
 
 INPUTS = ROOT / "inputs"
@@ -33,62 +36,18 @@ PINS = {
     "exclusions_sha256": "74f36871c7280585c70f9c87b122a4921c6fc2626ae96fd768bfc668cf10bf2f",
     "catalogue_exclusions_sha256": "701d07a6beaff50040b18312e723a5a8146fac656841cfd259c435bf3bdd9f63",
 }
-FILES = ("digests.json", "report.json", "submission.csv", "digests.support.parquet")
 N = 845
 WRITER = Path("data/tmp/discovery_20261211/raw-v5-offers")
 WRITER_SHA = "bc7e722b36bea61ad8dd2b40dcf9bfd04816b0324f89cfc1764ecb4f08fb0998"
 
 
-def sha(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def _registration():
+    return contract.Registration(size=N, pins=PINS, writer_sha=WRITER_SHA)
 
 
-def validate(
-    digest: dict, report: dict, ids: list[str], ckpt_sha: str, *, scan_selection: str | None = None,
-    disable_alt_hyps: bool = False, isorefine_sampling: str | None = None,
-) -> None:
-    p = digest["provenance"]
-    require(p.get("writer_offers_sha256") in (None, WRITER_SHA), "unregistered writer")
-    require(all(p[k] == v for k, v in PINS.items()), "changed raw acquisitions or exclusions")
-    require(p["checkpoint_sha256"] == ckpt_sha, "checkpoint changed")
-    require(digest["version"] == 1 and digest["assembly_only"] is False, "incomplete scoring")
-    require(
-        digest["roster"] == list(digest["digests"]) == ids
-        and len(set(ids)) == N
-        and all(re.fullmatch("[0-9a-f]{64}", v) for v in digest["digests"].values()),
-        "changed or incomplete query roster",
-    )
-    cfg = p["policy"]
-    check_precursor_policy(disable_alt_hyps, cfg, report)
-    check_sampling(isorefine_sampling, cfg, report, len(ids))
-    require(
-        scan_selection in (None, "coverage-v1")
-        and cfg.get("scan_selection") == report.get("scan_selection") == scan_selection,
-        "different scan selection",
-    )
-    require(
-        cfg["strict_no_failsafe"]
-        and cfg["pin_ppm_cal"]
-        and not cfg["no_ema"]
-        and cfg["max_queries"] is None
-        and cfg["max_candidates"] == 608
-        and cfg["isorefine_max_candidates"] == 32,
-        "different serving recipe",
-    )
-    meta = report["checkpoint_meta"]
-    require(
-        meta["used_ema"] and (meta["step"] or 0) > 0 and meta["effective_k_total"] >= 640,
-        "require a trained full-slate EMA",
-    )
-    require(
-        report["n_queries"] == len(ids)
-        and report["n_templates_total"] > 0
-        and report["assembly_only"] is False
-        and report["errors"] == []
-        and all(report[k] == 0 for k in ("n_deadline_skips", "n_fallbacks", "n_fp32_fallbacks")),
-        "degraded inference",
-    )
+def validate(digest, report, ids, ckpt_sha, **options):
+    """Check producer metadata without reading predictions or labels."""
+    _registration().validate(digest, report, ids, ckpt_sha, **options)
 
 
 def command(
@@ -97,10 +56,11 @@ def command(
 ) -> tuple[list[str], list[str]]:
     from scripts.kaggle import run_v33_gate2_replay as gate
 
+    require(type(disable_alt_hyps) is bool, "invalid precursor option")
     raw = checked(INPUTS / "test.parquet", PINS["test_sha256"])
     refs = checked(INPUTS / "references.json", PINS["exclusions_sha256"])
     mask = checked(INPUTS / "catalogue.json", PINS["catalogue_exclusions_sha256"])
-    ids = json.loads(refs.read_bytes())["roster"]
+    ids = contract.load(refs.read_bytes())["roster"]
     cli = gate._v33_cli_args(
         DATASET,
         gate._resolve_templates_store(DATASET, None),
@@ -174,13 +134,10 @@ def issue(
     disable_alt_hyps: bool = False, isorefine_sampling: str | None = None,
 ) -> dict:
     from scripts.kaggle import run_v33_gate2_replay as gate
+    from scripts.kaggle import run_v33_serve as runner
 
+    require(type(writer) is bool, "invalid writer option")
     ckpt = ckpt.resolve(strict=True)
-    ckpt_sha = sha(ckpt)
-    require(
-        ckpt_sha != "658d4cbbe5ac932845608634eff4e5011409bde87aba82e2043d33f2b91b18b2",
-        "the staging fixture is untrained",
-    )
     cli, ids = command(
         ckpt, out, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
         isorefine_sampling=isorefine_sampling,
@@ -188,78 +145,34 @@ def issue(
     if writer:
         checked(WRITER / "receipt.json", WRITER_SHA)
         cli.extend(["--writer-offers", str(WRITER)])
-    runner = Path("scripts/kaggle/run_v33_serve.py")
-    stack = [runner, Path(gate.__file__), Path(__file__), *Path("src/casmi").rglob("*.py")]
-    stack = sorted(set(path.resolve() for path in stack))
-    dependencies = [
-        Path(cli[cli.index(arg) + 1])
-        for arg in (
-            "--spec2fp-ckpt",
-            "--brics-index",
-            "--isorefine-ckpt",
-            "--isorefine-trunk-ckpt",
-            "--a1-priors",
+    args = runner.build_parser().parse_args(cli)
+    with contract.inventory(args) as inputs:
+        receipt = dict(version=contract.VERSION, writer=WRITER_SHA if writer else None, **inputs)
+        if scan_selection is not None:
+            receipt["scan_selection"] = scan_selection
+        if disable_alt_hyps:
+            receipt["disable_alt_hyps"] = True
+        if isorefine_sampling is not None:
+            receipt["isorefine_sampling"] = isorefine_sampling
+        out.mkdir(parents=True, exist_ok=False)
+        gate._run_replay_runner(
+            sys.executable, contract.SOURCE_ROOT / "src", Path(runner.__file__).resolve(), cli, out / "process",
         )
-    ]
-    before = {f: f.stat() for f in [ckpt, *stack, *dependencies]}
-    stack_sha = hashlib.sha256("".join(sha(f) for f in stack).encode()).hexdigest()
-    assets = {f.name: sha(f) for f in dependencies}
-    out.mkdir(parents=True, exist_ok=False)
-    gate._run_replay_runner(sys.executable, Path.cwd() / "src", runner.resolve(), cli, out / "process")
-    require(
-        all(
-            f.stat().st_mtime_ns == s.st_mtime_ns
-            and f.stat().st_ino == s.st_ino
-            and f.stat().st_size == s.st_size
-            for f, s in before.items()
-        ),
-        "serving inputs changed",
-    )
-    digest = json.loads((out / "digests.json").read_bytes())
-    report = json.loads((out / "report.json").read_bytes())
-    validate(
-        digest, report, ids, ckpt_sha, scan_selection=scan_selection, disable_alt_hyps=disable_alt_hyps,
-        isorefine_sampling=isorefine_sampling,
-    )
-    require(
-        digest["provenance"].get("writer_offers_sha256") == (WRITER_SHA if writer else None),
-        "unexpected writer assignment",
-    )
-    files = {k: sha(out / k) for k in FILES}
-    require(digest["support_sha256"] == files["digests.support.parquet"], "changed proposal census")
-    receipt = dict(version=1, files=files, stack=stack_sha, assets=assets, checkpoint=ckpt_sha)
-    if scan_selection is not None:
-        receipt["scan_selection"] = scan_selection
-    if disable_alt_hyps:
-        receipt["disable_alt_hyps"] = True
-    if isorefine_sampling is not None:
-        receipt["isorefine_sampling"] = isorefine_sampling
-    with (out / "release.json").open("x") as f:
-        json.dump(receipt, f, indent=2, allow_nan=False)
+    _registration().products(out, ids, receipt, issuing=True)
+    require(not (out / "release.json").exists(), "unexpected existing release")
+    write(out / "release.json", receipt)
     return receipt
 
 
 def score(panel: pl.DataFrame, support: pl.DataFrame, emitted: np.ndarray, empty: list[str]) -> dict:
     """Use canonical issued keys for rank. Padding and unreached truths contribute zero."""
+    contract.validate_support(support, panel["id"].to_list(), empty)
+    return _score_validated(panel, support, emitted, empty)
+
+
+def _score_validated(panel, support, emitted, empty):
     ids = panel["id"].to_list()
     require(emitted.shape == (len(ids), 25), "wrong number of guesses")
-    require(
-        dict(support.schema)
-        == {"id": pl.String, "source_key": pl.String, "mk": pl.String, "is_c3": pl.Boolean},
-        "invalid proposal schema",
-    )
-    missing = set(empty)
-    require(len(missing) == len(empty) and missing.issubset(ids), "invalid empty support")
-    require(
-        not any(support.null_count().row(0))
-        and support["id"].unique(maintain_order=True).to_list() == [i for i in ids if i not in missing],
-        "empty or missing proposal bag",
-    )
-    require(
-        support.n_unique(["id", "source_key"]) == support.height
-        and support["mk"].str.contains("^[A-Z]{14}$").all(),
-        "invalid proposal identities",
-    )
     blocked = [k.decode() for k in alias_keys(panel.filter(pl.col("masked_c3")))]
     leaked = support.filter(
         ~pl.col("is_c3") & (pl.col("mk").is_in(blocked) | pl.col("source_key").is_in(blocked))
@@ -290,47 +203,21 @@ def read_release(root: Path, panel: pl.DataFrame) -> dict:
     from casmi.chem import metric_keys
 
     raw = (root / "release.json").read_bytes()
-    receipt = json.loads(raw)
-    require(receipt["version"] == 1 and set(receipt["files"]) == set(FILES), "incomplete release")
-    paths = {k: checked(root / k, receipt["files"][k]) for k in FILES}
-    digest = json.loads(paths["digests.json"].read_bytes())
-    report = json.loads(paths["report.json"].read_bytes())
-    ids = panel["id"].to_list()
-    validate(
-        digest, report, ids, receipt["checkpoint"], scan_selection=receipt.get("scan_selection"),
-        disable_alt_hyps=receipt.get("disable_alt_hyps", False),
-        isorefine_sampling=receipt.get("isorefine_sampling"),
-    )
-    require(
-        digest["support_sha256"] == receipt["files"]["digests.support.parquet"], "changed proposal census"
-    )
-    support = pl.read_parquet(paths["digests.support.parquet"])
-    require(
-        support.height == report["n_cands_total"]
-        and support["is_c3"].sum() == report["n_c3_total"]
-        and report["n_empty_support"] == len(digest["empty_support"])
-        and (support["id"].value_counts()["count"].max() or 0) == report["max_slate_size"]
-        and report["max_slate_size"] <= report["checkpoint_meta"]["effective_k_total"],
-        "proposal census and report disagree",
-    )
-    csv = pl.read_csv(paths["submission.csv"], infer_schema=False)
-    require(
-        csv.columns == ["molecule_id", "smiles"] and csv["molecule_id"].to_list() == ids, "wrong CSV roster"
-    )
-    rows = csv["smiles"].str.split(";")
-    require(rows.null_count() == 0 and (rows.list.len() == 25).all(), "wrong CSV width")
+    receipt = contract.load(raw)
+    digest, report, support, rows, policy = _registration().products(root, panel["id"].to_list(), receipt)
     keys = (
         metric_keys(rows.explode(empty_as_null=False).to_list(), workers=grant())
         .astype("U14")
         .reshape(-1, 25)
     )
-    result = score(panel, support, keys, digest["empty_support"])
+    result = _score_validated(panel, support, keys, digest["empty_support"])
     require((root / "release.json").read_bytes() == raw, "receipt changed while grading")
     result.update(
         checkpoint=receipt["checkpoint"],
         receipt=hashlib.sha256(raw).hexdigest(),
-        policy=(digest["provenance"]["policy"], receipt["stack"], receipt["assets"]),
-        writer=digest["provenance"].get("writer_offers_sha256"),
+        policy=policy,
+        training_proof=report["checkpoint_meta"].get("observations"),
+        writer=receipt["writer"],
         n_writer_added=report.get("n_writer_added", 0),
         n_alt_pass1=report.get("n_alt_pass1"),
         isorefine_sampling=report.get("isorefine_sampling"),
@@ -343,16 +230,17 @@ def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFram
     """The only allowed change to support is appending unseen canonical writer keys."""
     cols = ["id", "mk"]
     # Keep the exact original order within each query, including aliases.
-    extra = offers.join(base, on=cols, how="anti")
+    extra = offers.join(base, on=cols, how="anti", maintain_order="left")
     # Number before filtering so interleaved additions cannot change tie order.
     slot = pl.int_range(pl.len()).over("id").alias("_slot")
     prefix = trial.with_columns(slot).join(extra, on=cols, how="anti", maintain_order="left")
     require(prefix.equals(base.with_columns(slot)), "writer displaced or changed a base candidate")
-    actual = trial.join(extra, on=cols, how="semi")
+    actual = trial.join(extra, on=cols, how="semi", maintain_order="left")
     require(
         added == actual.height == extra.height
         and actual["is_c3"].all()
-        and actual.select(cols).sort(cols).equals(extra.select(cols).sort(cols)),
+        and actual["source_key"].equals(actual["mk"])
+        and actual.select(cols).equals(extra.select(cols)),
         "writer candidates missing, duplicated or treated as catalogue hits",
     )
 
@@ -360,51 +248,51 @@ def check_expansion(base: pl.DataFrame, trial: pl.DataFrame, offers: pl.DataFram
 def verify_pair(
     c: dict, t: dict, writer_treatment: bool, *, scan_treatment: bool = False, precursor_treatment: bool = False,
     isorefine_treatment: bool = False,
-) -> None:
-    if isorefine_treatment:
-        policy, stack, assets = c["policy"]
-        before, after = ISOREFINE_POLICIES
-        for arm, assigned in ((c, before), (t, after)):
-            check_sampling(assigned, arm["policy"][0], arm, N)
-        ci, ti = c["isorefine_sampling"], t["isorefine_sampling"]
+) -> str:
+    """Check exactly one intervention and return its registered ledger label."""
+    same_weights = c["checkpoint"] == t["checkpoint"]
+    if same_weights:
+        require(c.get("training_proof") == t.get("training_proof"), "changed training proof")
+    if isorefine_treatment or precursor_treatment or scan_treatment:
+        policy, *inputs = c["policy"]
+        if isorefine_treatment:
+            label, name = "isorefine-acquisition-v1", "IsoRefine"
+            before, after = ISOREFINE_POLICIES
+            for arm, assigned in ((c, before), (t, after)):
+                check_sampling(assigned, arm["policy"][0], arm, N)
+            ci, ti = c["isorefine_sampling"], t["isorefine_sampling"]
+            require(
+                ci["queries"] == ti["queries"] and ci["inputs_sha256"] == ti["inputs_sha256"]
+                and c.get("n_alt_pass1") == t.get("n_alt_pass1"),
+                "IsoRefine intervention requires matched decoder inputs",
+            )
+            changed = dict(policy, isorefine_sampling=after)
+        elif precursor_treatment:
+            label, name = "declared-only", "precursor"
+            require(
+                policy.get("disable_alt_hyps") is False
+                and t["policy"][0].get("disable_alt_hyps") is True
+                and type(c.get("n_alt_pass1")) is int and c["n_alt_pass1"] > 0
+                and type(t.get("n_alt_pass1")) is int and t["n_alt_pass1"] == 0,
+                "precursor intervention requires removing raw alternatives",
+            )
+            changed = dict(policy, disable_alt_hyps=True)
+        else:
+            label, name = "coverage-v1", "scan"
+            require("scan_selection" not in policy, "scan intervention requires first-scans control")
+            changed = dict(policy, scan_selection=label)
         require(
-            not (writer_treatment or scan_treatment or precursor_treatment)
-            and t["policy"] == (dict(policy, isorefine_sampling=after), stack, assets)
-            and c["checkpoint"] == t["checkpoint"] and c["writer"] == t["writer"]
-            and ci["queries"] == ti["queries"] and ci["inputs_sha256"] == ti["inputs_sha256"],
-            "IsoRefine intervention requires matched decoder inputs and only the sampling policy may change",
+            sum((writer_treatment, scan_treatment, precursor_treatment, isorefine_treatment)) == 1
+            and same_weights and c["writer"] == t["writer"] and t["policy"] == (changed, *inputs),
+            f"{name} intervention requires identical weights, writer, assets and all other policies",
         )
-        return
-    if precursor_treatment:
-        policy, stack, assets = c["policy"]
-        require(
-            not writer_treatment
-            and not scan_treatment
-            and policy.get("disable_alt_hyps") is False
-            and t["policy"][0].get("disable_alt_hyps") is True
-            and t["policy"] == (dict(policy, disable_alt_hyps=True), stack, assets)
-            and c["checkpoint"] == t["checkpoint"]
-            and c["writer"] == t["writer"]
-            and (c.get("n_alt_pass1") or 0) > 0
-            and t.get("n_alt_pass1") == 0,
-            "precursor intervention requires the same weights and assets, changing only raw alternatives",
-        )
-        return
-    if scan_treatment:
-        policy, stack, assets = c["policy"]
-        require(
-            not writer_treatment
-            and "scan_selection" not in policy
-            and t["policy"] == (dict(policy, scan_selection="coverage-v1"), stack, assets)
-            and c["checkpoint"] == t["checkpoint"]
-            and c["writer"] == t["writer"],
-            "scan intervention requires identical weights, writer, assets and all other policies",
-        )
-        return
+        return label
     require(c["policy"] == t["policy"], "different serving policies or assets")
     if writer_treatment:
         require(
-            c["checkpoint"] == t["checkpoint"] and c["writer"] is None and t["writer"] == WRITER_SHA,
+            same_weights and c["writer"] is None and t["writer"] == WRITER_SHA
+            and c.get("isorefine_sampling") == t.get("isorefine_sampling")
+            and c.get("n_alt_pass1") == t.get("n_alt_pass1"),
             "writer intervention requires the same checkpoint and exactly one proposal change",
         )
         receipt = json.loads(checked(WRITER / "receipt.json", WRITER_SHA).read_bytes())
@@ -413,11 +301,12 @@ def verify_pair(
             {"molecule_id": "id", "metric_key": "mk"}
         )
         check_expansion(c["support"], t["support"], offers, t["n_writer_added"])
-    else:
-        require(
-            c["checkpoint"] != t["checkpoint"] and c["writer"] == t["writer"],
-            "checkpoint comparison requires different weights and identical proposal policy",
-        )
+        return "writer"
+    require(
+        not same_weights and c["writer"] == t["writer"],
+        "checkpoint comparison requires different weights and identical proposal policy",
+    )
+    return "weights"
 
 
 def compare(
@@ -428,7 +317,7 @@ def compare(
     exact = population(data)
     releases = {"control": read_release(control, exact), "trial": read_release(trial, exact)}
     c, t = releases.values()
-    verify_pair(
+    intervention = verify_pair(
         c, t, writer_treatment, scan_treatment=scan_treatment, precursor_treatment=precursor_treatment,
         isorefine_treatment=isorefine_treatment,
     )
@@ -439,13 +328,7 @@ def compare(
     families = panel["family"].to_numpy()[keep]
     masks = {k: mask[keep] for k, mask in cells.items()}
     require(np.array_equal(masks["c3"], masks["v13_C3"]), "wrong class mapping")
-    results = {
-        "intervention": (
-            "isorefine-acquisition-v1" if isorefine_treatment else
-            "declared-only" if precursor_treatment else
-            "coverage-v1" if scan_treatment else "writer" if writer_treatment else "weights"
-        )
-    }
+    results = {"intervention": intervention}
     for key in ("rr", "reach"):
         scores = {arm: v[key][order] for arm, v in releases.items()}
         entry = paired(families, masks, scores, [("trial", "control")], draws=8192)
