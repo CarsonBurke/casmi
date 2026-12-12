@@ -37,3 +37,15 @@ Failure locus: comparison. The exposure protocol deletes observed NP edges only 
 41949/50/52 mixed common-site bonus +.003035 exact W1, −.00327 H1 and +.00100 NP500. Counting distinct public parents caused substantial loss on NP500. Listed-only effects were all negative.
 
 Failure locus: objective. Aggregate site recurrence lacks a mechanism for location-specific chemistry. Multiple plausible placements across one scaffold can all benefit from the same popularity.
+
+### 2026-12-12: [Mobile index](../experiments/2026-12-12_discovery_series-portable.md)
+
+41960–66 295.67 MB for both directions. Exact parity on all 568880 forward positions and four self-excluded site indicators across 2014 W1 spellings.
+
+Failure locus: none. Local portability verification, no hosted timing or submission.
+
+### 2026-12-12: [Conflicting precursor rescue](../experiments/2026-12-12_discovery_series-rescue.md)
+
+41980 strict gate fired 26/845 historical, 1/1438 prospective. No paid gains. A relaxed head-only test cost firsts on both panels.
+
+Failure locus: inputs. A close declared mass match among many incidental candidates suppresses the gate. Correct incumbent structures sometimes need alternative adducts or tolerate large measurement residuals.
