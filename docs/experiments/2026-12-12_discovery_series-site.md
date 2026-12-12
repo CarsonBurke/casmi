@@ -29,3 +29,5 @@ Index CPUjob 2 threads 6 GiB 82s .011 CPU-h 2.8 GiB RSS 1.7 anonymous expected v
 | [41952 NP500](../../data/tmp/discovery_series_20261212/site_grade_np500.json) | +.00100 [−.00826,+.01027] | −.00168 | +.00138 | −.01537 | −.00612 | −.03256 |
 
 W1 ordinary +.00137 and masked NP +.03058. Primary H1 criterion failed. A weak positive sign on all mixed .25 arms remains exploratory. No promotion. Fractions from exposure-specific v13 slates, with historical public exclusions on all and no deployed alteration. Exact slot geometry represented by native graphs without isotope/stereo, matching drawing digests as in 39128. The sorted support index is digest-based, with a negligible but nonzero accidental collision risk.
+
+Grade jobs W1/H1/NP500 respectively 3.96/3.98/9.39 scope CPU-s, 1.46/2.45/2.78 GiB RSS and .92/.93/1.37 anonymous.
