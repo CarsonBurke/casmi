@@ -11,8 +11,6 @@ from numba import njit
 
 from casmi.inverse import observed_search_lattice as base
 from scripts.discovery.observed_bank_codec import _trailing_zeroes
-
-
 from scripts.discovery.observed_search_crossfit_mask import _masks
 
 

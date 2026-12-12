@@ -72,3 +72,22 @@ def test_shared_hydrogen_index_respects_local_parent_bounds():
     out = np.zeros((65, 17))
     _scan(np.array([[measured, 1000.0, 1.0]]), 300.0, atoms, np.zeros(65), np.ones(65), out, 0, 0, 0.0)
     assert np.all(out[:64, 0] == 0) and out[-1, 0] > 0
+
+
+def test_contiguous_owner_rebase_matches_explicit_take():
+    from scripts.discovery import observed_search_crossfit_extend as ext
+    from scripts.discovery import observed_search_training as source
+    from scripts.discovery.panel_spectra import COLUMNS, TrainingBatch
+
+    batch = TrainingBatch(
+        **{name: np.arange(6) for name in (*COLUMNS, "ce")},
+        owner_offsets=np.array([0, 2, 3, 5, 6]),
+        peak_off=np.array([0, 3, 4, 7, 9, 13, 15]),
+        mz=np.arange(15),
+        intensity=np.arange(15),
+        _vocab=("z",),
+    )
+    result = ext.take(batch, 1, 3)
+    reference = source.take(batch, np.arange(1, 3))
+    assert all(np.array_equal(getattr(reference, k), getattr(result, k)) for k in vars(batch))
+    assert np.shares_memory(result.mz, batch.mz)

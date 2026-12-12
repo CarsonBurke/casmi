@@ -11,6 +11,7 @@ from numba import njit
 
 from casmi.inverse import observed_search_lattice as base
 
+
 @njit(cache=True)
 def _masks(atoms, trust):
     width, height = atoms.shape
