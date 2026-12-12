@@ -155,7 +155,8 @@ def routes(ids, keys, menu, truth, target, prior):
     generated = np.array(
         [key not in groups[u][0] for u, key in zip(ids.gather(menu.owner), keys, strict=True)]
     )
-    hit = search.join(pl.DataFrame({"uid": ids, "mk": target}), on=["uid", "mk"], how="semi")
+    answers = pl.DataFrame({"uid": ids, "mk": pl.Series(target, dtype=search.schema["mk"])})
+    hit = search.join(answers, on=["uid", "mk"], how="semi")
     available = ids.is_in(hit["uid"].implode()).to_numpy()
     origin = prior["channel"]
     kept = np.logical_or.reduceat(truth, menu.start)
@@ -357,6 +358,7 @@ def run(sha):
         and meta["allow_promotion"] is False
         and meta["density"] == REFERENCE
         and meta["slots"] == grade.SLOTS
+        and meta["producer"] == base["preparation"]["binding"]
         and meta["producer"]["checkpoint"] == density.CHECKPOINT,
         "wrong paired study",
     )

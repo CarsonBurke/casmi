@@ -378,6 +378,7 @@ def _verified(cert, seq, perm, punct, read):
     rings = np.full(13, -1, np.int64)
     seen = np.zeros(n, np.uint8)
     degree = np.zeros(n, np.int64)
+    triple = np.zeros(n, np.bool_)
     valence = np.zeros(n, np.int64)
     branch, depth, previous, marker, count = False, 0, -1, 0, 0
     for token in seq[1:-1]:
@@ -445,6 +446,8 @@ def _verified(cert, seq, perm, punct, read):
         degree[b] += 1
         valence[a] += marker
         valence[b] += marker
+        if marker == 3:
+            triple[a] = triple[b] = True
         marker = 0
         need -= 1
     if count != n or need != 0 or depth != 0 or marker != 0 or branch or (rings >= 0).any():
@@ -456,7 +459,7 @@ def _verified(cert, seq, perm, punct, read):
         if degree[i] != (label >> 25):
             return False
         if ar:
-            if h < 0 and actual != int(z == 6 and degree[i] == 2):
+            if h < 0 and actual != int(z == 6 and degree[i] == 2 and not triple[i]):
                 return False
         elif valence[i] + actual != ((label >> 15) & 7):
             return False
@@ -489,7 +492,196 @@ def _serialize(labels, ends, kinds, aoff, boff, punct, read, limit):
             status[i] = 5
             continue
         if not _verified(cert, seq, permutation, punct, read):
-            raise ValueError("emitted spelling failed graph round trip")
+            status[i] = 6
+            continue
         length[i] = len(seq)
         tokens[i, : len(seq)] = seq
     return tokens, length, status
+
+
+REASON = ("ok", "atom", "certificate", "disconnected", "ring_limit", "length")
+
+
+def _binding():
+    return dict(
+        schema="casmi.discovery.uniform.spelling.v1",
+        code=_digest(Path(__file__).read_bytes()),
+        certificate=_digest(Path(certify.__file__).read_bytes()),
+        archive=_digest(Path(archive.__file__).read_bytes()),
+        original=_digest(Path(original.__file__).read_bytes()),
+        graph=GRAPH_SHA,
+        prepared=PREP_SHA,
+        slots=SLOTS,
+        roster=ORDER,
+        fit=original.FIT,
+        allow_promotion=False,
+    )
+
+
+def _validate(base, tokens, length, vocab):
+    """No new hypothesis and no lost heavy inventory. Copy the old formula unchanged on support."""
+    live = length > 0
+    require(
+        length.dtype == np.int64
+        and length.shape == (N,)
+        and tokens.dtype == np.uint8
+        and tokens.shape == (N, LIMIT)
+        and (length >= 0).all()
+        and (length <= LIMIT).all()
+        and (length[live] >= 3).all()
+        and (base.length[live] > 0).all()
+        and tokens.max() < len(vocab.tokens)
+        and np.array_equal(tokens != vocab.pad, np.arange(LIMIT) < length[:, None])
+        and np.array_equal((tokens == vocab.bos).sum(1), live)
+        and np.array_equal((tokens == vocab.eos).sum(1), live)
+        and (tokens[live, 0] == vocab.bos).all()
+        and (tokens[live, length[live] - 1] == vocab.eos).all(),
+        "unsupported slot or invalid framing",
+    )
+    formula = base.formula.copy()
+    formula[~live] = 0
+    atoms = vocab.atoms()
+    for lo in range(0, N, 1024):
+        sl = slice(lo, lo + 1024)
+        observed = atoms[tokens[sl]].sum(1, dtype=np.int32)
+        require(np.array_equal(observed, formula[sl][:, original.COLUMNS]), "element constraint changed")
+    return original.Inputs(base.owner, formula, tokens, length, SLOTS, ORDER)
+
+
+def _build(vocab, max_len):
+    expected, _, _ = original._manifest()
+    require(max_len == LIMIT and vocab.tokens == expected.tokens, "different model vocabulary")
+    base = _base()
+    live = base.length > 0
+    g = _graphs(live)
+    inventory = _inventory(g, base, vocab)
+    inventory.pop("patterns")
+    require(
+        all(
+            inventory[k] == 0
+            for k in (
+                "heavy_mismatch",
+                "order_mismatch",
+                "clipped_charge",
+                "clipped_h",
+                "hydrogen_node",
+                "malformed_aromatic",
+            )
+        )
+        and set(inventory["bond_types"]) <= {1, 2, 3, 4},
+        "ambiguous graph evidence",
+    )
+    law, punct, read = _tables(vocab)
+    labels = _labels(g.atom, law)
+    # Ensure the original literal used the same explicit atom state. An
+    # aromatic state may be written by its uppercase Kekulé atom spelling.
+    original_ids = base.tokens[g.first]
+    raw = original_ids[vocab.atoms().sum(1)[original_ids] != 0]
+    standard = labels & 255
+    allowed = np.eye(len(vocab.tokens), dtype=bool)
+    for key, alt in (
+        ("c", "C"),
+        ("n", "N"),
+        ("[nH]", "N"),
+        ("o", "O"),
+        ("p", "P"),
+        ("s", "S"),
+        ("[n+]", "[N+]"),
+    ):
+        allowed[vocab.index[key], vocab.index[alt]] = True
+    require(np.all((standard == 0) | allowed[standard, raw]), "mismatched source lexeme")
+    inventory["uppercase_aromatic_c"] = int(
+        ((raw == vocab.index["C"]) & (standard == vocab.index["c"])).sum()
+    )
+    inventory["lowercase_aromatic_c"] = int((raw == vocab.index["c"]).sum())
+    short, n, reason = _serialize(labels, g.ends, g.order, g.aoff, g.boff, punct, read, max_len)
+    require((reason != 6).all(), "emitted spelling failed graph round trip")
+    require(np.array_equal(n > 0, reason == 0), "incorrect failure mask")
+    tokens = np.zeros_like(base.tokens)
+    length = np.zeros_like(base.length)
+    tokens[live], length[live] = short[g.inverse], n[g.inverse]
+    data = _validate(base, tokens, length, vocab)
+    held = length > 0
+    equal = held & (tokens == base.tokens).all(axis=1)
+    collision = archive.widths(base.owner, archive.code(tokens))
+    require((collision[held] == 1).all(), "uniform traversal collapsed distinct keys")
+    inventory.update(
+        totals={k: int((reason[g.inverse] == i).sum()) for i, k in enumerate(REASON)},
+        raw_missing=int((~live).sum()),
+        changed=int((held & ~equal).sum()),
+        identical=int(equal.sum()),
+        targets=int((length[held] - 1).sum()),
+        owners=len(np.unique(data.owner[held])),
+        complete=845 - len(np.unique(data.owner[~held])),
+        shorter=int((held & (length < base.length)).sum()),
+        longer=int((held & (length > base.length)).sum()),
+        ambiguous_keys=int((collision[held] > 1).sum()),
+        emitted_h_matches=int((data.formula[held, H] == base.formula[held, H]).sum()),
+        graph_sha256=[_digest(v) for v in (g.atom, g.ends, g.order, g.aoff, g.boff)],
+    )
+    return data, inventory
+
+
+def inputs(vocab, max_len):
+    """Build once on the approved physical input. Downstream callers use load(sha)."""
+    return _build(vocab, max_len)[0]
+
+
+def _save(path, data, stats, binding):
+    files = {}
+    for k in ("tokens", "length"):
+        name = k + ".npy"
+        np.save(path / name, getattr(data, k), allow_pickle=False)
+        files[name] = _digest((path / name).read_bytes())
+    raw = (
+        json.dumps(dict(binding=binding, stats=stats, files=files), sort_keys=True, allow_nan=False, indent=2)
+        + "\n"
+    ).encode()
+    (path / "receipt.json").write_bytes(raw)
+    return _digest(raw)
+
+
+def load(sha):
+    """Authenticate the immutable token sidecar and reconstruct the matched owner and formula axes."""
+    require(
+        not ROOT.is_symlink()
+        and ROOT.is_dir()
+        and {p.name for p in ROOT.iterdir()} == {"receipt.json", "length.npy", "tokens.npy"},
+        "unexpected spelling bundle",
+    )
+    meta = json.loads(_read(ROOT / "receipt.json", sha))
+    require(
+        meta["binding"] == _binding() and set(meta["files"]) == {"tokens.npy", "length.npy"},
+        "different spelling inputs",
+    )
+
+    def read(name):
+        return np.load(io.BytesIO(_read(ROOT / name, meta["files"][name])), allow_pickle=False)
+
+    vocab, _, _ = original._manifest()
+    return _validate(_base(), read("tokens.npy"), read("length.npy"), vocab)
+
+
+def publish():
+    require(not ROOT.exists() and not ROOT.is_symlink(), "already published")
+    binding = _binding()
+    vocab, _, _ = original._manifest()
+    data, stats = _build(vocab, LIMIT)
+    with TemporaryDirectory(dir=ROOT.parent, prefix=".uniform-inputs-") as tmp:
+        path = Path(tmp)
+        require(_binding() == binding, "producer changed")
+        sha = _save(path, data, stats, binding)
+        path.rename(ROOT)
+    check = load(sha)
+    for k in ("tokens", "length", "owner", "formula"):
+        require(np.array_equal(getattr(data, k), getattr(check, k)), "release mismatch")
+    return dict(sha=sha, stats=stats)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("inventory", "publish"))
+    mode = parser.parse_args().mode
+    with usage.Scope() as scope:
+        result = inventory() if mode == "inventory" else publish()
+    print(json.dumps(result), usage.process(), scope.report())

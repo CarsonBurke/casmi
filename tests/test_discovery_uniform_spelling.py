@@ -12,7 +12,60 @@ from scripts.discovery import uniform_spelling as u
 
 VOCAB = Vocab(
     tuple(
-        "<pad> <bos> <eos> # %10 %11 %12 ( ) - 1 2 3 4 5 6 7 8 9 = Br C Cl F I N O P S [C-] [CH2-] [CH] [C] [N+] [N-] [NH+] [NH2+] [NH3+] [N] [O-] [O] [P+] [S+] [S-] [c-] [n+] [nH] c n o p s".split()
+        [
+            "<pad>",
+            "<bos>",
+            "<eos>",
+            "#",
+            "%10",
+            "%11",
+            "%12",
+            "(",
+            ")",
+            "-",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "=",
+            "Br",
+            "C",
+            "Cl",
+            "F",
+            "I",
+            "N",
+            "O",
+            "P",
+            "S",
+            "[C-]",
+            "[CH2-]",
+            "[CH]",
+            "[C]",
+            "[N+]",
+            "[N-]",
+            "[NH+]",
+            "[NH2+]",
+            "[NH3+]",
+            "[N]",
+            "[O-]",
+            "[O]",
+            "[P+]",
+            "[S+]",
+            "[S-]",
+            "[c-]",
+            "[n+]",
+            "[nH]",
+            "c",
+            "n",
+            "o",
+            "p",
+            "s",
+        ]
     )
 )
 LAW, PUNCT, READ = u._tables(VOCAB)
@@ -45,6 +98,7 @@ def serialize(mol, limit=162):
         "CC(=O)O",
         "N#CC=C",
         "C#CC#C",
+        "c1#ccccc1",
         "c1ccccc1-c1ccncc1",
         "CC1CCC1",
         "C1CC2CCC1C2",
@@ -99,3 +153,48 @@ def test_independent_reader_rejects_branch_bond_or_ring_corruption():
         broken[np.flatnonzero(broken == VOCAB.index[old])[0]] = VOCAB.index[new]
         assert not u._verified(cert, broken, perm, PUNCT, READ)
     assert not u._verified(cert, seq, np.zeros_like(perm), PUNCT, READ)
+
+
+def tiny():
+    raw = VOCAB.encode("CO")
+    tok = np.zeros((2, 162), np.uint8)
+    tok[0, : len(raw)] = raw
+    formula = np.zeros((2, 16), np.int16)
+    formula[0, [0, 1, 3]] = [1, 4, 1]
+    return u.original.Inputs(np.array([1, 0]), formula, tok, np.array([4, 0]), u.SLOTS, u.ORDER)
+
+
+def test_corrupt_release_and_symlinks_rejected(tmp_path, monkeypatch):
+    root = tmp_path / "release"
+    root.mkdir()
+    monkeypatch.setattr(u, "ROOT", root)
+    monkeypatch.setattr(u, "N", 2)
+    monkeypatch.setattr(u.original, "_manifest", lambda: (VOCAB, None, None))
+    monkeypatch.setattr(u, "_base", tiny)
+    sha = u._save(root, tiny(), {}, u._binding())
+    np.testing.assert_array_equal(u.load(sha).tokens, tiny().tokens)
+    with pytest.raises(ValueError, match="binding"):
+        u.load("unexpected")
+    outside = tmp_path / "tokens.npy"
+    (root / "tokens.npy").rename(outside)
+    (root / "tokens.npy").symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        u.load(sha)
+    (root / "tokens.npy").unlink()
+    (root / "tokens.npy").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="binding"):
+        u.load(sha)
+
+
+def test_endpoints_preserve_neutral_h_and_support(monkeypatch):
+    monkeypatch.setattr(u, "N", 2)
+    data = tiny()
+    data.formula[0, 1] += 1
+    result = u._validate(data, data.tokens, data.length, VOCAB)
+    assert result.formula[0, 1] == data.formula[0, 1]
+    t = data.tokens.copy()
+    t[0, 1] = VOCAB.index["O"]
+    with pytest.raises(ValueError, match="element"):
+        u._validate(data, t, data.length, VOCAB)
+    with pytest.raises(ValueError, match="framing"):
+        u._validate(data, t[::-1], data.length[::-1], VOCAB)
