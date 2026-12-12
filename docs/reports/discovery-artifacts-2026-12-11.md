@@ -1,6 +1,6 @@
 # Discovery, board analysis and v33 artifacts · 2026-12-11
 
-Supplement to the [data registry](../data.md#fixed-development-and-confirmation-inputs-2026-12-11). Sizes are the sum of regular-file lengths in bytes at 20:39 local time, excluding transient staging and symlinks. Each row counts only its stated scope. Counts come from Parquet footers, array headers, receipts and the linked experiment records. The final column names producer and consumer modules in execution order. The links identify the analysis that uses each terminal report.
+Supplement to the [data registry](../data.md#fixed-development-and-confirmation-inputs-2026-12-11). Sizes are the sum of regular-file lengths in bytes at 20:54 local time, excluding transient staging and symlinks. Each row counts only its stated scope. Counts come from Parquet footers, array headers, receipts and the linked experiment records. The final column names producer and consumer modules in execution order. The links identify the analysis that uses each terminal report.
 
 ## Discovery on the distant panel
 
@@ -30,6 +30,7 @@ Modules live in `scripts/discovery/`. The [distant panel](../experiments/2026-12
 | `data/tmp/discovery_compact_reach_20261211/` | 2,325 | [`support.json`](../../data/tmp/discovery_compact_reach_20261211/support.json) (`346f9d32`) aggregates the 37578 audit of the 304 internal validation owners from 37540. Under the original 1,124-donor mask, three answers had ring closures and 301 had no eligible path. | [`compact_reach`](../experiments/2026-12-11_discovery_compact-reach.md) reads the signed search and ranking releases to check support before nomination. |
 | `data/tmp/discovery_natural_incidence_20261211/` | 2,357,786 | Private `eligible.parquet` and `census.json` for 100,211 training owners and 621,529 scans. Fit excludes 263 ambiguous aliases. `fit.json`, `reporter.json`, paired query and placebo scores and receipts, and grade measure pre-mask incidence. | `natural_incidence_census` → `natural_incidence_fit` → `natural_incidence_issue` → [`natural_incidence_judge` and `natural_incidence_defect`](../experiments/2026-12-11_discovery_natural-incidence.md). The capacity study reads the census. |
 | `data/tmp/panel_capacity_20261211/` | 372,475 | `roles.npz` binds the same 100,211 training owners to acquisition and family roles. The simulation uses 99,948 eligible owners in 55,945 families. | `panel_capacity_cohort` → [`panel_capacity`](../experiments/2026-12-11_board_panel-capacity.md). |
+| `data/tmp/panel_allowlist_20261211/` | 4,241,007 | `scan_owner.u32le` (4,240,192 B, `2f308faa`) contains 530,024 sorted scan and owner pairs for 88,940 training owners as two little-endian uint32 columns. The [receipt](../../data/tmp/panel_allowlist_20261211/receipt.json) (815 B, `58a7613f`) binds the original plan and source namespaces. | [Exporter 37611](../../scripts/discovery/panel_allowlist_export.py) → [Allowlist](../../scripts/discovery/panel_allowlist.py) for [training admission](../experiments/2026-12-11_board_panel-allowlist.md). Only approved training pairs leave the assignment step. |
 
 ## Assembly transfer to the 845 W1 controls
 
@@ -51,6 +52,16 @@ The modules in `scripts/discovery/` use the signed [W1 measurements](../experime
 [Source shift](../experiments/2026-12-11_discovery_system-shift.md), [population composition](../experiments/2026-12-11_discovery_system-composition.md), and [precursor mass](../experiments/2026-12-11_discovery_system-mass.md) report aggregates in their records without separate data products.
 
 The [reach audit](../experiments/2026-12-11_discovery_system-reach.md) checked 60,183 ranked positions after graph consolidation. `system_reach` uses the historical `MetricKeys` prefix of 57,799,724 rows. For 4,225 positions on 61 Direct misses, `system_reach_exact` resolved 2,682 additional spellings in the shared store. `system_reach_verify` authenticated the append at zero-based rows 57,800,901 through 57,803,582 inclusive. Replay 37555 reproduced the earlier aggregate using its original prefix. Shared cache bytes are excluded from this inventory.
+
+## Writer support on the 845 W1 owners
+
+The [input audit](../experiments/2026-12-11_discovery_writer-input.md) covers all 2,053 scans. The [open-formula census](../experiments/2026-12-11_discovery_open-formulas.md) uses only the grouping IDs, adducts and precursors from the signed W1 measurements. Both use aggregate logs. The original 512-draw V5 comparison and the paired 256-draw arms below have different budgets.
+
+| Path | Bytes | Retained data and scope | Producers and readers |
+|---|---:|---|---|
+| `data/tmp/discovery_c3_survival_20261211/` | 30,050 | `receipt.json` (`07157b22`) reports transitions through retrieval, retention and rank on 238 masked owners. It binds 429,665 union keys and 34,615 retained slots over 845 owners. | [`c3_survival`](../experiments/2026-12-11_discovery_c3-survival.md) uses the original v32 inputs, V5 top 16 and Direct order. |
+| `data/tmp/discovery_writer_grammar_20261211/` | 13,166 | `support.json` (`cecdaffd`) covers 238 masked owners, 236 compatible answers and 3,870 stored traversals. | [`writer_grammar`](../experiments/2026-12-11_discovery_writer-grammar.md) checks the original V5 composition menus and decoder constraints. |
+| `data/tmp/discovery_free_writer_20261211/` | 74,356,534 | `native/` (37,178,274 B) and `free/` (37,178,260 B) each hold `routes.parquet`, `receipt.json` and 81 draw shards. Each arm samples 160, 64 and 32 times on three formula routes per owner. Only the native arm receives analog context. | [`free_draw` and `free_resolve`](../experiments/2026-12-11_discovery_free-writer.md) → [`free_grade`](../experiments/2026-12-11_discovery_free-grade.md) for the paired comparison on 238 masked owners. |
 
 ## Historical rankings and board sensitivity
 

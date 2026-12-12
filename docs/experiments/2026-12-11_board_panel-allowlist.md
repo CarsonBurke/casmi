@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: board
 arm: panel-allowlist
-status: planned
-result: unknown
+status: completed
+result: "Exact 37422 primary lock reproduced. Published 530,024 TRAIN scans for 88,940 owners in 4,241,007 bytes with receipt. All pairs checked after writing, 36 synthetic tests passed."
 topics: eval-protocol, dev-panels, shortcut-leakage
 code: scripts/discovery/panel_allowlist_export.py
 scratch: data/tmp/panel_allowlist_20261211/
@@ -24,3 +24,36 @@ Minimum one verification of the signed aggregate and small receipt metadata ~.03
 37600 and 37602 read only the registered aggregate via `mlq logs 37422`, plus the pinned 36878 census metadata in 37602. .043/.044 CPU-s and .019 GiB RSS. Before extraction, require `panel_feasibility.signature(manifest)` equal to the registered lock `c4e4461e2967f5fac5afda3fe67c7ca5ccffc7c67949d226a3b807f51c4c433b`. The canonical signature of its complete lineage is `80a99b078c893c001b5621973eda9b7c8f395c67e718ed463c9efad001466482`. Keep `schema, protocol, lineage, roster` and add `primary` equal to the `members, absent, held, fit, quarantine, stratum_sha256` fields of `refit_only[protocol["primary"]]`. That object's signature is `446681bd37053bbfec5222cd57537e03a953e613b8706a189e1c26e7db99afa9`. It binds all scans in all four roles and the full source and code fingerprints, including ancestry inputs whose historical evidence does not enter this draw.
 
 37607 rebuilt that projection with the [private exporter](../../scripts/discovery/panel_allowlist_export.py) in 1.877 CPU-s, .657 GiB RSS and .485 GiB anonymous. In-memory training byte digest `2f308faabe0d2b7953f7b30b4463f1a4023274d76c2e3963006e40c16f2681c5` at 4,240,192 bytes is the only authorized physical pairing. Pin it before publishing. The [consumer](../../scripts/discovery/panel_allowlist.py) reads only the two training package files and requires independently observed source digests to verify batches.
+
+### 2026-12-11 · Positive training release
+
+[Fixtures](../../tests/test_discovery_panel_allowlist.py) 37609 correctly rejected a shared secondary scan. One test expected the earlier representative-level error. 37610 passed all 36 after correcting the expected all-acquisition error, .96 CPU-s and .289 GiB RSS. 37611 reconstructed, staged, verified and published the package in 1.834 CPU-s, .686 GiB RSS, .503 GiB anonymous. Private rebuild checks the projection before serializing and refuses conflicts on replay. Fresh process 37612 verified and submitted all 530,024 allowed pairs to the batch validator in .086 CPU-s, .045 GiB RSS. This last check tested package consistency only. Zero GPU.
+
+| File in `data/tmp/panel_allowlist_20261211/` | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `scan_owner.u32le` | 4,240,192 | `2f308faabe0d2b7953f7b30b4463f1a4023274d76c2e3963006e40c16f2681c5` |
+| `receipt.json` | 815 | `58a7613f5fc26f10207495b3f37bbbb2581ec6c922a19b199a4ed9e7204552a7` |
+
+```sh
+scripts/host/cpujob --mem 3G --threads 2 --time-limit 28s --name board-allow-export -- env CUDA_VISIBLE_DEVICES= .venv/bin/python -m scripts.discovery.panel_allowlist_export
+scripts/host/cpujob --mem 1G --threads 1 --time-limit 14s --name board-allow-read -- env CUDA_VISIBLE_DEVICES= .venv/bin/python -m scripts.discovery.panel_allowlist
+```
+
+### Consumer contract
+
+Use the public reader only. Obtain independently verified SHA-256 fingerprints of the consuming physical source snapshots for `data/corpus/spectra_store/meta.parquet` and `data/library_open_v2/structures.parquet`. Reuse the producer's authenticated snapshot digests. Copying expected values from the package cannot establish the identity of the source a producer actually opened.
+
+```python
+from scripts.discovery.panel_allowlist import Allowlist
+
+train = Allowlist()
+# train.pairs is the complete immutable [scan, mol_id] projection.
+train.require_pairs(
+    physical_scans,
+    physical_owner_ids,
+    metadata_sha256=observed_metadata_sha256,
+    structures_sha256=observed_structures_sha256,
+)
+```
+
+Use zero-based physical scan indices and their observed physical mol_id values as parallel one-dimensional NumPy integer arrays. Validate at each input boundary before renumbering or transformations. Start joins from the positive pairs and check the resulting physical pairs. A partial batch and repeated sampling of valid pairs are allowed. An absent scan, reassigned owner, unregistered namespace, malformed vector or altered package rejects the entire operation. No owner-only expansion. Training and reference ancestors including data preparation, selection, teachers, synthetic donors, calibration and priors must independently establish lineage to allowed pairs. The role lock incorporates registered family and acquisition-copy closure. It cannot prove downstream identity transformations, unobserved aliases, peak contents, parser behavior, family-disjoint inner folds or learned ancestry. The package confers no evaluation or promotion permission.

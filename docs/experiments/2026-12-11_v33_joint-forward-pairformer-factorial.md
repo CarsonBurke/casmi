@@ -164,3 +164,7 @@ Integration plan after joining production and diagnostic changes. Use the existi
 ### 2026-12-11 · Final integrated verification plan
 
 Exercise all changed test modules from the same base after the live reader, adapters, blind comparisons and discovery diagnostics land. Reuse the earlier estimate for late fixture additions, ~160 CPU-s minimum from the previous test set, expected 185–300 CPU-s (.084 CPU-h), peak RSS 2.7 GiB versus a loaded floor around 1.4 GiB. CPUjob 5G, two CPUs, 428s including admission variability, zero GPU. Verify any fixtures added after collection separately. Measurement code and release gates keep their own protocols.
+
+### 2026-12-11 · Integrated verification after live reader
+
+37589 passed 3,121 tests in all 356 changed test files at collection, 167.41s pytest, 1.81 GB peak anonymous. Six memory advisories for isolated package tests and the same RMSNorm fused dispatch warning. Separate measured GPU checks and later de novo experiments have their own protocols.

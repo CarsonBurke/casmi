@@ -104,3 +104,9 @@ Direct comparator's provenance and release checks are still separate work.
 ### 2026-12-11 · Additional independent boundary fixtures
 
 Direct retains all tied cutoff keys so its width can exceed the measured grid maximum. Check the signed planner on widths through 42, wider complete scans and exact memory-budget errors in the opt-in wider path. No change to the staged width cap. Synthetic-only tests through cpujob, 1 CPU, 2G, 25s. Expect 2–6 CPU-s (.0017 CPU-h), 1 GiB RSS, minimum imports ~1 CPU-s and .4 GiB. Submission interface checks on small synthetic scores require ~3–5 CPU-s (.0014 CPU-h) and .55 GiB RSS vs .35 GiB and ~1s imports, 1 CPU 2G 29s. No GPU or real submission.
+
+### 2026-12-11 · Adjacent interfaces and larger lists
+
+37570 passed 16 [wide-plan checks](../../tests/test_v35_wide_plan.py), 1.39 scope CPU-s, .68 GiB RSS. All four outputs at widths 43 and 48 matched independent complete-scan calculations within 1e−11 and preserved tied order. Removing the 43rd candidate changed scores on other candidates. This optional plan needs a separately pinned runtime. The frozen reader still rejects more than 42 active rivals.
+
+37583 passed seven [CSV contract fixtures](../../tests/test_v35_submit_contract.py), 3.19s pytest and .47 GB peak anonymous. Final ranking preserves tied boundaries, the selected spelling, and incumbent positions on unsupported keys. Empty responses and padding require explicit handling. [The roster handoff](2026-12-11_v35_live-roster.md), [frozen CPU package](2026-12-11_v35_live-stage.md) and [cached CUDA comparison](2026-12-11_v35_live-replay.md) establish separate pieces of the system. They do not cover the raw proposal and scoring chain together.

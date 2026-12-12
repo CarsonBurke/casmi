@@ -1,0 +1,11 @@
+---
+date: 2026-12-11
+line: board
+arm: panel-issue
+status: planned
+result: unknown
+---
+
+## 2026-12-11: panel-issue (board)
+
+Question, prediction, treatment and control, data and code, evaluation (docs/history/README.md#record-format).

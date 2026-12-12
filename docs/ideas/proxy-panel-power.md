@@ -32,3 +32,9 @@ Failure locus: data
 [Locked plan](../experiments/2026-12-11_board_panel-feasibility.md) finds all 55,945 training families already admitted by FoldA, native V5 and the v13 measured input pool. With refits and historical support plus response chemistry and formula cuts, 12,915 member and 296 natural-absence families permit a 2,086 + 288 broad assay. Applying NP-like status leaves 1,064 + 3. The 2,600-owner primary has only 43/262 absences with a historically supported acquisition. A fresh comparison needs independent ancestors and a check that both arms operate on the receiving measurement domain.
 
 Failure locus: data
+
+### 2026-12-11: Positive training projection for the prospective comparison
+
+[Training allowlist](../experiments/2026-12-11_board_panel-allowlist.md) reproduced the locked roles and verified the 530,024 allowed acquisition–owner pairs after publication. Downstream producers still need to verify every input and derived training ancestor. The physical pairing alone cannot demonstrate an independently fitted comparison.
+
+Failure locus: comparison

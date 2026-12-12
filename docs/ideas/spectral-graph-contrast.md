@@ -14,3 +14,9 @@ topics: architecture, forward-model, generation
 The same structural change should predict the change in measured ion behavior and be recoverable from that change. Remove the distinguishing bonds of related isomers to form one shared partial graph. Predict its alternative completions from each spectrum and the signed change in ion occurrence and intensity from the alternative graphs under matched acquisition. Share the state linking atom pairs, fragment alternatives and peaks. Train on real rival graphs and the model’s own incorrect completions. Preserve multiple explanations through relational updates and marginalize equivalent completions into one metric key. This unifies judging a proposed structure and inventing a better one.
 
 ## Attempts
+
+### 2026-12-11: Joint candidate and peak evidence
+
+[Recycled V35](../experiments/2026-12-11_v35_relation.md) preserved a relation between competitors through shared observed ions. On 530 ambiguous measured comparisons recycled minus independent was +.002516 [−.001385,+.006733]. On 845 strict development decisions it was −.004476 with a simultaneous interval of [−.012043,+.003090]. The paired architecture can separate identical marginal counts in a constructed example. This attempt supplied already reduced ion explanations and a complete-choice label, without alternative fragment assignments or local covalent labels.
+
+Failure locus: inputs

@@ -1,0 +1,23 @@
+---
+date: 2026-12-11
+line: discovery
+arm: c3-margins
+status: planned
+result: unknown
+topics: eval-protocol, catalogue-prior, neural-ranker, writer
+code: scripts/discovery/c3_margins.py
+---
+
+## 2026-12-11 · What bought the winning margin on the 104 same-formula losses and 32 writer-only rescues?
+
+[37623](2026-12-11_discovery_c3-survival.md) found 32 V5-only masked answers, all below first, and 104 retained losses to an alternative of the answer slot's formula. [36183](2026-12-11_discovery_choice.md) and [36562/36587](2026-12-11_discovery_inverse-mechanism.md) compared Global against Direct, using Global's strongest wrong key or crossings between those policies. [Anchored writer](2026-12-11_discovery_anchored-writer.md) had only three writer-only positives after holding Enveda out, and [leader channel](2026-12-11_discovery_leader-channel.md) transferred poorly to PUB. [The NP audit](2026-12-11_discovery_np-structures.md) identified structural proximity among v13 rescues and damage from unconditional promotion. [37213](2026-12-11_v34_prior-limits.md) allocated aggregate RR between upstream terms and [37272](2026-12-11_v35_pooled-terms.md) studied 26 switches by a different model. Records search found no matching joint allocation on these Direct rivals. Use exact signed [prior terms](2026-12-11_v34_slate-prior.md) for the 845 published development questions only.
+
+### Protocol and predictions
+
+Reproduce the [37485](2026-12-11_discovery_system-grade.md) Direct ranking for all owners before opening answers. Verify the 16 weighted terms and empty-writer fallback against the signed slot totals, fixed panel fold assignment, frozen weights, and documented feature availability. Focus on panel Direct. Check the same pairs under the already published leave-library packet to locate sensitivity to the choice-layer fit. No new score training, owner selection, tuning or price search. Exclude no owners from RR, including missing answers, from either 607 members or 238 masked. Unscored owners cannot supply a margin. No outside outcomes, held owners or raw replay. Report aggregate diagnostics only.
+
+For a retained answer, use answer minus highest ranked wrong key, ties resolved as issued. For losses this is exactly the winning key. Partition the Direct logit into inherited search rank and gap, writer or shared intercept, corresponding native rank, all inverse terms including origin interactions, and measured physics including shared evidence. Fallback carries the original raw search score when the entire writer list is empty. Writer-only keys have neither a search score nor measured search physics. Count structural zeros separately from measured equality to the best. Split rank, gap and raw fallback additively using the four-factor order-average over complete upstream search rankings at fixed retained support. C is catalogue log prior, G generated log prior including the seed term, H hybrid channel, L upstream likelihood. Preserve the all-tied reference and use the archived raw endpoint even if a recomputed total changes a rank. Check the 16-corner reconstruction and write the maximum discrepancy.
+
+For each group, report signed average logit contributions and term removal on all slots. For an upstream removal recompute the relevant rank and gap corner with all raw competitors. Count strict reversals versus the original rival and outright leads separately under casmi.metric tolerance. Also show expected top-one and RR25 effects on all 607 members, NP members, and the 238 masked. Include v13 raw proxy success, RR deficit and margin breakdown among its wins. These are conditional mechanical effects. Neither winner-conditioned effects nor fixed-support term deletions prove a trainable improvement. Do not tune, select, promote or submit an intervention. Predict the writer-only source intercept costs more than the measured inverse contribution in over half those contests, and more NP than Enveda shared losses change winner under a search-side removal. Predict catalogue removal damages at least twice as many member leaders as masked leaders recovered, and that flipping the original rival overstates full top-one recovery.
+
+Budget two CPUs via cpujob, zero GPU. Synthetic tests 3G cap 34s, .6 CPU-s and .2 GiB RSS import floor, expected 2–7 CPU-s (.002 CPU-h) and .55 GiB. Main audit 4G cap 49s. Minimum one authenticated projection, sixteen 419k-row reductions and 34,615-slot fixed decisions per intervention, ~1.7 CPU-s, .52 GiB RSS given 37213 and 37272. Estimate 3–12 CPU-s (.0034 CPU-h), 1.05 GiB RSS and .76 GiB anonymous. Save one aggregate receipt under data/tmp/discovery_c3_margins_20261211/.

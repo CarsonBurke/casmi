@@ -2,7 +2,7 @@
 date: 2026-12-11
 line: discovery
 arm: free-writer
-status: planned
+status: running
 result: unknown
 topics: writer, generation, c3-absent-truth, retrieval-recall, eval-protocol
 scratch: data/tmp/discovery_free_writer_20261211
@@ -23,3 +23,15 @@ I expect ≥800 nonempty owners per arm. Predicted free minus native masked reac
 ### Budget and checks
 
 Use the [845 replay](2026-12-11_discovery_writer-complement.md) and [nested issuance](2026-11-28_np-denovo_prefix-decode.md) to cost the same 432,640 draws. CPUjob preflight and synthetic checks for both modules including no-analog inputs, route integrity and exact prefix resolution. Predict 10–32 CPU-s per process (.009 CPU-h), 2 GiB RSS, floor 2 CPU-s and .5 GiB for imports, plus a projected hash pass in preflight. 4G, two CPUs, 62s limit. No GPU before fixture verification. At 16–32 simultaneous queries forecast 110–205 GPU-s, .06 CPU-h, ~4.5 GiB anonymous, 5 GiB allocated VRAM, floor ~80 GPU-s at the earlier optimized decode rate, ~2 GiB active host input and ~3 GiB live KV plus weights. Use lead-owned mlq and gpuscope after resolving geometry and signing source. CPU chemistry and prefix verification need shared cached literal resolution. 36072 used 427 CPU-s in a cold 512-draw arm. Expect 260–925 CPU-s total (.257 CPU-h), .8–2.2 GiB anonymous, at least the cost of unique cache misses plus one token pass. Use cpujob with 4–6 threads after confirming the resolver plan. No fresh chemistry in the judge.
+
+### 2026-12-11 · Geometry before preflight
+
+Historical 29100 peak 4.03 GiB at 16×64. Use B32 × 32 rather than the 36038 memory-constrained B3 × 64. This puts 2.531 GiB in the self KV cache and about .55 GiB in cross-attention. Bound CUDA allocation to 6 GiB, declare 7 GiB VRAM, 6G host, four CPUs. Expect 135–210 GPU-s with a 325s ceiling. Allow CPU preflight 6G for the mapped checkpoint and fixtures. Use matched fresh streams for each batch and round, so early exits cannot change the next group's samples. Resolver 4G, four CPUs, 390s limit, expected 260–780 CPU-s and 1.2 GiB anonymous. Two K8 half-issuances share the same cached chemistry as both K16 issuances.
+
+### 2026-12-11 · Inputs and paired streams
+
+37614 used the pinned writer checkout bc677c7d and signed projection to verify 845 opaque inputs, all 2,053 scans and 13,488 analog nominations. The encoder can use up to four of those nominations per question. 9.97 scope CPU-s, 1.47 GiB process RSS and .59 GiB anonymous. 37617 passed three [synthetic controls](../../tests/test_discovery_free_draw.py) on unequal stopping lengths, the actual upstream decoder driver and a partial batch. Conditional sampling starts afresh each round at 173 + 5 × (3 × slab + route) + round. This prevents early EOS in one arm changing the next group's random stream. The [issuer](../../scripts/discovery/free_draw.py) at 88657f04 hides the bank, donor list and pack from the free arm in both calls. 37621 passed four [resolver controls](../../tests/test_discovery_free_resolve.py) for signed tapes, exact prefixes, mismatched formulas, cached negatives and aliases. [Resolver](../../scripts/discovery/free_resolve.py) e2995205 shares the literal and metric-key lookups for both arms and both budgets.
+
+### 2026-12-11 · Paired issuance
+
+37620 finished all 432,640 planned draws on all 845 opaque inputs. [Native 635d7bbd](../../data/tmp/discovery_free_writer_20261211/native/receipt.json) and [free 1c778006](../../data/tmp/discovery_free_writer_20261211/free/receipt.json) bind 81 token files and one route table each. Zero donor nominations reached the second arm. Combined elapsed 227.18 s including 1.80 s analog search and the cold graph build. Scope CPU 235.79 s, 2.19 GiB peak anonymous, 3.27 GiB with mapped files and pages, 3.71 GiB reserved CUDA. The receipts repeat the shared elapsed and memory figures. Summed per-arm sampling times are 110.92 and 105.10 s, with first-use costs charged to native. The old 36038 run took 457.7 s at the same total draw count with different grouping and memory pressure. This is a cost observation, not a controlled treatment ratio. The new run exceeded the upper 210 s estimate by 8% while sharing hardware with 37632 and 37635.
