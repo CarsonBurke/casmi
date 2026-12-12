@@ -25,6 +25,23 @@ PREFIX_SHA = "a53bf294887e9a25d3423dba816b63a4640891ad4e893e58187b5649c1d79e69"
 DRAW_SHA = "b9d460bfee2d6290bfa55a18ad194d28841b8801de9c4d8d9532d04ec4700071"
 DRAWS = 8192
 SEED = 814037
+RAW_KINDS = {
+    "raw/" + name
+    for name in ("weights", "writer", "coverage-v1", "declared-only", "isorefine-acquisition-v1")
+}
+PANEL_ARMS = ("ll_total", "ll_phys", "cleared_ll_total")
+PANEL_REFS = ("v13_oracle", "v13_raw_window", "v32")
+ISSUE_ARMS = (*PANEL_ARMS, "ll_fwd", "cleared_ll_phys")
+HEADLINES = ("ll_total", "ll_phys", "ll_fwd")
+POLICY = ("policy_ll_total", "policy_ll_phys")
+ISSUE = "panel/issue"
+# Only this exact, already published evaluator predates per-issuance registration.
+LEGACY_EVALUATOR = "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c"
+MENUS = {
+    "panel": {*PANEL_ARMS, *("vs_" + name for name in PANEL_REFS)},
+    ISSUE: {*ISSUE_ARMS, *("headline_" + name for name in HEADLINES)},
+    **{kind: {"rr"} for kind in RAW_KINDS},
+}
 SCOPE = (
     "Paired exact-mix development RR. Simultaneous over the registered contrasts at this read. "
     "Conditional on the observed menu. Adaptive design, earlier unregistered trials and transfer "
@@ -38,6 +55,10 @@ def encode(obj) -> bytes:
 
 def digest(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
+
+
+def grade(values) -> str:
+    return digest(np.ascontiguousarray(values, dtype="<f8").tobytes())
 
 
 @dataclass(frozen=True)
@@ -107,7 +128,7 @@ class Design:
             rows[name] = dict(
                 delta=round(float(point[j]), 13),
                 se=round(float(se[j]), 13),
-                grade=digest(np.ascontiguousarray(x[:, j], dtype="<f8").tobytes()),
+                grade=grade(x[:, j]),
             )
         return rows, maximum
 
@@ -140,12 +161,13 @@ def _history(db, seal):
     head = db.execute("SELECT seal, n, tail, maxima FROM state").fetchall()
     require(len(head) == 1 and head[0][0] == seal, "different cumulative screen design")
     _, n, expected, blob = head[0]
-    records, tail = {}, seal
+    records, tail, heads = {}, seal, {}
     for key, raw in db.execute("SELECT key, body FROM grades ORDER BY rowid"):
         tail = digest(tail.encode() + key.encode() + raw)
         records[key] = json.loads(raw)
+        heads[tail] = len(records)
     require(len(records) == n and _checksum(tail, blob) == expected, "changed screen history")
-    return records, tail, np.frombuffer(blob, dtype="<f8")
+    return records, tail, np.frombuffer(blob, dtype="<f8"), heads
 
 
 def _save_head(db, seal, count, tail, maximum):
@@ -165,15 +187,17 @@ def initialize(path, initial, seal=PREFIX_SHA):
         _save_head(db, seal, 0, seal, initial)
 
 
-def _journal(path, initial, *, key=None, body=None, maxima=None, seal=PREFIX_SHA):
+def _journal(path, initial, *, key=None, body=None, maxima=None, seal=PREFIX_SHA, verify=None):
     """Serialize compare-and-append. Concurrent grades cannot lose earlier maxima."""
     require(path.is_file() and path.stat().st_size > 0, "missing cumulative history")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         require(tables == {"grades", "state"}, "incomplete cumulative history")
-        records, tail, current = _history(db, seal)
+        records, tail, current, heads = _history(db, seal)
         require(current.shape == initial.shape and np.all(current >= initial), "invalid running maximum")
+        if verify is not None:
+            verify(records, heads)
         if key in records:
             require(records[key] == body, "same receipts graded differently")
         elif key is not None:
@@ -194,13 +218,43 @@ def _report(records, critical, tail, prefix):
         allow_promotion=False,
         prefix_contrasts=len(prefix),
         comparisons=len(records),
+        panel_publications=sum(r["kind"] == ISSUE for r in records.values()),
         contrasts=len(prefix) + sum(len(v["rows"]) for v in records.values()),
         critical95=critical,
         as_of=tail,
     )
 
 
-def record(data, ids, member, kind, control, trial, contrasts):
+def _check_publications(records, heads, publications, contrasts):
+    # Check the receipt's original head as an ancestor. A different valid
+    # database with the same seed must not silently omit the issued attempt.
+    positions = {key: i for i, key in enumerate(records, 1)}
+    for issued, values in publications:
+        key = issued["comparison"]
+        require(
+            key in positions
+            and positions[key] <= heads.get(issued["as_of"], 0)
+            and records[key]["kind"] == ISSUE
+            and issued["allow_promotion"] is False,
+            "panel publication missing from this history",
+        )
+        rows = records[key]["rows"]
+        require(
+            values.keys() == set(PANEL_ARMS) and all(rows[k]["grade"] == grade(v) for k, v in values.items()),
+            "owner grades differ from panel publication",
+        )
+    (a, control), (b, trial) = publications
+    # Both publication vectors subtract v32, so the shared reference cancels
+    # to float64 precision. Catch reversed arms and the wrong cleared stream.
+    require(
+        a["comparison"] != b["comparison"]
+        and np.array_equal(contrasts["vs_v32"], trial["ll_total"])
+        and all(np.allclose(contrasts[k], trial[k] - control[k], atol=1e-15, rtol=0) for k in PANEL_ARMS),
+        "paired deltas differ from published owner grades",
+    )
+
+
+def record(data, ids, member, kind, control, trial, contrasts, *, publications=(), evaluator=None):
     """Register only after the issuing grader has verified the pair's receipts."""
     root = data / ROOT
     design, prefix, initial = load_design(root / PREFIX)
@@ -209,15 +263,47 @@ def record(data, ids, member, kind, control, trial, contrasts):
         "different owner order or membership",
     )
     require(control != trial and control and trial, "missing distinct receipts")
+    require(
+        kind in MENUS
+        and (
+            contrasts.keys() == MENUS[kind]
+            or (kind == ISSUE and contrasts.keys() == MENUS[kind].union(POLICY))
+        ),
+        "unknown intervention or incomplete contrast menu",
+    )
+    if kind == "panel":
+        require(
+            len(publications) == (0 if evaluator == LEGACY_EVALUATOR else 2),
+            "incomplete publication pair",
+        )
+    if kind in RAW_KINDS:
+        # Keep zero positive in both directions so a reread after a reversal
+        # hashes identically whether the difference was negated or recomputed.
+        contrasts = {"rr": np.asarray(contrasts["rr"], dtype=float) + 0.0}
     key = digest(encode([kind, control, trial]))
     rows, maxima = design.measure(contrasts)
     body = dict(kind=kind, control=control, trial=trial, rows=rows)
+
+    def verify(records, heads):
+        if publications:
+            _check_publications(records, heads, publications, contrasts)
+        if kind in RAW_KINDS:
+            for previous in records.values():
+                if {control, trial} == {previous["control"], previous["trial"]}:
+                    require(kind == previous["kind"], "same receipts under different interventions")
+                    if trial == previous["control"]:
+                        reverse = 0.0 - contrasts["rr"]
+                        require(
+                            previous["rows"]["rr"]["grade"] == grade(reverse), "inconsistent reverse grade"
+                        )
+
     records, critical, tail = _journal(
         root / "history.sqlite",
         initial,
         key=key,
         body=body,
         maxima=maxima,
+        verify=verify,
     )
     return dict(**_report(records, critical, tail, prefix), comparison=key, scores=intervals(rows, critical))
 

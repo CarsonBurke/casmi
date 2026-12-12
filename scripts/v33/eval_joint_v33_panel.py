@@ -5,7 +5,8 @@ Loads a trained ``JointForwardPairformerV33`` checkpoint (preferring ``ema_model
 runs ``eval()`` + ``torch.no_grad()`` over converted ``JointBagSpec`` shards on GPU or CPU, and emits:
   1. One score row per source key including the canonical issued_key and catalogue-cleared
      control. An adjacent checksum receipt binds these diagnostics to the judged inputs and
-     gate outcomes. Even a passing receipt never authorizes promotion or release.
+     gate outcomes. The shared development register sees every publication,
+     including failed diagnostics. Even a passing receipt never authorizes promotion or release.
   2. Comprehensive JSON report containing:
      - ``BoardClassMix_v13cond`` (`0.85 * C1C2 + 0.15 * C3_v13cond`) with paired family-cluster
        bootstrap 95% CIs vs optional ``--anchor-parquet`` (or live ``ll_fwd``).
@@ -160,7 +161,8 @@ def bind_scoring_code(inputs: PanelInputs) -> dict:
     """Pin both paths, including optional modules before they are imported lazily."""
     root = _WT_ROOT / "src" / "casmi"
     paths = {root / p for p in (
-        "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py"
+        "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py",
+        "eval/screen.py", "eval/cumulative.py",
     )}
     for package in ("v33", "forward"):
         paths.update((root / package).rglob("*.py"))
@@ -220,22 +222,43 @@ def _publish_file(path: Path, emit: Callable[[Path], None]) -> dict[str, str]:
 def publish_diagnostics(
     rows: pl.DataFrame,
     report: dict[str, Any],
-    out_parquet: Path,
+    out_parquet: Path | None,
     out_json: Path | None,
     inputs: PanelInputs,
     bindings: dict[str, Any],
+    *,
+    cells: Mapping[str, list[str]] | None = None,
+    outcomes: Mapping[str, Mapping[str, float]] | None = None,
 ) -> None:
     """Publish the receipt last. Completed evaluations with failed gates are still diagnostics."""
-    sidecar = out_parquet.with_suffix(".receipt.json")
-    outputs = [out_parquet, sidecar] + ([out_json] if out_json else [])
+    from casmi.eval import cumulative
+    from casmi.eval.screen import register_publication
+
+    sidecar = out_parquet.with_suffix(".receipt.json") if out_parquet else None
+    outputs = [p for p in (out_parquet, sidecar, out_json) if p]
     resolved = {p.resolve() for p in outputs}
-    if len(resolved) != len(outputs) or resolved.intersection(p.resolve() for p in inputs.identities):
+    if not outputs or len(resolved) != len(outputs) or resolved.intersection(p.resolve() for p in inputs.identities):
         raise ValueError("Panel outputs overlap each other or a bound input")
-    if not bindings["packer_meta"] or not bindings["shards"]:
+    if any(p.is_relative_to((DATA / cumulative.ROOT).resolve()) for p in resolved):
+        raise ValueError("Panel outputs overlap the cumulative register")
+    if out_parquet and (not bindings["packer_meta"] or not bindings["shards"]):
         raise ValueError("OOF publication requires packer meta.json and scored shards")
-    if rows.height != report["n_rows"] or rows["qid"].n_unique() != report["n_bags"]:
+    owners = set(rows["qid"].unique())
+    if rows.height != report["n_rows"] or len(owners) != report["n_bags"]:
         raise ValueError("Panel output counts disagree with the evaluation report")
     inputs.verify()
+    # Even a JSON-only run or a later nonzero exit can influence selection.
+    # Registration must succeed before the first output or console readout.
+    roster = cells if cells is not None else {"all_1012": sorted(owners)}
+    if not owners.issubset(roster["all_1012"]):
+        raise ValueError("Panel output owners absent from the declared roster")
+    bindings = dict(bindings, versions=receipt.versions())
+    report["publication"] = register_publication(DATA, bindings, report, roster, outcomes)
+    if out_parquet is None:
+        assert out_json is not None
+        _publish_file(out_json, lambda p: receipt.write(p, report))
+        return
+    assert sidecar is not None
     sidecar.unlink(missing_ok=True)
     oof = _publish_file(out_parquet, rows.select(OOF_PARQUET_COLUMNS).write_parquet)
     report_file = None
@@ -246,6 +269,7 @@ def publish_diagnostics(
         **bindings,
         "schema": PANEL_SCHEMA,
         "diagnostic_only": True,
+        "publication": report["publication"],
         "oof": oof,
         "report": report_file,
         "all_gates_passed": report["all_gates_passed"],
@@ -255,7 +279,6 @@ def publish_diagnostics(
         "n_rows": report["n_rows"],
         "used_ema": report["checkpoint"]["used_ema"],
         "prior_clear_col_indices": list(CATALOGUE_PRIORS),
-        "versions": receipt.versions(),
     }
     inputs.verify()
     receipt.write(sidecar, manifest)
@@ -958,6 +981,7 @@ def compare_training_policy(
     *,
     n_boot: int,
     seed: int,
+    outcomes: dict[str, Mapping[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Full minus policy. Separate reranking of old rivals from adding new rivals at full scores."""
     uids = cells["all_1012"]
@@ -985,6 +1009,8 @@ def compare_training_policy(
     }
     for score in ("ll_total", "ll_phys"):
         raw = compute_query_metrics(train, score, uids)["rr"]
+        if outcomes is not None:
+            outcomes["policy_" + score] = raw
         fixed = compute_query_metrics(restricted, score, uids)["rr"]
         live = full_metrics[score]["rr"]
         by_cell: dict[str, Any] = {}
@@ -1419,6 +1445,13 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     else:
         base_m = metrics_by_arm["ll_fwd"]
 
+    outcomes = {name: metrics["rr"] for name, metrics in metrics_by_arm.items()}
+    outcomes["anchor"] = base_m["rr"]
+    outcomes["cleared_ll_total"] = compute_query_metrics(df_eval, "cleared_ll_total", uids_all)["rr"]
+    outcomes["cleared_ll_phys"] = (
+        outcomes["ll_phys"] if df_eval["ll_phys"].equals(df_eval["cleared_ll_phys"])
+        else compute_query_metrics(df_eval, "cleared_ll_phys", uids_all)["rr"]
+    )
     policy_report = None
     if policy_bags is not None:
         start = time.perf_counter()
@@ -1429,7 +1462,8 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         policy_s = time.perf_counter() - start
         df_policy = bind_issued_keys(df_policy, key_rows, truth_keys)
         policy_report = compare_training_policy(
-            df_full, df_policy, cells, uid_to_fam, metrics_by_arm, n_boot=int(args.n_boot), seed=int(args.seed)
+            df_full, df_policy, cells, uid_to_fam, metrics_by_arm, n_boot=int(args.n_boot), seed=int(args.seed),
+            outcomes=outcomes,
         )
         policy_report.update(top_k=int(args.compare_train_top_k), source=str(slate_path), inference_s=round(policy_s, 2))
         del policy_bags, policy_metas, df_policy
@@ -1489,7 +1523,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     # Explicit headline section highlighting BoardClassMix_v13cond, BoardClassMix_exact, v13_C2(zp) (from ll_phys alone!),
     # and all 7 Rule-1 cells + cho_only + overall_915q.
     if model.pairformer.cfg.context_mode == "context_in_trunk":
-        cleared_rr = compute_query_metrics(df_eval, "cleared_ll_phys", uids_all)["rr"]
+        cleared_rr = outcomes["cleared_ll_phys"]
         zp = {
             label: paired_family_bootstrap(
                 base_m["rr"], cleared_rr, cells[cell], uid_to_fam, n_boot=int(args.n_boot), seed=int(args.seed)
@@ -1756,11 +1790,9 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         },
     }
 
-    if out_parquet is not None:
-        publish_diagnostics(df_full, report, out_parquet, out_json, inputs, bindings)
-    elif out_json is not None:
-        out_json.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write(out_json, report)
+    publish_diagnostics(
+        df_full, report, out_parquet, out_json, inputs, bindings, cells=cells, outcomes=outcomes
+    )
 
     print(
         f"[eval_joint_v33_panel] DONE in {report['timing']['total_wall_s']}s | "

@@ -39,7 +39,7 @@ def test_new_control_reread_and_roster_change(tmp_path, monkeypatch):
     x = np.random.default_rng(7).uniform(-1, 1, len(member))
 
     def issue(base, trial, dx):
-        return c.record(tmp_path, ids, member, "panel", base, trial, {"full": dx})
+        return c.record(tmp_path, ids, member, "raw/weights", base, trial, {"rr": dx})
 
     first = issue("previous", "new", x)
     assert first == issue("previous", "new", x)
@@ -50,7 +50,7 @@ def test_new_control_reread_and_roster_change(tmp_path, monkeypatch):
     assert current["comparisons"] == 2
     assert issue("previous", "new", x)["as_of"] == current["as_of"]
     with pytest.raises(ValueError, match="owner order"):
-        c.record(tmp_path, ids[::-1], member, "panel", "a", "b", {"full": x})
+        c.record(tmp_path, ids[::-1], member, "raw/weights", "a", "b", {"rr": x})
     assert c.history(tmp_path)["as_of"] == current["as_of"]
     with sqlite3.connect(root / "history.sqlite") as db:
         db.execute("DELETE FROM grades WHERE rowid=1")

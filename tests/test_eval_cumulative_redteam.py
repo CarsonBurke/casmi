@@ -159,7 +159,7 @@ def test_regrading_identical_summary_but_changed_owners_fails(monkeypatch, tmp_p
     screen.initialize(root / "history.sqlite", initial)
 
     def submit(vector):
-        return screen.record(tmp_path, IDS, MEMBER, "fixture", "base", "trial", {"change": vector})
+        return screen.record(tmp_path, IDS, MEMBER, "raw/weights", "base", "trial", {"rr": vector})
 
     original = submit(FIRST)
     swapped = FIRST.copy()

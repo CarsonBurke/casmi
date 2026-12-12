@@ -28,7 +28,7 @@ PINS = {
     "panel_v1": "65a463a3e79e44182e29c835d4dae2ce38611e5d7e097d9c95a1f3ba41d2bf17",
     "queries_parquet": "28d45e3df1e434f293e58b2c51777d6841a1dffe3e23f1822efa5a43cf876e6f",
     "v13_replay": "86bd4434410dc93fc2daeb916be2ee837a7b7f2380ae09b89f7dc19ebc74c0b6",
-    "evaluator": "699281658dc0cd604c3e19a7095c36c521aa8e5f43aaa8515d3602d7faea607c",
+    "evaluator": "18d5e6b374bf02e386149151d496e3cc0a223af43cadd1eabc69f8390ef24f33",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -85,6 +85,95 @@ def anchors(data: Path, panel: pl.DataFrame) -> dict[str, np.ndarray]:
     ).sort("uid")
     require(table.select(ids).equals(panel.select(ids)), "wrong anchor identities")
     return {k: table[col].to_numpy() for col, k in columns.items()}
+
+
+def _issue_context(m: dict, report: dict) -> str:
+    """Bind a checkpoint's execution and comparators, excluding output paths and timing."""
+    policy = report["training_policy"]
+    context = dict(
+        inputs={
+            k: v["sha256"]
+            for k, v in m.items()
+            if isinstance(v, dict) and "sha256" in v and k not in ("checkpoint", "oof", "report")
+        },
+        groups={k: [entry["sha256"] for entry in m[k]] for k in GROUPS},
+        code={name: f["sha256"] for name, f in m["scoring_code"].items()},
+        versions=m["versions"],
+        mode=m["scoring_mode"],
+        generation=(m["molecule_store"] or {}).get("generation"),
+        ema=report["checkpoint"]["used_ema"],
+        k=report["checkpoint"]["effective_k_total"],
+        anchor_column=report["anchor"].split(":", 2)[-1],
+        policy_k=policy["top_k"] if policy else None,
+    )
+    return cumulative.digest(cumulative.encode(context))
+
+
+def register_publication(data, bindings, report, cells, outcomes):
+    """Register every development headline before disclosure, including failed diagnostics."""
+    # The signed panel uses w1:<owner> IDs. Check overlap even for a copied
+    # subset with new metadata. Unrelated synthetic panels have no ledger.
+    pinned = any(
+        (bindings.get(k) or {}).get("sha256") == PINS[k] for k in ("packer_meta", "panel_meta", "issued_keys")
+    )
+    supplied = set(cells["all_1012"])
+    if not pinned and not any(u.startswith("w1:") for u in supplied):
+        return None
+    panel, masks = roster(data)
+    if not pinned and supplied.isdisjoint(panel["uid"]):
+        return None
+    for name in ("v13_C1C2", "c3"):
+        expected = set(panel["uid"].to_numpy()[masks[name]])
+        require(
+            name in cells and len(cells[name]) == len(expected) and set(cells[name]) == expected,
+            "partial or changed development panel",
+        )
+    keep = masks["v13_C1C2"] | masks["c3"]
+    ids = panel["uid"].to_numpy()[keep].tolist()
+    require(set(ids) <= supplied, "partial development panel")
+    ref = anchors(data, panel)["v32"][keep]
+
+    def vector(name):
+        require(
+            outcomes and name in outcomes and all(uid in outcomes[name] for uid in ids),
+            "incomplete publication RR",
+        )
+        values = np.asarray([outcomes[name][uid] for uid in ids], dtype=float)
+        require(np.all((values >= 0) & (values <= 1)), "invalid publication RR")
+        return values
+
+    arms = {k: vector(k) for k in cumulative.ISSUE_ARMS}
+    anchor = vector("anchor")
+    contrasts = {k: rr - ref for k, rr in arms.items()}
+    contrasts.update({"headline_" + k: arms[k] - anchor for k in cumulative.HEADLINES})
+    if report["training_policy"] is not None:
+        for key in cumulative.POLICY:
+            contrasts[key] = arms[key.removeprefix("policy_")] - vector(key)
+    return cumulative.record(
+        data,
+        ids,
+        masks["v13_C1C2"][keep],
+        cumulative.ISSUE,
+        _issue_context(bindings, report),
+        bindings["checkpoint"]["sha256"],
+        contrasts,
+    )
+
+
+def _publication(m, report):
+    if m["evaluator"]["sha256"] == cumulative.LEGACY_EVALUATOR:
+        require("publication" not in m and "publication" not in report, "unexpected legacy publication")
+        return None
+    issued = m.get("publication")
+    key = cumulative.digest(
+        cumulative.encode([cumulative.ISSUE, _issue_context(m, report), m["checkpoint"]["sha256"]])
+    )
+    require(
+        issued and issued == report.get("publication") and issued["comparison"] == key,
+        "missing or different panel publication",
+    )
+    # Do not expose stale intervals from the issue-time head as current.
+    return {k: issued[k] for k in ("comparison", "as_of", "allow_promotion")}
 
 
 def _verify_file(entry: dict, pin: str | None = None) -> Path:
@@ -188,6 +277,8 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
     raw = path.read_bytes()
     m = json.loads(raw)
     for name, pin in PINS.items():
+        if name == "evaluator" and m[name]["sha256"] == cumulative.LEGACY_EVALUATOR:
+            pin = cumulative.LEGACY_EVALUATOR
         _verify_file(m[name], pin)
     for name in ("anchor", "policy_slate", "policy_selector", "heavy_overlay_recipe"):
         if name in m:
@@ -217,6 +308,8 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
     require(path.read_bytes() == raw, "receipt changed during grading")
     return {
         "checkpoint": m["checkpoint"]["sha256"],
+        "evaluator": m["evaluator"]["sha256"],
+        "publication": _publication(m, report),
         "receipt": hashlib.sha256(raw).hexdigest(),
         "versions": m["versions"],
         "scoring_code": scoring_code(m.get("scoring_code")),
@@ -306,7 +399,7 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
     require(
         bindings["trial"]["scoring_code"] == bindings["control"]["scoring_code"], "different scoring code"
     )
-    for key in ("scoring_mode", "molecule_generation"):
+    for key in ("evaluator", "scoring_mode", "molecule_generation"):
         require(bindings["trial"][key] == bindings["control"][key], f"different {key}")
     # The optional K-subset comparison does not contribute to any graded
     # score. Keep it comparable when both runs requested it.
@@ -320,6 +413,14 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
     # Register before returning any outcomes, including comparisons to a new control.
     keep = cells["v13_C1C2"] | cells["c3"]
     bindings["trial"]["v13_exposure"] = decision_exposure(data, panel.filter(keep))
+    publications = [
+        (
+            binding["publication"],
+            {field: rr[name + suffix][keep] - rr["v32"][keep] for field, suffix in ROW_NAMES.items()},
+        )
+        for name, binding in bindings.items()
+        if binding["publication"] is not None
+    ]
     bindings["trial"]["cumulative"] = cumulative.record(
         data,
         panel["uid"].to_numpy()[keep].tolist(),
@@ -331,7 +432,9 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
             field: rr["trial" + suffix][keep] - rr["control" + suffix][keep]
             for field, suffix in ROW_NAMES.items()
         }
-        | {"vs_" + ref: rr["trial"][keep] - rr[ref][keep] for ref in ("v13_oracle", "v13_raw_window", "v32")},
+        | {"vs_" + ref: rr["trial"][keep] - rr[ref][keep] for ref in cumulative.PANEL_REFS},
+        publications=publications,
+        evaluator=bindings["trial"]["evaluator"],
     )
     return panel, cells, rr, bindings
 
