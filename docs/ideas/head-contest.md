@@ -21,3 +21,9 @@ Failure locus: pending.
 ### 2026-12-12: [41525 and 41538–40, head contest](../experiments/2026-12-12_discovery_head-contest.md)
 
 Failure locus: inputs and comparison. Two cuts distinguish endpoint signatures on most observed head contests, often only at weak peaks. Coverage votes and coarse structural interactions fail to resolve path likelihood. Historical family consensus retains some discrimination after matching, but unguarded swaps harm W1 and NP500. The paired energy-dependent path model remains open.
+
+### 2026-12-12: Preserve every connected three-cut interpretation on the competitive prefix
+
+[Three-cut inventory](../experiments/2026-12-12_discovery_atom-three-store.md) projects native retained and lost endpoints, neutral mass, and number of distinct lost components. Keep all multiplicities and complementary cyclic partitions, including mass ties and every product beyond legacy caps. The training support is chosen without answers.
+
+Failure locus: pending.
