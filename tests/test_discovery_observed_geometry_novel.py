@@ -41,6 +41,7 @@ def test_same_physical_projection_with_local_ids(monkeypatch):
     cols = _graphs()
     index = np.array([[2, 0, 1, 0], [1, 2, 0, 0]], np.int32)
     v, pair, graph = novel.prepare(cols, index, _ions())
+    assert all(x.flags.writeable for x in cols.values())
     assert v.sid.tolist() == [-1, 1, 2]
     assert np.array_equal(v.restore(v.index), index)
     assert graph.index.tolist() == [[0, 0, 0], [0, 2, 0], [2, 3, 1]]
@@ -48,6 +49,8 @@ def test_same_physical_projection_with_local_ids(monkeypatch):
 
     def tiles(root, sid, pin):
         assert sid.tolist() == [1, 2]
+        for x in cols.values():
+            x.setflags(write=False)
         yield slice(0, 2), cols
 
     monkeypatch.setattr(novel.physical.native, "ordered", tiles)

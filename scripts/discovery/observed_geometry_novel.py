@@ -56,6 +56,11 @@ def prepare(columns, index, values):
     index = np.ascontiguousarray(index)
     layout = geometry.Geometry(n + 1)
     if n:
+        # Match the sealed native signature (read-only C-contiguous views) without
+        # changing caller-owned flags or recompiling mutable variants in production.
+        columns = {key: np.ascontiguousarray(columns[key]).view() for key in ("status", *physical.codec.ARGS)}
+        for x in columns.values():
+            x.setflags(write=False)
         _, sites, first, second = physical._tile(slice(0, n), columns)
         layout.add(1, n + 1, geometry.topology(columns, first, second))
     else:

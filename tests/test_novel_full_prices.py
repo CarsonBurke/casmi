@@ -42,3 +42,52 @@ def test_role_veto_and_radicals_exclude_representatives_only():
     grid.verify(off, allowed, 2, np.array([1, 2]))
     with pytest.raises(ValueError, match="coverage"):
         grid.verify(off, allowed, 2, np.array([2, 2]))
+
+
+def test_eligible_order_uses_lexical_ties_and_distinct_graphs():
+    from casmi.inverse import novel_sources as law
+
+    a = np.array([[[4.0, 3.0, 2.0, 0.0]]], np.float32)
+    b = np.array([[[3.0, 2.0, 1.0, -0.5]]], np.float32)
+    ix = np.array([[[0, 3, 5, 8]]], np.int32)
+    addresses = np.array([[[1, 2, 4, 6]]], np.int32)
+    raw = a.copy() * 2
+    law.merge_in_place(a, ix, raw, b, addresses, b * 2)
+    np.testing.assert_array_equal(a[0, 0], [4.0, 3.0, 3.0, 2.0])
+    np.testing.assert_array_equal(ix[0, 0], [0, 1, 3, 2])
+    np.testing.assert_array_equal(raw, a * 2)
+    g, sid, sk = law.locate(
+        np.array([0, 2, 4]), np.array([0, 3, 6]), ix, np.array([4, 3, 2, 1, 3, 4], np.uint64)
+    )
+    np.testing.assert_array_equal(sid[0, 0], [0, 1, 4, 3])
+    np.testing.assert_array_equal(g[0, 0], [0, 0, 1, 1])
+    deny = np.zeros_like(a, bool)
+    deny[0, 0, 0] = True
+    r, c, m = law.ordered(a, sk, deny, 2)
+    np.testing.assert_array_equal(r[0, 0], [-1, 0, -1, 1])
+    assert c[0, 0] == 2 and not m[0, 0]
+    assert law.ordered(a, sk, deny, 3)[2].all()
+    off, eq, owner = law.expand(
+        np.array([0, 3, 6]), np.array([0, 0, 1, 0, 1, 1]), np.array([0, 1]), np.array([0, 1])
+    )
+    np.testing.assert_array_equal(off, [0, 2, 4])
+    np.testing.assert_array_equal(eq, [0, 1, 4, 5])
+    np.testing.assert_array_equal(owner, [0, 0, 1, 1])
+
+
+def test_separate_stems_have_no_cross_route_influence():
+    import torch
+
+    from casmi.inverse.binary_projection import BinaryStems
+
+    with torch.inference_mode():
+        m = [torch.nn.Sequential(torch.nn.Linear(8, 4), torch.nn.LayerNorm(4)).eval() for _ in range(3)]
+        p = BinaryStems(m)
+        bits = (torch.arange(64).reshape(8, 8) % 3 == 1).float()
+        q = torch.arange(5 * 12).reshape(5, 12).float() / 60
+        z = p.score(q, bits, [2, 0, 3])
+        n = torch.nn.functional.normalize
+        direct = torch.cat(
+            [a @ torch.cat([n(bits), n(b(bits))], dim=1).T for a, b in [(q[:2], m[0]), (q[2:], m[2])]]
+        )
+        torch.testing.assert_close(z, direct)
