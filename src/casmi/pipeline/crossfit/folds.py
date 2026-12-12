@@ -22,7 +22,6 @@ per fold instead of a third of it.
 
 from __future__ import annotations
 
-import heapq
 import json
 
 import numpy as np
@@ -213,10 +212,9 @@ def aliases(corpus: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 def relations(workers: int = 4) -> dict:
     """The corpus's label relations (per-molecule labels) and neighbour edges; cached under OUT."""
-    from casmi.structure.digests import skeletons
-
     from casmi.chem import morgan_fingerprints
     from casmi.receipt import file_digest
+    from casmi.structure.digests import skeletons
 
     path = OUT / "relations.npz"
     binding = json.dumps({"corpus": file_digest(CORPUS), "tanimoto": TANIMOTO, "version": 2})
