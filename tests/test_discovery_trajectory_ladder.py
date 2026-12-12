@@ -136,3 +136,48 @@ def test_direct_mass_incidence_checks_every_event():
     events[-1, 5] ^= 1
     with pytest.raises(ValueError, match="transition"):
         marks.verify_fit(b, 0, key, direct)
+
+
+def test_receiver_identity_and_repeated_query_intervals(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.discovery import trajectory_ladder_inputs as inputs
+    from scripts.discovery import trajectory_ladder_marks as marks
+    from scripts.discovery import trajectory_ladder_receiver_build as archive
+
+    graph, sites, _, _ = _ethanol()
+    slots = np.arange(3, dtype=np.int32)
+    table = ladder.compress(slots, graph, sites)
+    x = _peaks()
+    alias, mass = marks.mass_groups(table.signature)
+    direct = ladder.direct(mass, x)
+    raw, events = match._match(
+        slots[None], x[None], graph.cut_off, graph.cuts, graph.whole, observed_bridge.carriers(), 4
+    )
+    b = SimpleNamespace(
+        sid=slots,
+        index=slots[None],
+        hits=events,
+        hit_off=raw,
+        **{key: getattr(graph, key) for key in ("cut_off", "cuts", "whole", "mask")},
+    )
+    assert archive.compare(slots, graph, sites, b, SimpleNamespace(unique=sites)) == 3
+    n = marks.verify_receiver(b, 0, 0, table, alias, direct)
+    np.testing.assert_array_equal(n, [3, 6, len(events)])
+    count = archive.hit_counts(table.start, table.code, alias, direct.start)
+    np.testing.assert_array_equal(count, np.diff(raw))
+    y, _ = marks.moments(mass, x)
+    records = [archive.Query(0, 0, direct, y, count), archive.Query(1, 3, direct, y, count)]
+    item = archive.Block(table, alias, records)
+    with inputs.Sink(tmp_path, "receiver") as sink:
+        sink.write("cut_off", np.zeros(1, np.int32))
+        sink.write("hit_off", np.zeros(1, np.int32))
+        archive.append(sink, item)
+        archive.append(sink, item)
+    entries = np.fromfile(tmp_path / "entry", "<i4").reshape(-1, 5)
+    np.testing.assert_array_equal(entries[:, 1], [0, 0, 3, 3])
+    np.testing.assert_array_equal(entries[:, 4], np.arange(4) * len(mass))
+    np.testing.assert_array_equal(np.diff(np.fromfile(tmp_path / "cut_off", "<i4")), [2] * 6)
+    np.testing.assert_array_equal(
+        np.diff(np.fromfile(tmp_path / "hit_off", "<i4")), np.tile(np.diff(direct.start), 4)
+    )
