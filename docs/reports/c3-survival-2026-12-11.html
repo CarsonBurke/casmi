@@ -23,6 +23,11 @@
      browser QA pass under cpujob, 2 CPUs, 2G, no GPU. Startup and rendering floor
      ~1 CPU-s and .23 GiB from 37711. Verify numerical breakdowns and both refits
      across six widths. Keep only this page. -->
+<!-- 2026-12-11, extended checks. 37751 exercised the new controls. Final 37763
+     verified 72 combinations per viewport at 320, 390, 740, 860, 1180 and 1440 px,
+     both refit comparisons and intervals, case counts, score decomposition,
+     keyboard selection and all 9 local references and 5 in-page links.
+     1.432 scoped CPU-s, .291 GiB sampled anonymous, .542 GiB including pages. -->
 <style>
 :root {
   --paper:#f7f7f1; --white:#fff; --ink:#0d3035; --muted:#4d6569; --line:#cedad5;
@@ -193,6 +198,11 @@ tfoot th,tfoot td {border-bottom:0}
 .draw-top tr:last-child td,.draw-top tr:last-child th {border-bottom:0}
 .draw-top .union {background:#e4f3ec}
 .draw-top .draw-line {display:flex; align-items:center; gap:.75rem}
+.draw-top .draw-line > span:first-child {flex:0 0 6.1rem}
+.draw-top table th:first-child {width:37%}
+.draw-top table td:nth-child(3) {color:#835213}
+#draw-budget {margin-top:1rem}
+#transfer .footnote {margin-top:1.2rem}
 .draw-line .keybar {display:flex; flex:1; height:11px; overflow:hidden; border-radius:2px; background:var(--slate)}
 .keybar i:first-child {background:var(--sea)}
 .keybar i:last-child {background:var(--below)}
@@ -293,6 +303,8 @@ code {font-size:.81rem; overflow-wrap:anywhere}
   .sub-study {padding:1rem}
   .draw-top table th,.draw-top table td {padding:.65rem .24rem; font-size:.8rem}
   .draw-top .draw-line {gap:0}
+  .draw-top .draw-line > span:first-child {flex:auto}
+  .draw-top table th:first-child {width:auto}
   .draw-line .keybar,.draw-key {display:none}
   .draw-note {padding:.84rem; font-size:.88rem}
   .paired, .change {grid-template-columns:1fr; gap:.85rem}
@@ -303,7 +315,7 @@ code {font-size:.81rem; overflow-wrap:anywhere}
   .compare-top .micro {margin-bottom:0}
   #transfer .options span {padding-inline:.28rem; font-size:.78rem}
   .estimate {grid-template-columns:1fr 1fr; gap:.5rem; align-items:center; padding-top:.65rem}
-  .estimate:first-child {padding:0}
+  .forest > .estimate:first-child {padding:0}
   .estimate .axis {grid-column:1/-1}
   .estimate-label b {font-size:.89rem}
   .estimate-label small {font-size:.8rem}
@@ -529,7 +541,7 @@ code {font-size:.81rem; overflow-wrap:anywhere}
         <div class="draw-note">
           <h3 id="draw-lesson"></h3>
           <p id="draw-caption"></p>
-          <p>Eligibility requires a completed finite draw with the correct canonical key and composition for its own formula route. A cut means an eligible answer scored below the 16 published keys.</p>
+          <p>An eligible draw must finish with a finite score, the correct canonical key and the composition of its own formula route. A cut means the answer fell behind 16 published keys by score, breaking ties in draw order.</p>
         </div>
       </div>
       <p class="note" id="draw-budget">The union counts cases covered by either writer at double the budget, up to 32 distinct keys. It has no issued ranking. Each single writer’s MRR uses its own order with all misses scored zero.</p>
@@ -540,7 +552,7 @@ code {font-size:.81rem; overflow-wrap:anywhere}
           <div><b>2 / 17</b><span>missing from the original shortlist reached a new writer list.</span></div>
           <div><b>6 / 22</b><span>outside Direct’s paid positions reached a new writer list.</span></div>
         </div>
-        <p>The two writers actually drew eligible answers for <b>3 of the 13</b> original proposal misses. Two fell outside both output lists. Across the original and new runs, the number of available answers would rise from 225 to <b>226</b> with published keys, or <b>228</b> with all eligible draws.</p>
+        <p>Across both conditions, the writer drew eligible answers for <b>3 of the 13</b> original proposal misses. Two fell outside both output lists. Combining the original and new runs would raise coverage from 225 to <b>226</b> with published keys, or <b>228</b> with all eligible draws.</p>
         <p class="note">These groups overlap. The totals are upper bounds on availability before shortlist capacity, competition or displacement. No new key entered the reranking study below.</p>
       </div>
     </div>
@@ -619,6 +631,7 @@ code {font-size:.81rem; overflow-wrap:anywhere}
     <div class="primary">
       <h3>Why the primary score barely moved · Fixed 839-case refit</h3>
       <p>With whole libraries held out, the 604 members gained <b>0.00380</b> MRR. The 235 masked cases lost <b>0.02118</b>. Weighting them 85% and 15% moved Direct from 0.781177 to 0.781232, a change of +0.000056 with a paired 95% interval of [−0.00388, +0.00370]. The unweighted change was −0.00319.</p>
+      <p class="note after">Differences use unrounded scores. The simultaneous 95% interval for the primary difference across six comparisons was [−0.00517, +0.00496].</p>
       <div class="emphasis">
         <h3 id="held-title"></h3>
         <p id="held-caption"></p>
@@ -996,9 +1009,34 @@ const data = {
   }
 };
 const $ = (id) => document.getElementById(id);
+// 37693 eligible and published answer counts, then 37654 writer-order MRR.
+// Each arm drew 256 times. The 8+8 policy used the first 128 attempts per arm.
+const draws = {
+  c3:   {native:[208,201,.61268], free:[199,191,.57473], union:[210,206], mix:[195,.60874], menu:236},
+  np:   {native:[73,71,.48331],   free:[68,67,.46926],   union:[75,74],   mix:[67,.47403],  menu:96},
+  e180: {native:[135,130,.70168], free:[131,124,.64728], union:[135,132], mix:[128,.70141], menu:140}
+};
+// 37708 pointwise paired intervals. 37722 support counts after family exclusion.
+const refits = {
+  purged: {
+    n:31, roster:839, train:410, positives:3, folds:[23,20,23,27,24],
+    family:[.07778,.01747,.13404,2], library:[-.08310,-.12794,-.04319,0]
+  },
+  full: {
+    n:32, roster:845, train:416, positives:4, folds:[23,21,24,28,25],
+    family:[.09191,.03102,.15395,3], library:[-.08840,-.13194,-.04992,0]
+  }
+};
+// Reduced 839-case primary split. Use reported differences, rounded separately.
+const held = {
+  c3:   [235,.60521,.58403,-.02118,-.03379,-.01059,11,32,5],
+  np:   [94,.50651,.49285,-.01365,-.03381,.00214,11,12,2],
+  e180: [141,.67101,.64481,-.02620,-.04149,-.01272,0,20,3]
+};
 const pick = name => document.querySelector('input[name="'+name+'"]:checked').value;
 const pct = (n,total) => (100*n/total).toFixed(1)+'%';
 const rr = n => n.toFixed(5);
+const signed = n => (n<0?"−":"+") + rr(Math.abs(n));
 const fmt = n => n.toLocaleString("en-US");
 const width = (n,total) => "width:"+(100*n/total)+"%";
 const colors = [
@@ -1049,6 +1087,17 @@ function updateOverview(d) {
   $("loss-legend").innerHTML = losses.map(([label,mass],i) =>
     `<div class="gap-row"><i class="dot" style="background:${colors[i][2]}"></i><span>${label}</span><b>${rr(mass/n)}</b></div>`).join("");
   $("credit").innerHTML = `<b>Paid credit</b> &nbsp; ${s.issued_1} first choices earned full credit. Another ${later} hits earned ${(m.actual_rr-s.issued_1).toFixed(3)} points from ranks 2–25. Scores average over all ${n} cases, including misses. No answer ties.`;
+  const ceiling = s.retained/n;
+  const items = [
+    ["Earned",score,"var(--sea)"],
+    ["Lost in ranking",ceiling-score,"var(--order)"],
+    ["Outside shortlist",1-ceiling,"var(--absent)"]
+  ];
+  $("limit-strip").innerHTML = items.map(([,fraction,color]) =>
+    `<i style="${width(fraction,1)};background:${color}"></i>`).join("");
+  $("limit-values").innerHTML = items.map(([label,fraction,color]) =>
+    `<div><i class="dot" style="background:${color}"></i><span>${label}</span><b>${rr(fraction)}</b></div>`).join("");
+  $("limit-caption").innerHTML = `<b>${n-s.retained} answers</b> never reached the ranker. The best possible MRR on its fixed shortlist was <b>${rr(ceiling)}</b>. Reaching that ceiling would require moving ${s.retained-s.issued_1} answers to first, including ${s.retained-s.issued_25} outside the top 25.`;
 }
 function updatePath(d) {
   const path = pick("path"), k = pick("k");
@@ -1102,11 +1151,61 @@ function updateEvidence(d) {
   $("leaders").innerHTML = `Both paths found the answer in <b>${shared.n}</b> cases. Direct ranked <b>${shared.issued_1}</b> first. In <b>${shared.same_formula_db_won} of the remaining ${shared.n-shared.issued_1}</b>, a same-formula catalogue key won. This is a comparison of structures that were already available to rank.`;
   $("proxy").textContent = `Direct scored ${rr(score)} versus ${rr(d.v13_raw_mrr)} for the fitted v13 raw-window proxy. This historical comparison carries prior exposure and cannot establish performance on new cases.`;
 }
+function updateDraws(population,d) {
+  const view = draws[population];
+  const n = d.n;
+  const arms = [["native","With analogs"],["free","No analogs"],["union","Union"]];
+  $("draw-roster").textContent = `${names[population]} · n = ${n}`;
+  $("draw-rows").innerHTML = arms.map(([key,label]) => {
+    const [eligible,issued,score] = view[key];
+    const cut = eligible-issued;
+    return `<tr class="${key}"><th scope="row"><div class="draw-line">
+      <span>${label}</span><span class="keybar" aria-hidden="true">
+      <i style="${width(issued,n)}"></i><i style="${width(cut,n)}"></i></span></div></th>
+      <td>${eligible}</td><td>${cut}</td><td>${issued}</td><td>${score===undefined?"—":rr(score)}</td></tr>`;
+  }).join("");
+  const [eligible,issued] = view.native;
+  $("draw-lesson").textContent = "With analogs, where did coverage fall?";
+  $("draw-caption").innerHTML = `Of ${n} cases, <b>${view.menu}</b> had a matching formula, <b>${eligible}</b> had an eligible answer and <b>${issued}</b> kept it. So <b>${view.menu-eligible}</b> matching menus produced no eligible answer and <b>${eligible-issued}</b> more lost it at the output cap.`;
+  $("draw-mix").innerHTML = `At 256 attempts total, combining up to eight keys per condition kept <b>${view.mix[0]} of ${n}</b> answers and scored <b>${rr(view.mix[1])}</b> MRR.`;
+}
+function updateRefit() {
+  const reduced = pick("refit")==="purged";
+  const d = refits[pick("refit")];
+  const range = x => 100*(x+.16)/.32;
+  const split = reduced ? "Three families with prior V5 contact were excluded before fitting and grading." :
+    "This sensitivity check includes the three families with prior V5 contact.";
+  $("refit-label").textContent = `${d.n} V5-only answers in the ${d.roster}-case roster. ${split}`;
+  $("contrast-lines").innerHTML = [["family","Family folds"],["library","Held libraries"]].map(([key,label])=>{
+    const [value,low,high,first] = d[key];
+    return `<div class="estimate" style="--accent:${value<0?"var(--absent)":"var(--sea)"}">
+      <div class="estimate-label"><b>${label}</b><small>${first} new first choices</small></div>
+      <div class="error-line" aria-hidden="true">
+        <i class="ci" style="left:${range(low)}%;width:${range(high)-range(low)}%"></i>
+        <i class="point" style="left:${range(value)}%"></i>
+      </div>
+      <div class="price"><b>${signed(value)}</b><small>[${signed(low)}, ${signed(high)}]</small></div>
+    </div>`;
+  }).join("");
+  $("training-title").textContent = `Enveda-180 supplied 28 of ${d.n} V5-only answers`;
+  $("training").innerHTML = `Holding out that library left <b>${d.positives} writer-only positives among ${d.train} training cases</b>. Family folds had <b>${Math.min(...d.folds)}–${Math.max(...d.folds)}</b> such positives each. Excluding cross-library relatives removed no additional positive from the Enveda-held fit.`;
+  $("refit-status").textContent = `${d.n} writer-only cases. Change in MRR ${signed(d.family[0])} under family folds and ${signed(d.library[0])} under whole-library holdout.`;
+}
+function updateHeld(population) {
+  const [n,direct,both,delta,lo,hi,wins,losses,dropped] = held[population];
+  const label = population==="c3"?"All masked cases":names[population]+" masked cases";
+  $("held-title").textContent = `${label} after exclusions · ${n} cases`;
+  $("held-caption").innerHTML = `Adding both writer signals changed MRR from <b>${rr(direct)}</b> to <b>${rr(both)}</b>. The paired change was ${signed(delta)} with a pointwise 95% interval of [${signed(lo)}, ${signed(hi)}]. Credit rose in ${wins} cases and fell in ${losses}. The ranking lost ${dropped} first choices and gained none.`;
+}
 function render(event) {
+  if (!event || event.target.name==="refit") updateRefit();
+  if (event && event.target.name==="refit") return;
   const d = data[pick("population")];
   if (!event || event.target.name==="population") {
     updateOverview(d);
     updateEvidence(d);
+    updateDraws(pick("population"),d);
+    updateHeld(pick("population"));
   }
   updatePath(d);
 }
