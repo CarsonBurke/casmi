@@ -49,3 +49,22 @@ def test_weak_and_strong_literature_and_uncertainty():
     alternative = np.array([False, False, False, False, False, True, True, True])
     unknown = np.array([False] * 7 + [True])
     assert transport.assignment(lit, absent, unknown, alternative).tolist() == [0, 3, 1, 1, 2, -1, 2, -1]
+
+
+def test_variant_guard_links_at_threshold_and_excludes_same_family():
+    from scripts.discovery import prospective_variant as variant
+
+    a = np.zeros((2, 32), np.uint64)
+    a[:, 0] = (1 << 20) - 1
+    b = np.zeros((2, 32), np.uint64)
+    b[:, 0] = [(1 << 13) - 1, (1 << 12) - 1]
+    linked = variant.adjacent(a, np.array([1, 2]), b, np.array([1, 3]))
+    assert linked.tolist() == [1, 2]
+    assert variant.adjacent(a[:1], np.array([1]), b, np.array([1, 3])).size == 0
+
+
+def test_formula_contact_through_second_molecule_closes_both_families():
+    from scripts.discovery import prospective_variant as variant
+
+    data = dict(parent=np.arange(4), family=np.array([1, 1, 2, 3]), formula=np.array([0, 1, 1, 2]))
+    assert variant.components(data).tolist() == [0, 0, 0, 3]
