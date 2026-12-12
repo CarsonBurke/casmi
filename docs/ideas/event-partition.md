@@ -19,3 +19,15 @@ Two isomers can offer the same product masses and exactly the same atoms at plau
 [Atom events](../experiments/2026-12-12_discovery_atom-events.md) integrates complete reaction energies on the same leading competitions as atom-contest.
 
 Failure locus: pending.
+
+### 2026-12-12: Chemical weighting and path identity
+
+[41565/83](../experiments/2026-12-12_discovery_atom-events.md) internal .86036 vs separate .85899 vs count .82621. Pairing adds little under current aggregation. W1 +.00021 [−.00308,+.00289], NP500 −.00924.
+
+Failure locus: training-signal. Few K1/K2 pathways with the same mass may require disambiguation on mixed catalogue training. The weighting gain on held FIT did not carry through to a convincing improvement on v13's choices.
+
+### 2026-12-12: Three simultaneous cuts
+
+[Triad](../experiments/2026-12-12_discovery_atom-triad.md) prices complete three-cut reactions by retained and expelled atom sets, projected separately by number of lost components.
+
+Failure locus: pending.
