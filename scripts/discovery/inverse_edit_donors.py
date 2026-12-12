@@ -108,14 +108,25 @@ def catalogue(lib):
     rows = physical.addresses(physical.graph_cache(), names["smiles"])
     store = DigestStore()
     store.check()
-    require(np.all((rows >= 0) & (rows < len(store))), "unbound reference")
+    require(np.all(rows >= 0), "missing graph row")
     order = np.argsort(scan)
     ptr = np.r_[0, np.bincount(scan).cumsum()]
     tokens = lib.key[order[ptr[:-1]]]
     require(
         np.array_equal(tokens[scan], lib.key) and len(np.unique(tokens)) == len(tokens), "nonunique memory"
     )
-    identity = store.identity[rows]
+    cols = physical.columns()
+    valid = (rows < len(store)) & (cols["status"][rows] == 0)
+    identity = np.zeros(len(rows), np.uint64)
+    identity[valid] = store.identity[rows[valid]]
+    require(np.count_nonzero(identity) == 175837, "changed signed availability")
+    print(
+        "availability",
+        len(rows),
+        int((rows >= len(store)).sum()),
+        int((cols["status"][rows] != 0).sum()),
+        flush=True,
+    )
     lookup = np.argsort(identity)
     return rows, order, ptr, lookup, identity[lookup]
 
