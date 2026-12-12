@@ -5,6 +5,7 @@ measurements go in a record of their own under [experiments/](experiments/README
 
 | Read for | File |
 |---|---|
+| V34/V35 results, forecasts and next decisions | [Evidence and optimum](optimum-2026-12-11.md) · [Interactive score targets](reports/frontier-2026-12-11.html) · [Worker map](reports/worker-map-2026-12-11.md) · [Reproduce the scores](reports/current-replay-2026-12-11.md) |
 | Where the current system loses score | [Loss map](solution-loss-map-2026-12-11.md) · [Interactive comparisons](reports/loss-atlas-2026-12-11.html) · [Release evidence](release-audit-2026-12-11.md) |
 | Problem and ontology | [DESIGN.md](DESIGN.md) |
 | Implemented models, interfaces, selected artifacts | [data_model.md](data_model.md) |

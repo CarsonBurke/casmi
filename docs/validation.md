@@ -4,6 +4,18 @@ Bind every result to query IDs/acquisitions, code/config/checkpoints, candidate/
 metric keys/exclusions, folds, weights, checkpoint selection, ranker dependencies and compute budget.
 Historical settings/calibration are [below](validation.md#historical-validation-protocol-moved-from-ablationsmd-2026-11-21).
 
+## Current V34 and V35 evidence
+
+[Reproduction commands](reports/current-replay-2026-12-11.md) · [Signed inputs and costs](data.md#v34-v35-and-discovery-evidence-2026-12-11) · [Development comparisons](optimum-2026-12-11.md)
+
+Keep three questions separate when using the results.
+
+1. **Did a score change on a fixed list?** The [cumulative slate judge](experiments/2026-12-11_v34_slate-judge.md) reports 1,256 comparisons on 845 development owners and 581 family clusters. Strict uses information about exposure available to the judge, so treat it as an intervention on eligible positions. Unrestricted physical-only scores measure a different comparison. Use the complete menu and its latest simultaneous interval. The [lineage check](experiments/2026-12-11_v35_lineage.md) identified weak-order differences across devices despite small numerical errors. Preserve ties and rank positions when replaying.
+2. **Did all search and ranking decisions add value?** [37485](experiments/2026-12-11_discovery_system-grade.md) independently reconstructs all nine policies, controls, compact and paid positions, weights and candidate ownership before grading. Its [frozen policy](experiments/2026-12-11_discovery_system-policy.md) is the only registered comparison for that issue. It uses archived Direct candidates plus new source-excluded assembly outputs. Keep misses in the denominator. Do not use a new issuance or restrict to owners rescued by a particular policy. Report both full-list and end-to-end raw eligibility before a deployment claim.
+3. **Was the answer supplied or hidden by design?** The [2,998 expanded choices](experiments/2026-12-11_v35_hold.md) guarantee a correct key. [Random withholding](experiments/2026-12-11_v35_nested-grade.md) tests detection and routing, while [the historical retrieval export](experiments/2026-12-11_v35_retrieved-fit.md) censors every set. On that archive removing uncertified rivals alone increased top-128 literal hits from 1,233 to 1,279. A test with an answer inserted can only measure ordering conditional on availability.
+
+None of these sources is an independent leaderboard proxy. The [prospective design](experiments/2026-12-11_board_panel-feasibility.md) found no unused families on existing weights. Use the [refit audit](reports/prospective-refit-2026-12-11.md) to distinguish a possible split from evaluated evidence. The 992-owner reserve remains ungraded. For historical v13/v32 definition, importance weights, embargoes and earlier panels, see below.
+
 ## Working comparison for v33
 
 **The fitted v13 replay is descriptive only.** The [decision ledger](experiments/2026-12-11_discovery_historical-exposure.md) binds all 845 targets to supervised fitting. 824 supplied slot positives, 21 supplied null labels. No untouched family remains. Both raw-window and original v13 scores retain answer-derived mass features on public-library examples. The public result belongs to a separate population. Use the [loss atlas](reports/loss-atlas-2026-12-11.html) to explain errors. Test proposed changes against a matched control with fresh held predictions.

@@ -2,6 +2,10 @@
 
 **Keep the existing v13 result. No new submission is supported by the local packages reviewed.** The [recorded public scores](experiments/2026-12-11_board_transfer-table.md) put v13 at .529 (submission 59392985), v8 at .526, v15.9 at .495, v31 at .494/.488, v28 at .431 and v30 at .406. The [family-held replay](experiments/2026-12-11_board_blind-replay.md) measured .05286 RMSE across 22 releases. An absolute .01 forecast is unsupported. This audit used local archives and code only. It did not check live Kaggle status or consume a submission.
 
+## V34 and V35 decision
+
+Do not issue a new Kaggle run. [The nine-policy comparison](experiments/2026-12-11_discovery_system-grade.md) gave .785704 against .787209 Direct, with zero wins. Direct itself has [no independent victory over v13](solution-loss-map-2026-12-11.md). The [V35 held routing result](experiments/2026-12-11_v35_nested-grade.md) reveals previously withheld candidates and cannot establish real generation. The [current runtime](experiments/2026-12-11_v35_live-bridge.md) consumes supplied candidates. Independently issuing the entire raw proposal process, proving agreement at the final key boundary and testing under the deployment resource envelope remain necessary. [The earlier numerical audit](experiments/2026-12-11_v35_lineage.md) also shows why small score tolerances alone cannot certify rank equality.
+
 ## Trained checkpoint decision
 
 The [trained v33 final EMA](experiments/2026-12-11_v33_joint-forward-pairformer-factorial.md) finished all 3,350 updates and scored .6978 on 2,951 retained development owners. That population is distinct from the release comparison. The checkpoint failed hybrid numerical parity, both same-formula swap checks and the training-rival bias check. No qualifying best checkpoint exists. Both follow-on jobs were cancelled before start. The [stager](../scripts/kaggle/stage_v33_joint.py) checks recorded validation before installing the package. A failed checkpoint may be inspected under `--diagnostic-only`. That manifest cannot run the competition entry point. The 992 reserved questions were never graded.

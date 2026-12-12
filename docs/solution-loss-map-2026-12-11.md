@@ -2,6 +2,12 @@
 
 **Keep v13 as the public reference at .529.** The best diagnostic here recovers some mistakes that v13 makes and creates others. It has no deployable head-to-head win. The new trained joint model failed its own checks. [Release audit](release-audit-2026-12-11.md) · [Evaluation contract](validation.md) · [Model capabilities](v13-capability-audit-2026-12-11.md) · [Explore errors and change the mix](reports/loss-atlas-2026-12-11.html)
 
+## New comparisons on the same decisions
+
+[The V34 and V35 update](optimum-2026-12-11.md) separates retained support .938874 from issued top-25 support .931522, and puts the two public targets under explicit assumptions. [The joint assembly comparison](experiments/2026-12-11_discovery_system-grade.md) displaced 8,404 slots, gained no answers and worsened 38. [Checking the complete generated ranking](experiments/2026-12-11_discovery_system-reach.md) on the 61 misses found zero answers among all 4,225 scored offers. Search must change before this branch can recover those missing keys.
+
+[Physical correction](experiments/2026-12-11_v34_slate-response.md) improved the raw unrestricted scorer by .03565 yet cost .01446 against Direct under strict pooling. [Component attribution](experiments/2026-12-11_v35_pooled-terms.md) found that 15 of 19 newly lost first places were catalogue answers displaced by generated alternatives. The [new attention model](experiments/2026-12-11_v35_choices.md) found little beyond a linear complete-choice reader. [Randomized candidate withholding](experiments/2026-12-11_v35_nested.md) establishes a useful controlled routing result at fixed scan and candidate budget, conditional on being able to generate the withheld key.
+
 ## Three comparisons answer different questions
 
 - **Public results.** The [recorded v13 submission](experiments/2026-12-11_board_transfer-table.md) is 59392985. Nothing in these development comparisons measures a new public score.

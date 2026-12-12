@@ -160,3 +160,7 @@ Integration plan after joining production and diagnostic changes. Use the existi
 ### 2026-12-11 · Integrated test result
 
 37497 passed 2,778 tests in 322 files relative to 6995c9d07, 168.41 s pytest, 1.73 GB peak anonymous. The existing BF16 RMSNorm reference warned that its fused path cannot dispatch mixed dtypes. Six staging fixtures exceeded the 300 MB per-test guidance, largest 1,061 MB in isolated package loading. The run covers the integration surface as of collection. Verify late additions separately under the same CPU protocol. This does not measure GPU parity.
+
+### 2026-12-11 · Final integrated verification plan
+
+Exercise all changed test modules from the same base after the live reader, adapters, blind comparisons and discovery diagnostics land. Reuse the earlier estimate for late fixture additions, ~160 CPU-s minimum from the previous test set, expected 185–300 CPU-s (.084 CPU-h), peak RSS 2.7 GiB versus a loaded floor around 1.4 GiB. CPUjob 5G, two CPUs, 428s including admission variability, zero GPU. Verify any fixtures added after collection separately. Measurement code and release gates keep their own protocols.

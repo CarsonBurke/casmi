@@ -5987,3 +5987,14 @@ anon, `0` GPU, 100% fold- and model-invariant). Consumed via zero-copy mmap (`Re
 | `data/tmp/v33_reciprocal_score_20261211/report.json` | 12,028 B. 35 pairs and four treatments on common candidate graphs in 35964 development. Aggregate only. | `scripts/v33/reciprocal_score.py`, [paired response](experiments/2026-12-11_v33_reciprocal-score.md). |
 | `data/tmp/discovery_far_proposer_20261211/` | 25,097,178 B baseline. parts.parquet, index.json, paired issued predictions and grade.json. 4,492 allowed fit owners and 739 development queries. | `scripts.discovery.far_proposer_{grammar,run,judge}` for [donor assembly](experiments/2026-12-11_discovery_far-proposer.md). |
 | `data/tmp/v35_pooled_terms_20261211/report.json` | 124,490 B. Source coverage on 34,615 retained proposals and 26 anonymous pair explanations from 845 development owners. | `scripts.v35.pooled_terms` writes and `scripts.v35.pooled_terms_summary` reads the [V34 pool attribution](experiments/2026-12-11_v35_pooled-terms.md). |
+
+## V34, V35 and discovery evidence, 2026-12-11
+
+Use these inventories as part of the registry. They bind row populations, builders, consumers, receipts and measured logical bytes. The physical projection is shared between the V34 and V35 comparison menus. Every new slate needs its own valid evidence.
+
+* [V34 artifacts](reports/v34-artifacts-2026-12-11.md) cover the matched response network, Direct grids, attribution and current raw reader. The original zero-domain and corrected instrument grids have different meanings.
+* [V35 artifacts](reports/v35-artifacts-2026-12-11.md) cover the anonymous measured choice grids, training, preregistered predictions, judges, uncertainty, ambiguity controls, transfer and censored training-only retrieval. The latter retains 469,645 rows for 1,505 owners and omits uncertified rivals from every list.
+* [Discovery artifacts](reports/discovery-artifacts-2026-12-11.md) cover raw proposals and ballots, role isolation, search and cost proofs, compact source controls and the 845-owner system comparison. The exact audit of the 61 misses added only missing spellings to the shared MetricKeys cache.
+* `data/tmp/v35_nested_20261211/{fit,held}/` has five files, 2,351,343 bytes. [Trainer](../scripts/v35/nested_train.py) uses the original uniform V35 fit grid for 27,292 acquisitions. [Issuer](../scripts/v35/nested_issue.py) freezes all 29,448 positions for 6,408 scans. [Judge](../scripts/v35/nested_grade.py) verifies hidden positions and compares reveal policies on component zero. Weights, two receipts, scores.npz and grade.json are retained. No deployment or reserve claims.
+
+These supplements describe the same outputs as any earlier inline entries with identical paths. Count each file once.
