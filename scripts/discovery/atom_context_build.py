@@ -1,6 +1,11 @@
 """Pack authenticated graph columns by unique drawing, never by measurement or label."""
 
 import argparse
+import hashlib
+import json
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
@@ -10,7 +15,8 @@ from casmi import usage
 from scripts.discovery import atom_menu_inputs as menus
 from scripts.discovery import observed_sites as native
 from scripts.discovery import observed_writer_control as graph
-from scripts.discovery.refit_model_data import require
+from scripts.discovery import observed_writer_drawings as drawings
+from scripts.discovery.refit_model_data import digest, require, sha
 
 SIZES = (16, 7, 16, 32, 2, 4, 10, 5, 7)
 SHIFT = (0, 4, 7, 11, 16, 17, 19, 23, 26)
@@ -100,15 +106,6 @@ def profile():
     print("stage", t - start, "encode", perf_counter() - t, flush=True)
 
 
-import hashlib
-import json
-from contextlib import ExitStack
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from scripts.discovery import observed_writer_drawings as drawings
-from scripts.discovery.refit_model_data import digest, sha
-
 ROOT = Path("data/tmp/discovery_atom_context_20261212")
 
 
@@ -157,7 +154,7 @@ class Output:
 
     def close(self):
         require(self.cursor == len(self.sid), "incomplete graphs")
-        for k, (f, h) in self.payload.items():
+        for k, (f, _) in self.payload.items():
             f.close()
             (self.root / k).chmod(0o400)
         doc = dict(
