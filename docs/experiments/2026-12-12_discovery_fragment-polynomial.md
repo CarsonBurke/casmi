@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: fragment-polynomial
-status: running
-result: unknown
+status: completed
+result: "42035/37/38 held 4008 detector NLL 5.80086. RR@25 history +.00447 [.00151,.00808], prospective +.00249, W1 −.00118 H1 −.00345 NP500 −.00240."
 topics: architecture, neural-ranker, forward-model
 code: src/casmi/inverse/poly_cuda.py
 scratch: data/tmp/discovery_fragment_polynomial_20261212/
@@ -34,3 +34,23 @@ Sample an actual scan uniformly per owner, 128 systematic peak draws at original
 
 Corrected collision energy mean over up to six positive entries before profile. Shared profile 33 batches 3.58s incl capture, 14.73 process CPU-s and 3.97 GiB RSS, 3.32 reserved. Medians 6.57/7.87ms L24/32. Shared vs stack interleaved at equal weights median ratios 1.058×, 1.148×, 1.218× (L24/32/48). 8.94s, 13.98 CPU-s, 3.76 GiB RSS 2.21 anon and 5.32 reserved. Density error ≤1.87e−8, parameter gradient relative error ≤.000522. Use stack. Nominal atomic rounding can differ by one bin from final rounding. Fine projection has no nominal rounding. Main remaining analytic gap is memory traffic writing two complex pairs per merge, moving repeated atom phases across latent regimes and rereading both in the reverse pass.
 Fit scripts.discovery.atom_lab poly. 32 × 242 updates expect 65 GPU-s .021 CPU-h 4.0 GiB RSS vs measured common concurrent ~46s work plus ~10s init and ~5s validation. At least 61,952×32×23×2050×3×64 bytes ~18 TB for current adjoint, ~10s at peak bandwidth. Device 7 GiB, 6G host 2 CPUs, 123s limit. Issue profile via scripts.discovery.poly_issue profile on all scheduled shapes ≤128 positions per bucket. Controls include rolling four trees under mean edge and equal initial charges separately. Host 5G 2 CPUs 9 GiB device 68s .007 CPU-h ~19 GPU-s 2.8 GiB RSS vs 41978 setup 6s and sparse unpadded single-acquisition transforms, largest 8192 candidate-atoms live.
+
+### 2026-12-12 · Exposure budget
+
+42036 all 5 profiles 4.89 CPU-s including setup. Per bucket up to 128 positions. Peak .996 GiB reserved. Full 55,919 candidates × each acquisition × four trees × three versions. 5G host 2 CPUs 6 GiB device 122s .017 CPU-h ~53 GPU-s 2.9 GiB RSS vs ~3s input plus about 2.4 million transformed detector pairs at ~10 μs per molecule per pass on the trained hardware, no materialized detector predictions outside a batch. Grade 5G 2 CPUs 54s .004 CPU-h 2.5 GiB RSS vs 41981 ~9 CPU-s. Column order graph/global/joint/independent/uniform/isolated/blind means fine, nominal, joint, equal transmission, equal charge, first tree and fourth tree. Code verifies both CUDA digests against the fit axis.
+
+### 2026-12-12 · Issued measurements
+
+Selected epoch 32. [Receipt](../../data/tmp/discovery_atom_poly_20261212/grade.json) 5428f8964f6e9c04cc34293fdb0253e09dbb557992c5f8859d07e294facb524b. Columns after bar as registered, excluding last tree. Transmission differences explain much of the improvement over the scalar on history. W1 remains negative using either detector or their mean. Normalized ion prediction has no explicit feedback from observed peaks about whether this molecule or a structural rival is plausible. This loss is compatible with miscalibration and substantial redundancy with v13 evidence. Follow [transfer](2026-12-12_discovery_fragment-transfer.md).
+**poly** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history +0.004469 [+0.001509, +0.008083] 1/5 | +0.00384 +0.00326 +0.00447 +0.00061 +0.00346 +0.00370
+- prospective +0.002493 [-0.000343, +0.005445] 6/9 | +0.00261 +0.00317 +0.00249 +0.00120 +0.00206 +0.00241
+- w1 -0.001183 [-0.004839, +0.001419] 2/2 | -0.00160 -0.00182 -0.00118 -0.00108 -0.00136 -0.00166
+- h1 -0.003446 [-0.007861, +0.000042] 0/0 | -0.00075 -0.00324 -0.00345 +0.00189 -0.00279 -0.00235
+- np500 -0.002403 [-0.007751, +0.002953] 4/2 | -0.00336 -0.00295 -0.00240 -0.00300 -0.00219 -0.00315
+
+fit 58.71 CPU-s 3.07 GiB RSS 2.16 anon 3.88 device reserved.
+issue 17.54 CPU-s 2.88 GiB RSS 2.06 anon 1.25 device reserved.
+grade 8.86 CPU-s 2.55 GiB RSS 0.94 anon.
+

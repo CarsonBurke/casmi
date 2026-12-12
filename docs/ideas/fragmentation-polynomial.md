@@ -22,3 +22,15 @@ For a tree rooted only to schedule messages, propagate two generating functions 
 [42022 and 42026](../experiments/2026-12-12_discovery_poly-tree.md) project and independently verify every retained FIT positive and five 15-slot menus. Two passes over each selected tree optimize root and subtree order for peak stack size. Replaying 487,516 position-variant combinations needed at most five live subtree messages, even though tree depth reached 63. The union of four variants covers every native edge.
 
 Failure locus: inputs. Spanning trees do not preserve simultaneous cyclic connections. Deterministic sampling depends on the original local atom order, and four equal draws repeat one of the three possible trees on 55 triangle-only cyclic graphs. This check establishes a schedule for the component law without measuring its ability to distinguish candidates.
+
+### 2026-12-12: [Atom poly](../experiments/2026-12-12_discovery_fragment-polynomial.md)
+
+42035/37/38 held 4008 detector NLL 5.80086. RR@25 history +.00447 [.00151,.00808], prospective +.00249, W1 −.00118 H1 −.00345 NP500 −.00240.
+
+Failure locus: comparison. Ion likelihood clears prediction, ranking against v13 fails to improve on three exposed panels.
+
+### 2026-12-12: [Atom isotope](../experiments/2026-12-12_discovery_fragment-transfer.md)
+
+42041/44/47 held 4008 nominal 4.82586 fine 6.69372 mean 5.75979 (−.04107). Prospective RR +.00369 [.00163,.00600], W1 −.00097 NP500 −.00599.
+
+Failure locus: objective. Exchange direction improves actual ion likelihood. Its relative molecular score does not consistently beat leaving it out. Next ask which local reaction features predict correct assignment.
