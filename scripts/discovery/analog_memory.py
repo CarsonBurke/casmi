@@ -5,20 +5,30 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import mmap
 import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+import numba
 import numpy as np
 
 from casmi import usage
+from casmi.compile_cache import grant
 from casmi.inverse import analog_memory_support as model
 from scripts.discovery import analog_memory_inputs as inputs
 from scripts.discovery import analog_memory_issue as measured
-from scripts.discovery import counterjoin_vocab, fit_projection, rel_issue, rel_issue_release
+from scripts.discovery import (
+    catalogue_replay,
+    counterjoin_vocab,
+    fit_projection,
+    rel_bank_io,
+    rel_issue,
+    rel_issue_release,
+)
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
 
@@ -61,7 +71,16 @@ def header(role):
         controls=["displaced"],
         sources={
             m.__name__: data.digest(m.__file__)
-            for m in (counterjoin_vocab, measured, inputs, fit_projection, rel_issue, model)
+            for m in (
+                counterjoin_vocab,
+                measured,
+                inputs,
+                fit_projection,
+                rel_issue,
+                rel_bank_io,
+                catalogue_replay,
+                model,
+            )
         },
         producer=data.digest(__file__),
     )
@@ -130,7 +149,7 @@ def publish(root, spec, menu, out, stats, scope):
                         and v.min() >= 0
                         and v.max() <= 1.00001
                         and not v[~live[block]].any(),
-                        "unbounded reference support or bad padding",
+                        f"unbounded reference support or bad padding at {name} {first} range {v.min()}..{v.max()}",
                     )
                     digest.update(v)
                     require(f.write(memoryview(v)) == v.nbytes, "short write")
@@ -172,6 +191,47 @@ def references():
     return library, model.populations(library), displace(routes)
 
 
+@contextmanager
+def source(bank):
+    if isinstance(bank.bits, np.memmap):
+        _, doc = catalogue_replay._proof()
+        with rel_bank_io.PackedReader(bank.bits) as reader:
+            rel_bank_io._verify(reader.file, doc["bits"])
+            yield reader.read
+            rel_bank_io._verify(reader.file, doc["bits"])
+    else:
+        with rel_bank_io.open_readers(bank.bits) as readers:
+            yield lambda start, target: rel_bank_io.direct(bank.bits, readers, start, target)
+
+
+def stream(bank, ranges):
+    # Scan into bounded, reused buffers. Yielding block i overlaps its
+    # intersections with the descriptor transfer for the following block.
+    slots = min(2, grant())
+    size = max(bank.off[b] - bank.off[a] for a, b in ranges)
+    storage = np.empty((slots, size, model.WIDTH), np.uint8)
+    with source(bank) as read:
+
+        def load(i):
+            a, b = ranges[i]
+            first = bank.off[a]
+            dest = storage[i % slots, : bank.off[b] - first]
+            read(first, dest)
+            return a, b, dest
+
+        if slots == 1:
+            for i in range(len(ranges)):
+                yield load(i)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                current = worker.submit(load, 0)
+                for i in range(len(ranges)):
+                    result = current.result()
+                    if i + 1 < len(ranges):
+                        current = worker.submit(load, i + 1)
+                    yield result
+
+
 def evaluate(menu, library, counts, moved, profile):
     # Read the same monotone packed ranges as the original scorer. Bound staging
     # by the number of structures in the physical pool, not by query count.
@@ -186,30 +246,25 @@ def evaluate(menu, library, counts, moved, profile):
     values = np.zeros((*menu.sid.shape, len(model.NAMES) + 1), np.float32)
     reading = computing = 0.0
     total = live = rows = 0
-    for a, b in ranges:
-        first, last = root.off[a], root.off[b]
+    before = perf_counter()
+    for a, b, block in stream(root, ranges):
+        reading += perf_counter() - before
+        first = root.off[a]
         ids = order[groups.searchsorted(a) : groups.searchsorted(b)]
         g = root.group[ids]
         sid = menu.sid[ids]
         offsets = root.off[g] - root.rep_start[g] - first
         pos = np.where(sid < 0, -1, sid + offsets[:, None]).astype(np.int32)
-        begin = perf_counter()
-        block = root.bits[first:last]
         middle = perf_counter()
         model.score_block(ids, pos, block, library, counts, neighbors.rows, neighbors.features, values, moved)
-        reading += middle - begin
         computing += perf_counter() - middle
         live += int((sid >= 0).sum())
         total += len(ids)
         rows += len(block)
-        del block
-        if isinstance(root.bits, np.memmap):
-            root.bits._mmap.madvise(mmap.MADV_DONTNEED)
         if profile:
             check = menu.bits[ids[:4]]
-            require(
-                np.array_equal(check[sid[:4] >= 0], root.bits[first + pos[:4][sid[:4] >= 0]]), "bad packing"
-            )
+            require(np.array_equal(check[sid[:4] >= 0], block[pos[:4][sid[:4] >= 0]]), "bad packing")
+        before = perf_counter()
     if not profile:
         require(total == len(menu.sid) and live == rel_issue.POPULATION[role][2], "missing decisions")
     stats = dict(role=role, queries=total, positions=live, rows=rows, read_s=reading, score_s=computing)
@@ -218,6 +273,7 @@ def evaluate(menu, library, counts, moved, profile):
 
 
 def run(profile, scope):
+    numba.set_num_threads(max(1, min(numba.get_num_threads(), grant() - 1)))
     reference = references()
     for role in ("receiver", "fit"):
         menu = getattr(rel_issue, "load_" + role)()

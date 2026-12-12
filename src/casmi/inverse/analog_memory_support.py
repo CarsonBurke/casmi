@@ -54,7 +54,7 @@ def _populations(words):
     return counts
 
 
-@njit(parallel=True, cache=True)
+@njit(parallel=True, cache=True, nogil=True)
 def _score(query, ids, pool, donors, dcounts, rows, evidence, values, controls):
     for u in prange(len(query)):
         i = query[u]
@@ -88,7 +88,9 @@ def _score(query, ids, pool, donors, dcounts, rows, evidence, values, controls):
                 matched = common[0] + common[1] + common[2] + common[3]
                 sim = matched / max(1, total + neighbor - matched)
                 w = weight[j] / normalizer
-                spectral = math.sqrt(weight[j])
+                # The coarse index smooths one side with (.5, 1, .5),
+                # giving the tridiagonal overlap operator norm at most two.
+                spectral = math.sqrt(0.5 * weight[j])
                 out[0] += w * sim
                 out[1] = max(out[1], sim)
                 out[2] = max(out[2], spectral * sim)

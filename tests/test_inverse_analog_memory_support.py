@@ -25,7 +25,7 @@ def test_every_group_and_control_on_known_drawing():
     assert values[1, 0, 0] == 1.0
     assert np.isclose(values[0, 0, 0], (2 * sim(0, 0) + sim(0, 1)) / 3)
     assert np.isclose(values[0, 0, 12], (2 * sim(0, 2) + sim(0, 3)) / 3)
-    assert np.allclose(values[0, 0, 1:7], [1, 1, 0.2, 0.8, 0.8, 0.9])
+    assert np.allclose(values[0, 0, 1:7], [1, np.sqrt(0.5), 0.2, 0.8, 0.8, 0.9])
     assert np.allclose(
         values[0, 1, 7:11],
         [
