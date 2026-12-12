@@ -156,3 +156,20 @@ def test_shift_arms_keep_identical_feature_slots_and_shared_training_data():
     scores = model(x, generated, valid, True, False, True)[1]
     bonus = model(x, generated, valid, True, False, True, True)[1]
     assert (bonus > scores).all()
+
+
+def test_signed_design_covers_all_eight_cells_and_common_inference_inputs():
+    from itertools import product
+
+    from scripts.posterior.judge import cube_contrasts
+    from scripts.posterior.protocol import SIGNED
+    from scripts.posterior.train import features
+
+    data = {"x": torch.ones(2, 3, 16)}
+    assert {(a[0], a[2], a[4]) for a in SIGNED.values()} == set(product((False, True), repeat=3))
+    assert all(flags[1] and flags[3] and features(data, flags) is data for flags in SIGNED.values())
+    for study, primary in (("signed", "full"), ("shift", "residual_no_mass")):
+        pairs = cube_contrasts(study)
+        assert len(set(pairs)) == len(pairs) == 17
+        assert (primary, "source_open") in pairs
+        assert (primary + "_clear", "source_open_clear") in pairs

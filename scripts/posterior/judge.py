@@ -12,7 +12,7 @@ from casmi.eval.screen import anchors, stress
 from casmi.eval.transfer import checked
 from casmi.usage import process
 from scripts.posterior.prepare import CANON, INPUTS, digest
-from scripts.posterior.protocol import SHIFT, STUDIES, bind_slots, verify_inputs, verify_run
+from scripts.posterior.protocol import SHIFT, SIGNED, STUDIES, bind_slots, verify_inputs, verify_run
 
 CONTRASTS = [
     ("rivals", "local"),
@@ -35,12 +35,12 @@ CONTRASTS = [
 ]
 
 
-def shift_contrasts():
-    primary = "residual_no_mass"
+def cube_contrasts(study):
+    arms, primary = {"shift": (SHIFT, "residual_no_mass"), "signed": (SIGNED, "full")}[study]
     edges = [
         (a, b)
-        for a, x in SHIFT.items()
-        for b, y in SHIFT.items()
+        for a, x in arms.items()
+        for b, y in arms.items()
         if sum(i != j for i, j in zip(x, y, strict=True)) == 1 and sum(x) > sum(y)
     ]
     return (
@@ -48,6 +48,25 @@ def shift_contrasts():
         + [(primary, ref) for ref in ("source_open", "v13_oracle", "v13_raw_window", "v32")]
         + [(primary + "_clear", "source_open_clear")]
     )
+
+
+def control_drift(root, receipt, current, rr, judge, ix):
+    """Quantify math/compilation drift of the common control on identical slots."""
+    ref = root / "fit"
+    checked(ref / "train.json", "2d419960563a33c5c3fa9ea5236fc6d5a679192b0ff3c87179a0f8c9252af976")
+    verify_run(ref, receipt)
+    with np.load(ref / "scores.npz", allow_pickle=False) as old:
+        for field in ("slots", "questions"):
+            require(np.array_equal(old[field], current[field]), "different control slots")
+        before = judge.rr(old["source_open"][ix])
+        after = rr["source_open"]
+        return {
+            "n_changed_questions": int((before != after).sum()),
+            "mean_absolute_rr_change": float(abs(before - after).mean()),
+            "max_abs_difference": {
+                k: float(np.max(abs(old[k] - current[k]))) for k in old if k.startswith("source_open")
+            },
+        }
 
 
 def judge(data: Path, root: Path, run: Path):
@@ -76,7 +95,7 @@ def judge(data: Path, root: Path, run: Path):
     base = 1 - audit["train_supported"] / audit["train"]
     absence = {}
     rr = {"archive": judge.rr(raw["score"].to_numpy())}
-    if study == "shift":
+    if study in ("shift", "signed"):
         rr.update(anchors(data, panel))
         require(np.allclose(rr["archive"], rr["v32"], rtol=0, atol=1e-7), "v32 readback mismatch")
     with np.load(run / "scores.npz", allow_pickle=False) as z:
@@ -99,16 +118,19 @@ def judge(data: Path, root: Path, run: Path):
                     p.shape == miss.shape and np.all((p >= 0) & (p <= 1)), "invalid outside probabilities"
                 )
                 absence[arm] = {"brier": float(((miss - p) ** 2).mean()), "mean_prediction": float(p.mean())}
+        drift = control_drift(root, receipt, z, rr, judge, ix) if study == "signed" else None
 
     report = paired(
         panel["family"].to_numpy(),
         cells,
         rr,
-        CONTRASTS if study == "factorial" else shift_contrasts(),
+        CONTRASTS if study == "factorial" else cube_contrasts(study),
         draws=16384,
         interactions=(("rivals", "local", "rivals_clear", "local_clear"),) if study == "factorial" else (),
     )
     report["study"] = study
+    if drift is not None:
+        report["control_vs_factorial"] = drift
     report["historical_stress_only"] = {n: stress(data, report["scores"], n) for n in arms}
     report["miss"] = {
         "n": int(miss.sum()),

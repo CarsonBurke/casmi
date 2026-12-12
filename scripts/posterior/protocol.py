@@ -38,7 +38,19 @@ SHIFT = {
     "no_both": (True, True, False, True, False, True, True),
     "residual_no_both": (True, True, False, True, True, True, True),
 }
-STUDIES = {"factorial": ARMS, "shift": SHIFT}
+# Extra contrast, outside, signed reference, separate source, reference update,
+# omit mass, omit retrieval. All eight cells share train and inference inputs.
+SIGNED = {
+    "source_open": (False, True, False, True, False, False, False),
+    "contrast": (True, True, False, True, False, False, False),
+    "signed": (False, True, True, True, False, False, False),
+    "update": (False, True, False, True, True, False, False),
+    "contrast_signed": (True, True, True, True, False, False, False),
+    "contrast_update": (True, True, False, True, True, False, False),
+    "signed_update": (False, True, True, True, True, False, False),
+    "full": (True, True, True, True, True, False, False),
+}
+STUDIES = {"factorial": ARMS, "shift": SHIFT, "signed": SIGNED}
 
 TENSORS = {
     "train.npz": TRAIN_SHA,
@@ -60,12 +72,19 @@ def verify_inputs(root: Path) -> tuple[dict, str]:
 
 
 def recipe(study: str = "factorial") -> dict:
-    return {
+    settings = {
         "arms_config": {k: list(v) for k, v in STUDIES[study].items()},
         "epochs": EPOCHS,
         "n_train": TRAIN_COUNTS["train"],
         "steps": EPOCHS * ((TRAIN_COUNTS["train"] + BATCH - 1) // BATCH),
     }
+    if study == "signed":
+        root = Path(__file__).resolve().parents[2]
+        settings["source_sha256"] = {
+            k: digest(root / k)
+            for k in ("scripts/posterior/train.py", "src/casmi/rival.py", "src/casmi/rival_v2.py")
+        }
+    return settings
 
 
 def artifacts(study: str) -> set[str]:

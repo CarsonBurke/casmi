@@ -23,7 +23,7 @@ def load(path: Path, sha: str):
 
 def features(data, flags):
     """Apply only the registered auxiliary-channel ablations to a private copy."""
-    if len(flags) == 4:
+    if len(flags) == 4 or not any(flags[5:]):
         return data
     x = data["x"].clone()
     if flags[5]:
@@ -111,7 +111,12 @@ def main(root: Path, out: Path, study: str):
             batches.append((ids, torch.rand((BATCH, 1, 1), device="cuda") > 0.5))
     train = {k: torch.cat((v, v[:1]), dim=0) for k, v in train.items()}
     train["target"][-1] = -100
-    model = RivalPosterior().cuda()
+    if study == "signed":
+        from casmi.rival_v2 import RivalPosteriorV2
+
+        model = RivalPosteriorV2().cuda()
+    else:
+        model = RivalPosterior().cuda()
     initial = {k: v.clone() for k, v in model.state_dict().items()}
     net = torch.compile(model, dynamic=False, fullgraph=True)
     info = {
