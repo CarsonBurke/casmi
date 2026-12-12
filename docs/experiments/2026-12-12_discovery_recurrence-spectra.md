@@ -3,7 +3,7 @@ date: 2026-12-12
 line: discovery
 arm: recurrence-spectra
 status: completed
-result: "38335/38348 TRAIN. All 48,222,498 original sparse features preserved exactly, 25,286 of 27,237 repeated missing fine coordinates recovered (92.84%) on 69,114 multiscan FIT owners. Two signed roles, 550,326,337 bytes."
+result: "38348 restored 92.84% of 27,237 repeated missing FIT coordinates without losing any original. 38364 TRAIN 18,038 supplied formula .548708 vs Tower .561678, Δ−.012970 [−.018995,−.006944] simultaneous. 38366 loss larger on owners with new fine terms."
 topics: inverse, training-recipe, eval-protocol
 code: scripts/discovery/recurrence_spectra.py, scripts/discovery/recurrence_spectra_issue.py
 scratch: data/tmp/discovery_recurrence_spectra_20261212/
@@ -49,3 +49,19 @@ The author forecast .549 used a .54135 predecessor. The [actual comparison](2026
 [Adaptive grade](2026-12-12_discovery_adaptive-grade.md) includes singleton and multiscan cases. [Earlier V34](2026-12-11_v35_scan-order.md) found different shifts across acquisition channels, so test the matching mechanism. Restrict to recurrence vs the 38328 Tower. Three signed Boolean indicators on the same 18,038 TRAIN receiver rows, separately. An owner has a new fine bin if its fine-token count increased. It has nonzero CE or adduct information if columns 65536–67583 or 67584–69631 are present. Report the RR@25 delta for each indicator and its complement plus the difference of deltas with simultaneous intervals over all nine. Use the aligned frozen counts and tie metric from the independent judge and resample the 10,668 families 4,096 times, keeping the denominators paired. Include all 446 misses. Preserve channel overlap. This is a descriptive contrast on exposed development data, with no outcome-based feature choice and no isolation from chemistry, acquisition count or source.
 
 Forecast +.006 vs Tower overall, +.009 on recurring-coordinate additions, +.011 on the adduct group and no resolved between-group contrast. Test synthetic fixtures via cpujob 1 CPU 3 GiB 30s, ~3–7 CPU-s, 1 GiB RSS vs 1.5s/.5 GiB imports. Read via cpujob 1 CPU 4 GiB 34s, forecast 4–10 CPU-s .0028 CPU-h, 1.6 GiB peak RSS against 2.4s/1.05 GiB signed arrays, grade and imports. Use no GPU or additional model scores.
+
+### 2026-12-12 · Competing against the original Tower
+
+[38364](2026-12-12_discovery_adaptive-grade.md) RR@25 .548708 vs .561678 Tower, −.012970 [−.018995,−.006944] simultaneous. 4,170 improved and 4,672 harmed. The .549 forecast used the smaller .54135 paired model. Its numerical proximity to the outcome for a different network does not validate the forecast. The registered +.006 vs Tower missed by .019. Among 169 matched pairs, double decisions rose 45→55 and full-list double firsts 20→25. On queries with a nearest rival ≥.65, near loss changed −.000862 [−.006903,+.005179] and far loss rose .012393 [.003211,.021575]. The complete credit difference there was −.011531. Loss on lists below 128 was .00358 against .01733 at 2,048–9,999 and .01479 at 10,000 or more.
+
+38357 passed both [exposure fixtures](../../tests/test_discovery_recurrence_exposure.py), 2.38 pytest seconds and .44 GiB anonymous. 38366 [counted](../../scripts/discovery/recurrence_exposure.py) signed exposures and repeated the exact paired full-population controls from [the adaptive grade](../../data/tmp/discovery_adaptive_grade_20261212/grade/grade.json). 2.570 CPU-s and 1.306 GiB process peak RSS. Simultaneous 95% family bootstrap across the nine estimates below. Cells overlap.
+
+| New feature | Owners with | Δ with | Δ without | Difference |
+|---|---:|---:|---:|---:|
+| Recurrent fine terms | 13,018 | −.016745 [−.023958,−.009532] | −.003180 [−.015016,+.008657] | −.013565 [−.027034,−.000097] |
+| Energy contrast | 16,760 | −.013440 [−.019993,−.006888] | −.006796 [−.029015,+.015423] | −.006645 [−.029636,+.016347] |
+| Adduct contrast | 6,979 | −.018323 [−.028458,−.008187] | −.009592 [−.017683,−.001500] | −.008731 [−.021658,+.004196] |
+
+The difference associated with extra fine support just excludes zero in this comparison. The other two intervals contain zero. Molecule families, scan counts, signal richness and acquisition domains are confounded. The recurrent terms reuse the same m/z embeddings as the strongest ions with a different amplitude scale. The observed errors justify isolating weak evidence from raw abundance through a separate projection whose contribution can depend on the query. Isolating the effect requires matched initialization and single-component removals.
+
+Reproduce via `scripts/host/cpujob --mem 4G --threads 1 --name recurrence-strata --time-limit 34s -- env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 POLARS_MAX_THREADS=1 OPENBLAS_NUM_THREADS=1 .venv/bin/python -u -m scripts.discovery.recurrence_exposure --grade 7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755`.

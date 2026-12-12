@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: adaptive-grade
-status: running
-result: unknown
+status: completed
+result: "38364 TRAIN 18,038 supplied formula. Structure .576972 vs .561678 tower, +.015294 [.009834,.020755] simultaneous. Wide gave 64 vs 45 double wins on 169 pairs, 41 lost to additional rivals. Recurrence −.012970."
 topics: inverse, eval-protocol, training-recipe, metric-key, dev-panels
 code: scripts/discovery/adaptive_grade.py, tests/test_discovery_adaptive_grade.py
 scratch: data/tmp/discovery_adaptive_grade_20261212/grade/
@@ -30,3 +30,35 @@ scripts/host/cpujob --name adaptive-grade --mem 5G --threads 2 --time-limit 47s 
  env CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 POLARS_MAX_THREADS=2 \
  .venv/bin/python -u -m scripts.discovery.adaptive_grade --issue "$ISSUE_SHA" --fit "$FIT_SHA"
 ```
+
+## 2026-12-12 · 38364 ordered comparison
+
+[38350 fit](2026-12-12_discovery_adaptive-fit.md) 6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9 and [38360 issue](2026-12-12_discovery_adaptive-issue.md) 56eed0a3dd367018b36f6cd1abf34e33af54471c61ac544373a79791e0211b51 graded to [38364](../../data/tmp/discovery_adaptive_grade_20261212/grade/grade.json) 7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755. All 38328 control orders, tie counts, owner and reciprocal means matched. The matched-pair verifier independently reproduced every exclusive maximum and transition against the dense lists. Runtime 6.82 CPU-s, 1.270 GiB process RSS, .529 GiB sampled anonymous and 3.667 GiB total scope including file cache. Compact products 10,822,800 order bytes, 1,731,648 count bytes and 334,104 receipt bytes.
+
+| One checkpoint | RR@25 | First | Paid | RR change vs tower, simultaneous 95% | RR vs rot_pair | Improved / harmed vs tower |
+|---|---:|---:|---:|---:|---:|---:|
+| tower | .561678 | .438879 | .860849 | reference | +.020328 | |
+| recurrence | .548708 | .426987 | .850870 | −.012970 [−.018995,−.006944] | +.007358 | 4170 / 4672 |
+| replay | .560745 | .437105 | .859131 | −.000933 [−.005828,+.003962] | +.019395 | 3977 / 4013 |
+| wide | .562840 | .440930 | .860184 | +.001162 [−.004550,+.006873] | +.021490 | 4256 / 4246 |
+| structure | .576972 | .456204 | .868001 | +.015294 [+.009834,+.020755] | +.035622 | 4478 / 3733 |
+| adaptive | .564441 | .443092 | .859352 | +.002763 [−.003020,+.008547] | +.023091 | 4356 / 4240 |
+
+Structure raised sole-first or tie-shared first credit by .01732 [.00930,.02535] and paid credit by .00715 [.00226,.01204]. In full-list scoring, 1,684 owners moved from positive credit below sole first to sole first, versus 1,376 the other way, net +.01137 RR. Changes in positive non-first credit accounted for +.00293. The 621 crossings from unpaid to positive vs 492 in reverse accounted for +.00099. No miss was removed. Across all 2,931 receiver owners with inventories unknown to FIT, structure improved .01810 [.00450,.03170]. Replay changed −.00624 [−.01984,+.00735] on width ≥10,000 and +.00618 [−.01586,+.02821] at width <128. The point estimates oppose my replay forecast. The recurrence loss was −.01341 [−.01966,−.00715] on 17,532 multiple-scan queries and +.00216 [−.03112,+.03545] on the 506 singleton queries.
+
+### Is improvement local?
+
+| Model | Assigned / 169 | Both strict / 169 | Blocked by third | Both first in full lists / 169 | Assigned / 438 | Both strict / 438 | Both first / 438 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| tower | 132 | 45 | 25 | 20 | 327 | 124 | 43 |
+| recurrence | 136 | 55 | 30 | 25 | 337 | 141 | 43 |
+| replay | 133 | 57 | 37 | 20 | 316 | 129 | 40 |
+| wide | 136 | 64 | 41 | 23 | 329 | 155 | 48 |
+| structure | 133 | 57 | 30 | 27 | 331 | 131 | 50 |
+| adaptive | 136 | 51 | 29 | 22 | 328 | 136 | 49 |
+
+Wide gained .11243 [.02441,.20044] in double-win fraction on the 169 matched measured pairs and .07078 [.00868,.13287] on all 438. Matched mean directional accuracy increased .05621 [.00900,.10343], while assignment changed .02367 [−.05312,+.10045]. Full-list double wins improved only .01775 [−.05134,+.08684]. Each of the 41 blocked cases had at least one additional structure strictly ahead of the answer. All counts use pairs, so some endpoints recur. Intervals cluster both families through connected components. The best RR model exceeded the forecast of fewer than 55 matched double wins. Its matched directional difference +.02959 [−.01566,+.07483] remains uncertain.
+
+On 6,343 owners with any ≥.65 rival, structure improved RR by .01191 [.00246,.02135]. Splitting interaction losses equally gives .01118 [.00290,.01947] improvement against farther rivals and .00072 [−.00489,+.00634] against near ones. On the 1,032 ≥.80 cases the RR change was +.00268 [−.02061,+.02598]. Across all 18,038 the structure losses are .02473 missing, .02186 blocked exclusively by ≥.65 rivals, .28558 exclusively by <.65 rivals and .09087 by both. Correcting every above-target and tied ≥.65 competitor only would reach .60473. Correcting every farther competitor only reaches .89446. These are answers to two oracle interventions conditional on all other scores being fixed.
+
+The model widening the structure comparison improves overall ordering, while increasing spectral width shows a more localized gain in paired decisions. The all-change treatment also alters the observations and training distribution, so it does not isolate the interaction between those widths. The comparison omits formula recovery and de novo search. It does not predict leaderboard score.

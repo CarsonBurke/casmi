@@ -25,3 +25,9 @@ Failure locus: pending. This sparse approximation tests structural retrieval und
 [38348](../experiments/2026-12-12_discovery_recurrence-spectra.md) verified 92.84% recovery for repeated coordinates previously missing after pooling, 54.88% for coordinates seen on at least one half and exact preservation of 48,222,498 original terms.
 
 Failure locus: inputs. The 880-token row still drops 1,951 recurrent fine coordinates on FIT and the observed contrast is restricted to a nominal grid. Recovery by itself says nothing about the model's ability to resolve competing structures.
+
+### 2026-12-12: Recovered terms in the same mass embedding
+
+[38364 and 38366](../experiments/2026-12-12_discovery_recurrence-spectra.md) measured −.012970 [−.018995,−.006944] vs the original single Tower across 18,038 TRAIN owners with supplied formulas. Among owners receiving extra fine features, Δ−.016745 vs −.003180 on other owners. Close-pair double wins rose, but far competitors caused more rank losses.
+
+Failure locus: inputs. This implementation prices repeated faint ions in the same coordinates as the original strong features, injecting .15 additional squared amplitude on average across recurrence and condition contrasts. A separate learned conditional contribution could protect the ordinary representation. The experiment does not isolate individual channels or settle the broader claim.

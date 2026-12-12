@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: capacity
-status: running
-result: unknown
+status: completed
+result: "38364. TRAIN 18,038, supplied formula. Structure .576972 vs .561678, +.01529 simultaneous [.00983,.02076]. Wide +.00116 [−.00455,.00687] overall but matched double wins 45→64/169."
 topics: inverse, architecture, neural-ranker, eval-protocol
 code: src/casmi/inverse/capacity.py, tests/test_inverse_capacity.py
 ---
@@ -51,3 +51,24 @@ Use the signed archives without invoking the networks or obtaining observations.
 | Adaptive | 37.69 | .03070 | 897 | 631 | 329 | 142 | 93.78 | 46.89 | 33.13% | .53% | .233 |
 
 Each of M, L, Q and W gives participation of the raw matrix as [defined earlier](2026-12-12_discovery_tower.md). The primary rank forecast failed. Independently enlarging the learned coordinates made Q and W substantially broader, yet their composition with M placed just .60% of squared singular-value mass beyond 256. Even on the explicit path M Lᵀ the participation ratio fell while the tail widened. This can occur when a few leading modes gain alongside many weak modes. All linear alignments stayed positive and below .3. [A proposed objective](../ideas/inverse-direction-coverage.md) targets the actual normalized vectors. Its value remains unmeasured.
+
+### 2026-12-12 · Independent catalogue grade
+
+[38364](2026-12-12_discovery_adaptive-grade.md), [signed output](../../data/tmp/discovery_adaptive_grade_20261212/grade/grade.json) `7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755`. RR@25 on the 18,038 supplied-inventory TRAIN development owners. Simultaneous 95% bands over the five prespecified contrasts against Tower. Assignment and independent double wins are counts on the same 169 acquisition-matched pairs with available representatives.
+
+| Model | RR@25 | Change and simultaneous 95% | First | Recall@25 | Assigned | Both |
+|---|---:|---:|---:|---:|---:|---:|
+| Tower | .561678 | — | .43888 | .86085 | 132 | 45 |
+| Recurrence | .548708 | −.01297 [−.01899,−.00694] | .42699 | .85087 | 136 | 55 |
+| Replay | .560745 | −.00093 [−.00583,+.00396] | .43711 | .85913 | 133 | 57 |
+| Wide | .562840 | +.00116 [−.00455,+.00687] | .44093 | .86018 | 136 | 64 |
+| Structure | .576972 | +.01529 [+.00983,+.02076] | .45620 | .86800 | 133 | 57 |
+| Adaptive | .564441 | +.00276 [−.00302,+.00855] | .44309 | .85935 | 136 | 51 |
+
+Structure exceeded the .574 point prediction. The forecast that it would do so through many more independent high-energy linear directions failed. The learned product yielded only .60% beyond mode 256. The full network still provides additional rank, capacity for nonlinear encoding and a different optimization geometry. The treatment does not isolate these factors. On ≥.65 it gained .01191 [.00246,.02135], of which .01118 came from fewer distant losses. Nearest win changed +.00596. On ≥.80 it gained .00268 [−.02061,+.02598]. Its 23 gains vs 11 losses on matched independent double wins give +.0710 [−.0116,+.1536] simultaneous. Wide has 29 gains vs 10 losses on the same metric, +.1124 [+.0244,+.2004]. This is an informative secondary result about the head-to-head decision and does not establish an overall RR gain.
+
+The most informative missing comparison is 2,048 spectral with 1,024 learned coordinates under the unchanged observation and objective. Adaptive also changes those last two factors, so its .56444 cannot answer this. Neither held-out-library transfer nor end-to-end leaderboard impact has been estimated here.
+
+### 2026-12-12 · Which pair improvements survive full competition?
+
+The same 38364 grade attributes 41 of 64 matched Wide double wins to pairs blocked by at least one stronger outside rival. That leaves 23 vs Tower's 20 for full-list double firsts. Structure has 30 blocked among 57, leaving 27. Neither treatment establishes a full-list matched double-win improvement. On all 438 close pairs, Wide improved the direct double-win rate from 124 to 155, +.07078 [.00868,.13287]. Distinguishing the designated pair and eliminating other high-scoring structures are separate requirements.

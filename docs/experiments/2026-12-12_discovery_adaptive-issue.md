@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: adaptive-issue
-status: running
-result: unknown
+status: completed
+result: "38360. All five single networks passed exact mixed-width parity. Preserved 440,857,170 finite FP32 scores on the 18,038 supplied-formula TRAIN queries in one 39.26s catalogue sweep."
 topics: inverse, eval-protocol, architecture, retrieval-recall
 code: scripts/discovery/adaptive_issue.py, tests/test_discovery_adaptive_issue.py
 scratch: data/tmp/discovery_adaptive_grade_20261212/issue/
@@ -32,3 +32,7 @@ For five models including two wider candidate projections, expect 7–18 GPU-s, 
 ## 2026-12-12 · 38358 full-issue forecast
 
 [38350 fit](2026-12-12_discovery_adaptive-fit.md) `6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9` authenticated. Three real 262,144-row windows took .592/.555/.518s with .065/.050/.060s of reads. Every new model passed exact projected-vs-native checks on the first tile of each profile window at both learned output widths. 7.263 CPU-s, 3.669 GiB peak RSS including mapped weights, 1.229 GiB sampled anonymous, 9.016 GiB CUDA allocated and 10.449 GiB reserved. Forecast 42–46s full scan, plus 9–16s for the two projections, model verification, score writes and checksums. Project ≤.018 CPU-h, 3.9 GiB host RSS and 1.4 GiB anonymous. Request 2 CPUs, 4 GiB host, 13 GiB device, 73s to include cache variance.
+
+## 2026-12-12 · Sealed issue 38360
+
+[Receipt](../../data/tmp/discovery_adaptive_grade_20261212/issue/scores.json) `56eed0a3dd367018b36f6cd1abf34e33af54471c61ac544373a79791e0211b51`, 5,605 bytes. Dense payload SHA-256 `a7df333682baaa076a56470f5b2466b947a7e925f1af85799887db31983f64a6`, 1,763,428,680 bytes. Five distinct rows over 20,785,817 representatives, with the original 2,540 tiles and 234,695,464 rectangular comparisons per arm. The [paired judge](2026-12-12_discovery_adaptive-grade.md) authenticates the complete score payload before introducing the sealed Tower control. All actual first-tile parity and final completeness checks passed. Main scan 39.262s including 4.641s of reads. Process 44.570 CPU-s, 3.669 GiB RSS, 1.152 GiB sampled anonymous, 9.013 GiB CUDA allocated and 10.451 GiB reserved. The 5 GiB host, 13 GiB device, 2 CPU lease covered 54s including output. These times include the separate learned 1,024-wide candidate representations on two networks.

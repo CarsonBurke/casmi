@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rival-replay
-status: running
-result: unknown
+status: completed
+result: "38364 TRAIN supplied inventory 18,038. Replay .560745 vs .561678, Δ−.000933 simultaneous 95% [−.005828,+.003962]. Matched both 57 vs 45 of 169, full-list double firsts unchanged 20."
 topics: training-recipe, inverse, retrieval-recall, eval-protocol
 code: src/casmi/inverse/replay_rivals.py, tests/test_inverse_replay_rivals.py
 ---
@@ -52,3 +52,9 @@ Add a separate parity fixture of the currently re-encoded champion and historica
 38362 failed in the new test's hand-built input. The network normalizes candidate vectors in FP32 even when given double weights. Make the synthetic query FP32 to match the real input. No model source changes. Repeat within the same fixture budget.
 
 38363 passed 7/7 tests in 1.25s and .35 GiB sampled anonymous, including active champion plus historical residual logits and every participating parameter's derivative against direct current-model scoring.
+
+### 2026-12-12 · 38364 adaptive grade
+
+[Independent grade](2026-12-12_discovery_adaptive-grade.md), verified SHA-256 `7c281b00b9a57b41fc7ced5066d4c9c1d3e2a8038f509707439d4dd49a660755`. Replay .560745 RR@25 versus .561678 on 18,038 repeated TRAIN controls with inventory supplied. Δ−.000933 simultaneous 95% [−.005828,+.003962]. First .437105 vs .438879, recall@25 .859131 vs .860849. The .56833 forecast overestimated replay and the projected +.00665 increment exceeds the interval. On ≥10,000 candidates replay lost .006245 [−.019843,+.007353]. The ≥.80 nearest win was .584787 versus .578973 [Δ−.031925,+.043553]. Matched assignments rose 132→133 of 169. Matched double decisions rose 45→57 (21 gains, 9 losses), +.07101 [−.00703,+.14904], yet double firsts in the full inventories remained 20. The larger adaptive combination .564441 versus Tower, +.002763 [−.003020,+.008547], changes other inputs and capacity too.
+
+The direct replay comparison does not support selecting this treatment for overall score. A winner among previously sampled mistakes remains a small subset of the hard competitors on large catalogues. Wider discovery with [current-model mining](../ideas/self-mined-hard-negatives.md) is untested by the replay comparison. A score refresh over the entire fitting catalogue could expose those cases while preserving the candidate mixture through a separately estimated residual.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: adaptive-fit
-status: running
-result: unknown
+status: completed
+result: "38350 five single networks, 1,680 updates each. Structure .576972 on 18,038 TRAIN supplied-formula queries, +.015294 [.009834,.020755] simultaneous vs tower. Recurrence −.012970, replay −.00093."
 topics: training-recipe, inverse, architecture, dev-panels, eval-protocol
 code: scripts/discovery/adaptive_fit.py
 scratch: data/tmp/discovery_adaptive_fit_20261212/
@@ -40,3 +40,7 @@ Fit-only physical projection passes through existing provenance checks. No alter
 Fit `6ed8dcf35b437f6de67bf2b769c0bb437f5b52a4c98c7f8f612595ab7057f4c9` took 140.097s including upload, 145.32 scope CPU-s, 4.226 GiB worker and 3.759 GiB controller RSS. Peak sampled anonymous 4.476 GiB, device 16.438 GiB allocated and 21.859 GiB reserved. All five fits made exactly 1,680 updates and both replay fits had exactly 24 visits for every training owner and zero visits charged to padding. Epoch totals 20.11/20.54/27.23/25.36/37.69s in registry order. Final sampled training NLL .02184/.02788/.02569/.02699/.01547. The denominator changed for replay and adaptive.
 
 38358 exercised mixed query and candidate widths on the three 262,144-row regions in .592/.555/.518s. Full grade projection ~44s plus 7–12s authentication, publication and 1.76 GB output, about .016 CPU-h, 3.7 GiB RSS and 1.4 GiB sampled anonymous vs 3.67 / 1.23 GiB profile. Use 2 CPUs, 5 GiB host to support file writes, 13 GiB device, 73s limit. The judge reads no weights.
+
+### 2026-12-12 · 38364 and 38377
+
+The [paired grade](2026-12-12_discovery_adaptive-grade.md) improved with a larger learned candidate space, with little gain against the closest rivals. In the [historically selected 845](2026-12-12_discovery_challenge-live.md) Structure reached .182112 and the multi-change experiment .194283 versus .175893 for Tower. Earlier active Morgan-2 evidence scored .303626 on that test, and still won after conditioning on bit count and composition. The correct-formula ranking improvement does not establish a better complete identification system. Follow the observed failure on selected structures and the raw-scan evidence deficit separately.

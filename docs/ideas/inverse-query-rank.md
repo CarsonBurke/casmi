@@ -33,3 +33,9 @@ Failure locus: unexplained
 [Capacity treatments](../experiments/2026-12-12_discovery_capacity.md) lift the spectral representation from 1,024 to 2,048 or the learned comparison from 256 to 1,024. Keeping the original spectral projection at initialization in the latter treatment isolates the effect of a wider rank throughout query and molecular comparison. The combined arm also tests recurring observations and online replay.
 
 Failure locus: pending
+
+### 2026-12-12: Independent width effects and limits of the linear approximation
+
+[38364](../experiments/2026-12-12_discovery_capacity.md) measured +.01529 [.00983,.02076] simultaneous RR@25 from making the learned comparison 1,024 wide. Doubling the spectral width to 2,048 alone changed +.00116 [−.00455,.00687] and raised matched isomer double wins from 45 to 64 of 169. The learned comparison's linear surrogate moved 50.93 → 52.24 effective dimensions with only .60% of energy beyond mode 256. The mechanism of the overall gain remains ambiguous. In particular a broader nonlinear structure representation can help even if the linear response is concentrated.
+
+Failure locus: unexplained
