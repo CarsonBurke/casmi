@@ -24,6 +24,38 @@ ORIGINAL = "structure"
 MODELS = ("mixed", "balanced")
 
 
+class IssuingSweep(gate.Sweep):
+    """Resolve new ambiguities with the production key store, verifying the warm result."""
+
+    def __init__(self):
+        super().__init__()
+        self.extensions = []
+
+    def resolve(self, sid):
+        if self.keys is None:
+            super().resolve(sid[:0])
+        rows, keys = self.keys
+        location = np.searchsorted(rows, sid).clip(max=len(rows) - 1)
+        words = keys[location]
+        ids = sid[rows[location] != sid]
+        if len(ids):
+            extra, _, count = gate.rank.catalogue._keys(ids)
+            if count:
+                missing = extra == b""
+                require(int(missing.sum()) == count, "unavailable identity with a cached key")
+                added = ids[missing]
+                new = gate.rank.witnesses(added)
+                require(
+                    np.array_equal(new, super().resolve(added)),
+                    "persistent key disagrees with the nomination witness",
+                )
+                extra[missing] = new
+                self.extensions.append(dict(n=count, sid=data.sha(added), keys=data.sha(new)))
+            words[rows[location] != sid] = extra
+        require((words != b"").all(), "missing candidate witness")
+        return words
+
+
 def upstream():
     from scripts.discovery import deployment_inverse_issue
 
@@ -230,14 +262,20 @@ def run(fit, issue, usage_scope):
     cfg = binding(fit, issue)
     previous = prior()
     frozen, _ = gate.physical.load(gate.FIT, gate.PHYSICAL)
-    sweep = gate.Sweep()
+    sweep = IssuingSweep()
     reports = {}
     with TemporaryDirectory(dir=ROOT.parent) as tmp:
         stage = Path(tmp)
         for role in gate.ROLES:
             reports[role] = scope(role, fit, issue, sweep, previous["reports"][role], frozen[role], stage)
         require(cfg == binding(fit, issue) and prior() == previous, "projection source changed")
-        doc = dict(binding=cfg, reports=reports, scope=usage_scope.report(), usage=usage.process())
+        doc = dict(
+            binding=cfg,
+            reports=reports,
+            extensions=sweep.extensions,
+            scope=usage_scope.report(),
+            usage=usage.process(),
+        )
         (stage / "receipt.json").write_text(json.dumps(doc, allow_nan=False, sort_keys=True) + "\n")
         stage.rename(ROOT)
     print(data.digest(ROOT / "receipt.json"), doc["usage"], doc["scope"], flush=True)

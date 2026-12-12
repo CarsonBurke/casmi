@@ -132,13 +132,14 @@ def cost(g, truth, score, term, integrated=None):
     return loss, derivative
 
 
-def describe(rows, reference, truth, nll, slope, mask):
+def describe(rows, reference, truth, nll, slope, mask, offered):
     """Report every missing owner, conditioning only the explicit likelihood terms."""
     match = rows["match"]
     old = reference["match"]
     added = mask & match & ~old
     lost = mask & old & ~match
     both = mask & match & old
+    require(not ((match | old) & ~offered).any(), "retained outside the offered bank")
     delta = rows["rr"] - reference["rr"]
     reached = mask[truth.rows]
     n = int(mask.sum())
@@ -150,6 +151,9 @@ def describe(rows, reference, truth, nll, slope, mask):
         available=int(reached.sum()),
         added=int(added.sum()),
         lost=int(lost.sum()),
+        common=int(both.sum()),
+        pruned_both=int((mask & offered & ~match & ~old).sum()),
+        not_offered=int((mask & ~offered).sum()),
         rr=float(rows["rr"][mask].mean()),
         delta=mean,
         parts=parts.tolist(),
@@ -230,7 +234,8 @@ def evaluate(role, views, labels):
                 original[key] = row
             nll, derivative = cost(g, truth, score, term, marginal)
             results[name] = {
-                k: describe(row, original[key], truth, nll, derivative, mask) for k, mask in groups.items()
+                k: describe(row, original[key], truth, nll, derivative, mask, labels.cells["offered"])
+                for k, mask in groups.items()
             }
             rr[name] = row["rr"]
             if key.startswith("fixed.products.") and key.endswith((".base", ".mixed.native")):
