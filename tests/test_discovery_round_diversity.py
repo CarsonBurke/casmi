@@ -94,3 +94,18 @@ def test_family_intervals_and_standalone_drift():
     rd.audit_cells({"all": report}, {"all": report})
     with pytest.raises(ValueError, match="drift"):
         rd.audit_cells({"all": report}, {"all": rd.summarize(family, dict(rr=x + 0.01), draws=128)})
+
+
+def test_sparse_access_rejects_unknown_address_and_permits_repeats():
+    view = rd.SparseView(np.array([0, 3, 6]), np.array([0.4, 0.1, 0.7]))
+    np.testing.assert_array_equal(view[np.array([[3, 6], [0, 3]])], [[0.1, 0.7], [0.4, 0.1]])
+    for k in (-1, 1, 7):
+        with pytest.raises(ValueError, match="unregistered"):
+            view[np.array([k])]
+
+
+def test_stream_rejects_wrong_diagnostic_address():
+    c, scores, slots = case()
+    c.edges.slot[0] = scores.shape[1]
+    with pytest.raises(ValueError, match="diagnostic slot"):
+        rd.reduce(c, scores, slots)

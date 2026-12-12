@@ -68,17 +68,19 @@ def count(row, offsets, local):
 
 
 class SparseView:
-    """Evaluate only the authenticated addresses used by the nearest-rival ledger."""
+    """Serve original slot coordinates from a compact, already-graded ledger."""
 
-    def __init__(self, scores, arm):
-        self.scores = scores
-        self.members = tuple(grade.ARMS.index(n) for n in MIXES[arm])
+    def __init__(self, addresses, values):
+        self.addresses = addresses
+        self.values = values
 
     def __getitem__(self, ids):
-        out = np.zeros(ids.shape, dtype=np.float64)
-        for k in self.members:
-            out += self.scores[k, ids]
-        return (out / len(self.members)).astype(np.float32)
+        at = np.searchsorted(self.addresses, ids)
+        require(
+            (at < len(self.addresses)).all() and np.array_equal(self.addresses[at], ids),
+            "unregistered sparse score",
+        )
+        return self.values[at]
 
 
 def reduce(c, scores, slots, *, block=1 << 20):
@@ -98,6 +100,14 @@ def reduce(c, scores, slots, *, block=1 << 20):
         and np.all((slots >= 0) & (slots < offsets[-1])),
         "invalid score or candidate axis",
     )
+    # Collect nearest-rival and reciprocal endpoints while their pages are
+    # resident. Reading sparse coordinates afterwards incurs readahead across
+    # all seven memory maps, needlessly faulting most pages a second time.
+    owner = c.edges.owner
+    require(((owner >= 0) & (owner < n)).all() and (local[owner] >= 0).all(), "invalid diagnostic owner")
+    addresses = np.unique(np.concatenate((slots.ravel(), c.edges.slot, offsets[owner] + local[owner])))
+    require(addresses[0] >= 0 and addresses[-1] < offsets[-1], "invalid diagnostic slot")
+    ledger = np.empty((len(ARMS), len(addresses)), np.float32)
     out = np.empty((n, len(ARMS), 2), np.int32)
     i = 0
     while i < n:
@@ -106,14 +116,16 @@ def reduce(c, scores, slots, *, block=1 << 20):
         rows = scores[:, offsets[i] : offsets[j]]
         require(np.isfinite(rows).all(), "nonfinite input score")
         region = offsets[i : j + 1] - offsets[i]
+        start, end = np.searchsorted(addresses, (offsets[i], offsets[j]))
+        requested = addresses[start:end] - offsets[i]
         for k, row in enumerate(extend(rows)):
             out[i:j, k] = count(row, region, local[i:j])
+            ledger[k, start:end] = row[requested]
         prior.stream.release_pages(scores)
         i = j
-    measured = np.stack(extend(scores[:, slots]), axis=-1)
-    rivals = [*scores, *(SparseView(scores, arm) for arm in MIXES)]
+    rivals = [SparseView(addresses, row) for row in ledger]
+    measured = np.stack([row[slots] for row in rivals], axis=-1)
     nearest, restricted = prior.rivals(c.layout, c.answers, rivals, c.edges)
-    prior.stream.release_pages(scores)
     return out, measured, nearest, restricted
 
 
